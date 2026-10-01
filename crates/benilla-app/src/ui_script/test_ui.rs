@@ -456,6 +456,9 @@ pub(super) const CHARACTER_UI: &[&str] = &[
     r"Interface\FrameXML\ReputationFrame.xml",
     "Interface\\FrameXML\\SkillFrame.xml",
     "Interface\\FrameXML\\HonorFrame.xml",
+    // Ours: the sixth page TurtleWoW's `CharacterFrame.lua` lists and 1.12 never shipped. It loads
+    // here for the reason it does in `benilla.toc`: the subframe list is swept unguarded.
+    "CharacterFrameAdapters.xml",
 ];
 
 /// The manifest slice stock `FriendsFrame.xml` and `RaidFrame.xml` reach at load or on show, in its

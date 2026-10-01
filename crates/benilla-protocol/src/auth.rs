@@ -213,6 +213,15 @@ pub fn write_logon_proof(
 pub fn read_proof_reply(r: &mut impl Read) -> Result<[u8; 20]> {
     let opcode = read_u8(r)?;
     if opcode != CMD_AUTH_LOGON_PROOF {
+        // mangos-family quirk: a build realmd will not accept is rejected at the proof stage with a
+        // *challenge-shaped* reply — `CMD_AUTH_LOGON_CHALLENGE, 0x00, WOW_FAIL_VERSION_INVALID`
+        // (vmangos `AuthSocket::_HandleLogonProof`, the no-patch arm; byte-identical in
+        // Turtle-derived cores). Surface the trailing result byte instead of a baffling "got 0x0".
+        if opcode == CMD_AUTH_LOGON_CHALLENGE {
+            let _padding = read_u8(r)?;
+            let result = read_u8(r)?;
+            return Err(AuthReject { code: result }.into());
+        }
         bail!("expected CMD_AUTH_LOGON_PROOF (0x01), got {opcode:#x}");
     }
     let result = read_u8(r)?;

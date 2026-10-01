@@ -35,8 +35,8 @@ use crate::view::WorldCamera;
 use crate::world_unit::{ViewerUnit, WorldUnit};
 use benilla_assets::{AssetSet, WorldAssets};
 
-use params::{foam_params, foam_uv, rand01, record_alpha, record_size, WadeState};
 use params::{foam_gain, swim_ramp, tread_params, FoamLook, TREAD_INTERVAL};
+use params::{foam_params, foam_uv, rand01, record_alpha, record_size, WadeState};
 use params::{wake_cooldown, RING_INTERVAL};
 
 /// The ring and wake stencils, loaded raw: the alpha is the shape and the near-black RGB the
@@ -366,7 +366,15 @@ fn drive_unit(
     if !oneshot && now < foam_state.ready {
         return;
     }
-    let Some(p) = foam_params(state, oneshot, scale, gate, depth, look, &mut foam_state.rng) else {
+    let Some(p) = foam_params(
+        state,
+        oneshot,
+        scale,
+        gate,
+        depth,
+        look,
+        &mut foam_state.rng,
+    ) else {
         return;
     };
     let heading = match (p.ring, state) {

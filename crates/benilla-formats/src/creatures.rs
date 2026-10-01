@@ -54,6 +54,19 @@ pub struct NpcAppearance {
     pub bake_name: Option<String>,
 }
 
+/// The archive path of a baked NPC atlas: `Textures\BakedNpcTextures\<bake>`, with `.blp` appended
+/// when the bake name lacks it, as the reference's texture create appends the extension a name has
+/// not (`CImageManager::CreateTexture`). The atlas ships with the extension, and custom chains
+/// (TurtleWoW) store the bare name.
+pub fn baked_atlas_path(bake_name: &str) -> String {
+    let path = format!("Textures\\BakedNpcTextures\\{bake_name}");
+    if bake_name.to_ascii_lowercase().ends_with(".blp") {
+        path
+    } else {
+        format!("{path}.blp")
+    }
+}
+
 /// One CreatureDisplayInfo row (the parts we use).
 #[derive(Debug, Clone)]
 struct DisplayRow {
@@ -647,7 +660,7 @@ mod tests {
                 "an extended-display NPC wears a Character\\ body, got {}",
                 m.model_path
             );
-            let path = format!("Textures\\BakedNpcTextures\\{bake}");
+            let path = baked_atlas_path(bake);
             assert!(
                 chain.read_file(&path).is_ok(),
                 "the baked body atlas ships: {path}"
@@ -660,6 +673,31 @@ mod tests {
         assert!(
             verified >= 5,
             "found + verified several baked character-model NPCs (got {verified})"
+        );
+
+        // The full surface: every bake name resolves by the client rule (`baked_atlas_path`), and
+        // a bare-name row whose atlas ships only once `.blp` is appended is the TurtleWoW case.
+        // Rows that ship neither way name content the reference cannot load either, so only the
+        // rule is asserted; the count is printed.
+        let mut shipped = 0;
+        let mut missing: Vec<&str> = Vec::new();
+        for app in cat.extra.values() {
+            let Some(bake) = app.bake_name.as_deref() else {
+                continue;
+            };
+            if chain.read_file(&baked_atlas_path(bake)).is_ok() {
+                shipped += 1;
+            } else {
+                missing.push(bake);
+            }
+        }
+        eprintln!(
+            "baked atlases ship for {shipped} rows; {} rows name an absent atlas",
+            missing.len()
+        );
+        assert!(
+            shipped > 1000,
+            "the baked NPC atlases ship across the catalog (got {shipped})"
         );
     }
 

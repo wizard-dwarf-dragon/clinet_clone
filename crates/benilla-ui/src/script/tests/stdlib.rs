@@ -57,12 +57,135 @@ fn stdlib_aliases_and_helpers() {
         tremove(t, 1)
         assert(t[1] == 20)
 
-        -- and the six 2.0 names that are NOT here
-        assert(wipe == nil and tostringall == nil)
-        assert(strsplit == nil and strjoin == nil and strconcat == nil and strtrim == nil)
+        -- the four names a MODIFIED 1.12 UI calls are here (see stdlib.rs and the exception
+        -- list): TurtleWoW's `UIParent.lua` needs `wipe` and its `FriendsFrame.lua` needs `trim`,
+        -- or the UI does not load
+        assert(type(wipe) == "function" and type(strsplit) == "function")
+        assert(type(strjoin) == "function" and type(trim) == "function")
+
+        -- and the two 2.0 names that are still NOT here
+        assert(tostringall == nil and strconcat == nil)
     "#,
     )
     .unwrap();
+}
+
+/// `wipe` empties the table IN PLACE (the reference's `UIFrameFade_CreateInfo` reuses the same
+/// `fadeInfo` table across calls) and returns nothing.
+#[test]
+fn wipe_empties_in_place_and_returns_nothing() {
+    let s = script();
+    assert_eq!(
+        s.eval::<i64>(
+            r#"
+            local t = { "a", 2, [ "k" ] = true }
+            local held = t
+            wipe(t)
+            return getn(t) == 0 and t.k == nil and held == t and 1 or 0
+            "#
+        )
+        .unwrap(),
+        1,
+        "wipe must empty the caller's own table, not replace it, and must leave no keys"
+    );
+    // 1.12's VM has no `select` (a 5.1 addition), so the arity is read by packing into locals:
+    // only a no-value return leaves both nil.
+    let returns_nothing: bool = s
+        .eval("local a, b = wipe({1}) return a == nil and b == nil")
+        .unwrap();
+    assert!(returns_nothing, "wipe returns no values");
+}
+
+/// `strsplit` splits on PLAIN text, not Lua patterns: a `.` is a full stop, not "any character".
+#[test]
+fn strsplit_splits_plain_and_keeps_empty_fields() {
+    let s = script();
+    // the version-string shape addons use: strsplit(".", "1.2.3")
+    assert_eq!(
+        s.eval::<String>(r#"local a, b, c = strsplit(".", "1.2.3") return a .. b .. c"#)
+            .unwrap(),
+        "123"
+    );
+    // "." as a PATTERN would match any char and answer six empty fields; plain text does not.
+    // Read through locals: 1.12's VM has no `select`, so arity is "is the second value nil".
+    assert!(
+        s.eval::<bool>(r#"local a, b = strsplit(".", "abc") return a == "abc" and b == nil"#)
+            .unwrap(),
+        "a plain-text delimiter that is absent must yield the whole subject, not a pattern match"
+    );
+    // a trailing delimiter keeps the trailing empty field
+    assert_eq!(
+        s.eval::<i64>(r#"local a, b, c = strsplit(":", "a:b:") return (a == "a" and b == "b" and c == "") and 1 or 0"#)
+            .unwrap(),
+        1
+    );
+    // an empty subject is one empty field
+    assert_eq!(
+        s.eval::<i64>(r#"local a = strsplit(":", "") return (a == "") and 1 or 0"#)
+            .unwrap(),
+        1
+    );
+    // an empty delimiter must not hang the loop (5.0's find answers it as a zero-width match)
+    assert_eq!(
+        s.eval::<i64>(
+            r#"local a, b = strsplit("", "ab") return (a == "ab" and b == nil) and 1 or 0"#
+        )
+        .unwrap(),
+        1
+    );
+}
+
+/// `trim` is TurtleWoW's own name for `strtrim` semantics, and every one of its callers writes it
+/// identically as `gsub(str, "^%s*(.-)%s*$", "%1")` (aux-addon `util.lua`, ShaguDPS `parser.lua`).
+/// Both ends go, interior spacing stays — the guild-roster filter relies on the whole of it.
+#[test]
+fn trim_strips_both_ends_and_keeps_interior_spacing() {
+    let s = script();
+    assert_eq!(
+        s.eval::<String>(r#"return trim("  guild name  ")"#)
+            .unwrap(),
+        "guild name"
+    );
+    // the reported call: a lowercased search-box read, which is usually already tight
+    assert_eq!(
+        s.eval::<String>(r#"return trim(strlower("  Smith  "))"#)
+            .unwrap(),
+        "smith"
+    );
+    // lazy capture: trailing `%s*` runs to the LAST space, so interior spacing survives whole
+    assert_eq!(
+        s.eval::<String>(r#"return trim("   a  b   c   ")"#)
+            .unwrap(),
+        "a  b   c"
+    );
+    // tabs and newlines are `%s` too, and an all-space string trims to ""
+    assert_eq!(
+        s.eval::<String>(r#"return trim("\t\n x \n")"#).unwrap(),
+        "x"
+    );
+    assert_eq!(s.eval::<String>(r#"return trim("     ")"#).unwrap(), "");
+    assert_eq!(s.eval::<String>(r#"return trim("")"#).unwrap(), "");
+}
+/// `strjoin` is the inverse: one delimiter between every argument, no trailing delimiter.
+#[test]
+fn strjoin_places_the_delimiter_between_arguments_only() {
+    let s = script();
+    assert_eq!(
+        s.eval::<String>(r#"return strjoin(":", "a", "b", "c")"#)
+            .unwrap(),
+        "a:b:c"
+    );
+    assert_eq!(
+        s.eval::<String>(r#"return strjoin(":", "solo")"#).unwrap(),
+        "solo"
+    );
+    assert_eq!(s.eval::<String>(r#"return strjoin(":", "")"#).unwrap(), "");
+    // round-trips against strsplit, the pair's real use
+    assert_eq!(
+        s.eval::<String>(r#"return strjoin("|", strsplit("|", "a|b|c"))"#)
+            .unwrap(),
+        "a|b|c"
+    );
 }
 
 // ── Sandbox holes ──

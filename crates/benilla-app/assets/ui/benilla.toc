@@ -121,6 +121,8 @@ Interface\FrameXML\ReputationFrame.xml
 Interface\FrameXML\SkillFrame.xml
 # Brings HonorFrameTemplates.xml, whose row templates `Blizzard_InspectUI` inherits.
 Interface\FrameXML\HonorFrame.xml
+# Ours: the sixth tab page TurtleWoW's `CharacterFrame.lua` lists and 1.12 never shipped.
+CharacterFrameAdapters.xml
 Interface\FrameXML\DressUpFrame.xml
 Interface\FrameXML\SpellBookFrame.xml
 # Ours: the pet page's autocast widgets in the pet action button's proportions.

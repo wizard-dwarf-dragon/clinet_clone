@@ -243,7 +243,11 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // GetInboxHeaderInfo(index): the 13 values `MailFrame.lua:105` reads; nil out of range.
+    // GetInboxHeaderInfo(index): the 13 values `MailFrame.lua:105` reads; out of range, money,
+    // CODAmount and daysLeft are 0 and the rest nil, never a single nil — the reference answers
+    // every path with the full tuple, as its siblings do (`0x4af559`, `0x4af5d0`), and a stale
+    // open letter that reads past the end would otherwise raise `MailFrame.lua:399`'s
+    // `CODAmount > 0` on a nil.
     g.set(
         "GetInboxHeaderInfo",
         lua.create_function(|lua, index: usize| {
@@ -252,7 +256,21 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 row_at(&model, index)
             };
             let Some(r) = row else {
-                return Ok(MultiValue::from_vec(vec![Value::Nil]));
+                return Ok(MultiValue::from_vec(vec![
+                    Value::Nil,         // packageIcon
+                    Value::Nil,         // stationeryIcon
+                    Value::Nil,         // sender
+                    Value::Nil,         // subject
+                    Value::Integer(0),  // money
+                    Value::Integer(0),  // CODAmount
+                    Value::Number(0.0), // daysLeft
+                    Value::Nil,         // hasItem
+                    Value::Nil,         // wasRead
+                    Value::Nil,         // wasReturned
+                    Value::Nil,         // textCreated
+                    Value::Nil,         // canReply
+                    Value::Nil,         // isGM
+                ]));
             };
             let opt_str = |s: &Option<String>| -> mlua::Result<Value> {
                 Ok(match s {
@@ -889,8 +907,19 @@ mod tests {
     fn inbox_header_reads_the_reference_tuple() {
         let mut s = UiScript::new().unwrap();
         assert_eq!(s.eval::<i64>("return GetInboxNumItems()").unwrap(), 0);
+        // Out of range is still the full 13-tuple: the numeric fields are 0, so a stale open
+        // letter reading past the end never feeds `MailFrame.lua:399`'s `CODAmount > 0` a nil.
         assert!(s
-            .eval::<bool>("return GetInboxHeaderInfo(1) == nil")
+            .eval::<bool>(
+                "local a,b,c,d,e,f,g,h,i,j,k,l,m = GetInboxHeaderInfo(1)\n\
+                 return a == nil and b == nil and c == nil and d == nil \
+                    and e == 0 and f == 0 and g == 0 \
+                    and h == nil and i == nil and j == nil and k == nil and l == nil and m == nil",
+            )
+            .unwrap());
+        // The first value is still nil, as the reference's miss leads with nils.
+        assert!(s
+            .eval::<bool>("return GetInboxHeaderInfo(9) == nil")
             .unwrap());
 
         s.set_mail(Some(state()));
