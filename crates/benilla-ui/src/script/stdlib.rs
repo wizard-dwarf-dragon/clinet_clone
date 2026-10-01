@@ -286,8 +286,8 @@ __benilla_game_hour = 0
 __benilla_game_minute = 0
 function GetGameTime() return __benilla_game_hour, __benilla_game_minute end
 
--- ── Beyond 1.12: wipe / strsplit / strjoin / trim ─────────────────────────────────────────────
--- Four names 1.12 does NOT have: absent from `reference/1.12-globals.tsv`, absent from the stock
+-- ── Beyond 1.12: wipe / strsplit / strjoin / trim / explode ───────────────────────────────────
+-- Names 1.12 does NOT have: absent from `reference/1.12-globals.tsv`, absent from the stock
 -- chain (no stock `Interface\FrameXML` file calls any of them — `UIParent.lua`, `ChatFrame.lua`,
 -- `MainMenuBar.lua` and `FriendsFrame.lua` read clean), and absent from every registrar table. They
 -- are here anyway because a MODIFIED 1.12 UI ships them: TurtleWoW's `patch-4.mpq` replaces
@@ -303,14 +303,51 @@ function GetGameTime() return __benilla_game_hour, __benilla_game_minute end
 --
 -- This is a deviation from the reference, kept because 1.12's own UI cannot load without it. The
 -- shapes are 2.0's, not 1.12's, and each is scoped to what the reference-corpus callers use:
--- `wipe` is single-argument (no corpus caller passes a key), and `strsplit` splits on PLAIN text.
+-- `wipe` is single-argument (no corpus caller passes a key) and no-ops on nil — TurtleWoW's
+-- `Blizzard_RaidUI.lua:77` wipes `RAID_SUBGROUP_LISTS` entries that may never be populated, and
+-- `strsplit` splits on PLAIN text.
 do
-    local _find, _sub, _insert, _concat = string.find, string.sub, table.insert, table.concat
+    local _find, _sub, _insert, _concat, _len = string.find, string.sub, table.insert, table.concat, string.len
     local _gsub = string.gsub
 
     function wipe(t)
+        if t == nil then return end
         for k in pairs(t) do t[k] = nil end
     end
+
+    -- `explode(subject, sep [, out])`: 2.0-era split into a TABLE, unlike `strsplit`'s vararg
+    -- shape, appending into `out` when given. TurtleWoW's `HonorFrame.lua:46` parses its
+    -- `TW_HONOR` addon message with `explode(arg2, ADDON_MSG_FIELD_DELIMITER)` and its
+    -- `WorldStateFrame.lua:233-245` reuses the same `out` tables across calls. A nil subject or
+    -- separator comes back whole, so a missing delimiter global cannot take the UI down.
+    function explode(str, sep, out)
+        out = out or {}
+        if str == nil then return out end
+        if sep == nil or sep == "" then
+            _insert(out, str)
+            return out
+        end
+        local pos = 1
+        local sep_len = _len(sep)
+        while 1 do
+            local e = _find(str, sep, pos, true)
+            if e == nil then
+                _insert(out, _sub(str, pos))
+                break
+            end
+            _insert(out, _sub(str, pos, e - 1))
+            pos = e + sep_len
+        end
+        return out
+    end
+
+    -- TurtleWoW's addon-message field delimiters (`TW_HONOR`, `TW_BG`), named where its
+    -- `HonorFrame.lua:46` and `WorldStateFrame.lua:331-335` split addon payloads. The values are
+    -- the same `;`/`:`/`|` its `WorldStateFrame.lua:233-245` writes literally for the fields,
+    -- arrays and subfields of the same protocol.
+    ADDON_MSG_FIELD_DELIMITER = ";"
+    ADDON_MSG_ARRAY_DELIMITER = ":"
+    ADDON_MSG_SUBFIELD_DELIMITER = "|"
 
     function strsplit(delimiter, subject)
         -- 5.0's `find` answers an empty plain pattern as `(from, from - 1)`, a zero-width match that

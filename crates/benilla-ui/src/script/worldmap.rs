@@ -348,11 +348,22 @@ fn revealed_overlays(state: &WorldMapState) -> Vec<&WorldMapOverlayView> {
 impl super::UiScript {
     /// Pushes the catalog at startup, queueing `WORLD_MAP_UPDATE` so an open map repaints.
     pub fn set_world_map_catalog(&mut self, continents: Vec<WorldMapContinentView>) {
-        let mut model = self.model_mut();
-        model.worldmap.continents = continents;
-        model
-            .pending_events
-            .push(("WORLD_MAP_UPDATE".to_string(), Vec::new()));
+        let n = continents.len();
+        {
+            let mut model = self.model_mut();
+            model.worldmap.continents = continents;
+            model
+                .pending_events
+                .push(("WORLD_MAP_UPDATE".to_string(), Vec::new()));
+        }
+        // TurtleWoW's WorldMapFrame reads `CONTINENTS_LENGTH` as the continent dropdown's length
+        // (line 457), so it must be set before the WORLD_MAP_UPDATE above runs the dropdown's
+        // OnEvent — a global its patch-4 WorldMapFrame.lua expects that the stock client never
+        // shipped.
+        self.lua
+            .globals()
+            .set("CONTINENTS_LENGTH", n as i64)
+            .expect("CONTINENTS_LENGTH is a number");
     }
 
     /// Pushes the orphan list beside the catalog, both filled in one walk (`0x4a5d00`).

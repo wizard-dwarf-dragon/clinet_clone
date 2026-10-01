@@ -43,6 +43,12 @@ fn allowed_beyond_1_12() -> HashSet<&'static str> {
         "strsplit",
         "strjoin",
         "trim",
+        // TurtleWoW's addon-message split and delimiters: its `HonorFrame.lua:46` and
+        // `WorldStateFrame.lua:233-335` parse the `TW_HONOR`/`TW_BG` addon payloads with them.
+        "explode",
+        "ADDON_MSG_FIELD_DELIMITER",
+        "ADDON_MSG_ARRAY_DELIMITER",
+        "ADDON_MSG_SUBFIELD_DELIMITER",
         // ── WoW API past 1.12 ──
         // Only `SubmitChatInput` is called from our UI files (`ScriptLogFrame.xml`'s slash
         // commands); each of the rest awaits its 1.12 equivalent, removal or a reason.

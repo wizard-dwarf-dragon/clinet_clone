@@ -131,6 +131,16 @@ const SAMPLER_MARKER: char = '@';
 /// the extension (`…/leaves01@cc.blp`), which must stay `.blp` to pick the loader.
 pub fn texture_url(internal: &str, wrap: (bool, bool)) -> String {
     let path = internal.replace('\\', "/").to_ascii_lowercase();
+    // The reference's texture create appends `.blp` to a filename that lacks an extension
+    // (`CImageManager::CreateTexture`), and TurtleWoW's M2s ship some texture names bare
+    // (`redtreecanopy_leaves01`, whose `.blp` the chain holds); without the extension the archive
+    // lookup misses and Bevy cannot pick the BLP loader.
+    let file = path.rsplit('/').next().unwrap_or(&path);
+    let path = if file.contains('.') {
+        path
+    } else {
+        format!("{path}.blp")
+    };
     if wrap == (true, true) {
         return format!("mpq://{path}");
     }
@@ -257,6 +267,24 @@ mod tests {
         assert_eq!(strip_sampler_marker("world/foo.blp"), None);
         assert_eq!(strip_sampler_marker("world/foo@bar.blp"), None);
         assert_eq!(sampler_mode_of("world/foo@bar.blp"), (true, true));
+
+        // A TurtleWoW M2 names some textures bare; the reference appends `.blp`, and the marker
+        // must still land before the appended extension so the loader picks it.
+        let bare = texture_url(
+            "World\\Azeroth\\Redridge\\PassiveDoodads\\Trees\\RedTreeCanopy_Leaves01",
+            (true, true),
+        );
+        assert_eq!(
+            bare,
+            "mpq://world/azeroth/redridge/passivedoodads/trees/redtreecanopy_leaves01.blp"
+        );
+        assert_eq!(
+            texture_url(
+                "World\\Azeroth\\Redridge\\PassiveDoodads\\Trees\\RedTreeCanopy_Base02",
+                (false, false),
+            ),
+            "mpq://world/azeroth/redridge/passivedoodads/trees/redtreecanopy_base02@cc.blp"
+        );
     }
 
     #[test]

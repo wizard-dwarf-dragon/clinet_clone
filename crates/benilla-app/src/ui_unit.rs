@@ -476,6 +476,13 @@ fn fire_unit_combat(
 
 /// The race id to `UnitRace`'s display name and `raceFile` token (`"Scourge"`, `"NightElf"`); the
 /// display name is also what `$R`/`$r` expand to.
+///
+/// Deviation: races 9 (Goblin) and 10 (High Elf) are TurtleWoW's additions, absent from stock
+/// 1.12's eight; they resolve because the reference reads `ChrRaces.dbc` at call time and
+/// TurtleWoW's patched copy carries the rows, so a 1.12 client on that chain answers them too.
+/// Without the rows `UnitRace("player")` answers nil and TurtleWoW's `PaperDollFrame_SetLevel`
+/// raises in its three-spec `PLAYER_LEVEL` format. (The same justification as the `wipe`/`trim`/
+/// `strsplit` additions in the UI stdlib.)
 pub(crate) fn race_names(race: u8) -> Option<(&'static str, &'static str)> {
     Some(match race {
         1 => ("Human", "Human"),
@@ -486,6 +493,8 @@ pub(crate) fn race_names(race: u8) -> Option<(&'static str, &'static str)> {
         6 => ("Tauren", "Tauren"),
         7 => ("Gnome", "Gnome"),
         8 => ("Troll", "Troll"),
+        9 => ("Goblin", "Goblin"),
+        10 => ("High Elf", "High Elf"),
         _ => return None,
     })
 }
@@ -1613,6 +1622,25 @@ fn combo_edge(last: Option<(u8, u64)>, now: (u8, u64)) -> Option<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// TurtleWoW's added races resolve like the shipped eight: `UnitRace("player")` would return
+    /// nil without them, and its `PaperDollFrame_SetLevel` (`PLAYER_LEVEL = "Level %d %s %s"`)
+    /// raises on a nil race in `string.format`.
+    #[test]
+    fn turtlewow_races_nine_and_ten_resolve() {
+        assert_eq!(
+            race_names(9),
+            Some(("Goblin", "Goblin")),
+            "race 9 is TurtleWoW's Goblin"
+        );
+        assert_eq!(
+            race_names(10),
+            Some(("High Elf", "High Elf")),
+            "race 10 is TurtleWoW's High Elf"
+        );
+        assert_eq!(race_names(0), None, "race 0 has no ChrRaces row");
+        assert_eq!(race_names(11), None, "race 11 has no ChrRaces row");
+    }
 
     /// The team digit comes off the race byte, whatever template sits beside it (a GM's 35).
     #[test]
