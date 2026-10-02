@@ -16,6 +16,9 @@ if [ -z "$root" ] || [ ! -f "$root/scripts/smoke.sh" ]; then
     root="$(cd "$(dirname "$0")/.." && pwd)"
 fi
 cd "$root" || exit 1
+
+# sccache, when installed, caches the client build below; opt out with BENILLA_NO_SCCACHE=1.
+. "$root/scripts/sccache.sh"
 echo "smoke: $root"
 
 # Resolve the account first, then unset every inherited WOW_* the case below does not keep, so

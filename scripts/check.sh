@@ -15,6 +15,9 @@ root="$(git rev-parse --show-toplevel 2>/dev/null || true)"
 [ -n "$root" ] && [ -f "$root/scripts/check.sh" ] || root="$here"
 cd "$root" || exit 1
 
+# sccache, when installed, caches the builds below; opt out with BENILLA_NO_SCCACHE=1.
+. "$root/scripts/sccache.sh"
+
 if [ "${CHECK_FULL:-}" = "1" ]; then
     exec "$root/scripts/gates.sh"
 fi

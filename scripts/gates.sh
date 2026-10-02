@@ -18,6 +18,9 @@ here="$(cd "$(dirname "$0")/.." && pwd)"
 root="$(git rev-parse --show-toplevel 2>/dev/null || true)"
 [ -n "$root" ] && [ -f "$root/scripts/gates.sh" ] || root="$here"
 cd "$root" || exit 1
+
+# sccache, when installed, caches the builds below; opt out with BENILLA_NO_SCCACHE=1.
+. "$root/scripts/sccache.sh"
 echo "gating: $root"
 
 # ── Green-stamp memoization ──────────────────────────────────────────────────────────────────────
