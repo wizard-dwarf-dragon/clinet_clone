@@ -116,7 +116,10 @@ fn repro() {
     let mut s = UiScript::new().unwrap();
     load_ui(&s);
     s.set_mail(Some(MailState {
-        inbox: vec![row(None, "Welcome", 0, 0), row(Some("Jaina"), "second", 0, 0)],
+        inbox: vec![
+            row(None, "Welcome", 0, 0),
+            row(Some("Jaina"), "second", 0, 0),
+        ],
     }));
     s.fire_event("MAIL_SHOW", vec![]);
     s.fire_event("MAIL_INBOX_UPDATE", vec![]);
