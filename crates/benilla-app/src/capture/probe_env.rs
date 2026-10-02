@@ -188,6 +188,11 @@ pub(crate) const PROBE_VARS: &[ProbeVar] = &[
         wall_clock: true,
     },
     ProbeVar {
+        name: "WOW_PROBE_BG_LEAVE",
+        purpose: "1 — with WOW_PROBE_BG, wait inside for the match to end, leave it through the stock LeaveBattlefield() and census for 90 s across the worldport",
+        wall_clock: true,
+    },
+    ProbeVar {
         name: "WOW_PROBE_BGQUEUE",
         purpose: "1 — level past the bracket floor, greet Stormwind's Warsong Gulch battlemaster and queue through his list",
         wall_clock: true,
