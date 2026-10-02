@@ -137,12 +137,22 @@ pub(super) fn release_post_snap_hold(
     // the deadline is pushed while the resident world is still the map we left and while the
     // stream advances, so only a stream with no progress for the whole budget times out.
     let now = time.elapsed_secs();
+    let was_settling = player.settling;
     if p.presentable() && !player.world_stale && focus_matches {
         player.end_settle(true, now);
     } else if player.world_stale || progressed {
         player.settle_deadline = now + SETTLE_TIMEOUT;
     } else if now >= player.settle_deadline {
         player.end_settle(false, now);
+    }
+    // Once per settle, and only on the frame it ends: what still holds WASD, or `none`. Without
+    // this a character that comes out of a worldport unable to walk is a story, because nothing
+    // else in the log says whether the hold is the settle, a lost mover, or a pending reseat.
+    if was_settling && !player.settling {
+        info!(
+            "worldport: settle released — WASD held by: {}",
+            player.movement_suppressors()
+        );
     }
     // The worldport ack, the reference's post-load `0xDC`, goes at either end of the hold: the
     // server keeps an unacked transfer out of world until logout.
