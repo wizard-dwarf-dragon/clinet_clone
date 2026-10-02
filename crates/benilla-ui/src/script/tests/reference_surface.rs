@@ -49,6 +49,9 @@ fn allowed_beyond_1_12() -> HashSet<&'static str> {
         "ADDON_MSG_FIELD_DELIMITER",
         "ADDON_MSG_ARRAY_DELIMITER",
         "ADDON_MSG_SUBFIELD_DELIMITER",
+        // TurtleWoW's native arena-score request: a no-op here (its reply is parsed by TurtleWoW's
+        // client, and benilla has no arena scoreboard), so its WorldStateFrame.lua:217 cannot raise.
+        "RequestArenaScoreInfo",
         // ── WoW API past 1.12 ──
         // Only `SubmitChatInput` is called from our UI files (`ScriptLogFrame.xml`'s slash
         // commands); each of the rest awaits its 1.12 equivalent, removal or a reason.

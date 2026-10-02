@@ -280,10 +280,12 @@ pub(super) fn attach_entity_visuals(
     ) = skin_build;
     let now = time.elapsed_secs();
     for (entity, net, equipment, reattached, mount_child, mount_body, anchored) in &pending {
-        // A player attaches once its equipment settles, so it never flashes naked.
-        if net.kind == EntityKind::Player && !equipment.is_some_and(|e| e.settled) {
-            continue;
-        }
+        // A player attaches as soon as its display model is ready. 1.12.1 withholds a unit only
+        // until its first composite (`0x477860`) is done, never until every `PLAYER_VISIBLE_ITEM`
+        // template is answered: the compositor paints the armour it knows and re-dresses when a
+        // template lands (`redress_player_looks`). Gating on `Equipment::settled` here withheld a
+        // body for good on a chain that never answers one visible-item query — in a battleground
+        // crowd that is every other player.
         // A corpse waits for `resolve_corpse_equipment`: it is never re-dressed, so a body
         // composited early would stay naked.
         if net.kind == EntityKind::Corpse && equipment.is_none() {

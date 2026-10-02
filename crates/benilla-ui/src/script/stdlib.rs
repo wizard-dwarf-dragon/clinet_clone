@@ -303,16 +303,20 @@ function GetGameTime() return __benilla_game_hour, __benilla_game_minute end
 --
 -- This is a deviation from the reference, kept because 1.12's own UI cannot load without it. The
 -- shapes are 2.0's, not 1.12's, and each is scoped to what the reference-corpus callers use:
--- `wipe` is single-argument (no corpus caller passes a key) and no-ops on nil — TurtleWoW's
--- `Blizzard_RaidUI.lua:77` wipes `RAID_SUBGROUP_LISTS` entries that may never be populated, and
--- `strsplit` splits on PLAIN text.
+-- `wipe` is single-argument (no corpus caller passes a key) and hands back a table for nil —
+-- TurtleWoW's `Blizzard_RaidUI.lua:77` clears `RAID_SUBGROUP_LISTS` entries with `= wipe(t[i])`
+-- and then `tinsert`s into them, and `strsplit` splits on PLAIN text.
 do
     local _find, _sub, _insert, _concat, _len = string.find, string.sub, table.insert, table.concat, string.len
     local _gsub = string.gsub
 
     function wipe(t)
-        if t == nil then return end
+        -- `t = t or {}` and a returned table: TurtleWoW's `Blizzard_RaidUI.lua:77,116` clears its
+        -- `RAID_SUBGROUP_LISTS` with `t[i] = wipe(t[i])` and then `tinsert`s into it, so `wipe` of
+        -- a never-populated entry must hand back a table to insert into.
+        t = t or {}
         for k in pairs(t) do t[k] = nil end
+        return t
     end
 
     -- `explode(subject, sep [, out])`: 2.0-era split into a TABLE, unlike `strsplit`'s vararg
@@ -392,6 +396,14 @@ end
 -- callers are multi-client addons whose vanilla paths raise on a real 1.12 client too, or that
 -- define the name themselves under their own namespace. An addon reaching for one of these is
 -- reaching for a later client's API, and it should find what it would find there: nothing.
+
+-- ── TurtleWoW's arena-score request ────────────────────────────────────────────────────────────
+-- TurtleWoW's `WorldStateFrame.lua:217` calls `RequestArenaScoreInfo()` on the battleground score
+-- events. The function is native to its client — the reply fills `this.arenaData`, which its Lua
+-- only reads — and benilla has no arena scoreboard (1.12 has no arenas, and the reply is parsed
+-- by TurtleWoW's native code, never this Lua). So the request is a no-op that keeps the frame
+-- from raising; `RequestCustomScoreInfo`, the battleground twin, is defined by the file itself.
+RequestArenaScoreInfo = function() end
 
 -- ── Blizzard's positional string.format (%N$) ──────────────────────────────────────────────────
 do
