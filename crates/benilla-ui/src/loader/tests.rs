@@ -2445,6 +2445,42 @@ mod chunk_name_tests {
             "the reference's own no-argument contract must reach the same frame"
         );
     }
+
+    /// An unnamed child that inherits a *named* virtual template stays unnamed: the reference
+    /// reads `name` from the instance alone (`PreLoadXML 0x769770`), so the child's regions expand
+    /// `$parent` against the real parent frame. ItemRack ships this shape — an unnamed
+    /// `<Frame inherits="ItemRackQueueTemplate"/>` under `ItemRackInv0` names its texture
+    /// `ItemRackInv0Queue`, the global `Rack.OnEvent` looks up (ItemRack.lua:4015).
+    #[test]
+    fn an_unnamed_instance_does_not_take_its_template_name() {
+        let s = UiScript::new().unwrap();
+        let doc = parse(
+            r#"<Ui>
+                <Frame name="ItemRackQueueTemplate" virtual="true">
+                    <Layers><Layer level="OVERLAY">
+                        <Texture name="$parentQueue"/>
+                    </Layer></Layers>
+                </Frame>
+                <CheckButton name="ItemRackInvTemplate" virtual="true">
+                    <Frames>
+                        <Frame inherits="ItemRackQueueTemplate"/>
+                    </Frames>
+                </CheckButton>
+                <CheckButton name="ItemRackInv0" inherits="ItemRackInvTemplate"/>
+            </Ui>"#,
+        );
+        let report = load(&s, &doc, &no_files);
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        assert!(
+            s.eval::<bool>("return ItemRackInv0Queue ~= nil").unwrap(),
+            "the unnamed child's texture must be named from the real parent, not the template: {:?}",
+            report.warnings
+        );
+        assert!(
+            s.eval::<bool>("return ItemRackQueueTemplate == nil").unwrap(),
+            "a virtual template must not leak a global named after it"
+        );
+    }
 }
 
 #[test]
