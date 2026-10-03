@@ -311,11 +311,20 @@ do
     local _gsub = string.gsub
 
     function wipe(t)
-        -- `t = t or {}` and a returned table: TurtleWoW's `Blizzard_RaidUI.lua:77,116` clears its
-        -- `RAID_SUBGROUP_LISTS` with `t[i] = wipe(t[i])` and then `tinsert`s into it, so `wipe` of
-        -- a never-populated entry must hand back a table to insert into.
-        t = t or {}
-        for k in pairs(t) do t[k] = nil end
+        -- `Globals.lua:126`'s body: the `tremove` walk down from `getn` resets 5.0's remembered
+        -- table size, which a bare `pairs` clear leaves stale — a list refilled after `wipe` would
+        -- then count the old length and read holes (LFT's group list). A nil (or non-table) hands
+        -- back a table, as TurtleWoW's `Blizzard_RaidUI.lua:77,116` clears `RAID_SUBGROUP_LISTS`
+        -- with `t[i] = wipe(t[i])` and then `tinsert`s into it.
+        if type(t) ~= "table" then
+            return {}
+        end
+        for i = getn(t), 1, -1 do
+            tremove(t, i)
+        end
+        for k in pairs(t) do
+            rawset(t, k, nil)
+        end
         return t
     end
 
