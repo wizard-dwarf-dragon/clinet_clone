@@ -530,27 +530,42 @@ fn add_overlay(
     }))
 }
 
-// ── The icon-cell tables (CharacterCreate.lua's *_ICON_TCOORDS, verbatim) ────────────────────────
+// ── The icon-cell tables (CharacterCreate.lua's *_ICON_TCOORDS; the race table is column-indexed
+// so the same table reads a stock or a widened sheet) ────────────────────────────────────────────
 
 /// A race's cell in `UI-CharacterCreate-Races` (col, row; female is row + 2), `RACE_ICON_TCOORDS`.
+/// Stock 1.12 uses columns 0-3; TurtleWoW's Blood Elf and Goblin share column 4 of its widened
+/// sheet, so this is the column index and [`race_tc`] scales it to the loaded texture.
 fn race_cell(race: u8) -> Option<(f32, f32)> {
     Some(match race {
-        1 => (0.0, 0.0), // Human
-        3 => (1.0, 0.0), // Dwarf
-        7 => (2.0, 0.0), // Gnome
-        4 => (3.0, 0.0), // Night Elf
-        6 => (0.0, 1.0), // Tauren
-        5 => (1.0, 1.0), // Scourge
-        8 => (2.0, 1.0), // Troll
-        2 => (3.0, 1.0), // Orc
+        1 => (0.0, 0.0),  // Human
+        3 => (1.0, 0.0),  // Dwarf
+        7 => (2.0, 0.0),  // Gnome
+        4 => (3.0, 0.0),  // Night Elf
+        6 => (0.0, 1.0),  // Tauren
+        5 => (1.0, 1.0),  // Scourge
+        8 => (2.0, 1.0),  // Troll
+        2 => (3.0, 1.0),  // Orc
+        9 => (4.0, 0.0),  // Goblin (TurtleWoW)
+        10 => (4.0, 1.0), // Blood Elf (TurtleWoW)
         _ => return None,
     })
 }
 
-pub(crate) fn race_tc(race: u8, sex: u8) -> Option<[f32; 4]> {
+/// A race cell's normalized rect on a sheet of `size` pixels. Its four icon rows make the cell
+/// square, `size.y / 4`, so the column step is `cell / size.x`: stock 1.12's four-column sheet
+/// reads 0.25, TurtleWoW's widened eight-column sheet 0.125, and both land the new races in column
+/// 4.
+pub(crate) fn race_tc(race: u8, sex: u8, size: Vec2) -> Option<[f32; 4]> {
     let (c, r) = race_cell(race)?;
     let r = r + if sex == 1 { 2.0 } else { 0.0 };
-    Some([c * 0.25, (c + 1.0) * 0.25, r * 0.25, (r + 1.0) * 0.25])
+    let cell = size.y / 4.0;
+    Some([
+        c * cell / size.x,
+        (c + 1.0) * cell / size.x,
+        r * cell / size.y,
+        (r + 1.0) * cell / size.y,
+    ])
 }
 
 /// A class icon's texcoords in `UI-CharacterCreate-Classes`, `CLASS_ICON_TCOORDS` verbatim.

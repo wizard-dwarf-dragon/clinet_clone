@@ -477,12 +477,13 @@ fn fire_unit_combat(
 /// The race id to `UnitRace`'s display name and `raceFile` token (`"Scourge"`, `"NightElf"`); the
 /// display name is also what `$R`/`$r` expand to.
 ///
-/// Deviation: races 9 (Goblin) and 10 (High Elf) are TurtleWoW's additions, absent from stock
+/// Deviation: races 9 (Goblin) and 10 (Blood Elf) are TurtleWoW's additions, absent from stock
 /// 1.12's eight; they resolve because the reference reads `ChrRaces.dbc` at call time and
 /// TurtleWoW's patched copy carries the rows, so a 1.12 client on that chain answers them too.
 /// Without the rows `UnitRace("player")` answers nil and TurtleWoW's `PaperDollFrame_SetLevel`
 /// raises in its three-spec `PLAYER_LEVEL` format. (The same justification as the `wipe`/`trim`/
-/// `strsplit` additions in the UI stdlib.)
+/// `strsplit` additions in the UI stdlib.) The fileString is `ChrRaces`' own token, which the
+/// race-icon and background paths key on (`UI_BloodElf`, not the display name's space).
 pub(crate) fn race_names(race: u8) -> Option<(&'static str, &'static str)> {
     Some(match race {
         1 => ("Human", "Human"),
@@ -494,7 +495,7 @@ pub(crate) fn race_names(race: u8) -> Option<(&'static str, &'static str)> {
         7 => ("Gnome", "Gnome"),
         8 => ("Troll", "Troll"),
         9 => ("Goblin", "Goblin"),
-        10 => ("High Elf", "High Elf"),
+        10 => ("Blood Elf", "BloodElf"),
         _ => return None,
     })
 }
@@ -519,9 +520,9 @@ pub(crate) fn class_names(class: u8) -> Option<(&'static str, &'static str)> {
 /// where addons concatenate `UnitFactionGroup("player")` at file scope; [`faction_group`] reads
 /// the live template.
 ///
-/// Deviation: races 9 (Goblin) and 10 (High Elf) are TurtleWoW's additions, absent from stock
+/// Deviation: races 9 (Goblin) and 10 (Blood Elf) are TurtleWoW's additions, absent from stock
 /// 1.12's eight; their sides come from TurtleWoW's `FactionTemplate.dbc` group masks (Goblin's
-/// template 1609 is mask 5, Horde; High Elf's 1610 is mask 3, Alliance). Without a side here the
+/// template 1609 is mask 5, Horde; Blood Elf's 1610 is mask 3, Alliance). Without a side here the
 /// roster seat's `UnitFactionGroup("player")` is nil, and a 2.0-era addon that concatenates it at
 /// load (aux-addon's `history.lua` `format('%s|%s', realm, UnitFactionGroup'player')`) raises and
 /// loses its whole load phase.
@@ -529,13 +530,11 @@ pub(crate) fn race_faction_group(race: u8) -> Option<&'static str> {
     if !(1..=10).contains(&race) {
         return None;
     }
-    Some(
-        if crate::char_create::ALLIANCE.contains(&race) || race == 10 {
-            "Alliance"
-        } else {
-            "Horde"
-        },
-    )
+    Some(if crate::char_create::ALLIANCE.contains(&race) {
+        "Alliance"
+    } else {
+        "Horde"
+    })
 }
 
 /// A unit's PvP team digit, `0x5efe00`'s `0` Horde, `1` Alliance, `-1` no side, from the race and
@@ -1644,18 +1643,18 @@ mod tests {
         );
         assert_eq!(
             race_names(10),
-            Some(("High Elf", "High Elf")),
-            "race 10 is TurtleWoW's High Elf"
+            Some(("Blood Elf", "BloodElf")),
+            "race 10 is TurtleWoW's Blood Elf; the fileString is `UI_BloodElf`'s token"
         );
         assert_eq!(race_names(0), None, "race 0 has no ChrRaces row");
         assert_eq!(race_names(11), None, "race 11 has no ChrRaces row");
         // Sides for the roster seat's `UnitFactionGroup("player")`, per TurtleWoW's
-        // `FactionTemplate` group masks (Goblin 5, High Elf 3).
+        // `FactionTemplate` group masks (Goblin 5, Blood Elf 3).
         assert_eq!(race_faction_group(9), Some("Horde"), "race 9 is Goblin");
         assert_eq!(
             race_faction_group(10),
             Some("Alliance"),
-            "race 10 is High Elf"
+            "race 10 is Blood Elf"
         );
         assert_eq!(race_faction_group(0), None, "race 0 has no side");
         assert_eq!(race_faction_group(11), None, "race 11 has no side");

@@ -13,7 +13,7 @@ use crate::portrait::{GlueLook, GluePreview, PortraitImages, PortraitSource, GLU
 use benilla_assets::WorldAssets;
 
 use super::parts::{CharCreateUi, DialRow, DynIcon, DynText, DynTint, StatusLine};
-use super::{CreateAction, CreateSelection, ALLIANCE, HORDE, INITIAL_FACING};
+use super::{CreateAction, CreateSelection, INITIAL_FACING};
 use crate::glue::art::{
     tc_rect, GlueArt, ALLIANCE_BORDER, ALLIANCE_FILL, BACKDROP, BTN_BG, DIM, GOLD, INFO_TEXT,
 };
@@ -53,6 +53,7 @@ pub(super) fn enter_create(
         &portraits,
         &art,
         strings.as_deref(),
+        catalog.as_deref(),
         &window,
     );
 }
@@ -66,6 +67,7 @@ pub(super) fn rescale_screen(
     portraits: Res<PortraitImages>,
     art: Res<GlueArt>,
     strings: Option<Res<GlueStrings>>,
+    catalog: Option<Res<CharCreate>>,
     window: Query<&Window, With<PrimaryWindow>>,
 ) {
     let s = crate::glue::screen_scale(window.single().ok());
@@ -78,6 +80,7 @@ pub(super) fn rescale_screen(
                 &portraits,
                 &art,
                 strings.as_deref(),
+                catalog.as_deref(),
                 &window,
             );
         }
@@ -90,6 +93,7 @@ fn spawn_screen(
     portraits: &PortraitImages,
     art: &GlueArt,
     strings: Option<&GlueStrings>,
+    catalog: Option<&CharCreate>,
     window: &Query<&Window, With<PrimaryWindow>>,
 ) {
     let font = wow_font(assets);
@@ -138,10 +142,15 @@ fn spawn_screen(
         })
         .id();
 
+    let (alliance, horde) = super::race_columns(catalog);
+    // A fifth race row (TurtleWoW) pushes the gender, class, dial and Randomize clusters down by
+    // one 48² + 5 button pitch; the stock four rows leave every authored offset as-is.
+    let shift = (alliance.len().max(horde.len()).max(4) - 4) as f32 * 53.0;
+
     // The chrome hangs off the canvas, the boxed scene's rect, never the window.
     let mut canvas = commands.spawn((crate::glue::glue_canvas(), ChildOf(root)));
     canvas.with_children(|ui| {
-        left_tower(ui, art, &font, s, strings);
+        left_tower(ui, art, &font, s, strings, &alliance, &horde, shift);
 
         // `CharacterCreateWoWLogo` (256×128 at (3,-7)), after the tower, as the reference's
         // frame order draws it over the border art.
@@ -190,20 +199,29 @@ fn spawn_screen(
     });
 }
 
-/// The configuration tower, `CharacterCreateConfigurationFrame` (206×600 at TOPLEFT (28,-74)),
-/// every child at its authored offset.
+/// The configuration tower, `CharacterCreateConfigurationFrame` (206×600 at TOPLEFT (28,-74) in
+/// stock, (28,-55) on TurtleWoW), every child at its authored offset. `alliance`/`horde` are the
+/// catalog's creatable races per column, and `shift` the fifth-row push the lower clusters take.
+#[allow(clippy::too_many_arguments)]
 fn left_tower(
     ui: &mut ChildSpawnerCommands,
     art: &GlueArt,
     font: &Handle<Font>,
     s: f32,
     strings: &GlueStrings,
+    alliance: &[u8],
+    horde: &[u8],
+    shift: f32,
 ) {
     let px = |v: f32| Val::Px(v * s);
+    // TurtleWoW's `CharacterCreateConfigurationFrame` sits 19 px higher than stock's (TOPLEFT
+    // y -55 against -74) to make room for its fifth race row; the stock four keep the authored 74.
+    let rows = alliance.len().max(horde.len());
+    let tower_top = if rows > 4 { 55.0 } else { 74.0 };
     ui.spawn((Node {
         position_type: PositionType::Absolute,
         left: px(28.0),
-        top: px(74.0),
+        top: px(tower_top),
         width: px(206.0),
         height: px(600.0),
         ..default()
@@ -261,7 +279,7 @@ fn left_tower(
             }
 
             // Two columns of 48² buttons at (33,68) and (127,68), row pitch 48+5.
-            for (faction, left) in [(ALLIANCE, 33.0), (HORDE, 127.0)] {
+            for (faction, left) in [(alliance, 33.0), (horde, 127.0)] {
                 tower
                     .spawn((Node {
                         position_type: PositionType::Absolute,
@@ -272,7 +290,7 @@ fn left_tower(
                         ..default()
                     },))
                     .with_children(|col| {
-                        for race in faction {
+                        for &race in faction {
                             icon_button(
                                 col,
                                 font,
@@ -288,12 +306,13 @@ fn left_tower(
                     });
             }
 
-            // The gender pair at race button 4's BOTTOMLEFT + (20,-28).
+            // The gender pair at the last race button's BOTTOMLEFT + (20,-28); `shift` is the
+            // fifth TurtleWoW row.
             tower
                 .spawn((Node {
                     position_type: PositionType::Absolute,
                     left: px(53.0),
-                    top: px(303.0),
+                    top: px(303.0 + shift),
                     flex_direction: FlexDirection::Row,
                     column_gap: px(5.0),
                     ..default()
@@ -327,7 +346,7 @@ fn left_tower(
                 .spawn((Node {
                     position_type: PositionType::Absolute,
                     left: px(27.0),
-                    top: px(369.0),
+                    top: px(369.0 + shift),
                     width: px(3.0 * 48.0 + 2.0 * 4.0),
                     flex_direction: FlexDirection::Row,
                     flex_wrap: FlexWrap::Wrap,
@@ -355,7 +374,7 @@ fn left_tower(
                 .spawn((Node {
                     position_type: PositionType::Absolute,
                     left: px(4.0),
-                    top: px(480.0),
+                    top: px(480.0 + shift),
                     width: px(198.0),
                     flex_direction: FlexDirection::Column,
                     ..default()
@@ -373,7 +392,7 @@ fn left_tower(
                 .spawn((Node {
                     position_type: PositionType::Absolute,
                     left: px(30.0),
-                    top: px(645.0),
+                    top: px(645.0 + shift),
                     ..default()
                 },))
                 .with_children(|r| {

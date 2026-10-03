@@ -28,8 +28,11 @@ const SECTION_HAIR: u8 = 3;
 /// A CharSections availability key: `(race, sex, sectionType, variation, color)`.
 type SectionKey = (u8, u8, u8, u8, u8);
 
-/// The playable races, ChrRaces ids 1–8; Goblin (9) and above are not creatable.
-const PLAYABLE_RACES: [u8; 8] = [1, 2, 3, 4, 5, 6, 7, 8];
+/// The eight stock 1.12 races, the fixture the catalog test walks. The creatable set is read from
+/// `CharBaseInfo` at load, so a patched chain that adds races (TurtleWoW's Goblin 9 and BloodElf 10)
+/// is discovered, not hard-coded.
+#[cfg(test)]
+const STOCK_RACES: [u8; 8] = [1, 2, 3, 4, 5, 6, 7, 8];
 
 /// The shipped ChrRaces fileStrings (col 15), guarding [`load_races`]' string columns.
 const KNOWN_FILES: [(u8, &str); 8] = [
@@ -89,6 +92,9 @@ pub struct CharCreateCatalog {
     ranges: HashMap<(u8, u8), DialRanges>,
     /// (race, class, sex) → the worn starting-outfit items.
     start_outfits: HashMap<(u8, u8, u8), Vec<StartOutfitItem>>,
+    /// The creatable races, ascending: every `CharBaseInfo` race with a body display and
+    /// customization tokens. Stock 1.12 is 1–8; TurtleWoW adds 9 (Goblin) and 10 (BloodElf).
+    playable: Vec<u8>,
 }
 
 impl CharCreateCatalog {
@@ -147,6 +153,13 @@ impl CharCreateCatalog {
             .map_or(&[], Vec::as_slice)
     }
 
+    /// The creatable races, ascending, as `GetAvailableRaces` enumerates them. Stock 1.12 is the
+    /// shipped eight; a patched chain adds its own rows, so the create screen's race buttons come
+    /// from here rather than a fixed list.
+    pub fn playable_races(&self) -> &[u8] {
+        &self.playable
+    }
+
     /// Load the catalog from the patch chain. The misparse guards compare the raw combos, so they
     /// run before `UNUSED_COMBOS` are stripped.
     pub fn load(chain: &mut Chain) -> Result<Self> {
@@ -157,8 +170,16 @@ impl CharCreateCatalog {
         let hair_geo = load_hair_geosets(chain)?;
         let facial = load_facial_hair_styles(chain)?;
 
+        // The creatable set is the `CharBaseInfo` races that carry a body and customization
+        // tokens: the shipped eight, plus any the chain's own patch adds (TurtleWoW's 9/10). A
+        // race the file lists with no body is not offered, as the client's own list skips it.
+        let mut playable: Vec<u8> = combos.iter().map(|&(r, _)| r).collect();
+        playable.sort_unstable();
+        playable.dedup();
+        playable.retain(|r| displays.contains_key(r) && custom_tokens.contains_key(r));
+
         let mut ranges = HashMap::new();
-        for race in PLAYABLE_RACES {
+        for &race in &playable {
             for sex in [0u8, 1] {
                 ranges.insert(
                     (race, sex),
@@ -174,6 +195,7 @@ impl CharCreateCatalog {
             combos,
             ranges,
             start_outfits,
+            playable,
         };
         catalog.self_check()?;
         for combo in UNUSED_COMBOS {
@@ -183,11 +205,14 @@ impl CharCreateCatalog {
     }
 
     fn self_check(&self) -> Result<()> {
+        // The shipped rows guard the 2-byte parse. A patched chain only ever adds combos
+        // (TurtleWoW grants Human Hunter, Orc Mage, Dwarf Warlock and more), so the stock set must
+        // be a subset of the parsed one; a transposed or truncated read loses it.
         for (race, classes) in KNOWN_COMBOS {
             let got = self.classes_for_race(race);
-            if got != classes {
+            if !classes.iter().all(|c| got.contains(c)) {
                 bail!(
-                    "CharBaseInfo misparse: race {race} classes {got:?} != known {classes:?} \
+                    "CharBaseInfo misparse: race {race} classes {got:?} missing stock {classes:?} \
                      (check the 2-byte race/class layout)"
                 );
             }
@@ -221,7 +246,7 @@ impl CharCreateCatalog {
                 );
             }
         }
-        for race in PLAYABLE_RACES {
+        for &race in &self.playable {
             for sex in [0u8, 1] {
                 if self.body_display(race, sex).unwrap_or(0) == 0 {
                     bail!("ChrRaces: race {race} sex {sex} has no body displayId");
@@ -248,8 +273,9 @@ impl CharCreateCatalog {
     }
 }
 
-/// ChrRaces (29 fields, 116-byte records) → per playable race: displayIds (cols 4/5), fileString
-/// (15), facial-hair (26/27) and hair (28) tokens; other string columns are read as ignored `u32`s.
+/// ChrRaces (29 fields, 116-byte records) → per race row: displayIds (cols 4/5), fileString (15),
+/// facial-hair (26/27) and hair (28) tokens; other string columns are read as ignored `u32`s. Every
+/// row loads; [`CharCreateCatalog::playable_races`] keeps the ones `CharBaseInfo` makes creatable.
 #[allow(clippy::type_complexity)] // one pass over one DBC → the catalog's three race-keyed maps
 fn load_races(
     chain: &mut Chain,
@@ -276,9 +302,6 @@ fn load_races(
     for r in rs.records() {
         let Some(race) = u32_at(r, 0) else { continue };
         let race = race as u8;
-        if !PLAYABLE_RACES.contains(&race) {
-            continue;
-        }
         if let (Some(male), Some(female)) = (u32_at(r, 4), u32_at(r, 5)) {
             displays.insert(race, (male, female));
         }
@@ -525,7 +548,7 @@ mod tests {
         let cat = CharCreateCatalog::load(&mut chain).expect("load char-create catalog");
         let creatures = crate::load_creature_catalog(&mut chain).expect("load creatures");
 
-        for race in PLAYABLE_RACES {
+        for race in STOCK_RACES {
             for sex in [0u8, 1] {
                 let display = cat.body_display(race, sex).expect("has display");
                 let model = creatures.model(display).unwrap_or_else(|| {
@@ -542,24 +565,23 @@ mod tests {
             }
         }
 
-        // The playable sets are the raw table less the dead pairs.
+        // The stock pairs are the raw table less the dead pairs; a patched chain may add more
+        // (TurtleWoW's Human Hunter, Orc Mage, Dwarf Warlock), so the stock set is a subset.
         for (race, classes) in KNOWN_COMBOS {
-            let playable: Vec<u8> = classes
-                .iter()
-                .copied()
-                .filter(|&c| !UNUSED_COMBOS.contains(&(race, c)))
-                .collect();
-            assert_eq!(
-                cat.classes_for_race(race),
-                playable,
-                "combos for race {race}"
-            );
+            let got = cat.classes_for_race(race);
+            for &c in classes {
+                if UNUSED_COMBOS.contains(&(race, c)) {
+                    continue;
+                }
+                assert!(
+                    got.contains(&c),
+                    "race {race} is missing stock class {c} ({got:?})"
+                );
+            }
         }
-        assert_eq!(
-            cat.classes_for_race(3),
-            vec![1, 2, 3, 4, 5],
-            "Dwarf offers exactly Warrior/Paladin/Hunter/Rogue/Priest — no Mage (the dead \
-             CharBaseInfo row must not reach the create screen)"
+        assert!(
+            !cat.classes_for_race(3).contains(&8),
+            "the dead Dwarf-Mage row must not reach the create screen, patched chain or not"
         );
 
         // The glue tokens against the shipped rows, pinning cols 26/27's male/female order; no
@@ -616,7 +638,7 @@ mod tests {
         // Every tuple in the dial ranges passes ValidateAppearance.
         let avail = load_available_sections(&mut chain).expect("sections");
         let facial = load_facial_hair_styles(&mut chain).expect("facial hair");
-        for race in PLAYABLE_RACES {
+        for race in STOCK_RACES {
             for sex in [0u8, 1] {
                 let r = cat.ranges(race, sex).expect("ranges");
                 for sk in 0..r.skin {

@@ -866,6 +866,9 @@ pub(crate) fn race_name(race: u8) -> &'static str {
         6 => "Tauren",
         7 => "Gnome",
         8 => "Troll",
+        // TurtleWoW's additions, absent from stock 1.12 (see `ui_unit::race_names`).
+        9 => "Goblin",
+        10 => "Blood Elf",
         _ => "?",
     }
 }

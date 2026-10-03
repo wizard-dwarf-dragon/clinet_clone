@@ -65,10 +65,9 @@ pub(super) fn refresh_dynamic(
 
     for (icon, mut node) in &mut icons {
         let tc = match icon {
-            DynIcon::Race(r) => art
-                .races
-                .as_ref()
-                .and_then(|(h, size)| Some((h.clone(), tc_rect(*size, race_tc(*r, sel.sex)?)))),
+            DynIcon::Race(r) => art.races.as_ref().and_then(|(h, size)| {
+                Some((h.clone(), tc_rect(*size, race_tc(*r, sel.sex, *size)?)))
+            }),
             DynIcon::ClassSlot(i) => {
                 let class = classes.get(*i as usize).copied();
                 art.classes
@@ -84,7 +83,10 @@ pub(super) fn refresh_dynamic(
                 (h.clone(), tc_rect(*size, half))
             }),
             DynIcon::Info(InfoKind::Race) => art.races.as_ref().and_then(|(h, size)| {
-                Some((h.clone(), tc_rect(*size, race_tc(sel.race, sel.sex)?)))
+                Some((
+                    h.clone(),
+                    tc_rect(*size, race_tc(sel.race, sel.sex, *size)?),
+                ))
             }),
             DynIcon::Info(InfoKind::Class) => art
                 .classes

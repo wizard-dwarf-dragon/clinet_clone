@@ -129,7 +129,8 @@ impl GlueLook {
 pub(crate) enum GlueScene {
     /// `UI_MainMenu`, the login screen's burning gate (`AccountLogin.xml`'s ModelFFX).
     MainMenu,
-    /// A race's `UI_<Race>` stage (Gnome uses Dwarf's, Troll uses Orc's).
+    /// A race's `UI_<Race>` stage (Gnome uses Dwarf's, Troll uses Orc's; TurtleWoW's Goblin and
+    /// BloodElf ship their own).
     Race(u8),
 }
 
@@ -221,7 +222,9 @@ struct PendingSwap {
 const GLUE_SWAP_HOLD_SECS: f32 = 2.0;
 
 /// The scene's model-name token, `Interface\Glues\Models\UI_<token>\UI_<token>.mdx`. The race
-/// mapping is `GlueParent.lua`'s `SetBackgroundModel`; the main menu is `AccountLogin.xml`'s.
+/// mapping is `GlueParent.lua`'s `SetBackgroundModel`, which builds the token from the race's
+/// `ChrRaces` fileString; the main menu is `AccountLogin.xml`'s. TurtleWoW's own races carry
+/// theirs (`UI_Goblin`, `UI_BloodElf`), so their stages load as the shipped eight do.
 fn scene_token(scene: GlueScene) -> &'static str {
     match scene {
         GlueScene::MainMenu => "MainMenu",
@@ -231,6 +234,8 @@ fn scene_token(scene: GlueScene) -> &'static str {
             4 => "NightElf",
             5 => "Scourge",
             6 => "Tauren",
+            9 => "Goblin",
+            10 => "BloodElf",
             _ => "Human",
         },
     }

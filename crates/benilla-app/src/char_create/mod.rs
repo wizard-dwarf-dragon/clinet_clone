@@ -24,14 +24,37 @@ use crate::portrait::{CreateLook, GlueLook, GluePreview};
 use crate::sound::GlueSound;
 
 /// Alliance and Horde race columns, top to bottom: `CharacterCreateEnumerateRaces` fills buttons
-/// 1..8 in `GetAvailableRaces()` order and `CharacterCreate.xml` chains 1-4 down the first column,
-/// 5-8 down the second, so Alliance then Horde, ascending race id. `RACE_ICON_TCOORDS`'s table
-/// order is a name-to-UV lookup and never the layout order.
+/// in `GetAvailableRaces()` order and `CharacterCreate.xml` chains the first column down, then the
+/// second, so Alliance then Horde, ascending race id. `RACE_ICON_TCOORDS`'s table order is a
+/// name-to-UV lookup and never the layout order.
+///
+/// The stock 1.12 chain shows the first four of each; TurtleWoW appends its Blood Elf (10) to the
+/// Alliance and its Goblin (9) to the Horde, and its XML chains five rows per column. Which of
+/// these actually get a button is [`race_columns`]' call, against the catalog's creatable set.
 ///
 /// The Alliance half is also the race-to-side split `ui_unit::race_faction_group` answers
 /// `UnitFactionGroup("player")` with.
-pub(crate) const ALLIANCE: [u8; 4] = [1, 3, 4, 7]; // Human, Dwarf, Night Elf, Gnome
-const HORDE: [u8; 4] = [2, 5, 6, 8]; // Orc, Scourge, Tauren, Troll
+pub(crate) const ALLIANCE: [u8; 5] = [1, 3, 4, 7, 10]; // Human, Dwarf, Night Elf, Gnome, Blood Elf
+const HORDE: [u8; 5] = [2, 5, 6, 8, 9]; // Orc, Scourge, Tauren, Troll, Goblin
+
+/// The race buttons the create screen shows, split into its two columns, in `GetAvailableRaces`
+/// order: [`ALLIANCE`] then [`HORDE`], each limited to the races the catalog can create. A stock
+/// 1.12 `CharBaseInfo` offers no 9/10, so both columns stay four; TurtleWoW's makes five. Without a
+/// catalog (no client data) the stock four-and-four is shown, as before.
+fn race_columns(catalog: Option<&CharCreate>) -> (Vec<u8>, Vec<u8>) {
+    let playable: Vec<u8> = match catalog {
+        Some(c) => c.0.playable_races().to_vec(),
+        None => (1..=8).collect(),
+    };
+    let col = |races: &[u8]| -> Vec<u8> {
+        races
+            .iter()
+            .copied()
+            .filter(|r| playable.contains(r))
+            .collect()
+    };
+    (col(&ALLIANCE), col(&HORDE))
+}
 /// The reference's initial facing (`SetCharacterCreateFacing(-15)`), reset on every race switch.
 const INITIAL_FACING: f32 = -15.0 * std::f32::consts::PI / 180.0;
 
@@ -673,11 +696,19 @@ mod tests {
 
     #[test]
     fn race_columns_match_the_reference_screen() {
-        assert_eq!(ALLIANCE, [1, 3, 4, 7], "Human, Dwarf, Night Elf, Gnome");
-        assert_eq!(HORDE, [2, 5, 6, 8], "Orc, Scourge, Tauren, Troll");
+        assert_eq!(
+            ALLIANCE,
+            [1, 3, 4, 7, 10],
+            "Human, Dwarf, Night Elf, Gnome, Blood Elf"
+        );
+        assert_eq!(
+            HORDE,
+            [2, 5, 6, 8, 9],
+            "Orc, Scourge, Tauren, Troll, Goblin"
+        );
         let mut all: Vec<u8> = ALLIANCE.iter().chain(&HORDE).copied().collect();
         all.sort_unstable();
-        assert_eq!(all, (1..=8).collect::<Vec<u8>>());
+        assert_eq!(all, (1..=10).collect::<Vec<u8>>());
         assert!(ALLIANCE.windows(2).all(|w| w[0] < w[1]));
         assert!(HORDE.windows(2).all(|w| w[0] < w[1]));
     }
