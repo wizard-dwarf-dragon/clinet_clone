@@ -2477,7 +2477,8 @@ mod chunk_name_tests {
             report.warnings
         );
         assert!(
-            s.eval::<bool>("return ItemRackQueueTemplate == nil").unwrap(),
+            s.eval::<bool>("return ItemRackQueueTemplate == nil")
+                .unwrap(),
             "a virtual template must not leak a global named after it"
         );
     }
