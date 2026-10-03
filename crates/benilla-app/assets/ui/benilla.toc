@@ -170,6 +170,17 @@ Interface\FrameXML\LFT\LFT.lua
 Interface\FrameXML\LFT\LFTTemplates.xml
 Interface\FrameXML\LFT\LFT.xml
 Interface\FrameXML\OctoLFTBlinkPause\OctoLFTBlinkPause.lua
+# TurtleWoW's own FrameXML additions, in the reference `FrameXML.toc` order (patch-3.mpq). These
+# are the client half of Turtle's custom systems: `Turtle_TransmogUI` hooks `GOSSIP_SHOW`, hides
+# the stock gossip frame for its NPCs and drives the transmog window over `TW_TRANSMOG` addon
+# messages; `Turtle_ShopUI` (prefix `TW_SHOP`) is the custom merchant/shop. Without these rows the
+# server's trigger gossip text (`TRANSMOG_TRIGGER`, `CUSTOM_MERCHANT_TRIGGER`) is what the stock
+# gossip window shows, and neither custom window exists. Turtle's Inspect-Talents and Guild-Bank
+# UIs are the same pattern but need `ToggleInspect`/`SetTalentButtonLocation` and the GuildBank
+# globals built first, so they are not loaded here yet.
+Interface\FrameXML\Turtle_TransmogUI\Turtle_TransmogSets.lua
+Interface\FrameXML\Turtle_TransmogUI\Turtle_TransmogUI.xml
+Interface\FrameXML\Turtle_ShopUI\Turtle_ShopUI.xml
 # Ours: the `/errors` script error log and our slash commands.
 ScriptLogFrame.xml
 Interface\FrameXML\HelpFrame.xml
