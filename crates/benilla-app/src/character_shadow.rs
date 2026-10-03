@@ -1,24 +1,27 @@
 //! The CHARACTER shadow lane — a thin plug-in on top of [`super::shadow_core`].
 //!
-//! It owns nothing but its own per-frame caster (players, NPCs, creatures, mounts). When
-//! `characterShadows` is on it declares demand to the shared rig ([`ShadowDemand`]); while the rig
-//! is live it collects the CREATURE entity parts into its caster using the rig's shared material and
-//! the per-frame facts the rig publishes ([`ShadowFrame`]). It does not know [`super::world_shadow`]
-//! exists — remove either lane and the other is untouched.
+//! It owns the per-unit caster for players, NPCs, creatures and mounts. When `characterShadows` is
+//! on it declares demand to the shared rig ([`ShadowDemand`]); while the rig is live it keeps one
+//! GPU-skinned caster per admitted creature part, drawn through [`SkinnedShadowCasterMaterial`].
+//!
+//! The caster carries the part's own skinned mesh and `MeshTag`, so it skins in the shadow pass's
+//! VERTEX stage from the shared rig palette the forward model already uploads — no per-frame CPU
+//! skinning, no merged mesh, no re-upload. Pose changes are free: only membership (spawn/despawn,
+//! range, occluder) is reconciled here. It does not know [`super::world_shadow`] exists.
 
 use bevy::ecs::entity::EntityHashSet;
-use bevy::pbr::MeshMaterial3d;
+use bevy::mesh::MeshTag;
+use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
 
-use benilla_assets::materials::WowModelMaterial;
 use benilla_world::billboard::BillboardCard;
-use benilla_world::interact::PickMesh;
+use benilla_world::lighting::SharedLightBuffer;
 use benilla_world::model_render::{ModelPart, ShadowOccluder};
-use benilla_world::rig_palette::{RigPalettes, RigPart, RigSkin};
+use benilla_world::rig_palette::RigPart;
 
 use crate::shadow_core::{
-    collect_entity_geometry, empty_shadow_mesh, restore_mesh_buffers, shadow_trace,
-    spawn_solid_caster, take_mesh_buffers, RebuildRate, ShadowDemand, ShadowFrame, ShadowSet,
+    casts_realtime_shadow, shadow_trace, spawn_skinned_caster, ShadowDemand, ShadowFrame,
+    ShadowSet, SkinnedShadowCasterMaterial,
 };
 use crate::video::VideoConfig;
 
@@ -32,141 +35,132 @@ impl Plugin for CharacterShadowPlugin {
     }
 }
 
-/// MONKEY (moon shadows): roots/ancestors with triangles in the LAST completed caster build.
-/// Blobs consume this in PostUpdate, before this frame's Last rebuild: a newly uploaded proxy
-/// gets a render frame before its oval yields. Cadence skips retain the same geometry/verdict.
+/// MONKEY (moon shadows): roots/ancestors with a live caster in the LAST completed reconciliation.
+/// Blobs consume this in PostUpdate, before this frame's Last pass: a newly spawned caster gets a
+/// render frame before its oval yields.
 #[derive(Resource, Default)]
 pub(crate) struct CharacterShadowReady(pub EntityHashSet);
 
-/// The character lane's retained per-frame caster.
+/// The character lane's retained casters: part entity → its shadow-caster entity.
 #[derive(Resource, Default)]
 struct CharacterLane {
-    caster: Option<Entity>,
-    mesh: Option<Handle<Mesh>>,
-    /// [`shadow_trace`]'s change detector: (tris, admitted, rejected).
+    casters: HashMap<Entity, Entity>,
+    material: Option<Handle<SkinnedShadowCasterMaterial>>,
+    /// [`shadow_trace`]'s change detector: (admitted, rejected, casters).
     traced: (u32, u32, u32),
-    /// MONKEY (sun shadow perf): the `characterShadowRate` cadence gate — see the rebuild comment
-    /// in [`collect_character_shadows`].
-    rate: RebuildRate,
+}
+
+/// Drop every caster and the shared material handle.
+fn teardown(commands: &mut Commands, lane: &mut CharacterLane) {
+    for (_, caster) in lane.casters.drain() {
+        commands.entity(caster).despawn();
+    }
+    lane.material = None;
 }
 
 #[allow(clippy::too_many_arguments)]
 fn collect_character_shadows(
     video: Res<VideoConfig>,
-    time: Res<Time>,
     mut demand: ResMut<ShadowDemand>,
     frame: Res<ShadowFrame>,
     mut lane: ResMut<CharacterLane>,
     mut ready: ResMut<CharacterShadowReady>,
     parents: Query<&ChildOf>,
     mut commands: Commands,
-    mut meshes: ResMut<Assets<Mesh>>,
+    light: Option<Res<SharedLightBuffer>>,
+    mut materials: ResMut<Assets<SkinnedShadowCasterMaterial>>,
     parts: Query<
         (
             Entity,
-            &PickMesh,
+            &Mesh3d,
+            &MeshTag,
             &ModelPart,
+            &ShadowOccluder,
             Option<&GlobalTransform>,
             Option<&RigPart>,
-            &ShadowOccluder,
-            Option<&MeshMaterial3d<WowModelMaterial>>,
         ),
         Without<BillboardCard>,
     >,
-    rigs: Query<&RigSkin>,
-    palettes: Res<RigPalettes>,
 ) {
     let on = video.character_shadows;
     // Declare demand so the shared rig stays up while this lane is on (the rig reads it next frame).
     demand.0 = demand.0 || on;
 
-    // Rig down or lane off → drop our caster so it stops casting.
-    if !(frame.active && on) {
+    // Rig down, lane off, or an off night → drop every caster so none keeps casting.
+    if !(frame.active && on) || frame.suspended {
         ready.0.clear();
-        if let Some(entity) = lane.caster.take() {
-            commands.entity(entity).despawn();
-        }
-        if let Some(handle) = lane.mesh.take() {
-            meshes.remove(handle.id());
-        }
-        // The mesh this gate was pacing is gone — re-arm so a re-enable builds on its first frame.
-        lane.rate.reset();
+        teardown(&mut commands, &mut lane);
         return;
     }
-    // MONKEY (moon shadows): keep the cache but suspend CPU skin/re-upload on feature-off nights.
-    if frame.suspended {
-        ready.0.clear();
-        lane.rate.reset();
-        return;
-    }
-    let Some(material) = frame.material.clone() else {
-        return;
+    let Some(light) = light else {
+        return; // the shared buffer is not up yet; the rig will still be live next frame
     };
+    if lane.material.is_none() {
+        lane.material = Some(materials.add(SkinnedShadowCasterMaterial {
+            light_buf: light.0.clone(),
+        }));
+    }
+    let material = lane
+        .material
+        .clone()
+        .expect("the material was inserted just above");
 
-    // Animated rigs re-skin every frame and creatures spawn/despawn under lifecycles this lane
-    // can't cheaply observe — so the caster is collected fresh, at a CAPPED cadence.
-    if lane.caster.is_none() {
-        let mesh = meshes.add(empty_shadow_mesh());
-        let entity = spawn_solid_caster(&mut commands, mesh.clone(), material);
-        lane.caster = Some(entity);
-        lane.mesh = Some(mesh);
-        // A brand-new caster is an EMPTY mesh; make sure this frame fills it.
-        lane.rate.reset();
+    ready.0.clear();
+    let mut wanted = EntityHashSet::default();
+    let (reach, light_pos) = (frame.entity_reach, frame.light_position);
+    let (mut admitted, mut rejected) = (0u32, 0u32);
+    for (part, mesh, tag, model_part, occluder, global, rig_part) in &parts {
+        if !casts_realtime_shadow(model_part.kind, model_part.blend, true, false) {
+            continue;
+        }
+        // The camera-independent content gate (toggles, far clip, distance fade, material alpha).
+        if !occluder.0 {
+            rejected += 1;
+            continue;
+        }
+        // GPU skinning needs the part's rig; a part with no palette would render in bind pose.
+        if rig_part.is_none() {
+            rejected += 1;
+            continue;
+        }
+        let anchor = global.map(GlobalTransform::translation).unwrap_or(Vec3::ZERO);
+        if anchor.distance_squared(light_pos) > reach * reach {
+            continue;
+        }
+        admitted += 1;
+        wanted.insert(part);
+        ready.0.insert(part);
+        // The unit root owns its blob; mounts and equipment can be nested below it.
+        ready.0.extend(parents.iter_ancestors(part));
+        if !lane.casters.contains_key(&part) {
+            let caster =
+                spawn_skinned_caster(&mut commands, mesh.0.clone(), material.clone(), tag.0);
+            lane.casters.insert(part, caster);
+        }
     }
-    // MONKEY (sun shadow perf): the `characterShadowRate` gate. This rebuild is the expensive half
-    // of the ~3 ms the character lane costs — it CPU-skins every admitted unit and then mutates the
-    // `Mesh` asset, and a mutated mesh is re-extracted and re-uploaded (vertices AND indices) to the
-    // GPU. Skipping it simply leaves the previous proxy in place: the shadow MAP is still rendered
-    // from that proxy every frame, so nothing flickers or disappears — a moving unit's silhouette
-    // merely lags by up to 1/rate second.
-    //
-    // Why a rate cap and not change detection: the obvious `Changed<GlobalTransform>` gate does not
-    // work here. A unit's shadow geometry comes from the RIG PALETTE (`append_skinned` reads
-    // `RigPalettes`, the per-frame skinning pose), not from the part's transform — so a standing NPC
-    // whose idle animation is breathing has an unchanged `GlobalTransform` and changed VERTICES.
-    // Gating on the transform would freeze exactly the poses this lane exists to draw. The rate cap
-    // is the honest saving, and it is bounded work rather than a guess about content.
-    if !lane
-        .rate
-        .due(time.elapsed_secs(), video.character_shadow_rate)
-    {
-        return;
+    // A part that left the admit set (destroyed, out of range, occluder off) loses its caster.
+    let stale: Vec<Entity> = lane
+        .casters
+        .keys()
+        .copied()
+        .filter(|part| !wanted.contains(part))
+        .collect();
+    for part in stale {
+        if let Some(caster) = lane.casters.remove(&part) {
+            commands.entity(caster).despawn();
+        }
     }
-    if let Some(handle) = lane.mesh.clone() {
-        if let Some(mesh) = meshes.get_mut(&handle) {
-            let (mut positions, mut indices) = take_mesh_buffers(mesh);
-            let mut built_parts = EntityHashSet::default();
-            let (admitted, rejected) = collect_entity_geometry(
-                &parts,
-                &rigs,
-                &palettes,
-                true,  // want_creatures
-                false, // want_environment (the world lane's job)
-                frame.light_position,
-                frame.entity_reach,
-                frame.tall_reach,
-                &mut positions,
-                &mut indices,
-                Some(&mut built_parts),
+    if shadow_trace() {
+        let now = (admitted, rejected, lane.casters.len() as u32);
+        if lane.traced != now {
+            info!(
+                "shadow-trace: character gpu {} casters | creatures admitted {} / rejected {} (was {:?})",
+                lane.casters.len(),
+                admitted,
+                rejected,
+                lane.traced
             );
-            ready.0.clear();
-            for part in built_parts {
-                ready.0.insert(part);
-                // The unit root owns its blob; mounts and equipment can be nested below it.
-                ready.0.extend(parents.iter_ancestors(part));
-            }
-            let tris = (indices.len() / 3) as u32;
-            restore_mesh_buffers(mesh, positions, indices);
-            if shadow_trace() {
-                let now = (tris, admitted, rejected);
-                if lane.traced != now {
-                    info!(
-                        "shadow-trace: character {} tris | creatures admitted {} / rejected {} (was {:?})",
-                        tris, admitted, rejected, lane.traced
-                    );
-                    lane.traced = now;
-                }
-            }
+            lane.traced = now;
         }
     }
 }
