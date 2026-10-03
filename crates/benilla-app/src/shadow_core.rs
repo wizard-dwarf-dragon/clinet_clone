@@ -32,18 +32,17 @@ use bevy::light::{
     CascadeShadowConfigBuilder, DirectionalLight, DirectionalLightShadowMap, NotShadowReceiver,
     ShadowFilteringMethod,
 };
-use bevy::mesh::{Indices, Mesh, PrimitiveTopology};
+use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::pbr::{Material, MaterialPipeline, MaterialPlugin, MeshMaterial3d};
 use bevy::prelude::*;
 use bevy::reflect::TypePath;
 use bevy::render::render_resource::{
-    AsBindGroup, Buffer, RenderPipelineDescriptor, SpecializedMeshPipelineError,
+    AsBindGroup, RenderPipelineDescriptor, SpecializedMeshPipelineError,
 };
-use bevy::shader::{ShaderDefVal, ShaderRef};
+use bevy::shader::ShaderRef;
 
 use benilla_assets::coords::wow_to_bevy;
 use benilla_assets::materials::WowModelMaterial;
-use benilla_assets::{ATTRIBUTE_WOW_JOINT_INDEX, ATTRIBUTE_WOW_JOINT_WEIGHT};
 use benilla_formats::ModelBlend;
 use benilla_world::billboard::BillboardCard;
 use benilla_world::interact::PickMesh;
@@ -355,72 +354,6 @@ impl Material for ShadowCasterMaterial {
     }
 }
 
-/// The per-unit GPU-skinned shadow caster: the character lane's replacement for the CPU-skinned
-/// merged proxy. It carries a part's own skinned `Mesh3d` and `MeshTag` and skins in the vertex
-/// stage from the shared light buffer's rig palette (the same rows `wow_model.wgsl` reads), so a
-/// crowd costs no per-frame CPU skin and no full-mesh re-upload. The forward pass discards it; the
-/// prepass (the directional shadow pass) writes depth from the skinned position.
-#[derive(Asset, AsBindGroup, TypePath, Debug, Clone)]
-pub(crate) struct SkinnedShadowCasterMaterial {
-    /// The shared light buffer (`lighting::SharedLightBuffer`), whose slot-keyed tail holds
-    /// `rig_table`, `rig_origin` and `palettes`. Bound at the same binding the model material uses.
-    #[storage(90, read_only, buffer, visibility(vertex))]
-    pub light_buf: Buffer,
-}
-
-impl Material for SkinnedShadowCasterMaterial {
-    fn vertex_shader() -> ShaderRef {
-        "embedded://benilla_app/shaders/shadow_caster_skinned.wgsl".into()
-    }
-
-    fn fragment_shader() -> ShaderRef {
-        "embedded://benilla_app/shaders/shadow_caster_skinned.wgsl".into()
-    }
-
-    fn prepass_vertex_shader() -> ShaderRef {
-        "embedded://benilla_app/shaders/shadow_caster_skinned.wgsl".into()
-    }
-
-    fn specialize(
-        _pipeline: &MaterialPipeline,
-        descriptor: &mut RenderPipelineDescriptor,
-        layout: &bevy::mesh::MeshVertexBufferLayoutRef,
-        _key: bevy::pbr::MaterialPipelineKey<Self>,
-    ) -> Result<(), SpecializedMeshPipelineError> {
-        // Two-sided, like the solid proxy: a mixed-winding batch's silhouette must have no holes.
-        descriptor.primitive.cull_mode = None;
-        // The palette region byte offsets, substituted into the shader's flat `array<f32>` reads.
-        // (`benilla_world::rig_palette` owns them; the buffer's prefix is irrelevant to the tail.)
-        for (name, offset) in [
-            (
-                "WOW_RIG_TABLE_OFF",
-                benilla_world::rig_palette::rig_table_region_offset(),
-            ),
-            (
-                "WOW_RIG_ORIGIN_OFF",
-                benilla_world::rig_palette::rig_origin_region_offset(),
-            ),
-            (
-                "WOW_PALETTE_OFF",
-                benilla_world::rig_palette::palette_region_offset(),
-            ),
-        ] {
-            descriptor
-                .vertex
-                .shader_defs
-                .push(ShaderDefVal::UInt(name.into(), offset as u32));
-        }
-        // The owned-palette joint attributes at 10/11, matching `WowModelExt::specialize`.
-        let attrs = [
-            Mesh::ATTRIBUTE_POSITION.at_shader_location(0),
-            ATTRIBUTE_WOW_JOINT_INDEX.at_shader_location(10),
-            ATTRIBUTE_WOW_JOINT_WEIGHT.at_shader_location(11),
-        ];
-        descriptor.vertex.buffers = vec![layout.0.get_layout(&attrs)?];
-        Ok(())
-    }
-}
-
 impl Plugin for ShadowCorePlugin {
     fn build(&self, app: &mut App) {
         // MONKEY (sun shadow perf): the shipped edge is now 2048, and it is a LIVE cvar
@@ -431,7 +364,6 @@ impl Plugin for ShadowCorePlugin {
             size: DEFAULT_SHADOW_MAP_SIZE as usize,
         })
         .add_plugins(MaterialPlugin::<ShadowCasterMaterial>::default())
-        .add_plugins(MaterialPlugin::<SkinnedShadowCasterMaterial>::default())
         .init_resource::<ShadowRigState>()
         .init_resource::<ShadowDemand>()
         .init_resource::<ShadowFrame>()
@@ -755,30 +687,6 @@ pub(crate) fn spawn_solid_caster(
         .id()
 }
 
-/// Spawn a GPU-skinned caster: a part's own skinned mesh and `MeshTag`, drawn through
-/// [`SkinnedShadowCasterMaterial`] on the private shadow layer. Its `Transform` is unused (the
-/// palette carries the world pose), so it is the identity.
-pub(crate) fn spawn_skinned_caster(
-    commands: &mut Commands,
-    mesh: Handle<Mesh>,
-    material: Handle<SkinnedShadowCasterMaterial>,
-    tag: u32,
-) -> Entity {
-    commands
-        .spawn((
-            Mesh3d(mesh),
-            MeshMaterial3d(material),
-            bevy::mesh::MeshTag(tag),
-            Transform::IDENTITY,
-            Visibility::Visible,
-            RenderLayers::layer(PLAYER_SHADOW_LAYER),
-            NoFrustumCulling,
-            NotShadowReceiver,
-            ShadowCaster,
-        ))
-        .id()
-}
-
 /// Append a triangle list, dropping WHOLE triangles whose indices exceed the vertex range (filtering
 /// single indices out of a `TriangleList` rewires the rest of the submesh into garbage).
 pub(crate) fn append_triangles(
@@ -927,7 +835,7 @@ pub(crate) fn collect_entity_geometry(
 /// ENVIRONMENT (gameobjects, faded doodads, WMO props) is OPAQUE only — a foliage leaf-card cast
 /// solid becomes a box; retained-world cutout is cast leaf-shaped by the world lane's alpha-tested
 /// material instead. Additive/transparent geometry never casts a solid shadow.
-pub(crate) fn casts_realtime_shadow(
+fn casts_realtime_shadow(
     kind: ModelKind,
     blend: ModelBlend,
     want_creatures: bool,
