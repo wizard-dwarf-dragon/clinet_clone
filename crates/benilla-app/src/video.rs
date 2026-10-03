@@ -68,11 +68,6 @@ pub(crate) enum DisplayMode {
 /// The windowed size a fresh config gets.
 pub(crate) const DEFAULT_WINDOWED: UVec2 = UVec2::new(1600, 900);
 
-/// `animLodDistance`: yards past which a rig's pose evaluation parks. 60 is past the range a
-/// city-crowd member reads as more than a speck; `0` disables the distance leg.
-pub(crate) const ANIM_LOD_DISTANCE_DEFAULT: f32 = 60.0;
-pub(crate) const ANIM_LOD_DISTANCE_RANGE: std::ops::RangeInclusive<f32> = 0.0..=300.0;
-
 /// `gxWindow`'s value to the mode, by the reference's 0/1 parse (int, `!= 0`); shared by
 /// [`crate::cvars`]'s arm and the boot read.
 pub(crate) fn display_from_flag(v: f32) -> DisplayMode {
@@ -204,12 +199,6 @@ pub(crate) struct VideoConfig {
     /// proxies. Trimming it is the direct dial on caster POPULATION — the input to both lanes'
     /// per-rebuild cost — at the risk of a tall caster's shadow popping in as you approach.
     pub(crate) shadow_caster_reach: f32,
-    /// MONKEY (anim LOD): park a rig's pose evaluation past this distance in yards
-    /// (`animLodDistance`, 0..=300, default 60). Off-frustum rigs and dark-room rigs already park
-    /// (`creature_anim::lod`); this adds the on-screen-but-far leg, so a city crowd past the
-    /// horizon of interest costs no per-bone evaluation, no palette rebuild and no transform
-    /// propagation. `0` disables the distance leg (frustum + room only — the shipped behaviour).
-    pub(crate) anim_lod_distance: f32,
     /// MONKEY (moon shadows): how dark a MOON-shadowed fragment is allowed to get at night
     /// (`moonShadowStrength`, 0..1, default 0.35 = the fragment keeps 65 % of the night
     /// directional term). Bridged to [`benilla_world::lighting::MoonShadowStrength`] by
@@ -370,7 +359,6 @@ impl Default for VideoConfig {
             character_shadow_rate: crate::shadow_core::DEFAULT_SHADOW_RATE,
             world_shadow_rate: crate::shadow_core::DEFAULT_SHADOW_RATE,
             shadow_caster_reach: 1.0,
-            anim_lod_distance: ANIM_LOD_DISTANCE_DEFAULT,
             // MONKEY (moon shadows): 0.35 — a hint of a silhouette, not a daylight-hard shadow.
             moon_shadow_strength: 0.35,
             // The cvar defaults are the source of truth at load; these only stand in until then.
@@ -545,13 +533,6 @@ pub(crate) fn on_cvar(
             cfg.shadow_caster_reach = v.clamp(
                 *crate::shadow_core::CASTER_REACH_RANGE.start(),
                 *crate::shadow_core::CASTER_REACH_RANGE.end(),
-            )
-        }
-        // `0` is meaningful: the distance leg off, frustum + room only (the shipped behaviour).
-        "animloddistance" => {
-            cfg.anim_lod_distance = v.clamp(
-                *ANIM_LOD_DISTANCE_RANGE.start(),
-                *ANIM_LOD_DISTANCE_RANGE.end(),
             )
         }
         // MONKEY (moon shadows): the night lane's shadow darkness. 0 IS meaningful (the lane off,

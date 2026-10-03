@@ -1,6 +1,6 @@
-//! The animation-LOD gate: a rig off the frustum, past `animLodDistance` yards, or in a room the
-//! portal PVS does not reach, parks its pose evaluation ([`AnimParked`]) while its clocks run on;
-//! every [`RigPose`] is covered, GameObject rigs included. The reference elects every scene object each frame
+//! The animation-LOD gate: a rig off the frustum, or in a room the portal PVS does not reach,
+//! parks its pose evaluation ([`AnimParked`]) while its clocks run on; every [`RigPose`] is
+//! covered, GameObject rigs included. The reference elects every scene object each frame
 //! (`0x683dd0`): a pass-2 unit is neither drawn, animated nor event-ticked, except a
 //! `MORE_AUDIBLE` creature, re-linked for the tick (`0x607da0`). So a parked rig fires no event
 //! keys unless flagged, and wakes to the pose its absolute clock dictates (`0x714260` samples the
@@ -38,16 +38,14 @@ const RADIUS_SCALE: f32 = 2.0;
 const RADIUS_PAD: f32 = 4.0;
 const FALLBACK_RADIUS: f32 = 6.0;
 
-/// Park or wake each rig by its padded frustum sphere, its distance from the camera and its room,
-/// before [`AnimationSystems`] so a wake samples the same frame. The body we drive and its mount
-/// never park: the camera rides its attachment 17 and it animates faded out in first person.
-/// `WOW_NO_ANIM_LOD=1` never parks, `WOW_NO_ROOM_LOD=1` drops the room leg and `animLodDistance 0`
-/// drops the distance leg.
+/// Park or wake each rig by its padded frustum sphere and its room, before [`AnimationSystems`] so
+/// a wake samples the same frame. The body we drive and its mount never park: the camera rides its
+/// attachment 17 and it animates faded out in first person. `WOW_NO_ANIM_LOD=1` never parks and
+/// `WOW_NO_ROOM_LOD=1` drops the room leg.
 #[allow(clippy::type_complexity)] // one Bevy system's full input set
 pub(super) fn gate_rig_animation(
     time: Res<Time>,
-    video: Res<crate::video::VideoConfig>,
-    cam: Query<(&Frustum, &GlobalTransform), With<WorldCamera>>,
+    cam: Query<&Frustum, With<WorldCamera>>,
     rigs: Query<
         (
             Entity,
@@ -85,12 +83,9 @@ pub(super) fn gate_rig_animation(
     // the PVS rejects, even under `WOW_NO_ROOM_LOD`.
     let cost_on = benilla_world::rig_palette::rig_cost_enabled();
     let (mut n_rigs, mut n_parked, mut room_out) = (0u32, 0u32, 0u32);
-    let Ok((frustum, cam_tf)) = cam.single() else {
+    let Ok(frustum) = cam.single() else {
         return;
     };
-    let cam_pos = cam_tf.translation();
-    let max_dist = video.anim_lod_distance;
-    let max_dist2 = max_dist * max_dist;
     let now = time.elapsed_secs();
     for (entity, tf, radius, parked, is_self, mount, room) in &rigs {
         let exempt =
@@ -106,19 +101,15 @@ pub(super) fn gate_rig_animation(
                     },
                     false,
                 );
-                // The distance leg: on-screen but past `animLodDistance` parks too. `0` disables it.
-                let dist_in =
-                    max_dist <= 0.0 || tf.translation().distance_squared(cam_pos) <= max_dist2;
-                let keep = sphere_in && dist_in;
-                // The room leg: only a rig the frustum + distance legs kept can be room-parked.
-                let room_in = !keep || (no_room && !cost_on) || {
+                // The room leg: only a rig the frustum leg kept can be room-parked.
+                let room_in = !sphere_in || (no_room && !cost_on) || {
                     let ok = room_pvs_visible(room, &instances, &wmos);
                     if !ok {
                         room_out += 1;
                     }
                     ok || no_room
                 };
-                keep && room_in
+                sphere_in && room_in
             };
         if cost_on {
             n_rigs += 1;
@@ -277,11 +268,8 @@ mod tests {
     /// at +Z are behind it.
     fn spawn_camera(app: &mut App) {
         let clip_from_world = Mat4::perspective_rh(1.2, 1.0, 0.1, 1000.0);
-        app.world_mut().spawn((
-            WorldCamera,
-            Frustum::from_clip_from_world(&clip_from_world),
-            GlobalTransform::default(),
-        ));
+        app.world_mut()
+            .spawn((WorldCamera, Frustum::from_clip_from_world(&clip_from_world)));
     }
 
     fn app() -> App {
@@ -293,9 +281,6 @@ mod tests {
         ));
         app.init_asset::<WmoModel>();
         app.add_message::<AnimSoundEvent>();
-        // The gate reads `animLodDistance`; the default (60 yd) leaves the frustum tests' rigs
-        // (20 and 50 yd out) inside, so only the frustum/room legs decide them.
-        app.insert_resource(crate::video::VideoConfig::default());
         // Empty: every parked rig reads unflagged.
         app.init_resource::<crate::names::NameCache>();
         // The live order: the gate, the pose evaluation, then the event scan.
@@ -576,36 +561,6 @@ mod tests {
         let frozen = bone(&app, joint);
         advance(&mut app, DUR * 0.35, 2);
         assert_eq!(frozen, bone(&app, joint), "the parked GO rig's bones hold");
-    }
-
-    /// An in-frame rig past `animLodDistance` parks on the distance leg, and wakes when it comes
-    /// inside — the on-screen-but-far crowd a city needs parked.
-    #[test]
-    fn a_far_in_frame_rig_parks_on_the_distance_leg() {
-        let mut app = app();
-        spawn_camera(&mut app);
-        app.world_mut()
-            .resource_mut::<crate::video::VideoConfig>()
-            .anim_lod_distance = 30.0;
-        let (far, joint) = spawn_rig(&mut app, -Vec3::Z * 50.0); // in frame, 50 yd out
-        advance(&mut app, PARK_AFTER_SECS + 0.2, 4);
-        assert!(
-            app.world().entity(far).contains::<AnimParked>(),
-            "in-frame but past animLodDistance ⇒ parked"
-        );
-        let frozen = bone(&app, joint);
-        advance(&mut app, DUR * 0.35, 2);
-        assert_eq!(frozen, bone(&app, joint), "the distance-parked bone holds");
-
-        // Inside the distance: wake instantly and sample again.
-        app.world_mut()
-            .entity_mut(far)
-            .insert(GlobalTransform::from_translation(-Vec3::Z * 20.0));
-        app.update();
-        assert!(
-            !app.world().entity(far).contains::<AnimParked>(),
-            "inside animLodDistance ⇒ instant wake"
-        );
     }
 
     #[test]
