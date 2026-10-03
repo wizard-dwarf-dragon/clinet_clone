@@ -685,6 +685,11 @@ pub(crate) const REGISTERED: &[Registered] = &[
         "1",
         "benilla's own: multiplier on the shadow caster-collection reach, 0.25..2 (1 = unchanged)",
     ),
+    ours(
+        "animLodDistance",
+        "60",
+        "benilla's own: park a rig's pose evaluation past this many yards, 0..300 (0 = frustum/room only)",
+    ),
     // MONKEY (moon shadows): how dark a MOON-shadowed fragment is allowed to get at night — the
     // dial over the night lane's own shadow term (`benilla_world::lighting::MoonShadowStrength`,
     // bridged by `dynamic_interior` beside the spell gain). `0` is the FAITHFUL null: every
