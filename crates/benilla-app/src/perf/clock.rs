@@ -244,7 +244,37 @@ pub(crate) fn thread_cpu_table() -> Option<Vec<(usize, String, f64, f64)>> {
         }
         Some(out)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    {
+        // `/proc/self/task/<tid>/stat`: one line per thread, the comm in parens then the fields
+        // from field 3 (state), so `utime` (field 14) and `stime` (field 15) sit at rest-index 11
+        // and 12. The comm may contain spaces and parens, so split at the LAST `)`. A thread that
+        // dies between the readdir and its stat read is skipped.
+        let ticks = unsafe { libc::sysconf(libc::_SC_CLK_TCK) } as f64;
+        if ticks <= 0.0 {
+            return None;
+        }
+        let mut out = Vec::new();
+        for entry in std::fs::read_dir("/proc/self/task").ok()? {
+            let Ok(entry) = entry else { continue };
+            let tid: usize = entry.file_name().to_string_lossy().parse().ok()?;
+            let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else {
+                continue;
+            };
+            let Some(close) = stat.rfind(')') else { continue };
+            let name = stat[..close].trim_start_matches('(').to_string();
+            let fields: Vec<&str> = stat[close + 1..].split_whitespace().collect();
+            let (Some(u), Some(s)) = (fields.get(11), fields.get(12)) else {
+                continue;
+            };
+            let (Ok(u), Ok(s)) = (u.parse::<f64>(), s.parse::<f64>()) else {
+                continue;
+            };
+            out.push((tid, name, u / ticks, s / ticks));
+        }
+        Some(out)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         None
     }
