@@ -43,6 +43,11 @@ fn allowed_beyond_1_12() -> HashSet<&'static str> {
         "strsplit",
         "strjoin",
         "trim",
+        // TurtleWoW's `Globals.lua:111` table-entry count, which its patched FrameXML calls for
+        // every list length (Turtle_TransmogUI's available-items/outfits, the guild bank, arena
+        // rows, binding search). `sizeof` is not 1.12's name and the exception is its `Globals.lua`
+        // ship — same reason the four above.
+        "sizeof",
         // TurtleWoW's addon-message split and delimiters: its `HonorFrame.lua:46` and
         // `WorldStateFrame.lua:233-335` parse the `TW_HONOR`/`TW_BG` addon payloads with them.
         "explode",
