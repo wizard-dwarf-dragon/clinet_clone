@@ -316,9 +316,11 @@ pub(crate) const REGISTERED: &[Registered] = &[
     same("UnitNameOwn", "0"),
     // `UnitNamePlayerGuild` (`0x86c680`, "1", mask bit `0x10`) is not a show gate: `ShouldShowName`
     // (`0x6070a0`) reads bits `0x1/0x2/0x4`, and this gates the `"\n<%s>"` guild line at
-    // `0x609085`. `UnitNamePlayerPVPTitle` (bit `0x20`, "1") has no row: nothing here draws the
-    // rank prefix.
+    // `0x609085`.
     same("UnitNamePlayerGuild", "1"),
+    // `UnitNamePlayerPVPTitle` (`0x86c668`, "1", mask bit `0x20`): the a4 rank prefix on the main
+    // name line (`0x609370`), `PVP_RANK_%d_%d` through `0x5efe60`.
+    same("UnitNamePlayerPVPTitle", "1"),
     // 1.12 has no nameplate CVar: the bitmask `[0xc4da34]` (bits 0 and 3) persists through
     // FrameXML's `NAMEPLATES_ON`/`FRIENDNAMEPLATES_ON`, so these take the later-era names. Both
     // boot off (`UIOptionsFrame.lua:180-183`, `:769-775`): no plates until V.
@@ -2476,10 +2478,15 @@ mod tests {
         assert_eq!(d["UnitNameNPC"] != 0.0, names.npc);
         assert_eq!(d["UnitNameOwn"] != 0.0, names.own);
         assert_eq!(d["UnitNamePlayerGuild"] != 0.0, names.player_guild);
+        assert_eq!(d["UnitNamePlayerPVPTitle"] != 0.0, names.player_pvp_title);
         assert!(
-            names.player && !names.npc && !names.own && names.player_guild,
+            names.player
+                && !names.npc
+                && !names.own
+                && names.player_guild
+                && names.player_pvp_title,
             "the binary registers UnitNamePlayer \"1\", NPC \"0\", Own \"0\", \
-             PlayerGuild \"1\""
+             PlayerGuild \"1\", PlayerPVPTitle \"1\""
         );
         let camera_opts = crate::player::camera_dynamics::CameraOptions::default();
         assert_eq!(d["cameraPivot"] != 0.0, camera_opts.pivot);
@@ -3393,6 +3400,8 @@ mod tests {
         assert!(!res::<NameConfig>(&app).npc);
         apply(&mut app, "unitnameown", "1");
         assert!(res::<NameConfig>(&app).own);
+        apply(&mut app, "unitnameplayerpvptitle", "0");
+        assert!(!res::<NameConfig>(&app).player_pvp_title);
         apply(&mut app, crate::vplates::CVAR_ENEMIES, "0");
         assert!(!res::<VPlateMode>(&app).enemies);
         apply(&mut app, "nameplateshowfriends", "1");
