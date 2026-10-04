@@ -154,6 +154,7 @@ pub mod static_gx;
 pub mod static_merge;
 pub mod straddle;
 pub mod sun;
+pub mod sys_timing;
 pub mod surface;
 pub mod terrain_stream;
 pub mod thread_qos;
