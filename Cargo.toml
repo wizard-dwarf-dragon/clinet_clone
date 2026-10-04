@@ -21,14 +21,14 @@ anyhow = "1.0.102"
 # and `vorbis`, and the client mixes through kira. Add a feature by name, never `2d`/`3d`/`ui`; a
 # plugin that takes bevy with its default features brings the audio stack back too.
 bevy = { version = "0.18.1", default-features = false, features = [
-    "default_app",
-    "default_platform",
-    "2d_bevy_render",
-    "3d_bevy_render",
-    "ui_api",
-    "ui_bevy_render",
-    "scene",
-    "picking",
+  "default_app",
+  "default_platform",
+  "2d_bevy_render",
+  "3d_bevy_render",
+  "ui_api",
+  "ui_bevy_render",
+  "scene",
+  "picking",
 ] }
 # For the `WOW_GPU_MS` meter's query set, which bevy 0.18 does not wrap; must match bevy's wgpu.
 wgpu = "27"

@@ -572,7 +572,9 @@ fn group_names(bytes: &[u8]) -> Vec<Option<String>> {
     let (Some(mogn), Some(mogi)) = (mogn, mogi) else {
         return Vec::new();
     };
-    mogi.as_chunks::<32>().0.iter()
+    mogi.as_chunks::<32>()
+        .0
+        .iter()
         .map(|r| {
             let off = i32::from_le_bytes(r[28..32].try_into().unwrap());
             let off = usize::try_from(off).ok()?;

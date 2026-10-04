@@ -12,7 +12,12 @@ workspace = true
 # `dev` compiles in the instruments; the player build (`scripts/gates.sh`) has no defaults.
 default = ["dev"]
 # The asset, format and world crates default `dev` on, so they come in without it, forwarded here.
-dev = ["benilla-assets/dev", "benilla-formats/dev", "benilla-world/dev", "dep:bevy_egui"]
+dev = [
+  "benilla-assets/dev",
+  "benilla-formats/dev",
+  "benilla-world/dev",
+  "dep:bevy_egui",
+]
 tracy = ["bevy/trace_tracy"]
 # Writes every system's per-run span to `trace-<ts>.json` in the cwd.
 trace_chrome = ["bevy/trace_chrome"]
@@ -52,7 +57,12 @@ cosmic-text = "0.16"
 # `cosmic-text`'s font database, named by `ui_text`; must stay the version it depends on.
 fontdb = "0.23"
 # The mixer. Its `cpal` backend stays off on every target: `sound::output` is our own backend.
-kira = { version = "0.12", default-features = false, features = ["mp3", "wav", "pcm", "adpcm"] }
+kira = { version = "0.12", default-features = false, features = [
+  "mp3",
+  "wav",
+  "pcm",
+  "adpcm",
+] }
 # Aborts a debug build on an allocation in the audio IO callback or render pass; off in release.
 assert_no_alloc = "1.1"
 # `MediaSource`: our source raises kira's decode thread's QoS; must stay kira's version.
@@ -72,21 +82,34 @@ smithay-clipboard = "0.7"
 # A native NSCursor: winit's cursor rects revert to the arrow under a continuous render loop.
 [target.'cfg(target_os = "macos")'.dependencies]
 # The audio device layer (`sound::output::coreaudio`), at the versions and features cpal uses.
-coreaudio-rs = { version = "0.13", default-features = false, features = ["audio_unit", "core_audio"] }
-objc2-core-audio = { version = "0.3", default-features = false, features = ["std", "AudioHardware"] }
-objc2-core-audio-types = { version = "0.3", default-features = false, features = ["std", "CoreAudioBaseTypes"] }
+coreaudio-rs = { version = "0.13", default-features = false, features = [
+  "audio_unit",
+  "core_audio",
+] }
+objc2-core-audio = { version = "0.3", default-features = false, features = [
+  "std",
+  "AudioHardware",
+] }
+objc2-core-audio-types = { version = "0.3", default-features = false, features = [
+  "std",
+  "CoreAudioBaseTypes",
+] }
 objc2 = "0.5"
 objc2-app-kit = { version = "0.2", features = [
-    "NSApplication",
-    "NSResponder",
-    "NSRunningApplication",
-    "NSWindow",
-    "NSView",
-    "NSImage",
-    "NSCursor",
-    "NSEvent",
+  "NSApplication",
+  "NSResponder",
+  "NSRunningApplication",
+  "NSWindow",
+  "NSView",
+  "NSImage",
+  "NSCursor",
+  "NSEvent",
 ] }
-objc2-foundation = { version = "0.2", features = ["NSArray", "NSData", "NSGeometry"] }
+objc2-foundation = { version = "0.2", features = [
+  "NSArray",
+  "NSData",
+  "NSGeometry",
+] }
 
 # The audio device layer off macOS (`sound::output::cpal`); on macOS cpal cannot rebuild on a
 # lost default device and drops the IO-cycle timestamp.
@@ -95,7 +118,10 @@ cpal = "0.17"
 
 # Windows CPU clocks for `perf::clock`.
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_Threading"] }
+windows-sys = { version = "0.59", features = [
+  "Win32_Foundation",
+  "Win32_System_Threading",
+] }
 
 # The login cycle's fake realmd runs the server half of SRP6 (`net::io::cycle_tests`).
 [dev-dependencies]
