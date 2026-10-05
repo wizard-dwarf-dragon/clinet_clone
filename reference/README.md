@@ -20,11 +20,11 @@ carry type `lod`. The table answers "is this a 1.12 name?", not "was this name l
 The `origin` column says whose job it is to provide the name, attributed by its definition site in
 the complete 1.12 shipped-UI corpus:
 
-| origin | count | meaning |
-|---|---|---|
-| `engine` | 1,104 | the C client provides it; benilla implements these in Rust |
+| origin     | count  | meaning                                                                                                 |
+| ---------- | ------ | ------------------------------------------------------------------------------------------------------- |
+| `engine`   | 1,104  | the C client provides it; benilla implements these in Rust                                              |
 | `framexml` | 20,427 | the shipped UI defines it; the stock files run off the player's own install (`ui_script::reference_ui`) |
-| `lua` | 24 | Lua 5.0's own runtime |
+| `lua`      | 24     | Lua 5.0's own runtime                                                                                   |
 
 The `framexml` bulk is UI objects, `ContainerFrame1Item16IconTexture` and its 11,000 siblings,
 which materialize from the XML and are nobody's to implement. The number that matters for the API
