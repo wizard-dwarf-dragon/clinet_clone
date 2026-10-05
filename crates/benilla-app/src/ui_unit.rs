@@ -576,14 +576,16 @@ pub(crate) fn player_token_guid(
 
 /// The one unit-token resolver, the reference's `0x515970`: case-insensitive compares, then the
 /// object manager; a caller wanting a type tests the resolved unit. [`Selection`] is a parameter
-/// because [`crate::target::SelectCommit`] holds it as `ResMut`. `partypetN`, `raidpetN` and `npc`
-/// are recognised but unresolved here, a quiet nil.
+/// because [`crate::target::SelectCommit`] holds it as `ResMut`. `partypetN` and `raidpetN` are
+/// recognised but unresolved here, a quiet nil; `npc` names the interaction NPC `[0xb4e2d0]`.
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct UnitTokens<'w, 's> {
     /// `Option`, like the two below: a UI-only harness lacks their plugins; a bare `Res` panics.
     index: Option<Res<'w, crate::net::GuidIndex>>,
     pet: Option<Res<'w, crate::ui_pet::PetBar>>,
     hovered: Option<Res<'w, crate::target::Hovered>>,
+    /// The interaction NPC, `[0xb4e2d0]`: the vendor/questgiver window's unit, resolved by `npc`.
+    interact: Option<Res<'w, crate::ui_session::InteractNpc>>,
     group: Res<'w, crate::ui_party::GroupState>,
     pub(crate) stores: Query<'w, 's, &'static ObjectStore>,
     me: Query<'w, 's, (Entity, &'static Guid), With<SelfPlayer>>,
@@ -622,6 +624,8 @@ impl UnitTokens<'_, '_> {
                 let guid = self.pet.as_ref()?.spells.pet_guid;
                 (guid != 0).then(|| self.held(guid)).flatten()
             }
+            // The interaction NPC's guid, `[0xb4e2d0]` (`0x515c00`).
+            "npc" => self.held(self.interact.as_ref()?.1?),
             t if t.starts_with("raid") => t
                 .strip_prefix("raid")
                 .and_then(|n| n.parse::<usize>().ok())
