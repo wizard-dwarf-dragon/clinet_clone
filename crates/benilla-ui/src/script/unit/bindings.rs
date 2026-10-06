@@ -220,6 +220,39 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
+    // UnitCanAssist (`0x516bb0`) delegates to `CanAssist` (`0x6066f0`): the player can help a unit
+    // whose reaction toward it is friendly, or itself. The snapshot's reaction is the Lua
+    // `UnitReaction` scale (`0` unknown, 5 Friendly up), and the player token's own reaction stays
+    // 0, so a both-arguments-`"player"` call answers the self case.
+    g.set(
+        "UnitCanAssist",
+        lua.create_function(|lua, (a, b): (Value, Value)| {
+            // Both arguments are `lua_isstring`-gated, so either one nil raises.
+            let a = Some(crate::script::binding_abi::string_arg(
+                lua,
+                a,
+                r#"Usage: UnitCanAssist("unit", "otherUnit")"#,
+            )?);
+            let b = Some(crate::script::binding_abi::string_arg(
+                lua,
+                b,
+                r#"Usage: UnitCanAssist("unit", "otherUnit")"#,
+            )?);
+            let token = pick_unit_token(&a, &b);
+            // The player can always assist itself; `"player"` resolves only when both arguments are
+            // `"player"`, so it is asked outside the snapshot.
+            let ok = if token
+                .as_deref()
+                .is_some_and(|t| t.eq_ignore_ascii_case("player"))
+            {
+                true
+            } else {
+                with_unit(lua, &token, false, |u| u.exists && u.reaction >= 5)?
+            };
+            Ok(flag(ok))
+        })?,
+    )?;
+
     // GetQuestGreenRange (`0x4e17d0`): the green-to-grey boundary `QuestLogFrame.lua:593` buckets
     // by, from the table at `0x8076c0`. The reference answers 0 with no player object (`0x4e17f8`);
     // here a level of 0 reads the table's first entry, 4.

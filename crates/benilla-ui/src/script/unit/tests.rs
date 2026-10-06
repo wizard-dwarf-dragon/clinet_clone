@@ -293,6 +293,30 @@ fn corpse_can_attack_and_green_range_bindings() {
             .unwrap(),
         1
     );
+    // `UnitCanAssist` answers nil for the attackable target above, 1 for a friendly one, and the
+    // player can always assist itself.
+    assert!(s
+        .eval::<bool>(r#"return UnitCanAssist("player", "target") == nil"#)
+        .unwrap());
+    s.set_unit(
+        "target",
+        Some(UnitState {
+            exists: true,
+            reaction: 5,
+            ..Default::default()
+        }),
+    );
+    assert_eq!(
+        s.eval::<i64>(r#"return UnitCanAssist("player", "target")"#)
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        s.eval::<i64>(r#"return UnitCanAssist("player", "player")"#)
+            .unwrap(),
+        1,
+        "the player can assist itself"
+    );
     assert!(s
         .eval::<bool>(r#"return UnitIsCorpse("target") == nil"#)
         .unwrap());
@@ -1435,6 +1459,7 @@ fn a_two_token_predicate_raises_on_either_nil_argument() {
         "UnitIsFriend",
         "UnitCanCooperate",
         "UnitCanAttack",
+        "UnitCanAssist",
         "UnitReaction",
     ] {
         assert!(
@@ -1681,6 +1706,15 @@ fn every_unit_predicate_is_one_or_nil_and_never_a_boolean() {
             UnitState {
                 exists: true,
                 is_player: true,
+                reaction: 5,
+                ..Default::default()
+            },
+        ),
+        (
+            "UnitCanAssist",
+            r#"UnitCanAssist("player", "target")"#,
+            UnitState {
+                exists: true,
                 reaction: 5,
                 ..Default::default()
             },
