@@ -645,6 +645,13 @@ pub(crate) fn resolve_go_action(
     me_store: Option<&ObjectStore>,
     net: &NetCommands,
 ) -> GoAction {
+    // A battleground objective is a plain use: its template lock is the server's capture
+    // bookkeeping, not a chest lock the client should resolve, and the server validates the use
+    // itself. Without this the objective's lock chain can refuse (`Refuse`/`OpenLock`) a click the
+    // reference sends as `CMSG_GAMEOBJ_USE`.
+    if inputs.battleground.active() {
+        return GoAction::Use;
+    }
     let Some(tmpl) = inputs.templates.get(guid) else {
         return GoAction::Use;
     };
