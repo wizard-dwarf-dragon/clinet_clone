@@ -510,6 +510,8 @@ pub(crate) struct GoGateInputs<'w> {
     pub(crate) factions: Option<Res<'w, super::ring::Factions>>,
     /// Absent in a net-less build, read as the reference's zeroed `[0xb72038]`: not queued.
     pub(crate) stone: Option<Res<'w, crate::ui_dialog_verbs::MeetingStone>>,
+    /// Whether the player is in a battleground, whose objective faction term the gate skips.
+    pub(crate) battleground: super::cursor_mode::BattlegroundMap<'w>,
 }
 
 impl GoGateInputs<'_> {
@@ -668,6 +670,7 @@ pub(super) fn update_hovered_object(
                                 .map(|m| m.area),
                             go_gate.queued_area(),
                         ),
+                        battleground: go_gate.battleground.active(),
                     };
                     u32::from(crate::target::cursor_mode::go_highlightable(
                         s, reaction, overrides,
@@ -727,6 +730,7 @@ pub(super) fn update_hovered_object(
                     tmpl.and_then(|t| t.meeting_stone).map(|m| m.area),
                     go_gate.queued_area(),
                 ),
+                battleground: go_gate.battleground.active(),
             },
         ) {
             if probing {

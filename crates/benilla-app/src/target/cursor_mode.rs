@@ -245,6 +245,26 @@ const GO_TYPE_AUCTIONHOUSE: i32 = 20;
 /// `GAMEOBJECT_TYPE_CAPTURE_POINT` (29): never a cursor (`0x5f6d40`), but a tooltip and brighten
 /// when its highlight column `data[19]` is set (`0x5f6d80`), GENERIC's rule. No 1.12 data uses it.
 const GO_TYPE_CAPTURE_POINT: i32 = 29;
+/// The local player's map and the `Map.dbc` catalog, resolved once per system: whether the player
+/// stands inside a battleground (`InstanceType` 3). One [`SystemParam`](bevy::ecs::system::SystemParam)
+/// so a caller that is already at the parameter ceiling can still read it.
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct BattlegroundMap<'w> {
+    map: Option<Res<'w, benilla_world::world_map::CurrentMap>>,
+    maps: Option<Res<'w, benilla_assets::MapCatalogRes>>,
+}
+
+impl BattlegroundMap<'_> {
+    /// `true` while the current map's `Map.dbc` `InstanceType` is 3. `false` when either the map or
+    /// the catalog is unknown, so an off-world frame keeps the reference's ordinary faction gate.
+    pub(crate) fn active(&self) -> bool {
+        match (self.map.as_deref(), self.maps.as_deref()) {
+            (Some(map), Some(catalog)) => catalog.0.instance_type(map.0) == Some(3),
+            _ => false,
+        }
+    }
+}
+
 /// Inputs of the two types whose `+0x14` is a predicate of its own rather than `0x5f2f80` or a
 /// constant; the caller resolves them, and each is ignored for every other type.
 #[derive(Clone, Copy, Default)]
@@ -253,6 +273,12 @@ pub(crate) struct GoOverrides {
     pub(crate) channel_owned: bool,
     /// MEETINGSTONE: this stone's area is the one we are queued at.
     pub(crate) meeting_stone_queued: bool,
+    /// The local player is inside a battleground: skip the faction term. A battleground objective's
+    /// `GAMEOBJECT_FACTION` encodes a team (the neutral node banners are faction 35, the occupied
+    /// ones a team template), and on a cross-faction realm the player's race faction need not match
+    /// the team they fight for, which would otherwise hide the very flag they must assault. The
+    /// server's `CanUseBattleGroundObject` validates every use, so the client offer is safe.
+    pub(crate) battleground: bool,
 }
 
 /// `GAMEOBJECT_TYPE_MEETINGSTONE` (23): its `+0x14` (`0x5f6990`) is only
@@ -281,15 +307,19 @@ fn highlightable_flags(
         return !overrides.meeting_stone_queued;
     }
     // The faction term (`0x5f3026`): the GameObject's reaction toward us must beat hostile. An
-    // unresolved reaction passes, so a data gap never blanks the world.
-    let ordinary_faction_ok = |r: Option<u8>| r.is_none_or(|r| r > 1);
-    if type_id == GO_TYPE_TRAP {
-        // TRAP inverts it (`0x5f2fc6`): highlightable only to whoever it is hostile to.
-        if !reaction.is_none_or(|r| r == 1) {
+    // unresolved reaction passes, so a data gap never blanks the world. Skipped inside a
+    // battleground: the objective's faction is a team marker the client cannot resolve against the
+    // player's race faction on a cross-faction realm, and the server gates the use itself.
+    if !overrides.battleground {
+        let ordinary_faction_ok = |r: Option<u8>| r.is_none_or(|r| r > 1);
+        if type_id == GO_TYPE_TRAP {
+            // TRAP inverts it (`0x5f2fc6`): highlightable only to whoever it is hostile to.
+            if !reaction.is_none_or(|r| r == 1) {
+                return false;
+            }
+        } else if !ordinary_faction_ok(reaction) {
             return false;
         }
-    } else if !ordinary_faction_ok(reaction) {
-        return false;
     }
     if flags & GO_FLAG_IN_USE_OR_NO_INTERACT != 0 {
         return false;
@@ -560,6 +590,7 @@ pub(super) fn classify_cursor(
                 tmpl.and_then(|t| t.meeting_stone).map(|m| m.area),
                 stone.as_deref().map_or(0, |s| s.area),
             ),
+            battleground: go_inputs.battleground.active(),
         };
         if !go_highlightable(store, reaction, overrides) {
             return None;
