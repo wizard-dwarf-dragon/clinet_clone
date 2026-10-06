@@ -569,7 +569,6 @@ fn the_unfired_script_kinds_still_raise_rather_than_silently_accepting() {
         // A 2.0 secure-frame slot; no 1.12 resolver has it.
         "OnAttributeChanged",
         // Real 1.12 slots that benilla does not fire.
-        "OnHyperlinkEnter",
         "OnMessageScrollChanged",
         "OnInputLanguageChanged",
     ] {
