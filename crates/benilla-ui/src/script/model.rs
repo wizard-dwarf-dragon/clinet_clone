@@ -196,6 +196,9 @@ pub(crate) struct Model {
     /// position and a newly exposed frame gets `OnEnter` without a mouse move: the reference's
     /// `[root+0x1100]` flag (set at `0x764cbb`/`0x764b8d`, pumped at `0x7657a1` into `0x7660d0`).
     pub(crate) hover_repick: bool,
+    /// The hyperlink span the cursor is inside, `(frame, link, markup)`, for the next move's
+    /// `OnHyperlinkLeave`/`OnHyperlinkEnter`; `None` off every span.
+    pub(crate) hover_link: Option<(FrameHandle, String, String)>,
     /// Per button, the frame its press landed on, for `OnClick`'s same-frame release test.
     pub(crate) mouse_down_on: HashMap<String, FrameHandle>,
     /// The client's one mouse-capture slot (`root+0x80`), read by the mouse-down raise. Set at
@@ -1045,6 +1048,7 @@ impl Model {
             focused_editbox: None,
             mouseover: None,
             hover_repick: false,
+            hover_link: None,
             mouse_down_on: HashMap::new(),
             mouse_capture: None,
             last_click: HashMap::new(),

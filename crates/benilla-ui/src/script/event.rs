@@ -128,7 +128,7 @@ pub(super) fn fire_visibility_changes(lua: &Lua, changed: Vec<FrameHandle>) {
     // before its `OnHide` (`0x764ba0`'s tail in `0x76ad50`, the leave at `0x764cce`), clears the
     // hover and the drag-arm (`+0x100`/`+0x104`) and arms the re-pick; a show arms it too
     // (`0x764b8d`). This leave is how a tooltip closes with its window; the reference has no other.
-    let left: Option<(FrameHandle, u32)> = {
+    let (left, link_left): (Option<(FrameHandle, u32)>, Option<(u32, String, String)>) = {
         let mut model = lua.app_data_mut::<Model>().expect("model");
         let hidden_hover = model
             .mouseover
@@ -136,6 +136,19 @@ pub(super) fn fire_visibility_changes(lua: &Lua, changed: Vec<FrameHandle>) {
         // The leave is a virtual call (`0x764cce`, `[vtable+0x50]`): a disabled Button's own
         // `0x7794e0` skips its `OnLeave`, while the hover and the drag-arm still clear.
         let notified = super::button::hover_notify_runs(&model, hidden_hover);
+        // A hidden frame's hovered hyperlink span leaves with it, so a chat-link tooltip closes.
+        let link_hidden = model
+            .hover_link
+            .as_ref()
+            .is_some_and(|(fh, _, _)| items.iter().any(|&(h, _, vis)| h == *fh && !vis));
+        let link_left = if link_hidden {
+            model
+                .hover_link
+                .take()
+                .map(|(fh, link, markup)| (model.frame_id(fh), link, markup))
+        } else {
+            None
+        };
         if let Some(m) = hidden_hover {
             model.mouseover = None;
             if model.drag.as_ref().is_some_and(|d| d.source == m) {
@@ -143,10 +156,27 @@ pub(super) fn fire_visibility_changes(lua: &Lua, changed: Vec<FrameHandle>) {
             }
         }
         model.hover_repick |= hidden_hover.is_some() || items.iter().any(|&(_, _, vis)| vis);
-        hidden_hover
-            .filter(|_| notified)
-            .map(|m| (m, model.frame_id(m)))
+        (
+            hidden_hover
+                .filter(|_| notified)
+                .map(|m| (m, model.frame_id(m))),
+            link_left,
+        )
     };
+    if let Some((oid, link, markup)) = link_left {
+        if let (Ok(l), Ok(m)) = (lua.create_string(&link), lua.create_string(&markup)) {
+            if let Err(e) = fire_widget_handler(
+                lua,
+                oid,
+                "OnHyperlinkLeave",
+                vec![Value::String(l), Value::String(m)],
+            ) {
+                lua.app_data_mut::<Model>()
+                    .expect("model")
+                    .record_script_error(e.to_string());
+            }
+        }
+    }
     if let Some((_, oid)) = left {
         if let Err(e) = fire_widget_handler(lua, oid, "OnLeave", vec![Value::Boolean(true)]) {
             lua.app_data_mut::<Model>()

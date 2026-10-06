@@ -90,6 +90,33 @@ impl UiScript {
             .is_some_and(|h| is_world_handle(&model, *h))
     }
 
+    /// The hyperlink span containing `(x, y)` on the frame `id`, as `(frame, link, markup)`.
+    fn span_at(&self, id: u32, x: f32, y: f32) -> Option<(FrameHandle, String, String)> {
+        let model = self.model_ref();
+        let fh = model.id_to_frame.get(&id).copied()?;
+        model
+            .link_spans
+            .get(&fh)?
+            .iter()
+            .find(|(r, _, _)| point_in_rect(*r, x, y))
+            .map(|(_, link, markup)| (fh, link.clone(), markup.clone()))
+    }
+
+    /// Fire a hyperlink script with `(link, markup)`, recording a handler error.
+    fn fire_hyperlink(&mut self, id: u32, script: &str, link: &str, markup: &str) {
+        let (Ok(l), Ok(m)) = (self.lua.create_string(link), self.lua.create_string(markup)) else {
+            return;
+        };
+        if let Err(e) = event::fire_widget_handler(
+            &self.lua,
+            id,
+            script,
+            vec![Value::String(l), Value::String(m)],
+        ) {
+            self.push_error(e);
+        }
+    }
+
     /// The handle of the frame that captures `(x, y)`, for a caller that checks it against a
     /// handle set taken earlier (an anonymous frame has no name). Needs [`Self::resolve`] first.
     pub fn hit_test_frame(&self, x: f32, y: f32) -> Option<FrameHandle> {
@@ -237,6 +264,25 @@ impl UiScript {
                 event::fire_widget_handler(&self.lua, nid, "OnEnter", vec![Value::Boolean(true)])
             {
                 self.push_error(e);
+            }
+        }
+        // Crossing into or out of a hyperlink span fires `OnHyperlinkEnter`/`OnHyperlinkLeave`
+        // `(link, text)` on the owning frame; a chat frame carries no `OnEnter` of its own but its
+        // spans do, and the leave must fire when the cursor drops onto bare text in the same frame.
+        let new_span = new_id.and_then(|id| self.span_at(id, x, y));
+        let old_span = std::mem::replace(&mut self.model_mut().hover_link, new_span.clone());
+        if old_span != new_span {
+            if let Some((fh, link, markup)) = old_span {
+                let id = self.model_ref().frame_to_id.get(&fh).copied();
+                if let Some(id) = id {
+                    self.fire_hyperlink(id, "OnHyperlinkLeave", &link, &markup);
+                }
+            }
+            if let Some((fh, link, markup)) = new_span {
+                let id = self.model_ref().frame_to_id.get(&fh).copied();
+                if let Some(id) = id {
+                    self.fire_hyperlink(id, "OnHyperlinkEnter", &link, &markup);
+                }
             }
         }
         new_id
