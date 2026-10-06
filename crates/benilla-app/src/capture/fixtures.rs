@@ -1485,6 +1485,18 @@ pub(super) fn seed_ui_fixture(
     }
 }
 
+/// Turn the enemy nameplates on or off through the stock `NAMEPLATES_ON` global.
+fn set_enemy_plates(script: Option<&benilla_ui::script::UiScript>, on: bool) {
+    let lua = if on {
+        "NAMEPLATES_ON = 1; ShowNameplates()"
+    } else {
+        "NAMEPLATES_ON = nil; HideNameplates()"
+    };
+    if let Some(Err(e)) = script.map(|s| s.run(lua)) {
+        warn!("nameplates: {e}");
+    }
+}
+
 /// The `GetTime()` the cooldown filmstrip pins the VM's session clock at, seconds. Large, as
 /// `CooldownFrame_SetTimer` ignores a start not above 0 (`Cooldown.lua:2`) and the starts here
 /// are `now - fraction * span`.
