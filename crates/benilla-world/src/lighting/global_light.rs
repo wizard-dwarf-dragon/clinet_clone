@@ -5,6 +5,8 @@
 //! are never mutated after creation, since Bevy rebuilds the bind group of a mutated material.
 
 use benilla_formats::LiquidKind;
+// MONKEY (light cull): the camera frustum test that keeps the packed point table view-bounded.
+use bevy::camera::primitives::{Frustum, Sphere as CullSphere};
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
@@ -453,6 +455,13 @@ pub fn interior_reach(reach: f32, scale: f32) -> f32 {
 /// than the lane's working range, and also the cap on a widened one (past it the packed table's own
 /// membership rules, not the window, decide what a fragment sees).
 const INTERIOR_LEGACY_REACH: f32 = 48.0;
+
+/// Mirror of `wow_model.wgsl`'s `INTERIOR_FILL_SPAN`: an interior fixture's outermost candidacy
+/// radius is this times its packed lane reach — the fill dome, which reaches `1.5 R` where the
+/// direct pool windows to zero at `R`. Read only to size the frustum cull's bounding sphere, so a
+/// fixture whose fill still reaches into view is never dropped with the fixture behind the camera.
+/// Keep in sync with the shader constant.
+const INTERIOR_FILL_SPAN: f32 = 1.5;
 
 /// MONKEY (fire GO lights): marks a `PointLight` whose colour/intensity were SYNTHESISED from a
 /// model's flame particle emitter rather than authored ([`benilla_assets::ModelLight::synthetic`]).
@@ -1319,12 +1328,20 @@ impl std::fmt::Display for RoomClaim {
     }
 }
 
+/// One packed point-table candidate, before the sort: `(camera distance², world position, shader
+/// candidacy range, committed rgb, synthetic, interior lane reach, room claim, raw claim count)`.
+/// Named so the packer reuses one scratch buffer across frames (`Local<Vec<..>>`) instead of
+/// allocating and dropping the whole in-range set every frame.
+type PointCandidate = (f32, Vec3, f32, [f32; 3], bool, f32, RoomClaim, usize);
+
 #[allow(clippy::type_complexity)]
 fn build_light_data(
     light: Res<WowLighting>,
     debug: Res<DebugState>,
     view: Res<ViewDistance>,
-    cam: Query<&GlobalTransform, With<WorldCamera>>,
+    // MONKEY (light cull): the camera frustum rides the same query, so the point table is bounded
+    // by the view as well as by distance (the parameter ceiling leaves no room for a second query).
+    cam: Query<(&GlobalTransform, Option<&Frustum>), With<WorldCamera>>,
     // `Without<ShadowProxyLight>`: the torch-shadow proxies are `WorldPointLight`s too, but they
     // exist only to cast a cube map — never to light benilla's receivers (see [`ShadowProxyLight`]).
     // MONKEY (fire GO lights): `Has<SyntheticFireLight>` rides along so the live `fireLightGain`
@@ -1378,6 +1395,9 @@ fn build_light_data(
     (emissive, fire_gain, spell_gain): (Res<EmissiveTier>, Res<FireLightGain>, Res<SpellLightGain>),
     mut last_dump: Local<f64>,
     mut last_rows_dump: Local<f64>,
+    // MONKEY (light cull): the reused candidate buffer — the in-range light set is rebuilt every
+    // frame, and collecting it into a fresh `Vec` reallocated the whole resident set each time.
+    mut scratch: Local<Vec<PointCandidate>>,
 ) {
     let l = &*light;
     let fog_enable = if debug.lighting.disable_fog { 0.0 } else { 1.0 };
@@ -1491,7 +1511,11 @@ fn build_light_data(
     // packed RAW as the reference commits it ([`commit_raw`]: the encode→decode round trip is
     // identity, over-gamut preserved). Entries past `count` stay stale in the blob — the count row
     // guards every reader.
-    let cam_pos = cam.single().map(|t| t.translation()).unwrap_or(Vec3::ZERO);
+    // MONKEY (light cull): the frustum is the camera's own, absent on a headless/first frame (then
+    // the cull is a no-op and the distance cap alone bounds the table, exactly as before).
+    let cam_view = cam.single().ok();
+    let cam_pos = cam_view.map_or(Vec3::ZERO, |(t, _)| t.translation());
+    let frustum = cam_view.and_then(|(_, f)| f);
     // MONKEY (flame flicker): the one clock read for the whole table — every flame's phase is a
     // function of this absolute second and its own seed, so the frame is internally consistent and
     // the result does not depend on how long the frame took.
@@ -1507,9 +1531,21 @@ fn build_light_data(
     // filter below decides whether it is packed at all. Printed by `WOW_POINTS_DUMP` so an
     // EXTERIOR-lane entry that HAS claims is visible as such: the shader reads claims only on
     // the interior lane, so `claims 4` beside `EXT` is the readout of exactly that trade.
-    let mut pts: Vec<(f32, Vec3, f32, [f32; 3], bool, f32, RoomClaim, usize)> = lights_q
+    // MONKEY (light cull): fill one reused buffer in place — the in-range set is rebuilt every
+    // frame, and collecting it into a fresh `Vec` reallocated the whole resident set each time.
+    let scratch = &mut *scratch;
+    scratch.clear();
+    let candidates = lights_q
         .iter()
         .filter(|(_, gt, rooms, _, _, _, _, _, _, _)| {
+            // MONKEY (light cull): the cheap camera-distance bound FIRST. A light past
+            // [`POINT_PACK_RADIUS`] never enters the table, so it must not pay for the portal/PVS
+            // term below — that walk used to run on every light in the world before the distance
+            // test dropped it.
+            let d2 = gt.translation().distance_squared(cam_pos);
+            if d2 >= POINT_PACK_RADIUS * POINT_PACK_RADIUS {
+                return false;
+            }
             // The ROOM term (decision 0689's law, fourth lane — see [`LightRooms`]). Not a
             // visibility test bolted onto a faithful gather: the reference's register walk has no
             // such term either, it simply never has a culled room's torch to register. Ungated for
@@ -1523,9 +1559,7 @@ fn build_light_data(
             crate::wmo_portal::room_admits(
                 rooms.map(|r| &r.0),
                 rooms.and_then(|r| portals.get(r.0.instance).ok()),
-            ) || (dynamic_interiors.enabled
-                && gt.translation().distance_squared(cam_pos)
-                    < INTERIOR_NEAR_ADMIT * INTERIOR_NEAR_ADMIT)
+            ) || (dynamic_interiors.enabled && d2 < INTERIOR_NEAR_ADMIT * INTERIOR_NEAR_ADMIT)
         })
         .filter_map(
             |(pl, gt, rooms, synthetic, reach, lane_of, lit_rooms, flicker, daylight, spell)| {
@@ -1625,13 +1659,35 @@ fn build_light_data(
                     (d2, p, pl.range, rgb, synthetic, lane, claim, lit_n)
                 })
             },
-        )
-        .collect();
-    pts.sort_by(|a, b| a.0.total_cmp(&b.0));
+        );
+    scratch.extend(candidates);
+    // MONKEY (light cull): drop a light whose whole candidacy sphere is off-screen, so a city's
+    // torches behind the camera stop padding the packed table's per-vertex walk. The radius is the
+    // shader's own candidacy bound — `range` on the exterior lane, `1.5 * lane` (the fill dome) on
+    // the interior — so a light whose pool still reaches into view is never dropped. A missing
+    // frustum (headless, the first frame) keeps every light, exactly as the distance cap did.
+    scratch.retain(|(_, p, range, _, _, lane, _, _)| {
+        let reach = if *lane > 0.5 {
+            INTERIOR_FILL_SPAN * *lane
+        } else {
+            *range
+        };
+        frustum.is_none_or(|f| {
+            f.intersects_sphere(
+                &CullSphere {
+                    center: (*p).into(),
+                    radius: reach.max(1e-3),
+                },
+                false,
+            )
+        })
+    });
+    scratch.sort_by(|a, b| a.0.total_cmp(&b.0));
     // MONKEY (ext light k8): 255, not 256 — index 255 is the shaders' `EXT_SEL_EMPTY` sentinel now
     // that a draw unit's selection packs eight 8-bit ranks. See [`MAX_LIVE_POINT_LIGHTS`]. The sort
     // above is nearest-camera-first, so the entry this drops is the farthest of the set.
-    pts.truncate(MAX_LIVE_POINT_LIGHTS);
+    scratch.truncate(MAX_LIVE_POINT_LIGHTS);
+    let pts: &[PointCandidate] = scratch.as_slice();
     // `.x` = the live entry count; MONKEY (dynamic interiors): `.yzw` = the interior lane's live
     // knobs (base ambient, per-fixture fill gain, exposure) — free lanes until now.
     // MONKEY (darkness gains): `interiorGain` scales two of the room lane's three inputs here (the
@@ -1691,7 +1747,7 @@ fn build_light_data(
             let snap = |v: f32| (((half + v) / cell).floor() + 0.5) * cell - half;
             let anchor = Vec3::new(snap(cam_pos.x), cam_pos.y, snap(cam_pos.z));
             let (mut boxed, mut sphere) = (0usize, 0usize);
-            for (_, p, _, _, _, _, _, _) in &pts {
+            for (_, p, _, _, _, _, _, _) in pts {
                 let dv = *p - anchor;
                 boxed += usize::from(dv.x.abs().max(dv.z.abs()) <= 33.570_166);
                 sphere += usize::from(dv.length() <= 48.0);
@@ -2189,6 +2245,46 @@ mod tests {
         app.world_mut()
             .spawn((crate::view::WorldCamera, GlobalTransform::IDENTITY));
         app
+    }
+
+    /// MONKEY (light cull): a light whose whole candidacy sphere sits behind the camera leaves the
+    /// packed table, so a city's torches behind the player stop padding the shaders' per-vertex
+    /// walk. The sphere is the light's own `range` (48 yd on the exterior lane), so a light merely
+    /// near the view still packs — only one whose pool cannot reach the frustum is dropped. A
+    /// missing frustum keeps every light, which is what every other packer test runs under.
+    #[test]
+    fn a_light_behind_the_camera_leaves_the_packed_table() {
+        let mut app = packer_app();
+        let mut cam_q = app
+            .world_mut()
+            .query_filtered::<Entity, With<crate::view::WorldCamera>>();
+        let cam = cam_q.single(app.world()).expect("the packer app's camera");
+        // A camera at the origin looking down Bevy -Z, given a real perspective frustum.
+        let clip = Mat4::perspective_rh(std::f32::consts::FRAC_PI_2, 1.0, 0.1, 1000.0);
+        app.world_mut()
+            .entity_mut(cam)
+            .insert(Frustum::from_clip_from_world(&clip));
+
+        let point = crate::terrain_stream::point_light([1.0, 1.0, 1.0], 3.0);
+        // In front of the camera: packs.
+        app.world_mut().spawn((
+            point,
+            GlobalTransform::from_translation(Vec3::new(0.0, 1.0, -10.0)),
+        ));
+        // 60 yd behind it — past its own 48 yd range, so its sphere cannot reach the view: drops.
+        app.world_mut().spawn((
+            point,
+            GlobalTransform::from_translation(Vec3::new(0.0, 1.0, 60.0)),
+        ));
+        app.update();
+
+        let rows = &app.world().resource::<WowLightData>().0;
+        assert_eq!(rows.rows[20][0], 1.0, "only the light in front packs");
+        assert!(
+            (rows.points[0][2] + 10.0).abs() < 1e-4,
+            "and it is the one in front (-Z): {:?}",
+            rows.points[0]
+        );
     }
 
     /// MONKEY (room gate): the claim a fixture is packed with is the SPAWNER'S OWN claim list when

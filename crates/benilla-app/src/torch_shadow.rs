@@ -64,7 +64,7 @@ use benilla_world::lighting::{
     LightLitRooms, LightReach, LightRooms, ShadowDistance, ShadowProxyLight, SyntheticFireLight,
     WorldPointLight, WowLighting,
 };
-use bevy::camera::primitives::Aabb;
+use bevy::camera::primitives::{Aabb, Frustum, Sphere as CullSphere};
 // MONKEY (carried light stability): the settle verdict a carried light earns by standing still.
 // MONKEY (outdoor torch shadows): …and the marker that says a light is CARRIED BY A BODY.
 use crate::entities::{CarriedLightMotion, HeldLight};
@@ -495,6 +495,25 @@ fn fixture_eligible(player_d: f32, camera_d: f32, r: f32, distance: f32) -> bool
         && player_d <= TORCH_ELIGIBLE_REACH_MULT * r + TORCH_ELIGIBLE_SLACK
 }
 
+/// MONKEY (torch cull): can this fixture's cube land a shadow on anything the camera can see? The
+/// cube spans the fixture's own reach, so a sphere test against the camera frustum — sized by that
+/// reach — keeps every fixture whose shadows reach the view and drops only one tucked entirely
+/// behind or beside it. That frees the scarce cube slots for the fires ahead instead of a bright
+/// forge behind the player, and the lane's existing fade means turning back re-promotes it smoothly
+/// rather than switching a shadow on. A missing frustum keeps every fixture, exactly as the
+/// distance tests alone did.
+fn shadow_reaches_view(frustum: Option<&Frustum>, pos: Vec3, reach: f32) -> bool {
+    frustum.is_none_or(|f| {
+        f.intersects_sphere(
+            &CullSphere {
+                center: pos.into(),
+                radius: reach.max(1e-3),
+            },
+            false,
+        )
+    })
+}
+
 /// MONKEY (static torch cache): may a slot publish its cached map this frame? Yes while the
 /// fixture still stands where the map was baked from (see [`TORCH_STALE_DRIFT_SQ`]) — staleness in
 /// the SURROUNDINGS is invisible for the few frames a rebuild takes, whereas withdrawing the map
@@ -768,7 +787,9 @@ fn update_torch_shadows(
     mut lane: ResMut<TorchLane>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut views: ResMut<TorchShadowViews>,
-    cameras: Query<&GlobalTransform, With<WorldCamera>>,
+    // MONKEY (torch cull): the camera frustum rides this same query, so a fixture whose pool cannot
+    // reach the view is not promoted to a cube slot (the parameter list is already at the limit).
+    cameras: Query<(&GlobalTransform, Option<&Frustum>), With<WorldCamera>>,
     // MONKEY (torch caster selection): the RANKING ANCHOR. Shadows are for the player's own
     // surroundings — a free-look camera swung across the room must not re-pick the casters — so
     // scoring is done at the body, and only falls back to the camera when there is none (the glue
@@ -840,9 +861,10 @@ fn update_torch_shadows(
         teardown(&mut lane, &mut meshes, &mut views);
         return;
     }
-    let Some(cam) = cameras.iter().next().map(GlobalTransform::translation) else {
+    let Some((cam_gt, frustum)) = cameras.iter().next() else {
         return;
     };
+    let cam = cam_gt.translation();
 
     // (1) MONKEY (torch caster selection): who casts. Three rules, in this order.
     //
@@ -963,6 +985,11 @@ fn update_torch_shadows(
                     if !fixture_eligible(d, p.distance(cam), r, ents.distance.0) {
                         return None;
                     }
+                    // MONKEY (torch cull): the interior pool spans `r`, so that is the sphere the
+                    // view test sizes against.
+                    if !shadow_reaches_view(frustum, p, r) {
+                        return None;
+                    }
                     let score =
                         candidate_score(lum, d, r, light_lane, has_rooms, synthetic, fire_gain.0);
                     // MONKEY (torch lane perf): `r` rides along — the moving-caster gather sizes its
@@ -974,6 +1001,11 @@ fn update_torch_shadows(
                     return None;
                 }
                 if !exterior_eligible(d, p.distance(cam), ents.distance.0) {
+                    return None;
+                }
+                // MONKEY (torch cull): an exterior cube packs no authored reach, so the view test
+                // sizes its sphere by the cube's own [`TORCH_RANGE`].
+                if !shadow_reaches_view(frustum, p, TORCH_RANGE) {
                     return None;
                 }
                 // Same synthetic-gain fold as the interior arm (and as the packer): dimming the
