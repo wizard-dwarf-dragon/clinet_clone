@@ -372,7 +372,12 @@ pub(crate) fn mouseover_eligible(
     overrides: GoOverrides,
 ) -> bool {
     match type_id {
-        GO_TYPE_TRANSPORT | GO_TYPE_MAP_OBJECT | GO_TYPE_MO_TRANSPORT => false,
+        // TRAP's `+0xc` is constant false, like the transports': a trap is proximity-triggered and
+        // never clicked, so it never becomes the mouseover. Arathi Basin's visual-only aura
+        // GameObjects (180100-180102, type 6, faction 114 hostile-to-all) would otherwise stay
+        // eligible through the inverted TRAP term and take the pick from the node banner behind
+        // them — the banner is what the capture needs, the aura is decoration.
+        GO_TYPE_TRAP | GO_TYPE_TRANSPORT | GO_TYPE_MAP_OBJECT | GO_TYPE_MO_TRANSPORT => false,
         GO_TYPE_SPELL_FOCUS
         | GO_TYPE_DUEL_ARBITER
         | GO_TYPE_FISHINGHOLE
@@ -947,7 +952,10 @@ mod tests {
             Some(4),
             GoOverrides::default()
         ));
-        assert!(mouseover_eligible(
+        // A TRAP never becomes the mouseover, hostile or not: it is proximity-triggered and never
+        // clicked, so its `+0xc` slot is constant false. This is what keeps a battleground's
+        // visual-only aura GO (type 6, hostile-to-all) off the pick over the node banner.
+        assert!(!mouseover_eligible(
             GO_TYPE_TRAP,
             0,
             0,

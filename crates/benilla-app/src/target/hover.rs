@@ -554,13 +554,19 @@ pub(super) fn update_hovered_object(
     // Transports (TRANSPORT 11, MAP_OBJECT 14, MO_TRANSPORT 15) never join: the reference's model
     // resolver `0x5f80e0` gives them no pick geometry and their interaction predicates are
     // constant false, so a ship's hull never swallows the pick of an NPC on deck.
+    //
+    // TRAP (6) never joins either: a trap is proximity-triggered, never clicked, so the reference
+    // registers no mouse geometry for one. Arathi Basin's visual-only aura GameObjects
+    // (180100-180102, type 6) otherwise sit at the node banner's centre and win the pick from it —
+    // their faction is hostile to everyone, so the inverted TRAP term keeps them highlightable and
+    // the banner is never reached, whatever the battleground gate does.
     if removed_parts.read().next().is_some() || !added_parts.is_empty() {
         pickable.clear();
         pickable.extend(go_parts.iter().filter(|&e| {
             // Through the hit's own resolver, so a card and its mesh siblings agree.
             !stores
                 .get(resolve_net(e))
-                .is_ok_and(|s| matches!(s.0.gameobject_type_id(), 11 | 14 | 15))
+                .is_ok_and(|s| matches!(s.0.gameobject_type_id(), 6 | 11 | 14 | 15))
         }));
     }
     hovered.target = None;
