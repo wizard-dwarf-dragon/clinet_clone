@@ -3,10 +3,14 @@
 use mlua::{Lua, MultiValue, Value};
 
 use crate::script::container::ContainerMove;
+use crate::script::tick::verb;
 use crate::script::Model;
 
-use super::{clear_cursor, queue_cursor_update, queue_lock_changed, CursorItem, CursorPayload};
-use super::{doll::pickup_inventory_item, EQUIPMENT_BAG};
+use super::doll::{doll_click, DollClick};
+use super::{
+    clear, clear_cursor, client_locked, pick_up_item, raise_lock_changed, Clear, CursorItem,
+    CursorPayload, EQUIPMENT_BAG,
+};
 
 /// The ids `PutItemInBag` and `PickupBagFromSlot` take: what their argument reader (`0x4c8520`)
 /// accepts above each floor gate (`0x4c8f1f`, `0x4c8fbf`), so the equipped bags 20-23, the
@@ -73,16 +77,17 @@ pub(super) fn put_item_in_bag(model: &mut Model, live: u32) -> bool {
 
     if !occupied {
         // An empty slot: the doll handler equips the bag (`0x4c7300`), and the answer is nil
-        // whether or not it went in (`0x4c7cae xor eax,eax`).
-        pickup_inventory_item(model, live);
+        // whether or not it went in (`0x4c7cae xor eax,eax`). With an item held the doll click
+        // only places, so it owes no pickup.
+        let click = doll_click(model, live);
+        debug_assert!(matches!(click, DollClick::Done(_)));
         return false;
     }
 
     // The held bag is this slot's own: a cancel that sends nothing and answers 1.
     if held.bag == EQUIPMENT_BAG && held.slot == live {
-        model.cursor = None;
-        queue_cursor_update(model);
-        queue_lock_changed(model, held.bag, held.slot);
+        // `ClearCursor(1,1)` (`0x4c7cca`): the unlock, then `CURSOR_UPDATE`.
+        clear_cursor(model);
         return true;
     }
 
@@ -90,7 +95,6 @@ pub(super) fn put_item_in_bag(model: &mut Model, live: u32) -> bool {
         // A swap (`0x5e0c40`); an item from a bag equipment slot enters this fork too, hence the
         // `||`. A split stack cannot swap and stays held: the reference splits only when storing.
         if held.count.is_none() {
-            model.cursor = None;
             model.container_moves.push(ContainerMove {
                 src_bag: held.bag,
                 src_slot: held.slot,
@@ -98,11 +102,10 @@ pub(super) fn put_item_in_bag(model: &mut Model, live: u32) -> bool {
                 dst_slot: live,
                 count: None,
             });
-            queue_cursor_update(model);
-            queue_lock_changed(model, held.bag, held.slot);
-            return true;
+            // The swap send's `ClearCursor(0,1)` (`0x5e0fe7`).
+            clear(model, Clear::KEEP_LOCK);
+            raise_lock_changed(model);
         }
-        model.cursor = Some(CursorPayload::Item(held));
         return true;
     }
 
@@ -111,15 +114,15 @@ pub(super) fn put_item_in_bag(model: &mut Model, live: u32) -> bool {
     let Some(dst_bag) = autostore_container(live) else {
         return false;
     };
-    model.cursor = None;
     model.bag_autostores.push(crate::script::BagAutoStore {
         src_bag: held.bag,
         src_slot: held.slot,
         dst_bag,
         count: held.count,
     });
-    queue_cursor_update(model);
-    queue_lock_changed(model, held.bag, held.slot);
+    // `ClearCursor(0,1)` past the send (`0x4c7e55`).
+    clear(model, Clear::KEEP_LOCK);
+    raise_lock_changed(model);
     true
 }
 
@@ -130,34 +133,48 @@ pub(super) fn put_item_in_backpack(model: &mut Model) -> bool {
     let Some(CursorPayload::Item(held)) = model.cursor.clone() else {
         return false;
     };
-    model.cursor = None;
     model.bag_autostores.push(crate::script::BagAutoStore {
         src_bag: held.bag,
         src_slot: held.slot,
         dst_bag: 0,
         count: held.count,
     });
-    queue_cursor_update(model);
-    queue_lock_changed(model, held.bag, held.slot);
+    clear(model, Clear::KEEP_LOCK);
+    raise_lock_changed(model);
     true
 }
 
 /// `PickupBagFromSlot(inventorySlot)` (`0x4c7b00`): clears a held payload before it looks at the
 /// slot, where the reference clears only a held item (`0x4c7b70`, `0x4c7b79`); with nothing held it
-/// skips the clear and its `CURSOR_UPDATE`, as the reference does. Takes only a container
+/// skips the clear and its `CURSOR_UPDATE`, as the reference does. The clear's events run before
+/// the slot is read, so its `CURSOR_UPDATE` handler sees the empty cursor. Takes only a container
 /// (`0x4c7bb3`), and never places or swaps. The client has no empty-bag rule: the server refuses
 /// with `EQUIP_ERR_CAN_ONLY_DO_WITH_EMPTY_BAGS`.
-pub(super) fn pickup_bag_from_slot(model: &mut Model, live: u32) {
+pub(super) fn pickup_bag_from_slot(lua: &Lua, live: u32) {
     if !accepts(live) {
         return;
     }
-    if model.cursor.is_some() {
-        clear_cursor(model);
+    verb(lua, |model| {
+        if model.cursor.is_some() {
+            clear_cursor(model);
+        }
+    });
+    let picked = {
+        let model = lua.app_data_ref::<Model>().expect("model app_data");
+        grab_bag(&model, live)
+    };
+    if let Some(item) = picked {
+        pick_up_item(lua, item);
     }
-    let picked = usize::try_from(live)
+}
+
+/// `PickupBagFromSlot`'s grab: an unlocked container in `live` (`0x4c7bc1`), which it picks up
+/// with `SetCursorItem(1, …)` and `LockItem` (`0x4c7be2`, `0x4c7be9`).
+fn grab_bag(model: &Model, live: u32) -> Option<CursorItem> {
+    usize::try_from(live)
         .ok()
         .and_then(|slot| model.inv_slot("player", slot))
-        .filter(|s| s.item_id != 0 && !s.locked)
+        .filter(|s| s.item_id != 0 && !s.locked && !client_locked(model, EQUIPMENT_BAG, live))
         .map(|s| CursorItem {
             bag: EQUIPMENT_BAG,
             slot: live,
@@ -169,12 +186,7 @@ pub(super) fn pickup_bag_from_slot(model: &mut Model, live: u32) {
             bar_placeable: s.bar_placeable,
             equip_slots: s.equip_slots.clone(),
         })
-        .filter(is_container);
-    if let Some(item) = picked {
-        model.cursor = Some(CursorPayload::Item(item));
-        queue_cursor_update(model);
-        queue_lock_changed(model, EQUIPMENT_BAG, live);
-    }
+        .filter(is_container)
 }
 
 /// Register the three verbs as globals.
@@ -193,28 +205,17 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "PutItemInBag",
         lua.create_function(|lua, live: u32| {
-            let yes = {
-                let mut model = lua.app_data_mut::<Model>().expect("model app_data");
-                put_item_in_bag(&mut model, live)
-            };
-            consumed(yes)
+            consumed(verb(lua, |model| put_item_in_bag(model, live)))
         })?,
     )?;
     g.set(
         "PutItemInBackpack",
-        lua.create_function(|lua, ()| {
-            let yes = {
-                let mut model = lua.app_data_mut::<Model>().expect("model app_data");
-                put_item_in_backpack(&mut model)
-            };
-            consumed(yes)
-        })?,
+        lua.create_function(|lua, ()| consumed(verb(lua, put_item_in_backpack)))?,
     )?;
     g.set(
         "PickupBagFromSlot",
         lua.create_function(|lua, live: u32| {
-            let mut model = lua.app_data_mut::<Model>().expect("model app_data");
-            pickup_bag_from_slot(&mut model, live);
+            pickup_bag_from_slot(lua, live);
             Ok(())
         })?,
     )?;
@@ -225,6 +226,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
 #[cfg(test)]
 mod tests {
     use crate::script::cursor::EQUIPMENT_BAG;
+    use crate::script::tick::heard;
     use crate::script::{
         BagAutoStore, BankBagSlots, ContainerMove, ContainerSlot, ContainerState, InvSlotView,
         InventorySlots, UiScript,
@@ -235,10 +237,10 @@ mod tests {
     #[test]
     fn an_empty_cursor_skips_the_clear_and_its_signal() {
         let s = UiScript::new().unwrap();
-        let before = s.model_ref().pending_events.len();
+        heard::listen(&s, &["CURSOR_UPDATE"], None);
         s.run("PickupBagFromSlot(20)").unwrap();
         assert!(s.cursor_payload().is_none());
-        assert_eq!(s.model_ref().pending_events.len(), before);
+        assert!(heard::take(&s).is_empty());
     }
 
     /// An item that is a bag: `equip_slots` is `find_equip_slot(INVTYPE_BAG)`.
@@ -452,6 +454,34 @@ mod tests {
         s.run("PickupBagFromSlot(65)").unwrap();
         assert!(s.cursor_item().is_none(), "dropped, and nothing picked up");
         assert!(s.take_container_moves().is_empty(), "no place path exists");
+    }
+
+    /// The clear's events (the unlock `0x495455`, then `0x4952cc`) run before the grab reads the
+    /// slot (`0x4c7be2`), so its handlers see the bag still in place; the grab's own inner clear
+    /// signals once more on the empty cursor (`0x494bb6`), and only its set's events (`0x494c54`,
+    /// then `0x495415`) see the bag held and locked.
+    #[test]
+    fn pickup_bag_from_slot_fires_the_clear_before_the_grab() {
+        let mut s = UiScript::new().unwrap();
+        s.set_container(0, Some(backpack()));
+        s.set_bank_bag_slots(one_bank_bag());
+        s.run("PickupContainerItem(0, 2)").unwrap();
+        heard::listen(
+            &s,
+            &["CURSOR_UPDATE", "ITEM_LOCK_CHANGED"],
+            Some("IsInventoryItemLocked(64)"),
+        );
+        s.run("PickupBagFromSlot(64)").unwrap();
+        assert_eq!(
+            heard::take(&s),
+            [
+                "ITEM_LOCK_CHANGED nil",
+                "CURSOR_UPDATE nil",
+                "CURSOR_UPDATE nil",
+                "CURSOR_UPDATE 1",
+                "ITEM_LOCK_CHANGED 1"
+            ]
+        );
     }
 
     #[test]
