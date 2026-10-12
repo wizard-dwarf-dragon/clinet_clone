@@ -4,20 +4,21 @@
 use super::common::script;
 use crate::script::*;
 
+/// A handler gets no arguments (`0x705199` calls `lua_pcall` with zero); its inputs are the
+/// `this`, `event` and `argN` globals.
 #[test]
-fn fire_event_both_conventions_in_one_handler() {
+fn an_event_handler_gets_no_arguments_and_reads_the_globals() {
     let mut s = script();
     s.run(
         r#"
         local f = CreateFrame("Frame", "EF")
         f:RegisterEvent("UNIT_HEALTH")
-        f:SetScript("OnEvent", function(self, event, ...)
-            r_this_eq_self = (this == self)         -- legacy `this` global == modern `self`
-            r_event_global = event                  -- modern `event` arg
-            r_event_eq     = (event == _G.event)    -- == legacy `event` global
-            r_arg1_eq      = (arg1 == arg[1])        -- legacy `arg1` global == the vararg table
-            r_arg1         = arg1
-            r_arg2         = arg[2]
+        f:SetScript("OnEvent", function(a, b, c)
+            r_args = (a == nil and b == nil and c == nil)
+            r_this = (this == EF)
+            r_event = event
+            r_arg1 = arg1
+            r_arg2 = arg2
         end)
     "#,
     )
@@ -29,13 +30,12 @@ fn fire_event_both_conventions_in_one_handler() {
     );
     assert!(s.errors().is_empty(), "{:?}", s.errors());
 
-    assert!(s.eval::<bool>("return r_this_eq_self").unwrap());
-    assert_eq!(
-        s.eval::<String>("return r_event_global").unwrap(),
-        "UNIT_HEALTH"
+    assert!(
+        s.eval::<bool>("return r_args").unwrap(),
+        "a declared parameter is nil: no positional argument is passed"
     );
-    assert!(s.eval::<bool>("return r_event_eq").unwrap());
-    assert!(s.eval::<bool>("return r_arg1_eq").unwrap());
+    assert!(s.eval::<bool>("return r_this").unwrap());
+    assert_eq!(s.eval::<String>("return r_event").unwrap(), "UNIT_HEALTH");
     assert_eq!(s.eval::<String>("return r_arg1").unwrap(), "player");
     assert_eq!(s.eval::<i64>("return r_arg2").unwrap(), 42);
 }
@@ -329,4 +329,50 @@ fn an_all_events_listener_runs_after_the_events_own() {
     assert_eq!(s.eval::<String>("return order[1]").unwrap(), "named");
     assert_eq!(s.eval::<String>("return order[2]").unwrap(), "all");
     assert_eq!(s.eval::<i64>("return table.getn(order)").unwrap(), 2);
+}
+
+/// The world-enter cascade (`0x4908c0`) fires `PLAYER_LOGIN` (`0x490959`) only while a load's arm
+/// (`0x49011d`) is unspent, clearing it (`0x49095e`), then `PLAYER_ENTERING_WORLD` (`0x49096a`)
+/// every time, inside its own sound bracket (`0x4908d5` to `0x490a56`).
+#[test]
+fn the_world_enter_cascade_spends_the_login_arm_once_and_plays_nothing() {
+    let mut s = script();
+    s.run(
+        r#"
+        order = ""
+        local f = CreateFrame("Frame")
+        f:RegisterEvent("PLAYER_LOGIN")
+        f:RegisterEvent("PLAYER_ENTERING_WORLD")
+        f:SetScript("OnEvent", function()
+            order = order .. event .. " "
+            PlaySound("igMainMenuOpen")
+        end)
+        "#,
+    )
+    .unwrap();
+    s.fire_world_enter();
+    assert_eq!(
+        s.eval::<String>("return order").unwrap(),
+        "PLAYER_ENTERING_WORLD ",
+        "no load armed it"
+    );
+    s.run(r#"order = """#).unwrap();
+    s.arm_player_login();
+    s.fire_world_enter();
+    s.fire_world_enter();
+    assert_eq!(
+        s.eval::<String>("return order").unwrap(),
+        "PLAYER_LOGIN PLAYER_ENTERING_WORLD PLAYER_ENTERING_WORLD ",
+        "the arm is one-shot"
+    );
+    assert!(
+        s.take_sounds().is_empty(),
+        "the cascade's handlers are silent"
+    );
+    s.run(r#"PlaySound("igMainMenuOpen")"#).unwrap();
+    assert_eq!(
+        s.take_sounds().len(),
+        1,
+        "and the bracket closed behind them"
+    );
 }

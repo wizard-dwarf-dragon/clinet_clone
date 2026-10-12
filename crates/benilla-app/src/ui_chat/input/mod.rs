@@ -75,6 +75,9 @@ pub(super) struct ChatProbes<'w, 's> {
     kinds: Query<'w, 's, &'static crate::net::NetEntity>,
     /// `/partytest raid` seats us as the leader, and the wire names a leader by guid.
     self_guid: Res<'w, crate::net::SelfGuid>,
+    /// Our own auto-attack target, a gate of `DoEmote`'s local play.
+    engaged: Query<'w, 's, (), (With<SelfPlayer>, With<crate::creature_anim::Engaged>)>,
+    loot_kneel: Option<Res<'w, crate::ui_loot::LootKneel>>,
 }
 
 /// What the drain hands to another subsystem's setter, bundled for the same ceiling. Chat never
@@ -85,6 +88,8 @@ pub(super) struct ChatOut<'w, 's> {
     console: Commands<'w, 's>,
     stand: MessageWriter<'w, crate::player::StandStateRequest>,
     sheath: MessageWriter<'w, crate::creature_anim::SheathRequest>,
+    /// `DoEmote`'s local play (`0x5ef660`).
+    anim: MessageWriter<'w, crate::creature_anim::EmoteAnim>,
     target: MessageWriter<'w, crate::target::TargetByNameRequest>,
     assist: MessageWriter<'w, crate::target::AssistRequest>,
     follow: MessageWriter<'w, crate::player::FollowRequest>,
@@ -187,13 +192,15 @@ pub(super) fn drain_chat_input(
         guids,
         kinds,
         self_guid,
+        engaged,
+        loot_kneel,
     } = &probes;
     let Some(mut script) = script else {
         return;
     };
     let mut queue = engine_verbs(&mut script, emotes.as_deref());
-    // benilla's own commands, from the `SlashCmdList` entries in `ScriptLogFrame.xml` once the
-    // stock `ChatEdit_ParseText` has found no built-in, and probe lines.
+    // The dev instruments, from their host `SlashCmdList` rows once the stock `ChatEdit_ParseText`
+    // has found no built-in (dev builds), and probe lines.
     for raw in script.take_chat_input() {
         let msg = raw.trim();
         if msg.is_empty() {
@@ -206,6 +213,7 @@ pub(super) fn drain_chat_input(
                 kind: super::edit::SendType::Say.wire(),
                 target: None,
                 text: msg.to_string(),
+                language: None,
             };
             if commands.0.send(cmd).is_err() {
                 warn!("chat: not connected; line dropped");
@@ -559,11 +567,6 @@ pub(super) fn drain_chat_input(
                     let _ = commands.0.send(ClientCommand::GroupInvite { name });
                 }
             }
-            // The server judges it: a raid-typed `SMSG_GROUP_LIST`, or an
-            // `SMSG_PARTY_COMMAND_RESULT` error.
-            ParsedChat::ConvertRaid => {
-                let _ = commands.0.send(ClientCommand::GroupRaidConvert);
-            }
             ParsedChat::Uninvite { name } => {
                 if let Some(name) =
                     name.or_else(|| target_player_name(&selection, &names, &commands))
@@ -742,6 +745,34 @@ pub(super) fn drain_chat_input(
                         .stand
                         .write(crate::player::StandStateRequest { state: state as u8 });
                 }
+                // The play (`0x5ef660`, `0x5fe2f0` at `0x5ef66f`) is the posture branch's else: a posture emote plays no clip,
+                // and the rest play here only while moving. Its `SMSG_EMOTE` echo then finds the
+                // id armed and is skipped (`0x5fcd56`).
+                else if let (Some(anim), Ok((entity, m, _)), Ok(store)) = (
+                    emote_id.and_then(|id| emotes.as_deref()?.anim(id)),
+                    self_player.single(),
+                    self_store.single(),
+                ) {
+                    let fields = &store.0;
+                    let gate = crate::creature_anim::LocalPlay {
+                        reads_dead: fields.unit_reads_dead(),
+                        stand_state: m.stand_state,
+                        move_flags: m.flags,
+                        vertical_speed: m.vertical_speed,
+                        flying: m.flying,
+                        loot_kneel: loot_kneel.as_deref().is_some_and(|k| k.0),
+                        channeling: fields.unit_channel_spell() != 0,
+                        engaged: !engaged.is_empty(),
+                    };
+                    if crate::creature_anim::local_play_eligible(&gate) {
+                        chat_out.anim.write(crate::creature_anim::EmoteAnim {
+                            entity,
+                            anim_id: anim as u16,
+                            seq: play_seq.next(),
+                            via_player: false,
+                        });
+                    }
+                }
                 let target = emote_target(
                     arg.as_deref(),
                     &selection,
@@ -826,10 +857,6 @@ pub(super) fn drain_chat_input(
             // `Quit()`, the game menu Exit button's queue, countdown and confirmation.
             ParsedChat::Quit => {
                 script.queue_session_request(benilla_ui::script::SessionRequest::Quit)
-            }
-            // The deferred rebuild `ReloadUI()` queues.
-            ParsedChat::ReloadUi => {
-                script.queue_session_request(benilla_ui::script::SessionRequest::ReloadUi)
             }
             // Deferred to the world, since a command is `fn(&mut World, &str)`; its lines print
             // as system text.
@@ -1392,7 +1419,7 @@ fn auto_clear_afk(cvars: &crate::cvars::Cvars) -> bool {
 
 /// Turn `SendChatMessage` calls into sends. No slash grammar runs here: an addon sending
 /// `"/dance"` says six characters. An unknown chat-type token prints a system line and sends
-/// nothing.
+/// nothing; an empty line of any other type but AFK and DND sends nothing and prints nothing.
 pub(super) fn drain_addon_chat_sends(
     script: Option<NonSendMut<benilla_ui::script::UiScript>>,
     commands: Res<NetCommands>,
@@ -1421,6 +1448,11 @@ pub(super) fn drain_addon_chat_sends(
             ));
             continue;
         };
+        // An empty line of any type but AFK and DND ends the call here, after the type check and
+        // ahead of the target checks, the AFK clear and the tutorial acknowledge (`0x49f2a1`).
+        if send.ends_at_empty_line() {
+            continue;
+        }
         // A channel target is a slot number, sent as that slot's name; with no such slot the call
         // ends here (`0x49f4ea`), ahead of the AFK clear and the tutorial acknowledge.
         if kind == super::edit::SendType::Channel {
@@ -1464,6 +1496,7 @@ pub(super) fn drain_addon_chat_sends(
                     kind: crate::net::ChatKind::Afk,
                     target: None,
                     text: String::new(),
+                    language: None,
                 });
             }
         }
@@ -1492,6 +1525,12 @@ pub(super) fn drain_addon_chat_sends(
             kind: wire,
             target: send.target,
             text,
+            // Every type but AFK carries the language the binding resolved (`0x49f6f9`); the AFK
+            // arm's own builder, `SetAFK` (`0x5eb740`), never reads the argument.
+            language: match wire {
+                crate::net::ChatKind::Afk => None,
+                _ => send.language,
+            },
         };
         if commands.0.send(cmd).is_err() {
             warn!("chat: not connected; addon line dropped");

@@ -39,8 +39,9 @@ pub struct MerchantItem {
     pub max_stack: Option<u32>,
 }
 
-/// An item template's tooltip stat head, resolved per row by the app. The reference's
-/// `GameTooltip:SetMerchantItem` reads these in C++; no 1.12 Lua API carries them.
+/// An item template's tooltip stat head, resolved per row by the app, which `SetMerchantItem` and
+/// `SetBuybackItem` draw while the VM's template is in flight. The reference reads the template in
+/// C++ (`0x534080`); no 1.12 Lua API carries these.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ItemStatsHead {
     /// 0 poor to 6 artifact; colours the tooltip's name line.
@@ -65,6 +66,15 @@ pub struct ItemStatsHead {
     pub block: u32,
     /// What a vendor pays per unit; 0 shows the tooltip's "No sell price" line.
     pub sell_price: u32,
+}
+
+/// Each damaged item's repair cost in copper after the vendor's discount (`0x4faf30`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RepairCosts {
+    /// Equipped items by live inventory id.
+    pub equipped: std::collections::HashMap<u32, u32>,
+    /// Container items by `(bag, slot)`: bags 0-4, the bank vault -1 and bank bags 5-10.
+    pub bags: std::collections::HashMap<(i64, u32), u32>,
 }
 
 /// One open merchant window, pushed whole by the app; `None` means no vendor is open.
@@ -93,6 +103,11 @@ impl super::UiScript {
     /// Push `GetRepairAllCost`'s total in copper, swept by the app ahead of the events that read it.
     pub fn set_repair_all_cost(&mut self, copper: u32) {
         self.model_mut().repair_all_cost = copper;
+    }
+
+    /// Push the repair costs the item tooltip bindings return.
+    pub fn set_repair_costs(&mut self, costs: RepairCosts) {
+        self.model_mut().repair_costs = costs;
     }
 
     /// Drain the `(row, quantity)` buys `BuyMerchantItem` queued, the row 1-based.
@@ -410,36 +425,6 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // BenillaGetBuybackItemStats(index): the buyback hover's stat head, as above.
-    g.set(
-        "BenillaGetBuybackItemStats",
-        lua.create_function(|lua, index: usize| {
-            let stats = {
-                let model = lua.app_data_ref::<Model>().expect("model app_data");
-                model
-                    .merchant
-                    .as_ref()
-                    .and_then(|m| index.checked_sub(1).and_then(|n| m.buyback.get(n)))
-                    .and_then(|it| it.stats)
-            };
-            let Some(s) = stats else {
-                return Ok(MultiValue::from_vec(vec![Value::Nil]));
-            };
-            Ok(MultiValue::from_vec(vec![
-                Value::Integer(i64::from(s.quality)),
-                Value::Integer(i64::from(s.inventory_type)),
-                Value::Integer(i64::from(s.class)),
-                Value::Integer(i64::from(s.subclass)),
-                Value::Number(f64::from(s.dmg_min)),
-                Value::Number(f64::from(s.dmg_max)),
-                Value::Integer(i64::from(s.dmg_type)),
-                Value::Integer(i64::from(s.delay_ms)),
-                Value::Integer(i64::from(s.armor)),
-                Value::Integer(i64::from(s.block)),
-            ]))
-        })?,
-    )?;
-
     g.set(
         "BuybackItem",
         lua.create_function(|lua, index: u32| {
@@ -484,7 +469,11 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "RepairAllItems",
         lua.create_function(|lua, ()| {
             let mut model = lua.app_data_mut::<Model>().expect("model app_data");
-            model.repair_all = true;
+            // `0x4fbff0`: nothing, not even the purse test, unless the open merchant repairs
+            // (`0x4fadb0`, `UNIT_NPC_FLAGS` bit 14).
+            if model.merchant.as_ref().is_some_and(|m| m.can_repair) {
+                model.repair_all = true;
+            }
             Ok(())
         })?,
     )?;
@@ -764,41 +753,6 @@ mod tests {
     }
 
     #[test]
-    fn merchant_stats_feed_reads_the_tooltip_head() {
-        let mut s = UiScript::new().unwrap();
-        let mut stock = stock();
-        // A sword, so every stat column is distinct.
-        stock.items[0].stats = Some(ItemStatsHead {
-            quality: 2,
-            inventory_type: 21,
-            class: 2,
-            subclass: 7,
-            dmg_min: 5.0,
-            dmg_max: 9.0,
-            dmg_type: 2,
-            delay_ms: 2600,
-            armor: 0,
-            block: 0,
-            sell_price: 0,
-        });
-        s.set_merchant(Some(stock));
-        let (quality, inv, class, sub, dmin, dmax, dtype, delay, armor, block) = s
-            .eval::<(i64, i64, i64, i64, f64, f64, i64, i64, i64, i64)>(
-                "return BenillaGetMerchantItemStats(1)",
-            )
-            .unwrap();
-        assert_eq!((quality, inv, class, sub), (2, 21, 2, 7));
-        assert_eq!((dmin, dmax, dtype, delay), (5.0, 9.0, 2, 2600));
-        assert_eq!((armor, block), (0, 0));
-        assert!(s
-            .eval::<bool>("return BenillaGetMerchantItemStats(2) == nil")
-            .unwrap());
-        assert!(s
-            .eval::<bool>("return BenillaGetMerchantItemStats(9) == nil")
-            .unwrap());
-    }
-
-    #[test]
     fn buy_merchant_item_queues_intents() {
         let mut s = UiScript::new().unwrap();
         s.set_merchant(Some(stock()));
@@ -846,9 +800,6 @@ mod tests {
         let (name, _tex, price): (String, String, i64) =
             s.eval("return GetBuybackItemInfo(1)").unwrap();
         assert_eq!((name.as_str(), price), ("Worn Dagger", 47));
-        assert!(s
-            .eval::<bool>("return BenillaGetBuybackItemStats(1) ~= nil")
-            .unwrap());
 
         s.run("BuybackItem(1)").unwrap();
         assert_eq!(s.take_merchant_buybacks(), vec![1]);
@@ -869,6 +820,19 @@ mod tests {
             s.eval::<bool>("return GetRepairAllCost() == 0").unwrap(),
             "a vendor that does not repair"
         );
+    }
+
+    /// `RepairAllItems` returns before anything else unless the open merchant repairs
+    /// (`0x4fadb0`, tested at `0x4fbfe9`–`0x4fbff0`): no vendor, or one without the repair flag,
+    /// queues nothing.
+    #[test]
+    fn repair_all_queues_nothing_away_from_a_repairer() {
+        let mut s = UiScript::new().unwrap();
+        s.run("RepairAllItems()").unwrap();
+        assert!(!s.take_repair_all(), "no vendor");
+        s.set_merchant(Some(stock()));
+        s.run("RepairAllItems()").unwrap();
+        assert!(!s.take_repair_all(), "a vendor that does not repair");
     }
 
     #[test]
@@ -1039,10 +1003,6 @@ mod tests {
             "CursorHasItem is nil for mode 5"
         );
         assert!(s.eval::<bool>("return not CursorHasSpell()").unwrap());
-        assert!(
-            s.eval::<bool>("return GetCursorInfo() == nil").unwrap(),
-            "GetCursorInfo reports nothing — no binding exposes mode 5"
-        );
 
         // Yet it is held: a second call toggles it off (`0x4fb818`), a third re-grabs.
         s.run("PickupMerchantItem(1)").unwrap();
@@ -1063,17 +1023,14 @@ mod tests {
             s.run("PickupMerchantItem(1)").unwrap(); // hold something first
             s.run(bad)
                 .unwrap_or_else(|e| panic!("{bad} must not raise: {e}"));
-            assert!(
-                s.eval::<bool>("return GetCursorInfo() == nil").unwrap(),
-                "{bad} cleared the cursor"
-            );
+            assert!(s.cursor_payload().is_none(), "{bad} cleared the cursor");
         }
         // A missing argument is the same silent clear.
         s.run("PickupMerchantItem(1)").unwrap();
         s.run("PickupMerchantItem()").unwrap();
         // `2^32 + 1` narrows to row 0 on a naive cast.
         s.run("PickupMerchantItem(4294967297)").unwrap();
-        assert!(s.eval::<bool>("return GetCursorInfo() == nil").unwrap());
+        assert!(s.cursor_payload().is_none());
         s.run("PickupContainerItem(0, 3)").unwrap();
         assert!(
             s.take_merchant_slot_buys().is_empty(),
@@ -1082,7 +1039,7 @@ mod tests {
         // A numeric string is accepted, and 1.9 truncates to the held row 1, toggling it off.
         s.run(r#"PickupMerchantItem("1")"#).unwrap();
         s.run("PickupMerchantItem(1.9)").unwrap();
-        assert!(s.eval::<bool>("return GetCursorInfo() == nil").unwrap());
+        assert!(s.cursor_payload().is_none());
     }
 
     #[test]
@@ -1124,7 +1081,7 @@ mod tests {
             "the row's item entry, aimed at the dropped-on slot"
         );
         assert!(
-            s.eval::<bool>("return GetCursorInfo() == nil").unwrap(),
+            s.cursor_payload().is_none(),
             "the cursor clears on the drop"
         );
     }
@@ -1146,7 +1103,7 @@ mod tests {
             s.take_merchant_slot_buys().is_empty(),
             "no buy goes out for a row that no longer resolves"
         );
-        assert!(s.eval::<bool>("return GetCursorInfo() == nil").unwrap());
+        assert!(s.cursor_payload().is_none());
     }
 
     #[test]

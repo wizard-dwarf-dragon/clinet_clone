@@ -24,7 +24,9 @@ mod pool;
 mod render;
 mod shadow; // MONKEY (world shadows): CPU triangle collection for the static-world shadow caster
 mod torch_depth; // MONKEY (torch shadows Phase 1): the per-fixture depth-map render + its targets
+pub use shadow::caster_in_reach; // MONKEY (B035): bounds-based caster reach, shared with the entity lane
 pub use shadow::CutoutBucket; // MONKEY (world shadows): per-leaf-texture alpha-cutout caster group
+pub use render::StaticGxMirror; // MONKEY (planar water): the water mirror's view draws the retained set too
 pub use torch_depth::TorchShadowViews; // MONKEY (torch shadows Phase 1): the app→render publication
                                        // MONKEY (torch owner exclusion): the light→caster ownership key, written at the light spawn
                                        // sites (`terrain_stream::spawn`, `benilla_app::entities::carried_light`) and read by both
@@ -698,11 +700,11 @@ impl StaticGx {
     }
 }
 
-/// MONKEY (wind): conservative leaf classification. Alpha test excludes trunks/rocks even when a
-/// whole model path says tree; the name terms cover vanilla's tree/bush/plant families. Animated
+/// MONKEY (wind): conservative leaf classification. Alpha test alone does not exclude rock cards;
+/// rigid model names veto plant-family directories. Animated
 /// doodads never reach this function because `assemble.rs` excludes them before `StaticGx::divert`.
 pub(crate) fn foliage_wind_batch(path: &str, blend: ModelBlend, wmo_geometry: bool) -> bool {
-    if wmo_geometry || blend != ModelBlend::AlphaTest {
+    if wmo_geometry || blend != ModelBlend::AlphaTest || crate::wind::rigid_model(path) {
         return false;
     }
     let p = path.to_ascii_lowercase();
@@ -738,6 +740,10 @@ fn log_foliage_classification(path: &str) {
 
 pub struct StaticGxPlugin;
 
+/// Residency diagnostics read admission after this frame's retained scene walk.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct MonkeyStaticGxCullSet;
+
 impl Plugin for StaticGxPlugin {
     fn build(&self, app: &mut App) {
         if !enabled() {
@@ -752,7 +758,7 @@ impl Plugin for StaticGxPlugin {
             // exile shows the next frame, ticked. `chain_ignore_deferred` adds no sync points.
             (
                 bake::flush_static_gx,
-                cull::cull_cells,
+                cull::cull_cells.in_set(MonkeyStaticGxCullSet),
                 render::publish_gx_world,
             )
                 .chain_ignore_deferred()
@@ -916,6 +922,23 @@ mod tests {
             ModelBlend::AlphaTest,
             true,
         ));
+    }
+
+    #[test]
+    fn foliage_classifier_vetoes_rigid_cards_in_plant_families() {
+        for path in [
+            "World\\Generic\\PassiveDoodads\\Bush\\BushRock01.m2",
+            "World\\Azeroth\\Elwynn\\PassiveDoodads\\Trees\\Stone01.m2",
+            "World/Generic/Foliage/Boulder01.m2",
+            "World/Generic/Plants/Pebble01.m2",
+            "World/Generic/Foliage/Gravel01.m2",
+            "World/Generic/Foliage/Rubble01.m2",
+        ] {
+            assert!(
+                !foliage_wind_batch(path, ModelBlend::AlphaTest, false),
+                "{path}"
+            );
+        }
     }
 
     #[test]

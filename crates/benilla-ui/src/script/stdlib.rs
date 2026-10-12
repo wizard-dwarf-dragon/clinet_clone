@@ -4,10 +4,10 @@
 //!   `loadfile`, `load`, `module`, `newproxy` and `debug` removed), the reference's `debugstack`,
 //!   and a text-only `loadstring`.
 //! - [`install`]: the 1.12 bare globals (string, table and math aliases, the `debug*` family, the
-//!   error-handler pair, the clock and zone getters), `time` and `date`, and a `string.format`
-//!   that accepts positional `%N$` specs as the 1.12 client's does, rewriting them into a
-//!   sequential format. Mixing positional and sequential specs raises, as in the reference,
-//!   whose single argument cursor a positional spec desyncs.
+//!   error-handler pair), `time` and `date`, the clock and zone getters ([`super::clock`],
+//!   [`super::zone_text`]), and a `string.format` that accepts positional `%N$` specs as the 1.12
+//!   client's does, rewriting them into a sequential format. Mixing positional and sequential
+//!   specs raises, as in the reference, whose single argument cursor a positional spec desyncs.
 
 use mlua::{Lua, Value, Variadic};
 
@@ -91,32 +91,45 @@ pub(super) fn sandbox(lua: &Lua) -> mlua::Result<()> {
 
 /// Install the stdlib layer: the bare globals, `time`/`date` and the positional `format`.
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
-    // The default `geterrorhandler()` reports into the host's script-error channel; the
-    // `__benilla_` prefix marks host plumbing, not a 1.12 global.
-    lua.globals().set(
-        "__benilla_script_error",
-        lua.create_function(|lua, msg: mlua::Value| {
-            let text = match &msg {
-                mlua::Value::String(s) => s.to_string_lossy(),
-                other => format!("{other:?}"),
-            };
-            lua.app_data_mut::<super::Model>()
-                .expect("model app_data")
-                .errors
-                .push(text);
-            Ok(())
-        })?,
-    )?;
-
+    install_error_handler(lua)?;
     install_time(lua)?;
+    // Before the Lua layer, whose `debugprofile*` pair keeps its own `GetTime`.
+    super::clock::install(lua)?;
+    super::zone_text::install(lua)?;
     lua.load(WOW_STDLIB)
         .set_name("=[benilla wow stdlib]")
         .set_mode(mlua::ChunkMode::Text)
         .exec()?;
-    // Kept by identity: dispatch skips the default handler, whose channel already has the
-    // message, and fires only one that FrameXML or an addon set.
-    let default: mlua::Function = lua.load("return geterrorhandler()").eval()?;
-    lua.set_named_registry_value(super::REG_DEFAULT_ERRORHANDLER, default)?;
+    Ok(())
+}
+
+/// The handler `seterrorhandler` holds, `None` until one is given.
+pub(super) fn error_handler(lua: &Lua) -> Option<mlua::Function> {
+    lua.named_registry_value::<Option<mlua::Function>>(super::REG_ERRORHANDLER)
+        .ok()
+        .flatten()
+}
+
+/// `seterrorhandler(f)` / `geterrorhandler()`, engine globals in 1.12 (`0x702900`, `0x702950`)
+/// over one registry reference, `[0x8722cc]`. It starts at -1 (`0x7039e0`), so `geterrorhandler()`
+/// answers nil until something is set; in the running client FrameXML sets `_ERRORMESSAGE` first
+/// (`BasicControls.xml:16`), so every addon finds that. `seterrorhandler` takes a function alone
+/// and raises its `Usage:` on anything else, nil included, so the slot can never be cleared.
+fn install_error_handler(lua: &Lua) -> mlua::Result<()> {
+    let g = lua.globals();
+    g.set(
+        "seterrorhandler",
+        lua.create_function(|lua, f: Value| match f {
+            Value::Function(f) => lua.set_named_registry_value(super::REG_ERRORHANDLER, f),
+            _ => Err(mlua::Error::RuntimeError(
+                "Usage: seterrorhandler(errfunc)".into(),
+            )),
+        })?,
+    )?;
+    g.set(
+        "geterrorhandler",
+        lua.create_function(|lua, ()| Ok(error_handler(lua)))?,
+    )?;
     Ok(())
 }
 
@@ -205,8 +218,10 @@ ldexp = math.ldexp
 -- `debugprofilestart`/`debugprofilestop` are the two that are REAL (RDTSC via `0x4293d0`): start
 -- latches, stop answers the elapsed milliseconds since it. Modelled on `GetTime`'s own clock —
 -- the same monotonic session seconds the tick advances — because benilla has no cycle counter and
--- an addon uses these to time its own work, which milliseconds answer honestly.
+-- an addon uses these to time its own work, which milliseconds answer honestly. The clock is
+-- captured, so an addon that replaces the `GetTime` global cannot bend it.
 do
+    local GetTime = GetTime
     local function noop() end
     debuginfo = noop
     debugload = noop
@@ -220,21 +235,6 @@ do
     function debugprofilestop() return (GetTime() - profileStart) * 1000 end
 end
 
--- ── the error handler ──────────────────────────────────────────────────────────────────────────
--- `seterrorhandler(f)` / `geterrorhandler()` are ENGINE globals in 1.12 (the captured `_G` says
--- so), and `_ERRORMESSAGE` — the default handler they start out holding — is FrameXML's. That
--- split is why the pair lives here and the default is a plain function rather than a Rust binding:
--- our own transcribed UI can replace it exactly as the reference's `UIErrorsFrame` does.
---
--- The idiom this exists for is `geterrorhandler()(msg)` — an addon's pcall wrapper reporting a
--- caught error the way the client would. Without the pair that line is `attempt to call a nil
--- value` INSIDE an error path, which turns a recoverable addon fault into a dead addon.
-do
-    local handler = function(msg) __benilla_script_error(msg) end
-    function seterrorhandler(f) handler = f end
-    function geterrorhandler() return handler end
-end
-
 -- ── _G accessors (getglobal/setglobal: _G[name] get/set) ───────────────────────────────
 function getglobal(name) return _G[name] end
 function setglobal(name, value) _G[name] = value end
@@ -242,195 +242,14 @@ function setglobal(name, value) _G[name] = value end
 -- ── GetLocale: benilla ships/reads enUS data only (the 5875 MPQs + Spell.dbc enUS column) ──────
 function GetLocale() return "enUS" end
 
--- ── GetTime: the FrameXML session clock (seconds, monotonic, arbitrary epoch — like the real
--- client's uptime-based GetTime). `__benilla_now` is advanced by `UiScript::tick` in the same
--- call that fires OnUpdate, so `GetTime()` deltas and accumulated `elapsed` agree. Reference
--- FrameXML (CastingBarFrame & co.) anchors cast windows on it.
-__benilla_now = 0.0
-function GetTime() return __benilla_now end
-
--- ── The zone-text family.
--- The app pushes the host globals on an area change (the same shape as
--- GetTime) and fires MINIMAP_ZONE_CHANGED / the ZONE_CHANGED family; these getters just read the
--- cached slots, like the real bindings (0x48a0a0/c0/e0/100 read BSS caches). GetZoneText = the
--- zone name, replaced by the WMO interior's name indoors; GetRealZoneText = the WMO-immune zone
--- name; GetSubZoneText = the leaf subzone, "" when the leaf IS the zone (and indoors);
--- GetMinimapZoneText = subzone-else-zone. GetZonePVPInfo returns (pvpType or nil, factionName or
--- nil, isArena) — pvpType is friendly/hostile/contested, never "arena".
-__benilla_zone_text = ""
-function GetMinimapZoneText() return __benilla_zone_text end
-__benilla_zone_name = ""
-__benilla_real_zone_name = ""
-__benilla_subzone_name = ""
-__benilla_pvp_type = ""
-__benilla_pvp_faction = ""
-__benilla_pvp_arena = false
-function GetZoneText() return __benilla_zone_name end
-function GetRealZoneText() return __benilla_real_zone_name end
-function GetSubZoneText() return __benilla_subzone_name end
-function GetZonePVPInfo()
-    local t, f = __benilla_pvp_type, __benilla_pvp_faction
-    if t == "" then t = nil end
-    if f == "" then f = nil end
-    -- isArena is 1/nil, never a Lua boolean: the reference's third slot is `(nil) | (number)`
-    -- like every other 1.12 predicate.
-    return t, f, __benilla_pvp_arena and 1 or nil
-end
-
--- ── GetGameTime: the server's in-game clock (hour, minute) — the reference reads the
--- SMSG_LOGIN_SETTIMESPEED-seeded clock the client advances by its timescale. The app pushes the
--- host globals when the game minute ticks (`crate::minimap::feed_game_time` — same shape as the
--- zone-text family); minute resolution is the API's own (the binding returns no seconds).
--- 0:00 until the first time packet lands.
-__benilla_game_hour = 0
-__benilla_game_minute = 0
-function GetGameTime() return __benilla_game_hour, __benilla_game_minute end
-
--- ── Beyond 1.12: wipe / strsplit / strjoin / trim / explode ───────────────────────────────────
--- Names 1.12 does NOT have: absent from `reference/1.12-globals.tsv`, absent from the stock
--- chain (no stock `Interface\FrameXML` file calls any of them — `UIParent.lua`, `ChatFrame.lua`,
--- `MainMenuBar.lua` and `FriendsFrame.lua` read clean), and absent from every registrar table. They
--- are here anyway because a MODIFIED 1.12 UI ships them: TurtleWoW's `patch-4.mpq` replaces
--- `UIParent.lua` with a longer 2.0-era file whose `UIFrameFade_CreateInfo` calls `wipe(frame.fadeInfo)`
--- at line 1420, and replaces `FriendsFrame.lua` with one whose guild-roster filter calls
--- `trim(strlower(GuildFrameSearchBox:GetText()))` at line 490. Each raises
--- `attempt to call global '<name>' (a nil value)` and takes the whole UI down with it. The exception
--- list in `tests/reference_surface.rs` carries the same reason.
---
--- `trim` is not Blizzard's name at all — 1.12 has no `strtrim` either. It is TurtleWoW's own, for
--- `strtrim` semantics: every caller defines it identically as `gsub(str, "^%s*(.-)%s*$", "%1")`
--- (aux-addon's `util.lua`, ShaguDPS's `parser.lua`), which is the shape transcribed here.
---
--- This is a deviation from the reference, kept because 1.12's own UI cannot load without it. The
--- shapes are 2.0's, not 1.12's, and each is scoped to what the reference-corpus callers use:
--- `wipe` is single-argument (no corpus caller passes a key) and hands back a table for nil —
--- TurtleWoW's `Blizzard_RaidUI.lua:77` clears `RAID_SUBGROUP_LISTS` entries with `= wipe(t[i])`
--- and then `tinsert`s into them, and `strsplit` splits on PLAIN text.
-do
-    local _find, _sub, _insert, _concat, _len = string.find, string.sub, table.insert, table.concat, string.len
-    local _gsub = string.gsub
-
-    function wipe(t)
-        -- `Globals.lua:126`'s body: the `tremove` walk down from `getn` resets 5.0's remembered
-        -- table size, which a bare `pairs` clear leaves stale — a list refilled after `wipe` would
-        -- then count the old length and read holes (LFT's group list). A nil (or non-table) hands
-        -- back a table, as TurtleWoW's `Blizzard_RaidUI.lua:77,116` clears `RAID_SUBGROUP_LISTS`
-        -- with `t[i] = wipe(t[i])` and then `tinsert`s into it.
-        if type(t) ~= "table" then
-            return {}
-        end
-        for i = getn(t), 1, -1 do
-            tremove(t, i)
-        end
-        for k in pairs(t) do
-            rawset(t, k, nil)
-        end
-        return t
-    end
-
-    -- `explode(subject, sep [, out])`: 2.0-era split into a TABLE, unlike `strsplit`'s vararg
-    -- shape, appending into `out` when given. TurtleWoW's `HonorFrame.lua:46` parses its
-    -- `TW_HONOR` addon message with `explode(arg2, ADDON_MSG_FIELD_DELIMITER)` and its
-    -- `WorldStateFrame.lua:233-245` reuses the same `out` tables across calls. A nil subject or
-    -- separator comes back whole, so a missing delimiter global cannot take the UI down.
-    function explode(str, sep, out)
-        out = out or {}
-        if str == nil then return out end
-        if sep == nil or sep == "" then
-            _insert(out, str)
-            return out
-        end
-        local pos = 1
-        local sep_len = _len(sep)
-        while 1 do
-            local e = _find(str, sep, pos, true)
-            if e == nil then
-                _insert(out, _sub(str, pos))
-                break
-            end
-            _insert(out, _sub(str, pos, e - 1))
-            pos = e + sep_len
-        end
-        return out
-    end
-
-    -- TurtleWoW's addon-message field delimiters (`TW_HONOR`, `TW_BG`), named where its
-    -- `HonorFrame.lua:46` and `WorldStateFrame.lua:331-335` split addon payloads. The values are
-    -- the same `;`/`:`/`|` its `WorldStateFrame.lua:233-245` writes literally for the fields,
-    -- arrays and subfields of the same protocol.
-    ADDON_MSG_FIELD_DELIMITER = ";"
-    ADDON_MSG_ARRAY_DELIMITER = ":"
-    ADDON_MSG_SUBFIELD_DELIMITER = "|"
-
-    function strsplit(delimiter, subject)
-        -- 5.0's `find` answers an empty plain pattern as `(from, from - 1)`, a zero-width match that
-        -- never advances `from`; looping on it fills the table until it overflows. There is nothing
-        -- to split on, so the subject comes back whole — the one shape a plain find cannot produce.
-        if delimiter == "" then return subject end
-        local result = {}
-        local from = 1
-        local dfrom, dto = _find(subject, delimiter, from, true)
-        while dfrom do
-            _insert(result, _sub(subject, from, dfrom - 1))
-            from = dto + 1
-            dfrom, dto = _find(subject, delimiter, from, true)
-        end
-        _insert(result, _sub(subject, from))
-        return unpack(result)
-    end
-
-    -- `...` reads as an EXPRESSION nowhere in 5.0 (`lua50` deletes that `simpleexp` arm), so
-    -- `strjoin` takes its arguments out of `arg`, which holds the VARARGS alone — 5.0's rule, and
-    -- `function(a, ...)` called with three answers `arg.n == 2`. The named `delimiter` is not in it.
-    function strjoin(delimiter, ...)
-        local out = {}
-        local n = arg.n
-        for i = 1, n do
-            out[i] = arg[i]
-        end
-        return _concat(out, delimiter)
-    end
-
-    -- `(.-)` is lazy, so the trailing `%s*` consumes to the LAST space and the leading one to the
-    -- first: both ends go, interior spacing stays. Only `%s` counts as space, as in every caller.
-    function trim(str)
-        local trimmed = _gsub(str, "^%s*(.-)%s*$", "%1")
-        return trimmed
-    end
-
-    -- `sizeof(t)`: TurtleWoW's `Globals.lua:111` table-entry count. Its patched FrameXML uses it
-    -- wherever a list's length is wanted — `Turtle_TransmogUI.lua:677` counts
-    -- `AvailableTransmogItems[InventorySlotId]`, its `TransmogOutfits` pages, `OptionsFrame.lua`
-    -- the arena-team rows, and `Blizzard_BindingUI` the search results. 1.12 has no such name
-    -- (`reference/1.12-globals.tsv` is silent and no stock file calls it); the exception list in
-    -- `tests/reference_surface.rs` carries the same reason. The body is the reference's verbatim:
-    -- a non-table is 0, and `pairs` counts every key, hash and array.
-    function sizeof(t)
-        if type(t) ~= "table" then
-            return 0
-        end
-        local s = 0
-        for k in pairs(t) do
-            s = s + 1
-        end
-        return s
-    end
-end
-
--- ── NOT here: tostringall / strconcat / strtrim ────────────────────────────────────────────────
--- Three more 2.0+ names benilla used to define, kept out for the reason the four above were:
--- 1.12 has none of them, and no modified-1.12 UI ships a caller that needs them. The corpus
--- callers are multi-client addons whose vanilla paths raise on a real 1.12 client too, or that
--- define the name themselves under their own namespace. An addon reaching for one of these is
--- reaching for a later client's API, and it should find what it would find there: nothing.
-
--- ── TurtleWoW's arena-score request ────────────────────────────────────────────────────────────
--- TurtleWoW's `WorldStateFrame.lua:217` calls `RequestArenaScoreInfo()` on the battleground score
--- events. The function is native to its client — the reply fills `this.arenaData`, which its Lua
--- only reads — and benilla has no arena scoreboard (1.12 has no arenas, and the reply is parsed
--- by TurtleWoW's native code, never this Lua). So the request is a no-op that keeps the frame
--- from raising; `RequestCustomScoreInfo`, the battleground twin, is defined by the file itself.
-RequestArenaScoreInfo = function() end
+-- ── NOT here: wipe / tostringall / strsplit / strjoin / strconcat / strtrim ────────────────────
+-- Six 2.0+ names benilla used to define. 1.12 has none of them (absent from
+-- `reference/1.12-globals.tsv`, from the stock chain, and from every registrar table), and the
+-- reason they were kept — that the vanilla addon ecosystem assumes them — did not survive being
+-- checked: the corpus callers are multi-client addons whose vanilla paths raise on a real 1.12
+-- client too, or that define the name themselves under their own namespace.
+-- An addon reaching for one of these is reaching for a later client's API, and it should find
+-- what it would find there: nothing.
 
 -- ── Blizzard's positional string.format (%N$) ──────────────────────────────────────────────────
 do

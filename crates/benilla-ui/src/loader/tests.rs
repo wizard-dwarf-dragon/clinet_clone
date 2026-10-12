@@ -311,7 +311,7 @@ mod loader_tests {
                     <Frames>
                         <Frame name="$parentChild">
                             <Scripts>
-                                <OnLoad>table.insert(loadorder, "child"); ChildLoaded = self:GetName()</OnLoad>
+                                <OnLoad>table.insert(loadorder, "child"); ChildLoaded = this:GetName()</OnLoad>
                             </Scripts>
                         </Frame>
                     </Frames>
@@ -330,7 +330,7 @@ mod loader_tests {
         assert!(s.eval::<bool>("return MyFrameChild ~= nil").unwrap());
         assert!(s.eval::<bool>("return MyFrameTex ~= nil").unwrap());
 
-        // The child's handler uses `self`, the parent's `this`; both work.
+        // Both handlers read their frame from `this`.
         assert_eq!(
             s.eval::<String>("return ChildLoaded").unwrap(),
             "MyFrameChild"
@@ -2409,16 +2409,17 @@ mod chunk_name_tests {
         );
     }
 
-    /// The 1.12 hook idiom: an addon captures a handler with `GetScript` and calls it with no
-    /// arguments, the frame passed only as `this`; `Loader::compile_handler` falls back to `this`.
+    /// A handler body is the chunk itself (`0x704c70`): it takes no arguments and reads its frame
+    /// from `this`, so `self` in it is an ordinary global, and the 1.12 hook idiom (an addon
+    /// captures a handler with `GetScript` and calls it bare) reaches the same frame.
     #[test]
-    fn a_script_captured_and_called_with_no_arguments_still_sees_its_frame() {
+    fn a_handler_body_is_the_chunk_and_self_is_a_global() {
         let s = UiScript::new().unwrap();
         let doc = parse(
             r#"<Ui>
                 <Frame name="Hooked" hidden="true">
                     <Scripts>
-                        <OnShow>SEEN = self:GetName()</OnShow>
+                        <OnShow>SEEN = this:GetName() SELF_SEEN = self</OnShow>
                     </Scripts>
                 </Frame>
             </Ui>"#,
@@ -2426,11 +2427,15 @@ mod chunk_name_tests {
         let report = load_in(&s, &doc, "Test.xml", &no_files);
         assert!(report.errors.is_empty(), "{:?}", report.errors);
 
-        // The engine's call passes `self` and sets `this`.
-        s.run("SEEN = nil Hooked:Show()").unwrap();
+        s.run("self = 'the global' SEEN = nil Hooked:Show()")
+            .unwrap();
         assert_eq!(s.eval::<String>("return SEEN").unwrap(), "Hooked");
+        assert_eq!(
+            s.eval::<String>("return SELF_SEEN").unwrap(),
+            "the global",
+            "`self` is no parameter of the body"
+        );
 
-        // The addon's: the captured script called bare, with only `this` set.
         s.run(
             "SEEN = nil \
              local original = Hooked:GetScript(\"OnShow\") \
@@ -2439,11 +2444,135 @@ mod chunk_name_tests {
              this = nil",
         )
         .unwrap();
-        assert_eq!(
-            s.eval::<String>("return SEEN").unwrap(),
-            "Hooked",
-            "the reference's own no-argument contract must reach the same frame"
+        assert_eq!(s.eval::<String>("return SEEN").unwrap(), "Hooked");
+    }
+
+    /// The loader reads no `function=` attribute: a handler element with no body clears the
+    /// handler, whatever global the attribute names.
+    #[test]
+    fn a_function_attribute_binds_nothing() {
+        let s = UiScript::new().unwrap();
+        s.run("function NamedHandler() RAN = true end").unwrap();
+        let doc = parse(
+            r#"<Ui>
+                <Frame name="Named" hidden="true">
+                    <Scripts><OnShow function="NamedHandler"/></Scripts>
+                </Frame>
+            </Ui>"#,
         );
+        let report = load_in(&s, &doc, "Test.xml", &no_files);
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        s.run("Named:Show()").unwrap();
+        assert!(s.eval::<bool>("return RAN == nil").unwrap());
+        assert!(s
+            .eval::<bool>("return Named:GetScript(\"OnShow\") == nil")
+            .unwrap());
+    }
+}
+
+/// The post-load hook's OnShow (`0x76a2f0`), for a frame visible at the end of its load.
+mod post_load_show_tests {
+    use crate::framexml;
+    use crate::loader::*;
+    use crate::script::UiScript;
+
+    fn no_files(_: &str) -> Option<Vec<u8>> {
+        None
+    }
+
+    fn parse(text: &str) -> framexml::ParsedDocument {
+        framexml::parse(text).expect("valid FrameXML")
+    }
+
+    /// The post-load hook `0x76a2f0` builds the `<Frames>` children (`0x76a36f`, their own hooks
+    /// inside), fires OnLoad (`0x76a387`), then fires OnShow (`0x76a3b3`) when the frame is visible
+    /// (`0x76a38c`) and has the handler (`0x76a396`): a frame visible at the end of its load gets
+    /// one OnShow, after its OnLoad and its children's.
+    #[test]
+    fn a_frame_visible_at_the_end_of_its_load_gets_one_onshow_after_its_onload() {
+        let s = UiScript::new().unwrap();
+        s.run("LOG = {} function Log(tag) table.insert(LOG, tag) end")
+            .unwrap();
+        let doc = parse(
+            r#"<Ui>
+                <Frame name="Born">
+                    <Scripts>
+                        <OnLoad>Log("load")</OnLoad>
+                        <OnShow>Log("show")</OnShow>
+                    </Scripts>
+                    <Frames>
+                        <Frame name="BornChild">
+                            <Scripts>
+                                <OnLoad>Log("child-load")</OnLoad>
+                                <OnShow>Log("child-show")</OnShow>
+                            </Scripts>
+                        </Frame>
+                    </Frames>
+                </Frame>
+            </Ui>"#,
+        );
+        let report = load_in(&s, &doc, "Test.xml", &no_files);
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        assert_eq!(
+            s.eval::<String>("return table.concat(LOG, ',')").unwrap(),
+            "child-load,child-show,load,show"
+        );
+        assert!(s.errors().is_empty(), "{:?}", s.errors());
+    }
+
+    /// The post-load OnShow is keyed on the frame's visibility at `0x76a38c`, and nothing records
+    /// an OnShow already given: a frame first shown by its own OnLoad gets that `Show()`'s OnShow
+    /// and then the hook's, while a frame still hidden gets none.
+    #[test]
+    fn a_frame_shown_by_its_onload_gets_two_onshows_and_a_hidden_one_none() {
+        let s = UiScript::new().unwrap();
+        s.run("LOG = {} function Log(tag) table.insert(LOG, tag) end")
+            .unwrap();
+        let doc = parse(
+            r#"<Ui>
+                <Frame name="ShownByLoad" hidden="true">
+                    <Scripts>
+                        <OnLoad>Log("a-load") this:Show() Log("a-load-end")</OnLoad>
+                        <OnShow>Log("a-show")</OnShow>
+                    </Scripts>
+                </Frame>
+                <Frame name="StaysHidden" hidden="true">
+                    <Scripts>
+                        <OnLoad>Log("b-load")</OnLoad>
+                        <OnShow>Log("b-show")</OnShow>
+                        <OnHide>Log("b-hide")</OnHide>
+                    </Scripts>
+                </Frame>
+            </Ui>"#,
+        );
+        let report = load_in(&s, &doc, "Test.xml", &no_files);
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        assert_eq!(
+            s.eval::<String>("return table.concat(LOG, ',')").unwrap(),
+            "a-load,a-show,a-load-end,a-show,b-load"
+        );
+        assert!(s.errors().is_empty(), "{:?}", s.errors());
+    }
+
+    /// The post-load OnShow is the script alone (`0x76a3b3` calls the runner `0x702690`, not the
+    /// notify slot `+0x30`), so an `autoFocus` EditBox born visible runs its OnShow and still takes
+    /// no keyboard: the focus is the EditBox notify's (`0x77a750`), which only a transition reaches.
+    #[test]
+    fn the_post_load_onshow_runs_the_script_without_the_editbox_autofocus() {
+        let s = UiScript::new().unwrap();
+        let doc = parse(
+            r#"<Ui>
+                <EditBox name="BornBox" autoFocus="true">
+                    <Size><AbsDimension x="100" y="20"/></Size>
+                    <Scripts><OnShow>BOX_SHOWN = true</OnShow></Scripts>
+                </EditBox>
+            </Ui>"#,
+        );
+        let report = load_in(&s, &doc, "Test.xml", &no_files);
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        assert!(s.eval::<bool>("return BOX_SHOWN == true").unwrap());
+        assert_eq!(s.focused_editbox_name(), None);
+        assert!(s.errors().is_empty(), "{:?}", s.errors());
     }
 
     /// An unnamed child that inherits a *named* virtual template stays unnamed: the reference

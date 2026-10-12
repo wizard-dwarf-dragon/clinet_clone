@@ -141,8 +141,12 @@ fn probe_key_by_name(name: &str) -> Option<KeyCode> {
         "Tab" => KeyCode::Tab,
         // TOGGLEAUTORUN's 1.12 default; with `WOW_PROBE_LOOK` it scripts a drive.
         "NumLock" => KeyCode::NumLock,
-        // The nameplate toggle: bare `V` shows enemy plates, `Shift`+`V` friendly ones.
+        // The nameplate toggles: `V`, `Shift`+`V`, `Ctrl`+`V`.
         "V" => KeyCode::KeyV,
+        // A window toggle (TOGGLEBACKPACK) and an action button (ACTIONBUTTON1), by their 1.12
+        // defaults.
+        "B" => KeyCode::KeyB,
+        "1" => KeyCode::Digit1,
         // Free-fly is the dev chord (`Ctrl`+`Shift`) + `F` (`player.rs`); a held `Ctrl` is its ×5
         // speed boost (`camera.rs`).
         "F" => KeyCode::KeyF,
@@ -546,13 +550,13 @@ struct ProbeDrag {
     to: (f32, f32),
 }
 
-/// A frame's centre from its live `GetLeft`/`GetRight`/`GetTop`/`GetBottom`, in the space
-/// [`crate::ui_script::input`] feeds the cursor in.
+/// A frame's centre from its live `GetLeft`/`GetRight`/`GetTop`/`GetBottom`, times its effective
+/// scale: the edges answer in the frame's own units, the cursor is fed in the root's.
 fn frame_centre(script: &benilla_ui::script::UiScript, name: &str) -> Option<(f32, f32)> {
     let read = |edge: &str| {
         script
             .eval::<f32>(&format!(
-                "local f = getglobal(\"{name}\") return f and f:Get{edge}()"
+                "local f = getglobal(\"{name}\") return f and f:Get{edge}() * f:GetEffectiveScale()"
             ))
             .ok()
     };

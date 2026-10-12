@@ -114,7 +114,7 @@ fn render_unit(lua: &Lua, this: &Table, token: &str) -> mlua::Result<bool> {
     }
     fire_cleared(lua, h);
     let Some(u) = unit else {
-        set_live_token(lua, h, None);
+        set_subject(lua, h, None);
         show_or_hide_empty(lua, h);
         return Ok(false);
     };
@@ -152,7 +152,8 @@ fn render_unit(lua: &Lua, this: &Table, token: &str) -> mlua::Result<bool> {
     if u.racial_leader && u.pvp {
         append_line(lua, this, ("Leader".into(), WHITE), None, false)?;
     }
-    set_live_token(lua, h, Some(token.to_string()));
+    // An unresolved guid (0) is no subject: nothing can push for it.
+    set_subject(lua, h, Some(u.guid).filter(|&g| g != 0));
     update_bar(lua, h, Some(&u));
     show_or_hide_empty(lua, h);
     Ok(true)
@@ -168,12 +169,12 @@ fn set_world_owned(lua: &Lua, h: FrameHandle) {
     }
 }
 
-/// Remember (or drop) the tooltip's live unit token, the health watcher's key.
-fn set_live_token(lua: &Lua, h: FrameHandle, token: Option<String>) {
+/// Remember (or drop) the guid of the unit the tooltip shows, the health watcher's key.
+fn set_subject(lua: &Lua, h: FrameHandle, guid: Option<u64>) {
     let mut model = lua.app_data_mut::<Model>().expect("model app_data");
     if let Some(f) = model.arena.frame_mut(h) {
         if let KindState::Tooltip(t) = &mut f.kind_state {
-            t.unit_token = token;
+            t.unit_guid = guid;
         }
     }
 }
@@ -230,13 +231,18 @@ fn update_bar(lua: &Lua, h: FrameHandle, unit: Option<&UnitState>) {
     }
 }
 
-/// A `set_unit` push for a tooltip's live token updates its health bar without rebuilding the
-/// lines, as the reference's HEALTH field watcher does.
+/// A `set_unit` push of the unit a tooltip shows updates its health bar without rebuilding the
+/// lines, as the reference's HEALTH field watcher does: it is keyed on the unit's guid (`0x52a0a8`
+/// registers `0x529560` on `+0x368`/`+0x36c`), so a token that stops naming the unit, as
+/// `"mouseover"` does when the hover ends, leaves a fading plate's bar standing.
 pub(super) fn on_unit_push(lua: &Lua, token: &str) {
-    let hits: Vec<FrameHandle> = {
+    let (unit, hits): (UnitState, Vec<FrameHandle>) = {
         let model = lua.app_data_mut::<Model>().expect("model app_data");
+        let Some(unit) = model.pushed_unit(token).filter(|u| u.exists && u.guid != 0) else {
+            return;
+        };
         // Registered frames only, as `update_bar` writes layout.
-        model
+        let hits: Vec<FrameHandle> = model
             .arena
             .tooltip_kinds()
             .iter()
@@ -245,17 +251,17 @@ pub(super) fn on_unit_push(lua: &Lua, token: &str) {
                 model.frame_to_id.contains_key(&h)
                     && matches!(
                         model.arena.frame(h).map(|f| &f.kind_state),
-                        Some(KindState::Tooltip(t)) if t.unit_token.as_deref() == Some(token)
+                        Some(KindState::Tooltip(t)) if t.unit_guid == Some(unit.guid)
                     )
             })
-            .collect()
+            .collect();
+        if hits.is_empty() {
+            return;
+        }
+        (unit.clone(), hits)
     };
     for h in hits {
-        let unit = {
-            let model = lua.app_data_mut::<Model>().expect("model app_data");
-            model.unit(token).cloned().filter(|u| u.exists)
-        };
-        update_bar(lua, h, unit.as_ref());
+        update_bar(lua, h, Some(&unit));
     }
 }
 
@@ -344,8 +350,8 @@ impl super::UiScript {
                 if let Ok(t) = tip_mut(&mut model, h) {
                     t.owner = Some(root);
                 }
+                let new = cursor_anchor_at(&model, h, root_id, ui_x, ui_y);
                 let input = model.layout_inputs.entry(h).or_default();
-                let new = Anchor::new(Point::Bottom, root_id, Point::BottomLeft, ui_x, ui_y);
                 let same = input.anchors.len() == 1
                     && super::object::anchor_bits_eq(&input.anchors[0], &new);
                 if !same {
@@ -434,10 +440,10 @@ impl super::UiScript {
         {
             let mut model = self.model_mut();
             clear_content(&mut model, h);
-            let input = model.layout_inputs.entry(h).or_default();
             // Anchor only: the frame's own clamp flag (`Frame::clamped_to_screen`, G flags bit 4)
             // slides a plate near the window edge back on screen.
-            let new = Anchor::new(Point::Bottom, root_id, Point::BottomLeft, ui_x, ui_y);
+            let new = cursor_anchor_at(&model, h, root_id, ui_x, ui_y);
+            let input = model.layout_inputs.entry(h).or_default();
             // Compare-then-touch, so a still cursor does not dirty the layout.
             let same =
                 input.anchors.len() == 1 && super::object::anchor_bits_eq(&input.anchors[0], &new);
@@ -491,8 +497,8 @@ impl super::UiScript {
             return;
         }
         let root_id = model.frame_id(root);
+        let new = cursor_anchor_at(&model, h, root_id, ui_x, ui_y);
         let input = model.layout_inputs.entry(h).or_default();
-        let new = Anchor::new(Point::Bottom, root_id, Point::BottomLeft, ui_x, ui_y);
         // Compare-then-touch: this runs on every pointer event.
         let same =
             input.anchors.len() == 1 && super::object::anchor_bits_eq(&input.anchors[0], &new);
@@ -552,4 +558,18 @@ pub(super) fn install_methods(lua: &Lua, m: &Table) -> mlua::Result<()> {
         })?,
     )?;
     Ok(())
+}
+
+/// The plate's BOTTOM on the cursor: `(ui_x, ui_y)` is in the screen root's units, and an anchor
+/// offset is in the tooltip's own, so it is divided by the tooltip's effective scale, the UI scale
+/// included, as the cursor arm `0x530b20` does ([`super::tooltip`]'s `cursor_anchor`).
+fn cursor_anchor_at(model: &Model, h: FrameHandle, root_id: u32, ui_x: f32, ui_y: f32) -> Anchor {
+    let s = super::object::eff_scale(model, h);
+    Anchor::new(
+        Point::Bottom,
+        root_id,
+        Point::BottomLeft,
+        ui_x / s,
+        ui_y / s,
+    )
 }
