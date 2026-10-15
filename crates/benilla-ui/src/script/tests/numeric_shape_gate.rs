@@ -1,6 +1,8 @@
 //! Shape C: a numeric position the reference reads with a bare `lua_tonumber` (`0x6f3620`) and no
-//! `lua_isnumber` gate, so nil, a table or a string is 0.0 and the call completes. Shape B, not
-//! tested here, is a pre-staged default, such as every colour setter's alpha (1.0 at `0x778220`).
+//! `lua_isnumber` gate, so nil, a table or a non-numeric string is 0.0 and the call completes. A
+//! *numeric* string is its number — `lua_tonumber` ends in `strtod` — which is the other half of
+//! the shape and has its own test here. Shape B, not tested here, is a pre-staged default, such as
+//! every colour setter's alpha (1.0 at `0x778220`).
 
 use super::common::script;
 
@@ -13,7 +15,6 @@ fn every_shape_c_colour_position_takes_nil_as_zero_and_never_raises() {
         T = F:CreateTexture(nil, "ARTWORK")
         FS = F:CreateFontString(nil, "ARTWORK")
         SB = CreateFrame("StatusBar", "SB")
-        SB:SetStatusBarTexture("bar") -- a bar to tint: with none the call keeps nothing (`0x782dd0`)
         CS = CreateFrame("ColorSelect", "CS")
         "#,
     )
@@ -29,7 +30,9 @@ fn every_shape_c_colour_position_takes_nil_as_zero_and_never_raises() {
         "#,
     )
     .unwrap();
-    // A table and a string are 0.0 too: `lua_tonumber` tests nothing.
+    // A table, a boolean and a string that will not convert are 0.0 too: `lua_tonumber` tests
+    // nothing. A string that *will* convert is a number, not a tag — see
+    // [`a_numeric_string_converts_at_every_shape_c_colour_position`].
     s.run("T:SetVertexColor({}, \"abc\", true)")
         .expect("no tag is rejected at a shape-C position");
 
@@ -67,4 +70,75 @@ fn every_shape_c_colour_position_takes_nil_as_zero_and_never_raises() {
     // `FontString:SetTextColor 0x79d9c0`.
     s.run("FS:SetTextColor(nil, nil, nil)")
         .expect("FontString:SetTextColor is shape C on r/g/b");
+}
+
+/// Shape C's other half: `lua_tonumber` is `luaV_tonumber` → `luaO_str2d` → `strtod`, so a string
+/// that parses *is* its number at these positions and only one that does not falls to 0.0. No
+/// stock FrameXML caller needs this — every one of them writes literals — but pfUI's
+/// `GetStringColor` splits a config string with `strsplit` and hands the substrings to the colour
+/// setters unconverted ("returns r,g,b,a as strings", `api/api.lua:1085-1096`), so its whole
+/// configured palette arrives here as strings. Reading them as tags made every such colour opaque
+/// black, which is what blacked out pfUI's map-reveal overlays (tint `.4,.4,.4,1`,
+/// `modules/mapreveal.lua:99,163`).
+#[test]
+fn a_numeric_string_converts_at_every_shape_c_colour_position() {
+    let s = script();
+    s.run(
+        r#"
+        F = CreateFrame("Frame", "F2")
+        T = F:CreateTexture(nil, "ARTWORK")
+        FS = F:CreateFontString(nil, "ARTWORK")
+        SB = CreateFrame("StatusBar", "SB2")
+        B = CreateFrame("Button", "B2")
+        "#,
+    )
+    .unwrap();
+
+    // The exact tuple pfUI's `GetStringColor(".4,.4,.4,1")` returns: four strings, the first three
+    // with no leading digit, which `strtod` takes and a Rust `f32` parse of a `Value::String` by
+    // hand would be one careless `match` arm away from dropping.
+    let pf = r#"".4", ".4", ".4", "1""#;
+    for (setter, getter) in [
+        ("T:SetVertexColor", "T:GetVertexColor"),
+        ("FS:SetTextColor", "FS:GetTextColor"),
+        ("SB:SetStatusBarColor", "SB:GetStatusBarColor"),
+        ("B:SetTextColor", "B:GetTextColor"),
+    ] {
+        s.run(&format!("{setter}({pf})")).unwrap();
+        assert_eq!(
+            s.eval::<(f32, f32, f32, f32)>(&format!("return {getter}()"))
+                .unwrap(),
+            (0.4, 0.4, 0.4, 1.0),
+            "{setter} must read a numeric string as its number, not as 0"
+        );
+    }
+
+    // `SetShadowColor`/`GetShadowColor` is the same shape on a different slot, and the exponent
+    // and sign forms `strtod` takes are not special-cased anywhere.
+    s.run(r#"FS:SetShadowColor("4e-1", "-0", "1.", ".5")"#)
+        .unwrap();
+    assert_eq!(
+        s.eval::<(f32, f32, f32, f32)>("return FS:GetShadowColor()")
+            .unwrap(),
+        (0.4, 0.0, 1.0, 0.5)
+    );
+
+    // `SetTexCoord` is shape C per coordinate (`0x79beb0`), so a string crops as it reads.
+    // `GetTexCoord` answers the eight corner components (UL, LL, UR, LR), so a (0, .765625,
+    // 0, .765625) rect reads back as that rect's four corners.
+    s.run(r#"T:SetTexCoord("0", ".765625", "0", ".765625")"#)
+        .unwrap();
+    assert_eq!(
+        s.eval::<Vec<f32>>("return { T:GetTexCoord() }").unwrap(),
+        vec![0.0, 0.0, 0.0, 0.765625, 0.765625, 0.0, 0.765625, 0.765625],
+        "a string coordinate is a crop, and a 0 there would collapse the quad's UV to a point"
+    );
+
+    // And a non-converting string still reads 0.0: the gate tests nothing, it just fails to parse.
+    s.run(r#"T:SetVertexColor("", "abc", "0x!")"#).unwrap();
+    assert_eq!(
+        s.eval::<(f32, f32, f32)>("local r,g,b = T:GetVertexColor() return r,g,b")
+            .unwrap(),
+        (0.0, 0.0, 0.0)
+    );
 }

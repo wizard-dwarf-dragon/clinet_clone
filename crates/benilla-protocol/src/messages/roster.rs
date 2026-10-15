@@ -35,6 +35,10 @@ pub struct CharCreateReq {
     pub hair_style: u8,
     pub hair_color: u8,
     pub facial_hair: u8,
+    /// OctoWoW's create-time challenge modes, a bitmask of its `ChallengeList.lua` ids, appended
+    /// to the body as a trailing `u32`. `None` on a realm whose glue carries no challenge list,
+    /// which is the stock body to the byte. See [`super::char_create`] for the evidence.
+    pub challenge_mask: Option<u32>,
 }
 
 /// The vmangos `CHARACTER_FLAG_*` bits of [`Character::flags`] that the select screen renders.

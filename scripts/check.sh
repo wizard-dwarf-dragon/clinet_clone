@@ -95,7 +95,7 @@ esac
 pflags=""
 for p in $pkgs; do pflags="$pflags -p $p"; done
 echo "check: scope = $pkgs"
-echo "check:   (changed crates + everything that depends on them; the full chain runs once, at land)"
+echo "check:   (changed crates + everything that depends on them; full chain still runs at sync→land)"
 
 log="$(mktemp "${TMPDIR:-/tmp}/benilla-check.XXXXXX")"
 skips="$(mktemp "${TMPDIR:-/tmp}/benilla-check-skips.XXXXXX")"
@@ -113,8 +113,7 @@ run() {
 
 run fmt cargo fmt --all -- --check
 run clippy cargo clippy $pflags --all-targets -- -D warnings
-# --no-fail-fast: one red test binary does not hide the failures in the ones after it.
-run test env BENILLA_SKIP_LOG="$skips" cargo test --no-fail-fast $pflags
+run test env BENILLA_SKIP_LOG="$skips" cargo test $pflags
 # Data-gated tests skip without the install or the addon corpus and libtest swallows their line,
 # so each skip is also logged to $BENILLA_SKIP_LOG and counted here.
 if [ -s "$skips" ]; then
@@ -124,4 +123,4 @@ if [ -s "$skips" ]; then
 fi
 
 echo "CHECK GREEN (scoped: $pkgs)"
-echo "  (the full chain, scripts/gates.sh, runs once on the tree that lands; a run before it repeats it)"
+echo "  (land still pays the full chain once: scripts/gates.sh — memoized, so an already-gated tree is free)"

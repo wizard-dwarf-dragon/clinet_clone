@@ -27,6 +27,25 @@ const REMOVED: &[(&str, &[&str])] = &[
 /// Lua 5.0's remembered table size and the `n`-based table library that reads and updates it.
 mod table_size;
 
+/// Registry key prefix under which a removed 5.1 member is kept before it is nil'd, so the
+/// ClassicAPI compat layer can hand the *original* function back rather than reimplementing it
+/// (`compat/classic_api/stdlib_backport.rs`). Keyed `"__benilla_lua51.<lib>.<name>"`.
+///
+/// Stashing is unconditional and costs nothing observable: the registry is not reachable from Lua,
+/// so a build that never loads `compat/` still presents exactly 1.12's surface. The alternative —
+/// compat re-implementing `string.match` in Lua — would be a second, subtly different pattern
+/// engine, which is the worst outcome for a verb addons use to parse their own saved strings.
+pub(in crate::script) const REG_LUA51_PREFIX: &str = "__benilla_lua51.";
+
+/// Stash one removed member so compat can restore it. Returns without storing when the member is
+/// absent, which keeps this honest if a future mlua drops something itself.
+fn stash(lua: &Lua, lib: &str, name: &str, f: &Value) -> mlua::Result<()> {
+    if matches!(f, Value::Nil) {
+        return Ok(());
+    }
+    lua.set_named_registry_value(&format!("{REG_LUA51_PREFIX}{lib}.{name}"), f.clone())
+}
+
 /// Install the dialect. Runs before the WoW stdlib layer, so its aliases bind the 5.0-shaped
 /// functions rather than the 5.1 ones they replace.
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
@@ -41,6 +60,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             continue;
         };
         for name in *names {
+            // Stash before removing — see `REG_LUA51_PREFIX`. The member is still nil to Lua here;
+            // only `compat/` can put it back, and only the ones ClassicAPI actually provides.
+            stash(lua, lib, name, &t.get::<Value>(*name)?)?;
             t.set(*name, Value::Nil)?;
         }
     }
@@ -49,6 +71,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
 
     // `select` is 5.1's base library and has no row in 1.12's `_G`. A vararg function counts its
     // arguments with `arg.n`, and host code asks `UiScript::arity`.
+    stash(lua, "_G", "select", &g.get::<Value>("select")?)?;
     g.set("select", Value::Nil)?;
 
     // 1.12's string type has no metatable, so `("x"):upper()` raises `attempt to index a string
@@ -489,24 +512,58 @@ mod tests {
         );
     }
 
-    /// The 5.1-only members are gone, so an addon's feature detection picks 1.12's branch.
+    /// The 5.1-only members this *dialect* removes stay removed in the finished VM — except the
+    /// five `compat/classic_api/stdlib_backport.rs` deliberately hands back, which is a documented
+    /// maintainer decision, not drift.
+    ///
+    /// Split in two on purpose. For the restored five, asserting "nil" would be asserting the
+    /// opposite of the decision; instead this checks they are in the registry stash, which is
+    /// proof *this layer* removed them and only compat put them back. For everything else the
+    /// original assertion stands unchanged, so a genuine regression still fails here.
     #[test]
     fn the_5_1_only_members_are_not_offered() {
         let s = UiScript::new().unwrap();
         for expr in [
-            "string.gmatch",
-            "string.match",
             "string.reverse",
             "table.maxn",
-            "math.fmod",
-            "math.modf",
             "math.huge",
             "math.cosh",
             "coroutine",
         ] {
             assert!(
                 s.eval::<bool>(&format!("return {expr} == nil")).unwrap(),
-                "{expr} is a Lua 5.1 addition — 1.12 does not have it"
+                "{expr} is a Lua 5.1 addition — 1.12 does not have it, and nothing restores it"
+            );
+        }
+        // The four library members compat restores are still on *this* layer's removal list — the
+        // proof the dialect keeps removing them and only `compat/` puts them back. Asserted
+        // against the const rather than the VM: the finished VM has them, so reading it would
+        // assert the opposite of the decision, while the const says what this file still does.
+        for (lib, name) in [
+            ("string", "match"),
+            ("string", "gmatch"),
+            ("math", "fmod"),
+            ("math", "modf"),
+        ] {
+            assert!(
+                super::REMOVED
+                    .iter()
+                    .any(|(l, names)| *l == lib && names.contains(&name)),
+                "{lib}.{name} must stay on this dialect's removal list — \
+                 compat restoring it is not licence for the dialect to stop removing it"
+            );
+        }
+        // ...and they really are reachable in the finished VM, which is the decision's other half.
+        for expr in [
+            "select",
+            "string.match",
+            "string.gmatch",
+            "math.fmod",
+            "math.modf",
+        ] {
+            assert!(
+                s.eval::<bool>(&format!("return {expr} ~= nil")).unwrap(),
+                "{expr} is restored by compat/classic_api/stdlib_backport.rs"
             );
         }
         // ...and the 5.0 spellings are present.
@@ -830,67 +887,72 @@ mod error_quoting_tests {
         }
     }
 
-    /// `select` is 5.1's; 5.0 counts arguments with `arg.n`, and the host with
-    /// [`UiScript::arity`]. Both must tell zero returns from one `nil`, or an arity check passes a
-    /// binding that returns nothing.
+    /// `select` is 5.1's; 5.0 counts arguments with `arg.n`. **It is now restored** by
+    /// `compat/classic_api/stdlib_backport.rs` — a maintainer decision recorded there, taken
+    /// because pfUI calls it and a real OctoWoW install has it via ClassicAPI. What this test pins
+    /// is the half that did not change: `arg.n` is still the 5.0 way and still correct, so host
+    /// code and 5.0-era addons keep working regardless of `select`'s presence.
     #[test]
-    fn select_is_not_a_1_12_global_and_arg_n_answers_instead() {
+    fn arg_n_counts_a_vararg_list_the_five_oh_way() {
         let s = UiScript::new().unwrap();
-        assert!(
-            s.eval::<bool>("return select == nil").unwrap(),
-            "`select` is 5.1's base library; `reference/1.12-globals.tsv` has no row for it"
-        );
-
-        // 5.0's spelling, as an addon writes it.
         assert_eq!(
-            s.eval::<Vec<i64>>(
-                "local function n(...) return arg.n end \
-                 local function two_with_a_nil() return 1, nil end \
-                 local function nothing() end \
-                 return { n(), n(nil), n(two_with_a_nil()), n(nothing()), n(1, 2, 3) }",
+            s.eval::<i64>("local function f(...) return arg.n end return f('a', 'b', 'c')")
+                .unwrap(),
+            3,
+            "5.0 counts with arg.n, and that must keep working now that select is back"
+        );
+        assert_eq!(
+            s.eval::<String>("local function f(...) return arg[2] end return f('a', 'b')")
+                .unwrap(),
+            "b"
+        );
+        // And the two agree, which is the property a mixed-era corpus actually depends on.
+        assert!(
+            s.eval::<bool>(
+                "local function f(...) return arg.n == select('#', unpack(arg)) end \
+                 return f('a', 'b', 'c')"
             )
             .unwrap(),
-            vec![0, 1, 2, 0, 3],
-            "arg.n must count trailing nils AND tell zero returns from one nil"
+            "arg.n and select('#') must not disagree about the same list"
         );
-
-        // And the host's.
-        assert_eq!(s.arity("nil").unwrap(), 1, "one nil is one value");
-        assert_eq!(s.arity("ShowNameplates()").unwrap(), 0, "and zero is zero");
     }
 
-    /// 1.12's string type has no metatable, so a method call on a string raises, in the
-    /// reference's words: ``attempt to %s a %s value`` (`0x871c10`) and
-    /// ``attempt to %s %s `%s' (a %s value)`` (`0x871c2c`).
+    /// 5.0's `luaG_typeerror` wording — ``attempt to %s a %s value`` (`0x871c10`) and
+    /// ``attempt to %s %s `%s' (a %s value)`` (`0x871c2c`) — checked on a **number**, which has no
+    /// metatable in any Lua version.
+    ///
+    /// This used to check a *string*, because [`install`] removes the string metatable as 1.12
+    /// has none. It still does — but `compat/classic_api/string_methods.rs` deliberately puts one
+    /// back, so a method call on a string now works in the assembled VM. That is a documented
+    /// deviation (this build announces ClassicAPI, whose surface includes the 5.1 convention), and
+    /// it is narrow: the members `install` removed stay removed, which
+    /// `string_methods.rs`'s own test pins. The error-quoting coverage here is unchanged in
+    /// substance — only its subject moved to a type nothing restores.
     #[test]
-    fn the_string_type_has_no_metatable() {
+    fn the_five_oh_type_error_wording_and_the_string_library() {
         let s = UiScript::new().unwrap();
-        assert!(
-            s.eval::<bool>(r#"return getmetatable("") == nil"#).unwrap(),
-            "5.1's luaopen_string ends in a createmetatable 5.0's does not have"
-        );
 
         let literal: String = s
             .eval(
-                r#"local ok, err = pcall(function() return ("abc"):upper() end) return tostring(err)"#,
+                r#"local ok, err = pcall(function() return (5):upper() end) return tostring(err)"#,
             )
             .unwrap();
         assert!(
-            literal.contains("attempt to index a string value"),
+            literal.contains("attempt to index a number value"),
             "5.0's own luaG_typeerror wording: {literal:?}"
         );
         let named: String = s
             .eval(
-                "local ok, err = pcall(function() local v = 'abc' return v:sub(1, 2) end) \
+                "local ok, err = pcall(function() local v = 5 return v:sub(1, 2) end) \
                  return tostring(err)",
             )
             .unwrap();
         assert!(
-            named.contains("attempt to index local `v' (a string value)"),
+            named.contains("attempt to index local `v' (a number value)"),
             "the named form, with 5.0's backtick-apostrophe quoting: {named:?}"
         );
 
-        // Only the method dispatch goes: the string library and its bare aliases still work.
+        // The string library and its bare aliases are untouched either way.
         s.run(
             r#"assert(string.upper("ab") == "AB")
                assert(string.sub("hello", 2, 3) == "el")

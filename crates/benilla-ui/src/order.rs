@@ -12,7 +12,7 @@
 //! tail when shown and when a shown frame's strata or level changes, and the later link draws on
 //! top. [`crate::widget::WidgetArena`] keeps a counter bumped at those moments, which orders the
 //! same within a bucket. The is-region bit is benilla's: the client has no frame drawable, and the
-//! frame's own slot (a minimap or model pane, scissor) must precede its regions.
+//! frame's own slot (backdrop, scissor) must precede its regions.
 //!
 //! Deviation: textures in one layer keep link order where the client sorts them by texture handle
 //! (`0x7731a0`, comparator `0x7731c0`), because benilla allocates its handles differently; no
@@ -37,11 +37,13 @@ pub enum Strata {
     Fullscreen = 6,
     FullscreenDialog = 7,
     Tooltip = 8,
+    /// A later client's stratum above `Tooltip`, not a 1.12 one.
+    Blizzard = 9,
 }
 
 impl Strata {
     /// Every stratum in draw order.
-    pub const ALL: [Strata; 9] = [
+    pub const ALL: [Strata; 10] = [
         Strata::World,
         Strata::Background,
         Strata::Low,
@@ -51,6 +53,7 @@ impl Strata {
         Strata::Fullscreen,
         Strata::FullscreenDialog,
         Strata::Tooltip,
+        Strata::Blizzard,
     ];
 
     /// The client bucket id.
@@ -111,9 +114,8 @@ impl Default for DrawLayer {
 // plus 1 (`SetParent` `0x76ab10`, at `0x76ab65`), `MirrorTimer.xml:62` lowers the bar by 1 to tie
 // its parent, and the tie lets the bar's ARTWORK fill draw under the parent's OVERLAY border.
 //
-// The sub-level is the engine's own ordering within a layer, set only for the EditBox caret: 1.12
-// gives Lua and XML none (`0x76a860` takes only region and layer and inserts at the head, and
-// `SetDrawLayer` `0x79a780` reads the layer alone).
+// The sub-level is a later client's ordering within a layer, not 1.12's, which has none
+// (`0x76a860` takes only region and layer and inserts at the head); stock content never sets it.
 
 const STRATUM_SHIFT: u32 = 60;
 const LEVEL_SHIFT: u32 = 44;
@@ -127,8 +129,6 @@ const DECL_SHIFT: u32 = 0;
 /// The link-stamp width; the arena renumbers its stamps at the cap.
 pub(crate) const INSERTION_BITS: u32 = 18;
 const DECL_BITS: u32 = 12;
-/// One past the largest declaration seq the key holds; a frame renumbers its regions there.
-pub(crate) const DECL_CAP: u32 = 1 << DECL_BITS;
 
 /// Which of a layer batch's arrays an entry drains from, in `0x76fb00`'s order: quads at `+0x10`
 /// (a texture appends at `0x7706e0`), a `CGxStringBatch` at `+0x18` (a font string at `0x772e50`)
@@ -285,7 +285,7 @@ pub const fn unpack(raw: u64) -> ZParts {
 /// What a [`ZKey`] entry points at.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ZTarget {
-    /// The frame's own slot (a minimap or model pane, scissor).
+    /// The frame's own slot (backdrop, scissor).
     Frame(FrameHandle),
     Region(RegionHandle),
 }
@@ -415,6 +415,8 @@ mod tests {
         let lo = ZKey::frame(Strata::World, u16::MAX, 0);
         let hi = ZKey::frame(Strata::Tooltip, 0, 0);
         assert!(hi > lo);
+        // BLIZZARD is above TOOLTIP.
+        assert!(ZKey::frame(Strata::Blizzard, 0, 0) > ZKey::frame(Strata::Tooltip, u16::MAX, 0));
     }
 
     #[test]

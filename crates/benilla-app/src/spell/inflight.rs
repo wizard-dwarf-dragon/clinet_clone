@@ -7,22 +7,20 @@ use std::time::{Duration, Instant};
 
 use bevy::prelude::*;
 
+use benilla_ui::script::UiScript;
+
 use crate::creature_anim::{CastEvent, CastEventKind, Casting, PlaySeq};
 use crate::net::{ClientCommand, GuidIndex, NetCommands, SelfGuid};
 use crate::ui_action::Spells;
 use crate::ui_cast::{CastBarEdge, CastBarFeed};
-
-/// The in-flight window from send until `SMSG_SPELL_START` names the cast time; the server
-/// answers every `CMSG_CAST_SPELL`, so a packet always clears it first.
-const SEND_PROVISIONAL: Duration = Duration::from_secs(5);
 
 /// The same for an item use, kept short: vmangos refuses some `CMSG_USE_ITEM`s with only
 /// `SMSG_INVENTORY_CHANGE_FAILURE` and no cast result (`HandleUseItemOpcode`), so this deadline
 /// is what reopens casting.
 const ITEM_SEND_PROVISIONAL: Duration = Duration::from_millis(1_500);
 
-/// Pushback slack added to the server's cast time at `SMSG_SPELL_START`, so a cast the server
-/// delays (`SMSG_SPELL_DELAYED`) still guards past its stretched end.
+/// Pushback slack added past the cast's own known length, so a cast the server delays
+/// (`SMSG_SPELL_DELAYED`) still guards past its stretched end.
 const CAST_SLACK: Duration = Duration::from_secs(2);
 
 /// Our outstanding cast, armed at send. `TryCast 0x6e4b60` refuses a second cast while the
@@ -72,10 +70,19 @@ impl PendingCast {
     }
 
     /// Arm at send, the client's `0xceca88` write; a ranged shot passes `guards = false`.
-    pub(crate) fn arm(&mut self, spell_id: u32, now: Instant, guards: bool) {
+    ///
+    /// `nampower` (<https://github.com/namreeb/nampower>): the reference's own gate reopens only
+    /// once `SMSG_SPELL_START` round-trips the server's cast time back (see the removed
+    /// `refine`), so the effective time between casts is the cast time plus a full network
+    /// round trip. nampower patches around this by trusting the caster's own already-known
+    /// `cast_time_ms` immediately at send, never waiting on the server to confirm it; we do the
+    /// same here, always, rather than reproducing the round-trip wait as a "faithful" bug.
+    /// `delay` (pushback) still extends past this, exactly as nampower's own delayed-cast hook
+    /// does.
+    pub(crate) fn arm(&mut self, spell_id: u32, now: Instant, cast_time_ms: u32, guards: bool) {
         self.0 = Some(PendingCastState {
             spell_id,
-            deadline: now + SEND_PROVISIONAL,
+            deadline: now + Duration::from_millis(u64::from(cast_time_ms)) + CAST_SLACK,
             guards,
         });
     }
@@ -89,13 +96,6 @@ impl PendingCast {
             deadline: now + ITEM_SEND_PROVISIONAL,
             guards: true,
         });
-    }
-
-    /// Tighten the deadline to the server's real cast time once `SMSG_SPELL_START` names it.
-    pub(crate) fn refine(&mut self, cast_time_ms: u32, now: Instant) {
-        if let Some(p) = &mut self.0 {
-            p.deadline = now + Duration::from_millis(u64::from(cast_time_ms)) + CAST_SLACK;
-        }
     }
 
     /// `SMSG_SPELL_DELAYED`: extend from the later of the deadline and now, so a lapsed deadline
@@ -255,135 +255,131 @@ pub(crate) struct LocalMoveStart(pub(crate) bool);
 /// into 0x154 `SPELLCAST_INTERRUPTED` (`0x6e1a00`). Our bar edges key on the self `Casting` this
 /// reap removes, so the pair is pushed here. The stock `CastingBarFrame.lua:132-139` then steps
 /// the flash once per OnUpdate after the 1 s hold, followed by the fade.
-pub(super) fn local_self_cancel(mut moved: ResMut<LocalMoveStart>, mut cancel: SelfCancel) {
-    if std::mem::take(&mut moved.0) {
-        cancel.cancel(false, true);
+pub(super) fn local_self_cancel(
+    script: Option<NonSendMut<UiScript>>,
+    mut moved: ResMut<LocalMoveStart>,
+    mut pending: ResMut<PendingCast>,
+    mut queued_melee: ResMut<QueuedMeleeSpell>,
+    channel: Res<ActiveChannel>,
+    mut auto_repeat: ResMut<AutoRepeatActive>,
+    mut feed: ResMut<CastBarFeed>,
+    // ClassicAPI's cast windows (`ui_cast_events.rs`): the local cancel closes `UnitCastingInfo`'s
+    // window in the same breath it closes the stock bar's, so the two cannot disagree about
+    // whether the player is still casting. A queue, not the VM — `script` above is taken only for
+    // `take_spell_stop`, and the drain that holds the VM for this is `drain_cast_edges`, which
+    // declares itself `.after(LocalCancel)` exactly so this frame's abort lands before the push.
+    mut cast_windows: ResMut<crate::ui_cast_events::CastEventFeed>,
+    spells: Option<Res<Spells>>,
+    net: Res<NetCommands>,
+    self_guid: Res<SelfGuid>,
+    index: Res<GuidIndex>,
+    casting: Query<&Casting>,
+    mut cast_events: MessageWriter<CastEvent>,
+    mut play_seq: ResMut<PlaySeq>,
+    mut ecs: Commands,
+) {
+    let esc = match script {
+        Some(mut s) => s.take_spell_stop(),
+        None => false,
+    };
+    let moved = std::mem::take(&mut moved.0);
+    if !esc && !moved {
+        return;
     }
-}
-
-/// What [`local_self_cancel`] reads and writes, shared with the Esc cancel, which is a script call
-/// (`SpellStopCasting`) and lands in call order ([`crate::script_calls`]).
-#[derive(bevy::ecs::system::SystemParam)]
-pub(crate) struct SelfCancel<'w, 's> {
-    pending: ResMut<'w, PendingCast>,
-    queued_melee: ResMut<'w, QueuedMeleeSpell>,
-    channel: Res<'w, ActiveChannel>,
-    auto_repeat: ResMut<'w, AutoRepeatActive>,
-    feed: ResMut<'w, CastBarFeed>,
-    spells: Option<Res<'w, Spells>>,
-    net: Res<'w, NetCommands>,
-    self_guid: Res<'w, SelfGuid>,
-    index: Res<'w, GuidIndex>,
-    casting: Query<'w, 's, &'static Casting>,
-    cast_events: MessageWriter<'w, CastEvent>,
-    play_seq: ResMut<'w, PlaySeq>,
-    ecs: Commands<'w, 's>,
-}
-
-impl SelfCancel<'_, '_> {
-    /// `SpellStopCasting()` (`0x6e6e80`), the ESC chain's cast rung.
-    pub(crate) fn stop_casting(&mut self) {
-        self.cancel(true, false);
+    let now = Instant::now();
+    let self_e = self_guid.0.as_ref().and_then(|g| index.0.get(g)).copied();
+    // Esc stops one thing, auto-repeat first (`0x6e6e80`).
+    let esc = if esc && auto_repeat.0.is_some() {
+        if *crate::net::CAST_TRACE {
+            info!("cast-trace: LOCAL auto-repeat self-cancel (esc), CMSG_CANCEL_AUTO_REPEAT_SPELL");
+        }
+        crate::creature_anim::cancel_auto_repeat_local(self_e, &mut auto_repeat, &mut ecs, &net);
+        false // the press is spent
+    } else {
+        esc
+    };
+    if !esc && !moved {
+        return;
     }
-
-    fn cancel(&mut self, esc: bool, moved: bool) {
-        let Self {
-            pending,
-            queued_melee,
-            channel,
-            auto_repeat,
-            feed,
-            spells,
-            net,
-            self_guid,
-            index,
-            casting,
-            cast_events,
-            play_seq,
-            ecs,
-        } = self;
-        let now = Instant::now();
-        let self_e = self_guid.0.as_ref().and_then(|g| index.0.get(g)).copied();
-        // Esc stops one thing, auto-repeat first (`0x6e6e80`).
-        let esc = if esc && auto_repeat.0.is_some() {
+    let flags_open = |pick: fn(&benilla_formats::SpellDisplay) -> bool, spell_id: u32| {
+        // An uncataloged spell cancels, as the server interrupts any ordinary cast.
+        spells
+            .as_ref()
+            .and_then(|s| s.catalog.get(spell_id))
+            .is_none_or(pick)
+    };
+    // `AbortCast` treats a cast and a queued strike alike; only the local teardown differs.
+    let started = self_e.and_then(|e| casting.get(e).ok()).map(|c| c.spell_id);
+    if let Some(slot) = inflight(&pending, &queued_melee, started, now) {
+        let spell_id = slot.spell_id();
+        // Movement tests `InterruptFlags`, which spares a queued strike: Heroic Strike 78,
+        // Cleave 845 and Raptor Strike 2973 ship 0 (Fireball `0xf`).
+        if esc
+            || flags_open(
+                |d| d.interrupt_flags & SPELL_INTERRUPT_MOVEMENT != 0,
+                spell_id,
+            )
+        {
             if *crate::net::CAST_TRACE {
-                info!("cast-trace: LOCAL auto-repeat self-cancel (esc), CMSG_CANCEL_AUTO_REPEAT_SPELL");
+                info!(
+                    "cast-trace: LOCAL self-cancel — {slot:?} ({}), CMSG_CANCEL_CAST",
+                    if esc { "esc" } else { "moved" }
+                );
             }
-            crate::creature_anim::cancel_auto_repeat_local(self_e, auto_repeat, ecs, net);
-            false // the press is spent
-        } else {
-            esc
-        };
-        if !esc && !moved {
-            return;
-        }
-        let flags_open = |pick: fn(&benilla_formats::SpellDisplay) -> bool, spell_id: u32| {
-            // An uncataloged spell cancels, as the server interrupts any ordinary cast.
-            spells
-                .as_ref()
-                .and_then(|s| s.catalog.get(spell_id))
-                .is_none_or(pick)
-        };
-        // `AbortCast` treats a cast and a queued strike alike; only the local teardown differs.
-        let started = self_e.and_then(|e| casting.get(e).ok()).map(|c| c.spell_id);
-        if let Some(slot) = inflight(pending, queued_melee, started, now) {
-            let spell_id = slot.spell_id();
-            // Movement tests `InterruptFlags`, which spares a queued strike: Heroic Strike 78,
-            // Cleave 845 and Raptor Strike 2973 ship 0 (Fireball `0xf`).
-            if esc
-                || flags_open(
-                    |d| d.interrupt_flags & SPELL_INTERRUPT_MOVEMENT != 0,
+            let _ = net.0.send(ClientCommand::CancelCast { spell_id });
+            // Both slots: the window closes whether this was a cast or a queued strike, as the
+            // stock bar's `Stop` does below. Fires no `UNIT_CASTEVENT` — the server answers the
+            // cancel with `SMSG_SPELL_FAILED_OTHER` a round trip later and *that* raises the FAIL,
+            // so a second one here would double it.
+            if let Some(me) = self_guid.0 {
+                cast_windows.push(
+                    me,
+                    None,
+                    crate::ui_cast_events::CastEdge::Abort,
                     spell_id,
-                )
-            {
-                if *crate::net::CAST_TRACE {
-                    info!(
-                        "cast-trace: LOCAL self-cancel — {slot:?} ({}), CMSG_CANCEL_CAST",
-                        if esc { "esc" } else { "moved" }
-                    );
-                }
-                let _ = net.0.send(ClientCommand::CancelCast { spell_id });
-                match slot {
-                    Inflight::Cast(_) => {
-                        pending.clear_if(spell_id);
-                        // STOP arms the flash, INTERRUPTED paints red and holds, so the flash bursts
-                        // after the hold; an interrupt by an enemy has no STOP and no burst.
-                        feed.0.push(CastBarEdge::Stop);
-                        feed.0.push(CastBarEdge::Interrupted);
-                        // `spell_failed_other`'s self reap, run early so the echo finds it done.
-                        if let Some(e) = self_e {
-                            if casting.get(e).is_ok_and(|c| c.spell_id == spell_id) {
-                                ecs.entity(e).remove::<Casting>();
-                            }
-                            cast_events.write(CastEvent {
-                                entity: e,
-                                spell_id,
-                                kind: CastEventKind::Fail,
-                                seq: play_seq.next(),
-                            });
+                    0,
+                );
+            }
+            match slot {
+                Inflight::Cast(_) => {
+                    pending.clear_if(spell_id);
+                    // STOP arms the flash, INTERRUPTED paints red and holds, so the flash bursts
+                    // after the hold; an interrupt by an enemy has no STOP and no burst.
+                    feed.0.push(CastBarEdge::Stop);
+                    feed.0.push(CastBarEdge::Interrupted);
+                    // `spell_failed_other`'s self reap, run early so the echo finds it done.
+                    if let Some(e) = self_e {
+                        if casting.get(e).is_ok_and(|c| c.spell_id == spell_id) {
+                            ecs.entity(e).remove::<Casting>();
                         }
+                        cast_events.write(CastEvent {
+                            entity: e,
+                            spell_id,
+                            kind: CastEventKind::Fail,
+                            seq: play_seq.next(),
+                        });
                     }
-                    Inflight::Strike(_) => {
-                        // Clearing the slot darkens the checked ring now. `AbortCast` fires 0x152
-                        // here too, inert on a hidden bar; there is no INTERRUPTED.
-                        queued_melee.clear_if(spell_id);
-                        feed.0.push(CastBarEdge::Stop);
-                    }
+                }
+                Inflight::Strike(_) => {
+                    // Clearing the slot darkens the checked ring now. `AbortCast` fires 0x152
+                    // here too, inert on a hidden bar; there is no INTERRUPTED.
+                    queued_melee.clear_if(spell_id);
+                    feed.0.push(CastBarEdge::Stop);
                 }
             }
         }
-        // The channel: movement only, and the send only (`0x6e9b70`).
-        if moved {
-            if let Some(spell_id) = channel.current(now) {
-                if flags_open(
-                    |d| d.channel_interrupt_flags & CHANNEL_INTERRUPT_MOVING != 0,
-                    spell_id,
-                ) {
-                    if *crate::net::CAST_TRACE {
-                        info!("cast-trace: LOCAL channel self-cancel — spell {spell_id}, CMSG_CANCEL_CHANNELLING");
-                    }
-                    let _ = net.0.send(ClientCommand::CancelChannelling { spell_id });
+    }
+    // The channel: movement only, and the send only (`0x6e9b70`).
+    if moved {
+        if let Some(spell_id) = channel.current(now) {
+            if flags_open(
+                |d| d.channel_interrupt_flags & CHANNEL_INTERRUPT_MOVING != 0,
+                spell_id,
+            ) {
+                if *crate::net::CAST_TRACE {
+                    info!("cast-trace: LOCAL channel self-cancel — spell {spell_id}, CMSG_CANCEL_CHANNELLING");
                 }
+                let _ = net.0.send(ClientCommand::CancelChannelling { spell_id });
             }
         }
     }
@@ -424,7 +420,7 @@ mod tests {
     fn arming_closes_the_guard_and_a_matching_resolution_opens_it() {
         let t0 = Instant::now();
         let mut g = PendingCast::default();
-        g.arm(FIREBALL, t0, true);
+        g.arm(FIREBALL, t0, 1_500, true);
         assert!(
             g.in_flight(t0),
             "a cast is in flight — a second one is refused"
@@ -440,7 +436,7 @@ mod tests {
     fn a_different_spells_resolution_leaves_the_guard_closed() {
         let t0 = Instant::now();
         let mut g = PendingCast::default();
-        g.arm(FIREBALL, t0, true);
+        g.arm(FIREBALL, t0, 1_500, true);
         g.clear_if(FIREBALL + 1); // a triggered proc's GO for some other spell mid-cast
         assert!(
             g.in_flight(t0),
@@ -448,39 +444,26 @@ mod tests {
         );
     }
 
+    /// nampower: the guard reopens from the cast's own known length at send, not a provisional
+    /// window held open until the server's round trip — see `PendingCast::arm`.
     #[test]
-    fn the_guard_opens_when_its_safety_deadline_lapses() {
+    fn the_guard_opens_from_the_cast_s_own_length_at_send_not_a_round_trip() {
         let t0 = Instant::now();
         let mut g = PendingCast::default();
-        g.arm(FIREBALL, t0, true);
-        assert!(g.in_flight(t0 + SEND_PROVISIONAL - Duration::from_secs(1)));
-        assert!(!g.in_flight(t0 + SEND_PROVISIONAL + Duration::from_secs(1)));
+        g.arm(FIREBALL, t0, 1_500, true); // 1.5 s cast + 2 s slack, known at send
+        assert!(g.in_flight(t0 + Duration::from_millis(3_200)));
+        assert!(!g.in_flight(t0 + Duration::from_millis(3_600)));
     }
 
     #[test]
     fn a_pushback_extends_the_guard_so_it_holds_past_the_stretched_cast() {
         let t0 = Instant::now();
         let mut g = PendingCast::default();
-        g.arm(FIREBALL, t0, true);
-        g.refine(1_000, t0); // deadline t0 + 1 s + 2 s slack
+        g.arm(FIREBALL, t0, 1_000, true); // deadline t0 + 1 s + 2 s slack
         g.delay(500, t0); // pushed to t0 + 3.5 s
         assert!(
             g.in_flight(t0 + Duration::from_millis(3_200)),
-            "the pushback kept the guard shut past the original refined deadline"
-        );
-    }
-
-    #[test]
-    fn spell_start_tightens_the_deadline_to_the_real_cast_time() {
-        let t0 = Instant::now();
-        let mut g = PendingCast::default();
-        g.arm(FIREBALL, t0, true);
-        g.refine(1_500, t0); // SMSG_SPELL_START: 1.5 s + 2 s slack
-        let at_four = t0 + Duration::from_secs(4);
-        assert!(
-            !g.in_flight(at_four),
-            "refined to 1.5s + slack, the guard has opened by t+4s (it would still be shut at the \
-             5s provisional)"
+            "the pushback kept the guard shut past the original deadline"
         );
     }
 
@@ -505,15 +488,14 @@ mod tests {
         assert_eq!(q.current(), None, "the wire resolution opened the queue");
     }
 
-    /// [`local_self_cancel`] in a small App, and the Esc cancel: the Esc tests insert a VM, call
-    /// the real `SpellStopCasting()` and apply what it queued.
+    /// [`local_self_cancel`] in a small App. With no `UiScript` Esc reads false; the Esc tests
+    /// insert a VM and call the real `SpellStopCasting()`.
     mod local_cancel {
         use super::*;
         use crate::creature_anim::PlaySeq;
         use crate::net::{Guid, GuidIndex, NetCommands, SelfGuid, SelfPlayer};
         use crate::ui_cast::feed_cast_bar;
         use benilla_formats::{SpellCatalog, SpellDisplay};
-        use benilla_ui::script::{ScriptCall, UiScript};
         use bevy::ecs::system::RunSystemOnce;
         use std::collections::HashMap;
 
@@ -527,6 +509,9 @@ mod tests {
             let mut app = App::new();
             app.add_message::<CastEvent>()
                 .init_resource::<CastBarFeed>()
+                // ClassicAPI's cast-window queue, which the local cancel now pushes its `Abort`
+                // edge into (`ui_cast_events.rs`).
+                .init_resource::<crate::ui_cast_events::CastEventFeed>()
                 .init_resource::<PendingCast>()
                 .init_resource::<QueuedMeleeSpell>()
                 .init_resource::<ActiveChannel>()
@@ -563,17 +548,47 @@ mod tests {
             app.world_mut().run_system_once(local_self_cancel).unwrap();
         }
 
-        /// Apply the `SpellStopCasting()` calls the VM queued, as `crate::script_calls` does.
-        fn apply_stops(app: &mut App) {
-            app.world_mut()
-                .run_system_once(|mut script: NonSendMut<UiScript>, mut cancel: SelfCancel| {
-                    crate::script_calls::in_call_order(&mut script, |_, call| {
-                        if call == ScriptCall::SpellStopCasting {
-                            cancel.stop_casting();
-                        }
-                    });
-                })
-                .unwrap();
+        /// The local cancel has to close ClassicAPI's cast window too, and close it *now*: the
+        /// stock bar's `Stop`/`Interrupted` edges below go out this frame, and the server's
+        /// `SMSG_SPELL_FAILED_OTHER` is a round trip away. Leaving the window open for that round
+        /// trip would have pfUI's bar still filling while `CastingBarFrame` had already given up —
+        /// the one divergence the shared wire read exists to prevent. No `UNIT_CASTEVENT` word
+        /// rides along: the echo raises the FAIL, and a second one here would double it.
+        #[test]
+        fn the_local_cancel_closes_the_classicapi_cast_window_in_the_same_frame() {
+            let (mut app, _rx) = harness(HashMap::from([(
+                FIREBALL,
+                SpellDisplay {
+                    interrupt_flags: 0xf,
+                    ..Default::default()
+                },
+            )]));
+            app.world_mut().resource_mut::<PendingCast>().arm(
+                FIREBALL,
+                Instant::now(),
+                1_500,
+                true,
+            );
+            mark_casting(&mut app, FIREBALL);
+
+            run(&mut app, true);
+
+            let queued = &app
+                .world()
+                .resource::<crate::ui_cast_events::CastEventFeed>()
+                .0;
+            assert_eq!(queued.len(), 1, "one edge, for the cast that was cancelled");
+            assert_eq!(queued[0].caster, 10, "the self guid, which keys the window");
+            assert_eq!(
+                queued[0].spell_id, FIREBALL,
+                "keyed, like every other removal"
+            );
+            assert_eq!(queued[0].edge, crate::ui_cast_events::CastEdge::Abort);
+            assert_eq!(
+                queued[0].edge.word_for_tests(),
+                None,
+                "a local abort is not one of the wiki's six UNIT_CASTEVENT words"
+            );
         }
 
         #[test]
@@ -585,9 +600,12 @@ mod tests {
                     ..Default::default()
                 },
             )]));
-            app.world_mut()
-                .resource_mut::<PendingCast>()
-                .arm(FIREBALL, Instant::now(), true);
+            app.world_mut().resource_mut::<PendingCast>().arm(
+                FIREBALL,
+                Instant::now(),
+                1_500,
+                true,
+            );
             mark_casting(&mut app, FIREBALL);
 
             run(&mut app, true);
@@ -638,9 +656,12 @@ mod tests {
                     ..Default::default()
                 },
             )]));
-            app.world_mut()
-                .resource_mut::<PendingCast>()
-                .arm(FIREBALL, Instant::now(), true);
+            app.world_mut().resource_mut::<PendingCast>().arm(
+                FIREBALL,
+                Instant::now(),
+                1_500,
+                true,
+            );
 
             run(&mut app, true);
 
@@ -657,9 +678,12 @@ mod tests {
         #[test]
         fn an_uncataloged_spell_fails_open() {
             let (mut app, rx) = harness(HashMap::new());
-            app.world_mut()
-                .resource_mut::<PendingCast>()
-                .arm(FIREBALL, Instant::now(), true);
+            app.world_mut().resource_mut::<PendingCast>().arm(
+                FIREBALL,
+                Instant::now(),
+                1_500,
+                true,
+            );
 
             run(&mut app, true);
 
@@ -706,9 +730,12 @@ mod tests {
                     ..Default::default()
                 },
             )]));
-            app.world_mut()
-                .resource_mut::<PendingCast>()
-                .arm(FIREBALL, Instant::now(), true);
+            app.world_mut().resource_mut::<PendingCast>().arm(
+                FIREBALL,
+                Instant::now(),
+                1_500,
+                true,
+            );
 
             run(&mut app, false);
 
@@ -739,7 +766,7 @@ mod tests {
                 None,
                 "mid-channel the binding answers nil — the vanilla /stopcasting quirk"
             );
-            apply_stops(&mut app);
+            app.world_mut().run_system_once(local_self_cancel).unwrap();
             assert!(
                 rx.try_recv().is_err(),
                 "no wire cancel — channels break only on the movement path"
@@ -757,9 +784,12 @@ mod tests {
             let (mut app, rx) = harness(HashMap::new());
             app.insert_non_send_resource(UiScript::new().unwrap());
             app.world_mut().resource_mut::<AutoRepeatActive>().0 = Some(AUTO_SHOT);
-            app.world_mut()
-                .resource_mut::<PendingCast>()
-                .arm(FIREBALL, Instant::now(), true);
+            app.world_mut().resource_mut::<PendingCast>().arm(
+                FIREBALL,
+                Instant::now(),
+                1_500,
+                true,
+            );
             mark_casting(&mut app, FIREBALL);
 
             // Press 1 stops the auto-repeat only.
@@ -771,7 +801,7 @@ mod tests {
                     .unwrap(),
                 Some(1)
             );
-            apply_stops(&mut app);
+            app.world_mut().run_system_once(local_self_cancel).unwrap();
             assert!(
                 matches!(
                     rx.try_recv(),
@@ -801,7 +831,7 @@ mod tests {
                     .unwrap(),
                 Some(1)
             );
-            apply_stops(&mut app);
+            app.world_mut().run_system_once(local_self_cancel).unwrap();
             assert!(
                 matches!(
                     rx.try_recv(),
@@ -838,7 +868,7 @@ mod tests {
                 "the queued strike makes IsCasting true, so the binding EATS the press — which \
                  is what spares the target three rungs further down the ladder"
             );
-            apply_stops(&mut app);
+            app.world_mut().run_system_once(local_self_cancel).unwrap();
             assert!(
                 matches!(
                     rx.try_recv(),
@@ -895,9 +925,12 @@ mod tests {
             app.world_mut()
                 .resource_mut::<QueuedMeleeSpell>()
                 .arm(HEROIC_STRIKE);
-            app.world_mut()
-                .resource_mut::<PendingCast>()
-                .arm(FIREBALL, Instant::now(), true);
+            app.world_mut().resource_mut::<PendingCast>().arm(
+                FIREBALL,
+                Instant::now(),
+                1_500,
+                true,
+            );
             mark_casting(&mut app, FIREBALL);
 
             app.world_mut().run_system_once(feed_cast_bar).unwrap();
@@ -908,7 +941,7 @@ mod tests {
                     .unwrap(),
                 Some(1)
             );
-            apply_stops(&mut app);
+            app.world_mut().run_system_once(local_self_cancel).unwrap();
             assert!(
                 matches!(
                     rx.try_recv(),
@@ -933,7 +966,7 @@ mod tests {
                 Some(1),
                 "still stoppable — so this press is eaten too, and the target still survives"
             );
-            apply_stops(&mut app);
+            app.world_mut().run_system_once(local_self_cancel).unwrap();
             assert!(matches!(
                 rx.try_recv(),
                 Ok(crate::net::ClientCommand::CancelCast {

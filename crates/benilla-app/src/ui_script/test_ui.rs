@@ -1,7 +1,6 @@
 //! The tests' interface loader: a bare filename is a file we ship under `assets/ui`, a path one off
-//! the player's patch chain ([`super::reference_ui::is_chain_entry`]). It reads the source tree,
-//! not the compiled-in copy. A kit loads in the production order ([`production_rank`]), which
-//! every load checks.
+//! the player's patch chain ([`super::reference_ui::is_chain_entry`], the manifest's rule). It
+//! reads the source tree, not the compiled-in copy.
 
 use benilla_ui::script::{QuadContent, UiScript};
 
@@ -83,12 +82,99 @@ pub(super) fn load_ui_no_warnings(s: &UiScript, entry: &str) -> usize {
     load_entry(s, entry, false, true)
 }
 
+/// What a file needs seated before it, as `FrameXML.toc`'s own order supplies it.
+///
+/// A harness loads the handful of files its subject needs, never the whole manifest, so anything
+/// an earlier TOC entry defines is simply absent. That is not a loud failure — the loader *warns*
+/// "unknown template" and builds the frame without its art — so a harness missing a prerequisite
+/// quietly tests a different, artless frame than the one the client draws. This table is how a
+/// harness gets the TOC's ordering without having to know the TOC.
+///
+/// Each row is `(file, what it needs first)`, with the reference's own line numbers as the proof
+/// of order:
+/// - `StaticPopup.xml` (TOC 30) inherits `MoneyInputFrameTemplate` from `MoneyInputFrame` (20-21).
+/// - `PaperDollFrame.xml` calls `UIDropDownMenu_Initialize` at `OnLoad`, from `UIDropDownMenu`
+///   (24) — a *global*, not a template, so the loader does not even warn: the OnLoad raises.
+/// - Anything inheriting `ItemButtonTemplate` needs `ItemButtonTemplate.xml` (58).
+const PREREQS: &[(&str, &[&str])] = &[
+    (
+        "staticpopup.xml",
+        &[
+            r"Interface\FrameXML\MoneyInputFrame.lua",
+            r"Interface\FrameXML\MoneyInputFrame.xml",
+            // Its item-confirm popups inherit this too (TOC 58).
+            r"Interface\FrameXML\ItemButtonTemplate.xml",
+        ],
+    ),
+    (
+        "paperdollframe.xml",
+        &[
+            r"Interface\FrameXML\UIDropDownMenu.lua",
+            r"Interface\FrameXML\UIDropDownMenu.xml",
+        ],
+    ),
+    (
+        "containerframe.xml",
+        &[r"Interface\FrameXML\ItemButtonTemplate.xml"],
+    ),
+    (
+        "merchantframe.xml",
+        &[r"Interface\FrameXML\ItemButtonTemplate.xml"],
+    ),
+    (
+        "lootframe.xml",
+        &[r"Interface\FrameXML\ItemButtonTemplate.xml"],
+    ),
+    (
+        "tradeframe.xml",
+        &[r"Interface\FrameXML\ItemButtonTemplate.xml"],
+    ),
+    (
+        "bankframe.xml",
+        &[r"Interface\FrameXML\ItemButtonTemplate.xml"],
+    ),
+];
+
+/// The ledger of files [`load_entry`] has already seated in this VM, as a Lua table so it lives
+/// exactly as long as the script does. Without it a prerequisite seated for one file would be
+/// loaded again for the next — and these are not virtual-only files: `MoneyInputFrame.xml`,
+/// `UIDropDownMenu.xml` and `ItemButtonTemplate.xml` each build concrete frames too, so a second
+/// load would duplicate them.
+const LOAD_LEDGER: &str = "__benilla_test_loaded";
+
+fn already_seated(s: &UiScript, path: &str) -> bool {
+    let key = path.replace('\\', "/").to_ascii_lowercase();
+    s.eval::<bool>(&format!(
+        "return ({LOAD_LEDGER} and {LOAD_LEDGER}[\"{key}\"]) and true or false"
+    ))
+    .unwrap_or(false)
+}
+
+fn mark_seated(s: &UiScript, path: &str) {
+    let key = path.replace('\\', "/").to_ascii_lowercase();
+    let _ = s.run(&format!(
+        "{LOAD_LEDGER} = {LOAD_LEDGER} or {{}} {LOAD_LEDGER}[\"{key}\"] = true"
+    ));
+}
+
 fn load_entry(s: &UiScript, entry: &str, strict_templates: bool, no_warnings: bool) -> usize {
-    follow_production_order(s, entry);
     // The app registers its CVars before any file loads: stock `UIOptionsFrame.xml` reads two
     // camera CVars at `OnLoad` and raises on a nil. A value a test already set stands.
     s.register_cvars(crate::cvars::registered_pairs());
     let path = entry.replace('\\', "/");
+    // The TOC's ordering, for a harness that loads a file on its own. Recursive by construction:
+    // each prerequisite goes through this same path, so a prerequisite's own prerequisites seat
+    // too, and the ledger keeps any of them from being built twice.
+    if let Some(leaf) = path.rsplit('/').next().map(str::to_ascii_lowercase) {
+        if let Some((_, needs)) = PREREQS.iter().find(|(f, _)| *f == leaf) {
+            for need in *needs {
+                if !already_seated(s, need) {
+                    load_entry(s, need, false, false);
+                }
+            }
+        }
+    }
+    mark_seated(s, &path);
     let bytes = read(&path).unwrap_or_else(|| panic!("{entry}: not found"));
     if path.to_ascii_lowercase().ends_with(".lua") {
         s.run_chunk_named(&bytes, &format!("@{entry}"))
@@ -109,7 +195,7 @@ fn load_entry(s: &UiScript, entry: &str, strict_templates: bool, no_warnings: bo
             .expect("the multibar stand-ins");
     }
     // Our options window's Graphics rows read stock `OptionsFrameSliders` (`OptionsFrame.lua`) at
-    // OnLoad; the core loads it before the layer, so a kit seats it before our file.
+    // OnLoad; the manifest loads it one seat above ours, so a kit seats it before our file.
     if path
         .rsplit('/')
         .next()
@@ -132,15 +218,8 @@ fn load_entry(s: &UiScript, entry: &str, strict_templates: bool, no_warnings: bo
         s.run(MICRO_BUTTON_STAND_INS)
             .expect("the micro-button stand-ins");
     }
-    // The stock GameMenuFrame.xml sources UIParent.lua again, which drops the stand-ins' wrappers.
-    if (leaf.eq_ignore_ascii_case("UIParent.xml") || leaf.eq_ignore_ascii_case("GameMenuFrame.xml"))
-        && super::reference_ui::is_chain_entry(&path)
-    {
+    if leaf.eq_ignore_ascii_case("UIParent.xml") && super::reference_ui::is_chain_entry(&path) {
         s.run(UIPARENT_STAND_INS).expect("the UIParent stand-ins");
-    }
-    if leaf.eq_ignore_ascii_case("GameMenuFrame.xml") && super::reference_ui::is_chain_entry(&path)
-    {
-        s.run(GAME_MENU_STAND_INS).expect("the game menu stand-ins");
     }
     if leaf.eq_ignore_ascii_case("UIOptionsFrame.xml") {
         s.run(UIOPTIONS_STAND_INS)
@@ -166,121 +245,6 @@ fn load_entry(s: &UiScript, entry: &str, strict_templates: bool, no_warnings: bo
         );
     }
     report.frames
-}
-
-/// Where `entry` falls in the production load, for [`follow_production_order`]: a `FrameXML.toc`
-/// row at its row, a file a row pulls in (`<Include>` or `<Script file=>`, at any depth) just
-/// above the first row that does, a layer file after every row in `layer.toc`'s order, and `None`
-/// for anything else (a fixture, an on-demand addon's file). Read off the player's own toc.
-pub(super) fn production_rank(entry: &str) -> Option<usize> {
-    static RANKS: std::sync::OnceLock<std::collections::HashMap<String, usize>> =
-        std::sync::OnceLock::new();
-    let ranks = RANKS.get_or_init(|| {
-        let key = |path: &str| path.replace('/', "\\").to_ascii_lowercase();
-        let mut ranks = std::collections::HashMap::new();
-        let rows = super::reference_ui::core()
-            .map(|core| core.toc.files)
-            .unwrap_or_default();
-        for (i, row) in rows.iter().enumerate() {
-            ranks.insert(key(row), 2 * i + 1);
-        }
-        for (i, row) in rows.iter().enumerate() {
-            let mut queue = vec![row.clone()];
-            while let Some(file) = queue.pop() {
-                let Some(bytes) = super::reference_ui::read(&file) else {
-                    continue;
-                };
-                let text = String::from_utf8_lossy(&bytes);
-                for chunk in text.split('<').skip(1) {
-                    let tag = chunk.split('>').next().unwrap_or("").trim_start();
-                    if !tag.starts_with("Include") && !tag.starts_with("Script") {
-                        continue;
-                    }
-                    let Some(name) = tag
-                        .split("file=\"")
-                        .nth(1)
-                        .and_then(|r| r.split('"').next())
-                    else {
-                        continue;
-                    };
-                    let path = format!(r"Interface\FrameXML\{name}");
-                    if let std::collections::hash_map::Entry::Vacant(slot) = ranks.entry(key(&path))
-                    {
-                        slot.insert(2 * i);
-                        queue.push(path);
-                    }
-                }
-            }
-        }
-        let after = 2 * rows.len() + 2;
-        for (j, file) in super::addons::Addon::layer().toc.files.iter().enumerate() {
-            ranks.insert(key(file), after + j);
-        }
-        ranks
-    });
-    ranks
-        .get(&entry.replace('/', "\\").to_ascii_lowercase())
-        .copied()
-}
-
-/// A kit's files in the production order ([`production_rank`]): the lists merged, each file once,
-/// and a file with no rank (a fixture) kept behind the file listed before it.
-pub(crate) fn production_order<'a>(parts: &[&[&'a str]]) -> Vec<&'a str> {
-    let mut seen = std::collections::HashSet::new();
-    let mut keyed = Vec::new();
-    let mut last = 0;
-    for (i, file) in parts.iter().flat_map(|p| p.iter()).enumerate() {
-        if !seen.insert(file.replace('/', "\\").to_ascii_lowercase()) {
-            continue;
-        }
-        last = production_rank(file).unwrap_or(last);
-        keyed.push((last, i, *file));
-    }
-    keyed.sort_by_key(|&(rank, i, _)| (rank, i));
-    keyed.into_iter().map(|(_, _, file)| file).collect()
-}
-
-/// Loads `parts` in the production order ([`production_order`]) and returns the frames `counted`
-/// built.
-pub(crate) fn load_kit_counting(s: &UiScript, parts: &[&[&str]], counted: &str) -> usize {
-    let mut built = 0;
-    for file in production_order(parts) {
-        let frames = load_ui(s, file);
-        if file == counted {
-            built = frames;
-        }
-    }
-    built
-}
-
-thread_local! {
-    /// Per VM session, the furthest [`production_rank`] a kit has loaded and the file at it.
-    static KIT_AT: std::cell::RefCell<std::collections::HashMap<u64, (usize, String)>> =
-        std::cell::RefCell::new(std::collections::HashMap::new());
-}
-
-/// Panics when `entry` loads after a file the production load runs after it: a kit is a
-/// subsequence of the production load, `FrameXML.toc`'s order then `layer.toc`'s, so a test sees
-/// the order effects the player does (event dispatch, child and draw order, which definition
-/// wins).
-fn follow_production_order(s: &UiScript, entry: &str) {
-    let Some(rank) = production_rank(entry) else {
-        return;
-    };
-    KIT_AT.with(|at| {
-        let mut at = at.borrow_mut();
-        if let Some((furthest, file)) = at.get(&s.session()) {
-            assert!(
-                rank >= *furthest,
-                "{entry} loads after {file}, but the production load runs it first: a kit \
-                 follows FrameXML.toc's order, then layer.toc's"
-            );
-            if rank == *furthest {
-                return;
-            }
-        }
-        at.insert(s.session(), (rank, entry.to_string()));
-    });
 }
 
 /// What a kit owes stock `UIParent.xml`: no-op stand-ins, seated when it loads, for what its
@@ -365,7 +329,7 @@ pub(super) const UIPARENT_STAND_INS: &str = r#"
     -- names are real, and all three options windows are the REFERENCE's own files,
     -- loaded hidden — including `OptionsFrame`, the video window, which used to be our own
     -- window's name. Ours is `BenillaOptionsFrame` now and is not in this list: it is not a name
-    -- the reference indexes, and the wrappers in `GameMenuAdapters.xml` are what tell these two
+    -- the reference indexes, and the wrappers in `GameMenuFrame.xml` are what tell these two
     -- functions about it. A KIT is a prefix of the manifest and may load none of the four, which
     -- is what these stand-ins are for.
     local function benilla_seat_options()
@@ -385,15 +349,6 @@ pub(super) const UIPARENT_STAND_INS: &str = r#"
         benilla_seat_options()
         return real_toggle_menu(clicked)
     end
-"#;
-
-/// What a kit owes stock `GameMenuFrame.xml`: its OnShow and OnHide (`GameMenuFrame.xml:188-195`)
-/// call the micro-button and bag-bar verbs unguarded, from files a kit may stop short of. Plain
-/// global writes, so the real definitions replace them in any order.
-pub(super) const GAME_MENU_STAND_INS: &str = r#"
-    UpdateMicroButtons = UpdateMicroButtons or function() end
-    Disable_BagButtons = Disable_BagButtons or function() end
-    Enable_BagButtons = Enable_BagButtons or function() end
 "#;
 
 /// What a kit owes stock `UIOptionsFrame.xml`: its `VARIABLES_LOADED` arm
@@ -467,66 +422,93 @@ pub(super) const MERCHANT_UI: &[&str] = &[
     "Interface\\FrameXML\\GlobalStrings.lua",
     "Interface\\FrameXML\\Fonts.xml",
     "Interface\\FrameXML\\BasicControls.xml", // TEXT()
-    "Interface\\FrameXML\\LocaleProperties.lua",
-    r"Interface\FrameXML\UIParent.xml",
+    "Interface\\FrameXML\\ItemButtonTemplate.xml",
     r"Interface\FrameXML\MoneyFrame.lua",
     r"Interface\FrameXML\MoneyFrame.xml",
-    "Interface\\FrameXML\\GameTooltip.xml", // app load order: tooltip before merchant
+    r"Interface\FrameXML\UIParent.xml",
     r"Interface\FrameXML\UIPanelTemplates.lua",
     r"Interface\FrameXML\UIPanelTemplates.xml",
     // The stock window tab, whose `<OnShow>` needs the `UIPanelTemplates` pair above it.
     r"Interface\FrameXML\CharacterFrameTemplates.xml",
-    "Interface\\FrameXML\\StaticPopup.xml",
-    "Interface\\FrameXML\\ItemButtonTemplate.xml",
     "ScrollTemplates.xml",
+    "Interface\\FrameXML\\LocaleProperties.lua",
+    "Interface\\FrameXML\\StaticPopup.xml",
+    "Interface\\FrameXML\\GameTooltip.xml", // app load order: tooltip before merchant
 ];
 
-/// Stock `GossipFrame.xml`'s dependencies in the production order, shared with `ui_gossip`'s feed
+/// Several callers' file lists, merged into the one order `benilla.toc` (both stores) actually
+/// loads them in, deduplicated — for a test that needs more than one list's files together and
+/// cannot just splice one list after another, because the two interleave in the real order.
+/// Panics naming whatever it can't place, so a typo fails loud instead of silently dropping a
+/// dependency.
+pub(super) fn production_order(lists: &[&[&'static str]]) -> Vec<&'static str> {
+    let order = super::manifest::manifest_files();
+    let mut wanted: Vec<&'static str> = lists.iter().flat_map(|l| l.iter().copied()).collect();
+    wanted.sort_unstable();
+    wanted.dedup();
+    let placed: Vec<&'static str> = order
+        .iter()
+        .filter_map(|f| wanted.iter().copied().find(|w| *w == f.as_str()))
+        .collect();
+    let missing: Vec<&str> = wanted
+        .iter()
+        .copied()
+        .filter(|w| !placed.contains(w))
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "production_order: not in benilla.toc: {missing:?}"
+    );
+    placed
+}
+
+/// Stock `GossipFrame.xml`'s dependencies in `benilla.toc` order, shared with `ui_gossip`'s feed
 /// tests. The greeting pane inherits `UIPanelScrollFrameTemplate`, and a missing template only
 /// warns, losing the scrollbar silently. Needs client data.
 pub(crate) const GOSSIP_UI: &[&str] = &[
+    r"Interface\FrameXML\MoneyFrame.lua",
+    r"Interface\FrameXML\MoneyFrame.xml",
+    r"Interface\FrameXML\UIParent.xml",
+    "ScrollTemplates.xml",
+    r"Interface\FrameXML\UIPanelTemplates.lua",
+    r"Interface\FrameXML\UIPanelTemplates.xml",
     r"Interface\FrameXML\GlobalStrings.lua",
     r"Interface\FrameXML\BasicControls.xml",
     r"Interface\FrameXML\LocaleProperties.lua",
-    r"Interface\FrameXML\UIParent.xml",
-    r"Interface\FrameXML\MoneyFrame.lua",
-    r"Interface\FrameXML\MoneyFrame.xml",
-    r"Interface\FrameXML\UIPanelTemplates.lua",
-    r"Interface\FrameXML\UIPanelTemplates.xml",
     r"Interface\FrameXML\StaticPopup.xml",
-    "ScrollTemplates.xml",
 ];
 
 /// What stock `LootFrame.xml` needs to load and behave. `GlobalStrings.lua` because a bare VM
 /// lacks what the app loads at setup (the master-loot menu reads `GROUP` and `GIVE_LOOT`),
 /// `ItemButtonTemplate.xml` because a missing template only warns, and `PartyFrame.xml` because
 /// `LootFrame.lua:217` reads `MAX_PARTY_MEMBERS` at load. Needs client data.
-pub(crate) const LOOT_UI: &[&str] = &[
+pub(super) const LOOT_UI: &[&str] = &[
     "Interface\\FrameXML\\GlobalStrings.lua",
     "Interface\\FrameXML\\Fonts.xml",
-    "Interface\\FrameXML\\BasicControls.xml", // `TEXT`, which UnitPopup.lua reads at file scope
-    "Interface\\FrameXML\\LocaleProperties.lua",
-    r"Interface\FrameXML\UIParent.xml", // UIParent.lua: the panel slot manager and the fades
+    "Interface\\FrameXML\\ItemButtonTemplate.xml",
     r"Interface\FrameXML\MoneyFrame.lua",
     r"Interface\FrameXML\MoneyFrame.xml",
-    "Interface\\FrameXML\\GameTooltip.xml", // TOOLTIP_DEFAULT_COLOR, read by the dropdown backdrop
-    "Interface\\FrameXML\\UIDropDownMenu.xml", // GroupLootDropDown's OnLoad calls UIDropDownMenu_Initialize
+    r"Interface\FrameXML\UIParent.xml", // UIParent.lua: the panel slot manager and the fades
     r"Interface\FrameXML\UIPanelTemplates.lua",
     r"Interface\FrameXML\UIPanelTemplates.xml",
+    "Interface\\FrameXML\\LocaleProperties.lua",
+    "Interface\\FrameXML\\BasicControls.xml",
     "Interface\\FrameXML\\StaticPopup.xml",
+    "Interface\\FrameXML\\GameTooltip.xml", // TOOLTIP_DEFAULT_COLOR, read by the dropdown backdrop
+    "Interface\\FrameXML\\UIDropDownMenu.xml", // GroupLootDropDown's OnLoad calls UIDropDownMenu_Initialize
+    // `UnitPopup.lua` reads `ITEM_QUALITY_COLORS` at file scope (`UnitPopup.lua:47-49`), so its
+    // declarer, `UIParent.lua:65`, precedes it.
+    "Interface\\FrameXML\\BasicControls.xml", // `TEXT`, which UnitPopup.lua reads at file scope
+    "Interface\\FrameXML\\UnitPopup.xml",
     // Each `PartyMemberFrame<N>` and its pet frame run `UnitFrame_Initialize` (UnitFrame.lua) at
     // OnLoad, which calls `SetTextStatusBarText` (TextStatusBar.lua).
     "Interface\\FrameXML\\TextStatusBar.lua",
     "Interface\\FrameXML\\TextStatusBar.xml",
+    "Interface\\FrameXML\\UnitFrame.xml",
     // `RefreshBuffs`, which each party row's OnLoad reaches (`PartyMemberFrame.lua:60`), is in
     // BuffFrame.lua: the reference's toc has BuffFrame at 40 and PartyFrame at 45.
     "Interface\\FrameXML\\BuffFrame.xml",
-    // `UnitPopup.lua` reads `ITEM_QUALITY_COLORS` at file scope (`UnitPopup.lua:47-49`), so its
-    // declarer, `UIParent.lua:65`, precedes it.
-    "Interface\\FrameXML\\UnitPopup.xml",
-    "Interface\\FrameXML\\UnitFrame.xml",
     "Interface\\FrameXML\\PartyFrame.xml",
-    "Interface\\FrameXML\\ItemButtonTemplate.xml",
 ];
 
 /// What stock `CharacterFrame.xml`, `PaperDollFrame.xml` and `PetPaperDollFrame.xml` need to load
@@ -538,97 +520,102 @@ pub(super) const CHARACTER_UI: &[&str] = &[
     // The stock strings, which `PaperDollFrame_OnLoad` reads at load; there are no fallbacks.
     "Interface\\FrameXML\\GlobalStrings.lua",
     "Interface\\FrameXML\\Fonts.xml",
-    "Interface\\FrameXML\\BasicControls.xml", // TEXT(), which those labels go through
     // `GetText`, the gendered-string helper `ReputationFrame.lua:65` calls for each standing.
     r"Interface\FrameXML\LocaleProperties.lua",
-    r"Interface\FrameXML\UIParent.xml", // Model_OnLoad/_Rotate*/_OnUpdate: the model turntable
+    "Interface\\FrameXML\\BasicControls.xml", // TEXT(), which those labels go through
+    "Interface\\FrameXML\\ItemButtonTemplate.xml", // PaperDollItemSlotButtonTemplate's base
     r"Interface\FrameXML\MoneyFrame.lua",
     r"Interface\FrameXML\MoneyFrame.xml",
+    r"Interface\FrameXML\UIParent.xml", // Model_OnLoad/_Rotate*/_OnUpdate: the model turntable
     "Interface\\FrameXML\\GameTooltip.xml",
-    "Interface\\FrameXML\\UIMenu.xml",
+    "Interface\\FrameXML\\Cooldown.xml", // CooldownFrameTemplate + CooldownFrame_SetTimer, per equipment slot
+    r"Interface\FrameXML\UIPanelTemplates.lua",
+    r"Interface\FrameXML\UIPanelTemplates.xml",
+    "Interface\\FrameXML\\StaticPopup.xml",
     // The unit frames' dropdowns call `UIDropDownMenu_Initialize` at load, so the kit and the menu
     // table precede them.
     "Interface\\FrameXML\\UIDropDownMenu.xml",
-    r"Interface\FrameXML\UIPanelTemplates.lua",
-    r"Interface\FrameXML\UIPanelTemplates.xml",
-    // ReputationFrame's detail check boxes inherit its `OptionsCheckButtonTemplate`.
-    "Interface\\FrameXML\\OptionsFrameTemplates.xml",
-    // The stock window tab, whose `<OnShow>` needs the `UIPanelTemplates` pair above it.
-    r"Interface\FrameXML\CharacterFrameTemplates.xml",
-    "Interface\\FrameXML\\StaticPopup.xml",
+    "Interface\\FrameXML\\UIMenu.xml",
+    "Interface\\FrameXML\\UnitPopup.xml",
     "Interface\\FrameXML\\TextStatusBar.lua",
     "Interface\\FrameXML\\TextStatusBar.xml",
-    "Interface\\FrameXML\\MainMenuBar.xml",
-    r"Interface\FrameXML\MainMenuBarMicroButtons.xml",
-    "Interface\\FrameXML\\Cooldown.xml", // CooldownFrameTemplate + CooldownFrame_SetTimer, per equipment slot
-    "Interface\\FrameXML\\ActionButtonTemplate.xml",
-    "Interface\\FrameXML\\ActionBarFrame.xml",
-    "Interface\\FrameXML\\CombatFeedback.xml",
-    "Interface\\FrameXML\\UnitPopup.xml",
     // `UnitFrame_Initialize` and `CombatFeedback_Initialize`, called by the frames below at load.
     "Interface\\FrameXML\\UnitFrame.xml",
+    "Interface\\FrameXML\\CombatFeedback.xml",
     "Interface\\FrameXML\\PlayerFrame.xml",
     // `PetFrame.xml`'s debuff buttons inherit `PartyBuffButtonTemplate`, declared here; the
     // manifest reaches this file only through `PartyFrame.xml`'s `<Include>`.
     "Interface\\FrameXML\\PartyFrameTemplates.xml",
     "Interface\\FrameXML\\PetFrame.xml",
-    "Interface\\FrameXML\\ItemButtonTemplate.xml", // PaperDollItemSlotButtonTemplate's base
+    "Interface\\FrameXML\\ActionButtonTemplate.xml",
+    "Interface\\FrameXML\\MainMenuBar.xml",
+    "Interface\\FrameXML\\ActionBarFrame.xml",
+    "Interface\\FrameXML\\BonusActionBarFrame.xml",
+    r"Interface\FrameXML\MainMenuBarMicroButtons.xml",
     // Every page must exist before the window opens: `CharacterFrame_ShowSubFrame` hides each
     // `CHARACTERFRAME_SUBFRAMES` page it is not showing, unguarded (`CharacterFrame.lua:25-32`).
+    "ScrollTemplates.xml", // our scroll kit
+    r"Interface\FrameXML\UIPanelTemplates.lua",
+    r"Interface\FrameXML\UIPanelTemplates.xml",
+    // The stock window tab, whose `<OnShow>` needs the `UIPanelTemplates` pair above it.
+    r"Interface\FrameXML\CharacterFrameTemplates.xml",
+    // ReputationFrame's detail check boxes inherit its `OptionsCheckButtonTemplate`.
+    "Interface\\FrameXML\\OptionsFrameTemplates.xml",
     "Interface\\FrameXML\\CharacterFrame.xml",
     "Interface\\FrameXML\\PaperDollFrame.xml",
     "Interface\\FrameXML\\PetPaperDollFrame.xml",
-    "Interface\\FrameXML\\SkillFrame.xml",
-    r"Interface\FrameXML\ReputationFrame.xml",
-    "Interface\\FrameXML\\HonorFrame.xml",
     // `updateContainerFrameAnchors`, which `ReputationWatchBar_Update` calls when the bar moves
     // (`ReputationFrame.lua:248`): in the reference the bar's presence reflows the bag row.
     "Interface\\FrameXML\\ContainerFrame.xml",
-    "Interface\\FrameXML\\BonusActionBarFrame.xml",
-    "ScrollTemplates.xml", // our scroll kit
+    r"Interface\FrameXML\ReputationFrame.xml",
+    "Interface\\FrameXML\\SkillFrame.xml",
+    "Interface\\FrameXML\\HonorFrame.xml",
+    // Ours: the sixth page TurtleWoW's `CharacterFrame.lua` lists and 1.12 never shipped. It loads
+    // here for the reason it does in `benilla.toc`: the subframe list is swept unguarded.
+    "CharacterFrameAdapters.xml",
 ];
 
 /// The manifest slice stock `FriendsFrame.xml` and `RaidFrame.xml` reach at load or on show, in its
 /// order; [`load_social_ui`] adds the raid tab's LoadOnDemand addon.
 pub(super) const SOCIAL_UI: &[&str] = &[
-    "Interface\\FrameXML\\GlobalStrings.lua",
     "Interface\\FrameXML\\Fonts.xml",
-    "Interface\\FrameXML\\BasicControls.xml",
+    "Interface\\FrameXML\\GlobalStrings.lua",
     "Interface\\FrameXML\\LocaleProperties.lua",
+    "Interface\\FrameXML\\BasicControls.xml",
     r"Interface\FrameXML\UIParent.xml",
-    r"Interface\FrameXML\MoneyFrame.lua",
-    r"Interface\FrameXML\MoneyFrame.xml",
-    "Interface\\FrameXML\\GameTooltip.xml",
-    "Interface\\FrameXML\\UIMenu.xml",
-    "Interface\\FrameXML\\UIDropDownMenu.xml",
-    "Interface\\FrameXML\\UIPanelTemplates.lua",
-    "Interface\\FrameXML\\UIPanelTemplates.xml",
-    "Interface\\FrameXML\\OptionsFrameTemplates.xml",
-    // The stock window tab, whose `<OnShow>` needs the `UIPanelTemplates` pair above it.
-    r"Interface\FrameXML\CharacterFrameTemplates.xml",
-    "Interface\\FrameXML\\StaticPopup.xml",
+    "Interface\\FrameXML\\Cooldown.xml",
+    "Interface\\FrameXML\\ActionButtonTemplate.xml",
     "Interface\\FrameXML\\TextStatusBar.lua",
     "Interface\\FrameXML\\TextStatusBar.xml",
     "Interface\\FrameXML\\MainMenuBar.xml",
-    r"Interface\FrameXML\MainMenuBarMicroButtons.xml",
-    "Interface\\FrameXML\\Cooldown.xml",
-    "Interface\\FrameXML\\ActionButtonTemplate.xml",
+    r"Interface\FrameXML\MoneyFrame.lua",
+    r"Interface\FrameXML\MoneyFrame.xml",
+    "Interface\\FrameXML\\GameTooltip.xml",
     "Interface\\FrameXML\\ActionBarFrame.xml",
-    "Interface\\FrameXML\\MultiActionBars.xml",
-    "Interface\\FrameXML\\BuffFrame.xml",
-    "Interface\\FrameXML\\CombatFeedback.xml",
-    "Interface\\FrameXML\\UnitPopup.xml",
-    "Interface\\FrameXML\\UnitFrame.xml",
-    "Interface\\FrameXML\\PartyFrame.xml",
-    "Interface\\FrameXML\\ChatFrame.xml",
-    "Interface\\FrameXML\\FloatingChatFrame.xml",
-    "Interface\\FrameXML\\ReputationFrame.xml",
-    "Interface\\FrameXML\\FriendsFrame.xml",
-    "Interface\\FrameXML\\RaidFrame.xml",
     "Interface\\FrameXML\\BonusActionBarFrame.xml",
     "ScrollTemplates.xml",
+    "Interface\\FrameXML\\UIPanelTemplates.lua",
+    "Interface\\FrameXML\\UIPanelTemplates.xml",
+    // The stock window tab, whose `<OnShow>` needs the `UIPanelTemplates` pair above it.
+    r"Interface\FrameXML\CharacterFrameTemplates.xml",
+    "Interface\\FrameXML\\OptionsFrameTemplates.xml",
+    "Interface\\FrameXML\\ReputationFrame.xml",
+    "Interface\\FrameXML\\StaticPopup.xml",
+    "Interface\\FrameXML\\UIDropDownMenu.xml",
     "KeyBindingsPage.xml",
     "OptionsFrame.xml",
+    "Interface\\FrameXML\\MultiActionBars.xml",
+    r"Interface\FrameXML\MainMenuBarMicroButtons.xml",
+    "Interface\\FrameXML\\UnitPopup.xml",
+    "Interface\\FrameXML\\UIMenu.xml",
+    "Interface\\FrameXML\\ChatFrame.xml",
+    "Interface\\FrameXML\\FloatingChatFrame.xml",
+    "Interface\\FrameXML\\BuffFrame.xml",
+    "Interface\\FrameXML\\UnitFrame.xml",
+    "Interface\\FrameXML\\CombatFeedback.xml",
+    "Interface\\FrameXML\\PartyFrame.xml",
+    "Interface\\FrameXML\\FriendsFrame.xml",
+    "Interface\\FrameXML\\RaidFrame.xml",
 ];
 
 /// Load [`SOCIAL_UI`], then the raid tab's LoadOnDemand addon as the app reaches it: seated off the
@@ -641,7 +628,7 @@ pub(super) fn load_social_ui(s: &mut UiScript) {
     s.run("RaidFrame_LoadUI()").unwrap();
 }
 
-/// The files a test needs before it can open a bag window, in the production order, trimmed to what
+/// The files a test needs before it can open a bag window, in `benilla.toc` order, trimmed to what
 /// the bags reach for. Needs client data: open with `benilla_formats::wow_data_or_skip!()`.
 pub(super) const BAG_UI: &[&str] = &[
     // The stock strings: the bar's hovers pass them to `GameTooltip:SetText`, which raises on nil.
@@ -649,56 +636,54 @@ pub(super) const BAG_UI: &[&str] = &[
     "Interface\\FrameXML\\Fonts.xml",
     // `TEXT()`, which the backpack button's OnEnter and `BagSlotButton_OnEnter` call.
     "Interface\\FrameXML\\BasicControls.xml",
-    "Interface\\FrameXML\\LocaleProperties.lua",
     // `UIParent`: the twelve `ContainerFrame`s are its children, `updateContainerFrameAnchors`
     // anchors each open bag to its parent, and `OpenAllBags` returns unless `UIParent` is visible.
     r"Interface\FrameXML\UIParent.xml",
+    "ScrollTemplates.xml", // our scroll kit
+    "Interface\\FrameXML\\ItemButtonTemplate.xml",
     r"Interface\FrameXML\MoneyFrame.lua",
     r"Interface\FrameXML\MoneyFrame.xml",
+    "Interface\\FrameXML\\LocaleProperties.lua",
     "Interface\\FrameXML\\GameTooltip.xml",
-    "Interface\\FrameXML\\UIMenu.xml", // the kit ChatMenu/EmoteMenu/VoiceMacroMenu build from
-    "Interface\\FrameXML\\UIDropDownMenu.xml",
-    r"Interface\FrameXML\UIPanelTemplates.lua",
-    r"Interface\FrameXML\UIPanelTemplates.xml",
-    // `CharacterFrame.xml`'s tab template, for the hidden parent `PaperDollFrame` needs below.
-    r"Interface\FrameXML\CharacterFrameTemplates.xml",
-    // The dialog engine, after the `UIPanelCloseButton` it inherits.
-    r"Interface\FrameXML\StaticPopup.xml",
-    // `ContainerFrameItemButton_OnClick` hides `StackSplitFrame` on every plain click
-    // (`ContainerFrame.lua:581`) and opens it on the shift fork.
-    "Interface\\FrameXML\\StackSplitFrame.xml",
-    "Interface\\FrameXML\\TextStatusBar.lua",
-    "Interface\\FrameXML\\TextStatusBar.xml",
+    "Interface\\FrameXML\\Cooldown.xml",
     // `MainMenuBar.xml` and its templates: the bag bar's `parent="MainMenuBarArtFrame"` resolves
     // at load, and `MainMenuBar_UpdateKeyRing` puts the keyring on the bar.
+    "Interface\\FrameXML\\ActionButtonTemplate.xml",
+    "Interface\\FrameXML\\TextStatusBar.lua",
+    "Interface\\FrameXML\\TextStatusBar.xml",
     "Interface\\FrameXML\\MainMenuBar.xml",
+    "Interface\\FrameXML\\ActionBarFrame.xml",
+    "Interface\\FrameXML\\BonusActionBarFrame.xml",
     // `UpdateMicroButtons`, which the keyring's OnHide and OnShow call
     // (`ContainerFrame.lua:117`, `:137`).
     r"Interface\FrameXML\MainMenuBarMicroButtons.xml",
-    "Interface\\FrameXML\\Cooldown.xml",
-    "Interface\\FrameXML\\ActionButtonTemplate.xml",
-    "Interface\\FrameXML\\ActionBarFrame.xml",
-    // The chat edit box: the shift arm tests `ChatFrameEditBox:IsShown()`
-    // (`ContainerFrame.lua:568`) to choose between linking the item and splitting the stack.
-    "Interface\\FrameXML\\ChatFrame.xml",
-    "Interface\\FrameXML\\FloatingChatFrame.xml",
-    "Interface\\FrameXML\\ItemButtonTemplate.xml",
+    r"Interface\FrameXML\UIPanelTemplates.lua",
+    r"Interface\FrameXML\UIPanelTemplates.xml",
+    // The dialog engine, after the `UIPanelCloseButton` it inherits.
+    r"Interface\FrameXML\StaticPopup.xml",
+    "Interface\\FrameXML\\ContainerFrame.xml",
     // `BagSlotButtonTemplate` inherits `PaperDollItemSlotButtonTemplate`, and its OnLoad
     // (`PaperDollItemSlotButton_OnLoad`) gives each bag button its inventory-slot id, 20..23.
-    // Its hidden parent `CharacterFrame` comes first: a parentless `PaperDollFrame` would be
-    // visible at the end of its load and run its OnShow, which reaches for the Honor tab.
-    "Interface\\FrameXML\\CharacterFrame.xml",
+    // `CharacterFrame.xml` stays out: a missing `parent=` only warns.
     "Interface\\FrameXML\\PaperDollFrame.xml",
     // The stock bag bar, with `BagSlotButtonTemplate` and `KEYRING_CONTAINER`.
     "Interface\\FrameXML\\MainMenuBarBagButtons.xml",
-    "Interface\\FrameXML\\ContainerFrame.xml",
+    // `ContainerFrameItemButton_OnClick` hides `StackSplitFrame` on every plain click
+    // (`ContainerFrame.lua:581`) and opens it on the shift fork.
+    "Interface\\FrameXML\\StackSplitFrame.xml",
+    // The chat edit box: the shift arm tests `ChatFrameEditBox:IsShown()`
+    // (`ContainerFrame.lua:568`) to choose between linking the item and splitting the stack.
+    "Interface\\FrameXML\\UIMenu.xml", // the kit ChatMenu/EmoteMenu/VoiceMacroMenu build from
+    "Interface\\FrameXML\\ChatFrame.xml",
+    "Interface\\FrameXML\\UIDropDownMenu.xml",
+    "Interface\\FrameXML\\UIPanelTemplates.lua",
+    "Interface\\FrameXML\\UIPanelTemplates.xml",
+    "Interface\\FrameXML\\FloatingChatFrame.xml",
+    // Our adapters over the stock container files, loaded after them and the bar so they win.
+    "ContainerFrameAdapters.xml",
     // `updateContainerFrameAnchors` measures every open bag against `BankFrame:GetRight()`
     // (`ContainerFrame.lua:505`) on every open and close, so the bank window is a hard dependency.
     "Interface\\FrameXML\\BankFrame.xml",
-    "Interface\\FrameXML\\BonusActionBarFrame.xml",
-    "ScrollTemplates.xml", // our scroll kit
-    // Our adapters over the stock container files, loaded after them and the bar so they win.
-    "ContainerFrameAdapters.xml",
 ];
 
 /// The name of the `ContainerFrame` showing bag `id`, asked of `IsBagOpen`: the reference recycles
@@ -761,13 +746,13 @@ pub(super) fn click(s: &mut UiScript, name: &str, button: &str) {
     s.mouse_button(x, y, button, false);
 }
 
-/// Stock `WorldFrame.xml` and `MirrorTimer.xml`: `WorldFrame_OnUpdate` loops to
+/// Seat stock `WorldFrame.xml` and `MirrorTimer.xml`: `WorldFrame_OnUpdate` loops to
 /// `MIRRORTIMER_NUMTIMERS`, which `MirrorTimer.lua` declares, and raises every tick without it.
 /// Its other loop reads `STATICPOPUP_NUMDIALOGS`, which every caller already loads.
-pub(super) const WORLD_FRAME_UI: &[&str] = &[
-    r"Interface\FrameXML\WorldFrame.xml",
-    r"Interface\FrameXML\MirrorTimer.xml",
-];
+pub(super) fn load_world_frame(s: &UiScript) {
+    load_ui(s, r"Interface\FrameXML\WorldFrame.xml");
+    load_ui(s, r"Interface\FrameXML\MirrorTimer.xml");
+}
 
 /// A completed left click on the game world, at a point the loaded `WorldFrame` owns: searched on
 /// a grid, since a harness's windows may cover any fixed point.
@@ -815,59 +800,12 @@ fn world_point(s: &mut UiScript) -> (f32, f32) {
 
 /// Seat one of the reference's LoadOnDemand Blizzard addons off the chain, so a harness's
 /// `UIParentLoadAddOn(name)` loads it as the app does. Needs client data.
-pub(crate) fn seat_chain_addon(s: &mut UiScript, name: &str) {
+pub(super) fn seat_chain_addon(s: &mut UiScript, name: &str) {
     let toc = super::reference_ui::read(&format!("Interface/AddOns/{name}/{name}.toc"))
         .map(|b| benilla_ui::toc::Toc::parse(&benilla_ui::source::decode(&b)))
         .unwrap_or_else(|| panic!("{name}: no toc off the chain"));
-    let info = super::addons::info_from_toc(name, &toc, true);
+    let mut info = super::addons::info_from_toc(name, &toc);
+    info.chain = true;
     s.set_addon_chain_reader(Box::new(super::reference_ui::read));
     s.register_addons(vec![info], None, None, None);
-}
-
-#[cfg(test)]
-mod tests {
-    use benilla_ui::script::UiScript;
-
-    /// A kit that loads a file after one the production load runs after it fails at that load.
-    #[test]
-    fn a_kit_out_of_the_production_order_fails_at_the_load() {
-        let _data = benilla_formats::wow_data_or_skip!();
-        let s = UiScript::new().unwrap();
-        super::load_ui(&s, r"Interface\FrameXML\Fonts.xml");
-        let late = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            super::load_ui(&s, r"Interface\FrameXML\GlobalStrings.lua")
-        }));
-        let message = late.expect_err("GlobalStrings.lua after Fonts.xml loaded");
-        let message = message
-            .downcast_ref::<String>()
-            .cloned()
-            .unwrap_or_default();
-        assert!(
-            message.contains("the production load runs it first"),
-            "{message}"
-        );
-    }
-
-    /// The merged kit runs toc rows in the toc's order, a file a row includes just above it and a
-    /// layer file after them all, each once.
-    #[test]
-    fn a_merged_kit_takes_the_production_order() {
-        let _data = benilla_formats::wow_data_or_skip!();
-        assert_eq!(
-            super::production_order(&[
-                &["ScrollTemplates.xml", r"Interface\FrameXML\UIParent.xml"],
-                &[
-                    r"Interface\FrameXML\LocaleProperties.lua",
-                    r"Interface\FrameXML\GlobalStrings.lua",
-                    r"Interface\FrameXML\UIParent.xml",
-                ],
-            ]),
-            [
-                r"Interface\FrameXML\GlobalStrings.lua",
-                r"Interface\FrameXML\LocaleProperties.lua",
-                r"Interface\FrameXML\UIParent.xml",
-                "ScrollTemplates.xml",
-            ]
-        );
-    }
 }

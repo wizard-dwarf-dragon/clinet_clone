@@ -1,7 +1,7 @@
 //! The per-frame feeds into the VM: the container snapshots built from the player's descriptor,
 //! and the item-tooltip views every window reads.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use bevy::prelude::*;
 
@@ -16,9 +16,9 @@ use crate::ui_script::gate;
 
 use super::equip_error::equip_error_key;
 use super::{
-    find_equip_slot, has_key, keyring_size, slot_guid_count, EquipErrors, BAGS, BAG_SLOT_FIRST,
-    BANK_BAGS, BANK_BAG_ID_FIRST, BANK_BAG_SLOT_FIRST, BANK_CONTAINER, BANK_SLOTS,
-    KEYRING_CONTAINER, KEYRING_SLOTS, PACK_SLOTS,
+    find_equip_slot, has_key, slot_guid_count, EquipErrors, BAGS, BAG_SLOT_FIRST, BANK_BAGS,
+    BANK_BAG_ID_FIRST, BANK_BAG_SLOT_FIRST, BANK_CONTAINER, BANK_SLOTS, KEYRING_CONTAINER,
+    KEYRING_SLOTS, PACK_SLOTS,
 };
 
 /// What the container feed last pushed, for per-bag change events.
@@ -57,14 +57,9 @@ pub(crate) struct SlotGuids {
 fn spell_desc_text(
     spells: Option<&crate::ui_action::Spells>,
     id: u32,
-    // The player's skill in a spell's line, the `$`-tokens' level (`TokenContext::skill`).
-    skill: &dyn Fn(u32) -> u32,
     home_area: Option<&str>,
-    // The active player's `UNIT_FIELD_BYTES_0` byte 2, the `$g`/`$G` branch's input (`0x508214`).
-    gender: &dyn Fn() -> u8,
-    mods: Option<&crate::spell::SpellModifiers>,
     // The VM's strings for the keyed `$d`/`$s` tokens.
-    global: &dyn Fn(&str) -> Option<String>,
+    text: &dyn Fn(&str, &[i64]) -> Option<String>,
 ) -> Option<String> {
     let sp = spells?;
     let d = sp.catalog.get(id)?;
@@ -74,15 +69,9 @@ fn spell_desc_text(
             let ctx = benilla_formats::TokenContext {
                 durations: &sp.durations,
                 radii: &sp.radii,
-                ranges: Some(&sp.ranges),
-                skill,
                 lookup: &|i| sp.catalog.get(i),
-                mods: mods.map(|m| m as &dyn benilla_formats::SpellMods),
-                unmodified_points: false,
-                gender,
-                home_area: &|| home_area,
-                global,
-                printf: &crate::ui_script::token_printf,
+                home_area,
+                text,
             };
             Some(benilla_formats::substitute(desc, d, &ctx)).filter(|t| !t.is_empty())
         }
@@ -90,36 +79,21 @@ fn spell_desc_text(
     }
 }
 
-/// What the `$`-tokens read of the player beside the modifiers: the skills the per-level terms
-/// scale by, and the gender byte `$g`/`$G` branch on (`0x508214`).
-type TokenReads = (crate::spell::SkillSnapshot, u8);
-
-fn token_reads(me: Option<&ObjectStore>) -> TokenReads {
-    let gender = me.and_then(|s| s.0.unit_gender()).unwrap_or(0);
-    (crate::spell::skill_snapshot(me), gender)
-}
-
-/// Only descriptions with substitution tokens can change when the caster's spell mods change.
-fn spell_has_mod_tokens(spells: Option<&crate::ui_action::Spells>, id: u32) -> bool {
+/// The item's charge pool: the template spell block whose `SpellCharges` is neither 0 (no pool)
+/// nor `-1` (unlimited), which is the per-block form of [`ItemInfo::has_finite_charges`]' test on
+/// block 0. One block, as no vmangos `item_template` row has two pools.
+///
+/// Two readers want different halves of it, which is why the block itself is returned rather than
+/// a number: the tooltip line wants the template's **full** pool, and
+/// `C_Container.GetContainerItemCharges` the instance's **remaining** count, which counts down in
+/// `ITEM_FIELD_SPELL_CHARGES + index`. Sharing the lookup is what keeps the two from disagreeing
+/// about which of an item's five blocks the charges belong to.
+fn charge_pool(
+    spells: &[benilla_protocol::messages::ItemSpellEntry],
+) -> Option<&benilla_protocol::messages::ItemSpellEntry> {
     spells
-        .and_then(|s| s.catalog.get(id))
-        .and_then(|d| d.description.as_deref())
-        .is_some_and(|desc| desc.contains('$'))
-}
-
-fn item_has_mod_tokens(t: &ItemInfo, spells: Option<&crate::ui_action::Spells>) -> bool {
-    t.spells
         .iter()
-        .any(|slot| slot.spell_id != 0 && spell_has_mod_tokens(spells, slot.spell_id))
-}
-
-fn bonuses_have_mod_tokens(
-    bonuses: &[(u32, u32)],
-    spells: Option<&crate::ui_action::Spells>,
-) -> bool {
-    bonuses
-        .iter()
-        .any(|&(_, spell)| spell_has_mod_tokens(spells, spell))
+        .find(|s| s.spell_id != 0 && s.charges != 0 && s.charges != -1)
 }
 
 /// The tooltip's "N Charges" count, 0 for no line. The builder (`0x52d8a0`) reads a template 0 as
@@ -127,11 +101,7 @@ fn bonuses_have_mod_tokens(
 /// (`0x52db56`): food's `-1` shows no line, a `-5` pool "5 Charges". It prints per spell slot; one
 /// line here, as no vmangos `item_template` row has two pools.
 fn charges_count(spells: &[benilla_protocol::messages::ItemSpellEntry]) -> i32 {
-    spells
-        .iter()
-        .find(|s| s.spell_id != 0 && s.charges != 0 && s.charges != -1)
-        .map(|s| s.charges.abs())
-        .unwrap_or(0)
+    charge_pool(spells).map(|s| s.charges.abs()).unwrap_or(0)
 }
 
 /// A reputation rank (0..=7) to `FACTION_STANDING_LABEL{rank+1}`, the unsuffixed key the reference
@@ -145,26 +115,23 @@ fn standing_label(rank: u32, get: &dyn Fn(&str) -> Option<String>) -> Option<Str
 fn template_view(
     t: &ItemInfo,
     spells: Option<&crate::ui_action::Spells>,
-    mods: Option<&crate::spell::SpellModifiers>,
-    skill: &dyn Fn(u32) -> u32,
     skill_lines: Option<&benilla_formats::SkillLineCatalog>,
     home_area: Option<&str>,
-    // The active player's gender byte, the trigger text's `$g`/`$G` branch (`0x508214`).
-    gender: &dyn Fn() -> u8,
     factions: Option<&benilla_formats::FactionCatalog>,
     sub_classes: Option<&benilla_formats::ItemSubClassCatalog>,
     classes: Option<&benilla_formats::ItemClassCatalog>,
     icons: Option<&ItemDisplays>,
-    // The VM's own `GlobalStrings.lua`, for the reputation-requirement line and the `$`-engine's
-    // keyed tokens.
+    // The VM's own `GlobalStrings.lua`, for the reputation-requirement line.
     get: &dyn Fn(&str) -> Option<String>,
+    // The same table, for the `$`-engine's keyed tokens.
+    text: &dyn Fn(&str, &[i64]) -> Option<String>,
 ) -> benilla_ui::script::ItemTemplateView {
     let spell_name = |id: u32| -> Option<String> {
         spells
             .and_then(|s| s.catalog.get(id))
             .map(|sd| sd.name.clone())
     };
-    let spell_text = |id: u32| spell_desc_text(spells, id, skill, home_area, gender, mods, get);
+    let spell_text = |id: u32| spell_desc_text(spells, id, home_area, text);
     benilla_ui::script::ItemTemplateView {
         name: t.name.clone(),
         quality: t.quality,
@@ -261,33 +228,17 @@ pub(super) fn feed_item_sets(
     items: Res<Items>,
     commands: Res<NetCommands>,
     spells: Option<Res<crate::ui_action::Spells>>,
-    spell_mods: Res<crate::spell::SpellModifiers>,
     skill_lines: Option<Res<crate::ui_spellbook::SkillLines>>,
-    self_q: Query<&ObjectStore, With<SelfPlayer>>,
     mut pending: Local<
         crate::ui_script::VmMemo<std::collections::HashMap<u32, benilla_ui::script::ItemSetView>>,
     >,
-    mut mod_sensitive: Local<crate::ui_script::VmMemo<HashSet<u32>>>,
-    mut last_reads: Local<crate::ui_script::VmMemo<Option<TokenReads>>>,
 ) {
     let Some(mut script) = script else {
         return;
     };
     let pending = pending.get(&script);
-    let mod_sensitive = mod_sensitive.get(&script);
-    let me = self_q.single().ok();
     for id in script.take_item_set_asks() {
         pending.entry(id).or_default();
-    }
-    // The `$`-tokens follow the player's skills and gender.
-    let reads = token_reads(me);
-    let gender = reads.1;
-    let reads_changed = last_reads.get(&script).as_ref() != Some(&reads);
-    *last_reads.get(&script) = Some(reads);
-    if spell_mods.is_changed() || reads_changed {
-        for &id in mod_sensitive.iter() {
-            pending.entry(id).or_default();
-        }
     }
     if pending.is_empty() {
         return;
@@ -297,21 +248,15 @@ pub(super) fn feed_item_sets(
     };
     let spell_res = spells.as_deref();
     let skill_catalog = skill_lines.as_deref().map(|s| &s.catalog);
-    let skill = |id| crate::spell::spell_skill_value(me, skill_catalog, id);
     let mut done: Vec<u32> = Vec::new();
     let mut push: Vec<(u32, benilla_ui::script::ItemSetView)> = Vec::new();
-    // Its borrow of the VM ends before the push, which needs the VM mutably.
-    let global = |key: &str| benilla_ui::strings::global(script.lua(), key);
+    // Dropped before the push, which needs the VM mutably.
+    let token_text = crate::ui_script::token_text(&script);
     for (&set_id, last) in pending.iter_mut() {
         let Some(row) = sets.0.set(set_id) else {
             done.push(set_id); // no such row: drop the ask
             continue;
         };
-        if bonuses_have_mod_tokens(&row.bonuses, spell_res) {
-            mod_sensitive.insert(set_id);
-        } else {
-            mod_sensitive.remove(&set_id);
-        }
         let members: Vec<(u32, Option<String>)> = row
             .items
             .iter()
@@ -323,16 +268,7 @@ pub(super) fn feed_item_sets(
                 .bonuses
                 .iter()
                 .filter_map(|&(n, spell)| {
-                    spell_desc_text(
-                        spell_res,
-                        spell,
-                        &skill,
-                        None,
-                        &|| gender,
-                        Some(&spell_mods),
-                        &global,
-                    )
-                    .map(|desc| (n, desc))
+                    spell_desc_text(spell_res, spell, None, &token_text).map(|desc| (n, desc))
                 })
                 .collect(),
             required_skill: row.required_skill,
@@ -354,6 +290,7 @@ pub(super) fn feed_item_sets(
             push.push((set_id, view));
         }
     }
+    drop(token_text);
     for (id, view) in push {
         script.set_item_set(id, view);
     }
@@ -398,8 +335,6 @@ pub(super) fn feed_item_stats(
     mut items: ResMut<Items>,
     commands: Res<NetCommands>,
     spells: Option<Res<crate::ui_action::Spells>>,
-    // The caster the `$`-tokens read: its spell modifiers and its skills.
-    (spell_mods, self_q, locks): CasterReads,
     skill_lines: Option<Res<crate::ui_spellbook::SkillLines>>,
     // The `$z` token: the bind point's area (`SMSG_BINDPOINTUPDATE`), named through `AreaTable`.
     home_bind: Option<Res<crate::net::HomeBind>>,
@@ -410,22 +345,13 @@ pub(super) fn feed_item_stats(
     classes: Option<Res<super::ItemClasses>>,
     icons: Option<Res<ItemDisplays>>,
     mut pending: Local<crate::ui_script::VmMemo<std::collections::HashSet<u32>>>,
-    mut mod_sensitive: Local<crate::ui_script::VmMemo<HashSet<u32>>>,
     mut last_home: Local<crate::ui_script::VmMemo<Option<String>>>,
-    mut last_reads: Local<crate::ui_script::VmMemo<Option<TokenReads>>>,
 ) {
     let Some(mut script) = script else {
         return;
     };
     let pending = pending.get(&script);
-    let mod_sensitive = mod_sensitive.get(&script);
     let last_home = last_home.get(&script);
-    let me = self_q.single().ok();
-    // The `$`-tokens follow the player's skills and gender.
-    let reads = token_reads(me);
-    let gender = reads.1;
-    let reads_changed = last_reads.get(&script).as_ref() != Some(&reads);
-    *last_reads.get(&script) = Some(reads);
     // `GetBindLocation()`'s push, here so it and the `$z` token share one name, and ahead of the
     // pending gate below: the bind point can arrive while the feed idles.
     let home_area: Option<&str> = home_bind
@@ -442,15 +368,11 @@ pub(super) fn feed_item_stats(
 
     pending.extend(items.take_fresh());
     pending.extend(script.take_item_stat_asks());
-    if spell_mods.is_changed() || reads_changed {
-        pending.extend(mod_sensitive.iter().copied());
-    }
     if pending.is_empty() {
         return;
     }
     let spell_res = spells.as_deref();
     let skill_catalog = skill_lines.as_deref().map(|s| &s.catalog);
-    let skill = |id| crate::spell::spell_skill_value(me, skill_catalog, id);
     let ready: Vec<u32> = pending
         .iter()
         .copied()
@@ -471,52 +393,26 @@ pub(super) fn feed_item_stats(
             .filter_map(|id| {
                 pending.remove(&id);
                 let t = items.template(id, 0, &commands)?.clone();
-                if item_has_mod_tokens(&t, spell_res) {
-                    mod_sensitive.insert(id);
-                } else {
-                    mod_sensitive.remove(&id);
-                }
-                let mut view = template_view(
-                    &t,
-                    spell_res,
-                    Some(&spell_mods),
-                    &skill,
-                    skill_catalog,
-                    home_area,
-                    &|| gender,
-                    factions.as_deref().map(|f| f.catalog()),
-                    sub_classes.as_deref().map(|s| &s.0),
-                    classes.as_deref().map(|c| &c.0),
-                    icons.as_deref(),
-                    &get,
-                );
-                // A lock id with no `Lock.dbc` row is no lock to the builder (`0x52bd6b`..
-                // `0x52bda9`); with the catalog unloaded the id stands.
-                view.lock_id = known_lock_id(view.lock_id, locks.as_deref().map(|l| &l.0));
-                Some((id, view))
+                Some((
+                    id,
+                    template_view(
+                        &t,
+                        spell_res,
+                        skill_catalog,
+                        home_area,
+                        factions.as_deref().map(|f| f.catalog()),
+                        sub_classes.as_deref().map(|s| &s.0),
+                        classes.as_deref().map(|c| &c.0),
+                        icons.as_deref(),
+                        &get,
+                        &crate::ui_script::token_text(&script),
+                    ),
+                ))
             })
             .collect()
     };
     for (id, view) in views {
         script.set_item_template(id, view);
-    }
-}
-
-/// What the `$`-tokens read of the caster, and the `Lock.dbc` the LOCKED line needs a row from
-/// (`0x52bd6b`).
-type CasterReads<'w, 's> = (
-    Res<'w, crate::spell::SpellModifiers>,
-    Query<'w, 's, &'static ObjectStore, With<SelfPlayer>>,
-    Option<Res<'w, crate::go_templates::Locks>>,
-);
-
-/// The template's lock id when `Lock.dbc` holds its row, else 0: the builder's LOCKED line starts
-/// from that row (`0x52bd57`..`0x52bd76`), and a missing one is no lock. With the catalog not
-/// loaded the id stands.
-fn known_lock_id(lock_id: u32, locks: Option<&benilla_formats::LockCatalog>) -> u32 {
-    match locks {
-        Some(l) if l.slots(lock_id).is_none() => 0,
-        _ => lock_id,
     }
 }
 
@@ -627,8 +523,7 @@ pub(super) fn feed_player_req(
 }
 
 /// One bag slot from its item guid: instance, template, icon and use-spell cooldown. `None` is an
-/// empty slot or one whose item object has not streamed; an occupied one whose template is not yet
-/// resolved is `Some` with empty fields.
+/// empty slot; an occupied one not yet resolved is `Some` with empty fields.
 fn resolve_slot(
     guid: u64,
     objects: &Objects,
@@ -654,47 +549,48 @@ fn resolve_slot(
     let enchant_ms: [Option<u64>; crate::items::ENCHANT_SLOTS] =
         std::array::from_fn(|s| countdowns.and_then(|c| c.enchant_remaining_display_ms(s as u32)));
     let duration_ms = countdowns.and_then(|c| c.lifetime_remaining_display_ms());
-    // A guid whose create has not landed: the reference finds no item object (`0x6228a0` returns
-    // NULL), so `GetContainerItemInfo` pushes nothing (`0x4f96dc`, `0x4f96e0`, `0x4f9810`) and
-    // the slot reads empty.
-    let fields = objects.object(guid)?;
-    let (entry, count, durability, readable, creator, flags, already_bound, roll, enchant_lines) = (
-        fields.object_entry().unwrap_or(0),
-        fields.item_stack_count().unwrap_or(1),
-        // Max 0 is indestructible: no line.
-        fields
-            .item_durability()
-            .zip(fields.item_max_durability())
-            .filter(|&(_, max)| max > 0),
-        // Letter text on the instance, which the hover magnifier keys off; a template
-        // `PageText` book does not set it.
-        fields.item_text_id().is_some_and(|id| id != 0),
-        // The creator's name for "<Made by %s>" and "Written by %s", `None` until the
-        // name query answers.
-        fields
-            .item_creator()
-            .filter(|&g| g != 0)
-            .and_then(|g| names.resolve(g, commands).map(str::to_string)),
-        // The tooltip's unlocked (0x4) and wrapped (0x8) bits.
-        fields.item_flags().unwrap_or(0),
-        // `0x5da2c0`: soulbound, or carrying a binding enchant, off the raw descriptor.
-        crate::items::already_bound(fields, rolls.enchants),
-        // The roll behind the name's suffix; its enchants are already in slots 2..6.
-        fields.item_random_properties_id(),
-        // All seven enchant slots with charges and countdowns: our own items stream whole,
-        // where others' carry two slots.
-        crate::items::enchant_lines(
-            (0..7).map(|s| {
-                (
-                    s,
-                    fields.item_enchant(s).unwrap_or(0),
-                    fields.item_enchant_charges(s),
-                    enchant_ms[usize::from(s)],
-                )
-            }),
-            rolls.enchants,
-        ),
-    );
+    let (entry, count, durability, readable, creator, flags, already_bound, roll, enchant_lines) =
+        match objects.object(guid) {
+            Some(fields) => (
+                fields.object_entry().unwrap_or(0),
+                fields.item_stack_count().unwrap_or(1),
+                // Max 0 is indestructible: no line.
+                fields
+                    .item_durability()
+                    .zip(fields.item_max_durability())
+                    .filter(|&(_, max)| max > 0),
+                // Letter text on the instance, which the hover magnifier keys off; a template
+                // `PageText` book does not set it.
+                fields.item_text_id().is_some_and(|id| id != 0),
+                // The creator's name for "<Made by %s>" and "Written by %s", `None` until the
+                // name query answers.
+                fields
+                    .item_creator()
+                    .filter(|&g| g != 0)
+                    .and_then(|g| names.resolve(g, commands).map(str::to_string)),
+                // The tooltip's unlocked (0x4) and wrapped (0x8) bits.
+                fields.item_flags().unwrap_or(0),
+                // `0x5da2c0`: soulbound, or carrying a binding enchant, off the raw descriptor.
+                crate::items::already_bound(fields, rolls.enchants),
+                // The roll behind the name's suffix; its enchants are already in slots 2..6.
+                fields.item_random_properties_id(),
+                // All seven enchant slots with charges and countdowns: our own items stream whole,
+                // where others' carry two slots.
+                crate::items::enchant_lines(
+                    (0..7).map(|s| {
+                        (
+                            s,
+                            fields.item_enchant(s).unwrap_or(0),
+                            fields.item_enchant_charges(s),
+                            enchant_ms[usize::from(s)],
+                        )
+                    }),
+                    rolls.enchants,
+                ),
+            ),
+            // A guid whose create has not landed: occupied, unresolved.
+            None => return Some(ContainerSlot::default()),
+        };
     if entry == 0 {
         return Some(ContainerSlot::default());
     }
@@ -733,7 +629,6 @@ fn resolve_slot(
         count,
         durability,
         quality: Some(t.quality),
-        inventory_type: t.inventory_type,
         item_id: entry,
         // The link carries the roll in `randomPropertyId` and in the suffixed name (`0x5d8b00`);
         // the tooltip reads its name back off it.
@@ -759,6 +654,19 @@ fn resolve_slot(
             cooldowns
                 .info(u.spell_id, entry, sd, now)
                 .ui_triple(now, ui_now)
+        }),
+        // Uses left, from the instance's own countdown of the pool block [`charge_pool`] names;
+        // `ITEM_FIELD_SPELL_CHARGES` is signed the same way the template is (negative consumes
+        // the item), so the magnitude is the count. Absent from the descriptor — which our own
+        // items never are, but a freshly created one can be for a tick — the template's full pool
+        // stands in: that is the number a fresh item carries, and the number the tooltip's own
+        // line prints (`0x52d8a0` reads the template, never the instance).
+        charges: charge_pool(&t.spells).map_or(0, |pool| {
+            objects
+                .object(guid)
+                .and_then(|f| f.item_spell_charges(pool.index))
+                .unwrap_or(pool.charges)
+                .unsigned_abs()
         }),
     })
 }
@@ -1158,12 +1066,26 @@ pub(crate) fn feed_containers(
             );
         }
 
-        // The keyring, container -2: player slots 81.., sized by the level ladder that stock
-        // `GetKeyRingSize` (`ContainerFrame.lua:773`) reads off `UnitLevel` and the server shares.
-        // Slots past the size, which the server refuses, are not fed.
-        let size = keyring_size(store.0.unit_level().unwrap_or(1));
+        // The keyring, container -2: player slots 81.. .
+        //
+        // **Every addressable slot is fed, and `num_slots` is 0.** Both halves are the
+        // reference's, and the old code had each the other way round.
+        //
+        // `GetKeyRingSize` is not a level ladder — it is FrameXML, and it *scans*: 32 calls to
+        // `GetContainerItemInfo(KEYRING_CONTAINER, i)` for the highest filled slot, rounded up
+        // to a multiple of four (`ContainerFrame.lua:816-844`). `UnitLevel` appears nowhere in
+        // that file. So the slots have to be answerable past whatever the player's level would
+        // have allowed, or a key sitting in a high slot is invisible to the scan.
+        //
+        // And `num_slots` is 0 because nothing in stock FrameXML ever asks
+        // `GetContainerNumSlots(KEYRING_CONTAINER)` — the keyring is sized by that scan
+        // everywhere, which is only worth writing if the container API does *not* answer for it.
+        // Reporting a size here broke pfUI's keyring toggle, whose hide arm is exactly
+        // "`GetContainerNumSlots(-2)` slots unless showing, then `GetKeyRingSize()`"
+        // (`modules/bags.lua:202-203`): a non-zero count made the two arms agree, so the button
+        // did nothing.
         let mut slots = HashMap::new();
-        for i in 0..size.min(u32::from(KEYRING_SLOTS)) as u8 {
+        for i in 0..KEYRING_SLOTS {
             let guid = store.0.player_keyring_slot(i).unwrap_or(0);
             if let Some(mut slot) = resolve_slot(
                 guid,
@@ -1188,7 +1110,7 @@ pub(crate) fn feed_containers(
             KEYRING_CONTAINER,
             ContainerState {
                 name: Some("Keyring".into()),
-                num_slots: size,
+                num_slots: 0,
                 slots,
             },
         );
@@ -1425,81 +1347,9 @@ fn diff_and_push(
 #[cfg(test)]
 mod tests {
     use super::{
-        apply_container_source, charges_count, resolve_slot, ContainerSlot, FeedMemory, SlotGuids,
+        apply_container_source, charge_pool, charges_count, ContainerSlot, FeedMemory, SlotGuids,
         BANK_CONTAINER, BANK_SLOTS,
     };
-
-    /// A lock id with no `Lock.dbc` row is no lock to the item builder (`0x52bd6b`..`0x52bda9`).
-    #[test]
-    fn a_lock_id_without_a_row_is_no_lock() {
-        use benilla_formats::{LockCatalog, LockSlot, LOCK_KEY_ITEM};
-        let mut slots = [LockSlot::default(); benilla_formats::MAX_LOCK_SLOTS];
-        slots[0].key_type = LOCK_KEY_ITEM;
-        let catalog = LockCatalog::from_rows([(7, slots)]);
-        assert_eq!(super::known_lock_id(7, Some(&catalog)), 7);
-        assert_eq!(super::known_lock_id(8, Some(&catalog)), 0);
-        assert_eq!(
-            super::known_lock_id(8, None),
-            8,
-            "no catalog, the id stands"
-        );
-        assert_eq!(super::known_lock_id(0, Some(&catalog)), 0);
-    }
-
-    /// A bag slot carries the template's quality and InventoryType, which `GetContainerItemInfo`
-    /// gates its fourth value on (`0x4f9794`); an unanswered template leaves them empty.
-    #[test]
-    fn a_resolved_slot_carries_the_templates_quality_and_inventory_type() {
-        use crate::items::{test_template, Items, RollCatalogs};
-        use crate::names::NameCache;
-        use crate::net::NetCommands;
-        use crate::ui_items::TestObjects;
-        use benilla_protocol::ObjectFields;
-
-        const ENTRY: u16 = 3; // OBJECT_FIELD_ENTRY
-        let (tx, _rx) = crossbeam_channel::unbounded();
-        let commands = NetCommands(tx);
-        let mut objs = TestObjects::new();
-        for (guid, entry) in [(0xA1_u64, 1234_u32), (0xA2, 1235), (0xA3, 1236)] {
-            objs.spawn(guid, ObjectFields::from_pairs(&[(ENTRY, entry)]));
-        }
-        let mut items = Items::default();
-        let mut sword = test_template("Sword");
-        sword.quality = 4;
-        sword.inventory_type = 13;
-        items.insert_template(1234, Some(sword));
-        items.insert_template(1235, Some(test_template("Healing Potion")));
-
-        let names = NameCache::default();
-        let cooldowns = crate::spell::Cooldowns::default();
-        let mut petitions = crate::ui_petition::PetitionState::default();
-        let mut slot = |guid: u64| {
-            resolve_slot(
-                guid,
-                &objs.get(),
-                &items,
-                None,
-                RollCatalogs::NONE,
-                &commands,
-                &cooldowns,
-                None,
-                &names,
-                &mut petitions,
-                std::time::Instant::now(),
-                0.0,
-                false,
-            )
-        };
-        // A guid whose item object has not streamed reads as no item at all (`0x6228a0` finds
-        // none), not as an occupied blank.
-        assert!(slot(0xA9).is_none());
-        let sword = slot(0xA1).expect("an occupied slot");
-        assert_eq!((sword.quality, sword.inventory_type), (Some(4), 13));
-        let potion = slot(0xA2).expect("an occupied slot");
-        assert_eq!((potion.quality, potion.inventory_type), (Some(1), 0));
-        let pending = slot(0xA3).expect("an occupied slot");
-        assert_eq!((pending.quality, pending.inventory_type), (None, 0));
-    }
 
     /// No bags and an empty vault.
     const NO_BAGS: SlotGuids = SlotGuids {
@@ -1806,7 +1656,6 @@ mod tests {
              this return"
         );
     }
-    use crate::ui_action::real_spells;
     use benilla_protocol::messages::ItemSpellEntry;
     use benilla_ui::script::{ContainerState, UiScript};
     use std::collections::HashMap;
@@ -1969,44 +1818,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn modifier_refresh_tracks_only_item_and_set_descriptions_with_tokens() {
-        let displays = std::collections::HashMap::from([
-            (
-                1,
-                benilla_formats::SpellDisplay {
-                    description: Some("Restores 5 health.".into()),
-                    ..Default::default()
-                },
-            ),
-            (
-                2,
-                benilla_formats::SpellDisplay {
-                    description: Some("Restores $s1 health.".into()),
-                    ..Default::default()
-                },
-            ),
-        ]);
-        let spells = crate::ui_action::Spells {
-            catalog: benilla_formats::SpellCatalog::from_displays(displays),
-            forms: Default::default(),
-            ranges: Default::default(),
-            cast_times: Default::default(),
-            durations: Default::default(),
-            radii: Default::default(),
-        };
-        let mut item = crate::items::test_template("Token item");
-        item.spells = vec![slot(1, 0)];
-        assert!(!super::item_has_mod_tokens(&item, Some(&spells)));
-        item.spells.push(slot(2, 0));
-        assert!(super::item_has_mod_tokens(&item, Some(&spells)));
-        assert!(!super::bonuses_have_mod_tokens(&[(2, 1)], Some(&spells)));
-        assert!(super::bonuses_have_mod_tokens(
-            &[(2, 1), (4, 2)],
-            Some(&spells)
-        ));
-    }
-
     /// The builder's charge gate (`0x52da01`, `0x52db51`).
     #[test]
     fn charge_gate_matches_the_real_builder() {
@@ -2022,14 +1833,52 @@ mod tests {
         assert_eq!(charges_count(&[slot(433, -1), slot(4057, -10)]), 10);
     }
 
+    /// `C_Container.GetContainerItemCharges` wants the *instance's* uses left, not the template's
+    /// pool, and the two differ for every partly-used item — so the block the pool lives in has to
+    /// be identified once and shared. This pins the pair: the same five blocks give the tooltip
+    /// line the full pool and the bag verb the block ordinal to count down.
+    #[test]
+    fn the_charge_pool_block_is_shared_by_the_tooltip_line_and_the_bag_charge_verb() {
+        let mut later = slot(4057, -5);
+        later.index = 2;
+        // Block 0 is an ON_EQUIP proc with no pool; the pool is block 2.
+        let spells = [slot(433, -1), slot(0, 0), later];
+        assert_eq!(
+            charges_count(&spells),
+            5,
+            "the tooltip line prints the template's full pool"
+        );
+        assert_eq!(
+            charge_pool(&spells).map(|s| s.index),
+            Some(2),
+            "and the bag verb counts down ITEM_FIELD_SPELL_CHARGES + 2, not + 0"
+        );
+        assert!(
+            charge_pool(&[slot(433, -1)]).is_none(),
+            "a -1 is unlimited, so there is no pool to count down"
+        );
+    }
+
     /// On the real Spell.dbc, an undescribed spell such as a key's `Opening` builds no trigger
     /// line (`0x52da29`-`0x52da31`), and a described one does.
     #[test]
     fn an_undescribed_spell_prints_no_trigger_line_on_real_data() {
-        let Some(spells) = real_spells() else { return };
+        let data = benilla_formats::wow_data_or_skip!();
+        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+        let spells = crate::ui_action::Spells {
+            catalog: benilla_formats::load_spell_catalog(&mut chain).expect("Spell.dbc"),
+            forms: benilla_formats::load_shapeshift_forms(&mut chain)
+                .expect("SpellShapeshiftForm.dbc"),
+            ranges: benilla_formats::load_spell_ranges(&mut chain).expect("SpellRange.dbc"),
+            cast_times: benilla_formats::load_spell_cast_times(&mut chain)
+                .expect("SpellCastTimes.dbc"),
+            durations: benilla_formats::load_spell_durations(&mut chain)
+                .expect("SpellDuration.dbc"),
+            radii: benilla_formats::load_spell_radii(&mut chain).expect("SpellRadius.dbc"),
+        };
 
         // No string table: Fireball's description reaches no keyed token.
-        let no_strings = |_: &str| None;
+        let no_strings = |_: &str, _: &[i64]| None;
 
         // The lock chain's Opening and Closing spells, none with a description.
         for id in [3365u32, 3366, 6246, 6247, 6477, 21651] {
@@ -2039,7 +1888,7 @@ mod tests {
                 "spell {id} has a name — which is exactly what must NOT leak into the tooltip"
             );
             assert_eq!(
-                super::spell_desc_text(Some(&spells), id, &|_| 0, None, &|| 0, None, &no_strings),
+                super::spell_desc_text(Some(&spells), id, None, &no_strings),
                 None,
                 "spell {id} ({:?}) has no description, so the reference prints no trigger line",
                 d.name
@@ -2047,46 +1896,11 @@ mod tests {
         }
 
         // The control: Fireball (133), described, still yields its line.
-        let fireball =
-            super::spell_desc_text(Some(&spells), 133, &|_| 0, None, &|| 0, None, &no_strings)
-                .expect("a described spell still yields its line");
+        let fireball = super::spell_desc_text(Some(&spells), 133, None, &no_strings)
+            .expect("a described spell still yields its line");
         assert!(
             fireball.contains("damage"),
             "expected the substituted Fireball description, got {fireball:?}"
         );
-    }
-
-    /// The trigger text's `$g` branch reads the gender handed in (`0x508214`): Conjure Food 587's
-    /// "providing the mage and `$ghis:her;` allies" takes "her" on 1, "his" on 0.
-    #[test]
-    fn a_trigger_texts_gender_branch_follows_the_player() {
-        let Some(spells) = real_spells() else { return };
-        let no_strings = |_: &str| None;
-        let line = |gender: u8| {
-            super::spell_desc_text(
-                Some(&spells),
-                587,
-                &|_| 0,
-                None,
-                &move || gender,
-                None,
-                &no_strings,
-            )
-            .expect("a described spell")
-        };
-        assert!(line(1).contains("the mage and her allies"), "{}", line(1));
-        assert!(line(0).contains("the mage and his allies"), "{}", line(0));
-    }
-
-    /// The item feeds re-substitute a held `$`-text when what the tokens read moves: the gender
-    /// byte `$g`/`$G` branch on (`0x508214`), and no other byte of `UNIT_FIELD_BYTES_0`.
-    #[test]
-    fn the_token_reads_move_with_the_gender_byte_alone() {
-        let store = |bytes: u32| {
-            crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(36, bytes)]))
-        };
-        let male = super::token_reads(Some(&store(4 | 1 << 8)));
-        assert_ne!(super::token_reads(Some(&store(4 | 1 << 8 | 1 << 16))), male);
-        assert_eq!(super::token_reads(Some(&store(1 | 2 << 8 | 1 << 24))), male);
     }
 }

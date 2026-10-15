@@ -58,6 +58,11 @@ struct CharFeedMemo {
     names_generation: gate::Watch,
     /// `ItemChanges::countdown_steps`: one step per displayed-second change, the final elapse too.
     enchant_deadlines: gate::Watch,
+    /// The price discount `0x4faf30` takes off every per-slot repair cost, as its f64 bits: it is
+    /// not a descriptor field of ours, so no `Changed<>` sees it move. Opening a vendor the player
+    /// is Honored with drops every equipped slot's quote by 10% in one step, and this is the only
+    /// input that reports it.
+    repair_discount: gate::Watch,
     /// `PendingItemOps::epoch`, beside `!is_empty()`: that holds the gate open while an op is in
     /// flight, this catches the frame a lock clears with no object moving
     /// (`SMSG_INVENTORY_CHANGE_FAILURE`).
@@ -77,6 +82,15 @@ impl Plugin for UiCharPlugin {
                 // inventory push lands first.
                 feed_char
                     .before(crate::ui_items::feed::feed_containers)
+                    // After the vendor's range-close, which is the other writer of the
+                    // `MerchantOpen` this reads for its repair discount: walking out of range has
+                    // to put the list price back in the same frame the window shuts, exactly as
+                    // the merchant plugin orders that close ahead of its own feed.
+                    .after(
+                        crate::ui_session::close_npc_session_out_of_range::<
+                            crate::ui_merchant::MerchantOpen,
+                        >,
+                    )
                     .in_set(UiFeed),
                 watch_skill_ups.in_set(UiFeed),
                 feed_skills.in_set(UiFeed),
@@ -386,10 +400,14 @@ pub(crate) fn unit_combat_stats(store: &ObjectStore) -> UnitCombatStats {
     let mut resistances = [0i32; 7];
     let mut resistance_pos = [0i32; 7];
     let mut resistance_neg = [0i32; 7];
+    let mut damage_bonus_pos = [0i32; 7];
+    let mut damage_bonus_neg = [0i32; 7];
     for i in 0..7u8 {
         resistances[usize::from(i)] = f.unit_resistance(i).unwrap_or(0);
         resistance_pos[usize::from(i)] = f.player_resistance_buff_pos(i).unwrap_or(0);
         resistance_neg[usize::from(i)] = f.player_resistance_buff_neg(i).unwrap_or(0);
+        damage_bonus_pos[usize::from(i)] = f.player_mod_damage_done_pos(i).unwrap_or(0);
+        damage_bonus_neg[usize::from(i)] = f.player_mod_damage_done_neg(i).unwrap_or(0);
     }
 
     let (ap_pos, ap_neg) = f.unit_attack_power_mods();
@@ -406,8 +424,8 @@ pub(crate) fn unit_combat_stats(store: &ObjectStore) -> UnitCombatStats {
         max_damage: f.unit_max_damage().unwrap_or(0.0),
         min_offhand_damage: f.unit_min_offhand_damage().unwrap_or(0.0),
         max_offhand_damage: f.unit_max_offhand_damage().unwrap_or(0.0),
-        physical_bonus_pos: f.player_mod_damage_done_pos(0).unwrap_or(0),
-        physical_bonus_neg: f.player_mod_damage_done_neg(0).unwrap_or(0),
+        damage_bonus_pos,
+        damage_bonus_neg,
         damage_percent: f.player_mod_damage_done_pct(0).unwrap_or(1.0),
         // `0` counts as unstreamed: a created store reads an absent in-block field as `Some(0)`,
         // so a plain `unwrap_or` would leave `damage / speed` infinite.
@@ -491,6 +509,9 @@ fn slot_view(
     sub_classes: Option<&crate::ui_items::ItemSubClasses>,
     // The player's `ChrClasses.dbc` relic flag, which decides `find_equip_slot`'s INVSLOT 17.
     has_relic_slot: bool,
+    // `DurabilityCosts.dbc`/`DurabilityQuality.dbc` and the open merchant's price discount, the
+    // two inputs to `0x4faf30`. Absent tables answer 0, as the merchant window's rows do.
+    repair: (Option<&crate::ui_merchant::RepairTables>, f64),
     guid: u64,
     live_id: u32,
 ) -> Option<InvSlotView> {
@@ -512,6 +533,15 @@ fn slot_view(
         .item_durability()
         .zip(obj.item_max_durability())
         .filter(|&(_, max)| max > 0);
+    // `0x4faf30` over this very item, through the merchant window's own one implementation
+    // ([`crate::ui_merchant::item_repair_cost`]) rather than a second copy of the arithmetic: a
+    // repair quote that disagreed with the vendor's bill would be a bug no caller could see.
+    // Computed here and not per Lua call because this whole builder is edge-gated — `feed_char`
+    // runs it only when an item object, a template, the discount or a pending op moved, and a
+    // slot's cost can only change when one of those does.
+    let repair_cost = repair.0.map_or(0, |tables| {
+        crate::ui_merchant::item_repair_cost(guid, objects, items, tables, commands, repair.1)
+    });
     // `ITEM_FIELD_FLAGS`, for its wrapped (0x08) and force-red (0x10) bits.
     let flags = obj.item_flags().unwrap_or(0);
     // Soulbound or carrying a binding enchant (`0x5da2c0`), read off the raw descriptor, never off
@@ -582,6 +612,7 @@ fn slot_view(
         name,
         link,
         durability,
+        repair_cost,
         flags,
         already_bound,
         locked: pending.contains(EQUIPMENT_BAG, live_id),
@@ -635,6 +666,7 @@ fn inventory_slots(
     names: &crate::names::NameCache,
     sub_classes: Option<&crate::ui_items::ItemSubClasses>,
     classes: Option<&benilla_formats::ChrClasses>,
+    repair: (Option<&crate::ui_merchant::RepairTables>, f64),
 ) -> InventorySlots {
     let has_relic_slot = store
         .0
@@ -658,6 +690,8 @@ fn inventory_slots(
             .and_then(|d| d.icon.clone());
         inv[0] = Some(InvSlotView {
             durability: None,
+            // Ammo has no durability and `0x4faf30` charges nothing for a slot it cannot read.
+            repair_cost: 0,
             flags: 0,
             // Ammo has no item object, only its template, so there is no bind to read.
             already_bound: false,
@@ -695,6 +729,7 @@ fn inventory_slots(
             names,
             sub_classes,
             has_relic_slot,
+            repair,
             guid,
             live,
         );
@@ -715,6 +750,7 @@ fn bank_bag_slots(
     pending: &PendingItemOps,
     names: &crate::names::NameCache,
     sub_classes: Option<&crate::ui_items::ItemSubClasses>,
+    repair: (Option<&crate::ui_merchant::RepairTables>, f64),
 ) -> BankBagSlots {
     let mut bags: BankBagSlots = Default::default();
     for (i, bag) in bags.iter_mut().enumerate() {
@@ -732,6 +768,9 @@ fn bank_bag_slots(
             sub_classes,
             // A bank bag slot holds a bag; the relic flag decides INVSLOT 17 alone.
             false,
+            // A bag is item class 1, which `DurabilityCosts` has no column for, so every bank bag
+            // answers 0 through the same arithmetic rather than by a special case here.
+            repair,
             guid,
             BANK_BAG_LIVE_FIRST + i as u32,
         );
@@ -782,8 +821,8 @@ pub(crate) fn fire_stat_transitions(
             fixed(s.max_damage),
             fixed(s.min_offhand_damage),
             fixed(s.max_offhand_damage),
-            i64::from(s.physical_bonus_pos),
-            i64::from(s.physical_bonus_neg),
+            i64::from(s.damage_bonus_pos[0]),
+            i64::from(s.damage_bonus_neg[0]),
             fixed(s.damage_percent),
         ]
     }) {
@@ -854,6 +893,12 @@ pub(crate) fn feed_char(
     names: Res<crate::names::NameCache>,
     // `ItemSubClass.dbc`, for `GetInventoryItemCount`'s container count bit.
     sub_classes: Option<Res<crate::ui_items::ItemSubClasses>>,
+    // The three inputs to a slot's repair cost beyond the item itself: the price tables, the open
+    // vendor (whose guid is the only thing that turns the discount on) and the reaction catalogs
+    // the discount reads. The merchant window's own feeds take exactly the same four.
+    tables: Option<Res<crate::ui_merchant::RepairTables>>,
+    merchant: Res<crate::ui_merchant::MerchantOpen>,
+    reactions: crate::target::ReactionInputs,
 ) {
     let Some(mut script) = script else {
         return;
@@ -884,6 +929,34 @@ pub(crate) fn feed_char(
         weapon_enchant(store, objects, EQUIPMENT_SLOT_OFFHAND),
     );
 
+    // `0x4faf30`'s price discount, recomputed per frame and *outside* the gate so it can be a gate
+    // input. It is free with no vendor window up — `MerchantOpen::vendor` is None and the guid
+    // lookup never runs — and with one up it is a hashmap get plus `UnitReaction`'s own two DBC
+    // reads, which the nameplate ring already pays every frame for every unit on screen.
+    //
+    // 0.0 with no merchant open is not a fallback, it is the reference's answer: `0x4faf30` takes
+    // the discount only once it resolves the merchant guid the vendor list set (ClassicAPI's own
+    // `src/item/RepairCost.cpp` says the same of the function this feeds — "outside a vendor
+    // interaction the engine short-circuits the discount path and we get the raw base cost"). So
+    // a panel tooltip read with no vendor in sight quotes the full list price, and the same read
+    // at an Honored repair vendor quotes the 10% the vendor will actually charge — the merchant
+    // window's own repair rows and `GetRepairAllCost` move with it, because all three are this
+    // one number. The price is never under-quoted: the discount only ever takes money off.
+    //
+    // No `UNIT_NPC_FLAG_REPAIR` test, matching `RepairPurse::refuses`: the discount is a property
+    // of the open merchant, not of its ability to repair.
+    let discount = merchant
+        .vendor
+        .and_then(|g| objects.store(g))
+        .map_or(0.0, |vendor| {
+            crate::target::vendor_price_discount(
+                reactions.factions.as_deref(),
+                &reactions.reputations,
+                vendor,
+                store,
+            )
+        });
+
     // The gate, around the two snapshot builds only.
     let objects_moved = inv.changes.moved();
     let templates_moved = memo.items_templates.moved(items.template_epoch());
@@ -900,6 +973,12 @@ pub(crate) fn feed_char(
         || props.as_ref().is_some_and(|r| r.is_changed());
     let pending_held = !pending.is_empty();
     let pending_moved = memo.pending_epoch.moved(pending.epoch());
+    // The f64 bits, not the value: a discount is one of five exact constants (0, .05, .10, .15,
+    // .20), so bit equality is the right comparison and never spuriously opens the gate.
+    let discount_moved = memo.repair_discount.moved(discount.to_bits());
+    // The tables load once at startup; a frame before they land every cost reads 0, and this is
+    // what re-runs the build on the frame they arrive.
+    let tables_added = tables.as_ref().is_some_and(|r| r.is_added());
     gate::trace(
         "feed_char",
         &[
@@ -913,6 +992,8 @@ pub(crate) fn feed_char(
             ("enchants", enchants_changed),
             ("pending", pending_held),
             ("pending-epoch", pending_moved),
+            ("repair-discount", discount_moved),
+            ("repair-tables", tables_added),
         ],
     );
     let gate = gate::Gate::new(
@@ -925,7 +1006,9 @@ pub(crate) fn feed_char(
             || icons_added
             || enchants_changed
             || pending_held
-            || pending_moved,
+            || pending_moved
+            || discount_moved
+            || tables_added,
     );
     if gate.skip() {
         return;
@@ -955,6 +1038,7 @@ pub(crate) fn feed_char(
         &names,
         sub_classes.as_deref(),
         classes.as_deref().map(|t| &t.0),
+        (tables.as_deref(), discount),
     );
     let bank_bags = bank_bag_slots(
         store,
@@ -969,6 +1053,7 @@ pub(crate) fn feed_char(
         &pending,
         &names,
         sub_classes.as_deref(),
+        (tables.as_deref(), discount),
     );
     // Both bands push under one `UNIT_INVENTORY_CHANGED`: one wire update, one event.
     // `PLAYERBANKSLOTS_CHANGED`'s two producers, planned off the old memo: `false` is the
@@ -1067,6 +1152,27 @@ mod tests {
     use benilla_protocol::messages::ObjectFields;
     use bevy::ecs::system::RunSystemOnce;
 
+    /// `GetSpellBonusDamage` reads schools 1..6 of the same field `UnitDamage` reports index 0
+    /// of, so the snapshot has to carry all seven. It used to read index 0 alone and drop the
+    /// rest, which is invisible to any test holding a hand-built `UnitCombatStats`.
+    #[test]
+    fn the_snapshot_carries_every_schools_damage_bonus_not_just_physical() {
+        /// `PLAYER_FIELD_MOD_DAMAGE_DONE_POS`, seven schools; `_NEG` is seven further on.
+        const F_DMG_POS: u16 = 1201;
+        const F_DMG_NEG: u16 = 1208;
+        // Physical +25/-3, fire (school 2) +60, shadow (school 5) +94/-14.
+        let store = ObjectStore(ObjectFields::from_pairs(&[
+            (F_DMG_POS, 25),
+            (F_DMG_POS + 2, 60),
+            (F_DMG_POS + 5, 94),
+            (F_DMG_NEG, (-3i32) as u32),
+            (F_DMG_NEG + 5, (-14i32) as u32),
+        ]));
+        let s = unit_combat_stats(&store);
+        assert_eq!(s.damage_bonus_pos, [25, 0, 60, 0, 0, 94, 0]);
+        assert_eq!(s.damage_bonus_neg, [-3, 0, 0, 0, 0, -14, 0]);
+    }
+
     /// The reference's split (`0x5ea460`); a value-0 line skips the permanent add (`0x5ea4b4`).
     #[test]
     fn a_skill_pair_folds_the_permanent_bonus_into_the_base() {
@@ -1139,6 +1245,10 @@ mod tests {
             .init_resource::<Items>()
             .init_resource::<crate::net::GuidIndex>()
             .init_resource::<crate::names::NameCache>()
+            // The repair-cost inputs: with no vendor open and no tables loaded every slot's cost
+            // is 0, which is what these bank-bag tests want.
+            .init_resource::<crate::ui_merchant::MerchantOpen>()
+            .init_resource::<crate::net::Reputations>()
             .insert_resource(NetCommands(tx));
         let fields = match bag {
             Some(g) => ObjectFields::from_pairs(&[
@@ -1184,6 +1294,179 @@ mod tests {
         let out = script.eval::<Vec<String>>("return SEEN").unwrap();
         script.run("SEEN = {}").unwrap();
         out
+    }
+
+    /// `PLAYER_FIELD_INV_SLOT_HEAD` plus the main hand's two words (`EQUIPMENT_SLOT_MAINHAND` is
+    /// 0-based 15, live id 16).
+    const F_MAIN_HAND: u16 = benilla_protocol::field::FIELD_PLAYER_INV_SLOT_HEAD + 2 * 15;
+    /// `ITEM_FIELD_DURABILITY` / `ITEM_FIELD_MAXDURABILITY`, absolute descriptor indices.
+    const F_ITEM_DURABILITY: u16 = 46;
+    const F_ITEM_MAXDURABILITY: u16 = 47;
+    /// `PLAYER_BYTES_3`, whose top byte is the *current* honor rank the discount reads.
+    const F_PLAYER_BYTES_3: u16 = 195;
+    const SWORD: u64 = 0x4000_0000_0000_0707;
+    const SWORD_ENTRY: u32 = 2488;
+    const VENDOR: u64 = 0xF130_0000_0000_0043;
+
+    /// One level-20 row at 1 copper a point for a sword (weapon subclass 7), quality 1's
+    /// multiplier (row `2·1 + 1`) at 1 — [`crate::ui_merchant`]'s own purse fixture tables, so the
+    /// arithmetic under test here is the merchant window's.
+    fn repair_tables() -> benilla_formats::DurabilityTables {
+        let mut row = vec![0u32; 29];
+        row[7] = 1;
+        benilla_formats::DurabilityTables::from_rows([(20, row)], [(3, 1.0)])
+    }
+
+    /// A world wearing one level-20 sword 40 durability points down in the main hand, the repair
+    /// tables loaded, and the player at honor rank 8. No merchant open.
+    fn world_wearing_a_damaged_sword() -> App {
+        let (tx, _rx) = crossbeam_channel::unbounded();
+        let mut app = App::new();
+        app.init_resource::<CharFeedState>()
+            .init_resource::<PaperDollBooth>()
+            .init_resource::<PendingItemOps>()
+            .init_resource::<Items>()
+            .init_resource::<crate::net::GuidIndex>()
+            .init_resource::<crate::names::NameCache>()
+            .init_resource::<crate::ui_merchant::MerchantOpen>()
+            .init_resource::<crate::net::Reputations>()
+            .insert_resource(crate::ui_merchant::RepairTables(repair_tables()))
+            .insert_resource(NetCommands(tx));
+        app.world_mut().spawn((
+            SelfPlayer,
+            ObjectStore(ObjectFields::from_pairs(&[
+                (F_MAIN_HAND, SWORD as u32),
+                (F_MAIN_HAND + 1, (SWORD >> 32) as u32),
+                (F_PLAYER_BYTES_3, 8 << 24),
+            ])),
+        ));
+        let mut sword = crate::items::test_template("Sword");
+        (sword.class, sword.subclass, sword.quality, sword.item_level) = (2, 7, 1, 20);
+        app.world_mut()
+            .resource_mut::<Items>()
+            .insert_template(SWORD_ENTRY, Some(sword));
+        crate::items::test_spawn_item(
+            app.world_mut(),
+            SWORD,
+            ObjectFields::from_pairs(&[
+                (F_OBJECT_ENTRY, SWORD_ENTRY),
+                (F_ITEM_DURABILITY, 35),
+                (F_ITEM_MAXDURABILITY, 75),
+            ]),
+            false,
+        );
+        let script = UiScript::new().unwrap();
+        // A tooltip of our own, so the other reader of the fed cost — `SetInventoryItem`'s third
+        // return, which stock `PaperDollFrame.lua` prints its "Repair Cost" line off — is checked
+        // against the same feed in the same test.
+        script
+            .run(
+                r#"
+                local owner = CreateFrame("Button", "RepairSlotOwner")
+                owner:SetWidth(10) owner:SetHeight(10) owner:SetPoint("CENTER", 0, 0)
+                TT = CreateFrame("GameTooltip", "TT")
+                TT:SetOwner(owner, "ANCHOR_RIGHT")
+                "#,
+            )
+            .unwrap();
+        app.insert_non_send_resource(script);
+        app
+    }
+
+    /// What the VM answers for the main hand through both surfaces that read the fed cost.
+    fn quoted(app: &mut App) -> (i64, i64) {
+        let script = app.world_mut().non_send_resource_mut::<UiScript>();
+        (
+            script
+                .eval::<i64>("return GetInventoryItemRepairCost(16)")
+                .unwrap(),
+            script
+                .eval::<i64>(r#"local _, _, cost = TT:SetInventoryItem("player", 16) return cost"#)
+                .unwrap(),
+        )
+    }
+
+    /// The equipped band's repair quote is `0x4faf30`'s own number, not 0 — which is what the
+    /// stock paper-doll tooltip's "Repair Cost" line and pfUI's durability panel both read. With
+    /// no vendor open it is the full list price, because `0x4faf30` takes a discount only once it
+    /// resolves a merchant guid.
+    #[test]
+    fn an_equipped_items_repair_quote_is_the_full_price_with_no_merchant_open() {
+        let full = repair_tables().repair_cost(40, 20, 1, 2, 7, 0.0);
+        assert!(full > 0, "the fixture prices this sword at all");
+        let mut app = world_wearing_a_damaged_sword();
+        app.world_mut().run_system_once(feed_char).unwrap();
+        assert_eq!(
+            quoted(&mut app),
+            (i64::from(full), i64::from(full)),
+            "both the slot getter and `SetInventoryItem`'s third return quote the list price"
+        );
+    }
+
+    /// Opening a vendor the player earns a discount at re-prices every worn slot in one step, and
+    /// `feed_char`'s gate has to notice: the discount is no descriptor field of ours, so nothing
+    /// else in the gate moves on the frame the merchant window opens. The quote then agrees with
+    /// what the merchant window will charge, because both are the one `0x4faf30`.
+    #[test]
+    fn opening_a_merchant_re_prices_the_worn_band_at_the_vendors_discount() {
+        // Honor rank 8 at a `UNIT_FLAG_PVP` vendor: the two 0.05 honor steps (`0x612bcf`,
+        // `0x612bd7`). No reputation term — there is no `Faction.dbc` here, so the reaction reads
+        // Neutral and the 0.1 leg stays shut, which keeps this test off the install.
+        let steps = f64::from(0.05f32) + f64::from(0.05f32);
+        let full = repair_tables().repair_cost(40, 20, 1, 2, 7, 0.0);
+        let discounted = repair_tables().repair_cost(40, 20, 1, 2, 7, steps);
+        assert!(
+            discounted > 0 && discounted < full,
+            "the case discriminates: {discounted} of {full}"
+        );
+
+        // Scheduled, not `run_system_once`: a once-run system is a fresh system every call, so
+        // every `Changed<>` filter reads true and the gate is open whatever its inputs say. Only a
+        // system that keeps its identity across frames can show that the *discount* is what
+        // re-opened it.
+        let mut app = world_wearing_a_damaged_sword();
+        app.add_systems(Update, feed_char);
+        app.update();
+        assert_eq!(quoted(&mut app).0, i64::from(full));
+        // A frame where nothing at all moved: the gate is shut, which is what makes the next one
+        // evidence.
+        app.update();
+        assert_eq!(quoted(&mut app).0, i64::from(full));
+
+        // The vendor streams and its window opens. Nothing about the sword moved — no item field,
+        // no player descriptor write, no template, no pending op. The discount is the only input
+        // that can carry this.
+        let vendor = app
+            .world_mut()
+            .spawn((
+                crate::net::Guid(VENDOR),
+                // `UNIT_FIELD_FLAGS` with `UNIT_FLAG_PVP` (bit 12), the honor steps' own gate.
+                ObjectStore(ObjectFields::from_pairs(&[(
+                    benilla_protocol::field::FIELD_UNIT_FLAGS,
+                    0x1000,
+                )])),
+            ))
+            .id();
+        app.world_mut()
+            .resource_mut::<crate::net::GuidIndex>()
+            .0
+            .insert(VENDOR, vendor);
+        app.world_mut()
+            .resource_mut::<crate::ui_merchant::MerchantOpen>()
+            .open(VENDOR, Vec::new());
+        app.update();
+        assert_eq!(
+            quoted(&mut app),
+            (i64::from(discounted), i64::from(discounted)),
+            "the open vendor's discount came off both quotes"
+        );
+
+        // And closing it puts the list price back.
+        app.world_mut()
+            .resource_mut::<crate::ui_merchant::MerchantOpen>()
+            .clear();
+        app.update();
+        assert_eq!(quoted(&mut app).0, i64::from(full));
     }
 
     #[test]

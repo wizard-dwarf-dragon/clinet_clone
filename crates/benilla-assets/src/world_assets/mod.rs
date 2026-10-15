@@ -111,7 +111,36 @@ pub fn sprite_dimensions(
 /// Decode the first of [`sprite_candidates`] that reads and decodes, from the chain and then the
 /// AddOns folder, as the reference's two loaders fail silently. A miss warns, once per key since
 /// every cache stores its misses: a missing sprite draws nothing, and nothing else says why.
+/// `WOW_SPRITE_TRACE=1`: name a UI sprite whose decode cost a visible slice of a frame.
+///
+/// These run **inline on the calling thread**, which for every UI path is the main one: the MPQ
+/// chain is opened under a lock, the entry inflated and the BLP decoded, all between two systems.
+/// A handful of small icons is nothing; a window that first-paints dozens of textures at once pays
+/// for all of them in a single frame, and that is a stall nothing else in the client reports —
+/// the GPU is idle through it and the frame meter only sees the result.
+fn trace_decode(path: &str, started: std::time::Instant) {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !*ON.get_or_init(|| std::env::var_os("WOW_SPRITE_TRACE").is_some()) {
+        return;
+    }
+    let ms = started.elapsed().as_secs_f32() * 1000.0;
+    if ms >= 2.0 {
+        warn!("sprite: {path} decoded in {ms:.1} ms on the calling thread");
+    }
+}
+
 fn decode_sprite(
+    chain: &Mutex<Chain>,
+    loose_root: Option<&Path>,
+    path: &str,
+) -> Option<(u32, u32, Vec<u8>)> {
+    let started = std::time::Instant::now();
+    let out = decode_sprite_inner(chain, loose_root, path);
+    trace_decode(path, started);
+    out
+}
+
+fn decode_sprite_inner(
     chain: &Mutex<Chain>,
     loose_root: Option<&Path>,
     path: &str,
@@ -191,17 +220,13 @@ pub fn read_chain_or_loose(
 }
 
 /// Map a normalized `interface\addons\…` path onto a file under the addon root, matching each
-/// component case-insensitively as the Windows reference does; a dot-component, or one the host
-/// reads as more than a plain name (a Windows `C:`), is refused, so a path cannot escape the root.
+/// component case-insensitively as the Windows reference does; a dot-component is refused, so a
+/// path cannot escape the root.
 pub fn loose_addon_file(root: &Path, candidate: &str) -> Option<PathBuf> {
     let rel = candidate.strip_prefix("interface\\addons\\")?;
     let mut at = root.to_path_buf();
     for comp in rel.split('\\') {
-        let plain = matches!(
-            Path::new(comp).components().collect::<Vec<_>>()[..],
-            [std::path::Component::Normal(_)]
-        );
-        if !plain || comp.starts_with('.') {
+        if comp.is_empty() || comp.starts_with('.') {
             return None;
         }
         let direct = at.join(comp);
@@ -258,7 +283,27 @@ pub trait LockRecover<T> {
 
 impl<T> LockRecover<T> for Mutex<T> {
     fn lock_recover(&self) -> MutexGuard<'_, T> {
-        self.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+        // `WOW_LOCK_TRACE=1`: name a wait long enough to be a frame.
+        //
+        // The patch chain is one `Mutex` shared by every reader, and the asset loaders hold it
+        // while they inflate. A thread that *waits* on it burns wall time without burning CPU, so
+        // it is invisible to the per-thread CPU meters: a frame can run 16 ms wall on 8 ms of main
+        // CPU with the GPU at 4 ms and nothing in the client able to say where the other 8 ms went.
+        // This is the only way to see that gap from the inside.
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if !*ON.get_or_init(|| std::env::var_os("WOW_LOCK_TRACE").is_some()) {
+            return self.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        }
+        let started = std::time::Instant::now();
+        let guard = self.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let ms = started.elapsed().as_secs_f32() * 1000.0;
+        if ms >= 2.0 {
+            warn!(
+                "lock: waited {ms:.1} ms for the patch chain on {:?}",
+                std::thread::current().name().unwrap_or("unnamed")
+            );
+        }
+        guard
     }
 }
 
@@ -373,6 +418,15 @@ impl WorldAssets {
             .map(|(sw, sh, src)| images.add(sprite_image(w, h, resample(src, *sw, *sh, w, h))));
         self.resampled_sprites.insert(key, made.clone());
         made
+    }
+
+    /// A UI sprite repeating on both axes, for a frame `Backdrop`'s tiled pieces (`0x77f0c0`).
+    pub fn sprite_texture_tiled(
+        &mut self,
+        path: &str,
+        images: &mut Assets<Image>,
+    ) -> Option<Handle<Image>> {
+        self.sprite_texture_wrapped(path, (true, true), images)
     }
 
     /// A UI sprite repeating on the axes `wrap` names ([`sprite_image_wrapped`]).

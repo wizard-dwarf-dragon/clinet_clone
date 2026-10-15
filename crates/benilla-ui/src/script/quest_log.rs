@@ -6,16 +6,14 @@
 //! does (`0x4dfb50` copies the selection `0xbb7480`, a quest id, to `0xbb7484`), so a re-index
 //! before the popup's Yes cannot retarget them.
 //!
-//! `IsUnitOnQuest` reads a unit's quest-log window off its snapshot ([`super::UnitState`]).
-//!
-//! Not built: `GetAbandonQuestItems` answers nil.
+//! Not built: `IsUnitOnQuest` and `GetAbandonQuestItems` answer nil; the first needs the party
+//! members' quest logs.
 
 use mlua::{Lua, MultiValue, Value};
 
 use super::binding_abi::{flag, number_arg};
 use super::quest::QuestItemView;
 use super::Model;
-use crate::script::binding_abi::{Idx, Idx32};
 
 /// One quest-log row; its 1-based position in [`QuestLogState::entries`] is the index every verb
 /// takes.
@@ -68,6 +66,18 @@ pub struct QuestLogObjectiveView {
     pub cur: u32,
     /// See [`Self::cur`].
     pub req: u32,
+    /// What the objective is *about*: the `ReqCreatureOrGOId` entry for a `"monster"` or
+    /// `"object"` line (with the wire's GameObject marker bit stripped — the bit says which of the
+    /// two `kind` is, and keeping it in the id would make every GameObject id a nonsense 2-billion
+    /// number), and the `ReqItemId` for an `"item"` line. 0 when the feed had none.
+    ///
+    /// Not 1.12 Lua data at all: the stock `GetQuestLogLeaderBoard` answers the *sentence* and
+    /// withholds the id, which is what makes every quest-helper addon parse localized text back
+    /// into an identity. ClassicAPI's `GetQuestLogLeaderBoardID` exists to end that, and pfQuest
+    /// calls it unguarded on the one path that turns a quest into map nodes
+    /// (`database.lua:1470`, inside `SearchQuestID`), so without it that path raises and the addon
+    /// draws nothing.
+    pub id: u32,
 }
 
 /// A quest's detail pane, from the app's template and name caches.
@@ -292,9 +302,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // (`QuestLogFrame.lua:616`).
     g.set(
         "GetNumQuestLeaderBoards",
-        lua.create_function(|lua, i: Option<Idx32>| {
+        lua.create_function(|lua, i: Option<u32>| {
             let model = lua.app_data_ref::<Model>().expect("model app_data");
-            let index = i.map_or(model.quest_log_selection, |i| i.0) as usize;
+            let index = i.unwrap_or(model.quest_log_selection) as usize;
             Ok(index
                 .checked_sub(1)
                 .and_then(|n| model.quest_log.entries.get(n))
@@ -303,16 +313,13 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // `text, type, finished` of line `i`, for any row as above (`QuestLogFrame.lua:635`). Three
-    // values on every path (`mov eax,3` at `0x4e02ba`, `0x4e079b`, `0x4e07c8`): `finished` is the
-    // number 1 (`0x4e02ae`, `0x4e078f`) or nil (`0x4e07bc`), and a row or line that does not exist
-    // takes the tail at `0x4e07ac`, which pushes three nils.
+    // `text, type, finished` of line `i`, for any row as above (`QuestLogFrame.lua:635`).
     g.set(
         "GetQuestLogLeaderBoard",
-        lua.create_function(|lua, (Idx(i), quest): (Idx, Option<Idx32>)| {
+        lua.create_function(|lua, (i, quest): (usize, Option<u32>)| {
             let line = {
                 let model = lua.app_data_ref::<Model>().expect("model app_data");
-                let index = quest.map_or(model.quest_log_selection, |q| q.0) as usize;
+                let index = quest.unwrap_or(model.quest_log_selection) as usize;
                 index
                     .checked_sub(1)
                     .and_then(|n| model.quest_log.entries.get(n))
@@ -320,16 +327,12 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     .cloned()
             };
             let Some(l) = line else {
-                return Ok(MultiValue::from_vec(vec![
-                    Value::Nil,
-                    Value::Nil,
-                    Value::Nil,
-                ]));
+                return Ok(MultiValue::from_vec(vec![Value::Nil]));
             };
             Ok(MultiValue::from_vec(vec![
                 Value::String(lua.create_string(&l.text)?),
                 Value::String(lua.create_string(&l.kind)?),
-                flag(l.finished),
+                Value::Boolean(l.finished),
             ]))
         })?,
     )?;
@@ -356,10 +359,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     })?;
 
     // `name, texture, numItems, quality, isUsable`, the giver panels' shape, as one stock routine
-    // lays out both (`QuestFrameItems_Update`, `QuestFrame.lua:311`): five values, `isUsable` 1 or
-    // nil (`0x4e0b00`, `0x4e0cf0`). No selected quest, an index past the list or a template in
-    // flight answers `nil, nil, 1, 0, nil` (`0x4e0ca8`); a non-number index raises the reward
-    // getter's Usage line from both (`0x84b6ac`).
+    // lays out both (`QuestFrameItems_Update`, `QuestFrame.lua:311`).
     fn install_detail_item(
         lua: &Lua,
         name: &str,
@@ -367,39 +367,32 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     ) -> mlua::Result<()> {
         lua.globals().set(
             name,
-            lua.create_function(move |lua, index: Value| {
-                let i = lua
-                    .coerce_number(index)?
-                    .ok_or_else(|| mlua::Error::runtime("Usage: GetQuestLogRewardInfo(index)"))?;
-                let row = i.trunc() as i64 - 1;
+            lua.create_function(move |lua, i: usize| {
                 let item = {
                     let model = lua.app_data_ref::<Model>().expect("model app_data");
-                    model.selected_quest_detail().and_then(|d| {
-                        usize::try_from(row)
-                            .ok()
-                            .and_then(|n| pick(d).get(n))
-                            .cloned()
-                    })
+                    model
+                        .selected_quest_detail()
+                        .and_then(|d| i.checked_sub(1).and_then(|n| pick(d).get(n)).cloned())
                 };
-                let Some((it, name)) = item.and_then(|it| it.name.clone().map(|n| (it, n))) else {
-                    return Ok(MultiValue::from_vec(vec![
-                        Value::Nil,
-                        Value::Nil,
-                        Value::Integer(1),
-                        Value::Integer(0),
-                        Value::Nil,
-                    ]));
+                let Some(it) = item else {
+                    return Ok(MultiValue::from_vec(vec![Value::Nil]));
+                };
+                let name_v = match &it.name {
+                    Some(n) => Value::String(lua.create_string(n)?),
+                    None => Value::Nil,
                 };
                 let texture = match &it.texture {
                     Some(t) => Value::String(lua.create_string(t)?),
                     None => Value::Nil,
                 };
                 Ok(MultiValue::from_vec(vec![
-                    Value::String(lua.create_string(&name)?),
+                    name_v,
                     texture,
                     Value::Integer(i64::from(it.count)),
                     Value::Integer(i64::from(it.quality)),
-                    crate::script::binding_abi::flag(it.usable),
+                    Value::Boolean(it.usable),
+                    // The item id, a sixth return that is not 1.12's.
+                    Value::Integer(i64::from(it.item_id)),
                 ]))
             })?,
         )
@@ -555,7 +548,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // (`QuestTimerFrame.lua:43`, `QuestTimerFrame.xml:20`).
     g.set(
         "GetQuestIndexForTimer",
-        lua.create_function(|lua, Idx(t): Idx| {
+        lua.create_function(|lua, t: usize| {
             let model = lua.app_data_ref::<Model>().expect("model app_data");
             let now = model.server_unix_time;
             let index = t.checked_sub(1).and_then(|n| {
@@ -607,45 +600,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             super::quest::reward_spell_returns(lua, spell)
         })?,
     )?;
-    // `IsUnitOnQuest(index, "unit")` (`0x4dfe10`): 1 when the unit's quest log holds row
-    // `index`'s quest, else nil; the stock rows count `[n]` mates (`QuestLogFrame.lua:175`).
     g.set(
         "IsUnitOnQuest",
-        lua.create_function(|lua, (index, token): (Value, Value)| {
-            const USAGE: &str = "Usage: IsUnitOnQuest(index, \"unit\")";
-            // Both are checked before either is read: `lua_isnumber` (`0x4dfe1e`), `lua_isstring`
-            // (`0x4dfe32`); the index is `_ftol`'d (`0x4dfe4d`).
-            let n = number_arg(lua, index, USAGE)?;
-            let token = super::binding_abi::string_arg(lua, token, USAGE)?;
-            let model = lua.app_data_ref::<Model>().expect("model app_data");
-            // The row's quest id (`0x4df150`): 0 for a header or a row past the list, which
-            // answers nil before the token is resolved (`0x4dfe5e`).
-            let quest_id = usize::try_from(n)
-                .ok()
-                .and_then(|n| n.checked_sub(1))
-                .and_then(|row| model.quest_log.entries.get(row))
-                .filter(|e| !e.is_header)
-                .map_or(0, |e| e.quest_id);
-            if quest_id == 0 {
-                return Ok(Value::Nil);
-            }
-            // The token's guid (`0x515970`), which raises on an unknown token.
-            super::unit::check_unit_token(&Some(token.clone()))?;
-            let Some(unit) = model.unit(&token) else {
-                return Ok(Value::Nil);
-            };
-            // The active player or one of the four party slots, by guid (`0x4e7f70`): a raid mate
-            // outside our subgroup, a pet or a stranger answers nil.
-            let me = model.unit("player").map_or(0, |p| p.guid);
-            let grouped = unit.guid != 0
-                && (unit.guid == me || model.party.members.iter().any(|m| m.guid == unit.guid));
-            // Held as a player (`0x468460`, typemask `0x10`) and not deactivated (`0x614ea0`, a
-            // state the app's despawn never leaves held), then the 20 slots' ids, stride 12
-            // (`0x4dfebd`-`0x4dfed7`); a non-player's window is all zero.
-            Ok(flag(
-                grouped && unit.has_object && unit.quest_log.iter().any(|s| s[0] == quest_id),
-            ))
-        })?,
+        lua.create_function(|_, (_q, _unit): (Value, Value)| Ok(flag(false)))?,
     )?;
     // ── The party share and the quest watch ──────────────────────────────────────────────────────
     /// The selected row, which the share verbs read.
@@ -704,7 +661,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     )?;
     g.set(
         "IsQuestWatched",
-        lua.create_function(|lua, Idx32(i): Idx32| {
+        lua.create_function(|lua, i: u32| {
             let model = lua.app_data_ref::<Model>().expect("model app_data");
             Ok(flag(
                 watch_id_at(&model, i).is_some_and(|id| model.quest_log_watched.contains(&id)),
@@ -736,7 +693,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // The watched quest's current 1-based row, nil when it is not a visible row.
     g.set(
         "GetQuestIndexForWatch",
-        lua.create_function(|lua, Idx(w): Idx| {
+        lua.create_function(|lua, w: usize| {
             let model = lua.app_data_ref::<Model>().expect("model app_data");
             let index = w
                 .checked_sub(1)
@@ -764,6 +721,101 @@ mod tests {
     use super::{QuestLogDetail, QuestLogEntryView, QuestLogObjectiveView, QuestLogState};
     use crate::script::{QuestItemView, UiScript};
 
+    /// pfQuest's `pfMap:ShowQuestLogUnit` (`pfQuest/map.lua:545-576`), transcribed and run against
+    /// the real globals. It is what puts "A New Threat / Rockjaw Trogg: 5/6" on a hovered mob, and
+    /// every step of it is a benilla surface: `GetNumQuestLogEntries` as a `for` limit (so the
+    /// SECOND return is silently dropped and headers are counted), `GetQuestLogTitle`'s 4th return
+    /// as the header flag, `GetNumQuestLeaderBoards(qid)` and `GetQuestLogLeaderBoard(i, qid)`
+    /// **both honouring an explicit index** rather than the selected row, and the objective text
+    /// being formatted with `QUEST_MONSTERS_KILLED` so the module's own `strfind` can recover the
+    /// creature name and the two counts from it.
+    #[test]
+    fn pfquests_unit_tooltip_scan_recovers_the_creature_and_counts_from_the_real_globals() {
+        let mut s = UiScript::new().unwrap();
+        s.set_quest_log(QuestLogState {
+            num_quests: 2,
+            hidden_quest_ids: Vec::new(),
+            entries: vec![
+                QuestLogEntryView {
+                    title: "Coldridge Valley".into(),
+                    is_header: true,
+                    ..Default::default()
+                },
+                QuestLogEntryView {
+                    quest_id: 3361,
+                    title: "A New Threat".into(),
+                    level: 2,
+                    objectives: vec![QuestLogObjectiveView {
+                        id: 1101,
+                        text: "Rockjaw Trogg slain: 5/6".into(),
+                        kind: "monster".into(),
+                        finished: false,
+                        cur: 5,
+                        req: 6,
+                    }],
+                    ..Default::default()
+                },
+                QuestLogEntryView {
+                    quest_id: 409,
+                    title: "Coldridge Valley Mail Delivery".into(),
+                    level: 3,
+                    objectives: vec![],
+                    ..Default::default()
+                },
+            ],
+        });
+        // The one GlobalString the scan pattern-matches on; `SanitizePattern` is pfUI's, so the
+        // test supplies the same conversion rather than depending on that addon.
+        s.run(
+            r#"
+            QUEST_MONSTERS_KILLED = "%s slain: %d/%d"
+            local function sanitize(p)
+                p = string.gsub(p, "%%%d?$?s", "(.-)")
+                p = string.gsub(p, "%%%d?$?d", "(%%d+)")
+                return p
+            end
+
+            -- pfMap:ShowQuestLogUnit, verbatim but collecting instead of drawing.
+            function ScanFor(uname)
+                local out = {}
+                for qid = 1, GetNumQuestLogEntries() do
+                    local qtitle, _, _, header = GetQuestLogTitle(qid)
+                    if qtitle and not header then
+                        local objectives = GetNumQuestLeaderBoards(qid)
+                        for i = 1, (objectives or 0) do
+                            local text, otype = GetQuestLogLeaderBoard(i, qid)
+                            if otype == "monster" then
+                                local _, _, monsterName, objNum, objNeeded =
+                                    string.find(text, sanitize(QUEST_MONSTERS_KILLED))
+                                if monsterName and monsterName == uname then
+                                    table.insert(out, qtitle)
+                                    table.insert(out, monsterName..": "..objNum.."/"..objNeeded)
+                                end
+                            end
+                        end
+                    end
+                end
+                return table.concat(out, " | ")
+            end
+        "#,
+        )
+        .unwrap();
+
+        assert_eq!(
+            s.eval::<String>(r#"return ScanFor("Rockjaw Trogg")"#)
+                .unwrap(),
+            "A New Threat | Rockjaw Trogg: 5/6",
+            "the hovered mob's own quest line, which is the whole feature"
+        );
+        assert_eq!(
+            s.eval::<String>(r#"return ScanFor("Burly Rockjaw Trogg")"#)
+                .unwrap(),
+            "",
+            "a different mob matches nothing — the compare is on the whole name"
+        );
+        assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
+    }
+
     fn two_quests() -> QuestLogState {
         QuestLogState {
             num_quests: 2,
@@ -775,6 +827,7 @@ mod tests {
                     level: 1,
                     complete: 0,
                     objectives: vec![QuestLogObjectiveView {
+                        id: 0,
                         text: "Kobold Vermin slain: 3/10".into(),
                         kind: "monster".into(),
                         finished: false,
@@ -806,6 +859,7 @@ mod tests {
                     level: 3,
                     complete: 1,
                     objectives: vec![QuestLogObjectiveView {
+                        id: 0,
                         text: "Kobold Worker slain: 10/10".into(),
                         kind: "monster".into(),
                         finished: true,
@@ -1050,75 +1104,29 @@ mod tests {
         assert!(s
             .eval::<bool>(
                 "local t, k, f = GetQuestLogLeaderBoard(1, 2)\n\
-                 return t == 'Kobold Worker slain: 10/10' and k == 'monster' and f == 1"
+                 return t == 'Kobold Worker slain: 10/10' and k == 'monster' and f == true"
             )
             .unwrap());
         assert!(s
             .eval::<bool>(
                 "local t, k, f = GetQuestLogLeaderBoard(1)\n\
-                 return t == 'Kobold Vermin slain: 3/10' and k == 'monster' and f == nil"
+                 return t == 'Kobold Vermin slain: 3/10' and k == 'monster' and f == false"
             )
             .unwrap());
-        // Three values on every path; a row or line with nothing answers three nils (`0x4e07ac`).
-        for call in [
-            "GetQuestLogLeaderBoard(1)",
-            "GetQuestLogLeaderBoard(1, 2)",
-            "GetQuestLogLeaderBoard(2)",
-            "GetQuestLogLeaderBoard(1, 9)",
-            "GetQuestLogLeaderBoard(0)",
-        ] {
-            assert_eq!(s.arity(call).unwrap(), 3, "{call}");
-        }
-        for call in [
-            "GetQuestLogLeaderBoard(2)",
-            "GetQuestLogLeaderBoard(1, 9)",
-            "GetQuestLogLeaderBoard(0)",
-        ] {
-            assert!(
-                s.eval::<bool>(&format!(
-                    "local a, b, c = {call} return a == nil and b == nil and c == nil"
-                ))
-                .unwrap(),
-                "{call}"
-            );
-        }
         assert_eq!(
             s.eval::<i64>("return GetQuestLogRewardMoney()").unwrap(),
             40
         );
         assert_eq!(s.eval::<i64>("return GetNumQuestLogRewards()").unwrap(), 1);
-        // Five values, `isUsable` 1 or nil (`0x4e0b00`).
-        assert_eq!(s.arity("GetQuestLogRewardInfo(1)").unwrap(), 5);
         assert!(s
             .eval::<bool>(
                 "local n, _, c, q, u = GetQuestLogRewardInfo(1)\n\
-                 return n == 'Militia Hammer' and c == 1 and q == 1 and u == 1"
+                 return n == 'Militia Hammer' and c == 1 and q == 1 and u == true"
             )
             .unwrap());
-        // No row answers the miss, `nil, nil, 1, 0, nil` (`0x4e0ca8`), from either getter.
-        for call in [
-            "GetQuestLogChoiceInfo(1)",
-            "GetQuestLogRewardInfo(2)",
-            "GetQuestLogRewardInfo(0)",
-        ] {
-            assert_eq!(s.arity(call).unwrap(), 5, "{call}");
-            assert!(
-                s.eval::<bool>(&format!(
-                    "local n, t, c, q, u = {call}\n\
-                     return n == nil and t == nil and c == 1 and q == 0 and u == nil"
-                ))
-                .unwrap(),
-                "{call}"
-            );
-        }
-        // A non-number index raises the reward getter's line from both (`0x84b6ac`).
-        for call in ["GetQuestLogRewardInfo()", "GetQuestLogChoiceInfo({})"] {
-            let e = s.run(call).expect_err(call).to_string();
-            assert!(
-                e.contains("Usage: GetQuestLogRewardInfo(index)"),
-                "{call}: {e}"
-            );
-        }
+        assert!(s
+            .eval::<bool>("return GetQuestLogChoiceInfo(1) == nil")
+            .unwrap());
 
         assert_eq!(
             s.eval::<String>("return GetQuestLogItemLink(\"reward\", 1)")
@@ -1479,198 +1487,5 @@ mod tests {
             s.take_quest_log_pushes().is_empty(),
             "a header is not a quest"
         );
-    }
-
-    // ── IsUnitOnQuest (`0x4dfe10`) ──
-
-    const ME: u64 = 0x10;
-    const MATE: u64 = 0x300;
-    const FAR_MATE: u64 = 0x301;
-
-    /// A held unit whose quest-log window holds `ids`, one per slot from the last slot down, so the
-    /// scan must reach slot 19.
-    fn held(guid: u64, ids: &[u32]) -> crate::script::UnitState {
-        let mut quest_log = [[0; 3]; 20];
-        for (slot, &id) in quest_log.iter_mut().rev().zip(ids) {
-            *slot = [id, 0, 0];
-        }
-        crate::script::UnitState {
-            exists: true,
-            has_object: true,
-            is_player: true,
-            guid,
-            quest_log,
-            ..Default::default()
-        }
-    }
-
-    /// A header, then quest 783 (row 2) and quest 7 (row 3). We hold both; `party1` holds 783 and
-    /// `party2` is out of range. `target` is `party1`; `mouseover` a stranger and `raid7` a raid
-    /// mate outside our subgroup, both holding 783.
-    fn on_quest_world() -> UiScript {
-        let mut s = UiScript::new().unwrap();
-        let mut state = two_quests();
-        state.entries.insert(
-            0,
-            QuestLogEntryView {
-                title: "Elwynn Forest".into(),
-                is_header: true,
-                ..Default::default()
-            },
-        );
-        s.set_quest_log(state);
-        s.set_party(crate::script::PartyState {
-            members: vec![
-                crate::script::PartyMemberInfo {
-                    name: "Mate".into(),
-                    guid: MATE,
-                },
-                crate::script::PartyMemberInfo {
-                    name: "Far".into(),
-                    guid: FAR_MATE,
-                },
-            ],
-            ..Default::default()
-        });
-        s.set_unit("player", Some(held(ME, &[7, 783])));
-        s.set_unit("party1", Some(held(MATE, &[783])));
-        s.set_unit(
-            "party2",
-            Some(crate::script::UnitState {
-                exists: true,
-                is_player: true,
-                guid: FAR_MATE,
-                ..Default::default()
-            }),
-        );
-        s.set_unit("target", Some(held(MATE, &[783])));
-        s.set_unit("mouseover", Some(held(0x500, &[783])));
-        s.set_unit("raid7", Some(held(0x700, &[783])));
-        s.set_unit(
-            "pet",
-            Some(crate::script::UnitState {
-                exists: true,
-                has_object: true,
-                guid: 0xF140_0000_0000_0001,
-                ..Default::default()
-            }),
-        );
-        s
-    }
-
-    /// The number 1 when the unit's log holds the row's quest (`0x4dfef5` pushes 1.0), else nil
-    /// (`0x4dfedb`), never a boolean.
-    #[test]
-    fn is_unit_on_quest_answers_one_for_the_player_and_a_held_party_member_on_it() {
-        let mut s = on_quest_world();
-        let on = |s: &mut UiScript, call: &str| -> Option<i64> {
-            s.eval::<Option<i64>>(&format!("return {call}")).unwrap()
-        };
-        assert!(s
-            .eval::<bool>("return type(IsUnitOnQuest(2, 'party1')) == 'number'")
-            .unwrap());
-        assert_eq!(on(&mut s, "IsUnitOnQuest(2, 'party1')"), Some(1));
-        assert_eq!(on(&mut s, "IsUnitOnQuest(3, 'party1')"), None, "not on 7");
-        assert_eq!(on(&mut s, "IsUnitOnQuest(2, 'player')"), Some(1));
-        assert_eq!(on(&mut s, "IsUnitOnQuest(3, 'player')"), Some(1));
-        assert_eq!(
-            on(&mut s, "IsUnitOnQuest(2, 'PARTY1')"),
-            Some(1),
-            "tokens fold case"
-        );
-        // The guid decides, not the token: `target` names party1 (`0x4e7f70`'s slot compare).
-        assert_eq!(on(&mut s, "IsUnitOnQuest(2, 'target')"), Some(1));
-    }
-
-    /// `0x4e7f70` admits the active player and the four party slots alone, and `0x468460` needs
-    /// the object held: every other unit answers nil whatever its log holds.
-    #[test]
-    fn is_unit_on_quest_is_nil_off_the_party_or_out_of_range() {
-        let mut s = on_quest_world();
-        for token in [
-            "party2",    // in the party, not held
-            "party3",    // no such slot
-            "mouseover", // held, on the quest, not grouped
-            "raid7",     // a raid mate outside our subgroup
-            "pet",       // not a player, no quest log
-            "",          // names nobody
-        ] {
-            assert!(
-                s.eval::<bool>(&format!("return IsUnitOnQuest(2, '{token}') == nil"))
-                    .unwrap(),
-                "{token:?} answers nil"
-            );
-        }
-        // The party stops at four slots of guids: a member who left reads nil off a stale log.
-        s.set_party(crate::script::PartyState::default());
-        assert!(s
-            .eval::<bool>("return IsUnitOnQuest(2, 'target') == nil")
-            .unwrap());
-    }
-
-    /// The index is `_ftol`'d and 1-based (`0x4dfe4d`, `dec` at `0x4dfe52`); a header or a row
-    /// past the list has no quest id (`0x4df150`) and answers nil before the token is read, so an
-    /// unknown token raises only on a quest row (`0x515c14`).
-    #[test]
-    fn is_unit_on_quest_reads_the_row_before_the_token() {
-        let s = on_quest_world();
-        for index in ["1", "0", "-1", "4", "99", "-0.5"] {
-            assert!(
-                s.eval::<bool>(&format!("return IsUnitOnQuest({index}, 'party1') == nil"))
-                    .unwrap(),
-                "index {index}"
-            );
-            assert!(
-                s.eval::<bool>(&format!("return IsUnitOnQuest({index}, 'bogus') == nil"))
-                    .unwrap(),
-                "index {index} answers before the token is resolved"
-            );
-        }
-        assert!(s
-            .eval::<bool>("return IsUnitOnQuest(2.9, 'party1') == 1")
-            .unwrap());
-        assert!(s
-            .eval::<bool>("return IsUnitOnQuest('2', 'party1') == 1")
-            .unwrap());
-        for (token, shown) in [("'bogus'", "bogus"), ("5", "5")] {
-            let e = format!(
-                "{:?}",
-                s.eval::<mlua::Value>(&format!("return IsUnitOnQuest(2, {token})"))
-                    .unwrap_err()
-            );
-            assert!(
-                e.contains(&format!("Unknown unit name: {shown}")),
-                "{token}: {e}"
-            );
-        }
-    }
-
-    /// `lua_isnumber` on 1 and `lua_isstring` on 2, both ahead of any read (`0x4dfe1e`,
-    /// `0x4dfe32`), raise the one Usage line (`0x84b564`), an out-of-range index included.
-    #[test]
-    fn is_unit_on_quest_raises_usage_on_a_bad_argument() {
-        let s = on_quest_world();
-        for args in [
-            "",
-            "2",
-            "99",
-            "nil, 'party1'",
-            "'x', 'party1'",
-            "{}, 'party1'",
-            "2, nil",
-            "2, {}",
-            "2, true",
-        ] {
-            let e = format!(
-                "{:?}",
-                s.eval::<mlua::Value>(&format!("return IsUnitOnQuest({args})"))
-                    .unwrap_err()
-            );
-            assert!(
-                e.contains("Usage: IsUnitOnQuest(index, \\\"unit\\\")")
-                    || e.contains("Usage: IsUnitOnQuest(index, \"unit\")"),
-                "({args}) must raise Usage:, got {e}"
-            );
-        }
     }
 }

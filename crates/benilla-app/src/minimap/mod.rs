@@ -133,6 +133,20 @@ fn load_tile(asset_server: &AssetServer) -> impl Fn(&str) -> Handle<Image> + '_ 
     }
 }
 
+/// A VanillaHelpers blip-override path (`blips::drain_blip_overrides`) as an asset path: an addon
+/// names a texture the way FrameXML does (`Interface\Minimap\Foo`, backslashes, no extension), and
+/// the chain wants a lowercased forward-slash `mpq://` path with one. A path that already carries
+/// an extension keeps it, so a caller naming `.tga` or `.blp` outright still resolves.
+pub(crate) fn blip_texture_path(named: &str) -> String {
+    let p = named.replace('\\', "/").to_ascii_lowercase();
+    let p = p.strip_prefix('/').unwrap_or(&p);
+    if p.ends_with(".blp") || p.ends_with(".tga") {
+        format!("mpq://{p}")
+    } else {
+        format!("mpq://{p}.blp")
+    }
+}
+
 /// Under `WOW_MM_PROBE` alone, a synthetic minimap slot for a server-less capture
 /// ([`crate::capture`]), which has no FrameXML to publish one: a top-right square at zoom 3.
 fn probe_minimap_widget(mut widget: ResMut<MinimapWidget>, windows: Query<&Window>) {
@@ -149,7 +163,30 @@ fn probe_minimap_widget(mut widget: ResMut<MinimapWidget>, windows: Query<&Windo
         zoom: 3,
         inside_zoom: 3,
         alpha: 1.0,
+        // The standalone fallback map has no Lua children to scale from.
+        arrow_scale: 1.0,
     });
+}
+
+/// The player arrow's quad side and its authored centre offset, both in screen pixels.
+///
+/// `blips::PLAYER_ARROW_QUAD_PX` is `MinimapArrow.m2`'s single quad at 1280 px/unit on the 140.8
+/// basis, and its centre offset rotates with the facing at the call site.
+///
+/// `arrow_scale` is engine child 9's own scale (`minimapPlayerModel`), which an addon sets to
+/// resize the arrow — pfUI's minimap module does, after finding that child by its model name
+/// (`modules/minimap.lua:41-54`). The arrow is drawn here rather than by that child, so the
+/// factor has to be carried across the seam ([`benilla_ui::script::QuadContent::Minimap`]) and
+/// applied; without it the setting moved nothing at all.
+///
+/// The offset scales with it, so the art grows about the same point instead of drifting off
+/// centre as it gets bigger.
+fn player_arrow_geometry(side: f32, arrow_scale: f32) -> (f32, Vec2) {
+    let unit = side / blips::BLIP_BASIS_PX;
+    (
+        blips::PLAYER_ARROW_QUAD_PX * unit * arrow_scale,
+        blips::PLAYER_ARROW_OFFSET_PX * unit * arrow_scale,
+    )
 }
 
 /// This frame's `<Minimap>` slot, from `ui_script::extract::paint_script`; `None` when hidden.
@@ -204,6 +241,8 @@ pub(crate) struct MinimapSlot {
     pub(crate) zoom: u8,
     pub(crate) inside_zoom: u8,
     pub(crate) alpha: f32,
+    /// The player arrow's scale relative to the map, from engine child 9's `SetScale`.
+    pub(crate) arrow_scale: f32,
 }
 
 /// The loaded minimap fixtures; absent, the map draws nothing and its XML children still render.
@@ -351,6 +390,7 @@ fn emit_minimap(
         unit_pos,
         window,
         mut blip_hover,
+        ui_scale,
         group,
         tracked,
         self_store,
@@ -360,7 +400,7 @@ fn emit_minimap(
         poi_marker,
         pois,
         mut ping,
-        script,
+        (script, blip_overrides),
     ) = blip_inputs;
     // Hover resets every frame; the blip pass re-establishes it while the map draws.
     *blip_hover = blips::MinimapBlipHover::None;
@@ -620,7 +660,7 @@ fn emit_minimap(
         }
         let win = window.iter().next();
         let cursor = win.and_then(|w| w.cursor_position());
-        let seam = win.map_or(1.0, |w| crate::ui_script::seam_scale(w.height()));
+        let seam = win.map_or(1.0, |w| crate::ui_script::seam_scale(w.height(), ui_scale.0));
         // The pan origin snapped to a half-logical-pixel grid: every blip offset and rim bearing
         // derives from `wx`/`wy`, so the layer steps together instead of rewriting the batch mesh
         // every frame while walking. Blip world positions stay exact.
@@ -636,6 +676,11 @@ fn emit_minimap(
             wy: (wy / q).round() * q,
             wz: wow[2],
             cursor,
+            // The cursor in UI space (y-up, ÷ the seam scale): the tooltip anchor resolves in
+            // 768-virtual units, not window px.
+            cursor_ui: cursor
+                .zip(win)
+                .map(|(c, w)| Vec2::new(c.x / seam, (w.height() - c.y) / seam)),
             seam,
         }
     });
@@ -676,12 +721,9 @@ fn emit_minimap(
     // growing counterclockwise (toward west = screen left); our quad rotation is clockwise on
     // screen, so the arrow angle is the negated facing.
     if let Some(arrow) = &assets.arrow {
-        // `blips::PLAYER_ARROW_QUAD_PX`: MinimapArrow.m2's single quad at 1280 px/unit on the
-        // 140.8 basis, its authored centre offset rotating with the facing.
-        let s = side * (blips::PLAYER_ARROW_QUAD_PX / blips::BLIP_BASIS_PX);
+        let (s, off) = player_arrow_geometry(side, slot.arrow_scale);
         let rotation = -player.facing();
         let (sin, cos) = rotation.sin_cos();
-        let off = blips::PLAYER_ARROW_OFFSET_PX * (side / blips::BLIP_BASIS_PX);
         let off = Vec2::new(off.x * cos - off.y * sin, off.x * sin + off.y * cos);
         let rect = Rect::from_center_size(center + off, Vec2::splat(s));
         quads.overlays.push(UiQuad {
@@ -727,7 +769,15 @@ fn emit_minimap(
                 &mut hover,
             );
             // The in-range party dots (blue cell 4, 1.3×), last.
-            blips::emit_party_dots(ctx, &group, &guids, &unit_pos, icons, &mut quads);
+            blips::emit_party_dots(
+                ctx,
+                &group,
+                &guids,
+                &unit_pos,
+                icons,
+                &mut quads,
+                &blip_overrides,
+            );
         }
     }
     *blip_hover = hover;
@@ -836,14 +886,43 @@ fn feed_minimap_player_facing(
     script.set_minimap_player_facing(player.facing().rem_euclid(std::f32::consts::TAU));
 }
 
-/// Push the game clock `GetGameTime()` answers when the minute ticks, the API's own resolution.
-/// Before the first `SMSG_LOGIN_SETTIMESPEED` it reads 0:00.
-fn feed_game_time(
+/// Push the game clock into `GetGameTime()`'s backing globals when the minute ticks, the API's own
+/// resolution. Before the first `SMSG_LOGIN_SETTIMESPEED` they hold 0:00.
+/// Push the server's broken-down wall clock for ClassicAPI's `C_DateAndTime`
+/// (`docs/ADDON_COMPAT.md`). Shares `feed_game_time`'s once-a-game-minute gate: the date cannot
+/// move faster than the minute does, so re-pushing more often would be pure churn.
+fn feed_server_clock(
     script: Option<bevy::ecs::system::NonSendMut<benilla_ui::script::UiScript>>,
     time: Res<crate::net::ServerTime>,
     mut last: Local<crate::ui_script::VmMemo<Option<u32>>>,
 ) {
     let Some(mut script) = script else { return };
+    let last = last.get(&script);
+    let Some(gt) = time.0 else {
+        // No login packet yet: `C_DateAndTime` answers nil, which pfUI documents as expected.
+        return;
+    };
+    let minute = gt.minute_of_day();
+    if *last == Some(minute) {
+        return;
+    }
+    *last = Some(minute);
+    let (year, month, day, hour, min) = gt.server_clock();
+    script.set_server_clock(Some(benilla_ui::script::ServerClock {
+        year,
+        month,
+        day,
+        hour,
+        min,
+    }));
+}
+
+fn feed_game_time(
+    script: Option<bevy::ecs::system::NonSendMut<benilla_ui::script::UiScript>>,
+    time: Res<crate::net::ServerTime>,
+    mut last: Local<crate::ui_script::VmMemo<Option<u32>>>,
+) {
+    let Some(script) = script else { return };
     let last = last.get(&script);
     let Some(gt) = time.0 else { return };
     let minute = gt.minute_of_day();
@@ -851,7 +930,13 @@ fn feed_game_time(
         return;
     }
     *last = Some(minute);
-    script.set_game_time(minute / 60, minute % 60);
+    let globals = script.lua().globals();
+    let pushed = globals
+        .set("__benilla_game_hour", minute / 60)
+        .and_then(|()| globals.set("__benilla_game_minute", minute % 60));
+    if let Err(e) = pushed {
+        warn!("minimap: game-time globals: {e}");
+    }
 }
 
 /// The app half of the `<Minimap>` widget. The zone label feed is `crate::area`'s: the reference
@@ -870,6 +955,7 @@ impl Plugin for MinimapPlugin {
             .init_resource::<MinimapInside>()
             .init_resource::<MinimapPing>()
             .init_resource::<composite::MinimapComposite>()
+            .init_resource::<blips::BlipOverrides>()
             .add_systems(Startup, setup_minimap.after(AssetSet::Open))
             .add_systems(Startup, composite::setup_composite)
             .add_systems(
@@ -877,6 +963,11 @@ impl Plugin for MinimapPlugin {
                 (
                     // The headless probe's synthetic widget, ahead of the emit that reads it.
                     probe_minimap_widget
+                        .in_set(UiQuadAppend)
+                        .before(emit_minimap),
+                    // VanillaHelpers' blip-art overrides, ahead of the emit that reads them, so a
+                    // call lands on the same frame's blips rather than the next one's.
+                    blips::drain_blip_overrides
                         .in_set(UiQuadAppend)
                         .before(emit_minimap),
                     // Not in `LightingConsumeSet` though it reads `WowLighting`: at most one frame
@@ -901,8 +992,9 @@ impl Plugin for MinimapPlugin {
                         .run_if(crate::ui_script::ingame_ui_up),
                     // Before the script tick, so GameTimeFrame reads this frame's minute.
                     feed_game_time.in_set(crate::ui_script::UiFeed),
-                    // In the feed, off the hover the last walk left; after the world drive only so
-                    // the two VM writers keep one order.
+                    feed_server_clock.in_set(crate::ui_script::UiFeed),
+                    // After the world-mouseover drive (UnitFeed): a same-frame world-hover→blip
+                    // transition must end with the blip tooltip shown, not the fade.
                     blips::drive_blip_tooltip
                         .after(crate::ui_unit::UnitFeed)
                         .in_set(crate::ui_script::UiFeed),
@@ -913,6 +1005,41 @@ impl Plugin for MinimapPlugin {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    /// The arrow's size is the addon's factor times the map's own, and the offset rides with it
+    /// so the art grows about the same point.
+    #[test]
+    fn the_player_arrow_takes_the_addons_scale() {
+        let side = blips::BLIP_BASIS_PX; // one unit, so the arithmetic reads directly
+        let (plain, plain_off) = player_arrow_geometry(side, 1.0);
+        assert!((plain - blips::PLAYER_ARROW_QUAD_PX).abs() < 1e-4);
+
+        let (big, big_off) = player_arrow_geometry(side, 1.6);
+        assert!(
+            (big - plain * 1.6).abs() < 1e-3,
+            "1.6 makes it 1.6x, got {big} against {plain}"
+        );
+        assert!(
+            (big_off - plain_off * 1.6).length() < 1e-3,
+            "the centre offset scales with it, or the arrow drifts as it grows"
+        );
+    }
+
+    /// The map's own size still drives it: a half-size minimap halves the arrow at any scale.
+    #[test]
+    fn the_arrow_still_follows_the_maps_own_side() {
+        let (full, _) = player_arrow_geometry(blips::BLIP_BASIS_PX, 1.0);
+        let (half, _) = player_arrow_geometry(blips::BLIP_BASIS_PX * 0.5, 1.0);
+        assert!((half - full * 0.5).abs() < 1e-4);
+        // And the two factors compose rather than one winning.
+        let (both, _) = player_arrow_geometry(blips::BLIP_BASIS_PX * 0.5, 2.0);
+        assert!(
+            (both - full).abs() < 1e-3,
+            "half the map at twice the scale"
+        );
+    }
+
     use super::minimap_day_tint;
 
     fn approx(a: [f32; 3], b: [f32; 3]) {

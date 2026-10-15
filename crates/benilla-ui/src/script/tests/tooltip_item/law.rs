@@ -23,8 +23,8 @@ fn item_line_law_and_red_requirements() {
         local a = CreateFrame("Button", "Slot"); a:SetPoint("CENTER", 0, 0); a:SetWidth(10); a:SetHeight(10)
         local tt = CreateFrame("GameTooltip", "TT")
         tt:SetOwner(a, "ANCHOR_RIGHT")
-        SetItemByIdForTest(tt, 871)
-        assert(tt:IsShown(), "the id render shows")
+        tt:BenillaSetItemById(871)
+        assert(tt:IsShown(), "BenillaSetItemById shows")
     "#,
     )
     .unwrap();
@@ -90,7 +90,7 @@ fn red_lines_track_player_state() {
         local a = CreateFrame("Button", "Slot2"); a:SetPoint("CENTER", 0, 0); a:SetWidth(10); a:SetHeight(10)
         local tt = CreateFrame("GameTooltip", "TT")
         tt:SetOwner(a, "ANCHOR_RIGHT")
-        SetItemByIdForTest(tt, 871)
+        tt:BenillaSetItemById(871)
     "#,
     )
     .unwrap();
@@ -111,7 +111,7 @@ fn red_lines_track_player_state() {
     assert!(s.take_errors().is_empty());
 }
 
-/// The gated families (`0x52b650`): SIGNABLE green, UNIQUE before STARTS_QUEST, six
+/// The gated families (`0x52b650`): SIGNABLE green, UNIQUE before STARTS_QUEST, LOCKED red, six
 /// equal resistances as one ALL line (Holy never prints alone), a known taught spell's red
 /// "Already known", the gold description, and no openable line: the openable, readable and creator
 /// tail needs an item object (`0x52e1c7`, `0x52e2e0`), and a template has none.
@@ -146,7 +146,7 @@ fn verified_families_signable_locked_resists_known() {
         local a = CreateFrame("Button", "Slot5"); a:SetPoint("CENTER", 0, 0); a:SetWidth(10); a:SetHeight(10)
         local tt = CreateFrame("GameTooltip", "TT")
         tt:SetOwner(a, "ANCHOR_RIGHT")
-        SetItemByIdForTest(tt, 5518)
+        tt:BenillaSetItemById(5518)
     "#,
     )
     .unwrap();
@@ -159,7 +159,7 @@ fn verified_families_signable_locked_resists_known() {
             "[ITEM_SIGNABLE]",
             "[ITEM_UNIQUE]",
             "[ITEM_STARTS_QUEST]",
-            // No LOCKED: a template source has no item object and no block (`0x52bdb3`..`0x52bdd8`).
+            "[LOCKED]",
             "[RESIST_ALL +5]",
             "[ITEM_SPELL_KNOWN]",
             "\"Sign here.\"",
@@ -168,6 +168,7 @@ fn verified_families_signable_locked_resists_known() {
     );
     let color = |needle: &str| lines.iter().find(|(t, _)| t == needle).unwrap().1;
     let red = [1.0, 32.0 / 255.0, 32.0 / 255.0, 1.0];
+    assert_eq!(color("[LOCKED]"), red, "LOCKED is red");
     assert_eq!(
         color("[ITEM_SPELL_KNOWN]"),
         red,
@@ -195,7 +196,7 @@ fn verified_families_signable_locked_resists_known() {
     s.run(
         r#"
         TT:SetOwner(Slot5, "ANCHOR_RIGHT")
-        SetItemByIdForTest(TT, 5519)
+        TT:BenillaSetItemById(5519)
         assert(TT:NumLines() == 1, "a lone Holy resist prints no line, got " .. TT:NumLines())
     "#,
     )
@@ -211,7 +212,7 @@ fn verified_families_signable_locked_resists_known() {
             ..Default::default()
         },
     );
-    s.run(r#"TT:SetOwner(Slot5, "ANCHOR_RIGHT"); SetItemByIdForTest(TT, 5520)"#)
+    s.run(r#"TT:SetOwner(Slot5, "ANCHOR_RIGHT"); TT:BenillaSetItemById(5520)"#)
         .unwrap();
     let lines = lines_of(&mut s);
     let texts: Vec<&str> = lines.iter().map(|(t, _)| t.as_str()).collect();
@@ -257,7 +258,7 @@ fn proficiency_and_reputation_reds() {
         local a = CreateFrame("Button", "Slot9"); a:SetPoint("CENTER", 0, 0); a:SetWidth(10); a:SetHeight(10)
         local tt = CreateFrame("GameTooltip", "TT")
         tt:SetOwner(a, "ANCHOR_RIGHT")
-        SetItemByIdForTest(tt, 871)
+        tt:BenillaSetItemById(871)
     "#,
     )
     .unwrap();
@@ -291,7 +292,7 @@ fn proficiency_and_reputation_reds() {
     req2.proficiency.insert(2, 1 << 0);
     req2.rep_ranks.insert(72, 4);
     s.set_player_req_state(req2.clone());
-    s.run(r#"TT:SetOwner(Slot9, "ANCHOR_RIGHT"); SetItemByIdForTest(TT, 871)"#)
+    s.run(r#"TT:SetOwner(Slot9, "ANCHOR_RIGHT"); TT:BenillaSetItemById(871)"#)
         .unwrap();
     let lines = lines_of(&mut s);
     assert_eq!(
@@ -309,7 +310,7 @@ fn proficiency_and_reputation_reds() {
     let mut alt = item;
     alt.proficiency_alt = Some(0);
     s.set_item_template(871, alt);
-    s.run(r#"TT:SetOwner(Slot9, "ANCHOR_RIGHT"); SetItemByIdForTest(TT, 871)"#)
+    s.run(r#"TT:SetOwner(Slot9, "ANCHOR_RIGHT"); TT:BenillaSetItemById(871)"#)
         .unwrap();
     let lines = lines_of(&mut s);
     assert_eq!(
@@ -337,7 +338,7 @@ fn proficiency_and_reputation_reds() {
     let mut req3 = req2.clone();
     req3.proficiency.insert(2, 1 << 15);
     s.set_player_req_state(req3.clone());
-    s.run(r#"TT:SetOwner(Slot9, "ANCHOR_RIGHT"); SetItemByIdForTest(TT, 872)"#)
+    s.run(r#"TT:SetOwner(Slot9, "ANCHOR_RIGHT"); TT:BenillaSetItemById(872)"#)
         .unwrap();
     let lines = lines_of(&mut s);
     // Type 22 takes `INVTYPE_WEAPONOFFHAND`, not `INVTYPE_SHIELD`, though both read "Off Hand".
@@ -353,7 +354,7 @@ fn proficiency_and_reputation_reds() {
     );
     req3.can_dual_wield = true;
     s.set_player_req_state(req3);
-    s.run(r#"TT:SetOwner(Slot9, "ANCHOR_RIGHT"); SetItemByIdForTest(TT, 872)"#)
+    s.run(r#"TT:SetOwner(Slot9, "ANCHOR_RIGHT"); TT:BenillaSetItemById(872)"#)
         .unwrap();
     let lines = lines_of(&mut s);
     assert_eq!(
@@ -372,7 +373,7 @@ fn proficiency_and_reputation_reds() {
             ..Default::default()
         },
     );
-    s.run(r#"TT:SetOwner(Slot9, "ANCHOR_RIGHT"); SetItemByIdForTest(TT, 118)"#)
+    s.run(r#"TT:SetOwner(Slot9, "ANCHOR_RIGHT"); TT:BenillaSetItemById(118)"#)
         .unwrap();
     let lines = lines_of(&mut s);
     assert_eq!(
@@ -394,7 +395,7 @@ fn proficiency_and_reputation_reds() {
     );
     s.run(
         r#"
-        TT:SetOwner(Slot9, "ANCHOR_RIGHT"); SetItemByIdForTest(TT, 889)
+        TT:SetOwner(Slot9, "ANCHOR_RIGHT"); TT:BenillaSetItemById(889)
         assert(TTTextLeft2:GetText() == "[INVTYPE_FINGER]")
         assert(TTTextRight2:GetText() == nil or TTTextRight2:GetText() == "",
                "a ring never prints its Miscellaneous type")
@@ -424,11 +425,11 @@ fn required_level_one_is_hidden() {
         r#"
         local a = CreateFrame("Button", "SlotR"); a:SetPoint("CENTER", 0, 0); a:SetWidth(10); a:SetHeight(10)
         local tt = CreateFrame("GameTooltip", "TT")
-        tt:SetOwner(a, "ANCHOR_RIGHT"); SetItemByIdForTest(tt, 11)
+        tt:SetOwner(a, "ANCHOR_RIGHT"); tt:BenillaSetItemById(11)
         assert(tt:NumLines() == 1, "req 0: name only, got " .. tt:NumLines())
-        tt:SetOwner(a, "ANCHOR_RIGHT"); SetItemByIdForTest(tt, 12)
+        tt:SetOwner(a, "ANCHOR_RIGHT"); tt:BenillaSetItemById(12)
         assert(tt:NumLines() == 1, "req 1 hides like req 0, got " .. tt:NumLines())
-        tt:SetOwner(a, "ANCHOR_RIGHT"); SetItemByIdForTest(tt, 13)
+        tt:SetOwner(a, "ANCHOR_RIGHT"); tt:BenillaSetItemById(13)
         assert(tt:NumLines() == 2, "req 2 prints, got " .. tt:NumLines())
         assert(TTTextLeft2:GetText() == "[MIN_LEVEL 2]")
     "#,
@@ -771,7 +772,7 @@ fn a_runtime_bound_instance_overrides_the_bind_line_to_soulbound() {
     s.run(r#"TT:SetBagItem(0, 2)"#).unwrap();
     assert_eq!(bind_line(&mut s).0, "[ITEM_BIND_ON_EQUIP]");
 
-    s.run(r#"SetItemByIdForTest(TT, 871)"#).unwrap();
+    s.run(r#"TT:BenillaSetItemById(871)"#).unwrap();
     assert_eq!(bind_line(&mut s).0, "[ITEM_BIND_ON_EQUIP]");
 
     // A bound quest item stays `ITEM_BIND_QUEST`, the text 4 and 5 print anyway.
@@ -792,7 +793,7 @@ fn damage_matrix_arms_and_the_first_flag() {
         s.run(&format!(
             r#"local a = CreateFrame("Button", "S{id}"); a:SetPoint("CENTER", 0, 0); a:SetWidth(10); a:SetHeight(10)
                if not TT then CreateFrame("GameTooltip", "TT") end
-               TT:SetOwner(S{id}, "ANCHOR_RIGHT"); SetItemByIdForTest(TT, {id})"#
+               TT:SetOwner(S{id}, "ANCHOR_RIGHT"); TT:BenillaSetItemById({id})"#
         ))
         .unwrap();
         lines_of(s).into_iter().map(|(t, _)| t).collect()
@@ -929,7 +930,7 @@ fn container_slots_line_names_its_subclass() {
         s.run(&format!(
             r#"local a = CreateFrame("Button", "B{id}"); a:SetPoint("CENTER", 0, 0); a:SetWidth(10); a:SetHeight(10)
                if not TT then CreateFrame("GameTooltip", "TT") end
-               TT:SetOwner(B{id}, "ANCHOR_RIGHT"); SetItemByIdForTest(TT, {id})"#
+               TT:SetOwner(B{id}, "ANCHOR_RIGHT"); TT:BenillaSetItemById({id})"#
         ))
         .unwrap();
         lines_of(s).into_iter().map(|(t, _)| t).collect()

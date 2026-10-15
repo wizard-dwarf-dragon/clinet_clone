@@ -26,8 +26,18 @@ pub fn auth_session(
 
 /// `CMSG_CHAR_CREATE` body: the name cstring then nine bytes (`Packets/Character.cpp:4-19`); the
 /// last, `outfit_id`, is 0 because the server ignores it (`CharacterHandler.cpp:310`).
+///
+/// [`CharCreateReq::challenge_mask`] appends one more little-endian `u32`, which is OctoWoW's
+/// create-time challenge modes. The format is the realm's own patched client's, read out of it:
+/// `WoW.exe`'s builder at `0x5aac7f` writes opcode `0x36`, the name, then nine
+/// `CDataStore::PutInt8`s ending with `outfitId` at `[esi+0x38]`; the last of those (`0x5aad29`)
+/// is detoured to `0xd06390`, which re-issues it and then calls `CDataStore::PutInt32`
+/// (`0x418190`, the same routine that wrote the opcode) with the global at `0xd062c0` — the value
+/// the realm's `SetSelectedChallengeModes` Lua binding stores. Its own `ChallengeList.lua`
+/// (`patch-5.mpq`) says the server "treats a missing trailing uint32 as challengeMask=0", which is
+/// why `None` is safe on any other realm.
 pub fn char_create(req: &CharCreateReq) -> Vec<u8> {
-    let mut body = Vec::with_capacity(req.name.len() + 10);
+    let mut body = Vec::with_capacity(req.name.len() + 14);
     body.extend_from_slice(req.name.as_bytes());
     body.push(0);
     body.extend_from_slice(&[
@@ -41,6 +51,9 @@ pub fn char_create(req: &CharCreateReq) -> Vec<u8> {
         req.facial_hair,
         0,
     ]);
+    if let Some(mask) = req.challenge_mask {
+        body.extend_from_slice(&mask.to_le_bytes());
+    }
     body
 }
 

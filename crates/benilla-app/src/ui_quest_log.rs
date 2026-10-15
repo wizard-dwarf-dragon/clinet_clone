@@ -205,6 +205,8 @@ fn creature_line(
         finished: cur >= req,
         cur,
         req,
+        // The marker bit is the `kind` above; the entry is what is left of the word.
+        id: obj.creature_or_go & !GO_OBJECTIVE_BIT,
     })
 }
 
@@ -235,6 +237,7 @@ fn item_line(
         finished: cur >= req,
         cur,
         req,
+        id: obj.item_id,
     })
 }
 
@@ -1583,6 +1586,7 @@ mod tests {
         QuestLogEntryView {
             quest_id,
             objectives: vec![QuestLogObjectiveView {
+                id: 0,
                 text: objective_text.into(),
                 kind: "monster".into(),
                 finished: cur >= req,

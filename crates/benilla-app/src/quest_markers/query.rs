@@ -155,6 +155,13 @@ pub(super) fn query_statuses(
                 // `0x1aa` has one sender, `0x607380` (`0x6073e8`), so never on a light sweep.
                 let flags = obj.0.unit_npc_flags();
                 if (per_unit || swept) && flags & NPC_FLAG_QUESTGIVER != 0 {
+                    // Paired with `ui_quest::net`'s answer log: together they say whether a marker
+                    // that never appeared was never asked for, or asked for and never answered.
+                    debug!(
+                        "quest_markers: asking status for {:#x} (per_unit {per_unit}, swept \
+                         {swept}, flags {flags:#x})",
+                        guid.0
+                    );
                     let _ = commands
                         .0
                         .send(ClientCommand::QuestgiverStatusQuery { npc: guid.0 });

@@ -12,19 +12,15 @@ use super::test_ui::load_ui as load_xml;
 fn harness(extra: &[&str]) -> UiScript {
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
-    for f in crate::ui_script::test_ui::production_order(&[
-        &[
-            "Interface\\FrameXML\\Fonts.xml",
-            r"Interface\FrameXML\UIParent.xml",
-            r"Interface\FrameXML\MoneyFrame.lua",
-            r"Interface\FrameXML\MoneyFrame.xml",
-            "Interface\\FrameXML\\GameTooltip.xml",
-            // `FACTION_BAR_COLORS`, which `GameTooltip_UnitColor` indexes on every unit hover
-            // (`ReputationFrame.lua:3`).
-            r"Interface\FrameXML\ReputationFrame.lua",
-        ],
-        extra,
-    ]) {
+    load_xml(&s, "Interface\\FrameXML\\Fonts.xml");
+    load_xml(&s, r"Interface\FrameXML\UIParent.xml");
+    load_xml(&s, r"Interface\FrameXML\MoneyFrame.lua");
+    load_xml(&s, r"Interface\FrameXML\MoneyFrame.xml");
+    load_xml(&s, "Interface\\FrameXML\\GameTooltip.xml");
+    // `FACTION_BAR_COLORS`, which `GameTooltip_UnitColor` indexes on every unit hover
+    // (`ReputationFrame.lua:3`).
+    load_xml(&s, r"Interface\FrameXML\ReputationFrame.lua");
+    for f in extra {
         load_xml(&s, f);
     }
     // The stock tooltip sizes from its lines, so its rect needs a text measurer. Detailed tips
@@ -37,7 +33,6 @@ fn harness(extra: &[&str]) -> UiScript {
 fn wolf() -> UnitState {
     UnitState {
         exists: true,
-        guid: 0xF130_0000_4500_0001,
         name: Some("Timber Wolf".into()),
         health: 30,
         max_health: 50,
@@ -96,14 +91,14 @@ fn unit_frame_hover_takes_the_default_corner_and_drops_on_leave() {
         // The unit frames read GlobalStrings at load, and `UnitFrame_OnEnter` passes
         // `PARTY_OPTIONS_LABEL` to `SetText`, which raises on nil.
         "Interface\\FrameXML\\GlobalStrings.lua",
-        "Interface\\FrameXML\\BasicControls.xml", // `TEXT`, which UnitPopup.lua reads at file scope
-        "Interface\\FrameXML\\UIDropDownMenu.xml",
         "Interface\\FrameXML\\TextStatusBar.lua",
         "Interface\\FrameXML\\TextStatusBar.xml",
-        "Interface\\FrameXML\\BuffFrame.xml",
-        "Interface\\FrameXML\\CombatFeedback.xml",
+        "Interface\\FrameXML\\UIDropDownMenu.xml",
+        "Interface\\FrameXML\\BasicControls.xml", // `TEXT`, which UnitPopup.lua reads at file scope
         "Interface\\FrameXML\\UnitPopup.xml",
+        "Interface\\FrameXML\\BuffFrame.xml",
         "Interface\\FrameXML\\UnitFrame.xml",
+        "Interface\\FrameXML\\CombatFeedback.xml",
         "Interface\\FrameXML\\PlayerFrame.xml",
         "Interface\\FrameXML\\PartyFrame.xml",
         "Interface\\FrameXML\\TargetFrame.xml",
@@ -193,14 +188,14 @@ fn your_own_portrait_explains_the_menu_instead_of_showing_your_health() {
         // The unit frames read GlobalStrings at load, and `UnitFrame_OnEnter` passes
         // `PARTY_OPTIONS_LABEL` to `SetText`, which raises on nil.
         "Interface\\FrameXML\\GlobalStrings.lua",
-        "Interface\\FrameXML\\BasicControls.xml", // `TEXT`, which UnitPopup.lua reads at file scope
-        "Interface\\FrameXML\\UIDropDownMenu.xml",
         "Interface\\FrameXML\\TextStatusBar.lua",
         "Interface\\FrameXML\\TextStatusBar.xml",
-        "Interface\\FrameXML\\BuffFrame.xml",
-        "Interface\\FrameXML\\CombatFeedback.xml",
+        "Interface\\FrameXML\\UIDropDownMenu.xml",
+        "Interface\\FrameXML\\BasicControls.xml", // `TEXT`, which UnitPopup.lua reads at file scope
         "Interface\\FrameXML\\UnitPopup.xml",
+        "Interface\\FrameXML\\BuffFrame.xml",
         "Interface\\FrameXML\\UnitFrame.xml",
+        "Interface\\FrameXML\\CombatFeedback.xml",
         "Interface\\FrameXML\\PlayerFrame.xml",
         "Interface\\FrameXML\\PartyFrame.xml",
         "Interface\\FrameXML\\TargetFrame.xml",
@@ -233,8 +228,6 @@ fn your_own_portrait_explains_the_menu_instead_of_showing_your_health() {
     s.set_unit(
         "target",
         Some(UnitState {
-            // Another unit than `player`, so `UnitIsUnit("target", "player")` is false.
-            guid: 0x0000_0000_0000_0C0C,
             is_player: true,
             player_controlled: true,
             name: Some("Someone".into()),
@@ -259,14 +252,14 @@ fn your_own_portrait_explains_the_menu_instead_of_showing_your_health() {
 fn action_button_hover_takes_the_default_corner() {
     benilla_formats::wow_data_or_skip!();
     let s = harness(&[
-        "Interface\\FrameXML\\GlobalStrings.lua",
-        "Interface\\FrameXML\\Fonts.xml",
-        r"Interface\FrameXML\UIParent.xml",
-        "Interface\\FrameXML\\TextStatusBar.lua",
-        "Interface\\FrameXML\\TextStatusBar.xml",
-        "Interface\\FrameXML\\MainMenuBar.xml",
         "Interface\\FrameXML\\Cooldown.xml",
         "Interface\\FrameXML\\ActionButtonTemplate.xml",
+        "Interface\\FrameXML\\TextStatusBar.lua",
+        "Interface\\FrameXML\\TextStatusBar.xml",
+        "Interface\\FrameXML\\Fonts.xml",
+        r"Interface\FrameXML\UIParent.xml",
+        "Interface\\FrameXML\\GlobalStrings.lua",
+        "Interface\\FrameXML\\MainMenuBar.xml",
         "Interface\\FrameXML\\ActionBarFrame.xml",
         "Interface\\FrameXML\\BonusActionBarFrame.xml",
     ]);
@@ -295,26 +288,27 @@ fn action_button_hover_takes_the_default_corner() {
 fn ubertooltips_off_seats_action_bar_plates_beside_the_button() {
     benilla_formats::wow_data_or_skip!();
     let mut s = harness(&[
-        "Interface\\FrameXML\\GlobalStrings.lua",
-        "Interface\\FrameXML\\Fonts.xml",
-        "Interface\\FrameXML\\BasicControls.xml",
-        "Interface\\FrameXML\\LocaleProperties.lua",
-        r"Interface\FrameXML\UIParent.xml",
-        "Interface\\FrameXML\\UIDropDownMenu.xml",
-        r"Interface\FrameXML\UIPanelTemplates.lua",
-        r"Interface\FrameXML\UIPanelTemplates.xml",
-        "Interface\\FrameXML\\StaticPopup.xml",
-        "Interface\\FrameXML\\TextStatusBar.lua",
-        "Interface\\FrameXML\\TextStatusBar.xml",
-        "Interface\\FrameXML\\MainMenuBar.xml",
         "Interface\\FrameXML\\Cooldown.xml",
         "Interface\\FrameXML\\ActionButtonTemplate.xml",
+        "Interface\\FrameXML\\TextStatusBar.lua",
+        "Interface\\FrameXML\\TextStatusBar.xml",
+        "Interface\\FrameXML\\Fonts.xml",
+        r"Interface\FrameXML\UIParent.xml",
+        "Interface\\FrameXML\\GlobalStrings.lua",
+        "Interface\\FrameXML\\MainMenuBar.xml",
         "Interface\\FrameXML\\ActionBarFrame.xml",
-        "Interface\\FrameXML\\MultiActionBars.xml",
         "Interface\\FrameXML\\BonusActionBarFrame.xml",
+        "Interface\\FrameXML\\ActionBarFrame.xml",
+        "Interface\\FrameXML\\UIDropDownMenu.xml",
         "ScrollTemplates.xml",
+        r"Interface\FrameXML\UIPanelTemplates.lua",
+        r"Interface\FrameXML\UIPanelTemplates.xml",
+        "Interface\\FrameXML\\BasicControls.xml",
+        "Interface\\FrameXML\\LocaleProperties.lua",
+        "Interface\\FrameXML\\StaticPopup.xml",
         "KeyBindingsPage.xml",
         "OptionsFrame.xml",
+        "Interface\\FrameXML\\MultiActionBars.xml",
     ]);
     s.register_cvars(crate::cvars::registered_pairs());
     s.set_cvar_engine("UberTooltips", "0");
@@ -371,14 +365,16 @@ fn ubertooltips_off_seats_action_bar_plates_beside_the_button() {
 fn ubertooltips_off_seats_stance_plates_beside_the_button() {
     benilla_formats::wow_data_or_skip!();
     let mut s = harness(&[
-        "Interface\\FrameXML\\GlobalStrings.lua",
-        "Interface\\FrameXML\\Fonts.xml",
-        r"Interface\FrameXML\UIParent.xml",
-        "Interface\\FrameXML\\TextStatusBar.lua",
-        "Interface\\FrameXML\\TextStatusBar.xml",
-        "Interface\\FrameXML\\MainMenuBar.xml",
         "Interface\\FrameXML\\Cooldown.xml",
         "Interface\\FrameXML\\ActionButtonTemplate.xml",
+        "Interface\\FrameXML\\TextStatusBar.lua",
+        "Interface\\FrameXML\\TextStatusBar.xml",
+        "Interface\\FrameXML\\Fonts.xml",
+        r"Interface\FrameXML\UIParent.xml",
+        "Interface\\FrameXML\\GlobalStrings.lua",
+        "Interface\\FrameXML\\MainMenuBar.xml",
+        "Interface\\FrameXML\\ActionBarFrame.xml",
+        "Interface\\FrameXML\\BonusActionBarFrame.xml",
         "Interface\\FrameXML\\ActionBarFrame.xml",
         "Interface\\FrameXML\\BonusActionBarFrame.xml",
     ]);
@@ -422,31 +418,37 @@ fn ubertooltips_off_seats_stance_plates_beside_the_button() {
 fn buff_hover_hangs_below_left_of_the_button() {
     benilla_formats::wow_data_or_skip!();
     let mut s = harness(&[
-        "Interface\\FrameXML\\GlobalStrings.lua",
-        "Interface\\FrameXML\\Fonts.xml",
-        r"Interface\FrameXML\UIParent.xml",
-        "Interface\\FrameXML\\TextStatusBar.lua",
-        "Interface\\FrameXML\\TextStatusBar.xml",
-        "Interface\\FrameXML\\MainMenuBar.xml",
         "Interface\\FrameXML\\Cooldown.xml",
         "Interface\\FrameXML\\ActionButtonTemplate.xml",
+        "Interface\\FrameXML\\TextStatusBar.lua",
+        "Interface\\FrameXML\\TextStatusBar.xml",
+        "Interface\\FrameXML\\Fonts.xml",
+        r"Interface\FrameXML\UIParent.xml",
+        "Interface\\FrameXML\\GlobalStrings.lua",
+        "Interface\\FrameXML\\MainMenuBar.xml",
         "Interface\\FrameXML\\ActionBarFrame.xml",
-        "Interface\\FrameXML\\BuffFrame.xml",
         "Interface\\FrameXML\\BonusActionBarFrame.xml",
+        "Interface\\FrameXML\\TextStatusBar.lua",
+        "Interface\\FrameXML\\TextStatusBar.xml",
+        "Interface\\FrameXML\\BuffFrame.xml",
     ]);
-    s.set_player_auras(vec![AuraState {
-        spell_id: 1459,
-        name: Some("Arcane Intellect".into()),
-        icon: Some("Interface\\Icons\\Spell_Holy_MagicalSentry".into()),
-        count: 1,
-        debuff_type: None,
-        duration: 1800.0,
-        expiration_time: 1800.0,
-        helpful: true,
-        cancelable: true,
-        until_cancelled: false,
-        channeled: false,
-    }]);
+    s.set_auras(
+        "player",
+        Some(vec![AuraState {
+            spell_id: 1459,
+            name: Some("Arcane Intellect".into()),
+            icon: Some("Interface\\Icons\\Spell_Holy_MagicalSentry".into()),
+            count: 1,
+            debuff_type: None,
+            duration: 1800.0,
+            expiration_time: 1800.0,
+            helpful: true,
+            cancelable: true,
+            until_cancelled: false,
+            slot: 0,
+            channeled: false,
+        }]),
+    );
     // The event the stock buff buttons register (`BuffFrame.lua:113`).
     s.fire_event("PLAYER_AURAS_CHANGED", vec![]);
     s.resolve();
@@ -468,6 +470,80 @@ fn buff_hover_hangs_below_left_of_the_button() {
     );
 }
 
+/// **pfQuest's own `pfMapTooltip` `OnShow` body, transcribed** (`map.lua:253-305`), which is the
+/// only specification `GameTooltip:GetGameObject`'s shape has: the handler is hung on a frame
+/// *parented to* `GameTooltip`, so it runs on every plate that becomes visible, and it keys a
+/// static object-node index by the second return.
+///
+/// This fails three ways against three wrong designs, not just against absence: a missing method
+/// raises at the call, a one-value (name-only) return leaves `oid` nil so the index is never
+/// reached, and a per-spawn guid in the id's place matches no node. Only the template entry works,
+/// which is what the addon's own comment at `:294` asks for.
+#[test]
+fn pfquests_own_tooltip_hook_reads_the_object_entry_off_the_plate_the_world_hover_built() {
+    benilla_formats::wow_data_or_skip!();
+    let mut s = harness(&[]);
+    // `map.lua:228` + `:253-305`, with the node index seeded for one object entry.
+    s.run(
+        r#"
+        pfMap = { tooltips_object = { [31800] = { ["Ironforge Main Gate"] = { [1] = "node" } } },
+                  seen = {} }
+        pfMap.tooltip = CreateFrame("Frame", "pfMapTooltip", GameTooltip)
+        pfMap.tooltip:SetScript("OnShow", function()
+          -- the unit arm first, exactly as the addon orders it: an object plate must not be
+          -- mistaken for a unit one.
+          local uname = GameTooltip:GetUnitGUID()
+          if uname then pfMap.seen.unit = uname return end
+
+          local _, oid = GameTooltip:GetGameObject()
+          if oid and pfMap.tooltips_object[oid] then
+            for title, obj in pairs(pfMap.tooltips_object[oid]) do
+              if obj[1] then pfMap.seen.object = title end
+            end
+          end
+        end)
+    "#,
+    )
+    .unwrap();
+
+    assert!(s.world_tooltip_gameobject("Ironforge Main Gate", Some(31800), &[], None));
+    assert!(
+        s.errors().is_empty(),
+        "the hook must not raise: {:?}",
+        s.errors()
+    );
+    assert_eq!(
+        s.eval::<Option<String>>("return pfMap.seen.object")
+            .unwrap(),
+        Some("Ironforge Main Gate".into()),
+        "the entry reached the node index"
+    );
+    assert_eq!(
+        s.eval::<Option<String>>("return pfMap.seen.unit").unwrap(),
+        None,
+        "and the plate is not a unit plate"
+    );
+    assert!(
+        s.eval::<bool>("return GameTooltip:HasGameObject()")
+            .unwrap(),
+        "HasGameObject agrees with the getter"
+    );
+
+    // The corpse plate borrows the same builder and names no object: the subject must stay empty
+    // rather than inherit the door's.
+    s.run("pfMap.seen = {}").unwrap();
+    assert!(s.world_tooltip_gameobject("Corpse of Benilla", None, &[], None));
+    assert_eq!(
+        s.eval::<Option<String>>("return pfMap.seen.object")
+            .unwrap(),
+        None,
+        "a corpse is not a GameObject"
+    );
+    assert!(!s
+        .eval::<bool>("return GameTooltip:HasGameObject()")
+        .unwrap());
+}
+
 /// The cursor-seated GameObject plate is owned: the reference's publisher sets the owner through
 /// the SetOwner core (`0x492a01` calls `0x52ffe0(owner, 6, 0, 0)`, whose `0x53000c` writes
 /// `+0x314`). The cursor arm fires no `OnTooltipSetDefaultAnchor`, so no Lua sets it.
@@ -475,7 +551,7 @@ fn buff_hover_hangs_below_left_of_the_button() {
 fn a_cursor_seated_gameobject_plate_is_owned() {
     benilla_formats::wow_data_or_skip!();
     let mut s = harness(&[]);
-    assert!(s.world_tooltip_gameobject("Brill", &[], true));
+    assert!(s.world_tooltip_gameobject("Brill", Some(2900), &[], Some((512.0, 384.0))));
     let owned: bool = s.eval("return GameTooltip:IsOwned(UIParent)").unwrap();
     assert!(
         owned,
@@ -494,7 +570,7 @@ fn a_cursor_seated_gameobject_plate_survives_an_addons_on_show_hook() {
     // Questie's hook, in one line: the plate's own show event calls Show() again.
     s.run(r#"GameTooltip:SetScript("OnShow", function() GameTooltip:Show() end)"#)
         .unwrap();
-    assert!(s.world_tooltip_gameobject("Brill", &[], true));
+    assert!(s.world_tooltip_gameobject("Brill", Some(2900), &[], Some((512.0, 384.0))));
     let shown: bool = s
         .eval("return GameTooltip:IsShown() and true or false")
         .unwrap();
@@ -513,7 +589,7 @@ fn a_cursor_seated_gameobject_plate_survives_an_addons_on_show_hook() {
 fn a_corner_seated_gameobject_plate_is_owned_and_shown() {
     benilla_formats::wow_data_or_skip!();
     let mut s = harness(&[]);
-    assert!(s.world_tooltip_gameobject("Ironforge Main Gate", &[], false));
+    assert!(s.world_tooltip_gameobject("Ironforge Main Gate", Some(31800), &[], None));
     let owned: bool = s.eval("return GameTooltip:IsOwned(UIParent)").unwrap();
     assert!(owned, "the corner plate is owned; errors: {:?}", s.errors());
     let shown: bool = s
@@ -529,7 +605,7 @@ fn a_corner_seated_gameobject_plate_survives_an_addons_on_show_hook() {
     let mut s = harness(&[]);
     s.run(r#"GameTooltip:SetScript("OnShow", function() GameTooltip:Show() end)"#)
         .unwrap();
-    assert!(s.world_tooltip_gameobject("Ironforge Main Gate", &[], false));
+    assert!(s.world_tooltip_gameobject("Ironforge Main Gate", Some(31800), &[], None));
     let shown: bool = s
         .eval("return GameTooltip:IsShown() and true or false")
         .unwrap();

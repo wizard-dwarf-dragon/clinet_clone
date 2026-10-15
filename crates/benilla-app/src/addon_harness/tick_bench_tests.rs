@@ -1,0 +1,863 @@
+//! What a frame of the **player's own** interface costs: the whole shipped FrameXML plus every
+//! addon in `benilla-config/AddOns`, in one VM, with their real saved variables, ticked at a
+//! crowded outdoor pull (a full party, 40 nameplates and each plate's target).
+//!
+//! This is the instrument the in-game profilers cannot be. pfUI's own `pfDebug` times with
+//! `GetTime()`, which advances once a frame, so its time column reads 0 for every handler no
+//! matter what it cost; all it can honestly report is `gcinfo()` deltas, i.e. Lua bytes. The
+//! per-handler split here is wall time off `Instant`, through
+//! [`UiScript::profile_handlers`](benilla_ui::script::UiScript::profile_handlers).
+//!
+//! ```text
+//! WOW_DATA=~/Games/New-Octo/Data cargo test --release -p benilla-app --lib \
+//!     -- --ignored --nocapture tick_bench
+//! ```
+
+use std::path::Path;
+use std::time::Instant;
+
+use benilla_ui::script::{PlateFeed, PlateGeometry, PlateState, UiScript, UnitState};
+use benilla_ui::toc::Toc;
+
+use super::{
+    corpus, load_addon_files, load_dependencies, manifest_path, LoadedDep, ADDON_INSTRUCTION_BUDGET,
+};
+
+/// Plates a crowded pull shows; the nameplate CVar cap and `pfValidUnits`' own range.
+const PLATES: u32 = 40;
+
+/// Frames per timed window.
+const FRAMES: u32 = 240;
+
+fn ms(t: Instant) -> f64 {
+    t.elapsed().as_secs_f64() * 1000.0
+}
+
+/// A unit that exists and carries a GUID, as every snapshot the app feeds does.
+fn live(guid: u64, name: &str) -> UnitState {
+    UnitState {
+        exists: true,
+        has_object: true,
+        name: Some(name.to_string()),
+        health: 2400,
+        max_health: 3000,
+        level: 60,
+        power: 100,
+        max_power: 100,
+        guid,
+        ..Default::default()
+    }
+}
+
+const GEOMETRY: PlateGeometry = PlateGeometry {
+    width: 110.0,
+    height: 36.0,
+    bar_off_x: 4.0,
+    bar_off_y: 4.0,
+    bar_width: 102.0,
+    bar_height: 10.0,
+    level_off_x: 4.0,
+    level_off_y: 4.0,
+    skull_size: 14.0,
+    raid_size: 20.0,
+    name_height: 10.0,
+    level_height: 9.0,
+    shadow_offset: 1.0,
+};
+
+/// `PLATES` plates with their units and each one's target, the feed `vplates.rs` builds per frame.
+fn plate_feeds() -> Vec<PlateFeed> {
+    (1..=PLATES)
+        .map(|i| PlateFeed {
+            state: PlateState {
+                key: 0x3000 + u64::from(i),
+                top_centre: (300.0 + f32::from(i as u16) * 7.0, 500.0),
+                health: 2400.0,
+                max_health: 3000.0,
+                bar_colour: [1.0, 0.0, 0.0],
+                name: format!("Defias Thug {i}"),
+                level: Some(58),
+                skull: false,
+                level_colour: [1.0, 1.0, 1.0],
+                raid_icon: None,
+                alpha: 1.0,
+                lit: false,
+                hovered: false,
+            },
+            unit: live(0x3000 + u64::from(i), "Defias Thug"),
+            unit_target: Some(live(0x1000, "Probefour")),
+        })
+        .collect()
+}
+
+/// Which of the app's unit tokens this frame's feed fills. `Grouped` is the crowded pull every
+/// token answers for; `Solo` is one player alone with nothing targeted, which is most of a real
+/// session and the shape a grouped feed cannot measure: a handler that asks about a token nobody
+/// filled takes its absent branch, and a binding that raises on an absent token pays the whole
+/// `_G` walk the `[raise]` block below measures.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Company {
+    Grouped,
+    Solo,
+}
+
+/// The stock tokens the app's own feed pushes every frame. `Solo` pushes `None` for every token
+/// but `"player"`, which is what [`UiScript::set_unit`] does for a unit the app has no snapshot
+/// of (`ui_unit.rs:1329`), rather than leaving last frame's behind.
+fn feed_units(s: &mut UiScript, company: Company) {
+    let filled = |u: UnitState| (company == Company::Grouped).then_some(u);
+    s.set_unit("player", Some(live(0x1000, "Probefour")));
+    s.set_unit("target", filled(live(0x3001, "Defias Thug")));
+    s.set_unit("targettarget", filled(live(0x1000, "Probefour")));
+    s.set_unit("pet", filled(live(0x1001, "Snarl")));
+    s.set_unit("pettarget", filled(live(0x3001, "Defias Thug")));
+    s.set_unit("mouseover", filled(live(0x3002, "Defias Thug")));
+    for i in 1..=4u32 {
+        s.set_unit(
+            &format!("party{i}"),
+            filled(live(0x2000 + u64::from(i), "Mate")),
+        );
+        s.set_unit(
+            &format!("party{i}target"),
+            filled(live(0x3000 + u64::from(i), "Defias Thug")),
+        );
+    }
+}
+
+/// The player's whole interface in one VM: the shipped FrameXML, then every addon under
+/// `benilla-config/AddOns` in load order with its own `ADDON_LOADED` and its real saved
+/// variables, then the session-start events — the live walk's shape (`ui_script::addons`'
+/// `load_third_party`), minus the ECS.
+fn load_the_players_ui(root: &Path) -> UiScript {
+    let (names, installed, registry) = corpus(root);
+    let mut script = UiScript::new().expect("VM");
+    // Armed *before* the addons run, not just before the timed window: a `C_Timer` row's site
+    // label is captured where it is armed, and every persistent ticker in this interface is armed
+    // during load. A split armed after that names every row `?`. The live client arms the same way
+    // — from the environment, inside `UiScript::new` — so this is the shape it measures under.
+    script.profile_tick(true, 0.0);
+    script.set_screen_size(1600.0, 900.0);
+    // The real saved variables, account and character scope: pfUI's module enables, bar layout and
+    // unit-frame roster all live there, so a default-config VM measures an interface nobody runs.
+    script.register_addons(
+        registry,
+        Some(root.to_path_buf()),
+        crate::local_state::addon_saved_account_dir(),
+        crate::local_state::addon_saved_character_dir("C_Thun", "Gromgosh"),
+    );
+    super::seat_a_session(&mut script);
+    let _ = crate::ui_script::load_default_ui(&script);
+    feed_units(&mut script, Company::Grouped);
+
+    // Where the Lua heap goes, stage by stage: a 5.1 collector's full cycle marks the whole live
+    // set, so the heap's *size* is what a collection costs, whoever made the garbage that
+    // triggered it. Reported sorted at the end of the walk.
+    let heap = |s: &UiScript| {
+        let lua = s.lua();
+        lua.gc_collect().expect("settle");
+        lua.gc_collect().expect("settle");
+        lua.used_memory()
+    };
+    let after_framexml = heap(&script);
+    println!(
+        "[heap] shipped FrameXML + session: {:.1} MB",
+        after_framexml as f64 / (1024.0 * 1024.0)
+    );
+    let mut per_addon: Vec<(String, f64)> = Vec::new();
+    let mut last = after_framexml;
+
+    let mut seen = std::collections::BTreeSet::new();
+    for name in &names {
+        let Some(toc) = manifest_path(root, name)
+            .and_then(|p| std::fs::read(p).ok())
+            .map(|b| Toc::parse(&benilla_ui::source::decode(&b)))
+        else {
+            continue;
+        };
+        if !seen.insert(name.to_ascii_lowercase()) {
+            continue;
+        }
+        script.set_instruction_budget(ADDON_INSTRUCTION_BUDGET);
+        let mut pulled: Vec<LoadedDep> = Vec::new();
+        load_dependencies(&mut script, root, &toc, &installed, &mut seen, &mut pulled);
+        let _ = load_addon_files(&script, root, name, &toc);
+        script.load_addon_saved_variables(name);
+        script.mark_addon_loaded(name);
+        script.fire_event(
+            "ADDON_LOADED",
+            vec![benilla_ui::script::ScriptValue::Str(name.clone())],
+        );
+        let now = heap(&script);
+        per_addon.push((name.clone(), (now as f64 - last as f64) / (1024.0 * 1024.0)));
+        last = now;
+    }
+    script.set_instruction_budget(ADDON_INSTRUCTION_BUDGET);
+    for event in ["VARIABLES_LOADED", "PLAYER_LOGIN", "PLAYER_ENTERING_WORLD"] {
+        script.fire_event(event, Vec::new());
+    }
+    per_addon.push((
+        "(session start)".into(),
+        (heap(&script) as f64 - last as f64) / (1024.0 * 1024.0),
+    ));
+    per_addon.sort_by(|a, b| b.1.total_cmp(&a.1));
+    for (name, mb) in per_addon.iter().take(10) {
+        println!("[heap] {mb:8.1} MB  {name}");
+    }
+    script
+}
+
+/// A deterministic font engine: 6 units a character, as `ui_script::resolve_bench` uses.
+fn answer_measures(s: &mut UiScript) -> usize {
+    let reqs = s.fontstrings_needing_measure();
+    let n = reqs.len();
+    if n > 0 {
+        let answers: Vec<(u32, f32, f32, u64)> = reqs
+            .iter()
+            .map(|r| {
+                #[allow(clippy::cast_precision_loss)]
+                let w = r.text.chars().count() as f32 * 6.0;
+                match r.wrap_width {
+                    Some(ww) if w > ww => (r.id, ww, 12.0 * (w / ww).ceil(), r.key),
+                    _ => (r.id, w, 12.0, r.key),
+                }
+            })
+            .collect();
+        s.set_measured_text_unwrapped(&answers);
+    }
+    n
+}
+
+/// How many times each host asset probe was asked, and what that cost, since the last read.
+#[derive(Default)]
+struct ProbeTally {
+    texture_calls: u64,
+    texture_us: f64,
+    size_calls: u64,
+    size_us: f64,
+    font_calls: u64,
+    font_us: f64,
+}
+
+/// Install the three host asset probes the live client installs
+/// (`ui_script::lifecycle::install_addon_asset_resolvers`), over the player's real patch chain and
+/// AddOns folder, each wrapped in a counter.
+///
+/// Without them `SetTexture`'s path form and `SetFont` answer from `is_none_or`/`None` at no cost
+/// and a zero-size region never asks for its art's texel size — so a bench with no probes measures
+/// an interface whose every art verb is free, which is the one shape the live client never runs.
+/// The chain walk is the part that cannot be inferred: `Chain::contains` asks every archive,
+/// newest first, and three MPQ name hashes per archive, so a *miss* is the whole mount order —
+/// which on an HD-pack install is dozens of archives, not the stock dozen.
+fn install_live_asset_probes(
+    script: &mut UiScript,
+    data: &std::path::Path,
+    root: &Path,
+    tally: &'static std::sync::Mutex<ProbeTally>,
+) {
+    let chain = std::sync::Arc::new(std::sync::Mutex::new(
+        benilla_formats::open_chain(data).expect("patch chain"),
+    ));
+    // `Chain` does not publish its mount list, so count what `mount_order` would pick up: every
+    // archive in the folder is one more `contains` a miss has to ask.
+    let archives = std::fs::read_dir(data)
+        .map(|d| {
+            d.flatten()
+                .filter(|e| {
+                    e.file_name()
+                        .to_str()
+                        .is_some_and(|n| n.to_ascii_lowercase().ends_with(".mpq"))
+                })
+                .count()
+        })
+        .unwrap_or(0);
+    println!(
+        "[probe] patch chain: {archives} archive(s) under {}",
+        data.display()
+    );
+    let (tex_chain, tex_root) = (chain.clone(), root.to_path_buf());
+    script.set_texture_probe(Box::new(move |path| {
+        let t = Instant::now();
+        let found = benilla_assets::sprite_candidates(path).iter().any(|c| {
+            tex_chain.lock().unwrap().contains(c)
+                || benilla_assets::loose_addon_file(&tex_root, c).is_some()
+        });
+        let mut tally = tally.lock().unwrap();
+        tally.texture_calls += 1;
+        tally.texture_us += t.elapsed().as_secs_f64() * 1e6;
+        found
+    }));
+    // Memoised exactly as the live probe is, misses included.
+    let (size_chain, size_root) = (chain.clone(), root.to_path_buf());
+    let sizes: std::cell::RefCell<std::collections::HashMap<String, Option<(u32, u32)>>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+    script.set_texture_size_probe(Box::new(move |path| {
+        let t = Instant::now();
+        // Copied out before the branch, for the reason the font probe below gives.
+        let cached = sizes.borrow().get(path).copied();
+        let measured = if let Some(cached) = cached {
+            cached
+        } else {
+            let m = benilla_assets::sprite_dimensions(&size_chain, Some(&size_root), path);
+            sizes.borrow_mut().insert(path.to_string(), m);
+            m
+        };
+        let mut tally = tally.lock().unwrap();
+        tally.size_calls += 1;
+        tally.size_us += t.elapsed().as_secs_f64() * 1e6;
+        measured
+    }));
+    let (font_chain, font_root) = (chain, root.to_path_buf());
+    let seen: std::cell::RefCell<std::collections::HashMap<String, bool>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+    script.set_font_probe(Box::new(move |path| {
+        let t = Instant::now();
+        // The lookup is copied out and the borrow dropped before the branch: a `Ref` held in
+        // the `if let` scrutinee lives to the end of the whole statement, so the `borrow_mut`
+        // below would panic on the first font the cache has not seen.
+        let cached = seen.borrow().get(path).copied();
+        let found = if let Some(cached) = cached {
+            cached
+        } else {
+            let f = font_chain.lock().unwrap().contains(path)
+                || benilla_assets::loose_addon_file(
+                    &font_root,
+                    &benilla_assets::normalize_path(path),
+                )
+                .is_some();
+            seen.borrow_mut().insert(path.to_string(), f);
+            f
+        };
+        let mut tally = tally.lock().unwrap();
+        tally.font_calls += 1;
+        tally.font_us += t.elapsed().as_secs_f64() * 1e6;
+        found
+    }));
+}
+
+#[test]
+#[ignore = "bench — needs WOW_DATA and the player's AddOns; run explicitly with --release"]
+fn tick_bench() {
+    let data = benilla_formats::wow_data_or_skip!();
+    let Some(root) = crate::ui_script::addons::root() else {
+        eprintln!("tick_bench: no benilla-config/AddOns — nothing to measure");
+        return;
+    };
+    let t = Instant::now();
+    let mut s = load_the_players_ui(&root);
+    println!("[tick] loaded the player's UI in {:.0} ms", ms(t));
+
+    let plates = plate_feeds();
+    // Settle: the first ticks arm handlers that have never run, and the birth of 40 plates is a
+    // wide layout solve.
+    for _ in 0..30 {
+        feed_units(&mut s, Company::Grouped);
+        s.sync_nameplates(GEOMETRY, &plates);
+        s.tick(1.0 / 60.0);
+        answer_measures(&mut s);
+        s.resolve();
+    }
+    let errs = s.take_errors();
+    if !errs.is_empty() {
+        println!(
+            "[tick] {} load/settle error(s); first: {}",
+            errs.len(),
+            errs[0]
+        );
+    }
+
+    // ── The Lua heap, and the garbage a frame makes ─────────────────────────────────────────
+    //
+    // pfDebug reports only this axis, and the user's panel reported 129 collections having freed
+    // 16,834 MB — i.e. ~130 MB of garbage per cycle. Both halves matter: a 5.1 collector with the
+    // default 200% pause lets the heap reach twice its live set before a cycle completes, so the
+    // live set sets the cycle's size and the per-frame churn sets its rate, and the mark/sweep
+    // cost is paid in whatever Lua happens to be running.
+    {
+        let lua = s.lua();
+        lua.gc_collect().expect("settle");
+        lua.gc_collect().expect("settle");
+        let live = lua.used_memory();
+        lua.gc_stop();
+        let before = lua.used_memory();
+        for _ in 0..FRAMES {
+            feed_units(&mut s, Company::Grouped);
+            s.sync_nameplates(GEOMETRY, &plates);
+            s.tick(1.0 / 60.0);
+            answer_measures(&mut s);
+            s.resolve();
+        }
+        let lua = s.lua();
+        let churn = lua.used_memory().saturating_sub(before);
+        lua.gc_restart();
+        lua.gc_collect().expect("settle");
+        println!(
+            "[tick] lua heap live {:.1} MB · churn {:.1} kB/frame ({:.1} MB/s at 60 fps) · \
+             {:.0} s between 200%-pause cycles",
+            live as f64 / (1024.0 * 1024.0),
+            churn as f64 / f64::from(FRAMES) / 1024.0,
+            churn as f64 / f64::from(FRAMES) * 60.0 / (1024.0 * 1024.0),
+            if churn == 0 {
+                f64::INFINITY
+            } else {
+                live as f64 / (churn as f64 / f64::from(FRAMES) * 60.0)
+            },
+        );
+    }
+
+    // Three windows, each in the app's own per-frame order (`extract::tick_script`): feed, tick
+    // the VM, answer measures, resolve. Grouped first, then the same interface solo — a real
+    // session is mostly solo, and only the solo feed takes the absent-token branches — and then
+    // solo again with the host asset probes the live client installs, which is the half of a UI
+    // frame no previous window measured.
+    let per = f64::from(FRAMES);
+    static PROBES: std::sync::Mutex<ProbeTally> = std::sync::Mutex::new(ProbeTally {
+        texture_calls: 0,
+        texture_us: 0.0,
+        size_calls: 0,
+        size_us: 0.0,
+        font_calls: 0,
+        font_us: 0.0,
+    });
+    for (company, probes) in [
+        (Company::Grouped, false),
+        (Company::Solo, false),
+        (Company::Solo, true),
+    ] {
+        let label = match (company, probes) {
+            (Company::Grouped, _) => "grouped",
+            (Company::Solo, false) => "solo",
+            (Company::Solo, true) => "solo+probes",
+        };
+        if probes {
+            install_live_asset_probes(&mut s, &data, &root, &PROBES);
+        }
+        // Re-settle: the first frames after the feed changes shape re-derive layout and arm
+        // branches that have not run, and that birth belongs to neither window.
+        for _ in 0..30 {
+            feed_units(&mut s, company);
+            s.sync_nameplates(GEOMETRY, &plates);
+            s.tick(1.0 / 60.0);
+            answer_measures(&mut s);
+            s.resolve();
+        }
+        let _ = s.take_errors();
+        // Re-arming clears the rows, so each window's profile is its own.
+        s.profile_handlers(true, 0.0);
+        // And the tick's own phase split, the other half of the same question: the handler rows
+        // say what the bodies cost, these say what the engine around them cost
+        // (`benilla_ui::script::tick_prof`).
+        s.profile_tick(true, 0.0);
+        let (mut feed_ms, mut tick_ms, mut resolve_ms, mut extract_ms) = (0.0, 0.0, 0.0, 0.0);
+        let mut quads = 0usize;
+        let whole = Instant::now();
+        for _ in 0..FRAMES {
+            let a = Instant::now();
+            feed_units(&mut s, company);
+            s.sync_nameplates(GEOMETRY, &plates);
+            feed_ms += ms(a);
+            let b = Instant::now();
+            s.tick(1.0 / 60.0);
+            tick_ms += ms(b);
+            let c = Instant::now();
+            answer_measures(&mut s);
+            s.resolve();
+            resolve_ms += ms(c);
+            // The quad list the app rebuilds every frame (`ui_pass.rs`), the other half of a UI
+            // frame.
+            let d = Instant::now();
+            quads = s.extract().len();
+            extract_ms += ms(d);
+        }
+        println!(
+            "[tick] {label} {FRAMES} frames: {:.3} ms/frame total — feed {:.3}  vm-tick {:.3}  \
+             resolve {:.3} extract {:.3} ({quads} quads)",
+            ms(whole) / per,
+            feed_ms / per,
+            tick_ms / per,
+            resolve_ms / per,
+            extract_ms / per,
+        );
+        let errs = s.take_errors();
+        if !errs.is_empty() {
+            println!(
+                "[tick] {label} {} error(s) escaped the window; first: {}",
+                errs.len(),
+                errs[0]
+            );
+        }
+
+        if probes {
+            let t = PROBES.lock().unwrap();
+            println!(
+                "[probe] {label}: texture {:.2} calls/f {:.3} ms/f · size {:.2} calls/f \
+                 {:.3} ms/f · font {:.2} calls/f {:.3} ms/f",
+                t.texture_calls as f64 / per,
+                t.texture_us / per / 1000.0,
+                t.size_calls as f64 / per,
+                t.size_us / per / 1000.0,
+                t.font_calls as f64 / per,
+                t.font_us / per / 1000.0,
+            );
+        }
+
+        let split = s.tick_profile();
+        let (peak_us, peak_phase) = s.tick_profile_peak();
+        println!("[tick] {label} worst tick {peak_us:.1} us (mostly {peak_phase})");
+        println!(
+            "[tick] {label} tick split (us/tick): {}",
+            split
+                .iter()
+                .map(|r| format!("{} {:.1}", r.phase, r.us_per_tick))
+                .collect::<Vec<_>>()
+                .join("  ")
+        );
+        println!(
+            "[tick] {label} per tick: {}",
+            s.tick_profile_counts()
+                .iter()
+                .map(|(l, n)| format!("{l} {n:.2}"))
+                .collect::<Vec<_>>()
+                .join("  ")
+        );
+        // The `timers` phase by callback site. A live session put 40,371 us of a 40,841 us tick
+        // here with nothing to say which row that was; these are the rows that answer it, and
+        // their absence in this window is itself the finding (`timer_bench`).
+        for r in s.timer_profile().iter().take(8) {
+            println!(
+                "[tick] {label}   timer {:9.1} us/tick · {:6.2} fires/tick · {:6.2} armed · \
+                 worst fire {:.1} us · {}",
+                r.us_per_tick, r.fires_per_tick, r.rows_per_tick, r.peak_us, r.site,
+            );
+        }
+        let rows = s.handler_profile();
+        let total: f64 = rows.iter().map(|r| r.self_us).sum();
+        println!(
+            "[tick] {label} {} handlers, {:.3} ms/frame of handler self time",
+            rows.len(),
+            total / 1000.0 / per
+        );
+        println!("[tick]   self/f(us)  total/f(us)  calls/f  handler");
+        for r in rows.iter().take(15) {
+            println!(
+                "[tick] {:11.1} {:12.1} {:8.2}  {}:{}",
+                r.self_us / per,
+                r.total_us / per,
+                f64::from(r.calls) / per,
+                r.frame,
+                r.script
+            );
+        }
+    }
+
+    // ── What one addon bug costs a frame ────────────────────────────────────────────────────
+    //
+    // mlua's protected call installs a message handler that, for every stack level, searches the
+    // global table and one level into every table in it for a name for the function (mlua-sys
+    // `lua51/compat.rs:73-119`, `compat53_findfield`). Handler and `C_Timer` dispatch therefore go
+    // through Lua's own `xpcall` instead (`benilla_ui::script::event::protected_call`); this block
+    // is the number that bought.
+    {
+        let probe = r#"
+            local n, deep, worst, worstn = 0, 0, "", 0
+            for k, v in pairs(getfenv(0)) do
+              n = n + 1
+              if type(v) == "table" then
+                local c = 0
+                for _ in pairs(v) do c = c + 1 end
+                deep = deep + c
+                if c > worstn then worstn, worst = c, tostring(k) end
+              end
+            end
+            return n .. " globals, " .. deep .. " keys one level in, biggest " .. worst
+              .. " (" .. worstn .. ")"
+        "#;
+        match s.eval::<String>(probe) {
+            Ok(v) => println!("[raise] what mlua's handler would walk: {v}"),
+            Err(e) => println!("[raise] global-walk probe failed: {e}"),
+        }
+
+        // A frame born and shown before either window, with only its handler swapped, so the
+        // birth's layout derivation is charged to neither.
+        s.run(
+            r#"
+            RaiseProbe = CreateFrame("Frame", "RaiseProbe", UIParent)
+            RaiseProbe:SetWidth(10) RaiseProbe:SetHeight(10)
+            RaiseProbe:SetPoint("CENTER", 0, 0)
+            RaiseProbe:SetScript("OnUpdate", function() local x = nil end)
+            RaiseProbe:Show()
+            "#,
+        )
+        .expect("handler fixture");
+        const R: u32 = 200;
+        for _ in 0..4 {
+            feed_units(&mut s, Company::Grouped);
+            s.tick(1.0 / 60.0);
+            answer_measures(&mut s);
+            s.resolve();
+        }
+        let t = Instant::now();
+        for _ in 0..R {
+            s.tick(1.0 / 60.0);
+        }
+        let quiet = ms(t) / f64::from(R);
+        s.run("RaiseProbe:SetScript(\"OnUpdate\", function() local x = nil; x() end)")
+            .expect("arm the raise");
+        let t = Instant::now();
+        for _ in 0..R {
+            s.tick(1.0 / 60.0);
+        }
+        let raising = ms(t) / f64::from(R);
+        let _ = s.take_errors();
+        println!(
+            "[raise] one raising OnUpdate costs {:.3} ms/frame ({raising:.3} raising, \
+             {quiet:.3} the same handler without the raise)",
+            raising - quiet
+        );
+
+        // ── The live-only shape: raises Lua swallows ─────────────────────────────────────────
+        //
+        // The window above measures a raise the host *sees*: the trampoline catches it, it lands
+        // in `take_errors`, and `run.sh`'s error log carries one line a frame. That is the shape a
+        // player notices. The shape a player cannot notice is an addon's own
+        // `pcall(SomeBinding, bad)`: the raise never reaches the host, so no log line exists, and
+        // the whole traceback is still built and paid for. pfUI alone has 25 such sites
+        // (`pcall(UnitXP, …)`, `pcall(GetCVar, …)`, `pcall(UnitName, unit .. "target")`), several
+        // of them inside an `OnUpdate`.
+        //
+        // Five a frame is the arithmetic that first made this block worth writing: a user's live
+        // session spent 34 ms of a 42 ms frame inside `extract::tick_script` against this bench's
+        // 0.44 ms, with a clean error log, and five raises at the pre-fork 6.95 ms is the whole
+        // deficit. Whether that user's frames really held five is a question only a live session
+        // answers (`WOW_UI_RAISES=<secs>`, `benilla_ui::script::raise_prof`); what this row
+        // answers is what five would cost, which is the half a bench can own.
+        s.run(
+            r#"
+            RaiseProbeTarget = CreateFrame("Frame")
+            RaiseProbe:SetScript("OnUpdate", function()
+              for _ = 1, 5 do pcall(UnitName, RaiseProbeTarget) end
+            end)
+            "#,
+        )
+        .expect("arm the swallowed raises");
+        let t = Instant::now();
+        for _ in 0..R {
+            s.tick(1.0 / 60.0);
+        }
+        let swallowed = ms(t) / f64::from(R);
+        let _ = s.take_errors();
+        println!(
+            "[raise] five `pcall`'d binding raises a frame cost {:.3} ms/frame \
+             ({swallowed:.3} raising, {quiet:.3} quiet) — and log nothing",
+            swallowed - quiet
+        );
+        s.run("RaiseProbe:SetScript(\"OnUpdate\", function() local x = nil end)")
+            .expect("disarm the raise");
+
+        // The control: `UiScript::run` still goes through mlua's own protected call, so this row
+        // is what every path that has not been moved off it still pays for a raise.
+        s.run("function __bench_raise() local x = nil; x() end function __bench_ok() end")
+            .expect("fixtures");
+        let t = Instant::now();
+        for _ in 0..R {
+            let _ = s.run("__bench_ok()");
+        }
+        let ok_us = ms(t) * 1000.0 / f64::from(R);
+        let t = Instant::now();
+        for _ in 0..R {
+            let _ = s.run("__bench_raise()");
+        }
+        let raise_us = ms(t) * 1000.0 / f64::from(R);
+        let t = Instant::now();
+        let _ = s.run(&format!("for _ = 1, {R} do pcall(__bench_raise) end"));
+        let lua_pcall_us = ms(t) * 1000.0 / f64::from(R);
+        let _ = s.take_errors();
+        println!(
+            "[raise] through mlua: run ok {ok_us:.1} us · run raising {raise_us:.1} us · \
+             lua pcall raising {lua_pcall_us:.1} us"
+        );
+        // The other site mlua builds that traceback at: a Rust binding returning `Err` (`mlua`
+        // `state/util.rs`, `callback_error_ext`). Every `Usage:` and `Unknown unit name:` raise
+        // goes through it, and no Lua-side trampoline can reach it — it is inside the
+        // `lua_CFunction` mlua wraps each binding in. `third_party/mlua-sys` is where that cost
+        // was removed, by deleting the globals-table search from the traceback's frame naming;
+        // this row and the bare-VM control below are the before/after it is justified by
+        // (6949.2 us → 2.8 us here, 83.2 us → 2.6 us bare).
+        s.run("function __bench_usage() UnitName(CreateFrame(\"Frame\")) end")
+            .expect("fixtures");
+        let t = Instant::now();
+        let _ = s.run(&format!("for _ = 1, {R} do pcall(__bench_usage) end"));
+        println!(
+            "[raise] a binding's own `Usage:` raise, caught by Lua: {:.1} us",
+            ms(t) * 1000.0 / f64::from(R)
+        );
+        let _ = s.take_errors();
+
+        // The control that named the cause: the identical raise in a bare VM, whose globals are
+        // ours alone. Upstream `compat53_findfield` walked the global table and one level into
+        // every table in it, once per stack level, so the cost was the *size* of `_G` — which the
+        // addons set; a player's interface paid ~84× a bare VM's price for the same mistake, and a
+        // `pcall` around it hid every bit of that from the error log. The two rows now agree
+        // within a factor, which is what says the walk is gone;
+        // `benilla_ui::script::tests::caught_raise_cost` is the test that fails if it returns.
+        {
+            let bare = UiScript::new().expect("VM");
+            bare.run("function __bench_usage() UnitName(CreateFrame(\"Frame\")) end")
+                .expect("fixtures");
+            let n: i64 = bare
+                .eval("local n = 0 for _ in pairs(getfenv(0)) do n = n + 1 end return n")
+                .unwrap_or(-1);
+            let t = Instant::now();
+            let _ = bare.run(&format!("for _ = 1, {R} do pcall(__bench_usage) end"));
+            println!(
+                "[raise] the same raise in a bare VM ({n} globals): {:.1} us",
+                ms(t) * 1000.0 / f64::from(R)
+            );
+        }
+
+        let t = Instant::now();
+        s.lua().gc_collect().expect("full gc");
+        println!("[raise] one full gc_collect on this heap: {:.1} ms", ms(t));
+    }
+}
+
+/// **The live-only shape, reproduced.** `tick_bench` above measured 0.38 ms a frame with
+/// `timers` at 1.6 us while the user's own session spent **40,371 us of a 40,841 us tick** in that
+/// one phase, and the reason the bench could not see it is seated three screens up: `seat_a_session`
+/// pre-caches the Hearthstone's template (`addon_harness/mod.rs:1309`), so pfQuest's locale check
+/// takes its *synchronous* arm (`database.lua:2238`) and the `ContinueOnItemLoad` poll — the only
+/// `C_Timer` row in this interface that benilla itself arms — is never created at all.
+///
+/// A real login cannot take that arm: addons run before the server's bag push arrives, so
+/// `database.lua:2242` arms the poll, the template lands a few frames later, and the poll resolves.
+/// At which point `ticker:Cancel()` was silently dropped by the drain — a cancel taken from inside
+/// a callback could not reach a row `mem::take` had moved out of `model.timers` — leaving a
+/// **zero-interval** ticker armed with pfQuest's `BuildNameIndex` + `BuildStaticRejectSet` rebuild
+/// as its body. Every tick. For the rest of the session.
+///
+/// So this drives exactly that sequence over the player's whole interface, with pfQuest's own
+/// payload, and holds the phase to its fixed cost.
+#[test]
+#[ignore = "bench — needs WOW_DATA and the player's AddOns; run explicitly with --release"]
+fn a_resolved_item_load_leaves_no_poll_running_on_the_players_whole_interface() {
+    benilla_formats::wow_data_or_skip!();
+    let Some(root) = crate::ui_script::addons::root() else {
+        eprintln!("timer bench: no benilla-config/AddOns — nothing to measure");
+        return;
+    };
+    let mut s = load_the_players_ui(&root);
+    for _ in 0..30 {
+        feed_units(&mut s, Company::Solo);
+        s.tick(1.0 / 60.0);
+        answer_measures(&mut s);
+        s.resolve();
+    }
+    let _ = s.take_errors();
+    assert!(
+        s.eval::<bool>("return pfDatabase ~= nil and pfDatabase.BuildNameIndex ~= nil")
+            .unwrap_or(false),
+        "this bench measures pfQuest's own locale-check payload; without pfQuest loaded it \
+         measures nothing"
+    );
+
+    // Linen Cloth: in the seated backpack, and the one bag entry `seat_a_session` deliberately
+    // leaves *without* a template — so it stands in for the live Hearthstone at the moment
+    // `database.lua` runs, which is the state the pre-cached 6948 cannot reproduce.
+    const UNCACHED: u32 = 2589;
+    s.run(
+        r#"
+        __poll_runs = 0
+        local item = Item:CreateFromItemID(2589)
+        item:ContinueOnItemLoad(function()
+          __poll_runs = __poll_runs + 1
+          -- pfQuest's `RunNameCheck` tail verbatim (`database.lua:2234-2235`): the payload the
+          -- live session was running once a frame.
+          pfDatabase:BuildNameIndex()
+          pfDatabase:BuildStaticRejectSet()
+        end)
+        "#,
+    )
+    .expect("arm the poll");
+    for _ in 0..3 {
+        s.tick(1.0 / 60.0);
+    }
+    assert_eq!(
+        s.eval::<i64>("return __poll_runs").unwrap(),
+        0,
+        "the item is not cached yet, so the poll has nothing to resolve"
+    );
+
+    // The bag push lands. One `[ui-tick]`-shaped window follows it, on a fresh split so the rows
+    // are this window's alone.
+    s.set_item_template(
+        UNCACHED,
+        benilla_ui::script::ItemTemplateView {
+            name: "Linen Cloth".into(),
+            ..Default::default()
+        },
+    );
+    s.profile_tick(true, 0.0);
+    for _ in 0..FRAMES {
+        feed_units(&mut s, Company::Solo);
+        s.tick(1.0 / 60.0);
+        answer_measures(&mut s);
+        s.resolve();
+    }
+    let _ = s.take_errors();
+    let split = s.tick_profile();
+    let timers_us = split
+        .iter()
+        .find(|r| r.phase == "timers")
+        .expect("a timers row")
+        .us_per_tick;
+    println!(
+        "[timers] {FRAMES} frames after the item arrived: timers {timers_us:.1} us/tick, \
+         payload ran {} time(s)",
+        s.eval::<i64>("return __poll_runs").unwrap(),
+    );
+    for r in s.timer_profile().iter().take(8) {
+        println!(
+            "[timers]   {:9.1} us/tick · {:6.2} fires/tick · {:6.2} armed · worst fire {:.1} us \
+             · {}",
+            r.us_per_tick, r.fires_per_tick, r.rows_per_tick, r.peak_us, r.site,
+        );
+    }
+    assert_eq!(
+        s.eval::<i64>("return __poll_runs").unwrap(),
+        1,
+        "one item load, one callback — not one a tick from here to the end of the session"
+    );
+
+    // And the steady state, on a fresh split: the window above still carries the one legitimate
+    // 41 ms fire the addon asked for, amortised. This one has nothing left but the eight
+    // persistent tickers, and it is the number a player feels.
+    s.profile_tick(true, 0.0);
+    for _ in 0..FRAMES {
+        feed_units(&mut s, Company::Solo);
+        s.tick(1.0 / 60.0);
+        answer_measures(&mut s);
+        s.resolve();
+    }
+    let _ = s.take_errors();
+    let settled = s
+        .tick_profile()
+        .into_iter()
+        .find(|r| r.phase == "timers")
+        .expect("a timers row")
+        .us_per_tick;
+    println!("[timers] steady state, the load long since resolved: timers {settled:.1} us/tick");
+    assert!(
+        s.timer_profile()
+            .iter()
+            .all(|r| !r.site.contains("item_mixin")),
+        "no poll row may outlive the load it was waiting for: {:?}",
+        s.timer_profile()
+    );
+    // The eight persistent tickers this interface arms cost a few microseconds a tick between
+    // them (`tick_bench`'s own rows). A thousand is slack for a slow machine and still two orders
+    // off the leak, which put the single payload fire at tens of milliseconds *every* tick.
+    assert!(
+        timers_us < 1000.0,
+        "the `timers` phase must be back to what the eight persistent tickers cost: \
+         {timers_us:.1} us/tick"
+    );
+}

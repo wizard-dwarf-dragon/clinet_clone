@@ -8,7 +8,8 @@ use bevy::window::PrimaryWindow;
 use crate::glue::art::{GlueArt, BACKDROP, DIM, GOLD, NAME_EDGE};
 use crate::glue::backdrop::{backdrop_border, tiled_bg_node};
 use crate::glue::widgets::{
-    abs, glue_button, outlined_text, overlay, GlueBtnKind, GlueText, Hilight, LockHighlight,
+    abs, glue_button, outlined_text, overlay, ArtSwap, GlueBtnKind, GlueText, Hilight,
+    LockHighlight,
 };
 use crate::glue_strings::GlueStrings;
 use crate::portrait::{GluePreview, PortraitImages, PortraitSource, GLUE_SLOT};
@@ -34,6 +35,13 @@ pub(super) enum SelectAction {
     Addons,
     RotateLeft,
     RotateRight,
+    /// Toggle the rows' reorder lock (the AutoLogin mod's Unlock Characters).
+    ToggleCharLock,
+    /// Move a row one place, by its 0-based index.
+    MoveRow {
+        row: usize,
+        up: bool,
+    },
 }
 
 /// Root of the select screen. `with_art` and the glue scale `s` it was built at let an artless
@@ -70,13 +78,10 @@ const ROW_HIT_H: f32 = 55.0;
 const ROW_PITCH: f32 = 57.0;
 
 /// Entry only resets state: the initial state's `OnEnter` fires at startup, before the MPQ chain
-/// and booth slots exist, so the tree spawns in [`materialize_screen`]. The native screen's alone:
-/// the stock screens' facing is the glue VM's.
+/// and booth slots exist, so the tree spawns in [`materialize_screen`].
 pub(super) fn enter_select(mut preview: ResMut<GluePreview>) {
     // The model faces the camera on entry: the reference's facing global defaults to zero.
     preview.yaw = 0.0;
-    // `CharacterSelect`'s OnShow (`0x46fa60`).
-    preview.shown = preview.shown.wrapping_add(1);
 }
 
 /// Spawn the screen tree once the art is loaded, respawn it when art lands after an artless spawn
@@ -148,7 +153,6 @@ fn spawn_screen(
 
     let root = commands
         .spawn((
-            crate::glue::NativeGlue,
             CharSelectUi {
                 with_art: art.button_up.is_some(),
                 s,
@@ -239,16 +243,19 @@ fn spawn_screen(
 
         rotate_cluster(ui, art, &font, s);
 
-        // `CharacterSelectAddonsButton`, hidden on `GetNumAddOns() == 0` (`UpdateAddonButton`).
-        if super::addons::AddonsPanel::any_installed() {
-            ui.spawn((Node {
-                position_type: PositionType::Absolute,
-                left: px(30.0),
-                bottom: px(25.0),
-                flex_direction: FlexDirection::Row,
-                ..default()
-            },))
-                .with_children(|actions| {
+        // `CharacterSelectAddonsButton`, hidden on `GetNumAddOns() == 0` (`UpdateAddonButton`),
+        // and the AutoLogin mod's Unlock Characters beside it — which is always shown, since
+        // reordering has nothing to do with whether an addon is installed.
+        ui.spawn((Node {
+            position_type: PositionType::Absolute,
+            left: px(30.0),
+            bottom: px(25.0),
+            flex_direction: FlexDirection::Row,
+            column_gap: px(4.0), // the mod's `("LEFT", addonsButton, "RIGHT", 4, 0)`
+            ..default()
+        },))
+            .with_children(|actions| {
+                if super::addons::AddonsPanel::any_installed() {
                     glue_button(
                         actions,
                         art,
@@ -260,8 +267,27 @@ fn spawn_screen(
                         GlueBtnKind::Small,
                         s,
                     );
-                });
-        }
+                }
+                // Deviation from the mod, twice over, and both to avoid saying something
+                // false. The mod labels this "Unlock Characters" always and greys the text
+                // while unlocked — but a greyed caption is this screen's own word for
+                // *disabled* (`glue_hilights` greys exactly that way), and the fixed label is
+                // wrong in one of its two states. "Reorder Characters" names the mode rather
+                // than the next transition, so it is accurate in both and needs no retitling —
+                // which would otherwise mean rewriting the caption's outline copies too. The
+                // arrows appearing on the rows are the state readout.
+                glue_button(
+                    actions,
+                    art,
+                    &font,
+                    SelectAction::ToggleCharLock,
+                    "Reorder Characters",
+                    170.0,
+                    35.0,
+                    GlueBtnKind::Small,
+                    s,
+                );
+            });
 
         // Back (100×35 at BOTTOMRIGHT (-30,25)) and Delete Character (165×35 at its LEFT).
         ui.spawn((Node {
@@ -450,6 +476,35 @@ fn row_button(
                     abs(s, -20.0, -8.0, 256.0, 74.0),
                 ));
             }
+            // The reorder arrows: 32² at the row's right edge, the upper one at the top and the
+            // lower overlapping it by 8, which is the mod's own `("TOP", up, "BOTTOM", 0, 8)`.
+            // Spawned hidden on every row and revealed by `refresh_row_arrows`, so flipping the
+            // lock costs a visibility write rather than a screen rebuild.
+            for (up, top, art_pair) in [
+                (true, 0.0, (&art.row_arrow_up, &art.row_arrow_up_pushed)),
+                (
+                    false,
+                    24.0,
+                    (&art.row_arrow_down, &art.row_arrow_down_pushed),
+                ),
+            ] {
+                let Some((normal, _)) = art_pair.0 else {
+                    continue;
+                };
+                let mut a = b.spawn((
+                    SelectAction::MoveRow { row, up },
+                    Button,
+                    Visibility::Hidden,
+                    ImageNode::new(normal.clone()),
+                    abs(s, ROW_W - 62.0, top, 32.0, 32.0),
+                ));
+                if let Some((pushed, _)) = art_pair.1 {
+                    a.insert(ArtSwap {
+                        up: normal.clone(),
+                        down: pushed.clone(),
+                    });
+                }
+            }
             outlined_text(
                 b,
                 Node {
@@ -605,21 +660,18 @@ pub(super) fn hide_under_world_cover(
     }
 }
 
-/// Leaving the native select screen drops its scene; the next screen sets its own.
-pub(super) fn clear_select_scene(mut preview: ResMut<GluePreview>) {
-    preview.look = None;
-    preview.scene = None;
-}
-
 pub(super) fn exit_select(
     mut commands: Commands,
     roots: Query<Entity, With<CharSelectUi>>,
+    mut preview: ResMut<GluePreview>,
     mut dialog: ResMut<super::dialog::DeleteDialog>,
     mut glue_dialog: ResMut<crate::glue::dialog::GlueDialog>,
 ) {
     for e in &roots {
         commands.entity(e).despawn();
     }
+    preview.look = None;
+    preview.scene = None;
     dialog.close();
     // The glue dialog must not follow into the world or the create screen. Its tree is despawned
     // here, since its driver runs on the glue screens only.

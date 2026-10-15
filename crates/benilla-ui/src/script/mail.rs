@@ -5,9 +5,8 @@
 use mlua::{Lua, MultiValue, Value};
 
 use super::binding_abi::flag;
-use super::cursor;
+use super::cursor::{self, CursorPayload};
 use super::Model;
-use crate::script::binding_abi::Idx;
 
 /// One inbox row, resolved by the app from a wire `MailListEntry`; its 1-based index is its
 /// position in [`MailState::inbox`].
@@ -98,20 +97,6 @@ pub struct StationeryView {
     pub texture: String,
 }
 
-/// One `Package.dbc` row, as `GetPackageInfo` answers it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PackageView {
-    /// The row id, which `SelectPackage` stores and `CMSG_SEND_MAIL` carries.
-    pub id: u32,
-    /// The localized name (field 3 on).
-    pub name: String,
-    /// The icon as a full path: `StringLookups.dbc` row 3's folder, `\` and field 1
-    /// (`0x4ae4ab`-`0x4ae4eb`).
-    pub icon: String,
-    /// Field 2, in copper.
-    pub cost: i32,
-}
-
 /// A drained `SendMail` intent, which the app turns into `CMSG_SEND_MAIL`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MailSendRequest {
@@ -125,20 +110,6 @@ pub struct MailSendRequest {
     /// The attached item's `(bag, 1-based slot)`; the app resolves its guid when the send fires,
     /// as the reference re-reads the slot then.
     pub item: Option<(i64, u32)>,
-    /// The selected `Package.dbc` id, sent only with an attached item (`0x4ae8f3`).
-    pub package: u32,
-}
-
-/// `0x4acdc0`'s clears: the attachment, whose lock it lifts (`0x495420`, firing an argless
-/// `ITEM_LOCK_CHANGED` at `0x495455`), then money, COD, stationery and package. Returns whether
-/// an attachment was lifted, so the caller fires that event.
-fn clear_compose(model: &mut Model) -> bool {
-    let lock = model.mail_send_item.take().is_some();
-    model.mail_send_money = 0;
-    model.mail_send_cod = 0;
-    model.mail_stationery = 0;
-    model.mail_package = 0;
-    lock
 }
 
 impl super::UiScript {
@@ -201,34 +172,25 @@ impl super::UiScript {
             money: model.mail_send_money,
             cod: model.mail_send_cod,
             item,
-            package: model.mail_package,
         })
     }
 
-    /// The reference's compose-tab reset (`0x4acdc0(1)`), run on mailbox open and a sent mail:
-    /// clear the attachment (its lock lifted), money, COD, stationery and package, then fire
-    /// `SEND_MAIL_MONEY_CHANGED`, `SEND_MAIL_COD_CHANGED` and `MAIL_SEND_SUCCESS` in that order.
-    /// The events must follow the clear, as `SendMailFrame_Reset` re-reads `GetSendMailItem` and
-    /// selects stationery row 1. `MAIL_SEND_SUCCESS` means the form is clean: opening a mailbox
-    /// fires it.
+    /// The reference's compose-tab reset (`0x4acdc0`): clear the attachment, money and COD, then
+    /// fire `SEND_MAIL_MONEY_CHANGED`, `SEND_MAIL_COD_CHANGED` and `MAIL_SEND_SUCCESS` in that
+    /// order. The events must follow the clear, as `SendMailFrame_Reset` re-reads
+    /// `GetSendMailItem`. `MAIL_SEND_SUCCESS` means the form is clean: opening a mailbox fires it.
     pub fn reset_compose_tab(&mut self) {
-        let lock = clear_compose(&mut self.model_mut());
-        // Fired now, not queued: the order against the caller's `MAIL_SHOW`/`MAIL_FAILED` matters.
-        if lock {
-            self.fire_event("ITEM_LOCK_CHANGED", Vec::new());
+        {
+            let mut model = self.model_mut();
+            model.mail_send_item = None;
+            model.mail_send_money = 0;
+            model.mail_send_cod = 0;
         }
+        // Fired now, not queued: the order against the caller's `MAIL_SHOW`/`MAIL_FAILED` matters.
         // One literal call each, as the event census (`ui_script::reference_ui`) reads them.
         self.fire_event("SEND_MAIL_MONEY_CHANGED", Vec::new()); // 0x4ace14
         self.fire_event("SEND_MAIL_COD_CHANGED", Vec::new()); // 0x4ace1e
         self.fire_event("MAIL_SEND_SUCCESS", Vec::new()); // 0x4ace28
-    }
-
-    /// The close core's silent reset (`0x4acdc0(0)`, from `0x4acd50`): the same clears, and only
-    /// the attachment's `ITEM_LOCK_CHANGED`, which `0x495420` fires on either leg.
-    pub fn reset_compose_tab_silently(&mut self) {
-        if clear_compose(&mut self.model_mut()) {
-            self.fire_event("ITEM_LOCK_CHANGED", Vec::new());
-        }
     }
 
     /// `SendMail`'s abort when the attached item left its slot (`ERR_ITEM_NOT_FOUND`, no packet,
@@ -247,9 +209,10 @@ impl super::UiScript {
         self.model_mut().mail_stationeries = list;
     }
 
-    /// Push `Package.dbc`'s rows, in file order.
-    pub fn set_mail_packages(&mut self, packages: Vec<PackageView>) {
-        self.model_mut().mail_packages = packages;
+    /// Clear the stationery selection, as the reference does on mailbox open and close
+    /// (`0x4ace07`).
+    pub fn clear_stationery(&mut self) {
+        self.model_mut().mail_stationery = 0;
     }
 
     /// Push `HasNewMail()`'s answer, independent of any open mailbox. The app sets it before each
@@ -287,7 +250,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // `CODAmount > 0` on a nil.
     g.set(
         "GetInboxHeaderInfo",
-        lua.create_function(|lua, Idx(index): Idx| {
+        lua.create_function(|lua, index: usize| {
             let row = {
                 let model = lua.app_data_ref::<Model>().expect("model app_data");
                 row_at(&model, index)
@@ -348,7 +311,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // (`MailFrame.lua:366`), the pair vmangos requires (`MailHandler.cpp:867`).
     g.set(
         "GetInboxText",
-        lua.create_function(|lua, Idx(index): Idx| {
+        lua.create_function(|lua, index: usize| {
             let row = {
                 let mut model = lua.app_data_mut::<Model>().expect("model app_data");
                 let row = row_at(&model, index);
@@ -361,9 +324,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 }
                 row
             };
-            // A miss pushes four nils (`0x4af311`..`0x4af334`).
             let Some(r) = row else {
-                return Ok(MultiValue::from_vec(vec![Value::Nil; 4]));
+                return Ok(MultiValue::from_vec(vec![Value::Nil]));
             };
             Ok(MultiValue::from_vec(vec![
                 // An invoice's body is nil (`0x4af1cf`): its text is the auction house's
@@ -384,7 +346,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // being three nils and four zeros (`0x4af559`).
     g.set(
         "GetInboxInvoiceInfo",
-        lua.create_function(|lua, Idx(index): Idx| {
+        lua.create_function(|lua, index: usize| {
             let row = {
                 let model = lua.app_data_ref::<Model>().expect("model app_data");
                 row_at(&model, index)
@@ -419,7 +381,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // the shared item-usable gate, true while the template is in flight.
     g.set(
         "GetInboxItem",
-        lua.create_function(|lua, Idx(index): Idx| {
+        lua.create_function(|lua, index: usize| {
             let (row, usable) = {
                 let model = lua.app_data_ref::<Model>().expect("model app_data");
                 let row = row_at(&model, index);
@@ -549,16 +511,16 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 copper,
                 "Usage: SetSendMailMoney(amount)",
             )? as u32;
-            Ok(super::tick::verb(lua, |model| {
-                if u64::from(n) > model.money {
-                    model.ui_errors.push("ERR_NOT_ENOUGH_MONEY");
-                    return Value::Nil;
-                }
-                // The write (`0x4adc39`), then the signal (`0x4adc44`).
-                model.mail_send_money = n;
-                model.raise("SEND_MAIL_MONEY_CHANGED", Vec::new());
-                Value::Integer(1)
-            }))
+            let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+            if u64::from(n) > model.money {
+                model.ui_errors.push("ERR_NOT_ENOUGH_MONEY");
+                return Ok(Value::Nil);
+            }
+            model.mail_send_money = n;
+            model
+                .pending_events
+                .push(("SEND_MAIL_MONEY_CHANGED".to_string(), Vec::new()));
+            Ok(Value::Integer(1))
         })?,
     )?;
 
@@ -594,13 +556,14 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 copper,
                 "Usage: SetSendMailCOD(amount)",
             )? as u32;
-            super::tick::verb(lua, |model| {
-                if model.mail_send_item.is_some() {
-                    // The write (`0x4adc7d`), then the signal (`0x4adc88`).
-                    model.mail_send_cod = n;
-                    model.raise("SEND_MAIL_COD_CHANGED", Vec::new());
-                }
-            });
+            let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+            if model.mail_send_item.is_none() {
+                return Ok(());
+            }
+            model.mail_send_cod = n;
+            model
+                .pending_events
+                .push(("SEND_MAIL_COD_CHANGED".to_string(), Vec::new()));
             Ok(())
         })?,
     )?;
@@ -660,7 +623,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "ClickSendMailItemButton",
         lua.create_function(|lua, ()| {
-            click_send_mail_item(lua);
+            let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+            click_send_mail_item(&mut model);
             Ok(())
         })?,
     )?;
@@ -743,83 +707,39 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // ClearSendMail() (`0x4adee0`): the compose reset with its events (`0x4acdc0(1)`), fired in
-    // place in its order: the attachment's unlock (`0x495455`), then `0x4ace19`, `0x4ace23` and
-    // `0x4ace2d`; zero returns.
-    g.set(
-        "ClearSendMail",
-        lua.create_function(|lua, ()| {
-            super::tick::verb(lua, |model| {
-                if clear_compose(model) {
-                    model.raise("ITEM_LOCK_CHANGED", Vec::new());
-                }
-                model.raise("SEND_MAIL_MONEY_CHANGED", Vec::new());
-                model.raise("SEND_MAIL_COD_CHANGED", Vec::new());
-                model.raise("MAIL_SEND_SUCCESS", Vec::new());
-            });
-            Ok(MultiValue::new())
-        })?,
-    )?;
-
-    // GetNumPackages() (`0x4ae430`): `Package.dbc`'s raw row count, unfiltered.
-    g.set(
-        "GetNumPackages",
-        lua.create_function(|lua, ()| {
-            let model = lua.app_data_ref::<Model>().expect("model app_data");
-            Ok(model.mail_packages.len() as i64)
-        })?,
-    )?;
-
-    // GetPackageInfo(index) (`0x4ae450`) → name, icon, cost for a 1-based row; out of range it
-    // pushes nil, nil, 0 (`0x4ae525`), and a non-number raises.
-    g.set(
-        "GetPackageInfo",
-        lua.create_function(|lua, index: Value| {
-            let index =
-                crate::script::binding_abi::number_arg(lua, index, "Usage: GetPackageInfo(index)")?;
-            let model = lua.app_data_ref::<Model>().expect("model app_data");
-            let row = usize::try_from(index.wrapping_sub(1))
-                .ok()
-                .and_then(|i| model.mail_packages.get(i));
-            Ok(match row {
-                Some(row) => MultiValue::from_vec(vec![
-                    Value::String(lua.create_string(&row.name)?),
-                    Value::String(lua.create_string(&row.icon)?),
-                    Value::Integer(i64::from(row.cost)),
-                ]),
-                None => MultiValue::from_vec(vec![Value::Nil, Value::Nil, Value::Integer(0)]),
-            })
-        })?,
-    )?;
-
-    // SelectPackage(index) (`0x4ae550`): stores the 1-based row's id, or 0 out of range
-    // (`0x4adc90`); a non-number raises. Zero returns.
-    g.set(
-        "SelectPackage",
-        lua.create_function(|lua, index: Value| {
-            let index =
-                crate::script::binding_abi::number_arg(lua, index, "Usage: SelectPackage(index)")?;
-            let mut model = lua.app_data_mut::<Model>().expect("model app_data");
-            model.mail_package = usize::try_from(index.wrapping_sub(1))
-                .ok()
-                .and_then(|i| model.mail_packages.get(i))
-                .map_or(0, |row| row.id);
-            Ok(MultiValue::new())
-        })?,
-    )?;
-
     Ok(())
 }
 
-/// `ClickSendMailItemButton` (`0x4adef0`): the send slot as a cursor drop target, attaching the
-/// held item and putting an earlier attachment back on the cursor ([`cursor::click_attach_slot`]).
-/// A held item stays in its bag slot, locked, until the send. A changed attachment signals
-/// `MAIL_SEND_INFO_UPDATE` (`0x4ae0de`), whose stock handler re-reads the item and postage.
-fn click_send_mail_item(lua: &Lua) {
-    if cursor::click_attach_slot(lua, |model| &mut model.mail_send_item) {
-        super::tick::verb(lua, |model| {
-            model.raise("MAIL_SEND_INFO_UPDATE", Vec::new());
-        });
+/// `ClickSendMailItemButton`: the send slot as a cursor drop target, firing `CURSOR_UPDATE` and
+/// `ITEM_LOCK_CHANGED` like a bag slot.
+fn click_send_mail_item(model: &mut Model) {
+    match model.cursor.take() {
+        // A held bag item attaches; it stays in its bag slot until the send.
+        Some(CursorPayload::Item(item)) => {
+            let (bag, slot) = (item.bag, item.slot);
+            // An earlier attachment is overwritten, as in the reference; its slot has no lock.
+            model.mail_send_item = Some(item);
+            cursor::queue_cursor_update(model);
+            cursor::queue_lock_changed(model, bag, slot);
+            // `MAIL_SEND_INFO_UPDATE` (`0x4ae0de`): the stock tab re-reads the item and postage.
+            model
+                .pending_events
+                .push(("MAIL_SEND_INFO_UPDATE".to_string(), Vec::new()));
+        }
+        None => {
+            if let Some(item) = model.mail_send_item.take() {
+                let (bag, slot) = (item.bag, item.slot);
+                model.cursor = Some(CursorPayload::Item(item));
+                cursor::queue_cursor_update(model);
+                cursor::queue_lock_changed(model, bag, slot);
+                model
+                    .pending_events
+                    .push(("MAIL_SEND_INFO_UPDATE".to_string(), Vec::new()));
+            }
+        }
+        Some(other) => {
+            model.cursor = Some(other);
+        }
     }
 }
 
@@ -827,40 +747,6 @@ fn click_send_mail_item(lua: &Lua) {
 mod tests {
     use super::*;
     use crate::script::UiScript;
-
-    /// The compose verbs fire in place, each after its write (`0x4adc39` then `0x4adc44`), and
-    /// `ClearSendMail` after all its clears (`0x4acddf`-`0x4ace0c`, then `0x4ace19`, `0x4ace23`,
-    /// `0x4ace2d`): every handler reads the stored amount before the next Lua line runs.
-    #[test]
-    fn the_compose_verbs_fire_their_events_in_place() {
-        let mut s = UiScript::new().unwrap();
-        s.set_money(1_000);
-        crate::script::tick::heard::listen(
-            &s,
-            &[
-                "SEND_MAIL_MONEY_CHANGED",
-                "SEND_MAIL_COD_CHANGED",
-                "MAIL_SEND_SUCCESS",
-            ],
-            Some("GetSendMailMoney()"),
-        );
-        let seen: Vec<String> = s
-            .eval("SetSendMailMoney(250) local h = HEARD HEARD = {} return h")
-            .unwrap();
-        assert_eq!(seen, ["SEND_MAIL_MONEY_CHANGED 250"]);
-        let seen: Vec<String> = s
-            .eval("ClearSendMail() local h = HEARD HEARD = {} return h")
-            .unwrap();
-        assert_eq!(
-            seen,
-            [
-                "SEND_MAIL_MONEY_CHANGED 0",
-                "SEND_MAIL_COD_CHANGED 0",
-                "MAIL_SEND_SUCCESS 0"
-            ]
-        );
-        assert!(s.model_ref().pending_events.is_empty());
-    }
 
     /// A send needs a stationery: select the default, as the stock `SendMailFrame_Reset` does.
     fn select_default_stationery(s: &mut UiScript) {
@@ -1073,52 +959,6 @@ mod tests {
             .unwrap());
     }
 
-    /// A row that does not exist still answers the full tuple: `GetInboxHeaderInfo` 13 values,
-    /// four nils, `0` money, COD and days left, six nils (`0x4aeff0`..`0x4af05e`), so a closed
-    /// letter's `GetInboxHeaderInfo(0)` can be compared with `CODAmount > 0` (`MailFrame.lua:399`);
-    /// `GetInboxText` four nils (`0x4af311`..`0x4af334`).
-    #[test]
-    fn a_missing_inbox_row_answers_the_references_miss_tuples() {
-        let mut s = UiScript::new().unwrap();
-        s.set_mail(Some(state()));
-        for index in [0, 3, 99] {
-            assert_eq!(
-                s.arity(&format!("GetInboxHeaderInfo({index})")).unwrap(),
-                13,
-                "header {index}"
-            );
-            assert_eq!(
-                s.arity(&format!("GetInboxText({index})")).unwrap(),
-                4,
-                "text {index}"
-            );
-            assert_eq!(
-                s.eval::<String>(&format!(
-                    "local t = {{GetInboxHeaderInfo({index})}} \
-                     local k = '' \
-                     for i = 1, 13 do k = k .. type(t[i]) .. ',' end \
-                     local _, _, _, _, m, c, d = GetInboxHeaderInfo({index}) \
-                     return k .. m .. ',' .. c .. ',' .. d .. ',' .. tostring(c > 0)"
-                ))
-                .unwrap(),
-                "nil,nil,nil,nil,number,number,number,nil,nil,nil,nil,nil,nil,0,0,0,false",
-                "header {index}"
-            );
-            assert!(
-                s.eval::<bool>(&format!(
-                    "local a, b, c, d = GetInboxText({index}) \
-                     return a == nil and b == nil and c == nil and d == nil"
-                ))
-                .unwrap(),
-                "text {index}"
-            );
-        }
-        assert!(
-            s.take_mail_opens().is_empty(),
-            "a miss opens nothing for the app to fetch"
-        );
-    }
-
     #[test]
     fn get_inbox_text_returns_body_and_queues_open() {
         let mut s = UiScript::new().unwrap();
@@ -1266,112 +1106,6 @@ mod tests {
         assert_eq!((req.money, req.cod, req.item), (0, 0, None));
     }
 
-    /// `ClearSendMail()` (`0x4adee0`) is the compose reset with its events, the attachment's lock
-    /// first, then the three in `0x4acdc0`'s order; stationery and package clear with the rest.
-    #[test]
-    fn clear_send_mail_resets_the_form_and_fires_its_events() {
-        use crate::script::cursor::{CursorItem, CursorPayload};
-        let mut s = UiScript::new().unwrap();
-        select_default_stationery(&mut s);
-        s.set_mail_packages(vec![PackageView {
-            id: 2,
-            name: "Test Package".into(),
-            icon: "Interface\\Icons\\INV_BOX_04".into(),
-            cost: 10,
-        }]);
-        s.run("SelectPackage(1)").unwrap();
-        s.model_mut().cursor = Some(CursorPayload::Item(CursorItem {
-            bar_placeable: true,
-            bag: 0,
-            slot: 3,
-            item_id: 1,
-            texture: None,
-            link: None,
-            count: None,
-            quality: None,
-            equip_slots: Vec::new(),
-        }));
-        s.run("ClickSendMailItemButton() SetSendMailMoney(99) SetSendMailCOD(5)")
-            .unwrap();
-        s.tick(0.0);
-        s.run(
-            r#"FIRED = {}
-               local f = CreateFrame("Frame")
-               for _, e in { "ITEM_LOCK_CHANGED", "SEND_MAIL_MONEY_CHANGED",
-                             "SEND_MAIL_COD_CHANGED", "MAIL_SEND_SUCCESS" } do
-                   f:RegisterEvent(e)
-               end
-               f:SetScript("OnEvent", function() table.insert(FIRED, event) end)"#,
-        )
-        .unwrap();
-        assert_eq!(
-            s.eval::<i64>("local n = function(...) return arg.n end return n(ClearSendMail())")
-                .unwrap(),
-            0
-        );
-        s.tick(0.0);
-        assert_eq!(
-            s.eval::<Vec<String>>("return FIRED").unwrap(),
-            [
-                "ITEM_LOCK_CHANGED",
-                "SEND_MAIL_MONEY_CHANGED",
-                "SEND_MAIL_COD_CHANGED",
-                "MAIL_SEND_SUCCESS"
-            ]
-        );
-        assert!(s
-            .eval::<bool>("return GetSendMailItem() == nil and GetSendMailMoney() == 0")
-            .unwrap());
-        s.run("SendMail('x', 'y', 'z')").unwrap();
-        assert!(s.take_mail_send().is_none(), "the stationery cleared too");
-        select_default_stationery(&mut s);
-        s.run("SendMail('x', 'y', 'z')").unwrap();
-        assert_eq!(s.take_mail_send().map(|r| r.package), Some(0));
-    }
-
-    /// `Package.dbc`'s one shipped row, through the three package verbs (`0x4ae430`, `0x4ae450`,
-    /// `0x4ae550`).
-    #[test]
-    fn packages_list_describe_and_select_by_row() {
-        let mut s = UiScript::new().unwrap();
-        assert_eq!(s.eval::<i64>("return GetNumPackages()").unwrap(), 0);
-        s.set_mail_packages(vec![PackageView {
-            id: 2,
-            name: "Test Package".into(),
-            icon: "Interface\\Icons\\INV_BOX_04".into(),
-            cost: 10,
-        }]);
-        assert_eq!(s.eval::<i64>("return GetNumPackages()").unwrap(), 1);
-        let (name, icon, cost): (String, String, i64) = s.eval("return GetPackageInfo(1)").unwrap();
-        assert_eq!(
-            (name.as_str(), icon.as_str(), cost),
-            ("Test Package", "Interface\\Icons\\INV_BOX_04", 10)
-        );
-        for miss in ["0", "2", "-1"] {
-            assert!(
-                s.eval::<bool>(&format!(
-                    "local a, b, c = GetPackageInfo({miss}) return a == nil and b == nil and c == 0"
-                ))
-                .unwrap(),
-                "{miss}"
-            );
-        }
-        for call in ["GetPackageInfo()", "SelectPackage('x')"] {
-            let err = s.run(call).unwrap_err().to_string();
-            assert!(err.contains("Usage: "), "{call}: {err}");
-        }
-
-        select_default_stationery(&mut s);
-        s.run("SelectPackage(1) SendMail('x', 'y', 'z')").unwrap();
-        assert_eq!(s.take_mail_send().map(|r| r.package), Some(2));
-        s.run("SelectPackage(5) SendMail('x', 'y', 'z')").unwrap();
-        assert_eq!(
-            s.take_mail_send().map(|r| r.package),
-            Some(0),
-            "out of range stores 0"
-        );
-    }
-
     #[test]
     fn clearing_the_mail_empties_it() {
         let mut s = UiScript::new().unwrap();
@@ -1389,104 +1123,6 @@ mod tests {
         assert!(s.eval::<bool>("return HasNewMail() == 1").unwrap());
         s.set_has_new_mail(false);
         assert!(s.eval::<bool>("return HasNewMail() == nil").unwrap());
-    }
-
-    /// The attach clears with `SetCursorItem(0, …)` (`0x4ae0d2`): no unlock and no
-    /// `ITEM_LOCK_CHANGED`, so the attached item stays locked in its bag and cannot be picked up
-    /// again, until the compose reset lifts the lock with its event (`0x4acdd6`).
-    #[test]
-    fn an_attached_item_keeps_its_lock_until_it_leaves_the_slot() {
-        use crate::script::cursor::{bag_lock_probe, two_item_bag};
-        use crate::script::tick::heard;
-        let mut s = UiScript::new().unwrap();
-        s.set_container(0, Some(two_item_bag()));
-        s.run("PickupContainerItem(0, 1)").unwrap();
-        heard::listen(
-            &s,
-            &["ITEM_LOCK_CHANGED", "CURSOR_UPDATE"],
-            Some(&bag_lock_probe(1)),
-        );
-        s.run("ClickSendMailItemButton()").unwrap();
-        assert_eq!(heard::take(&s), ["CURSOR_UPDATE 1"]);
-        s.run("PickupContainerItem(0, 1)").unwrap();
-        assert!(
-            s.cursor_payload().is_none(),
-            "a locked item is not picked up"
-        );
-        assert!(heard::take(&s).is_empty());
-        s.reset_compose_tab();
-        assert_eq!(heard::take(&s), ["ITEM_LOCK_CHANGED nil"]);
-    }
-
-    /// An occupied attach slot puts the old attachment back on the cursor through
-    /// `SetCursorItem(0, …)` (`0x4ae05a`-`0x4ae0d4`): its inner clear's `CURSOR_UPDATE` reads the
-    /// emptied cursor, the set's the old item, and both items stay locked. An empty hand takes the
-    /// attachment back the same way. With nothing held and nothing attached the click is
-    /// `ClearCursor(1,1)` (`0x4ae08b`), which drops any other payload and signals nothing more.
-    #[test]
-    fn an_attach_onto_an_occupied_slot_puts_the_old_item_on_the_cursor() {
-        use crate::script::cursor::{
-            bag_lock_probe, install_kind_probe, two_item_bag, CursorMacro, CursorPayload,
-        };
-        use crate::script::tick::heard;
-        let mut s = UiScript::new().unwrap();
-        s.set_container(0, Some(two_item_bag()));
-        install_kind_probe(&s);
-        s.run("PickupContainerItem(0, 1) ClickSendMailItemButton() PickupContainerItem(0, 2)")
-            .unwrap();
-        heard::listen(
-            &s,
-            &[
-                "ACTIONBAR_HIDEGRID",
-                "ACTIONBAR_SHOWGRID",
-                "CURSOR_UPDATE",
-                "ITEM_LOCK_CHANGED",
-                "MAIL_SEND_INFO_UPDATE",
-            ],
-            Some("CursorKind() .. ' ' .. tostring(GetSendMailItem())"),
-        );
-        s.run("ClickSendMailItemButton()").unwrap();
-        assert_eq!(
-            heard::take(&s),
-            [
-                "ACTIONBAR_HIDEGRID none Minor Healing Potion",
-                "CURSOR_UPDATE none Minor Healing Potion",
-                "ACTIONBAR_SHOWGRID item Minor Healing Potion",
-                "CURSOR_UPDATE item Minor Healing Potion",
-                "MAIL_SEND_INFO_UPDATE item Minor Healing Potion"
-            ]
-        );
-        assert_eq!(s.cursor_item().map(|i| i.slot), Some(1));
-        for slot in [1, 2] {
-            let probe = bag_lock_probe(slot);
-            assert!(s.eval::<bool>(&format!("return {probe} == 1")).unwrap());
-        }
-
-        // An empty hand takes the attachment back.
-        s.run("ClearCursor()").unwrap();
-        heard::take(&s);
-        s.run("ClickSendMailItemButton()").unwrap();
-        assert_eq!(
-            heard::take(&s),
-            [
-                "CURSOR_UPDATE none nil",
-                "ACTIONBAR_SHOWGRID item nil",
-                "CURSOR_UPDATE item nil",
-                "MAIL_SEND_INFO_UPDATE item nil"
-            ]
-        );
-        assert_eq!(s.cursor_item().map(|i| i.slot), Some(2));
-
-        // Nothing held and nothing attached: a plain clear, here of a held macro.
-        s.run("ClearCursor()").unwrap();
-        s.set_cursor_for_test(CursorPayload::Macro(CursorMacro {
-            index: 1,
-            texture: None,
-        }));
-        heard::take(&s);
-        s.run("ClickSendMailItemButton()").unwrap();
-        assert!(s.cursor_payload().is_none());
-        assert_eq!(heard::take(&s), ["CURSOR_UPDATE none nil"]);
     }
 }
 
@@ -1577,7 +1213,7 @@ mod stationery_tests {
         s.run("SelectStationery(1) SendMail(\"Bob\", \"hi\", \"body\")")
             .unwrap();
         assert_eq!(s.take_mail_send().map(|r| r.stationery), Some(41));
-        s.reset_compose_tab_silently();
+        s.clear_stationery();
         s.run("SendMail(\"Bob\", \"hi\", \"body\")").unwrap();
         assert!(s.take_mail_send().is_none());
     }

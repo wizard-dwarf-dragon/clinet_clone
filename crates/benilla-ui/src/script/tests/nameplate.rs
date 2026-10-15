@@ -2,7 +2,7 @@
 //! `pfUI/modules/nameplates.lua`, `ShaguTweaks/libs/libnameplate.lua`,
 //! `CustomNameplates/CustomNameplates.lua` and `_Nameplates/_Nameplates.lua`.
 
-use crate::script::{PlateGeometry, PlateState, UiScript};
+use crate::script::{PlateFeed, PlateGeometry, PlateState, UiScript};
 
 /// A VM with a `WorldFrame` to hang plates off, all [`UiScript::sync_nameplates`] requires.
 fn vm() -> UiScript {
@@ -33,7 +33,11 @@ fn geometry() -> PlateGeometry {
     }
 }
 
-fn plate(name: &str, health: f32, max: f32) -> PlateState {
+/// The widget half alone: these tests read the `WorldFrame` child list and the regions on it,
+/// never a `nameplate<N>` token, so the unit snapshots stay at their defaults
+/// ([`PlateFeed::from`]). `compat/classic_api/nameplate.rs` and
+/// `tests/nameplate_tokens.rs` are where the token half is pinned.
+fn plate(name: &str, health: f32, max: f32) -> PlateFeed {
     PlateState {
         // A hash of the name stands in for the GUID: stable per unit, distinct between units.
         key: name.bytes().map(u64::from).sum(),
@@ -50,10 +54,11 @@ fn plate(name: &str, health: f32, max: f32) -> PlateState {
         lit: false,
         hovered: false,
     }
+    .into()
 }
 
 /// Drive N plates and settle the layout, the way one app frame does.
-fn drive(s: &mut UiScript, states: &[PlateState]) {
+fn drive(s: &mut UiScript, states: &[PlateFeed]) {
     s.sync_nameplates(geometry(), states);
     s.resolve();
 }
@@ -219,6 +224,24 @@ fn a_plate_is_anonymous() {
         .unwrap());
 }
 
+/// SuperWoW: a truthy first argument answers the plate's unit GUID instead; a falsy one (or
+/// none, the stock call) is unchanged — still anonymous.
+#[test]
+fn get_name_true_answers_the_plates_guid() {
+    let mut s = vm();
+    drive(&mut s, &[plate("Wolf", 30.0, 40.0)]);
+    let key: u64 = "Wolf".bytes().map(u64::from).sum();
+    assert_eq!(
+        s.eval::<String>("return WorldFrame:GetChildren():GetName(1)")
+            .unwrap(),
+        format!("{key:016x}"),
+        "GetName(1) is the SuperWoW GUID token"
+    );
+    assert!(s
+        .eval::<bool>("return WorldFrame:GetChildren():GetName(false) == nil")
+        .unwrap());
+}
+
 /// Addons key per-plate state on the plate object: pfUI's `registry[plate]` (`:342`) and
 /// `_Nameplates.Frames[Nameplate]` (`:205`).
 #[test]
@@ -276,8 +299,8 @@ fn the_target_plate_is_the_opaque_one() {
     let mut s = vm();
     let mut target = plate("Wolf", 30.0, 40.0);
     let mut other = plate("Bear", 10.0, 90.0);
-    target.alpha = 1.0;
-    other.alpha = 0.5;
+    target.state.alpha = 1.0;
+    other.state.alpha = 0.5;
     drive(&mut s, &[target, other]);
     assert!(s
         .eval::<bool>(
@@ -331,7 +354,7 @@ fn the_driver_does_not_overwrite_an_addons_takeover() {
     // Several frames of driving: health moves and the plate re-seats.
     for hp in [29.0, 28.0, 27.0] {
         let mut state = plate("Wolf", hp, 40.0);
-        state.top_centre = (500.0 + hp, 400.0);
+        state.state.top_centre = (500.0 + hp, 400.0);
         drive(&mut s, &[state]);
     }
     assert!(s
@@ -352,8 +375,8 @@ fn a_hovered_plate_emits_no_glow_quad() {
     use crate::script::QuadContent;
     let mut s = vm();
     let mut p = plate("Wolf", 30.0, 40.0);
-    p.hovered = true;
-    p.lit = true;
+    p.state.hovered = true;
+    p.state.lit = true;
     drive(&mut s, &[p]);
 
     assert!(s
@@ -444,7 +467,7 @@ fn an_addon_that_retextures_the_glow_gets_its_art_painted() {
     use crate::script::QuadContent;
     let mut s = vm();
     let mut p = plate("Wolf", 30.0, 40.0);
-    p.hovered = true;
+    p.state.hovered = true;
     drive(&mut s, &[p]);
     s.run(
         r#"local _, glow = WorldFrame:GetChildren():GetRegions()
@@ -475,7 +498,7 @@ fn the_glow_region_is_the_mouseover_signal() {
         )
         .unwrap());
     let mut hovered = plate("Wolf", 30.0, 40.0);
-    hovered.hovered = true;
+    hovered.state.hovered = true;
     drive(&mut s, &[hovered]);
     assert!(s
         .eval::<bool>(
@@ -490,7 +513,7 @@ fn the_glow_region_is_the_mouseover_signal() {
 fn the_skull_replaces_the_level_number() {
     let mut s = vm();
     let mut skulled = plate("Wolf", 30.0, 40.0);
-    skulled.skull = true;
+    skulled.state.skull = true;
     drive(&mut s, &[skulled]);
     assert!(s
         .eval::<bool>(
@@ -508,7 +531,7 @@ fn the_skull_replaces_the_level_number() {
 fn a_unit_with_no_level_yet_wears_no_skull() {
     let mut s = vm();
     let mut unknown = plate("Wolf", 30.0, 40.0);
-    unknown.level = None;
+    unknown.state.level = None;
     drive(&mut s, &[unknown]);
     assert!(s
         .eval::<bool>(
@@ -581,7 +604,7 @@ fn an_addon_frame_under_the_worldframe_is_not_a_plate() {
 fn hovering_a_plate_names_its_unit() {
     let mut s = vm();
     let wolf = plate("Wolf", 30.0, 40.0);
-    let key = wolf.key;
+    let key = wolf.state.key;
     drive(&mut s, &[wolf]);
 
     assert_eq!(s.hovered_nameplate(), None, "nothing hovered yet");
@@ -599,7 +622,7 @@ fn hovering_a_plate_names_its_unit() {
 fn a_completed_click_on_a_plate_reaches_the_app() {
     let mut s = vm();
     let wolf = plate("Wolf", 30.0, 40.0);
-    let key = wolf.key;
+    let key = wolf.state.key;
     drive(&mut s, &[wolf]);
     s.mouse_move(500.0, 384.0);
 
@@ -626,7 +649,7 @@ fn a_completed_click_on_a_plate_reaches_the_app() {
 fn a_physical_right_click_on_a_plate_reaches_the_app() {
     let mut s = vm();
     let wolf = plate("Wolf", 30.0, 40.0);
-    let key = wolf.key;
+    let key = wolf.state.key;
     drive(&mut s, &[wolf]);
     s.mouse_move(500.0, 384.0);
 
@@ -661,7 +684,7 @@ fn a_middle_click_on_a_plate_fires_nothing() {
 fn a_scripted_click_selects_too() {
     let mut s = vm();
     let wolf = plate("Wolf", 30.0, 40.0);
-    let key = wolf.key;
+    let key = wolf.state.key;
     drive(&mut s, &[wolf]);
     s.run(r#"WorldFrame:GetChildren():Click("RightButton")"#)
         .unwrap();
@@ -734,73 +757,4 @@ fn a_ground_target_veto_refuses_the_hit_without_disabling_the_mouse() {
         s.hovered_nameplate().is_some(),
         "and the plate takes it back when the cast is gone"
     );
-}
-
-/// A plate's leave (`0x7cb8b0`) publishes the empty mouseover first (`0x7cb8bf`), whose change
-/// requests the fade (`0x492909`), so a window entered from a plate finds the plate's cursor-seated
-/// tooltip gone; a hovered plate retired by its unit leaving takes the same leave (`0x764cce`).
-#[test]
-fn leaving_a_plate_publishes_the_empty_mouseover_before_the_next_enter() {
-    let mut s = vm();
-    let wolf = plate("Wolf", 30.0, 40.0);
-    let key = wolf.key;
-    s.run(
-        r#"
-        CreateFrame("GameTooltip", "GameTooltip"):Hide()
-        Bag = CreateFrame("Button", "Bag")
-        Bag:SetPoint("BOTTOMLEFT", 40, 40); Bag:SetWidth(40); Bag:SetHeight(40)
-        Bag:EnableMouse(true)
-        Bag:SetScript("OnEnter", function() entered_visible = GameTooltip:IsVisible() end)
-        "#,
-    )
-    .unwrap();
-    drive(&mut s, std::slice::from_ref(&wolf));
-    let hover_plate = |s: &mut UiScript| {
-        s.mouse_move(500.0, 384.0);
-        assert!(s.publish_world_mouseover(Some(key)), "the plate's enter");
-        s.run(r#"GameTooltip:SetOwner(WorldFrame, "ANCHOR_CURSOR"); GameTooltip:SetText("Wolf")"#)
-            .unwrap();
-    };
-    hover_plate(&mut s);
-    s.mouse_move(60.0, 60.0);
-    assert!(s.eval::<bool>("return entered_visible == nil").unwrap());
-    assert_eq!(s.world_mouseover(), None);
-
-    hover_plate(&mut s);
-    drive(&mut s, &[]);
-    assert_eq!(s.world_mouseover(), None, "the retired plate's leave");
-    assert!(!s
-        .eval::<bool>("return GameTooltip:IsVisible() == 1")
-        .unwrap());
-    assert!(s.take_errors().is_empty());
-}
-
-/// Freelook's entry disables every plate's mouse through `0x76af50(2)` (`0x60f830`), whose removal
-/// tail (`0x764ba0`, flag 0, `0x76af7f`) ends the hovered plate's hover and runs its leave
-/// (`0x7cb8b0`): `OnLeave` fires, the mouseover is published empty, and the hover re-picks.
-#[test]
-fn freelook_ends_a_hovered_plates_hover_through_its_leave() {
-    let mut s = vm();
-    let wolf = plate("Wolf", 30.0, 40.0);
-    let key = wolf.key;
-    drive(&mut s, std::slice::from_ref(&wolf));
-    s.run(
-        r#"
-        left = 0
-        local plate = WorldFrame:GetChildren()
-        plate:SetScript("OnLeave", function() left = left + 1 end)
-        "#,
-    )
-    .unwrap();
-    s.mouse_move(500.0, 384.0);
-    assert!(s.publish_world_mouseover(Some(key)), "the plate's enter");
-    s.set_nameplate_mouse(false);
-    assert_eq!(
-        s.eval::<i64>("return left").unwrap(),
-        1,
-        "the plate's OnLeave"
-    );
-    assert_eq!(s.world_mouseover(), None, "published empty");
-    assert_eq!(s.hovered_nameplate(), None);
-    assert!(s.take_errors().is_empty());
 }

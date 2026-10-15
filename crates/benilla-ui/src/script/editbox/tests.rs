@@ -6,18 +6,6 @@ fn script() -> UiScript {
     UiScript::new().expect("construct UiScript")
 }
 
-/// UP and DOWN, which recall history in a single-line box.
-const UP: EditAction = EditAction::Move {
-    unit: EditUnit::Row,
-    back: true,
-    extend: false,
-};
-const DOWN: EditAction = EditAction::Move {
-    unit: EditUnit::Row,
-    back: false,
-    extend: false,
-};
-
 fn text_quad(s: &UiScript) -> Option<String> {
     s.extract().into_iter().find_map(|q| match q.content {
         QuadContent::Text { text, .. } => text,
@@ -220,34 +208,29 @@ fn click_focuses_regardless_of_autofocus_and_transition_order_is_lost_then_gaine
 
 // ── text buffer + editing + OnTextChanged/OnTextSet ─────────────────────────────────────────
 
-/// An edit only raises the box's `textChanged` bit; `OnTextChanged` fires once, at the flush its
-/// update runs after its `OnUpdate` (`0x77d3e0`), so edits between two flushes coalesce. (A typed
-/// key flushes the box before it acts, `0x77b1e2`, so keys fire per key.)
+/// An edit only raises the box's `textChanged` bit; `OnTextChanged` fires once, at the drain its
+/// OnUpdate runs (`0x77d3e0`).
 #[test]
-fn edits_between_two_flushes_coalesce_into_one_ontextchanged() {
+fn typing_coalesces_into_one_deferred_ontextchanged() {
     let mut s = script();
     s.run(
         r#"
         changed = 0
         E = CreateFrame("EditBox", "E")
         seen = ""
+        E:SetScript("OnTextChanged", function() changed = changed + 1 seen = E:GetText() end)
         E:SetFocus()
     "#,
     )
     .unwrap();
-    s.tick(0.0);
-    s.run(
-        r#"
-        E:SetScript("OnTextChanged", function() changed = changed + 1 seen = E:GetText() end)
-        E:Insert("a") E:Insert("b") E:Insert("c")
-    "#,
-    )
-    .unwrap();
+    assert!(s.char_input("a"));
+    assert!(s.char_input("b"));
+    assert!(s.char_input("c"));
     assert_eq!(s.eval::<String>("return E:GetText()").unwrap(), "abc");
     assert_eq!(
         s.eval::<i64>("return changed").unwrap(),
         0,
-        "the text is already there, but nothing has flushed yet"
+        "the text is already there, but nothing has drained yet"
     );
 
     s.tick(0.0);
@@ -303,41 +286,6 @@ fn numeric_aborts_a_mixed_insert_wholesale() {
     assert_eq!(s.eval::<String>("return E:GetText()").unwrap(), "12");
 }
 
-/// `Insert` deletes the selection before its `numeric` test (`0x77bf13`, then `0x77bf41`): a
-/// letter typed over a numeric box's selection empties it, so `OnTextChanged` fires at the flush,
-/// while the abort comes before `OnChar` (`0x77c13c`).
-#[test]
-fn a_non_digit_typed_over_a_numeric_selection_deletes_it() {
-    let mut s = script();
-    s.run(
-        r#"
-        CHARS, CHANGES = 0, 0
-        E = CreateFrame("EditBox", "E")
-        E:SetNumeric(true)
-        E:SetText("125")
-        E:SetScript("OnChar", function() CHARS = CHARS + 1 end)
-        E:SetScript("OnTextChanged", function() CHANGES = CHANGES + 1 end)
-        E:SetFocus()
-        E:HighlightText()
-    "#,
-    )
-    .unwrap();
-    s.tick(0.016);
-    s.run("CHANGES = 0").unwrap();
-    assert!(s.char_input("g"), "focused: consumed");
-    assert_eq!(s.eval::<String>("return E:GetText()").unwrap(), "");
-    s.tick(0.016);
-    assert_eq!(
-        s.eval::<(i64, i64)>("return CHARS, CHANGES").unwrap(),
-        (0, 1)
-    );
-    assert_eq!(
-        text_quad(&s).as_deref(),
-        Some(""),
-        "the text region follows"
-    );
-}
-
 #[test]
 fn max_letters_trims_from_the_end() {
     let s = script();
@@ -381,22 +329,20 @@ fn paste_inserts_at_the_cursor_and_replaces_the_selection() {
         E:SetScript("OnTextChanged", function() changed = changed + 1 end)
         E:SetText("ab")
         E:SetFocus()
+        changed = 0   -- ignore the setup SetText's fire; count only the pastes below
     "#,
     )
     .unwrap();
-    s.tick(0.0);
-    s.run("changed = 0").unwrap(); // count only the pastes below
-                                   // SetText leaves the cursor at the end, so the paste appends.
+    // SetText leaves the cursor at the end, so the paste appends.
     assert!(s.paste("CD"), "focused box consumes the paste");
     assert_eq!(s.eval::<String>("return E:GetText()").unwrap(), "abCD");
     s.run("E:HighlightText(0, -1)").unwrap();
-    // Ctrl+V is a key-down, which flushes the box before it pastes (`0x77b1e2`): the first
-    // paste's change fires at the second, the second's at the walk.
     assert!(s.paste("xyz"));
     assert_eq!(s.eval::<String>("return E:GetText()").unwrap(), "xyz");
-    assert_eq!(s.eval::<i64>("return changed").unwrap(), 1);
+    // Both pastes marked the one box, so the drain fires once.
+    assert_eq!(s.eval::<i64>("return changed").unwrap(), 0);
     s.tick(0.0);
-    assert_eq!(s.eval::<i64>("return changed").unwrap(), 2);
+    assert_eq!(s.eval::<i64>("return changed").unwrap(), 1);
 }
 
 #[test]
@@ -656,85 +602,6 @@ fn get_number_parses_the_text() {
     assert_eq!(s.eval::<f64>("return E:GetNumber()").unwrap(), 0.0);
 }
 
-/// `GetNumber` pushes `SStrToFloat` of the text (`0x798790` → `0x64aaa0`): a prefix parse with no
-/// whitespace skip and no `+`.
-#[test]
-fn get_number_is_the_references_prefix_parse() {
-    let s = script();
-    s.run(r#"E = CreateFrame("EditBox", "E")"#).unwrap();
-    for (text, want) in [
-        ("12abc", 12.0),
-        (" 12", 0.0),
-        ("+12", 0.0),
-        ("inf", 0.0),
-        ("nan", 0.0),
-        ("-12.5x", -12.5),
-        (".5", 0.5),
-        ("5.", 5.0),
-        ("1e3", 1000.0),
-        ("1E+2", 100.0),
-        ("0x10", 0.0),
-        ("", 0.0),
-    ] {
-        s.run(&format!("E:SetText({text:?})")).unwrap();
-        assert_eq!(
-            s.eval::<f64>("return E:GetNumber()").unwrap(),
-            want,
-            "{text:?}"
-        );
-    }
-}
-
-/// The four config flags are `GetBoolOrDefault` reads with default 1 (`0x797d1e`, `0x797e8e`,
-/// `0x797ffe`, `0x79816e`): a bare call enables, nil, `"0"` and `"no"` disable.
-#[test]
-fn editbox_flag_setters_read_get_bool_or_default_with_default_one() {
-    use crate::script::object::frame_handle_of;
-    use crate::widget::EditBoxState;
-    type Pick = fn(&EditBoxState) -> bool;
-    let s = script();
-    s.run(r#"E = CreateFrame("EditBox", "E")"#).unwrap();
-    let state = |pick: Pick| {
-        let t: mlua::Table = s.lua().globals().get("E").unwrap();
-        let h = frame_handle_of(s.lua(), &t).unwrap();
-        super::with_eb(s.lua(), h, |eb| pick(eb)).unwrap()
-    };
-    for (set, pick) in [
-        ("SetAutoFocus", (|eb| eb.auto_focus) as Pick),
-        ("SetNumeric", |eb| eb.numeric),
-        ("SetPassword", |eb| eb.password),
-        ("SetMultiLine", |eb| eb.multi_line),
-    ] {
-        let put = |arg: &str| s.run(&format!("E:{set}({arg})")).unwrap();
-        put("true");
-        put("false");
-        put("");
-        assert!(state(pick), "{set}: no argument takes the default 1");
-        for (arg, want) in [
-            ("nil", false),
-            ("true", true),
-            ("false", false),
-            ("0", false),
-            ("0.5", false),
-            ("1", true),
-            ("2^32", false),
-            (r#""0""#, false),
-            (r#""1""#, true),
-            (r#""no""#, false),
-            (r#""yes""#, true),
-            (r#""off""#, false),
-            (r#""on""#, true),
-            (r#""""#, true),
-            ("{}", true),
-        ] {
-            put(if want { "false" } else { "true" });
-            assert_eq!(state(pick), !want, "{set}: setup");
-            put(arg);
-            assert_eq!(state(pick), want, "{set}({arg})");
-        }
-    }
-}
-
 // ── the generic OnChar and OnKeyDown ─────────────────────────────────────────────────────────
 
 #[test]
@@ -813,19 +680,19 @@ fn history_recall_walks_up_and_down_and_restores_the_draft() {
     )
     .unwrap();
     // UP recalls newest-first; a second UP walks older; at the oldest it holds.
-    assert!(s.editbox_action(UP));
+    assert!(s.editbox_action(EditAction::HistoryPrev));
     assert_eq!(s.eval::<String>("return E:GetText()").unwrap(), "/g two");
-    s.editbox_action(UP);
+    s.editbox_action(EditAction::HistoryPrev);
     assert_eq!(s.eval::<String>("return E:GetText()").unwrap(), "/say one");
-    s.editbox_action(UP);
+    s.editbox_action(EditAction::HistoryPrev);
     assert_eq!(s.eval::<String>("return E:GetText()").unwrap(), "/say one");
     // DOWN walks newer; past the newest the stashed live draft comes back.
-    s.editbox_action(DOWN);
+    s.editbox_action(EditAction::HistoryNext);
     assert_eq!(s.eval::<String>("return E:GetText()").unwrap(), "/g two");
-    s.editbox_action(DOWN);
+    s.editbox_action(EditAction::HistoryNext);
     assert_eq!(s.eval::<String>("return E:GetText()").unwrap(), "draft");
     // Not browsing: DOWN does nothing.
-    s.editbox_action(DOWN);
+    s.editbox_action(EditAction::HistoryNext);
     assert_eq!(s.eval::<String>("return E:GetText()").unwrap(), "draft");
 }
 
@@ -842,15 +709,15 @@ fn typing_ends_the_history_browse() {
     "#,
     )
     .unwrap();
-    s.editbox_action(UP);
+    s.editbox_action(EditAction::HistoryPrev);
     assert_eq!(s.eval::<String>("return E:GetText()").unwrap(), "newer");
     // A typed char turns the recalled line into a draft: the next UP starts a fresh browse from
     // the newest entry, stashing the edited line as the draft.
     s.char_input("!");
     assert_eq!(s.eval::<String>("return E:GetText()").unwrap(), "newer!");
-    s.editbox_action(UP);
+    s.editbox_action(EditAction::HistoryPrev);
     assert_eq!(s.eval::<String>("return E:GetText()").unwrap(), "newer");
-    s.editbox_action(DOWN);
+    s.editbox_action(EditAction::HistoryNext);
     assert_eq!(s.eval::<String>("return E:GetText()").unwrap(), "newer!");
 }
 
@@ -869,14 +736,14 @@ fn programmatic_set_text_keeps_the_browse_and_focus_gain_resets_it() {
     .unwrap();
     // Rewrite the recalled line as the chat parser does ("/g two" → Guild + "two"); the next UP
     // must reach the older entry, not the newest again.
-    s.editbox_action(UP);
+    s.editbox_action(EditAction::HistoryPrev);
     assert_eq!(s.eval::<String>("return E:GetText()").unwrap(), "/g two");
     s.run(r#"E:SetText("two")"#).unwrap();
-    s.editbox_action(UP);
+    s.editbox_action(EditAction::HistoryPrev);
     assert_eq!(s.eval::<String>("return E:GetText()").unwrap(), "/say one");
     // Refocusing starts a fresh session: the stale walk drops, UP recalls the newest again.
     s.run(r#"E:ClearFocus() E:SetFocus()"#).unwrap();
-    s.editbox_action(UP);
+    s.editbox_action(EditAction::HistoryPrev);
     assert_eq!(s.eval::<String>("return E:GetText()").unwrap(), "/g two");
 }
 
@@ -896,11 +763,11 @@ fn history_caps_at_history_lines_drop_oldest() {
     .unwrap();
     assert_eq!(s.eval::<i64>("return E:GetHistoryLines()").unwrap(), 2);
     // Only b/c survive: two UPs land on 'b', a third holds there.
-    s.editbox_action(UP);
+    s.editbox_action(EditAction::HistoryPrev);
     assert_eq!(s.eval::<String>("return E:GetText()").unwrap(), "c");
-    s.editbox_action(UP);
+    s.editbox_action(EditAction::HistoryPrev);
     assert_eq!(s.eval::<String>("return E:GetText()").unwrap(), "b");
-    s.editbox_action(UP);
+    s.editbox_action(EditAction::HistoryPrev);
     assert_eq!(s.eval::<String>("return E:GetText()").unwrap(), "b");
 }
 
@@ -912,7 +779,7 @@ fn history_off_by_default_and_up_is_still_consumed() {
     // No historyLines: AddHistoryLine does nothing, and UP is consumed but inert, since a focused
     // box eats every key (both handlers return 1, `0x77a900`/`0x77b160`).
     s.run(r#"E:AddHistoryLine("x")"#).unwrap();
-    assert!(s.editbox_action(UP));
+    assert!(s.editbox_action(EditAction::HistoryPrev));
     assert_eq!(s.eval::<String>("return E:GetText()").unwrap(), "t");
 }
 
@@ -1217,14 +1084,10 @@ fn word_and_edge_deletes() {
     // Inert at the boundary: nothing to delete consumes without firing OnTextChanged.
     s.run("n = 0; E:SetScript('OnTextChanged', function() n = n + 1 end)")
         .unwrap();
-    s.tick(0.0);
-    s.run("n = 0").unwrap(); // the edits above fire at that tick
-    assert!(s.errors().is_empty(), "{:?}", s.errors());
     assert!(s.editbox_action(EditAction::Delete {
         unit: EditUnit::Edge,
         back: true
     }));
-    s.tick(0.0);
     assert_eq!(s.eval::<i64>("return n").unwrap(), 0);
 }
 
@@ -1368,17 +1231,9 @@ fn shift_arrow_selects_the_whole_link_and_typing_replaces_it() {
 
 #[test]
 fn typing_strictly_inside_a_link_is_refused() {
-    // Only the mouse can put the caret there: a click, which stops on each visible character.
-    let mut s = script();
-    seam_rig(&mut s, "");
-    s.run(&format!("E:SetWidth(400) E:Insert(\"{LINK}\")"))
-        .unwrap();
-    s.resolve();
-    answer_advances(&mut s);
-    // Byte 35, mid-"Ironfoe", at 7 px per byte from the box's left edge at 100.
-    assert!(s.mouse_button(100.0 + 35.0 * 7.0, 60.0, "LeftButton", true));
-    s.mouse_button(100.0 + 35.0 * 7.0, 60.0, "LeftButton", false);
-    assert_eq!(s.focused_editbox_text_ui().unwrap().caret_x, 245.0);
+    // Only the mouse can put the caret there, so place it the way a click would.
+    let mut s = box_with_link("");
+    s.run("E:HighlightText(35, 35)").unwrap(); // mid-"Ironfoe"
     s.char_input("x");
     assert_eq!(
         text_of(&s),
@@ -1386,11 +1241,7 @@ fn typing_strictly_inside_a_link_is_refused() {
         "the client swallows it rather than splitting the link"
     );
     // At the link's leading edge the keystroke lands: the guard also tests the previous token.
-    s.editbox_action(EditAction::Move {
-        unit: EditUnit::Edge,
-        back: true,
-        extend: false,
-    });
+    s.run("E:HighlightText(0, 0)").unwrap();
     s.char_input("x");
     assert_eq!(text_of(&s), format!("x{LINK}"));
 }

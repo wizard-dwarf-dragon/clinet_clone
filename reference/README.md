@@ -20,11 +20,11 @@ carry type `lod`. The table answers "is this a 1.12 name?", not "was this name l
 The `origin` column says whose job it is to provide the name, attributed by its definition site in
 the complete 1.12 shipped-UI corpus:
 
-| origin     | count  | meaning                                                                                                 |
-| ---------- | ------ | ------------------------------------------------------------------------------------------------------- |
-| `engine`   | 1,104  | the C client provides it; benilla implements these in Rust                                              |
+| origin | count | meaning |
+|---|---|---|
+| `engine` | 1,104 | the C client provides it; benilla implements these in Rust |
 | `framexml` | 20,427 | the shipped UI defines it; the stock files run off the player's own install (`ui_script::reference_ui`) |
-| `lua`      | 24     | Lua 5.0's own runtime                                                                                   |
+| `lua` | 24 | Lua 5.0's own runtime |
 
 The `framexml` bulk is UI objects, `ContainerFrame1Item16IconTexture` and its 11,000 siblings,
 which materialize from the XML and are nobody's to implement. The number that matters for the API
@@ -37,12 +37,8 @@ the reference client's `_G`, which is not in this repo, so it is a manual regene
 stable: it describes a client that shipped in 2006.
 
 Reading it: `scripts/api-coverage.sh` asks a real `UiScript::new()` what benilla exposes and reports
-`have / missing / beyond-1.12`. Two gates hold the line.
-`crates/benilla-ui/src/script/tests/reference_surface.rs` fails if the engine puts a global 1.12
-does not have in a bare VM and nobody wrote down why, with no prefix excusing an engine name.
-`crates/benilla-app/src/ui_script/surface_gate.rs` fails if the production load, the core and
-benilla's layer, adds any global past 1.12 other than the layer's own `Benilla`-prefixed names, or
-any widget method.
+`have / missing / beyond-1.12`. `crates/benilla-ui/src/script/tests/reference_surface.rs` is the
+gate: it fails if benilla grows a global that 1.12 does not have and nobody wrote down why.
 
 ## `1.12-shapes.tsv` and `1.12-events.tsv`
 
@@ -81,24 +77,3 @@ Reading it: `crates/benilla-app/src/ui_script/verb_event_gate.rs` is the gate. F
 verb benilla registers, the module that registers the verb fires the event, or the pair is declared
 there: `ELSEWHERE` (a feed fires it on the state the verb changes, and the named file is checked
 too) or `GAP` (nothing does, with the reason).
-
-## `1.12-glue-events.tsv` and `1.12-glue-surface.tsv`
-
-The glue screens' own FrameScript state. The glue builder (`0x46a7b0`) gives Lua a different
-surface and a different event table from the in-game state's, and GlueXML runs against those.
-
-`1.12-glue-events.tsv` is the 26-entry event table (`0xb41e70`) the builder loads in place of the
-in-game one (`0x703d90` at `0x46a88f`), so a glue event's id names a different event in-game. It is
-vendored from the client's bytes, as `1.12-event-catalog.tsv` is.
-
-`1.12-glue-surface.tsv` is every function in the glue state's `_G` before GlueXML loads: the base
-set both states share (`0x7039e0`), the three registrars the in-game state calls too, and the four
-glue-only tables, with each glue verb's in-game namesake and the six whose shape differs from it.
-Regenerating: `scripts/gen-reference-glue-surface.py`, from the shapes and globals tables, so it
-reproduces the committed file from any clone.
-
-Reading them: `crates/benilla-ui/src/script/tests/glue_surface.rs` holds the surface table to the
-shapes table, row for row by `table_va`, and the glue VM (`UiScript::new_glue`) to the surface table:
-every function it exposes is a glue-state one, and every glue-state function it lacks is on the
-file's `NOT_YET` list, which only shrinks. The same file holds the VM's event table to
-`1.12-glue-events.tsv`.

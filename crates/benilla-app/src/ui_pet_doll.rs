@@ -123,7 +123,7 @@ mod tests {
         assert_eq!(s.stat_neg, [0; 5]);
         assert_eq!(s.resistance_pos, [0; 7]);
         assert_eq!(s.resistance_neg, [0; 7]);
-        assert_eq!((s.physical_bonus_pos, s.physical_bonus_neg), (0, 0));
+        assert_eq!((s.damage_bonus_pos, s.damage_bonus_neg), ([0; 7], [0; 7]));
         // `damage_percent` stays 1.0: the stock Lua divides the damage range by it.
         assert_eq!(s.damage_percent, 1.0);
         assert!(!s.has_offhand && !s.has_wand);

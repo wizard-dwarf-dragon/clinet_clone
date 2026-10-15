@@ -1,11 +1,7 @@
-//! The aura feed: the `UNIT_FIELD_AURA` blocks of the player and of every unit a token can name as
-//! the ordered [`AuraState`] lists the aura bindings read, with the player's durations, and the
-//! unit-token resolver's inputs the bindings reach them through ([`units`]). The player's list
-//! keeps the reference cache's insertion order (`0xbc6040`, repacked by `PlayerAuras_Update
-//! 0x4e4170`); any other unit's reads its descriptor by ascending slot, or, for a group member or
-//! pet with no live object, its roster record.
-
-mod units;
+//! The aura feed: the `UNIT_FIELD_AURA` blocks of the player, the target, the target's target and
+//! the pet as the ordered [`AuraState`] lists the aura bindings read, with the player's durations.
+//! The player's list keeps the reference cache's insertion order (`0xbc6040`, repacked by
+//! `PlayerAuras_Update 0x4e4170`); any other unit's reads its descriptor by ascending slot.
 
 use std::collections::HashMap;
 
@@ -79,12 +75,19 @@ pub(crate) struct PlayerAuraCache {
     auras: Vec<CachedAura>,
 }
 
+impl PlayerAuraCache {
+    /// The live aura spell ids, pre-fed to `ui_tooltip` for a buff-bar hover's `SetPlayerBuff`.
+    pub(crate) fn spell_ids(&self) -> impl Iterator<Item = u32> + '_ {
+        self.auras.iter().map(|a| a.spell_id)
+    }
+}
+
 /// [`feed_auras`] fires `PLAYER_AURAS_CHANGED` and `UNIT_AURA` inline, so a feed whose state their
 /// handlers re-read (the stance feed) runs `.before(AuraEvents)` or they read last frame's.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct AuraEvents;
 
-/// Adds the aura feed and the `CancelPlayerBuff`/`CancelTrackingBuff` drain.
+/// Adds the aura feed and the `CancelUnitBuff` drain.
 pub(crate) struct UiAuraPlugin;
 
 impl Plugin for UiAuraPlugin {
@@ -92,14 +95,23 @@ impl Plugin for UiAuraPlugin {
         app.init_resource::<AuraDurations>()
             .init_resource::<PlayerAuraCache>()
             .init_resource::<AuraFeedMemory>()
+            // The aura-id edges nampower's `DEBUFF_*_OTHER` pair is a delta on. Declared here as
+            // well as in `ui_unit.rs`: `App::add_message` is guarded on the resource already
+            // existing, and a feed that reads a message owes its own registration rather than
+            // relying on plugin order.
+            .add_message::<crate::net::FieldChanged>()
             // Feed before the VM dispatch, drain after it.
-            // After this frame's world publish, so the gain names the unit in the same frame.
+            // **Before the dispatch**, so the aura lists are in the VM when `feed_units` fires
+            // `PLAYER_ENTERING_WORLD`: an addon that reads the whole block in that handler and
+            // then tracks it by edges alone (DoiteAuras) would otherwise seed from an empty VM and
+            // stay wrong until something changed. Two systems in one set are ambiguous without
+            // this, which is why it held on a fresh login and broke after a `/reload`.
             .add_systems(
                 Update,
                 feed_auras
                     .in_set(UnitFeed)
                     .in_set(AuraEvents)
-                    .after(crate::ui_tooltip::MouseoverPublish),
+                    .before(crate::ui_unit::UnitFeedDispatch),
             )
             .add_systems(Update, drain_aura_cancels.after(UiInput))
             // Torn down only at the session's end, not with the avatar, which a worldport drops.
@@ -149,6 +161,24 @@ struct AuraFeedMemory {
     vm: crate::ui_script::VmMemo<AuraFeedMemo>,
     /// When [`trace_timers`] last printed: host state, outliving any one VM.
     traced_at: f64,
+    /// Per streamed unit, its occupied debuff slots as of the last edge reported — the state
+    /// nampower's `DEBUFF_*_OTHER` pair is a delta against.
+    ///
+    /// **Not behind the [`VmMemo`]**, unlike every other key here, and that is the point: these
+    /// are packet edges, not a repaint. A `/reload` re-applies nobody's debuffs, so telling the
+    /// new VM that every live debuff was just added would be a claim about an edge that did not
+    /// happen — where re-firing `UNIT_AURA` is exactly right, because the new frames do need
+    /// painting.
+    debuffs: bevy::ecs::entity::EntityHashMap<Vec<DebuffSlot>>,
+    /// Rebuilt in place per edge, so a steady-state aura change allocates nothing.
+    debuff_scratch: Vec<DebuffSlot>,
+    /// The player's own **helpful** half, kept separately because the halves fire different
+    /// events and so must be diffed apart. The harmful half shares [`Self::debuffs`] with every
+    /// other unit — one map, keyed by entity, and the player is simply no longer skipped.
+    own_buffs: Vec<DebuffSlot>,
+    /// Whether [`Self::own_buffs`] has been seeded. A first sight fires nothing, the same rule
+    /// the other units' map states by having no entry yet.
+    own_buffs_seeded: bool,
 }
 
 /// The per-VM `UNIT_AURA` edge keys.
@@ -158,8 +188,182 @@ struct AuraFeedMemo {
     last: Vec<AuraProjection>,
     /// The tracking spell: a tracking switch changes no list, but the minimap needs the event.
     tracking_last: Option<u32>,
-    /// Every other unit's list, by guid, the resolver's inputs and their pushes.
-    units: units::UnitAuras,
+    /// The target's guid and projection: the guid makes a switch between equal lists re-fire.
+    /// The pet's and the target's target's are keyed the same way.
+    target_last: Option<(u64, Vec<AuraProjection>)>,
+    pet_last: Option<(u64, Vec<AuraProjection>)>,
+    tot_last: Option<(u64, Vec<AuraProjection>)>,
+    /// ClassicAPI's focus pair (`docs/ADDON_COMPAT.md`), keyed like the three above.
+    focus_last: Option<(u64, Vec<AuraProjection>)>,
+    focus_target_last: Option<(u64, Vec<AuraProjection>)>,
+}
+
+// ─── nampower v2's DEBUFF_ADDED_OTHER / DEBUFF_REMOVED_OTHER ──────────────────────────────────
+
+/// One occupied debuff slot, the whole payload nampower's buff/debuff events carry about one
+/// aura: upstream `EVENTS.md` gives all eight of them the same seven arguments —
+/// `string guid, int luaSlot, int spellId, int stackCount, int auraLevel, int auraSlot, int state`
+/// — and every column but `guid`, `luaSlot` and `state` is a field of this record.
+///
+/// `UNIT_FIELD_AURA` is the only source: slot, spell id, stack count and the caster's level at
+/// apply time all ride the descriptor benilla already parses ([`UnitAuraSlot`]). There is nothing
+/// inferred here, which is why this pair can be fired at all.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct DebuffSlot {
+    /// `auraSlot`: the raw slot, which upstream reports **0-based** (32..47 for the debuff half).
+    /// pfUI converts back (`libdebuff.lua:1350`, `arg6 + 1`), so the raw byte goes out as-is.
+    slot: u8,
+    spell_id: u32,
+    stacks: u8,
+    /// `auraLevel`, upstream's "caster level for the aura from UnitFields.auraLevels" — the wire's
+    /// `UNIT_FIELD_AURALEVELS` byte, and the only trace of the caster the 1.12 descriptor keeps.
+    level: u8,
+}
+
+/// The watch span these two events need: the 48 `UNIT_FIELD_AURA` spell-id dwords and nothing
+/// else.
+///
+/// Narrower than `creature_anim::spell_visual`'s 54 (ids plus the packed flag words) on purpose.
+/// A slot gaining or losing a *spell* is exactly the add/remove edge this pair reports; a stack
+/// or flag move within a slot that keeps its spell is a refresh, and upstream fires neither event
+/// for one — pfUI says so from the consumer side ("DEBUFF_ADDED doesn't fire on refresh, so we
+/// must update here!", `libdebuff.lua:1427`, where it patches the gap off `AURA_CAST` instead).
+///
+/// One consequence, stated rather than left to be found: a stack count that moves while the ids
+/// stand still does not wake this, so a later removal can report the count as of the last id edge.
+/// `arg4` on a removal is read by nothing in the corpus, and widening the span to
+/// `UNIT_FIELD_AURAAPPLICATIONS` would trade that for waking on every stack tick of every
+/// stacking debuff in streaming range — the per-frame cost this watch exists to avoid.
+const AURA_ID_BASE: u16 = benilla_protocol::field::FIELD_UNIT_AURA;
+const AURA_ID_SPAN: u16 = benilla_protocol::messages::UNIT_AURA_SLOTS as u16;
+
+/// `luaSlot` (`arg2`) for the aura in `slot`: upstream's "1-based Lua slot index for the
+/// buff/debuff (skips empty/hidden slots to match UnitBuff/UnitDebuff ordering). If the aura that
+/// triggered the event itself is hidden, this value is `0`."
+///
+/// Counted over `list` — which the caller passes as the state the aura *was in*: the current one
+/// for an add, the previous one for a removal, since a removed aura has no index in the list it
+/// just left. [`shown_in_aura_ui`] is the same hidden filter `other_unit_auras` and the player's
+/// own rebuild use, so the index agrees with what `UnitDebuff` would return.
+fn debuff_lua_slot(catalog: Option<&SpellCatalog>, list: &[DebuffSlot], slot: u8) -> i64 {
+    let Some(me) = list.iter().find(|d| d.slot == slot) else {
+        return 0;
+    };
+    if !shown_in_aura_ui(catalog, me.spell_id) {
+        return 0;
+    }
+    // `list` is in ascending slot order (`ObjectFields::unit_auras`), so this is a position.
+    1 + list
+        .iter()
+        .filter(|d| d.slot < slot && shown_in_aura_ui(catalog, d.spell_id))
+        .count() as i64
+}
+
+/// One unit's debuff-slot delta as nampower's two `*_OTHER` events.
+///
+/// **Removals before adds**, which is load-bearing rather than tidy: one descriptor delta can
+/// recycle a slot (an aura expires and another takes its index in the same update), and pfUI keys
+/// its ownership table on the raw slot and clears that key on removal
+/// (`libdebuff.lua:1507-1512`). Adds first, and the removal would wipe the entry the add just
+/// wrote.
+///
+/// `state` (`arg7`) is `0` for an add and `1` for a removal, upstream's own legend ("0 = newly
+/// added, 1 = newly removed, 2 = modified (stack change)"). `2` is never sent here: a stack-only
+/// move is not an edge this watch sees (see [`AURA_ID_SPAN`]), nothing in the corpus reads `arg7`
+/// at all, and the one reading under which a stack *decrease* would fire the REMOVED event has
+/// pfUI clearing a live debuff's slot ownership and its timer — a wrong timer, which is the
+/// failure this whole family exists to avoid.
+fn fire_debuff_edges(
+    script: &mut UiScript,
+    guid: u64,
+    catalog: Option<&SpellCatalog>,
+    prev: &[DebuffSlot],
+    cur: &[DebuffSlot],
+    kind: AuraEdge,
+) {
+    let same = |a: &DebuffSlot, b: &DebuffSlot| a.slot == b.slot && a.spell_id == b.spell_id;
+    let args = |d: &DebuffSlot, lua_slot: i64, state: i64| {
+        vec![
+            ScriptValue::Str(benilla_ui::script::guid_token(guid)),
+            ScriptValue::Int(lua_slot),
+            ScriptValue::Int(i64::from(d.spell_id)),
+            ScriptValue::Int(i64::from(d.stacks)),
+            ScriptValue::Int(i64::from(d.level)),
+            ScriptValue::Int(i64::from(d.slot)),
+            ScriptValue::Int(state),
+        ]
+    };
+    // The names are written out as LITERALS at the call, so `reference_ui.rs`'s beyond-1.12 event
+    // gate can see them: its walker reads the string argument here and cannot follow a name
+    // through a variable. Routing them through one `&str` parameter compiled fine and left the
+    // gate blind — including to the two `*_OTHER` names it had already been told about.
+    for p in prev {
+        if !cur.iter().any(|c| same(c, p)) {
+            let a = args(p, debuff_lua_slot(catalog, prev, p.slot), 1);
+            match kind {
+                AuraEdge::OwnBuff => script.fire_event("BUFF_REMOVED_SELF", a),
+                AuraEdge::OwnDebuff => script.fire_event("DEBUFF_REMOVED_SELF", a),
+                AuraEdge::OtherDebuff => script.fire_event("DEBUFF_REMOVED_OTHER", a),
+            }
+        }
+    }
+    for c in cur {
+        if !prev.iter().any(|p| same(p, c)) {
+            let a = args(c, debuff_lua_slot(catalog, cur, c.slot), 0);
+            match kind {
+                AuraEdge::OwnBuff => script.fire_event("BUFF_ADDED_SELF", a),
+                AuraEdge::OwnDebuff => script.fire_event("DEBUFF_ADDED_SELF", a),
+                AuraEdge::OtherDebuff => script.fire_event("DEBUFF_ADDED_OTHER", a),
+            }
+        }
+    }
+}
+
+/// Which of nampower's aura-edge families one diff reports.
+///
+/// Upstream `EVENTS.md` has **eight** — `BUFF_`/`DEBUFF_` by half, `_SELF`/`_OTHER` by whether the
+/// unit is the player. Three are produced here, and the missing pair is named rather than left to
+/// be noticed: `BUFF_ADDED_OTHER`/`BUFF_REMOVED_OTHER` would mean diffing the helpful half of
+/// **every streamed unit** on every aura edge, and no addon in this corpus registers either. A
+/// variant for them would be a dead arm firing events the gate then has to allow, which is worse
+/// than their absence. Add them the day something reads them.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum AuraEdge {
+    /// The player's helpful half: `BUFF_ADDED_SELF` / `BUFF_REMOVED_SELF`.
+    OwnBuff,
+    /// The player's harmful half: `DEBUFF_ADDED_SELF` / `DEBUFF_REMOVED_SELF`.
+    OwnDebuff,
+    /// Any other unit's harmful half: `DEBUFF_ADDED_OTHER` / `DEBUFF_REMOVED_OTHER`.
+    OtherDebuff,
+}
+
+/// One unit's occupied debuff slots into `out`, reusing its allocation: the negative half of
+/// `UNIT_FIELD_AURA`, ascending, hidden auras included.
+///
+/// Hidden auras are kept deliberately — they take a *slot* even though `UnitDebuff` skips them,
+/// so dropping them here would shift every `luaSlot` below one, and upstream explicitly reports
+/// an edge on a hidden aura (with `luaSlot` 0) rather than suppressing it.
+fn collect_debuff_slots(store: &ObjectStore, out: &mut Vec<DebuffSlot>) {
+    collect_aura_slots(store, out, true);
+}
+
+/// One unit's occupied slots from one half of `UNIT_FIELD_AURA`: the harmful half (32..47) when
+/// `harmful`, the helpful half (0..31) otherwise. Two calls cover the block, and each half is
+/// diffed on its own because the event names differ by half, not by unit.
+fn collect_aura_slots(store: &ObjectStore, out: &mut Vec<DebuffSlot>, harmful: bool) {
+    out.clear();
+    out.extend(
+        store
+            .0
+            .unit_auras()
+            .filter(|a| (a.slot >= UNIT_AURA_POSITIVE_SLOTS) == harmful)
+            .map(|a| DebuffSlot {
+                slot: a.slot,
+                spell_id: a.spell_id,
+                stacks: a.stacks,
+                level: a.level,
+            }),
+    );
 }
 
 /// The `BENILLA_AURA_TRACE` period in seconds; a set value that is not a positive number means 1 s.
@@ -226,75 +430,45 @@ fn projection_of(list: &[AuraState]) -> Vec<AuraProjection> {
         .collect()
 }
 
-/// One aura as `UnitBuff 0x519500` and `UnitDebuff 0x5198f0` return it for a unit not the player:
-/// no duration, which the 1.12 wire carries for the player alone.
-fn unit_aura_state(
-    catalog: Option<&SpellCatalog>,
-    slot: u8,
-    spell_id: u32,
-    count: u8,
-    flags: u8,
-) -> AuraState {
-    let display = catalog.and_then(|cat| cat.get(spell_id));
-    AuraState {
-        spell_id,
-        name: display.map(|d| d.name.clone()),
-        icon: display.and_then(|d| d.icon.clone()),
-        count,
-        debuff_type: display
-            .zip(catalog)
-            .and_then(|(d, cat)| cat.dispel_name(d))
-            .map(str::to_string),
-        duration: 0.0,
-        expiration_time: 0.0,
-        helpful: slot < UNIT_AURA_POSITIVE_SLOTS,
-        cancelable: flags & AURA_FLAG_CANCELABLE != 0,
-        // `untilCancelled` is the player cache record's alone (`0xbc6040` `+0xc`).
-        until_cancelled: false,
-        channeled: display.is_some_and(|d| d.attributes_ex & SPELL_ATTR_EX_IS_CHANNELED != 0),
-    }
-}
-
-/// What one aura of a unit not the player is listed from: its slot, spell, stack count and
-/// `AURAFLAGS` nibble. A list is a pure function of these and the spell catalog.
-type AuraInput = (u8, u32, u8, u8);
-
-/// The list [`AuraInput`]s make.
-fn aura_list(catalog: Option<&SpellCatalog>, inputs: &[AuraInput]) -> Vec<AuraState> {
-    inputs
-        .iter()
-        .map(|&(slot, spell, count, flags)| unit_aura_state(catalog, slot, spell, count, flags))
-        .collect()
-}
-
 /// Another unit's auras as `UnitBuff 0x519500` and `UnitDebuff 0x5198f0` read them: ascending
 /// slot within each half, no durations, through the display filter. `buffs_visible` false drops
 /// the helpful half, the unit-level gate's nil at every index ([`buffs_visible_on`]).
-fn other_unit_inputs<'a>(
-    store: &'a ObjectStore,
-    catalog: Option<&'a SpellCatalog>,
+fn other_unit_auras(
+    store: &ObjectStore,
+    catalog: Option<&SpellCatalog>,
     buffs_visible: bool,
-) -> impl Iterator<Item = AuraInput> + 'a {
+) -> Vec<AuraState> {
     store
         .0
         .unit_auras()
-        .filter(move |a| buffs_visible || a.slot >= UNIT_AURA_POSITIVE_SLOTS)
-        .filter(move |a| shown_in_aura_ui(catalog, a.spell_id))
-        .map(|a| (a.slot, a.spell_id, a.stacks, a.flags))
-}
-
-/// A roster record's aura block as the two bindings' roster walk reads it (`0x519763`-`0x5197d2`,
-/// `0x519b53`-`0x519bc5`): ascending slot, the display filter alone (`0x51979f`, `0x519b8f`), no
-/// unit gate and no `AURAFLAGS`, which the record does not hold. The stack count is always 1
-/// (`0x51980f`, `0x519c2d`), and nothing is cancelable.
-fn record_inputs<'a>(
-    slots: impl Iterator<Item = (u8, u16)> + 'a,
-    catalog: Option<&'a SpellCatalog>,
-) -> impl Iterator<Item = AuraInput> + 'a {
-    slots
-        .map(|(slot, spell)| (slot, u32::from(spell)))
-        .filter(move |&(_, spell)| spell != 0 && shown_in_aura_ui(catalog, spell))
-        .map(|(slot, spell)| (slot, spell, 1, 0))
+        .filter(|a| buffs_visible || a.slot >= UNIT_AURA_POSITIVE_SLOTS)
+        .filter(|a| shown_in_aura_ui(catalog, a.spell_id))
+        .map(|a| {
+            let display = catalog.and_then(|cat| cat.get(a.spell_id));
+            AuraState {
+                spell_id: a.spell_id,
+                name: display.map(|d| d.name.clone()),
+                icon: display.and_then(|d| d.icon.clone()),
+                count: a.stacks,
+                debuff_type: display
+                    .zip(catalog)
+                    .and_then(|(d, cat)| cat.dispel_name(d))
+                    .map(str::to_string),
+                // The 1.12 wire carries durations for the player alone.
+                duration: 0.0,
+                expiration_time: 0.0,
+                helpful: a.slot < UNIT_AURA_POSITIVE_SLOTS,
+                cancelable: a.flags & AURA_FLAG_CANCELABLE != 0,
+                // `untilCancelled` is the player cache record's alone (`0xbc6040` `+0xc`).
+                until_cancelled: false,
+                channeled: display
+                    .is_some_and(|d| d.attributes_ex & SPELL_ATTR_EX_IS_CHANNELED != 0),
+                // The raw wire slot, for nampower's `GetUnitField`; every other reader indexes the
+                // compacted list this builds.
+                slot: a.slot,
+            }
+        })
+        .collect()
 }
 
 /// `UnitBuff 0x519500`'s unit-level gate, before any slot: a unit's buffs are listed only if it
@@ -384,24 +558,13 @@ fn tracking_state_of(
     })
 }
 
-/// The units the resolver's guid globals name, from `UnitTokens`' own sources; the mouseover is
-/// the VM's published one.
-#[derive(bevy::ecs::system::SystemParam)]
-struct AuraUnits<'w> {
-    selection: Res<'w, Selection>,
-    pet: Res<'w, crate::ui_pet::PetBar>,
-    // `Option`: a UI-only harness lacks their plugins; without the party's no group token names
-    // anyone.
-    group: Option<Res<'w, crate::ui_party::GroupState>>,
-    interact: Option<Res<'w, crate::ui_session::InteractNpc>>,
-}
-
 fn feed_auras(
     script: Option<NonSendMut<UiScript>>,
     self_q: Query<(&ObjectStore, &Guid), With<SelfPlayer>>,
-    units: AuraUnits,
+    selection: Res<Selection>,
     stores: Query<&ObjectStore>,
     spells: Option<Res<Spells>>,
+    pet: Res<crate::ui_pet::PetBar>,
     index: Res<GuidIndex>,
     // The `UnitBuff` gate's inputs, the same reaction the selection ring and nameplates use.
     factions: Option<Res<Factions>>,
@@ -411,6 +574,13 @@ fn feed_auras(
     mut cache: ResMut<PlayerAuraCache>,
     time: Res<Time<Real>>,
     mut mem: ResMut<AuraFeedMemory>,
+    // nampower v2's `DEBUFF_*_OTHER` pair (`docs/ADDON_COMPAT.md`). Three read-only additions to
+    // this feed rather than a system of its own: the events are a delta on the same descriptor
+    // this body already reads, and a second VM-holding system would be a second place the aura
+    // state reaches Lua from, which the feed's own header is written against.
+    mut aura_edges: MessageReader<crate::net::FieldChanged>,
+    arrived: Query<Entity, (Added<ObjectStore>, Without<crate::items::ItemObject>)>,
+    watched: Query<(&ObjectStore, &Guid), Without<crate::items::ItemObject>>,
 ) {
     let Some(mut script) = script else {
         return;
@@ -471,6 +641,9 @@ fn feed_auras(
                 ),
                 channeled: display
                     .is_some_and(|d| d.attributes_ex & SPELL_ATTR_EX_IS_CHANNELED != 0),
+                // The player cache keeps the wire slot it was built from, so `GetUnitField`
+                // answers for `"player"` exactly as it does for any other unit.
+                slot: c.slot,
             }
         })
         .collect();
@@ -518,55 +691,111 @@ fn feed_auras(
         }
     }
 
-    let held = |guid: u64| index.0.get(&guid).and_then(|&e| stores.get(e).ok());
-    let pet_guid = units.pet.spells.pet_guid;
-    // `UnitBuff`'s unit gate on a live unit. `unit` is never `store`, the player's, which is the
-    // gate's second argument. The pet is ungated; the reference gates a pet too, but `CanAssist`'s
-    // player-controlled arm (`0x60673e`-`0x60679f`, the controlling players' duel and FFA-PvP
-    // state) passes for your own pet, leaving only the charm, selectable and reaction clauses to
-    // hide its buffs.
-    let buffs_visible = |guid: u64, unit: &ObjectStore| {
-        guid == pet_guid
-            || buffs_visible_on(
-                unit,
+    // The target's rows. A self-target mirrors the player list in cache order, where the
+    // reference's `UnitBuff` reads by slot.
+    let target_list: Option<Vec<AuraState>> =
+        selection.target.zip(selection.guid).and_then(|(e, guid)| {
+            if guid == self_guid.0 {
+                return Some(list.clone());
+            }
+            // Not `store`: that is the player's, the gate's second argument.
+            let target_store = stores.get(e).ok()?;
+            let buffs = buffs_visible_on(
+                target_store,
                 Some(store),
                 factions.as_deref(),
                 &reputations,
-                |owner| held(owner).cloned(),
-            )
-    };
-    let target_guid = units.selection.guid.unwrap_or(0);
-    // The resolver reads the published pair `[0xb4e2c8]` (`0x515bb6`, `0x515bdb`), not the pick,
-    // and takes it only as a unit (`0x515bca mov ecx,8`, `0x515bd9 je`): a GameObject, a corpse or
-    // nothing names nobody.
-    let mouseover = script
-        .world_mouseover()
-        .filter(|&guid| held(guid).is_some_and(|s| s.is_unit()))
-        .unwrap_or(0);
-    let catalog_moved = spells.as_ref().is_some_and(|s| s.is_changed());
-    let unit_changed = memo.units.feed(
-        &mut script,
-        units::Inputs {
-            group: units.group.as_deref(),
-            me: (self_guid.0, changed),
-            pet: pet_guid,
-            target: target_guid,
-            mouseover,
-            npc: units.interact.as_deref().and_then(|i| i.1).unwrap_or(0),
-            held,
-            buffs_visible,
-            catalog,
-            catalog_moved,
-        },
-    );
+                |owner| {
+                    index
+                        .0
+                        .get(&owner)
+                        .and_then(|&e| stores.get(e).ok())
+                        .cloned()
+                },
+            );
+            Some(other_unit_auras(target_store, catalog, buffs))
+        });
 
-    if unit_changed.contains(&"target") && std::env::var_os("BENILLA_AURA_DUMP").is_some() {
-        let l = if target_guid == self_guid.0 {
-            Some(list.as_slice())
-        } else {
-            memo.units.list(target_guid)
-        };
-        let l = l.unwrap_or_default();
+    // The pet's list: the stock pet frame's four buttons draw its buffs (`PetFrame.lua:37,56`).
+    let pet_guid = pet.spells.pet_guid;
+    let pet_list: Option<Vec<AuraState>> = (pet_guid != 0)
+        .then(|| index.0.get(&pet_guid))
+        .flatten()
+        .and_then(|&e| stores.get(e).ok())
+        // Ungated; the reference gates a pet too, but `CanAssist`'s player-controlled arm
+        // (`0x60673e`-`0x60679f`, the controlling players' duel and FFA-PvP state) passes for
+        // your own pet, leaving only the charm, selectable and reaction clauses to hide its buffs.
+        .map(|store| other_unit_auras(store, catalog, true));
+
+    // One streamed unit's visible rows by guid, the shape every token below the target reads:
+    // the `UnitBuff` gate against our own descriptor, then the cache-order list. A guid that is
+    // ours mirrors the player list, as a self-target does.
+    let other_list = |guid: u64| -> Option<Vec<AuraState>> {
+        if guid == self_guid.0 {
+            return Some(list.clone());
+        }
+        // Not `store`: that is the player's, the gate's second argument.
+        let unit_store = stores.get(*index.0.get(&guid)?).ok()?;
+        let buffs = buffs_visible_on(
+            unit_store,
+            Some(store),
+            factions.as_deref(),
+            &reputations,
+            |owner| {
+                index
+                    .0
+                    .get(&owner)
+                    .and_then(|&e| stores.get(e).ok())
+                    .cloned()
+            },
+        );
+        Some(other_unit_auras(unit_store, catalog, buffs))
+    };
+    // A unit's own `UNIT_FIELD_TARGET`, streamed guids only; 0 is "no target of that unit".
+    let target_of = |guid: u64| -> u64 {
+        index
+            .0
+            .get(&guid)
+            .and_then(|&e| stores.get(e).ok())
+            .and_then(|s| s.0.unit_target())
+            .unwrap_or(0)
+    };
+
+    // The target's target's list, for the ToT frame's four debuff buttons, through the one-hop
+    // `UNIT_FIELD_TARGET` read.
+    let tot_guid = selection
+        .target
+        .and_then(|e| stores.get(e).ok())
+        .and_then(|s| s.0.unit_target())
+        .filter(|g| *g != 0)
+        .unwrap_or(0);
+    let tot_list: Option<Vec<AuraState>> = (tot_guid != 0).then(|| other_list(tot_guid)).flatten();
+
+    // ClassicAPI's `"focus"`/`"focustarget"` (`docs/ADDON_COMPAT.md`): the same two hops off the
+    // VM's stored focus guid. pfUI's focus frames draw buffs and debuffs from these and hear only
+    // `UNIT_AURA` with their own token, so the lists and the event both have to be per-token —
+    // the `"target"` fire tells a focus frame nothing.
+    let focus_guid = script.focus_guid().unwrap_or(0);
+    let focus_list: Option<Vec<AuraState>> =
+        (focus_guid != 0).then(|| other_list(focus_guid)).flatten();
+    let focus_target_guid = if focus_guid != 0 {
+        target_of(focus_guid)
+    } else {
+        0
+    };
+    let focus_target_list: Option<Vec<AuraState>> = (focus_target_guid != 0)
+        .then(|| other_list(focus_target_guid))
+        .flatten();
+
+    let target_cur = selection
+        .guid
+        .zip(target_list.as_deref())
+        .map(|(guid, l)| (guid, projection_of(l)));
+    let target_changed = target_cur.is_some() && target_cur != memo.target_last;
+    memo.target_last = target_cur;
+
+    if target_changed && std::env::var_os("BENILLA_AURA_DUMP").is_some() {
+        let l = target_list.as_deref().unwrap_or_default();
         info!("aura dump: {} aura(s) on the target rows", l.len());
         for a in l {
             info!(
@@ -579,7 +808,43 @@ fn feed_auras(
         }
     }
 
-    script.set_player_auras(list);
+    let pet_cur = (pet_guid != 0)
+        .then_some(pet_list.as_deref())
+        .flatten()
+        .map(|l| (pet_guid, projection_of(l)));
+    let pet_changed = pet_cur.is_some() && pet_cur != memo.pet_last;
+    memo.pet_last = pet_cur;
+
+    let tot_cur = (tot_guid != 0)
+        .then_some(tot_list.as_deref())
+        .flatten()
+        .map(|l| (tot_guid, projection_of(l)));
+    let tot_changed = tot_cur.is_some() && tot_cur != memo.tot_last;
+    memo.tot_last = tot_cur;
+
+    let focus_cur = (focus_guid != 0)
+        .then_some(focus_list.as_deref())
+        .flatten()
+        .map(|l| (focus_guid, projection_of(l)));
+    let focus_changed = focus_cur.is_some() && focus_cur != memo.focus_last;
+    memo.focus_last = focus_cur;
+
+    let focus_target_cur = (focus_target_guid != 0)
+        .then_some(focus_target_list.as_deref())
+        .flatten()
+        .map(|l| (focus_target_guid, projection_of(l)));
+    let focus_target_changed =
+        focus_target_cur.is_some() && focus_target_cur != memo.focus_target_last;
+    memo.focus_target_last = focus_target_cur;
+
+    script.set_auras("player", Some(list));
+    // Clearing a token fires nothing: the frames react to `PLAYER_TARGET_CHANGED` and `UNIT_PET`,
+    // and the focus pair to `PLAYER_FOCUS_CHANGED`.
+    script.set_auras("target", target_list);
+    script.set_auras("pet", pet_list);
+    script.set_auras("targettarget", tot_list);
+    script.set_auras("focus", focus_list);
+    script.set_auras("focustarget", focus_target_list);
     script.set_tracking(tracking);
     if changed {
         script.fire_event("UNIT_AURA", vec![ScriptValue::Str("player".into())]);
@@ -587,12 +852,131 @@ fn feed_auras(
         // `MiniMapTrackingFrame` register it, the unit frames `UNIT_AURA`.
         script.fire_event("PLAYER_AURAS_CHANGED", vec![]);
     }
-    // The reference fires these from the live descriptor's aura fields and the record's aura bits
-    // (`0x5e57d8`, the pet's `0x5e58f1`), to every token naming the guid (`0x515e50`); a token
-    // naming a new unit fires too, and a token clearing fires nothing, since the frames react to
-    // their own events (`PLAYER_TARGET_CHANGED`, `UNIT_PET`, `PARTY_MEMBERS_CHANGED`).
-    for token in unit_changed {
-        script.fire_event("UNIT_AURA", vec![ScriptValue::Str(token.into())]);
+    if pet_changed {
+        script.fire_event("UNIT_AURA", vec![ScriptValue::Str("pet".into())]);
+    }
+    if target_changed {
+        script.fire_event("UNIT_AURA", vec![ScriptValue::Str("target".into())]);
+    }
+    if tot_changed {
+        script.fire_event("UNIT_AURA", vec![ScriptValue::Str("targettarget".into())]);
+    }
+    if focus_changed {
+        script.fire_event("UNIT_AURA", vec![ScriptValue::Str("focus".into())]);
+    }
+    if focus_target_changed {
+        script.fire_event("UNIT_AURA", vec![ScriptValue::Str("focustarget".into())]);
+    }
+
+    // ── nampower v2's `DEBUFF_ADDED_OTHER` / `DEBUFF_REMOVED_OTHER` ──────────────────────────
+    //
+    // After the lists are pushed, for the same reason `drain_cast_edges` pushes its windows before
+    // its events: pfUI's handler asks `C_UnitAuras` about the unit it was just told about, and the
+    // two must not disagree inside the handler the event woke.
+    //
+    // **Cost**: driven off `FieldChanged`, so a frame in which no unit's aura ids moved does
+    // nothing here but drain an empty message list. An edge costs one ascending walk of that one
+    // unit's 48 descriptor slots into a reused buffer, plus a slot-by-slot compare — the same
+    // shape and the same trigger `creature_anim::spell_visual`'s `arm_aura_state_fx` already pays
+    // on these exact edges, and no per-frame sweep over streamed units at any point.
+    //
+    // `memo`'s borrow of `mem` ends above; these two fields are the host-side half.
+    let AuraFeedMemory {
+        debuffs,
+        debuff_scratch,
+        own_buffs,
+        own_buffs_seeded,
+        ..
+    } = &mut *mem;
+    // A unit streamed in mid-debuff raises no field edge — its aura ids arrive with the object —
+    // so first sight **seeds** the memory and fires nothing. Those debuffs were not newly added,
+    // nothing here watched them land, and the descriptor keeps no caster for them, so reporting
+    // them would be a burst of events claiming an edge that happened before we were looking (and
+    // a burst exactly where it hurts, on streaming into a crowd). The seed is what makes the next
+    // real application an *add* rather than being swallowed as a first-time diff.
+    for e in &arrived {
+        if let Ok((store, _guid)) = watched.get(e) {
+            // The player is seeded here too now that it has events of its own: without this its
+            // first real edge would be swallowed as a first-time diff, which is one lost
+            // `BUFF_ADDED_SELF` per login.
+            if !debuffs.contains_key(&e) {
+                collect_debuff_slots(store, debuff_scratch);
+                debuffs.insert(e, debuff_scratch.clone());
+            }
+        }
+    }
+    let due: bevy::ecs::entity::EntityHashSet = aura_edges
+        .read()
+        .filter(|e| e.unit_array_slot(AURA_ID_BASE, AURA_ID_SPAN).is_some())
+        .map(|e| e.entity)
+        .collect();
+    for e in &due {
+        // The player's own debuffs are `DEBUFF_ADDED_SELF`/`_REMOVED_SELF`, a different pair this
+        // client does not fire (`docs/ADDON_COMPAT.md`); the `*_OTHER` half is every other unit.
+        let Ok((store, guid)) = watched.get(*e) else {
+            continue;
+        };
+        let own = guid.0 == self_guid.0;
+        // The player's HELPFUL half, which only it has events for: `BUFF_ADDED_SELF` and its
+        // removal. Diffed before the harmful half below so one edge that moves both reports the
+        // buff first, which is the order a single ascending walk of the block would give.
+        //
+        // DoiteAuras is the consumer that made this matter: it reads the whole aura block once at
+        // `PLAYER_ENTERING_WORLD` and then relies **entirely** on these four events to keep it
+        // current (`Modules/DoitePlayerAuras.lua:403-490`, `UpdateAuras` called nowhere else). So
+        // with none of them fired its table froze at login — every buff gained afterwards read as
+        // missing for the rest of the session, which is exactly the "always showing in combat"
+        // report for a Battle Shout rule.
+        if own {
+            collect_aura_slots(store, debuff_scratch, false);
+            if *own_buffs_seeded {
+                if own_buffs != debuff_scratch {
+                    fire_debuff_edges(
+                        &mut script,
+                        guid.0,
+                        catalog,
+                        own_buffs,
+                        debuff_scratch,
+                        AuraEdge::OwnBuff,
+                    );
+                    own_buffs.clone_from(debuff_scratch);
+                }
+            } else {
+                own_buffs.clone_from(debuff_scratch);
+                *own_buffs_seeded = true;
+            }
+        }
+        collect_debuff_slots(store, debuff_scratch);
+        match debuffs.get_mut(e) {
+            Some(prev) => {
+                if prev != debuff_scratch {
+                    fire_debuff_edges(
+                        &mut script,
+                        guid.0,
+                        catalog,
+                        prev,
+                        debuff_scratch,
+                        if own {
+                            AuraEdge::OwnDebuff
+                        } else {
+                            AuraEdge::OtherDebuff
+                        },
+                    );
+                    prev.clone_from(debuff_scratch);
+                }
+            }
+            // No seed: the arrival ran before this feed existed (a `/reload` of the host's own
+            // state cannot happen, but a unit can arrive in a frame this system skipped for want
+            // of an avatar). Seed now, fire nothing — the same rule as first sight.
+            None => {
+                debuffs.insert(*e, debuff_scratch.clone());
+            }
+        }
+    }
+    // Streamed units despawn on range-out; drop their rows, but only on a frame that did work, so
+    // an idle frame never walks the map.
+    if !due.is_empty() || !arrived.is_empty() {
+        debuffs.retain(|e, _| watched.contains(*e));
     }
 }
 
@@ -624,19 +1008,27 @@ fn end_session_aura_state(
     script: Option<NonSendMut<UiScript>>,
     mut durations: ResMut<AuraDurations>,
     mut cache: ResMut<PlayerAuraCache>,
+    mut mem: ResMut<AuraFeedMemory>,
 ) {
     if let Some(mut script) = script {
-        script.clear_auras();
-        script.set_unit_guids(&Default::default());
+        script.set_auras("player", None);
+        script.set_auras("target", None);
+        script.set_auras("targettarget", None);
+        script.set_auras("focus", None);
+        script.set_auras("focustarget", None);
         script.set_tracking(None);
     }
     cache.auras.clear();
     durations.by_slot.clear();
-    // No `AuraFeedMemory` reset: its edge keys die with the VM.
+    // No `AuraFeedMemory` *VM* reset: those edge keys die with the VM. The nampower debuff rows
+    // are host-side and keyed by entity, so they would otherwise sit there until the next
+    // session's first aura edge ran the despawn retain — dropped here instead, since every unit
+    // they name is gone.
+    mem.debuffs.clear();
+    mem.debuff_scratch.clear();
 }
 
-/// A `CMSG_CANCEL_AURA` per queued `CancelPlayerBuff` or `CancelTrackingBuff`, naming the spell,
-/// not the slot (`0x6e7040`).
+/// A `CMSG_CANCEL_AURA` per queued `CancelUnitBuff`, naming the spell, not the slot (`0x6e7040`).
 fn drain_aura_cancels(script: Option<NonSendMut<UiScript>>, net: Res<NetCommands>) {
     let Some(mut script) = script else {
         return;
@@ -649,16 +1041,6 @@ fn drain_aura_cancels(script: Option<NonSendMut<UiScript>>, net: Res<NetCommands
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// [`other_unit_inputs`] as the list.
-    fn other_unit_auras(
-        store: &ObjectStore,
-        catalog: Option<&SpellCatalog>,
-        buffs_visible: bool,
-    ) -> Vec<AuraState> {
-        let inputs: Vec<AuraInput> = other_unit_inputs(store, catalog, buffs_visible).collect();
-        aura_list(catalog, &inputs)
-    }
 
     /// The plugin on a bare app: without a `UiScript` the systems that need one skip.
     fn aura_app() -> App {
@@ -941,6 +1323,86 @@ mod tests {
         );
     }
 
+    /// ClassicAPI's focus (`docs/ADDON_COMPAT.md`): pfUI's focus frame draws debuff buttons and
+    /// hears only `UNIT_AURA` with its OWN token — the `"target"` fire tells it nothing — so the
+    /// list has to be pushed per token and the event fired per token.
+    #[test]
+    fn the_focus_token_gets_its_own_aura_list_and_its_own_unit_aura_fire() {
+        const ME: u64 = 0x0000_0000_0000_0001;
+        const STALKER: u64 = 0xF130_0000_9700_0005;
+
+        let mut app = aura_app();
+        let me = app
+            .world_mut()
+            .spawn((
+                crate::net::SelfPlayer,
+                ObjectStore(benilla_protocol::ObjectFields::default()),
+                crate::net::Guid(ME),
+            ))
+            .id();
+        // Auras visible, so the helpful half enumerates too and the list is not empty by gate.
+        let stalker = app
+            .world_mut()
+            .spawn(ridge_stalker_slots(UNIT_FLAG_AURAS_VISIBLE))
+            .id();
+        let mut index = app.world_mut().resource_mut::<GuidIndex>();
+        index.0.insert(ME, me);
+        index.0.insert(STALKER, stalker);
+
+        let mut script = UiScript::new().unwrap();
+        // The focus is stored as a guid, so `FocusUnit` needs some token naming the unit first.
+        script.set_unit(
+            "target",
+            Some(benilla_ui::script::UnitState {
+                exists: true,
+                guid: STALKER,
+                ..Default::default()
+            }),
+        );
+        script
+            .run(
+                r#"
+                SEEN = {}
+                local f = CreateFrame("Frame")
+                f:RegisterEvent("UNIT_AURA")
+                f:SetScript("OnEvent", function() table.insert(SEEN, arg1) end)
+                "#,
+            )
+            .unwrap();
+        script.run(r#"FocusUnit("target")"#).unwrap();
+        app.insert_non_send_resource(script);
+
+        app.update();
+
+        let mut script = app.world_mut().non_send_resource_mut::<UiScript>();
+        // The Ridge Stalker carries one of each half and the gate is open, so both enumerate.
+        // Read by spell id (`C_UnitAuras`' row), not through `UnitDebuff`'s texture return: this
+        // app has no `Spells` catalog, so no aura resolves an icon.
+        let ids = |script: &mut UiScript, filter: &str| -> Vec<u32> {
+            script
+                .eval::<Vec<u32>>(&format!(
+                    r#"local out = {{}} local i = 1
+                       while true do
+                         local a = C_UnitAuras.GetAuraDataByIndex("focus", i, "{filter}")
+                         if not a then break end
+                         table.insert(out, a.spellId) i = i + 1
+                       end
+                       return out"#
+                ))
+                .unwrap()
+        };
+        assert_eq!(
+            (ids(&mut script, "HARMFUL"), ids(&mut script, "HELPFUL")),
+            (vec![22766], vec![5916]),
+            "the focus token enumerates the focused unit's own auras, not the target's"
+        );
+        let seen = script.eval::<Vec<String>>("return SEEN").unwrap();
+        assert!(
+            seen.iter().any(|t| t == "focus"),
+            "UNIT_AURA must name the focus token; got {seen:?}"
+        );
+    }
+
     /// vmangos sets `UNIT_FLAG_AURAS_VISIBLE` for a GM viewer too (`Object.cpp:765-766`).
     #[test]
     fn detect_magic_or_gm_mode_opens_the_gate_on_the_flag_alone() {
@@ -1049,5 +1511,391 @@ mod tests {
         // A catalog miss answers from the joined expiry.
         assert!(until_cancelled(None, None, false, 0.0));
         assert!(!until_cancelled(None, None, false, 1234.0));
+    }
+
+    // ─── nampower v2's DEBUFF_ADDED_OTHER / DEBUFF_REMOVED_OTHER ─────────────────────────────
+
+    /// pfUI's own two handler heads, transcribed from `pfUI/libs/libdebuff.lua:1343-1351`
+    /// (`DEBUFF_ADDED_OTHER`) and `:1474-1481` (`DEBUFF_REMOVED_OTHER`), including the
+    /// `arg6 + 1` conversion it does because nampower reports the slot 0-based — and the
+    /// unguarded `GetPlayerGuid()` at `:1407`, which the handler needs to decide ownership.
+    ///
+    /// The whole reason this is a transcription and not an argument list: a positional shape got
+    /// backwards binds `displaySlot` to the spell id and tracks debuffs that do not exist, in
+    /// silence. Reading the consumer's own `local`s back out is the only assertion that catches it.
+    const PFUI_DEBUFF_EVENTS: &str = r#"
+seen = {}
+local f = CreateFrame("Frame")
+f:RegisterEvent("DEBUFF_ADDED_OTHER")
+f:RegisterEvent("DEBUFF_REMOVED_OTHER")
+f:SetScript("OnEvent", function()
+  local guid = arg1
+  local displaySlot = arg2
+  local spellId = arg3
+  local stacks = arg4
+  local auraLevel = arg5
+  local auraSlot_0based = arg6
+  local state = arg7
+  -- libdebuff.lua:1350 / :1480 — 0-based event slot to the 1-based Lua array it indexes.
+  local auraSlot = auraSlot_0based and (auraSlot_0based + 1) or nil
+  local myGuid = GetPlayerGuid()
+  table.insert(seen, string.format("%s|%s|%d|%d|%d|%d|%d|%d|%s",
+    event, guid, displaySlot, spellId, stacks, auraLevel, auraSlot_0based, auraSlot,
+    tostring(myGuid)))
+end)
+"#;
+
+    const PLAYER: u64 = 0x0000_0000_0000_002a;
+    const STALKER_GUID: u64 = 0xF130_0000_9700_0005;
+
+    /// `UNIT_FIELD_AURA`'s base index, and the two packed-byte arrays beside it.
+    const F_AURA: u16 = 47;
+    const F_AURAFLAGS: u16 = 95;
+    const F_AURALEVELS: u16 = 101;
+    const F_AURAAPPLICATIONS: u16 = 113;
+
+    /// One unit's descriptor carrying `(slot, spell_id, stacks, level)` debuffs, packed exactly as
+    /// the wire does: the id a dword per slot, the `AURAFLAGS` effect-index nibble eight to a
+    /// dword (without it `unit_aura` reads the slot as empty, whatever the id says), and the level
+    /// and stack count a byte each four to a dword, the stack byte holding `stacks - 1`.
+    fn unit_with_debuffs(rows: &[(u8, u32, u8, u8)]) -> ObjectStore {
+        let mut pairs: Vec<(u16, u32)> = vec![(F_FLAGS, 0)];
+        let mut flags = std::collections::BTreeMap::<u16, u32>::new();
+        let mut levels = std::collections::BTreeMap::<u16, u32>::new();
+        let mut apps = std::collections::BTreeMap::<u16, u32>::new();
+        for &(slot, spell_id, stacks, level) in rows {
+            pairs.push((F_AURA + u16::from(slot), spell_id));
+            // 0x8 is the nibble `ridge_stalker_slots` above uses: effect index 0, occupied.
+            *flags.entry(F_AURAFLAGS + u16::from(slot >> 3)).or_default() |=
+                0x8 << (u32::from(slot & 7) * 4);
+            let shift = u32::from(slot & 3) * 8;
+            *levels
+                .entry(F_AURALEVELS + u16::from(slot >> 2))
+                .or_default() |= u32::from(level) << shift;
+            *apps
+                .entry(F_AURAAPPLICATIONS + u16::from(slot >> 2))
+                .or_default() |= u32::from(stacks.saturating_sub(1)) << shift;
+        }
+        pairs.extend(flags);
+        pairs.extend(levels);
+        pairs.extend(apps);
+        ObjectStore(benilla_protocol::ObjectFields::from_pairs(&pairs))
+    }
+
+    /// The feed with an avatar, one streamed mob and the pfUI spy installed.
+    fn debuff_app() -> (App, Entity) {
+        let mut app = aura_app();
+        let me = app
+            .world_mut()
+            .spawn((
+                crate::net::SelfPlayer,
+                ObjectStore(benilla_protocol::ObjectFields::default()),
+                crate::net::Guid(PLAYER),
+            ))
+            .id();
+        let mob = app
+            .world_mut()
+            .spawn((unit_with_debuffs(&[]), crate::net::Guid(STALKER_GUID)))
+            .id();
+        let mut index = app.world_mut().resource_mut::<GuidIndex>();
+        index.0.insert(PLAYER, me);
+        index.0.insert(STALKER_GUID, mob);
+
+        let mut script = UiScript::new().unwrap();
+        script.set_unit(
+            "player",
+            Some(benilla_ui::script::UnitState {
+                exists: true,
+                guid: PLAYER,
+                ..Default::default()
+            }),
+        );
+        script.run(PFUI_DEBUFF_EVENTS).unwrap();
+        app.insert_non_send_resource(script);
+        // The arrival frame: both units are `Added<ObjectStore>` here, so the memory seeds.
+        app.update();
+        (app, mob)
+    }
+
+    /// Re-stream a unit's aura block and raise the field edges the net path would raise for it.
+    fn aura_update(app: &mut App, entity: Entity, guid: u64, rows: &[(u8, u32, u8, u8)]) {
+        *app.world_mut().get_mut::<ObjectStore>(entity).unwrap() = unit_with_debuffs(rows);
+        // One edge per slot dword that could have moved; the feed only needs one in the span.
+        for slot in UNIT_AURA_POSITIVE_SLOTS..benilla_protocol::messages::UNIT_AURA_SLOTS {
+            app.world_mut().write_message(crate::net::FieldChanged {
+                entity,
+                guid,
+                kind: benilla_protocol::messages::ObjectType::Unit,
+                index: F_AURA + u16::from(slot),
+                old: 0,
+                new: 0,
+            });
+        }
+        app.update();
+    }
+
+    fn seen(app: &mut App) -> Vec<String> {
+        app.world_mut()
+            .non_send_resource_mut::<UiScript>()
+            .eval::<Vec<String>>("local s = seen seen = {} return s")
+            .unwrap()
+    }
+
+    #[test]
+    fn a_debuff_appearing_on_another_unit_lands_libdebuffs_own_seven_arguments() {
+        let (mut app, mob) = debuff_app();
+        // Corruption in the first harmful slot, three stacks, cast by a level-60 caster.
+        aura_update(&mut app, mob, STALKER_GUID, &[(32, 172, 3, 60)]);
+        let guid = benilla_ui::script::guid_token(STALKER_GUID);
+        let me = benilla_ui::script::guid_token(PLAYER);
+        assert_eq!(
+            seen(&mut app),
+            vec![format!("DEBUFF_ADDED_OTHER|{guid}|1|172|3|60|32|33|{me}")],
+            "arg1 guid, arg2 luaSlot (1-based, the first debuff), arg3 spellId, arg4 stackCount, \
+             arg5 auraLevel, arg6 auraSlot 0-based — which pfUI reads as 33 after its +1"
+        );
+
+        // It drops: the same seven arguments, the removal word, and `state` 1.
+        aura_update(&mut app, mob, STALKER_GUID, &[]);
+        assert_eq!(
+            seen(&mut app),
+            vec![format!("DEBUFF_REMOVED_OTHER|{guid}|1|172|3|60|32|33|{me}")],
+            "a removed aura's luaSlot is the index it HAD: it is gone from the current list"
+        );
+    }
+
+    /// Upstream's `state` legend: 0 newly added, 1 newly removed. Read off the raw `arg7` rather
+    /// than through pfUI, which ignores it.
+    #[test]
+    fn the_state_argument_says_added_or_removed() {
+        let (mut app, mob) = debuff_app();
+        app.world_mut()
+            .non_send_resource_mut::<UiScript>()
+            .run(
+                r#"
+                states = {}
+                local g = CreateFrame("Frame")
+                g:RegisterEvent("DEBUFF_ADDED_OTHER")
+                g:RegisterEvent("DEBUFF_REMOVED_OTHER")
+                g:SetScript("OnEvent", function()
+                  table.insert(states, event .. "=" .. arg7)
+                end)
+                "#,
+            )
+            .unwrap();
+        aura_update(&mut app, mob, STALKER_GUID, &[(32, 172, 1, 60)]);
+        aura_update(&mut app, mob, STALKER_GUID, &[]);
+        assert_eq!(
+            app.world_mut()
+                .non_send_resource_mut::<UiScript>()
+                .eval::<Vec<String>>("return states")
+                .unwrap(),
+            vec![
+                "DEBUFF_ADDED_OTHER=0".to_string(),
+                "DEBUFF_REMOVED_OTHER=1".to_string()
+            ]
+        );
+    }
+
+    /// `luaSlot` is the `UnitDebuff` index, so it counts occupied debuff slots below this one.
+    #[test]
+    fn the_lua_slot_is_the_unit_debuff_index_and_not_the_raw_slot() {
+        let (mut app, mob) = debuff_app();
+        aura_update(
+            &mut app,
+            mob,
+            STALKER_GUID,
+            &[(32, 172, 1, 60), (34, 589, 1, 60), (35, 980, 1, 60)],
+        );
+        let rows = seen(&mut app);
+        let slots: Vec<&str> = rows.iter().map(|r| r.split('|').nth(2).unwrap()).collect();
+        assert_eq!(
+            slots,
+            ["1", "2", "3"],
+            "raw slots 32, 34, 35 are `UnitDebuff` 1, 2 and 3: the gap at 33 is skipped"
+        );
+        let raw: Vec<&str> = rows.iter().map(|r| r.split('|').nth(6).unwrap()).collect();
+        assert_eq!(raw, ["32", "34", "35"], "arg6 is the raw slot, unchanged");
+    }
+
+    /// A unit streamed in with debuffs already on it raises **no** field edge — its aura ids
+    /// arrive with the object — and must raise no event either: nothing here watched them land,
+    /// the descriptor keeps no caster for them, and a crowd would otherwise cost a burst of Lua
+    /// dispatch on arrival. The seed is what makes the *next* real application an add.
+    #[test]
+    fn a_unit_streamed_in_mid_debuff_seeds_the_memory_and_fires_nothing() {
+        let mut app = aura_app();
+        let me = app
+            .world_mut()
+            .spawn((
+                crate::net::SelfPlayer,
+                ObjectStore(benilla_protocol::ObjectFields::default()),
+                crate::net::Guid(PLAYER),
+            ))
+            .id();
+        let mob = app
+            .world_mut()
+            .spawn((
+                unit_with_debuffs(&[(32, 172, 1, 60)]),
+                crate::net::Guid(STALKER_GUID),
+            ))
+            .id();
+        let mut index = app.world_mut().resource_mut::<GuidIndex>();
+        index.0.insert(PLAYER, me);
+        index.0.insert(STALKER_GUID, mob);
+        let mut script = UiScript::new().unwrap();
+        script.set_unit(
+            "player",
+            Some(benilla_ui::script::UnitState {
+                exists: true,
+                guid: PLAYER,
+                ..Default::default()
+            }),
+        );
+        script.run(PFUI_DEBUFF_EVENTS).unwrap();
+        app.insert_non_send_resource(script);
+
+        app.update();
+        assert!(
+            seen(&mut app).is_empty(),
+            "an aura that was already there was not newly added"
+        );
+        // The next application is an add, from the seeded state and not from empty.
+        aura_update(
+            &mut app,
+            mob,
+            STALKER_GUID,
+            &[(32, 172, 1, 60), (33, 589, 1, 60)],
+        );
+        let rows = seen(&mut app);
+        assert_eq!(rows.len(), 1, "only the new one: {rows:?}");
+        assert!(rows[0].contains("|589|"));
+    }
+
+    /// One descriptor delta can recycle a slot. pfUI keys its ownership table on the raw slot and
+    /// **clears that key on removal** (`libdebuff.lua:1507-1512`), so the removal has to reach it
+    /// before the arrival that takes the slot — otherwise the clear wipes the new owner.
+    #[test]
+    fn a_slot_recycled_in_one_delta_reports_its_removal_before_the_arrival() {
+        let (mut app, mob) = debuff_app();
+        aura_update(&mut app, mob, STALKER_GUID, &[(32, 172, 1, 60)]);
+        let _ = seen(&mut app);
+        aura_update(&mut app, mob, STALKER_GUID, &[(32, 589, 1, 60)]);
+        let rows = seen(&mut app);
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        assert!(
+            rows[0].starts_with("DEBUFF_REMOVED_OTHER") && rows[0].contains("|172|"),
+            "the old occupant's removal first: {rows:?}"
+        );
+        assert!(
+            rows[1].starts_with("DEBUFF_ADDED_OTHER") && rows[1].contains("|589|"),
+            "then the new one: {rows:?}"
+        );
+    }
+
+    /// The player's own debuffs are `DEBUFF_ADDED_SELF`/`_REMOVED_SELF`, a pair this client does
+    /// not fire. The `*_OTHER` half must not answer for the player, or pfUI would track its own
+    /// debuffs under the wrong event.
+    #[test]
+    fn the_players_own_debuff_block_raises_no_other_event() {
+        let (mut app, _mob) = debuff_app();
+        let me = app
+            .world_mut()
+            .query_filtered::<Entity, With<crate::net::SelfPlayer>>()
+            .single(app.world())
+            .unwrap();
+        aura_update(&mut app, me, PLAYER, &[(32, 172, 1, 60)]);
+        assert!(seen(&mut app).is_empty());
+    }
+
+    /// The cost property, stated as a test: no aura-id field edge, no work and no event — even
+    /// though the descriptor itself changed. This is what keeps the pair off the per-frame budget.
+    #[test]
+    fn a_descriptor_change_with_no_aura_field_edge_fires_nothing() {
+        let (mut app, mob) = debuff_app();
+        *app.world_mut().get_mut::<ObjectStore>(mob).unwrap() =
+            unit_with_debuffs(&[(32, 172, 1, 60)]);
+        // An edge outside the watched span: health, not an aura id.
+        app.world_mut().write_message(crate::net::FieldChanged {
+            entity: mob,
+            guid: STALKER_GUID,
+            kind: benilla_protocol::messages::ObjectType::Unit,
+            index: 22, // UNIT_FIELD_HEALTH
+            old: 100,
+            new: 50,
+        });
+        app.update();
+        assert!(
+            seen(&mut app).is_empty(),
+            "the pair is driven by the aura-id edges and nothing else"
+        );
+    }
+
+    /// A stack count moving inside a slot that keeps its spell is a refresh, and upstream fires
+    /// neither of this pair for one — pfUI says so from its own side ("DEBUFF_ADDED doesn't fire
+    /// on refresh", `libdebuff.lua:1427`), patching the gap off `AURA_CAST` instead.
+    #[test]
+    fn a_stack_change_inside_a_slot_that_keeps_its_spell_is_not_an_edge() {
+        let (mut app, mob) = debuff_app();
+        aura_update(&mut app, mob, STALKER_GUID, &[(32, 172, 1, 60)]);
+        let _ = seen(&mut app);
+        aura_update(&mut app, mob, STALKER_GUID, &[(32, 172, 5, 60)]);
+        assert!(seen(&mut app).is_empty());
+    }
+
+    /// `luaSlot` 0 is upstream's own answer for an aura that is itself hidden, and a hidden aura
+    /// still takes a raw slot — so it must not shift the index of the ones below it either.
+    #[test]
+    fn a_hidden_aura_reports_lua_slot_zero_and_does_not_shift_the_others() {
+        use benilla_formats::{SpellCatalog, SpellDisplay};
+        // 0x80 is `SPELL_ATTR_DO_NOT_DISPLAY`: languages, proficiencies, internal proc auras.
+        let catalog = SpellCatalog::from_displays(
+            [
+                (
+                    172,
+                    SpellDisplay {
+                        attributes: 0x80,
+                        ..Default::default()
+                    },
+                ),
+                (589, SpellDisplay::default()),
+            ]
+            .into_iter()
+            .collect(),
+        );
+        let visible = [
+            DebuffSlot {
+                slot: 32,
+                spell_id: 172,
+                stacks: 1,
+                level: 60,
+            },
+            DebuffSlot {
+                slot: 33,
+                spell_id: 589,
+                stacks: 1,
+                level: 60,
+            },
+        ];
+        assert_eq!(
+            debuff_lua_slot(Some(&catalog), &visible, 32),
+            0,
+            "the triggering aura is hidden"
+        );
+        assert_eq!(
+            debuff_lua_slot(Some(&catalog), &visible, 33),
+            1,
+            "the hidden aura above it is skipped, as `UnitDebuff` skips it"
+        );
+        assert_eq!(
+            debuff_lua_slot(None, &visible, 33),
+            2,
+            "no catalogue: nothing is hidden, so the index counts both"
+        );
+        assert_eq!(
+            debuff_lua_slot(None, &visible, 40),
+            0,
+            "a slot not in the list has no index"
+        );
     }
 }

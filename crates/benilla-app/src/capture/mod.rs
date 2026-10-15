@@ -78,7 +78,6 @@ mod probe_vendor_swap;
 mod probes;
 mod realm_list;
 mod scenarios;
-mod spell_light;
 use crate::run_mode::CaptureMode;
 pub(crate) use depth_probe::DepthProbePlugin;
 use fixtures::{seed_perf_crowd, seed_ui_fixture, seed_wind_player};
@@ -113,39 +112,12 @@ pub(crate) use probes::{
     fx_draw_census_plugin, DressCensusPlugin, EntityCensusPlugin, GroundCensusPlugin,
     JitterMeterPlugin, LiftCensusPlugin, LiveFpsPlugin, NodeProbePlugin, ParticleCensusPlugin,
     ProbeChatPlugin, ProbeClock, ProbeDragPlugin, ProbeExitPlugin, ProbeFocusPlugin,
-    ProbeGlueLuaPlugin, ProbeHoverPlugin, ProbeKeyPlugin, ProbeLuaPlugin, ProbeResizePlugin,
-    RevealAuditPlugin, SchedCensusPlugin, StallPlugin, TrailCensusPlugin, UnitVisualsPlugin,
+    ProbeHoverPlugin, ProbeKeyPlugin, ProbeLuaPlugin, ProbeResizePlugin, RevealAuditPlugin,
+    SchedCensusPlugin, StallPlugin, TrailCensusPlugin, UnitVisualsPlugin,
 };
-/// A probe that reads the native screens' rosters (the park's own, and the one re-sent after a
-/// create or delete) cannot run under `WOW_GLUE_STOCK=1`, where the screen asks for its own and the
-/// probe would sit until its timeout. Refuse it where it is requested: an error at plugin build,
-/// and the exit of a driverless run ([`crate::run_mode::fatal_when_driverless`]), at the first
-/// frame. `true` means the probe must not install.
-pub(crate) fn refuse_under_stock(app: &mut App, probe: &'static str) -> bool {
-    refuse_if_stock(app, probe, crate::ui_script::glue::GlueStock::from_env().0)
-}
-
-fn refuse_if_stock(app: &mut App, probe: &'static str, stock: bool) -> bool {
-    if !stock {
-        return false;
-    }
-    error!(
-        "probe: {probe} reads the native screens' rosters and cannot run under WOW_GLUE_STOCK=1; \
-         unset one of them"
-    );
-    if crate::run_mode::fatal_when_driverless(&format!("{probe} under WOW_GLUE_STOCK=1")) {
-        app.add_systems(Startup, |mut exit: MessageWriter<AppExit>| {
-            exit.write(AppExit::error());
-        });
-    }
-    true
-}
-
 pub(crate) use scenarios::ui_opted_in;
 use scenarios::GlueScreen;
-use scenarios::{
-    Scenario, SubjectKind, TrainerList, UiFixture, GLUE_SCENARIOS, GROUND_EYE, SCENARIOS,
-};
+use scenarios::{Scenario, SubjectKind, UiFixture, GLUE_SCENARIOS, GROUND_EYE, SCENARIOS};
 
 pub(crate) mod fxview;
 // The scripted aim, swim-pitch and camera-rig drivers order themselves before `player::control`:
@@ -708,11 +680,6 @@ impl Plugin for CapturePlugin {
             })
             .add_systems(Update, pin_scene.in_set(WorldStage::Present))
             .add_systems(Update, seed_wind_player)
-            .add_systems(Update, spell_light::seed)
-            .add_systems(
-                Last,
-                spell_light::trace.after(crate::shadow_core::ShadowSet::Lanes),
-            )
             // MONKEY (perf): the probe crowd (`WOW_PERF_CROWD`).
             .add_systems(Update, seed_perf_crowd)
             // Before `UnitFeed`: the seed stands in for wire data live play delivers on earlier
@@ -741,21 +708,7 @@ fn pin_scene(
         return;
     };
     debug.lighting.follow_server_time = false;
-    // MONKEY (capture framing): `WOW_CAPTURE_MINUTE=<0..1440>`, `WOW_CAPTURE_EYE=x,y,z` and
-    // `WOW_CAPTURE_LOOK=x,y,z` (raw WoW coords) re-aim a scenario without a rebuild, for framing a
-    // reported spot; a scenario's baseline never sets them.
-    let triple = |var: &str| {
-        std::env::var(var).ok().and_then(|s| {
-            let v: Vec<f32> = s.split(',').filter_map(|x| x.trim().parse().ok()).collect();
-            (v.len() == 3).then(|| [v[0], v[1], v[2]])
-        })
-    };
-    debug.lighting.manual_minute = std::env::var("WOW_CAPTURE_MINUTE")
-        .ok()
-        .and_then(|s| s.trim().parse().ok())
-        .unwrap_or(scenario.minute);
-    let scene_eye = triple("WOW_CAPTURE_EYE").unwrap_or(scenario.eye);
-    let scene_look = triple("WOW_CAPTURE_LOOK").unwrap_or(scenario.look);
+    debug.lighting.manual_minute = scenario.minute;
 
     // `WOW_MM_PROBE=x,y,z` (raw WoW coords) places an active player there, so the interior
     // minimap renders server-less, with the camera above so the WMO streams in around it.
@@ -789,7 +742,7 @@ fn pin_scene(
                 * Quat::from_rotation_x(-req.el_deg.to_radians());
             (look + orbit * (Vec3::Z * req.dist), look)
         }
-        _ => (wow_to_bevy(scene_eye), wow_to_bevy(scene_look)),
+        _ => (wow_to_bevy(scenario.eye), wow_to_bevy(scenario.look)),
     };
     for mut t in &mut cam {
         *t = Transform::from_translation(eye).looking_at(look, Vec3::Y);
@@ -1106,18 +1059,5 @@ fn drive_capture(
             (true, false) => clock.pause(),
             _ => {}
         }
-    }
-}
-
-#[cfg(test)]
-mod refuse_tests {
-    use super::*;
-
-    /// A native-only probe installs under the native screens and is refused under the stock ones.
-    #[test]
-    fn a_native_only_probe_is_refused_under_the_stock_screens() {
-        let mut app = App::new();
-        assert!(!refuse_if_stock(&mut app, "WOW_RIG", false));
-        assert!(refuse_if_stock(&mut app, "WOW_RIG", true));
     }
 }

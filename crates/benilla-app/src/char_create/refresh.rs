@@ -1,16 +1,18 @@
 //! The create screen's live refresh: everything that follows the selection or the pointer once
 //! [`super::screen`] has spawned the tree.
 
+use bevy::ecs::entity::EntityHashSet;
 use bevy::input::mouse::{AccumulatedMouseMotion, MouseScrollUnit, MouseWheel};
 use bevy::prelude::*;
 
+use crate::challenges::Challenges;
 use crate::char_select::{class_name, race_name};
 use crate::entities::CharCreate;
 use crate::glue_strings::GlueStrings;
 
 use super::parts::{
-    CharCreateUi, DialRow, DynIcon, DynText, DynTint, InfoKind, InfoScroll, ScrollArrow,
-    ScrollHides, ScrollThumb,
+    ChallengeFrame, ChallengeSelected, ChallengeTip, CharCreateUi, DialRow, DynIcon, DynText,
+    DynTint, InfoKind, InfoScroll, ScrollArrow, ScrollHides, ScrollThumb,
 };
 use super::{class_file, race_classes, CreateAction, CreateSelection, ALLIANCE};
 use crate::glue::art::{
@@ -25,6 +27,7 @@ use crate::glue::widgets::{FallbackFace, GlueDisabled, Hilight, HoverLabel, Lock
 pub(super) fn refresh_dynamic(
     sel: Res<CreateSelection>,
     catalog: Option<Res<CharCreate>>,
+    challenges: Option<Res<Challenges>>,
     art: Res<GlueArt>,
     strings: Option<Res<GlueStrings>>,
     root: Query<Ref<CharCreateUi>>,
@@ -40,6 +43,13 @@ pub(super) fn refresh_dynamic(
     >,
     mut dial_rows: Query<(&DialRow, &mut Node), Without<Button>>,
     mut slots: Query<(&CreateAction, &mut Node), With<Button>>,
+    mut picker: Query<&mut Node, (With<ChallengeFrame>, Without<Button>, Without<DialRow>)>,
+    // Shown by `display`, not `Visibility`: this system already writes `Node`, and a second
+    // component access would pair it against every `Visibility` writer in `Update` for nothing.
+    mut taken: Query<
+        (&ChallengeSelected, &mut Node),
+        (Without<Button>, Without<DialRow>, Without<ChallengeFrame>),
+    >,
 ) {
     let force = root.iter().any(|r| r.is_added());
     if !force && !sel.is_changed() {
@@ -50,6 +60,19 @@ pub(super) fn refresh_dynamic(
     let strings = strings.as_deref().unwrap_or(&empty);
     let classes = race_classes(cat, sel.race);
     let alliance = ALLIANCE.contains(&sel.race);
+    // The picker's own view of the offer: `ChallengeList_OnHide` packs the taken entries into the
+    // icon column, and `ChallengeList_ApplyRealmGate` hides what this realm does not offer.
+    let list = challenges.as_deref();
+    let shown: Vec<usize> = list.map_or_else(Vec::new, |l| {
+        (0..l.0.len())
+            .filter(|&i| l.offered(i, sel.realm_is_rp))
+            .collect()
+    });
+    let picked: Vec<usize> = list.map_or_else(Vec::new, |l| {
+        (0..l.0.len())
+            .filter(|&i| sel.challenge_taken(l.0[i].bit))
+            .collect()
+    });
     let file = cat
         .and_then(|c| c.0.race_file(sel.race))
         .unwrap_or("Human")
@@ -92,10 +115,17 @@ pub(super) fn refresh_dynamic(
                 .classes
                 .as_ref()
                 .and_then(|(h, size)| Some((h.clone(), tc_rect(*size, class_tc(sel.class)?)))),
+            // The slot's icon is whichever taken challenge landed in it; a slot past the taken
+            // count keeps its last face and is hidden by the `slots` pass below.
+            DynIcon::Challenge(slot) => picked
+                .get(*slot as usize)
+                .and_then(|&i| art.challenge_icons.get(i)?.as_ref())
+                .map(|h| (h.clone(), Rect::default())),
         };
         if let Some((image, rect)) = tc {
             node.image = image;
-            node.rect = Some(rect);
+            // A zero rect is the whole texture (a challenge icon has no sub-rect to crop).
+            node.rect = (rect != Rect::default()).then_some(rect);
             node.color = Color::WHITE; // spawned transparent until the art lands
         }
     }
@@ -159,6 +189,10 @@ pub(super) fn refresh_dynamic(
                 .get(*i as usize)
                 .map(|&c| class_name(c).to_string())
                 .unwrap_or_default(),
+            // Painted by `refresh_hover`, which is the only thing that knows what is hovered.
+            DynText::ChallengeTipTitle
+            | DynText::ChallengeTipNotes
+            | DynText::ChallengeTipRefusal => continue,
         };
         if t.0 != new {
             t.0 = new;
@@ -199,17 +233,52 @@ pub(super) fn refresh_dynamic(
         }
     }
 
-    // The reference fills the valid classes into the first buttons and hides the rest.
+    // The reference fills the valid classes into the first buttons and hides the rest, and does
+    // the same for the challenge icon column and the realm-gated entries.
     for (action, mut node) in &mut slots {
-        if let CreateAction::ClassSlot(i) = action {
-            node.display = if (*i as usize) < classes.len() {
-                Display::Flex
-            } else {
-                Display::None
-            };
+        let show = match action {
+            CreateAction::ClassSlot(i) => (*i as usize) < classes.len(),
+            // Slot 0 is `ChallengeIconsHeader` itself, always up.
+            CreateAction::Challenges(slot) => *slot == 0 || (*slot as usize) <= picked.len(),
+            CreateAction::ChallengeEntry(i) => shown.contains(&(*i as usize)),
+            _ => continue,
+        };
+        let want = if show { Display::Flex } else { Display::None };
+        if node.display != want {
+            node.display = want;
+        }
+    }
+
+    // `ChallengeList:Show()`/`Hide()`, and each entry's `$parentSelected` band.
+    for mut node in &mut picker {
+        let want = if sel.picker.is_some() {
+            Display::Flex
+        } else {
+            Display::None
+        };
+        if node.display != want {
+            node.display = want;
+        }
+    }
+    for (band, mut node) in &mut taken {
+        let lit = list.is_some_and(|l| {
+            l.0.get(band.0 as usize)
+                .is_some_and(|c| sel.challenge_taken(c.bit))
+        });
+        let want = if lit { Display::Flex } else { Display::None };
+        if node.display != want {
+            node.display = want;
         }
     }
 }
+
+/// `WOW_CHARCREATE_CHALLENGES_HOVER=<index>`: hold the picker's description panel on that entry,
+/// so a capture can photograph the tooltip a pointer would raise. Read once.
+static CHALLENGE_HOVER: std::sync::LazyLock<Option<usize>> = std::sync::LazyLock::new(|| {
+    std::env::var("WOW_CHARCREATE_CHALLENGES_HOVER")
+        .ok()
+        .and_then(|v| v.trim().parse().ok())
+});
 
 /// The create screen's own per-frame visuals: the chosen icon's `LockHighlight`, hover labels,
 /// the no-art fallback shade and Create's disabled latch; the shared passes are [`crate::glue`]'s.
@@ -218,6 +287,8 @@ pub(super) fn refresh_dynamic(
 pub(super) fn refresh_hover(
     sel: Res<CreateSelection>,
     catalog: Option<Res<CharCreate>>,
+    challenges: Option<Res<Challenges>>,
+    strings: Option<Res<GlueStrings>>,
     art: Res<GlueArt>,
     // Accept, Back and Randomize are wholly the shared visuals pass's.
     mut buttons: Query<
@@ -231,8 +302,10 @@ pub(super) fn refresh_hover(
         (With<Button>, Without<crate::glue::widgets::GlueBtn>),
     >,
     mut locks: Query<(&CreateAction, &mut LockHighlight)>,
-    mut labels: Query<&mut Visibility, (With<HoverLabel>, Without<Hilight>)>,
+    mut labels: Query<&mut Visibility, (With<HoverLabel>, Without<Hilight>, Without<ChallengeTip>)>,
     mut disables: Query<(&CreateAction, &mut GlueDisabled)>,
+    mut tip: Query<&mut Visibility, (With<ChallengeTip>, Without<HoverLabel>, Without<Hilight>)>,
+    mut tip_texts: Query<(&DynText, &mut Text)>,
 ) {
     let cat = catalog.as_deref();
     let classes = race_classes(cat, sel.race);
@@ -273,6 +346,49 @@ pub(super) fn refresh_hover(
         }
     }
 
+    // `ChallengesTooltip_Update`: the hovered entry's name and paragraph, with the realm's own
+    // red refusal line appended when its gate would turn the click down.
+    let hovered_entry = (*CHALLENGE_HOVER).or_else(|| {
+        buttons.iter().find_map(|(action, interaction, ..)| {
+            match (action, *interaction != Interaction::None) {
+                (CreateAction::ChallengeEntry(i), true) => Some(*i as usize),
+                _ => None,
+            }
+        })
+    });
+    if let Ok(mut vis) = tip.single_mut() {
+        let want = if hovered_entry.is_some() && sel.picker.is_some() {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        };
+        if *vis != want {
+            *vis = want;
+        }
+    }
+    if let (Some(i), Some(list)) = (hovered_entry, challenges.as_deref()) {
+        let empty = GlueStrings::default();
+        let strings = strings.as_deref().unwrap_or(&empty);
+        if let Some(entry) = list.0.get(i) {
+            let title = strings.text(&entry.name_key, &entry.name_key);
+            let notes = strings.text(&entry.text_key, "");
+            let refusal = list
+                .blocked(i, class_file(sel.class), sel.picker.unwrap_or_default())
+                .map_or("", |why| strings.text(why, why));
+            for (marker, mut text) in &mut tip_texts {
+                let new = match marker {
+                    DynText::ChallengeTipTitle => title,
+                    DynText::ChallengeTipNotes => notes,
+                    DynText::ChallengeTipRefusal => refusal,
+                    _ => continue,
+                };
+                if text.0 != new {
+                    text.0 = new.to_string();
+                }
+            }
+        }
+    }
+
     for (action, mut disabled) in &mut disables {
         if matches!(action, CreateAction::Create) {
             let want = sel.creating;
@@ -284,17 +400,38 @@ pub(super) fn refresh_hover(
 }
 
 /// Wheel-scroll a hovered info panel, the reference's GlueScrollFrame `OnMouseWheel`.
+///
+/// The notch counts for a box when the pointer is over the box *or anything inside it*: a
+/// wheel event the frame under the pointer does not handle walks up its parent chain in the
+/// reference (`0x5a0f30`), so a child that is not itself wheel-enabled scrolls its scroll
+/// frame rather than swallowing the notch. Bevy gives [`Interaction`] to the topmost node
+/// alone, so the ancestor walk has to be done here — without it the challenge picker, whose
+/// box is paved with entry buttons, never sees a notch, while the info panels, which hold
+/// bare text, do.
 pub(super) fn scroll_info(
     mut wheel: MessageReader<MouseWheel>,
-    mut boxes: Query<(&Interaction, &ComputedNode, &mut ScrollPosition), With<InfoScroll>>,
+    pointed: Query<(Entity, &Interaction)>,
+    parents: Query<&ChildOf>,
+    mut boxes: Query<(Entity, &ComputedNode, &mut ScrollPosition), With<InfoScroll>>,
 ) {
+    if wheel.is_empty() {
+        return;
+    }
+    let mut under = EntityHashSet::default();
+    for (entity, interaction) in &pointed {
+        if *interaction == Interaction::None {
+            continue;
+        }
+        under.insert(entity);
+        under.extend(parents.iter_ancestors(entity));
+    }
     for ev in wheel.read() {
         let dy = match ev.unit {
             MouseScrollUnit::Line => ev.y * 24.0,
             MouseScrollUnit::Pixel => ev.y,
         };
-        for (interaction, node, mut pos) in &mut boxes {
-            if *interaction != Interaction::None {
+        for (entity, node, mut pos) in &mut boxes {
+            if under.contains(&entity) {
                 pos.0.y = (pos.0.y - dy).clamp(0.0, max_scroll(node));
             }
         }
@@ -402,5 +539,95 @@ pub(super) fn scroll_visuals(
         } else {
             Visibility::Hidden
         };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A box 100 tall holding 400 of content: 300 logical px of travel.
+    fn scrollable() -> ComputedNode {
+        ComputedNode {
+            size: Vec2::new(200.0, 100.0),
+            content_size: Vec2::new(200.0, 400.0),
+            ..default()
+        }
+    }
+
+    /// The picker's shape: an `InfoScroll` box paved with entry buttons, as
+    /// `challenge_list::picker` builds it.
+    fn wheel_app() -> (App, Entity, Entity) {
+        let mut app = App::new();
+        app.add_message::<MouseWheel>()
+            .add_systems(Update, scroll_info);
+        let scroll = app
+            .world_mut()
+            .spawn((
+                InfoScroll,
+                Interaction::None,
+                ScrollPosition::default(),
+                scrollable(),
+            ))
+            .id();
+        let entry = app
+            .world_mut()
+            .spawn((Interaction::None, ChildOf(scroll)))
+            .id();
+        (app, scroll, entry)
+    }
+
+    /// Set one widget's [`Interaction`] as `ui_focus_system` would, roll a notch, read the offset.
+    fn notch(app: &mut App, pointed: Entity, scroll: Entity) -> f32 {
+        *app.world_mut().get_mut::<Interaction>(pointed).unwrap() = Interaction::Hovered;
+        app.world_mut().write_message(MouseWheel {
+            unit: MouseScrollUnit::Line,
+            x: 0.0,
+            y: -1.0,
+            window: Entity::PLACEHOLDER,
+        });
+        app.update();
+        app.world().get::<ScrollPosition>(scroll).unwrap().0.y
+    }
+
+    /// The bug the challenge picker hit: Bevy gives `Interaction` to the topmost node alone, so
+    /// the entry button under the pointer held it and the box never saw a notch.
+    #[test]
+    fn a_notch_over_an_entry_button_scrolls_the_box_it_sits_in() {
+        let (mut app, scroll, entry) = wheel_app();
+        assert_eq!(
+            notch(&mut app, entry, scroll),
+            24.0,
+            "the entry is not wheel-enabled, so the notch belongs to its scroll frame"
+        );
+    }
+
+    /// The info panels, whose boxes hold bare text, keep taking the notch directly.
+    #[test]
+    fn a_notch_over_the_box_itself_still_scrolls_it() {
+        let (mut app, scroll, _) = wheel_app();
+        assert_eq!(notch(&mut app, scroll, scroll), 24.0);
+    }
+
+    /// Ancestry is what carries the notch, so a box the pointer is nowhere near stays put.
+    #[test]
+    fn a_notch_elsewhere_leaves_the_box_alone() {
+        let (mut app, scroll, _) = wheel_app();
+        let outside = app.world_mut().spawn(Interaction::None).id();
+        assert_eq!(notch(&mut app, outside, scroll), 0.0);
+    }
+
+    /// Clamped at both stops, as `GlueScrollFrameTemplate`'s own range is.
+    #[test]
+    fn the_box_stops_at_the_end_of_its_travel() {
+        let (mut app, scroll, entry) = wheel_app();
+        for _ in 0..40 {
+            notch(&mut app, entry, scroll);
+        }
+        assert_eq!(
+            app.world().get::<ScrollPosition>(scroll).unwrap().0.y,
+            300.0,
+            "400 of content in a 100 box is 300 of travel"
+        );
     }
 }

@@ -1,46 +1,22 @@
 //! The paper-doll cursor verbs: an equipped slot is an item source under
 //! [`super::EQUIPMENT_BAG`], so the shared cursor code handles its cancel, clear and world drop.
 
-use mlua::{Lua, Value};
+use mlua::Lua;
 
 use crate::script::binding_abi::flag;
 use crate::script::container::ContainerMove;
-use crate::script::tick::verb;
 use crate::script::Model;
 
-use super::{
-    clear, clear_cursor, client_locked, pick_up_item, raise_lock_changed, Clear, CursorItem,
-    CursorPayload, EQUIPMENT_BAG,
-};
+use super::{queue_cursor_update, queue_lock_changed, CursorItem, CursorPayload, EQUIPMENT_BAG};
 
 /// `PickupInventoryItem(id)` (`0x4c7300`), the doll slot's click, on the bag click's model: a
 /// fitting whole item moves in and the cursor clears, with no hop; a split or a misfit stays
 /// held. Returns whether to repaint.
-pub(super) fn pickup_inventory_item(lua: &Lua, id: u32) -> bool {
-    match verb(lua, |model| doll_click(model, id)) {
-        DollClick::Done(repaint) => repaint,
-        DollClick::PickUp(item) => {
-            pick_up_item(lua, item);
-            true
-        }
-    }
-}
-
-/// What a doll click did inside its segment, or the pickup it owes past it.
-pub(super) enum DollClick {
-    /// Handled; whether to repaint.
-    Done(bool),
-    /// The item to pick up: `SetCursorItem(1, …)` and `LockItem` (`0x4c7838`, `0x4c783f`), whose
-    /// inner clear signals in a segment of its own ([`pick_up_item`]).
-    PickUp(CursorItem),
-}
-
-/// [`pickup_inventory_item`]'s decision and every arm but the pickup.
-pub(super) fn doll_click(model: &mut Model, id: u32) -> DollClick {
+pub(super) fn pickup_inventory_item(model: &mut Model, id: u32) -> bool {
     // Head 1 to Tabard 19, the bag slots 20-23, and the bank bag slots, which only `PutItemInBag`
     // reaches (`0x4c7c00` calls `0x4c7300`). Ammo (0) is refused; its leg is not built.
     if !(1..=23).contains(&id) && !super::bag_verbs::BANK_BAG_INV_SLOTS.contains(&id) {
-        return DollClick::Done(false);
+        return false;
     }
     // Only a held item (`0x4c769a`) or vendor row (`0x4c76a5`) takes the click first. Past them
     // an empty slot or a locked item does nothing (`0x4c76af`, `0x4c76d2`), an item-targeting
@@ -54,21 +30,19 @@ pub(super) fn doll_click(model: &mut Model, id: u32) -> DollClick {
     if !placing && (model.item_pick_armed || model.repair_mode) {
         let usable = model
             .inv_slot("player", id as usize)
-            .is_some_and(|s| s.item_id != 0 && !s.locked)
-            && !client_locked(model, EQUIPMENT_BAG, id);
+            .is_some_and(|s| s.item_id != 0 && !s.locked);
         if usable && model.item_pick_armed {
             model.item_picks.push((EQUIPMENT_BAG, id));
         } else if usable && (1..=19).contains(&id) {
             model.inventory_repairs.push(id);
         }
-        return DollClick::Done(false);
+        return false;
     }
-    match model.cursor.clone() {
+    match model.cursor.take() {
         None => {
             let picked = model
                 .inv_slot("player", id as usize)
                 .filter(|s| s.item_id != 0 && !s.locked)
-                .filter(|_| !client_locked(model, EQUIPMENT_BAG, id))
                 .map(|s| CursorItem {
                     bag: EQUIPMENT_BAG,
                     slot: id,
@@ -81,19 +55,25 @@ pub(super) fn doll_click(model: &mut Model, id: u32) -> DollClick {
                     equip_slots: s.equip_slots.clone(),
                 });
             match picked {
-                Some(item) => DollClick::PickUp(item),
-                None => DollClick::Done(false),
+                Some(item) => {
+                    model.cursor = Some(CursorPayload::Item(item));
+                    queue_cursor_update(model);
+                    queue_lock_changed(model, EQUIPMENT_BAG, id);
+                    true
+                }
+                None => false,
             }
         }
-        // The cancel is `ClearCursor(1,1)` (`0x4c794d`): the unlock, then `CURSOR_UPDATE`.
         Some(CursorPayload::Item(held)) if held.bag == EQUIPMENT_BAG && held.slot == id => {
-            clear_cursor(model);
-            DollClick::Done(true)
+            queue_cursor_update(model);
+            queue_lock_changed(model, held.bag, held.slot);
+            true
         }
         Some(CursorPayload::Item(held)) => {
             // A split or a misfit stays held, with no event: nothing changed.
             if held.count.is_some() || !super::bag_verbs::fits_slot(&held, id) {
-                return DollClick::Done(false);
+                model.cursor = Some(CursorPayload::Item(held));
+                return false;
             }
             model.container_moves.push(ContainerMove {
                 src_bag: held.bag,
@@ -102,11 +82,9 @@ pub(super) fn doll_click(model: &mut Model, id: u32) -> DollClick {
                 dst_slot: id,
                 count: None,
             });
-            // The swap send clears with `ClearCursor(0,1)` (`0x5e0fe7`), then `LockItem`
-            // (`0x4c78c8`).
-            clear(model, Clear::KEEP_LOCK);
-            raise_lock_changed(model);
-            DollClick::Done(true)
+            queue_cursor_update(model);
+            queue_lock_changed(model, held.bag, held.slot);
+            true
         }
         // Mode 5, a buy into this slot: `0x4c78fd` sends `CMSG_BUY_ITEM_IN_SLOT` (`0x1a3`) and the
         // server equips or refuses. A stale row buys nothing: of the reference's three drop sites
@@ -121,12 +99,11 @@ pub(super) fn doll_click(model: &mut Model, id: u32) -> DollClick {
             if let Some(entry) = entry {
                 model.merchant_slot_buys.push((EQUIPMENT_BAG, id, entry));
             }
-            // `ClearCursor(1,1)` (`0x4c7954`).
-            clear_cursor(model);
-            DollClick::Done(true)
+            queue_cursor_update(model);
+            true
         }
         Some(
-            CursorPayload::Spell(_)
+            other @ (CursorPayload::Spell(_)
             | CursorPayload::Action(_)
             | CursorPayload::Macro(_)
             | CursorPayload::PetAction(_)
@@ -135,14 +112,17 @@ pub(super) fn doll_click(model: &mut Model, id: u32) -> DollClick {
             // Mode 2: coins stay held for a money frame's drop. On an occupied slot the reference
             // picks the item up over either, as it tests only for a held item (`0x4c769a`) or a
             // preview row (`0x4c76a5`) before the pickup (`0x4c7838`).
-            | CursorPayload::Money(_),
-        ) => DollClick::Done(false),
+            | CursorPayload::Money(_)),
+        ) => {
+            model.cursor = Some(other);
+            false
+        }
     }
 }
 
 /// `EquipCursorItem(id)`: placing the held item on doll slot `id`.
-pub(super) fn equip_cursor_item(lua: &Lua, id: u32) -> bool {
-    pickup_inventory_item(lua, id)
+pub(super) fn equip_cursor_item(model: &mut Model, id: u32) -> bool {
+    pickup_inventory_item(model, id)
 }
 
 /// `CursorCanGoInSlot(id)`, the doll slot's highlight on `CURSOR_UPDATE`
@@ -161,33 +141,28 @@ pub(super) fn cursor_can_go_in_slot(model: &Model, id: u32) -> bool {
 /// the displaced piece back (`ItemHandler.cpp:138-228`); an equipped item or a split stays held.
 /// Returns whether to repaint.
 pub(super) fn auto_equip_cursor_item(model: &mut Model) -> bool {
-    match &model.cursor {
+    match model.cursor.take() {
         Some(CursorPayload::Item(item)) if item.bag >= 0 && item.count.is_none() => {
             model.container_autoequips.push((item.bag, item.slot));
-            clear(model, Clear::KEEP_LOCK);
-            raise_lock_changed(model);
+            queue_cursor_update(model);
+            queue_lock_changed(model, item.bag, item.slot);
             true
         }
-        _ => false,
+        other => {
+            model.cursor = other;
+            false
+        }
     }
 }
 
 /// `UseInventoryItem(id)`, the doll slot's right-click (`PaperDollFrame.lua:658-659`): the cursor
-/// clears before the slot is read (`0x4c79a9`), so a held payload goes back, never placed, its
-/// events running first; then the app sends `CMSG_USE_ITEM` with bag 255 and the 0-based slot,
-/// dropping an empty slot unsent, or in repair mode a worn item is repaired, locked or not
-/// (`0x4c79c4`).
-pub(super) fn use_inventory_item(lua: &Lua, id: u32) {
-    verb(lua, clear_cursor);
-    verb(lua, |model| use_cleared(model, id));
-}
-
-/// `UseInventoryItem` past its clear.
-fn use_cleared(model: &mut Model, id: u32) {
+/// clears before the slot is read (`0x4c79a9`), so a held payload goes back, never placed; then
+/// the app sends `CMSG_USE_ITEM` with bag 255 and the 0-based slot, dropping an empty slot unsent,
+/// or in repair mode a worn item is repaired, locked or not (`0x4c79c4`).
+pub(super) fn use_inventory_item(model: &mut Model, id: u32) {
+    super::clear_cursor(model);
     if !model.repair_mode {
-        model
-            .script_calls
-            .push(crate::script::ScriptCall::UseInventoryItem(id));
+        model.inventory_uses.push(id);
         return;
     }
     if (1..=19).contains(&id)
@@ -199,11 +174,11 @@ fn use_cleared(model: &mut Model, id: u32) {
     }
 }
 
-/// `IsInventoryItemLocked(id)`: true while the client holds `id` locked ([`client_locked`]) or
-/// the app reports a pending operation on it. Reads [`Model::inv_slot`], since
-/// `BankFrameItemButton_UpdateLock` asks about bank slots too.
+/// `IsInventoryItemLocked(id)`: true while `id` is the held item's source or the app reports a
+/// pending operation on it. Reads [`Model::inv_slot`], since `BankFrameItemButton_UpdateLock`
+/// asks about bank slots too.
 pub(super) fn is_inventory_item_locked(model: &Model, id: u32) -> bool {
-    let held_here = client_locked(model, EQUIPMENT_BAG, id);
+    let held_here = matches!(&model.cursor, Some(CursorPayload::Item(c)) if c.bag == EQUIPMENT_BAG && c.slot == id);
     let fed = usize::try_from(id)
         .ok()
         .and_then(|i| model.inv_slot("player", i))
@@ -218,53 +193,44 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "PickupInventoryItem",
         lua.create_function(|lua, id: u32| {
-            pickup_inventory_item(lua, id);
-            Ok(())
+            let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+            Ok(pickup_inventory_item(&mut model, id))
         })?,
     )?;
     g.set(
         "EquipCursorItem",
         lua.create_function(|lua, id: u32| {
-            equip_cursor_item(lua, id);
-            Ok(())
+            let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+            Ok(equip_cursor_item(&mut model, id))
         })?,
     )?;
     g.set(
         "CursorCanGoInSlot",
         lua.create_function(|lua, id: u32| {
             let model = lua.app_data_ref::<Model>().expect("model app_data");
-            Ok(flag(cursor_can_go_in_slot(&model, id)))
+            Ok(cursor_can_go_in_slot(&model, id))
         })?,
     )?;
     g.set(
         "AutoEquipCursorItem",
         lua.create_function(|lua, ()| {
-            verb(lua, auto_equip_cursor_item);
-            Ok(())
+            let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+            Ok(auto_equip_cursor_item(&mut model))
         })?,
     )?;
     g.set(
         "UseInventoryItem",
         lua.create_function(|lua, id: u32| {
-            use_inventory_item(lua, id);
+            let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+            use_inventory_item(&mut model, id);
             Ok(())
         })?,
     )?;
     g.set(
         "IsInventoryItemLocked",
-        lua.create_function(|lua, slot: Value| {
-            // The slot reader raises for any id outside its whitelist, a negative included
-            // (`0x4c8520`, `0x4c8e7c`), and the ammo leg (Lua 0) answers nil (`0x4c8e98`).
-            let slot0 = crate::script::inventory_verbs::inventory_slot_arg(
-                lua,
-                slot,
-                "Invalid inventory slot in IsInventoryItemLocked",
-            )?;
-            if slot0 < 0 {
-                return Ok(Value::Nil);
-            }
+        lua.create_function(|lua, id: u32| {
             let model = lua.app_data_ref::<Model>().expect("model app_data");
-            Ok(flag(is_inventory_item_locked(&model, slot0 as u32 + 1)))
+            Ok(flag(is_inventory_item_locked(&model, id)))
         })?,
     )?;
 
@@ -273,38 +239,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{auto_equip_cursor_item, equip_cursor_item, pickup_inventory_item};
     use crate::script::cursor::{CursorAction, CursorPayload, CursorSpell, EQUIPMENT_BAG};
     use crate::script::{ContainerMove, ContainerSlot, ContainerState, InvSlotView, UiScript};
-
-    /// `IsInventoryItemLocked`'s slot reader (`0x4c8520`) raises for any id outside {0, 1-23,
-    /// 40-69, 82-113}, a negative included (`0x4c8e7c`); the ammo leg (0) answers nil; 99 is the
-    /// keyring's slot 98 and answers.
-    #[test]
-    fn is_inventory_item_locked_raises_outside_the_readers_whitelist() {
-        let s = UiScript::new().unwrap();
-        for id in ["-1", "24", "39", "70", "81", "114", "'x'", "nil"] {
-            let err = s
-                .eval::<String>(&format!(
-                    "local ok, e = pcall(IsInventoryItemLocked, {id}) return ok and 'ok' or tostring(e)"
-                ))
-                .unwrap();
-            assert!(
-                err.contains("Invalid inventory slot in IsInventoryItemLocked"),
-                "{id}: {err}"
-            );
-        }
-        for id in ["0", "1", "23", "40", "69", "82", "99", "113", "1.9"] {
-            assert_eq!(
-                s.eval::<i64>(&format!(
-                    "return (function(...) return arg.n end)(IsInventoryItemLocked({id}))"
-                ))
-                .unwrap(),
-                1,
-                "{id} answers one value"
-            );
-        }
-    }
 
     /// Head (1), a ring in finger slot 11 that also fits 12, and Tabard (19).
     fn doll_slots() -> crate::script::InventorySlots {
@@ -314,6 +250,7 @@ mod tests {
             already_bound: false,
             bar_placeable: true,
             durability: None,
+            repair_cost: 0,
             flags: 0,
             item_id: 1234,
             icon: Some("Interface\\Icons\\INV_Helmet_01".into()),
@@ -332,6 +269,7 @@ mod tests {
             already_bound: false,
             bar_placeable: true,
             durability: None,
+            repair_cost: 0,
             flags: 0,
             item_id: 555,
             icon: Some("Interface\\Icons\\INV_Jewelry_Ring_01".into()),
@@ -350,6 +288,7 @@ mod tests {
             already_bound: false,
             bar_placeable: true,
             durability: None,
+            repair_cost: 0,
             flags: 0,
             item_id: 999,
             icon: Some("Interface\\Icons\\INV_Shirt_White_01".into()),
@@ -372,6 +311,7 @@ mod tests {
             1,
             ContainerSlot {
                 duration_ms: None,
+                charges: 0,
                 petition: None,
                 already_bound: false,
                 bar_placeable: true,
@@ -379,7 +319,6 @@ mod tests {
                 texture: Some("Interface\\Icons\\INV_Helmet_02".into()),
                 count: 1,
                 quality: Some(3),
-                inventory_type: 0,
                 item_id: 2000,
                 link: Some("|cff0070dd|Hitem:2000:0:0:0|h[Another Helm]|h|r".into()),
                 locked: false,
@@ -404,7 +343,7 @@ mod tests {
         s.set_inventory_slots(doll_slots());
 
         assert!(!s.eval::<bool>("return IsInventoryItemLocked(1)").unwrap());
-        assert!(pickup_inventory_item(&s.lua, 1));
+        assert!(s.eval::<bool>("return PickupInventoryItem(1)").unwrap());
         let held = s.cursor_item().expect("picked up");
         assert_eq!(
             (held.bag, held.slot, held.item_id),
@@ -419,8 +358,8 @@ mod tests {
     fn pickup_same_doll_slot_cancels_no_move() {
         let mut s = UiScript::new().unwrap();
         s.set_inventory_slots(doll_slots());
-        assert!(pickup_inventory_item(&s.lua, 1));
-        assert!(pickup_inventory_item(&s.lua, 1));
+        assert!(s.eval::<bool>("return PickupInventoryItem(1)").unwrap());
+        assert!(s.eval::<bool>("return PickupInventoryItem(1)").unwrap());
         assert!(s.cursor_item().is_none());
         assert!(s.take_container_moves().is_empty());
         assert!(!s.eval::<bool>("return IsInventoryItemLocked(1)").unwrap());
@@ -432,10 +371,10 @@ mod tests {
         s.set_inventory_slots(doll_slots());
         s.set_container(0, Some(one_fitting_bag_item()));
 
-        s.run("PickupContainerItem(0, 1)").unwrap();
+        assert!(s.eval::<bool>("return PickupContainerItem(0, 1)").unwrap());
         assert_eq!(s.cursor_item().unwrap().equip_slots, vec![1]);
 
-        assert!(pickup_inventory_item(&s.lua, 1));
+        assert!(s.eval::<bool>("return PickupInventoryItem(1)").unwrap());
         assert!(s.cursor_item().is_none(), "a plain clear, no hop");
         assert_eq!(
             s.take_container_moves(),
@@ -457,7 +396,7 @@ mod tests {
         s.set_container(0, Some(one_fitting_bag_item()));
         s.run("PickupContainerItem(0, 1)").unwrap();
 
-        assert!(!pickup_inventory_item(&s.lua, 2));
+        assert!(!s.eval::<bool>("return PickupInventoryItem(2)").unwrap());
         let held = s.cursor_item().expect("kept — doesn't fit slot 2");
         assert_eq!(held.item_id, 2000);
         assert!(s.take_container_moves().is_empty());
@@ -468,10 +407,10 @@ mod tests {
         let mut s = UiScript::new().unwrap();
         s.set_inventory_slots(doll_slots());
 
-        assert!(pickup_inventory_item(&s.lua, 11));
+        assert!(s.eval::<bool>("return PickupInventoryItem(11)").unwrap());
         assert_eq!(s.cursor_item().unwrap().equip_slots, vec![11, 12]);
 
-        assert!(pickup_inventory_item(&s.lua, 12));
+        assert!(s.eval::<bool>("return PickupInventoryItem(12)").unwrap());
         assert!(s.cursor_item().is_none());
         assert_eq!(
             s.take_container_moves(),
@@ -497,7 +436,7 @@ mod tests {
         let held = s.cursor_item().expect("a split carry");
         assert_eq!(held.count, Some(2));
 
-        assert!(!pickup_inventory_item(&s.lua, 1));
+        assert!(!s.eval::<bool>("return PickupInventoryItem(1)").unwrap());
         let held = s.cursor_item().expect("kept — can't equip a partial stack");
         assert_eq!(held.count, Some(2));
         assert!(s.take_container_moves().is_empty());
@@ -520,6 +459,7 @@ mod tests {
             already_bound: false,
             bar_placeable: true,
             durability: None,
+            repair_cost: 0,
             flags: 0,
             item_id: 4496,
             icon: Some("Interface\\Icons\\INV_Misc_Bag_08".into()),
@@ -536,8 +476,8 @@ mod tests {
         s.set_inventory_slots(slots);
 
         // Ammo (0) is refused; Bag0Slot (20) picks up the equipped bag.
-        assert!(!pickup_inventory_item(&s.lua, 0));
-        assert!(pickup_inventory_item(&s.lua, 20));
+        assert!(!s.eval::<bool>("return PickupInventoryItem(0)").unwrap());
+        assert!(s.eval::<bool>("return PickupInventoryItem(20)").unwrap());
         let held = s.cursor_item().expect("bag picked up from the bar");
         assert_eq!(
             (held.bag, held.slot, held.item_id),
@@ -554,6 +494,7 @@ mod tests {
             3,
             ContainerSlot {
                 duration_ms: None,
+                charges: 0,
                 petition: None,
                 already_bound: false,
                 bar_placeable: true,
@@ -561,7 +502,6 @@ mod tests {
                 texture: Some("Interface\\Icons\\INV_Misc_Bag_08".into()),
                 count: 1,
                 quality: Some(1),
-                inventory_type: 0,
                 item_id: 4496,
                 link: Some("|cffffffff|Hitem:4496:0:0:0|h[Small Brown Pouch]|h|r".into()),
                 locked: false,
@@ -584,7 +524,7 @@ mod tests {
         s.run("PickupContainerItem(0, 3)").unwrap();
         assert!(s.eval::<bool>("return CursorCanGoInSlot(21)").unwrap());
 
-        assert!(pickup_inventory_item(&s.lua, 21));
+        assert!(s.eval::<bool>("return PickupInventoryItem(21)").unwrap());
         assert!(s.cursor_item().is_none(), "a plain clear on place");
         assert_eq!(
             s.take_container_moves(),
@@ -634,7 +574,7 @@ mod tests {
         s.set_container(0, Some(one_fitting_bag_item()));
         s.run("PickupContainerItem(0, 1)").unwrap();
 
-        assert!(auto_equip_cursor_item(&mut s.model_mut()));
+        assert!(s.eval::<bool>("return AutoEquipCursorItem()").unwrap());
         assert!(s.cursor_item().is_none());
         assert_eq!(s.take_container_autoequips(), vec![(0, 1)]);
     }
@@ -645,7 +585,7 @@ mod tests {
         s.set_inventory_slots(doll_slots());
 
         s.run("PickupInventoryItem(1)").unwrap();
-        assert!(!auto_equip_cursor_item(&mut s.model_mut()));
+        assert!(!s.eval::<bool>("return AutoEquipCursorItem()").unwrap());
         assert!(s.cursor_item().is_some(), "kept");
         assert!(s.take_container_autoequips().is_empty());
         s.run("ClearCursor()").unwrap();
@@ -654,7 +594,7 @@ mod tests {
         state.slots.get_mut(&1).unwrap().count = 5;
         s.set_container(0, Some(state));
         s.run("SplitContainerItem(0, 1, 2)").unwrap();
-        assert!(!auto_equip_cursor_item(&mut s.model_mut()));
+        assert!(!s.eval::<bool>("return AutoEquipCursorItem()").unwrap());
         assert!(s.cursor_item().is_some(), "kept");
         assert!(s.take_container_autoequips().is_empty());
     }
@@ -697,8 +637,8 @@ mod tests {
         }));
         s.run("ShowRepairCursor()").unwrap();
 
-        assert!(!pickup_inventory_item(&s.lua, 1));
-        assert!(!pickup_inventory_item(&s.lua, 1));
+        assert!(!s.eval::<bool>("return PickupInventoryItem(1)").unwrap());
+        assert!(!s.eval::<bool>("return PickupInventoryItem(1)").unwrap());
         s.run("UseInventoryItem(1)").unwrap();
         assert!(s.cursor_item().is_none());
         assert_eq!(s.take_inventory_repairs(), vec![1, 1, 1]);
@@ -787,7 +727,7 @@ mod tests {
         s.set_container(0, Some(one_fitting_bag_item()));
         s.run("PickupContainerItem(0, 1)").unwrap();
 
-        assert!(equip_cursor_item(&s.lua, 1));
+        assert!(s.eval::<bool>("return EquipCursorItem(1)").unwrap());
         assert!(s.cursor_item().is_none());
         assert_eq!(
             s.take_container_moves(),
@@ -810,7 +750,7 @@ mod tests {
         s.set_container(0, Some(one_fitting_bag_item()));
 
         // Unarmed, both seams do their ordinary gesture and queue nothing.
-        assert!(pickup_inventory_item(&s.lua, 1));
+        assert!(s.eval::<bool>("return PickupInventoryItem(1)").unwrap());
         assert!(s.cursor_item().is_some());
         assert!(s.take_item_picks().is_empty());
 
@@ -825,8 +765,8 @@ mod tests {
         // Armed with an empty cursor: both seams bind and leave the cursor empty.
         s.run("ClearCursor()").unwrap();
         assert!(s.cursor_item().is_none());
-        assert!(!pickup_inventory_item(&s.lua, 1));
-        s.run("PickupContainerItem(0, 1)").unwrap();
+        assert!(!s.eval::<bool>("return PickupInventoryItem(1)").unwrap());
+        assert!(!s.eval::<bool>("return PickupContainerItem(0, 1)").unwrap());
         assert_eq!(
             s.take_item_picks(),
             vec![(EQUIPMENT_BAG, 1), (0, 1)],

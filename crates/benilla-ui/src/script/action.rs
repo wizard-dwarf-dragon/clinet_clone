@@ -7,9 +7,8 @@
 
 use mlua::{Lua, MultiValue, Value};
 
-use super::binding_abi::{bool_or_default, flag};
+use super::binding_abi::flag;
 use super::Model;
-use crate::script::binding_abi::Idx32;
 
 /// The kind byte, bits 24-31 of the packed slot word (vmangos `Player.h:133`). Must match
 /// `benilla_protocol`'s `ACTION_KIND_*`; this crate has no protocol dependency.
@@ -117,12 +116,9 @@ impl super::UiScript {
         self.model_mut().bonus_bar_offset = offset;
     }
 
-    /// Take the `UseAction` presses out of the call stream.
+    /// Drain the presses queued by `UseAction` since the last call.
     pub fn take_action_uses(&mut self) -> Vec<ActionUse> {
-        self.take_calls_where(|c| match c {
-            super::ScriptCall::UseAction(press) => Some(*press),
-            _ => None,
-        })
+        std::mem::take(&mut self.model_mut().action_uses)
     }
 
     /// Drain the `(lua action id, packed)` pairs `PickupAction`/`PlaceAction` queued; the app
@@ -138,63 +134,32 @@ impl super::UiScript {
     }
 }
 
+/// `UseAction`'s flag test: `nil`, `false` and `0` are false, unlike Lua, where `0` is true.
+pub(super) fn truthy_nonzero(v: &Value) -> bool {
+    match v {
+        Value::Nil => false,
+        Value::Boolean(b) => *b,
+        Value::Integer(i) => *i != 0,
+        Value::Number(n) => *n != 0.0,
+        _ => true,
+    }
+}
+
 /// Register the action globals.
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     let g = lua.globals();
 
     g.set(
         "HasAction",
-        lua.create_function(|lua, Idx32(action): Idx32| {
+        lua.create_function(|lua, action: u32| {
             let model = lua.app_data_ref::<Model>().expect("model app_data");
             Ok(flag(model.actions.contains_key(&action)))
         })?,
     )?;
 
-    // GetActionAutocast(slot) (`0x4e6f90`) → autoCastAllowed, autoCastEnabled: 1 or nil each,
-    // always two values. Only a pet spell has them: the slot resolver (`0x4e5a50`) writes its
-    // book flag 0 for a spell or an item and a macro's `[rec+0x568]`, and only a set flag looks the
-    // spell up in the pet's words (`0x4bd160`, low 16 bits), reading bits 31 and 30. An empty,
-    // out-of-range or missing-macro slot leaves the flag unwritten, and the stale non-zero local
-    // looks up spell 0, which no pet word carries. A non-number raises.
-    g.set(
-        "GetActionAutocast",
-        lua.create_function(|lua, slot: Value| {
-            let slot = super::binding_abi::number_arg(lua, slot, "Usage: GetActionAutocast(slot)")?;
-            let model = lua.app_data_ref::<Model>().expect("model app_data");
-            // `(spell, pet_book)` as the resolver leaves them.
-            let resolved = u32::try_from(slot)
-                .ok()
-                .filter(|s| (1..=120).contains(s))
-                .and_then(|s| model.actions.get(&s))
-                .and_then(|a| match a.kind & 0xf0 {
-                    ACTION_KIND_MACRO => model.macros.get(a.action as usize).map(|_| {
-                        let b = model
-                            .macro_bindings
-                            .get(&a.action)
-                            .copied()
-                            .unwrap_or_default();
-                        (b.spell as u32, b.pet_book)
-                    }),
-                    _ => Some((a.action, false)),
-                })
-                .unwrap_or((0, true));
-            let autocast = match resolved {
-                (spell, true) => model
-                    .pet_book
-                    .slots
-                    .iter()
-                    .find(|s| s.spell_id & 0xffff == spell)
-                    .and_then(|s| s.autocast),
-                (_, false) => None,
-            };
-            let (allowed, enabled) = autocast.unwrap_or((false, false));
-            Ok((flag(allowed), flag(enabled)))
-        })?,
-    )?;
-
     g.set(
         "GetActionTexture",
-        lua.create_function(|lua, Idx32(action): Idx32| {
+        lua.create_function(|lua, action: u32| {
             let tex = {
                 let model = lua.app_data_ref::<Model>().expect("model app_data");
                 model.actions.get(&action).and_then(|s| s.texture.clone())
@@ -242,17 +207,14 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "UseAction",
         lua.create_function(|lua, (action, rest): (u32, MultiValue)| {
-            // Both flags go through `GetBoolOrDefault` (`0x4e717e`, `0x4e716f`), default 0.
-            let check_cursor = bool_or_default(rest.front(), false);
-            let on_self = bool_or_default(rest.get(1), false);
             let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+            let mut rest = rest.iter();
+            let check_cursor = rest.next().is_some_and(truthy_nonzero);
+            let on_self = rest.next().is_some_and(truthy_nonzero);
             if check_cursor && model.cursor.is_some() {
-                drop(model);
-                super::cursor::place_action(lua, action);
+                super::cursor::place_action(&mut model, action);
             } else {
-                model
-                    .script_calls
-                    .push(super::ScriptCall::UseAction(ActionUse { action, on_self }));
+                model.action_uses.push(ActionUse { action, on_self });
             }
             Ok(())
         })?,
@@ -260,7 +222,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
 
     g.set(
         "GetActionCount",
-        lua.create_function(|lua, Idx32(action): Idx32| {
+        lua.create_function(|lua, action: u32| {
             let model = lua.app_data_ref::<Model>().expect("model app_data");
             Ok(model
                 .actions
@@ -301,7 +263,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
 
     g.set(
         "IsUsableAction",
-        lua.create_function(|lua, Idx32(action): Idx32| {
+        lua.create_function(|lua, action: u32| {
             Ok((
                 state_flag(lua, action, |s| s.usable),
                 state_flag(lua, action, |s| s.not_enough_mana),
@@ -311,7 +273,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
 
     g.set(
         "IsActionInRange",
-        lua.create_function(|lua, Idx32(action): Idx32| {
+        lua.create_function(|lua, action: u32| {
             let model = lua.app_data_ref::<Model>().expect("model app_data");
             Ok(
                 match model
@@ -333,26 +295,20 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     )?;
     g.set(
         "IsCurrentAction",
-        lua.create_function(|lua, Idx32(action): Idx32| {
-            Ok(state_flag(lua, action, |s| s.current))
-        })?,
+        lua.create_function(|lua, action: u32| Ok(state_flag(lua, action, |s| s.current)))?,
     )?;
     g.set(
         "IsAutoRepeatAction",
-        lua.create_function(|lua, Idx32(action): Idx32| {
-            Ok(state_flag(lua, action, |s| s.auto_repeat))
-        })?,
+        lua.create_function(|lua, action: u32| Ok(state_flag(lua, action, |s| s.auto_repeat)))?,
     )?;
     g.set(
         "IsAttackAction",
-        lua.create_function(|lua, Idx32(action): Idx32| {
-            Ok(state_flag(lua, action, |s| s.is_attack))
-        })?,
+        lua.create_function(|lua, action: u32| Ok(state_flag(lua, action, |s| s.is_attack)))?,
     )?;
     // From the slot, not the state map: `0x4e5250` depends only on the item template.
     g.set(
         "IsConsumableAction",
-        lua.create_function(|lua, Idx32(action): Idx32| {
+        lua.create_function(|lua, action: u32| {
             let model = lua.app_data_ref::<Model>().expect("model app_data");
             match model.actions.get(&action) {
                 Some(s) if s.consumable => Ok(Value::Integer(1)),
@@ -362,9 +318,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     )?;
     g.set(
         "IsEquippedAction",
-        lua.create_function(|lua, Idx32(action): Idx32| {
-            Ok(state_flag(lua, action, |s| s.equipped))
-        })?,
+        lua.create_function(|lua, action: u32| Ok(state_flag(lua, action, |s| s.equipped)))?,
     )?;
 
     // GetActionCooldown(action) → start, duration, enable, in `GetTime` seconds. An absent or
@@ -372,8 +326,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // replay the sweep and its finish flash.
     g.set(
         "GetActionCooldown",
-        lua.create_function(|lua, Idx32(action): Idx32| {
-            let now = crate::script::clock::now(lua);
+        lua.create_function(|lua, action: u32| {
+            let now: f64 = lua.globals().get("__benilla_now").unwrap_or(0.0);
             let model = lua.app_data_ref::<Model>().expect("model app_data");
             Ok(
                 match model.action_states.get(&action).and_then(|s| s.cooldown) {
@@ -393,85 +347,6 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
 mod tests {
     use super::ActionSlot;
     use crate::script::UiScript;
-
-    /// `GetActionAutocast` answers a pet spell's two bits only for a macro bound out of the pet's
-    /// book (`0x4e6fcb`), never for a spell slot of the same id, and always two values.
-    #[test]
-    fn action_autocast_reads_a_pet_book_macro_only() {
-        use crate::script::{MacroBinding, MacroState, MacroView, PetBookState, SpellSlotView};
-        let mut s = UiScript::new().unwrap();
-        s.set_pet_book(PetBookState {
-            token: Some("PET".into()),
-            slots: vec![SpellSlotView {
-                spell_id: 3009, // Claw
-                autocast: Some((true, false)),
-                ..Default::default()
-            }],
-        });
-        s.set_macros(MacroState {
-            account: vec![
-                MacroView {
-                    name: "claw".into(),
-                    body: "/cast Claw".into(),
-                    ..Default::default()
-                },
-                MacroView {
-                    name: "fb".into(),
-                    body: "/cast Fireball".into(),
-                    ..Default::default()
-                },
-            ],
-            character: Vec::new(),
-        });
-        s.set_macro_bindings(std::collections::HashMap::from([
-            (
-                1,
-                MacroBinding {
-                    spell: 3009,
-                    pet_book: true,
-                },
-            ),
-            (
-                2,
-                MacroBinding {
-                    spell: 133,
-                    pet_book: false,
-                },
-            ),
-        ]));
-        let slot = |kind, action| ActionSlot {
-            kind,
-            action,
-            ..Default::default()
-        };
-        s.set_action(1, Some(slot(super::ACTION_KIND_MACRO, 1)));
-        s.set_action(2, Some(slot(super::ACTION_KIND_MACRO, 2)));
-        s.set_action(3, Some(slot(super::ACTION_KIND_SPELL, 3009)));
-        s.set_action(4, Some(slot(super::ACTION_KIND_MACRO, 9)));
-
-        let ask = |s: &UiScript, n: u32| {
-            s.eval::<(i64, Option<i64>, Option<i64>)>(&format!(
-                "local f = function(...) return arg.n, arg[1], arg[2] end \
-                 return f(GetActionAutocast({n}))"
-            ))
-            .unwrap()
-        };
-        assert_eq!(ask(&s, 1), (2, Some(1), None), "the pet-book macro");
-        for n in [2, 3, 4, 5, 0, 121] {
-            assert_eq!(ask(&s, n), (2, None, None), "slot {n}");
-        }
-        s.set_pet_book(PetBookState {
-            token: Some("PET".into()),
-            slots: vec![SpellSlotView {
-                spell_id: 3009,
-                autocast: Some((true, true)),
-                ..Default::default()
-            }],
-        });
-        assert_eq!(ask(&s, 1), (2, Some(1), Some(1)), "autocasting");
-        let err = s.run("GetActionAutocast()").unwrap_err().to_string();
-        assert!(err.contains("Usage: GetActionAutocast(slot)"), "{err}");
-    }
 
     fn uses(s: &mut UiScript) -> Vec<(u32, bool)> {
         s.take_action_uses()

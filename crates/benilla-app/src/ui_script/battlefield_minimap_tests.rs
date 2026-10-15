@@ -4,16 +4,20 @@
 
 use benilla_ui::script::{
     BattlefieldFlagView, BattlefieldPositionView, QuadContent, UiScript, UnitState,
-    WorldMapContinentView, WorldMapLandmarkSource, WorldMapOverlayView, WorldMapZoneView,
+    WorldMapContinentView, WorldMapLandmarkView, WorldMapOverlayView, WorldMapZoneView,
     WorldStateUiView, ARROW_MODEL,
 };
 
+/// The manifest's one warning. Deviation: `gxRefresh`, read at `OptionsFrame.lua:300`, is not
+/// registered, because nothing here can set a refresh rate.
+const MANIFEST_WARNINGS: [&str; 1] = ["unknown CVar 'gxRefresh' (not host-registered) — ignored"];
+
 fn quiet(s: &UiScript) {
     assert!(s.errors().is_empty(), "script errors: {:#?}", s.errors());
-    assert!(
-        s.warnings().is_empty(),
-        "host warnings: {:#?}",
-        s.warnings()
+    assert_eq!(
+        s.warnings(),
+        MANIFEST_WARNINGS,
+        "host warnings beyond the manifest's own"
     );
 }
 
@@ -60,6 +64,8 @@ fn arrow_facts(s: &mut UiScript) {
 fn overlay(texture: &str, w: u32, h: u32, ox: u32, oy: u32, bit: u32) -> WorldMapOverlayView {
     WorldMapOverlayView {
         texture: format!("Interface\\WorldMap\\WarsongGulch\\{texture}"),
+        texture_name: texture.to_owned(),
+        area_id: 0,
         width: w,
         height: h,
         offset_x: ox,
@@ -411,17 +417,14 @@ fn the_poi_pool_grows_from_the_landmarks_and_parks_its_tail() {
     open(&mut s);
     assert_eq!(s.eval::<i64>("return NUM_BATTLEFIELDMAP_POIS").unwrap(), 0);
 
-    // A world position here is already map UV, so a landmark source sits where it says.
-    s.set_world_loc_projector(Box::new(|_, _, x, y| Some((x, y))));
-    let landmark = |name: &str, icon: u32, uv: (f32, f32)| WorldMapLandmarkSource {
+    let landmark = |name: &str, icon: u32, uv: (f32, f32)| WorldMapLandmarkView {
         name: name.into(),
         description: String::new(),
-        map: 0,
-        pos: uv,
-        icons: [Some(icon); 3],
+        texture_index: icon,
+        uv,
     };
     // Icon 6 is `ICON_POI_REDFLAG`, icon 9 the second row's first cell of the 8×8 `POIIcons` atlas.
-    s.set_world_map_landmark_sources(vec![
+    s.set_world_map_landmarks(vec![
         landmark("Silverwing Flag", 6, (0.25, 0.5)),
         landmark("Warsong Flag", 9, (0.75, 0.25)),
     ]);
@@ -469,7 +472,7 @@ fn the_poi_pool_grows_from_the_landmarks_and_parks_its_tail() {
         "DEFAULT_POI_ICON_SIZE × GetBattlefieldMapIconScale()"
     );
 
-    s.set_world_map_landmark_sources(vec![landmark("Warsong Flag", 9, (0.75, 0.25))]);
+    s.set_world_map_landmarks(vec![landmark("Warsong Flag", 9, (0.75, 0.25))]);
     s.tick(0.0);
     assert_eq!(
         s.eval::<i64>("return NUM_BATTLEFIELDMAP_POIS").unwrap(),

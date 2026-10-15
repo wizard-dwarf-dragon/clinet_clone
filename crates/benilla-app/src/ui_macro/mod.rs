@@ -62,9 +62,17 @@ impl Plugin for UiMacroPlugin {
     }
 }
 
-/// Build the icon chooser's list once per VM: the `Spell_` and `Ability_` files under
-/// `Interface\Icons\` ([`benilla_formats::load_macro_icons`]). A failed load leaves it empty, and
-/// `MacroPopupOkayButton_Update` then keeps OKAY disabled.
+/// Build the icon catalogs once per VM, in **one** walk of the chain's `Interface\Icons\` names
+/// ([`benilla_formats::load_macro_icon_catalog`]): 1.12's own `Spell_`/`Ability_` chooser list, and
+/// the two buckets the modern enumeration serves behind `IconDataProviderMixin` (the same spell
+/// names as uppercase basenames, plus the `INV_*` item icons 1.12's filter drops).
+///
+/// One walk because the walk is the cost: the `(listfile)` union is 102,144 names and 471 ms
+/// (release, measured install) where classifying all three lists out of it is 1.4 ms. Two calls
+/// would double the only expensive half for a list that is already in hand.
+///
+/// A failed load leaves all three empty: `MacroPopupOkayButton_Update` then keeps OKAY disabled,
+/// and an icon picker shows its question mark and nothing else.
 fn load_icon_catalog(
     script: Option<NonSendMut<UiScript>>,
     assets: Option<Res<WorldAssets>>,
@@ -78,12 +86,19 @@ fn load_icon_catalog(
     }
     let loaded = {
         let mut chain = assets.chain.lock_recover();
-        benilla_formats::load_macro_icons(&mut chain)
+        benilla_formats::load_macro_icon_catalog(&mut chain)
     };
     match loaded {
-        Ok(icons) => {
-            info!("ui_macro: {} macro icons in the chooser", icons.len());
-            script.set_macro_icons(icons);
+        Ok(cat) => {
+            info!(
+                "ui_macro: {} macro icons in the chooser, {} spell + {} item in the picker's \
+                 buckets",
+                cat.chooser.len(),
+                cat.spell.len(),
+                cat.item.len()
+            );
+            script.set_macro_icons(cat.chooser);
+            script.set_macro_icon_buckets(cat.spell, cat.item);
         }
         Err(e) => error!("ui_macro: no Interface\\Icons\\ listing — the chooser is empty: {e:#}"),
     }
@@ -165,6 +180,11 @@ fn save_dirty_macros(script: Option<NonSendMut<UiScript>>, files: Res<MacroFiles
 
 /// Recompute every macro's bound spell when the macro table or the spell book changes: gated on
 /// the engine's macro generation and on change detection over the action store.
+///
+/// The same map is pushed into the VM, where ClassicAPI's `GetMacroSpell` reads it
+/// (`benilla_ui::script::UiScript::set_macro_bound_spells`). One derivation feeds both readers, so
+/// an addon asking what a macro casts and the bar drawing that spell's cooldown can never
+/// disagree — and both share this system's one-frame staleness after an edit.
 fn rebind_macro_spells(
     script: Option<NonSendMut<UiScript>>,
     actions: Res<crate::ui_action::PlayerActions>,
@@ -191,24 +211,20 @@ fn rebind_macro_spells(
         };
         fresh.insert(index, run::bound_spell(&table, &m.body, &book));
     }
-    // The engine's copy, for `GetActionAutocast`, re-pushed on every recompute so a fresh VM has
-    // it. The book flag stays the player's: `run::bound_spell` resolves the player's book only.
-    script.set_macro_bindings(
+    // Pushed on every recompute, not only on a change: a relog meets a fresh VM whose map starts
+    // empty while this resource still holds the previous one, and the diff below would then skip
+    // the push for good. The recompute is already gated, so this is not per-frame work.
+    //
+    // Only `Spell(_)` rows cross: `GetMacroSpell` has one way to say "no spell", and both
+    // `BoundSpell::None` (no cast line) and `BoundSpell::Unresolved` (a `/cast` naming something
+    // unknown) are that. The bar needs the two apart — it greys one and not the other — Lua does
+    // not, and inventing a Lua-visible difference would be inventing API.
+    script.set_macro_bound_spells(
         fresh
             .iter()
-            .map(|(&index, b)| {
-                let spell = match *b {
-                    BoundSpell::None => 0,
-                    BoundSpell::Unresolved => -1,
-                    BoundSpell::Spell(id) => id as i32,
-                };
-                (
-                    index,
-                    benilla_ui::script::MacroBinding {
-                        spell,
-                        pet_book: false,
-                    },
-                )
+            .filter_map(|(&i, b)| match b {
+                BoundSpell::Spell(id) => Some((i, *id)),
+                _ => None,
             })
             .collect(),
     );

@@ -6,10 +6,10 @@ use crate::widget::{FrameHandle, RegionHandle, WidgetArena};
 use super::{
     auction, backdrop, bank, bind_confirm, camera_view, char_stats, chat_window, colorselect,
     container, craft, cursor, death, duel, follow, gossip, guild, inspect, item_text, loot,
-    loot_roll, macros, mail, merchant, parse_unit_token, party, petition, pvp, quest, quest_log,
-    reputation, session, simplehtml, skills, slider, social, spellbook, stable, taxi, trade,
-    tradeskill, trainer, weapon_enchant, ActionSlot, AuraState, FontObject, ItemTemplateView,
-    MusicRequest, PlayerReqState, RegionData, ScriptValue, SoundRequest, UnitState, UnitTokenParse,
+    loot_roll, macros, mail, merchant, party, petition, pvp, quest, quest_log, reputation, session,
+    simplehtml, skills, slider, social, spellbook, stable, taxi, trade, tradeskill, trainer,
+    weapon_enchant, ActionSlot, AuraState, FontObject, ItemTemplateView, MusicRequest,
+    PlayerReqState, RegionData, ScriptValue, SoundRequest, UnitState,
 };
 
 // ── The Rust-side model ──
@@ -17,17 +17,251 @@ use super::{
 /// The host's answer to whether a texture path resolves to a file.
 pub type TextureProbe = Box<dyn Fn(&str) -> bool>;
 
-/// The host's world-to-map projection (`0x4a7360`): the displayed map's selection as
-/// [`super::UiScript::world_map_selection`] reads it, a map id and a world `(x, y)`, to the map UV,
-/// `None` where the reference's outputs stay at their `(0, 0)`.
-pub type WorldLocProjector =
-    Box<dyn Fn((u32, u32, Option<u32>), u32, f32, f32) -> Option<(f32, f32)>>;
-
 /// The host's answer to a texture path's size in texels.
 pub type TextureSizeProbe = Box<dyn Fn(&str) -> Option<(u32, u32)>>;
 
 /// The host's answer to whether a font path loads.
 pub type FontProbe = Box<dyn Fn(&str) -> bool>;
+
+/// A spell's `Spell.dbc` display row, reduced to the three strings ClassicAPI's `C_Spell` getters
+/// quote. Plain data: `benilla-ui` must not name `benilla_formats::SpellDisplay`, so the host maps
+/// its DBC row onto this on the way out.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SpellLookup {
+    /// `Spell.dbc` `Name` enUS.
+    pub name: String,
+    /// `SpellNameSubtext` enUS: "Rank 3", "Racial", or absent.
+    pub rank: Option<String>,
+    /// `SpellIcon.dbc`'s `TextureFilename`, extension-free, exactly as a spellbook slot carries it
+    /// (`Interface\Icons\Spell_Nature_Rejuvenation`).
+    pub icon: Option<String>,
+    /// `Spell.dbc`'s `Reagent[8]`/`ReagentCount[8]` pairs (item id, count), **empty rows dropped**
+    /// — so this is the reagent list, not a fixed-width array with holes, and a spell needing
+    /// nothing has an empty `Vec`. Backs `C_Spell.GetSpellReagents`.
+    ///
+    /// Kept in DBC column order, which is the order the reference's own pre-send possession check
+    /// walks them in (`0x6e4000`), so "the first reagent" means the same thing here as there —
+    /// pfUI's action-bar reagent counter reads exactly `reagents[1].itemID`
+    /// (`modules/actionbar.lua:1553`).
+    pub reagents: Vec<(u32, u32)>,
+    /// `Spell.dbc`'s `Dispel` id — the dispel class an aura belongs to (Magic, Curse, Disease,
+    /// Poison…), `0` for none. Backs `C_Spell.GetSpellDispelType`.
+    ///
+    /// The raw id, not the localized name `SpellDispelType.dbc` gives: the caller maps it itself
+    /// (pfUI keys a `dispelTypeMap` on the number, `libs/libdebuff.lua:379`), and a name would
+    /// make a localized realm answer something its table cannot match.
+    pub dispel: u32,
+}
+
+/// The host's answer for *any* spell id, learned or not: `Spell.dbc`'s whole display table, which
+/// `benilla-ui` has no access to. The spellbook can only answer for the ~200 spells the player
+/// knows, and ClassicAPI's getters are asked about arbitrary ids at addon file scope (pfUI's
+/// `api/unitframes.lua:42` keys a table on `GetSpellTexture(774)` on every class). `None` falls
+/// back to the spellbook.
+pub type SpellProbe = Box<dyn Fn(u32) -> Option<SpellLookup>>;
+
+/// A spell id to its `Spell.dbc` `Mechanic` column and that mechanic's enUS name from
+/// `SpellMechanic.dbc`, for ClassicAPI's `C_Spell.GetSpellMechanicByID`.
+///
+/// Its own probe rather than two more columns on [`SpellLookup`]: the mechanic is asked for by
+/// exactly one consumer, the name needs a second DBC the spell catalog does not carry, and
+/// widening `SpellLookup` would touch all eleven of its construction sites for a field none of
+/// them has an answer for.
+///
+/// `None` is "no such spell"; `Some((0, _))` is a real spell with no mechanic — a distinction the
+/// consumer states outright ("the ID is 0 for a known spell with no mechanic, and the whole call
+/// is nil for an invalid spell ID", `SuperCleveRoidMacros/ClassicAPI.lua:252-255`).
+pub type SpellMechanicProbe = Box<dyn Fn(u32) -> Option<SpellDbcExtras>>;
+
+/// The `Spell.dbc` columns ClassicAPI exposes that a spellbook slot does not carry.
+///
+/// One probe for the set rather than one each: they come from the same row, the same two catalogs
+/// and the same install site, and a caller asking for any of them has already paid the lookup.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SpellDbcExtras {
+    /// `Mechanic` (the spell-level column), `0` for a spell with no mechanic.
+    pub mechanic: u32,
+    /// That mechanic's enUS `SpellMechanic.dbc` name, lower-case as the data holds it; `None` for
+    /// mechanic 0 and for an id with no row.
+    pub mechanic_name: Option<String>,
+    /// `manaCost` (column 32): the flat cost, in [`Self::power_type`]'s unit.
+    pub mana_cost: u32,
+    /// `powerType`: 0 mana, 1 rage, 3 energy — the unit [`Self::mana_cost`] is counted in.
+    pub power_type: u32,
+    /// `SpellIconID`, the `SpellIcon.dbc` row id — nampower's `GetSpellRecField(id,
+    /// "spellIconID")`, whose whole purpose is to be handed to `GetSpellIconTexture`. `0` for a
+    /// spell with no icon.
+    pub icon_id: u32,
+    /// nampower's `GetSpellDuration`: the spell's own aura length in ms, `0` where this client
+    /// cannot say — no `SpellDuration.dbc` row, the permanent sentinel, or a row that scales with
+    /// level or combo points. The same three cases `ui_cast_events::aura_duration_ms` answers 0
+    /// for, and for the same reason: a consumer treats 0 as absent and falls back, but a number it
+    /// trusts and draws as a timer.
+    pub duration_ms: u32,
+}
+
+/// `SpellIcon.dbc` by row id: nampower's `GetSpellIconTexture`. Installed by the app, which owns
+/// the DBC; `None` for a row id the file has no entry for.
+pub type SpellIconProbe = Box<dyn Fn(u32) -> Option<String> + Send + Sync>;
+
+/// What a creature display id resolves to for a model pane.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CreatureModelView {
+    /// The `CreatureModelData` path, as `SetModel` would be given it.
+    pub path: String,
+    /// The display's three creature skin variations, by M2 skin slot. A creature M2 names no
+    /// texture of its own for those slots, so without these the pane draws the model **white** —
+    /// which is exactly what the shop's mount and companion cards did.
+    pub skins: [Option<String>; 3],
+}
+
+/// A creature display id to its model and skins (`CreatureDisplayInfo` → `CreatureModelData`),
+/// for `PlayerModel:SetUnit(<displayID>)`. Installed by the app, which owns the DBCs.
+pub type CreatureModelProbe = Box<dyn Fn(u32) -> Option<CreatureModelView> + Send + Sync>;
+
+/// One known spell's live usability, nampower's `IsSpellUsable`/`IsSpellInRange` answer
+/// (`compat/nampower.rs`), pushed by `ui_action::state`'s feed.
+///
+/// Keyed by spell id and covering the player's own book alone, which is the contract upstream
+/// states: "nil on error (spell not in spellbook)".
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SpellUsable {
+    /// `IsSpellUsable`'s first return.
+    pub usable: bool,
+    /// Its second: the power gate alone failed, upstream's `oom`.
+    pub out_of_power: bool,
+    /// `IsSpellInRange` **against the current target**; `None` when the spell has no range at all
+    /// or there is no target to measure to, which is the one case that answers nil.
+    pub in_range: Option<bool>,
+}
+
+/// One `C_Timer.After`/`NewTimer`/`NewTicker` row (`compat/classic_api.rs`), drained by
+/// [`super::UiScript::tick`] against `GetTime()`.
+pub(crate) struct PendingTimer {
+    pub(crate) id: u64,
+    /// `GetTime()` seconds this fires at; re-armed by `interval` after firing, for a ticker.
+    pub(crate) fire_at: f64,
+    /// `NewTicker`'s repeat, `None` for `After`/`NewTimer` (fires once).
+    pub(crate) interval: Option<f64>,
+    /// `NewTicker("iterations")`'s remaining fire count, `None` for unlimited/non-repeating.
+    pub(crate) iterations_left: Option<u32>,
+    /// Set by the handle's `:Cancel()`; skipped and dropped on the next drain rather than removed
+    /// on the spot, so cancelling from inside another timer's own callback is safe.
+    pub(crate) cancelled: bool,
+    pub(crate) callback: mlua::RegistryKey,
+    /// Where this row's callback was *written*, `Interface\AddOns\pfUI\modules\minimap.lua:135`,
+    /// for the per-timer rows of `WOW_UI_TICK`'s report ([`super::tick_prof`]). `None` unless that
+    /// split is armed: it costs a `lua_getinfo` per arm, and `RunNextFrame` arms every frame.
+    ///
+    /// The callback's definition site, not the `C_Timer.NewTicker` call's: a ticker armed as
+    /// `NewTicker(FALLBACK_INTERVAL, UpdateDisplay)` must name `UpdateDisplay`, which is the body
+    /// that costs, rather than the one line every such ticker shares.
+    pub(crate) site: Option<std::rc::Rc<str>>,
+}
+
+/// The server's wall clock as the login packet broke it down, plus how far the session has run.
+/// Plain data: no `Instant`, so the VM holds nothing that needs ticking.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ServerClock {
+    /// Civil year, e.g. 2026.
+    pub year: i64,
+    /// 1-12.
+    pub month: u32,
+    /// 1-31.
+    pub day: u32,
+    pub hour: u32,
+    pub min: u32,
+}
+
+/// One `SetUnitBlip`/`SetObjectTypeBlip` call (`compat/vanilla_helpers.rs`), queued for
+/// `crates/benilla-app/src/minimap/blips` to drain: a texture path, not yet a loaded asset, and a
+/// scale (`None` leaves the baked-in size).
+pub struct BlipOverrideRequest {
+    pub key: BlipOverrideKey,
+    pub texture: String,
+    pub scale: Option<f32>,
+}
+
+/// Which blip a [`BlipOverrideRequest`] retargets: a unit by GUID (`SetUnitBlip`, resolved from
+/// its token at call time, same as every other GUID-keyed thing in `compat/`) or a landmark by its
+/// `AreaPOI` icon id (`SetObjectTypeBlip`'s "type" — the only existing per-landmark key this
+/// client already carries, `benilla-formats::AreaPoi::icon`).
+pub enum BlipOverrideKey {
+    Unit(u64),
+    ObjectType(u32),
+}
+
+/// One playable race as `ChrRaces.dbc` carries it, fed once per session
+/// (`compat/classic_api/creature_info.rs`). Plain data: this crate reads no DBC itself, so the app
+/// hands it the two string columns already resolved.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RaceInfo {
+    /// `ChrRaces` field 17, the localized display name (`"Night Elf"`, and `"High Elf"` on a realm
+    /// whose row 10 says so).
+    pub name: String,
+    /// `ChrRaces` field 15, the file token texture paths key on (`"NightElf"`, `"BloodElf"`).
+    /// Genuinely distinct from [`Self::name`], not the name with spaces stripped.
+    pub client_file_string: String,
+    /// `"Alliance"` or `"Horde"`; `None` where the app cannot place the race on a side.
+    pub faction_group: Option<String>,
+}
+
+/// One class as `ChrClasses.dbc` carries it, fed once per session
+/// (`compat/classic_api/creature_info.rs`). Plain data for the same reason [`RaceInfo`] is: this
+/// crate reads no DBC, so the app hands over the two string columns already resolved.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ClassInfo {
+    /// `ChrClasses` field 5, the localized display name (`"Warrior"`).
+    pub name: String,
+    /// `ChrClasses` field 14, the uppercase file token FrameXML keys `RAID_CLASS_COLORS` and
+    /// `LOCALIZED_CLASS_NAMES_MALE` on (`"WARRIOR"`). A separate column from [`Self::name`], not
+    /// that name uppercased — the same independence [`RaceInfo::client_file_string`] documents.
+    pub class_file: String,
+}
+
+/// One remembered player, as [`Model::player_cache`] holds them. Every field
+/// is a value a caller handed `RememberPlayer`; none is derived here.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PlayerCacheEntry {
+    /// `OBJECT_FIELD_GUID` as the caller spelled it — the 16-hex-digit token
+    /// `script/unit/mod.rs`'s `guid_token` mints, not a number, since that is what `UnitGUID`
+    /// answers and what the caller passes straight through.
+    pub guid: String,
+    /// The name as given, for the display spelling; the map key is its lowercase form.
+    pub name: String,
+    /// `RememberPlayer`'s third argument, upstream's `classToken`.
+    pub class: Option<String>,
+    /// `RememberPlayer`'s fourth, which pfUI fills with `UnitRace(unit)`'s first (localized)
+    /// return.
+    pub race: Option<String>,
+    /// `RememberPlayer`'s fifth, `UnitSex(unit)`'s 2 male / 3 female.
+    pub sex: Option<u32>,
+}
+
+/// The self player's posture, pushed once per tick (`compat/classic_api/state.rs`). 1.12's own
+/// Lua has no path to any of these at all (no mounted/swim/indoor getter exists on the client),
+/// so there is no reference default to match — `Default` (everything `false`/`0`) is only ever
+/// observed for the one frame before the feed system's first run.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SelfMovement {
+    /// `MOVEFLAG_SWIMMING`.
+    pub swimming: bool,
+    /// A live `UNIT_FIELD_MOUNTDISPLAYID`.
+    pub mounted: bool,
+    /// The area pass's own indoor bit (`benilla-app`'s `area.rs`), the same one `ZONE_CHANGED_INDOORS`
+    /// keys on.
+    pub indoors: bool,
+    /// `MOVEFLAG_FALLING`, set for the whole airborne arc.
+    pub falling: bool,
+    /// `UNIT_FIELD_BYTES_2` byte 3, `0` not shapeshifted (`ShapeshiftForm.dbc` row otherwise).
+    pub shapeshift_form: u8,
+    /// `IsMouselooking()`: the camera rig's own mouse-look flag, the reference's `[cam+0x90] & 1`
+    /// (`CameraControl::mouselooking`) — a right-held turn or a both-button run, not a
+    /// left-button orbit. This one *is* 1.12 data; it is here rather than behind its own feed
+    /// because this snapshot is the one per-tick push of the self player's posture and the rig is
+    /// posture.
+    pub mouselooking: bool,
+}
 
 /// Minted id to handle, indexed directly: ids are dense and every scripted call looks one up.
 #[derive(Debug, Clone)]
@@ -58,36 +292,9 @@ impl<T: Copy> IdMap<T> {
     }
 }
 
-/// [`Model::layout_hold`]: the node is in [`Model::layout_pending`].
-pub(crate) const HOLD_QUEUED: u8 = 1;
-/// The node is in [`Model::layout_force`].
-pub(crate) const HOLD_QUEUED_FORCE: u8 = 2;
-/// The node is pending under its deferral bit, its resolve waiting.
-pub(crate) const HOLD_HELD: u8 = 4;
-/// The held node's resolved bit was cleared, so its resolve stores without the keep test.
-pub(crate) const HOLD_FORCE: u8 = 8;
-
-/// Whether layout node `id`'s deferral bit is set, on its frame or region.
-pub(crate) fn node_deferred(
-    arena: &WidgetArena,
-    id_to_frame: &IdMap<FrameHandle>,
-    id_to_region: &IdMap<RegionHandle>,
-    id: u32,
-) -> bool {
-    match id_to_frame.get(&id) {
-        Some(&h) => arena.frame(h).is_some_and(|f| f.layout_deferred),
-        None => id_to_region
-            .get(&id)
-            .and_then(|&rh| arena.region(rh))
-            .is_some_and(|r| r.layout_deferred),
-    }
-}
-
 /// The Rust-side model behind the Lua VM, in `lua.app_data`. It holds no mlua handles, whose
 /// persistent count the vendored `LUAI_MAXCSTACK` caps.
 pub(crate) struct Model {
-    /// Which FrameScript state this VM is: it picks the event table and the frame types.
-    pub(crate) vm: super::glue::VmKind,
     /// Every discovered addon in load order: the AddOn API's registry, filled at world entry.
     pub(crate) addons: Vec<super::addon::AddOnInfo>,
     /// The Lua index space into `addons`, a title-sorted, hidden-filtered list (`0x51da70`).
@@ -95,11 +302,6 @@ pub(crate) struct Model {
     /// Lowercased names `SMSG_ADDON_INFO` marked `status = 2`; `None` until the reply arrives, and
     /// until then `GetNumAddOns()` is 0, as in the reference (`[0xbe1b90]`, reset at `0x51fad1`).
     pub(crate) addon_info_hidden: Option<Vec<String>>,
-    /// The current character's enable hash, which every enable verb writes through and the
-    /// shutdown writer (`0x490c88` into `0x51ef20`) saves only while dirty.
-    pub(crate) addon_enable: super::EnableHash,
-    /// The hash as the host read it from the file, what `ResetDisabledAddOns` reloads (`0x48e830`).
-    pub(crate) addon_enable_saved: super::EnableHash,
     /// The AddOns folder, so `LoadAddOn` can read an addon's files from inside a Lua binding.
     pub(crate) addons_root: Option<std::path::PathBuf>,
     /// The host's reader for chain-sourced addon files; without one such an addon is `MISSING`.
@@ -108,9 +310,15 @@ pub(crate) struct Model {
     pub(crate) measurer: Option<Box<dyn super::TextMeasure>>,
     /// Whether a texture path resolves (patch chain or loose addon file), so the path form of
     /// `SetTexture` returns the reference's 1 or nil inline (`0x79bb40`). `None` answers nil.
+    /// ClassicAPI's `C_PlayerCache`, name (lowercased) to what a caller told
+    /// `RememberPlayer` about that player. Not fed by the app at all — see
+    /// `compat/classic_api/player_cache.rs`'s header on why the writer and the reader being the
+    /// same addon is what makes it answerable.
+    pub(crate) player_cache: HashMap<String, PlayerCacheEntry>,
+    /// `C_PlayerCache`'s two enable toggles, `[IsEnabled, IsScanEnabled]`, both on at boot.
+    /// Preference state with nothing downstream, as `bag_autostore` is.
+    pub(crate) player_cache_enabled: [bool; 2],
     pub(crate) texture_probe: Option<TextureProbe>,
-    /// `GetWorldLocMapPosition`'s projection; `None` answers `(0, 0)`.
-    pub(crate) world_loc_projector: Option<WorldLocProjector>,
     /// A path's texel size, which an axis authored as 0 takes, one texel per unit, as the client's
     /// `GetWidth` (`0x770720`) and `GetHeight` (`0x770790`) do; `None` leaves it as authored.
     pub(crate) texture_size_probe: Option<TextureSizeProbe>,
@@ -119,21 +327,20 @@ pub(crate) struct Model {
     /// 1 for a non-empty path: without a font backend nothing failed, and addons revert their font
     /// on a nil.
     pub(crate) font_probe: Option<FontProbe>,
+    /// `Spell.dbc` by id for `C_Spell`'s getters, past the player's own book; `None` restricts
+    /// them to the book, which is all a VM with no host can see.
+    pub(crate) spell_probe: Option<SpellProbe>,
+    pub(crate) spell_mechanic_probe: Option<SpellMechanicProbe>,
     /// Saved-variables folders, one `<Addon>.lua` each: the account's, then this character's.
     pub(crate) addons_saved_account: Option<std::path::PathBuf>,
     pub(crate) addons_saved_character: Option<std::path::PathBuf>,
     /// FrameXML templates, global across files as the client's (`0x6ee500`); held here so the
     /// loader runs from a bare `&Lua`, which lets `LoadAddOn` load inside a binding.
-    pub(crate) framexml_templates: std::cell::RefCell<crate::framexml::Templates>,
-    /// The script-execution context word `[0xceeac0]`, as far as template registration reads it
-    /// (`0x6ee1ae`): `None` is its resting 0, under which the UI's own files load; an insecure
-    /// addon's load sets its name ([`crate::script::addon_load_context`]).
-    pub(crate) exec_context: std::cell::RefCell<Option<String>>,
+    pub(crate) framexml_templates:
+        std::cell::RefCell<std::collections::HashMap<String, crate::framexml::Element>>,
     /// `FrameXML_Debug`'s flag (`0x488440` over `[0xceea30]`, boots 0); the loader's trace lines
     /// print while it is greater than 0 (`0x6ee298`), so it is signed.
     pub(crate) framexml_debug: std::cell::Cell<i32>,
-    /// The loads' records for `Logs\FrameXML.log` and the drains the host has yet to write.
-    pub(crate) load_log: crate::status::LoadLog,
     /// The FrameXML font registry, a namespace apart from templates (a font inherits only a font).
     pub(crate) framexml_fonts:
         std::cell::RefCell<std::collections::HashMap<String, crate::framexml::Element>>,
@@ -149,10 +356,9 @@ pub(crate) struct Model {
     /// Tier 1 of the resolve gate: every layout write bumps it, and a resolve returns at once while
     /// it equals `layout_epoch_resolved`. Never bump it per frame: tier 2 hashes the whole UI.
     pub(crate) layout_epoch: u64,
-    /// Layout ids named by writes since the last converged resolve: the resolve re-derives each
-    /// in the cached graph (born, freed, re-pointed or re-valued alike) and seeds its dirty
-    /// closure from them. `None` derives the graph in full; `WOW_LAYOUT_VERIFY` checks every
-    /// incremental pass's rects and graph against a fresh derivation.
+    /// Layout ids named by writes since the last converged resolve, each write claiming it left the
+    /// cached graph's shape alone, so a resolve seeds its dirty closure from them. `None` derives
+    /// the graph in full; `WOW_LAYOUT_VERIFY` checks every incremental pass against a full one.
     pub(crate) layout_touched: Option<Vec<u32>>,
     /// Regions a write may have re-keyed for text measure (text, font, outline, wrap, scale) since
     /// the last sweep, which asks only these; `None` walks all. A site that forgets to name its
@@ -163,45 +369,6 @@ pub(crate) struct Model {
     pub(crate) msg_swept: std::collections::HashMap<crate::widget::FrameHandle, (u64, u64)>,
     /// Lines the message sweep hashed; a settled second sweep hashes none.
     pub(crate) msg_lines_hashed: u64,
-    /// Layout ids whose next resolve stores the rect without the keep test
-    /// ([`crate::layout::keeps_rect`]), the reference's resolved bit cleared: a frame whose
-    /// effective scale moved (`0x768360`), whose regions follow it, and a FontString whose new
-    /// measure landed, benilla's moment for `SetText` and `SetFont` (`0x771ea4`, `0x7715e0`). Each
-    /// is named on the layout too, so the resolve that drains this list solves it.
-    pub(crate) layout_force: Vec<u32>,
-    /// Layout ids invalidated since the last resolve (`0x7680e0` on the node): a write the
-    /// reference queues a resolve for, `SetPoint`, `SetWidth` and the like, but not
-    /// `ClearAllPoints` (`0x767620`). The next resolve solves each one from its inputs, where a
-    /// node nothing invalidated keeps a state a recompute could change
-    /// ([`Model::invalidate_frame`]).
-    pub(crate) layout_pending: Vec<u32>,
-    /// Layout ids whose inputs a write moved without invalidating them since they were last
-    /// invalidated: a dying target's unhook (`0x768e20` → `0x767e70` with a zero flag), new art
-    /// (`SetTexture` `0x770200`), a re-link into another frame (`0x77fd10`). Each holds a state a
-    /// re-resolve need not give back, so a write the reference invalidates for is not skipped as
-    /// a no-op on it ([`Model::invalidate_frame`]).
-    pub(crate) layout_unsettled: HashSet<u32>,
-    /// Per layout id, what its resolve owes beside the deferral bit itself (which the frame and
-    /// region carry, [`crate::widget::Frame::layout_deferred`]): `HOLD_*` bits. A node in
-    /// [`Self::layout_pending`] or [`Self::layout_force`] is queued; a deferred node pending is
-    /// held, the reference's `0x4` under `0x2`, whose resolve waits until its show, a read or a
-    /// reader's anchor read.
-    pub(crate) layout_hold: Vec<u8>,
-    /// Layout ids invalidated while deferred since the last resolve: each passes the invalidate to
-    /// what anchors to it, as the reference does at the write (`0x768178`–`0x76819c`), which the
-    /// next resolve applies.
-    pub(crate) layout_pass: Vec<u32>,
-    /// Layout ids the next resolve takes as undeferred: a show or a load's end cleared the bit of
-    /// a pending one, which resolves at once (`0x7680c4` → `0x7680e0(1)`), or a getter reads a
-    /// pending one, resolving it without clearing the bit (`0x7a1a1d`).
-    pub(crate) layout_pull: Vec<u32>,
-    /// A show's resolve: the ids it resolves as it shows them going in, and the ids resolved for
-    /// them coming out, each pulled by an anchor read of one before it was, in the order their
-    /// `ApplyRect` runs, so the show fires their `OnSizeChanged` ([`super::visibility`]).
-    pub(crate) layout_chain: Option<Vec<u32>>,
-    /// The screen the last converged resolve laid out against: a frame anchored to it is reached
-    /// when it moves, as by any target's new rect.
-    pub(crate) layout_screen: Option<Rect>,
     /// Under `WOW_LAYOUT_VERIFY`, the resolve just taken was incremental and owes a full re-run.
     pub(crate) layout_verify_recheck: bool,
     /// Per-node input hashes and dirty-closure scratch: which nodes a let-through resolve solves.
@@ -214,35 +381,33 @@ pub(crate) struct Model {
     /// cost, which `layout_solves` misses. Verify mode walks anyway, so assert on this only from a
     /// crate that depends on `benilla-ui`; inside this crate, assert on `layout_solves`.
     pub(crate) layout_gate_walks: u64,
-    /// Full layout-graph derivations: 0 on a steady UI, births and frees included, so a rise means
-    /// a write named no node (`touch_layout`) or a re-derive gave up. The `WOW_LAYOUT_VERIFY`
-    /// re-run's derivation is not counted.
+    /// Full layout-graph derivations: 0 on a steady UI, so a rise means a write fell back to
+    /// `touch_layout`. The `WOW_LAYOUT_VERIFY` re-run's derivation is not counted.
     pub(crate) layout_derives: u64,
     /// The last solve's width, `(frames solved, regions swept)`.
     pub(crate) layout_last_scope: (usize, usize),
     /// Fixpoint rounds run across all solves.
     pub(crate) layout_rounds: u64,
-    /// Per text frame, its pool of hyperlink buttons (`[+0x314]`), the shown ones first
-    /// ([`super::hyperlink`]).
-    pub(crate) link_buttons: HashMap<FrameHandle, Vec<FrameHandle>>,
+    /// Per frame, rasterized links `(y-up rect, link, full |H…|h markup)` for `OnHyperlinkClick`.
+    pub(crate) link_spans: HashMap<FrameHandle, Vec<(Rect, String, String)>>,
+    /// The hyperlink span the cursor is inside, `(frame id, link, markup)`, for the
+    /// `OnHyperlinkEnter`/`OnHyperlinkLeave` edges ([`super::pointer`]). The *markup* identifies
+    /// the span rather than the rect: a chat frame scrolls its lines under a still cursor, and
+    /// re-entering the same link at a new y is not a new hover.
+    pub(crate) hovered_link: Option<(u32, String, String)>,
+    /// Tab was pressed in the chat edit box (`BenillaChatTabPressed`), for the whisper cycle.
+    pub(crate) chat_tab: bool,
     /// Region visuals (texture, colour, text) and layout (anchors, size, justify).
     pub(crate) region_data: HashMap<RegionHandle, RegionData>,
-    /// Each frame's backdrop plate (`<Backdrop>` or `SetBackdrop`, the client's `frame+0x1ac`):
-    /// its spec and the nine Texture regions it built.
-    pub(crate) backdrops: HashMap<FrameHandle, backdrop::Installed>,
+    /// Each frame's backdrop plate (`<Backdrop>` or `SetBackdrop`, the client's `frame+0x1ac`).
+    pub(crate) backdrops: HashMap<FrameHandle, backdrop::Backdrop>,
     /// `CSimpleHTML`'s state: element fonts `+0x350`, link format `+0x360`, content nodes `+0x340`.
     pub(crate) simple_html: simplehtml::SimpleHtmlStates,
     /// Named `<Font>` objects by lowercased name, as 1.12 matches them with `SStrCmpI` (`0x783870`,
     /// `0x7838c7`); read them only through `font_object`, where the fold lives.
     pub(crate) font_objects_by_lower: HashMap<String, FontObject>,
-    /// Each region's rect while its valid bit is set: what its getters and a FontString's draw
-    /// read (`GetRect 0x768320`, `0x7730b7`). A cleared region keeps its rect until its own next
-    /// invalidate, as `ClearAllPoints` queues no resolve (`0x767620`).
+    /// Anchored regions' owner-relative rects from the last resolve; anchor-less ones are absent.
     pub(crate) region_resolved: HashMap<RegionHandle, Rect>,
-    /// A Texture whose resolve failed: the rect its last good resolve placed it at, which it keeps
-    /// drawing, as the failed resolve (`0x768d55`) leaves the quad `0x770670` wrote and its emit
-    /// checks only its texture (`0x7706e0`). Dropped when it resolves again.
-    pub(crate) region_kept: HashMap<RegionHandle, Rect>,
 
     /// The next object id to mint; ids start at 1, since 0 is `SCREEN`.
     pub(crate) next_id: u32,
@@ -250,18 +415,13 @@ pub(crate) struct Model {
     pub(crate) frame_to_id: HashMap<FrameHandle, u32>,
     pub(crate) id_to_region: IdMap<RegionHandle>,
     pub(crate) region_to_id: HashMap<RegionHandle, u32>,
-    /// Region name to the first region that took it, for name lookups only (`SetPoint` anchoring
-    /// to a sibling by name, after frames): first come, as the `_G` entry is (`0x701bd0`). A
-    /// region's own name, for `GetName` and error strings, is [`crate::widget::Region::name`].
-    pub(crate) region_by_name: HashMap<String, u32>,
+    /// Region name to id, first wins: `SetPoint` anchors to a sibling region by name, after frames.
+    pub(crate) region_names: HashMap<String, u32>,
 
     /// Which handlers each frame has; the closures themselves live in Lua's `REG_SCRIPTS` table.
     pub(crate) scripts: HashMap<FrameHandle, HashSet<&'static str>>,
-    /// Frames with an `OnUpdate` script, kept by `SetScript`, from which the update walk starts.
+    /// Frames with an `OnUpdate` script, kept by `SetScript`; the tick sorts them by frame id.
     pub(crate) on_update_frames: Vec<FrameHandle>,
-    /// Bumped each time a frame joins [`Self::on_update_frames`], so the walk notices a frame that
-    /// gains an `OnUpdate` before its turn.
-    pub(crate) on_update_joins: u64,
     /// Frames with an `OnSizeChanged` script, kept by `SetScript`, for the resolve's size snapshot.
     pub(crate) on_size_changed_frames: Vec<FrameHandle>,
     /// Frames with an `OnUpdateModel` script, fired as a visible model pane paints (`0x76d1a0`).
@@ -270,12 +430,21 @@ pub(crate) struct Model {
     pub(crate) model_facts: HashMap<String, std::sync::Arc<crate::widget::ModelFileFacts>>,
     /// Model files still waiting for their facts, for the host to load; deduplicated.
     pub(crate) model_facts_wanted: Vec<String>,
-    /// The model instances `SetModel` has made in this state, the last one's number.
-    pub(crate) model_instances: u64,
+    /// Edit boxes owed `OnTextChanged`: the reference's dirty bit (`[E+0x31c]` bit 0), set by
+    /// `SetText`/`Insert`, cleared only by `0x77d3e0`: one fire per drain, with the final text, as
+    /// `MoneyInputFrame_SetCopper` needs. A hidden box's fire waits for a show, key or mouse-down.
+    pub(crate) dirty_editboxes: Vec<FrameHandle>,
     /// Event name to its frames in registration order, never a set: `SignalEvent` (`0x703e50`)
     /// dispatches in that order across frames. Re-registering keeps a frame's position.
     pub(crate) event_to_frames: HashMap<String, Vec<FrameHandle>>,
     pub(crate) frame_events: HashMap<FrameHandle, HashSet<String>>,
+    /// ClassicAPI's `SetAttribute`/`GetAttribute` (`compat/classic_api/frame.rs`): a plain
+    /// per-frame key/value store, which is all those two verbs fundamentally are. The *secure*
+    /// half of the modern secure-template system (restricted execution, the state and attribute
+    /// drivers, `RegisterUnitWatch`) is not built and this is not it — 1.12 has no such subsystem
+    /// to be faithful to. Keys are strings; values are whatever Lua put there, held as
+    /// [`ScriptValue`] so this crate keeps no Lua handle.
+    pub(crate) frame_attributes: HashMap<FrameHandle, HashMap<String, ScriptValue>>,
     /// `RegisterAllEvents` frames in registration order, dispatched after an event's own list and
     /// cleared only by `UnregisterAllEvents`. Deviation: a flag, not the reference's append to
     /// every event's list (`0x7023e0`, which orders by registration time and lets `UnregisterEvent`
@@ -284,31 +453,15 @@ pub(crate) struct Model {
 
     /// The focused edit box (`0xcf4dc8`), taking all keys while visible; `None` admits `autoFocus`.
     pub(crate) focused_editbox: Option<FrameHandle>,
-    /// ALT is held (`0x41f8f0(2)`), as the host reads it: an alt-arrow EditBox takes the arrows
-    /// only then.
-    pub(crate) alt_down: bool,
-    /// Per key name, the frame that consumed its last key-down: where its key-up and repeats go
-    /// (`[root+code*4+0x84]`, `0x765fa2`; [`super::keyboard`]).
-    pub(crate) key_consumers: HashMap<String, FrameHandle>,
 
     /// The mouse-enabled frame under the cursor, for the next move's `OnLeave`/`OnEnter`.
     pub(crate) mouseover: Option<FrameHandle>,
-    /// The hovered frame hid, or a mouse-enabled frame showed, so the tick re-runs the hover walk
-    /// at the saved position and a newly exposed frame gets `OnEnter` without a mouse move: the
-    /// reference's `[root+0x1100]` flag (set at `0x764cbb`/`0x764b8d`, pumped at `0x7657a1` into
-    /// `0x7660d0`).
+    /// A frame under a still cursor hid or showed, so the tick re-runs the hover walk at the saved
+    /// position and a newly exposed frame gets `OnEnter` without a mouse move: the reference's
+    /// `[root+0x1100]` flag (set at `0x764cbb`/`0x764b8d`, pumped at `0x7657a1` into `0x7660d0`).
     pub(crate) hover_repick: bool,
-    /// The world mouseover as last published (`[0xb4e2c8]`, with the WorldFrame's own copy
-    /// `[wf+0x340]`): the pick's change check and the hover leaves read and write it
-    /// ([`super::mouseover`]).
-    pub(crate) world_mouseover: Option<u64>,
-    /// The blip whose tooltip the Minimap's probe put up, its stand-in for the hit set it keeps
-    /// (`0xbc81e4`, `0xbdcbac`), which a probe that misses the Minimap drops (`0x4eb12b`).
-    pub(crate) minimap_blip: Option<String>,
-    /// Per button held, the frame its press went to, the capture else the hover (`0x7662c0`), for
-    /// the release; `None` once that frame left the mouse index (hide or mouse disable emptied
-    /// the capture), so the release has no target but the button still counts as held.
-    pub(crate) mouse_down_on: HashMap<String, Option<FrameHandle>>,
+    /// Per button, the frame its press landed on, for `OnClick`'s same-frame release test.
+    pub(crate) mouse_down_on: HashMap<String, FrameHandle>,
     /// The client's one mouse-capture slot (`root+0x80`), read by the mouse-down raise. Set at
     /// `0x7663e6` to the capture, else the hovered frame, so a chorded press keeps the capture;
     /// cleared at `0x7664bb` once no button is down. A title-region press captures nothing.
@@ -320,9 +473,6 @@ pub(crate) struct Model {
 
     /// Frames the last resolve resized, `(id, width, height)`, owed `OnSizeChanged` outside it.
     pub(crate) pending_size_changed: Vec<(u32, f32, f32)>,
-    /// Regions whose text emptied or filled since the last resolve, which names each one whose
-    /// node hash moved ([`Model::touch_layout_text`]).
-    pub(crate) text_flips: Vec<RegionHandle>,
 
     /// Script errors caught from `pcall`'d handlers, drained by the host each frame.
     pub(crate) errors: Vec<String>,
@@ -333,38 +483,38 @@ pub(crate) struct Model {
     pub(crate) diagnostics: super::diagnostics::DiagnosticLog,
     /// Non-fatal warnings for the host, such as a dropped `inherits=` template.
     pub(crate) warnings: Vec<String>,
-    /// The screen-root rect (`[bottom, left, top, right]`), the anchor base for top-level frames:
-    /// 768 tall at scale 1, whatever the UI scale ([`super::ui_scale`]).
+    /// The screen-root rect (`[bottom, left, top, right]`), the anchor base for top-level frames.
     pub(crate) screen: Rect,
-    /// The host's `uiScale`, which [`super::UiScript::apply_ui_scale`] makes `UIParent`'s scale.
-    pub(crate) ui_scale_request: Option<f32>,
 
     /// Each unit token's state as pushed this frame, keyed lowercased because 1.12's resolver
     /// (`0x515970`) matches with `SStrCmpI`: read it only through `unit`, where the fold lives.
     pub(crate) units_by_lower: HashMap<String, UnitState>,
-    /// The snapshot of each unit a `target` chain can end on, by guid, which the app pushes for
-    /// [`super::UnitGuids::chain_ends`]: a token with a hop that no push names reads its
-    /// resolved guid's entry here.
-    pub(crate) units_by_guid: HashMap<u64, UnitState>,
-    /// The player's auras in the reference cache's insertion order (`0xbc6040`), durations joined:
-    /// the `GetPlayerBuff` family's list, and any token naming the player's.
-    pub(crate) player_auras: Vec<AuraState>,
-    /// Every other unit's auras by guid, ascending aura slot: one list per unit, whatever token
-    /// names it.
-    pub(crate) unit_auras: HashMap<u64, Vec<AuraState>>,
-    /// The unit-token resolver's inputs (`0x515970`), which the aura bindings resolve through.
-    pub(crate) unit_guids: super::UnitGuids,
+    /// Live cast/channel windows by caster GUID, behind ClassicAPI's
+    /// `C_Spell.UnitCastingInfo`/`UnitChannelInfo` — read it only through [`Self::unit_cast`],
+    /// where the token -> GUID fold lives. A `Vec`, not a map, for the reason
+    /// [`Self::unit_by_guid`] is a scan: at most the handful of units actually mid-cast, and the
+    /// app prunes each window the tick it ends.
+    pub(crate) unit_casts: Vec<super::unit::UnitCastState>,
+    /// Per unit token, auras in display order: the player's by insertion, the rest by aura slot.
+    pub(crate) auras: HashMap<String, Vec<AuraState>>,
     /// Spell ids the cancel verbs queued (`CancelPlayerBuff`, `CancelTrackingBuff`, …), one
     /// `CMSG_CANCEL_AURA` each.
     pub(crate) cancel_aura_requests: Vec<u32>,
     /// The player's active tracking aura, behind `GetTrackingTexture`.
     pub(crate) tracking: Option<super::aura::TrackingState>,
-    /// The calls that touch the selection, the cast or the targeting cursor, in call order.
-    pub(crate) script_calls: Vec<super::calls::ScriptCall>,
-    /// The binding functions' queue, gate depth and mouselook state.
-    pub(crate) input: super::input_verbs::InputState,
+    /// `TargetUnit`, `AssistUnit` and `TargetLastEnemy` calls in call order, one queue as the
+    /// reference routes all three through one helper; an unresolvable one is a no-op, as there.
+    pub(crate) selection_requests: Vec<super::SelectionRequest>,
+    /// `TargetNearestFriend` calls, `true` for the reverse cycle.
+    pub(crate) target_nearest_friend_requests: Vec<bool>,
+    /// `TargetByName(name, exactMatch)` calls, for the app's by-name resolver.
+    pub(crate) target_by_name_requests: Vec<(String, bool)>,
+    /// `ClearTarget()` fired with a live target, the last step of `ToggleGameMenu`'s ESC chain.
+    pub(crate) target_clear: bool,
     /// `DropItemOnUnit` tokens (`0x48d960`), gated by the app; a refusal silently keeps the item.
     pub(crate) drop_item_on_unit: Vec<String>,
+    /// `SpellTargetUnit` tokens: a unit frame binds the spell currently waiting on the cursor.
+    pub(crate) spell_target_unit: Vec<String>,
 
     /// Channels the server confirmed, in join order: the numbers `GetChannelName` answers.
     pub(crate) joined_channels: Vec<Option<String>>,
@@ -378,13 +528,6 @@ pub(crate) struct Model {
     pub(crate) saved_instances: Vec<party::SavedInstanceInfo>,
     /// `SetRaidRosterSelection`'s raid row index, client-side only.
     pub(crate) raid_selection: i64,
-    /// `GetTime()`'s session seconds, which only the host moves ([`super::UiScript::tick`],
-    /// [`super::UiScript::set_now`]); off `_G`, as the reference's clock is the OS tick count.
-    pub(crate) now: f64,
-    /// `GetGameTime()`'s `(hour, minute)`, pushed by the host as the game clock ticks.
-    pub(crate) game_time: (u32, u32),
-    /// The zone caches the four zone-text getters and `GetZonePVPInfo` read.
-    pub(crate) zone: super::ZoneTexts,
     /// The current map's `Map.dbc` `InstanceType`, all `IsInInstance()` reads; `None` for no row.
     pub(crate) instance_type: Option<u32>,
     /// `CanShowResetInstances()`, the reference's four-term predicate (`0x495c90`), app-computed.
@@ -418,8 +561,6 @@ pub(crate) struct Model {
     pub(crate) chat_colors_changed: bool,
     /// The languages this character knows, in `Languages.dbc` row order.
     pub(crate) known_languages: Vec<String>,
-    /// `Languages.dbc`'s `(ID, Name_lang)` rows in file order, whatever the character knows.
-    pub(crate) language_table: Vec<(u32, String)>,
     pub(crate) zone_channel_catalog: Vec<super::channel::ZoneChannelRow>,
     pub(crate) channel_commands: Vec<super::channel::ChannelCommand>,
     /// The recruitment auto-join latch `[0x843608]`: 0 `STANDARD`, 1 `AUTO` (`0x49ea70` maps any
@@ -454,11 +595,6 @@ pub(crate) struct Model {
     pub(crate) camera_view_requests: Vec<camera_view::CameraViewRequest>,
     /// `Logout`, `Quit`, `CancelLogout`, `ForceQuit` calls; Lua sees the countdown only as events.
     pub(crate) session_requests: Vec<session::SessionRequest>,
-    /// The glue core's slots and request queue; empty in an in-game VM.
-    pub(crate) glue: super::glue_core::GlueCore,
-    /// `PLAYER_LOGIN`'s one-shot, the reference's `[0xb4e260]`: armed by the UI load, spent by
-    /// the next world-enter cascade ([`super::UiScript::fire_world_enter`]).
-    pub(crate) player_login_armed: bool,
     /// `TogglePVP` calls, a count because `CMSG_TOGGLE_PVP` has no body.
     pub(crate) pvp_toggles: u32,
     /// The player's private honor fields; before the first push the six self getters read zeros.
@@ -507,9 +643,6 @@ pub(crate) struct Model {
     /// `(name, default)` per addon `RegisterCVar` that created a slot.
     pub(crate) cvar_registrations: Vec<(String, String)>,
     pub(crate) cvars_warned: HashSet<String>,
-    /// The lowercased names a Lua `SetCVar` refuses, the reference's flag bit2 (`rec+0x1c & 4`,
-    /// `CVar::SetReadOnly 0x63e030`). Kept beside the rows, so a host re-seed never clears it.
-    pub(crate) cvars_read_only: HashSet<String>,
 
     /// The adapter's multisample formats in dropdown order, the reference's list `[0xb4b444]` of
     /// `{colorBits, depthBits, multisample}` (count `[0xb4b440]`, built by `0x48c3e0`).
@@ -538,6 +671,7 @@ pub(crate) struct Model {
     /// Per action, its usable, range, current and cooldown state; an absent one reads cold.
     pub(crate) action_states: HashMap<u32, super::action::StoredActionState>,
     pub(crate) bonus_bar_offset: u8,
+    pub(crate) action_uses: Vec<super::action::ActionUse>,
     /// `(action id, packed)` per slot `PickupAction`/`PlaceAction` changed, 0 clearing it: one
     /// `CMSG_SET_ACTION_BUTTON` each, so a drag swap is two sends.
     pub(crate) action_sets: Vec<(u32, u32)>,
@@ -546,6 +680,12 @@ pub(crate) struct Model {
     pub(crate) ui_errors: Vec<&'static str>,
 
     pub(crate) spellbook: spellbook::SpellBookState,
+    /// Live usability per known spell, by spell id ([`SpellUsable`]).
+    pub(crate) spell_usable: std::collections::HashMap<u32, SpellUsable>,
+    /// `SpellIcon.dbc` lookup ([`SpellIconProbe`]).
+    pub(crate) spell_icon_probe: Option<SpellIconProbe>,
+    /// Creature display id to model path ([`CreatureModelProbe`]).
+    pub(crate) creature_model_probe: Option<CreatureModelProbe>,
     /// The pet's spellbook, a second array as in the reference (`0xb700f0`, `0xb6f098`).
     pub(crate) pet_book: spellbook::PetBookState,
     /// The player's macros, owned here as 1.12 macros have no server side; the app persists them.
@@ -554,22 +694,46 @@ pub(crate) struct Model {
     pub(crate) macros_dirty: bool,
     /// Bumped by every seed and change, for readers that must not drain `macros_dirty`.
     pub(crate) macros_generation: u64,
-    /// Each macro's cached cast by 1-based index, from the app; an absent macro reads unbound.
-    pub(crate) macro_bindings: HashMap<u32, macros::MacroBinding>,
     /// The macro icon paths from `SpellIcon.dbc`, behind `GetMacroIconInfo`.
     pub(crate) macro_icons: Vec<String>,
+    /// The modern enumeration's two buckets, behind `GetMacroIcons`/`GetMacroItemIcons` and so
+    /// behind `IconDataProviderMixin`: `(ABILITY_*`/`SPELL_*`, `INV_*)` as **uppercase basenames**
+    /// without the `Interface\Icons\` prefix or an extension, which is the shape upstream's own
+    /// four mutators push and the mixin re-prefixes. The spell bucket is the same files
+    /// `macro_icons` above holds, differently spelled; the item bucket is the ~2.4k `INV_*` icons
+    /// 1.12's own chooser filter throws away.
+    pub(crate) macro_icon_buckets: (Vec<String>, Vec<String>),
+    /// 1-based macro index to the spell id that macro casts, the reference's own `[rec+0x564]`,
+    /// behind ClassicAPI's `GetMacroSpell`. Derived app-side and fed in
+    /// ([`UiScript::set_macro_bound_spells`](crate::script::UiScript::set_macro_bound_spells)),
+    /// which is what `script/macros.rs`'s header already said this fact would need: the slash
+    /// alias table and the player's book, neither of which this crate owns. Only macros that bind
+    /// a *resolved* spell have a row; "casts nothing" and "casts something unknown" are both
+    /// absence, because `GetMacroSpell` has one way to say either.
+    pub(crate) macro_bound_spells: std::collections::HashMap<u32, u32>,
+    /// Spell ids `CastSpell` queued.
+    pub(crate) spell_casts: Vec<u32>,
+    /// SuperWoW: `CastSpellByName(name, "CLICK")` ids, cast at the `"mouseover"` unit instead of
+    /// the current selection (`CastSpellByName`'s doc, `script/spellbook.rs`); a separate queue
+    /// so the stock `spell_casts` path (current-selection target) is untouched.
+    pub(crate) mouseover_spell_casts: Vec<u32>,
+    /// `CastSpell(id, "pet")` ids, sent as `CMSG_PET_ACTION` with a type-1 word (`0x4b34ce`).
+    pub(crate) pet_spell_casts: Vec<u32>,
     /// `ToggleSpellAutocast` ids for `CMSG_PET_SPELL_AUTOCAST` (`0x2F3`), which names a spell.
     pub(crate) pet_spell_autocasts: Vec<u32>,
     /// An auto-repeat or cast that `SpellStopCasting()` can stop, not a channel (`0x6e6e80`). Its
     /// 1 or nil matters: the ESC chain (`UIParent.lua:1489`) reaches `CloseAllWindows()` on nil.
     pub(crate) casting: bool,
+    /// `SpellStopCasting()` fired while casting: the ESC cancel.
+    pub(crate) spell_stop: bool,
     /// Spell targeting is on (`SpellIsTargeting`, `0x6e6cd0`); it gates `SpellStopTargeting()`,
     /// whose nil the ESC chain falls through on (`UIParent.lua:1490`).
     pub(crate) spell_targeting: bool,
-    /// The units, by guid, for which `SpellCanTargetUnit`'s armed unit word clears fully, which
-    /// stock unit frames ask before they call `SpellTargetUnit`; a token resolves to its guid
-    /// through [`Self::unit_guids`].
-    pub(crate) spell_targetable_units: HashSet<u64>,
+    /// Tokens for which `SpellCanTargetUnit`'s armed unit word clears fully, used by stock unit
+    /// frames before they call `SpellTargetUnit`.
+    pub(crate) spell_targetable_units: HashSet<String>,
+    /// `SpellStopTargeting()` fired while targeting: the ESC targeting cancel.
+    pub(crate) spell_stop_targeting: bool,
 
     pub(crate) talents: super::talent::TalentUiState,
     /// `LearnTalent(tab, index)` calls queued.
@@ -604,10 +768,8 @@ pub(crate) struct Model {
     pub(crate) battlefield_list: super::battlefield_queue::BattlefieldListView,
     /// The selected instance id (`[0xb6eba0]`), not an index; written by `SetSelectedBattlefield`.
     pub(crate) battlefield_selected: u32,
-    /// The three queue slots, pushed each frame with their clocks reduced to values. Zeroed
-    /// until the first push, as the reference's static slots (`0xb6e9d0`) are, so each answers
-    /// "none" from the first frame.
-    pub(crate) battlefield_slots: [super::battlefield_queue::BattlefieldQueueSlot; 3],
+    /// The three queue slots, pushed each frame with their clocks reduced to values.
+    pub(crate) battlefield_slots: Vec<super::battlefield_queue::BattlefieldQueueSlot>,
     /// `GetBattlefieldInstanceExpiration()`, pushed each frame.
     pub(crate) battlefield_instance_expiration_ms: u32,
     /// `JoinBattlefield` calls, `(instance id, as group)`.
@@ -633,13 +795,19 @@ pub(crate) struct Model {
 
     /// The stance bar's forms, in bar order.
     pub(crate) shapeshift_forms: Vec<super::shapeshift::StoredShapeshiftForm>,
+    /// Form spell ids `CastShapeshiftForm` queued.
+    pub(crate) shapeshift_casts: Vec<u32>,
 
     /// The pet bar's ten slots and two bar-wide bits, replaced whole by every `SMSG_PET_SPELLS`.
     pub(crate) pet_bar: super::pet::PetBarState,
+    /// 1-based slots `CastPetAction` queued.
+    pub(crate) pet_actions_pressed: Vec<u32>,
     /// 1-based slot indices `TogglePetAutocast` queued.
     pub(crate) pet_autocast_toggles: Vec<u32>,
     /// `PetStopAttack()` calls.
     pub(crate) pet_stop_attacks: u32,
+    /// `PetAttack`, `PetFollow`, `PetWait` and mode orders, as the packed word of their bar slot.
+    pub(crate) pet_orders: Vec<u32>,
     /// `HasFullControl`, the reference's `[0xb4b3e4]`: set by `SMSG_CLIENT_CONTROL_UPDATE` for the
     /// player, boots 1, and every cast, item and cursor gate refuses at 0.
     pub(crate) player_control: bool,
@@ -652,18 +820,27 @@ pub(crate) struct Model {
     /// Names `PetRename` queued, from the `PETRENAMECONFIRM` popup.
     pub(crate) pet_renames: Vec<String>,
 
-    /// Bag contents by API bag id (0 is the backpack).
+    /// Bag contents by API bag id (0 is the backpack), and the queued `UseContainerItem` calls.
     pub(crate) containers: HashMap<i64, container::ContainerState>,
+    pub(crate) container_uses: Vec<(i64, u32)>,
     /// Per `(bag, slot)`, `(start, duration, enabled)` in `GetTime` seconds, stamped at push.
     pub(crate) container_cooldowns: HashMap<(i64, u32), (f64, f64, bool)>,
     /// `HasKey()`: a keys-family item in equipment, bags, bank or keyring; gates the keyring UI.
     pub(crate) has_key: bool,
+    /// ClassicAPI's bag-sort preference toggles (`compat/classic_api/container.rs`): 1.12 has no
+    /// bag-sort feature at all, so these are stored preferences with nothing downstream reading
+    /// them yet — a real `SortBags`/`SortBankBags` would need a sort algorithm this client doesn't
+    /// have, not just a flag.
+    pub(crate) bag_sort_right_to_left: bool,
+    pub(crate) backpack_autosort_disabled: bool,
+    pub(crate) bank_autosort_disabled: bool,
     /// What the cursor carries; nothing moves locally, the server's updates settle the bags.
     pub(crate) cursor: Option<cursor::CursorPayload>,
-    /// The cursor's one grid latch, `[0xb4da24]`: set by a setter that showed a bar's drop grid,
-    /// cleared by `ClearCursor`'s tail, which hides the pet bar's for a held pet action and the
-    /// action bar's otherwise (`0x49529b`).
-    pub(crate) cursor_grid: bool,
+    /// The action bar's drop grid: shown on the cursor's empty-to-held edge for any payload but a
+    /// pet action or a vendor row (mode 5; the grab setter `0x4950f0` shows it for mode 7 only).
+    pub(crate) cursor_grid_shown: bool,
+    /// The pet bar's grid, lit only by a pet-action pickup (`0x494f28`); never both grids at once.
+    pub(crate) pet_grid_shown: bool,
     /// The world pick under the cursor (`[this+0x350]`): a world click drops no payload on an
     /// object, only an item on terrain, and anything over nothing.
     pub(crate) world_pick: cursor::WorldPick,
@@ -700,13 +877,11 @@ pub(crate) struct Model {
     pub(crate) drag_registered: HashMap<FrameHandle, HashSet<String>>,
     /// The drag gesture, armed by a press on a drag-registered frame, started past the threshold.
     pub(crate) drag: Option<cursor::DragGesture>,
-    /// The one move or size in flight, the client's `root+0xcfc` slot with its grip (`+0xd04`),
-    /// apart from `drag` as in the reference: a `StartMoving` or `StartSizing` outlives the button,
-    /// since mouse-up's auto-stop skips a Lua drag.
+    /// The one `StartMoving()` in flight, the client's `root+0xcfc` slot, apart from `drag` as in
+    /// the reference: a move outlives the button, since mouse-up's auto-stop skips a Lua drag.
     pub(crate) moving: Option<super::object::FrameMove>,
-    /// `SetLayoutMode`'s value, the root's `+0xcf8` (0 at start, `0x7642a5`): while non-zero, a
-    /// press with Control or Alt held is a layout drag (`0x766301`).
-    pub(crate) layout_mode: i32,
+    /// The `StartSizing` in flight, cleared by `StopMovingOrSizing` (`0x776990`).
+    pub(crate) sizing: Option<super::object::FrameSizing>,
     /// A Slider thumb drag, left press to release or pointer leave, handled here with no Lua.
     pub(crate) slider_drag: Option<slider::SliderDrag>,
     /// A ColorSelect wheel or value-bar drag, press to release.
@@ -721,13 +896,15 @@ pub(crate) struct Model {
 
     /// The open vendor's stock, the `BuyMerchantItem` calls and whether `CloseMerchant` ran.
     pub(crate) merchant: Option<merchant::MerchantState>,
-    /// `GetRepairAllCost`'s total; 0 unless a repairer is open.
+    /// `GetRepairAllCost`'s total, which the app pushes every frame a vendor is open.
     pub(crate) repair_all_cost: u32,
-    /// The repair costs `SetInventoryItem` and `SetBagItem` return.
-    pub(crate) repair_costs: merchant::RepairCosts,
     pub(crate) merchant_buys: Vec<(u32, u32)>,
     /// The held `(bag, slot)` when `PickupMerchantItem` sells, sent as `CMSG_SELL_ITEM`.
     pub(crate) merchant_cursor_sells: Vec<(i64, u32)>,
+    /// `(bag, slot)` of each grey stack `C_MerchantFrame.SellAllJunkItems` asked to sell. Its
+    /// own queue rather than sharing the cursor one above, whose name is a statement about where
+    /// the item came from; the app drains both into the same `CMSG_SELL_ITEM` loop.
+    pub(crate) merchant_junk_sells: Vec<(i64, u32)>,
     /// A held vendor row dropped in a bag, `(bag, slot, item entry)`, for `CMSG_BUY_ITEM_IN_SLOT`.
     pub(crate) merchant_slot_buys: Vec<(i64, u32, u32)>,
     pub(crate) merchant_close: bool,
@@ -799,8 +976,8 @@ pub(crate) struct Model {
     pub(crate) bind_on_use_confirms: u32,
 
     /// The open loot, the row clicks and whether `CloseLoot` ran. A click is the reference's take
-    /// `0x4c2790` with flag 0, raising `LOOT_BIND` for a bind-on-pickup row (a `LootButton`'s own
-    /// click, `0x4c1820`); `LootSlot` passes 1 (`0x4c2e70`), taking it after the confirm.
+    /// `0x4c2790` with flag 0, raising `LOOT_BIND` for a bind-on-pickup row (the C `CLootButton`,
+    /// here `BenillaTakeLootSlot`); `LootSlot` passes 1 (`0x4c2e70`), taking it after the confirm.
     pub(crate) loot: Option<loot::LootState>,
     pub(crate) loot_picks: Vec<u32>,
     /// `LootSlot(slot)` rows, 1-based, apart from clicks for the reference's pending-slot gate.
@@ -838,10 +1015,6 @@ pub(crate) struct Model {
     pub(crate) mail_stationeries: Vec<mail::StationeryView>,
     /// `SelectStationery`'s `Stationery.dbc` id; 0 is none, which silences `SendMail`.
     pub(crate) mail_stationery: u32,
-    /// `Package.dbc`'s rows in file order, `GetPackageInfo`'s list.
-    pub(crate) mail_packages: Vec<mail::PackageView>,
-    /// `SelectPackage`'s `Package.dbc` id (`[0xb6efb8]`); 0 is none.
-    pub(crate) mail_package: u32,
     /// `HasNewMail()` (`0x4afea0`), from `MSG_QUERY_NEXT_MAIL_TIME` and `SMSG_RECEIVED_MAIL`.
     pub(crate) has_new_mail: bool,
 
@@ -911,12 +1084,6 @@ pub(crate) struct Model {
     /// Spell id to its tooltip view, and the misses asked for.
     pub(crate) spell_tooltips: HashMap<u32, super::SpellTooltipView>,
     pub(crate) spell_tooltip_asks: HashSet<u32>,
-    /// The same for the views built against the player's pet, which the spell builder's unit
-    /// selector asks for (`0x52e610`'s fourth argument).
-    pub(crate) pet_spell_tooltips: HashMap<u32, super::SpellTooltipView>,
-    pub(crate) pet_spell_tooltip_asks: HashSet<u32>,
-    /// The tooltips whose spell render missed its view, re-rendered when the app answers.
-    pub(crate) spell_tooltip_waits: HashMap<FrameHandle, super::tooltip_spell::SpellWait>,
     /// `CollapseQuestHeader`/`ExpandQuestHeader` as `(1-based entry, collapse)`, entry 0 for all.
     pub(crate) quest_log_collapses: Vec<(u32, bool)>,
     /// Watched quest ids in watch order, pruned when a quest leaves the log.
@@ -971,6 +1138,8 @@ pub(crate) struct Model {
     pub(crate) bank_bag_slots: char_stats::BankBagSlots,
     /// `GetInventoryAlertStatus` in `0x806eb8` order; every push fires `UPDATE_INVENTORY_ALERTS`.
     pub(crate) inventory_alerts: [u8; 12],
+    /// `UseInventoryItem` slot ids, sent as `CMSG_USE_ITEM` on the equipped item.
+    pub(crate) inventory_uses: Vec<u32>,
     /// Equipped slot ids clicked while the merchant repair cursor is armed.
     pub(crate) inventory_repairs: Vec<u32>,
     /// Main- and off-hand temporary enchants in `GetWeaponEnchantInfo`'s order, pushed each frame.
@@ -983,7 +1152,9 @@ pub(crate) struct Model {
     /// `ClearInspectPlayer` ran; the app drops its inspect target.
     pub(crate) inspect_clear: bool,
     /// `DressUpModel` `SetUnit`, `Dress`, `Undress` and `TryOn` calls, applied in call order.
-    pub(crate) dressup_intents: Vec<super::dressup::DressUpIntent>,
+    /// Queued dressing-room intents, each with the pane it was called on: an addon may own
+    /// many `DressUpModel` panes, and each keeps its own substitutions.
+    pub(crate) dressup_intents: Vec<(crate::widget::FrameHandle, super::dressup::DressUpIntent)>,
     /// Tabard designs per `TabardModel`, the app's preview five, the host facts and queued calls.
     pub(crate) tabard_designs: HashMap<crate::widget::FrameHandle, [i32; 5]>,
     pub(crate) tabard_preview: Option<[i32; 5]>,
@@ -991,8 +1162,12 @@ pub(crate) struct Model {
     pub(crate) tabard_intents: Vec<super::tabard::TabardIntent>,
     /// The `WorldFrame` type's one-shot record: true once the first is made.
     pub(crate) world_frame_made: bool,
-    /// Per live-unit guid, reach for `CanInspect`/`CheckInteractDistance`; absent: nil.
-    pub(crate) unit_reach: HashMap<u64, super::UnitReach>,
+    /// Per lowercased live-unit token, reach for `CanInspect`/`CheckInteractDistance`; absent: nil.
+    pub(crate) unit_reach: HashMap<String, super::UnitReach>,
+    /// VanillaHelpers' `SetUnitBlip`/`SetObjectTypeBlip` (`compat/vanilla_helpers.rs`), queued and
+    /// drained by `crates/benilla-app/src/minimap/blips`'s own override resource — not a 1.12
+    /// verb, so no reference shape to match.
+    pub(crate) blip_overrides: Vec<BlipOverrideRequest>,
 
     /// The skills pane's snapshot and the display tree built from it.
     pub(crate) skills: skills::SkillsState,
@@ -1015,34 +1190,89 @@ pub(crate) struct Model {
     /// Reputation calls queued, applied locally first because none of the three sends is acked.
     pub(crate) reputation_sends: Vec<reputation::ReputationSend>,
 
-    /// Lines for the app's slash-command parser: a probe's, or a host `SlashCmdList` row's.
+    /// Lines the chat box submitted (`SubmitChatInput`), for the app's slash-command parser.
     pub(crate) chat_input: Vec<String>,
 
     /// The world map's pushed catalog and feed, and its selection.
     pub(crate) worldmap: super::worldmap::WorldMapState,
     /// Nameplate `Button`s under `WorldFrame`, never shrunk, visible to `GetChildren()`.
     pub(crate) nameplates: super::nameplate::NamePlates,
-    /// Chat bubble `Frame`s under `WorldFrame`, pooled the same way.
-    pub(crate) chat_bubbles: super::chat_bubble::ChatBubbles,
     /// The world-state readout's rows, gated and resolved by the app.
     pub(crate) worldstate: super::worldstate::WorldStateUiState,
-    /// The host's event queue, fired at the start of the next tick ahead of its `OnUpdate` pass
-    /// (`UiScript::tick`). Host producers only: the app's setters (the world map's, the
-    /// world-state rows, a dropped mail attachment), `UiScript::queue_event`, and an engine path
-    /// such as a world click that clears the cursor, which has no verb to fire inside and queues
-    /// so it stays behind the input already queued. A Lua verb never lands here: the reference's
-    /// `SignalEvent` (`0x703e50`, `0x703f50`) runs every handler before it returns, so a verb's
-    /// events fire inside the call, through [`super::tick::verb`].
+    /// Events bindings raise. Deviation: fired at the next tick, not synchronously as in the
+    /// reference, because a binding runs inside Lua and cannot re-enter handler dispatch.
     pub(crate) pending_events: Vec<(String, Vec<ScriptValue>)>,
-    /// The events the running [`super::tick::verb`] segment has raised, fired in order once its
-    /// model borrow drops; `None` outside a segment, where [`Model::raise`] queues instead.
-    pub(crate) verb_events: Option<Vec<(String, Vec<ScriptValue>)>>,
     /// The last cursor position in UI space (logical px, y-up), behind `GetCursorPosition()`.
     pub(crate) cursor_pos: (f32, f32),
 
-    /// A `Minimap:PingLocation(x, y)`, drained the same frame: centre-relative offsets in the screen
-    /// root's units, `GetCursorPosition`'s space, not the window pixels of the app's minimap
-    /// geometry.
+    /// ClassicAPI's `C_Timer` (`compat/classic_api.rs`): not a 1.12 verb at all. Drained by
+    /// `UiScript::tick` against [`UiScript::now`], the same `GetTime()` clock every cooldown and
+    /// aura timer already reads, so a timer survives exactly as long as anything else does (a
+    /// `ReloadUI`/relog rebuilds the VM and drops every pending one, same as the reference's own
+    /// `C_Timer` handles never surviving one).
+    /// SuperWoW's `SetMouseoverUnit(unit)` (`compat/superwow.rs`): a GUID the `"mouseover"` token
+    /// resolves to instead of whatever the cursor is over, until `SetMouseoverUnit()` clears it.
+    /// Stored as a GUID rather than a snapshot so the override stays live — it re-resolves through
+    /// the current frame's unit set every read, instead of freezing one tick's health and position.
+    /// Seconds to add to a UTC unix timestamp to get the **player's own wall clock**, pushed by
+    /// `benilla-app` (which owns the OS call). `0` until pushed, which is UTC — the behaviour this
+    /// client had everywhere before, so a VM with no host still renders what it always did.
+    ///
+    /// `date()` applies it, as Lua's `os.date` applies the zone. `C_DateAndTime::
+    /// GetServerTimeLocal` subtracts it, so `date(fmt, GetServerEpoch())` still prints the
+    /// SERVER's wall clock: the two compose, and neither is correct without the other.
+    pub(crate) local_utc_offset_secs: i32,
+    pub(crate) mouseover_override: Option<u64>,
+    /// ClassicAPI's `FocusUnit(unit)`/`ClearFocus()` (`compat/classic_api/focus.rs`): the focus
+    /// unit's GUID, the persistent secondary selection 1.12 has no verb and no token for. Stored
+    /// as a GUID for the same reason [`Self::mouseover_override`] is — the `"focus"` token must
+    /// answer the unit's *live* health, power and auras, not a frozen copy of the tick it was
+    /// assigned on. The app reads it back (`benilla-app`'s `ui_unit.rs`) to push the `"focus"` and
+    /// `"focustarget"` token snapshots and fire their `UNIT_*` edges, which is the only way either
+    /// token resolves once no other token names the unit. `None` is no focus, which a fresh VM (a
+    /// `/reload`, a relog) restores — the reference's own selection survives neither.
+    pub(crate) focus_guid: Option<u64>,
+    /// SuperWoW's `Clickthrough([0|1])`: click-through on lootless corpses. Stored and reported
+    /// faithfully; **nothing consumes it yet** — the world-click corpse path has not been wired to
+    /// read it, so an addon's toggle round-trips correctly but does not change picking. Tracked in
+    /// `docs/ADDON_COMPAT.md`.
+    pub(crate) clickthrough_corpses: bool,
+    /// Playable races by id, from the player's own `ChrRaces.dbc`, fed once at startup
+    /// (`benilla-app`'s `ui_chr_races::feed_race_info`). Empty until then, and on a run with no
+    /// install — `C_CreatureInfo.GetRaceInfo` answers nil from an empty table, which is also what
+    /// it answers past the last race, so a caller walking ids until nil terminates either way.
+    pub(crate) race_info: std::collections::BTreeMap<u32, RaceInfo>,
+    /// Classes by id, from the player's own `ChrClasses.dbc`, fed once at startup
+    /// (`benilla-app`'s `ui_chr_classes::feed_class_info`). Empty until then and on a run with no
+    /// install, which `C_CreatureInfo.GetClassInfo` answers as nil — the same "no such class"
+    /// answer it gives for 1.12's unused ids 6 and 10, so a caller walking ids cannot tell a
+    /// chainless run from the gaps the real table has anyway.
+    pub(crate) class_info: std::collections::BTreeMap<u32, ClassInfo>,
+    /// The server's own broken-down wall clock, fed from `SMSG_LOGIN_SETTIMESPEED`'s packed date
+    /// (`benilla-app`'s `minimap::feed_server_clock`), for ClassicAPI's `C_DateAndTime`. `None`
+    /// before login, which that namespace reports as nil — the shape pfUI documents and relies on.
+    pub(crate) server_clock: Option<ServerClock>,
+    pub(crate) timers: Vec<PendingTimer>,
+    /// Ids `:Cancel()` could not reach, because the drain had moved their rows out of
+    /// [`Self::timers`] with `mem::take` — which is every cancel taken from inside a `C_Timer`
+    /// callback, the commonest shape there is (`ticker:Cancel()` on the fire that finished the
+    /// job). Without this the cancel silently did nothing and a self-stopping ticker ran for the
+    /// session: `ItemMixin:ContinueOnItemLoad`'s poller re-ran its payload **every tick**, which on
+    /// pfQuest's hearthstone check (`database.lua:2242`) meant a whole `BuildNameIndex` rebuild per
+    /// frame. Read and cleared by `drain_timers` at the end of the pass it was filled in; ids are
+    /// monotonic and never reused, so a stale entry cannot hit the wrong row.
+    pub(crate) timers_cancelled: Vec<u64>,
+    /// The next [`PendingTimer::id`], so `:Cancel()` can find its row after others fire and are
+    /// removed.
+    pub(crate) next_timer_id: u64,
+    /// The self player's movement/posture snapshot (`compat/classic_api/state.rs`'s
+    /// `IsSwimming`/`IsMounted`/`IsIndoors`/`IsOutdoors`/`GetShapeshiftFormID`, SuperWoW's own
+    /// lowercase-initial siblings pending): not 1.12 verbs, so fed only for `"player"`, not the
+    /// generic per-token reach the rest of `UnitState` has.
+    pub(crate) self_movement: SelfMovement,
+
+    /// A `Minimap:PingLocation(x, y)`, drained the same frame: centre-relative offsets in UI units,
+    /// `GetCursorPosition`'s space, not the window pixels of the app's minimap geometry.
     pub(crate) minimap_ping_request: Option<(f32, f32)>,
     /// The ping's offsets as fractions of the minimap's side, updated by the app every frame.
     /// `GetPingPosition()` always answers both, from statics never cleared (`0x4eefd0`).
@@ -1053,8 +1283,6 @@ pub(crate) struct Model {
     pub(crate) addon_sends: Vec<super::addon_message::AddonSend>,
     /// `RequestTimePlayed()` calls, one empty `CMSG_PLAYED_TIME` each.
     pub(crate) played_time_asks: u32,
-    /// `OpeningCinematic()` calls, one empty `CMSG_OPENING_CINEMATIC` each.
-    pub(crate) opening_cinematic_asks: u32,
     /// `Screenshot()` calls, one capture each.
     pub(crate) screenshot_asks: u32,
     /// `GetRealmName()`: `""` until pushed, never nil, since addons index tables with it at load.
@@ -1103,21 +1331,13 @@ impl Model {
         }
     }
 
-    /// Records a caught script error for the host, the retained log and the Lua error handler: `log`
-    /// is the decorated text the host and the retained log keep, `handler` the one value the error
-    /// handler is called with. An error raised by the handler itself goes to `errors` directly,
-    /// which stops the recursion.
-    pub(crate) fn record_script_error(&mut self, log: String, handler: String) {
+    /// Records a caught script error for the host, the retained log and the Lua error handler; an
+    /// error raised by the handler itself goes to `errors` directly, which stops the recursion.
+    pub(crate) fn record_script_error(&mut self, msg: String) {
         self.diagnostics
-            .record(super::diagnostics::DiagnosticKind::Error, &log);
-        self.pending_error_dispatch.push(handler);
-        self.errors.push(log);
-    }
-
-    /// [`Self::record_script_error`] for an error mlua caught: the log keeps mlua's `Display` (its
-    /// word and traceback), the handler gets the bare Lua message `lua_pcall` leaves (`0x703b40`).
-    pub(crate) fn record_lua_error(&mut self, e: &mlua::Error) {
-        self.record_script_error(e.to_string(), super::stdlib::lua_message(e));
+            .record(super::diagnostics::DiagnosticKind::Error, &msg);
+        self.pending_error_dispatch.push(msg.clone());
+        self.errors.push(msg);
     }
 
     /// Records a non-fatal warning for the host's terminal and the retained diagnostic log.
@@ -1128,63 +1348,198 @@ impl Model {
         self.warnings.push(msg);
     }
 
+    /// [`Self::record_warning`] for a warning a single session repeats: the retained log takes
+    /// every occurrence (its row's `count` is the real total), the host's terminal takes only the
+    /// first. For a diagnostic about a call site the player cannot fix, where the 1st line is the
+    /// whole value and the 283rd is noise — one real session logged 283 copies of the `SetOwner`
+    /// unknown-anchor warning from one line of TurtleWoW's own FrameXML.
+    ///
+    /// Dedup is the retained log's own row identity (`DiagnosticLog::record`), so the caller's
+    /// dedup key is whatever it folds into the message, and the fold is exact: two call sites, two
+    /// first lines. Past [`super::diagnostics::DIAGNOSTIC_LOG_CAP`] distinct messages an evicted
+    /// row can print once more; that is the cap's price everywhere and not worth a second table.
+    pub(crate) fn record_warning_once(&mut self, msg: impl Into<String>) {
+        let msg = msg.into();
+        if self
+            .diagnostics
+            .record(super::diagnostics::DiagnosticKind::Warning, &msg)
+        {
+            self.warnings.push(msg);
+        }
+    }
+
     /// A warning for the host's terminal only, for a message already retained under another kind.
     pub(crate) fn warn_host_only(&mut self, msg: String) {
         self.warnings.push(msg);
     }
 
-    /// The state of the unit `token` names, as the `Unit*` getters read it: the snapshot the app
-    /// pushed under the token, else, for a token with a `target` hop, the chain's end.
+    /// A unit token's state, folded as 1.12's resolver `0x515970` folds (`_strnicmp`: `A`..`Z`
+    /// only, never a byte of 0x80 or more), so `to_ascii_lowercase`, never `to_lowercase`.
     pub(crate) fn unit(&self, token: &str) -> Option<&UnitState> {
-        self.pushed_unit(token).or_else(|| self.chained_unit(token))
-    }
-
-    /// The snapshot pushed under `token` itself, folded as 1.12's resolver `0x515970` folds
-    /// (`_strnicmp`: `A`..`Z` only, never a byte of 0x80 or more), so `to_ascii_lowercase`, never
-    /// `to_lowercase`.
-    pub(crate) fn pushed_unit(&self, token: &str) -> Option<&UnitState> {
-        if token.bytes().any(|b| b.is_ascii_uppercase()) {
-            self.units_by_lower.get(&token.to_ascii_lowercase())
-        } else {
-            self.units_by_lower.get(token)
-        }
-    }
-
-    /// The unit a token with a `target` hop and no push of its own names: the resolver's guid
-    /// (`0x515970`, which the getters call before their own object lookup, `0x468460`), then that
-    /// guid's snapshot. A token without a hop is the app's to push, base by base, and reads
-    /// nothing here.
-    fn chained_unit(&self, token: &str) -> Option<&UnitState> {
-        match parse_unit_token(token) {
-            UnitTokenParse::Unit { base, hops } if hops > 0 => {
-                let guid = self.unit_guids.resolve_unit(base, hops)?;
-                self.units_by_guid.get(&guid)
+        let lower = token.to_ascii_lowercase();
+        // SuperWoW's `SetMouseoverUnit`: an explicit override wins over whatever the cursor is
+        // over, which is the whole point — an addon sets it from a unit frame's OnEnter so a
+        // `mouseover` macro works off the frame rather than the 3-D world. Checked before the
+        // token map, since the app overwrites the real `"mouseover"` snapshot every frame.
+        if lower == "mouseover" {
+            if let Some(guid) = self.mouseover_override {
+                return self.unit_by_guid(guid);
             }
-            _ => None,
         }
+        // ClassicAPI's focus (`compat/classic_api/focus.rs`), both its tokens. Checked before the
+        // token map for the reason `"mouseover"` is: the app pushes both snapshots off
+        // [`Self::focus_guid`], so a `FocusUnit`/`ClearFocus` run *this* frame has to win over
+        // whatever the last push left there. With no focus set both tokens name nothing at once,
+        // so a cleared focus does not keep answering for a frame. With one set, `"focus"` answers
+        // from any token already naming that unit (the assigning frame, before the feed catches
+        // up); otherwise both fall through to the map, which is the steady state — the app's push
+        // is then the only resolver, and for `"focustarget"` always is, since the focus's
+        // `UNIT_FIELD_TARGET` is a hop this crate cannot make.
+        if lower == "focus" || lower == "focustarget" {
+            let guid = self.focus_guid?;
+            if lower == "focus" {
+                if let Some(u) = self.unit_by_guid(guid) {
+                    return Some(u);
+                }
+            }
+        }
+        if let Some(u) = self.units_by_lower.get(&lower) {
+            return Some(u);
+        }
+        // SuperWoW: a raw GUID names whichever currently-reachable unit carries it, and
+        // `"<base>owner"` the owner (`UNIT_FIELD_SUMMONEDBY`, else charmer, else creator) of
+        // whatever `<base>` itself names. Both fall back to the live reach, so a unit no longer
+        // named by any token (target moved on, mouseover left) is not findable this way either —
+        // a narrower reach than SuperWoW's own (any loaded object), not yet built.
+        if let Some(guid) = super::unit::token_guid(&lower) {
+            return self.unit_by_guid(guid);
+        }
+        if let Some(base) = lower.strip_suffix("owner").filter(|b| !b.is_empty()) {
+            let owner = self.units_by_lower.get(base)?.owner;
+            return (owner != 0).then(|| self.unit_by_guid(owner)).flatten();
+        }
+        // SuperWoW: `"mark1"`..`"mark8"` name whichever currently-reachable unit carries that
+        // raid-target icon.
+        if let Some(mark) = lower
+            .strip_prefix("mark")
+            .and_then(|n| n.parse::<u8>().ok())
+            .filter(|n| (1..=8).contains(n))
+        {
+            return self.units_by_lower.values().find(|u| u.raid_target == mark);
+        }
+        None
+    }
+
+    /// Whichever currently-reachable unit's snapshot carries this GUID, for [`Self::unit`]'s
+    /// SuperWoW fallbacks.
+    ///
+    /// A linear scan over `units_by_lower`, which is the live *token* set, never a server's whole
+    /// object list — but no longer "a handful" either: 40 plates and each one's target push 80
+    /// `nameplate<N>` keys on top of the stock singles and the party/raid families, so a crowded
+    /// pull holds ~90. Measured against that set
+    /// (`script::tests::unit_token_bench`): a token hit through `Self::unit` is 30 ns and a
+    /// raw-GUID hit through this scan 90 ns, so the scan costs ~60 ns on the paths that reach it
+    /// — the raw-GUID and `mark<n>` spellings, and `"mouseover"`/`"focus"` while an override is
+    /// set. A GUID index would buy that 60 ns back and nothing else: no shipped addon asks a unit
+    /// verb by raw GUID per frame (pfUI compares cached GUID *strings*, `modules/nameplates.lua`),
+    /// and the whole verb is 220 ns of which 44 ns is the Rust/Lua boundary alone. Left a scan
+    /// until something measured wants it.
+    fn unit_by_guid(&self, guid: u64) -> Option<&UnitState> {
+        self.units_by_lower.values().find(|u| u.guid == guid)
+    }
+
+    /// The live cast or channel window of whatever unit `token` names, for ClassicAPI's
+    /// `C_Spell.UnitCastingInfo`/`UnitChannelInfo` (`docs/ADDON_COMPAT.md`).
+    ///
+    /// The whole fold is here, in one place: resolve the token to a snapshot ([`Self::unit`],
+    /// which already understands every token spelling this client answers — the stock ones, a raw
+    /// SuperWoW GUID string, `"mark<n>"`, `"<base>owner"`, ClassicAPI's `"focus"`), take its GUID,
+    /// then find that GUID's window. `want_channel` picks between the two verbs, which are
+    /// disjoint by construction: a channel never answers `UnitCastingInfo` and a cast never
+    /// answers `UnitChannelInfo`, as upstream's pair behaves and as every consumer's
+    /// `if not name then ...` fallback assumes.
+    ///
+    /// A unit the client holds no snapshot for answers `None` even if it is casting: the GUID is
+    /// the window's key, but a token is the only way in, and with nothing naming the unit there is
+    /// no token to ask with. Nothing is invented for one.
+    pub(crate) fn unit_cast(
+        &self,
+        token: &str,
+        want_channel: bool,
+    ) -> Option<&super::unit::UnitCastState> {
+        let guid = self.unit(token).map(|u| u.guid).filter(|g| *g != 0)?;
+        self.unit_casts
+            .iter()
+            .find(|c| c.guid == guid && c.channel == want_channel)
+    }
+
+    /// ClassicAPI's `UnitTokenFromGUID`: the token key whose snapshot carries this GUID, the
+    /// other half of [`Self::unit_by_guid`]. Same reach: only a currently-named token, never a
+    /// server's whole object list.
+    ///
+    /// **One token, and that is all this verb promises.** `UnitTokenFromGUID` returns a single
+    /// string, so a unit answering to three names has to be collapsed to one; which one is
+    /// whichever the map walk reaches first. [`Self::tokens_for_guid`] is the honest plural, and
+    /// exists because the `UNIT_SPELLCAST_*` events genuinely need *all* of them.
+    pub(crate) fn token_for_guid(&self, guid: u64) -> Option<&str> {
+        self.units_by_lower
+            .iter()
+            .find(|(_, u)| u.guid == guid)
+            .map(|(k, _)| k.as_str())
+    }
+
+    /// **Every** token this client currently answers for `guid` — the fan-out a per-unit event has
+    /// to fire under, since one unit routinely answers to several names at once (`"target"` and
+    /// `"nameplate3"` and `"focus"` can all be the same mob, and each drives a different frame).
+    ///
+    /// The set is the live token keys, i.e. exactly what the app's feeds have pushed: `"player"`,
+    /// `"target"`, `"targettarget"`, `"focus"`/`"focustarget"`, `"mouseover"`, `"npc"`, the
+    /// party/raid/pet families, and the `nameplate<N>` pair. Deliberately **not** the derived
+    /// spellings [`Self::unit`] also resolves — a raw 16-hex GUID, `"mark<n>"`, `"<base>owner"`.
+    /// Those are ways a *caller* can spell a unit it already has in hand, not names the client
+    /// publishes: nothing registers a handler keyed on one, and fanning an event out across
+    /// `mark1..8` plus an `owner` form per base would multiply every cast edge for no reader.
+    ///
+    /// Sorted, so a caller's fan-out is deterministic and a test can assert the list. Nothing
+    /// depends on the *order*: every consumer in the corpus keys on its own token
+    /// (`pfUI/modules/castbar.lua:355` `arg1 ~= unit`,
+    /// `modules/nameplates.lua:651` `strfind(arg1, "^nameplate")`), never on which came first.
+    ///
+    /// A 0 GUID answers nothing: it names no unit, and a window keyed on it could otherwise be
+    /// matched by any snapshot whose GUID has not resolved yet.
+    pub(crate) fn tokens_for_guid(&self, guid: u64) -> Vec<&str> {
+        if guid == 0 {
+            return Vec::new();
+        }
+        let mut out: Vec<&str> = self
+            .units_by_lower
+            .iter()
+            .filter(|(_, u)| u.guid == guid)
+            .map(|(k, _)| k.as_str())
+            .collect();
+        out.sort_unstable();
+        out
     }
 
     pub(crate) fn new() -> Model {
         Model {
-            vm: super::glue::VmKind::InGame,
             addons: Vec::new(),
             addon_index: Vec::new(),
             addon_info_hidden: None,
-            addon_enable: Default::default(),
-            addon_enable_saved: Default::default(),
             addons_root: None,
             addons_chain_reader: None,
             measurer: None,
             texture_probe: None,
-            world_loc_projector: None,
+            spell_probe: None,
+            spell_mechanic_probe: None,
+            player_cache: HashMap::new(),
+            player_cache_enabled: [true, true],
             texture_size_probe: None,
             font_probe: None,
             addons_saved_account: None,
             addons_saved_character: None,
             framexml_templates: Default::default(),
-            exec_context: Default::default(),
             framexml_debug: Default::default(),
-            load_log: Default::default(),
             framexml_fonts: Default::default(),
             arena: WidgetArena::new(),
             layout_inputs: HashMap::new(),
@@ -1204,76 +1559,61 @@ impl Model {
             layout_gate_walks: 0,
             layout_rounds: 0,
             resolved: HashMap::new(),
-            link_buttons: HashMap::new(),
+            link_spans: HashMap::new(),
+            hovered_link: None,
+            chat_tab: false,
             region_data: HashMap::new(),
             backdrops: HashMap::new(),
             simple_html: simplehtml::SimpleHtmlStates::new(),
             font_objects_by_lower: HashMap::new(),
             region_resolved: HashMap::new(),
-            region_kept: HashMap::new(),
             next_id: 1,
             id_to_frame: IdMap::default(),
             frame_to_id: HashMap::new(),
             id_to_region: IdMap::default(),
             region_to_id: HashMap::new(),
-            region_by_name: HashMap::new(),
+            region_names: HashMap::new(),
             scripts: HashMap::new(),
             on_update_frames: Vec::new(),
-            on_update_joins: 0,
             on_size_changed_frames: Vec::new(),
             on_update_model_frames: Vec::new(),
             model_facts: HashMap::new(),
             model_facts_wanted: Vec::new(),
-            model_instances: 0,
+            dirty_editboxes: Vec::new(),
             event_to_frames: HashMap::new(),
             frame_events: HashMap::new(),
+            frame_attributes: HashMap::new(),
             all_event_frames: Vec::new(),
             focused_editbox: None,
-            alt_down: false,
-            key_consumers: HashMap::new(),
             mouseover: None,
             hover_repick: false,
-            world_mouseover: None,
-            minimap_blip: None,
             mouse_down_on: HashMap::new(),
             mouse_capture: None,
             last_click: HashMap::new(),
             pending_size_changed: Vec::new(),
-            text_flips: Vec::new(),
-            layout_force: Vec::new(),
-            layout_pending: Vec::new(),
-            layout_unsettled: HashSet::new(),
-            layout_hold: Vec::new(),
-            layout_pass: Vec::new(),
-            layout_pull: Vec::new(),
-            layout_chain: None,
-            layout_screen: None,
             errors: Vec::new(),
             pending_error_dispatch: Vec::new(),
             diagnostics: Default::default(),
             warnings: Vec::new(),
             // 1024x768 until the host calls `set_screen_size`; y-up `[bottom, left, top, right]`.
             screen: Rect::new(0.0, 0.0, 768.0, 1024.0),
-            ui_scale_request: None,
             units_by_lower: HashMap::new(),
-            units_by_guid: HashMap::new(),
-            player_auras: Vec::new(),
-            unit_auras: HashMap::new(),
-            unit_guids: Default::default(),
+            unit_casts: Vec::new(),
+            auras: HashMap::new(),
             cancel_aura_requests: Vec::new(),
             tracking: None,
-            script_calls: Vec::new(),
-            input: Default::default(),
+            selection_requests: Vec::new(),
+            target_nearest_friend_requests: Vec::new(),
+            target_by_name_requests: Vec::new(),
             drop_item_on_unit: Vec::new(),
+            spell_target_unit: Vec::new(),
+            target_clear: false,
             joined_channels: Vec::new(),
             party: party::PartyState::default(),
             party_requests: Vec::new(),
             ready_check: party::ReadyCheckState::default(),
             saved_instances: Vec::new(),
             raid_selection: 0,
-            now: 0.0,
-            game_time: (0, 0),
-            zone: Default::default(),
             instance_type: None,
             can_reset_instances: false,
             reset_instance_asks: 0,
@@ -1292,7 +1632,6 @@ impl Model {
             chat_colors: super::chat_types::seed(),
             chat_colors_changed: false,
             known_languages: Vec::new(),
-            language_table: Vec::new(),
             zone_channel_catalog: Vec::new(),
             channel_commands: Vec::new(),
             guild_recruitment_mode: 1,
@@ -1311,8 +1650,6 @@ impl Model {
             follow_requests: Vec::new(),
             camera_view_requests: Vec::new(),
             session_requests: Vec::new(),
-            glue: Default::default(),
-            player_login_armed: false,
             pvp_toggles: 0,
             honor: None,
             inspect_honor: None,
@@ -1331,7 +1668,6 @@ impl Model {
             cvar_changes: Vec::new(),
             cvar_registrations: Vec::new(),
             cvars_warned: HashSet::new(),
-            cvars_read_only: HashSet::new(),
             multisample_formats: Vec::new(),
             screen_resolutions: Vec::new(),
             current_resolution: None,
@@ -1343,19 +1679,29 @@ impl Model {
             actions: HashMap::new(),
             action_states: HashMap::new(),
             bonus_bar_offset: 0,
+            action_uses: Vec::new(),
             action_sets: Vec::new(),
             ui_errors: Vec::new(),
             spellbook: spellbook::SpellBookState::default(),
+            spell_usable: std::collections::HashMap::new(),
+            spell_icon_probe: None,
+            creature_model_probe: None,
             pet_book: spellbook::PetBookState::default(),
             macros: macros::MacroState::default(),
             macros_dirty: false,
             macros_generation: 0,
-            macro_bindings: HashMap::new(),
             macro_icons: Vec::new(),
+            macro_icon_buckets: (Vec::new(), Vec::new()),
+            macro_bound_spells: std::collections::HashMap::new(),
+            spell_casts: Vec::new(),
+            mouseover_spell_casts: Vec::new(),
+            pet_spell_casts: Vec::new(),
             pet_spell_autocasts: Vec::new(),
             casting: false,
+            spell_stop: false,
             spell_targeting: false,
             spell_targetable_units: HashSet::new(),
+            spell_stop_targeting: false,
             talents: super::talent::TalentUiState::default(),
             talent_learns: Vec::new(),
             talent_wipe_confirms: 0,
@@ -1373,7 +1719,7 @@ impl Model {
             battlefield_leave_requests: 0,
             battlefield_list: Default::default(),
             battlefield_selected: 0,
-            battlefield_slots: Default::default(),
+            battlefield_slots: Vec::new(),
             battlefield_instance_expiration_ms: 0,
             battlefield_join_requests: Vec::new(),
             battlefield_list_requests: Vec::new(),
@@ -1389,19 +1735,27 @@ impl Model {
             tutorial_clears: 0,
             tutorial_resets: 0,
             shapeshift_forms: Vec::new(),
+            shapeshift_casts: Vec::new(),
             pet_bar: super::pet::PetBarState::default(),
+            pet_actions_pressed: Vec::new(),
             pet_autocast_toggles: Vec::new(),
             pet_stop_attacks: 0,
+            pet_orders: Vec::new(),
             player_control: true,
             pet_set_actions: Vec::new(),
             pet_abandons: 0,
             pet_dismisses: 0,
             pet_renames: Vec::new(),
             containers: HashMap::new(),
+            container_uses: Vec::new(),
             container_cooldowns: HashMap::new(),
             has_key: false,
+            bag_sort_right_to_left: false,
+            backpack_autosort_disabled: false,
+            bank_autosort_disabled: false,
             cursor: None,
-            cursor_grid: false,
+            cursor_grid_shown: false,
+            pet_grid_shown: false,
             world_pick: cursor::WorldPick::default(),
             container_moves: Vec::new(),
             container_repairs: Vec::new(),
@@ -1418,7 +1772,7 @@ impl Model {
             drag_registered: HashMap::new(),
             drag: None,
             moving: None,
-            layout_mode: 0,
+            sizing: None,
             slider_drag: None,
             color_drag: None,
             gossip: None,
@@ -1427,9 +1781,9 @@ impl Model {
             gossip_quest_selects: Vec::new(),
             merchant: None,
             repair_all_cost: 0,
-            repair_costs: Default::default(),
             merchant_buys: Vec::new(),
             merchant_cursor_sells: Vec::new(),
+            merchant_junk_sells: Vec::new(),
             merchant_slot_buys: Vec::new(),
             merchant_close: false,
             merchant_buybacks: Vec::new(),
@@ -1491,8 +1845,6 @@ impl Model {
             mail_send_item: None,
             mail_stationeries: Vec::new(),
             mail_stationery: 0,
-            mail_packages: Vec::new(),
-            mail_package: 0,
             has_new_mail: false,
             auction: None,
             auction_item_classes: Vec::new(),
@@ -1536,25 +1888,30 @@ impl Model {
             player_req: PlayerReqState::default(),
             spell_tooltips: HashMap::new(),
             spell_tooltip_asks: HashSet::new(),
-            pet_spell_tooltips: HashMap::new(),
-            pet_spell_tooltip_asks: HashSet::new(),
-            spell_tooltip_waits: HashMap::new(),
             quest_log_collapses: Vec::new(),
             quest_log_watched: Vec::new(),
             server_unix_time: None,
             worldmap: super::worldmap::WorldMapState::default(),
             nameplates: super::nameplate::NamePlates::default(),
-            chat_bubbles: super::chat_bubble::ChatBubbles::default(),
             worldstate: super::worldstate::WorldStateUiState::default(),
             pending_events: Vec::new(),
-            verb_events: None,
             cursor_pos: (0.0, 0.0),
+            local_utc_offset_secs: 0,
+            mouseover_override: None,
+            focus_guid: None,
+            clickthrough_corpses: false,
+            race_info: std::collections::BTreeMap::new(),
+            class_info: std::collections::BTreeMap::new(),
+            server_clock: None,
+            timers: Vec::new(),
+            timers_cancelled: Vec::new(),
+            next_timer_id: 0,
+            self_movement: SelfMovement::default(),
             minimap_ping_request: None,
             minimap_ping: (0.0, 0.0),
             chat_sends: Vec::new(),
             addon_sends: Vec::new(),
             played_time_asks: 0,
-            opening_cinematic_asks: 0,
             screenshot_asks: 0,
             realm_name: String::new(),
             player_record: super::PlayerRecord::default(),
@@ -1595,6 +1952,7 @@ impl Model {
             inventory_slots: Default::default(),
             bank_bag_slots: Default::default(),
             inventory_alerts: [0; 12],
+            inventory_uses: Vec::new(),
             inventory_repairs: Vec::new(),
             weapon_enchants: [None; 2],
             inspect: None,
@@ -1607,6 +1965,7 @@ impl Model {
             tabard_intents: Vec::new(),
             world_frame_made: false,
             unit_reach: HashMap::new(),
+            blip_overrides: Vec::new(),
             chat_input: Vec::new(),
             skills: skills::SkillsState::default(),
             skills_groups: Vec::new(),
@@ -1630,22 +1989,8 @@ impl Model {
         self.next_id += 1;
         self.frame_to_id.insert(h, id);
         self.id_to_frame.insert(id, h);
-        // Every creation path mints here, so a new frame always joins the graph. A region already
-        // a node on it gains its owner edge and the owner's id in its hash, so it re-derives too.
-        self.name_layout_node(id);
-        let owned: Vec<u32> = self
-            .arena
-            .frame(h)
-            .map(|f| {
-                f.regions
-                    .iter()
-                    .filter_map(|rh| self.region_to_id.get(rh).copied())
-                    .collect()
-            })
-            .unwrap_or_default();
-        for rid in owned {
-            self.name_layout_node(rid);
-        }
+        // Every creation path mints here, so a new frame always opens the layout gate.
+        self.touch_layout();
         id
     }
 
@@ -1658,664 +2003,39 @@ impl Model {
         self.next_id += 1;
         self.region_to_id.insert(h, id);
         self.id_to_region.insert(id, h);
-        // Named, so an anchored region joins the graph; an unanchored one re-derives to nothing.
-        self.name_layout_node(id);
+        // A new region can join the resolve's external set, so it opens the gate too.
+        self.touch_layout();
         id
     }
 
-    /// `CSimpleFrame::SetScale` (`0x76ac10`): store `h`'s own scale, cascade the effective scale
-    /// down its subtree, and re-lay out and re-measure on a change, since the owner's effective
-    /// scale is in every descendant FontString's measure key. Lua `SetScale` and the UI scale
-    /// ([`super::ui_scale`]) both come here, as both reach `0x76ac10` in the reference.
-    pub(crate) fn set_frame_scale(&mut self, h: FrameHandle, scale: f32) {
-        let changed = self.arena.frame(h).is_some_and(|f| f.scale != scale);
-        self.arena.set_scale(h, scale);
-        if changed {
-            // The effective scale cascades down the subtree, an input of each frame's node.
-            self.touch_layout_subtree(h);
-            self.touch_measure_all();
-        }
-    }
-
-    /// A layout write that names no node, for what moves every node at once (the screen, every
-    /// measure): the next resolve derives the graph in full. The resolve's tooltip pre-pass must not
-    /// call this, or the gate never closes; a missed call is caught by `WOW_LAYOUT_VERIFY`.
+    /// A layout write that names no node. The resolve's tooltip pre-pass must not call this, or
+    /// the gate never closes; a missed call is caught by `WOW_LAYOUT_VERIFY`.
     pub(crate) fn touch_layout(&mut self) {
+        // Naming nothing, the next resolve derives the graph in full: slow, never wrong.
         self.give_up_naming();
         self.bump_layout_epoch();
     }
 
-    /// A write to region `rh`'s layout inputs or liveness: its anchors, size, measured extent,
-    /// art or owner. Its node re-derives at the next resolve, joining or leaving the graph as it
-    /// gained or lost its anchors. An id is minted only for an anchored region, the only kind that
-    /// can be a node; an anchorless one with no id has nothing in the graph to move. Naming
-    /// invalidates nothing: a write the reference invalidates for goes through
-    /// [`Self::invalidate_region`].
+    /// A write that moved one region's offsets, size or measured extent, not its targets or
+    /// liveness; a region missing from the cached graph falls back to `touch_layout`.
     pub(crate) fn touch_layout_region(&mut self, rh: RegionHandle) {
         match self.region_to_id.get(&rh) {
-            Some(&id) => self.name_layout_node(id),
-            None if self
-                .region_data
-                .get(&rh)
-                .is_some_and(|d| !d.anchors.is_empty()) =>
-            {
-                self.region_id(rh); // mints and names
-            }
-            None => self.bump_layout_epoch(),
+            Some(&id) => self.touch_layout_node(id),
+            None => self.touch_layout(),
         }
     }
 
-    /// A write to region `rh`'s text, which was non-empty iff `was_shown`: the sweep reads a
-    /// FontString's measure only while its text is non-empty
-    /// ([`super::layout::effective_measure`]), so a flip between empty and not is noted, and the
-    /// next resolve names it if it moved the node's hash. Checked there, not here, so a clear and
-    /// rebuild of the same text (the hover tooltip's, every frame) leaves the epoch alone. A
-    /// same-side write leaves the layout to the measure ledger.
-    pub(crate) fn touch_layout_text(&mut self, rh: RegionHandle, was_shown: bool) {
-        let shown = self
-            .region_data
-            .get(&rh)
-            .is_some_and(|d| d.text.as_deref().is_some_and(|t| !t.is_empty()));
-        if shown != was_shown {
-            self.text_flips.push(rh);
-        }
-    }
-
-    /// Text that emptied or filled on anchored region `rh`, which moves the measure its resolve
-    /// reads: a new string clears the valid bit and invalidates (`0x771ea4`), unless the node
-    /// still holds its converged hash, as when a clear and rebuild restored the same text.
-    pub(crate) fn touch_layout_content(&mut self, rh: RegionHandle) {
-        let Some(d) = self.region_data.get(&rh) else {
-            return;
-        };
-        if d.anchors.is_empty() {
-            return;
-        }
-        if let Some(&id) = self.region_to_id.get(&rh) {
-            let owner = self
-                .arena
-                .region(rh)
-                .and_then(|r| self.frame_to_id.get(&r.owner).copied());
-            if self
-                .layout_scope
-                .holds(id, super::layout::region_node_hash(d, owner))
-            {
-                return;
-            }
-        }
-        self.clear_region_valid(rh);
-    }
-
-    /// The same for frame `h`: its anchors, size, scale or clamp.
+    /// The same for a frame: an anchor offset or size, nothing that moves an edge or the roster.
     pub(crate) fn touch_layout_frame(&mut self, h: FrameHandle) {
         match self.frame_to_id.get(&h) {
-            Some(&id) => self.name_layout_node(id),
-            None if self.arena.frame(h).is_some() => {
-                self.frame_id(h); // mints and names
-            }
-            None => self.bump_layout_epoch(),
+            Some(&id) => self.touch_layout_node(id),
+            None => self.touch_layout(),
         }
     }
 
-    /// A write the reference invalidates frame `h` for (`0x7680e0`): `SetPoint`, `SetWidth`,
-    /// `SetClampedToScreen` and the like, which pass `changed` for whether it moved an input. One
-    /// that moved nothing is skipped, as a re-resolve gives back the rect the frame holds, unless
-    /// the frame holds one a re-resolve would not give it ([`Self::frame_holds_stale`]): only an
-    /// invalidated node, or one whose target stored a new rect, takes a new rect.
-    pub(crate) fn invalidate_frame(&mut self, h: FrameHandle, changed: bool) {
-        if !changed && !self.frame_holds_stale(h) {
-            return;
-        }
-        self.touch_layout_frame(h);
-        if let Some(&id) = self.frame_to_id.get(&h) {
-            self.queue_invalidate(id);
-        }
-    }
-
-    /// [`Self::invalidate_frame`] for region `rh`.
-    pub(crate) fn invalidate_region(&mut self, rh: RegionHandle, changed: bool) {
-        if !changed && !self.region_holds_stale(rh) {
-            return;
-        }
-        // A region with no id was never anchored, so it holds no rect to lose.
-        self.touch_layout_region(rh);
-        if let Some(&id) = self.region_to_id.get(&rh) {
-            self.queue_invalidate(id);
-        }
-    }
-
-    /// A write that clears region `rh`'s valid bit and invalidates it, as a FontString's new
-    /// string (`0x771ea4`), font (`0x7715e0`) or spacing (`0x771666`) does: the next resolve stores
-    /// its rect whole, and that store reaches what anchors to it (`0x768cf0`).
-    pub(crate) fn clear_region_valid(&mut self, rh: RegionHandle) {
-        // A region with no id was never anchored, so it holds no rect.
-        self.touch_layout_region(rh);
-        if let Some(&id) = self.region_to_id.get(&rh) {
-            self.queue_force(id);
-        }
-    }
-
-    /// Invalidate node `id` (`0x7680e0(0)`): queued for the next resolve, or, while it is deferred,
-    /// held pending, its invalidate passing to what anchors to it once (`0x768169`–`0x76819c`).
-    pub(crate) fn queue_invalidate(&mut self, id: u32) {
-        if self.node_deferred(id) {
-            self.hold_invalidated(id, false);
-        } else {
-            self.layout_pending.push(id);
-            self.hold_set(id, HOLD_QUEUED);
-        }
-    }
-
-    /// [`Self::queue_invalidate`] for a write that also clears the node's resolved bit, whose
-    /// resolve then stores without the keep test ([`Self::layout_force`]).
-    pub(crate) fn queue_force(&mut self, id: u32) {
-        if self.node_deferred(id) {
-            self.hold_invalidated(id, true);
-        } else {
-            self.layout_force.push(id);
-            self.hold_set(id, HOLD_QUEUED_FORCE);
-        }
-    }
-
-    /// A deferred node's invalidate: it sets `0x4` and passes on (`0x768169`–`0x76819c`); one
-    /// already pending only writes the drain's retry counter, `+0x38 = 6` (`0x76814b`–`0x768166`).
-    pub(super) fn hold_invalidated(&mut self, id: u32, force: bool) {
-        if self.hold_flags(id) & HOLD_HELD == 0 {
-            self.layout_pass.push(id);
-        }
-        self.hold_set(id, HOLD_HELD | if force { HOLD_FORCE } else { 0 });
-    }
-
-    /// Node `id`'s `HOLD_*` bits.
-    #[inline]
-    pub(crate) fn hold_flags(&self, id: u32) -> u8 {
-        self.layout_hold.get(id as usize).copied().unwrap_or(0)
-    }
-
-    pub(super) fn hold_set(&mut self, id: u32, bits: u8) {
-        let i = id as usize;
-        if self.layout_hold.len() <= i {
-            self.layout_hold.resize(i + 1, 0);
-        }
-        self.layout_hold[i] |= bits;
-    }
-
-    /// Whether node `id`'s deferral bit is set.
-    pub(crate) fn node_deferred(&self, id: u32) -> bool {
-        node_deferred(&self.arena, &self.id_to_frame, &self.id_to_region, id)
-    }
-
-    /// The queued resolve of node `id`, just deferred, leaves the queue and waits with it, pending
-    /// (`0x768074`–`0x7680b3`).
-    fn hold_queued(&mut self, id: u32) {
-        let f = self.hold_flags(id);
-        if f & (HOLD_QUEUED | HOLD_QUEUED_FORCE) != 0 {
-            let force = if f & HOLD_QUEUED_FORCE != 0 {
-                HOLD_FORCE
-            } else {
-                0
-            };
-            self.hold_set(id, HOLD_HELD | force);
-        }
-    }
-
-    /// `0x768060(1)` on frame `h`'s layout object.
-    pub(crate) fn defer_frame(&mut self, h: FrameHandle) {
-        let Some(f) = self.arena.frame_mut(h) else {
-            return;
-        };
-        f.layout_deferred = true;
-        if let Some(&id) = self.frame_to_id.get(&h) {
-            self.hold_queued(id);
-        }
-    }
-
-    /// `0x768060(1)` on region `rh`'s layout object.
-    pub(crate) fn defer_region(&mut self, rh: RegionHandle) {
-        let Some(r) = self.arena.region_mut(rh) else {
-            return;
-        };
-        r.layout_deferred = true;
-        if let Some(&id) = self.region_to_id.get(&rh) {
-            self.hold_queued(id);
-        }
-    }
-
-    /// `0x768060(0)` on frame `h`'s layout object: clear the bit, and a pending resolve runs now
-    /// (`0x7680c4` → `0x7680e0(1)`), here at the next resolve. Whether one is owed.
-    pub(crate) fn undefer_frame(&mut self, h: FrameHandle) -> bool {
-        let Some(f) = self.arena.frame_mut(h) else {
-            return false;
-        };
-        f.layout_deferred = false;
-        match self.frame_to_id.get(&h) {
-            Some(&id) => self.pull_pending(id),
-            None => false,
-        }
-    }
-
-    /// `0x768060(0)` on region `rh`'s layout object.
-    pub(crate) fn undefer_region(&mut self, rh: RegionHandle) -> bool {
-        let Some(r) = self.arena.region_mut(rh) else {
-            return false;
-        };
-        r.layout_deferred = false;
-        match self.region_to_id.get(&rh) {
-            Some(&id) => self.pull_pending(id),
-            None => false,
-        }
-    }
-
-    /// Node `id` resolves at the next resolve if it is pending, held or queued; whether it is.
-    pub(crate) fn pull_pending(&mut self, id: u32) -> bool {
-        let f = self.hold_flags(id);
-        if f & HOLD_HELD != 0 {
-            self.layout_pull.push(id);
-            self.name_layout_node(id);
-        }
-        f & (HOLD_HELD | HOLD_QUEUED | HOLD_QUEUED_FORCE) != 0
-    }
-
-    /// A getter's read of node `id` (`0x7a1a0b` → `0x7680e0(1)` while pending): a held node
-    /// resolves in the read's resolve, and its bit stays set.
-    pub(crate) fn pull_read(&mut self, id: u32) {
-        if self.hold_flags(id) & HOLD_HELD != 0 && self.node_deferred(id) {
-            self.layout_pull.push(id);
-            self.name_layout_node(id);
-        }
-    }
-
-    /// The hide transition's layout step (`0x76ad50`): out of its load window, the frame and its
-    /// title region defer (`0x76ad70`, `0x76ad84`), and each region it drew stops drawing and defers
-    /// (`0x76adbf` → `0x77fc82`).
-    pub(crate) fn layout_on_hide(&mut self, h: FrameHandle) {
-        let Some(f) = self.arena.frame(h) else {
-            return;
-        };
-        if f.load_window {
-            return;
-        }
-        let title = f.title_region;
-        let regions: Vec<RegionHandle> = f.regions.clone();
-        self.defer_frame(h);
-        if let Some(t) = title {
-            self.defer_region(t);
-        }
-        // The frame was visible until this transition, so each shown region drew.
-        for rh in regions {
-            if Some(rh) != title && self.region_shown_bit(rh) {
-                self.defer_region(rh);
-            }
-        }
-    }
-
-    /// The show transition's layout step for the frame (`0x76ae10`): out of its load window, the
-    /// frame and its title region undefer, resolving first (`0x76ae58`, `0x76ae6c`). Whether
-    /// either owes a resolve now, or an invalidate passed while deferred is yet to reach what it
-    /// may.
-    pub(crate) fn layout_on_show_frame(&mut self, h: FrameHandle) -> bool {
-        let Some(f) = self.arena.frame(h) else {
-            return false;
-        };
-        if f.load_window {
-            return false;
-        }
-        let title = f.title_region;
-        let mut owed = self.undefer_frame(h);
-        if let Some(t) = title {
-            owed |= self.undefer_region(t);
-        }
-        owed || !self.layout_pass.is_empty()
-    }
-
-    /// The show transition's region step, after the frame is marked visible (`0x76aeac` →
-    /// `0x77fcb0`): out of the frame's load window, each shown region starts drawing and
-    /// undefers (`0x77fce6`). Whether any owes a resolve now, as [`Self::layout_on_show_frame`].
-    pub(crate) fn layout_on_show_regions(&mut self, h: FrameHandle) -> bool {
-        let Some(f) = self.arena.frame(h) else {
-            return false;
-        };
-        if f.load_window {
-            return false;
-        }
-        let title = f.title_region;
-        let regions: Vec<RegionHandle> = f.regions.clone();
-        let mut owed = false;
-        for rh in regions {
-            if Some(rh) != title && self.region_shown_bit(rh) {
-                owed |= self.undefer_region(rh);
-            }
-        }
-        owed || !self.layout_pass.is_empty()
-    }
-
-    /// Both show steps at once, for a show with no handler to run between them.
-    pub(crate) fn layout_on_show(&mut self, h: FrameHandle) -> bool {
-        let frame = self.layout_on_show_frame(h);
-        self.layout_on_show_regions(h) || frame
-    }
-
-    /// Whether a resolve of `roots` now can fire `OnSizeChanged`: a root frame has the handler, or
-    /// a deferred, pending frame an anchor read on the way would resolve (`0x7a2fc0`) does. With no
-    /// such handler the resolve shows nothing in the binding, and the next resolve, a getter's or
-    /// the drain's, gives the same rects.
-    pub(crate) fn resolve_fires(&self, roots: &[u32]) -> bool {
-        let fires = |f: FrameHandle| {
-            self.scripts
-                .get(&f)
-                .is_some_and(|s| s.contains("OnSizeChanged"))
-        };
-        let anchors = |id: u32| -> Option<crate::layout::Anchors> {
-            match self.id_to_frame.get(&id) {
-                Some(h) => self.layout_inputs.get(h).map(|i| i.anchors),
-                None => self
-                    .id_to_region
-                    .get(&id)
-                    .and_then(|rh| self.region_data.get(rh))
-                    .map(|d| d.anchors),
-            }
-        };
-        let mut stack: Vec<u32> = Vec::new();
-        for &id in roots {
-            if self.id_to_frame.get(&id).is_some_and(|&h| fires(h)) {
-                return true;
-            }
-            stack.extend(
-                anchors(id)
-                    .iter()
-                    .flat_map(|a| a.iter().map(|a| a.relative_to)),
-            );
-        }
-        let mut seen: Vec<u32> = Vec::new();
-        while let Some(t) = stack.pop() {
-            if seen.contains(&t) || self.hold_flags(t) & HOLD_HELD == 0 || !self.node_deferred(t) {
-                continue;
-            }
-            seen.push(t);
-            if self.id_to_frame.get(&t).is_some_and(|&th| fires(th)) {
-                return true;
-            }
-            stack.extend(
-                anchors(t)
-                    .iter()
-                    .flat_map(|a| a.iter().map(|a| a.relative_to)),
-            );
-        }
-        false
-    }
-
-    /// The layout ids [`Self::layout_on_show_frame`] undeferred: the frame and its title region.
-    pub(crate) fn show_frame_roots(&self, h: FrameHandle) -> Vec<u32> {
-        let mut out: Vec<u32> = self.frame_to_id.get(&h).copied().into_iter().collect();
-        if let Some(t) = self.arena.frame(h).and_then(|f| f.title_region) {
-            out.extend(self.region_to_id.get(&t).copied());
-        }
-        out
-    }
-
-    /// The layout ids [`Self::layout_on_show_regions`] undeferred: the shown regions.
-    pub(crate) fn show_region_roots(&self, h: FrameHandle) -> Vec<u32> {
-        let Some(f) = self.arena.frame(h) else {
-            return Vec::new();
-        };
-        f.regions
-            .iter()
-            .filter(|&&rh| Some(rh) != f.title_region && self.region_shown_bit(rh))
-            .filter_map(|rh| self.region_to_id.get(rh).copied())
-            .collect()
-    }
-
-    /// Whether node `id` is pending (`0x4`, [`Self::layout_hold`]): queued, or held under its
-    /// deferral.
-    pub(crate) fn node_pending(&self, id: u32) -> bool {
-        self.hold_flags(id) & (HOLD_HELD | HOLD_QUEUED | HOLD_QUEUED_FORCE) != 0
-    }
-
-    /// The arena's handler-free `Show`/`Hide` ([`WidgetArena::set_shown`]) with each transition's
-    /// layout step; a resolve the shows owe runs at the next resolve.
-    pub(crate) fn set_shown_silent(&mut self, h: FrameHandle, shown: bool) {
-        for f in self.arena.set_shown(h, shown) {
-            if shown {
-                self.layout_on_show(f);
-            } else {
-                self.layout_on_hide(f);
-            }
-        }
-    }
-
-    /// The pre-load hook's step (`0x769770`): the frame, its title region and every region defer
-    /// (`0x7697cc`, `0x7697e0`, `0x769807`).
-    pub(crate) fn layout_load_begin(&mut self, h: FrameHandle) {
-        let Some(f) = self.arena.frame(h) else {
-            return;
-        };
-        let regions: Vec<RegionHandle> = f.regions.clone();
-        self.defer_frame(h);
-        for rh in regions {
-            if self.arena.region(rh).is_some_and(|r| !r.detached) {
-                self.defer_region(rh);
-            }
-        }
-    }
-
-    /// The post-load hook's step (`0x76a2f0`): a visible frame undefers, with its title region and
-    /// each region it draws (`0x76a310`, `0x76a324`, `0x76a35b`). A hidden one stays deferred.
-    /// Whether any owes a resolve now, as [`Self::layout_on_show_frame`]; the caller runs it
-    /// before the frame's `<Frames>` are built.
-    pub(crate) fn layout_load_end(&mut self, h: FrameHandle) -> bool {
-        let Some(f) = self.arena.frame(h) else {
-            return false;
-        };
-        if !f.effective_visible {
-            return false;
-        }
-        let title = f.title_region;
-        let regions: Vec<RegionHandle> = f.regions.clone();
-        let mut owed = self.undefer_frame(h);
-        if let Some(t) = title {
-            owed |= self.undefer_region(t);
-        }
-        for rh in regions {
-            if Some(rh) != title && self.region_draws(rh) {
-                owed |= self.undefer_region(rh);
-            }
-        }
-        owed || !self.layout_pass.is_empty()
-    }
-
-    /// The layout ids [`Self::layout_load_end`] undeferred: the frame, its title region and the
-    /// regions it draws.
-    pub(crate) fn load_end_roots(&self, h: FrameHandle) -> Vec<u32> {
-        let mut out = self.show_frame_roots(h);
-        out.extend(self.show_region_roots(h));
-        out
-    }
-
-    /// The region's own shown bit (`+0xc4`): not hidden, and linked to its owner.
-    fn region_shown_bit(&self, rh: RegionHandle) -> bool {
-        self.arena.region(rh).is_some_and(|r| !r.detached)
-            && self.region_data.get(&rh).is_none_or(|d| !d.hidden)
-    }
-
-    /// Whether the region draws (`+0xc8`): shown, on a visible owner.
-    pub(crate) fn region_draws(&self, rh: RegionHandle) -> bool {
-        self.region_shown_bit(rh)
-            && self
-                .arena
-                .region(rh)
-                .and_then(|r| self.arena.frame(r.owner))
-                .is_some_and(|f| f.effective_visible)
-    }
-
-    /// Write region `rh`'s shown bit (`Show`/`Hide` and the engine's writes of `+0xc4`), with the
-    /// layout step of its start or stop drawing: out of the owner's load window it undefers
-    /// (`0x77fcb0` → `0x77fce6`) or defers (`0x77fc60` → `0x77fc82`).
-    pub(crate) fn set_region_hidden(&mut self, rh: RegionHandle, hidden: bool) {
-        let was = self.region_draws(rh);
-        self.region_data.entry(rh).or_default().hidden = hidden;
-        self.note_region_draw(rh, was);
-    }
-
-    /// The layout step of a write to region `rh`'s shown bit that `set_region_hidden` could not
-    /// wrap, given whether it drew before.
-    pub(crate) fn note_region_draw(&mut self, rh: RegionHandle, drew: bool) {
-        let now = self.region_draws(rh);
-        if drew == now || self.region_owner_loading(rh) {
-            return;
-        }
-        if now {
-            self.undefer_region(rh);
-        } else {
-            self.defer_region(rh);
-        }
-    }
-
-    pub(crate) fn region_owner_loading(&self, rh: RegionHandle) -> bool {
-        self.arena
-            .region(rh)
-            .and_then(|r| self.arena.frame(r.owner))
-            .is_some_and(|f| f.load_window)
-    }
-
-    /// The layout step of region `rh`'s re-link (`0x77fd10`), given whether it drew under its old
-    /// owner, whether that owner was in its load window and whether the owner changed: the new
-    /// owner's bit is copied (`0x77fd1e`–`0x77fd28`), a stop on the old owner defers (`0x77fd47` →
-    /// `0x77fc60`), and a start on the new one undefers (`0x77fd8f` → `0x77fcb0`). A detach copies
-    /// nothing and only stops.
-    ///
-    /// `shown` is the link's shown argument, written here; `None` keeps the bit, as
-    /// `Region:SetParent` passes the region's own (`0x7733d0`).
-    pub(crate) fn relink_region_layout(
-        &mut self,
-        rh: RegionHandle,
-        drew: bool,
-        old_loading: bool,
-        moved: bool,
-        shown: Option<bool>,
-    ) {
-        let Some(r) = self.arena.region(rh) else {
-            return;
-        };
-        if r.detached {
-            if let Some(shown) = shown {
-                self.region_data.entry(rh).or_default().hidden = !shown;
-            }
-            if drew && !old_loading {
-                self.defer_region(rh);
-            }
-            return;
-        }
-        let owner_bit = self.arena.frame(r.owner).is_some_and(|f| f.layout_deferred);
-        if owner_bit {
-            self.defer_region(rh);
-        } else {
-            self.undefer_region(rh);
-        }
-        if moved && drew && !old_loading {
-            self.defer_region(rh);
-        }
-        if let Some(shown) = shown {
-            self.region_data.entry(rh).or_default().hidden = !shown;
-        }
-        let loading = self.region_owner_loading(rh);
-        if self.region_draws(rh) {
-            if !loading {
-                self.undefer_region(rh);
-            }
-        } else if !moved && drew && !loading {
-            self.defer_region(rh);
-        }
-    }
-
-    /// A write that moved region `rh`'s layout inputs and invalidated nothing (a re-link into
-    /// another frame, `0x77fd10`; a dying target's unhook, `0x767e70`): its node re-derives, and
-    /// it keeps its state until the resolve reaches it.
-    pub(crate) fn unsettle_region(&mut self, rh: RegionHandle) {
-        self.touch_layout_region(rh);
-        if let Some(&id) = self.region_to_id.get(&rh) {
-            self.layout_unsettled.insert(id);
-        }
-    }
-
-    /// [`Self::unsettle_region`] for frame `h`.
-    pub(crate) fn unsettle_frame(&mut self, h: FrameHandle) {
-        self.touch_layout_frame(h);
-        if let Some(&id) = self.frame_to_id.get(&h) {
-            self.layout_unsettled.insert(id);
-        }
-    }
-
-    /// New art on region `rh` (`SetTexture` `0x770200`, the colour form `0x770360`): it marks
-    /// only the draw dirty (`0x77fdf0`), so the layout is not touched. An anchored texture with an
-    /// axis sized 0 reads its art in its next reaching resolve, so until then it holds a state
-    /// that resolve need not give back.
-    pub(crate) fn note_art(&mut self, rh: RegionHandle) {
-        let Some(&id) = self.region_to_id.get(&rh) else {
-            return;
-        };
-        if self.region_data.get(&rh).is_some_and(|d| {
-            !d.anchors.is_empty() && d.size.is_none_or(|(w, h)| w == 0.0 || h == 0.0)
-        }) {
-            self.layout_unsettled.insert(id);
-        }
-    }
-
-    /// Whether frame `h` holds a state its inputs would not resolve to now: a write moved them
-    /// without invalidating it ([`Self::layout_unsettled`]), or it holds a rect with no anchors
-    /// or reading a target with no rect, which stands only because nothing invalidated it since.
-    pub(crate) fn frame_holds_stale(&self, h: FrameHandle) -> bool {
-        if self
-            .frame_to_id
-            .get(&h)
-            .is_some_and(|id| self.layout_unsettled.contains(id))
-        {
-            return true;
-        }
-        if !self.resolved.contains_key(&h) {
-            return false;
-        }
-        self.layout_inputs
-            .get(&h)
-            .is_none_or(|i| self.anchors_hold_stale(&i.anchors, false))
-    }
-
-    /// [`Self::frame_holds_stale`] for region `rh`.
-    pub(crate) fn region_holds_stale(&self, rh: RegionHandle) -> bool {
-        if self
-            .region_to_id
-            .get(&rh)
-            .is_some_and(|id| self.layout_unsettled.contains(id))
-        {
-            return true;
-        }
-        if !self.region_resolved.contains_key(&rh) {
-            return false;
-        }
-        self.region_data
-            .get(&rh)
-            .is_none_or(|d| self.anchors_hold_stale(&d.anchors, true))
-    }
-
-    /// No anchors, or one whose target has no rect; a region reads none at the screen root.
-    fn anchors_hold_stale(&self, anchors: &crate::layout::Anchors, region: bool) -> bool {
-        anchors.is_empty()
-            || anchors.iter().any(|a| {
-                let t = a.relative_to;
-                if t == super::SCREEN {
-                    return region;
-                }
-                match (self.id_to_frame.get(&t), self.id_to_region.get(&t)) {
-                    (Some(f), _) => !self.resolved.contains_key(f),
-                    (_, Some(r)) => !self.region_resolved.contains_key(r),
-                    _ => true,
-                }
-            })
-    }
-
-    /// Every frame under `root`, inclusive, for a write that moves the effective scale down a
-    /// subtree (`SetParent`, `SetScale`); anchor targets are ids fixed at `SetPoint`, so only the
-    /// scale moves. Addon pools reparent hundreds of frames a redraw, so this stays precise.
-    pub(crate) fn touch_layout_subtree(&mut self, root: FrameHandle) {
+    /// A `SetParent` under `root`: only the subtree's scale moves, as anchor targets are ids fixed
+    /// at `SetPoint`. Addon pools reparent hundreds of frames a redraw, so this stays precise.
+    pub(crate) fn touch_layout_reparent(&mut self, root: FrameHandle) {
         let mut subtree = vec![root];
         let mut at = 0;
         while at < subtree.len() {
@@ -2325,8 +2045,50 @@ impl Model {
                 subtree.extend(f.children.iter().copied());
             }
         }
+        // Write the new scale here: only a full derivation syncs it, and a named node skips that.
+        let Model {
+            arena,
+            layout_inputs,
+            ..
+        } = self;
+        for &h in &subtree {
+            if let Some(f) = arena.frame(h) {
+                layout_inputs.entry(h).or_default().scale = f.effective_scale;
+            }
+        }
         for h in subtree {
             self.touch_layout_frame(h);
+        }
+    }
+
+    /// A write changed frame `h`'s anchor targets; `old` and `new` are its full target lists, so
+    /// the cached edges are re-pointed. Falls back to `touch_layout` when the scope refuses.
+    pub(crate) fn touch_layout_retarget_frame(&mut self, h: FrameHandle, old: &[u32], new: &[u32]) {
+        match self.frame_to_id.get(&h).copied() {
+            // Already conservative: the next resolve rebuilds every edge, so patching is wasted.
+            Some(id)
+                if self.layout_touched.is_some() && self.layout_scope.retarget(id, old, new) =>
+            {
+                self.touch_layout_node(id);
+            }
+            _ => self.touch_layout(),
+        }
+    }
+
+    /// `touch_layout_retarget_frame` for a region.
+    pub(crate) fn touch_layout_retarget_region(
+        &mut self,
+        rh: RegionHandle,
+        old: &[u32],
+        new: &[u32],
+    ) {
+        match self.region_to_id.get(&rh).copied() {
+            Some(id)
+                if self.layout_touched.is_some() && self.layout_scope.retarget(id, old, new) =>
+            {
+                self.touch_layout_node(id);
+            }
+            _ => self.touch_layout(),
         }
     }
 
@@ -2347,7 +2109,7 @@ impl Model {
     pub(crate) fn note_layout_frame_write(&mut self, h: FrameHandle) {
         if self.layout_touched.is_some() {
             match self.frame_to_id.get(&h) {
-                Some(&id) => {
+                Some(&id) if self.layout_scope.has_node(id) => {
                     self.layout_touched
                         .as_mut()
                         .expect("checked above")
@@ -2362,7 +2124,7 @@ impl Model {
     pub(crate) fn note_layout_region_write(&mut self, rh: RegionHandle) {
         if self.layout_touched.is_some() {
             match self.region_to_id.get(&rh) {
-                Some(&id) => {
+                Some(&id) if self.layout_scope.has_node(id) => {
                     self.layout_touched
                         .as_mut()
                         .expect("checked above")
@@ -2373,12 +2135,14 @@ impl Model {
         }
     }
 
-    /// Names layout id `id` as what this write moved, while naming is still on, whether or not
-    /// the cached graph holds it yet: the resolve re-derives it either way.
-    pub(crate) fn name_layout_node(&mut self, id: u32) {
-        // Already conservative: a precise touch cannot un-say an imprecise one.
-        if let Some(list) = &mut self.layout_touched {
-            list.push(id);
+    /// Names `id` as what this write moved, if the cached graph has it and naming is still on.
+    fn touch_layout_node(&mut self, id: u32) {
+        let in_graph = self.layout_scope.has_node(id);
+        match &mut self.layout_touched {
+            // Already conservative: a precise touch cannot un-say an imprecise one.
+            None => {}
+            Some(_) if !in_graph => self.give_up_naming(),
+            Some(list) => list.push(id),
         }
         self.bump_layout_epoch();
     }

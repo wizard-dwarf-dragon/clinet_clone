@@ -48,7 +48,8 @@ fn minimap_zoom_api_and_extract() {
             &mm.content,
             QuadContent::Minimap {
                 zoom: 0,
-                inside_zoom: 3
+                inside_zoom: 3,
+                ..
             }
         ),
         "extract carries both live indices: the outdoor one we drove to 0, the indoor one still at \
@@ -106,7 +107,8 @@ fn minimap_indoor_and_outdoor_zoom_indices_are_independent() {
             &mm.content,
             QuadContent::Minimap {
                 zoom: 2,
-                inside_zoom: 5
+                inside_zoom: 5,
+                ..
             }
         ),
         "extract carries both indices independently, got {:?}",
@@ -283,17 +285,56 @@ fn frame_effective_alpha_reads_the_shown_frames_alpha() {
     );
 }
 
-/// `Minimap_OnClick` divides the cursor by the minimap's effective scale and hands
-/// `PingLocation` offsets in the minimap's own units; the reference reads them against the
-/// widget's own size (`0x4eeca0`), so they reach the host scaled back to screen units.
+/// The player arrow's scale crosses the seam, because the host draws the arrow and the Lua child
+/// only carries the number.
+///
+/// pfUI's minimap module finds engine child 9 by walking `Minimap:GetChildren()` for the
+/// unnamed `Model` whose model names `MinimapArrow`, then calls `SetScale` on it
+/// (`modules/minimap.lua:41-54`). Nothing downstream read that, so the setting moved nothing.
 #[test]
-fn ping_location_reaches_the_host_in_screen_units() {
-    let mut s = UiScript::new().unwrap();
+fn the_player_arrows_scale_rides_the_minimap_quad() {
+    let mut s = script();
+    s.set_screen_size(800.0, 600.0);
     s.run(
-        r#"m = CreateFrame("Minimap", "HalfMinimap")
-           m:SetScale(0.5)
-           m:PingLocation(10, -20)"#,
+        r#"
+        m = CreateFrame("Minimap", "ScaleMinimap")
+        m:SetWidth(140); m:SetHeight(140); m:SetPoint("TOPRIGHT", 0, 0)
+    "#,
     )
     .unwrap();
-    assert_eq!(s.take_minimap_ping_request(), Some((5.0, -10.0)));
+
+    let arrow_scale = |s: &UiScript| {
+        s.extract()
+            .into_iter()
+            .find_map(|q| match q.content {
+                QuadContent::Minimap { arrow_scale, .. } => Some(arrow_scale),
+                _ => None,
+            })
+            .expect("the minimap content hole")
+    };
+    assert_eq!(arrow_scale(&s), 1.0, "unscaled by default");
+
+    // Engine child 9 is the player arrow — the index Questie and pfQuest read it at, and the one
+    // `minimapPlayerModel` is applied to (`0x4ee260`). pfUI reaches the same child by matching
+    // its model name instead (`modules/minimap.lua:42-50`); that search is not transcribed here
+    // because a Lua-built Minimap carries no model paths (they arrive with the XML attributes),
+    // and it was verified against the loaded client separately. Either way it is this child.
+    s.run(&format!(
+        "arrow = ({{ m:GetChildren() }})[{MINIMAP_ENGINE_CHILDREN}] arrow:SetScale(1.6)"
+    ))
+    .unwrap();
+    assert!(
+        (arrow_scale(&s) - 1.6).abs() < 1e-5,
+        "the addon's factor reaches the renderer, got {}",
+        arrow_scale(&s)
+    );
+
+    // Relative to the map, so scaling the whole minimap does not double-count: the renderer
+    // already sizes the arrow from the map's own side length.
+    s.run("m:SetScale(2)").unwrap();
+    assert!(
+        (arrow_scale(&s) - 1.6).abs() < 1e-5,
+        "the map's own scale is counted once, got {}",
+        arrow_scale(&s)
+    );
 }

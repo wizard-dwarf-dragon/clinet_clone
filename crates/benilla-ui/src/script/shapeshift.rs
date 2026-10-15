@@ -50,13 +50,10 @@ impl super::UiScript {
             .collect();
     }
 
-    /// Take the `CastShapeshiftForm` calls out of the call stream, as form spells; the app casts
-    /// each, or cancels it when it is the active form.
+    /// Drain the form spells `CastShapeshiftForm` queued; the app casts each, or cancels it when it
+    /// is the active form.
     pub fn take_shapeshift_casts(&mut self) -> Vec<u32> {
-        self.take_calls_where(|c| match c {
-            super::ScriptCall::CastShapeshiftForm(id) => Some(*id),
-            _ => None,
-        })
+        std::mem::take(&mut self.model_mut().shapeshift_casts)
     }
 }
 
@@ -65,17 +62,6 @@ fn form_at(model: &Model, i: u32) -> Option<&StoredShapeshiftForm> {
     usize::try_from(i.checked_sub(1)?)
         .ok()
         .and_then(|n| model.shapeshift_forms.get(n))
-}
-
-/// The index of the two form getters: `lua_tonumber` (`0x6f3620`) compared with 0.0 (`0x4b45d8`,
-/// `0x4b49b4`), so a zero, an absent or a non-number raises the binding's usage error (`0x846a6c`,
-/// `0x846ab4`) before the table is read; the truncated value is then compared unsigned.
-fn form_index(lua: &Lua, index: Option<Value>, usage: &'static str) -> mlua::Result<u32> {
-    let n = crate::script::binding_abi::coerced_number(lua, index);
-    if n == 0.0 {
-        return Err(mlua::Error::RuntimeError(usage.into()));
-    }
-    Ok(crate::script::binding_abi::ftol(n) as u32)
 }
 
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
@@ -91,12 +77,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
 
     g.set(
         "GetShapeshiftFormInfo",
-        lua.create_function(|lua, index: Option<Value>| {
-            let i = form_index(lua, index, "Usage: GetShapeshiftFormInfo(index)")?;
+        lua.create_function(|lua, i: u32| {
             let model = lua.app_data_ref::<Model>().expect("model app_data");
             let Some(form) = form_at(&model, i) else {
-                // `0x4b47d9`: four nils.
-                return Ok(super::binding_abi::tuple(&[None; 4]));
+                return Ok(MultiValue::from_vec(vec![Value::Nil]));
             };
             let texture = match &form.view.texture {
                 Some(t) => Value::String(lua.create_string(t)?),
@@ -116,9 +100,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // replays the sweep.
     g.set(
         "GetShapeshiftFormCooldown",
-        lua.create_function(|lua, index: Option<Value>| {
-            let i = form_index(lua, index, "Usage: GetShapeshiftFormCooldown(index)")?;
-            let now = crate::script::clock::now(lua);
+        lua.create_function(|lua, i: u32| {
+            let now: f64 = lua.globals().get("__benilla_now").unwrap_or(0.0);
             let model = lua.app_data_ref::<Model>().expect("model app_data");
             Ok(match form_at(&model, i).and_then(|f| f.cooldown) {
                 Some((start, duration, enabled)) if start + duration > now || !enabled => {
@@ -134,9 +117,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(|lua, i: u32| {
             let mut model = lua.app_data_mut::<Model>().expect("model app_data");
             if let Some(spell_id) = form_at(&model, i).map(|f| f.view.spell_id) {
-                model
-                    .script_calls
-                    .push(super::ScriptCall::CastShapeshiftForm(spell_id));
+                model.shapeshift_casts.push(spell_id);
             }
             Ok(())
         })?,

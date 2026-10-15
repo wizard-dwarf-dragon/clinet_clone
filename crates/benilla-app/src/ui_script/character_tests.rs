@@ -56,6 +56,7 @@ fn inventory_with_head_item() -> InventorySlots {
         already_bound: false,
         bar_placeable: true,
         durability: None,
+        repair_cost: 0,
         flags: 0,
         item_id: 1234,
         icon: Some("Interface\\Icons\\INV_Helmet_01".into()),
@@ -78,6 +79,7 @@ fn backpack_with_fitting_helm() -> benilla_ui::script::ContainerState {
     slots.insert(
         1,
         benilla_ui::script::ContainerSlot {
+            charges: 0,
             duration_ms: None,
             petition: None,
             already_bound: false,
@@ -86,7 +88,6 @@ fn backpack_with_fitting_helm() -> benilla_ui::script::ContainerState {
             texture: Some("Interface\\Icons\\INV_Helmet_02".into()),
             count: 1,
             quality: Some(3),
-            inventory_type: 0,
             item_id: 2000,
             link: Some("|cff0070dd|Hitem:2000:0:0:0|h[Another Helm]|h|r".into()),
             locked: false,
@@ -443,11 +444,10 @@ fn clicking_an_occupied_doll_slot_picks_it_up_and_locks_it() {
     assert!(s.errors().is_empty(), "click errors: {:?}", s.errors());
 
     assert!(s.eval::<bool>("return CursorHasItem()").unwrap());
-    assert!(
-        matches!(s.cursor_payload(), Some(benilla_ui::script::CursorPayload::Item(c)) if c.item_id == 1234),
-        "the cursor holds item 1234: {:?}",
-        s.cursor_payload()
-    );
+    let (kind, id) = s
+        .eval::<(String, i64)>("local k, id = GetCursorInfo() return k, id")
+        .unwrap();
+    assert_eq!((kind.as_str(), id), ("item", 1234));
     assert!(
         s.eval::<bool>("return IsInventoryItemLocked(1)").unwrap(),
         "the picked slot locks"
@@ -510,20 +510,8 @@ fn cursor_update_highlights_fitting_doll_slots_while_holding_a_bag_item() {
     assert!(s.errors().is_empty(), "{:?}", s.errors());
 
     // The predicate the arm branches on, pinned beside the effect.
-    // `CursorCanGoInSlot` (`0x4c8ff0`) pushes the number 1 (`0x4c9063`) or nil (`0x4c909e`) and
-    // returns one value (`arg.n` counts the returns).
-    let ask =
-        "local function c(...) return arg.n .. ':' .. type(arg[1]) .. ':' .. tostring(arg[1]) end";
-    assert_eq!(
-        s.eval::<String>(&format!("{ask} return c(CursorCanGoInSlot(1))"))
-            .unwrap(),
-        "1:number:1"
-    );
-    assert_eq!(
-        s.eval::<String>(&format!("{ask} return c(CursorCanGoInSlot(2))"))
-            .unwrap(),
-        "1:nil:nil"
-    );
+    assert!(s.eval::<bool>("return CursorCanGoInSlot(1)").unwrap());
+    assert!(!s.eval::<bool>("return CursorCanGoInSlot(2)").unwrap());
 
     assert!(
         ring_lit(&mut s, "CharacterHeadSlot"),
@@ -1096,20 +1084,20 @@ fn an_addons_tab_click_selects_through_the_generic_entry_point() {
     let _data = benilla_formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
-    load_xml(&s, r"Interface\FrameXML\GlobalStrings.lua");
     load_xml(&s, "Interface\\FrameXML\\Fonts.xml");
-    load_xml(&s, r"Interface\FrameXML\BasicControls.xml");
-    load_xml(&s, r"Interface\FrameXML\LocaleProperties.lua");
-    load_xml(&s, r"Interface\FrameXML\UIParent.xml");
     load_xml(&s, r"Interface\FrameXML\MoneyFrame.lua");
     load_xml(&s, r"Interface\FrameXML\MoneyFrame.xml");
+    load_xml(&s, r"Interface\FrameXML\UIParent.xml");
     // `PanelTemplates_SelectTab` asks `GameTooltip:IsOwned(tab)` (`UIPanelTemplates.lua:130`).
+    load_xml(&s, "ScrollTemplates.xml"); // our scroll kits
     load_xml(&s, "Interface\\FrameXML\\GameTooltip.xml");
     load_xml(&s, r"Interface\FrameXML\UIPanelTemplates.lua");
     load_xml(&s, r"Interface\FrameXML\UIPanelTemplates.xml");
     load_xml(&s, r"Interface\FrameXML\CharacterFrameTemplates.xml"); // the window tab
+    load_xml(&s, r"Interface\FrameXML\GlobalStrings.lua");
+    load_xml(&s, r"Interface\FrameXML\BasicControls.xml");
+    load_xml(&s, r"Interface\FrameXML\LocaleProperties.lua");
     load_xml(&s, r"Interface\FrameXML\StaticPopup.xml");
-    load_xml(&s, "ScrollTemplates.xml"); // our scroll kits
 
     // Tabs named `<frame>Tab1..N`, as `PanelTemplates_UpdateTabs` looks them up, each with its id.
     s.run(

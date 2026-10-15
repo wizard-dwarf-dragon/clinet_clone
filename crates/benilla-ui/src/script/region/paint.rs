@@ -3,7 +3,7 @@
 
 use mlua::{Lua, MultiValue, Table, Value};
 
-use crate::script::object::{draw_layer_from_str, draw_layer_name, tonumber_f32};
+use crate::script::object::{as_f32, draw_layer_from_str, draw_layer_name};
 use crate::script::{BlendMode, Model, TexCoords};
 
 use super::region_handle_of;
@@ -36,26 +36,18 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
     )?;
 
     // SetVertexColor (`0x79abd0`) reads r, g and b with a bare `lua_tonumber`, so nil or a table is
-    // 0 and never raises; stock `QuestLogFrame.lua:337` can pass three nils. The alpha is staged
-    // 1.0 (`0x79ad43`) but re-tested at the end (`0x79adfe`): when it is not a `lua_isnumber` the
-    // colour read back at the start (`0x79ac81`) lends its alpha byte (`0x79ae0a`), so a
-    // three-argument call keeps the region's alpha. Stock `ActionButton_UpdateUsable`
-    // (`ActionButton.lua:274-281`) leans on it: a ring `ActionButton_ShowGrid` dimmed stays dim.
+    // 0 and never raises; stock `QuestLogFrame.lua:337` can pass three nils. A missing alpha is 1
+    // here; the reference keeps the region's current alpha (read back at `0x79ac81`, copied over
+    // at `0x79adfe`/`0x79ae0a`), so there a three-argument call cannot restore opacity.
     m.set(
         "SetVertexColor",
         lua.create_function(
-            |lua, (this, r, g, b, a): (Table, Value, Value, Value, Value)| {
-                let a = lua.coerce_number(a).ok().flatten().map(|n| n as f32);
-                let (r, g, b) = (
-                    tonumber_f32(lua, &r),
-                    tonumber_f32(lua, &g),
-                    tonumber_f32(lua, &b),
-                );
+            |lua, (this, r, g, b, a): (Table, Value, Value, Value, Option<f32>)| {
+                let (r, g, b) = (as_f32(lua, &r), as_f32(lua, &g), as_f32(lua, &b));
                 let rh = region_handle_of(lua, &this)?;
                 let mut model = lua.app_data_mut::<Model>().expect("model");
                 let d = model.region_data.entry(rh).or_default();
-                let kept = d.vertex_color.map_or(1.0, |c| c[3]);
-                d.vertex_color = Some([r, g, b, a.unwrap_or(kept)]);
+                d.vertex_color = Some([r, g, b, a.unwrap_or(1.0)]);
                 // The slot `SetTextColor` writes on a FontString, so it overrides the font object.
                 d.font_explicit.color = true;
                 Ok(())
@@ -98,21 +90,8 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
                 };
                 let n = if with_alpha { 8 } else { 6 };
                 let mut c = [0.0f32; 8];
-                for (i, slot) in c.iter_mut().take(n).enumerate() {
-                    let v = it.next();
-                    // Every channel is a bare `lua_tonumber` (`0x79aef3`-`0x79b083`, `0x79b242`-
-                    // `0x79b490`) except the two alphas, which are `lua_isnumber`-gated with
-                    // default 1 (`0x79b30d`, `0x79b480`).
-                    *slot = match v {
-                        Some(v) if with_alpha && matches!(i, 3 | 7) => lua
-                            .coerce_number(v)
-                            .ok()
-                            .flatten()
-                            .map_or(1.0, |n| n as f32),
-                        Some(v) => tonumber_f32(lua, &v),
-                        None if with_alpha && matches!(i, 3 | 7) => 1.0,
-                        None => 0.0,
-                    };
+                for slot in c.iter_mut().take(n) {
+                    *slot = it.next().as_ref().map(|v| as_f32(lua, v)).unwrap_or(0.0);
                 }
                 let (start, end) = if with_alpha {
                     ([c[0], c[1], c[2], c[3]], [c[4], c[5], c[6], c[7]])
@@ -142,11 +121,9 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
         lua.create_function(
             |lua, (this, arg, g, b, a): (Table, Value, Value, Value, Value)| {
                 let rh = region_handle_of(lua, &this)?;
-                // `lua_isnumber` (`0x79bbd5`) picks the colour form, a numeric string included.
-                let colour_form = lua.coerce_number(arg.clone()).ok().flatten().is_some();
                 // Scoped so the model borrow ends before the layout touch; the path arm drops it
                 // mid-way to call the host probe.
-                let loaded = {
+                let (loaded, derived) = {
                     let mut model = lua.app_data_mut::<Model>().expect("model");
                     // SetTexture drops any portrait mask and live-unit binding.
                     let data = model.region_data.entry(rh).or_default();
@@ -158,27 +135,46 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
                     // the colour form (`0x770360`) never writes it.
                     let same_path = matches!((&arg, &data.texture),
                     (Value::String(s), Some(cur)) if s.to_str().is_ok_and(|s| *s == **cur));
+                    // `lua_isnumber` is the reference's gate and it **coerces**, so a numeric
+                    // *string* is the colour form there too — which is the form pfUI's config
+                    // swatches use: `strsplit(",", "0.05,0.15,0.15,0.75")` hands `SetTexture`
+                    // four strings (`modules/gui.lua:188`). Reading the first of those as a file
+                    // path left every colour swatch in its options panel black until it was
+                    // clicked, the click being the one path that passes real numbers.
+                    //
+                    // A numeric second argument is required as well, so a one-argument path that
+                    // happens to look like a number stays a path.
+                    let numeric = |v: &Value| {
+                        crate::script::binding_abi::coerced_opt_number(lua, v).is_some()
+                    };
+                    let colour_form = numeric(&arg) && numeric(&g);
                     if !same_path && !colour_form {
                         data.desaturated = false;
                     }
+                    // An anchored region with an axis sized 0 takes that span from its art, so a
+                    // new texture moves it; an anchorless region never resolves, so for it this
+                    // is only a paint.
+                    let derived = !data.anchors.is_empty()
+                        && data.size.is_none_or(|(w, h)| w == 0.0 || h == 0.0);
                     // Both forms write the one texture slot (`+0xcc`), a file or an 8×8 solid, so
                     // each clears the other; neither touches the vertex colour (`+0xb8`), so a
                     // tint outlives its art.
                     let loaded = match &arg {
-                        // The colour form (`lua_isnumber`, `0x79bbd5`, so a numeric string too): g
-                        // and b are a bare `lua_tonumber`, and alpha is `lua_isnumber`-gated with
-                        // default 1.
+                        // The colour form, the only one to read the trailing three; a non-number
+                        // there takes the default a missing one does. `lua_isnumber` is the gate
+                        // and it *coerces*, so a numeric string is a value here, not a default —
+                        // one `lua_tonumber` answers both halves, since the shapes differ only in
+                        // what a failed conversion falls back to.
                         _ if colour_form => {
-                            let alpha = lua
-                                .coerce_number(a.clone())
-                                .ok()
-                                .flatten()
-                                .map_or(1.0, |n| n as f32);
+                            let chan = |v: &Value, dflt: f32| {
+                                crate::script::binding_abi::coerced_opt_number(lua, v)
+                                    .map_or(dflt, |n| n as f32)
+                            };
                             data.fill = Some([
-                                tonumber_f32(lua, &arg),
-                                tonumber_f32(lua, &g),
-                                tonumber_f32(lua, &b),
-                                alpha,
+                                as_f32(lua, &arg),
+                                chan(&g, 0.0),
+                                chan(&b, 0.0),
+                                chan(&a, 1.0),
                             ]);
                             data.texture = None;
                             true
@@ -220,11 +216,15 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
                         }
                         _ => false,
                     };
-                    loaded
+                    (loaded, derived)
                 };
-                // The draw only (`0x77fdf0`); an art-sized texture now holds a state its next
-                // reaching resolve need not give back.
-                lua.app_data_mut::<Model>().expect("model").note_art(rh);
+                // Only the art-sized shape can move; touching the layout on every repaint would
+                // reopen the resolve's change gate each frame.
+                if derived {
+                    lua.app_data_mut::<Model>()
+                        .expect("model")
+                        .touch_layout_region(rh);
+                }
                 Ok(if loaded {
                     Value::Number(1.0)
                 } else {
@@ -236,8 +236,10 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
 
     // SetDesaturated(flag) (`0x79c1e0`), Texture only, answers shaderSupported, which stock
     // `ItemButtonTemplate.lua:69` reads to fall back to a grey tint; the renderer greys the texel,
-    // so this answers 1. The flag is `GetBoolOrDefault` (`0x6f1c10`, default 1, `0x79c27e`): no
-    // argument is on, hence the `MultiValue`, nil is off, and a string goes by its first byte.
+    // so this answers 1. The flag is `GetBoolOrDefault` (`0x6f1c10`, default 1, jump table
+    // `0x6f1ce8`): no argument is on, hence the `MultiValue`, nil is off, a number truncating to 0
+    // is off (`0x6f3620`, `0x40a2b0`), and a table, function or userdata is on. Every string is on
+    // here; the reference's string arm (`0x6f1c51`, against `0x871460` and `0x853758`) is not.
     m.set(
         "SetDesaturated",
         lua.create_function(|lua, args: MultiValue| {
@@ -246,7 +248,14 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
                 Some(Value::Table(t)) => t,
                 _ => return Ok(Value::Nil),
             };
-            let on = crate::script::binding_abi::bool_or_default(args.next().as_ref(), true);
+            let on = match args.next() {
+                None => true,
+                Some(Value::Nil) => false,
+                Some(Value::Boolean(b)) => b,
+                Some(Value::Integer(i)) => i != 0,
+                Some(Value::Number(n)) => n.trunc() != 0.0,
+                Some(_) => true,
+            };
             let rh = region_handle_of(lua, &this)?;
             let mut model = lua.app_data_mut::<Model>().expect("model");
             model.region_data.entry(rh).or_default().desaturated = on;
@@ -276,9 +285,8 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
         })?,
     )?;
 
-    // SetAlphaGradient(start, length) (`0x79cc80`), a FontString's write-on reveal: answers 1
-    // (`0x79cd58`) or nil (`0x79cd6d`) for whether `start` is still inside the text in chars, and
-    // stock `QuestFrame.lua:558` advances until it is not.
+    // SetAlphaGradient(start, length), a FontString's write-on reveal: answers whether `start` is
+    // still inside the text in chars, and stock `QuestFrame.lua:558` advances until it is not.
     m.set(
         "SetAlphaGradient",
         lua.create_function(|lua, (this, start, length): (Table, f32, f32)| {
@@ -287,7 +295,7 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
             let data = model.region_data.entry(rh).or_default();
             data.alpha_gradient = Some((start, length));
             let chars = data.text.as_deref().map_or(0, |t| t.chars().count());
-            Ok(crate::script::binding_abi::flag(start < chars as f32))
+            Ok(start < chars as f32)
         })?,
     )?;
 
@@ -322,15 +330,16 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
     )?;
 
     // SetTexCoordModifiesRect/GetTexCoordModifiesRect (`0x79c080`/`0x79c120`, table `0x87c128`):
-    // the setter writes `[texture+0x124]` (`0x79c113`), as does installing the texture as a
-    // StatusBar's bar (`0x783220`); the getter answers 1 or nil. Stored, not applied: there a set
-    // flag makes `SetTexCoord` re-derive the rect from the UV quad (`0x770462`).
+    // the setter is the only writer of `[texture+0x124]`, the getter answers 1 or nil. Stored, not
+    // applied: there a set flag makes `SetTexCoord` re-derive the rect from the UV quad
+    // (`0x770462`).
     m.set(
         "SetTexCoordModifiesRect",
-        lua.create_function(|lua, (this, args): (Table, MultiValue)| {
+        lua.create_function(|lua, (this, arg): (Table, Value)| {
             let rh = region_handle_of(lua, &this)?;
-            // `GetBoolOrDefault` (`0x6f1c10`) with default 1 (`0x79c10e`): a bare call sets it.
-            let on = crate::script::binding_abi::bool_or_default(args.front(), true);
+            // `GetBoolOrDefault` (`0x6f1c10`) with default 1 (`0x79c105`), but a missing argument
+            // arrives here as nil and reads false, where the reference sets the flag.
+            let on = crate::script::binding_abi::bool_or_default(Some(&arg), false);
             let mut model = lua.app_data_mut::<Model>().expect("model");
             model
                 .region_data
@@ -354,39 +363,25 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
         })?,
     )?;
 
-    // SetDrawLayer(layer) (`0x79a780`) reads the layer name alone, against the five-row table at
-    // `0x811a80` (`0x6f18b0`); a further argument is never read, as 1.12 has no sub-level within a
-    // layer. A name off the table, or no name, raises the Usage line naming the region
-    // (`0x87c42c`), and the layer stays.
     m.set(
         "SetDrawLayer",
-        lua.create_function(|lua, (this, layer): (Table, Value)| {
+        lua.create_function(|lua, (this, layer, sub): (Table, String, Option<i64>)| {
             let rh = region_handle_of(lua, &this)?;
-            let dl = match &layer {
-                Value::String(s) => draw_layer_from_str(&s.to_str()?),
-                _ => None,
-            };
-            let Some(dl) = dl else {
-                let name = {
-                    let model = lua.app_data_ref::<Model>().expect("model");
-                    crate::script::object::decode_id(&this)
-                        .ok()
-                        .and_then(|id| super::region_name_of(&model, id))
-                };
-                return Err(mlua::Error::runtime(format!(
-                    "Usage: {}:SetDrawLayer(\"layer\")",
-                    name.as_deref().unwrap_or("<unnamed>")
-                )));
-            };
+            let dl = draw_layer_from_str(&layer)
+                .ok_or_else(|| mlua::Error::runtime(format!("unknown draw layer '{layer}'")))?;
             let mut model = lua.app_data_mut::<Model>().expect("model");
             if let Some(region) = model.arena.region_mut(rh) {
                 region.draw_layer = dl;
+                if let Some(s) = sub {
+                    region.sub_level = s.clamp(i64::from(i8::MIN), i64::from(i8::MAX)) as i8;
+                }
             }
             Ok(())
         })?,
     )?;
 
-    // GetDrawLayer (Texture `0x79a6c0`, FontString `0x79c660`): the layer name alone.
+    // GetDrawLayer (Texture `0x79a6c0`, FontString `0x79c660`): the layer name alone, since
+    // 1.12's pair is layer-only; the sub-level `SetDrawLayer` accepts is not 1.12's.
     m.set(
         "GetDrawLayer",
         lua.create_function(|lua, this: Table| {
@@ -411,7 +406,7 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
         // Each coordinate is a bare `lua_tonumber` (`0x79beb0`), so nil or a table is 0; only the
         // count is gated, 4 or 8 (`0x79bf5d`).
         lua.create_function(|lua, (this, args): (Table, mlua::Variadic<Value>)| {
-            let rest: Vec<f32> = args.iter().map(|v| tonumber_f32(lua, v)).collect();
+            let rest: Vec<f32> = args.iter().map(|v| as_f32(lua, v)).collect();
             let rh = region_handle_of(lua, &this)?;
             let coords = match rest.len() {
                 4 => Some(TexCoords::Rect([rest[0], rest[1], rest[2], rest[3]])),
@@ -495,23 +490,6 @@ impl crate::script::UiScript {
     /// as `CSimpleTexture::GetWidth` (`0x770720`) falls back to the texels; without one such a
     /// region stays where it was.
     pub fn set_texture_size_probe(&mut self, probe: crate::script::TextureSizeProbe) {
-        let mut model = self.model_mut();
-        model.texture_size_probe = Some(probe);
-        // The reference has every art's size at hand (`0x44b3b0` loads it), so a probe installed
-        // late re-resolves each texture that takes a span from its art, as if it had been there.
-        let art_sized: Vec<u32> = model
-            .region_data
-            .iter()
-            .filter(|(_, d)| {
-                !d.anchors.is_empty() && d.size.is_none_or(|(w, h)| w == 0.0 || h == 0.0)
-            })
-            .filter_map(|(rh, _)| model.region_to_id.get(rh).copied())
-            .collect();
-        for id in art_sized {
-            model.queue_invalidate(id);
-        }
-        // No per-node hash holds a probe's answer: a full-scope rebuild, as for a screen move.
-        model.layout_scope.invalidate();
-        model.touch_layout();
+        self.model_mut().texture_size_probe = Some(probe);
     }
 }

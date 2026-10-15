@@ -6,7 +6,7 @@ use mlua::{Lua, MultiValue, Value};
 
 use super::{cancel_authorized, AuraState, Model};
 
-/// `GetPlayerBuff`'s filter mask: no filter argument means
+/// `GetPlayerBuff`'s filter mask, not `UnitAura`'s parser: no filter argument means
 /// `HELPFUL|HARMFUL` (`0x4e4618`), and a filter string starts the mask at zero (`0x4e4639`), so a
 /// bare `"CANCELABLE"` matches nothing.
 #[derive(Clone, Copy)]
@@ -73,7 +73,7 @@ fn buff_index_arg(lua: &Lua, v: Value, usage: &'static str) -> mlua::Result<i64>
 fn player_buff_record(lua: &Lua, pos: i64) -> Option<AuraState> {
     let pos = usize::try_from(pos).ok()?;
     let model = lua.app_data_ref::<Model>().expect("model app_data");
-    model.player_auras.get(pos).cloned()
+    model.auras.get("player")?.get(pos).cloned()
 }
 
 /// The enumerator (`0x4e43b0`): the `index`-th record passing `filter`, by ascending position,
@@ -88,7 +88,8 @@ fn enumerate_player_buff(
     }
     let model = lua.app_data_ref::<Model>().expect("model app_data");
     model
-        .player_auras
+        .auras
+        .get("player")?
         .iter()
         .enumerate()
         .filter(|(_, a)| filter.matches(a))
@@ -96,7 +97,7 @@ fn enumerate_player_buff(
         .map(|(pos, a)| (pos, a.clone()))
 }
 
-/// Register the six 1.12 globals.
+/// Register the six 1.12 globals, plus SuperWoW's `GetPlayerBuffID`.
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     let g = lua.globals();
 
@@ -133,6 +134,16 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
+    // SuperWoW: GetPlayerBuffID(buffIndex), not a 1.12 verb — the aura's spell id, nil for an
+    // absent position, mirroring `GetPlayerBuffTexture`'s shape.
+    g.set(
+        "GetPlayerBuffID",
+        lua.create_function(|lua, index: Value| {
+            let pos = buff_index_arg(lua, index, "Usage: GetPlayerBuffID(buffIndex)")?;
+            Ok(player_buff_record(lua, pos).map(|a| i64::from(a.spell_id)))
+        })?,
+    )?;
+
     // GetPlayerBuffDispelType(buffIndex) (`0x4e4800`): the `SpellDispelType.dbc` name of the
     // spell's `Dispel`, or nil for dispel 0 or a missing row (`0x4e485e`); never `""`, which Lua
     // takes as true. Stock `BuffFrame.lua:83` passes it `GetPlayerBuff`'s result unguarded, -1 too.
@@ -164,7 +175,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "GetPlayerBuffTimeLeft",
         lua.create_function(|lua, index: Value| {
             let pos = buff_index_arg(lua, index, "Usage: GetPlayerBuffTimeLeft(buffIndex)")?;
-            let now = crate::script::clock::now(lua);
+            let now: f64 = lua.globals().get("__benilla_now").unwrap_or(0.0);
             // `max(0, …)` covers both zero cases: an expired aura, and a permanent one, expiry 0.
             Ok(player_buff_record(lua, pos).map_or(0.0, |a| (a.expiration_time - now).max(0.0)))
         })?,
@@ -172,7 +183,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
 
     // CancelPlayerBuff(buffIndex) (`0x4e49a0`): no return values on any path. It queues the spell
     // id, the one `u32` of `CMSG_CANCEL_AURA` (0x136, `Spell_C::CancelAura` `0x6e7040`), on the
-    // queue `CancelTrackingBuff` uses; a refused or absent aura is a silent no-op.
+    // queue `CancelUnitBuff` uses; a refused or absent aura is a silent no-op.
     g.set(
         "CancelPlayerBuff",
         lua.create_function(|lua, index: Value| {
@@ -202,6 +213,10 @@ mod tests {
             duration: 0.0,
             expiration_time: 0.0,
             helpful,
+            // The wire splits the block at 32, so a fixture's slot has to agree
+            // with its own `helpful` or `GetUnitField` would disagree with
+            // `UnitBuff`/`UnitDebuff` about the same aura.
+            slot: if helpful { 0 } else { 32 },
             cancelable,
             until_cancelled: false,
             channeled: false,
@@ -225,7 +240,7 @@ mod tests {
 
     fn with_player_cache() -> UiScript {
         let mut s = UiScript::new().unwrap();
-        s.set_player_auras(player_cache());
+        s.set_auras("player", Some(player_cache()));
         s
     }
 
@@ -238,7 +253,7 @@ mod tests {
             s.arity("GetPlayerBuff(0)").unwrap(),
             2,
             "1.12 pushes exactly two values (`mov eax,0x2` at 0x4e471e) — a hit must not be a tuple \
-             of aura fields, which is a later client's aura shape"
+             of aura fields, which is the modern UnitAura shape"
         );
         assert_eq!(
             s.arity("GetPlayerBuff(99)").unwrap(),
@@ -270,7 +285,7 @@ mod tests {
         assert!(s
             .eval::<bool>("local _, uc = GetPlayerBuff(0) return uc == 0")
             .unwrap());
-        s.set_player_auras(Vec::new());
+        s.set_auras("player", None);
         assert_eq!(
             s.eval::<(i64, i64)>("return GetPlayerBuff(0)").unwrap(),
             (-1, 0)
@@ -309,7 +324,7 @@ mod tests {
             "Interface\\Icons\\Spell_1126;Interface\\Icons\\Spell_2457;Interface\\Icons\\Spell_589;"
         );
 
-        s.set_player_auras(vec![]);
+        s.set_auras("player", Some(vec![]));
         assert_eq!(
             s.eval::<i64>(
                 r#"local c = 0
@@ -522,7 +537,7 @@ mod tests {
     }
 
     #[test]
-    fn cancel_player_buff_gates_on_the_aura_and_queues_its_spell_id() {
+    fn cancel_player_buff_shares_the_gate_and_the_queue_with_cancel_unit_buff() {
         let mut s = with_player_cache();
         assert!(s.take_cancel_aura_requests().is_empty());
 
@@ -536,10 +551,15 @@ mod tests {
         }
         assert!(s.take_cancel_aura_requests().is_empty());
 
+        // Both names reach one queue: the first helpful aura is cache position 0.
+        s.eval::<()>(r#"CancelUnitBuff("player", 1)"#).unwrap();
+        s.eval::<()>("CancelPlayerBuff(0)").unwrap();
+        assert_eq!(s.take_cancel_aura_requests(), vec![1126, 1126]);
+
         // The channeled arm (`AttributesEx & 0x4`, `0x4e4a10`) cancels a negative aura.
         let mut channeled = aura(689, "Drain Life", false, false);
         channeled.channeled = true;
-        s.set_player_auras(vec![channeled]);
+        s.set_auras("player", Some(vec![channeled]));
         s.eval::<()>("CancelPlayerBuff(0)").unwrap();
         assert_eq!(s.take_cancel_aura_requests(), vec![689]);
     }

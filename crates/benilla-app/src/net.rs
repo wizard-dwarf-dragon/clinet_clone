@@ -29,7 +29,6 @@ mod session;
 mod world;
 
 pub(crate) use apply::apply_net_updates;
-pub(crate) use apply::enter_world_on_self_create;
 use apply::tag_self_player;
 pub(crate) use handlers::NetHandlerApp;
 
@@ -84,7 +83,6 @@ impl Plugin for NetPlugin {
             .insert_resource(NetCommands(handles.commands))
             .insert_resource(CharPick(handles.pick))
             .insert_resource(RealmChoice(handles.realm))
-            .insert_resource(RosterPolicy(handles.screen_asks_roster))
             .insert_resource(LoginSubmit(handles.login))
             .insert_resource(LoginAbandon(handles.login_abandon))
             .insert_resource(PingShared(handles.ping))
@@ -119,12 +117,9 @@ impl Plugin for NetPlugin {
             .add_message::<WorldportMessage>()
             .add_message::<RealmListMessage>()
             .add_message::<CharListMessage>()
-            .add_message::<WorldAuthMessage>()
-            .add_message::<RosterFailedMessage>()
             .add_message::<CharActionResultMessage>()
             .add_message::<CharacterLoginFailedMessage>()
             .add_message::<EnteredWorldMessage>()
-            .add_message::<WorldEnterCascadeMessage>()
             .add_message::<CinematicTriggeredMessage>()
             .add_message::<ServerSaidMessage>()
             .add_message::<LoggedOutMessage>()
@@ -137,7 +132,6 @@ impl Plugin for NetPlugin {
                 (
                     apply_net_updates,
                     tag_self_player,
-                    enter_world_on_self_create,
                     sample_splines,
                     // Swim state from the water at the feet (the wire never carries it for
                     // creatures), before the clamp so a swimmer is exempt the same frame.
@@ -157,14 +151,8 @@ impl Plugin for NetPlugin {
                 // `apply_net_updates` and before `drive_display_facing`, so the `"npc"` token is
                 // current when a window's show handler reads it.
             )
-            // Not part of the movement chain above: the cascade's time query, after the self create
-            // has claimed the mover.
-            .add_systems(
-                Update,
-                send_query_time
-                    .in_set(WorldStage::Net)
-                    .after(enter_world_on_self_create),
-            )
+            // Not part of the movement chain above: one send on the world-enter message.
+            .add_systems(Update, send_query_time.in_set(WorldStage::Net))
             .add_systems(Update, population_pulse.in_set(WorldStage::Net));
     }
 }
@@ -237,18 +225,6 @@ pub(crate) fn current_speed(s: &MoveSpeeds, flags: u32) -> f32 {
 /// `Values` delta. Speeds and pose are movement-block data, not here.
 #[derive(Component, Clone, Default)]
 pub(crate) struct ObjectStore(pub(crate) ObjectFields);
-
-impl ObjectStore {
-    /// The object manager's unit lookup (`0x468460`, `ecx = 8`): a unit or a player, which share
-    /// the unit block; a game object, corpse or item is not one.
-    pub(crate) fn is_unit(&self) -> bool {
-        use benilla_protocol::messages::ObjectType;
-        matches!(
-            self.0.object_type(),
-            Some(ObjectType::Unit | ObjectType::Player)
-        )
-    }
-}
 
 /// One descriptor dword moved on a streamed object, the reference's `CMirrorHandler` edge: the
 /// values notifier (`0x465330`) diffs live against a shadow copy and passes the old value
@@ -382,89 +358,9 @@ pub(crate) struct NetEvents(Receiver<SessionEvent>);
 pub(crate) struct NetCommands(pub(crate) Sender<ClientCommand>);
 
 /// The character-select channel to the IO thread parked at select: create and delete are served
-/// in place, re-emitting the roster (under the native policy), until an [`CharRequest::Enter`]
-/// moves into the world.
+/// in place, re-emitting the roster, until an [`CharRequest::Enter`] moves into the world.
 #[derive(Resource)]
-pub(crate) struct CharPick(pub(crate) ParkSender<CharRequest>);
-
-/// A request to the IO thread at a park. The character screen's and the realm list's requests
-/// travel on one channel, in the order the app made them: the reference's verbs act at the call
-/// (`GetCharacterListUpdate` sends its `CMSG_CHAR_ENUM`, `ChangeRealm` then closes the link), so
-/// the IO thread must meet them in that order, which two channels cannot give.
-pub(crate) enum ParkRequest {
-    Char(CharRequest),
-    Realm(RealmRequest),
-}
-
-impl From<CharRequest> for ParkRequest {
-    fn from(r: CharRequest) -> Self {
-        ParkRequest::Char(r)
-    }
-}
-
-impl From<RealmRequest> for ParkRequest {
-    fn from(r: RealmRequest) -> Self {
-        ParkRequest::Realm(r)
-    }
-}
-
-/// The IO thread is gone.
-#[derive(Debug)]
-pub(crate) struct ParkGone;
-
-/// The app's end of the park channel for one kind of request.
-pub(crate) enum ParkSender<T> {
-    /// The shared, ordered channel the IO thread reads.
-    Park(Sender<ParkRequest>, std::marker::PhantomData<fn(T)>),
-    /// A channel of that kind alone, for a test that reads the requests itself.
-    #[cfg(test)]
-    Direct(Sender<T>),
-}
-
-impl<T> Clone for ParkSender<T> {
-    fn clone(&self) -> Self {
-        match self {
-            ParkSender::Park(tx, kind) => ParkSender::Park(tx.clone(), *kind),
-            #[cfg(test)]
-            ParkSender::Direct(tx) => ParkSender::Direct(tx.clone()),
-        }
-    }
-}
-
-impl<T> ParkSender<T> {
-    /// The app's end of the IO thread's park channel.
-    pub(super) fn park(tx: Sender<ParkRequest>) -> Self {
-        ParkSender::Park(tx, std::marker::PhantomData)
-    }
-}
-
-impl<T> ParkSender<T> {
-    /// Send a request of either kind, in the order it is made against the rest.
-    pub(crate) fn send_request(&self, request: ParkRequest) -> Result<(), ParkGone> {
-        match self {
-            ParkSender::Park(tx, _) => tx.send(request).map_err(|_| ParkGone),
-            #[cfg(test)]
-            ParkSender::Direct(_) => Err(ParkGone),
-        }
-    }
-}
-
-impl<T: Into<ParkRequest>> ParkSender<T> {
-    pub(crate) fn send(&self, request: T) -> Result<(), ParkGone> {
-        match self {
-            ParkSender::Park(tx, _) => tx.send(request.into()).map_err(|_| ParkGone),
-            #[cfg(test)]
-            ParkSender::Direct(tx) => tx.send(request).map_err(|_| ParkGone),
-        }
-    }
-}
-
-#[cfg(test)]
-impl<T> From<Sender<T>> for ParkSender<T> {
-    fn from(tx: Sender<T>) -> Self {
-        ParkSender::Direct(tx)
-    }
-}
+pub(crate) struct CharPick(pub(crate) Sender<CharRequest>);
 
 /// One request to the IO thread parked at character select.
 pub(crate) enum CharRequest {
@@ -476,48 +372,24 @@ pub(crate) enum CharRequest {
     Delete(u64),
     /// Select's Back: drop the session and return to the pre-logon park.
     Abandon,
-    /// Fetch the roster again (`CMSG_CHAR_ENUM`) on the parked session, then stay parked with
-    /// the fresh roster: `GetCharacterListUpdate`, which the stock screen calls whenever it shows.
-    Enumerate,
 }
-
-/// Whether the screen asks for its roster (the stock glue screens' `GetCharacterListUpdate`)
-/// instead of the IO thread fetching it on reaching the character park (the native screens'). Set
-/// by the UI session as it installs the VM that runs: true with the stock glue VM up, false
-/// otherwise, so a run whose stock VM did not build still gets its roster. The IO thread reads it
-/// as each park is entered.
-#[derive(Resource, Clone)]
-pub(crate) struct RosterPolicy(pub(crate) std::sync::Arc<std::sync::atomic::AtomicBool>);
 
 /// The realm channel: the answer to each [`RealmListMessage`]. Two parks listen, the login-side
 /// one and the character one, since the reference's realm list is a dialog over either screen
 /// (`RealmList.xml` is `frameStrata="DIALOG"`).
 #[derive(Resource)]
-pub(crate) struct RealmChoice(pub(crate) ParkSender<RealmRequest>);
+pub(crate) struct RealmChoice(pub(crate) Sender<RealmRequest>);
 
-/// One request to the IO thread about the realm list, served at the logon park and at character
-/// select; at the login park a query fails and the rest are dropped.
+/// One request to the IO thread parked at the realm list.
 #[derive(Debug)]
 pub(crate) enum RealmRequest {
-    /// Dial this realm (`ConnectToRealm`, `0x46b210`), the record as the list held it, as the
-    /// reference dials its copy (`0xc27fb8`) whatever a later list says. `generation` is the
-    /// abandon generation the app held when it asked: a later Cancel ends the dial however early
-    /// it lands.
-    Enter {
-        realm: benilla_protocol::RealmInfo,
-        generation: u64,
-    },
-    /// Query the realm list (`RequestRealmList`, every 5 s from `RealmList_OnUpdate`); the answer
-    /// is a [`RealmListMessage`], failed when the link gave none.
+    /// Enter this realm, by name: the list refreshes while open, so an index could shift.
+    Enter(String),
+    /// Re-request the realm list (`RequestRealmList`, every 5 s from `RealmList_OnUpdate`).
     Refresh,
-    /// `CLoginMgr::Cancel` (`0x5b3320`, from `RealmListDialogCancelled` on the login screen, the
-    /// logon's Cancel and `DisconnectFromServer`): the realmd link closes and the thread parks for
-    /// credentials. At character select, where `RealmListDialogCancelled` is a no-op, nothing.
-    Close,
-    /// `ConnectToRealm` with the world up (`0x46b22b` → `0x5ab1a0`): the session at character
-    /// select drops and the thread returns to the logon park, the realmd link as it was (closed
-    /// since a world entry). Elsewhere, nothing.
-    Leave,
+    /// Cancel (`RealmList_OnCancel` only hides the frame): the screen underneath stays, login or
+    /// character select.
+    Abandon,
 }
 
 /// The credentials channel to the IO thread's pre-logon park, sent by [`crate::login`].
@@ -525,58 +397,42 @@ pub(crate) enum RealmRequest {
 pub(crate) struct LoginSubmit(pub(crate) Sender<io::LoginRequest>);
 
 /// The login abandon generation: Cancel bumps it, and the IO thread drops an
-/// [`io::LoginRequest`] or a [`RealmRequest::Enter`] asked under an older value.
+/// [`io::LoginRequest`] submitted under an older value.
 #[derive(Resource)]
 pub(crate) struct LoginAbandon(pub(crate) std::sync::Arc<std::sync::atomic::AtomicU64>);
-
-impl LoginAbandon {
-    /// The generation an ask is stamped with now.
-    pub(crate) fn now(abandon: Option<&LoginAbandon>) -> u64 {
-        abandon.map_or(0, |a| a.0.load(std::sync::atomic::Ordering::SeqCst))
-    }
-}
 
 /// Guid to entity for every kind, items included, like the reference's one `ClntObjMgr` index.
 /// Written only by `net::objects`.
 #[derive(Resource, Default)]
 pub(crate) struct GuidIndex(pub(crate) HashMap<u64, Entity>);
 
-/// The streamed objects, whatever the kind, with their descriptor stores, our own player, and an
-/// item's countdown cells. Read-only. The by-guid lookups are `ClntObjMgrObjectPtr` (`0x468460`).
+/// The object manager's guid lookup (`ClntObjMgrObjectPtr 0x468460`): a guid to its descriptor
+/// store, whatever the kind, and an item's countdown cells. Read-only.
 #[derive(SystemParam)]
-pub struct Objects<'w, 's> {
+pub(crate) struct Objects<'w, 's> {
     index: Res<'w, GuidIndex>,
     stores: Query<'w, 's, &'static ObjectStore>,
     countdowns: Query<'w, 's, &'static crate::items::Countdowns>,
-    me: Query<'w, 's, Entity, With<SelfPlayer>>,
 }
 
 impl Objects<'_, '_> {
-    /// The entity behind a guid, if streamed (`ClntObjMgrObjectPtr`, `0x468460`).
-    pub fn entity(&self, guid: u64) -> Option<Entity> {
+    /// The entity behind a guid, if streamed.
+    pub(crate) fn entity(&self, guid: u64) -> Option<Entity> {
         self.index.0.get(&guid).copied()
     }
 
-    /// A streamed object's merged descriptor fields, found as `0x468460` does, by guid.
-    pub fn object(&self, guid: u64) -> Option<&ObjectFields> {
+    /// A streamed object's merged descriptor fields.
+    pub(crate) fn object(&self, guid: u64) -> Option<&ObjectFields> {
+        self.store(guid).map(|s| &s.0)
+    }
+
+    /// The same lookup as [`Self::object`], as the whole [`ObjectStore`] component: the reaction
+    /// and discount helpers take a store, not its fields, because a reaction reads both sides.
+    pub(crate) fn store(&self, guid: u64) -> Option<&ObjectStore> {
         self.index
             .0
             .get(&guid)
             .and_then(|&e| self.stores.get(e).ok())
-            .map(|s| &s.0)
-    }
-
-    /// Every streamed object, items included.
-    pub fn iter(&self) -> impl Iterator<Item = (u64, Entity, &ObjectFields)> + '_ {
-        self.index
-            .0
-            .iter()
-            .filter_map(|(&guid, &e)| Some((guid, e, &self.stores.get(e).ok()?.0)))
-    }
-
-    /// Our own player, once in the world.
-    pub fn player(&self) -> Option<Entity> {
-        self.me.single().ok()
     }
 
     /// An item object's countdown cells.
@@ -676,22 +532,19 @@ impl ServerWallClock {
 /// `[0xbb749c]`, armed `now + 0xe10` at `0x4def11`).
 const RESYNC_AFTER: Duration = Duration::from_secs(3600);
 
-/// Ask for the server's wall clock at each world-enter cascade (the quest-log init `0x4de430`,
-/// called at `0x4909a1`, sends it at `0x4de45b`) and hourly after, which tracks a server
-/// re-clocked under us.
-pub(crate) fn send_query_time(
-    mut cascades: MessageReader<WorldEnterCascadeMessage>,
+/// Ask for the server's wall clock on entering the world (login, worldport, instance transfer)
+/// and hourly after, which tracks a server re-clocked under us.
+fn send_query_time(
+    mut entered: MessageReader<EnteredWorldMessage>,
     commands: Res<NetCommands>,
     clock: Res<ServerWallClock>,
     status: Res<NetStatus>,
     mut asked_at: Local<Option<Instant>>,
-    mut seated: Local<bool>,
 ) {
-    let entering = cascades.read().next().is_some();
-    // `connected` rises at `CMSG_PLAYER_LOGIN`, before the server seats us, so the resync waits
-    // for the first cascade; a logout or a disconnect clears `connected` and so the wait re-arms.
-    *seated = status.connected && (*seated || entering);
-    let due = *seated && clock.stale() && asked_at.is_none_or(|t| t.elapsed() >= RESYNC_AFTER);
+    let entering = entered.read().next().is_some();
+    // Only while connected; the world-enter send covers a reconnect.
+    let due =
+        status.connected && clock.stale() && asked_at.is_none_or(|t| t.elapsed() >= RESYNC_AFTER);
     if entering || due {
         *asked_at = Some(Instant::now());
         let _ = commands.0.send(ClientCommand::QueryTime);
@@ -751,6 +604,27 @@ impl GameTime {
     pub(crate) fn minute_of_day_f32(&self) -> f32 {
         let elapsed = self.received.elapsed().as_secs_f32() * self.timescale;
         (self.base_minute as f32 + elapsed).rem_euclid(1440.0)
+    }
+
+    /// The server's wall clock broken down, for ClassicAPI's `C_DateAndTime`
+    /// (`benilla_ui::script::ServerClock`). Decomposes the packed serial this type stores —
+    /// `year*372 + month*31 + day`, with year counted from 2000 and month/day 0-based, which is
+    /// how `SMSG_LOGIN_SETTIMESPEED` packs it — and advances the day with the clock, so a session
+    /// running past midnight rolls the date rather than repeating it.
+    ///
+    /// Only meaningful where the server's timescale is real time (vmangos' ~0.01667 game-minutes
+    /// per real second is exactly 1:1); a sped-up server would run this calendar fast, which is
+    /// the server's own choice to make and not something to correct for here.
+    pub(crate) fn server_clock(&self) -> (i64, u32, u32, u32, u32) {
+        let serial = self.day_continuous().floor().max(0.0) as u32;
+        let minute = self.minute_of_day();
+        (
+            2000 + i64::from(serial / 372),
+            (serial % 372) / 31 + 1, // 0-based in the pack, 1-based in a civil date
+            serial % 31 + 1,
+            minute / 60,
+            minute % 60,
+        )
     }
 
     /// Days and day fraction since the serial epoch, unwrapped, for the moon phase
@@ -830,60 +704,21 @@ pub(crate) fn addon_wire_chat_type(distribution: benilla_ui::script::AddonDistri
 /// `HandleChatMessageOpcode`). `Whisper` and `Channel` name their target in `target`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum ChatKind {
-    /// `/say`; GM dot-commands go out this way, parsed after the language gate.
     Say,
-    /// `/yell` (`CHAT_MSG_YELL`, `SharedDefines.h:1199`).
     Yell,
-    /// A custom `/emote`, shown verbatim as `"PlayerName <text>"`.
     Emote,
-    /// `/whisper`: the target's name precedes the text (`Chat.cpp:3-12`).
     Whisper,
-    /// `/p`, dropped silently when ungrouped (`ChatHandler.cpp:472-493`).
     Party,
-    /// `/ra`; needs a raid (`ChatHandler.cpp:514-536`).
     Raid,
-    /// `/rl`, leader only (`ChatHandler.cpp:538-559`).
     RaidLeader,
-    /// `/rw`, leader or assistant only (`ChatHandler.cpp:561-576`).
     RaidWarning,
-    /// `/g`; needs a guild (`ChatHandler.cpp:494-503`).
     Guild,
-    /// `/o`; needs a guild (`ChatHandler.cpp:504-513`).
     Officer,
-    /// Needs a battleground group (`ChatHandler.cpp:579-593`).
     Battleground,
-    /// Battleground leader only (`ChatHandler.cpp:595-609`).
     BattlegroundLeader,
-    /// Toggles AFK, the text the auto-reply if any; it clears DND (`ChatHandler.cpp:611-630`).
     Afk,
-    /// Toggles DND, which clears AFK (`ChatHandler.cpp:632-648`).
     Dnd,
-    /// A channel line by name, dropped unless we are on it (`ChatHandler.cpp:255-327`).
     Channel,
-}
-
-impl ChatKind {
-    /// The `CMSG_MESSAGECHAT` `type` field.
-    pub(crate) fn chat_type(self) -> u32 {
-        use benilla_protocol::messages as m;
-        match self {
-            Self::Say => m::CHAT_TYPE_SAY,
-            Self::Yell => m::CHAT_TYPE_YELL,
-            Self::Emote => m::CHAT_TYPE_EMOTE,
-            Self::Whisper => m::CHAT_TYPE_WHISPER,
-            Self::Party => m::CHAT_TYPE_PARTY,
-            Self::Raid => m::CHAT_TYPE_RAID,
-            Self::RaidLeader => m::CHAT_TYPE_RAID_LEADER,
-            Self::RaidWarning => m::CHAT_TYPE_RAID_WARNING,
-            Self::Guild => m::CHAT_TYPE_GUILD,
-            Self::Officer => m::CHAT_TYPE_OFFICER,
-            Self::Battleground => m::CHAT_TYPE_BATTLEGROUND,
-            Self::BattlegroundLeader => m::CHAT_TYPE_BATTLEGROUND_LEADER,
-            Self::Afk => m::CHAT_TYPE_AFK,
-            Self::Dnd => m::CHAT_TYPE_DND,
-            Self::Channel => m::CHAT_TYPE_CHANNEL,
-        }
-    }
 }
 
 /// `WOW_CAST_TRACE=1`: log our own cast packets and every outbound movement packet. vmangos
@@ -938,8 +773,8 @@ pub(crate) enum ClientCommand {
         guid: u64,
         lag_ms: u32,
     },
-    /// `CMSG_SET_ACTIVE_MOVER`: at our own player's create and on possession; the server drops
-    /// `MSG_MOVE_*` for an unconfirmed mover.
+    /// `CMSG_SET_ACTIVE_MOVER`: at login and on possession; the server drops `MSG_MOVE_*` for an
+    /// unconfirmed mover.
     SetActiveMover {
         guid: u64,
     },
@@ -971,8 +806,6 @@ pub(crate) enum ClientCommand {
         kind: ChatKind,
         target: Option<String>,
         text: String,
-        /// The `Languages.dbc` id `SendChatMessage` named; `None` speaks the character's own.
-        language: Option<u32>,
     },
     /// `SendAddonMessage`: a `CMSG_MESSAGECHAT` in `LANG_ADDON` (1.12 has no addon opcode and no
     /// whispered addon message). `text` is `prefix` TAB `message`.
@@ -1112,9 +945,8 @@ pub(crate) enum ClientCommand {
         toggles: u8,
     },
     /// `CMSG_PET_ACTION`: `packed` is the slot's word as the server sent it, dispatched on its type
-    /// byte; `target_guid` is our selection (`0x4bd212`), or the player under the pet book's
-    /// `onSelf` (`0x4b4345`). The server does not reply, so the caller applies the change locally
-    /// first.
+    /// byte; `target_guid` is our selection (`0x4bd212`). The server does not reply, so the
+    /// caller applies the change locally first.
     PetAction {
         pet_guid: u64,
         packed: u32,
@@ -1555,8 +1387,6 @@ pub(crate) enum ClientCommand {
         body: String,
         /// The `Stationery.dbc` id, the sixth field.
         stationery: u32,
-        /// The `Package.dbc` id, the seventh field, 0 without an item.
-        package: u32,
         item_guid: u64,
         money: u32,
         cod: u32,
@@ -1777,8 +1607,6 @@ pub(crate) enum ClientCommand {
     },
     /// `/played` (`CMSG_PLAYED_TIME`).
     PlayedTime,
-    /// `OpeningCinematic()`: `CMSG_OPENING_CINEMATIC`, empty.
-    OpeningCinematic,
     /// `CMSG_COMPLETE_CINEMATIC`, at the end or skip, or at once for an unresolvable trigger.
     /// Unacked, vmangos keeps visibility on the cinematic camera and nearby NPCs despawn.
     CompleteCinematic,
@@ -2092,12 +1920,10 @@ pub(crate) enum ClientCommand {
     },
 }
 
-/// The realm list (`CMD_REALM_LIST`); the IO thread waits for a [`RealmRequest`]. `failed` is a
-/// query that got no answer (`REALM_LIST_FAILED`), `realms` then the list last held.
+/// The realm list (`CMD_REALM_LIST`); the IO thread waits for [`crate::realm_select`] to pick.
 #[derive(Message)]
 pub(crate) struct RealmListMessage {
     pub(crate) realms: Vec<benilla_protocol::RealmInfo>,
-    pub(crate) failed: bool,
 }
 
 /// The character roster (`SMSG_CHAR_ENUM`); the IO thread waits for [`crate::char_select`] to
@@ -2106,30 +1932,6 @@ pub(crate) struct RealmListMessage {
 pub(crate) struct CharListMessage {
     pub(crate) characters: Vec<benilla_protocol::Character>,
     pub(crate) realm: Option<benilla_protocol::RealmInfo>,
-    /// What the roster was fetched for.
-    pub(crate) cause: benilla_protocol::RosterCause,
-    /// The world session that sent it ([`WorldAuthMessage::epoch`]).
-    pub(crate) epoch: u64,
-    /// The abandon generation of the attempt that dialed that session.
-    pub(crate) generation: u64,
-}
-
-/// The world server accepted the authentication: the world connect to `realm` is done and the IO
-/// thread is at the character park (`SMSG_AUTH_RESPONSE` success, `0x5ab2b8`).
-#[derive(Message)]
-pub(crate) struct WorldAuthMessage {
-    pub(crate) realm: benilla_protocol::RealmInfo,
-    /// This world session's number, counted per process: what its roster replies carry.
-    pub(crate) epoch: u64,
-    /// The abandon generation of the attempt that dialed it: behind [`LoginAbandon`], the attempt
-    /// was cancelled or disconnected since, and the session is not the screen's.
-    pub(crate) generation: u64,
-}
-
-/// A roster ask on the world session `epoch` failed on the stream.
-#[derive(Message)]
-pub(crate) struct RosterFailedMessage {
-    pub(crate) epoch: u64,
 }
 
 /// A character create or delete result; a refreshed [`CharListMessage`] precedes a success.
@@ -2156,15 +1958,9 @@ pub(crate) struct EnteredWorldMessage {
     pub(crate) tutorial_flags: Option<Vec<u8>>,
 }
 
-/// The reference's world-enter cascade (`0x4908c0`) ran: our own player's create, at login and
-/// every cross-map worldport ([`enter_world_on_self_create`]), or a `/reload`. Its sends wait for
-/// this, not [`EnteredWorldMessage`], which fires before the server has seated the player.
-#[derive(Message)]
-pub(crate) struct WorldEnterCascadeMessage;
-
 /// `SMSG_ADDON_INFO`: the addons the server hid from the Lua index space, or `None` if it did
 /// not answer. A resource, since it must exist before the world-entry UI load runs any addon;
-/// rewritten on every login from the reply its link got.
+/// rewritten on every login.
 #[derive(Resource, Default)]
 pub(crate) struct AddonInfoReply(pub(crate) Option<Vec<String>>);
 
@@ -2198,9 +1994,7 @@ pub(crate) struct LoginQueuedMessage {
     pub(crate) realm: Option<String>,
 }
 
-/// The world session ended. After a logout or a refused character login ([`SessionEnd::LoggedOut`](
-/// benilla_protocol::SessionEnd::LoggedOut)) the IO thread is back at character select on the
-/// same link; after a loss, at its pre-logon park.
+/// The session ended; the IO thread is back at its pre-logon park.
 #[derive(Message, Clone)]
 pub(crate) struct DisconnectedMessage {
     pub(crate) reason: String,
@@ -2212,8 +2006,8 @@ pub(crate) struct DisconnectedMessage {
 }
 
 impl DisconnectedMessage {
-    /// `session_over` is false after a logout (the link is kept and character select is what the
-    /// player asked for) and in a run declared unattended ([`crate::run_mode::unattended`]), which reconnects. Not the
+    /// `session_over` is false after a logout (the relist is the select the player asked for) and
+    /// in a run declared unattended ([`crate::run_mode::unattended`]), which reconnects. Not the
     /// login env vars: a person's launch line sets them too, and a reconnect would take the
     /// account back from whoever displaced us.
     pub(crate) fn new(reason: String, end: benilla_protocol::SessionEnd) -> Self {
@@ -2352,8 +2146,6 @@ pub(crate) enum ServerSoundKind {
 /// and sex).
 #[derive(Message, Clone, Copy)]
 pub(crate) struct EmoteMessage {
-    /// The performer's wire guid, known even while its entity has not streamed.
-    pub(crate) guid: u64,
     pub(crate) source: Option<Entity>,
     pub(crate) kind: EmoteKind,
 }
@@ -2628,38 +2420,5 @@ mod tests {
                 "{refused:#04x} is a lane the client never sends addon data on"
             );
         }
-    }
-
-    #[test]
-    fn objects_lists_every_streamed_object_and_names_our_own() {
-        use bevy::ecs::system::RunSystemOnce;
-        const ME: u64 = 0x5E1F;
-        const BOAR: u64 = 0xF130_0000_0000_0042;
-        let mut world = World::new();
-        world.init_resource::<GuidIndex>();
-        let fields = |health| {
-            ObjectStore(ObjectFields::from_pairs(&[(
-                benilla_protocol::field::FIELD_UNIT_HEALTH,
-                health,
-            )]))
-        };
-        let me = world.spawn((SelfPlayer, Guid(ME), fields(256))).id();
-        let boar = world.spawn((Guid(BOAR), fields(40))).id();
-        world
-            .resource_mut::<GuidIndex>()
-            .0
-            .extend([(ME, me), (BOAR, boar)]);
-        let (listed, player) = world
-            .run_system_once(|objects: Objects| {
-                let mut listed: Vec<_> = objects
-                    .iter()
-                    .map(|(guid, e, f)| (guid, e, f.unit_health()))
-                    .collect();
-                listed.sort_by_key(|&(guid, ..)| guid);
-                (listed, objects.player())
-            })
-            .unwrap();
-        assert_eq!(listed, [(ME, me, Some(256)), (BOAR, boar, Some(40))]);
-        assert_eq!(player, Some(me));
     }
 }

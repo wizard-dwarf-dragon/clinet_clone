@@ -1,19 +1,25 @@
 //! The host runtime loop: event fan-out ([`UiScript::fire_event`]), the per-frame advance
-//! ([`UiScript::tick`]), which advances the `GetTime()` clock ([`UiScript::now`]).
+//! ([`UiScript::tick`]) and the `GetTime()` clock ([`UiScript::now`]).
+//!
+//! What a tick costs, phase by phase: `WOW_UI_TICK=<secs>` ([`super::tick_prof`]). It is the
+//! instrument for the gap between `[ui-cost] tick=` — the whole of [`UiScript::tick`] — and
+//! `[ui-handlers]`' handler-body total, which is every handler the tick fired and nothing else.
+//! When those two disagree the difference is engine work in one of the eleven phases marked below,
+//! and only the split says which.
 
 use mlua::Lua;
 
 use crate::widget::FrameHandle;
 
-use super::{event, Model, ScriptValue, UiScript};
+use super::tick_prof::{Phase, Split, Tally};
+use super::{editbox, event, tooltip, Model, ScriptValue, UiScript};
 
 impl UiScript {
     /// Queue an event for the start of the next tick, behind everything queued earlier and before
-    /// that tick's `OnUpdate` pass: the host's lane ([`Model::pending_events`]), for a producer
-    /// outside any Lua verb. A drain runs a step behind its input, so firing at once would
-    /// overtake events the host already queued. A Lua verb's own events never wait here: they
-    /// fire inside it ([`verb`]), so the soulbind confirm for an item placed into a worn slot
-    /// follows that placement's `CURSOR_UPDATE`, whose handler hides it (`UIParent.lua:357-361`).
+    /// that tick's `OnUpdate` pass. A drain runs a step behind its input, so firing at once would
+    /// overtake events that input already queued: the soulbind confirm for an item placed into a
+    /// worn slot must follow that placement's `CURSOR_UPDATE`, whose handler hides it
+    /// (`UIParent.lua:357-361`).
     pub fn queue_event(&mut self, event: &str, args: Vec<ScriptValue>) {
         self.model_mut()
             .pending_events
@@ -34,46 +40,9 @@ impl UiScript {
     }
 }
 
-impl Model {
-    /// Raise `event` from engine code. Inside a [`verb`] segment it fires before the verb
-    /// returns, once the segment's borrow drops; anywhere else it joins the host queue
-    /// ([`Model::pending_events`]) for the next tick. So a helper shared by a Lua verb and a host
-    /// path, such as the cursor's clear, fires in place for the one and queues for the other.
-    pub(crate) fn raise(&mut self, event: &str, args: Vec<ScriptValue>) {
-        let raised = (event.to_string(), args);
-        match &mut self.verb_events {
-            Some(segment) => segment.push(raised),
-            None => self.pending_events.push(raised),
-        }
-    }
-}
-
-/// Run one segment of a Lua verb with the model borrowed, then fire every event it raised, in
-/// order, after the borrow drops and before the binding returns, as `SignalEvent` (`0x703e50`)
-/// and `SignalEvent2` (`0x703f50`) walk the listeners in place. A verb whose reference signals
-/// and then changes state a getter reads runs one segment per such step, so each handler sees
-/// the state the reference's sees. A handler that calls another verb runs that verb's segments
-/// inside this fan-out, the reference's synchronous nesting.
-pub(crate) fn verb<R>(lua: &Lua, body: impl FnOnce(&mut Model) -> R) -> R {
-    let (out, raised) = {
-        let mut model = lua.app_data_mut::<Model>().expect("model app_data set");
-        let outer = model.verb_events.replace(Vec::new());
-        debug_assert!(outer.is_none(), "a verb segment opened inside another");
-        let out = body(&mut model);
-        (out, model.verb_events.take().unwrap_or_default())
-    };
-    for (event, args) in raised {
-        fire_event_into(lua, &event, args);
-    }
-    out
-}
-
 /// [`UiScript::fire_event`] for a caller holding `&Lua`, such as a Lua binding.
 pub(crate) fn fire_event_into(lua: &Lua, event: &str, args: Vec<ScriptValue>) {
     let model_mut = || lua.app_data_mut::<Model>().expect("model app_data set");
-    if !model_mut().vm.fires(event) {
-        return;
-    }
     {
         let mut at = {
             let model = model_mut();
@@ -99,7 +68,7 @@ pub(crate) fn fire_event_into(lua: &Lua, event: &str, args: Vec<ScriptValue>) {
             let id = model.frame_id(h);
             drop(model);
             if let Err(e) = event::fire_event_handler(lua, id, event, &args) {
-                model_mut().record_lua_error(&e);
+                model_mut().record_script_error(e.to_string());
             }
             at = next;
         }
@@ -108,24 +77,158 @@ pub(crate) fn fire_event_into(lua: &Lua, event: &str, args: Vec<ScriptValue>) {
 }
 
 impl super::UiScript {
-    /// Advance a frame: the `GetTime()` clock and queued events, then the pump `0x765650` and the
-    /// draw pass `0x7657d0`, in that order (`0x764340`, `0x764347`). The pump drains the layout
-    /// queue (`0x768ed0`, at `0x7656ba`), whose rect applications fire `OnSizeChanged`; runs the
-    /// update walk, each linked frame's update in strata, level and link order: its
-    /// `OnUpdate(self, elapsed)` (`0x704f10`) and its kind's own update after it (an EditBox's
-    /// flush, a tooltip's fade, a model pane's clock, a message frame's line fades, a scroll frame's
-    /// range); drains the layout again (`0x765799`); then re-picks the hover against those rects
-    /// (`0x7657be`). The draw pass fires `OnUpdateModel`.
+    /// The current `GetTime()` value in seconds; the app stamps absolute expiries with it, such as
+    /// an aura's `expirationTime`.
+    pub fn now(&self) -> f64 {
+        self.lua.globals().get("__benilla_now").unwrap_or(0.0)
+    }
+
+    /// Start this VM's `GetTime()` clock at `secs`, so a rebuilt VM (a relog, a `ReloadUI`) keeps
+    /// the process's clock. The reference's `GetTime` (`0x515ea0`, through `0x42c010` and
+    /// `0x42b790`) is `GetTickCount` scaled by 0.001, an OS clock that never restarts, which stock
+    /// `Cooldown.lua` relies on (`start > 0`). Set once, at construction; after that only
+    /// [`Self::tick`] moves it.
+    pub fn set_now(&mut self, secs: f64) {
+        if let Err(e) = self.lua.globals().set("__benilla_now", secs) {
+            self.push_error(e);
+        }
+    }
+
+    /// Advance a frame: the `GetTime()` clock, the edit boxes and queued events, then
+    /// `OnUpdate(self, elapsed)` on every visible frame that has one (`0x704f10`), then the
+    /// engine's own fades, model panes and hover.
     pub fn tick(&mut self, elapsed: f32) {
-        self.model_mut().now += f64::from(elapsed);
+        // `WOW_UI_TICK=<secs>`: the phase split ([`super::tick_prof`]). Inert when off, and every
+        // phase below marks, so the row sums to the `[ui-cost] tick=` figure.
+        let mut split = Split::open(&self.lua);
+        let clock = {
+            let g = self.lua.globals();
+            let now: f64 = g.get("__benilla_now").unwrap_or(0.0);
+            g.set("__benilla_now", now + f64::from(elapsed))
+        };
+        if let Err(e) = clock {
+            self.push_error(e);
+        }
+        split.mark(Phase::Clock);
+        // The focused edit box's caret blink (`0x77a790`, on the client's frame tick).
+        editbox::tick_blink(&self.lua, elapsed);
+        // Then the flush (`0x77d3e0`): a multi-line box's relayout sizes it to its text
+        // (`0x77d4d0`), then the `OnTextChanged`s an edit only marked fire. benilla hoists it ahead
+        // of the OnUpdate sweep; the reference runs it per box inside the pump's walk, from the
+        // box's update (`0x77a790`, vtable `+0x38`), after that box's own Lua `OnUpdate`
+        // (`0x77a79a`, then `0x77a7a1`).
+        editbox::relayout_multi_line(&self.lua);
+        editbox::drain_text_changed(&self.lua);
+        // Then the caret flush (`0x77d3e0` → `0x77da80`): `OnCursorChanged` when the caret moved,
+        // which `ScrollingEdit_OnUpdate` scrolls by.
+        editbox::drain_cursor_changed(&self.lua);
+        split.mark(Phase::EditBox);
         // Events queued since the last tick fire before this tick's OnUpdate.
         let pending = std::mem::take(&mut self.model_mut().pending_events);
+        split.count(Tally::Events, pending.len());
         for (event, args) in pending {
+            if split.recording() {
+                // The listener steps this dispatch will take, counted before it runs because a
+                // handler may register or unregister: `fire_event_into`'s walk re-finds its
+                // position by a linear scan each step, and a frame registered with no `OnEvent`
+                // script is dispatched to and returns before the handler profiler's window opens,
+                // so neither `[ui-handlers]` nor a handler row can account for this fan-out.
+                let model = self.model_ref();
+                let steps = model.event_to_frames.get(&event).map_or(0, Vec::len)
+                    + model.all_event_frames.len();
+                drop(model);
+                split.count(Tally::EventSteps, steps);
+            }
             self.fire_event(&event, args);
         }
-        self.resolve();
-        self.update_walk(elapsed);
-        self.resolve();
+        split.mark(Phase::Events);
+        let ids: Vec<u32> = {
+            let mut model = self.model_mut();
+            // `SetScript` keeps the OnUpdate list; a destroyed frame's handle compacts out here.
+            let frames: Vec<FrameHandle> = model
+                .on_update_frames
+                .iter()
+                .copied()
+                .filter(|&h| model.arena.frame(h).is_some_and(|f| f.effective_visible))
+                .collect();
+            if model
+                .on_update_frames
+                .iter()
+                .any(|&h| model.arena.frame(h).is_none())
+            {
+                let arena = &model.arena;
+                let live: Vec<FrameHandle> = model
+                    .on_update_frames
+                    .iter()
+                    .copied()
+                    .filter(|&h| arena.frame(h).is_some())
+                    .collect();
+                model.on_update_frames = live;
+            }
+            let mut ids: Vec<u32> = frames.into_iter().map(|h| model.frame_id(h)).collect();
+            // Creation order, by frame id: getters settle on demand, so a handler sees what an
+            // earlier one did this sweep, and the order must be stable. The reference walks each
+            // strata level's list of shown frames (`0x765650`).
+            ids.sort_unstable();
+            ids
+        };
+        split.count(Tally::Dispatch, ids.len());
+        if split.recording() {
+            let model = self.model_ref();
+            let (frames, regions) = model.arena.live_counts();
+            let roster = model.on_update_frames.len();
+            drop(model);
+            split.count(Tally::Roster, roster);
+            split.count(Tally::Frames, frames);
+            split.count(Tally::Regions, regions);
+        }
+        split.mark(Phase::Roster);
+        for id in ids {
+            if let Err(e) = event::fire_update_handler(&self.lua, id, elapsed) {
+                self.push_error(e);
+            }
+        }
+        split.mark(Phase::Dispatch);
+        self.tick_model_panes(elapsed);
+        split.mark(Phase::Panes);
+        // The engine's line fades, apart from any OnUpdate script: ScrollingMessageFrame's
+        // (`0x788460`) and MessageFrame's (`0x786200`), which also keeps only the lines that fit
+        // its height, so its rows are read from the resolved rect before the mutable walk.
+        let mut model = self.model_mut();
+        let ticked: Vec<FrameHandle> = model.arena.ticked_kinds().to_vec();
+        split.count(Tally::Ticked, ticked.len());
+        let message_frames: Vec<(FrameHandle, usize)> = ticked
+            .iter()
+            .copied()
+            .filter(|&h| {
+                model
+                    .arena
+                    .frame(h)
+                    .is_some_and(|f| matches!(f.kind_state, crate::widget::KindState::Message(_)))
+            })
+            .map(|h| (h, Self::message_viewport_rows(&model, h)))
+            .collect();
+        for (h, viewport_rows) in message_frames {
+            if let Some(crate::widget::KindState::Message(mf)) =
+                model.arena.frame_mut(h).map(|f| &mut f.kind_state)
+            {
+                mf.tick(elapsed);
+                mf.trim_to_viewport(viewport_rows);
+            }
+        }
+        for &h in &ticked {
+            let Some(frame) = model.arena.frame_mut(h) else {
+                continue;
+            };
+            if let crate::widget::KindState::ScrollingMessage(smf) = &mut frame.kind_state {
+                smf.tick(elapsed);
+            }
+        }
+        drop(model);
+        split.mark(Phase::Messages);
+        // Tooltip fades: `FadeOut`'s ramp and the hide at its end.
+        tooltip::tick_fades(&self.lua);
+        split.mark(Phase::Tooltips);
         // A frame hid or showed under a still cursor: re-run the hover walk at the saved position,
         // as the reference's pump tail does (`0x765650` → `0x7660d0`). The hidden frame's OnLeave
         // already fired, so only the new winner's `OnEnter` fires.
@@ -136,221 +239,228 @@ impl super::UiScript {
             due.then_some(model.cursor_pos)
         };
         if let Some((x, y)) = repick {
+            split.count(Tally::Repick, 1);
             self.mouse_move(x, y);
         }
-        self.paint_model_panes();
+        split.mark(Phase::Hover);
+        // ClassicAPI's `C_Timer` (`compat/classic_api.rs`): after everything else, so a callback
+        // armed this same tick (by an OnUpdate or an event handler above) is never due before its
+        // first real tick elapses.
+        if split.recording() {
+            split.count(Tally::Timers, self.model_ref().timers.len());
+        }
+        self.drain_timers();
+        split.mark(Phase::Timers);
         // `WOW_UI_HANDLERS=<secs>`: last, so its report covers everything this tick fired.
         self.report_handler_profile(elapsed);
+        // `WOW_UI_RAISES=<secs>`: beside it, and for the same window.
+        self.report_raise_profile(elapsed);
+        // `WOW_UI_TICK=<secs>`: this tick's phases fold in before the report, so the row the
+        // report prints includes the tick that triggered it.
+        split.mark(Phase::Reports);
+        split.close(&self.lua);
+        self.report_tick_profile(elapsed);
+    }
+
+    /// Fire every `C_Timer` entry whose deadline has passed, against [`Self::now`].
+    /// `iterations_left` counts fires still owed *including the one about to run*: consumed first,
+    /// so a ticker armed for 3 fires three times then stops, never a fourth "0 left" fire. A
+    /// callback that reads its own remaining count sees the value after this fire, not before, and
+    /// an errored callback still stays armed (or still drops, if this was its last), same as a
+    /// cooldown's own bookkeeping would.
+    ///
+    /// A `:Cancel()` taken *from inside* a callback — the self-stopping ticker, the whole point of
+    /// the handle — cannot reach its row's `cancelled` flag, because the `mem::take` below has the
+    /// list: it lands on [`Model::timers_cancelled`](super::Model::timers_cancelled) instead, and
+    /// this pass honours it both for rows it has not reached yet and for rows it already kept.
+    fn drain_timers(&mut self) {
+        let now = self.now();
+        let all = std::mem::take(&mut self.model_mut().timers);
+        // `WOW_UI_TICK`: which sites the armed rows belong to, before any of them fires. A site's
+        // row count is what tells a leak of cheap timers from one expensive callback.
+        super::tick_prof::note_timer_rows(&self.lua, all.iter().map(|t| t.site.clone()));
+        let mut keep = Vec::with_capacity(all.len());
+        for mut t in all {
+            if t.cancelled || self.timer_cancelled_mid_drain(t.id) {
+                let _ = self.lua.remove_registry_value(t.callback);
+                continue;
+            }
+            if t.fire_at > now {
+                keep.push(t);
+                continue;
+            }
+            if let Some(n) = t.iterations_left {
+                t.iterations_left = Some(n - 1);
+            }
+            // `After`/`NewTimer` (no interval) always stop after their one fire; a `NewTicker`
+            // stops once this fire consumed its last owed iteration.
+            let is_last = t.interval.is_none() || t.iterations_left == Some(0);
+            if !is_last {
+                if let Some(interval) = t.interval {
+                    t.fire_at = now + interval;
+                }
+            }
+            // Through Lua's own `xpcall` ([`super::event::protected_call`]), never mlua's: mlua's
+            // message handler searches the whole global table for a name for each stack level, so
+            // a `C_Timer` callback that raises cost 6.1 ms a fire on the shipped addon set against
+            // 7.5 us here (`benilla-app`'s `addon_harness::tick_bench`).
+            // `WOW_UI_TICK` splits this phase per callback site ([`super::tick_prof`]): the fire is
+            // the only observable here, since the call below is not a frame script and the handler
+            // profiler therefore never opens a window on it. The clock read is skipped entirely
+            // while the split is off.
+            let at = super::tick_prof::armed().then(std::time::Instant::now);
+            let result: mlua::Result<()> = self
+                .lua
+                .registry_value::<mlua::Function>(&t.callback)
+                .and_then(|f| super::event::protected_call(&self.lua, &f, &[]));
+            if let Some(at) = at {
+                let ns = at.elapsed().as_nanos() as u64;
+                super::tick_prof::charge_timer(&self.lua, t.site.as_ref(), ns);
+            }
+            if let Err(e) = result {
+                self.push_error(e);
+            }
+            if is_last {
+                let _ = self.lua.remove_registry_value(t.callback);
+            } else {
+                keep.push(t);
+            }
+        }
+        // Then the cancels this pass could not route to a flag, applied to what it kept. A ticker
+        // that stopped itself is already in `keep` by the time its own `:Cancel()` has been seen,
+        // and so is a row some *later* callback in this same drain cancelled, so the ledger has to
+        // be read after the loop as well as inside it. Rows armed *during* the drain are back in
+        // `model.timers`, where `:Cancel()` reaches their flag directly — nothing to do for those.
+        let cancelled = std::mem::take(&mut self.model_mut().timers_cancelled);
+        let mut timers = Vec::with_capacity(keep.len());
+        for t in keep {
+            if cancelled.contains(&t.id) {
+                let _ = self.lua.remove_registry_value(t.callback);
+            } else {
+                timers.push(t);
+            }
+        }
+        // Merge, don't assign. A callback can arm new timers — a self-rescheduling `After` chain,
+        // or a `RunNextFrame` raised from inside another timer — and those pushed onto the vec this
+        // drain emptied with `mem::take`. Overwriting it with `keep` discarded them, so such a
+        // chain fired exactly once and then stopped dead, with nothing logged.
+        let armed_during_drain = std::mem::take(&mut self.model_mut().timers);
+        timers.extend(armed_during_drain);
+        self.model_mut().timers = timers;
+    }
+
+    /// Whether `id` was cancelled while this drain held the timer list. Empty in all but the pass
+    /// a cancel landed in, so the scan costs a `Vec::is_empty` on the ordinary tick.
+    fn timer_cancelled_mid_drain(&self, id: u64) -> bool {
+        let model = self.model_ref();
+        !model.timers_cancelled.is_empty() && model.timers_cancelled.contains(&id)
     }
 }
 
 impl UiScript {
-    /// A model pane's update after its `OnUpdate` (`0x76d7f0`): its scene clock advances by
-    /// `trunc(elapsed · 1000)` ms, no `+0.5` (`0x76d843`–`0x76d863`, `0x7074b0`), and the advance
-    /// tests the armed sequence (`0x7074d8` → `0x719370`) and drains the completions in the same
-    /// call (`0x7075af`), so `OnAnimFinished` (`0x76cdc0`) fires here, once per arm, against the
-    /// arm the last paint left. A zero advance tests nothing (`0x7074b7`).
-    pub(super) fn advance_pane(&mut self, h: FrameHandle, elapsed: f32) {
+    /// The model panes' per-frame pass, for visible panes, in the reference's order: the pane's
+    /// `OnUpdate` (`0x76d7f0`) advances its clock by `trunc(elapsed · 1000)` ms, the paint
+    /// (`0x76d1a0`) fires `OnUpdateModel`, and the animate fires `OnAnimFinished` (`0x76cdc0`) once
+    /// per arm when the armed sequence completes naturally, a loop's first pass included
+    /// (`0x719370`). A hidden pane's clock stands still. Completion is read after `OnUpdateModel`,
+    /// whose handler may re-arm.
+    fn tick_model_panes(&mut self, elapsed: f32) {
         let dt_ms = (elapsed * 1000.0).trunc().max(0.0) as u64;
-        let finished = {
+        let update_ids: Vec<u32> = {
             let mut model = self.model_mut();
-            let model = &mut *model;
-            let Some(crate::widget::KindState::Model(m)) =
-                model.arena.frame_mut(h).map(|f| &mut f.kind_state)
-            else {
-                return;
-            };
-            m.clock_ms += dt_ms;
-            let facts = m
-                .path
-                .as_deref()
-                .and_then(|p| model.model_facts.get(&crate::widget::model_key(p)));
-            match facts {
-                Some(facts) if dt_ms > 0 && m.completion_due(facts) => {
+            let ticked: Vec<FrameHandle> = model.arena.ticked_kinds().to_vec();
+            for h in ticked {
+                let Some(f) = model.arena.frame_mut(h) else {
+                    continue;
+                };
+                if !f.effective_visible {
+                    continue;
+                }
+                if let crate::widget::KindState::Model(m) = &mut f.kind_state {
+                    m.clock_ms += dt_ms;
+                }
+            }
+            // Kept by `SetScript`; a destroyed frame's handle compacts out on its first miss.
+            if model
+                .on_update_model_frames
+                .iter()
+                .any(|&h| model.arena.frame(h).is_none())
+            {
+                let arena = &model.arena;
+                let live: Vec<FrameHandle> = model
+                    .on_update_model_frames
+                    .iter()
+                    .copied()
+                    .filter(|&h| arena.frame(h).is_some())
+                    .collect();
+                model.on_update_model_frames = live;
+            }
+            // Only visible Model panes with a file set, resident or streaming: the paint that fires
+            // the handler (`0x76d1bc`) is gated on `[widget+0x318] ≠ 0` (`0x76d24c`). On any other
+            // kind the script is inert.
+            let frames: Vec<FrameHandle> = model
+                .on_update_model_frames
+                .iter()
+                .copied()
+                .filter(|&h| {
+                    model.arena.frame(h).is_some_and(|f| {
+                        f.effective_visible
+                            && matches!(&f.kind_state, crate::widget::KindState::Model(m) if m.path.is_some())
+                    })
+                })
+                .collect();
+            let mut ids: Vec<u32> = frames.into_iter().map(|h| model.frame_id(h)).collect();
+            ids.sort_unstable(); // creation order, as in the OnUpdate sweep
+            ids
+        };
+        for id in update_ids {
+            if let Err(e) = event::fire_widget_handler(&self.lua, id, "OnUpdateModel", Vec::new()) {
+                self.push_error(e);
+            }
+        }
+        let finished_ids: Vec<u32> = {
+            let mut model = self.model_mut();
+            let ticked: Vec<FrameHandle> = model.arena.ticked_kinds().to_vec();
+            let mut due: Vec<FrameHandle> = Vec::new();
+            for h in ticked {
+                let Some(f) = model.arena.frame(h) else {
+                    continue;
+                };
+                if !f.effective_visible {
+                    continue;
+                }
+                let crate::widget::KindState::Model(m) = &f.kind_state else {
+                    continue;
+                };
+                let Some(path) = m.path.as_deref() else {
+                    continue;
+                };
+                let Some(facts) = model.model_facts.get(&crate::widget::model_key(path)) else {
+                    continue;
+                };
+                if m.completion_due(facts) {
+                    due.push(h);
+                }
+            }
+            let mut ids = Vec::with_capacity(due.len());
+            for h in due {
+                if let Some(crate::widget::KindState::Model(m)) =
+                    model.arena.frame_mut(h).map(|f| &mut f.kind_state)
+                {
                     if let Some(a) = &mut m.armed {
                         a.finished = true;
                     }
-                    Some(model.frame_id(h))
                 }
-                _ => None,
+                ids.push(model.frame_id(h));
             }
+            ids.sort_unstable();
+            ids
         };
-        if let Some(id) = finished {
+        for id in finished_ids {
             if let Err(e) = event::fire_widget_handler(&self.lua, id, "OnAnimFinished", Vec::new())
             {
                 self.push_error(e);
             }
         }
-    }
-
-    /// The draw pass's `OnUpdateModel` (`0x7657d0`): each pane's paint fires it (`0x76d1bc`) from
-    /// the render callback its layer emit adds to its level's ARTWORK batch (`0x76d160`). Strata
-    /// go from 0 (`0x7657ff`); a stratum's batches are emitted before any is drained (`0x765896`,
-    /// then `0x7658e2`), level 0 up, a level's frames first linked first (`0x765920`). So the
-    /// panes are read per stratum when its turn comes, and a pane an earlier handler of that
-    /// stratum hid still paints this frame; only the callback's own gates ([`paints`]) are read at
-    /// the call. The rects are the ones the pump's last drain (`0x765799`) left: the paint reads
-    /// them through `0x768320`, which never resolves.
-    fn paint_model_panes(&mut self) {
-        let mut model = self.model_mut();
-        if model.on_update_model_frames.is_empty() {
-            return;
-        }
-        // Kept by `SetScript`; a destroyed frame's handle compacts out on its first miss.
-        if model
-            .on_update_model_frames
-            .iter()
-            .any(|&h| model.arena.frame(h).is_none())
-        {
-            let arena = &model.arena;
-            let live: Vec<FrameHandle> = model
-                .on_update_model_frames
-                .iter()
-                .copied()
-                .filter(|&h| arena.frame(h).is_some())
-                .collect();
-            model.on_update_model_frames = live;
-        }
-        drop(model);
-        for stratum in crate::order::Strata::ALL {
-            let panes: Vec<FrameHandle> = {
-                let model = self.model_ref();
-                let mut panes: Vec<(u16, u64, FrameHandle)> = model
-                    .on_update_model_frames
-                    .iter()
-                    .filter_map(|&h| {
-                        let f = model.arena.frame(h)?;
-                        (f.strata == stratum && f.effective_visible && has_model_file(f))
-                            .then_some((f.level, u64::from(f.insertion_seq), h))
-                    })
-                    .collect();
-                panes.sort_unstable_by_key(|&(level, seq, _)| (level, seq));
-                panes.into_iter().map(|(_, _, h)| h).collect()
-            };
-            for h in panes {
-                let id = {
-                    let mut model = self.model_mut();
-                    match model.arena.frame(h) {
-                        Some(f) if paints(&model, h, f) => model.frame_id(h),
-                        _ => continue,
-                    }
-                };
-                if let Err(e) =
-                    event::fire_widget_handler(&self.lua, id, "OnUpdateModel", Vec::new())
-                {
-                    self.push_error(e);
-                }
-            }
-        }
-    }
-}
-
-/// A Model-family pane with a file set, resident or streaming (`[widget+0x318] ≠ 0`), which its
-/// layer emit and its render callback both require (`0x76d24c`); on any other kind
-/// `OnUpdateModel` is inert.
-fn has_model_file(f: &crate::widget::Frame) -> bool {
-    matches!(&f.kind_state, crate::widget::KindState::Model(m) if m.path.is_some())
-}
-
-/// The paint callback's gates ahead of `OnUpdateModel` (`0x76d240`, firing at `0x76d5ea`): a model
-/// set (`0x76d24c`); a resolved rect (`0x768320`, the rect-resolved bit, `0x76d27d`/`0x76d284`);
-/// and the viewport, that rect as fractions of the screen (`0x41ade0` divides by its extent) with
-/// each edge clamped to 0..1 (`0x76d473`–`0x76d56d`), at least `[0x8029d4]` = 2⁻²² wide and tall
-/// (`0x76d574`–`0x76d5a0`, else to the cleanup `0x76d63e`). So a pane with no size, or wholly off
-/// screen, paints nothing and fires nothing.
-fn paints(model: &super::Model, h: FrameHandle, f: &crate::widget::Frame) -> bool {
-    if !has_model_file(f) {
-        return false;
-    }
-    let Some(r) = model.resolved.get(&h) else {
-        return false;
-    };
-    let screen = model.screen;
-    let (sw, sh) = (screen.width(), screen.height());
-    if sw <= 0.0 || sh <= 0.0 {
-        return false;
-    }
-    let fraction = |v: f32, origin: f32, extent: f32| ((v - origin) / extent).clamp(0.0, 1.0);
-    let wide = fraction(r.right, screen.left, sw) - fraction(r.left, screen.left, sw);
-    let tall = fraction(r.top, screen.bottom, sh) - fraction(r.bottom, screen.bottom, sh);
-    let eps = crate::layout::SIZE_EPS;
-    f64::from(wide.abs()) >= eps && f64::from(tall.abs()) >= eps
-}
-
-/// A Lua listener that logs each delivery in order, for the tests that pin when a verb's events
-/// fire and what their handlers read.
-#[cfg(test)]
-pub(crate) mod heard {
-    use super::UiScript;
-
-    /// Register one frame for `events`; each delivery appends `EVENT` or, with a `probe`, `EVENT
-    /// probe-value`, the probe being a Lua expression read inside the handler.
-    pub(crate) fn listen(s: &UiScript, events: &[&str], probe: Option<&str>) {
-        let register: String = events
-            .iter()
-            .map(|e| format!("HEARD_FRAME:RegisterEvent(\"{e}\")\n"))
-            .collect();
-        let line = probe.map_or_else(
-            || "event".to_string(),
-            |p| format!("event .. \" \" .. tostring({p})"),
-        );
-        s.run(&format!(
-            "HEARD = {{}}\n\
-             HEARD_FRAME = HEARD_FRAME or CreateFrame(\"Frame\")\n\
-             {register}\
-             HEARD_FRAME:SetScript(\"OnEvent\", function() table.insert(HEARD, {line}) end)"
-        ))
-        .unwrap();
-    }
-
-    /// The deliveries since the last call, with no tick run: what fired inside the verbs.
-    pub(crate) fn take(s: &UiScript) -> Vec<String> {
-        s.eval::<Vec<String>>("local h = HEARD HEARD = {} return h")
-            .unwrap()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{heard, verb};
-    use crate::script::UiScript;
-
-    /// A verb's events have run their handlers by the verb's next Lua line, in the order raised,
-    /// and none is left for the tick.
-    #[test]
-    fn a_verb_segment_fires_its_events_before_the_binding_returns() {
-        let s = UiScript::new().unwrap();
-        s.lua
-            .globals()
-            .set(
-                "RaiseTwo",
-                s.lua
-                    .create_function(|lua, ()| {
-                        verb(lua, |model| {
-                            model.raise("CURSOR_UPDATE", Vec::new());
-                            model.raise("PLAYER_MONEY", Vec::new());
-                        });
-                        Ok(())
-                    })
-                    .unwrap(),
-            )
-            .unwrap();
-        heard::listen(&s, &["CURSOR_UPDATE", "PLAYER_MONEY"], None);
-        let seen: Vec<String> = s
-            .eval("RaiseTwo() local h = HEARD HEARD = {} return h")
-            .unwrap();
-        assert_eq!(seen, ["CURSOR_UPDATE", "PLAYER_MONEY"]);
-        assert!(s.model_ref().pending_events.is_empty());
-    }
-
-    /// Outside a segment, a raise is the host's and waits for the next tick.
-    #[test]
-    fn a_raise_outside_a_verb_queues_for_the_tick() {
-        let mut s = UiScript::new().unwrap();
-        heard::listen(&s, &["CURSOR_UPDATE"], None);
-        s.model_mut().raise("CURSOR_UPDATE", Vec::new());
-        assert!(heard::take(&s).is_empty());
-        s.tick(0.0);
-        assert_eq!(heard::take(&s), ["CURSOR_UPDATE"]);
     }
 }

@@ -2,8 +2,8 @@
 
 benilla is a faithful 1.12.1 client. It is the foundation people build on, not the place to get
 creative: a change is accepted when it makes benilla more like 1.12.1 or fixes a bug, with
-evidence from the reference, in one small piece, with the gates green. Everything else lives on
-top of benilla, in a crate of its own or a fork, and both are welcome.
+evidence from the reference, in one small piece, with the gates green. Everything else is a
+fork, and forks are welcome.
 
 ## Where to start
 
@@ -20,33 +20,15 @@ taken.
 - A step closer to 1.12.1: a missing packet, verb, window, effect or behaviour, done the way
   the real client does it.
 - A correction where benilla and the reference disagree, with the reference fact stated.
-- Whatever the stock 1.12.1 client loads from a patch, benilla loads: models, textures or data
-  rows that 1.12.1 shows and benilla does not are a bug.
 
 ## What does not
 
-- Features 1.12.1 does not have, including what 1.12 client mods add (a new key binding, a spell
-  queue, new Lua functions, graphics past 1.12's), and behaviour changed because it seems better.
-  They live on top of benilla ("Building on top"), so that what benilla does is what 1.12.1 does,
-  for everyone who builds on it. A deviation from the reference is the maintainer's call and is
-  recorded where it lives; a pull request is not the place to propose one.
-- Anything from a WoW install: art, models, sounds, maps, data, and interface code (FrameXML and
-  GlueXML), which runs off the player's own install (`docs/METHOD.md`).
+- Features 1.12.1 does not have, and behaviour changed because it seems better. A deviation
+  from the reference is the maintainer's call and is recorded where it lives; a pull request is
+  not the place to propose one.
+- Anything from a WoW install: art, models, sounds, maps, data. The one exception is interface
+  code (FrameXML and GlueXML), and only through the migration recipe in `docs/METHOD.md`.
 - Big or mixed changes. One change per pull request, small enough to read in one sitting.
-
-## Building on top
-
-A feature 1.12.1 does not have lives in a crate of its own that adds its Bevy plugins through
-`benilla_app::run_with`, as `crates/benilla-app/examples/extended_launcher.rs` shows, or in a
-fork. A client started through `run_with` says `extended` in its build line, so its reports read
-apart from stock benilla's. The crate keeps its own settings, never rows in benilla's CVar table,
-which every addon reads, and its files go under `benilla_app::config_dir()`, its own
-`benilla-config/`: an addon it ships is written into that folder's `AddOns/` and loads as any
-addon does.
-
-Past `run_with` and that folder, benilla opens a piece of itself to such a crate only when its own
-1.12.1 work creates that piece, never for the crate alone, and promises no stable API: a crate
-pins the benilla revision it builds on. What a crate cannot reach stays a fork's.
 
 ## How a change is judged
 
@@ -81,7 +63,7 @@ out of scope is closed with the reason.
   rebuild after a branch switch or a `git clean` from cache instead of recompiling it.
   `scripts/check.sh`, `scripts/gates.sh` and `scripts/smoke.sh` use it automatically when it is on
   `PATH`; for the play loop, `. scripts/sccache.sh && cargo play`, or `scripts/sccache.sh cargo
-play`, wraps one command. Without it a clone builds exactly as before; an existing `RUSTC_WRAPPER`
+  play`, wraps one command. Without it a clone builds exactly as before; an existing `RUSTC_WRAPPER`
   wins and `BENILLA_NO_SCCACHE=1` skips it. It does not wrap the C compiler, so the vendored Lua
   build is not cached by it.
 - **A 1.12.1 install of your own.** `WOW_DATA=<its Data folder>`, or a `WoW` link at the repo
@@ -107,34 +89,20 @@ play`, wraps one command. Without it a clone builds exactly as before; an existi
   - `WOW_UNATTENDED=1` reconnects instead of waiting at a dialog, and exits non-zero on a login
     it cannot pass. `WOW_NOSOUND=1` runs silent. A capture (`WOW_CAPTURE`) is both, and a rig
     (`WOW_RIG`) is unattended. `WOW_ALLOW_ACCOUNT=1` overrides the account guard.
-  - An unattended run starts from defaults in a fresh state folder of its own, printed at boot
-    (`state:`), so it never reads or overwrites your settings, layout or addons. `BENILLA_HOME`
-    pins a folder, for a run that needs addons, seeded files or state kept across runs.
   - On vmangos, `WOW_RIG="tauren druid 60 gear:heal-preraid-bis spec:heal-preraid-bis
-at:ThunderBluff"` finds or creates that character on the account and applies the server's
+    at:ThunderBluff"` finds or creates that character on the account and applies the server's
     premade sets (`WOW_RIG="gear:?"` lists them). `WOW_PROBE_CHAT="<command>"` sends one GM
     command and logs the reply as `net: server says`. An account named `probe` and digits is
     shielded: every world entry sends `.cheat god on`, `.die` clears it for a death test, and
     `WOW_GOD=off` leaves it off.
   - A trace is `WOW_MOVE_TRACE=<file>`, filtered with `WOW_MOVE_TRACE_TAGS` (`"move,snd,in"`) and
     ended by `WOW_PROBE_EXIT_AT=<seconds>`; grep it for the `rly` and `snd` lines.
-  - To sniff the wire, trace the tags `in` and `out` (`WOW_MOVE_TRACE_TAGS="in,out"`): one line
-    per world packet, with its opcode, name, `len=` and the body as `hex=`, the bytes after the
-    packet header. An `in` line also has `ev=`, the events it decoded to; a server packet that
-    failed to parse is a `skip` line with its bytes. Traces get attached to public issues, so two
-    kinds of body are kept out. A client packet that carries a secret, the auth session, a channel
-    password or any chat text starting with `.` or `!` (a server command), shows
-    `hex=<redacted>` always, and so does a dropped command's log line. Chat in both directions
-    and the bulk name lists (`SMSG_WHO`, the friend, ignore, guild roster and channel lists) show
-    `hex=<withheld>`, with `len=` kept, unless `WOW_MOVE_TRACE_CHAT=1` is set, for a developer who
-    needs those bodies and will read the file before sharing it.
   - A capture runs through `scripts/visual.sh`, whose recipe is the header of
     `crates/benilla-app/src/capture/mod.rs`. Pixel questions go through `benilla-visual crop`,
     `series` and `hotspot`.
 - **The loop.** `cargo play` builds and runs the play profile. `scripts/check.sh` verifies a
   round of work; `scripts/gates.sh` is the full chain, and it opens a window for the engine boot
-  checks, so it needs a display. `WOW_STOCK_UI=1` boots a dev build on the stock interface
-  alone, without benilla's layer. Work on a branch.
+  checks, so it needs a display. Work on a branch.
 
 ## Reporting a bug
 

@@ -1,7 +1,7 @@
 //! `SpellDuration.dbc`: the duration a spell's `DurationIndex`
 //! ([`crate::spells::SpellDisplay::duration_index`]) resolves to in `Spell_C::GetSpellDuration`
 //! (`0x6ea000`), before spell-mod op 1 (`SPELLMOD_DURATION`). All three columns are signed: a few
-//! rows (427, Resurrection Sickness's) pair a negative base with a per-level term.
+//! rows (427) pair a negative base with a per-level term this crate does not evaluate.
 
 use std::collections::HashMap;
 
@@ -16,8 +16,7 @@ use crate::dbc::{i32_at, parse, u32_at};
 pub struct SpellDuration {
     /// The duration a level-independent tooltip shows; -1 is permanent.
     pub base_ms: i32,
-    /// Added per level of the spell's skill level (`0x6e3130`) above its `baseLevel`, below it
-    /// taken off (`0x6ea049`); 0 for most rows.
+    /// Added per caster level above the spell's `BaseLevel`; 0 for most rows.
     pub per_level_ms: i32,
     /// The ceiling the level-scaled duration clamps to.
     pub max_ms: i32,
@@ -32,12 +31,23 @@ impl SpellDuration {
 }
 
 /// `SpellDuration.dbc`, by row id ([`crate::spells::SpellDisplay::duration_index`]).
-#[derive(Default)]
+///
+/// `Clone` so a Lua probe can own one: the VM is rebuilt on every `/reload` and world entry, and
+/// the closure it installs has to outlive the system run that built it. A few hundred `Copy` rows.
+#[derive(Default, Clone)]
 pub struct SpellDurationCatalog {
     durations: HashMap<u32, SpellDuration>,
 }
 
 impl SpellDurationCatalog {
+    /// A catalog from explicit `(index, row)` pairs, as [`crate::SpellCastTimeCatalog::from_rows`]
+    /// beside it: the shape a test outside this crate needs to seed one real row.
+    pub fn from_rows(rows: impl IntoIterator<Item = (u32, SpellDuration)>) -> Self {
+        Self {
+            durations: rows.into_iter().collect(),
+        }
+    }
+
     /// Test-only seeding for the token engine's tests.
     #[cfg(test)]
     pub(crate) fn insert_for_tests(&mut self, index: u32, base_ms: i32) {
@@ -49,12 +59,6 @@ impl SpellDurationCatalog {
                 max_ms: base_ms,
             },
         );
-    }
-
-    /// Test-only seeding of a whole row.
-    #[cfg(test)]
-    pub(crate) fn insert_row_for_tests(&mut self, index: u32, row: SpellDuration) {
-        self.durations.insert(index, row);
     }
 
     pub fn get(&self, index: u32) -> Option<&SpellDuration> {

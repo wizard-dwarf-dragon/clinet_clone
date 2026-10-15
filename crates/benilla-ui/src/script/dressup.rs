@@ -8,7 +8,7 @@ use mlua::{Lua, Table, Value};
 
 use super::object::frame_handle_of;
 use super::Model;
-use crate::widget::FrameKind;
+use crate::widget::{FrameHandle, FrameKind};
 
 /// Registry key of the `DressUpModel` method table, its own three; the rest come by the chain.
 pub(super) const REG_DRESSUPMODEL_METHODS: &str = "__benilla_dressupmodel_methods";
@@ -32,16 +32,36 @@ pub enum DressUpIntent {
 
 impl super::UiScript {
     /// Drain the dressing room's intents, oldest first; the app applies them in order.
-    pub fn take_dressup_intents(&mut self) -> Vec<DressUpIntent> {
+    ///
+    /// Each carries **the pane it was called on**. 1.12 has exactly one `DressUpModel` — the
+    /// stock dressing room — so a single queue was the whole story; an addon makes as many as it
+    /// likes, and Tmog and OctoWoW's shop each build a page of fifteen. Without the handle every
+    /// pane's try-ons landed in one shared room, so all fifteen previews showed the same thing.
+    pub fn take_dressup_intents(&mut self) -> Vec<(FrameHandle, DressUpIntent)> {
         std::mem::take(&mut self.model_mut().dressup_intents)
+    }
+
+    /// [`Self::take_dressup_intents`] without the panes, for a caller driving a single one.
+    ///
+    /// The order is the whole answer there, and the stock dressing room is one pane — so a test
+    /// that clicks the stock window reads better without the handle it already knows. Anything
+    /// that *renders* the rooms wants the pane and must take the pairs.
+    pub fn take_dressup_intent_kinds(&mut self) -> Vec<DressUpIntent> {
+        self.take_dressup_intents()
+            .into_iter()
+            .map(|(_, i)| i)
+            .collect()
     }
 }
 
-fn queue(lua: &Lua, intent: DressUpIntent) {
+/// Queue `intent` against the pane it was called on.
+fn queue(lua: &Lua, this: &Table, intent: DressUpIntent) -> mlua::Result<()> {
+    let h = frame_handle_of(lua, this)?;
     lua.app_data_mut::<Model>()
         .expect("model app_data")
         .dressup_intents
-        .push(intent);
+        .push((h, intent));
+    Ok(())
 }
 
 /// Queue the rebuild when `PlayerModel`'s `SetUnit`/`RefreshUnit` lands on a `DressUpModel`.
@@ -54,7 +74,7 @@ pub(super) fn redress_if_dressup(lua: &Lua, this: &Table) -> mlua::Result<()> {
         .frame(h)
         .is_some_and(|f| f.kind == FrameKind::DressUpModel);
     if is_dressup {
-        queue(lua, DressUpIntent::Dress);
+        queue(lua, this, DressUpIntent::Dress)?;
     }
     Ok(())
 }
@@ -80,21 +100,13 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // `0x504c00`.
     m.set(
         "Undress",
-        lua.create_function(|lua, this: Table| {
-            frame_handle_of(lua, &this)?;
-            queue(lua, DressUpIntent::Undress);
-            Ok(())
-        })?,
+        lua.create_function(|lua, this: Table| queue(lua, &this, DressUpIntent::Undress))?,
     )?;
 
     // `0x504cd0`, the Reset button (`DressUpFrame.xml:182`).
     m.set(
         "Dress",
-        lua.create_function(|lua, this: Table| {
-            frame_handle_of(lua, &this)?;
-            queue(lua, DressUpIntent::Dress);
-            Ok(())
-        })?,
+        lua.create_function(|lua, this: Table| queue(lua, &this, DressUpIntent::Dress))?,
     )?;
 
     // `0x504d90` calls `0x504540(itemId)`; item 0 (a non-number or a link) previews nothing, and
@@ -102,10 +114,12 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     m.set(
         "TryOn",
         lua.create_function(|lua, (this, item): (Table, Value)| {
+            // The handle is resolved even when the id is refused, so a bad argument still raises
+            // on a non-frame receiver exactly as the other two do.
             frame_handle_of(lua, &this)?;
             if let Ok(id) = u32::try_from(item_arg(&item)) {
                 if id != 0 {
-                    queue(lua, DressUpIntent::TryOn(id));
+                    queue(lua, &this, DressUpIntent::TryOn(id))?;
                 }
             }
             Ok(())
@@ -170,6 +184,43 @@ mod tests {
         }
     }
 
+    /// Two panes' try-ons stay apart.
+    ///
+    /// This is what a page of previews needs: Tmog draws fifteen `DressUpModel` cells and
+    /// OctoWoW's shop a Fashion tab of them, each showing the player wearing *one* item. With a
+    /// single untagged queue every cell's try-on landed in the same room, so all fifteen rendered
+    /// the same look — which is exactly what both windows did.
+    #[test]
+    fn two_panes_keep_their_own_try_ons() {
+        let mut s = room();
+        s.run(
+            r#"
+            two = CreateFrame("DressUpModel", "DMTwo", UIParent)
+            DM:TryOn(117)
+            two:TryOn(2589)
+            DM:TryOn(118)
+            "#,
+        )
+        .unwrap();
+        let drained = s.take_dressup_intents();
+        let first = drained[0].0;
+        let second = drained[1].0;
+        assert_ne!(first, second, "the two panes are distinct");
+
+        let of = |pane| {
+            drained
+                .iter()
+                .filter(|&&(h, _)| h == pane)
+                .map(|&(_, i)| i)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            of(first),
+            vec![DressUpIntent::TryOn(117), DressUpIntent::TryOn(118)]
+        );
+        assert_eq!(of(second), vec![DressUpIntent::TryOn(2589)]);
+    }
+
     /// The stock `DressUpItemLink` passes the link's digits: a digit string is an id, a link is 0.
     #[test]
     fn the_verbs_queue_intents_in_order_and_try_on_reads_its_argument_like_the_client() {
@@ -189,8 +240,9 @@ mod tests {
             "#,
         )
         .unwrap();
+        let drained = s.take_dressup_intents();
         assert_eq!(
-            s.take_dressup_intents(),
+            drained.iter().map(|&(_, i)| i).collect::<Vec<_>>(),
             vec![
                 DressUpIntent::Dress,
                 DressUpIntent::TryOn(117),
@@ -199,6 +251,13 @@ mod tests {
                 DressUpIntent::Dress,
                 DressUpIntent::Dress,
             ]
+        );
+        // Every one names the pane it was called on, which is what keeps a page of previews from
+        // sharing one room.
+        let pane = drained[0].0;
+        assert!(
+            drained.iter().all(|&(h, _)| h == pane),
+            "all six came from DM"
         );
         // The same two PlayerModel verbs on a paper-doll pane queue nothing.
         s.run(r#"pm = CreateFrame("PlayerModel", "PMOnly", UIParent) pm:SetUnit("player") pm:RefreshUnit()"#)

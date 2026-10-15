@@ -19,6 +19,7 @@ pub(crate) mod footsteps;
 mod gameobject;
 mod glue;
 mod greeting;
+mod http_stream;
 pub(crate) mod interior;
 mod kit;
 mod limiter;
@@ -48,7 +49,7 @@ pub(crate) use emote::EmoteSounds;
 pub(crate) fn kit_decodes() -> u32 {
     kit::DECODES.load(std::sync::atomic::Ordering::Relaxed)
 }
-pub(crate) use glue::{GlueMusicRequest, GlueSound};
+pub(crate) use glue::GlueSound;
 pub(crate) use greeting::NpcGreetingRequest;
 /// Named by the schedule tests' class table (`game_plugins::schedule_tests::Classes`).
 #[cfg(test)]
@@ -331,7 +332,12 @@ pub(crate) fn on_cvar(ev: On<crate::cvars::CvarChanged>, mut sound: ResMut<Sound
         "enablemusic" => sound.music_enabled = v != 0.0,
         "enableambience" => sound.ambience_enabled = v != 0.0,
         "enableerrorspeech" => sound.error_speech = v != 0.0,
-        "sound_enablesoundwhengameisinbg" => sound.background_sound = v != 0.0,
+        // Two names, one knob. `Sound_EnableSoundWhenGameIsInBG` is the later-era Blizzard
+        // spelling; `BackgroundSound` is SuperWoW's, and it is the one an addon on this server
+        // actually writes — SuperAPI's options panel sets it (`SuperAPI/SuperAPIOptions.lua`).
+        // Registering only the Blizzard name meant that checkbox wrote a CVar nothing read, so the
+        // client stayed muted in the background however the player set it.
+        "sound_enablesoundwhengameisinbg" | "backgroundsound" => sound.background_sound = v != 0.0,
         "soundreverb" => sound.reverb = v != 0.0,
         "soundoutputlimiter" => sound.limiter = v != 0.0,
         "soundlisteneratcharacter" => sound.listener_at_character = v != 0.0,

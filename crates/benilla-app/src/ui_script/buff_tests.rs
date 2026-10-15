@@ -11,27 +11,29 @@ fn harness() -> UiScript {
     // The one-letter duration strings, which `SecondsToTimeAbbrev` formats unguarded.
     load_xml(&s, "Interface\\FrameXML\\GlobalStrings.lua");
     load_xml(&s, "Interface\\FrameXML\\Fonts.xml");
-    load_xml(&s, r"Interface\FrameXML\BasicControls.xml");
-    load_xml(&s, r"Interface\FrameXML\LocaleProperties.lua");
-    // `SecondsToTimeAbbrev` comes with `UIParent.xml` (`UIParent.lua:1034`).
-    load_xml(&s, r"Interface\FrameXML\UIParent.xml");
+    // `BuffButton_Update` asks `GameTooltip:IsOwned(this)` unguarded (`BuffFrame.lua:104`).
     load_xml(&s, r"Interface\FrameXML\MoneyFrame.lua");
     load_xml(&s, r"Interface\FrameXML\MoneyFrame.xml");
-    // `BuffButton_Update` asks `GameTooltip:IsOwned(this)` unguarded (`BuffFrame.lua:104`).
     load_xml(&s, "Interface\\FrameXML\\GameTooltip.xml");
+    // `SecondsToTimeAbbrev` comes with `UIParent.xml` (`UIParent.lua:1034`).
+    load_xml(&s, r"Interface\FrameXML\MoneyFrame.lua");
+    load_xml(&s, r"Interface\FrameXML\MoneyFrame.xml");
+    load_xml(&s, r"Interface\FrameXML\UIParent.xml");
     load_xml(&s, r"Interface\FrameXML\UIPanelTemplates.lua");
     load_xml(&s, r"Interface\FrameXML\UIPanelTemplates.xml");
+    load_xml(&s, r"Interface\FrameXML\BasicControls.xml");
+    load_xml(&s, r"Interface\FrameXML\LocaleProperties.lua");
     load_xml(&s, r"Interface\FrameXML\StaticPopup.xml");
+    load_xml(&s, "Interface\\FrameXML\\Cooldown.xml");
+    load_xml(&s, "Interface\\FrameXML\\ActionButtonTemplate.xml");
     load_xml(&s, "Interface\\FrameXML\\TextStatusBar.lua");
     load_xml(&s, "Interface\\FrameXML\\TextStatusBar.xml");
     load_xml(&s, "Interface\\FrameXML\\MainMenuBar.xml");
-    load_xml(&s, "Interface\\FrameXML\\Cooldown.xml");
-    load_xml(&s, "Interface\\FrameXML\\ActionButtonTemplate.xml");
     load_xml(&s, "Interface\\FrameXML\\ActionBarFrame.xml");
+    load_xml(&s, "Interface\\FrameXML\\BonusActionBarFrame.xml");
     // Timers on for these tests; the 1.12 default is "0" (`UIOptionsFrame.lua:104`).
     s.run("SHOW_BUFF_DURATIONS = \"1\"").unwrap();
     load_xml(&s, "Interface\\FrameXML\\BuffFrame.xml");
-    load_xml(&s, "Interface\\FrameXML\\BonusActionBarFrame.xml");
     // As the app does: `BuffFrame_OnLoad` never calls `BuffButtons_UpdatePositions`, which 1.12
     // runs on `VARIABLES_LOADED` (`UIOptionsFrame.lua:206`).
     super::manifest::apply_buff_durations(&s).unwrap();
@@ -58,6 +60,7 @@ fn aura(
         duration: expiration_time,
         expiration_time,
         helpful,
+        slot: if helpful { 0 } else { 32 },
         cancelable,
         // The feed takes this from the spell (`ui_aura::until_cancelled`); here, from the expiry.
         until_cancelled: expiration_time == 0.0,
@@ -67,7 +70,7 @@ fn aura(
 
 /// Push the list and fire `PLAYER_AURAS_CHANGED`, as the app's feed does (`BuffFrame.lua:113`).
 fn push(s: &mut UiScript, auras: Vec<AuraState>) {
-    s.set_player_auras(auras);
+    s.set_auras("player", Some(auras));
     s.fire_event("PLAYER_AURAS_CHANGED", vec![]);
 }
 
@@ -349,7 +352,7 @@ fn a_refreshed_duration_reaches_the_bar_with_no_aura_event() {
     assert_eq!(text(&s, "BuffButton0Duration"), "19 s");
 
     // The refresh: a new expiry and no event.
-    s.set_player_auras(vec![mark(300.0)]);
+    s.set_auras("player", Some(vec![mark(300.0)]));
     frame(&mut s, 0.1);
     assert_eq!(
         text(&s, "BuffButton0Duration"),
@@ -365,14 +368,14 @@ fn a_refreshed_duration_reaches_the_bar_with_no_aura_event() {
     // timed aura with no stamp yet shows "0 s" and pulses until the stamp joins.
     let mut pending = mark(0.0);
     pending.until_cancelled = false; // a timed spell, stamp not yet arrived
-    s.set_player_auras(vec![pending]);
+    s.set_auras("player", Some(vec![pending]));
     frame(&mut s, 0.1);
     assert_eq!(
         text(&s, "BuffButton0Duration"),
         "0 s",
         "the reference draws the floor of a timed aura it has no stamp for, not a blank"
     );
-    s.set_player_auras(vec![mark(60.0)]); // the stamp joins, still no event
+    s.set_auras("player", Some(vec![mark(60.0)])); // the stamp joins, still no event
     frame(&mut s, 0.1);
     assert_eq!(
         text(&s, "BuffButton0Duration"),
@@ -883,14 +886,17 @@ fn the_duration_line_reads_the_real_global_strings() {
 
     // `secs_left` seconds remaining at GetTime = 10, read back as the tooltip's last line.
     let mut line = |secs_left: f64| -> String {
-        s.set_player_auras(vec![AuraState {
-            spell_id: 1459,
-            name: Some("Arcane Intellect".into()),
-            duration: 86_400.0,
-            expiration_time: 10.0 + secs_left,
-            helpful: true,
-            ..Default::default()
-        }]);
+        s.set_auras(
+            "player",
+            Some(vec![AuraState {
+                spell_id: 1459,
+                name: Some("Arcane Intellect".into()),
+                duration: 86_400.0,
+                expiration_time: 10.0 + secs_left,
+                helpful: true,
+                ..Default::default()
+            }]),
+        );
         s.run(
             r#"
             BENILLA_TIP:SetOwner(BENILLA_ANCHOR, "ANCHOR_RIGHT")

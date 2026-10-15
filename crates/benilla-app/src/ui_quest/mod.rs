@@ -10,7 +10,7 @@ use benilla_protocol::messages::{
 use bevy::prelude::*;
 
 use benilla_ui::script::{
-    QuestAction, QuestItemView, QuestPanel, QuestRewardSpell, QuestState, UiScript,
+    QuestAction, QuestItemView, QuestPanel, QuestRewardSpell, QuestState, ScriptValue, UiScript,
 };
 
 use crate::entities::ItemDisplays;
@@ -54,6 +54,10 @@ pub(crate) struct QuestGiver {
     statuses: HashMap<u64, u32>,
     /// Messages queued for [`feed_quest`], each a GlobalStrings key and its fills.
     messages: Vec<UiError>,
+    /// Turn-ins waiting to be fired as `QUEST_TURNED_IN`, each `(questID, xp, money)` straight off
+    /// `SMSG_QUESTGIVER_QUEST_COMPLETE`. Queued rather than fired at the packet because the net
+    /// handler has no VM; [`feed_quest`] drains it.
+    turned_in: Vec<(u32, u32, u32)>,
     reask: u32,
     /// The dialog statuses dropped at the reference's typemask-8 lookup (GameObject answers, which
     /// vmangos sends), per guid, so a live probe can tell a drop from a query never sent.
@@ -62,6 +66,16 @@ pub(crate) struct QuestGiver {
 }
 
 impl QuestGiver {
+    /// Record a turn-in for `QUEST_TURNED_IN`.
+    pub(crate) fn push_turned_in(&mut self, quest_id: u32, xp: u32, money: u32) {
+        self.turned_in.push((quest_id, xp, money));
+    }
+
+    /// Drain the queued turn-ins.
+    fn take_turned_in(&mut self) -> Vec<(u32, u32, u32)> {
+        std::mem::take(&mut self.turned_in)
+    }
+
     /// Open (or replace) the window with a fresh wire view for `npc`.
     pub(crate) fn open(&mut self, npc: u64, view: QuestView) {
         self.npc = Some(npc);
@@ -330,11 +344,15 @@ fn snapshot(
         QuestView::Greeting(l) => {
             let mut active_titles = Vec::new();
             let mut available_titles = Vec::new();
+            let mut active_levels = Vec::new();
+            let mut available_levels = Vec::new();
             for q in &l.quests {
                 if row_is_active(q.icon) {
                     active_titles.push(q.title.clone());
+                    active_levels.push(q.level);
                 } else {
                     available_titles.push(q.title.clone());
+                    available_levels.push(q.level);
                 }
             }
             QuestState {
@@ -342,6 +360,8 @@ fn snapshot(
                 greeting: sub(&l.greeting),
                 active_titles,
                 available_titles,
+                active_levels,
+                available_levels,
                 ..Default::default()
             }
         }
@@ -389,7 +409,7 @@ fn panel_event(panel: QuestPanel) -> &'static str {
 
 /// Push the quest view into the VM and fire its events: a panel's open event on a new panel,
 /// `QUEST_ITEM_UPDATE` on a content change, `QUEST_FINISHED` on close.
-pub(crate) fn feed_quest(
+fn feed_quest(
     script: Option<NonSendMut<UiScript>>,
     mut giver: ResMut<QuestGiver>,
     objects: crate::net::Objects,
@@ -415,6 +435,27 @@ pub(crate) fn feed_quest(
     let last_npc = last_npc.get(&script);
     if giver.take_completed_fanfare() {
         script.queue_sound_kit("QUESTCOMPLETED");
+    }
+    // `QUEST_TURNED_IN(questID, xp, money)`. **Not a 1.12 event** — `reference/1.12-events.tsv`
+    // has no row for it — but the one fact it carries is reachable nowhere else on this surface:
+    // the questID of the quest the server has just removed from the log. 1.12's `QUEST_FINISHED`
+    // is argless and fires on the quest *frame* closing, so an addon watching it cannot tell a
+    // turn-in from a quest the player merely read, nor which quest it was; the questlog's REMOVE
+    // path is left guessing turn-in from abandon by title. pfQuest (`quest.lua:261,310`) stamps
+    // `pfQuest_history[arg1]` from this and nothing else, and without it a quest already handed in
+    // keeps its map and minimap markers.
+    //
+    // Fired before the snapshot's early-out, so it lands even when the panel is already closed —
+    // which is the normal case, since the reward click closes the frame.
+    for (quest_id, xp, money) in giver.take_turned_in() {
+        script.fire_event(
+            "QUEST_TURNED_IN",
+            vec![
+                ScriptValue::Number(f64::from(quest_id)),
+                ScriptValue::Number(f64::from(xp)),
+                ScriptValue::Number(f64::from(money)),
+            ],
+        );
     }
     // Before the snapshot's early-out, so a refusal that closes the panel still prints.
     let lines: Vec<Shown> = giver

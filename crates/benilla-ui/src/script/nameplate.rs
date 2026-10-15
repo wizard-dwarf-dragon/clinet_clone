@@ -5,18 +5,24 @@
 //! has no cast bar). Addons take plates over, so static properties are written once, anchors
 //! when the window changes and state when it moves.
 //!
-//! Also the four verbs that switch plates on and off, which write two bits of the engine's
-//! runtime dword `[0xc4da34]` and nothing else.
+//! Beside that 1.12 ABI this file also drives the **modern** nameplate contract, which ClassicAPI
+//! publishes and this install's pfUI is written against exclusively (`modules/nameplates.lua`
+//! registers no `WorldFrame` child scan at all): the slot-bound `nameplate<N>` unit tokens, the
+//! three `NAME_PLATE_*` events, and the `C_NamePlate` lookups built on them
+//! (`compat/classic_api/nameplate.rs`). All three live here because they are one state machine —
+//! the token, the plate and the event edge have to agree inside a single dispatch, and splitting
+//! them across two systems is what makes `NAME_PLATE_UNIT_REMOVED` arrive after its own plate is
+//! already unfindable. See [`NamePlates::token_slots`] for why that slot space is deliberately
+//! *not* the widget pool's.
 
-use mlua::Lua;
-
-use crate::layout::{Anchor, Anchors, Point};
+use crate::layout::{Anchor, Point};
 use crate::order::DrawLayer;
 use crate::widget::{FrameHandle, FrameKind, KindState, RegionHandle, RegionKind};
 
 use super::model::Model;
+use super::unit::UnitState;
 use super::UiScript;
-use super::{BlendMode, FontShadow, JustifyV, RegionData, TexCoords};
+use super::{BlendMode, FontShadow, JustifyV, RegionData, ScriptValue, TexCoords};
 
 /// Region 1's art, and the path plate addons identify a plate by.
 pub const BORDER_TEXTURE: &str = "Interface\\Tooltips\\Nameplate-Border";
@@ -92,6 +98,38 @@ pub struct PlateState {
     pub hovered: bool,
 }
 
+/// One plate's whole per-frame feed: the widget state, and the unit snapshots its `nameplate<N>`
+/// token and that token's `target` answer from.
+///
+/// One struct rather than two parallel slices so the two halves cannot be paired wrongly: the
+/// plate an addon styles and the unit its token names are the same unit *by construction*, from
+/// the one pass of the app's plate gate. That matters more than it looks — a token naming the
+/// wrong unit is the worst outcome available here, because no caller can detect it.
+#[derive(Clone, Debug)]
+pub struct PlateFeed {
+    pub state: PlateState,
+    /// What `nameplate<N>` names: this plate's own unit.
+    pub unit: UnitState,
+    /// What `nameplate<N>target` names: one hop off the plate unit's `UNIT_FIELD_TARGET`, the same
+    /// read `"targettarget"` and ClassicAPI's `"focustarget"` already make (`ui_unit.rs`'s
+    /// `target_of`). `None` when that unit targets nothing, or targets something the object
+    /// manager is not holding — the token then names nothing, as it must.
+    pub unit_target: Option<UnitState>,
+}
+
+impl From<PlateState> for PlateFeed {
+    /// A plate with no unit snapshot: the widget half alone, for the ABI tests that only read the
+    /// `WorldFrame` child list. Its `nameplate<N>` token names a unit that does not exist, which
+    /// is what `UnitExists` already answers for an unpushed token.
+    fn from(state: PlateState) -> PlateFeed {
+        PlateFeed {
+            state,
+            unit: UnitState::default(),
+            unit_target: None,
+        }
+    }
+}
+
 /// One pooled plate's widgets, in the reference's creation order.
 #[derive(Debug)]
 struct Plate {
@@ -132,20 +170,96 @@ pub(crate) struct NamePlates {
     /// true, where freelook (`0x60f830`) clears the bit.
     hit_test_vetoed: bool,
     geometry: Option<PlateGeometry>,
-    /// The verbs' writes to the two script bits, drained by
-    /// [`UiScript::take_nameplate_bit_writes`].
-    bit_writes: PlateBitWrites,
+    /// The `nameplate<N>` token slots: index `n` holds the GUID that `nameplate{n+1}` names, or
+    /// `None` for a free slot.
+    ///
+    /// **Slot-bound, not rank-bound.** A unit keeps its index for the whole life of its plate, and
+    /// an index only ever changes unit *after* a `NAME_PLATE_UNIT_REMOVED` has fired for it. That
+    /// is the one property modern WoW's token has and [`NamePlates::live`]'s dense rank does not:
+    /// `live()` compacts retired slots out, so an earlier plate dying shifts every later plate's
+    /// position, and a token that silently renames itself to a different unit is worse than one
+    /// that names none — the caller cannot tell.
+    ///
+    /// Deliberately **not** the widget pool index, and nothing an addon can observe ties the two
+    /// numbers together ([`UiScript::sync_nameplates`]'s own `GetNamePlateForUnit` path is token →
+    /// GUID → [`NamePlates::frame_for_guid`], never token → pool index). The pool recycles a slot
+    /// in the very tick it is freed, by design — [`sync`]'s "retire first, so a departing unit's
+    /// slot is free for an arriving one", which is how the reference's one free list behaves. A
+    /// token cannot do that: inside one tick the removal handler still has to read the departing
+    /// unit through `nameplate<N>` while an arriving unit needs a token of its own, so one index
+    /// would have to mean two units at once. Keeping the spaces separate is what makes the removal
+    /// edge honest; the alternative is a token that is wrong for one dispatch.
+    token_slots: Vec<Option<u64>>,
+}
+
+/// The unit token for a 0-based [`NamePlates::token_slots`] index: ClassicAPI publishes these
+/// 1-based, as every other indexed token family in the game is (`party1`, `raid1`).
+fn nameplate_token(slot: usize) -> String {
+    format!("nameplate{}", slot + 1)
+}
+
+/// `nameplate<N>target`, the hop pfUI's aggro scanner reads (`api/unitframes.lua:186` over the
+/// `pfValidUnits` table `env/tables.lua:48-49` fills).
+fn nameplate_target_token(slot: usize) -> String {
+    format!("nameplate{}target", slot + 1)
 }
 
 impl NamePlates {
-    /// Whether `frame` is a plate, whose leave publishes the empty mouseover (`0x7cb8b0`).
-    pub(crate) fn is_plate(&self, frame: FrameHandle) -> bool {
-        self.by_frame.contains_key(&frame)
+    /// The slot `guid` already holds, if any.
+    fn token_slot_of(&self, guid: u64) -> Option<usize> {
+        self.token_slots.iter().position(|s| *s == Some(guid))
     }
 
+    /// The slot `guid` holds, claiming the lowest free one (else a new one at the tail) if it holds
+    /// none. Lowest-free rather than FIFO for the reason the widget pool gives: either rule keeps
+    /// every live index stable, which is all the contract asks, and lowest-free keeps the token
+    /// numbers dense so an addon's `nameplate1..40` table reaches them.
+    fn claim_token_slot(&mut self, guid: u64) -> usize {
+        if let Some(i) = self.token_slot_of(guid) {
+            return i;
+        }
+        match self.token_slots.iter().position(Option::is_none) {
+            Some(i) => {
+                self.token_slots[i] = Some(guid);
+                i
+            }
+            None => {
+                self.token_slots.push(Some(guid));
+                self.token_slots.len() - 1
+            }
+        }
+    }
+}
+
+impl NamePlates {
     /// Whether the `0x7cba30` veto refuses `frame`: only a plate, only while the veto stands.
     pub(crate) fn vetoes(&self, frame: FrameHandle) -> bool {
         self.hit_test_vetoed && self.by_frame.contains_key(&frame)
+    }
+
+    /// SuperWoW's `frame:GetName(1)`: the unit GUID a plate frame carries, `None` for any other
+    /// frame or a retired plate (no live `last` state).
+    pub(crate) fn guid_for_frame(&self, frame: FrameHandle) -> Option<u64> {
+        self.plates[*self.by_frame.get(&frame)?].key()
+    }
+
+    /// Every live plate as `(frame, guid)`, in pool order: ClassicAPI's `C_NamePlate`
+    /// (`compat/classic_api/nameplate.rs`). A retired slot has no `last` state and no unit, so it
+    /// is skipped — the pool is never compacted, so pool order is stable across frames and a
+    /// plate keeps its place for its whole life.
+    pub(crate) fn live(&self) -> Vec<(FrameHandle, u64)> {
+        self.plates
+            .iter()
+            .filter_map(|p| Some((p.frame, p.key()?)))
+            .collect()
+    }
+
+    /// The live plate bound to `guid`, the reference's `[unit+0xe60]` read in reverse. `None` for
+    /// a unit with no plate up, which is every unit while nameplates are off.
+    pub(crate) fn frame_for_guid(&self, guid: u64) -> Option<FrameHandle> {
+        let p = self.plates.get(*self.assigned.get(&guid)?)?;
+        // `assigned` keeps a slot while the plate lives; a retired one has no unit to answer for.
+        p.key().map(|_| p.frame)
     }
 }
 
@@ -159,103 +273,139 @@ pub struct NamePlateClick {
     pub button: String,
 }
 
-/// What a sync runs outside the model borrow: the plates' `Show`/`Hide`, whose transitions fire
-/// handlers, and `OnValueChanged` for moved bars (pfUI hooks it, `nameplates.lua:393`).
+/// What a sync fires outside the model borrow: `OnShow`/`OnHide` for frames whose visibility
+/// flipped and `OnValueChanged` for moved bars (pfUI hooks it, `nameplates.lua:393`), plus the two
+/// arrival edges of the modern contract. Queue-and-drain, for the reason every other queue here
+/// exists: a handler re-entering the VM cannot be allowed to run under a live `Model` borrow.
 #[derive(Default)]
 struct SyncEffects {
-    /// `(plate, shown)` in the order the sync issued them.
-    visibility: Vec<(FrameHandle, bool)>,
+    visibility: Vec<FrameHandle>,
     values: Vec<(FrameHandle, f32)>,
-}
-
-/// Bit `0x1` of `[0xc4da34]`: plates on every unit that is not friendly, set by `ShowNameplates`
-/// and cleared by `HideNameplates` (setter `0x6054f0`).
-pub const PLATE_BIT_ENEMY: u8 = 0x1;
-/// Bit `0x8` of `[0xc4da34]`: plates on friendly units, set by `ShowFriendNameplates` and cleared
-/// by `HideFriendNameplates` (setter `0x605510`).
-pub const PLATE_BIT_FRIEND: u8 = 0x8;
-
-/// The plate verbs' writes since the last drain. Each setter `or`s or `and`s its bit into the live
-/// dword in call order, so per bit the last write wins; bits `0x2` and `0x4` are the frame loop's
-/// own latches and no verb reaches them.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct PlateBitWrites {
-    set: u8,
-    clear: u8,
-}
-
-impl PlateBitWrites {
-    fn write(&mut self, bit: u8, on: bool) {
-        if on {
-            self.set |= bit;
-            self.clear &= !bit;
-        } else {
-            self.clear |= bit;
-            self.set &= !bit;
-        }
-    }
-
-    /// `bits` with these writes applied.
-    pub fn apply(self, bits: u8) -> u8 {
-        (bits | self.set) & !self.clear
-    }
-
-    /// No verb ran since the last drain.
-    pub fn is_empty(self) -> bool {
-        self.set | self.clear == 0
-    }
-}
-
-/// The four nameplate verbs: `ShowNameplates 0x489450`, `HideNameplates 0x489460`,
-/// `ShowFriendNameplates 0x489470`, `HideFriendNameplates 0x489480`. Each reads no argument
-/// (`ShowNameplates(false)` still shows), returns zero values and writes its bit of `[0xc4da34]`,
-/// which the engine clears at every world entry (`0x60394b`, `0x603952`). There is no getter and
-/// no nameplate CVar: FrameXML keeps its own `NAMEPLATES_ON`/`FRIENDNAMEPLATES_ON` and replays
-/// them through these verbs.
-pub(super) fn install_verbs(lua: &Lua) -> mlua::Result<()> {
-    let g = lua.globals();
-    for (name, bit, on) in [
-        ("ShowNameplates", PLATE_BIT_ENEMY, true),
-        ("HideNameplates", PLATE_BIT_ENEMY, false),
-        ("ShowFriendNameplates", PLATE_BIT_FRIEND, true),
-        ("HideFriendNameplates", PLATE_BIT_FRIEND, false),
-    ] {
-        g.set(
-            name,
-            // The empty `MultiValue` returns zero values, which is not nil.
-            lua.create_function(move |lua, _: mlua::MultiValue| {
-                let mut model = lua.app_data_mut::<Model>().expect("model app_data");
-                model.nameplates.bit_writes.write(bit, on);
-                Ok(mlua::MultiValue::new())
-            })?,
-        )?;
-    }
-    Ok(())
+    /// `NAME_PLATE_CREATED`, once per pool slot ever built, `arg1` the plate frame. Fired before
+    /// any `NAME_PLATE_UNIT_ADDED` that could name it: pfUI's added-handler does nothing at all
+    /// unless `plate.nameplate` is already there (`nameplates.lua:589`), and that field is what
+    /// its created-handler installs.
+    created: Vec<FrameHandle>,
+    /// `NAME_PLATE_UNIT_ADDED`, `arg1` the `nameplate<N>` token, once per slot claim.
+    added: Vec<usize>,
 }
 
 impl UiScript {
-    /// Drain the plate verbs' writes for the engine's `[0xc4da34]`, which the app owns.
-    pub fn take_nameplate_bit_writes(&mut self) -> PlateBitWrites {
-        let lua = self.lua();
-        let mut model = lua.app_data_mut::<Model>().expect("model app_data");
-        std::mem::take(&mut model.nameplates.bit_writes)
-    }
+    /// Drive the pool from the app's per-frame feed, one entry per shown plate; a unit with no
+    /// entry has its plate retired (hidden, never destroyed). An unchanged `geometry` costs
+    /// nothing.
+    ///
+    /// Also drives the whole modern contract, in the one order that makes each part correct:
+    ///
+    /// 1. **The departures.** `NAME_PLATE_UNIT_REMOVED` fires *first*, while its token still names
+    ///    the departing unit and its plate is still up and still findable — pfUI's handler reads
+    ///    both (`C_NamePlate.GetNamePlateForUnit(arg1)` then `UnitGUID(arg1)`,
+    ///    `nameplates.lua:611-614`) and its own comment says it depends on the slot outliving the
+    ///    dispatch. Only then is the token cleared and the slot freed.
+    /// 2. **The pool and the slots.** The widget sync (retire, bind, lay out, write), then the
+    ///    token claims, then every live snapshot pushed — so both `nameplate<N>` and
+    ///    `nameplate<N>target` are current before any handler can read them.
+    /// 3. **The arrivals.** `OnShow`/`OnHide`/`OnValueChanged`, then `NAME_PLATE_CREATED` (`arg1`
+    ///    the plate frame), then `NAME_PLATE_UNIT_ADDED` (`arg1` the token). Created before added
+    ///    because pfUI's added-handler is a no-op until its created-handler has run on that frame.
+    pub fn sync_nameplates(&mut self, geometry: PlateGeometry, plates: &[PlateFeed]) {
+        // ── 1. The departures ──────────────────────────────────────────────────────────────────
+        let departed: Vec<usize> = {
+            let model = self.model_mut();
+            model
+                .nameplates
+                .token_slots
+                .iter()
+                .enumerate()
+                .filter_map(|(i, g)| {
+                    let guid = (*g)?;
+                    (!plates.iter().any(|p| p.state.key == guid)).then_some(i)
+                })
+                .collect()
+        };
+        self.fire_plate_removals(&departed);
 
-    /// Drive the pool from the app's per-frame states, one per shown plate; a unit with no state
-    /// has its plate retired (hidden, never destroyed). An unchanged `geometry` costs nothing.
-    pub fn sync_nameplates(&mut self, geometry: PlateGeometry, states: &[PlateState]) {
-        let lua = self.lua();
-        let effects = {
+        // ── 2. The pool and the slots ──────────────────────────────────────────────────────────
+        let (effects, claims) = {
+            let lua = self.lua();
             let mut model = lua.app_data_mut::<Model>().expect("model app_data");
-            // No WorldFrame (no interface loaded), no plates: no addon walks an invented root.
+            // No WorldFrame (no interface loaded), no plates: no addon walks an invented root. The
+            // removals above are still owed — a VM with no WorldFrame has no token either, so that
+            // list is empty and this returns having done nothing.
             let Some(world) = model.arena.lookup("WorldFrame") else {
                 return;
             };
-            sync(&mut model, world, geometry, states)
+            let mut effects = sync(&mut model, world, geometry, plates);
+            // Claimed after the widget sync, so an arriving unit's `GetNamePlateForUnit` already
+            // answers with a driven plate rather than a blank one.
+            let claims: Vec<usize> = plates
+                .iter()
+                .map(|p| {
+                    let before = model.nameplates.token_slot_of(p.state.key);
+                    let slot = model.nameplates.claim_token_slot(p.state.key);
+                    if before.is_none() {
+                        effects.added.push(slot);
+                    }
+                    slot
+                })
+                .collect();
+            (effects, claims)
         };
-        apply_visibility(lua, effects.visibility);
+        // Every live plate's snapshots, every frame. Not diffed against a memo: the build is what
+        // costs (the app allocates the snapshot either way, as `ui_unit.rs`'s own feed does before
+        // *it* diffs), and an undiffed push cannot leave a token a frame behind its plate.
+        for (p, slot) in plates.iter().zip(&claims) {
+            // A plate whose unit the app could not snapshot names *nothing*, never a blank unit:
+            // `UnitExists("nameplate1")` answering true for a token with no GUID, no name and no
+            // health is a wrong answer no caller can detect, and a zero GUID would additionally
+            // make `Model::unit`'s raw-GUID fallback resolve `"0000000000000000"` to it. Every
+            // other token in this VM clears rather than pushes an absence; so does this one.
+            let unit = p.unit.exists.then(|| p.unit.clone());
+            self.set_unit(&nameplate_token(*slot), unit);
+            self.set_unit(
+                &nameplate_target_token(*slot),
+                p.unit_target.clone().filter(|u| u.exists),
+            );
+        }
+
+        // ── 3. The arrivals ───────────────────────────────────────────────────────────────────
+        let lua = self.lua();
+        super::event::fire_visibility_changes(lua, effects.visibility);
         for (bar, value) in effects.values {
             super::statusbar::fire_engine_value_changed(lua, bar, value);
+        }
+        for frame in effects.created {
+            let id = lua
+                .app_data_mut::<Model>()
+                .expect("model app_data")
+                .frame_id(frame);
+            super::event::fire_global(lua, "NAME_PLATE_CREATED", &[ScriptValue::Frame(id)]);
+        }
+        for slot in effects.added {
+            super::event::fire_global(
+                lua,
+                "NAME_PLATE_UNIT_ADDED",
+                &[ScriptValue::Str(nameplate_token(slot))],
+            );
+        }
+    }
+
+    /// Fire `NAME_PLATE_UNIT_REMOVED` for each slot, then clear its token pair and free the slot.
+    /// The firing comes first on purpose: see [`UiScript::sync_nameplates`] step 1.
+    fn fire_plate_removals(&mut self, slots: &[usize]) {
+        for &slot in slots {
+            super::event::fire_global(
+                self.lua(),
+                "NAME_PLATE_UNIT_REMOVED",
+                &[ScriptValue::Str(nameplate_token(slot))],
+            );
+            self.set_unit(&nameplate_token(slot), None);
+            self.set_unit(&nameplate_target_token(slot), None);
+            // Freed only now, so the slot is reusable from the next claim on — and never inside
+            // the dispatch that was still reading it.
+            if let Some(s) = self.model_mut().nameplates.token_slots.get_mut(slot) {
+                *s = None;
+            }
         }
     }
 
@@ -277,17 +427,13 @@ impl UiScript {
     }
 
     /// The freelook toggle (`0x60f830`): entering camera freelook disables mouse input on every
-    /// plate and leaving re-enables it (called from `0x483e80` and `0x483e70`). The disable is
-    /// `EnableMouse(false)`'s (`0x76af50(2)`), whose removal tail (`0x764ba0`, flag 0, `0x76af7f`)
-    /// ends a hovered plate's hover through its leave (`0x7cb8b0`).
+    /// plate and leaving re-enables it (called from `0x483e80` and `0x483e70`).
     pub fn set_nameplate_mouse(&mut self, enabled: bool) {
         let lua = self.lua();
-        let frames: Vec<FrameHandle> = {
-            let model = lua.app_data_ref::<Model>().expect("model app_data");
-            model.nameplates.plates.iter().map(|p| p.frame).collect()
-        };
+        let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+        let frames: Vec<FrameHandle> = model.nameplates.plates.iter().map(|p| p.frame).collect();
         for frame in frames {
-            super::visibility::set_mouse_enabled(lua, frame, enabled);
+            model.arena.set_mouse_enabled(frame, enabled);
         }
     }
 
@@ -303,7 +449,19 @@ impl UiScript {
 
     /// Retire every live plate (`0x608a10` over the active list, as when the master toggle
     /// clears); the app's every early return owes this, since a widget stays up until hidden.
+    ///
+    /// Every live token departs with its plate, and each gets its `NAME_PLATE_UNIT_REMOVED` while
+    /// that plate is still findable, exactly as a one-unit departure does: turning nameplates off
+    /// is 40 removals, not an amnesia. Without this an addon's per-plate caches would keep every
+    /// unit that was on screen when the toggle cleared.
     pub fn retire_nameplates(&mut self) {
+        let departed: Vec<usize> = {
+            let model = self.model_mut();
+            (0..model.nameplates.token_slots.len())
+                .filter(|i| model.nameplates.token_slots[*i].is_some())
+                .collect()
+        };
+        self.fire_plate_removals(&departed);
         let lua = self.lua();
         let effects = {
             let mut model = lua.app_data_mut::<Model>().expect("model app_data");
@@ -314,7 +472,7 @@ impl UiScript {
             }
             effects
         };
-        apply_visibility(lua, effects.visibility);
+        super::event::fire_visibility_changes(lua, effects.visibility);
     }
 
     /// How many plate widgets the pool holds.
@@ -322,13 +480,6 @@ impl UiScript {
         let lua = self.lua();
         let model = lua.app_data_ref::<Model>().expect("model app_data");
         model.nameplates.plates.len()
-    }
-}
-
-/// Run the plates' `Show`/`Hide` a sync issued, each a full transition with its handlers.
-fn apply_visibility(lua: &mlua::Lua, verbs: Vec<(FrameHandle, bool)>) {
-    for (frame, shown) in verbs {
-        super::visibility::set_shown(lua, frame, shown);
     }
 }
 
@@ -355,7 +506,7 @@ fn sync(
     model: &mut Model,
     world: FrameHandle,
     geometry: PlateGeometry,
-    states: &[PlateState],
+    plates: &[PlateFeed],
 ) -> SyncEffects {
     let mut effects = SyncEffects::default();
     let relayout = model.nameplates.geometry != Some(geometry);
@@ -368,7 +519,7 @@ fn sync(
         .assigned
         .keys()
         .copied()
-        .filter(|k| !states.iter().any(|s| s.key == *k))
+        .filter(|k| !plates.iter().any(|p| p.state.key == *k))
         .collect();
     for key in gone {
         if let Some(i) = model.nameplates.assigned.remove(&key) {
@@ -376,7 +527,7 @@ fn sync(
         }
     }
 
-    for state in states {
+    for state in plates.iter().map(|p| &p.state) {
         let slot = match model.nameplates.assigned.get(&state.key) {
             Some(&i) => i,
             None => {
@@ -385,7 +536,12 @@ fn sync(
                 let free = (0..model.nameplates.plates.len())
                     .find(|i| model.nameplates.plates[*i].last.is_none());
                 let i = free.unwrap_or_else(|| {
-                    let plate = Plate::create(model, world);
+                    let plate = Plate::create(model, world, &mut effects);
+                    // `NAME_PLATE_CREATED` is per pool slot ever built, never per binding: the
+                    // frame is the addon's handle for its own overlay and it is reused for the
+                    // life of the session, which is exactly why pfUI keeps a `registry[arg1]`
+                    // guard rather than trusting the event to be once.
+                    effects.created.push(plate.frame);
                     model.nameplates.plates.push(plate);
                     model.nameplates.plates.len() - 1
                 });
@@ -413,7 +569,7 @@ fn sync(
 impl Plate {
     /// Build one plate: the Button, its six regions in the reference's order, and the health bar.
     /// Written once, so a region an addon blanks stays blank.
-    fn create(model: &mut Model, world: FrameHandle) -> Plate {
+    fn create(model: &mut Model, world: FrameHandle, effects: &mut SyncEffects) -> Plate {
         // Anonymous, as the reference's name is zeroed (`0x76c50b`): plate addons reject a named
         // `WorldFrame` child.
         let frame = model.arena.create(FrameKind::Button, None, Some(world));
@@ -492,12 +648,13 @@ impl Plate {
         }
 
         for rh in [glow, skull, raid] {
-            model.set_region_hidden(rh, true);
+            model.region_data.entry(rh).or_default().hidden = true;
         }
 
         // Born retired and hidden: addons tell a live plate from a pooled one by `IsShown()`.
-        // Silent, since nothing can have set a handler on a frame not yet handed out.
-        model.set_shown_silent(frame, false);
+        effects
+            .visibility
+            .extend(model.arena.set_shown(frame, false));
 
         model
             .nameplates
@@ -534,32 +691,32 @@ impl Plate {
         input.height = g.height;
 
         for rh in [border, glow] {
-            model.region_data.entry(rh).or_default().anchors = Anchors::from([
+            model.region_data.entry(rh).or_default().anchors = vec![
                 Anchor::new(Point::TopLeft, plate_id, Point::TopLeft, 0.0, 0.0),
                 Anchor::new(Point::BottomRight, plate_id, Point::BottomRight, 0.0, 0.0),
-            ]);
+            ];
         }
 
         let bar_input = model.layout_inputs.entry(bar).or_default();
-        bar_input.anchors = Anchors::from([Anchor::new(
+        bar_input.anchors = vec![Anchor::new(
             Point::BottomLeft,
             plate_id,
             Point::BottomLeft,
             g.bar_off_x,
             g.bar_off_y,
-        )]);
+        )];
         bar_input.width = g.bar_width;
         bar_input.height = g.bar_height;
 
         // The name's (`0x7cb456`) and level's (`0x7cb7f5`) anchors, which `_Nameplates` checks.
         let name_data = model.region_data.entry(name).or_default();
-        name_data.anchors = Anchors::from([Anchor::new(
+        name_data.anchors = vec![Anchor::new(
             Point::Bottom,
             plate_id,
             Point::Center,
             0.0,
             0.0,
-        )]);
+        )];
         name_data.font_height = Some(g.name_height);
 
         for rh in [name, level] {
@@ -570,39 +727,33 @@ impl Plate {
         }
 
         let level_data = model.region_data.entry(level).or_default();
-        level_data.anchors = Anchors::from([Anchor::new(
+        level_data.anchors = vec![Anchor::new(
             Point::Center,
             plate_id,
             Point::BottomRight,
             -g.level_off_x,
             g.level_off_y,
-        )]);
+        )];
         level_data.font_height = Some(g.level_height);
         level_data.font_explicit.height = true;
         model.touch_measure(level);
 
         let skull_data = model.region_data.entry(skull).or_default();
-        skull_data.anchors = Anchors::from([Anchor::new(
+        skull_data.anchors = vec![Anchor::new(
             Point::Center,
             plate_id,
             Point::BottomRight,
             -g.level_off_x,
             g.level_off_y,
-        )]);
+        )];
         skull_data.size = Some((g.skull_size, g.skull_size));
 
         let raid_data = model.region_data.entry(raid).or_default();
-        raid_data.anchors =
-            Anchors::from([Anchor::new(Point::Right, plate_id, Point::Left, 0.0, 0.0)]);
+        raid_data.anchors = vec![Anchor::new(Point::Right, plate_id, Point::Left, 0.0, 0.0)];
         raid_data.size = Some((g.raid_size, g.raid_size));
 
-        // Once per geometry change: each node it wrote is invalidated, as the plate setup's
-        // `SetPoint`/`SetAllPoints` with the invalidate flag do (`0x7cb456`..`0x7cb806`).
-        model.invalidate_frame(frame, true);
-        model.invalidate_frame(bar, true);
-        for rh in [border, glow, name, level, skull, raid] {
-            model.invalidate_region(rh, true);
-        }
+        // The first lay-out adds anchor targets, so the full touch; once per geometry change.
+        model.touch_layout();
         model.nameplates.plates[i].laid_out = Some(g);
     }
 
@@ -621,25 +772,35 @@ impl Plate {
         let last = p.last.clone();
         let world_id = model.frame_id(world);
 
-        // Re-seated whenever it moves, as the reference does (`0x509ec0`).
+        // Re-seated whenever it moves, as the reference does (`0x509ec0`). A moved offset keeps
+        // the graph's edges, so the precise touch; the first seat adds an edge, so the retarget.
         if last
             .as_ref()
             .is_none_or(|l| l.top_centre != state.top_centre)
         {
+            let fresh = model
+                .layout_inputs
+                .get(&frame)
+                .is_none_or(|i| i.anchors.is_empty());
             let input = model.layout_inputs.entry(frame).or_default();
-            input.anchors = Anchors::from([Anchor::new(
+            input.anchors = vec![Anchor::new(
                 Point::Top,
                 world_id,
                 Point::BottomLeft,
                 state.top_centre.0,
                 state.top_centre.1,
-            )]);
-            // `SetPoint` with the invalidate flag (`0x50a044`).
-            model.invalidate_frame(frame, true);
+            )];
+            if fresh {
+                model.touch_layout_retarget_frame(frame, &[], &[world_id]);
+            } else {
+                model.touch_layout_frame(frame);
+            }
         }
 
         if last.is_none() {
-            effects.visibility.push((frame, true));
+            effects
+                .visibility
+                .extend(model.arena.set_shown(frame, true));
         }
         if last.as_ref().is_none_or(|l| l.alpha != state.alpha) {
             model.arena.set_alpha(frame, state.alpha);
@@ -672,8 +833,7 @@ impl Plate {
         if last.as_ref().is_none_or(|l| l.name != state.name) {
             model.region_data.entry(name).or_default().text = Some(state.name.clone());
             model.touch_measure(name);
-            // A new string clears the valid bit and invalidates (`0x771ea4`).
-            model.clear_region_valid(name);
+            model.touch_layout_region(name);
         }
         if last.as_ref().is_none_or(|l| l.hovered != state.hovered) {
             let c = if state.hovered {
@@ -683,7 +843,7 @@ impl Plate {
             };
             model.region_data.entry(name).or_default().vertex_color = Some(c);
             // The glow really shows, as addons read mouseover from it; it only paints nothing.
-            model.set_region_hidden(glow, !state.hovered);
+            model.region_data.entry(glow).or_default().hidden = !state.hovered;
         }
 
         if last.as_ref().is_none_or(|l| {
@@ -692,23 +852,23 @@ impl Plate {
             match (state.level, state.skull) {
                 // The skull flag wins the seat, whatever the level.
                 (_, true) => {
-                    model.set_region_hidden(level, true);
-                    model.set_region_hidden(skull, false);
+                    model.region_data.entry(level).or_default().hidden = true;
+                    model.region_data.entry(skull).or_default().hidden = false;
                 }
                 (Some(n), false) => {
                     let c = state.level_colour;
                     let data = model.region_data.entry(level).or_default();
                     data.text = Some(n.to_string());
                     data.vertex_color = Some([c[0], c[1], c[2], 1.0]);
-                    model.set_region_hidden(level, false);
-                    model.set_region_hidden(skull, true);
+                    data.hidden = false;
+                    model.region_data.entry(skull).or_default().hidden = true;
                     model.touch_measure(level);
-                    model.clear_region_valid(level);
+                    model.touch_layout_region(level);
                 }
                 // No level yet and no skull: the seat stays empty.
                 (None, false) => {
-                    model.set_region_hidden(level, true);
-                    model.set_region_hidden(skull, true);
+                    model.region_data.entry(level).or_default().hidden = true;
+                    model.region_data.entry(skull).or_default().hidden = true;
                 }
             }
         }
@@ -719,9 +879,9 @@ impl Plate {
                     let (u0, v0) = (f32::from(idx & 3) * 0.25, f32::from(idx >> 2) * 0.25);
                     let data = model.region_data.entry(raid).or_default();
                     data.tex_coords = Some(TexCoords::Rect([u0, u0 + 0.25, v0, v0 + 0.25]));
-                    model.set_region_hidden(raid, false);
+                    data.hidden = false;
                 }
-                None => model.set_region_hidden(raid, true),
+                None => model.region_data.entry(raid).or_default().hidden = true,
             }
         }
 
@@ -735,7 +895,9 @@ impl Plate {
             return;
         }
         let frame = model.nameplates.plates[i].frame;
-        effects.visibility.push((frame, false));
+        effects
+            .visibility
+            .extend(model.arena.set_shown(frame, false));
         model.nameplates.plates[i].last = None;
     }
 }
@@ -773,11 +935,11 @@ fn font_string(model: &mut Model, frame: FrameHandle, justify_v: JustifyV) -> Re
     rh
 }
 
-/// Whether a text's owner is a plate or a chat bubble. Their rects snap to device pixels as they
-/// slide, and their text must follow that rect, not the UI's coarser grid, or it jumps. Asked of
-/// the frame so an addon's strings on one get it too; a string on the plate's health bar does not.
+/// Whether a text's owner is a plate. A plate's rect snaps to device pixels as it slides, and its
+/// text must follow that rect, not the UI's coarser grid, or it jumps. Asked of the frame so an
+/// addon's strings on the plate get it too; a string on the plate's health bar does not.
 pub(super) fn is_world_seated(model: &Model, frame: FrameHandle) -> bool {
-    model.nameplates.by_frame.contains_key(&frame) || super::chat_bubble::is_bubble(model, frame)
+    model.nameplates.by_frame.contains_key(&frame)
 }
 
 /// Whether this is the plate's own glow art on its ADD mode, which the quad walk

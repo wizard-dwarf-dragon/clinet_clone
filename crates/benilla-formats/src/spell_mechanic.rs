@@ -15,6 +15,10 @@ const SPELL_MECHANIC_FIELDS: usize = 10;
 const COL_NAME_ENUS: usize = 1;
 
 /// Mechanic id → name, lower-case in the data ("stunned") and left so, as the reference does.
+///
+/// `Clone` so a VM probe can own a snapshot: `C_Spell.GetSpellMechanicByID` is installed as a
+/// closure on the script VM, which outlives the borrow of the resource holding this.
+#[derive(Clone)]
 pub struct SpellMechanicCatalog {
     names: HashMap<u32, String>,
 }

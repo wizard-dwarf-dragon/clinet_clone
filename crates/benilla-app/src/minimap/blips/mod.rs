@@ -33,6 +33,57 @@ mod dots;
 
 pub(super) use dots::{emit_party_dots, emit_quest_dots, emit_tracking_dots, SelfTracking};
 
+/// VanillaHelpers' `SetUnitBlip`/`SetObjectTypeBlip` art overrides (`docs/ADDON_COMPAT.md`), keyed
+/// as the call named them: a unit by GUID, a landmark by its `AreaPOI` icon id. Not 1.12 state —
+/// the reference has no per-blip art override at all. An entry's texture is loaded once, when the
+/// call drains; an empty path in the call clears the entry instead.
+#[derive(Resource, Default)]
+pub(crate) struct BlipOverrides {
+    pub(super) units: std::collections::HashMap<u64, BlipArt>,
+    pub(super) object_types: std::collections::HashMap<u32, BlipArt>,
+}
+
+/// One override's loaded art: a whole texture, so the drawing site uses the full `0..1` UV rect
+/// rather than its own atlas cell, and an optional scale multiplier over the baked-in size.
+pub(super) struct BlipArt {
+    pub(super) texture: Handle<Image>,
+    pub(super) scale: Option<f32>,
+}
+
+/// Fold the VM's queued `SetUnitBlip`/`SetObjectTypeBlip` calls into [`BlipOverrides`], loading
+/// each named texture once. Runs in `Update`, ahead of the minimap's own `PostUpdate` emit.
+pub(crate) fn drain_blip_overrides(
+    script: Option<NonSendMut<benilla_ui::script::UiScript>>,
+    mut overrides: ResMut<BlipOverrides>,
+    asset_server: Res<AssetServer>,
+) {
+    let Some(mut script) = script else {
+        return;
+    };
+    for req in script.take_blip_overrides() {
+        use benilla_ui::script::BlipOverrideKey as K;
+        // An empty texture is the documented "clear this override" shape (`vanilla_helpers.rs`).
+        let art = (!req.texture.is_empty()).then(|| BlipArt {
+            texture: asset_server.load(crate::minimap::blip_texture_path(&req.texture)),
+            scale: req.scale,
+        });
+        match (req.key, art) {
+            (K::Unit(guid), Some(art)) => {
+                overrides.units.insert(guid, art);
+            }
+            (K::Unit(guid), None) => {
+                overrides.units.remove(&guid);
+            }
+            (K::ObjectType(kind), Some(art)) => {
+                overrides.object_types.insert(kind, art);
+            }
+            (K::ObjectType(kind), None) => {
+                overrides.object_types.remove(&kind);
+            }
+        }
+    }
+}
+
 use bevy::ecs::system::NonSendMut;
 use bevy::math::Rect;
 use bevy::prelude::*;
@@ -144,13 +195,13 @@ const POI_ICON_PX: f32 = 16.0;
 pub(crate) enum MinimapBlipHover {
     #[default]
     None,
-    /// A landmark's name.
-    Landmark(String),
-    /// A unit dot's guid, resolved through the name cache, and whether the dot drew grey; the
-    /// tooltip line greys the same way (`|cffb0b0b0`).
-    Npc(u64, bool),
-    /// A tracked GameObject dot: its template name and the grey flag.
-    TrackedGo(String, bool),
+    /// A landmark's name and the cursor's UI-space point, the tooltip's seat.
+    Landmark(String, Vec2),
+    /// A unit dot's guid, resolved through the name cache, the cursor point, and whether the dot
+    /// drew grey; the tooltip line greys the same way (`|cffb0b0b0`).
+    Npc(u64, Vec2, bool),
+    /// A tracked GameObject dot: its template name, the cursor point and the grey flag.
+    TrackedGo(String, Vec2, bool),
 }
 
 /// The blip layer's system inputs, tupled to keep `emit_minimap` under Bevy's 16-parameter cap.
@@ -160,6 +211,7 @@ pub(super) type BlipInputs<'w, 's> = (
     Query<'w, 's, &'static GlobalTransform, With<NetEntity>>,
     Query<'w, 's, &'static Window, With<PrimaryWindow>>,
     ResMut<'w, MinimapBlipHover>,
+    Res<'w, crate::ui_script::UiScaleCvar>,
     Res<'w, crate::ui_party::GroupState>,
     TrackedCandidates<'w, 's>,
     Query<'w, 's, (&'static ObjectStore, &'static Guid), With<SelfPlayer>>,
@@ -169,7 +221,9 @@ pub(super) type BlipInputs<'w, 's> = (
     Res<'w, crate::poi_marker::PoiMarker>,
     Option<Res<'w, crate::area_poi::AreaPoiRes>>,
     ResMut<'w, super::MinimapPing>,
-    Option<NonSendMut<'w, UiScript>>,
+    // Nested, not two more elements: a `SystemParam` tuple caps at 16, and this one is full.
+    // The VM handle and VanillaHelpers' blip-art overrides (`drain_blip_overrides`) ride together.
+    (Option<NonSendMut<'w, UiScript>>, Res<'w, BlipOverrides>),
 );
 
 /// Every streamed object the classifier considers; our own avatar is the arrow, never a dot.
@@ -199,8 +253,11 @@ pub(super) struct BlipCtx {
     pub(super) wz: f32,
     /// The cursor in the quads' y-down logical px.
     pub(super) cursor: Option<Vec2>,
-    /// Window px per root unit: everything else here is window px, while Lua
-    /// ([`Minimap:PingLocation`](super::ping)) hands root units.
+    /// The cursor in y-up UI space; the reference seats the blip tooltip at the cursor, its exact
+    /// offset untraced.
+    pub(super) cursor_ui: Option<Vec2>,
+    /// Window px per UI unit: everything else here is window px, while Lua
+    /// ([`Minimap:PingLocation`](super::ping)) speaks UI units.
     pub(super) seam: f32,
 }
 
@@ -303,9 +360,9 @@ pub(super) fn emit_landmarks(
                 color: [1.0, 1.0, 1.0, ctx.alpha],
                 ..default()
             });
-            if let Some(c) = ctx.cursor {
+            if let (Some(c), Some(ui)) = (ctx.cursor, ctx.cursor_ui) {
                 if rect.contains(c) {
-                    *hover = MinimapBlipHover::Landmark(poi.name.clone());
+                    *hover = MinimapBlipHover::Landmark(poi.name.clone(), ui);
                 }
             }
         }
@@ -315,9 +372,9 @@ pub(super) fn emit_landmarks(
             continue;
         };
         let rect = push_rim_arrow(ctx, poi.pos, tex, quads);
-        if let Some(c) = ctx.cursor {
+        if let (Some(c), Some(ui)) = (ctx.cursor, ctx.cursor_ui) {
             if rect.contains(c) {
-                *hover = MinimapBlipHover::Landmark(poi.name.clone());
+                *hover = MinimapBlipHover::Landmark(poi.name.clone(), ui);
             }
         }
     }
@@ -399,44 +456,47 @@ pub(super) fn emit_party_arrows(
     }
 }
 
-/// Show the hovered blip's name; a unit's resolves through the name cache. This is the in-rect
-/// half of the Minimap's probe `0x4eb0c0`, which the hover walk runs on the Minimap while it holds
-/// the hover or the capture ([`UiScript::minimap_probed`]). A new blip shows; no blip where one
-/// was held hides `GameTooltip`, whoever holds it (`0x4eb55f`). The cursor off the Minimap is the
-/// walk's: the probe's miss and the Minimap's leave.
+/// Show the hovered blip's name; a unit's resolves through the name cache. Hover loss fades the
+/// tooltip, never hides it at once. Runs after `UnitFeed`, so a same-frame move from a world
+/// hover to a blip ends on the blip's tooltip.
 pub(super) fn drive_blip_tooltip(
     script: Option<NonSendMut<UiScript>>,
     hover: Res<MinimapBlipHover>,
     names: Res<NameCache>,
     commands: Res<NetCommands>,
+    mut last: Local<crate::ui_script::VmMemo<Option<(String, Vec2)>>>,
 ) {
     let Some(mut script) = script else {
         return;
     };
-    if !script.minimap_probed() {
-        return;
-    }
+    let last = last.get(&script);
     let show = match &*hover {
         MinimapBlipHover::None => None,
-        MinimapBlipHover::Landmark(name) => Some((name.clone(), false)),
-        MinimapBlipHover::Npc(npc, grey) => names
+        MinimapBlipHover::Landmark(name, at) => Some((name.clone(), *at, false)),
+        MinimapBlipHover::Npc(npc, at, grey) => names
             .resolve(*npc, &commands)
-            .map(|n| (n.to_string(), *grey)),
-        MinimapBlipHover::TrackedGo(name, grey) => Some((name.clone(), *grey)),
+            .map(|n| (n.to_string(), *at, *grey)),
+        MinimapBlipHover::TrackedGo(name, at, grey) => Some((name.clone(), *at, *grey)),
     };
-    match (show, script.minimap_blip()) {
-        // Same blip: the plate, owned in mode 6, follows the cursor in its own update.
-        (Some((t, _)), Some(held)) if t == held => {}
-        (Some((t, grey)), _) => {
-            script.minimap_tooltip(&t, grey);
+    match (&show, &*last) {
+        // Same blip: the reference's blip tooltip follows the cursor.
+        (Some((t, at, _)), Some((lt, lat))) if t == lt => {
+            if at != lat {
+                script.world_tooltip_move(at.x, at.y);
+                *last = Some((t.clone(), *at));
+            }
         }
-        (None, Some(_)) => script.minimap_blip_lost(),
+        (Some((t, at, grey)), _) => {
+            script.minimap_tooltip(t, at.x, at.y, *grey);
+            *last = Some((t.clone(), *at));
+        }
+        (None, Some(_)) => {
+            script.world_tooltip_fade();
+            *last = None;
+        }
         (None, None) => {}
     }
 }
-
-#[cfg(test)]
-mod tooltip_tests;
 
 #[cfg(test)]
 mod tests {

@@ -35,7 +35,8 @@ pub(super) fn update_pick_occlusion(
     occluders: Query<(), With<PickOccluder>>,
     mut occlusion: ResMut<PickOcclusion>,
 ) {
-    *occlusion = PickOcclusion::default();
+    occlusion.distance = f32::INFINITY;
+    occlusion.point = None;
     let (Ok((camera, cam_tf)), Ok(window)) = (camera.single(), window.single()) else {
         return;
     };
@@ -45,7 +46,6 @@ pub(super) fn update_pick_occlusion(
     let Ok(ray) = camera.viewport_to_world(cam_tf, cursor) else {
         return;
     };
-    occlusion.ray = Some(ray.direction);
     if let Some(hit) = spatial.cast_ray_predicate(
         ray.origin,
         ray.direction,
@@ -87,7 +87,7 @@ pub(super) struct PickPose<'w, 's> {
 /// the picker's param limit.
 #[derive(bevy::ecs::system::SystemParam)]
 pub(super) struct TargetHoverState<'w, 's> {
-    /// For `IsSelectable`'s `UNIT_FIELD_CREATEDBY` clause and the pick filter's possession clause.
+    /// For `IsSelectable`'s `UNIT_FIELD_CREATEDBY` clause.
     self_guid: Res<'w, crate::net::SelfGuid>,
     /// `0x6e61a0`'s pick flag `0x20`, as the frame began.
     picks_self: Res<'w, crate::spell::PicksSelf>,
@@ -96,39 +96,16 @@ pub(super) struct TargetHoverState<'w, 's> {
     /// The corpse reaction gate's inputs (`0x6067d0`).
     factions: Option<Res<'w, super::Factions>>,
     self_store: Query<'w, 's, &'static ObjectStore, With<SelfPlayer>>,
-    /// The unit and player filter while a word stands (`0x480610`).
-    units: crate::spell::targeting::PickChecks<'w, 's>,
 }
 
 impl TargetHoverState<'_, '_> {
-    /// `0x480610`'s two exclusions, which come first and which a pick whose flags carry `0x20`
-    /// skips (`48062c`, [`crate::spell::PicksSelf`]; `0x481050` ORs it in only for a word
-    /// `0x6e61a0` passes, so outside targeting they always run): the active player (`480638`),
-    /// and a unit they possess, an Eye of Kilrogg or a Mind Controlled target
-    /// ([`super::is_possessed_by`], `48064f`-`480674`), so the cursor and the click pass through
-    /// it to what lies behind.
-    fn excludes(&self, is_self: bool, store: Option<&ObjectStore>) -> bool {
-        !self.picks_self.0 && (is_self || super::is_possessed_by(store, self.self_guid.0))
-    }
-
     /// Whether an object of this kind is a candidate of this pick, the posed pass and the box
-    /// fallback alike: every unit and player outside targeting but the two [`Self::excludes`]
-    /// drops, and while targeting the ones `0x480610` passes for the word
-    /// ([`crate::spell::targeting::PickChecks::admits_unit`]); a corpse (`0x480816`) always
-    /// outside targeting, whose pick flags carry `0x40`, and while targeting only one `0x6e6260`
-    /// passes. A corpse whose store has not streamed is refused then. `is_self` is the active
-    /// player's own body. The hover and the press, which latches this pick, share it.
-    fn is_candidate(
-        &self,
-        entity: Entity,
-        kind: EntityKind,
-        is_self: bool,
-        store: Option<&ObjectStore>,
-    ) -> bool {
+    /// fallback alike: every unit and player, and a corpse (`0x480816`) always outside targeting,
+    /// whose pick flags carry `0x40`, and while targeting only one `0x6e6260` passes. A corpse
+    /// whose store has not streamed is refused then.
+    fn is_candidate(&self, kind: EntityKind, store: Option<&ObjectStore>) -> bool {
         match kind {
-            EntityKind::Unit | EntityKind::Player => {
-                !self.excludes(is_self, store) && self.units.admits_unit(entity, store)
-            }
+            EntityKind::Unit | EntityKind::Player => true,
             EntityKind::Corpse => {
                 let Some(word) = self.corpse_pick.0 else {
                     return true;
@@ -182,7 +159,7 @@ pub(super) fn update_hover(
     rig: Res<CameraControl>,
     pointer_over_ui: Res<PointerOverUi>,
     occlusion: Res<PickOcclusion>,
-    // The unit whose plate holds the hover after this frame's UI walk.
+    // The unit whose plate holds the pointer, as of last frame's plate layout.
     plate_hover: Res<crate::vplates::PlateHover>,
     mut hovered: ResMut<Hovered>,
     mesh_assets: Res<Assets<Mesh>>,
@@ -235,7 +212,6 @@ pub(super) fn update_hover(
     hovered.corpse_guid = None;
     hovered.distance = f32::MAX;
     hovered.refused = false;
-    hovered.plate = false;
     // A plate under the pointer is the mouseover, read before the UI gate below, which the plate
     // itself trips: the reference's plate OnEnter (`0x7cb850`) publishes `[0xb4e2c8]` ungraded,
     // with no world pick behind it. Freelook wins, as the plates hand the mouse back (`0x60f830`).
@@ -244,7 +220,6 @@ pub(super) fn update_hover(
             hovered.target = Some(entity);
             hovered.guid = units.get(entity).ok().map(|(g, _)| g.0);
             hovered.distance = 0.0; // topmost UI: it beats any world GameObject at a tie
-            hovered.plate = true;
             *last_pick = Some(entity);
             return;
         }
@@ -256,7 +231,16 @@ pub(super) fn update_hover(
     let (Ok((camera, cam_tf)), Ok(window)) = (camera.single(), window.single()) else {
         return;
     };
-    let Some(cursor) = window.cursor_position() else {
+    // The aim: the OS pointer, else the one [`update_hovered_object`] published for a cursorless
+    // window ([`hover_probe`]). Taking its published point rather than re-deriving one keeps the
+    // two picks on one pointer — a `sweep` or `lock` aim moves, and two aims would have them pick
+    // at different screen points on the same frame. It is last frame's, since the GameObject pick
+    // runs after this one, which on a probe run costs a frame and settles nothing else.
+    //
+    // Without this the unit pick is the one pick an unattended run can never enter — an FPS
+    // capture measured every system but the costliest of the three ([`ray_posed_mesh`] skins every
+    // vertex of every candidate, twice when pass 1 misses).
+    let Some(cursor) = window.cursor_position().or_else(super::hover_probe::now) else {
         return;
     };
     let Ok(ray) = camera.viewport_to_world(cam_tf, cursor) else {
@@ -270,11 +254,15 @@ pub(super) fn update_hover(
     let mut candidates: Vec<(Entity, u8, Vec<AssetId<Mesh>>, Vec<Mat4>)> = Vec::new();
     // Units with skinned parts: out of the box fallback even when the broad phase rejects them.
     let mut faithful: HashSet<Entity> = HashSet::new();
+    let picks_self = target_state.picks_self.0;
     for (entity, is_self, gt, net, anims, drv, store, children, mount_child, drawn, held) in &roots
     {
+        if is_self && !picks_self {
+            continue;
+        }
         // Units, players and corpses: the reference picks every CGObject in one trace and
         // switches on type at the end, below.
-        if !target_state.is_candidate(entity, net.kind, is_self, store) {
+        if !target_state.is_candidate(net.kind, store) {
             continue;
         }
         // Not drawn, not clickable. Checked before `faithful.insert`, so an undrawn unit is out by
@@ -370,15 +358,16 @@ pub(super) fn update_hover(
         if faithful.contains(&parent) {
             continue; // posed-mesh-tested above
         }
+        if !picks_self && roots.get(parent).is_ok_and(|root| root.1) {
+            continue;
+        }
         // The same candidates as the posed pick. A bone pile lands here: its corpse model has no
         // skeleton, so only this box test can pick it.
         let Ok((_, parent_net)) = units.get(parent) else {
             continue;
         };
-        let root = roots.get(parent).ok();
-        let is_self = root.as_ref().is_some_and(|root| root.1);
-        let store = root.and_then(|root| root.6);
-        if !target_state.is_candidate(parent, parent_net.kind, is_self, store) {
+        let store = roots.get(parent).ok().and_then(|root| root.6);
+        if !target_state.is_candidate(parent_net.kind, store) {
             continue;
         }
         if let Some(t) = ray_mesh_bounds(origin, dir, aabb, gt) {
@@ -530,8 +519,6 @@ pub(crate) struct GoGateInputs<'w> {
     pub(crate) factions: Option<Res<'w, super::ring::Factions>>,
     /// Absent in a net-less build, read as the reference's zeroed `[0xb72038]`: not queued.
     pub(crate) stone: Option<Res<'w, crate::ui_dialog_verbs::MeetingStone>>,
-    /// Whether the player is in a battleground, whose objective faction term the gate skips.
-    pub(crate) battleground: super::cursor_mode::BattlegroundMap<'w>,
 }
 
 impl GoGateInputs<'_> {
@@ -574,19 +561,13 @@ pub(super) fn update_hovered_object(
     // Transports (TRANSPORT 11, MAP_OBJECT 14, MO_TRANSPORT 15) never join: the reference's model
     // resolver `0x5f80e0` gives them no pick geometry and their interaction predicates are
     // constant false, so a ship's hull never swallows the pick of an NPC on deck.
-    //
-    // TRAP (6) never joins either: a trap is proximity-triggered, never clicked, so the reference
-    // registers no mouse geometry for one. Arathi Basin's visual-only aura GameObjects
-    // (180100-180102, type 6) otherwise sit at the node banner's centre and win the pick from it —
-    // their faction is hostile to everyone, so the inverted TRAP term keeps them highlightable and
-    // the banner is never reached, whatever the battleground gate does.
     if removed_parts.read().next().is_some() || !added_parts.is_empty() {
         pickable.clear();
         pickable.extend(go_parts.iter().filter(|&e| {
             // Through the hit's own resolver, so a card and its mesh siblings agree.
             !stores
                 .get(resolve_net(e))
-                .is_ok_and(|s| matches!(s.0.gameobject_type_id(), 6 | 11 | 14 | 15))
+                .is_ok_and(|s| matches!(s.0.gameobject_type_id(), 11 | 14 | 15))
         }));
     }
     hovered.target = None;
@@ -623,41 +604,6 @@ pub(super) fn update_hovered_object(
         return;
     };
     let self_store = self_q.single().ok();
-    // The mouseover-eligibility gate (`+0x54`), as a predicate over a picked entity: a GameObject
-    // the cursor will never publish must not win the pick and bury the interactable behind it. A
-    // battleground's visual-only aura GameObjects (Arathi Basin 180100-180102, type 6 TRAP, never
-    // highlightable to a friendly or neutral player) sit at the node banner's centre, so without
-    // this they take every pick and the banner is unreachable. A store not yet streamed reads
-    // eligible, the gate's own default.
-    let mouseover_ok = |net: Entity| -> bool {
-        let Ok(store) = stores.get(net) else {
-            return true;
-        };
-        let go_guid = guids.get(net).ok().map(|g| g.0);
-        let tmpl = go_guid.and_then(|g| go_gate.templates.get(g));
-        let reaction = crate::target::cursor_mode::go_reaction(
-            go_gate.factions.as_deref(),
-            store.0.gameobject_faction(),
-            self_store,
-        );
-        crate::target::cursor_mode::mouseover_eligible(
-            store.0.gameobject_type_id(),
-            store.0.gameobject_flags(),
-            store.0.gameobject_dynamic_flags(),
-            tmpl.map(|t| t.highlight_column),
-            reaction,
-            crate::target::cursor_mode::GoOverrides {
-                channel_owned: crate::target::cursor_mode::fishing_channel_owned(
-                    self_store, go_guid,
-                ),
-                meeting_stone_queued: crate::target::cursor_mode::meeting_stone_queued(
-                    tmpl.and_then(|t| t.meeting_stone).map(|m| m.area),
-                    go_gate.queued_area(),
-                ),
-                battleground: go_gate.battleground.active(),
-            },
-        )
-    };
 
     // The probe's census, once a second: where the pickable GameObjects are on screen, so a
     // headless miss tells a pick fault from a camera looking elsewhere.
@@ -689,16 +635,12 @@ pub(super) fn update_hovered_object(
         );
     }
 
-    // Pass 1: the nearest resident geometry the eligibility gate will publish, nearest wins. Every
-    // hit is asked for, nearest-first, so an ineligible front object is skipped rather than allowed
-    // to bury the eligible one behind it.
-    let mut best: Option<(f32, Entity)> = None;
-    for (part, hit) in benilla_world::interact::cast_pick_ray(ray, pickable, &parts, true) {
-        if mouseover_ok(resolve_net(part)) {
-            best = Some((hit.distance, part));
-            break;
-        }
-    }
+    // Pass 1: the exact resident geometry, nearest wins.
+    let mut best: Option<(f32, Entity)> =
+        benilla_world::interact::cast_pick_ray(ray, pickable, &parts, false)
+            .into_iter()
+            .next()
+            .map(|(e, h)| (h.distance, e));
 
     // Pass 2, only when nothing hit anywhere, units included (one resolve in the reference): the
     // geometry pushed 1 model unit along its normals, a halo of about a yard that makes a wispy
@@ -713,9 +655,6 @@ pub(super) fn update_hovered_object(
         let mut best2: Option<(f32, u32, Entity)> = None;
         for (part, hit) in benilla_world::interact::cast_pick_ray_inflated(ray, pickable, &parts) {
             let net = resolve_net(part);
-            if !mouseover_ok(net) {
-                continue;
-            }
             let prio = if *last_pick == Some(net) {
                 u32::MAX // the sticky-hover cache outranks everything
             } else {
@@ -738,7 +677,6 @@ pub(super) fn update_hovered_object(
                                 .map(|m| m.area),
                             go_gate.queued_area(),
                         ),
-                        battleground: go_gate.battleground.active(),
                     };
                     u32::from(crate::target::cursor_mode::go_highlightable(
                         s, reaction, overrides,
@@ -773,11 +711,33 @@ pub(super) fn update_hovered_object(
         return;
     };
     // The mouseover-eligibility gate (vtable `+0x54` at `0x482982`): an ineligible object
-    // publishes the null mouseover, so no tooltip, brighten or cursor. The pick above already skips
-    // an ineligible object, so this normally passes; it stays as the probe's report.
+    // publishes the null mouseover, so no tooltip, brighten or cursor; the reference reaches
+    // `0x492890`, `0x52aa20` and `0x4945e0` only past it. Its null mouseover also hides a unit
+    // behind the object, which our split picks leave hoverable.
     if let Ok(store) = stores.get(net_entity) {
         let tmpl = go_gate.templates.get(guid.0);
-        if !mouseover_ok(net_entity) {
+        let reaction = crate::target::cursor_mode::go_reaction(
+            go_gate.factions.as_deref(),
+            store.0.gameobject_faction(),
+            self_store,
+        );
+        if !crate::target::cursor_mode::mouseover_eligible(
+            store.0.gameobject_type_id(),
+            store.0.gameobject_flags(),
+            store.0.gameobject_dynamic_flags(),
+            tmpl.map(|t| t.highlight_column),
+            reaction,
+            crate::target::cursor_mode::GoOverrides {
+                channel_owned: crate::target::cursor_mode::fishing_channel_owned(
+                    self_store,
+                    Some(guid.0),
+                ),
+                meeting_stone_queued: crate::target::cursor_mode::meeting_stone_queued(
+                    tmpl.and_then(|t| t.meeting_stone).map(|m| m.area),
+                    go_gate.queued_area(),
+                ),
+            },
+        ) {
             if probing {
                 cache.report.say(format!(
                     "guid {:#x} type {} at {distance:.1} yd — hover ✗ (tmpl {:?}, highlight {:?}): \
@@ -819,20 +779,7 @@ pub(super) fn update_hovered_object(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::spell::targeting::corpse_fixture as fx;
     use bevy::ecs::system::RunSystemOnce;
-
-    /// The plate hover the pick reads is this frame's walk's: a plate's leave publishes the loss
-    /// inside the walk (`0x7cb8b0`), so a pick a frame behind would publish the plate again.
-    #[test]
-    fn the_pick_reads_the_plate_hover_of_this_frames_walk() {
-        let mut app = crate::game_plugins::schedule_tests::headless_client();
-        assert!(crate::test_support::runs_before(
-            &mut app,
-            crate::vplates::seed_plate_hover,
-            update_hover
-        ));
-    }
 
     fn card(bone: u16, owner: Entity) -> BillboardCard {
         let info = benilla_assets::BillboardInfo {
@@ -954,7 +901,6 @@ mod tests {
         world.insert_resource(PickOcclusion {
             distance: f32::INFINITY,
             point: None,
-            ray: None,
         });
         world.init_resource::<crate::vplates::PlateHover>();
         world.init_resource::<Hovered>();
@@ -963,8 +909,6 @@ mod tests {
         world.insert_resource(crate::net::SelfGuid(Some(1)));
         world.init_resource::<crate::spell::PicksSelf>();
         world.init_resource::<crate::spell::CorpsePick>();
-        world.init_resource::<crate::spell::targeting::UnitPick>();
-        world.insert_resource(crate::net::Reputations(Vec::new()));
         let mut camera = Camera::default();
         camera.computed.clip_from_view = Mat4::perspective_infinite_reverse_rh(1.0, 1.0, 0.1);
         camera.computed.target_info = Some(RenderTargetInfo {
@@ -1097,349 +1041,6 @@ mod tests {
         // is reachable.
         assert!(!hover(friend(), Some(0x0002)));
         assert!(!hover(friend(), Some(0x0040)), "a ground word");
-    }
-
-    /// A unit or player at depth `z` on the cursor's ray with one drawn pick box, of this store.
-    fn unit_at(world: &mut World, guid: u64, z: f32, store: ObjectStore) -> Entity {
-        let at = GlobalTransform::from_translation(Vec3::new(0.0, 0.0, z));
-        let body = world
-            .spawn((
-                Guid(guid),
-                NetEntity {
-                    kind: EntityKind::Unit,
-                    display_id: None,
-                    scale: 1.0,
-                },
-                at,
-                InheritedVisibility::VISIBLE,
-                store,
-            ))
-            .id();
-        world.spawn((
-            ChildOf(body),
-            CreaturePickPart,
-            Aabb::from_min_max(Vec3::splat(-1.0), Vec3::splat(1.0)),
-            at,
-            InheritedVisibility::VISIBLE,
-        ));
-        body
-    }
-
-    /// A store of `UNIT_FIELD_FACTIONTEMPLATE` (35), `UNIT_FIELD_FLAGS` (46) and
-    /// `UNIT_FIELD_HEALTH` (22), on [`fx::factions`]' rows: template 1 the caster's Human, 2 an Orc.
-    fn unit_store(template: u32, flags: u32, health: u32) -> ObjectStore {
-        ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
-            (35, template),
-            (46, flags),
-            (22, health),
-        ]))
-    }
-
-    /// A living player of the caster's faction: assistable, not attackable.
-    fn friend() -> ObjectStore {
-        unit_store(1, 0x8, 100)
-    }
-
-    /// A living Orc creature: attackable, not assistable.
-    fn foe() -> ObjectStore {
-        unit_store(2, 0, 100)
-    }
-
-    /// The pick over `word`, the way a frame runs it: the word published, its flags `0x20` and the
-    /// unit legs both, then the pick.
-    fn pick_under(world: &mut World, word: Option<u16>) -> Hovered {
-        let mut targeting = world.resource_mut::<crate::spell::SpellTargeting>();
-        match word {
-            Some(word) => targeting.enter(fx::RESURRECTION, crate::spell::CastCommit::Spell, word),
-            None => targeting.clear(),
-        }
-        world
-            .run_system_cached(crate::spell::targeting::publish_unit_pick)
-            .expect("the word publishes");
-        world
-            .run_system_cached(crate::spell::targeting::publish_picks_self)
-            .expect("the self bit publishes");
-        world
-            .run_system_cached(update_hover)
-            .expect("the pick runs");
-        *world.resource::<Hovered>()
-    }
-
-    /// Us, a human away from the ray, the faction tables, and the units a case puts on it.
-    fn unit_pick_world() -> World {
-        let mut world = pick_world();
-        world.insert_resource(fx::factions());
-        world.init_resource::<crate::spell::SpellTargeting>();
-        world.spawn((
-            SelfPlayer,
-            Guid(1),
-            GlobalTransform::from_translation(Vec3::new(50.0, 0.0, 0.0)),
-            fx::caster(1.5),
-        ));
-        world
-    }
-
-    /// `0x480610` while a word stands: a unit the word cannot take is no candidate, so the one
-    /// behind it takes the pick, where outside targeting the nearer wins whatever it is. The
-    /// front unit is 5 yards nearer the camera than the rear one.
-    #[test]
-    fn a_unit_the_word_cannot_take_lets_the_pick_through_to_the_one_behind() {
-        const HEAL: u16 = 0x0100;
-        const ENEMY: u16 = 0x0080;
-        const RESURRECTION: u16 = 0x8000;
-        const SKINNING: u16 = 0x0402;
-        // (word, the front unit it refuses, the rear unit it takes, what stands behind it)
-        let cases: [(&str, u16, ObjectStore, ObjectStore); 6] = [
-            ("a foe before a friend, under a heal", HEAL, foe(), friend()),
-            (
-                "a corpse before a friend, under a heal",
-                HEAL,
-                unit_store(1, 0x8, 0),
-                friend(),
-            ),
-            (
-                "a friend before a foe, under an enemy word",
-                ENEMY,
-                friend(),
-                foe(),
-            ),
-            (
-                "the living before a corpse, under Resurrection",
-                RESURRECTION,
-                friend(),
-                unit_store(1, 0x8, 0),
-            ),
-            (
-                "the living before a corpse, under Skinning",
-                SKINNING,
-                foe(),
-                unit_store(2, 0, 0),
-            ),
-            (
-                "a unit immune to players before a friend, under a heal",
-                HEAL,
-                unit_store(1, 0x108, 100),
-                friend(),
-            ),
-        ];
-        for (what, word, front_store, rear_store) in cases {
-            let mut world = unit_pick_world();
-            let front = unit_at(&mut world, 10, 5.0, front_store);
-            let rear = unit_at(&mut world, 11, 0.0, rear_store);
-            // Outside targeting the nearer unit wins, whoever it is.
-            assert_eq!(
-                pick_under(&mut world, None).target,
-                Some(front),
-                "{what}: outside targeting"
-            );
-            let hovered = pick_under(&mut world, Some(word));
-            assert_eq!(
-                hovered.target,
-                Some(rear),
-                "{what}: the word takes the rear"
-            );
-            assert_eq!(hovered.guid, Some(11), "{what}");
-            assert_eq!(
-                pick_under(&mut world, None).target,
-                Some(front),
-                "{what}: and back outside targeting"
-            );
-        }
-    }
-
-    /// The control of the table above: the same front unit is the pick when the word takes it.
-    #[test]
-    fn a_unit_the_word_takes_keeps_the_pick_in_front_of_the_one_behind() {
-        let cases: [(&str, u16, ObjectStore); 4] = [
-            ("a friend under a heal", 0x0100, friend()),
-            ("a foe under an enemy word", 0x0080, foe()),
-            ("a corpse under Resurrection", 0x8000, unit_store(1, 0x8, 0)),
-            ("a foe under a plain unit word", 0x0002, foe()),
-        ];
-        for (what, word, front_store) in cases {
-            let mut world = unit_pick_world();
-            let front = unit_at(&mut world, 10, 5.0, front_store);
-            let rear_store = if word == 0x8000 {
-                unit_store(1, 0x8, 0)
-            } else {
-                friend()
-            };
-            unit_at(&mut world, 11, 0.0, rear_store);
-            assert_eq!(
-                pick_under(&mut world, Some(word)).target,
-                Some(front),
-                "{what}"
-            );
-        }
-    }
-
-    /// With nothing behind it, a unit the word cannot take leaves the pick empty, which is no
-    /// refusal: `IsSelectable` grades the winner only, and there is none.
-    #[test]
-    fn a_lone_unit_the_word_cannot_take_is_no_pick_at_all() {
-        let mut world = unit_pick_world();
-        unit_at(&mut world, 10, 0.0, foe());
-        let hovered = pick_under(&mut world, Some(0x0100));
-        assert_eq!((hovered.target, hovered.guid), (None, None));
-        assert!(!hovered.refused);
-        assert_eq!(hovered.distance, f32::MAX);
-    }
-
-    /// A living Orc creature whose `UNIT_FIELD_FLAGS` are `flags`, with its `UNIT_FIELD_CHARMEDBY`
-    /// (10) and `UNIT_FIELD_CREATEDBY` (14) the guids `charmed_by` and `created_by`, 0 for none.
-    fn owned(flags: u32, charmed_by: u32, created_by: u32) -> ObjectStore {
-        ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
-            (35, 2),
-            (46, flags),
-            (22, 100),
-            (10, charmed_by),
-            (11, 0),
-            (14, created_by),
-            (15, 0),
-        ]))
-    }
-
-    /// The word's plain unit bit (`0x0002`), which `0x6e61a0` takes the player for (`0x850e`), and
-    /// the enemy bit (`0x0080`), which it does not.
-    const SELF_WORD: u16 = 0x0002;
-    const ENEMY_WORD: u16 = 0x0080;
-
-    /// `0x480610`, `48064f`-`480676`: a unit flagged `UNIT_FLAG_POSSESSED` whose charmer, else
-    /// creator, is the active player is no candidate outside targeting, or while a word without
-    /// `0x20` stands, so the pick passes through it to the unit behind. Us is guid 1.
-    #[test]
-    fn a_unit_you_possess_lets_the_pick_through_to_the_one_behind() {
-        let possessed = crate::target::UNIT_FLAG_POSSESSED;
-        let cases: [(&str, ObjectStore); 3] = [
-            (
-                "a Mind Controlled unit, charmed by us",
-                owned(possessed, 1, 0),
-            ),
-            ("an Eye of Kilrogg, created by us", owned(possessed, 0, 1)),
-            (
-                "charmed by us, created by another: the charmer comes first",
-                owned(possessed, 1, 7),
-            ),
-        ];
-        for (what, front_store) in cases {
-            let mut world = unit_pick_world();
-            let front = unit_at(&mut world, 10, 5.0, front_store);
-            let rear = unit_at(&mut world, 11, 0.0, foe());
-            for word in [None, Some(ENEMY_WORD)] {
-                let hovered = pick_under(&mut world, word);
-                assert_eq!(
-                    hovered.target,
-                    Some(rear),
-                    "{what}: the rear, word {word:?}"
-                );
-                assert_eq!(hovered.guid, Some(11), "{what}: word {word:?}");
-            }
-            // The word that takes us takes it too: the exclusions are skipped (`48062c`).
-            assert_eq!(
-                pick_under(&mut world, Some(SELF_WORD)).target,
-                Some(front),
-                "{what}: while flag 0x20 stands"
-            );
-            assert_eq!(
-                pick_under(&mut world, None).target,
-                Some(rear),
-                "{what}: and excluded again once the word ends"
-            );
-        }
-    }
-
-    /// With nothing behind it, the unit you possess leaves the pick empty, which is no refusal.
-    #[test]
-    fn a_lone_unit_you_possess_is_no_pick_at_all() {
-        let mut world = unit_pick_world();
-        unit_at(
-            &mut world,
-            10,
-            0.0,
-            owned(crate::target::UNIT_FLAG_POSSESSED, 1, 0),
-        );
-        let hovered = pick_under(&mut world, None);
-        assert_eq!((hovered.target, hovered.guid), (None, None));
-        assert!(!hovered.refused);
-    }
-
-    /// The exclusion asks for the flag, then for us: an owned unit that is not possessed, a unit
-    /// someone else possesses, and one whose charmer is another even where its creator is us, all
-    /// stay candidates.
-    #[test]
-    fn a_unit_you_do_not_possess_keeps_the_pick() {
-        let possessed = crate::target::UNIT_FLAG_POSSESSED;
-        let cases: [(&str, ObjectStore); 5] = [
-            ("possessed, charmed by another", owned(possessed, 2, 0)),
-            ("possessed, created by another", owned(possessed, 0, 2)),
-            (
-                "possessed, charmed by another, created by us: the charmer comes first",
-                owned(possessed, 2, 1),
-            ),
-            (
-                "our own pet, created by us but not possessed",
-                owned(0, 0, 1),
-            ),
-            ("possessed by no one", owned(possessed, 0, 0)),
-        ];
-        for (what, front_store) in cases {
-            let mut world = unit_pick_world();
-            let front = unit_at(&mut world, 10, 5.0, front_store);
-            unit_at(&mut world, 11, 0.0, foe());
-            for word in [None, Some(ENEMY_WORD), Some(SELF_WORD)] {
-                assert_eq!(
-                    pick_under(&mut world, word).target,
-                    Some(front),
-                    "{what}: word {word:?}"
-                );
-            }
-        }
-    }
-
-    /// `0x481116`: only a word with unit bits (`0x878e`) puts units and players in the pick. A
-    /// ground word, a lock word and a bag-item word pick none, so a unit in front of the ground
-    /// or the chest is no obstacle, and a unit word does pick them.
-    #[test]
-    fn only_a_word_with_unit_bits_picks_units() {
-        let mut world = unit_pick_world();
-        let front = unit_at(&mut world, 10, 5.0, friend());
-        for word in [0x0040, 0x0020, 0x4800, 0x0800, 0x0010] {
-            let hovered = pick_under(&mut world, Some(word));
-            assert_eq!(hovered.target, None, "{word:#06x}");
-            assert!(!hovered.refused, "{word:#06x}");
-        }
-        for word in [0x0002, 0x0100] {
-            assert_eq!(
-                pick_under(&mut world, Some(word)).target,
-                Some(front),
-                "{word:#06x}"
-            );
-        }
-    }
-
-    /// The press latches the hover's pick, so the click reaches what the cursor showed: the unit
-    /// behind, not the one in front the word refuses.
-    #[test]
-    fn the_press_latches_the_pick_the_word_left() {
-        use crate::target::{latch_press_pick, PressPick};
-
-        let mut world = unit_pick_world();
-        unit_at(&mut world, 10, 5.0, foe());
-        let rear = unit_at(&mut world, 11, 0.0, friend());
-        world.init_resource::<HoveredObject>();
-        world.init_resource::<PressPick>();
-        world.init_resource::<crate::target::WorldCursor>();
-        world.init_resource::<crate::target::cursor_mode::AttackFork>();
-        world.init_resource::<ButtonInput<MouseButton>>();
-
-        pick_under(&mut world, Some(0x0100));
-        world
-            .resource_mut::<ButtonInput<MouseButton>>()
-            .press(MouseButton::Left);
-        world
-            .run_system_cached(latch_press_pick)
-            .expect("the press latches");
-        assert_eq!(world.resource::<PressPick>().hovered.target, Some(rear));
     }
 
     /// Naxxramas's "Unholy Axe" is an `InvisibleStalker` body with no vertices holding a real axe,

@@ -3,7 +3,8 @@
 //! - [`frame`]: a round portrait, `cameraLookup[0]` verbatim (`0x713540`); a camera-less model
 //!   gets a heuristic head closeup at [`head_anchor`].
 //! - [`body_frame`]: a `<PlayerModel>` pane, raw `cameras[1]` verbatim, else the client's fixed
-//!   rig (`0x505890`).
+//!   rig (`0x505890`). [`pane_frame_at`] is the same through any raw index, which `SetCamera`
+//!   moves: index 0, the portrait camera, is the bust a 3D-portrait addon asks for.
 
 use bevy::camera::{CameraProjection, PerspectiveProjection, Projection, SubCameraView};
 use bevy::math::Vec3A;
@@ -43,10 +44,6 @@ pub(super) use benilla_formats::{ArtExtent, GLUE_AUTHORED_ASPECT};
 /// about 3:2. Below 4/3 the authored horizontal extent holds and the view opens upward, up to the
 /// art's `half_h` but never inside the authored box. Continuous at 4/3, where both legs give
 /// `0.6·fov`. A `<PlayerModel>` pane is not the window and keeps its verbatim crop.
-///
-/// The Deviation is the native glue screens' alone. Under the stock screens `GlueParent` caps
-/// every glue screen at 16:9 (`GlueParent.lua:78-84`), so the crop it answers cannot arise, and
-/// the scene is framed as the reference frames it ([`stock_pane_view`]).
 pub(super) fn glue_scene_framing(fov: f32, window_aspect: f32, art: Option<ArtExtent>) -> f32 {
     let authored = diag_to_vert(fov, GLUE_AUTHORED_ASPECT);
     if window_aspect <= 0.0 {
@@ -66,36 +63,6 @@ pub(super) fn glue_scene_framing(fov: f32, window_aspect: f32, art: Option<ArtEx
         let ceiling = art.map_or(f32::INFINITY, |a| a.half_h.max(t0));
         2.0 * (h0 / window_aspect).min(ceiling).atan()
     }
-}
-
-/// A stock glue `ModelFFX` pane's view of its scene, in the booth's window-sized target.
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub(super) struct PaneView {
-    /// The viewport, the pane's rect in physical pixels (`0x76d5d7`).
-    pub(super) position: UVec2,
-    pub(super) size: UVec2,
-    /// The projection's aspect, the viewport's `w/h` (`0x7ada40`), which also turns the camera
-    /// record's diagonal fov into the vertical opening (`0x5c3cc0`, [`diag_to_vert`]).
-    pub(super) aspect: f32,
-}
-
-/// The view of a stock pane whose rect is `pane`, `[left, right, top, bottom]` as fractions of a
-/// `full_w`×`full_h` window from its top-left: the scene fills the pane at the pane's own aspect,
-/// with no box of its own. `None` for an empty rect.
-pub(super) fn stock_pane_view(full_w: u32, full_h: u32, pane: [f32; 4]) -> Option<PaneView> {
-    let [l, r, t, b] = pane;
-    let px = |f: f32, full: u32| (f.clamp(0.0, 1.0) * full as f32).round() as u32;
-    let (x0, x1) = (px(l, full_w), px(r, full_w));
-    let (y0, y1) = (px(t, full_h), px(b, full_h));
-    if x1 <= x0 || y1 <= y0 {
-        return None;
-    }
-    let size = UVec2::new(x1 - x0, y1 - y0);
-    Some(PaneView {
-        position: UVec2::new(x0, y0),
-        size,
-        aspect: size.x as f32 / size.y as f32,
-    })
 }
 
 /// The pillarbox aspect for a window: `Some(GLUE_BOX_ASPECT)` when the window is wider, else
@@ -358,10 +325,22 @@ const PANE_FIXED_FAR: f32 = 5000.0;
 /// index 1 (the "characterinfo" camera), else the fixed rig; no fit, no bone, no normalization.
 /// Panes look normalized only because each model's standoff is authored (eye x: GnomeFemale 2.16,
 /// HumanMale 3.66, TaurenMale 4.43, Boar 4.86). Yaw is the caller's, on the model root, as
-/// `Model:SetRotation` sets the facing; the root scale is [`pane_root_scale`]. `aspect` is the
+/// `Model:SetRotation` sets the facing; the root scale is [`pane_root_scale_at`]. `aspect` is the
 /// pane's width÷height.
 pub(super) fn body_frame(a: &PortraitAnchors, aspect: f32) -> (Transform, Projection) {
-    let cam = pane_camera(a);
+    pane_frame_at(a, aspect, benilla_ui::widget::PANE_UNIT_CAMERA)
+}
+
+/// [`body_frame`] through an arbitrary raw camera index, which `SetCamera` writes
+/// ([`benilla_ui::widget::ModelState::unit_camera`]): index 0 is the model's authored portrait
+/// camera (`cameraLookup[0]`, `0x713540`), the bust every 3D-portrait addon asks for, index 1 the
+/// characterinfo camera the paper doll frames through.
+pub(super) fn pane_frame_at(
+    a: &PortraitAnchors,
+    aspect: f32,
+    index: i32,
+) -> (Transform, Projection) {
+    let cam = pane_camera_at(a, index);
     // `lookAt` with up rolled about the view axis; every 1.12 camera's roll track is one zero key.
     let fwd = (cam.target - cam.eye).normalize_or_zero();
     let up = Quat::from_axis_angle(fwd, cam.roll) * Vec3::Y;
@@ -371,20 +350,34 @@ pub(super) fn body_frame(a: &PortraitAnchors, aspect: f32) -> (Transform, Projec
     )
 }
 
-/// The body pane's model-root scale, separate from [`body_frame`] because a window resize
-/// re-latches it without a re-bake. 1.0 with an authored camera, where [`pane_model_scale`]
-/// cancels.
-pub(super) fn pane_root_scale(a: &PortraitAnchors, display_aspect: f32) -> f32 {
-    if a.pane_camera.is_some() {
+/// A pane's model-root scale, separate from [`pane_frame_at`] because a window resize re-latches
+/// it without a re-bake. 1.0 wherever the installed index names an authored camera, since
+/// `0x71439b` publishes that camera through the same scaled root (`0x718960`) and the factor
+/// cancels; [`pane_model_scale`] where it does not.
+pub(super) fn pane_root_scale_at(a: &PortraitAnchors, display_aspect: f32, index: i32) -> f32 {
+    if authored_pane_camera(a, index).is_some() {
         1.0
     } else {
         pane_model_scale(display_aspect)
     }
 }
 
-/// The camera a body pane renders through: authored `cameras[1]`, else the fixed rig.
-pub(super) fn pane_camera(a: &PortraitAnchors) -> benilla_assets::PortraitCamera {
-    a.pane_camera.unwrap_or(benilla_assets::PortraitCamera {
+/// The authored camera at a raw index, of the two a [`PortraitAnchors`] carries. Any other index
+/// is `None`: the reference installs the NULL camera past the file's table (`0x76cec0`) and draws
+/// that pane orthographically, which no `<PlayerModel>` here does — [`pane_camera_at`] falls to
+/// the fixed rig instead, the same answer a model with fewer than two cameras gets.
+fn authored_pane_camera(a: &PortraitAnchors, index: i32) -> Option<benilla_assets::PortraitCamera> {
+    match index {
+        0 => a.camera,
+        1 => a.pane_camera,
+        _ => None,
+    }
+}
+
+/// The camera a pane renders through at a raw camera index, falling to the fixed rig when the
+/// model authored none there.
+pub(super) fn pane_camera_at(a: &PortraitAnchors, index: i32) -> benilla_assets::PortraitCamera {
+    authored_pane_camera(a, index).unwrap_or(benilla_assets::PortraitCamera {
         eye: benilla_assets::coords::wow_to_bevy(PANE_FIXED_EYE_WOW),
         target: a.bbox_center,
         roll: 0.0,
@@ -414,6 +407,7 @@ pub(crate) fn pane_projection(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use benilla_ui::widget::PANE_UNIT_CAMERA;
 
     /// Perspective-divided clip-space XY of a model-local point through a rig.
     fn ndc(transform: &Transform, proj: &WowPortraitProjection, p: Vec3) -> Vec2 {
@@ -529,6 +523,52 @@ mod tests {
         }
     }
 
+    /// A pane frames through the raw camera index `SetCamera` installed, not always index 1.
+    ///
+    /// This is the whole difference between a 3D portrait and a full body: `SetUnit` leaves
+    /// index 1, the characterinfo camera (`0x505890`), and every 3D-portrait addon then asks for
+    /// index 0, the model's authored portrait camera — pfUI's `SetUnit(unit); SetCamera(0)` pair
+    /// (`api/unitframes.lua:1223-1224`). Through index 1 its 30-point portrait box would hold a
+    /// whole figure a few pixels tall.
+    #[test]
+    fn a_pane_frames_through_the_raw_camera_index_set_camera_installed() {
+        // HumanMale's two cameras, measured off the shipped file: `cameras[0]` the portrait bust,
+        // `cameras[1]` the characterinfo full body.
+        let body = cam([3.6585, 0.0338, 0.9227], [-0.3644, 0.0291, 0.9873], 0.97991);
+        let anchors = anchors_with(Some(body), Vec3::ZERO);
+        let bust = anchors.camera.expect("the helper populates camera 0");
+        assert!(
+            bust.eye.distance(body.eye) > 0.5,
+            "the fixture's two cameras must be far enough apart to tell apart"
+        );
+        for (index, want) in [(0, bust.eye), (1, body.eye)] {
+            let (transform, _) = pane_frame_at(&anchors, 233.0 / 224.0, index);
+            assert!(
+                transform.translation.distance(want) < 1e-5,
+                "camera index {index} must frame from {want:?}, got {:?}",
+                transform.translation
+            );
+        }
+        // Past the file's table the reference installs the NULL camera and draws the pane
+        // orthographically; here that falls to the fixed rig, the camera-less answer — never to
+        // the other authored camera, which would silently frame a bust as a body.
+        let (stray, _) = pane_frame_at(&anchors, 1.0, 7);
+        let fixed = pane_camera_at(&anchors_with(None, Vec3::ZERO), 7);
+        assert!(
+            stray.translation.distance(fixed.eye) < 1e-5,
+            "an unauthored index takes the fixed rig, got {:?}",
+            stray.translation
+        );
+        // The factor cancels only where the index names an authored camera.
+        assert_eq!(pane_root_scale_at(&anchors, 16.0 / 9.0, 0), 1.0);
+        assert_eq!(pane_root_scale_at(&anchors, 16.0 / 9.0, 1), 1.0);
+        assert_eq!(
+            pane_root_scale_at(&anchors, 16.0 / 9.0, 7),
+            pane_model_scale(16.0 / 9.0),
+            "an unauthored index is the fixed rig, which sees the scaled root"
+        );
+    }
+
     /// Only the look-at target moves with the model; the eye stays put.
     #[test]
     fn a_camera_less_model_gets_the_clients_fixed_rig() {
@@ -550,7 +590,7 @@ mod tests {
                 transform.forward().dot(want) > 0.9999,
                 "the fixed camera must look at the bbox centre"
             );
-            let fixed = pane_camera(&anchors_with(None, centre));
+            let fixed = pane_camera_at(&anchors_with(None, centre), PANE_UNIT_CAMERA);
             assert_eq!(fixed.fov, PANE_FIXED_FOV);
             assert!((fixed.near - 1.0 / 36.0).abs() < 1e-6 && fixed.far == 5000.0);
             assert_eq!(
@@ -582,12 +622,16 @@ mod tests {
         let human = cam([3.6585, 0.0338, 0.9227], [-0.3644, 0.0291, 0.9873], 0.97991);
         for &a in &[4.0 / 3.0, 16.0 / 9.0, 16.0 / 10.0, 5.0 / 4.0] {
             assert_eq!(
-                pane_root_scale(&anchors_with(Some(human), Vec3::ZERO), a),
+                pane_root_scale_at(&anchors_with(Some(human), Vec3::ZERO), a, PANE_UNIT_CAMERA),
                 1.0,
                 "an authored camera cancels the factor at aspect {a}"
             );
             assert_eq!(
-                pane_root_scale(&anchors_with(None, Vec3::new(0.0, 0.62, 0.0)), a),
+                pane_root_scale_at(
+                    &anchors_with(None, Vec3::new(0.0, 0.62, 0.0)),
+                    a,
+                    PANE_UNIT_CAMERA
+                ),
                 pane_model_scale(a),
                 "the fixed fallback camera does not"
             );

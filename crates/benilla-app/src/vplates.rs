@@ -23,9 +23,7 @@ use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
 use benilla_protocol::EntityKind;
-use benilla_ui::script::{
-    unit_is_grey, PlateGeometry, PlateState, PLATE_BIT_ENEMY, PLATE_BIT_FRIEND,
-};
+use benilla_ui::script::{unit_is_grey, PlateFeed, PlateGeometry, PlateState};
 
 use crate::entities::{overhead_anchor, BoneAttach, OverheadFallback};
 use crate::names::NameCache;
@@ -36,54 +34,61 @@ use benilla_world::view::WorldCamera;
 /// The plate border, sharp-resampled so its 128x32 art stays crisp when magnified.
 pub(crate) mod border;
 
-/// The two script bits of `[0xc4da34]`, bit `0x1` enemy plates and bit `0x8` friendly: engine
-/// state, written only by the four plate verbs ([`apply_plate_verbs`]) and cleared at every world
-/// entry ([`clear_at_world_entry`]). Nothing persists it: FrameXML replays its own
-/// `NAMEPLATES_ON`/`FRIENDNAMEPLATES_ON` saved variables through the verbs
-/// (`UIOptionsFrame.lua:768-780`, `UIParent.lua:234`, `:367`).
-#[derive(Resource, Default, Clone, Copy, PartialEq, Eq, Debug)]
+/// The `[0xc4da34]` master bitmask: bit 0 enemy plates, bit 3 friendly, both clear at boot as in
+/// the reference (`UIOptionsFrame.lua:180-183` sets the saved globals nil). The gate reads this
+/// resource; [`CVAR_ENEMIES`] and [`CVAR_FRIENDS`] persist it. 1.12 registers no nameplate CVar,
+/// so those names are not 1.12's.
+#[derive(Resource, Clone, Copy)]
 pub(crate) struct VPlateMode {
     pub(crate) enemies: bool,
     pub(crate) friends: bool,
+    /// SuperWoW's `NameplateRange` (`docs/ADDON_COMPAT.md`), squared: the reference's own
+    /// hardcoded 20 yd made tunable, the same CVar `nameplates.rs`'s overhead-name cull reads.
+    /// Derived-default `0.0` until the boot-time `CvarChanged` observer seeds it, the same
+    /// bootstrap `enemies`/`friends` already rely on.
+    pub(crate) range_sq: f32,
+    /// UnitXP_SP3's "Proper Nameplates Occlusion" (`NameplateOcclusion`): hide a plate whose unit
+    /// the camera cannot see. 1.12 has no such test — a plate is drawn for anything in range,
+    /// wall or no wall. Seeded by the boot-time `CvarChanged` observer like the rest of this
+    /// struct, so `false` here is "not yet told", not the shipped default (which is on).
+    pub(crate) occlusion: bool,
 }
 
-impl VPlateMode {
-    fn bits(self) -> u8 {
-        let bit = |on: bool, b: u8| if on { b } else { 0 };
-        bit(self.enemies, PLATE_BIT_ENEMY) | bit(self.friends, PLATE_BIT_FRIEND)
-    }
-
-    fn from_bits(bits: u8) -> Self {
+/// Written out rather than derived, because **a derived `false` here is not the same thing for
+/// every field**. `enemies`/`friends` are deliberately clear at boot (the reference leaves the
+/// saved globals nil) and `range_sq` is seeded by the observer because the CVar it reads is one a
+/// player's `config.toml` carries. `occlusion`'s CVar is registered `"1"` and is normally *absent*
+/// from that file — and a boot only emits `CvarChanged` for rows the file actually carries, so
+/// nothing would ever tell this field its real default. A derived `false` therefore shipped the
+/// feature off while the CVar read on, and writing `"1"` over a value already `"1"` is a no-op
+/// that emits no event, so the toggle could not heal it either.
+impl Default for VPlateMode {
+    fn default() -> Self {
         Self {
-            enemies: bits & PLATE_BIT_ENEMY != 0,
-            friends: bits & PLATE_BIT_FRIEND != 0,
+            enemies: false,
+            friends: false,
+            range_sq: 0.0,
+            // Must equal the `NameplateOcclusion` row's registered default; `the_occlusion_default_
+            // agrees_with_its_registered_cvar` is that check.
+            occlusion: true,
         }
     }
 }
+
+/// The persisted names of the two toggles.
+pub(crate) const CVAR_ENEMIES: &str = benilla_ui::script::CVAR_NAMEPLATE_ENEMIES;
+pub(crate) const CVAR_FRIENDS: &str = benilla_ui::script::CVAR_NAMEPLATE_FRIENDS;
 
 /// The units carrying a live plate this frame; the overhead-name driver draws no name for them
 /// (the reference's ShouldShowName).
 #[derive(Resource, Default)]
 pub(crate) struct VPlates(pub(crate) EntityHashSet);
 
-/// The unit whose plate holds the hover after this frame's UI walk: the plate's OnEnter
+/// The unit whose plate the pointer is inside, from last frame's layout: the plate's OnEnter
 /// publishing the mouseover (`0x7cb850` into `[0xb4e2c8]`), since the world pick stands down
-/// over UI. Read in the frame of the walk, as the plate's leave publishes the loss inside it
-/// (`0x7cb8b0`), so the pick never re-publishes a plate the walk has just left.
+/// over UI.
 #[derive(Resource, Default)]
 pub(crate) struct PlateHover(pub(crate) Option<Entity>);
-
-/// Read [`PlateHover`] off the walk that just ran, at the end of the UI input pass.
-pub(crate) fn seed_plate_hover(
-    script: Option<NonSend<benilla_ui::script::UiScript>>,
-    guids: Option<Res<crate::net::GuidIndex>>,
-    mut hover: ResMut<PlateHover>,
-) {
-    hover.0 = script
-        .and_then(|s| s.hovered_nameplate())
-        .zip(guids)
-        .and_then(|(guid, guids)| guids.0.get(&guid).copied());
-}
 
 /// Completed plate clicks, physical or an addon's `plate:Click`, waiting for the targeting chain:
 /// the reference's click slot (`0x7cb910`) ends in the same `SetSelection` as a body click.
@@ -115,8 +120,6 @@ const SKULL_SIZE: f32 = 0.01;
 const RAID_ICON_SIZE: f32 = 0.02;
 /// `[0x80abfc]`.
 const PLATE_LIFT: f32 = 2.0 / 3.0;
-/// 20 yd, hardcoded in the reference.
-const MAX_DIST_SQ: f32 = 20.0 * 20.0;
 /// Deviation: the reference dims non-target plates to `0x7F`; raised because that fades them too
 /// far to read.
 const DIM_ALPHA: f32 = 178.0 / 255.0;
@@ -202,81 +205,126 @@ pub(crate) fn text_px(h: f32, basis: f32) -> f32 {
     (h * basis).round().min(32.0)
 }
 
-/// Every frame: fold the plate verbs' writes into the bits, in the order the VM made them.
-pub(crate) fn apply_plate_verbs(
+/// Push the mode into FrameXML's `NAMEPLATES_ON`/`FRIENDNAMEPLATES_ON`. `UpdateNameplates`
+/// (`UIOptionsFrame.lua:768`) replays these globals into the engine on `VARIABLES_LOADED` and
+/// every `PLAYER_ENTERING_WORLD` (`UIParent.lua:234`, `:367`), so they must match the mode or
+/// the replay turns plates off and overwrites the persisted CVar.
+pub(crate) fn push_plate_globals(script: &benilla_ui::script::UiScript, mode: VPlateMode) {
+    // The number 1 or nil, never 0: a Lua 0 is truthy.
+    let on = |b: bool| b.then_some(1i64);
+    let g = script.lua().globals();
+    if let Err(e) = g
+        .set("NAMEPLATES_ON", on(mode.enemies))
+        .and_then(|()| g.set("FRIENDNAMEPLATES_ON", on(mode.friends)))
+    {
+        warn!("nameplates: FrameXML globals: {e}");
+    }
+}
+
+/// Keep the globals in step with the mode, memoised per VM; the world-entry load seeds them
+/// before `VARIABLES_LOADED`, which no `Update` system can reach.
+fn feed_plate_globals(
     script: Option<NonSendMut<benilla_ui::script::UiScript>>,
-    mut mode: ResMut<VPlateMode>,
+    mode: Res<VPlateMode>,
+    mut told: Local<crate::ui_script::VmMemo<Option<(bool, bool)>>>,
 ) {
-    let Some(mut script) = script else {
+    let Some(script) = script else {
         return;
     };
-    let writes = script.take_nameplate_bit_writes();
-    if writes.is_empty() {
-        return;
-    }
-    let now = VPlateMode::from_bits(writes.apply(mode.bits()));
-    if *mode != now {
-        info!(
-            "nameplates: enemy {}, friendly {}",
-            if now.enemies { "ON" } else { "OFF" },
-            if now.friends { "ON" } else { "OFF" }
-        );
-        *mode = now;
+    let now = (mode.enemies, mode.friends);
+    let told = told.get(&script);
+    if *told != Some(now) {
+        *told = Some(now);
+        push_plate_globals(&script, *mode);
     }
 }
 
-/// The world-entry clear of both script bits (`0x60394b`, `0x603952`, in `0x6033c0`), which the
-/// entry setup `0x401570` runs at `0x401639`, after the UI load at `0x401602` (`InitializeGame`,
-/// whose `UI_Init` fires `VARIABLES_LOADED` at `0x4900b2`): the load's replay is cleared, and
-/// the one at `PLAYER_ENTERING_WORLD` decides. A `ReloadUI()` never reaches it.
-pub(crate) fn clear_at_world_entry(world: &mut World) {
-    if let Some(mut script) = world.get_non_send_resource_mut::<benilla_ui::script::UiScript>() {
-        let _ = script.take_nameplate_bit_writes();
-    }
-    if let Some(mut mode) = world.get_resource_mut::<VPlateMode>() {
-        *mode = VPlateMode::default();
-    }
-}
-
-/// The `config.toml` names benilla once kept the two bits under, with the FrameXML global each
-/// carries over to. 1.12 has no nameplate CVar; the setting is FrameXML's saved variables.
-const LEGACY_CVARS: [(&str, &str); 2] = [
-    ("nameplateShowEnemies", "NAMEPLATES_ON"),
-    ("nameplateShowFriends", "FRIENDNAMEPLATES_ON"),
-];
-
-/// A plate setting still in `config.toml` from before it moved to FrameXML's saved variables:
-/// each global and whether it was on.
-#[derive(Default)]
-pub(crate) struct LegacyPlateSettings(Vec<(&'static str, bool)>);
-
-/// Take the legacy plate settings out of `config.toml`, once: the next save drops them, and from
-/// then on the saved-variables file carries them.
-pub(crate) fn take_legacy_settings(cvars: &mut crate::cvars::Cvars) -> LegacyPlateSettings {
-    LegacyPlateSettings(
-        LEGACY_CVARS
-            .iter()
-            .filter_map(|&(cvar, global)| {
-                let value = cvars.retire_file_entry(cvar)?;
-                Some((global, value.trim() == "1"))
-            })
-            .collect(),
-    )
-}
-
-/// Seat the legacy settings over the saved-variables chunk's values, before `VARIABLES_LOADED`,
-/// as the number 1 or nil (a Lua 0 is truthy). Until now the setting was the CVar, which
-/// outranked the file.
-pub(crate) fn seat_legacy_settings(
-    script: &benilla_ui::script::UiScript,
-    legacy: &LegacyPlateSettings,
+/// The NAMEPLATES, FRIENDNAMEPLATES and ALLNAMEPLATES bindings; ALLNAMEPLATES is 1.12's body,
+/// both on unless both already on. A press also writes the CVar, which persists it.
+///
+/// Deviation: V and Shift-V toggle their own bit independently, where 1.12's bodies
+/// (`Bindings.xml:516-537`) turn the other kind off.
+fn toggle_vplates(
+    binds: Res<crate::bindings::BindingsState>,
+    mut mode: ResMut<VPlateMode>,
+    mut cvars: ResMut<crate::cvars::Cvars>,
 ) {
-    let g = script.lua().globals();
-    for &(global, on) in &legacy.0 {
-        if let Err(e) = g.set(global, on.then_some(1i64)) {
-            warn!("nameplates: carrying {global} over: {e}");
-        }
+    use crate::bindings::cmd;
+    let (was_enemies, was_friends) = (mode.enemies, mode.friends);
+    if binds.fired(cmd::NAMEPLATES) {
+        mode.enemies = !mode.enemies;
+        info!(
+            "nameplates: enemy {}",
+            if mode.enemies { "ON" } else { "OFF" }
+        );
     }
+    if binds.fired(cmd::FRIEND_NAMEPLATES) {
+        mode.friends = !mode.friends;
+        info!(
+            "nameplates: friendly {}",
+            if mode.friends { "ON" } else { "OFF" }
+        );
+    }
+    if binds.fired(cmd::ALL_NAMEPLATES) {
+        let both = mode.enemies && mode.friends;
+        mode.enemies = !both;
+        mode.friends = !both;
+        info!("nameplates: all {}", if !both { "ON" } else { "OFF" });
+    }
+    let flag = |b: bool| if b { "1" } else { "0" };
+    if mode.enemies != was_enemies {
+        cvars.set(CVAR_ENEMIES, flag(mode.enemies));
+    }
+    if mode.friends != was_friends {
+        cvars.set(CVAR_FRIENDS, flag(mode.friends));
+    }
+}
+
+/// One `nameplate<N>` (or `nameplate<N>target`) snapshot.
+///
+/// A named function rather than two closures in the gate loop so a test can hold it, because the
+/// one thing that must not drift is which builder it goes through: [`SnapshotCtx::full`], not the
+/// bare `ui_unit::snapshot` underneath it. `full` adds the reaction, attack, raid-mark, faction
+/// and creature-record legs, and three of those are what pfUI asks a plate token for — its aggro
+/// scan is `UnitCanAttack` over every `nameplate<N>` (`api/unitframes.lua:186`). A later
+/// "simplification" to the bare call would leave all of them at their defaults and turn the aggro
+/// glow permanently off with nothing raising.
+///
+/// `None` for a unit whose descriptor has not streamed, which the plate gate tolerates in
+/// principle (every gate arm above already rejects such a unit — health 0 reads as no plate — so
+/// in practice this is always `Some`). `sync_nameplates` turns that into a token naming nothing,
+/// never a blank unit.
+///
+/// Built every frame and undiffed: the allocation is the cost either way, since `ui_unit.rs`'s own
+/// feed also builds before it diffs, and at ~8 small allocations per snapshot a crowded 40 plates
+/// is on the order of 600 a frame — against the `PlateState` clone and name resolve the plate loop
+/// already does per plate. An undiffed push cannot leave a token a frame behind its plate.
+fn plate_unit_snapshot(
+    ctx: &crate::ui_unit::SnapshotCtx<'_>,
+    guid: u64,
+    store: Option<&ObjectStore>,
+    at: Vec3,
+) -> Option<benilla_ui::script::UnitState> {
+    // SuperWoW's `UnitPosition`, which the plate feed has in hand and must pass on: the plate was
+    // just projected from this very translation.
+    Some(ctx.full(guid, store?, Some((at.x, at.y, at.z))))
+}
+
+/// The GUID `nameplate<N>target` should name, from the plate unit's own descriptor:
+/// `UNIT_FIELD_TARGET`, with the zero that means "targeting nothing" rejected rather than looked
+/// up. The same read and the same zero gate as `ui_unit.rs`'s `target_of`, which serves
+/// `"targettarget"` and ClassicAPI's `"focustarget"` — so this is **not** the hop the earlier
+/// compat row called unreachable: benilla-ui cannot make it, the app has made it since
+/// `"targettarget"` existed.
+///
+/// The zero gate is restated here even though `unit_target` already applies one, because the
+/// consequence is local and silent: GUID 0 handed to the object-manager lookup would, on a
+/// collision, snapshot some unrelated object under this token. A unit whose descriptor has not
+/// streamed targets nothing — `None`, never a guess. pfUI's aggro scanner tests
+/// `UnitIsUnit("nameplate1target", unit)`, so a wrong GUID here would credit a mob with aggro on a
+/// unit it is not attacking, and nothing in the scan could tell.
+fn plate_target_guid(store: Option<&ObjectStore>) -> Option<u64> {
+    store.and_then(|s| s.0.unit_target()).filter(|g| *g != 0)
 }
 
 /// The world and reaction inputs of the plate gate, bundled under the 16-param ceiling.
@@ -305,21 +353,85 @@ struct PlateWorld<'w, 's> {
     window: Query<'w, 's, &'static Window, With<bevy::window::PrimaryWindow>>,
     // The pending ground-target cast, for the plate's hit-test veto (`0x7cba30`).
     targeting: Res<'w, crate::spell::SpellTargeting>,
+    // ── The `nameplate<N>` / `nameplate<N>target` token feed's own inputs ──
+    //
+    // Every one is read-only, which is why none of them moves the ambiguity ceiling: Bevy counts
+    // a conflicting *pair*, and two readers of the same resource do not conflict.
+    //
+    // The object manager's guid lookup (`ClntObjMgrObjectPtr 0x468460`), for the one hop
+    // `nameplate<N>target` makes off `UNIT_FIELD_TARGET`. `Option` as `factions` is: a UI-only
+    // harness has no net plugin, and a bare `Res` is a system-validation panic.
+    index: Option<Res<'w, crate::net::GuidIndex>>,
+    /// Any streamed object by entity, **the player included** — which [`PlateWorld::units`]
+    /// cannot answer, since it excludes `SelfPlayer`, and a mob targeting *you* is the case
+    /// `nameplate<N>target` exists for (pfUI's aggro scanner asks exactly that,
+    /// `api/unitframes.lua:186`).
+    held: Query<'w, 's, (&'static ObjectStore, Option<&'static Transform>), With<Guid>>,
+    /// `ChrClasses.dbc`'s relic-slot column; `None` when it failed to load, where no class has one.
+    classes: Option<Res<'w, crate::chr_classes::ChrClassTable>>,
 }
 
 /// Every frame: gate the units, seat each plate and hand the result to the widget layer as
 /// [`PlateState`]s. Runs after the targeting chain, whose selection it reads.
 #[allow(clippy::type_complexity)] // one Bevy system's full input set
+/// How far above a unit's origin the occlusion ray aims. A unit's transform sits at its feet, so a
+/// ray aimed there grazes the ground it stands on and reports every unit on a slope as hidden;
+/// this lifts the target to roughly chest height on a humanoid, which is also about where the
+/// plate itself floats.
+const OCCLUSION_AIM_LIFT: f32 = 1.5;
+
+/// The ray stops short of the unit by this much, so geometry the unit is standing against — the
+/// floor under its feet, the wall at its back — cannot count as the thing hiding it.
+const OCCLUSION_BACKOFF: f32 = 0.5;
+
+/// Whether the camera has line of sight to a unit, for [`VPlateMode::occlusion`]. Shared with
+/// `nameplates.rs`'s overhead names, which carry the same cull off the same CVar: a unit with a
+/// plate has no overhead name and vice versa, so the two must agree about what is visible or a
+/// unit would lose its plate behind a wall and gain a floating name in its place.
+///
+/// One ray against the body world (terrain and WMO walking colliders), which is the same geometry
+/// the camera's own collision arm tests — so a plate disappears exactly when a wall is between the
+/// eye and the unit. Units are not in that layer, so a unit standing in front of another cannot
+/// hide it: this is geometry occlusion, as the mod's is, not depth sorting.
+pub(crate) fn camera_can_see(
+    collide: &benilla_world::collision::WorldCollision<'_, '_>,
+    eye: Vec3,
+    unit_origin: Vec3,
+) -> bool {
+    match occlusion_probe(eye, unit_origin) {
+        // No probe to run means nothing can be in the way; see [`occlusion_probe`].
+        None => true,
+        Some((dir, reach)) => collide.ray_body(eye, dir, reach).is_none(),
+    }
+}
+
+/// The ray [`camera_can_see`] casts, or `None` when there is no span worth testing and the unit
+/// should be treated as visible.
+///
+/// Split out from the cast so the geometry — the aim lift, the backoff, and the two degenerate
+/// cases — is testable without a world. `None` covers a camera sitting on top of the unit (first
+/// person, or a unit underfoot): the whole span is inside the backoff, so there is no room for an
+/// occluder, and probing anyway would cast a zero or negative-length ray.
+fn occlusion_probe(eye: Vec3, unit_origin: Vec3) -> Option<(Dir3, f32)> {
+    let to_target = (unit_origin + Vec3::Y * OCCLUSION_AIM_LIFT) - eye;
+    let dir = Dir3::new(to_target).ok()?;
+    let reach = to_target.length() - OCCLUSION_BACKOFF;
+    (reach > 0.0).then_some((dir, reach))
+}
+
 fn drive_vplates(
     mode: Res<VPlateMode>,
     mut plates: ResMut<VPlates>,
+    mut plate_hover: ResMut<PlateHover>,
     mut plate_clicks: ResMut<PlateClicks>,
     rig: Res<crate::player::CameraControl>,
     world: PlateWorld,
+    collide: benilla_world::collision::WorldCollision,
     names: Res<NameCache>,
     net_commands: Res<NetCommands>,
     // `None` in a run with no UI VM.
     script: Option<NonSendMut<benilla_ui::script::UiScript>>,
+    ui_scale: Res<crate::ui_script::UiScaleCvar>,
     anchor_q: (
         Query<&BoneAttach>,
         Query<&benilla_world::rig_anim::RigPose>,
@@ -333,6 +445,7 @@ fn drive_vplates(
     mut mouse_told: Local<crate::ui_script::VmMemo<Option<bool>>>,
 ) {
     plates.0.clear();
+    plate_hover.0 = None;
     bucket.clear();
     // Every early return retires the plates first, or the widgets stay on screen; the reference
     // hides each live plate and returns it to the pool (`0x608a10`).
@@ -384,9 +497,22 @@ fn drive_vplates(
 
     let (pw, ph) = (gx(PLATE_W), gx(PLATE_H));
     let scale = window.map_or(1.0, |w| w.scale_factor());
-    // Everything below is in window px, divided by this once for the widget layer's root units.
-    let seam = window.map_or(1.0, |w| crate::ui_script::seam_scale(w.height()));
-    let mut states: Vec<PlateState> = Vec::new();
+    // Everything below is in window px, divided by this once for the widget layer's units.
+    let seam = window.map_or(1.0, |w| {
+        crate::ui_script::seam_scale(w.height(), ui_scale.0)
+    });
+    let mut states: Vec<PlateFeed> = Vec::new();
+    // The shared builder for every token that names a streamed unit (`ui_unit.rs`'s
+    // [`SnapshotCtx::full`]), so `nameplate1` and `"target"` cannot disagree about one unit.
+    let snapshot_ctx = crate::ui_unit::SnapshotCtx {
+        names: &names,
+        commands: &net_commands,
+        factions: world.factions.as_deref(),
+        reputations: &world.reputations,
+        self_store,
+        classes: world.classes.as_deref().map(|t| &t.0),
+        group: &group,
+    };
 
     // Plates seat in squared-distance order from the gx point (0.4, 0.3), Y mirrored from the
     // reference's Y-up space (`0x608870`, `0x6089a0`, walked by `0x608ce0`); each later plate is
@@ -414,7 +540,15 @@ fn drive_vplates(
         if store.is_some_and(|s| s.0.unit_is_ghost_visual()) {
             continue;
         }
-        if (tf.translation - self_tf.translation).length_squared() > MAX_DIST_SQ {
+        if (tf.translation - self_tf.translation).length_squared() > mode.range_sq {
+            continue;
+        }
+        // UnitXP_SP3's occlusion: a unit the camera cannot see gets no plate. The ray is cast from
+        // the CAMERA, not from the player — the plate is drawn where the camera projects it, so a
+        // wall between the camera and the unit is what actually hides the unit on screen, and in
+        // third person the two origins disagree often (standing behind a corner the camera has
+        // already swung past, and the reverse).
+        if mode.occlusion && !camera_can_see(&collide, cam_tf.translation(), tf.translation) {
             continue;
         }
         // A CREATEDBY owner, no SUMMONEDBY owner and flags bit 9 (`0x200`): no plate in either
@@ -476,10 +610,11 @@ fn drive_vplates(
             entity,
             guid,
             store,
+            tf,
         ));
     }
     cands.sort_by(|a, b| a.0.total_cmp(&b.0));
-    for (_, screen, anchor, rank, is_player, entity, guid, store) in cands {
+    for (_, screen, anchor, rank, is_player, entity, guid, store, tf) in cands {
         plates.0.insert(entity);
 
         let alpha = if !has_target || world.selection.target == Some(entity) {
@@ -549,11 +684,15 @@ fn drive_vplates(
         }
         // ── The plate's state, handed to the widget layer ──
         //
-        // The plates hang off `WorldFrame`, outside `UIParent`'s scale, so root units are their
-        // own. The raid-target index is 1-based here, 0-based for the atlas cell.
+        // The reference's plates sit outside the uiScale cascade, but benilla folds uiScale into
+        // one global seam, so dividing by it here keeps plate pixels uiScale-blind.
+        // The raid-target index is 1-based here, 0-based for the atlas cell.
         let mark = group.raid_target_index(guid.0);
         let x_units = (plate.min.x + plate.max.x) * 0.5 / seam;
         let y_units = (viewport.y - plate.min.y) / seam;
+        if hovered_key == Some(guid.0) {
+            plate_hover.0 = Some(entity);
+        }
         for click in &clicked {
             if click.key == guid.0 {
                 match click.button.as_str() {
@@ -562,7 +701,28 @@ fn drive_vplates(
                 }
             }
         }
-        states.push(PlateState {
+        // ── The `nameplate<N>` pair's snapshots ──
+        //
+        // Built here rather than in a feed system of their own because the token has to name the
+        // unit *this* pass gated in: a second system re-deriving the plate set would be a second
+        // gate, and the first time the two disagreed one token would name a unit with no plate.
+        // Built every frame and undiffed — the allocation is the cost either way (`ui_unit.rs`'s
+        // own feed builds before it diffs), and at ~8 small allocations per snapshot a crowded 40
+        // plates is on the order of 600 allocations a frame, against the `PlateState` clone and
+        // name resolve this loop already does per plate.
+        //
+        let unit = plate_unit_snapshot(&snapshot_ctx, guid.0, store, tf.translation);
+        // `nameplate<N>target`: one hop off this unit's `UNIT_FIELD_TARGET` through the object
+        // manager, the identical read `"targettarget"` and `"focustarget"` already make. A unit
+        // targeting nothing, or targeting something not held here, names nothing.
+        let unit_target = plate_target_guid(store)
+            .and_then(|g| Some((*world.index.as_ref()?.0.get(&g)?, g)))
+            .and_then(|(e, g)| {
+                let (tstore, ttf) = world.held.get(e).ok()?;
+                let at = ttf.map_or(Vec3::ZERO, |t| t.translation);
+                plate_unit_snapshot(&snapshot_ctx, g, Some(tstore), at)
+            });
+        let state = PlateState {
             // A plate stays bound to its unit for its life, as the reference's `[unit+0xe60]`;
             // addons cache per plate on it.
             key: guid.0,
@@ -603,6 +763,11 @@ fn drive_vplates(
             alpha,
             lit,
             hovered: hover,
+        };
+        states.push(PlateFeed {
+            state,
+            unit: unit.unwrap_or_default(),
+            unit_target,
         });
     }
 
@@ -638,8 +803,26 @@ pub(crate) struct VPlateSet;
 /// V-key nameplates: the toggles and the per-frame gate and draw.
 pub(crate) struct VPlatesPlugin;
 
+/// Apply a change to either toggle CVar to the bitmask.
+pub(crate) fn on_cvar(ev: On<crate::cvars::CvarChanged>, mut mode: ResMut<VPlateMode>) {
+    if ev.is(CVAR_ENEMIES) {
+        mode.enemies = ev.flag();
+    } else if ev.is(CVAR_FRIENDS) {
+        mode.friends = ev.flag();
+    } else if ev.is("NameplateRange") {
+        mode.range_sq = ev.num().clamp(10.0, 80.0).powi(2);
+    } else if ev.is("NameplateOcclusion") {
+        mode.occlusion = ev.flag();
+    } else if ev.is("NP_NameplateDistance") {
+        // nampower v2's own nameplate reach (`docs/ADDON_COMPAT.md`): the same knob SuperWoW's
+        // `NameplateRange` drives, last writer wins, clamped to that addon's 5..200 slider.
+        mode.range_sq = ev.num().clamp(5.0, 200.0).powi(2);
+    }
+}
+
 impl Plugin for VPlatesPlugin {
     fn build(&self, app: &mut App) {
+        app.add_observer(on_cvar);
         app.init_resource::<VPlateMode>()
             .init_resource::<VPlates>()
             .init_resource::<PlateHover>()
@@ -647,8 +830,7 @@ impl Plugin for VPlatesPlugin {
             .add_systems(
                 Update,
                 (
-                    // A drain of the verbs the tick ran (a binding body, `UpdateNameplates`).
-                    apply_plate_verbs.after(crate::ui_script::UiInput),
+                    toggle_vplates,
                     // After the targeting chain, itself after `WorldStage::Input`, so this projects
                     // through this frame's camera; `ui_script::extract::paint_script` runs after
                     // it, so the plates paint the same frame.
@@ -656,13 +838,90 @@ impl Plugin for VPlatesPlugin {
                 )
                     .chain()
                     .in_set(VPlateSet),
-            );
+            )
+            // Outside `VPlateSet`, which runs after the targeting chain: it only needs to precede
+            // the script tick, and a frame's lag is harmless since the globals are read only at
+            // world entry.
+            .add_systems(Update, feed_plate_globals.in_set(crate::ui_script::UiFeed));
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A boot emits `CvarChanged` only for rows `config.toml` actually carries, so a resource
+    /// field whose CVar is normally absent from that file is **never told its default** — it keeps
+    /// whatever `Default` gave it. This pins the two together for `NameplateOcclusion`, which
+    /// shipped off for exactly this reason: the CVar read `"1"`, the derived `Default` gave
+    /// `false`, and writing `"1"` over `"1"` is a no-op that emits no event, so neither the
+    /// checkbox nor the console command could correct it.
+    #[test]
+    fn the_occlusion_default_agrees_with_its_registered_cvar() {
+        let registered = crate::cvars::registered_pairs()
+            .find(|(n, _)| n.eq_ignore_ascii_case("NameplateOcclusion"))
+            .map(|(_, d)| d)
+            .expect("NameplateOcclusion is registered");
+        let on = registered != "0";
+        assert_eq!(
+            VPlateMode::default().occlusion,
+            on,
+            "the V-key plates' default must equal the registered CVar's ({registered:?})"
+        );
+        assert_eq!(
+            crate::nameplates::NameConfig::default().occlusion,
+            on,
+            "and the overhead names' must too, or one would cull where the other did not"
+        );
+    }
+
+    /// The occlusion ray's geometry. The lift is the point: a unit's transform is at its feet, so
+    /// a ray aimed there skims the ground it stands on and reports a unit on any slope as hidden.
+    #[test]
+    fn the_occlusion_probe_aims_above_the_feet_and_stops_short_of_the_unit() {
+        // Camera 10 yards back at eye height, unit on flat ground straight ahead.
+        let eye = Vec3::new(0.0, 2.0, 0.0);
+        let unit = Vec3::new(0.0, 0.0, -10.0);
+        let (dir, reach) = occlusion_probe(eye, unit).expect("a 10 yard span is probed");
+
+        // Aimed at the lift, not at the feet: the ray must rise toward the unit's chest, so its
+        // Y component is above the straight-to-feet direction.
+        let to_feet = (unit - eye).normalize();
+        assert!(
+            dir.y > to_feet.y,
+            "the probe must aim higher than the feet: {} vs {}",
+            dir.y,
+            to_feet.y
+        );
+
+        let full = ((unit + Vec3::Y * OCCLUSION_AIM_LIFT) - eye).length();
+        assert!(
+            (reach - (full - OCCLUSION_BACKOFF)).abs() < 1.0e-4,
+            "the reach stops short by the backoff: {reach} vs {full}"
+        );
+        assert!(
+            reach < full,
+            "a ray reaching the unit itself would count the floor it stands on as an occluder"
+        );
+    }
+
+    /// Degenerate spans answer "visible" rather than casting a zero or negative-length ray: the
+    /// camera inside the unit (first person) and a unit directly underfoot.
+    #[test]
+    fn a_camera_on_top_of_the_unit_is_not_probed_at_all() {
+        let unit = Vec3::new(5.0, 0.0, 5.0);
+        // Exactly at the aim point: zero-length, no direction to derive.
+        assert!(occlusion_probe(unit + Vec3::Y * OCCLUSION_AIM_LIFT, unit).is_none());
+        // Inside the backoff: a span shorter than the backoff has no room for an occluder.
+        let near = unit + Vec3::Y * OCCLUSION_AIM_LIFT + Vec3::X * (OCCLUSION_BACKOFF * 0.5);
+        assert!(
+            occlusion_probe(near, unit).is_none(),
+            "a span inside the backoff must not cast a negative-length ray"
+        );
+        // Just outside it, a probe appears again.
+        let out = unit + Vec3::Y * OCCLUSION_AIM_LIFT + Vec3::X * (OCCLUSION_BACKOFF * 2.0);
+        assert!(occlusion_probe(out, unit).is_some());
+    }
 
     /// `0x7cbd50` at level 30 (grayband[6] = 7: green down to 23, gray at 22) and the low edge.
     #[test]
@@ -717,202 +976,103 @@ mod tests {
         assert_eq!(text_px(NAME_H, 10_000.0), 32.0, "atlas-cell cap, raw law");
     }
 
-    /// An app with the drain and a bare VM: the four verbs are all it needs.
-    fn verb_app() -> App {
+    /// Without the CVar write, a key-toggled plate would revert at every launch.
+    #[test]
+    fn the_v_key_mirrors_into_the_cvar_table() {
+        use crate::bindings::{cmd, BindingsState};
+        use crate::cvars::Cvars;
         let mut app = App::new();
-        app.add_systems(Update, apply_plate_verbs)
+        app.add_systems(Update, toggle_vplates)
             .init_resource::<VPlateMode>()
-            .insert_non_send_resource(benilla_ui::script::UiScript::new().unwrap());
-        app
-    }
-
-    fn run(app: &mut App, lua: &str) {
-        app.world()
-            .non_send_resource::<benilla_ui::script::UiScript>()
-            .run(lua)
-            .unwrap();
+            .init_resource::<Cvars>()
+            .insert_resource(BindingsState::test_fired(&[cmd::NAMEPLATES]));
         app.update();
-    }
-
-    fn mode(app: &App) -> (bool, bool) {
-        let m = app.world().resource::<VPlateMode>();
-        (m.enemies, m.friends)
-    }
-
-    fn global(app: &App, name: &str) -> Option<i64> {
-        app.world()
-            .non_send_resource::<benilla_ui::script::UiScript>()
-            .lua()
-            .globals()
-            .get::<Option<i64>>(name)
-            .unwrap()
-    }
-
-    /// Both bits start clear: a fresh 1.12 client draws no plates until something shows them.
-    #[test]
-    fn the_verbs_move_the_bits_in_call_order() {
-        let mut app = verb_app();
-        app.update();
-        assert_eq!(mode(&app), (false, false), "boot: both clear");
-        run(&mut app, "ShowNameplates()");
-        assert_eq!(mode(&app), (true, false));
-        run(&mut app, "ShowFriendNameplates() HideNameplates()");
-        assert_eq!(mode(&app), (false, true), "each verb its own bit");
-        run(
-            &mut app,
-            "ShowNameplates() HideNameplates() HideFriendNameplates() ShowFriendNameplates()",
-        );
-        assert_eq!(mode(&app), (false, true), "the last write per bit stands");
-    }
-
-    /// The entry clears the bits after the UI load (`0x401639` after `0x401602`), so the
-    /// `VARIABLES_LOADED` replay does not survive it and `PLAYER_ENTERING_WORLD`'s decides.
-    #[test]
-    fn world_entry_clears_both_bits_and_the_loads_replay_with_them() {
-        let mut app = verb_app();
-        run(&mut app, "ShowNameplates() ShowFriendNameplates()");
-        assert_eq!(mode(&app), (true, true));
-        // The load's replay, not yet drained when the entry clears.
-        app.world()
-            .non_send_resource::<benilla_ui::script::UiScript>()
-            .run("ShowNameplates()")
-            .unwrap();
-        clear_at_world_entry(app.world_mut());
-        app.update();
-        assert_eq!(mode(&app), (false, false), "both clear after the entry");
-        run(&mut app, "ShowFriendNameplates()");
-        assert_eq!(
-            mode(&app),
-            (false, true),
-            "and the next verb moves them again"
-        );
-    }
-
-    /// The V, Shift-V and Ctrl-V commands run the stock bodies (`Bindings.xml:516-550`): V and
-    /// Shift-V each show their own kind and hide the other, and turn their own kind off only
-    /// when it is the one showing; Ctrl-V shows both unless both show. Each flips the verb and
-    /// FrameXML's global together, so the saved variable carries what the key did, and none
-    /// writes a CVar.
-    #[test]
-    fn the_v_keys_run_the_stock_bodies() {
-        benilla_formats::wow_data_or_skip!();
-        let mut app = verb_app();
-        crate::ui_script::load_stock_bindings(
-            &mut app
-                .world_mut()
-                .non_send_resource_mut::<benilla_ui::script::UiScript>(),
-        );
-        let key = |app: &mut App, command: &str| {
-            assert!(app
-                .world()
-                .non_send_resource::<benilla_ui::script::UiScript>()
-                .execute_binding(command, true)
-                .unwrap());
-            app.update();
+        assert!(app.world().resource::<VPlateMode>().enemies, "V turns on");
+        let moved = |app: &mut App| {
+            app.world_mut()
+                .resource_mut::<Cvars>()
+                .take_events()
+                .into_iter()
+                .map(|e| (e.name, e.new))
+                .collect::<Vec<_>>()
         };
-        let state = |app: &App| {
+        assert_eq!(
+            moved(&mut app),
+            vec![(CVAR_ENEMIES.to_string(), "1".to_string())],
+            "the write is an accepted move, so the config dirties and the mirror learns it"
+        );
+        assert_eq!(
+            app.world().resource::<Cvars>().get(CVAR_FRIENDS),
+            Some("0"),
+            "untouched"
+        );
+
+        app.world_mut()
+            .insert_resource(BindingsState::test_fired(&[cmd::NAMEPLATES]));
+        app.update();
+        assert!(!app.world().resource::<VPlateMode>().enemies, "V turns off");
+        assert_eq!(
+            moved(&mut app),
+            vec![(CVAR_ENEMIES.to_string(), "0".to_string())]
+        );
+
+        // Shift-V moves only the other bit.
+        app.world_mut()
+            .insert_resource(BindingsState::test_fired(&[cmd::FRIEND_NAMEPLATES]));
+        app.update();
+        assert!(app.world().resource::<VPlateMode>().friends);
+        assert_eq!(
+            moved(&mut app),
+            vec![(CVAR_FRIENDS.to_string(), "1".to_string())]
+        );
+
+        app.world_mut().insert_resource(BindingsState::default());
+        app.update();
+        assert!(moved(&mut app).is_empty());
+    }
+
+    #[test]
+    fn the_plate_globals_follow_the_mode_and_survive_a_rebuilt_vm() {
+        let read = |app: &mut App| {
+            let s = app
+                .world_mut()
+                .non_send_resource_mut::<benilla_ui::script::UiScript>();
             (
-                mode(app),
-                global(app, "NAMEPLATES_ON"),
-                global(app, "FRIENDNAMEPLATES_ON"),
+                s.lua().globals().get::<Option<i64>>("NAMEPLATES_ON").ok(),
+                s.lua()
+                    .globals()
+                    .get::<Option<i64>>("FRIENDNAMEPLATES_ON")
+                    .ok(),
             )
         };
+        let mut app = App::new();
+        app.add_systems(Update, feed_plate_globals)
+            .init_resource::<VPlateMode>()
+            .insert_non_send_resource(benilla_ui::script::UiScript::new().unwrap());
 
-        key(&mut app, "NAMEPLATES");
-        assert_eq!(state(&app), ((true, false), Some(1), None), "V: enemies on");
-        key(&mut app, "FRIENDNAMEPLATES");
-        assert_eq!(
-            state(&app),
-            ((false, true), None, Some(1)),
-            "Shift-V: friends on, enemies off"
-        );
-        key(&mut app, "NAMEPLATES");
-        assert_eq!(
-            state(&app),
-            ((true, false), Some(1), None),
-            "V with friends showing: enemies on, friends off"
-        );
-        key(&mut app, "NAMEPLATES");
-        assert_eq!(state(&app), ((false, false), None, None), "V again: off");
-        key(&mut app, "ALLNAMEPLATES");
-        assert_eq!(
-            state(&app),
-            ((true, true), Some(1), Some(1)),
-            "Ctrl-V: both on"
-        );
-        key(&mut app, "NAMEPLATES");
-        assert_eq!(
-            state(&app),
-            ((true, false), Some(1), None),
-            "V with both on turns friends off"
-        );
-        key(&mut app, "ALLNAMEPLATES");
-        key(&mut app, "FRIENDNAMEPLATES");
-        assert_eq!(
-            state(&app),
-            ((false, true), None, Some(1)),
-            "Shift-V with both on turns enemies off"
-        );
-        key(&mut app, "ALLNAMEPLATES");
-        key(&mut app, "ALLNAMEPLATES");
-        assert_eq!(
-            state(&app),
-            ((false, false), None, None),
-            "Ctrl-V with both on: both off"
-        );
-        assert!(
-            app.world_mut()
-                .non_send_resource_mut::<benilla_ui::script::UiScript>()
-                .take_cvar_changes()
-                .is_empty(),
-            "no CVar: nothing reaches config.toml"
-        );
-    }
+        app.update();
+        assert_eq!(read(&mut app), (Some(None), Some(None)), "both off ⇒ nil");
 
-    /// A player's plate setting from `config.toml` is carried into the saved-variables globals
-    /// once, over what the file said, and leaves `config.toml`.
-    #[test]
-    fn a_legacy_config_setting_carries_over_once() {
-        use crate::cvars::Cvars;
-        let mut cvars = Cvars::with_value("nameplateShowFriends", "1");
-        let legacy = take_legacy_settings(&mut cvars);
-        assert_eq!(legacy.0, vec![("FRIENDNAMEPLATES_ON", true)]);
-        assert!(
-            take_legacy_settings(&mut cvars).0.is_empty(),
-            "taken once: the file no longer holds it"
-        );
-        assert!(
-            !cvars
-                .orphans()
-                .iter()
-                .any(|(k, _)| k == "nameplateShowFriends"),
-            "and the next save drops it"
+        app.world_mut().resource_mut::<VPlateMode>().enemies = true;
+        app.update();
+        assert_eq!(
+            read(&mut app),
+            (Some(Some(1)), Some(None)),
+            "the reference's own truthiness: the NUMBER 1, never a truthy `0`"
         );
 
-        let s = benilla_ui::script::UiScript::new().unwrap();
-        // The saved-variables chunk said off; the CVar was the store, so it wins.
-        s.run("FRIENDNAMEPLATES_ON = nil NAMEPLATES_ON = 1")
-            .unwrap();
-        seat_legacy_settings(&s, &legacy);
+        // `ReloadUI()`: a fresh VM with the mode unchanged is told again.
+        app.insert_non_send_resource(benilla_ui::script::UiScript::new().unwrap());
         assert_eq!(
-            s.eval::<Option<i64>>("return FRIENDNAMEPLATES_ON").unwrap(),
-            Some(1),
-            "the number 1, never a truthy `0`"
+            read(&mut app),
+            (Some(None), Some(None)),
+            "a fresh VM knows nothing"
         );
+        app.update();
         assert_eq!(
-            s.eval::<Option<i64>>("return NAMEPLATES_ON").unwrap(),
-            Some(1),
-            "a global with no legacy entry is left as the file set it"
-        );
-
-        let mut off = Cvars::with_value("NamePlateShowEnemies", "0");
-        let legacy = take_legacy_settings(&mut off);
-        s.run("NAMEPLATES_ON = 1").unwrap();
-        seat_legacy_settings(&s, &legacy);
-        assert_eq!(
-            s.eval::<Option<i64>>("return NAMEPLATES_ON").unwrap(),
-            None,
-            "an entry of 0 is off, whatever its spelling"
+            read(&mut app),
+            (Some(Some(1)), Some(None)),
+            "…and is handed the mode again"
         );
     }
 
@@ -942,5 +1102,125 @@ mod tests {
             "midway between 220 and 128"
         );
         assert_eq!(gx_px(PLATE_W, plate_basis(Vec2::new(800.0, 600.0))), 100.0);
+    }
+
+    /// `UNIT_FIELD_TARGET` is a guid, so a low/high pair at `fields/mod.rs`'s index 16 — the same
+    /// two constants `ui_unit.rs`'s own `targettarget`/`focustarget` tests write.
+    const FIELD_UNIT_TARGET_LOW: u16 = 16;
+    const FIELD_UNIT_TARGET_HIGH: u16 = 17;
+
+    /// `nameplate<N>target` is reachable, unlike what the earlier compat row claimed, because the
+    /// read is a plain descriptor field — the hop that benilla-ui cannot make, the app makes for
+    /// `"targettarget"` already. Three answers, and the middle one is the one that matters: a mob
+    /// targeting *nothing* must give `None`, not GUID 0, because 0 would then be looked up and a
+    /// zero-GUID snapshot is exactly the wrong-not-absent failure this token must never produce.
+    #[test]
+    fn a_plate_units_target_token_reads_unit_field_target_and_refuses_the_zero() {
+        use benilla_protocol::messages::ObjectFields;
+
+        const MOB_TARGET: u64 = 0x0000_0000_0000_0042;
+
+        let with = |pairs: &[(u16, u32)]| ObjectStore(ObjectFields::from_pairs(pairs));
+
+        assert_eq!(
+            plate_target_guid(Some(&with(&[
+                (FIELD_UNIT_TARGET_LOW, MOB_TARGET as u32),
+                (FIELD_UNIT_TARGET_HIGH, (MOB_TARGET >> 32) as u32),
+            ]))),
+            Some(MOB_TARGET),
+            "the descriptor's own target guid, both dwords"
+        );
+        assert_eq!(
+            plate_target_guid(Some(&with(&[
+                (FIELD_UNIT_TARGET_LOW, 0),
+                (FIELD_UNIT_TARGET_HIGH, 0),
+            ]))),
+            None,
+            "an explicit zero is `targeting nothing`, not object 0"
+        );
+        assert_eq!(
+            plate_target_guid(Some(&with(&[]))),
+            None,
+            "an un-streamed descriptor targets nothing"
+        );
+        assert_eq!(
+            plate_target_guid(None),
+            None,
+            "and a unit with no descriptor at all targets nothing"
+        );
+    }
+
+    /// [`plate_unit_snapshot`] goes through [`crate::ui_unit::SnapshotCtx::full`], not the bare
+    /// `snapshot()` beneath it, and that difference is load-bearing: `UnitCanAttack`,
+    /// `UnitReaction` and `GetRaidTargetIndex` are three of the four things pfUI asks a plate
+    /// token for (`api/unitframes.lua:186`'s aggro scan is `UnitCanAttack` over every
+    /// `nameplate<N>`), and bare `snapshot()` leaves all three at their defaults. A later
+    /// "simplification" to the bare call would break the aggro glow silently — every scan would
+    /// just score zero.
+    #[test]
+    fn a_plate_tokens_snapshot_carries_the_reaction_and_attack_legs_bare_snapshot_omits() {
+        use crate::names::NameCache;
+        use crate::ui_unit::{snapshot, SnapshotCtx};
+        use benilla_protocol::messages::ObjectFields;
+
+        /// `UNIT_FIELD_FACTIONTEMPLATE` (`fields/mod.rs`).
+        const FIELD_FACTION: u16 = 35;
+        /// Orgrimmar Grunt's template (vmangos `creature_template`), hostile to Alliance; the
+        /// player store below carries Stormwind's. Any two mutually hostile templates do.
+        const HORDE: u32 = 29;
+        const ALLIANCE: u32 = 11;
+        const GUID: u64 = 0xF130_0000_0001_0001;
+
+        let names = NameCache::default();
+        let commands = NetCommands(crossbeam_channel::unbounded().0);
+        let reputations = Reputations::default();
+        let group = crate::ui_party::GroupState::default();
+        let mob = ObjectStore(ObjectFields::from_pairs(&[(FIELD_FACTION, HORDE)]));
+        let me = ObjectStore(ObjectFields::from_pairs(&[(FIELD_FACTION, ALLIANCE)]));
+
+        let ctx = SnapshotCtx {
+            names: &names,
+            commands: &commands,
+            // `None`: without `Faction.dbc` the reaction and attack legs fall back to their own
+            // neutral answers, which is all this test needs — it is about which legs RUN.
+            factions: None,
+            reputations: &reputations,
+            self_store: Some(&me),
+            classes: None,
+            group: &group,
+        };
+        // The call-site body itself, not `SnapshotCtx::full` directly: the drift this guards is a
+        // change *here*, in the plate loop, to the cheaper builder.
+        let full = plate_unit_snapshot(&ctx, GUID, Some(&mob), Vec3::new(1.0, 2.0, 3.0))
+            .expect("a streamed descriptor snapshots");
+        let bare = snapshot(&mob, None, 0, None, None);
+
+        assert!(
+            plate_unit_snapshot(&ctx, GUID, None, Vec3::ZERO).is_none(),
+            "a unit with no descriptor gets no snapshot at all, so its token names nothing"
+        );
+        assert_eq!(
+            full.guid, GUID,
+            "the full build stamps the guid; bare does not"
+        );
+        assert_eq!(bare.guid, 0);
+        assert!(
+            full.is_connected,
+            "`UnitIsConnected` for a streamed unit; bare leaves it false"
+        );
+        assert_ne!(
+            full.reaction, 0,
+            "`UnitReaction` is 1..=7 for a resolved pair and 0 only where nothing resolved"
+        );
+        assert_eq!(bare.reaction, 0, "bare takes the reaction as an argument");
+        assert_eq!(
+            full.position,
+            Some((1.0, 2.0, 3.0)),
+            "SuperWoW's `UnitPosition`, which the plate feed has and must pass"
+        );
+        // And the creature-record leg ran: a guid with no cached record resolves to rank 0 rather
+        // than being skipped, which is what tells us `enrich_unit` was reached at all.
+        assert_eq!(full.rank, 0);
+        assert!(!full.is_player, "a creature guid, not a player one");
     }
 }

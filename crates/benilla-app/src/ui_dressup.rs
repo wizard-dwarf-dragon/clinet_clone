@@ -80,8 +80,21 @@ fn lanes_coexist(main: u8, off: u8) -> bool {
     matches!(main, 13 | 21) && matches!(off, 13 | 14 | 22 | 23)
 }
 
-/// The room's substitutions over the player's own gear, resolved and pending.
+/// Every `DressUpModel` pane's room, keyed by the pane.
+///
+/// 1.12 has exactly one dressing room, so one shared room was the whole model. An addon makes as
+/// many panes as it likes: Tmog draws a page of **15** preview cells and OctoWoW's shop a Fashion
+/// tab of them, each meant to show the player wearing one item. Sharing a room made all of them
+/// render the same look — and worse, they fought: every pane's `TryOn` reopened the one room and
+/// the hidden-window rule closed it again on the same frame, every frame, which is what made both
+/// windows flash.
 #[derive(Resource, Default)]
+pub(crate) struct DressUpRooms {
+    rooms: std::collections::HashMap<benilla_ui::widget::FrameHandle, DressUpRoom>,
+}
+
+/// The room's substitutions over the player's own gear, resolved and pending.
+#[derive(Default)]
 pub(crate) struct DressUpRoom {
     /// False after `Close`: the booth is empty.
     open: bool,
@@ -161,14 +174,14 @@ pub(crate) struct DressUpUiPlugin;
 
 impl Plugin for DressUpUiPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<DressUpRoom>()
+        app.init_resource::<DressUpRooms>()
             .add_systems(Update, feed_dressup.in_set(UiFeed));
     }
 }
 
 fn feed_dressup(
     script: Option<NonSendMut<UiScript>>,
-    mut room: ResMut<DressUpRoom>,
+    mut rooms: ResMut<DressUpRooms>,
     mut preview: ResMut<DressUpPreview>,
     items: Res<Items>,
     commands: Res<NetCommands>,
@@ -180,37 +193,60 @@ fn feed_dressup(
     let Some(mut script) = script else {
         return;
     };
-    for intent in script.take_dressup_intents() {
-        room.apply(intent);
+    for (pane, intent) in script.take_dressup_intents() {
+        rooms.rooms.entry(pane).or_default().apply(intent);
     }
-    // The room empties when neither the dressing room nor the auction house's
-    // `AuctionDressUpFrame` is shown, read off the frames (the stock files carry no hook of ours).
+    // A room lives as long as its own pane is on screen.
+    //
     // The reference's widget keeps its state while hidden, but `DressUpItem` re-issues
-    // `SetUnit("player")` on a hidden frame, so the kept state is never seen.
-    if room.open
-        && !script.frame_visible("DressUpFrame")
-        && !script.frame_visible("AuctionDressUpFrame")
-    {
-        room.apply(DressUpIntent::Close);
-    }
+    // `SetUnit("player")` on a hidden frame, so the kept state is never seen — closing on hidden
+    // is the same thing one frame earlier. This used to read the two stock *windows* by name
+    // (`DressUpFrame`, `AuctionDressUpFrame`), which is the same test for the stock panes, since
+    // each lives inside one; an addon's pane is inside neither, so that rule closed its room on
+    // every frame it was being filled. Asking the pane itself covers both and ends the fight.
+    //
+    // A pane the VM no longer has — a `/reload` builds a fresh arena — drops its room outright.
+    rooms.rooms.retain(|&pane, room| {
+        if !script.frame_handle_alive(pane) {
+            return false;
+        }
+        if room.open && !script.frame_handle_visible(pane) {
+            room.apply(DressUpIntent::Close);
+        }
+        true
+    });
     // The stock rotate buttons set the yaw with `DressUpModel:SetRotation`; the booth mirrors it.
     preview.yaw = script.model_pane_facing("DressUpModel");
 
-    room.resolve_pending(&items, &commands);
-
-    // The crest comes off the guild cache this system holds, not the outfit `player_look` builds.
-    let look = match (room.open, self_q.single().ok()) {
-        (true, Some((store, net))) => {
-            player_look(store, net, &room, &items, &commands).map(|l| DressUpLook {
-                emblem: crate::ui_guild::unit_guild_emblem(&store.0, &mut guilds, &commands),
-                ..l
-            })
+    let Ok((store, net)) = self_q.single() else {
+        if preview.look.is_some() {
+            preview.look = None;
         }
-        _ => None,
+        return;
     };
-    if preview.look != look {
-        preview.look = look;
+    // The crest comes off the guild cache this system holds, not the outfit `player_look` builds.
+    let emblem = crate::ui_guild::unit_guild_emblem(&store.0, &mut guilds, &commands);
+    let mut looks: std::collections::HashMap<benilla_ui::widget::FrameHandle, DressUpLook> =
+        std::collections::HashMap::new();
+    for (&pane, room) in &mut rooms.rooms {
+        room.resolve_pending(&items, &commands);
+        if !room.open {
+            continue;
+        }
+        if let Some(look) = player_look(store, net, room, &items, &commands) {
+            looks.insert(pane, DressUpLook { emblem, ..look });
+        }
     }
+
+    // The single stock booth still draws the stock pane, by name; every other pane's look is read
+    // from the map by the pooled-booth path.
+    let stock = script
+        .frame_handle_by_name("DressUpModel")
+        .and_then(|h| looks.get(&h).cloned());
+    if preview.look != stock {
+        preview.look = stock;
+    }
+    preview.panes = looks;
 }
 
 /// The player's own look with the room's substitutions written in.
@@ -343,6 +379,43 @@ mod tests {
     }
 
     /// Reset is `DressUpModel:Dress()`.
+    /// Two panes dress independently.
+    ///
+    /// The contract a page of previews needs: Tmog draws 15 `DressUpModel` cells and OctoWoW's
+    /// shop a Fashion tab of them, each showing the player wearing *one* item. One shared room
+    /// gave every cell the same substitutions, so the looks were identical by construction — this
+    /// pins that each pane's room resolves to its own look.
+    #[test]
+    fn two_panes_dress_independently() {
+        let (cmds, _rx) = commands();
+        let mut items = Items::default();
+        items.insert_template(1000, Some(worn("Worn Chest", 5000, 5)));
+        items.insert_template(2000, Some(worn("Shiny Chest", 7000, 5)));
+        items.insert_template(3000, Some(worn("Gilded Chest", 9000, 5)));
+        let store = player(&[(4, 1000)]);
+
+        let mut first = DressUpRoom::default();
+        first.apply(DressUpIntent::TryOn(2000));
+        first.resolve_pending(&items, &cmds);
+
+        let mut second = DressUpRoom::default();
+        second.apply(DressUpIntent::TryOn(3000));
+        second.resolve_pending(&items, &cmds);
+
+        let chest = |room: &DressUpRoom| {
+            player_look(&store, &net(), room, &items, &cmds)
+                .unwrap()
+                .equipment[4]
+                .display_id
+        };
+        assert_eq!(chest(&first), 7000);
+        assert_eq!(chest(&second), 9000, "the second pane kept its own item");
+
+        // Closing one leaves the other dressed: a hidden preview must not undress its neighbours.
+        first.apply(DressUpIntent::Close);
+        assert_eq!(chest(&second), 9000);
+    }
+
     #[test]
     fn reset_drops_substitutions_and_close_empties_the_room() {
         let (cmds, _rx) = commands();

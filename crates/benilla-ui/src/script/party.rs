@@ -128,9 +128,14 @@ pub enum PartyRequest {
     },
     /// `SetLootThreshold(n)`.
     LootThreshold(u32),
-    /// `SetRaidTarget(unit, index)`: icon 1 to 8, or 0 to clear; the app resolves the token to a
-    /// guid for `MSG_RAID_TARGET_UPDATE`.
-    SetRaidTarget { unit: String, index: u8 },
+    /// `SetRaidTarget(unit, index [, "local"])`: icon 1 to 8, or 0 to clear; the app resolves the
+    /// token to a guid for `MSG_RAID_TARGET_UPDATE`. SuperWoW's third argument `"local"` (`local`
+    /// true here) marks this client's own board only, sending nothing, so it works solo too.
+    SetRaidTarget {
+        unit: String,
+        index: u8,
+        local: bool,
+    },
     // ── The raid-management verbs ───────────────────────────────────────────────────────────
     /// `ConvertToRaid()`, leader only (`CMSG_GROUP_RAID_CONVERT`).
     ConvertToRaid,
@@ -496,16 +501,17 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             Ok(())
         })?,
     )?;
-    // SetRaidTarget(unit, index) is the engine verb. `SetRaidTargetIcon` is FrameXML's toggle
-    // around it (`TargetFrame.lua:486`), and `TargetFrame.lua:488`, `:490` and `Bindings.xml:1160`
-    // call it bare.
+    // SetRaidTarget(unit, index [, "local"]) is the engine verb. `SetRaidTargetIcon` is
+    // FrameXML's toggle around it (`TargetFrame.lua:486`), and `TargetFrame.lua:488`, `:490` and
+    // `Bindings.xml:1160` call it bare. SuperWoW's third argument, see `PartyRequest::SetRaidTarget`.
     g.set(
         "SetRaidTarget",
-        lua.create_function(|lua, (unit, index): (String, u8)| {
+        lua.create_function(|lua, (unit, index, local): (String, u8, Option<String>)| {
             let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+            let local = local.as_deref() == Some("local");
             model
                 .party_requests
-                .push(PartyRequest::SetRaidTarget { unit, index });
+                .push(PartyRequest::SetRaidTarget { unit, index, local });
             Ok(())
         })?,
     )?;
@@ -625,12 +631,12 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             Ok(())
         })?,
     )?;
-    // ConfirmReadyCheck(ready) (`0x4bc090`) reads its argument through `GetBoolOrDefault`
-    // (`0x4bc0ad`) with default 0: the reference's No button passes no argument, Yes passes `1`.
+    // ConfirmReadyCheck(ready) reads its argument as truth: the reference's No button passes no
+    // argument, Yes passes `1`.
     g.set(
         "ConfirmReadyCheck",
-        lua.create_function(|lua, ready: Option<Value>| {
-            let ready = crate::script::binding_abi::bool_or_default(ready.as_ref(), false);
+        lua.create_function(|lua, ready: Value| {
+            let ready = !matches!(ready, Value::Nil | Value::Boolean(false));
             let mut model = lua.app_data_mut::<Model>().expect("model app_data");
             model
                 .party_requests
@@ -648,7 +654,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     )?;
 
     // GetNumSavedInstances() / GetSavedInstanceInfo(index), 1-based over the pushed list; a miss
-    // pushes nil, 0, nil (`0x4a19e9`).
+    // returns nothing.
     g.set(
         "GetNumSavedInstances",
         lua.create_function(|lua, ()| {
@@ -673,7 +679,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     Value::Integer(i64::from(r.instance)),
                     Value::Integer(i64::from(r.reset)),
                 ]),
-                None => super::binding_abi::tuple(&[None, Some(0), None]),
+                None => MultiValue::new(),
             })
         })?,
     )?;
@@ -715,7 +721,7 @@ pub(crate) struct ReadyCheckState {
 
 /// `GetTime()`'s clock, the session seconds `UiScript::tick` advances.
 fn clock(lua: &Lua) -> f64 {
-    crate::script::clock::now(lua)
+    lua.globals().get("__benilla_now").unwrap_or(0.0)
 }
 
 /// The timeout worker `0x4bb310`.
@@ -765,7 +771,7 @@ fn ready_check_force_close(lua: &Lua, model: &mut Model) {
     if model.ready_check.deadline.is_none() {
         return;
     }
-    let now = model.now;
+    let now = clock(lua);
     model.ready_check.deadline = Some(now - 1.0);
     ready_check_tick(lua, model, now);
 }
@@ -1133,10 +1139,36 @@ mod tests {
                 PartyRequest::SetRaidTarget {
                     unit: "target".into(),
                     index: 8,
+                    local: false,
                 },
                 PartyRequest::SetRaidTarget {
                     unit: "party2".into(),
                     index: 0,
+                    local: false,
+                },
+            ]
+        );
+    }
+
+    /// SuperWoW: a third argument other than the literal `"local"` (including none) is the stock,
+    /// wire-sent mark.
+    #[test]
+    fn set_raid_target_local_is_only_the_literal_string() {
+        let mut s = UiScript::new().unwrap();
+        s.run(r#"SetRaidTarget("target", 3, "local")"#).unwrap();
+        s.run(r#"SetRaidTarget("target", 3, "raid")"#).unwrap();
+        assert_eq!(
+            s.take_party_requests(),
+            vec![
+                PartyRequest::SetRaidTarget {
+                    unit: "target".into(),
+                    index: 3,
+                    local: true,
+                },
+                PartyRequest::SetRaidTarget {
+                    unit: "target".into(),
+                    index: 3,
+                    local: false,
                 },
             ]
         );
@@ -1339,8 +1371,8 @@ mod tests {
                 PartyRequest::ReadyCheckAnswer(true),
                 PartyRequest::ReadyCheckAnswer(false),
                 PartyRequest::ReadyCheckAnswer(false),
-                // `0` truncates to 0 (`GetBoolOrDefault`, `0x4bc0ad`), where Lua calls it true.
-                PartyRequest::ReadyCheckAnswer(false),
+                // `0` is true in Lua.
+                PartyRequest::ReadyCheckAnswer(true),
             ]
         );
     }
@@ -1460,24 +1492,21 @@ mod tests {
         let mut s = UiScript::new().unwrap();
         let party = raid_we_lead(&s);
         s.set_party(party);
-        s.set_now(100.0);
-        s.run("DoReadyCheck()").unwrap();
+        s.run("__benilla_now = 100 DoReadyCheck()").unwrap();
         assert_eq!(s.take_party_requests(), vec![PartyRequest::ReadyCheckStart]);
 
-        s.set_now(129.9);
-        s.run("CheckReadyCheckTime()").unwrap();
+        s.run("__benilla_now = 129.9 CheckReadyCheckTime()")
+            .unwrap();
         assert!(
             s.take_ready_check_lines().is_empty(),
             "not before the deadline"
         );
-        s.set_now(130.0);
-        s.run("CheckReadyCheckTime()").unwrap();
+        s.run("__benilla_now = 130 CheckReadyCheckTime()").unwrap();
         assert_eq!(
             s.take_ready_check_lines(),
             vec!["The following players are AFK: Alice, Bob".to_string()]
         );
-        s.set_now(200.0);
-        s.run("CheckReadyCheckTime()").unwrap();
+        s.run("__benilla_now = 200 CheckReadyCheckTime()").unwrap();
         assert!(
             s.take_ready_check_lines().is_empty(),
             "disarmed by the summary"
@@ -1490,8 +1519,7 @@ mod tests {
         let mut s = UiScript::new().unwrap();
         let party = raid_we_lead(&s);
         s.set_party(party);
-        s.set_now(100.0);
-        s.run("DoReadyCheck()").unwrap();
+        s.run("__benilla_now = 100 DoReadyCheck()").unwrap();
         s.ready_check_answered(0xA11CE, true);
         assert!(
             s.take_ready_check_lines().is_empty(),
@@ -1503,8 +1531,7 @@ mod tests {
             vec!["No players are AFK".to_string()],
             "nobody left pending ⇒ the summary now, not at 130"
         );
-        s.set_now(130.0);
-        s.run("CheckReadyCheckTime()").unwrap();
+        s.run("__benilla_now = 130 CheckReadyCheckTime()").unwrap();
         assert!(s.take_ready_check_lines().is_empty());
     }
 
@@ -1516,8 +1543,7 @@ mod tests {
         s.run(r#"RAID_MEMBER_NOT_READY = "%s is not ready""#)
             .unwrap();
         s.set_party(party);
-        s.set_now(100.0);
-        s.run("DoReadyCheck()").unwrap();
+        s.run("__benilla_now = 100 DoReadyCheck()").unwrap();
         s.ready_check_answered(0xDEAD, false);
         assert!(
             s.take_ready_check_lines().is_empty(),
@@ -1528,8 +1554,7 @@ mod tests {
             s.take_ready_check_lines(),
             vec!["Alice is not ready".to_string()]
         );
-        s.set_now(130.0);
-        s.run("CheckReadyCheckTime()").unwrap();
+        s.run("__benilla_now = 130 CheckReadyCheckTime()").unwrap();
         assert_eq!(
             s.take_ready_check_lines(),
             vec!["The following players are AFK: Bob".to_string()],
@@ -1548,8 +1573,7 @@ mod tests {
             .iter_mut()
             .for_each(|m| m.online = m.guid != 0xB0B); // Bob is offline
         s.set_party(party);
-        s.set_now(100.0);
-        s.run("DoReadyCheck()").unwrap();
+        s.run("__benilla_now = 100 DoReadyCheck()").unwrap();
         s.ready_check_answered(0xA11CE, true);
         assert_eq!(
             s.take_ready_check_lines(),
@@ -1565,10 +1589,9 @@ mod tests {
         s.run(r#"READY_CHECK_NO_AFK = "No players are AFK""#)
             .unwrap();
         s.set_party(two_member_party()); // Alice leads; we are 0x5E1F
-        s.set_now(100.0);
+        s.run("__benilla_now = 100").unwrap();
         s.ready_check_request(false);
-        s.set_now(130.0);
-        s.run("CheckReadyCheckTime()").unwrap();
+        s.run("__benilla_now = 130 CheckReadyCheckTime()").unwrap();
         assert!(s.take_ready_check_lines().is_empty());
         assert_eq!(s.model_mut().ready_check.deadline, Some(130.0));
     }
@@ -1578,8 +1601,7 @@ mod tests {
         let mut s = UiScript::new().unwrap();
         let party = raid_we_lead(&s);
         s.set_party(party.clone());
-        s.set_now(100.0);
-        s.run("DoReadyCheck()").unwrap();
+        s.run("__benilla_now = 100 DoReadyCheck()").unwrap();
         s.ready_check_answered(0xA11CE, true);
         let mut without_bob = party;
         without_bob.raid.retain(|m| m.guid != 0xB0B);
@@ -1598,8 +1620,7 @@ mod tests {
         let mut party = raid_we_lead(&s);
         party.raid.clear();
         s.set_party(party);
-        s.set_now(100.0);
-        s.run("DoReadyCheck()").unwrap();
+        s.run("__benilla_now = 100 DoReadyCheck()").unwrap();
         s.ready_check_request(true);
         assert_eq!(
             s.take_ready_check_lines(),
@@ -1613,10 +1634,9 @@ mod tests {
         let mut s = UiScript::new().unwrap();
         let party = raid_we_lead(&s);
         s.set_party(party);
-        s.set_now(100.0);
-        s.run("RAID_MEMBERS_AFK = nil DoReadyCheck()").unwrap();
-        s.set_now(130.0);
-        s.run("CheckReadyCheckTime()").unwrap();
+        s.run("RAID_MEMBERS_AFK = nil __benilla_now = 100 DoReadyCheck()")
+            .unwrap();
+        s.run("__benilla_now = 130 CheckReadyCheckTime()").unwrap();
         assert_eq!(s.take_ready_check_lines(), vec![String::new()]);
     }
 }

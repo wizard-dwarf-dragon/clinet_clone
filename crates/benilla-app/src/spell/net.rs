@@ -74,6 +74,13 @@ pub(crate) struct Lifecycle<'w> {
     /// The PlayAnimation call-order counter: every animation-bearing message stamps `next()`,
     /// in packet order.
     play_seq: ResMut<'w, crate::creature_anim::PlaySeq>,
+    /// SuperWoW's `UNIT_CASTEVENT` queue (`docs/ADDON_COMPAT.md`): a queue, not the VM, because
+    /// these handlers deliberately hold no `UiScript` (`game_plugins.rs`'s
+    /// `every_vm_holder_in_update_declares_its_side_of_the_tick` gates that).
+    cast_events_lua: ResMut<'w, crate::ui_cast_events::CastEventFeed>,
+    /// nampower v2's `AURA_CAST_ON_*` queue (`docs/ADDON_COMPAT.md`), a queue for the same reason
+    /// the one above is. Its rows are resolved here, where `Spell.dbc` is already in hand.
+    aura_casts_lua: ResMut<'w, crate::ui_cast_events::AuraCastFeed>,
 }
 
 /// The scene a cast lands in: the streamed units, the item store, and the animation, text and
@@ -159,6 +166,10 @@ pub(crate) struct Reply<'w, 's> {
     casting: Query<'w, 's, &'static Casting>,
     cast_events: MessageWriter<'w, CastEvent>,
     play_seq: ResMut<'w, crate::creature_anim::PlaySeq>,
+    /// ClassicAPI's cast windows and `UNIT_SPELLCAST_*` (`ui_cast_events.rs`), for the same reason
+    /// [`Lifecycle`] holds one: a queue, because these handlers hold no `UiScript`. A failing
+    /// reply closes our own cast's window — see [`cast_result`]'s own note.
+    cast_events_lua: ResMut<'w, crate::ui_cast_events::CastEventFeed>,
 }
 
 /// `HandleCastResult 0x6e7330`, the one handler that casts: a reply whose spell names a
@@ -199,8 +210,16 @@ fn on_cast_result(
             &mut ladder.auto_repeat,
             ladder.spells.as_deref(),
             &ladder.commands,
+            &mut r.cast_events_lua,
             r.play_seq.next(),
         );
+        // ClassicAPI's cast windows (`ui_cast_events.rs`): a failing reply closes our own cast's
+        // window and raises `UNIT_SPELLCAST_FAILED`, the stock bar's own word for this packet
+        // (`cast_result`'s `CastBarEdge::Failed` above). Pushed unconditionally on a failure,
+        // including `reason == 0x17` DONT_REPORT, which is what the stock bar does too — the bar
+        // edge sits outside that guard. No `fails_our_cast` test of our own either: the fold keys
+        // its removal on the spell id, so a pre-start rejection naming some other spell finds no
+        // window, changes nothing and fires nothing. One gate, in one place.
         if let Some(next) = chained {
             let ctx = targeting.context();
             ladder.send(next, &ctx, CastCommit::Spell);
@@ -230,10 +249,28 @@ fn on_spell_start(In(ev): In<SessionEvent>, mut l: Lifecycle, mut sc: Scene) {
             &mut sc.cast_events,
             &l.self_guid,
             &mut l.cast_bar,
-            &mut l.pending,
             l.spells.as_deref(),
             l.play_seq.next(),
         );
+        // SuperWoW's `UNIT_CASTEVENT`: START carries the wire's own cast time as arg5. An instant
+        // (`cast_time_ms == 0`) raises no START — its only edge is the GO below, which is what the
+        // wiki's own START/CAST split means.
+        //
+        // `window` rides along for ClassicAPI's cast windows: the same `opens_cast_bar` verdict
+        // `spell_start` just used for the stock bar, read from the one body so the two bars cannot
+        // disagree about which spells have one. The event itself is ungated by it — `arg5` is
+        // documented as the wire's cast time, not as "the bar's length".
+        if cast_time_ms > 0 {
+            l.cast_events_lua.push(
+                caster,
+                target,
+                crate::ui_cast_events::CastEdge::Start {
+                    window: opens_cast_bar(l.spells.as_deref(), spell_id),
+                },
+                spell_id,
+                cast_time_ms,
+            );
+        }
     }
 }
 
@@ -252,6 +289,28 @@ fn on_spell_go(In(ev): In<SessionEvent>, mut l: Lifecycle, mut sc: Scene) {
     } = ev
     {
         let engaged = !sc.engaged_self.is_empty();
+        // nampower v2's `AURA_CAST_ON_SELF`/`_OTHER`, queued before `spell_go` consumes the hit
+        // list. Pushed, not fired: these handlers hold no `UiScript`. Nothing below writes this
+        // queue, so the position is about borrowing `hits`, not about ordering.
+        l.aura_casts_lua.push_spell_go(
+            caster,
+            &hits,
+            spell_id,
+            l.self_guid.0,
+            l.spells.as_deref(),
+            |target| {
+                // `arg9`'s bitfield off the target's own descriptor; a target we never streamed
+                // has no descriptor to read, and 0 ("neither half full") is the honest answer for
+                // one we cannot see rather than a guess at a cap.
+                l.index
+                    .0
+                    .get(&target)
+                    .and_then(|&e| sc.stores.get(e).ok())
+                    .map_or(0, |s| {
+                        crate::ui_cast_events::aura_cap_status(s.0.unit_auras())
+                    })
+            },
+        );
         spell_go(
             caster,
             spell_id,
@@ -283,10 +342,18 @@ fn on_spell_go(In(ev): In<SessionEvent>, mut l: Lifecycle, mut sc: Scene) {
                 &mut sc.items,
                 &l.net,
                 &mut l.pet_bar,
-                &l.spell_mods,
             ),
             (&mut l.auto_repeat, &mut sc.sheaths, engaged),
             l.play_seq.next(),
+        );
+        // SuperWoW's `UNIT_CASTEVENT` CAST: the cast completed. No duration on this edge — the
+        // length was START's, and an instant never had one.
+        l.cast_events_lua.push(
+            caster,
+            target,
+            crate::ui_cast_events::CastEdge::Cast,
+            spell_id,
+            0,
         );
     }
 }
@@ -317,6 +384,15 @@ fn on_spell_failed_other(In(ev): In<SessionEvent>, mut l: Lifecycle, mut sc: Sce
             &mut l.queued_melee,
             l.play_seq.next(),
         );
+        // SuperWoW's `UNIT_CASTEVENT` FAIL. `SMSG_SPELL_FAILED_OTHER` names no target, so arg2
+        // rides as 0.
+        l.cast_events_lua.push(
+            caster,
+            None,
+            crate::ui_cast_events::CastEdge::Fail,
+            spell_id,
+            0,
+        );
     }
 }
 
@@ -328,6 +404,18 @@ fn on_spell_delayed(In(ev): In<SessionEvent>, mut l: Lifecycle) {
             &l.self_guid,
             &mut l.cast_bar,
             &mut l.pending,
+        );
+        // ClassicAPI's cast windows (`ui_cast_events.rs`): the same pushback that slides the stock
+        // bar slides `UnitCastingInfo`'s end, off this one packet read. Not gated on the self
+        // guid like the bar edge above is — `SMSG_SPELL_DELAYED` only ever names us in 1.12, but
+        // the window is keyed by caster, so the gate would be the key's job twice over. Raises no
+        // `UNIT_CASTEVENT`: the wiki has no word for pushback.
+        l.cast_events_lua.push(
+            caster,
+            None,
+            crate::ui_cast_events::CastEdge::Delay,
+            0,
+            delay_ms,
         );
     }
 }
@@ -396,9 +484,34 @@ fn on_channel(In(ev): In<SessionEvent>, mut l: Lifecycle) {
         SessionEvent::ChannelStart {
             spell_id,
             duration_ms,
-        } => channel_start(spell_id, duration_ms, &mut l.channel, &mut l.cast_bar),
+        } => {
+            channel_start(spell_id, duration_ms, &mut l.channel, &mut l.cast_bar);
+            // SuperWoW's `UNIT_CASTEVENT` CHANNEL. `MSG_CHANNEL_START` names no caster: 1.12
+            // sends it for the local player's own channel only, so arg1 is self. No target on the
+            // wire either, so arg2 rides as 0.
+            if let Some(me) = l.self_guid.0 {
+                l.cast_events_lua.push(
+                    me,
+                    None,
+                    crate::ui_cast_events::CastEdge::Channel,
+                    spell_id,
+                    duration_ms,
+                );
+            }
+        }
         SessionEvent::ChannelUpdate { remaining_ms } => {
-            channel_update(remaining_ms, &mut l.channel, &mut l.cast_bar)
+            channel_update(remaining_ms, &mut l.channel, &mut l.cast_bar);
+            // The channel window's re-quote, and its stop at 0 (`ui_cast_events.rs`). Self-only on
+            // the wire like the START above, so arg1 is us; no `UNIT_CASTEVENT` word exists for it.
+            if let Some(me) = l.self_guid.0 {
+                l.cast_events_lua.push(
+                    me,
+                    None,
+                    crate::ui_cast_events::CastEdge::ChannelUpdate,
+                    0,
+                    remaining_ms,
+                );
+            }
         }
         _ => {}
     }
@@ -592,6 +705,7 @@ fn cast_result(
     auto_repeat: &mut AutoRepeatActive,
     spells: Option<&Spells>,
     net: &crate::net::NetCommands,
+    cast_windows: &mut crate::ui_cast_events::CastEventFeed,
     seq: u64,
 ) -> Option<u32> {
     debug!("net: cast result — spell {spell_id} success={success} reason={reason:?}");
@@ -656,6 +770,30 @@ fn cast_result(
         if fails_our_cast {
             cast_bar.0.push(CastBarEdge::Failed);
         }
+        // ClassicAPI's cast window and its `UNIT_SPELLCAST_FAILED` (`ui_cast_events.rs`), off the
+        // same packet read and beside the stock bar edge above so the two cannot drift. The stock
+        // bar's own word for this packet is `SPELLCAST_FAILED`, and the token event is the same
+        // word; queued regardless of `dont_report`, exactly as the bar edge is.
+        //
+        // Queued without the `fails_our_cast` gate on purpose: the window fold keys its removal on
+        // the spell id ([`crate::ui_cast_events::CastWindows::fold`]), and the token events fire
+        // only when a window actually closed — so a pre-start rejection naming a *different*
+        // spell (out of range, out of mana, arriving mid-cast) finds no window of its own,
+        // changes nothing and announces nothing. One gate for both, rather than a second copy of
+        // the `Casting` test that could come to disagree with it.
+        //
+        // Before this edge existed the window outlived its cast: vmangos answers a mid-cast
+        // deselect with `SendCastResult(INTERRUPTED)` and nothing else, so `UnitCastingInfo` kept
+        // reporting a cast that had stopped, right up to its original end.
+        if let Some(me) = self_guid.0 {
+            cast_windows.push(
+                me,
+                None,
+                crate::ui_cast_events::CastEdge::ResultFail,
+                spell_id,
+                0,
+            );
+        }
         // Our cast died (vmangos never sends `SMSG_SPELL_FAILURE`): end the self avatar's cast
         // state and precast hold, keyed by spell id.
         if let Some(e) = self_e {
@@ -696,6 +834,28 @@ fn cast_result(
     None
 }
 
+/// Whether a timed `SMSG_SPELL_START` for `spell_id` opens a cast bar at all.
+///
+/// Deviation from the reference's `0x6e7700` gate (`cast_time > 0 && !(SpellRec+0x18 & 2)`): the
+/// reference suppresses the bar for *every* `Attributes & 0x2` ranged spell, so Aimed Shot and
+/// Multi-Shot show none (a later client added `Force Display Castbar` to fix exactly this). Here a
+/// spell opens a bar on the wire cast time whenever it *has* one in `SpellCastTimes.dbc` — Aimed
+/// Shot's real 3 s cast does, while vmangos's +500 ms pad on an instant shot
+/// (`SpellEntry::GetCastTime`) does not, so Multi-Shot and Throw stay bar-free. Auto Shot and wand
+/// Shoot are instant rows too. An unknown spell, or a build without the cast-time table, keeps the
+/// reference's bar rather than losing every bar.
+///
+/// Pulled out of [`spell_start`] because ClassicAPI's `C_Spell.UnitCastingInfo` has to answer the
+/// *same* question (`ui_cast_events.rs`'s cast windows) — pfUI's cast bar replaces the stock one,
+/// so if the two gates could disagree, one of the two bars would be wrong, and the whole point of
+/// routing both off one wire read is that neither can be. One body, two callers.
+fn opens_cast_bar(spells: Option<&crate::ui_action::Spells>, spell_id: u32) -> bool {
+    match (spells, spells.and_then(|s| s.catalog.get(spell_id))) {
+        (Some(s), Some(d)) if !s.cast_times.is_empty() => s.cast_time_ms(d, d.base_level) > 0,
+        _ => true,
+    }
+}
+
 /// `SMSG_SPELL_START`: a unit began a non-triggered cast, instants included (`cast_time_ms == 0`).
 fn spell_start(
     caster: u64,
@@ -709,7 +869,6 @@ fn spell_start(
     cast_events: &mut MessageWriter<CastEvent>,
     self_guid: &SelfGuid,
     cast_bar: &mut CastBarFeed,
-    pending: &mut PendingCast,
     spells: Option<&crate::ui_action::Spells>,
     seq: u64,
 ) {
@@ -740,18 +899,7 @@ fn spell_start(
             }
         }
     }
-    // Deviation from the reference's `0x6e7700` gate (`cast_time > 0 && !(SpellRec+0x18 & 2)`):
-    // the reference suppresses the bar for *every* `Attributes & 0x2` ranged spell, so Aimed Shot
-    // and Multi-Shot show none (a later client added `Force Display Castbar` to fix exactly this).
-    // Here a spell opens a bar on the wire cast time whenever it *has* one in `SpellCastTimes.dbc`
-    // — Aimed Shot's real 3 s cast does, while vmangos's +500 ms pad on an instant shot
-    // (`SpellEntry::GetCastTime`) does not, so Multi-Shot and Throw stay bar-free. Auto Shot and
-    // wand Shoot are instant rows too. An unknown spell, or a build without the cast-time table,
-    // keeps the reference's bar rather than losing every bar.
-    let has_cast_time = match (spells, spells.and_then(|s| s.catalog.get(spell_id))) {
-        (Some(s), Some(d)) if !s.cast_times.is_empty() => s.cast_time_ms(d, d.base_level) > 0,
-        _ => true,
-    };
+    let has_cast_time = opens_cast_bar(spells, spell_id);
     if *crate::net::CAST_TRACE && self_guid.0 == Some(caster) {
         info!(
             "cast-trace: RECV SPELL_START — spell {spell_id} cast_time={cast_time_ms}ms \
@@ -763,16 +911,14 @@ fn spell_start(
             }
         );
     }
-    // Our own timed cast opens the bar.
-    if self_guid.0 == Some(caster) && cast_time_ms > 0 {
-        if has_cast_time {
-            cast_bar.0.push(CastBarEdge::Start {
-                spell_id,
-                cast_time_ms,
-            });
-        }
-        // The real cast time replaces the guard's send-time deadline, every cast included.
-        pending.refine(cast_time_ms, Instant::now());
+    // Our own timed cast opens the bar. nampower: the guard's deadline is set at send from this
+    // same cast time already (`PendingCast::arm`) rather than re-anchored here on the round trip,
+    // so this packet only ever drives the bar, never the guard.
+    if self_guid.0 == Some(caster) && cast_time_ms > 0 && has_cast_time {
+        cast_bar.0.push(CastBarEdge::Start {
+            spell_id,
+            cast_time_ms,
+        });
     }
     if let Some(&e) = index.0.get(&caster) {
         if cast_time_ms > 0 {
@@ -833,7 +979,6 @@ fn spell_go(
         &mut crate::items::Items,
         &crate::net::NetCommands,
         &mut crate::ui_pet::PetBar,
-        &crate::spell::SpellModifiers,
     ),
     // The GO-deferred auto-attack start's writes (`0x6e83c0`) and the attack lock it gates on
     // (`Engaged`, the reference's `[player+0xc48]`).
@@ -870,7 +1015,7 @@ fn spell_go(
     if let Some(go_guid) = go_target {
         go_lid.write(crate::go_anim::GoLidOpen { go_guid, spell_id });
     }
-    let (cooldowns, spells, items, net_commands, pet_bar, spell_mods) = cooldown_ctx;
+    let (cooldowns, spells, items, net_commands, pet_bar) = cooldown_ctx;
     let (auto_repeat, sheath, engaged) = attack_ctx;
     let now = Instant::now();
     let display = spells.and_then(|s| s.catalog.get(spell_id));
@@ -962,29 +1107,27 @@ fn spell_go(
                     .filter(|u| u.spell_id == spell_id);
                 match use_spell {
                     Some(u) => cooldowns.start_item(entry, &u, display, now),
-                    // Template not streamed, or naming another spell: the spell-keyed record,
-                    // unmodified, as the item leg never applies op 11 (`0x6e8566`, `0x6e8830`).
+                    // Template not streamed, or naming another spell: the spell-keyed record.
                     None => {
                         if let Some(d) = display {
-                            cooldowns.start_spell(spell_id, d, ranged_ms, now, None);
+                            cooldowns.start_spell(spell_id, d, ranged_ms, now);
                         }
                     }
                 }
             }
             None => {
                 if let Some(d) = display {
-                    cooldowns.start_spell(spell_id, d, ranged_ms, now, Some(spell_mods));
+                    cooldowns.start_spell(spell_id, d, ranged_ms, now);
                 }
             }
         }
         if benilla_assets::trace::enabled() {
             if let Some(d) = display {
-                let (recovery_ms, category_ms) = spell_mods.spell_cooldowns(d, ranged_ms);
                 benilla_assets::trace::line(
                     "cd",
                     &format!(
                         "arm spell={spell_id} rec={}ms cat={}:{}ms (GO self-insert)",
-                        recovery_ms, d.category, category_ms
+                        d.recovery_ms, d.category, d.category_recovery_ms
                     ),
                 );
             }
@@ -992,22 +1135,18 @@ fn spell_go(
     }
     // The pet leg of the same insert: an independent `if`, not an else.
     if let Some(d) = display.filter(|_| pet_go_cooldown(caster, self_guid, index, stores)) {
-        // No ranged pad: `0x6e2b60` is called on the self leg only (`0x6e845d`). Op 11 still
-        // applies to both columns (`0x6e85c5`, `0x6e85d1`) off the player's tables, which gate
-        // on the spell's family and never the caster (`0x6e6b30`).
-        pet_bar
-            .cooldowns
-            .start_spell(spell_id, d, 0, now, Some(spell_mods));
-        // The flush that follows (`0x6e85fc` `0x4b31b0`, `0x6e8601` `0x4bce90`) fires off the
-        // list's generation, which the insert bumped: `ACTIONBAR_UPDATE_COOLDOWN`,
-        // `SPELL_UPDATE_COOLDOWN`, `PET_BAR_UPDATE_COOLDOWN`, and no `PET_BAR_UPDATE`.
+        // No ranged pad: `0x6e2b60` is called on the self leg only (`0x6e845d`).
+        pet_bar.cooldowns.start_spell(spell_id, d, 0, now);
+        // `0x6e85fc`/`0x6e8601` fire SPELL_UPDATE_COOLDOWN and PET_BAR_UPDATE_COOLDOWN; the pet
+        // bar's one repaint fires off its diff, and the signal bump covers a re-arm to an
+        // identical triple.
+        pet_bar.bar_signals = pet_bar.bar_signals.wrapping_add(1);
         if benilla_assets::trace::enabled() {
-            let (recovery_ms, category_ms) = spell_mods.spell_cooldowns(d, 0);
             benilla_assets::trace::line(
                 "cd",
                 &format!(
                     "arm spell={spell_id} rec={}ms cat={}:{}ms (GO pet-insert)",
-                    recovery_ms, d.category, category_ms
+                    d.recovery_ms, d.category, d.category_recovery_ms
                 ),
             );
         }
@@ -1686,7 +1825,6 @@ mod tests {
                                 &mut items,
                                 &net_commands,
                                 &mut pet_bar,
-                                &crate::spell::SpellModifiers::default(),
                             ),
                             (
                                 &mut crate::spell::AutoRepeatActive::default(),
@@ -1942,7 +2080,6 @@ mod tests {
                                 &mut items,
                                 &net_commands,
                                 &mut pet_bar,
-                                &crate::spell::SpellModifiers::default(),
                             ),
                             (
                                 &mut crate::spell::AutoRepeatActive::default(),
@@ -1976,39 +2113,30 @@ mod tests {
         );
     }
 
-    /// `UNIT_FIELD_CHARMEDBY` / `SUMMONEDBY` / `CREATEDBY`, two dwords each.
-    const CHARMEDBY: u16 = 10;
-    const SUMMONEDBY: u16 = 12;
-    const CREATEDBY: u16 = 14;
-
-    /// A unit store whose `field` pair names `owner`.
-    fn owned(field: u16, owner: u64) -> ObjectStore {
-        ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
-            (field, owner as u32),
-            (field + 1, (owner >> 32) as u32),
-        ]))
-    }
-
-    /// One SPELL_GO of `display` (as spell 2649) by `caster` in a world holding us (guid 10) and,
-    /// when given, the casting item; `mods` is the player's table. Returns the player bank's and
-    /// the pet bank's armed durations, the pet bar's repaint count and the pet list's generation.
-    fn go_cooldowns(
-        caster: u64,
-        store: ObjectStore,
-        item: Option<(u64, ObjectStore)>,
-        display: fn() -> benilla_formats::SpellDisplay,
-        mods: crate::spell::SpellModifiers,
-    ) -> (u32, u32, u32, u64) {
+    /// The GO's pet leg arms the pet's bank (`0xcecb04`), never the player's; the owner read falls
+    /// back to SUMMONEDBY, not CREATEDBY (`0x6e859a`); a stranger's cast arms neither.
+    #[test]
+    fn a_pets_own_go_arms_the_pet_bank_and_only_the_pet_bank() {
         use crate::combat_text::CombatTextSpawn;
         use crate::creature_anim::Casting;
         use crate::go_anim::GoLidOpen;
         use crate::net::{Guid, SelfPlayer};
         use bevy::ecs::system::RunSystemOnce;
 
-        const SPELL: u32 = 2649;
-        let spells = crate::ui_action::Spells {
+        /// `UNIT_FIELD_CHARMEDBY` / `SUMMONEDBY` / `CREATEDBY`, two dwords each.
+        const CHARMEDBY: u16 = 10;
+        const SUMMONEDBY: u16 = 12;
+        const CREATEDBY: u16 = 14;
+
+        const GROWL: u32 = 2649;
+        let growl = || benilla_formats::SpellDisplay {
+            name: "Growl".into(),
+            recovery_ms: 5000,
+            ..Default::default()
+        };
+        let make_spells = || crate::ui_action::Spells {
             catalog: benilla_formats::SpellCatalog::from_displays(
-                [(SPELL, display())].into_iter().collect(),
+                [(GROWL, growl())].into_iter().collect(),
             ),
             forms: Default::default(),
             ranges: Default::default(),
@@ -2016,202 +2144,135 @@ mod tests {
             durations: Default::default(),
             radii: Default::default(),
         };
-        let mut app = App::new();
-        app.add_message::<CastEvent>()
-            .add_message::<SpellGoTargets>()
-            .add_message::<CombatTextSpawn>()
-            .add_message::<GoLidOpen>()
-            .add_message::<crate::creature_anim::SheathRequest>()
-            .add_message::<crate::player::StandStateRequest>()
-            .init_resource::<GuidIndex>()
-            .init_resource::<SelfGuid>()
-            .init_resource::<CastBarFeed>()
-            .init_resource::<PendingCast>()
-            .init_resource::<QueuedMeleeSpell>()
-            .init_resource::<Cooldowns>()
-            .init_resource::<crate::spell::SpellModifiers>()
-            .init_resource::<crate::ui_pet::PetBar>()
-            .init_resource::<crate::items::Items>();
-        let self_e = app
-            .world_mut()
-            .spawn((Guid(10), SelfPlayer, ObjectStore::default()))
-            .id();
-        app.world_mut()
-            .resource_mut::<GuidIndex>()
-            .0
-            .insert(10, self_e);
-        if caster != 10 {
-            let caster_e = app.world_mut().spawn((Guid(caster), store)).id();
-            app.world_mut()
-                .resource_mut::<GuidIndex>()
-                .0
-                .insert(caster, caster_e);
-        }
-        let item_caster = item.map(|(guid, item_store)| {
-            let e = app.world_mut().spawn((Guid(guid), item_store)).id();
-            app.world_mut()
-                .resource_mut::<GuidIndex>()
-                .0
-                .insert(guid, e);
-            guid
-        });
-        app.world_mut().resource_mut::<SelfGuid>().0 = Some(10);
 
-        let (tx, _rx) = crossbeam_channel::unbounded();
-        app.world_mut()
-            .run_system_once(
-                move |mut commands: Commands,
-                      index: Res<GuidIndex>,
-                      casting: Query<&Casting>,
-                      mut cast_events: MessageWriter<CastEvent>,
-                      mut go_targets: MessageWriter<SpellGoTargets>,
-                      self_guid: Res<SelfGuid>,
-                      stores: Query<&mut ObjectStore>,
-                      mut cast_bar: ResMut<CastBarFeed>,
-                      mut pending: ResMut<PendingCast>,
-                      mut queued_melee: ResMut<QueuedMeleeSpell>,
-                      mut text: MessageWriter<CombatTextSpawn>,
-                      mut go_lid: MessageWriter<GoLidOpen>,
-                      mut cooldowns: ResMut<Cooldowns>,
-                      mut pet_bar: ResMut<crate::ui_pet::PetBar>,
-                      mut items: ResMut<crate::items::Items>,
-                      mut sheath: MessageWriter<crate::creature_anim::SheathRequest>| {
-                    let net_commands = crate::net::NetCommands(tx.clone());
-                    spell_go(
-                        caster,
-                        SPELL,
-                        0,
-                        vec![],
-                        vec![],
-                        None,
-                        None,
-                        None,
-                        None,
-                        item_caster.or(Some(caster)),
-                        &mut commands,
-                        &index,
-                        &casting,
-                        &mut cast_events,
-                        &mut go_targets,
-                        &self_guid,
-                        &stores,
-                        &mut cast_bar,
-                        &mut pending,
-                        &mut queued_melee,
-                        &mut text,
-                        crate::combat_text::DamageTextGates::default(),
-                        &mut go_lid,
-                        &mut crate::ui_loot::LootLatch::default(),
-                        (
-                            &mut cooldowns,
-                            Some(&spells),
-                            &mut items,
-                            &net_commands,
-                            &mut pet_bar,
-                            &mods,
-                        ),
-                        (
-                            &mut crate::spell::AutoRepeatActive::default(),
-                            &mut sheath,
-                            false,
-                        ),
-                        1,
-                    );
-                },
-            )
-            .unwrap();
-        let now = Instant::now();
-        let armed = |c: &Cooldowns| c.info(SPELL, 0, Some(&display()), now).duration_ms;
-        let world = app.world();
-        (
-            armed(world.resource::<Cooldowns>()),
-            armed(&world.resource::<crate::ui_pet::PetBar>().cooldowns),
-            world.resource::<crate::ui_pet::PetBar>().bar_signals,
-            world
-                .resource::<crate::ui_pet::PetBar>()
-                .cooldowns
-                .generation,
-        )
-    }
-
-    /// Growl's shape: a 5 s recovery, no category.
-    fn growl() -> benilla_formats::SpellDisplay {
-        benilla_formats::SpellDisplay {
-            name: "Growl".into(),
-            recovery_ms: 5000,
-            ..Default::default()
-        }
-    }
-
-    /// The GO's pet leg arms the pet's bank (`0xcecb04`), never the player's; the owner read falls
-    /// back to SUMMONEDBY, not CREATEDBY (`0x6e859a`); a stranger's cast arms neither.
-    #[test]
-    fn a_pets_own_go_arms_the_pet_bank_and_only_the_pet_bank() {
+        // A world with us (guid 10), our pet (20, SUMMONEDBY us), a totem (30, CREATEDBY us only)
+        // and a stranger's pet (40, SUMMONEDBY somebody else).
+        let owned = |field: u16, owner: u64| {
+            ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+                (field, owner as u32),
+                (field + 1, (owner >> 32) as u32),
+            ]))
+        };
         let fire = |caster: u64, store: ObjectStore| {
-            let (player, pet, signals, generation) = go_cooldowns(
-                caster,
-                store,
-                None,
-                growl,
-                crate::spell::SpellModifiers::default(),
-            );
-            (player > 0, pet > 0, signals, generation)
+            let mut app = App::new();
+            app.add_message::<CastEvent>()
+                .add_message::<SpellGoTargets>()
+                .add_message::<CombatTextSpawn>()
+                .add_message::<GoLidOpen>()
+                .add_message::<crate::creature_anim::SheathRequest>()
+                .add_message::<crate::player::StandStateRequest>()
+                .init_resource::<GuidIndex>()
+                .init_resource::<SelfGuid>()
+                .init_resource::<CastBarFeed>()
+                .init_resource::<PendingCast>()
+                .init_resource::<QueuedMeleeSpell>()
+                .init_resource::<Cooldowns>()
+                .init_resource::<crate::spell::SpellModifiers>()
+                .init_resource::<crate::ui_pet::PetBar>()
+                .init_resource::<crate::items::Items>();
+            let self_e = app
+                .world_mut()
+                .spawn((Guid(10), SelfPlayer, ObjectStore::default()))
+                .id();
+            let caster_e = app.world_mut().spawn((Guid(caster), store)).id();
+            {
+                let mut index = app.world_mut().resource_mut::<GuidIndex>();
+                index.0.insert(10, self_e);
+                index.0.insert(caster, caster_e);
+            }
+            app.world_mut().resource_mut::<SelfGuid>().0 = Some(10);
+
+            let (tx, _rx) = crossbeam_channel::unbounded();
+            let spells = make_spells();
+            app.world_mut()
+                .run_system_once(
+                    move |mut commands: Commands,
+                          index: Res<GuidIndex>,
+                          casting: Query<&Casting>,
+                          mut cast_events: MessageWriter<CastEvent>,
+                          mut go_targets: MessageWriter<SpellGoTargets>,
+                          self_guid: Res<SelfGuid>,
+                          stores: Query<&mut ObjectStore>,
+                          mut cast_bar: ResMut<CastBarFeed>,
+                          mut pending: ResMut<PendingCast>,
+                          mut queued_melee: ResMut<QueuedMeleeSpell>,
+                          mut text: MessageWriter<CombatTextSpawn>,
+                          mut go_lid: MessageWriter<GoLidOpen>,
+                          mut cooldowns: ResMut<Cooldowns>,
+                          mut pet_bar: ResMut<crate::ui_pet::PetBar>,
+                          mut items: ResMut<crate::items::Items>,
+                          mut sheath: MessageWriter<crate::creature_anim::SheathRequest>| {
+                        let net_commands = crate::net::NetCommands(tx.clone());
+                        spell_go(
+                            caster,
+                            GROWL,
+                            0,
+                            vec![],
+                            vec![],
+                            None,
+                            None,
+                            None,
+                            None,
+                            Some(caster),
+                            &mut commands,
+                            &index,
+                            &casting,
+                            &mut cast_events,
+                            &mut go_targets,
+                            &self_guid,
+                            &stores,
+                            &mut cast_bar,
+                            &mut pending,
+                            &mut queued_melee,
+                            &mut text,
+                            crate::combat_text::DamageTextGates::default(),
+                            &mut go_lid,
+                            &mut crate::ui_loot::LootLatch::default(),
+                            (
+                                &mut cooldowns,
+                                Some(&spells),
+                                &mut items,
+                                &net_commands,
+                                &mut pet_bar,
+                            ),
+                            (
+                                &mut crate::spell::AutoRepeatActive::default(),
+                                &mut sheath,
+                                false,
+                            ),
+                            1,
+                        );
+                    },
+                )
+                .unwrap();
+            let now = Instant::now();
+            let armed = |c: &Cooldowns| c.info(GROWL, 0, Some(&growl()), now).remaining_ms > 0;
+            let world = app.world();
+            (
+                armed(world.resource::<Cooldowns>()),
+                armed(&world.resource::<crate::ui_pet::PetBar>().cooldowns),
+                world.resource::<crate::ui_pet::PetBar>().bar_signals,
+            )
         };
 
-        // Our pet: the PET bank only. The insert moves the list's generation, which is the flush's
-        // edge (`0x6e85fc`, `0x6e8601`: the cooldown events), and signals no `PET_BAR_UPDATE`.
-        let (player, pet, signals, generation) = fire(20, owned(SUMMONEDBY, 10));
+        // Our pet: the PET bank only, and a forced repaint with it.
+        let (player, pet, signals) = fire(20, owned(SUMMONEDBY, 10));
         assert!(pet, "our pet's GO arms the pet bank");
         assert!(!player, "…and never the player's");
-        assert_eq!(generation, 1, "the pet list's flush edge");
-        assert_eq!(signals, 0, "the bar's own signal is not the GO's");
+        assert_eq!(signals, 1, "PET_BAR_UPDATE_COOLDOWN's repaint");
 
         // A charm reads CHARMEDBY first: the same leg, the other field.
-        let (_, charmed, _, _) = fire(20, owned(CHARMEDBY, 10));
+        let (_, charmed, _) = fire(20, owned(CHARMEDBY, 10));
         assert!(charmed, "a charmed unit's GO arms it too");
 
         // A totem carries CREATEDBY and no SUMMONEDBY: `0x5ee5a0` would accept it, `0x6e859a` does
         // not.
-        let (_, totem, _, _) = fire(30, owned(CREATEDBY, 10));
+        let (_, totem, _) = fire(30, owned(CREATEDBY, 10));
         assert!(!totem, "CREATEDBY alone is not this leg's owner test");
 
-        // Somebody else's pet: neither bank, no flush.
-        let (p2, pet2, _, generation) = fire(40, owned(SUMMONEDBY, 99));
+        // Somebody else's pet: neither bank.
+        let (p2, pet2, _) = fire(40, owned(SUMMONEDBY, 99));
         assert!(!p2 && !pet2, "a stranger's pet arms nothing");
-        assert_eq!(generation, 0, "and moves no edge");
-    }
-
-    /// Op 11 on the GO insert: the self leg (`0x6e846f`, and `0x6e2b60`'s tail) and the pet leg
-    /// (`0x6e85c5`) apply the player's table; the item leg inserts the DBC values (`0x6e8566`),
-    /// here through its not-streamed fallback.
-    #[test]
-    fn op_11_shortens_the_self_and_pet_inserts_and_never_the_item_one() {
-        fn display() -> benilla_formats::SpellDisplay {
-            benilla_formats::SpellDisplay {
-                spell_family: 9,
-                spell_family_flags: 1,
-                ..growl()
-            }
-        }
-        let mods = || {
-            let mut m = crate::spell::SpellModifiers::default();
-            m.set_class_family(9);
-            m.set(true, 0, crate::spell::OP_COOLDOWN, -2000);
-            m
-        };
-        let own = ObjectStore::default();
-        assert_eq!(go_cooldowns(10, own, None, display, mods()).0, 3000);
-        let pet = go_cooldowns(20, owned(SUMMONEDBY, 10), None, display, mods());
-        assert_eq!(pet.1, 3000, "the pet leg takes the player's op 11");
-        let item = ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(3, 6948)]));
-        let used = go_cooldowns(
-            10,
-            ObjectStore::default(),
-            Some((50, item)),
-            display,
-            mods(),
-        );
-        assert_eq!(used.0, 5000, "the item leg applies no modifier");
     }
 
     /// Both producers of the chain-hop array, the GO's hit list and the 816 packet, drop the
@@ -2316,7 +2377,6 @@ mod tests {
                             &mut items,
                             &net_commands,
                             &mut pet_bar,
-                            &crate::spell::SpellModifiers::default(),
                         ),
                         (
                             &mut crate::spell::AutoRepeatActive::default(),
@@ -2367,6 +2427,7 @@ mod tests {
             .init_resource::<QueuedMeleeSpell>()
             .init_resource::<Cooldowns>()
             .init_resource::<crate::spell::SpellModifiers>()
+            .init_resource::<crate::ui_cast_events::CastEventFeed>()
             .init_resource::<AutoRepeatActive>();
 
         let self_e = app
@@ -2400,6 +2461,7 @@ mod tests {
                           mut pending: ResMut<PendingCast>,
                           mut queued_melee: ResMut<QueuedMeleeSpell>,
                           mut cooldowns: ResMut<Cooldowns>,
+                          mut cast_windows: ResMut<crate::ui_cast_events::CastEventFeed>,
                           mut auto_repeat: ResMut<AutoRepeatActive>| {
                         let net = crate::net::NetCommands(tx.clone());
                         cast_result(
@@ -2420,6 +2482,7 @@ mod tests {
                             &mut auto_repeat,
                             None,
                             &net,
+                            &mut cast_windows,
                             1,
                         );
                     },
@@ -2703,7 +2766,6 @@ mod tests {
                                 &mut items,
                                 &net_commands,
                                 &mut pet_bar,
-                                &crate::spell::SpellModifiers::default(),
                             ),
                             (
                                 &mut crate::spell::AutoRepeatActive::default(),
@@ -2810,6 +2872,7 @@ mod tests {
                 .init_resource::<QueuedMeleeSpell>()
                 .init_resource::<Cooldowns>()
                 .init_resource::<crate::spell::SpellModifiers>()
+                .init_resource::<crate::ui_cast_events::CastEventFeed>()
                 .init_resource::<AutoRepeatActive>();
             let self_e = app.world_mut().spawn((Guid(10), SelfPlayer)).id();
             app.world_mut()
@@ -2822,7 +2885,7 @@ mod tests {
                 app.world_mut()
                     .resource_mut::<PendingCast>()
                     // `guards: false`: a ranged hunter shot is recorded but does not guard.
-                    .arm(id, Instant::now(), false);
+                    .arm(id, Instant::now(), 0, false);
             }
             let (tx, _rx) = crossbeam_channel::unbounded();
             let cat = spells();
@@ -2839,6 +2902,7 @@ mod tests {
                           mut pending: ResMut<PendingCast>,
                           mut queued_melee: ResMut<QueuedMeleeSpell>,
                           mut cooldowns: ResMut<Cooldowns>,
+                          mut cast_windows: ResMut<crate::ui_cast_events::CastEventFeed>,
                           mut auto_repeat: ResMut<AutoRepeatActive>| {
                         let net = crate::net::NetCommands(tx.clone());
                         cast_result(
@@ -2859,6 +2923,7 @@ mod tests {
                             &mut auto_repeat,
                             Some(&cat),
                             &net,
+                            &mut cast_windows,
                             1,
                         )
                     },
@@ -2868,20 +2933,49 @@ mod tests {
                 .world()
                 .resource::<PendingCast>()
                 .in_flight(Instant::now());
-            (chained, still_armed)
+            // The ClassicAPI edge this reply queued, if any: the window close behind
+            // `UNIT_SPELLCAST_FAILED` (`ui_cast_events.rs`).
+            let queued: Vec<(u64, crate::ui_cast_events::CastEdge, u32)> = app
+                .world()
+                .resource::<crate::ui_cast_events::CastEventFeed>()
+                .0
+                .iter()
+                .map(|r| (r.caster, r.edge, r.spell_id))
+                .collect();
+            (chained, still_armed, queued)
         };
 
         // The ordinary case: the sting lands, and Auto Shot follows by itself.
+        let landed = fire(SERPENT_STING, true, Some(SERPENT_STING), None);
         assert_eq!(
-            fire(SERPENT_STING, true, Some(SERPENT_STING), None),
+            (landed.0, landed.1),
             (Some(AUTO_SHOT), false),
             "a successful sting chains Auto Shot, and clears the in-flight guard first"
         );
+        assert!(
+            landed.2.is_empty(),
+            "a SUCCESS reply is not a cast's end — `SMSG_SPELL_GO` is, and that is a different \
+             packet; queueing a window close here would take the bar down before the spell went \
+             off"
+        );
         // A failed one does too: both results converge on the same block.
+        let failed = fire(SERPENT_STING, false, Some(SERPENT_STING), None);
         assert_eq!(
-            fire(SERPENT_STING, false, Some(SERPENT_STING), None).0,
+            failed.0,
             Some(AUTO_SHOT),
             "a FAILED sting chains it as well (`0x6e735a jne` → the same `0x6e73eb`)"
+        );
+        // ClassicAPI's half of the same failure: the window close behind
+        // `UNIT_SPELLCAST_FAILED`. Without it a cast the server killed with nothing but this
+        // packet — a mid-cast deselect — kept reporting as live to its original end.
+        assert_eq!(
+            failed.2,
+            vec![(
+                10,
+                crate::ui_cast_events::CastEdge::ResultFail,
+                SERPENT_STING
+            )],
+            "one edge, naming us and the spell that failed"
         );
         // Already shooting: re-arm, never re-cast.
         assert_eq!(
@@ -2983,7 +3077,6 @@ mod tests {
                     .init_resource::<GuidIndex>()
                     .init_resource::<SelfGuid>()
                     .init_resource::<CastBarFeed>()
-                    .init_resource::<PendingCast>()
                     .init_resource::<crate::spell::SpellModifiers>();
                 let self_e = app.world_mut().spawn((Guid(10), SelfPlayer)).id();
                 app.world_mut()
@@ -2998,8 +3091,7 @@ mod tests {
                               index: Res<GuidIndex>,
                               self_guid: Res<SelfGuid>,
                               mut cast_events: MessageWriter<CastEvent>,
-                              mut cast_bar: ResMut<CastBarFeed>,
-                              mut pending: ResMut<PendingCast>| {
+                              mut cast_bar: ResMut<CastBarFeed>| {
                             spell_start(
                                 10,
                                 spell_id,
@@ -3012,7 +3104,6 @@ mod tests {
                                 &mut cast_events,
                                 &self_guid,
                                 &mut cast_bar,
-                                &mut pending,
                                 Some(&cat),
                                 1,
                             );
@@ -3034,5 +3125,70 @@ mod tests {
         );
         assert!(!start_for(AUTO_SHOT, 0), "Auto Shot is instant: no bar");
         assert!(!start_for(AUTO_SHOT, 500), "nor a padded instant one");
+    }
+
+    /// ClassicAPI's `C_Spell.UnitCastingInfo` (`ui_cast_events.rs`) answers the same question the
+    /// test above asks of the stock bar, and has to answer it the same way: pfUI *replaces*
+    /// `CastingBarFrame`, so if the two gates could disagree one of the two bars would be wrong.
+    /// [`opens_cast_bar`] is the single body both read, and this is the claim stated as a test —
+    /// the verdict `spell_start` uses for the bar is the one `on_spell_start` puts on the window
+    /// edge, for the same spell, from the same catalog.
+    #[test]
+    fn the_window_gate_and_the_stock_bar_gate_are_one_verdict() {
+        const AIMED_SHOT: u32 = 19434;
+        const MULTI_SHOT: u32 = 2643;
+
+        // The real 1.12 rows, as the test above uses them: `SpellCastTimes` row 5 is 3 s, row 1
+        // the instant sentinel.
+        let mut spells = Spells::empty_for_tests();
+        spells.catalog = benilla_formats::SpellCatalog::from_displays(
+            [
+                (
+                    AIMED_SHOT,
+                    benilla_formats::SpellDisplay {
+                        casting_time_index: 5,
+                        ..Default::default()
+                    },
+                ),
+                (
+                    MULTI_SHOT,
+                    benilla_formats::SpellDisplay {
+                        casting_time_index: 1,
+                        ..Default::default()
+                    },
+                ),
+            ]
+            .into_iter()
+            .collect(),
+        );
+        spells.cast_times = benilla_formats::SpellCastTimeCatalog::from_rows([
+            (
+                1,
+                benilla_formats::SpellCastTime {
+                    base_ms: 0,
+                    per_level_ms: 0,
+                    minimum_ms: 0,
+                },
+            ),
+            (
+                5,
+                benilla_formats::SpellCastTime {
+                    base_ms: 3_000,
+                    per_level_ms: 0,
+                    minimum_ms: 3_000,
+                },
+            ),
+        ]);
+
+        assert!(opens_cast_bar(Some(&spells), AIMED_SHOT));
+        assert!(
+            !opens_cast_bar(Some(&spells), MULTI_SHOT),
+            "an instant row opens neither bar, so vmangos's +500 ms pad shows up in neither"
+        );
+        assert!(
+            opens_cast_bar(None, AIMED_SHOT) && opens_cast_bar(None, 999_999),
+            "with no cast-time table the gate fails OPEN, keeping the reference's bar rather \
+             than losing every bar — and the window follows it, not the other way round"
+        );
     }
 }

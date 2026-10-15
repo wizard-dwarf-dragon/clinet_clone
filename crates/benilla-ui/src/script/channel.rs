@@ -209,19 +209,20 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     "SetGuildRecruitmentMode: invalid mode",
                 ));
             }
-            super::tick::verb(lua, |model| {
-                let mode = n as u8;
-                if model.guild_recruitment_mode != mode {
-                    model.guild_recruitment_mode = mode;
-                    model.guild_recruitment_changed = true;
-                }
-                // `0x49ea79 jne` / `0x49ea7b jmp 0x49ea90`: the cascade, on the new value alone.
-                if mode == 1 {
-                    model.guild_recruitment_cascade = true;
-                }
-                // `0x4a00a4`/`0x4a00a9`: `UPDATE_CHAT_WINDOWS`, on every successful call, in place.
-                model.raise("UPDATE_CHAT_WINDOWS", Vec::new());
-            });
+            let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+            let mode = n as u8;
+            if model.guild_recruitment_mode != mode {
+                model.guild_recruitment_mode = mode;
+                model.guild_recruitment_changed = true;
+            }
+            // `0x49ea79 jne` / `0x49ea7b jmp 0x49ea90`: the cascade, on the new value alone.
+            if mode == 1 {
+                model.guild_recruitment_cascade = true;
+            }
+            // `0x4a00a4`/`0x4a00a9`: `UPDATE_CHAT_WINDOWS`, on every successful call.
+            model
+                .pending_events
+                .push(("UPDATE_CHAT_WINDOWS".to_string(), Vec::new()));
             Ok(())
         })?,
     )?;
@@ -295,29 +296,20 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // JoinChannelByName(name [, password [, frameId]]) (`0x49ff00` → `0x49eb70`): `name` is a
-    // string or number (anything else raises `Usage: JoinChannelByName("name")`, `0x49ffe7`), the
-    // password a string or number, else empty. A DBC row answers `(ChannelID, resolvedName)` and a
-    // custom channel `(ChannelID, nil)`, two values either way (`0x49ffcc`, `0x49ffdd`), both
-    // sending; a name with a space (`0x49ff5e`), a row whose zone text is empty, or a failed join
-    // (`0x49ffaa`) pushes nothing and sends nothing. A `frameId` (a number or numeric string) that
-    // truncates to 1..=10 registers the channel in that window's list, deduplicated by name
+    // JoinChannelByName(name [, password [, frameId]]) (`0x49ff00` → `0x49eb70`): a DBC row
+    // answers `(ChannelID, resolvedName)` and a custom channel `(0, nil)`, both sending; a name
+    // with a space, or a row whose zone text is empty, answers nil and sends nothing. A `frameId`
+    // that truncates to 1..=10 registers the channel in that window's list, deduplicated by name
     // (`0x49ec24`), which is what brings a `/leave`-stripped channel's lines back to the window.
     g.set(
         "JoinChannelByName",
         lua.create_function(
-            |lua, (name, password, frame): (Option<Value>, Option<Value>, Option<Value>)| {
-                let name = super::binding_abi::string_arg(
-                    lua,
-                    name.unwrap_or(Value::Nil),
-                    r#"Usage: JoinChannelByName("name")"#,
-                )?;
-                let password = password
-                    .as_ref()
-                    .and_then(|v| super::binding_abi::optional_string(lua, v))
-                    .unwrap_or_default();
-                if name.is_empty() || name.contains(' ') {
-                    return Ok(MultiValue::new());
+            |lua, (name, password, frame): (Option<String>, Option<String>, Value)| {
+                let Some(name) = non_empty(name) else {
+                    return Ok(MultiValue::from_vec(vec![Value::Nil]));
+                };
+                if name.contains(' ') {
+                    return Ok(MultiValue::from_vec(vec![Value::Nil]));
                 }
                 let row = {
                     let model = lua.app_data_ref::<Model>().expect("model app_data");
@@ -329,7 +321,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 };
                 let (id, resolved, listed_as) = match row {
                     None => (0, None, name.clone()),
-                    Some(ZoneChannelRow { resolved: None, .. }) => return Ok(MultiValue::new()),
+                    Some(ZoneChannelRow { resolved: None, .. }) => {
+                        return Ok(MultiValue::from_vec(vec![Value::Nil]))
+                    }
                     Some(ZoneChannelRow {
                         id,
                         resolved,
@@ -339,10 +333,11 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 };
                 // `0x49ff6b edi = -1` / `0x49ff8a dec edi`; `0x49ec27 cmp esi,0xa; jae` skips.
                 let window = match frame {
-                    Some(v) => lua.coerce_number(v)?,
-                    None => None,
+                    Value::Integer(n) => Some(n as f64),
+                    Value::Number(n) => Some(n),
+                    _ => None,
                 }
-                .map(|n| super::binding_abi::ftol(n).wrapping_sub(1))
+                .map(|n| n.trunc() as i64 - 1)
                 .and_then(|i| usize::try_from(i).ok())
                 .filter(|i| *i < 10);
                 if let Some(i) = window {
@@ -354,7 +349,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     lua,
                     ChannelCommand::Join {
                         name: resolved.clone().unwrap_or_else(|| name.clone()),
-                        password,
+                        password: password.unwrap_or_default(),
                     },
                 );
                 Ok(MultiValue::from_vec(vec![
@@ -403,7 +398,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     .to_string(),
                 _ => return Err(mlua::Error::runtime(r#"Usage: LeaveChannelByName("name")"#)),
             };
-            if super::binding_abi::s_str_to_int(&key) != 0 {
+            if super::chat_window::leading_int(&key) != 0 {
                 push(lua, ChannelCommand::Leave { name: key });
                 return Ok(());
             }
@@ -715,22 +710,6 @@ mod command_tests {
             s.take_chat_window_changes().is_empty(),
             "…and strips no window: a slot name never equals a window entry"
         );
-
-        // `SStrToInt` takes no `+`: "+2" is a channel name, so its window entry is stripped, which
-        // the numeric leg (a slot, never a window entry) does not do.
-        s.run("AddChatWindowChannel(1, '+2')").unwrap();
-        s.take_channel_commands();
-        s.take_chat_window_changes();
-        s.run("LeaveChannelByName('+2')").unwrap();
-        assert!(
-            !s.chat_window_looks()[0]
-                .channels
-                .iter()
-                .any(|(c, _)| c == "+2"),
-            "a '+'-prefixed key is a name"
-        );
-        s.take_channel_commands();
-        s.take_chat_window_changes();
 
         s.run("LeaveChannelByName('general')").unwrap();
         assert_eq!(

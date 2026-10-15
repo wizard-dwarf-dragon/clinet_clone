@@ -1,7 +1,7 @@
 //! Handler firing: the FrameScript calling convention for events, ticks and show/hide. The
 //! reference sets `this` (`0x872e64`), `event` (`0x84b648`) and `arg1..argN` (`0x8722dc`) around
-//! the call, restoring each after, and `pcall`s with no arguments; so does [`invoke_with_globals`],
-//! which sets only the args it is given, so a script fired with none leaves `arg1..argN` as found.
+//! the call, restoring each after, and `pcall`s with no arguments; the handler here also gets the
+//! same values as `(self, event, ...)` arguments, which 1.12 does not pass.
 //! Handler errors return to the caller, which records them in [`super::Model::errors`].
 
 use std::borrow::Cow;
@@ -10,6 +10,7 @@ use mlua::{Function, Lua, Table, Value};
 
 use super::{Model, ScriptValue, REG_SCRIPTS};
 use crate::script::object::frame_wrapper;
+use crate::widget::{ButtonState, FrameHandle};
 
 /// `UiScript::fire_event` for engine code that holds only the Lua context.
 pub(super) fn fire_global(lua: &Lua, event: &str, args: &[ScriptValue]) {
@@ -38,7 +39,7 @@ pub(super) fn fire_all_event_listeners(lua: &Lua, event: &str, args: &[ScriptVal
             if let Err(e) = fire_event_handler(lua, id, event, args) {
                 lua.app_data_mut::<Model>()
                     .expect("model app_data")
-                    .record_lua_error(&e);
+                    .record_script_error(e.to_string());
             }
         }
         at = next;
@@ -93,22 +94,86 @@ pub(super) fn fire_size_changes(lua: &Lua) {
             .pending_size_changed,
     );
     for (id, w, h) in pending {
-        fire_size_changed(lua, id, w, h);
+        if let Err(e) = fire(
+            lua,
+            id,
+            "OnSizeChanged",
+            None,
+            vec![Value::Number(f64::from(w)), Value::Number(f64::from(h))],
+        ) {
+            lua.app_data_mut::<Model>()
+                .expect("model")
+                .record_script_error(e.to_string());
+        }
     }
 }
 
-/// `OnSizeChanged(width, height)` on frame `id`, its error recorded.
-pub(super) fn fire_size_changed(lua: &Lua, id: u32, w: f32, h: f32) {
-    if let Err(e) = fire(
-        lua,
-        id,
-        "OnSizeChanged",
-        None,
-        vec![Value::Number(f64::from(w)), Value::Number(f64::from(h))],
-    ) {
-        lua.app_data_mut::<Model>()
-            .expect("model")
-            .record_lua_error(&e);
+/// Fire `OnShow`/`OnHide` for the frames whose effective visibility just changed, recording
+/// errors in [`Model::errors`]. A shown `toplevel` frame raises here, after the subtree has
+/// propagated and before its `OnShow` (`0x76ae10` at `0x76aee0`), so a show that does not come
+/// through Lua `Show` raises too.
+pub(super) fn fire_visibility_changes(lua: &Lua, changed: Vec<FrameHandle>) {
+    // Resolve (handle, id, now-visible?) under one short borrow, then fire with no borrow held.
+    let items: Vec<(FrameHandle, u32, bool)> = {
+        let mut model = lua.app_data_mut::<Model>().expect("model");
+        changed
+            .into_iter()
+            .filter_map(|h| {
+                let vis = model.arena.frame(h)?.effective_visible;
+                Some((h, model.frame_id(h), vis))
+            })
+            .collect()
+    };
+    // Hiding the hovered frame, directly or by an ancestor, fires its `OnLeave` inside the hide and
+    // before its `OnHide` (`0x764ba0`'s tail in `0x76ad50`, the leave at `0x764cce`), clears the
+    // hover and the drag-arm (`+0x100`/`+0x104`) and arms the re-pick; a show arms it too
+    // (`0x764b8d`). This leave is how a tooltip closes with its window; the reference has no other.
+    let left: Option<(FrameHandle, u32)> = {
+        let mut model = lua.app_data_mut::<Model>().expect("model");
+        let hidden_hover = model
+            .mouseover
+            .filter(|&m| items.iter().any(|&(h, _, vis)| h == m && !vis));
+        // The leave is a virtual call (`0x764cce`, `[vtable+0x50]`): a disabled Button's own
+        // `0x7794e0` skips its `OnLeave`, while the hover and the drag-arm still clear.
+        let notified = super::button::hover_notify_runs(&model, hidden_hover);
+        if let Some(m) = hidden_hover {
+            model.mouseover = None;
+            if model.drag.as_ref().is_some_and(|d| d.source == m) {
+                model.drag = None;
+            }
+        }
+        model.hover_repick |= hidden_hover.is_some() || items.iter().any(|&(_, _, vis)| vis);
+        hidden_hover
+            .filter(|_| notified)
+            .map(|m| (m, model.frame_id(m)))
+    };
+    if let Some((_, oid)) = left {
+        if let Err(e) = fire_widget_handler(lua, oid, "OnLeave", vec![Value::Boolean(true)]) {
+            lua.app_data_mut::<Model>()
+                .expect("model")
+                .record_script_error(e.to_string());
+        }
+    }
+    for (h, id, visible) in items {
+        if visible {
+            let mut model = lua.app_data_mut::<Model>().expect("model");
+            super::object::toplevel::raise_on_show(&mut model, h);
+        } else {
+            // `CSimpleButton`'s hide notify (`+0x34`, `0x7791e0`) un-presses it, unless disabled
+            // or locked, before the base notify, so a button hidden while held comes back unpushed.
+            let mut model = lua.app_data_mut::<Model>().expect("model");
+            super::button::edge(&mut model, h, ButtonState::on_hide);
+        }
+        let name = if visible { "OnShow" } else { "OnHide" };
+        if let Err(e) = fire(lua, id, name, None, Vec::new()) {
+            lua.app_data_mut::<Model>()
+                .expect("model")
+                .record_script_error(e.to_string());
+        }
+        // The EditBox show/hide overrides (`0x81c910` `+0x30`/`+0x34`) call the base notify first,
+        // so this runs after the `fire`: an `autoFocus` box takes a free focus, a hidden box
+        // releases its own.
+        super::editbox::visibility_focus(lua, h, visible);
     }
 }
 
@@ -121,6 +186,90 @@ pub(super) fn has_widget_handler(lua: &Lua, id: u32, script: &str) -> bool {
     match scripts.get::<Value>(id) {
         Ok(Value::Table(per)) => matches!(per.get::<Value>(script), Ok(Value::Function(_))),
         _ => false,
+    }
+}
+
+/// The Lua half of [`protected_call`]: a reusable `xpcall` trampoline, built once per VM and kept
+/// in the registry under [`super::REG_PROTECTED_CALL`].
+///
+/// **Why a handler is not simply called through mlua.** `Function::call` installs mlua's own
+/// message handler (`mlua-sys` `lua51/compat.rs:457` `luaL_traceback`), which for *every* stack
+/// level asks `compat53_pushfuncname` for a name, and that searches the global table and then one
+/// level into every table in it (`compat.rs:73-119` `compat53_findfield`). On this install that is
+/// 27,109 globals plus 83,337 keys one level in, **per level, per raise**: measured at 6.3 ms a
+/// raise with the shipped addons loaded, against 0.6 us for Lua's own `pcall`
+/// (`addon_harness::tick_bench`). One addon bug in an `OnUpdate` or a `C_Timer` ticker therefore
+/// cost milliseconds of every frame it fired on, and the cost grew with the Lua heap — pfQuest's
+/// databases are 129 MB of the 154 MB this install carries. Lua's own `xpcall` has no such search,
+/// and 1.12's FrameScript dispatch is a plain `lua_pcall` anyway (`0x704d50`).
+///
+/// The arguments go through a reused table rather than Lua varargs because `xpcall` cannot pass
+/// any (5.0 and 5.1 alike) and a per-fire closure would be garbage on every handler of every
+/// frame. One shared table is re-entrancy-safe: `run` reads it only to *start* the call, so a
+/// nested fire that rewrites it cannot disturb a call already running.
+///
+/// A raise's message keeps the shape the host already logs — the message, then a `stack traceback:`
+/// block — built from `debugstack`, the reference's own walk (`0x703760`), which names frames from
+/// `lua_getinfo` alone and searches no table. A host-side error arrives as a userdata and is handed
+/// back untouched, exactly as mlua's handler also leaves it, so `Usage:` and the instruction-budget
+/// raise read as they did.
+const PROTECTED_CALL: &str = r#"
+    local xpcall, unpack, tostring, type = xpcall, unpack, tostring, type
+    local debugstack, gsub = debugstack, string.gsub
+    -- `f`, `n` and `1..n` are written by `protected_call` just before `call`.
+    local args = {}
+    local function run() return args.f(unpack(args, 1, args.n)) end
+    local function onerror(e)
+      -- A host error object: mlua formats it itself, and its own handler adds no traceback to one
+      -- either, so neither does this.
+      if type(e) == "userdata" then return e end
+      -- Level 3 skips `debugstack`, `onerror` and `run`, so frame 1 is the line that raised.
+      -- `debugstack` writes 5.0's ``in function `name'``; the `'name'` spelling here is the one
+      -- mlua's traceback used, which `addon_harness::normalise_error` reads.
+      local trace = gsub(gsub(debugstack(3) or "", "`([^']*)'", "'%1'"), "\n", "\n\t")
+      return tostring(e) .. "\nstack traceback:\n\t" .. trace
+    end
+    local function call()
+      local ok, err = xpcall(run, onerror)
+      -- The function reference goes; the argument slots are overwritten by the next fire, as the
+      -- `this`/`arg1` globals this convention saves and restores already are.
+      args.f = nil
+      if ok then return nil end
+      return err
+    end
+    return { call = call, args = args }
+"#;
+
+/// Build the `xpcall` trampoline this VM's handler dispatch calls through.
+pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
+    let slot: Table = lua
+        .load(PROTECTED_CALL)
+        .set_name("=[benilla protected call]")
+        .set_mode(mlua::ChunkMode::Text)
+        .eval()?;
+    lua.set_named_registry_value(super::REG_PROTECTED_CALL, slot)
+}
+
+/// Call `func` with `args`, protected on the **Lua** side rather than mlua's: see
+/// [`PROTECTED_CALL`] for why that distinction is worth milliseconds a raise.
+///
+/// The returned error is the one the caller would have got before: a Lua raise as
+/// `RuntimeError(message + traceback)`, a host raise as itself.
+pub(crate) fn protected_call(lua: &Lua, func: &Function, args: &[Value]) -> mlua::Result<()> {
+    let slot: Table = lua.named_registry_value(super::REG_PROTECTED_CALL)?;
+    let store: Table = slot.raw_get("args")?;
+    store.raw_set("f", func.clone())?;
+    store.raw_set("n", args.len())?;
+    for (i, v) in args.iter().enumerate() {
+        store.raw_set(i + 1, v.clone())?;
+    }
+    let call: Function = slot.raw_get("call")?;
+    match call.call::<Value>(())? {
+        Value::Nil => Ok(()),
+        Value::String(s) => Err(mlua::Error::RuntimeError(s.to_string_lossy())),
+        // A host error the trampoline handed back: mlua pops a wrapped failure as `Value::Error`.
+        Value::Error(e) => Err(*e),
+        other => Err(mlua::Error::RuntimeError(format!("{other:?}"))),
     }
 }
 
@@ -165,8 +314,8 @@ fn arg_name(i: usize) -> Cow<'static, str> {
 }
 
 /// The calling convention, shared by [`fire`] and the loader's `OnLoad`: sets `this`, `event` and
-/// `arg1..argN` and calls the handler with no arguments, as `0x705199` calls `lua_pcall` with
-/// zero; the globals are restored after the call, even on error, so nested fires are safe.
+/// `arg1..argN`, passes `(self[, event], extra...)`, and restores the globals after the call, even
+/// on error, so nested fires are safe.
 pub(crate) fn invoke_with_globals(
     lua: &Lua,
     wrapper: Table,
@@ -192,8 +341,17 @@ pub(crate) fn invoke_with_globals(
         g.set(arg_name(i + 1).as_ref(), v.clone())?;
     }
 
-    // A protected call; the globals are restored before its outcome returns.
-    let outcome = func.call::<()>(());
+    let mut modern: Vec<Value> = Vec::with_capacity(2 + n);
+    modern.push(Value::Table(wrapper));
+    if let Some(ev) = event_name {
+        modern.push(Value::String(lua.create_string(ev)?));
+    }
+    modern.extend(extra.iter().cloned());
+
+    // A protected call; the globals are restored before its outcome returns. Through Lua's own
+    // `xpcall` ([`protected_call`]), never mlua's, whose message handler walks the whole global
+    // table looking for a name for each stack level.
+    let outcome = protected_call(lua, func, &modern);
 
     g.set("this", saved_this)?;
     g.set("event", saved_event)?;

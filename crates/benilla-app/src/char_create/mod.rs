@@ -2,6 +2,7 @@
 //! driving the `"create"` preview booth, with art, captions and sounds read from the player's
 //! install. This file holds the selection state, input and the wire.
 
+mod challenge_list;
 mod panels;
 mod parts;
 mod refresh;
@@ -16,11 +17,12 @@ use bevy::input::mouse::AccumulatedMouseMotion;
 use bevy::input::ButtonState;
 use bevy::prelude::*;
 
+use crate::challenges::Challenges;
 use crate::char_select::{ClientState, Roster};
 use crate::entities::CharCreate;
 use crate::glue_strings::GlueStrings;
 use crate::net::{CharActionResultMessage, CharPick, CharRequest};
-use crate::portrait::{CreateLook, GluePreview};
+use crate::portrait::{CreateLook, GlueLook, GluePreview};
 use crate::sound::GlueSound;
 
 /// Alliance and Horde race columns, top to bottom: `CharacterCreateEnumerateRaces` fills buttons
@@ -28,13 +30,14 @@ use crate::sound::GlueSound;
 /// second, so Alliance then Horde, ascending race id. `RACE_ICON_TCOORDS`'s table order is a
 /// name-to-UV lookup and never the layout order.
 ///
-/// The stock 1.12 chain shows the first four of each; TurtleWoW appends its Blood Elf (10) to the
-/// Alliance and its Goblin (9) to the Horde, and its XML chains five rows per column. Which of
-/// these actually get a button is [`race_columns`]' call, against the catalog's creatable set.
+/// The stock 1.12 chain shows the first four of each; TurtleWoW appends its race 10 (art token
+/// `BloodElf`; the realm's `ChrRaces.dbc` names it, "High Elf" on OctoWoW) to the Alliance and its
+/// Goblin (9) to the Horde, and its XML chains five rows per column. Which of these actually get a
+/// button is [`race_columns`]' call, against the catalog's creatable set.
 ///
 /// The Alliance half is also the race-to-side split `ui_unit::race_faction_group` answers
 /// `UnitFactionGroup("player")` with.
-pub(crate) const ALLIANCE: [u8; 5] = [1, 3, 4, 7, 10]; // Human, Dwarf, Night Elf, Gnome, Blood Elf
+pub(crate) const ALLIANCE: [u8; 5] = [1, 3, 4, 7, 10]; // Human, Dwarf, Night Elf, Gnome, BloodElf
 const HORDE: [u8; 5] = [2, 5, 6, 8, 9]; // Orc, Scourge, Tauren, Troll, Goblin
 
 /// The race buttons the create screen shows, split into its two columns, in `GetAvailableRaces`
@@ -71,11 +74,11 @@ impl Plugin for CharCreatePlugin {
                 Update,
                 (
                     screen::rescale_screen,
-                    create_input.run_if(crate::ui_script::glue::native_glue),
+                    create_input,
                     debug_auto_create,
                     debug_pick,
                     debug_shot,
-                    rotate_model.run_if(crate::ui_script::glue::native_glue),
+                    rotate_model,
                     refresh::refresh_dynamic,
                     refresh_name_box,
                     refresh::refresh_hover,
@@ -86,8 +89,6 @@ impl Plugin for CharCreatePlugin {
                 )
                     .chain()
                     .before(crate::glue::GlueVisuals)
-                    // The create screen writes the glue booth's preview.
-                    .in_set(crate::portrait::GluePreviewFeed)
                     .run_if(in_state(ClientState::CharCreate))
                     .after(benilla_world::schedule::WorldStage::Net),
             );
@@ -144,6 +145,7 @@ fn debug_enter(
 fn debug_pick(
     state: Res<State<ClientState>>,
     catalog: Option<Res<CharCreate>>,
+    challenges: Option<Res<Challenges>>,
     mut sel: ResMut<CreateSelection>,
     mut preview: ResMut<GluePreview>,
     mut done: Local<bool>,
@@ -151,13 +153,16 @@ fn debug_pick(
     if *done {
         return;
     }
-    let Ok(spec) = std::env::var("WOW_CHARCREATE_PICK") else {
+    let pick = std::env::var("WOW_CHARCREATE_PICK");
+    let open = std::env::var("WOW_CHARCREATE_CHALLENGES");
+    if pick.is_err() && open.is_err() {
         *done = true;
         return;
-    };
+    }
     if *state.get() != ClientState::CharCreate {
         return;
     }
+    let spec = pick.unwrap_or_default();
     let mut it = spec.split(',').map(|s| s.trim().parse::<u8>().ok());
     sel.race = it.next().flatten().unwrap_or(1).max(1);
     sel.sex = it.next().flatten().unwrap_or(0).min(1);
@@ -190,7 +195,21 @@ fn debug_pick(
             sel.dials[i] = want.min(n - 1);
         }
     }
-    preview.show_create(sel.race, sel.look());
+    // `WOW_CHARCREATE_CHALLENGES=<mask>`: raise `ChallengeList` with that mask staged (an empty
+    // value or a word stages nothing), so a capture can photograph the picker itself.
+    if let Ok(mask) = open {
+        if challenges.is_some() {
+            sel.picker = Some(mask.trim().parse::<u32>().unwrap_or(0));
+            info!(
+                "char create: challenge instrument opened the picker with {:#x} staged",
+                sel.picker.unwrap_or(0)
+            );
+        } else {
+            warn!("char create: challenge instrument set, but this chain offers no challenges");
+        }
+    }
+    preview.scene = Some(crate::portrait::GlueScene::Race(sel.race));
+    preview.look = Some(GlueLook::Create(sel.look()));
     info!(
         "char create: pick instrument set race {} sex {} class {} dials {:?}",
         sel.race, sel.sex, sel.class, sel.dials
@@ -240,6 +259,25 @@ pub(crate) struct CreateSelection {
     name: EditBoxState,
     /// Waiting on `SMSG_CHAR_CREATE`: Create is disarmed.
     creating: bool,
+    /// The committed challenge mask, `None` on a realm whose glue offers no challenges — which is
+    /// also what keeps the trailing `u32` off the wire there. `Some(0)` is "offered, none taken",
+    /// which the realm's own client still sends.
+    challenges: Option<u32>,
+    /// The picker's staged mask while `ChallengeList` is up; Okay commits it, Cancel drops it.
+    /// `ChallengeList_Reset` is this `None`.
+    picker: Option<u32>,
+    /// Whether this roster's realm is the RP-flagged one, read once at show as the reference's
+    /// `ChallengeList_ApplyRealmGate` reads `GetServerName()` — and kept here rather than read
+    /// per frame so the two per-frame systems never touch [`Roster`], which `char_select` writes
+    /// in the same schedule.
+    realm_is_rp: bool,
+}
+
+impl CreateSelection {
+    /// Whether challenge entry `i` is staged in the open picker (or committed, with it closed).
+    fn challenge_taken(&self, bit: u32) -> bool {
+        self.picker.or(self.challenges).unwrap_or(0) & bit != 0
+    }
 }
 
 /// The five dial counts for a (race, sex), or `[1; 5]` without the catalog.
@@ -251,8 +289,14 @@ fn dial_counts(catalog: Option<&CharCreate>, race: u8, sex: u8) -> [u8; 5] {
 }
 
 impl CreateSelection {
-    /// Reset to Human, male, its first class, dials 0.
-    fn reset(&mut self, catalog: Option<&CharCreate>) {
+    /// Reset to Human, male, its first class, dials 0. `CharacterCreate_OnShow` is also where the
+    /// realm's `ChallengeList.lua` zeroes its selection and re-applies the realm gate.
+    fn reset(
+        &mut self,
+        catalog: Option<&CharCreate>,
+        challenges: Option<&Challenges>,
+        roster: Option<&Roster>,
+    ) {
         self.race = 1;
         self.sex = 0;
         self.class = catalog
@@ -261,6 +305,9 @@ impl CreateSelection {
         self.dials = [0; 5];
         self.name.set_text("");
         self.creating = false;
+        self.challenges = challenges.map(|_| 0);
+        self.picker = None;
+        self.realm_is_rp = realm_is_rp(roster);
     }
 
     /// Re-clamp class and dials into the current (race, sex)'s valid ranges.
@@ -296,6 +343,7 @@ impl CreateSelection {
 
     fn request(&self) -> CharCreateReq {
         CharCreateReq {
+            challenge_mask: self.challenges,
             name: self.name.text.clone(),
             race: self.race,
             class: self.class,
@@ -322,6 +370,13 @@ enum CreateAction {
     Randomize,
     Create,
     Back,
+    /// `ChallengeIconsHeader`, and each `ChallengeIcon<n>` stacked under it: all of them open
+    /// `ChallengeList` (`ChallengeIconTemplate`'s `OnClick`). The index is the icon slot.
+    Challenges(u8),
+    /// One `ChallengeEntry<n>` in the open picker, by catalog index.
+    ChallengeEntry(u8),
+    ChallengeOkay,
+    ChallengeCancel,
     /// Hold to rotate, like the reference's rotate buttons.
     RotateLeft,
     RotateRight,
@@ -363,10 +418,10 @@ fn create_input(
     mut keyboard: MessageReader<KeyboardInput>,
     keys: Res<ButtonInput<KeyCode>>,
     catalog: Option<Res<CharCreate>>,
+    challenges: Option<Res<Challenges>>,
     mut sel: ResMut<CreateSelection>,
-    // The host pasteboard and the window handle its Wayland backend needs, and the layout that
-    // names the clipboard chords' letters.
-    (mut clipboard, layout): (NonSendMut<HostClipboard>, Res<crate::bindings::LayoutNames>),
+    // The host pasteboard and the window handle its Wayland backend needs.
+    mut clipboard: NonSendMut<HostClipboard>,
     raw_handle: Query<&bevy::window::RawHandleWrapper, With<bevy::window::PrimaryWindow>>,
     time: Res<Time>,
     mut preview: ResMut<GluePreview>,
@@ -434,10 +489,45 @@ fn create_input(
                 sounds.write(GlueSound("gsCharacterCreationCancel"));
                 next.set(ClientState::CharSelect);
             }
+            // `ChallengeIconTemplate`'s `OnClick`: every icon opens the list, staged from the
+            // committed mask (`ChallengeList_Reset`).
+            CreateAction::Challenges(_) => {
+                if sel.challenges.is_some() && sel.picker.is_none() {
+                    sel.picker = sel.challenges;
+                }
+            }
+            CreateAction::ChallengeEntry(i) => toggle_challenge(&mut sel, challenges.as_deref(), i),
+            CreateAction::ChallengeOkay => {
+                // `ChallengeList_OnOk`: Save then Hide, with the realm's own click sound.
+                if let Some(staged) = sel.picker.take() {
+                    sel.challenges = Some(staged);
+                    sounds.write(GlueSound("gsLoginChangeRealmOK"));
+                }
+            }
+            CreateAction::ChallengeCancel => {
+                if sel.picker.take().is_some() {
+                    sounds.write(GlueSound("gsLoginChangeRealmCancel"));
+                }
+            }
             CreateAction::RotateLeft | CreateAction::RotateRight | CreateAction::Model => {}
         }
     }
 
+    // `ChallengeList` is `toplevel` with `enableKeyboard`, so while it is up its own `OnKeyDown`
+    // takes ENTER (Save and hide) and ESCAPE (Reset and hide) and the screen beneath sees neither
+    // — nor any typing, which would otherwise land in the hidden name box.
+    if sel.picker.is_some() {
+        keyboard.clear();
+        if keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::NumpadEnter) {
+            if let Some(staged) = sel.picker.take() {
+                sel.challenges = Some(staged);
+            }
+        }
+        if keys.just_pressed(KeyCode::Escape) {
+            sel.picker = None;
+        }
+        return;
+    }
     for ev in keyboard.read() {
         if ev.state != ButtonState::Pressed {
             continue;
@@ -446,7 +536,6 @@ fn create_input(
             &mut sel.name,
             ev,
             mods,
-            &layout,
             &mut clipboard,
             wl,
             textinput::CharFilter::Letters,
@@ -463,13 +552,55 @@ fn create_input(
         next.set(ClientState::CharSelect);
     }
 
-    if do_create && !sel.creating {
+    if do_create && !sel.creating && sel.picker.is_none() {
         sel.creating = true;
+        // `ChallengeList_Save`'s belt-and-suspenders pass, run at submit: a class or realm that
+        // moved after a pick cannot send a bit the server would reject the whole packet for.
+        if let (Some(list), Some(mask)) = (challenges.as_deref(), sel.challenges) {
+            let clean = list.sanitize(mask, class_file(sel.class), sel.realm_is_rp);
+            if clean != mask {
+                info!("char create: dropped challenge bits {:#x} the realm would refuse for a {} — sending {clean:#x}", mask & !clean, class_file(sel.class));
+            }
+            sel.challenges = Some(clean);
+        }
         sounds.write(GlueSound("gsCharacterCreationCreateChar"));
         let _ = pick.0.send(CharRequest::Create(sel.request()));
     }
     if changed_look {
-        preview.show_create(sel.race, sel.look());
+        preview.scene = Some(crate::portrait::GlueScene::Race(sel.race));
+        preview.look = Some(GlueLook::Create(sel.look()));
+    }
+}
+
+/// Whether the realm this roster came from is the RP-flagged one, which is where the Hardcore
+/// routing lands and therefore the only realm True Hardcore is offered on
+/// (`ChallengeList_ApplyRealmGate` reads the same `GetServerName()` triple). No realm in hand —
+/// a capture with no login — reads as not it, so the vow is never offered unasked.
+fn realm_is_rp(roster: Option<&Roster>) -> bool {
+    roster
+        .and_then(|r| r.realm.as_ref())
+        .is_some_and(|realm| crate::realm_select::pvp_rp(realm.realm_type).1)
+}
+
+/// `ChallengeListEntry_OnMouseUp`: flip entry `i`, except that a *selection* the realm's own Lua
+/// would refuse is simply not taken. Deselecting is never refused — the reference only gates the
+/// `not selected:IsShown()` branch — so a stale pick can always be undone.
+fn toggle_challenge(sel: &mut CreateSelection, challenges: Option<&Challenges>, i: u8) {
+    let (Some(list), Some(staged)) = (challenges, sel.picker) else {
+        return;
+    };
+    let Some(entry) = list.0.get(i as usize) else {
+        return;
+    };
+    if staged & entry.bit != 0 {
+        sel.picker = Some(staged & !entry.bit);
+        return;
+    }
+    let class = class_file(sel.class);
+    if list.offered(i as usize, sel.realm_is_rp)
+        && list.blocked(i as usize, class, staged).is_none()
+    {
+        sel.picker = Some(staged | entry.bit);
     }
 }
 
@@ -701,7 +832,7 @@ mod tests {
         assert_eq!(
             ALLIANCE,
             [1, 3, 4, 7, 10],
-            "Human, Dwarf, Night Elf, Gnome, Blood Elf"
+            "Human, Dwarf, Night Elf, Gnome and race 10, whose name the realm's ChrRaces.dbc gives"
         );
         assert_eq!(
             HORDE,
@@ -713,6 +844,108 @@ mod tests {
         assert_eq!(all, (1..=10).collect::<Vec<u8>>());
         assert!(ALLIANCE.windows(2).all(|w| w[0] < w[1]));
         assert!(HORDE.windows(2).all(|w| w[0] < w[1]));
+    }
+
+    fn offer() -> Challenges {
+        use crate::challenges::{Challenge, LUNATIC, SAMURAI, TOGETHER_FOREVER};
+        Challenges(vec![
+            Challenge {
+                bit: 0x20,
+                name_key: LUNATIC.into(),
+                text_key: "T".into(),
+                icon: "i".into(),
+            },
+            Challenge {
+                bit: 0x400,
+                name_key: SAMURAI.into(),
+                text_key: "T".into(),
+                icon: "i".into(),
+            },
+            Challenge {
+                bit: 0x800,
+                name_key: TOGETHER_FOREVER.into(),
+                text_key: "T".into(),
+                icon: "i".into(),
+            },
+        ])
+    }
+
+    /// The picker stages, commits and discards the way `ChallengeList`'s Okay, Cancel and
+    /// `ChallengeList_Reset` do: a click toggles the staged mask, Okay copies it onto the
+    /// committed one, Cancel throws the staging away, and a *selection* the realm's own gate
+    /// refuses is simply not taken — while deselecting is never refused.
+    #[test]
+    fn the_picker_stages_commits_and_discards_like_the_reference() {
+        let list = offer();
+        let mut sel = CreateSelection {
+            class: 8, // mage: the one class that may not take Samurai
+            challenges: Some(0),
+            picker: Some(0),
+            ..default()
+        };
+
+        toggle_challenge(&mut sel, Some(&list), 0);
+        assert_eq!(sel.picker, Some(0x20), "Lunatic staged");
+        assert_eq!(sel.challenges, Some(0), "nothing committed until Okay");
+
+        toggle_challenge(&mut sel, Some(&list), 1);
+        assert_eq!(sel.picker, Some(0x20), "a mage may not take Samurai");
+
+        toggle_challenge(&mut sel, Some(&list), 2);
+        assert_eq!(
+            sel.picker,
+            Some(0x20),
+            "Together Forever is held off by Lunatic"
+        );
+
+        toggle_challenge(&mut sel, Some(&list), 0);
+        assert_eq!(sel.picker, Some(0), "deselecting is never refused");
+        toggle_challenge(&mut sel, Some(&list), 2);
+        assert_eq!(sel.picker, Some(0x800), "with Lunatic dropped it goes in");
+
+        // Okay commits; a second open re-stages from the committed mask.
+        let staged = sel.picker.take().expect("open");
+        sel.challenges = Some(staged);
+        assert_eq!(sel.request().challenge_mask, Some(0x800));
+        sel.picker = sel.challenges;
+        toggle_challenge(&mut sel, Some(&list), 0);
+        assert_eq!(
+            sel.picker,
+            Some(0x800),
+            "re-opened on the committed mask, so Lunatic is still held off by it"
+        );
+        toggle_challenge(&mut sel, Some(&list), 2);
+        assert_eq!(
+            sel.picker,
+            Some(0),
+            "and the committed pick can be taken back"
+        );
+        sel.picker = None; // Cancel
+        assert_eq!(
+            sel.challenges,
+            Some(0x800),
+            "Cancel leaves the committed mask where Okay left it"
+        );
+    }
+
+    /// A realm whose glue carries no challenge list gets the stock request, with no trailing
+    /// `u32` at all, and showing the screen zeroes the mask (`CharacterCreate_OnShow`).
+    #[test]
+    fn a_realm_with_no_challenge_list_sends_no_challenge_bytes() {
+        let mut sel = CreateSelection::default();
+        sel.reset(None, None, None);
+        assert_eq!(sel.challenges, None);
+        assert_eq!(sel.request().challenge_mask, None);
+
+        let list = offer();
+        sel.challenges = Some(0x820);
+        sel.reset(None, Some(&list), None);
+        assert_eq!(
+            sel.challenges,
+            Some(0),
+            "every show starts from nothing taken, as the realm's own OnShow does"
+        );
+        assert_eq!(sel.request().challenge_mask, Some(0));
     }
 
     #[test]
@@ -756,6 +989,7 @@ mod tests {
                         None::<parts::DynText>,
                         "",
                         &art,
+                        (48.0, 64.0),
                         1.0,
                     );
                 }
@@ -769,6 +1003,7 @@ mod tests {
                         None::<parts::DynText>,
                         "",
                         &art,
+                        (48.0, 64.0),
                         1.0,
                     );
                 }
@@ -782,6 +1017,7 @@ mod tests {
                         None::<parts::DynText>,
                         "",
                         &art,
+                        (48.0, 64.0),
                         1.0,
                     );
                 }

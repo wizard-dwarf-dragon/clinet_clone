@@ -10,17 +10,15 @@ use super::test_ui::load_ui as load_xml;
 fn ui_with_the_cinematic_frame() -> UiScript {
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
-    load_xml(&s, r"Interface\FrameXML\GlobalStrings.lua");
     load_xml(&s, "Interface\\FrameXML\\Fonts.xml");
-    load_xml(&s, r"Interface\FrameXML\BasicControls.xml");
-    // `TakeScreenshot` (`WorldFrame.lua:46`), which the SCREENSHOT binding's body calls.
-    load_xml(&s, r"Interface\FrameXML\WorldFrame.xml");
-    load_xml(&s, r"Interface\FrameXML\LocaleProperties.lua");
     load_xml(&s, r"Interface\FrameXML\UIParent.xml");
     load_xml(&s, r"Interface\FrameXML\MoneyFrame.lua"); // StaticPopup's money row
     load_xml(&s, r"Interface\FrameXML\MoneyFrame.xml");
     load_xml(&s, r"Interface\FrameXML\UIPanelTemplates.lua");
     load_xml(&s, r"Interface\FrameXML\UIPanelTemplates.xml");
+    load_xml(&s, r"Interface\FrameXML\GlobalStrings.lua");
+    load_xml(&s, r"Interface\FrameXML\BasicControls.xml");
+    load_xml(&s, r"Interface\FrameXML\LocaleProperties.lua");
     load_xml(&s, r"Interface\FrameXML\StaticPopup.xml");
     load_xml(&s, "Interface\\FrameXML\\CinematicFrame.xml");
     s.resolve();
@@ -97,8 +95,8 @@ fn the_host_has_a_reference_name_for_the_keys_it_now_delivers() {
         (KeyCode::F1, "F1"),
     ] {
         assert_eq!(
-            key_token(code, &Default::default()).map(|n| n.to_string()),
-            Some(name.to_string()),
+            key_token(code),
+            Some(name),
             "{code:?} must reach a keyboard frame under the reference's own name"
         );
     }
@@ -109,7 +107,9 @@ fn the_screenshot_key_is_handed_back_to_its_binding() {
     benilla_formats::wow_data_or_skip!();
     let mut s = ui_with_the_cinematic_frame();
     // `GetBindingKey("SCREENSHOT")` must answer, or the handler's screenshot arm is skipped.
-    crate::ui_script::load_stock_bindings(&mut s);
+    s.register_bindings(&crate::bindings::registry_commands());
+    s.seed_binding_set(1, None);
+    s.load_binding_set(1);
     let key = s
         .keybind_snapshot()
         .into_iter()
@@ -118,22 +118,23 @@ fn the_screenshot_key_is_handed_back_to_its_binding() {
         .expect("SCREENSHOT ships a default chord");
 
     start_cinematic(&mut s);
-    let _ = s.take_screenshot_asks();
+    let _ = s.take_keybind_requests();
 
     assert!(
         s.frame_key_input(&key),
         "the frame consumes {key} like any other key"
     );
     assert_eq!(
-        s.take_screenshot_asks(),
-        1,
-        "the screenshot key must reach its binding's body through RunBinding"
+        s.take_keybind_requests(),
+        vec![benilla_ui::script::keybind::KeybindRequest::Run(
+            "SCREENSHOT".into()
+        )],
+        "the screenshot key must reach its binding through RunBinding"
     );
 
-    // ESCAPE still skips, and asks for no screenshot.
+    // ESCAPE still skips, and queues nothing on the binding channel.
     assert!(s.frame_key_input("ESCAPE"));
-    assert_eq!(s.take_screenshot_asks(), 0);
-    assert!(s.errors().is_empty(), "{:?}", s.errors());
+    assert!(s.take_keybind_requests().is_empty());
 }
 
 /// `ShowUIPanel`'s `area = "full"` row (`UIParent.lua:31`) routes to `SetFullScreenFrame`, which

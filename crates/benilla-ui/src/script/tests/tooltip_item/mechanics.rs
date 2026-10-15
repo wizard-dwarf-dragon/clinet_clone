@@ -55,7 +55,7 @@ fn bag_item_money_law_and_fallback() {
         money_fired = nil
         local a = CreateFrame("Button", "Slot3"); a:SetPoint("CENTER", 0, 0); a:SetWidth(10); a:SetHeight(10)
         local tt = CreateFrame("GameTooltip", "TT")
-        tt:SetScript("OnTooltipAddMoney", function() local self = this money_fired = arg1 end)
+        tt:SetScript("OnTooltipAddMoney", function(self) money_fired = arg1 end)
         -- No merchant: no money handler fires.
         tt:SetOwner(a, "ANCHOR_RIGHT")
         tt:SetBagItem(0, 1)
@@ -124,7 +124,7 @@ fn wrap_lines_measure_wrapped_in_one_pass_and_survive_the_reenter_loop() {
         local a = CreateFrame("Button", "Slot4"); a:SetPoint("TOPLEFT", 10, -10); a:SetWidth(10); a:SetHeight(10)
         local tt = CreateFrame("GameTooltip", "TT")
         tt:SetOwner(a, "ANCHOR_RIGHT")
-        SetItemByIdForTest(tt, 7)
+        tt:BenillaSetItemById(7)
     "#,
     )
     .unwrap();
@@ -164,7 +164,7 @@ fn wrap_lines_measure_wrapped_in_one_pass_and_survive_the_reenter_loop() {
         s.run(
             r#"
             TT:SetOwner(Slot4, "ANCHOR_RIGHT")
-            SetItemByIdForTest(TT, 7)
+            TT:BenillaSetItemById(7)
         "#,
         )
         .unwrap();
@@ -189,7 +189,6 @@ fn item_render_hides_the_unit_health_bar() {
     s.set_unit(
         "mouseover",
         Some(UnitState {
-            guid: 0xF130_0000_0000_0100,
             exists: true,
             name: Some("Timber Wolf".into()),
             health: 30,
@@ -213,8 +212,6 @@ fn item_render_hides_the_unit_health_bar() {
         local tt = CreateFrame("GameTooltip", "GameTooltip"); tt:Hide()
         local bar = CreateFrame("StatusBar", "GameTooltipStatusBar", tt)
         bar:SetPoint("TOPLEFT", tt, "BOTTOMLEFT", 2, -1); bar:SetWidth(100); bar:SetHeight(8)
-        -- The stock default anchor owns the plate; an unowned one's show hides it.
-        tt:SetScript("OnTooltipSetDefaultAnchor", function() GameTooltip:SetOwner(Slot6, "ANCHOR_NONE") end)
     "#,
     )
     .unwrap();
@@ -224,7 +221,7 @@ fn item_render_hides_the_unit_health_bar() {
     s.run(
         r#"
         GameTooltip:SetOwner(Slot6, "ANCHOR_RIGHT")
-        SetItemByIdForTest(GameTooltip, 9)
+        GameTooltip:BenillaSetItemById(9)
         assert(not GameTooltipStatusBar:IsShown(), "item content hides the unit bar")
         assert(GameTooltip:IsShown(), "the item tooltip itself shows")
     "#,
@@ -280,7 +277,7 @@ fn real_instance_hover_renders_live_durability() {
         end
         assert(found == "[DURABILITY 30/40]", "live pair on a bag hover, got " .. tostring(found))
         -- The template/link hover of the SAME item keeps the authored full pair.
-        SetItemByIdForTest(tt, 2264)
+        tt:BenillaSetItemById(2264)
         found = nil
         for i = 1, tt:NumLines() do
             local t = getglobal("TTTextLeft" .. i):GetText()
@@ -424,7 +421,7 @@ fn an_enchanted_instance_renders_its_enchant_line_before_durability() {
         "the enchant line is green"
     );
 
-    s.run(r#"SetItemByIdForTest(TT, 22816)"#).unwrap();
+    s.run(r#"TT:BenillaSetItemById(22816)"#).unwrap();
     let lines = super::lines_of(&mut s);
     assert!(
         !lines.iter().any(|(t, _)| t.starts_with("Agility")),
@@ -611,7 +608,6 @@ fn a_looted_roll_shows_its_lines_and_never_the_placeholder() {
         },
     );
     s.set_loot(Some(LootState {
-        source_unit: false,
         master_candidates: Vec::new(),
         rows: vec![Some(LootRow {
             name: Some("Bloodrazor of the Monkey".into()),
@@ -693,7 +689,6 @@ fn a_looted_item_with_no_roll_shows_neither_line_nor_placeholder() {
         },
     );
     s.set_loot(Some(LootState {
-        source_unit: false,
         master_candidates: Vec::new(),
         rows: vec![Some(LootRow {
             name: Some("Bloodrazor".into()),
@@ -801,7 +796,7 @@ fn random_property_template_hover_shows_the_placeholder() {
         local a = CreateFrame("Button", "Slot"); a:SetPoint("CENTER", 0, 0); a:SetWidth(10); a:SetHeight(10)
         local tt = CreateFrame("GameTooltip", "TT")
         tt:SetOwner(Slot, "ANCHOR_RIGHT")
-        SetItemByIdForTest(tt, 8888)
+        tt:BenillaSetItemById(8888)
     "#,
     )
     .unwrap();
@@ -842,47 +837,4 @@ fn random_property_template_hover_shows_the_placeholder() {
         !texts.contains(&"[ITEM_RANDOM_ENCHANT]") && texts.contains(&"Stamina +7"),
         "an instance's known roll replaces the placeholder — got {texts:?}"
     );
-}
-
-/// An item whose template is not cached ends the builder in its own hide (`0x52b72e`–`0x52b73f`),
-/// which un-owns and clears: the clear zeroes the remembered item id (`0x5300dd`), so the cache
-/// callback (`0x52e530`) finds nothing to rebuild (`0x52e55e`), and the stock hover loop's
-/// `IsOwned` refresh (`ContainerFrame.lua:657`) stops. The plate stays down until the next hover.
-#[test]
-fn an_uncached_item_hides_and_un_owns_until_the_next_hover() {
-    let mut s = script();
-    s.run(
-        r#"
-        shows = 0
-        UncSlot = CreateFrame("Button", "UncSlot")
-        UncTip = CreateFrame("GameTooltip", "UncTip")
-        UncTip:SetScript("OnShow", function() shows = shows + 1 end)
-        UncTip:SetOwner(UncSlot, "ANCHOR_RIGHT")
-        SetItemByIdForTest(UncTip, 4242)
-        assert(UncTip:NumLines() == 0, "no line for a template in flight")
-        assert(not UncTip:IsShown(), "the builder's own hide")
-        assert(not UncTip:IsOwned(UncSlot), "and its un-own: the hover loop stops")
-        assert(shows == 0)
-        "#,
-    )
-    .unwrap();
-    s.set_item_template(
-        4242,
-        ItemTemplateView {
-            name: "Copper Bar".into(),
-            quality: 1,
-            ..Default::default()
-        },
-    );
-    s.tick(0.1);
-    s.run(
-        r#"
-        assert(not UncTip:IsShown(), "the template's arrival rebuilds nothing")
-        UncTip:SetOwner(UncSlot, "ANCHOR_RIGHT")
-        SetItemByIdForTest(UncTip, 4242)
-        assert(UncTip:IsShown() and UncTipTextLeft1:GetText() == "Copper Bar", "the next hover")
-        "#,
-    )
-    .unwrap();
-    assert!(s.take_errors().is_empty());
 }

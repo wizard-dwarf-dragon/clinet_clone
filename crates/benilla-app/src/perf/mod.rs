@@ -36,6 +36,8 @@ mod journal;
 mod main_split;
 #[cfg(feature = "dev")]
 mod phases;
+#[cfg(feature = "dev")]
+mod render_stage;
 #[cfg(all(feature = "dev", target_os = "macos"))]
 mod stall;
 #[cfg(feature = "dev")]
@@ -94,7 +96,10 @@ impl Plugin for PerfPlugin {
             .add_systems(Update, hud::pill_quads.in_set(crate::ui_pass::UiQuadAppend))
             // `Last`, so a row carries all of this frame's Stream chain; it runs untraced too, to
             // reset the per-frame counters.
-            .add_systems(Last, trace::trace_stream);
+            .add_systems(Last, trace::trace_stream)
+            // `WOW_FLASH_TRACE=1` only; `Last` so the second it reports is a whole one, and so a
+            // read-only observer adds no undeclared order against the sampler that writes it.
+            .add_systems(Last, stats::trace_frame_cost);
         if std::env::var_os("WOW_MESH_EVENTS").is_some() {
             app.add_systems(Update, census::count_mesh_events);
         }
@@ -143,6 +148,7 @@ impl Plugin for PerfPlugin {
         stall::plugin(app);
         phases::plugin(app);
         gpu::plugin(app);
+        render_stage::plugin(app);
         blend_check::plugin(app);
     }
 }

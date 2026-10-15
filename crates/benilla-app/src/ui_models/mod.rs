@@ -57,6 +57,10 @@ pub(crate) fn trace_on() -> bool {
 pub(crate) struct TileRequest {
     /// The `SetModel` path, as written.
     pub path: String,
+    /// The creature skin variations for a pane showing a display id, by M2 skin slot. A creature
+    /// M2 names no texture for those slots, so a tile built without them draws **white** — which
+    /// is what every mount and companion card in OctoWoW's shop did.
+    pub skins: [Option<String>; 3],
     /// The pane's rect in whole device pixels: the tile's cell size.
     pub size_px: UVec2,
     /// Device px per model unit: `1280 · modelScale · layoutScale` FrameXML units × seam × DPI.
@@ -837,12 +841,36 @@ fn sync_tiles(
                         .as_mut()
                         .and_then(|w| w.sprite_texture(p, &mut assets.images))
                 });
+                // A creature display's skin variations live beside its model
+                // (`<model-dir>/<name>.blp`), and its batches name no texture of their own for
+                // those slots — without these the tile draws white.
+                //
+                // Through the **asset server**, as the world's own `resolve_skin` loads the very
+                // same files. The first cut used `WorldAssets::sprite_texture`, which inflates and
+                // decodes inline on the calling thread: a mount tab is eight displays of up to
+                // three skins each, and measured at 6–10 ms apiece that is a quarter of a second
+                // of main thread inside one frame. The GPU sat at 3.9 ms through it while the
+                // client stopped dead, which is exactly the stutter that was reported.
+                let dir = req
+                    .path
+                    .rsplit_once(['\\', '/'])
+                    .map(|(d, _)| d)
+                    .unwrap_or("");
+                let skin_tex: [Option<Handle<Image>>; 3] = std::array::from_fn(|i| {
+                    let name = req.skins.get(i).and_then(|o| o.as_deref())?;
+                    Some(
+                        assets
+                            .asset_server
+                            .load(benilla_assets::skin_url(dir, name)),
+                    )
+                });
                 if let Some(built) = build_tile(
                     &mut commands,
                     tile.root,
                     model,
                     &tile.m2,
                     icon_tex,
+                    skin_tex,
                     &mut assets.forms,
                     &mut assets.meshes,
                     &mut render,
@@ -1492,6 +1520,8 @@ fn build_tile(
     model: &M2Model,
     handle: &Handle<M2Model>,
     icon_tex: Option<Handle<Image>>,
+    // The creature skin variations by M2 skin slot, for a tile showing a display id.
+    skin_tex: [Option<Handle<Image>>; 3],
     forms: &mut ModelForms,
     meshes: &mut Assets<Mesh>,
     render: &mut TileRender,
@@ -1516,10 +1546,15 @@ fn build_tile(
     let mut part_mats: Vec<Handle<WowModelMaterial>> = Vec::with_capacity(model.submeshes.len());
     let mut uv_parts: Vec<UvPart> = Vec::new();
     for (i, sub) in model.submeshes.iter().enumerate() {
+        // The same rule the world path applies (`entities::display::resolve_skin`): the batch's
+        // own texture when it names one, else the display's variation for its skin slot.
         let texture = if sub.icon_slot {
             icon_tex.clone()
         } else {
-            sub.texture.clone()
+            sub.texture.clone().or_else(|| {
+                sub.skin_slot
+                    .and_then(|slot| skin_tex.get(slot as usize).cloned().flatten())
+            })
         };
         let world = render.mats.steady(sub, texture, (i + 1) as u16)?;
         // The twin: this rig's light buffer, and when the pane armed fog the batch's authored
@@ -1731,6 +1766,7 @@ mod tests {
         let stray = arena.create(benilla_ui::widget::FrameKind::Frame, None, None);
         let req = TileRequest {
             path: r"Interface\Cooldown\UI-Cooldown-Indicator.mdx".into(),
+            skins: Default::default(),
             size_px: UVec2::new(63, 63),
             px_per_unit: 1680.75,
             pos_px_per_unit: 2742.62,
@@ -1803,6 +1839,7 @@ mod tests {
                 h,
                 TileRequest {
                     path: r"Interface\Buttons\UI-AutoCastButton.mdx".into(),
+                    skins: Default::default(),
                     size_px: UVec2::new(63, 63),
                     px_per_unit: 1.0,
                     pos_px_per_unit: 1.0,
@@ -1965,6 +2002,7 @@ mod tests {
             handle,
             TileRequest {
                 path: COOLDOWN_FILE.into(),
+                skins: Default::default(),
                 size_px: UVec2::new(36, 36),
                 px_per_unit: 1.0,
                 pos_px_per_unit: 1.0,
@@ -2032,6 +2070,7 @@ mod tests {
     fn persp_req(size: UVec2, root_scale: f32, root_pos: Vec3, facing: f32) -> TileRequest {
         TileRequest {
             path: String::new(),
+            skins: Default::default(),
             size_px: size,
             px_per_unit: 1.0,
             pos_px_per_unit: 1.0,

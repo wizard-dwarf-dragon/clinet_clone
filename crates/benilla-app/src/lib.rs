@@ -26,12 +26,14 @@ mod area_trigger;
 #[cfg(feature = "dev")]
 mod asset_churn;
 mod aura_visual;
+mod autologin;
 mod bindings;
 mod blob_shadow;
 mod bowstring;
 mod camera_shake;
 #[cfg(feature = "dev")]
 mod capture;
+mod challenges;
 mod char_create;
 mod char_select;
 mod chat_bubble;
@@ -42,7 +44,6 @@ mod combat_text;
 mod console;
 mod crash;
 mod creature_anim;
-mod creature_type;
 mod cursor;
 mod cvars;
 mod death;
@@ -54,6 +55,8 @@ mod dev;
 mod doodad_events;
 /// MONKEY (dynamic interiors): the cvar → benilla-world bridge for the fixture-lit interior lane.
 mod dynamic_interior;
+mod ui_chr_classes;
+mod ui_chr_races;
 // MONKEY (volumetric fog): optional near-field atmosphere plugin.
 mod volumetric_fog;
 // GFX (volumetric light): shadow-mapped sun/moon light shafts.
@@ -76,6 +79,7 @@ mod glue;
 mod glue_strings;
 mod go_anim;
 mod go_templates;
+mod gpu_errors;
 #[cfg(feature = "dev")]
 mod hover_log;
 mod items;
@@ -107,12 +111,12 @@ mod realmlist;
 mod run_mode;
 mod screen_fade;
 mod screenshot;
-mod script_calls;
 mod shaders;
 mod shadow_core;
 mod zone_skybox;
 
 mod game_tip;
+mod item_persist;
 mod name_persist;
 mod opaque2d;
 /// Where "the client is going down" is observed, in `Last`; every system that persists state on the
@@ -144,6 +148,7 @@ mod ui_battlefield_score;
 mod ui_bind_confirm;
 mod ui_binder;
 mod ui_cast;
+mod ui_cast_events;
 mod ui_char;
 mod ui_chat;
 mod ui_craft;
@@ -155,6 +160,7 @@ mod ui_gamma;
 mod ui_gm_ticket;
 mod ui_gossip;
 mod ui_guild;
+mod ui_hide;
 mod ui_honor;
 mod ui_inspect;
 mod ui_instance;
@@ -210,45 +216,17 @@ mod world_state_ui;
 
 use bevy::prelude::*;
 
-// A launcher stamps the build id at compile time and hands it to [`run`] or [`run_with`];
-// re-exported so the `benilla` shim needs no bevy dependency of its own.
+// The `benilla` launcher shim stamps the build id at compile time and hands it to [`run`];
+// re-exported so the shim needs no bevy dependency of its own.
 pub use benilla_world::build_id::BuildId;
 /// The world viewer's entry point, the engine with no game attached, called by the
 /// `benilla-worldview` shim.
 pub use benilla_world::worldview::run as run_worldview;
 pub use bevy::app::AppExit;
-// A crate on top of benilla reads objects and interacts through these, with no protocol dependency.
-pub use benilla_protocol::{messages::ObjectType, ObjectFields};
-pub use net::Objects;
-pub use target::Interact;
 
 /// Builds and runs the client app. `build` is the launcher's compile-time git stamp, passed in as
 /// data so the sha lives in the shim's fingerprint and a commit does not recompile this crate.
 pub fn run(build: BuildId) -> AppExit {
-    launch(build, None)
-}
-
-/// [`run`], plus `extend` adding a crate's own plugins: how a feature 1.12.1 lacks is built on top
-/// of benilla (`examples/extended_launcher.rs`), the build marked `extended` wherever it is named.
-/// `extend` gets the client fully built and runs before the probe fleet, which sees what it adds.
-pub fn run_with(build: BuildId, extend: impl FnOnce(&mut App)) -> AppExit {
-    launch(build, Some(Box::new(extend)))
-}
-
-/// The state folder, `benilla-config/`, where a crate on top keeps its own files: an addon it ships
-/// goes in its `AddOns/`, where benilla finds addons and their art and fonts. `None` when
-/// persistence is off (a capture run, or no executable path), and it may not exist yet. A dev
-/// build resolves it from the launcher's folder, which [`run_with`] sets, so ask from `extend` or
-/// a system, never before.
-pub fn config_dir() -> Option<std::path::PathBuf> {
-    local_state::home()
-}
-
-/// What a crate on top of benilla adds to the built app ([`run_with`]).
-type Extension<'a> = Box<dyn FnOnce(&mut App) + 'a>;
-
-/// The one body behind [`run`] and [`run_with`], not generic, so a launcher compiles none of it.
-fn launch(build: BuildId, extend: Option<Extension<'_>>) -> AppExit {
     // `WOW_HOVER_LOG_REPORT=<csv>` and `WOW_CAPTURE=list` print and exit before any setup.
     if let Ok(path) = std::env::var("WOW_HOVER_LOG_REPORT") {
         dev::report_recorded_hover_log(&path);
@@ -264,31 +242,12 @@ fn launch(build: BuildId, extend: Option<Extension<'_>>) -> AppExit {
         return AppExit::Success;
     }
 
-    // Every line that names the build says whether a crate on top extended it.
-    let build = BuildId {
-        extended: extend.is_some(),
-        ..build
-    };
-
-    // A dev build's install, state folder and probe identity resolve from the launcher's folder,
-    // so a crate on top of benilla keeps them in its own and not in cargo's checkout of benilla.
-    benilla_formats::set_project_folder(build.project_dir);
-    if run_mode::unattended() && std::env::var_os("BENILLA_HOME").is_none() {
-        // Before the logger exists; whoever reads what the run wrote needs the folder.
-        if let Some(home) = local_state::home() {
-            println!(
-                "state: an unattended run keeps its own state in {} (BENILLA_HOME pins one)",
-                home.display()
-            );
-        }
-    }
-
     // From here a panic leaves `benilla-config/Diagnostics/crash-<unix>.txt`; armed before the
     // `App` exists, so a panic while plugins build is reported too.
     crash::install(build);
 
     let mut app = App::new();
-    // The panel footer and the build banner read the stamp back.
+    // The panel footer and the preflight banner read the stamp back.
     app.insert_resource(build);
     // Static-scene transform tracking pinned on: the default threshold re-decides every frame with
     // two full scans of the rows the tracking exists to skip, and this scene is static-heavy. It
@@ -432,8 +391,6 @@ fn launch(build: BuildId, extend: Option<Extension<'_>>) -> AppExit {
     // macOS `Cmd+Q` goes straight to `terminate:`, which never runs another frame, so the session
     // was never written; re-pointed at the window close, which [`shutdown`] sees.
     .add_plugins(benilla_world::mac_quit::MacQuitPlugin)
-    // Alt+F4 on Windows and Linux, where a tiling window manager binds nothing to it.
-    .add_plugins(shutdown::AltF4Plugin)
     // The engine as one group; `world_plugins.rs` has its load-bearing ordering edges and what it
     // leaves out (`pipe_warm`).
     .add_plugins(benilla_world::world_plugins::WorldPlugins)
@@ -474,11 +431,6 @@ fn launch(build: BuildId, extend: Option<Extension<'_>>) -> AppExit {
             // A missing sub-app would silently flip nothing.
             eprintln!("executor: no render app — ExtractSchedule flip NOT applied");
         }
-    }
-
-    // A crate on top of benilla adds its plugins here ([`run_with`]).
-    if let Some(extend) = extend {
-        extend(&mut app);
     }
 
     // The probe fleet, last so it observes the fully-built app; compiled out by

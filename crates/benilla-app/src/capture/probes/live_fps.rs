@@ -455,36 +455,38 @@ fn drive_live_fps(
                     };
                     // Per thread, ms per frame; threads sharing a name (a pool) are summed. The
                     // table is macOS/Linux; elsewhere it is absent and `main_in`/`faults` stand alone.
-                    let mut threads = match (&probe.threads_at_start, crate::perf::thread_cpu_table()) {
-                        (Some(t0), Some(t1)) => {
-                            let start: std::collections::HashMap<usize, (f64, f64)> =
-                                t0.iter().map(|(k, _, u, s)| (*k, (*u, *s))).collect();
-                            let mut by_name: std::collections::HashMap<String, (f64, f64)> =
-                                std::collections::HashMap::new();
-                            for (k, name, u1, s1) in &t1 {
-                                let (u0, s0) = start.get(k).copied().unwrap_or((0.0, 0.0));
-                                let name = match name.rfind(" (") {
-                                    Some(i) if name.ends_with(')') => name[..i].to_string(),
-                                    _ => name.clone(),
-                                };
-                                let e = by_name.entry(name).or_default();
-                                e.0 += u1 - u0;
-                                e.1 += s1 - s0;
+                    let mut threads =
+                        match (&probe.threads_at_start, crate::perf::thread_cpu_table()) {
+                            (Some(t0), Some(t1)) => {
+                                let start: std::collections::HashMap<usize, (f64, f64)> =
+                                    t0.iter().map(|(k, _, u, s)| (*k, (*u, *s))).collect();
+                                let mut by_name: std::collections::HashMap<String, (f64, f64)> =
+                                    std::collections::HashMap::new();
+                                for (k, name, u1, s1) in &t1 {
+                                    let (u0, s0) = start.get(k).copied().unwrap_or((0.0, 0.0));
+                                    let name = match name.rfind(" (") {
+                                        Some(i) if name.ends_with(')') => name[..i].to_string(),
+                                        _ => name.clone(),
+                                    };
+                                    let e = by_name.entry(name).or_default();
+                                    e.0 += u1 - u0;
+                                    e.1 += s1 - s0;
+                                }
+                                let mut v: Vec<(String, (f64, f64))> =
+                                    by_name.into_iter().collect();
+                                v.sort_by(|a, b| (b.1 .0 + b.1 .1).total_cmp(&(a.1 .0 + a.1 .1)));
+                                let per = |secs: f64| secs * 1000.0 / v_len as f64;
+                                // `name:user+sys`, ms per frame.
+                                let list = v
+                                    .iter()
+                                    .take(8)
+                                    .map(|(n, (u, s))| format!("{n}:{:.2}+{:.2}", per(*u), per(*s)))
+                                    .collect::<Vec<_>>()
+                                    .join(",");
+                                format!(" thr=[{list}]")
                             }
-                            let mut v: Vec<(String, (f64, f64))> = by_name.into_iter().collect();
-                            v.sort_by(|a, b| (b.1 .0 + b.1 .1).total_cmp(&(a.1 .0 + a.1 .1)));
-                            let per = |secs: f64| secs * 1000.0 / v_len as f64;
-                            // `name:user+sys`, ms per frame.
-                            let list = v
-                                .iter()
-                                .take(8)
-                                .map(|(n, (u, s))| format!("{n}:{:.2}+{:.2}", per(*u), per(*s)))
-                                .collect::<Vec<_>>()
-                                .join(",");
-                            format!(" thr=[{list}]")
-                        }
-                        _ => String::new(),
-                    };
+                            _ => String::new(),
+                        };
                     threads.push_str(&inside);
                     threads.push_str(&faults);
                     format!(

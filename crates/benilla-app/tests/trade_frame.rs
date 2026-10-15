@@ -6,22 +6,22 @@ mod common;
 
 use benilla_ui::script::{ScriptValue, TradeSideState, TradeSlotItem, TradeState, UiScript};
 
-/// The trade window's load prefix, in the production order.
+/// The trade window's load prefix, in `assets/ui/benilla.toc` order.
 const FILES: &[&str] = &[
-    "Interface\\FrameXML\\GlobalStrings.lua",
     "Interface\\FrameXML\\Fonts.xml",
-    "Interface\\FrameXML\\BasicControls.xml",
-    "Interface\\FrameXML\\LocaleProperties.lua",
-    r"Interface\FrameXML\UIParent.xml",
     r"Interface\FrameXML\MoneyFrame.lua",
     r"Interface\FrameXML\MoneyFrame.xml",
     // `MoneyInputFrameTemplate` and the `MoneyInputFrame_*` functions the window calls.
     r"Interface\FrameXML\MoneyInputFrame.lua",
     r"Interface\FrameXML\MoneyInputFrame.xml",
-    "Interface\\FrameXML\\GameTooltip.xml",
+    r"Interface\FrameXML\UIParent.xml",
     r"Interface\FrameXML\UIPanelTemplates.lua",
     r"Interface\FrameXML\UIPanelTemplates.xml",
+    "Interface\\FrameXML\\GlobalStrings.lua",
+    "Interface\\FrameXML\\BasicControls.xml",
+    "Interface\\FrameXML\\LocaleProperties.lua",
     "Interface\\FrameXML\\StaticPopup.xml", // the dialog engine
+    "Interface\\FrameXML\\GameTooltip.xml",
     // The slot updates go through `ItemButtonTemplate.lua`'s `SetItemButton*` helpers.
     r"Interface\FrameXML\ItemButtonTemplate.xml",
     "Interface\\FrameXML\\TradeFrame.xml",
@@ -40,9 +40,6 @@ fn item(item_id: u32, name: &str, count: u32, quality: u32) -> TradeSlotItem {
         texture: Some("Interface\\Icons\\INV_Fabric_Linen_01".to_string()),
         count,
         quality: Some(quality),
-        inventory_type: 0,
-        lock_id: 0,
-        object_flags: None,
         enchantment: None,
         link: Some(format!("|cffffffff|Hitem:{item_id}:0:0:0|h[{name}]|h|r")),
     }
@@ -60,7 +57,11 @@ fn state() -> TradeState {
         ..Default::default()
     };
     target.slots[0] = Some(item(4306, "Silk Cloth", 1, 2));
-    TradeState { player, target }
+    TradeState {
+        player,
+        target,
+        partner_name: Some("Thrall".into()),
+    }
 }
 
 #[test]

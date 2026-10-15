@@ -187,18 +187,18 @@ pub(crate) fn movement_clears_afk(
     mut chat: ResMut<ChatLog>,
     mut mirror: ResMut<AfkMirror>,
 ) {
-    use crate::bindings::Input;
+    use crate::bindings::cmd;
     if !mirror.is_afk() || cvars.flag("autoClearAFK") == Some(false) {
         return;
     }
     let moved = [
-        Input::Jump,
-        Input::MoveForward,
-        Input::MoveBackward,
-        Input::StrafeLeft,
-        Input::StrafeRight,
-        Input::TurnLeft,
-        Input::TurnRight,
+        cmd::JUMP,
+        cmd::MOVE_FORWARD,
+        cmd::MOVE_BACKWARD,
+        cmd::STRAFE_LEFT,
+        cmd::STRAFE_RIGHT,
+        cmd::TURN_LEFT,
+        cmd::TURN_RIGHT,
     ]
     .iter()
     .any(|&c| binds.just_pressed(c));
@@ -215,7 +215,6 @@ pub(crate) fn movement_clears_afk(
         kind: crate::net::ChatKind::Afk,
         target: None,
         text: String::new(),
-        language: None,
     });
 }
 

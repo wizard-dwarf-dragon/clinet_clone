@@ -3,7 +3,7 @@
 //! marker, [`crate::poi_marker`]), the unit blips, the player arrow and the full-screen quads.
 
 use benilla_ui::script::{
-    BattlefieldFlagView, BattlefieldPositionView, QuadContent, UiScript, WorldMapLandmarkSource,
+    BattlefieldFlagView, BattlefieldPositionView, QuadContent, UiScript, WorldMapLandmarkView,
     ARROW_MODEL,
 };
 
@@ -12,30 +12,28 @@ fn harness() -> UiScript {
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     for file in [
-        "Interface\\FrameXML\\GlobalStrings.lua",
         "Interface\\FrameXML\\Fonts.xml",
-        "Interface\\FrameXML\\BasicControls.xml",
-        "Interface\\FrameXML\\LocaleProperties.lua",
-        r"Interface\FrameXML\UIParent.xml",
         r"Interface\FrameXML\MoneyFrame.lua",
         r"Interface\FrameXML\MoneyFrame.xml",
-        "Interface\\FrameXML\\GameTooltip.xml",
-        "Interface\\FrameXML\\UIDropDownMenu.xml", // the map's continent/zone pickers initialize into it at OnLoad
+        r"Interface\FrameXML\UIParent.xml",
         r"Interface\FrameXML\UIPanelTemplates.lua",
         r"Interface\FrameXML\UIPanelTemplates.xml",
+        "Interface\\FrameXML\\GlobalStrings.lua",
+        "Interface\\FrameXML\\BasicControls.xml",
+        "Interface\\FrameXML\\LocaleProperties.lua",
         "Interface\\FrameXML\\StaticPopup.xml",
+        "Interface\\FrameXML\\GameTooltip.xml",
+        "Interface\\FrameXML\\UIDropDownMenu.xml", // the map's continent/zone pickers initialize into it at OnLoad
+        "ScrollTemplates.xml",
         // The stock update walks `MAX_PARTY_MEMBERS` and `MAX_RAID_MEMBERS`, set by these two.
         r"Interface\FrameXML\PartyMemberFrame.lua",
         r"Interface\FrameXML\RaidFrame.lua",
         // The reference's own map, which <Include>s its blip templates itself.
         r"Interface\FrameXML\WorldMapFrame.xml",
-        "ScrollTemplates.xml",
     ] {
         super::test_ui::load_ui(&s, file);
     }
     assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
-    // A world position here is already map UV, so a landmark source sits where it says.
-    s.set_world_loc_projector(Box::new(|_, _, x, y| Some((x, y))));
     s
 }
 
@@ -62,14 +60,12 @@ fn update(s: &mut UiScript) {
         .unwrap();
 }
 
-/// A landmark at map UV `uv` on every level, through [`harness`]'s identity projection.
-fn landmark(name: &str, icon: u32, uv: (f32, f32)) -> WorldMapLandmarkSource {
-    WorldMapLandmarkSource {
+fn landmark(name: &str, icon: u32, uv: (f32, f32)) -> WorldMapLandmarkView {
+    WorldMapLandmarkView {
         name: name.into(),
         description: String::new(),
-        map: 0,
-        pos: uv,
-        icons: [Some(icon); 3],
+        texture_index: icon,
+        uv,
     }
 }
 
@@ -79,7 +75,7 @@ fn landmark(name: &str, icon: u32, uv: (f32, f32)) -> WorldMapLandmarkSource {
 fn a_landmark_draws_its_poi_icon_at_its_map_position() {
     let _data = benilla_formats::wow_data_or_skip!();
     let mut s = harness();
-    s.set_world_map_landmark_sources(vec![landmark("Stormwind Warrior Trainer", 6, (0.25, 0.5))]);
+    s.set_world_map_landmarks(vec![landmark("Stormwind Warrior Trainer", 6, (0.25, 0.5))]);
     s.run("WorldMapFrame_Update()").unwrap();
 
     assert_eq!(
@@ -119,7 +115,7 @@ fn a_landmark_draws_its_poi_icon_at_its_map_position() {
 fn the_poi_pool_grows_and_parks_its_tail() {
     let _data = benilla_formats::wow_data_or_skip!();
     let mut s = harness();
-    s.set_world_map_landmark_sources(vec![
+    s.set_world_map_landmarks(vec![
         landmark("The Bank", 6, (0.1, 0.1)),
         landmark("The Inn", 6, (0.2, 0.2)),
         landmark("The Auction House", 6, (0.3, 0.3)),
@@ -130,7 +126,7 @@ fn the_poi_pool_grows_and_parks_its_tail() {
         .eval::<bool>("return WorldMapFramePOI3:IsShown()")
         .unwrap());
 
-    s.set_world_map_landmark_sources(vec![landmark("The Inn", 6, (0.2, 0.2))]);
+    s.set_world_map_landmarks(vec![landmark("The Inn", 6, (0.2, 0.2))]);
     s.run("WorldMapFrame_Update()").unwrap();
     assert_eq!(
         s.eval::<i64>("return NUM_WORLDMAP_POIS").unwrap(),
@@ -162,7 +158,7 @@ fn the_poi_pool_grows_and_parks_its_tail() {
 fn hovering_a_poi_names_it_and_adds_a_status_line_only_when_there_is_one() {
     let _data = benilla_formats::wow_data_or_skip!();
     let mut s = harness();
-    s.set_world_map_landmark_sources(vec![landmark("Lion's Pride Inn", 6, (0.5, 0.5))]);
+    s.set_world_map_landmarks(vec![landmark("Lion's Pride Inn", 6, (0.5, 0.5))]);
     s.run("WorldMapFrame_Update()").unwrap();
     s.run("this = WorldMapFramePOI1 this:GetScript(\"OnEnter\")() this = nil")
         .unwrap();
@@ -182,7 +178,7 @@ fn hovering_a_poi_names_it_and_adds_a_status_line_only_when_there_is_one() {
 
     let mut with_status = landmark("Stables", 6, (0.5, 0.5));
     with_status.description = "In Conflict".into();
-    s.set_world_map_landmark_sources(vec![with_status]);
+    s.set_world_map_landmarks(vec![with_status]);
     s.run("WorldMapFrame_Update()").unwrap();
     s.run("this = WorldMapFramePOI1 this:GetScript(\"OnEnter\")() this = nil")
         .unwrap();
@@ -201,7 +197,7 @@ fn the_landmark_getter_returns_the_references_five_values() {
     let mut s = harness();
     let mut with_status = landmark("Stables", 9, (0.25, 0.75));
     with_status.description = "In Conflict".into();
-    s.set_world_map_landmark_sources(vec![landmark("Woo Ping", 6, (0.5, 0.5)), with_status]);
+    s.set_world_map_landmarks(vec![landmark("Woo Ping", 6, (0.5, 0.5)), with_status]);
 
     let (name, desc_is_nil, icon, x, y): (String, bool, i64, f32, f32) = s
         .eval("local n, d, t, x, y = GetMapLandmarkInfo(1) return n, d == nil, t, x, y")
@@ -730,6 +726,119 @@ fn the_real_feralas_catalog_names_dire_maul_under_the_cursor() {
     );
 }
 
+/// **pfUI's map-reveal body over the real shipped art** (`modules/mapreveal.lua:119-166`), the one
+/// consumer of `C_Map.GetMapOverlays().tiles`. The harness is the live one: the real catalog off
+/// `WorldMapOverlay.dbc` and the real texel probe `ui_script::lifecycle` installs, so every number
+/// the loop reads is measured from the BLPs this install actually ships.
+///
+/// The property is that the cells **tile the DBC rect exactly**: every `offsetX`/`offsetY` lands on
+/// a 256 stride from the row's own offset, every drawn span is the rect's own cell span, and every
+/// tex-coord is a proper fraction. That last one is what fails on art the stock loop's
+/// power-of-two assumption gets wrong — OctoWoW ships these overlays re-exported at 2x, so the
+/// shipped pad is twice what `WorldMapFrame.lua:131-135` predicts, and a cell taking its fraction
+/// against the prediction instead of the measurement draws the wrong crop at the wrong scale.
+///
+/// Alterac (`WorldMapArea` 17) rather than the whole table: 16 rows, ~40 tile files, which is one
+/// zone's worth of decoding rather than the install's 707 rows.
+#[test]
+fn pfuis_reveal_body_tiles_the_real_alterac_overlays_rects_exactly() {
+    let data = benilla_formats::wow_data_or_skip!();
+    let mut s = harness();
+
+    let mut chain = benilla_formats::open_chain(&data).expect("chain");
+    let areas = benilla_formats::load_area_table_catalog(&mut chain).expect("AreaTable");
+    let maps =
+        benilla_assets::MapCatalogRes(benilla_formats::load_map_catalog(&mut chain).expect("Map"));
+    let (views, _) =
+        crate::ui_world_map::build_catalog(&mut chain, &areas, &maps).expect("the real catalog");
+    // The texel probe exactly as `ui_script::lifecycle::install_addon_asset_resolvers` wires it.
+    let probe_chain = std::sync::Mutex::new(benilla_formats::open_chain(&data).expect("chain"));
+    s.set_texture_size_probe(Box::new(move |path| {
+        benilla_assets::sprite_dimensions(&probe_chain, None, path)
+    }));
+    let (ci, zi) = views
+        .iter()
+        .enumerate()
+        .find_map(|(ci, c)| {
+            c.zones
+                .iter()
+                .position(|z| z.map_file == "Alterac")
+                .map(|zi| (ci + 1, zi + 1))
+        })
+        .expect("Alterac is in the catalog");
+    s.set_world_map_catalog(views);
+    s.run(&format!("SetMapZoom({ci}, {zi})")).unwrap();
+
+    // The reveal body, reduced to the numbers it hands the widget verbs, with the rect it is
+    // drawing into asserted cell by cell.
+    s.run(
+        r#"
+        rows, cells = 0, 0
+        for _, overlay in ipairs(C_Map.GetMapOverlays() or {}) do
+          rows = rows + 1
+          local wide = ceil(overlay.textureWidth / 256)
+          for _, tile in ipairs(overlay.tiles) do
+            cells = cells + 1
+            local dx = tile.offsetX - overlay.offsetX
+            local dy = tile.offsetY - overlay.offsetY
+            assert(mod(dx, 256) == 0 and mod(dy, 256) == 0,
+                   overlay.textureName .. ": cell off the 256 stride")
+            local k, j = dx / 256, dy / 256
+            assert(k < wide, overlay.textureName .. ": cell past the last column")
+            -- The rect's own cell span: a full stride everywhere but the last row or column.
+            local want_w = (k < wide - 1) and 256 or (mod(overlay.textureWidth, 256) == 0 and 256
+                                                      or mod(overlay.textureWidth, 256))
+            assert(tile.width <= want_w and tile.width > 0,
+                   overlay.textureName .. ": cell " .. k .. " is " .. tile.width
+                     .. " wide, want at most " .. want_w)
+            assert(tile.texCoordX > 0 and tile.texCoordX <= 1, overlay.textureName .. ": texCoordX")
+            assert(tile.texCoordY > 0 and tile.texCoordY <= 1, overlay.textureName .. ": texCoordY")
+            assert(string.find(tile.file, overlay.texturePath, 1, true) == 1,
+                   overlay.textureName .. ": cell file is not the row's own art")
+          end
+        end
+    "#,
+    )
+    .unwrap_or_else(|e| panic!("pfUI's reveal body over real art: {e}"));
+
+    assert_eq!(
+        s.eval::<i64>("return rows").unwrap(),
+        16,
+        "Alterac's shipped WorldMapOverlay rows"
+    );
+    // Every one of the 16 rows resolves at least its first cell off the real art; the cells that
+    // ship no file at all are the handful this install is short, and they are omitted, not faked.
+    let cells = s.eval::<i64>("return cells").unwrap();
+    assert!(
+        cells >= 16,
+        "every row resolved at least one real tile, got {cells}"
+    );
+    // The doubled art is the point: a 2x re-export of a sub-256 row pads to 512, and the drawn
+    // span must still be the rect's, not the file's. GALLOWSCORNER is 183x185 in the DBC and ships
+    // one 512x512 file, so its single cell is 183 wide with a 366/512 crop.
+    let (w, h, tcx) = s
+        .eval::<(i64, i64, f64)>(
+            r#"
+            for _, o in ipairs(C_Map.GetMapOverlays()) do
+              if o.textureName == "GALLOWSCORNER" then
+                local t = o.tiles[1]
+                return t.width, t.height, t.texCoordX
+              end
+            end
+        "#,
+        )
+        .expect("GALLOWSCORNER is an Alterac row");
+    assert_eq!(
+        (w, h),
+        (183, 185),
+        "the rect's own size, never the 512-texel file's"
+    );
+    assert!(
+        (tcx - 366.0 / 512.0).abs() < 1e-9,
+        "the crop is measured against the shipped 512 pad, not the predicted 256: got {tcx}"
+    );
+}
+
 /// An addon that windows the map (Cartographer's `LookNFeel`) stamps userPlaced through a drag
 /// (`0x7652b0`, at `0x7652e5`). The layout cache gates both ends on `movable|resizable` too, as the
 /// reference does (writer `0x490e97`; apply `0x490600`, `0x490689`), and stock `WorldMapFrame` has
@@ -752,15 +861,19 @@ fn a_stale_layout_row_cannot_seat_a_stock_frame() {
     assert!(failures.is_empty(), "manifest load errors: {failures:#?}");
     s.resolve();
 
-    // The row as the reference's `layout-cache.txt` carries it after Cartographer's `LookNFeel`:
-    // the size it forces, centred by its drag.
+    // The row as `benilla-config/layout/<realm>-<character>.txt` carries it: Cartographer's saved
+    // `LookNFeel` offsets and the size it forces.
     let row = || benilla_ui::script::FrameLayout {
         name: "WorldMapFrame".into(),
-        level: None,
-        x: Some(307),
-        y: Some(-128),
-        width: Some(1024),
-        height: Some(768),
+        width: 1024.0,
+        height: 768.0,
+        points: vec![benilla_ui::script::LayoutPoint {
+            point: "CENTER".into(),
+            relative_to: Some("UIParent".into()),
+            relative_point: "CENTER".into(),
+            x: -0.6369222,
+            y: 53.861614,
+        }],
     };
 
     s.restore_user_placed_layouts([row()]);
@@ -809,14 +922,7 @@ fn a_stale_layout_row_cannot_seat_a_stock_frame() {
     );
     let saved = s.user_placed_layouts();
     assert_eq!(saved.len(), 1, "which is what puts the row back: {saved:?}");
-    assert_eq!(
-        benilla_ui::script::FrameLayout {
-            level: None,
-            ..saved[0].clone()
-        },
-        row(),
-        "unchanged through the round trip"
-    );
+    assert_eq!(saved[0], row(), "unchanged through the round trip");
     assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
 }
 
@@ -863,69 +969,6 @@ fn the_fullscreen_quads_follow_a_resize() {
         s.eval::<f64>("return BlackoutWorld:GetHeight()").unwrap(),
         1080.0,
         "…and the blackout is the new height too"
-    );
-    assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
-}
-
-/// Reopening the map after zooming out shows the player's zone from its first paint. The OnShow
-/// calls `SetMapToCurrentZone()` (WorldMapFrame.xml:600), whose setter `0x4a67a0` fires
-/// `WORLD_MAP_UPDATE` before it returns (`0x4a6ce4`, `SignalEvent` dispatching in place), so the
-/// stock `WorldMapFrame_Update` sets the zone's tiles inside the show, before any tick or paint.
-#[test]
-fn a_reopened_map_shows_the_players_zone_before_its_first_paint() {
-    use benilla_ui::script::{WorldMapContinentView, WorldMapZoneView};
-    let _data = benilla_formats::wow_data_or_skip!();
-    // The whole stock UI: the OnShow's `UpdateMicroButtons` and the full-screen panel slot.
-    let mut s = UiScript::new().unwrap();
-    s.set_screen_size(1600.0, 900.0);
-    s.set_unit(
-        "player",
-        Some(benilla_ui::script::UnitState {
-            exists: true,
-            name: Some("Probefour".into()),
-            level: 60,
-            ..Default::default()
-        }),
-    );
-    let failures = super::load_default_ui(&s);
-    assert!(failures.is_empty(), "manifest load errors: {failures:#?}");
-    s.set_world_map_catalog(vec![WorldMapContinentView {
-        name: "Eastern Kingdoms".into(),
-        map_file: "Azeroth".into(),
-        zones: vec![WorldMapZoneView {
-            name: "Elwynn Forest".into(),
-            area_id: 12,
-            map_file: "Elwynn".into(),
-            ..Default::default()
-        }],
-        ..Default::default()
-    }]);
-    // The player stands in Elwynn Forest.
-    s.set_world_map_feed(Some((1, 1)), None, 0.0, None, Vec::new(), Vec::new());
-    s.tick(0.01);
-    let tile = |s: &UiScript| {
-        s.eval::<String>("return WorldMapDetailTile1:GetTexture()")
-            .unwrap()
-    };
-
-    s.run("ToggleWorldMap()").unwrap();
-    s.tick(0.01);
-    assert!(s.eval::<bool>("return WorldMapFrame:IsVisible()").unwrap());
-    assert_eq!(tile(&s), "Interface\\WorldMap\\Elwynn\\Elwynn1");
-    // A right-click on the map zooms out to the continent (WorldMapFrame.lua:294).
-    s.run("WorldMapZoomOutButton_OnClick()").unwrap();
-    s.tick(0.01);
-    assert_eq!(tile(&s), "Interface\\WorldMap\\Azeroth\\Azeroth1");
-
-    s.run("ToggleWorldMap()").unwrap();
-    s.tick(0.01);
-    assert!(!s.eval::<bool>("return WorldMapFrame:IsVisible()").unwrap());
-    s.run("ToggleWorldMap()").unwrap();
-    assert!(s.eval::<bool>("return WorldMapFrame:IsVisible()").unwrap());
-    assert_eq!(
-        tile(&s),
-        "Interface\\WorldMap\\Elwynn\\Elwynn1",
-        "the reopened map paints its first frame with the continent it was closed on"
     );
     assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
 }

@@ -73,6 +73,10 @@ pub(crate) struct ScrollArt {
     /// The decorative track behind the slider, shown only when the panel scrolls.
     pub(crate) track_top: Option<(Handle<Image>, Vec2)>,
     pub(crate) track_bottom: Option<(Handle<Image>, Vec2)>,
+    /// `ChallengeList.xml`'s own track, a 64x256 sheet it cuts three ways: the realm's challenge
+    /// modal does not reuse the CharacterCreate pieces above, and unlike them it carries a
+    /// `$parentMiddle` stretched between the other two, so a tall bar has no bare stretch.
+    pub(crate) challenge_track: Option<(Handle<Image>, Vec2)>,
 }
 
 /// The create screen's reference art, loaded from the player's client data on first entry.
@@ -111,6 +115,11 @@ pub(crate) struct GlueArt {
     pub(crate) tooltip_bg: Option<Handle<Image>>,
     /// All or nothing: without the full set the info panels scroll by wheel only.
     pub(crate) scroll: Option<ScrollArt>,
+    /// The character rows' reorder arrows, shown only while the rows are unlocked.
+    pub(crate) row_arrow_up: Option<(Handle<Image>, Vec2)>,
+    pub(crate) row_arrow_up_pushed: Option<(Handle<Image>, Vec2)>,
+    pub(crate) row_arrow_down: Option<(Handle<Image>, Vec2)>,
+    pub(crate) row_arrow_down_pushed: Option<(Handle<Image>, Vec2)>,
     /// `Glue-CharacterSelect-Highlight` (ADD), on hover and on the locked selected row.
     pub(crate) select_highlight: Option<Handle<AddUiMaterial>>,
     /// The delete/rename dialog: `UI-DialogBox-Border` (edge 32) over `-Background`.
@@ -148,6 +157,16 @@ pub(crate) struct GlueArt {
     /// `UI-Character-ActiveTab` and the others' `UI-Character-InActiveTab`.
     pub(crate) tab_active: Option<(Handle<Image>, Vec2)>,
     pub(crate) tab_inactive: Option<(Handle<Image>, Vec2)>,
+
+    /// The challenge picker (`ChallengeList.xml`, on a realm whose glue carries one): the
+    /// `ChallengeIconTemplate`'s plus face and the entry rows' hover sheen. The entry icons
+    /// themselves are [`Self::challenge_icons`], loaded from the realm's own list.
+    pub(crate) challenge_plus: Option<Handle<Image>>,
+    pub(crate) challenge_hilight: Option<Handle<AddUiMaterial>>,
+    /// One `Interface\Icons` handle per [`crate::challenges::Challenges`] entry, in its order;
+    /// `None` for a name the chain has no file for. Loaded by [`GlueArt::ensure_challenge_icons`]
+    /// rather than [`GlueArt::ensure_loaded`], because the list is the realm's, not ours.
+    pub(crate) challenge_icons: Vec<Option<Handle<Image>>>,
 }
 
 /// `RealmSortButtonTemplate`'s `WhoFrame-ColumnTabs` slices, `[left, right, top, bottom]` each:
@@ -314,6 +333,29 @@ impl GlueArt {
                 size,
             })
         }
+        // The character rows' reorder arrows (the AutoLogin mod's own choice of art: the chat
+        // frame's scroll icons, which are 32² and read as arrows at that size where the 16²
+        // scrollbar buttons would not).
+        self.row_arrow_up = sized(
+            assets,
+            "Interface\\ChatFrame\\UI-ChatIcon-ScrollUp-Up",
+            images,
+        );
+        self.row_arrow_up_pushed = sized(
+            assets,
+            "Interface\\ChatFrame\\UI-ChatIcon-ScrollUp-Down",
+            images,
+        );
+        self.row_arrow_down = sized(
+            assets,
+            "Interface\\ChatFrame\\UI-ChatIcon-ScrollDown-Up",
+            images,
+        );
+        self.row_arrow_down_pushed = sized(
+            assets,
+            "Interface\\ChatFrame\\UI-ChatIcon-ScrollDown-Down",
+            images,
+        );
         self.scroll = (|| {
             Some(ScrollArt {
                 up_btn: scroll_btn(assets, "Up", images, add_mats)?,
@@ -323,6 +365,11 @@ impl GlueArt {
                 track_bottom: sized(
                     assets,
                     "Interface\\ClassTrainerFrame\\UI-ClassTrainer-ScrollBar",
+                    images,
+                ),
+                challenge_track: sized(
+                    assets,
+                    "Interface\\PaperDollInfoFrame\\UI-Character-ScrollBar",
                     images,
                 ),
             })
@@ -448,6 +495,17 @@ impl GlueArt {
             "Interface\\PaperDollInfoFrame\\UI-Character-InActiveTab",
             images,
         );
+        // `ChallengeIconTemplate`'s `<NormalTexture file="Interface\Icons\attribute_up"/>`, the
+        // gold plus the Challenges header shows; the entries' sheen is `Glue-CharacterSelect-
+        // Highlight2`, a second ADD overlay next to the select screen's row band.
+        self.challenge_plus = assets.sprite_texture("Interface\\Icons\\attribute_up", images);
+        self.challenge_hilight = add_overlay(
+            assets,
+            "Interface\\Glues\\CharacterSelect\\Glue-CharacterSelect-Highlight2",
+            FULL_TC,
+            images,
+            add_mats,
+        );
         debug!(
             "glue art: addonlist set — helpframe {} header {} close {} droparrow {}/{} \
              questhl {} titlehl {} greycheck {} tipborder {} scrolltrack {} \
@@ -506,6 +564,25 @@ impl GlueArt {
             self.blizzard_logo.is_some(),
             self.checkbox.is_some(),
         );
+    }
+
+    /// The realm's challenge icons, one `Interface\Icons` file per entry. Separate from
+    /// [`Self::ensure_loaded`] because the set is data: it comes from the chain's own
+    /// `ChallengeList.lua`, which that method has no business knowing about. Idempotent, and a
+    /// miss stays `None` so the row still shows its name.
+    pub(crate) fn ensure_challenge_icons(
+        &mut self,
+        list: &[crate::challenges::Challenge],
+        assets: &mut WorldAssets,
+        images: &mut Assets<Image>,
+    ) {
+        if self.challenge_icons.len() == list.len() {
+            return;
+        }
+        self.challenge_icons = list
+            .iter()
+            .map(|c| assets.sprite_texture(&format!("Interface\\Icons\\{}", c.icon), images))
+            .collect();
     }
 }
 

@@ -64,7 +64,7 @@ use benilla_world::lighting::{
     LightLitRooms, LightReach, LightRooms, ShadowDistance, ShadowProxyLight, SyntheticFireLight,
     WorldPointLight, WowLighting,
 };
-use bevy::camera::primitives::{Aabb, Frustum, Sphere as CullSphere};
+use bevy::camera::primitives::Aabb;
 // MONKEY (carried light stability): the settle verdict a carried light earns by standing still.
 // MONKEY (outdoor torch shadows): …and the marker that says a light is CARRIED BY A BODY.
 use crate::entities::{CarriedLightMotion, HeldLight};
@@ -170,6 +170,13 @@ const TORCH_MOVING_MAX: usize = TorchShadowViews::MAX_TORCH_MOVING;
 /// handed back to the cached path. Long enough to cover a walk cycle's pauses and a pet's
 /// stop-turn-start, short enough that a brazier dropped on the ground is cached within a second.
 const TORCH_MOVING_SETTLE: f64 = 0.75;
+/// MONKEY (moving fixture): how far (yd²) a fixture must shift between two frames to count as
+/// having MOVED at all. A hand-held flame on an idling NPC jitters by millimetres with the breathe
+/// animation; at 60 fps this threshold is ~1.2 yd/s, so an idle never registers and a walk always
+/// does. It is deliberately NOT [`TORCH_STALE_DRIFT_SQ`]: that one asks "is the cached map still
+/// valid" (a question about the map), this one asks "is the fixture in motion" (a question about
+/// the fixture), and a fixture creeping 0.09 yd a frame would answer the first "yes, forever".
+const TORCH_MOVING_EPS_SQ: f32 = 0.0004;
 /// MONKEY (moving fixture): the fade rate (weight per second) for a moving slot that could NOT get
 /// the moving budget — 0.15 s to nothing, five times the normal [`TORCH_FADE_RATE`]. The normal
 /// rate exists to keep a *correct* shadow on screen while it dissolves; this one is for a shadow
@@ -272,15 +279,6 @@ struct TorchSlot {
 }
 
 impl TorchSlot {
-    // MONKEY (gfx): the geometry key hashes the exact position. Even sub-centimetre hand sway
-    // therefore needs the live path's stable mesh handle, or each upload drops the ready bit.
-    fn monkey_track_motion(&mut self, now: f64) {
-        if self.pos != self.last_pos {
-            self.still_since = now;
-        }
-        self.last_pos = self.pos;
-    }
-
     /// MONKEY (moving fixture): has the fixture left the position its cached map was baked from?
     /// This is [`map_publishable`]'s complement with one extra condition — a slot that has NEVER
     /// built is not "drifted", it is simply new, and belongs to the promotion path rather than to
@@ -495,25 +493,6 @@ fn fixture_eligible(player_d: f32, camera_d: f32, r: f32, distance: f32) -> bool
     camera_d <= TORCH_SEARCH_RADIUS.max(distance)
         && camera_d <= distance
         && player_d <= TORCH_ELIGIBLE_REACH_MULT * r + TORCH_ELIGIBLE_SLACK
-}
-
-/// MONKEY (torch cull): can this fixture's cube land a shadow on anything the camera can see? The
-/// cube spans the fixture's own reach, so a sphere test against the camera frustum — sized by that
-/// reach — keeps every fixture whose shadows reach the view and drops only one tucked entirely
-/// behind or beside it. That frees the scarce cube slots for the fires ahead instead of a bright
-/// forge behind the player, and the lane's existing fade means turning back re-promotes it smoothly
-/// rather than switching a shadow on. A missing frustum keeps every fixture, exactly as the
-/// distance tests alone did.
-fn shadow_reaches_view(frustum: Option<&Frustum>, pos: Vec3, reach: f32) -> bool {
-    frustum.is_none_or(|f| {
-        f.intersects_sphere(
-            &CullSphere {
-                center: pos.into(),
-                radius: reach.max(1e-3),
-            },
-            false,
-        )
-    })
 }
 
 /// MONKEY (static torch cache): may a slot publish its cached map this frame? Yes while the
@@ -789,9 +768,7 @@ fn update_torch_shadows(
     mut lane: ResMut<TorchLane>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut views: ResMut<TorchShadowViews>,
-    // MONKEY (torch cull): the camera frustum rides this same query, so a fixture whose pool cannot
-    // reach the view is not promoted to a cube slot (the parameter list is already at the limit).
-    cameras: Query<(&GlobalTransform, Option<&Frustum>), With<WorldCamera>>,
+    cameras: Query<&GlobalTransform, With<WorldCamera>>,
     // MONKEY (torch caster selection): the RANKING ANCHOR. Shadows are for the player's own
     // surroundings — a free-look camera swung across the room must not re-pick the casters — so
     // scoring is done at the body, and only falls back to the camera when there is none (the glue
@@ -863,10 +840,9 @@ fn update_torch_shadows(
         teardown(&mut lane, &mut meshes, &mut views);
         return;
     }
-    let Some((cam_gt, frustum)) = cameras.iter().next() else {
+    let Some(cam) = cameras.iter().next().map(GlobalTransform::translation) else {
         return;
     };
-    let cam = cam_gt.translation();
 
     // (1) MONKEY (torch caster selection): who casts. Three rules, in this order.
     //
@@ -987,11 +963,6 @@ fn update_torch_shadows(
                     if !fixture_eligible(d, p.distance(cam), r, ents.distance.0) {
                         return None;
                     }
-                    // MONKEY (torch cull): the interior pool spans `r`, so that is the sphere the
-                    // view test sizes against.
-                    if !shadow_reaches_view(frustum, p, r) {
-                        return None;
-                    }
                     let score =
                         candidate_score(lum, d, r, light_lane, has_rooms, synthetic, fire_gain.0);
                     // MONKEY (torch lane perf): `r` rides along — the moving-caster gather sizes its
@@ -1003,11 +974,6 @@ fn update_torch_shadows(
                     return None;
                 }
                 if !exterior_eligible(d, p.distance(cam), ents.distance.0) {
-                    return None;
-                }
-                // MONKEY (torch cull): an exterior cube packs no authored reach, so the view test
-                // sizes its sphere by the cube's own [`TORCH_RANGE`].
-                if !shadow_reaches_view(frustum, p, TORCH_RANGE) {
                     return None;
                 }
                 // Same synthetic-gain fold as the interior arm (and as the packer): dimming the
@@ -1063,7 +1029,10 @@ fn update_torch_shadows(
     // `score`) and the weight ramp below (which needs to know who fades fast), so every slot's
     // verdict is made from fresh positions and acted on in the same frame it is made.
     for slot in lane.slots.iter_mut() {
-        slot.monkey_track_motion(now);
+        if slot.pos.distance_squared(slot.last_pos) > TORCH_MOVING_EPS_SQ {
+            slot.still_since = now;
+        }
+        slot.last_pos = slot.pos;
     }
     let (live, dropped) = moving_budget(
         lane.slots
@@ -2099,25 +2068,6 @@ mod tests {
     }
 
     // MONKEY (moving fixture): WHO may be re-rendered every frame, and for HOW LONG after it stops.
-    #[test]
-    fn monkey_slow_hand_sway_keeps_the_live_shadow_path_at_every_frame_rate() {
-        for fps in [30, 60, 144, 240] {
-            let owner = Some(LightOwner::Instance(Entity::PLACEHOLDER));
-            let mut slot = moving_slot(owner, Vec3::ZERO, Vec3::ZERO, 0.0);
-            for frame in 1..=fps * 2 {
-                let now = 10.0 + f64::from(frame) / f64::from(fps);
-                slot.pos.x = (frame as f32 / fps as f32 * 3.0).sin() * 0.04;
-                slot.monkey_track_motion(now);
-                assert!(slot.moving(now), "{fps} fps, frame {frame}");
-                slot.built_at = Some(slot.pos);
-            }
-            slot.monkey_track_motion(12.5);
-            assert!(slot.moving(12.5));
-            slot.monkey_track_motion(13.0);
-            assert!(!slot.moving(13.0), "a stationary fixture returns to the cache");
-        }
-    }
-
     #[test]
     fn a_fixture_is_moving_only_while_it_is_actually_moving() {
         let pet = Some(LightOwner::Instance(Entity::PLACEHOLDER));

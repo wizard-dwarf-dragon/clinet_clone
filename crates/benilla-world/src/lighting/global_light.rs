@@ -5,8 +5,6 @@
 //! are never mutated after creation, since Bevy rebuilds the bind group of a mutated material.
 
 use benilla_formats::LiquidKind;
-// MONKEY (light cull): the camera frustum test that keeps the packed point table view-bounded.
-use bevy::camera::primitives::{Frustum, Sphere as CullSphere};
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
@@ -21,10 +19,6 @@ use super::{sh, WowLighting};
 use crate::dev_state::DebugState;
 use crate::view::ViewDistance;
 use crate::view::WorldCamera;
-
-#[path = "monkey_room_index.rs"]
-mod monkey_room_index;
-use monkey_room_index::{monkey_build_index, MONKEY_CLAIM_WORDS, MONKEY_TABLE_WORDS};
 
 /// The shared light, std430-packed as `vec4<f32>` rows (all `vec4`, so std430 equals std140). Every
 /// shader that binds the buffer (`wow_model`, `terrain`, `liquid`, `wdl`, `wow_effect`,
@@ -328,19 +322,19 @@ pub const CLAIM_ENTRY_SHIFT: u32 = 17;
 /// three shaders plus the portrait booth and must never be resized, and only `static_gx` reads
 /// this. `static_gx::render` owns the buffer and the binding.
 #[derive(Resource, Clone, ExtractResource)]
-pub struct RoomClaimTable(pub Box<[u32; MONKEY_TABLE_WORDS]>);
+pub struct RoomClaimTable(pub Box<[u32; ROOM_CLAIM_STRIDE * MAX_POINT_LIGHTS]>);
 
 /// MONKEY (room gate): the claim table's byte size — the one place `static_gx::render` sizes its
 /// GPU buffer from, so the table cannot grow here and leave the binding short (a bound storage
 /// buffer smaller than the shader's runtime-sized array fails validation at draw time, which
 /// vanishes every building).
 pub fn room_claim_bytes() -> u64 {
-    (MONKEY_TABLE_WORDS * std::mem::size_of::<u32>()) as u64
+    (ROOM_CLAIM_STRIDE * MAX_POINT_LIGHTS * std::mem::size_of::<u32>()) as u64
 }
 
 impl Default for RoomClaimTable {
     fn default() -> Self {
-        Self(Box::new([0; MONKEY_TABLE_WORDS]))
+        Self(Box::new([0; ROOM_CLAIM_STRIDE * MAX_POINT_LIGHTS]))
     }
 }
 
@@ -459,13 +453,6 @@ pub fn interior_reach(reach: f32, scale: f32) -> f32 {
 /// than the lane's working range, and also the cap on a widened one (past it the packed table's own
 /// membership rules, not the window, decide what a fragment sees).
 const INTERIOR_LEGACY_REACH: f32 = 48.0;
-
-/// Mirror of `wow_model.wgsl`'s `INTERIOR_FILL_SPAN`: an interior fixture's outermost candidacy
-/// radius is this times its packed lane reach — the fill dome, which reaches `1.5 R` where the
-/// direct pool windows to zero at `R`. Read only to size the frustum cull's bounding sphere, so a
-/// fixture whose fill still reaches into view is never dropped with the fixture behind the camera.
-/// Keep in sync with the shader constant.
-const INTERIOR_FILL_SPAN: f32 = 1.5;
 
 /// MONKEY (fire GO lights): marks a `PointLight` whose colour/intensity were SYNTHESISED from a
 /// model's flame particle emitter rather than authored ([`benilla_assets::ModelLight::synthetic`]).
@@ -770,18 +757,10 @@ fn pack_monkey_frame(
     frame: Res<super::MonkeyFrame>,
     clock: Res<super::GameClock>,
     light: Res<WowLighting>,
-    fire_gain: Res<FireLightGain>,
-    spell_gain: Res<SpellLightGain>,
-    lava_gain: Option<Res<super::LavaLightGain>>,
     mut data: ResMut<WowLightData>,
 ) {
     let night = 1.0 - sun_shadow_strength(light.celestial_dir.y);
-    let mut packed = frame.pack(clock.minute as f32 / 1440.0, night);
-    // MONKEY (wmo surface lights): wind truncates misc.x to u32, leaving its fraction free.
-    // All enhanced point gains zero (Classic) preserves the old pick and frame bits.
-    if fire_gain.0 > 0.0 || spell_gain.0 > 0.0 || lava_gain.is_some_and(|gain| gain.0 > 0.0) {
-        packed[7][0] += 0.5;
-    }
+    let packed = frame.pack(clock.minute as f32 / 1440.0, night);
     if data.0.monkey != packed {
         data.0.monkey = packed;
     }
@@ -1340,20 +1319,12 @@ impl std::fmt::Display for RoomClaim {
     }
 }
 
-/// One packed point-table candidate, before the sort: `(camera distance², world position, shader
-/// candidacy range, committed rgb, synthetic, interior lane reach, room claim, raw claim count)`.
-/// Named so the packer reuses one scratch buffer across frames (`Local<Vec<..>>`) instead of
-/// allocating and dropping the whole in-range set every frame.
-type PointCandidate = (f32, Vec3, f32, [f32; 3], bool, f32, RoomClaim, usize);
-
 #[allow(clippy::type_complexity)]
 fn build_light_data(
     light: Res<WowLighting>,
     debug: Res<DebugState>,
     view: Res<ViewDistance>,
-    // MONKEY (light cull): the camera frustum rides the same query, so the point table is bounded
-    // by the view as well as by distance (the parameter ceiling leaves no room for a second query).
-    cam: Query<(&GlobalTransform, Option<&Frustum>), With<WorldCamera>>,
+    cam: Query<&GlobalTransform, With<WorldCamera>>,
     // `Without<ShadowProxyLight>`: the torch-shadow proxies are `WorldPointLight`s too, but they
     // exist only to cast a cube map — never to light benilla's receivers (see [`ShadowProxyLight`]).
     // MONKEY (fire GO lights): `Has<SyntheticFireLight>` rides along so the live `fireLightGain`
@@ -1407,9 +1378,6 @@ fn build_light_data(
     (emissive, fire_gain, spell_gain): (Res<EmissiveTier>, Res<FireLightGain>, Res<SpellLightGain>),
     mut last_dump: Local<f64>,
     mut last_rows_dump: Local<f64>,
-    // MONKEY (light cull): the reused candidate buffer — the in-range light set is rebuilt every
-    // frame, and collecting it into a fresh `Vec` reallocated the whole resident set each time.
-    mut scratch: Local<Vec<PointCandidate>>,
 ) {
     let l = &*light;
     let fog_enable = if debug.lighting.disable_fog { 0.0 } else { 1.0 };
@@ -1523,11 +1491,7 @@ fn build_light_data(
     // packed RAW as the reference commits it ([`commit_raw`]: the encode→decode round trip is
     // identity, over-gamut preserved). Entries past `count` stay stale in the blob — the count row
     // guards every reader.
-    // MONKEY (light cull): the frustum is the camera's own, absent on a headless/first frame (then
-    // the cull is a no-op and the distance cap alone bounds the table, exactly as before).
-    let cam_view = cam.single().ok();
-    let cam_pos = cam_view.map_or(Vec3::ZERO, |(t, _)| t.translation());
-    let frustum = cam_view.and_then(|(_, f)| f);
+    let cam_pos = cam.single().map(|t| t.translation()).unwrap_or(Vec3::ZERO);
     // MONKEY (flame flicker): the one clock read for the whole table — every flame's phase is a
     // function of this absolute second and its own seed, so the frame is internally consistent and
     // the result does not depend on how long the frame took.
@@ -1543,21 +1507,9 @@ fn build_light_data(
     // filter below decides whether it is packed at all. Printed by `WOW_POINTS_DUMP` so an
     // EXTERIOR-lane entry that HAS claims is visible as such: the shader reads claims only on
     // the interior lane, so `claims 4` beside `EXT` is the readout of exactly that trade.
-    // MONKEY (light cull): fill one reused buffer in place — the in-range set is rebuilt every
-    // frame, and collecting it into a fresh `Vec` reallocated the whole resident set each time.
-    let scratch = &mut *scratch;
-    scratch.clear();
-    let candidates = lights_q
+    let mut pts: Vec<(f32, Vec3, f32, [f32; 3], bool, f32, RoomClaim, usize)> = lights_q
         .iter()
         .filter(|(_, gt, rooms, _, _, _, _, _, _, _)| {
-            // MONKEY (light cull): the cheap camera-distance bound FIRST. A light past
-            // [`POINT_PACK_RADIUS`] never enters the table, so it must not pay for the portal/PVS
-            // term below — that walk used to run on every light in the world before the distance
-            // test dropped it.
-            let d2 = gt.translation().distance_squared(cam_pos);
-            if d2 >= POINT_PACK_RADIUS * POINT_PACK_RADIUS {
-                return false;
-            }
             // The ROOM term (decision 0689's law, fourth lane — see [`LightRooms`]). Not a
             // visibility test bolted onto a faithful gather: the reference's register walk has no
             // such term either, it simply never has a culled room's torch to register. Ungated for
@@ -1571,7 +1523,9 @@ fn build_light_data(
             crate::wmo_portal::room_admits(
                 rooms.map(|r| &r.0),
                 rooms.and_then(|r| portals.get(r.0.instance).ok()),
-            ) || (dynamic_interiors.enabled && d2 < INTERIOR_NEAR_ADMIT * INTERIOR_NEAR_ADMIT)
+            ) || (dynamic_interiors.enabled
+                && gt.translation().distance_squared(cam_pos)
+                    < INTERIOR_NEAR_ADMIT * INTERIOR_NEAR_ADMIT)
         })
         .filter_map(
             |(pl, gt, rooms, synthetic, reach, lane_of, lit_rooms, flicker, daylight, spell)| {
@@ -1671,35 +1625,13 @@ fn build_light_data(
                     (d2, p, pl.range, rgb, synthetic, lane, claim, lit_n)
                 })
             },
-        );
-    scratch.extend(candidates);
-    // MONKEY (light cull): drop a light whose whole candidacy sphere is off-screen, so a city's
-    // torches behind the camera stop padding the packed table's per-vertex walk. The radius is the
-    // shader's own candidacy bound — `range` on the exterior lane, `1.5 * lane` (the fill dome) on
-    // the interior — so a light whose pool still reaches into view is never dropped. A missing
-    // frustum (headless, the first frame) keeps every light, exactly as the distance cap did.
-    scratch.retain(|(_, p, range, _, _, lane, _, _)| {
-        let reach = if *lane > 0.5 {
-            INTERIOR_FILL_SPAN * *lane
-        } else {
-            *range
-        };
-        frustum.is_none_or(|f| {
-            f.intersects_sphere(
-                &CullSphere {
-                    center: (*p).into(),
-                    radius: reach.max(1e-3),
-                },
-                false,
-            )
-        })
-    });
-    scratch.sort_by(|a, b| a.0.total_cmp(&b.0));
+        )
+        .collect();
+    pts.sort_by(|a, b| a.0.total_cmp(&b.0));
     // MONKEY (ext light k8): 255, not 256 — index 255 is the shaders' `EXT_SEL_EMPTY` sentinel now
     // that a draw unit's selection packs eight 8-bit ranks. See [`MAX_LIVE_POINT_LIGHTS`]. The sort
     // above is nearest-camera-first, so the entry this drops is the farthest of the set.
-    scratch.truncate(MAX_LIVE_POINT_LIGHTS);
-    let pts: &[PointCandidate] = scratch.as_slice();
+    pts.truncate(MAX_LIVE_POINT_LIGHTS);
     // `.x` = the live entry count; MONKEY (dynamic interiors): `.yzw` = the interior lane's live
     // knobs (base ambient, per-fixture fill gain, exposure) — free lanes until now.
     // MONKEY (darkness gains): `interiorGain` scales two of the room lane's three inputs here (the
@@ -1736,23 +1668,11 @@ fn build_light_data(
     // Entries past the count are stale in the point table by design (the count row guards every
     // reader) — but the claim table is read at the SAME index, so a stale head there would gate a
     // live light with a dead building's identity. Clear the tail instead of trusting the count.
-    for slot in claims.0[pts.len() * ROOM_CLAIM_STRIDE..MONKEY_CLAIM_WORDS].iter_mut() {
+    for slot in claims.0[pts.len() * ROOM_CLAIM_STRIDE..].iter_mut() {
         *slot = 0;
     }
-    // The appended room bitmap is a conservative shortlist; the shader still applies every
-    // selected light's exact claim/fade predicate, in the original ascending light order.
-    static MONKEY_ROOM_INDEX_ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if *MONKEY_ROOM_INDEX_ENABLED
-        .get_or_init(|| std::env::var("WOW_MONKEY_ROOM_INDEX").as_deref() != Ok("0"))
-    {
-        monkey_build_index(&mut claims.0[..], &fresh.points, pts.len());
-    } else {
-        // Zero header selects the unchanged full-scan shader path for same-build measurement.
-        claims.0[MONKEY_CLAIM_WORDS..].fill(0);
-    }
-    // `WOW_POINTS_DUMP=1` prints the nearest 8 packed lights once a second; `=frame` every frame.
-    // MONKEY (room diagnostics): `=all` prints every committed row once a second, including
-    // lane/claim/fade data. Eight nearest-to-camera rows can omit the hearth under investigation.
+    // `WOW_POINTS_DUMP=1` prints the nearest 8 packed lights once a second; `=frame` every frame,
+    // which a pool that changes frame to frame needs.
     static POINTS_DUMP: std::sync::OnceLock<Option<std::ffi::OsString>> =
         std::sync::OnceLock::new();
     if let Some(mode) = POINTS_DUMP.get_or_init(|| std::env::var_os("WOW_POINTS_DUMP")) {
@@ -1771,7 +1691,7 @@ fn build_light_data(
             let snap = |v: f32| (((half + v) / cell).floor() + 0.5) * cell - half;
             let anchor = Vec3::new(snap(cam_pos.x), cam_pos.y, snap(cam_pos.z));
             let (mut boxed, mut sphere) = (0usize, 0usize);
-            for (_, p, _, _, _, _, _, _) in pts {
+            for (_, p, _, _, _, _, _, _) in &pts {
                 let dv = *p - anchor;
                 boxed += usize::from(dv.x.abs().max(dv.z.abs()) <= 33.570_166);
                 sphere += usize::from(dv.length() <= 48.0);
@@ -1813,22 +1733,9 @@ fn build_light_data(
                 // one number away, and the two causes look identical on screen.
                 spell_gain.0,
             );
-            eprintln!(
-                "[MonkeyLightState] interior={} gate={} ambient={:.4} fill={:.4} exposure={:.3} bake={:.3} daylight={:.3}",
-                dynamic_interiors.enabled,
-                dynamic_interiors.room_gate,
-                fresh.rows[20][1],
-                fresh.rows[20][2],
-                fresh.rows[20][3],
-                dynamic_interiors.bake_floor,
-                dynamic_interiors.daylight,
-            );
-            let dump_count = if mode.as_os_str() == "all" { pts.len() } else { 8 };
-            for (row, (d2, p, _, rgb, synthetic, lane, claim, lit_n)) in
-                pts.iter().take(dump_count).enumerate()
-            {
+            for (d2, p, _, rgb, synthetic, lane, claim, lit_n) in pts.iter().take(8) {
                 eprintln!(
-                    "  row {row:3} d {:6.2}  at [{:8.2},{:7.2},{:8.2}]  rgb [{:.3},{:.3},{:.3}]  {}{}",
+                    "  d {:6.2}  at [{:8.2},{:7.2},{:8.2}]  rgb [{:.3},{:.3},{:.3}]  {}{}",
                     d2.sqrt(),
                     p.x,
                     p.y,
@@ -1855,21 +1762,6 @@ fn build_light_data(
                 // behind "why is this room dark" / "why does that wall still glow".
                 if *lane > 0.5 {
                     eprintln!("      rooms {claim}");
-                    if mode.as_os_str() == "all" {
-                        for (group, fade) in claim.groups[..usize::from(claim.n)]
-                            .iter().zip(&claim.fades[..usize::from(claim.n)])
-                        {
-                            eprintln!(
-                                "      group={} ext={} center={:.2?} radius={:.3} slack={:.3} entry={:.3}",
-                                group & !LIT_ROOM_EXT_DENY,
-                                group & LIT_ROOM_EXT_DENY == 0,
-                                fade.center,
-                                fade.radius,
-                                fade.slack,
-                                fade.entry,
-                            );
-                        }
-                    }
                 }
             }
         }
@@ -1992,24 +1884,6 @@ pub fn classify_light_lanes(
         // Always re-stamped when the generation moved, even if the verdict didn't — the stamp is
         // what stops the next frame re-raying the same light.
         if lane != Some(&want) {
-            // MONKEY (room diagnostics): expose the physical lane decision behind fireplace
-            // bleed. Runs only on classification changes, not another ray or an idle-frame log.
-            static MONKEY_LIGHT_TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-            if *MONKEY_LIGHT_TRACE.get_or_init(|| {
-                std::env::var("WOW_POINTS_DUMP").is_ok_and(|mode| mode == "all")
-            }) {
-                let verdict_name = match verdict {
-                    crate::wmo_portal::IndoorVerdict::Outdoors => "outdoors",
-                    crate::wmo_portal::IndoorVerdict::OutdoorsOnWmo => "outdoors-wmo",
-                    crate::wmo_portal::IndoorVerdict::DayNight => "interior-matte",
-                    crate::wmo_portal::IndoorVerdict::Baked { .. } => "interior-baked",
-                };
-                eprintln!(
-                    "[MonkeyLightLane] light={light:?} wow={:.3?} verdict={verdict_name} terrain={terrain_hit} room_refs={} interior={interior} generation={generation}",
-                    benilla_assets::coords::bevy_to_wow(gt.translation()),
-                    rooms.is_some(),
-                );
-            }
             commands.entity(light).insert(want);
         }
     }
@@ -2317,46 +2191,6 @@ mod tests {
         app
     }
 
-    /// MONKEY (light cull): a light whose whole candidacy sphere sits behind the camera leaves the
-    /// packed table, so a city's torches behind the player stop padding the shaders' per-vertex
-    /// walk. The sphere is the light's own `range` (48 yd on the exterior lane), so a light merely
-    /// near the view still packs — only one whose pool cannot reach the frustum is dropped. A
-    /// missing frustum keeps every light, which is what every other packer test runs under.
-    #[test]
-    fn a_light_behind_the_camera_leaves_the_packed_table() {
-        let mut app = packer_app();
-        let mut cam_q = app
-            .world_mut()
-            .query_filtered::<Entity, With<crate::view::WorldCamera>>();
-        let cam = cam_q.single(app.world()).expect("the packer app's camera");
-        // A camera at the origin looking down Bevy -Z, given a real perspective frustum.
-        let clip = Mat4::perspective_rh(std::f32::consts::FRAC_PI_2, 1.0, 0.1, 1000.0);
-        app.world_mut()
-            .entity_mut(cam)
-            .insert(Frustum::from_clip_from_world(&clip));
-
-        let point = crate::terrain_stream::point_light([1.0, 1.0, 1.0], 3.0);
-        // In front of the camera: packs.
-        app.world_mut().spawn((
-            point,
-            GlobalTransform::from_translation(Vec3::new(0.0, 1.0, -10.0)),
-        ));
-        // 60 yd behind it — past its own 48 yd range, so its sphere cannot reach the view: drops.
-        app.world_mut().spawn((
-            point,
-            GlobalTransform::from_translation(Vec3::new(0.0, 1.0, 60.0)),
-        ));
-        app.update();
-
-        let rows = &app.world().resource::<WowLightData>().0;
-        assert_eq!(rows.rows[20][0], 1.0, "only the light in front packs");
-        assert!(
-            (rows.points[0][2] + 10.0).abs() < 1e-4,
-            "and it is the one in front (-Z): {:?}",
-            rows.points[0]
-        );
-    }
-
     /// MONKEY (room gate): the claim a fixture is packed with is the SPAWNER'S OWN claim list when
     /// it built one, and it fails OPEN on every ambiguous arm.
     ///
@@ -2579,53 +2413,6 @@ mod tests {
         // Every slot past the count is literally empty — a stale fade would follow a live light.
         assert!(gpu[ROOM_CLAIM_FADE + 8..].iter().all(|w| *w == 0));
         assert_eq!(gpu.len(), ROOM_CLAIM_STRIDE, "2 head + 6 ids + 6 x 4 fade");
-    }
-
-    /// MONKEY (wmo surface lights): Classic keeps all frame bits, and the enhanced gate must
-    /// never alter the wind shader's integer bender count or any other programme row.
-    #[test]
-    fn the_wmo_surface_gate_preserves_classic_and_wind_counts() {
-        let mut app = App::new();
-        app.init_resource::<super::super::MonkeyFrame>()
-            .init_resource::<super::super::GameClock>()
-            .init_resource::<WowLighting>()
-            .init_resource::<WowLightData>()
-            .insert_resource(FireLightGain(0.0))
-            .insert_resource(SpellLightGain(0.0))
-            .insert_resource(super::super::LavaLightGain(0.0))
-            .add_systems(Update, pack_monkey_frame);
-        for count in 0..=8 {
-            app.world_mut()
-                .resource_mut::<super::super::MonkeyFrame>()
-                .bender_count = count;
-            let frame = app.world().resource::<super::super::MonkeyFrame>();
-            let classic = frame.pack(0.0, 1.0);
-            for gains in [
-                [0.0, 0.0, 0.0],
-                [0.25, 0.0, 0.0],
-                [0.0, 0.25, 0.0],
-                [0.0, 0.0, 0.25],
-                [1.0, 1.0, 1.0],
-                [0.0, 0.0, 0.0],
-            ] {
-                app.world_mut().resource_mut::<FireLightGain>().0 = gains[0];
-                app.world_mut().resource_mut::<SpellLightGain>().0 = gains[1];
-                app.world_mut()
-                    .resource_mut::<super::super::LavaLightGain>()
-                    .0 = gains[2];
-                app.update();
-                let packed = app.world().resource::<WowLightData>().0.monkey;
-                assert_eq!(
-                    packed[7][0] as u32, count,
-                    "wind count must truncate unchanged"
-                );
-                let mut expected = classic;
-                if gains.iter().any(|gain| *gain > 0.0) {
-                    expected[7][0] += 0.5;
-                }
-                assert_eq!(packed, expected, "only the enhanced gate may move");
-            }
-        }
     }
 
     /// GOLDEN — MONKEY (fire GO lights): `fireLightGain` scales SYNTHESISED sources and **only**
@@ -3117,30 +2904,6 @@ mod tests {
                 shader.contains(&declaration),
                 "{name} shelter length must equal shelter::GRID squared"
             );
-        }
-    }
-
-    /// MONKEY (mcsh model shade): the model receivers drop the MCSH 0.5 sun band on exactly the
-    /// gate terrain drops its MCSH on (`sh_c16.w > 0.5`, weighted by the sun lane), so a doodad on
-    /// its own baked shadow is not dimmed twice once the realtime world lane has replaced the bake.
-    #[test]
-    fn model_receivers_drop_the_mcsh_band_on_terrains_gate() {
-        const TERRAIN: &str = include_str!("../../../benilla-assets/src/shaders/terrain.wgsl");
-        const MODEL: &str = include_str!("../../../benilla-assets/src/shaders/wow_model.wgsl");
-        const STATIC_GX: &str = include_str!("../shaders/static_gx.wgsl");
-        let squash = |s: &str| s.split_whitespace().collect::<String>();
-        assert!(squash(TERRAIN).contains("letworld_shadow_lane=wow_light.sh_c16.w>0.5;"));
-        let gate = "letmcsh_suppress=select(0.0,shadow_hook::sun_shadow_w(wow_light.fog_params.z),\
-                    wow_light.sh_c16.w>0.5);";
-        let apply = "letintensity=select(intensity_ref,mix(intensity_ref,1.0,mcsh_suppress),\
-                     mcsh_suppress>0.0);";
-        for (name, shader) in [("wow_model.wgsl", MODEL), ("static_gx.wgsl", STATIC_GX)] {
-            let s = squash(shader);
-            assert!(
-                s.contains(gate),
-                "{name} must gate the MCSH band like terrain"
-            );
-            assert!(s.contains(apply), "{name} must lift only through the gate");
         }
     }
 

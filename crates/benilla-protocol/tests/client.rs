@@ -71,6 +71,7 @@ fn client_bodies_golden() {
             hair_style: 0,
             hair_color: 0,
             facial_hair: 0,
+            challenge_mask: None,
         }),
         hx("42656e696c6c6100010100000000000000"),
         "CMSG_CHAR_CREATE body (zero appearance)"
@@ -86,9 +87,47 @@ fn client_bodies_golden() {
             hair_style: 5,
             hair_color: 6,
             facial_hair: 7,
+            challenge_mask: None,
         }),
         hx("42656e696c6c6100010100030405060700"),
         "CMSG_CHAR_CREATE body (distinct appearance)"
+    );
+    // OctoWoW's challenge modes ride one trailing little-endian u32 after `outfit`, which its own
+    // patched `WoW.exe` appends from the detour at `0x5aad29` -> `0xd06390` (re-issue the
+    // `PutInt8(outfitId)`, then `CDataStore::PutInt32` of the mask global at `0xd062c0`). A realm
+    // without a challenge list gets the stock body above, byte for byte.
+    assert_eq!(
+        messages::char_create(&messages::CharCreateReq {
+            name: "Benilla".into(),
+            race: 1,
+            class: 1,
+            gender: 0,
+            skin: 0,
+            face: 0,
+            hair_style: 0,
+            hair_color: 0,
+            facial_hair: 0,
+            // Slow & Steady (2) | War Mode (4) | True Hardcore (4096) = 0x1006.
+            challenge_mask: Some(0x1006),
+        }),
+        hx("42656e696c6c610001010000000000000006100000"),
+        "CMSG_CHAR_CREATE body with the challenge tail"
+    );
+    assert_eq!(
+        messages::char_create(&messages::CharCreateReq {
+            name: "Benilla".into(),
+            race: 1,
+            class: 1,
+            gender: 0,
+            skin: 0,
+            face: 0,
+            hair_style: 0,
+            hair_color: 0,
+            facial_hair: 0,
+            challenge_mask: Some(0),
+        }),
+        hx("42656e696c6c610001010000000000000000000000"),
+        "a chosen-nothing mask is still four bytes, as the patched client always appends them"
     );
     assert_eq!(
         messages::messagechat(0, 7, ".tele Westfall"),

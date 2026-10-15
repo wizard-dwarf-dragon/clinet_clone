@@ -22,6 +22,16 @@ const HAIR_SUBSTITUTE_VARIATION: u8 = 1;
 /// An atlas rect `(x, y, w, h)` in pixels.
 type Tile = (u32, u32, u32, u32);
 
+/// The edge of the partition the reference's bbox table `0xb42450` is authored in: `0x475c50`
+/// lays its ten tiles out over a 256² body atlas, the size every shipped 1.12 `sectionType 0`
+/// skin is. The tiles below are literal rows of that table, so they are *reference-space*
+/// coordinates, not atlas pixels — [`atlas_rect`] turns one into the pixel rect of whatever atlas
+/// the chain actually hands back. A replacement texture pack that upscales the body skin moves
+/// those two apart (an HD pack ships 1024² skins and 512×256 region textures), and only the
+/// reference-space fractions stay fixed: the body M2's UVs are normalised over the atlas, so a
+/// tile must always cover the same *fraction* of it.
+const REF_ATLAS_EDGE: u32 = 256;
+
 /// The head strip of the 256² partition `0x475c50` writes: g8 the upper band, g9 the lower.
 const TILE_G8: Tile = (0, 160, 128, 32);
 const TILE_G9: Tile = (0, 192, 128, 64);
@@ -103,7 +113,8 @@ pub struct CharSections {
 }
 
 impl CharSections {
-    /// The 256² base body skin for a skin colour (`sectionType 0`).
+    /// The base body skin for a skin colour (`sectionType 0`): 256² as 1.12 ships it, and
+    /// whatever a replacement pack authors otherwise — it is what sizes the composite.
     pub fn skin_texture(&self, race: u8, sex: u8, skin_color: u8) -> Option<&str> {
         self.tex(race, sex, SECTION_SKIN, 0, skin_color, 0)
     }
@@ -142,8 +153,12 @@ impl CharSections {
             .filter(|s| !s.is_empty())
     }
 
-    /// The body-skin atlas as one mip pyramid, read off `chain` on this thread:
-    /// [`Self::composite_plan`] run by [`CompositePlan::run`]; `Ok(None)` without a base skin row.
+    /// The body-skin atlas as one mip pyramid: the base skin, the head overlays, the
+    /// underwear, the equipment by bodyslot − 2 and the guild emblem ([`equip_blits`]), each at its
+    /// tile per authored mip level (`0x475c50`, `0x4770f0`); `Ok(None)` without a base skin row.
+    ///
+    /// Deviation: blends in 8-bit RGBA, not the client's RGB565 with 2-bit coverage, because that
+    /// format only saves texture memory and loses precision.
     pub fn composite_body(
         &self,
         chain: &mut Chain,
@@ -158,43 +173,15 @@ impl CharSections {
         emblem: Option<GuildEmblem>,
         tabard_preview: bool,
     ) -> Result<Option<BlpMipChain>> {
-        let Some(plan) = self.composite_plan(
-            race,
-            sex,
-            skin,
-            face,
-            facial_hair,
-            hair_style,
-            hair_color,
-            equipment,
-            emblem,
-            tabard_preview,
-        ) else {
+        let Some(base_path) = self.skin_texture(race, sex, skin) else {
             return Ok(None);
         };
-        plan.run(|path| read_texture_mip_chain(chain, path))
-            .map(Some)
-    }
-
-    /// What a body composite reads and where each file lands, from the tables alone: the 256²
-    /// base skin, the head overlays, the underwear, the equipment by bodyslot − 2 and the guild
-    /// emblem ([`equip_blits`]), in blit order; `None` without a base skin row. It owns its paths,
-    /// so [`CompositePlan::run`] can read and blit on any thread.
-    pub fn composite_plan(
-        &self,
-        race: u8,
-        sex: u8,
-        skin: u8,
-        face: u8,
-        facial_hair: u8,
-        hair_style: u8,
-        hair_color: u8,
-        equipment: [Option<&ItemDisplay>; 8],
-        emblem: Option<GuildEmblem>,
-        tabard_preview: bool,
-    ) -> Option<CompositePlan> {
-        let base = self.skin_texture(race, sex, skin)?.to_owned();
-        let mut layers = Vec::new();
+        let mut atlas = read_texture_mip_chain(chain, base_path)
+            .with_context(|| format!("reading base skin '{base_path}'"))?;
+        // The base skin sets the atlas size, so every reference-space tile below is placed through
+        // `atlas_rect`: 1:1 on the shipped 256² art, ×4 against this fork's 1024² HD skins.
+        let (aw, ah) = (atlas.width, atlas.height);
+        let place = |tile: Tile| atlas_rect(tile, aw, ah);
         // The head overlays `(sectionType, variation, color, column, tile)` of `0x4782e0`, in order
         // face, facial hair, hair; face and facial hair use columns 0/1, hair 1/2.
         let overlays: [(u8, u8, u8, usize, Tile); 6] = [
@@ -206,8 +193,11 @@ impl CharSections {
             (SECTION_HAIR, hair_style, hair_color, 2, TILE_G8),
         ];
         for (ty, var, color, col, tile) in overlays {
-            if let Some(path) = self.tex(race, sex, ty, var, color, col) {
-                layers.push((vec![path.to_owned()], tile));
+            let Some(path) = self.tex(race, sex, ty, var, color, col) else {
+                continue;
+            };
+            if let Ok(overlay) = read_texture_mip_chain(chain, path) {
+                blit_over(&mut atlas, &overlay, place(tile));
             }
         }
         // One plan gates the underwear and drives the equipment blits.
@@ -218,15 +208,24 @@ impl CharSections {
             if plan.iter().any(|s| s.layer == layer && s.column < tested) {
                 continue;
             }
-            if let Some(path) = self.tex(race, sex, SECTION_UNDERWEAR, 0, skin, col) {
-                layers.push((vec![path.to_owned()], EQUIP_TILES[layer]));
+            let Some(path) = self.tex(race, sex, SECTION_UNDERWEAR, 0, skin, col) else {
+                continue;
+            };
+            if let Ok(overlay) = read_texture_mip_chain(chain, path) {
+                blit_over(&mut atlas, &overlay, place(EQUIP_TILES[layer]));
             }
         }
         // The equipment and emblem layers in plan order, each from its first decodable candidate.
         for step in &plan {
-            layers.push((step.candidates(sex), EQUIP_TILES[step.layer]));
+            if let Some(overlay) = step
+                .candidates(sex)
+                .iter()
+                .find_map(|path| read_texture_mip_chain(chain, path).ok())
+            {
+                blit_over(&mut atlas, &overlay, place(EQUIP_TILES[step.layer]));
+            }
         }
-        Some(CompositePlan { base, layers })
+        Ok(Some(atlas))
     }
 
     /// Load CharSections.dbc from the patch chain.
@@ -262,32 +261,6 @@ impl CharSections {
             }
         }
         Ok(Self { sections })
-    }
-}
-
-/// One body composite's reads in blit order ([`CharSections::composite_plan`]): the base skin, then
-/// each overlay's candidate paths, the first that decodes winning, with its atlas tile.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CompositePlan {
-    base: String,
-    layers: Vec<(Vec<String>, Tile)>,
-}
-
-impl CompositePlan {
-    /// Read, decode and blit: each overlay at its tile per authored mip level (`0x475c50`,
-    /// `0x4770f0`). An overlay that reads nowhere is skipped; a base skin that does not read fails.
-    ///
-    /// Deviation: blends in 8-bit RGBA, not the client's RGB565 with 2-bit coverage, because that
-    /// format only saves texture memory and loses precision.
-    pub fn run(&self, mut read: impl FnMut(&str) -> Result<BlpMipChain>) -> Result<BlpMipChain> {
-        let mut atlas =
-            read(&self.base).with_context(|| format!("reading base skin '{}'", self.base))?;
-        for (candidates, tile) in &self.layers {
-            if let Some(overlay) = candidates.iter().find_map(|path| read(path).ok()) {
-                blit_over(&mut atlas, &overlay, *tile);
-            }
-        }
-        Ok(atlas)
     }
 }
 
@@ -510,9 +483,26 @@ pub fn forearm_dressed(equipment: &[Option<&ItemDisplay>; 8]) -> bool {
         .any(|b| b.layer == LAYER_ARM_LOWER && (1..=6).contains(&b.column))
 }
 
-/// A layer's atlas rect `(x, y, w, h)` in the 256² body atlas (`0x475c50`).
+/// A layer's reference-space rect `(x, y, w, h)` in the 256² body partition (`0x475c50`). Pass it
+/// through [`atlas_rect`] to place it in an atlas the chain sized itself.
 pub fn equip_tile(layer: usize) -> Option<(u32, u32, u32, u32)> {
     EQUIP_TILES.get(layer).copied()
+}
+
+/// A [`REF_ATLAS_EDGE`]-space tile as a pixel rect of a `width`×`height` atlas.
+///
+/// The reference can hard-code one and the same number for both because 1.12 ships every
+/// `sectionType 0` skin at 256² — its bbox table `0xb42450` is in atlas pixels *and* in the
+/// fractions those pixels stand for. A replacement pack breaks the coincidence: this install's
+/// skins are 1024², so tile g3 "TorsoUpper at (128,0) 128×64" has to become (512,0) 512×256 or
+/// the chest paints into the top-left sixteenth of the sheet and the body samples bare skin
+/// almost everywhere — the naked-character symptom. Multiply before dividing so a pack that
+/// *shrinks* the skin (128²) halves the rect instead of collapsing it to zero.
+pub fn atlas_rect(tile: (u32, u32, u32, u32), width: u32, height: u32) -> (u32, u32, u32, u32) {
+    let sx = |v: u32| (v as u64 * width as u64 / REF_ATLAS_EDGE as u64) as u32;
+    let sy = |v: u32| (v as u64 * height as u64 / REF_ATLAS_EDGE as u64) as u32;
+    let (x, y, w, h) = tile;
+    (sx(x), sy(y), sx(w), sy(h))
 }
 
 /// A layer's `Item\TextureComponents\` subdirectory.
@@ -529,52 +519,127 @@ pub fn equip_region_candidates(layer: usize, name: &str, sex: u8) -> [String; 2]
     ['U', letter].map(|c| format!("Item\\TextureComponents\\{dir}\\{name}_{c}.blp"))
 }
 
-/// Source-over blit of an overlay's mip pyramid at `tile`, level by level, from the overlay's own
-/// origin (`0x4770f0`: src `(0,0)`, extent the tile); an opaque texel copies, the client's REPLACE.
-fn blit_over(dst: &mut BlpMipChain, src: &BlpMipChain, tile: Tile) {
+/// Source-over blit of an overlay's mip pyramid onto `rect`, a pixel rect of the atlas, level by
+/// level, covering the rect with the overlay's whole extent; an opaque texel copies, the client's
+/// REPLACE.
+///
+/// `0x4770f0` composites by drawing the overlay over the tile's viewport from src `(0,0)` with
+/// the tile's extent: on shipped 1.12 art the two are the same size and that is a 1:1 copy, which
+/// is why the source size never had to be read. It is not a 1:1 copy in general, and this fork's
+/// data is the general case — a 512×256 HD sleeve belongs in tile g0's 512×256 rect of a 1024²
+/// skin, but the same file belongs in a 128×64 rect of a stock 256² one. So the source extent is
+/// mapped onto `rect` rather than clipped to it: equal sizes take the copy path unchanged, and
+/// anything else is area-averaged in premultiplied alpha (straight averaging would drag the
+/// colour of fully transparent texels into a cutout's edge).
+///
+/// Levels stop at the shorter pyramid, as before: the reference uploads a BLP's authored levels
+/// and regenerates none, and the tail an overlay omits is 2×2 of a body sheet.
+fn blit_over(dst: &mut BlpMipChain, src: &BlpMipChain, rect: Tile) {
     // Both chains must be decoded RGBA: DXT blocks would blend into garbage without failing.
     debug_assert!(
         dst.is_rgba8() && src.is_rgba8(),
         "character-skin compositing needs decoded chains on both sides"
     );
-    let (tx, ty, tw, th) = tile;
+    let (rx, ry, rw, rh) = rect;
     let levels = dst.mips.len().min(src.mips.len());
     for i in 0..levels {
         let dw = (dst.width >> i).max(1) as usize;
         let dh = (dst.height >> i).max(1) as usize;
         let sw = (src.width >> i).max(1) as usize;
         let sh = (src.height >> i).max(1) as usize;
-        let (ox, oy) = ((tx >> i) as usize, (ty >> i) as usize);
-        let cw = ((tw >> i).max(1) as usize)
-            .min(sw)
-            .min(dw.saturating_sub(ox));
-        let ch = ((th >> i).max(1) as usize)
-            .min(sh)
-            .min(dh.saturating_sub(oy));
+        // The rect halves with the pyramid from its level-0 pixels, never from the 256² tile it
+        // came from: `(96 * 4) >> 6` is 6, `(96 >> 6) * 4` is 4, and 6 is where the body's UVs
+        // land. Only the atlas clips it; the source is resampled, so it cannot.
+        let (ox, oy) = ((rx >> i) as usize, (ry >> i) as usize);
+        let cw = ((rw >> i).max(1) as usize).min(dw.saturating_sub(ox));
+        let ch = ((rh >> i).max(1) as usize).min(dh.saturating_sub(oy));
         let (d, s) = (&mut dst.mips[i], &src.mips[i]);
+        // The destination extent before the atlas clipped it: the source maps onto the whole rect,
+        // so a clipped edge must drop texels rather than squeeze the overlay into what is left.
+        let (fw, fh) = ((rw >> i).max(1) as usize, (rh >> i).max(1) as usize);
+        let one_to_one = (fw, fh) == (sw, sh);
         for row in 0..ch {
             for col in 0..cw {
-                let si = (row * sw + col) * 4;
+                let px = if one_to_one {
+                    let si = (row * sw + col) * 4;
+                    if si + 4 > s.len() {
+                        continue;
+                    }
+                    [s[si], s[si + 1], s[si + 2], s[si + 3]]
+                } else {
+                    match area_sample(s, sw, sh, (col, fw), (row, fh)) {
+                        Some(px) => px,
+                        None => continue,
+                    }
+                };
                 let di = ((oy + row) * dw + (ox + col)) * 4;
-                if si + 4 > s.len() || di + 4 > d.len() {
+                if di + 4 > d.len() {
                     continue;
                 }
-                let a = s[si + 3] as u32;
+                let a = px[3] as u32;
                 if a == 0 {
                     continue;
                 }
                 if a == 255 {
-                    d[di..di + 4].copy_from_slice(&s[si..si + 4]);
+                    d[di..di + 4].copy_from_slice(&px);
                     continue;
                 }
                 let ia = 255 - a;
                 for c in 0..3 {
-                    d[di + c] = ((s[si + c] as u32 * a + d[di + c] as u32 * ia + 127) / 255) as u8;
+                    d[di + c] = ((px[c] as u32 * a + d[di + c] as u32 * ia + 127) / 255) as u8;
                 }
                 d[di + 3] = (a + (d[di + 3] as u32 * ia + 127) / 255).min(255) as u8;
             }
         }
     }
+}
+
+/// One destination texel of an `sw`×`sh` RGBA8 level resampled onto a `dw`×`dh` grid: the average
+/// of the source texels the texel's footprint covers, premultiplied so a cutout's transparent
+/// black does not bleed into its edge. A footprint narrower than one texel rounds to the nearest,
+/// which is what an upscale of an already-upscaled sheet deserves. `None` if the level is short.
+fn area_sample(
+    s: &[u8],
+    sw: usize,
+    sh: usize,
+    (col, dw): (usize, usize),
+    (row, dh): (usize, usize),
+) -> Option<[u8; 4]> {
+    let span = |i: usize, n: usize, len: usize| {
+        let lo = i * len / n;
+        (lo, ((i + 1) * len).div_ceil(n).max(lo + 1).min(len))
+    };
+    let (x0, x1) = span(col, dw, sw);
+    let (y0, y1) = span(row, dh, sh);
+    // u64: a texel contributes at most 255·255, and a wide enough footprint would overflow u32
+    // (and panic a debug build) on data no one has shipped but nothing here forbids.
+    let (mut r, mut g, mut b, mut a, mut n) = (0u64, 0u64, 0u64, 0u64, 0u64);
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let si = (y * sw + x) * 4;
+            if si + 4 > s.len() {
+                return None;
+            }
+            let sa = s[si + 3] as u64;
+            r += s[si] as u64 * sa;
+            g += s[si + 1] as u64 * sa;
+            b += s[si + 2] as u64 * sa;
+            a += sa;
+            n += 1;
+        }
+    }
+    if n == 0 {
+        return None;
+    }
+    if a == 0 {
+        // Every covered texel is transparent, so the caller skips this one and the colour it
+        // carries is immaterial; dividing by the alpha sum here would be a divide by zero.
+        return Some([0, 0, 0, 0]);
+    }
+    // Unpremultiply against the summed alpha, not the count: the mean colour of the covered
+    // *opaque* area is what a quad draw's filtered fetch gives.
+    let un = |v: u64| ((v + a / 2) / a) as u8;
+    Some([un(r), un(g), un(b), ((a + n / 2) / n) as u8])
 }
 
 /// CharSections.dbc: 10 fields, three of them texture names.
@@ -1231,6 +1296,166 @@ mod tests {
         assert_eq!(dst.mips[0], before, "transparent texel is a no-op");
     }
 
+    /// The ten tiles of `0x475c50` partition the reference's 256² body sheet exactly — column
+    /// x0..128 is g0,g1,g2,g8,g9 top to bottom and x128..256 is g3,g4,g5,g6,g7 — and the body
+    /// M2's UVs are normalised over the sheet, so they must still partition it exactly at
+    /// whatever size the chain's base skin is. Rounding that let a seam or an overlap in would
+    /// put a stripe of the wrong garment on the model.
+    #[test]
+    fn the_ten_tiles_partition_the_atlas_exactly_at_every_scale_a_pack_ships() {
+        let all: Vec<Tile> = EQUIP_TILES
+            .iter()
+            .copied()
+            .chain([TILE_G8, TILE_G9])
+            .collect();
+        // 256² is 1.12's own; 1024² is this fork's HD pack; 512² and 128² bracket it either way.
+        for edge in [128u32, 256, 512, 1024, 2048] {
+            let mut cover = vec![0u8; (edge * edge) as usize];
+            for tile in &all {
+                let (x, y, w, h) = atlas_rect(*tile, edge, edge);
+                assert!(
+                    x + w <= edge && y + h <= edge,
+                    "{tile:?} at {edge}² runs off the sheet as {:?}",
+                    (x, y, w, h)
+                );
+                for row in y..y + h {
+                    for col in x..x + w {
+                        cover[(row * edge + col) as usize] += 1;
+                    }
+                }
+            }
+            assert!(
+                cover.iter().all(|n| *n == 1),
+                "at {edge}² the tiles leave {} texel(s) bare and overlap on {}",
+                cover.iter().filter(|n| **n == 0).count(),
+                cover.iter().filter(|n| **n > 1).count(),
+            );
+        }
+    }
+
+    /// A tile's place is a fraction of the sheet, not a pixel count: g3 TorsoUpper owns the right
+    /// half's top quarter whether the pack ships 256² or 1024². Reading `0xb42450`'s literals as
+    /// atlas pixels against a 1024² skin is the naked-character bug — the chest would land in
+    /// (128,0)..(256,64), a sixteenth of the rect it owns, and the other fifteen sixteenths would
+    /// stay bare skin.
+    #[test]
+    fn a_tile_keeps_its_fraction_of_the_sheet_when_a_pack_upscales_the_skin() {
+        assert_eq!(
+            atlas_rect(EQUIP_TILES[3], 256, 256),
+            (128, 0, 128, 64),
+            "at 1.12's own size the table's literals are the pixels"
+        );
+        assert_eq!(
+            atlas_rect(EQUIP_TILES[3], 1024, 1024),
+            (512, 0, 512, 256),
+            "at 4x the rect is 4x, not the unscaled (128, 0, 128, 64)"
+        );
+        // A pack may also shrink; multiply-before-divide keeps a half-scale rect from collapsing.
+        assert_eq!(atlas_rect(EQUIP_TILES[3], 128, 128), (64, 0, 64, 32));
+        // Non-square is read per axis, not off one edge.
+        assert_eq!(atlas_rect(EQUIP_TILES[6], 512, 1024), (256, 640, 256, 256));
+    }
+
+    /// `0x4770f0` draws the overlay over the tile's viewport, so the source's whole extent covers
+    /// the rect however the pack authored it: an exact fit copies, a bigger sheet is averaged
+    /// down, a smaller one is spread. A source that is merely *clipped* to the rect — what
+    /// reading the table as pixels did — shows up here as the overlay's top-left corner alone.
+    #[test]
+    fn an_overlay_covers_its_whole_rect_whatever_size_the_pack_authored_it() {
+        // Four quadrants, so a clip to the top-left is a different image from a fit.
+        let quad = |w: u32, h: u32| {
+            let mut px = Vec::with_capacity((w * h * 4) as usize);
+            for y in 0..h {
+                for x in 0..w {
+                    let right = x >= w / 2;
+                    let low = y >= h / 2;
+                    px.extend_from_slice(&match (right, low) {
+                        (false, false) => [255, 0, 0, 255],
+                        (true, false) => [0, 255, 0, 255],
+                        (false, true) => [0, 0, 255, 255],
+                        (true, true) => [255, 255, 0, 255],
+                    });
+                }
+            }
+            chain(w, h, px)
+        };
+        let rect = (4u32, 0, 4, 4);
+        // 4×4 fit, 8×8 downsample and 2×2 upsample must all paint the same four quadrants.
+        for src in [quad(4, 4), quad(8, 8), quad(2, 2)] {
+            let (sw, sh) = (src.width, src.height);
+            let mut dst = chain(8, 4, [9u8, 9, 9, 255].repeat(32));
+            blit_over(&mut dst, &src, rect);
+            let at = |x: usize, y: usize| {
+                let i = (y * 8 + x) * 4;
+                [dst.mips[0][i], dst.mips[0][i + 1], dst.mips[0][i + 2]]
+            };
+            assert_eq!(at(4, 0), [255, 0, 0], "{sw}x{sh}: upper-left quadrant");
+            assert_eq!(at(7, 0), [0, 255, 0], "{sw}x{sh}: upper-right quadrant");
+            assert_eq!(at(4, 3), [0, 0, 255], "{sw}x{sh}: lower-left quadrant");
+            assert_eq!(at(7, 3), [255, 255, 0], "{sw}x{sh}: lower-right quadrant");
+            assert_eq!(
+                at(0, 0),
+                [9, 9, 9],
+                "{sw}x{sh}: left of the rect is untouched"
+            );
+            assert_eq!(at(3, 3), [9, 9, 9], "{sw}x{sh}: and stays untouched below");
+        }
+    }
+
+    /// An upscaled pack's level n is the stock pack's level n−2 (a 1024² skin's 256² mip is the
+    /// 256² skin), so the rect has to halve from its own level-0 pixels, not from the 256² tile:
+    /// `(96 * 4) >> 6` is 6 and `(96 >> 6) * 4` is 4, and the body's UVs want 6.
+    #[test]
+    fn the_rect_halves_with_the_pyramid_from_its_own_pixels_not_from_the_reference_tile() {
+        let g5 = EQUIP_TILES[5];
+        assert_eq!(g5, (128, 96, 128, 64), "LegUpper, the tile with an odd y");
+        let (x, y, w, h) = atlas_rect(g5, 1024, 1024);
+        assert_eq!((x, y, w, h), (512, 384, 512, 256));
+        // Level 6 of the 1024² sheet is 16²; LegUpper owns y 6..10 of it (96/256 and 160/256).
+        assert_eq!((y >> 6, (y + h) >> 6), (6, 10));
+        // Shifting the 256² tile first and scaling after would say y 4..8 — a tile and a half out.
+        assert_ne!((g5.1 >> 6) * 4, y >> 6);
+        // At level 2 the 1024² sheet is 256², and the rect is the reference's own literals: an
+        // upscaled pack's mip 2 composites exactly where a stock pack's mip 0 does.
+        assert_eq!((x >> 2, y >> 2, w >> 2, h >> 2), g5);
+    }
+
+    /// Every authored level the overlay brings gets painted, at that level's rect. A character
+    /// seen from range samples a deep mip, so a blit that reached only level 0 would undress the
+    /// model at distance while looking right in a close-up.
+    #[test]
+    fn a_blit_reaches_every_level_both_pyramids_author() {
+        // A 16×16 sheet with a 8×8 rect at (8, 0) and an overlay authored to fit it.
+        let levels = |w: u32, h: u32, px: [u8; 4]| BlpMipChain {
+            width: w,
+            height: h,
+            texels: crate::BlpTexels::Rgba8Unorm,
+            mips: (0..5)
+                .map(|i| {
+                    let (lw, lh) = ((w >> i).max(1), (h >> i).max(1));
+                    px.repeat((lw * lh) as usize)
+                })
+                .collect(),
+        };
+        let mut dst = levels(16, 16, [0, 0, 0, 255]);
+        blit_over(&mut dst, &levels(8, 8, [255, 0, 0, 255]), (8, 0, 8, 8));
+        for i in 0..5usize {
+            let edge = (16u32 >> i).max(1) as usize;
+            let (rx, rw, rh) = (8 >> i, (8 >> i).max(1), (8 >> i).max(1));
+            let red = (0..rh)
+                .flat_map(|r| (0..rw).map(move |c| (r, c)))
+                .filter(|(r, c)| dst.mips[i][(r * edge + rx + c) * 4] == 255)
+                .count();
+            assert_eq!(red, rw * rh, "level {i} is painted across the rect");
+            // The left half of the sheet is nobody's rect and must stay black at every level.
+            let strays = (0..edge)
+                .flat_map(|r| (0..rx).map(move |c| (r, c)))
+                .filter(|(r, c)| dst.mips[i][(r * edge + c) * 4] != 0)
+                .count();
+            assert_eq!(strays, 0, "level {i} leaks outside the rect");
+        }
+    }
+
     /// On the shipped files a Human male's head and pelvis tiles change, and the torso does not.
     #[test]
     fn composite_body_overlays_land_on_real_human_male() {
@@ -1245,28 +1470,37 @@ mod tests {
             .expect("composite ok")
             .expect("base skin row present");
 
-        assert_eq!((comp.width, comp.height), (256, 256), "atlas is 256²");
+        // The atlas is the base skin's own size, 256² on 1.12's art and 1024² on an upscaled
+        // pack; what the composite owes is the *same* geometry at whatever that is.
+        assert_eq!(
+            (comp.width, comp.height),
+            (base.width, base.height),
+            "the atlas is the base skin"
+        );
         assert_eq!(comp.mips.len(), base.mips.len(), "keeps the base mip count");
 
-        // Count mip-0 pixels in a tile that differ from the base atlas.
+        // Count mip-0 pixels in a tile that differ from the base atlas; thresholds are fractions
+        // of the tile, since its pixel count scales with the pack.
+        let stride = comp.width as usize;
         let changed = |t: Tile| {
-            let (x, y, w, h) = t;
+            let (x, y, w, h) = atlas_rect(t, comp.width, comp.height);
             let (b, c) = (&base.mips[0], &comp.mips[0]);
-            (y..y + h)
+            let n = (y..y + h)
                 .flat_map(|row| (x..x + w).map(move |col| (row, col)))
                 .filter(|&(row, col)| {
-                    let i = ((row * 256 + col) * 4) as usize;
+                    let i = (row as usize * stride + col as usize) * 4;
                     b[i..i + 4] != c[i..i + 4]
                 })
-                .count()
+                .count();
+            n as f32 / (w * h) as f32
         };
-        assert!(changed(TILE_G9) > 4000, "face lower overlaid into g9");
-        assert!(changed(TILE_G8) > 2000, "face upper overlaid into g8");
-        assert!(changed(TILE_G5) > 4000, "pelvis overlaid into g5");
+        assert!(changed(TILE_G9) > 0.48, "face lower overlaid into g9");
+        assert!(changed(TILE_G8) > 0.48, "face upper overlaid into g8");
+        assert!(changed(TILE_G5) > 0.48, "pelvis overlaid into g5");
         // No male underwear row authors `TextureName[1]`, the torso.
         assert_eq!(
             changed(TILE_G3),
-            0,
+            0.0,
             "no male underwear row authors the naked-torso column"
         );
 
@@ -1371,11 +1605,6 @@ mod tests {
             "Character\\NightElf\\Female\\NightElfFemaleNakedTorsoSkin00_00.blp",
         )
         .expect("read naked torso");
-        assert_eq!(
-            (torso.width, torso.height),
-            (128, 64),
-            "the sheet is authored exactly tile-sized"
-        );
         let comp = cs
             .composite_body(
                 &mut chain, race, sex, skin, 0, 0, 0, 0, [None; 8], None, false,
@@ -1383,9 +1612,18 @@ mod tests {
             .expect("composite ok")
             .expect("base skin row present");
 
-        let (tx, ty, tw, th) = TILE_G3;
+        // The sheet is authored to fill g3 exactly, whatever the pack's scale: 128×64 against a
+        // 256² skin, 512×256 against a 1024² one. Either way the copy is verbatim, which is the
+        // property — a pack that scaled only one side of this would show as a resample here.
+        let (tx, ty, tw, th) = atlas_rect(TILE_G3, comp.width, comp.height);
+        assert_eq!(
+            (torso.width, torso.height),
+            (tw, th),
+            "the sheet is authored exactly tile-sized at this pack's scale"
+        );
+        let stride = comp.width as usize;
         for row in 0..th {
-            let d = ((ty + row) * 256 + tx) as usize * 4;
+            let d = ((ty + row) as usize * stride + tx as usize) * 4;
             let s = (row * tw) as usize * 4;
             assert_eq!(
                 &comp.mips[0][d..d + tw as usize * 4],
@@ -1422,9 +1660,21 @@ mod tests {
                 })
                 .collect()
         };
-        let sheet = |img: &BlpMipChain| rect(img, (0, 0, 128, 64), 128);
-        let (torso_sheet, pelvis_sheet) = (sheet(&torso), sheet(&pelvis));
-        let (base_g3, base_g5) = (rect(&base, TILE_G3, 256), rect(&base, TILE_G5, 256));
+        // Tiles at the pack's own scale: the sheets fill g3/g5 exactly, so both sides read the
+        // same rect and a wrongly placed blit shows as a whole-tile mismatch.
+        let (g3, g5) = (
+            atlas_rect(TILE_G3, base.width, base.height),
+            atlas_rect(TILE_G5, base.width, base.height),
+        );
+        let whole = |img: &BlpMipChain| rect(img, (0, 0, img.width, img.height), img.width);
+        let (torso_sheet, pelvis_sheet) = (whole(&torso), whole(&pelvis));
+        let (base_g3, base_g5) = (rect(&base, g3, base.width), rect(&base, g5, base.width));
+        assert_eq!((torso.width, torso.height), (g3.2, g3.3), "bra fills g3");
+        assert_eq!(
+            (pelvis.width, pelvis.height),
+            (g5.2, g5.3),
+            "panties fill g5"
+        );
 
         // A display that takes the cell without painting it.
         let occupies = |layers: &[usize]| {
@@ -1506,7 +1756,7 @@ mod tests {
                 ("bare skin", &base_g5),
             ),
         ];
-        for (label, equipment, (g3_want, g3), (g5_want, g5)) in cases {
+        for (label, equipment, (g3_want, g3_px), (g5_want, g5_px)) in cases {
             let comp = cs
                 .composite_body(
                     &mut chain, race, sex, skin, 0, 0, 0, 0, equipment, None, false,
@@ -1514,13 +1764,15 @@ mod tests {
                 .expect("composite ok")
                 .expect("base skin row present");
             for (tile, name, want_name, want) in [
-                (TILE_G3, "torso", g3_want, g3),
-                (TILE_G5, "pelvis", g5_want, g5),
+                (g3, "torso", g3_want, g3_px),
+                (g5, "pelvis", g5_want, g5_px),
             ] {
-                let n = differing(&rect(&comp, tile, 256), want);
+                let n = differing(&rect(&comp, tile, comp.width), want);
                 assert_eq!(
-                    n, 0,
-                    "{label}: the {name} tile is not {want_name} ({n}/8192 texels)"
+                    n,
+                    0,
+                    "{label}: the {name} tile is not {want_name} ({n}/{} texels)",
+                    tile.2 * tile.3
                 );
             }
         }
@@ -1557,21 +1809,6 @@ mod tests {
         let equipment: [Option<&ItemDisplay>; 8] =
             [None, None, None, None, None, None, None, Some(tabard)];
 
-        for step in equip_blits(&equipment, Some(emblem), false) {
-            let path = step
-                .candidates(0)
-                .into_iter()
-                .find(|p| read_texture_mip_chain(&mut chain, p).is_ok())
-                .unwrap_or_else(|| panic!("{:?} resolves no file", step.source));
-            let mips = read_texture_mip_chain(&mut chain, &path).expect("re-read");
-            let (_, _, tw, th) = EQUIP_TILES[step.layer];
-            assert_eq!(
-                (mips.width, mips.height),
-                (tw, th),
-                "{path} is authored tile-sized"
-            );
-        }
-
         let mut compose = |em: Option<GuildEmblem>| {
             cs.composite_body(&mut chain, 1, 0, 3, 0, 1, 0, 0, equipment, em, false)
                 .expect("composite ok")
@@ -1579,9 +1816,15 @@ mod tests {
         };
         let plain = compose(None);
         let crested = compose(Some(emblem));
+        let (aw, ah) = (plain.width, plain.height);
+
+        let torso_rects = [
+            atlas_rect(EQUIP_TILES[3], aw, ah),
+            atlas_rect(EQUIP_TILES[4], aw, ah),
+        ];
         let in_torso = |i: usize| {
-            let (x, y) = ((i % 256) as u32, (i / 256) as u32);
-            [EQUIP_TILES[3], EQUIP_TILES[4]]
+            let (x, y) = ((i as u32 % aw), (i as u32 / aw));
+            torso_rects
                 .iter()
                 .any(|(tx, ty, tw, th)| x >= *tx && x < tx + tw && y >= *ty && y < ty + th)
         };
@@ -1603,7 +1846,7 @@ mod tests {
             strays.is_empty(),
             "the emblem repainted {} texel(s) outside the torso tiles, first at {:?}",
             strays.len(),
-            strays.first().map(|i| (i % 256, i / 256))
+            strays.first().map(|i| (*i as u32 % aw, *i as u32 / aw))
         );
 
         let other = compose(Some(GuildEmblem {
@@ -1625,6 +1868,22 @@ mod tests {
             assert!(
                 read_texture_mip_chain(&mut chain, &path).is_ok(),
                 "{path} must resolve despite the shipped name's casing"
+            );
+        }
+        // Every emblem half fills its tile at the pack's own scale (128×64 on 1.12's art,
+        // 512×256 on an upscaled one): the composite copies rather than resamples.
+        for step in equip_blits(&equipment, Some(emblem), false) {
+            let path = step
+                .candidates(0)
+                .into_iter()
+                .find(|p| read_texture_mip_chain(&mut chain, p).is_ok())
+                .unwrap_or_else(|| panic!("{:?} resolves no file", step.source));
+            let mips = read_texture_mip_chain(&mut chain, &path).expect("re-read");
+            let (_, _, tw, th) = atlas_rect(EQUIP_TILES[step.layer], aw, ah);
+            assert_eq!(
+                (mips.width, mips.height),
+                (tw, th),
+                "{path} is authored tile-sized"
             );
         }
     }
@@ -1656,35 +1915,38 @@ mod tests {
         equipment[4] = Some(boots);
         let dressed = compose(equipment);
 
+        // A fraction of the tile, not a texel count: the tile's area scales with the pack.
+        let stride = naked.width as usize;
         let changed = |a: &BlpMipChain, b: &BlpMipChain, t: Tile| {
-            let (x, y, w, h) = t;
-            (y..y + h)
+            let (x, y, w, h) = atlas_rect(t, a.width, a.height);
+            let n = (y..y + h)
                 .flat_map(|row| (x..x + w).map(move |col| (row, col)))
                 .filter(|&(row, col)| {
-                    let i = ((row * 256 + col) * 4) as usize;
+                    let i = (row as usize * stride + col as usize) * 4;
                     a.mips[0][i..i + 4] != b.mips[0][i..i + 4]
                 })
-                .count()
+                .count();
+            n as f32 / (w * h) as f32
         };
         assert!(
-            changed(&naked, &dressed, EQUIP_TILES[3]) > 2000,
+            changed(&naked, &dressed, EQUIP_TILES[3]) > 0.24,
             "shirt repaints TorsoUpper (g3)"
         );
         assert!(
-            changed(&naked, &dressed, EQUIP_TILES[5]) > 2000,
+            changed(&naked, &dressed, EQUIP_TILES[5]) > 0.24,
             "pants repaint LegUpper (g5)"
         );
         assert!(
-            changed(&naked, &dressed, EQUIP_TILES[7]) > 1000,
+            changed(&naked, &dressed, EQUIP_TILES[7]) > 0.24,
             "boots repaint Foot (g7)"
         );
         assert_eq!(
             changed(&naked, &dressed, EQUIP_TILES[2]),
-            0,
+            0.0,
             "nothing touches Hand (g2)"
         );
         assert!(
-            changed(&pants_only, &dressed, EQUIP_TILES[6]) > 1000,
+            changed(&pants_only, &dressed, EQUIP_TILES[6]) > 0.24,
             "boots stack over the pants' LegLower (g6)"
         );
     }

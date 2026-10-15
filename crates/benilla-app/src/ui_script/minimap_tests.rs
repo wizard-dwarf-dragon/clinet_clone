@@ -120,13 +120,16 @@ fn game_time_session(hour: u32, minute: u32) -> UiScript {
     s.run("function GetMinimapZoneText() return '' end")
         .unwrap();
     s.run("function PlaySound() end").unwrap();
-    s.set_game_time(hour, minute);
+    s.run(&format!(
+        "__benilla_game_hour = {hour}; __benilla_game_minute = {minute}"
+    ))
+    .unwrap();
     // `GameTime.lua` reads `TwentyFourHourTime`, which `LocalizeFrames` sets; the reference calls
     // that on `VARIABLES_LOADED` (`UIParent.lua:231-232`), and this session has no UIParent.
     load_xml(&s, "Interface\\FrameXML\\GlobalStrings.lua");
-    load_xml(&s, "Interface\\FrameXML\\Fonts.xml");
     load_xml(&s, "Interface\\FrameXML\\Localization.xml");
     s.run("LocalizeFrames()").unwrap();
+    load_xml(&s, "Interface\\FrameXML\\Fonts.xml");
     // `TEXT()`, which the tooltip formatting goes through.
     load_xml(&s, "Interface\\FrameXML\\BasicControls.xml");
     load_xml(&s, r"Interface\FrameXML\MoneyFrame.lua");
@@ -159,7 +162,8 @@ fn game_time_frame_slides_the_sun_moon_window_on_the_game_clock() {
     let day = (0.0, 50.0 / 128.0, 0.0, 50.0 / 64.0);
     assert_eq!(tod_window(&s), day, "mid-morning shows the sun half");
 
-    s.set_game_time(21, 0);
+    s.run("__benilla_game_hour = 21; __benilla_game_minute = 0")
+        .unwrap();
     s.tick(0.016);
     assert_eq!(
         tod_window(&s),
@@ -167,10 +171,11 @@ fn game_time_frame_slides_the_sun_moon_window_on_the_game_clock() {
         "9:00 PM sharp is the moon half"
     );
 
-    s.set_game_time(5, 29);
+    s.run("__benilla_game_hour = 5; __benilla_game_minute = 29")
+        .unwrap();
     s.tick(0.016);
     assert_eq!(tod_window(&s).0, 0.5, "5:29 AM is still the moon");
-    s.set_game_time(5, 30);
+    s.run("__benilla_game_minute = 30").unwrap();
     s.tick(0.016);
     assert_eq!(tod_window(&s), day, "5:30 AM sharp flips to the sun");
 }
@@ -204,7 +209,7 @@ fn hovering_the_indicator_shows_and_live_updates_the_game_time_tooltip() {
     assert_eq!(text(&s), "21:07");
 
     // While owned, `GameTimeFrame_Update` refreshes the tooltip (`GameTime.lua:20-22`).
-    s.set_game_time(21, 8);
+    s.run("__benilla_game_minute = 8").unwrap();
     s.tick(0.016);
     assert_eq!(text(&s), "21:08", "the owned tooltip follows the clock");
 
@@ -347,11 +352,11 @@ fn the_meeting_stone_icon_follows_the_queue_across_meetingstone_changed() {
         .unwrap();
     s.run("function PlaySound() end").unwrap();
     for f in [
-        "Interface\\FrameXML\\GlobalStrings.lua",
         "Interface\\FrameXML\\Fonts.xml",
+        "Interface\\FrameXML\\GlobalStrings.lua",
         "Interface\\FrameXML\\Localization.xml",
-        "Interface\\FrameXML\\BasicControls.xml",
         "Interface\\FrameXML\\LocaleProperties.lua",
+        "Interface\\FrameXML\\BasicControls.xml",
         r"Interface\FrameXML\UIParent.xml",
         r"Interface\FrameXML\MoneyFrame.lua",
         r"Interface\FrameXML\MoneyFrame.xml",
@@ -475,6 +480,7 @@ fn a_shown_ping_pane_asks_for_a_tile_and_draws_its_cell() {
     app.init_resource::<Assets<Image>>();
     app.init_resource::<crate::portrait::PortraitImages>();
     app.init_resource::<crate::portrait::BoothPanes>();
+    app.init_resource::<crate::portrait::UnitPaneBooths>();
     app.init_resource::<UiModelTiles>();
     app.init_resource::<crate::minimap::MinimapWidget>();
     app.init_resource::<crate::ui_script::UiFrameCost>();

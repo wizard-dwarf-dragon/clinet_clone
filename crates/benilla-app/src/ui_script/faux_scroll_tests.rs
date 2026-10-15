@@ -22,9 +22,9 @@ fn harness() -> UiScript {
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     load_xml(&s, "Interface\\FrameXML\\Fonts.xml");
+    load_xml(&s, "ScrollTemplates.xml");
     load_xml(&s, r"Interface\FrameXML\UIPanelTemplates.lua");
     load_xml(&s, r"Interface\FrameXML\UIPanelTemplates.xml");
-    load_xml(&s, "ScrollTemplates.xml");
     load_inline(
         &s,
         r#"<Ui>
@@ -337,7 +337,6 @@ fn the_reference_on_vertical_scroll_path_runs_once_a_scroll_child_exists() {
         .unwrap();
     s.resolve();
     s.run("AddonScroll:UpdateScrollChildRect()").unwrap();
-    s.tick(0.016);
     assert_eq!(
         s.eval::<f64>("return AddonScroll:GetVerticalScrollRange()")
             .unwrap(),
@@ -368,9 +367,9 @@ fn scrolling_edit_helpers_answer_bare_calls_from_a_handler() {
     benilla_formats::wow_data_or_skip!();
     let s = UiScript::new().unwrap();
     load_xml(&s, "Interface\\FrameXML\\Fonts.xml");
+    load_xml(&s, "ScrollTemplates.xml");
     load_xml(&s, r"Interface\FrameXML\UIPanelTemplates.lua");
     load_xml(&s, r"Interface\FrameXML\UIPanelTemplates.xml");
-    load_xml(&s, "ScrollTemplates.xml");
     load_inline(
         &s,
         r#"<Ui>

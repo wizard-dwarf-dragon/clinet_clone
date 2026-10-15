@@ -12,11 +12,12 @@ use benilla_protocol::{
 use bevy::prelude::*;
 
 use crate::portrait::{
-    BoothTwins, DressUpBake, DressUpLook, DressUpPreview, GhostKit, GlueLook, GluePetBake,
-    GluePreview, GluePreviewBake, PetLook, PreviewBillboard, PreviewEffects, PreviewPart,
-    PreviewRider,
+    BoothTwins, DressUpBake, DressUpBakes, DressUpLook, DressUpPreview, GhostKit, GlueLook,
+    GluePetBake, GluePreview, GluePreviewBake, PetLook, PreviewBillboard, PreviewEffects,
+    PreviewPart, PreviewRider,
 };
 use benilla_assets::materials::WowModelMaterial;
+use benilla_assets::WorldAssets;
 
 use super::super::equipment::{attach_id, ensure_item_model, placement, ItemModelKind};
 use super::super::item_glow::{self, ItemGlows};
@@ -101,6 +102,7 @@ pub(in crate::entities) struct PreviewCtx<'a, 'w> {
     /// nobody wears.
     pub(in crate::entities) glows: Option<&'a mut ItemGlows>,
     pub(in crate::entities) sections: Option<&'a SkinSections>,
+    pub(in crate::entities) world_assets: Option<&'a WorldAssets>,
     pub(in crate::entities) images: &'a mut Assets<Image>,
     pub(in crate::entities) skin_composites: &'a mut SkinComposites,
     pub(in crate::entities) asset_server: &'a AssetServer,
@@ -118,6 +120,7 @@ pub(in crate::entities) fn build_glue_preview(
     mut displays: Option<ResMut<ItemDisplays>>,
     mut glows: Option<ResMut<ItemGlows>>,
     sections: Option<Res<SkinSections>>,
+    world_assets: Option<Res<WorldAssets>>,
     mut images: ResMut<Assets<Image>>,
     mut skin_composites: ResMut<SkinComposites>,
     asset_server: Res<AssetServer>,
@@ -205,6 +208,7 @@ pub(in crate::entities) fn build_glue_preview(
             displays: displays.as_deref_mut(),
             glows: glows.as_deref_mut(),
             sections: sections.as_deref(),
+            world_assets: world_assets.as_deref(),
             images: &mut images,
             skin_composites: &mut skin_composites,
             asset_server: &asset_server,
@@ -282,6 +286,7 @@ pub(in crate::entities) fn build_dressup_preview(
     mut displays: Option<ResMut<ItemDisplays>>,
     mut glows: Option<ResMut<ItemGlows>>,
     sections: Option<Res<SkinSections>>,
+    world_assets: Option<Res<WorldAssets>>,
     mut images: ResMut<Assets<Image>>,
     mut skin_composites: ResMut<SkinComposites>,
     asset_server: Res<AssetServer>,
@@ -337,6 +342,7 @@ pub(in crate::entities) fn build_dressup_preview(
             displays: displays.as_deref_mut(),
             glows: glows.as_deref_mut(),
             sections: sections.as_deref(),
+            world_assets: world_assets.as_deref(),
             images: &mut images,
             skin_composites: &mut skin_composites,
             asset_server: &asset_server,
@@ -368,6 +374,150 @@ pub(in crate::entities) fn build_dressup_preview(
         revision: bake.revision + 1,
     };
     state.built = true;
+}
+
+/// Assemble the **pooled** panes' looks, one stale pane per frame, into [`DressUpBakes`].
+///
+/// [`build_dressup_preview`] does this for the stock dressing room's single look. An addon's panes
+/// each carry their own ([`DressUpPreview::panes`]), composed by [`crate::ui_dressup`] from the
+/// player's gear plus that pane's own try-ons, and without this nothing ever assembled them — so
+/// the pooled booths mirrored the live player and every card on a shop page showed the same
+/// character.
+///
+/// **One pane per frame, deliberately.** An assembly composites a skin atlas and resolves every
+/// item display; seventeen of them in one frame is a visible hitch, and a shop page opens them all
+/// at once. A pane's bake is cached against its look, so a page settles over about a third of a
+/// second at 60 fps and then costs nothing until a try-on changes something. Panes are visited in
+/// slot order through [`UnitPaneBooths::pooled_panes`], so the same pane cannot starve the others
+/// by being re-looked every frame.
+pub(in crate::entities) fn build_pane_previews(
+    preview: Res<DressUpPreview>,
+    pool: Res<crate::portrait::UnitPaneBooths>,
+    mut bakes: ResMut<DressUpBakes>,
+    creatures: Option<Res<Creatures>>,
+    characters: Option<Res<Characters>>,
+    mut displays: Option<ResMut<ItemDisplays>>,
+    mut glows: Option<ResMut<ItemGlows>>,
+    sections: Option<Res<SkinSections>>,
+    world_assets: Option<Res<WorldAssets>>,
+    mut images: ResMut<Assets<Image>>,
+    mut skin_composites: ResMut<SkinComposites>,
+    asset_server: Res<AssetServer>,
+    mut mats: benilla_world::model_render::M2BatchMaterials,
+) {
+    // A bake lives as long as its **room** does, not as long as its pool slot.
+    //
+    // Keying this on the slot made a page of previews rebuild itself continually: the pool
+    // releases a claim whenever the extract rebuilds its pane map, so a pane that merely blinked
+    // out of the pool for a frame lost an assembly that costs a skin composite and every item
+    // display to rebuild. One session logged 187 assemblies for a page of fifteen cards, which is
+    // what "the Fashion tab was slow to load" looks like from the inside. The room is the honest
+    // lifetime: `ui_dressup` drops it when the pane is destroyed or stops being drawn.
+    bakes
+        .by_pane
+        .retain(|pane, _| preview.panes.contains_key(pane));
+
+    let Some((pane, look)) = next_stale_pane(pool.pooled_panes(), &preview.panes, &bakes.by_pane)
+    else {
+        return;
+    };
+    let Some(creatures) = creatures.as_deref() else {
+        return;
+    };
+    let spec = pane_spec(&look);
+    let Some(a) = assemble(
+        &spec,
+        &mut PreviewCtx {
+            creatures,
+            characters: characters.as_deref(),
+            displays: displays.as_deref_mut(),
+            glows: glows.as_deref_mut(),
+            sections: sections.as_deref(),
+            world_assets: world_assets.as_deref(),
+            images: &mut images,
+            skin_composites: &mut skin_composites,
+            asset_server: &asset_server,
+            mats: &mut mats,
+        },
+    ) else {
+        return; // an item model is still loading: retry next frame
+    };
+    let revision = bakes
+        .by_pane
+        .get(&pane)
+        .map_or(0, |bake| bake.revision)
+        .wrapping_add(1);
+    // The equipment fingerprint, not just the counts: two panes wearing different boots assemble
+    // the same number of parts, so counts cannot tell "every pane composed its own look" from
+    // "every pane got one pane's look" — which is exactly the question a page of identical-looking
+    // previews asks.
+    let worn: Vec<String> = look
+        .equipment
+        .iter()
+        .enumerate()
+        .filter(|(_, item)| item.display_id != 0)
+        .map(|(slot, item)| format!("{slot}:{}", item.display_id))
+        .collect();
+    debug!(
+        "pane preview: pane {pane:?} race {} display {} → {} parts, {} riders, {} effect model(s); \
+         worn [{}]",
+        look.race,
+        look.display_id,
+        a.parts.len(),
+        a.riders.len(),
+        a.effects.len(),
+        worn.join(" "),
+    );
+    bakes.by_pane.insert(
+        pane,
+        DressUpBake {
+            look: Some(look),
+            display_id: look.display_id,
+            parts: a.parts,
+            riders: a.riders,
+            effects: a.effects,
+            billboards: a.billboards,
+            grip: a.grip,
+            revision,
+        },
+    );
+}
+
+/// The first pooled pane whose assembled bake is missing or no longer matches its look, in slot
+/// order; `None` when every drawn pane is current.
+///
+/// Pulled out of the system so the choice is testable without a world: "one pane per frame" is
+/// only safe if the choice also *advances*, and the failure mode if it does not — one pane
+/// re-assembled forever while the rest of the page stays blank — looks identical to an item model
+/// that will not load.
+fn next_stale_pane(
+    pooled: impl Iterator<Item = benilla_ui::widget::FrameHandle>,
+    looks: &std::collections::HashMap<benilla_ui::widget::FrameHandle, DressUpLook>,
+    bakes: &std::collections::HashMap<benilla_ui::widget::FrameHandle, DressUpBake>,
+) -> Option<(benilla_ui::widget::FrameHandle, DressUpLook)> {
+    pooled
+        .filter_map(|pane| looks.get(&pane).map(|look| (pane, *look)))
+        .find(|(pane, look)| bakes.get(pane).is_none_or(|bake| bake.look != Some(*look)))
+}
+
+/// A pane's look as an assembly spec. The flag choices are [`build_dressup_preview`]'s, for the
+/// same reasons: `crate::ui_dressup` has already left out a hidden worn piece, and the ranged slot
+/// here only ever holds a try-on.
+fn pane_spec(look: &DressUpLook) -> PreviewSpec {
+    PreviewSpec {
+        display_id: look.display_id,
+        race: look.race,
+        sex: look.sex,
+        skin: look.skin,
+        face: look.face,
+        hair_style: look.hair_style,
+        hair_color: look.hair_color,
+        facial_hair: look.facial_hair,
+        equipment: look.equipment,
+        emblem: look.emblem,
+        flags: 0,
+        ranged_in_hand: true,
+    }
 }
 
 /// The character-select ghost's `SpellVisualKit` row, hard-coded as in the reference: `0x47280f`
@@ -568,22 +718,18 @@ fn assemble(spec: &PreviewSpec, ctx: &mut PreviewCtx<'_, '_>) -> Option<Assemble
     let visible = ctx.characters.map(|c| {
         c.0.visible_geosets(race, sex, char_look.hair_style, char_look.facial_hair, &eg)
     });
-    let body_tex = super::char_skin::forced_body_atlas(
-        &char_look,
-        super::char_skin::skin_key(&char_look, bodyslots, spec.emblem, false),
-        ctx.displays.as_deref(),
-        ctx.sections,
-        ctx.skin_composites,
-        ctx.asset_server,
-        ctx.images,
-    );
     let char_mats = super::char_skin::build_char_skin_materials(
         &char_look,
-        body_tex,
+        bodyslots,
         cloak,
+        spec.emblem,
+        false,
         ctx.displays.as_deref(),
         ctx.sections,
+        ctx.world_assets,
         parts,
+        ctx.images,
+        &mut ctx.skin_composites.0,
         ctx.asset_server,
         ctx.mats,
     );
@@ -638,14 +784,43 @@ fn assemble(spec: &PreviewSpec, ctx: &mut PreviewCtx<'_, '_>) -> Option<Assemble
     if let Some(d) = ctx.displays.as_deref() {
         for w in &held {
             let Some(point) = attach_point(w.attach) else {
+                // `WOW_RIDER_TRACE=1`: a want that seats nothing, and why. A shoulder or helm that
+                // silently drops out looks exactly like a preview that "shows the same thing" —
+                // the body renders, the item does not, and nothing in the counts says which want
+                // went missing.
+                if rider_trace() {
+                    eprintln!(
+                        "[rider] display {} {:?}: body has no attach point {}",
+                        w.display, w.kind, w.attach
+                    );
+                }
                 continue; // no such attach point: hold nothing, as in the world
             };
             let Some(item) = d.models.get(&(w.display, w.kind)) else {
+                if rider_trace() {
+                    eprintln!("[rider] display {} {:?}: no model entry", w.display, w.kind);
+                }
                 continue; // gated above
             };
             let Some(item_parts) = item.parts.as_deref() else {
+                if rider_trace() {
+                    eprintln!(
+                        "[rider] display {} {:?}: model has no parts",
+                        w.display, w.kind
+                    );
+                }
                 continue;
             };
+            if rider_trace() {
+                eprintln!(
+                    "[rider] display {} {:?}: attach {} bone {} → {} part(s)",
+                    w.display,
+                    w.kind,
+                    w.attach,
+                    point.bone,
+                    item_parts.len()
+                );
+            }
             for p in item_parts.iter() {
                 // A billboard batch rides as a card at the attach point plus its own pivot: an item
                 // model gets no rig here to bake it.
@@ -756,6 +931,12 @@ struct HeldWant {
     kind: ItemModelKind,
     attach: u16,
     visual: i32,
+}
+
+/// `WOW_RIDER_TRACE=1`: report what each attachment want seated, read once.
+fn rider_trace() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("WOW_RIDER_TRACE").is_some())
 }
 
 /// A preview's helm, shoulder pair and held weapons. The select build forces SheatheType 0
@@ -1211,5 +1392,117 @@ mod tests {
             assert_eq!(at(5500), Some(attach_id::HAND_RIGHT));
             assert_eq!(at(5600), Some(attach_id::SHIELD));
         }
+    }
+}
+
+#[cfg(test)]
+mod pane_preview_tests {
+    use std::collections::HashMap;
+
+    use benilla_ui::widget::{FrameKind, WidgetArena};
+
+    use super::{next_stale_pane, DressUpBake, DressUpLook};
+
+    /// Two real handles from a real arena: `FrameHandle` is generational and has no public
+    /// constructor, which is the right call — a handle the arena never minted could not resolve.
+    fn two_panes() -> (
+        benilla_ui::widget::FrameHandle,
+        benilla_ui::widget::FrameHandle,
+    ) {
+        let mut arena = WidgetArena::default();
+        (
+            arena.create(FrameKind::Frame, None, None),
+            arena.create(FrameKind::Frame, None, None),
+        )
+    }
+
+    fn look(display_id: u32) -> DressUpLook {
+        DressUpLook {
+            display_id,
+            race: 1,
+            sex: 0,
+            skin: 0,
+            face: 0,
+            hair_style: 0,
+            hair_color: 0,
+            facial_hair: 0,
+            equipment: [benilla_protocol::CharEnumItem::default(); 19],
+            emblem: None,
+        }
+    }
+
+    fn baked(of: DressUpLook) -> DressUpBake {
+        DressUpBake {
+            look: Some(of),
+            display_id: of.display_id,
+            ..Default::default()
+        }
+    }
+
+    /// Two panes, neither assembled: the first in slot order is chosen, not an arbitrary one.
+    #[test]
+    fn the_first_unassembled_pane_in_slot_order_is_chosen() {
+        let (a, b) = two_panes();
+        let looks: HashMap<_, _> = [(a, look(10)), (b, look(20))].into_iter().collect();
+        let bakes = HashMap::new();
+
+        let picked = next_stale_pane([a, b].into_iter(), &looks, &bakes);
+        assert_eq!(picked.map(|(pane, _)| pane), Some(a));
+        // And the other order picks the other one: the choice follows the pool, not the map.
+        let picked = next_stale_pane([b, a].into_iter(), &looks, &bakes);
+        assert_eq!(picked.map(|(pane, _)| pane), Some(b));
+    }
+
+    /// The choice **advances**: once a pane is assembled it is skipped, so a page of previews
+    /// finishes instead of one pane being rebuilt forever while the rest stay blank.
+    #[test]
+    fn an_assembled_pane_is_skipped_so_the_page_finishes() {
+        let (a, b) = two_panes();
+        let looks: HashMap<_, _> = [(a, look(10)), (b, look(20))].into_iter().collect();
+        let bakes: HashMap<_, _> = [(a, baked(look(10)))].into_iter().collect();
+
+        let picked = next_stale_pane([a, b].into_iter(), &looks, &bakes);
+        assert_eq!(
+            picked.map(|(pane, _)| pane),
+            Some(b),
+            "a is current, so b is next"
+        );
+    }
+
+    /// Nothing to do once every drawn pane matches its look — the steady state a settled shop
+    /// page sits in, where this system must cost nothing.
+    #[test]
+    fn a_settled_page_chooses_nothing() {
+        let (a, b) = two_panes();
+        let looks: HashMap<_, _> = [(a, look(10)), (b, look(20))].into_iter().collect();
+        let bakes: HashMap<_, _> = [(a, baked(look(10))), (b, baked(look(20)))]
+            .into_iter()
+            .collect();
+
+        assert!(next_stale_pane([a, b].into_iter(), &looks, &bakes).is_none());
+    }
+
+    /// A try-on changes the look, so the pane is stale again even though it has a bake. This is
+    /// the whole point: `TryOn` is what the player is waiting to see.
+    #[test]
+    fn a_changed_look_restages_the_pane() {
+        let (a, _) = two_panes();
+        let looks: HashMap<_, _> = [(a, look(99))].into_iter().collect();
+        let bakes: HashMap<_, _> = [(a, baked(look(10)))].into_iter().collect();
+
+        let picked = next_stale_pane([a].into_iter(), &looks, &bakes);
+        assert_eq!(picked.map(|(_, l)| l.display_id), Some(99));
+    }
+
+    /// A pooled pane with no composed look is passed over rather than assembled from nothing: the
+    /// pool holds slots for mirrored unit panes too, and those are not dressing rooms.
+    #[test]
+    fn a_pane_with_no_look_is_passed_over() {
+        let (a, b) = two_panes();
+        let looks: HashMap<_, _> = [(b, look(20))].into_iter().collect();
+        let bakes = HashMap::new();
+
+        let picked = next_stale_pane([a, b].into_iter(), &looks, &bakes);
+        assert_eq!(picked.map(|(pane, _)| pane), Some(b));
     }
 }

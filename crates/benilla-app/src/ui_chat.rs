@@ -14,8 +14,6 @@ mod ace_gate_tests;
 mod away;
 /// The world broadcasts: `SMSG_ZONE_UNDER_ATTACK`/`_DEFENSE_MESSAGE`/`_SERVER_MESSAGE`.
 mod broadcast;
-/// The chat bubbles' hand-off to their `WorldFrame` widgets.
-pub(crate) mod bubbles;
 mod channels;
 /// The combat log's chat lines: classification, chat type and each sentence's GlobalString key.
 pub(crate) mod combat;
@@ -32,10 +30,8 @@ mod input;
 /// The language gate: the exemptions and fluency lookup behind the chat garble.
 mod language;
 /// `LoggingChat`/`LoggingCombat`: the two log files `/chatlog` and `/combatlog` toggle.
-pub(crate) mod logging;
+mod logging;
 mod net;
-#[cfg(test)]
-mod notice_tests;
 /// The `AUTO_JOIN_GUILD_CHANNEL` cascade, the one place the client joins or leaves
 /// `GuildRecruitment - City` on its own.
 mod recruitment;
@@ -61,11 +57,6 @@ pub(crate) use feed::ChatLog;
 pub(crate) use settings::restore_chat_looks;
 
 pub(crate) struct UiChatPlugin;
-
-/// The chat line drain, whose `DoEmote` arm writes the local [`crate::creature_anim::EmoteAnim`]:
-/// the animation chain runs after it, so the same frame's driver sees the play.
-#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) struct ChatDrain;
 
 impl Plugin for UiChatPlugin {
     fn build(&self, app: &mut App) {
@@ -159,7 +150,7 @@ impl Plugin for UiChatPlugin {
                     // After the clears, so a press that stamps the clock and drops the flag is
                     // settled before the idle timer reads it.
                     idle::idle_handler,
-                    input::drain_chat_input.in_set(ChatDrain),
+                    input::drain_chat_input,
                     // After the box's drain, so a `SendChatMessage` or `SendAddonMessage` from a
                     // slash handler it just ran goes out this frame.
                     input::drain_addon_chat_sends,

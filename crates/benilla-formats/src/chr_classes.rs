@@ -1,16 +1,9 @@
-//! `ChrClasses.dbc`, the per-class table, narrowed to the four columns the reference reads off
+//! `ChrClasses.dbc`, the per-class table, narrowed to the three columns the reference reads off
 //! its class-indexed record table (`0xc0def4`, max id `0xc0def8`, loader `0x542360`).
-//!
-//! Field 2, the damage bonus stat: `GetDamageBonusStat` (`0x48b520`) reads it at `rec + 8` for the
-//! active player's class byte and answers it plus one, a 1-based `UnitStat` index. Strength (0)
-//! for every row but the Hunter's and the Rogue's Agility (1).
 //!
 //! Field 4, the pet name token: the second return of `HasPetSpells` (`0x4b4410`), `"PET"` on every
 //! row but the Warlock's `"DEMON"`. FrameXML resolves it with `getglobal("PET_TYPE_"..token)`
 //! (`SpellBookFrame.lua:173`), so the token is a key, never display text, and is not localized.
-//!
-//! Field 5, the class name: the `Name_Lang` block (`+0x14`, eight locale columns), which
-//! `GetCharacterInfo` (`0x4732a0`) returns as the class (`0x473368`).
 //!
 //! Field 15, the class spell family: a talent modifier applies to a spell only when its
 //! `SpellFamilyName` (`Spell.dbc` column 160) equals the local player's (`GetSpellModifiers`,
@@ -28,7 +21,7 @@ use anyhow::{Context, Result};
 use benilla_dbc::{FieldType, Schema, SchemaField};
 
 use crate::chain::Chain;
-use crate::dbc::{name_lang_at, parse, str_at, u32_at};
+use crate::dbc::{parse, str_at, u32_at};
 
 const CHR_CLASSES: &str = "DBFilesClient\\ChrClasses.dbc";
 
@@ -36,12 +29,6 @@ const CHR_CLASSES: &str = "DBFilesClient\\ChrClasses.dbc";
 /// (`0x54240e`, `0x542446`): the base archive's 16-column copy lacks the relic flag and is refused,
 /// never read one column short.
 const CHR_CLASSES_FIELDS: usize = 17;
-
-/// Field 2, read at `rec + 8` by `GetDamageBonusStat` (`0x48b569`).
-const DAMAGE_BONUS_STAT_FIELD: usize = 0x8 / 4;
-
-/// Field 5, the first of the eight `Name_Lang` columns (`rec + 0x14`, `0x473368`).
-const NAME_FIELD: usize = 0x14 / 4;
 
 /// Field 4, read at `rec + 0x10` by `HasPetSpells` (`0x4b447c`).
 const PET_NAME_TOKEN_FIELD: usize = 0x10 / 4;
@@ -52,17 +39,28 @@ const RELIC_SLOT_FIELD: usize = 0x40 / 4;
 /// Field 15, read at `+0x3c` by `0x6e6ca0`.
 const SPELL_FAMILY_FIELD: usize = 0x3c / 4;
 
+/// Field 5, `name_lang`'s enUS entry: the eight-locale string block runs 5..=12 with its mask at
+/// 13, the same shape `chr_races.rs` reads `name_lang` out of. The enUS column, because the rest
+/// of this crate reads enUS; a localized build would pick its own.
+const NAME_FIELD: usize = 5;
+
+/// Field 14, the class's file token — `"WARRIOR"`, `"DRUID"` — which is what modern WoW's
+/// `C_CreatureInfo.GetClassInfo` calls `classFile` and what FrameXML keys
+/// `RAID_CLASS_COLORS`/`LOCALIZED_CLASS_NAMES_MALE` on. It sits immediately after the name block
+/// and immediately before [`SPELL_FAMILY_FIELD`], so the two already-pinned offsets bracket it.
+const CLASS_FILE_FIELD: usize = 14;
+
 /// The literal the reference pushes when the player does not resolve (`0x846a40`). Every class but
 /// the Warlock carries it too, so an unloaded table degrades invisibly.
 pub const PET_NAME_TOKEN_FALLBACK: &str = "PET";
 
 #[derive(Debug, Clone)]
 struct ChrClass {
-    damage_bonus_stat: u32,
     pet_name_token: Option<String>,
-    name: Option<String>,
     has_relic_slot: bool,
     spell_family: u32,
+    name: Option<String>,
+    class_file: Option<String>,
 }
 
 /// `ChrClasses.dbc`'s read columns by class id.
@@ -79,18 +77,6 @@ impl ChrClasses {
             .unwrap_or(PET_NAME_TOKEN_FALLBACK)
     }
 
-    /// The class's `Name_Lang` name, `GetCharacterInfo`'s third return; `None` for a class with no
-    /// row or no name, which that binding answers with the empty string (`0x47336e`).
-    pub fn name(&self, class: u32) -> Option<&str> {
-        self.0.get(&class)?.name.as_deref()
-    }
-
-    /// The class's damage bonus stat, 0-based (Strength 0, Agility 1); `None` for a class with
-    /// no row, where `GetDamageBonusStat` answers 0 (`0x48b58a`).
-    pub fn damage_bonus_stat(&self, class: u32) -> Option<u32> {
-        self.0.get(&class).map(|c| c.damage_bonus_stat)
-    }
-
     /// Whether the class's INVSLOT 17 is a relic slot, `UnitHasRelicSlot` whole. A class with no
     /// row answers false, as the reference's bound check against `0xc0def8` falls to its nil leg.
     pub fn has_relic_slot(&self, class: u32) -> bool {
@@ -105,16 +91,68 @@ impl ChrClasses {
         self.0.get(&class).map_or(0, |c| c.spell_family)
     }
 
+    /// `C_CreatureInfo.GetClassInfo`'s `className`: the realm's own localized display name for the
+    /// class, read rather than carried for the reason `chr_races.rs` reads `ChrRaces` — a patched
+    /// copy is the authority on what a class is called, and a frozen table cannot follow it.
+    /// `None` for a class with no row, which every caller reads as "no such class".
+    pub fn name(&self, class: u32) -> Option<&str> {
+        self.0.get(&class).and_then(|c| c.name.as_deref())
+    }
+
+    /// `C_CreatureInfo.GetClassInfo`'s `classFile`: the uppercase token FrameXML keys its class
+    /// colours and localized-name tables on. A separate column from [`Self::name`], never that
+    /// name uppercased — the two are independent strings in the table, exactly as a race's
+    /// `clientFileString` and `name_lang` are.
+    pub fn class_file(&self, class: u32) -> Option<&str> {
+        self.0.get(&class).and_then(|c| c.class_file.as_deref())
+    }
+
+    /// Every class id present, ascending. 1.12 ships nine rows with gaps at 6 and 10, so a caller
+    /// walking `1, 2, 3…` must take a gap as a gap and not as the end — this reports the table as
+    /// it is and leaves that decision to the caller, as `ChrRaces::ids` does.
+    pub fn ids(&self) -> Vec<u32> {
+        let mut ids: Vec<u32> = self.0.keys().copied().collect();
+        ids.sort_unstable();
+        ids
+    }
+
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
+    }
+
+    /// Build a table holding only the two string columns, from explicit `(id, className,
+    /// classFile)` rows — for tests and for a caller that needs a table without a patch chain.
+    ///
+    /// Narrow on purpose: the other three columns take the same no-row answers every reader
+    /// already has for an id the table does not hold (`"PET"`, no relic slot, family 0), so a
+    /// caller cannot accidentally depend on this constructor for them.
+    pub fn from_name_rows(rows: impl IntoIterator<Item = (u32, String, String)>) -> Self {
+        Self(
+            rows.into_iter()
+                .map(|(id, name, class_file)| {
+                    (
+                        id,
+                        ChrClass {
+                            pet_name_token: None,
+                            has_relic_slot: false,
+                            spell_family: 0,
+                            name: Some(name),
+                            class_file: Some(class_file),
+                        },
+                    )
+                })
+                .collect(),
+        )
     }
 }
 
 fn schema() -> Schema {
     let mut s = Schema::new("ChrClasses");
     for i in 0..CHR_CLASSES_FIELDS {
-        // The token and the eight name columns are strings; the rest stay opaque dwords.
-        let ty = if i == PET_NAME_TOKEN_FIELD || (NAME_FIELD..NAME_FIELD + 8).contains(&i) {
+        // Three strings: the pet token, the name block's enUS column and the class file token. The
+        // name block's other seven locales and its mask stay opaque dwords, as does everything
+        // else.
+        let ty = if i == PET_NAME_TOKEN_FIELD || i == NAME_FIELD || i == CLASS_FILE_FIELD {
             FieldType::String
         } else {
             FieldType::UInt32
@@ -136,11 +174,11 @@ pub fn load_chr_classes(chain: &mut Chain) -> Result<ChrClasses> {
         by_id.insert(
             id,
             ChrClass {
-                damage_bonus_stat: u32_at(r, DAMAGE_BONUS_STAT_FIELD).unwrap_or(0),
                 pet_name_token: str_at(&rs, r, PET_NAME_TOKEN_FIELD),
-                name: name_lang_at(&rs, r, NAME_FIELD),
                 has_relic_slot: u32_at(r, RELIC_SLOT_FIELD).is_some_and(|v| v != 0),
                 spell_family: u32_at(r, SPELL_FAMILY_FIELD).unwrap_or(0),
+                name: str_at(&rs, r, NAME_FIELD).filter(|s| !s.is_empty()),
+                class_file: str_at(&rs, r, CLASS_FILE_FIELD).filter(|s| !s.is_empty()),
             },
         );
     }
@@ -193,48 +231,50 @@ mod tests {
         assert!(!t.has_relic_slot(0));
     }
 
-    /// Hunters and Rogues scale their damage off Agility, everyone else off Strength.
+    /// Field 14 is the class file token and field 5 the localized name. Nine rows with gaps at 6
+    /// and 10 is a shape no neighbouring column has, which is what pins both offsets — a
+    /// one-column slip reads the name block's mask or the spell family as a string.
+    ///
+    /// **On this shipped enUS table the two columns coincide**: all nine rows satisfy
+    /// `name.to_uppercase() == class_file`, and the test asserts that too rather than leaving it
+    /// unsaid. That is the whole hazard — a reader that derived one from the other would be
+    /// indistinguishable here and would only go wrong on a realm that renames or localizes a
+    /// class, which is exactly the case this is read for (`ChrRaces` row 10 on this very install
+    /// is the race-side proof that realms do rename: `name_lang` "High Elf", `clientFileString`
+    /// "BloodElf").
     #[test]
-    fn hunters_and_rogues_take_their_damage_bonus_from_agility() {
+    fn every_class_row_carries_its_file_token_and_its_name() {
         let Some(mut chain) = chain() else { return };
         let t = load_chr_classes(&mut chain).expect("load ChrClasses.dbc");
-        for (class, who) in [(3, "Hunter"), (4, "Rogue")] {
-            assert_eq!(t.damage_bonus_stat(class), Some(1), "{who}");
-        }
-        for (class, who) in [
-            (1, "Warrior"),
-            (2, "Paladin"),
-            (5, "Priest"),
-            (7, "Shaman"),
-            (8, "Mage"),
-            (9, "Warlock"),
-            (11, "Druid"),
+        for (class, file, who) in [
+            (1u32, "WARRIOR", "Warrior"),
+            (2, "PALADIN", "Paladin"),
+            (3, "HUNTER", "Hunter"),
+            (4, "ROGUE", "Rogue"),
+            (5, "PRIEST", "Priest"),
+            (7, "SHAMAN", "Shaman"),
+            (8, "MAGE", "Mage"),
+            (9, "WARLOCK", "Warlock"),
+            (11, "DRUID", "Druid"),
         ] {
-            assert_eq!(t.damage_bonus_stat(class), Some(0), "{who}");
+            assert_eq!(t.class_file(class), Some(file), "{who}'s classFile");
+            assert_eq!(t.name(class), Some(who), "{who}'s className");
         }
-        assert_eq!(t.damage_bonus_stat(6), None);
-    }
-
-    /// `GetCharacterInfo`'s class is the `Name_Lang` block at field 5, one column per locale; a
-    /// class with no row has no name (6 and 10 in 1.12).
-    #[test]
-    fn class_names_are_the_name_lang_column() {
-        let Some(mut chain) = chain() else { return };
-        let t = load_chr_classes(&mut chain).expect("load ChrClasses.dbc");
-        for (class, name) in [
-            (1, "Warrior"),
-            (2, "Paladin"),
-            (3, "Hunter"),
-            (4, "Rogue"),
-            (5, "Priest"),
-            (7, "Shaman"),
-            (8, "Mage"),
-            (9, "Warlock"),
-            (11, "Druid"),
-        ] {
-            assert_eq!(t.name(class), Some(name), "class {class}");
+        // 6 and 10 have no row in 1.12, and `ids()` must say so rather than pad the gap.
+        assert_eq!(t.class_file(6), None);
+        assert_eq!(t.name(6), None);
+        assert_eq!(t.ids(), vec![1, 2, 3, 4, 5, 7, 8, 9, 11]);
+        // Stated rather than assumed: on *this* table the two columns agree up to case, so a
+        // reader deriving one from the other would pass every assertion above. Recorded so the
+        // next reader knows the independence is a property of the format, not of this data.
+        for id in t.ids() {
+            assert_eq!(
+                t.name(id).map(str::to_uppercase).as_deref(),
+                t.class_file(id),
+                "class {id}: the shipped enUS rows coincide, which is why only a renaming realm \
+                 reveals a derived reader as wrong"
+            );
         }
-        assert_eq!((t.name(6), t.name(10), t.name(0)), (None, None, None));
     }
 
     /// The whole column pins field 15: nine distinct values matching vmangos `SpellFamilyNames`

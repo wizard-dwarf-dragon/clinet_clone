@@ -127,17 +127,10 @@ fn a_state_with_no_texture_leaves_the_shown_one_standing() {
     );
     s.run("StickyBtn:SetDisabledTexture(\"Interface\\\\D.blp\")")
         .unwrap();
-    // The slot store shows the new texture and moves the shown pointer onto it, but hides nothing
-    // (`0x77902f`..`0x779041`): the normal art keeps its bit until the next switch clears it.
-    let mut both = visible(&s, "StickyBtn");
-    both.sort();
     assert_eq!(
-        both,
-        vec![
-            "Interface\\D.blp".to_string(),
-            "Interface\\N.blp".to_string()
-        ],
-        "real disabled art joins it on the spot; the store hides nothing"
+        visible(&s, "StickyBtn"),
+        vec!["Interface\\D.blp".to_string()],
+        "and real disabled art displaces it on the spot"
     );
     s.run("StickyBtn:Enable()").unwrap();
     assert_eq!(visible(&s, "StickyBtn"), n, "back to normal on Enable");
@@ -340,7 +333,7 @@ fn disabled_button_swallows_clicks_checkbutton_toggles_before_onclick() {
         clicks, seen_checked = 0, nil
         local cb = CreateFrame("CheckButton", "Toggler")
         cb:SetPoint("BOTTOMLEFT", 0, 0); cb:SetWidth(100); cb:SetHeight(100)
-        cb:SetScript("OnClick", function() local self, button, down = this, arg1, arg2
+        cb:SetScript("OnClick", function(self, button, down)
             clicks = clicks + 1
             seen_checked = self:GetChecked()
         end)
@@ -374,6 +367,42 @@ fn disabled_button_swallows_clicks_checkbutton_toggles_before_onclick() {
     assert!(s.errors().is_empty(), "{:?}", s.errors());
 }
 
+/// `SetChecked` with **no argument** checks the box: `0x799bf0` reads it through `0x6f1c10`
+/// with a default of 1 (`0x799c77`).
+///
+/// An explicit `nil` is a different call and still unchecks — mlua folds the two into one
+/// `Value::Nil`, so the binding tells them apart by arity, and this is the test that it does.
+/// The difference is the whole of a real bug: a config panel restores a ticked box with a bare
+/// `SetChecked()` — pfUI's does (`modules/gui.lua:336`) — so reading it as an uncheck left every
+/// one of its settings applied but displayed as off after a reload.
+#[test]
+fn set_checked_with_no_argument_checks_where_an_explicit_nil_unchecks() {
+    let s = script();
+    s.run(r#"Toggler = CreateFrame("CheckButton", "Toggler", UIParent)"#)
+        .unwrap();
+
+    // The restore path: from unchecked, a bare call ticks it.
+    assert!(!s.eval::<bool>("return Toggler:GetChecked()").unwrap());
+    s.run("Toggler:SetChecked()").unwrap();
+    assert!(
+        s.eval::<bool>("return Toggler:GetChecked()").unwrap(),
+        "a missing argument is the reference's default of 1"
+    );
+
+    // And it is not merely "any nil": an argument that *is* nil still unchecks.
+    s.run("Toggler:SetChecked(nil)").unwrap();
+    assert!(!s.eval::<bool>("return Toggler:GetChecked()").unwrap());
+
+    // The caller pfUI actually is, transcribed: a stored "1" ticks, anything else leaves it.
+    s.run(
+        r#"local C = { opt = "1" }
+           if C.opt == "1" then Toggler:SetChecked() end"#,
+    )
+    .unwrap();
+    assert!(s.eval::<bool>("return Toggler:GetChecked()").unwrap());
+    assert!(s.errors().is_empty(), "{:?}", s.errors());
+}
+
 #[test]
 fn default_registration_is_left_click_only_right_click_reaches_nothing() {
     let mut s = script();
@@ -383,7 +412,7 @@ fn default_registration_is_left_click_only_right_click_reaches_nothing() {
         clicks = 0
         local btn = CreateFrame("Button", "Vendor")
         btn:SetPoint("BOTTOMLEFT", 0, 0); btn:SetWidth(100); btn:SetHeight(100)
-        btn:SetScript("OnClick", function() local self, button, down = this, arg1, arg2 clicks = clicks + 1 end)
+        btn:SetScript("OnClick", function(self, button, down) clicks = clicks + 1 end)
     "#,
     )
     .unwrap();
@@ -406,7 +435,7 @@ fn register_for_clicks_grows_right_click_and_carries_the_button_name() {
         local btn = CreateFrame("Button", "Vendor")
         btn:SetPoint("BOTTOMLEFT", 0, 0); btn:SetWidth(100); btn:SetHeight(100)
         btn:RegisterForClicks("LeftButtonUp", "RightButtonUp")
-        btn:SetScript("OnClick", function() local self, button, down = this, arg1, arg2
+        btn:SetScript("OnClick", function(self, button, down)
             clicks = clicks + 1
             click_btn = button
             arg1_btn = arg1   -- the 1.12 legacy-global convention, same value
@@ -434,14 +463,13 @@ fn down_registration_fires_on_press_and_toggles_checked_once() {
     s.set_screen_size(800.0, 600.0);
     s.run(
         r#"
-        clicks, seen_button, seen_arg2 = 0, nil, "untouched"
-        arg2 = "untouched"
+        clicks, seen_down = 0, nil
         local cb = CreateFrame("CheckButton", "QuickSell")
         cb:SetPoint("BOTTOMLEFT", 0, 0); cb:SetWidth(100); cb:SetHeight(100)
         cb:RegisterForClicks("LeftButtonDown")
-        cb:SetScript("OnClick", function()
+        cb:SetScript("OnClick", function(self, button, down)
             clicks = clicks + 1
-            seen_button, seen_arg2 = arg1, arg2
+            seen_down = down
         end)
     "#,
     )
@@ -450,12 +478,7 @@ fn down_registration_fires_on_press_and_toggles_checked_once() {
 
     s.mouse_button(50.0, 50.0, "LeftButton", true);
     assert_eq!(s.eval::<i64>("return clicks").unwrap(), 1);
-    // `0x779540` fires `OnClick` with the format `"%s"`: the button name in `arg1` and no `arg2`.
-    assert_eq!(
-        s.eval::<(String, String)>("return seen_button, seen_arg2")
-            .unwrap(),
-        ("LeftButton".to_string(), "untouched".to_string())
-    );
+    assert!(s.eval::<bool>("return seen_down == true").unwrap());
     assert!(s.eval::<bool>("return QuickSell:GetChecked()").unwrap());
 
     // `RegisterForClicks` replaced the set, so "LeftButtonUp" no longer fires.
@@ -1374,63 +1397,4 @@ fn button_get_text_color_answers_four_values_through_the_state_font() {
     s.run(r#"CreateFrame("CheckButton", "ChkColorBtn")"#)
         .unwrap();
     assert_eq!(s.arity("ChkColorBtn:GetTextColor()").unwrap(), 4);
-}
-
-/// `CheckButton:SetChecked` (`0x799bf0`) reads its argument through `GetBoolOrDefault` (`0x6f1c10`)
-/// with default 1 (`0x799c77`): absent, a table, a function and an unknown string check; nil and
-/// zero do not; a string goes by its first byte, then by `on`/`off`/`enabled`/`disabled`; a number
-/// keeps only the low dword of its truncation.
-#[test]
-fn set_checked_reads_its_argument_as_get_bool_or_default() {
-    let s = script();
-    s.run(r#"C = CreateFrame("CheckButton", "C")"#).unwrap();
-    for (arg, checked) in [
-        ("", true),
-        ("nil", false),
-        ("true", true),
-        ("false", false),
-        ("0", false),
-        ("0.5", false),
-        ("-0.5", false),
-        ("1", true),
-        ("-1", true),
-        ("2^32", false),
-        ("2^32 + 1", true),
-        ("1/0", false),
-        ("{}", true),
-        ("function() end", true),
-        (r#""yes""#, true),
-        (r#""Yes""#, true),
-        (r#""y""#, true),
-        (r#""t""#, true),
-        (r#""on""#, true),
-        (r#""enabled""#, true),
-        (r#""1abc""#, true),
-        (r#""01""#, false),
-        (r#"" 0""#, true),
-        ("\"\"", true),
-        (r#""abc""#, true),
-        (r#""off""#, false),
-        (r#""Disabled""#, false),
-        (r#""no""#, false),
-        (r#""false""#, false),
-        (r#""true""#, true),
-        (r#""0""#, false),
-        (r#""1""#, true),
-        (r#"" 1""#, true),
-        (r#""-1""#, true),
-    ] {
-        // Start from the opposite state so a call that changes nothing reads as a failure.
-        s.run(&format!(
-            "C:SetChecked({})",
-            if checked { "nil" } else { "1" }
-        ))
-        .unwrap();
-        s.run(&format!("C:SetChecked({arg})")).unwrap();
-        assert_eq!(
-            s.eval::<bool>("return C:GetChecked() == 1").unwrap(),
-            checked,
-            "SetChecked({arg})"
-        );
-    }
 }

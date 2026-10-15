@@ -11,38 +11,19 @@ fn shipped_action_bar_drives_end_to_end() {
     benilla_formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
-    // The three stock bar files, counted as they load; `ExhaustionTick_Update` reads
-    // `ReputationWatchBar`, which ReputationFrame.xml declares.
-    const BAR: [&str; 3] = [
-        "Interface\\FrameXML\\MainMenuBar.xml",
-        "Interface\\FrameXML\\ActionBarFrame.xml",
-        "Interface\\FrameXML\\BonusActionBarFrame.xml",
-    ];
-    let mut frames = 0;
-    for file in [
-        "Interface\\FrameXML\\GlobalStrings.lua",
-        "Interface\\FrameXML\\Fonts.xml",
-        r"Interface\FrameXML\UIParent.xml",
-        r"Interface\FrameXML\MoneyFrame.lua",
-        r"Interface\FrameXML\MoneyFrame.xml",
-        "Interface\\FrameXML\\GameTooltip.xml",
-        r"Interface\FrameXML\UIPanelTemplates.lua",
-        r"Interface\FrameXML\UIPanelTemplates.xml",
-        r"Interface\FrameXML\OptionsFrameTemplates.xml",
-        "Interface\\FrameXML\\TextStatusBar.lua",
-        "Interface\\FrameXML\\TextStatusBar.xml",
-        BAR[0],
-        "Interface\\FrameXML\\Cooldown.xml",
-        "Interface\\FrameXML\\ActionButtonTemplate.xml",
-        BAR[1],
-        r"Interface\FrameXML\ReputationFrame.xml",
-        BAR[2],
-    ] {
-        let built = super::test_ui::load_ui(&s, file);
-        if BAR.contains(&file) {
-            frames += built;
-        }
-    }
+    super::test_ui::load_ui(&s, "Interface\\FrameXML\\Cooldown.xml");
+    super::test_ui::load_ui(&s, "Interface\\FrameXML\\ActionButtonTemplate.xml");
+    super::test_ui::load_ui(&s, "Interface\\FrameXML\\TextStatusBar.lua");
+    super::test_ui::load_ui(&s, "Interface\\FrameXML\\TextStatusBar.xml");
+    super::test_ui::load_ui(&s, "Interface\\FrameXML\\Fonts.xml");
+    super::test_ui::load_ui(&s, r"Interface\FrameXML\UIParent.xml");
+    super::test_ui::load_ui(&s, r"Interface\FrameXML\MoneyFrame.lua");
+    super::test_ui::load_ui(&s, r"Interface\FrameXML\MoneyFrame.xml");
+    super::test_ui::load_ui(&s, "Interface\\FrameXML\\GameTooltip.xml");
+    super::test_ui::load_ui(&s, "Interface\\FrameXML\\GlobalStrings.lua");
+    let frames = super::test_ui::load_ui(&s, "Interface\\FrameXML\\MainMenuBar.xml")
+        + super::test_ui::load_ui(&s, "Interface\\FrameXML\\ActionBarFrame.xml")
+        + super::test_ui::load_ui(&s, "Interface\\FrameXML\\BonusActionBarFrame.xml");
     assert_eq!(
         frames, 80,
         "what the three stock files declare: MainMenuBar.xml's 8 — the bar, the XP StatusBar, \
@@ -53,6 +34,13 @@ fn shipped_action_bar_drives_end_to_end() {
          Ours built 59 for the same seats: no shapeshift bar in the file (StanceBar.xml's), no \
          overlay frame, no performance-bar button"
     );
+
+    // `ExhaustionTick_Update` reads `ReputationWatchBar`, which ReputationFrame.xml declares.
+    super::test_ui::load_ui(&s, "Interface\\FrameXML\\Fonts.xml");
+    super::test_ui::load_ui(&s, r"Interface\FrameXML\UIPanelTemplates.lua");
+    super::test_ui::load_ui(&s, r"Interface\FrameXML\UIPanelTemplates.xml");
+    super::test_ui::load_ui(&s, r"Interface\FrameXML\OptionsFrameTemplates.xml");
+    super::test_ui::load_ui(&s, r"Interface\FrameXML\ReputationFrame.xml");
 
     // A warrior in Battle Stance: bonus offset 1, actions 73..84.
     s.set_bonus_bar_offset(1);
@@ -169,33 +157,35 @@ fn shipped_action_bar_drives_end_to_end() {
 }
 
 fn load_action_bar(s: &UiScript) {
-    super::test_ui::load_ui(s, "Interface\\FrameXML\\GlobalStrings.lua");
+    super::test_ui::load_ui(s, "Interface\\FrameXML\\Cooldown.xml");
+    super::test_ui::load_ui(s, "Interface\\FrameXML\\ActionButtonTemplate.xml");
+    super::test_ui::load_ui(s, "Interface\\FrameXML\\TextStatusBar.lua");
+    super::test_ui::load_ui(s, "Interface\\FrameXML\\TextStatusBar.xml");
     super::test_ui::load_ui(s, "Interface\\FrameXML\\Fonts.xml");
-    super::test_ui::load_ui(s, r"Interface\FrameXML\BasicControls.xml"); // `TEXT`
-    super::test_ui::load_ui(s, r"Interface\FrameXML\LocaleProperties.lua"); // `GetText`
     super::test_ui::load_ui(s, r"Interface\FrameXML\UIParent.xml");
+    super::test_ui::load_ui(s, "Interface\\FrameXML\\GlobalStrings.lua");
+    super::test_ui::load_ui(s, "Interface\\FrameXML\\MainMenuBar.xml");
     super::test_ui::load_ui(s, r"Interface\FrameXML\MoneyFrame.lua");
     super::test_ui::load_ui(s, r"Interface\FrameXML\MoneyFrame.xml");
     super::test_ui::load_ui(s, "Interface\\FrameXML\\GameTooltip.xml");
-    super::test_ui::load_ui(s, "Interface\\FrameXML\\UIDropDownMenu.xml");
+    super::test_ui::load_ui(s, "Interface\\FrameXML\\ActionBarFrame.xml");
+    super::test_ui::load_ui(s, "Interface\\FrameXML\\BonusActionBarFrame.xml");
+
+    // `ExhaustionTick_Update` reads `ReputationWatchBar`, which ReputationFrame.xml declares.
+    super::test_ui::load_ui(s, "Interface\\FrameXML\\Fonts.xml");
     super::test_ui::load_ui(s, r"Interface\FrameXML\UIPanelTemplates.lua");
     super::test_ui::load_ui(s, r"Interface\FrameXML\UIPanelTemplates.xml");
     super::test_ui::load_ui(s, r"Interface\FrameXML\OptionsFrameTemplates.xml");
+    super::test_ui::load_ui(s, r"Interface\FrameXML\ReputationFrame.xml");
+    // StaticPopup.xml: the keybindings page adds its two confirm dialogs to `StaticPopupDialogs`.
+    super::test_ui::load_ui(s, r"Interface\FrameXML\BasicControls.xml"); // `TEXT`
+    super::test_ui::load_ui(s, r"Interface\FrameXML\LocaleProperties.lua"); // `GetText`
+    super::test_ui::load_ui(s, r"Interface\FrameXML\StaticPopup.xml");
+    super::test_ui::load_ui(s, "Interface\\FrameXML\\UIDropDownMenu.xml");
     // `UIOptionsFrame_Init` declares `LOCK_ACTIONBAR` and `ALWAYS_SHOW_MULTIBARS`
     // (UIOptionsFrame.lua:93-107), before our window, whose rows take their defaults from them.
     super::test_ui::load_ui(s, r"Interface\FrameXML\OptionsFrame.lua");
     super::test_ui::load_ui(s, r"Interface\FrameXML\UIOptionsFrame.xml");
-    // StaticPopup.xml: the keybindings page adds its two confirm dialogs to `StaticPopupDialogs`.
-    super::test_ui::load_ui(s, r"Interface\FrameXML\StaticPopup.xml");
-    super::test_ui::load_ui(s, "Interface\\FrameXML\\TextStatusBar.lua");
-    super::test_ui::load_ui(s, "Interface\\FrameXML\\TextStatusBar.xml");
-    super::test_ui::load_ui(s, "Interface\\FrameXML\\MainMenuBar.xml");
-    super::test_ui::load_ui(s, "Interface\\FrameXML\\Cooldown.xml");
-    super::test_ui::load_ui(s, "Interface\\FrameXML\\ActionButtonTemplate.xml");
-    super::test_ui::load_ui(s, "Interface\\FrameXML\\ActionBarFrame.xml");
-    // `ExhaustionTick_Update` reads `ReputationWatchBar`, which ReputationFrame.xml declares.
-    super::test_ui::load_ui(s, r"Interface\FrameXML\ReputationFrame.xml");
-    super::test_ui::load_ui(s, "Interface\\FrameXML\\BonusActionBarFrame.xml");
     super::test_ui::load_ui(s, "ScrollTemplates.xml");
     super::test_ui::load_ui(s, "KeyBindingsPage.xml");
     super::test_ui::load_ui(s, "OptionsFrame.xml");
@@ -316,109 +306,6 @@ fn state_feedback_drives_cooldown_checked_and_usable_through_the_xml() {
         (0.4, 0.4, 0.4),
         "the ref's unusable grey — the icon a player sees on food in combat"
     );
-
-    assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
-}
-
-/// `SetAction` answers 1 when the spell tooltip it built holds a line that changes while shown
-/// (the chance line, or the remaining cooldown of a spell whose recovery is a minute or more:
-/// `0x52f68c`, `0x52f581`), else nil, and the stock `ActionButton_SetTooltip` arms `updateTooltip`
-/// from it (`ActionButton.lua:377-381`); `ActionButton_OnUpdate` then rebuilds the hovered
-/// tooltip. Run through the stock bar.
-#[test]
-fn a_spell_tooltip_with_a_live_line_arms_the_stock_refresh() {
-    benilla_formats::wow_data_or_skip!();
-    use benilla_ui::script::{ActionState, SpellTooltipView};
-
-    let mut s = UiScript::new().unwrap();
-    s.set_screen_size(1024.0, 768.0);
-    load_action_bar(&s);
-    s.set_action(
-        1,
-        Some(ActionSlot {
-            texture: Some("Interface\\Icons\\Ability_Warrior_ShieldWall".into()),
-            kind: 0x00,
-            action: 871,
-            count: 0,
-            consumable: false,
-        }),
-    );
-    s.fire_event("PLAYER_ENTERING_WORLD", vec![]);
-    s.tick(10.0); // a nonzero GetTime epoch
-    let view = |cast: &str, recovery_ms: u32, chance: Option<&str>| SpellTooltipView {
-        name: "Shield Wall".into(),
-        cast_time: Some(cast.into()),
-        recovery_ms,
-        chance: chance.map(str::to_string),
-        ..Default::default()
-    };
-    // The value the stock button saved from the setter's answer.
-    let armed = |s: &mut UiScript| -> Option<f64> {
-        s.eval::<Option<f64>>("return ActionButton1.updateTooltip")
-            .unwrap()
-    };
-    let line2 = |s: &mut UiScript| -> String {
-        s.eval::<String>("return GameTooltipTextLeft2:GetText() or ''")
-            .unwrap()
-    };
-    let running = |duration_ms: u32| ActionState {
-        usable: true,
-        // Started at 9.4 s on the GetTime clock, so it is running at 10 s.
-        cooldown: Some((9_400, duration_ms, true)),
-        ..Default::default()
-    };
-    let leave_and_enter = |s: &mut UiScript| {
-        super::test_ui::unhover(s);
-        s.tick(0.0);
-        super::test_ui::hover(s, "ActionButton1");
-    };
-
-    // No cooldown, no chance line: the setter answers nil, and nothing is armed.
-    s.set_spell_tooltip(871, view("Instant", 1_800_000, None));
-    super::test_ui::hover(&mut s, "ActionButton1");
-    assert!(s.eval::<bool>("return GameTooltip:IsVisible()").unwrap());
-    assert_eq!(armed(&mut s), None);
-
-    // A 30 minute recovery running: 1, so the button arms the stock refresh.
-    s.set_action_state(1, Some(running(1_800_000)));
-    leave_and_enter(&mut s);
-    assert_eq!(
-        armed(&mut s),
-        s.eval::<Option<f64>>("return TOOLTIP_UPDATE_TIME").unwrap()
-    );
-    assert!(armed(&mut s).is_some_and(|t| t > 0.0));
-    assert_eq!(line2(&mut s), "Instant");
-    // The refresh rebuilds the hovered tooltip from the current view.
-    s.set_spell_tooltip(871, view("Next melee", 1_800_000, None));
-    s.tick(0.5);
-    assert_eq!(
-        line2(&mut s),
-        "Next melee",
-        "ActionButton_OnUpdate rebuilt it"
-    );
-
-    // The same cooldown on a spell whose recovery is under a minute: nil.
-    s.set_spell_tooltip(871, view("Instant", 30_000, None));
-    s.set_action_state(1, Some(running(30_000)));
-    leave_and_enter(&mut s);
-    assert_eq!(armed(&mut s), None);
-
-    // A chance line alone does not: `SetAction` reads the builder's value only with a cooldown
-    // running (`0x532597`; the other leg pushes nil, `0x532690`), so a passive answers nil.
-    s.set_action_state(
-        1,
-        Some(ActionState {
-            usable: true,
-            ..Default::default()
-        }),
-    );
-    s.set_spell_tooltip(871, view("Instant", 0, Some("5.00% chance to parry")));
-    leave_and_enter(&mut s);
-    assert_eq!(armed(&mut s), None);
-    // With a cooldown running it does, whatever the spell's recovery.
-    s.set_action_state(1, Some(running(30_000)));
-    leave_and_enter(&mut s);
-    assert!(armed(&mut s).is_some_and(|t| t > 0.0));
 
     assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
 }
@@ -929,7 +816,7 @@ fn drag_drop_onto_another_button_hops_the_displaced_action() {
     s.resolve();
 
     s.mouse_button(26.0, 22.0, "LeftButton", true);
-    s.mouse_move(40.0, 22.0); // past the drag-start distance
+    s.mouse_move(40.0, 22.0); // past the 4px drag-start threshold
     let consumed = s.mouse_button(68.0, 22.0, "LeftButton", false);
     assert!(consumed, "OnReceiveDrag consumed the release");
 
@@ -943,10 +830,13 @@ fn drag_drop_onto_another_button_hops_the_displaced_action() {
         "Interface\\Icons\\Spell_A",
         "slot 2 now shows the placed action"
     );
-    assert!(
-        matches!(s.cursor_payload(), Some(benilla_ui::script::CursorPayload::Action(c)) if c.src_slot == 2),
-        "the displaced action hopped on, sourced from slot 2: {:?}",
-        s.cursor_payload()
+    let (kind, src) = s
+        .eval::<(String, i64)>("local k, slot = GetCursorInfo() return k, slot")
+        .unwrap();
+    assert_eq!(
+        (kind.as_str(), src),
+        ("action", 2),
+        "the displaced action hopped on, sourced from slot 2"
     );
 
     // Two independent sends across the one gesture: the pickup's clear, then the place's write.
@@ -1124,22 +1014,32 @@ fn shipped_bag_frame_drives_end_to_end() {
 
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
+    // `BAG_UI` is `benilla.toc`'s order for a bag window. The bag buttons are parented to
+    // `MainMenuBarArtFrame`, so the main bar's files follow Cooldown.xml, and
     // `ContainerFrameItemButton_OnClick` reads `StackSplitFrame` and `MerchantFrame`
-    // (ContainerFrame.lua:581, 586), which the bag kit leaves to its caller.
+    // (ContainerFrame.lua:581, 586), so both load after the bags.
     let mut bar_frames = 0;
-    for file in super::test_ui::production_order(&[
-        BAG_UI,
-        &[
-            "Interface\\FrameXML\\CharacterFrameTemplates.xml",
-            "Interface\\FrameXML\\StackSplitFrame.xml",
-            "Interface\\FrameXML\\MerchantFrame.xml",
-        ],
-    ]) {
+    for file in BAG_UI {
         let frames = load_ui(&s, file);
-        if file == "Interface\\FrameXML\\MainMenuBarBagButtons.xml" {
+        if *file == "Interface\\FrameXML\\Cooldown.xml" {
+            load_ui(&s, "Interface\\FrameXML\\ActionButtonTemplate.xml");
+            load_ui(&s, "Interface\\FrameXML\\TextStatusBar.lua");
+            load_ui(&s, "Interface\\FrameXML\\TextStatusBar.xml");
+            load_ui(&s, "Interface\\FrameXML\\Fonts.xml");
+            load_ui(&s, r"Interface\FrameXML\UIParent.xml");
+            load_ui(&s, "ScrollTemplates.xml"); // our scroll kits
+            load_ui(&s, "Interface\\FrameXML\\GlobalStrings.lua");
+            load_ui(&s, "Interface\\FrameXML\\MainMenuBar.xml");
+            load_ui(&s, "Interface\\FrameXML\\ActionBarFrame.xml");
+            load_ui(&s, "Interface\\FrameXML\\BonusActionBarFrame.xml");
+        }
+        if *file == "Interface\\FrameXML\\MainMenuBarBagButtons.xml" {
             bar_frames = frames;
         }
     }
+    load_ui(&s, "Interface\\FrameXML\\StackSplitFrame.xml");
+    load_ui(&s, "Interface\\FrameXML\\CharacterFrameTemplates.xml");
+    load_ui(&s, "Interface\\FrameXML\\MerchantFrame.xml");
 
     assert_eq!(
         bar_frames, 16,
@@ -1156,6 +1056,7 @@ fn shipped_bag_frame_drives_end_to_end() {
     slots.insert(
         1,
         ContainerSlot {
+            charges: 0,
             duration_ms: None,
             petition: None,
             already_bound: false,
@@ -1164,7 +1065,6 @@ fn shipped_bag_frame_drives_end_to_end() {
             texture: Some("Interface\\Icons\\INV_Misc_Food_16".into()),
             count: 5,
             quality: Some(1),
-            inventory_type: 0,
             item_id: 117,
             link: None,
             locked: false,
@@ -1571,37 +1471,40 @@ fn the_main_bar_pages_and_a_bonus_page_still_outranks_it() {
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     for file in [
-        "Interface\\FrameXML\\GlobalStrings.lua",
         // Fonts first: the reputation pane's check boxes read `RED_FONT_COLOR` in their OnLoad.
         "Interface\\FrameXML\\Fonts.xml",
-        "Interface\\FrameXML\\BasicControls.xml",
-        "Interface\\FrameXML\\LocaleProperties.lua",
         r"Interface\FrameXML\UIParent.xml",
+        "Interface\\FrameXML\\Cooldown.xml",
+        "Interface\\FrameXML\\ActionButtonTemplate.xml",
+        "Interface\\FrameXML\\TextStatusBar.lua",
+        "Interface\\FrameXML\\TextStatusBar.xml",
+        "Interface\\FrameXML\\GlobalStrings.lua",
+        "Interface\\FrameXML\\MainMenuBar.xml",
         r"Interface\FrameXML\MoneyFrame.lua",
         r"Interface\FrameXML\MoneyFrame.xml",
         "Interface\\FrameXML\\GameTooltip.xml",
-        "Interface\\FrameXML\\UIDropDownMenu.xml",
+        "Interface\\FrameXML\\ActionBarFrame.xml",
+        "Interface\\FrameXML\\BonusActionBarFrame.xml",
+        // `ExhaustionTick_Update` reads `ReputationWatchBar`, which ReputationFrame.xml declares.
         r"Interface\FrameXML\UIPanelTemplates.lua",
         r"Interface\FrameXML\UIPanelTemplates.xml",
         r"Interface\FrameXML\OptionsFrameTemplates.xml",
+        r"Interface\FrameXML\ReputationFrame.xml",
+        "Interface\\FrameXML\\ActionBarFrame.xml",
+        "Interface\\FrameXML\\UIDropDownMenu.xml",
+        "ScrollTemplates.xml",
+        r"Interface\FrameXML\UIPanelTemplates.lua",
+        r"Interface\FrameXML\UIPanelTemplates.xml",
+        "Interface\\FrameXML\\BasicControls.xml",
+        "Interface\\FrameXML\\LocaleProperties.lua",
+        "Interface\\FrameXML\\StaticPopup.xml",
+        "KeyBindingsPage.xml",
         // `UIOptionsFrame_Init`'s uvars and `UIOptionsFrameCheckButtons`, which
         // `MultiActionBarFrame_OnLoad` writes (MultiActionBars.lua:8-22), so ahead of the bars.
         r"Interface\FrameXML\OptionsFrame.lua",
         r"Interface\FrameXML\UIOptionsFrame.xml",
-        "Interface\\FrameXML\\StaticPopup.xml",
-        "Interface\\FrameXML\\TextStatusBar.lua",
-        "Interface\\FrameXML\\TextStatusBar.xml",
-        "Interface\\FrameXML\\MainMenuBar.xml",
-        "Interface\\FrameXML\\Cooldown.xml",
-        "Interface\\FrameXML\\ActionButtonTemplate.xml",
-        "Interface\\FrameXML\\ActionBarFrame.xml",
-        "Interface\\FrameXML\\MultiActionBars.xml",
-        // `ExhaustionTick_Update` reads `ReputationWatchBar`, which ReputationFrame.xml declares.
-        r"Interface\FrameXML\ReputationFrame.xml",
-        "Interface\\FrameXML\\BonusActionBarFrame.xml",
-        "ScrollTemplates.xml",
-        "KeyBindingsPage.xml",
         "OptionsFrame.xml",
+        "Interface\\FrameXML\\MultiActionBars.xml",
     ] {
         super::test_ui::load_ui(&s, file);
     }
@@ -1724,24 +1627,26 @@ fn bonus_bar_slides_up_with_sound_and_down_without() {
     benilla_formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
-    super::test_ui::load_ui(&s, "Interface\\FrameXML\\GlobalStrings.lua");
+    super::test_ui::load_ui(&s, "Interface\\FrameXML\\Cooldown.xml");
+    super::test_ui::load_ui(&s, "Interface\\FrameXML\\ActionButtonTemplate.xml");
+    super::test_ui::load_ui(&s, "Interface\\FrameXML\\TextStatusBar.lua");
+    super::test_ui::load_ui(&s, "Interface\\FrameXML\\TextStatusBar.xml");
     super::test_ui::load_ui(&s, "Interface\\FrameXML\\Fonts.xml");
     super::test_ui::load_ui(&s, r"Interface\FrameXML\UIParent.xml");
+    super::test_ui::load_ui(&s, "Interface\\FrameXML\\GlobalStrings.lua");
+    super::test_ui::load_ui(&s, "Interface\\FrameXML\\MainMenuBar.xml");
     super::test_ui::load_ui(&s, r"Interface\FrameXML\MoneyFrame.lua");
     super::test_ui::load_ui(&s, r"Interface\FrameXML\MoneyFrame.xml");
     super::test_ui::load_ui(&s, "Interface\\FrameXML\\GameTooltip.xml");
+    super::test_ui::load_ui(&s, "Interface\\FrameXML\\ActionBarFrame.xml");
+    super::test_ui::load_ui(&s, "Interface\\FrameXML\\BonusActionBarFrame.xml");
+
+    // `ExhaustionTick_Update` reads `ReputationWatchBar`, which ReputationFrame.xml declares.
+    super::test_ui::load_ui(&s, "Interface\\FrameXML\\Fonts.xml");
     super::test_ui::load_ui(&s, r"Interface\FrameXML\UIPanelTemplates.lua");
     super::test_ui::load_ui(&s, r"Interface\FrameXML\UIPanelTemplates.xml");
     super::test_ui::load_ui(&s, r"Interface\FrameXML\OptionsFrameTemplates.xml");
-    super::test_ui::load_ui(&s, "Interface\\FrameXML\\TextStatusBar.lua");
-    super::test_ui::load_ui(&s, "Interface\\FrameXML\\TextStatusBar.xml");
-    super::test_ui::load_ui(&s, "Interface\\FrameXML\\MainMenuBar.xml");
-    super::test_ui::load_ui(&s, "Interface\\FrameXML\\Cooldown.xml");
-    super::test_ui::load_ui(&s, "Interface\\FrameXML\\ActionButtonTemplate.xml");
-    super::test_ui::load_ui(&s, "Interface\\FrameXML\\ActionBarFrame.xml");
-    // `ExhaustionTick_Update` reads `ReputationWatchBar`, which ReputationFrame.xml declares.
     super::test_ui::load_ui(&s, r"Interface\FrameXML\ReputationFrame.xml");
-    super::test_ui::load_ui(&s, "Interface\\FrameXML\\BonusActionBarFrame.xml");
     s.fire_event("PLAYER_ENTERING_WORLD", vec![]);
     s.tick(10.0); // a nonzero clock epoch
     let _ = s.take_sounds();
@@ -1934,24 +1839,26 @@ fn bonus_bar_turnaround_continues_from_position() {
     benilla_formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
-    super::test_ui::load_ui(&s, "Interface\\FrameXML\\GlobalStrings.lua");
+    super::test_ui::load_ui(&s, "Interface\\FrameXML\\Cooldown.xml");
+    super::test_ui::load_ui(&s, "Interface\\FrameXML\\ActionButtonTemplate.xml");
+    super::test_ui::load_ui(&s, "Interface\\FrameXML\\TextStatusBar.lua");
+    super::test_ui::load_ui(&s, "Interface\\FrameXML\\TextStatusBar.xml");
     super::test_ui::load_ui(&s, "Interface\\FrameXML\\Fonts.xml");
     super::test_ui::load_ui(&s, r"Interface\FrameXML\UIParent.xml");
+    super::test_ui::load_ui(&s, "Interface\\FrameXML\\GlobalStrings.lua");
+    super::test_ui::load_ui(&s, "Interface\\FrameXML\\MainMenuBar.xml");
     super::test_ui::load_ui(&s, r"Interface\FrameXML\MoneyFrame.lua");
     super::test_ui::load_ui(&s, r"Interface\FrameXML\MoneyFrame.xml");
     super::test_ui::load_ui(&s, "Interface\\FrameXML\\GameTooltip.xml");
+    super::test_ui::load_ui(&s, "Interface\\FrameXML\\ActionBarFrame.xml");
+    super::test_ui::load_ui(&s, "Interface\\FrameXML\\BonusActionBarFrame.xml");
+
+    // `ExhaustionTick_Update` reads `ReputationWatchBar`, which ReputationFrame.xml declares.
+    super::test_ui::load_ui(&s, "Interface\\FrameXML\\Fonts.xml");
     super::test_ui::load_ui(&s, r"Interface\FrameXML\UIPanelTemplates.lua");
     super::test_ui::load_ui(&s, r"Interface\FrameXML\UIPanelTemplates.xml");
     super::test_ui::load_ui(&s, r"Interface\FrameXML\OptionsFrameTemplates.xml");
-    super::test_ui::load_ui(&s, "Interface\\FrameXML\\TextStatusBar.lua");
-    super::test_ui::load_ui(&s, "Interface\\FrameXML\\TextStatusBar.xml");
-    super::test_ui::load_ui(&s, "Interface\\FrameXML\\MainMenuBar.xml");
-    super::test_ui::load_ui(&s, "Interface\\FrameXML\\Cooldown.xml");
-    super::test_ui::load_ui(&s, "Interface\\FrameXML\\ActionButtonTemplate.xml");
-    super::test_ui::load_ui(&s, "Interface\\FrameXML\\ActionBarFrame.xml");
-    // `ExhaustionTick_Update` reads `ReputationWatchBar`, which ReputationFrame.xml declares.
     super::test_ui::load_ui(&s, r"Interface\FrameXML\ReputationFrame.xml");
-    super::test_ui::load_ui(&s, "Interface\\FrameXML\\BonusActionBarFrame.xml");
     s.tick(10.0);
     let _ = s.take_sounds();
 
@@ -2003,24 +1910,26 @@ fn the_page_arrows_do_not_steal_each_other_s_clicks() {
     benilla_formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
-    super::test_ui::load_ui(&s, "Interface\\FrameXML\\GlobalStrings.lua");
+    super::test_ui::load_ui(&s, "Interface\\FrameXML\\Cooldown.xml");
+    super::test_ui::load_ui(&s, "Interface\\FrameXML\\ActionButtonTemplate.xml");
+    super::test_ui::load_ui(&s, "Interface\\FrameXML\\TextStatusBar.lua");
+    super::test_ui::load_ui(&s, "Interface\\FrameXML\\TextStatusBar.xml");
     super::test_ui::load_ui(&s, "Interface\\FrameXML\\Fonts.xml");
     super::test_ui::load_ui(&s, r"Interface\FrameXML\UIParent.xml");
+    super::test_ui::load_ui(&s, "Interface\\FrameXML\\GlobalStrings.lua");
+    super::test_ui::load_ui(&s, "Interface\\FrameXML\\MainMenuBar.xml");
     super::test_ui::load_ui(&s, r"Interface\FrameXML\MoneyFrame.lua");
     super::test_ui::load_ui(&s, r"Interface\FrameXML\MoneyFrame.xml");
     super::test_ui::load_ui(&s, "Interface\\FrameXML\\GameTooltip.xml");
+    super::test_ui::load_ui(&s, "Interface\\FrameXML\\ActionBarFrame.xml");
+    super::test_ui::load_ui(&s, "Interface\\FrameXML\\BonusActionBarFrame.xml");
+
+    // `ExhaustionTick_Update` reads `ReputationWatchBar`, which ReputationFrame.xml declares.
+    super::test_ui::load_ui(&s, "Interface\\FrameXML\\Fonts.xml");
     super::test_ui::load_ui(&s, r"Interface\FrameXML\UIPanelTemplates.lua");
     super::test_ui::load_ui(&s, r"Interface\FrameXML\UIPanelTemplates.xml");
     super::test_ui::load_ui(&s, r"Interface\FrameXML\OptionsFrameTemplates.xml");
-    super::test_ui::load_ui(&s, "Interface\\FrameXML\\TextStatusBar.lua");
-    super::test_ui::load_ui(&s, "Interface\\FrameXML\\TextStatusBar.xml");
-    super::test_ui::load_ui(&s, "Interface\\FrameXML\\MainMenuBar.xml");
-    super::test_ui::load_ui(&s, "Interface\\FrameXML\\Cooldown.xml");
-    super::test_ui::load_ui(&s, "Interface\\FrameXML\\ActionButtonTemplate.xml");
-    super::test_ui::load_ui(&s, "Interface\\FrameXML\\ActionBarFrame.xml");
-    // `ExhaustionTick_Update` reads `ReputationWatchBar`, which ReputationFrame.xml declares.
     super::test_ui::load_ui(&s, r"Interface\FrameXML\ReputationFrame.xml");
-    super::test_ui::load_ui(&s, "Interface\\FrameXML\\BonusActionBarFrame.xml");
     // The rested marker is declared shown in DIALOG strata over the arrows (MainMenuBar.xml:415);
     // `ExhaustionTick_Update` hides it on PLAYER_ENTERING_WORLD when `GetXPExhaustion()` is nil
     // (MainMenuBar.lua:29-31), or it eats every click.

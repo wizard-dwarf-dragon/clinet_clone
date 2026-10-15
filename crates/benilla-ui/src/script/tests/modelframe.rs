@@ -469,6 +469,129 @@ fn set_camera_is_a_raw_index_bounds_checked_against_the_file() {
     assert_eq!(state(&s, "MLate"), (None, Some(1)));
 }
 
+/// The **unit** leg's camera is a slot of its own, because `camera_pending` can never clear for a
+/// unit pane: the facts cache is keyed by file path and a unit's model never enters it.
+///
+/// `SetUnit` loading the duplicate installs the model's index 1 (`0x505890`, the characterinfo
+/// camera the paper doll frames through), and `SetCamera` overwrites the same `+0x31c` slot. So
+/// the `SetUnit(unit)` + `SetCamera(0)` pair every 3D-portrait addon writes — pfUI's
+/// `api/unitframes.lua:1223-1224` — ends on index 0, the authored portrait bust, and a bare
+/// `SetUnit` ends on the full body. Reversing the pair ends on 1, as the reference's load does.
+#[test]
+fn a_unit_panes_camera_is_set_cameras_index_over_set_units_default() {
+    use super::model_clock::pane;
+    use crate::widget::PANE_UNIT_CAMERA;
+
+    let cam = |s: &UiScript, name: &str| pane(s, name).unit_camera;
+    let mut s = script();
+    s.set_screen_size(800.0, 600.0);
+
+    s.run(r#"p = CreateFrame("PlayerModel", "MUnit", UIParent)"#)
+        .unwrap();
+    assert_eq!(
+        cam(&s, "MUnit"),
+        PANE_UNIT_CAMERA,
+        "a fresh pane frames through the characterinfo camera, as the paper doll does"
+    );
+
+    // The portrait idiom.
+    s.run(r#"MUnit:SetUnit("player") MUnit:SetCamera(0)"#)
+        .unwrap();
+    assert_eq!(
+        cam(&s, "MUnit"),
+        0,
+        "SetCamera(0) selects the portrait bust"
+    );
+
+    // The other order: the duplicate's load re-installs index 1 over it.
+    s.run(r#"MUnit:SetCamera(0) MUnit:SetUnit("player")"#)
+        .unwrap();
+    assert_eq!(
+        cam(&s, "MUnit"),
+        PANE_UNIT_CAMERA,
+        "SetUnit's load installs camera 1 over an earlier SetCamera"
+    );
+
+    // The file leg is untouched: a unit pane's `camera_pending`/`camera` are still the path-keyed
+    // slots, and `SetUnit` must not move them.
+    let (pending, installed) = {
+        let m = pane(&s, "MUnit");
+        (m.camera_pending, m.camera)
+    };
+    assert_eq!(
+        (pending, installed),
+        (Some(0), None),
+        "the file leg keeps the ctor's pending index 0 and installs nothing"
+    );
+}
+
+/// The extract resolves the pane's unit token to a GUID, because the host's booth looks a unit up
+/// by GUID and the token grammar belongs to this crate. A token naming nothing carries no
+/// subject, which is what empties the booth rather than leaving it on a stale body.
+#[test]
+fn a_unit_pane_extracts_the_guid_its_token_names_now() {
+    use crate::script::{QuadContent, UnitState};
+
+    let subject = |s: &UiScript| {
+        s.extract()
+            .into_iter()
+            .find_map(|q| match q.content {
+                QuadContent::ModelPane { unit, .. } => Some(unit),
+                _ => None,
+            })
+            .expect("the pane is extracted")
+    };
+
+    let mut s = script();
+    s.set_screen_size(800.0, 600.0);
+    s.run(
+        r#"p = CreateFrame("PlayerModel", "MSubj", UIParent)
+           p:SetPoint("TOPLEFT", 0, 0) p:SetWidth(64) p:SetHeight(32)
+           p:SetUnit("target") p:SetCamera(0)"#,
+    )
+    .unwrap();
+    assert_eq!(
+        subject(&s),
+        None,
+        "no target: the pane names a unit the client does not have, so there is no subject"
+    );
+
+    s.set_unit(
+        "target",
+        Some(UnitState {
+            guid: 0x1234_5678_9abc,
+            exists: true,
+            ..Default::default()
+        }),
+    );
+    let got = subject(&s).expect("the token now names a unit");
+    assert_eq!(got.guid, 0x1234_5678_9abc);
+    assert_eq!(
+        got.camera, 0,
+        "the installed camera travels with the subject"
+    );
+
+    // A new target is a new subject with no second `SetUnit`: the token is re-read every paint.
+    s.set_unit(
+        "target",
+        Some(UnitState {
+            guid: 0xfeed_face,
+            exists: true,
+            ..Default::default()
+        }),
+    );
+    assert_eq!(subject(&s).map(|u| u.guid), Some(0xfeed_face));
+
+    // A file pane has no subject at all, whichever it was asked for last.
+    s.run(r#"MSubj:SetModel("Creature\\Wolf\\Wolf.mdx")"#)
+        .unwrap();
+    assert_eq!(
+        subject(&s),
+        None,
+        "SetModel clears the unit, so the pane is a file tile again"
+    );
+}
+
 /// `SetFogColor` arms the fog, `ClearFog` clears bit 0 alone (`0x76f5c5`), and the Lua setters
 /// store near and far raw (`0x76ee60`/`0x76f540`).
 #[test]

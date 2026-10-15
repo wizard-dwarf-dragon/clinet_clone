@@ -21,8 +21,9 @@ use benilla_ui::script::{ScriptValue, SpellBookState, SpellSlotView, SpellTabVie
 use crate::entities::ItemDisplays;
 use crate::items::Items;
 use crate::net::NetCommands;
+use crate::spell::{cast_target, CastCommit, CastLadder, TargetedBind};
 use crate::ui_action::{melee_auto_attack_icon, ranged_weapon_icon, PlayerActions, Spells};
-use crate::ui_script::gate;
+use crate::ui_script::{gate, UiInput};
 use crate::ui_unit::UnitFeed;
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
 
@@ -54,11 +55,15 @@ impl Plugin for UiSpellbookPlugin {
             .add_systems(Startup, load_skill_lines.after(AssetSet::Open))
             .add_systems(
                 Update,
-                // The feed precedes `CooldownEvents`, whose `SPELL_UPDATE_COOLDOWN` makes the book
-                // re-read its cooldowns. A click's cast is a script call (`cast_spell`).
-                feed_spellbook
-                    .in_set(UnitFeed)
-                    .before(crate::ui_action::CooldownEvents),
+                (
+                    // The feed precedes `CooldownEvents`, whose `SPELL_UPDATE_COOLDOWN` makes the
+                    // book re-read its cooldowns; the drain follows the input pass, so a click
+                    // casts the same frame.
+                    feed_spellbook
+                        .in_set(UnitFeed)
+                        .before(crate::ui_action::CooldownEvents),
+                    drain_spell_casts.after(UiInput),
+                ),
             );
     }
 }
@@ -420,49 +425,69 @@ fn leading_number(s: &str) -> u32 {
         .unwrap_or(0)
 }
 
-/// `CastSpell(id, "spell", onSelf)` and `CastSpellByName(name, onSelf)` (`0x4b3300`'s player leg),
-/// through the cast tail the action bar uses, at the selection as the calls before it left it, or
-/// with `onSelf` at the caster.
-pub(crate) fn cast_spell(cast: &mut crate::spell::ScriptCast, spell_id: u32, on_self: bool) {
-    let crate::spell::ScriptCast { targeting, ladder } = cast;
-    // `CastSpell`'s two cancel forks (`0x4b3300`), in order: the active-action toggle
-    // (`0x4b36f0`), then the form match (`0x4b348b`), which `UseAction` lacks, with its silent
-    // no-op (`0x4b35cf`).
-    if let (Some(sp), Some(store)) = (ladder.spells.as_ref(), targeting.self_store.iter().next()) {
-        if let Some(d) = sp.catalog.get(spell_id) {
-            if crate::ui_action::toggle::active_action_toggle(spell_id, d, store) {
-                debug!("ui_spellbook: cast {spell_id} re-pressed — aura cancels");
-                let _ = ladder
-                    .commands
-                    .0
-                    .send(crate::net::ClientCommand::CancelAura { spell_id });
-                return;
-            }
-            let form = store.0.unit_shapeshift_form();
-            let row = sp.forms.get(&u32::from(form));
-            match crate::ui_action::toggle::form_recast_disposition(d, form, row) {
-                Some(true) => {
-                    debug!("ui_spellbook: cast {spell_id} — the active form cancels");
+/// Drain `take_spell_casts` through the cast tail the action bar uses, and SuperWoW's
+/// `take_mouseover_spell_casts` (`CastSpellByName(name, "CLICK")`) straight at the `"mouseover"`
+/// unit, bypassing `targeting.selection` entirely so the player's own target is untouched — the
+/// same commit a world click on a unit takes. Folded into this one system, not a sibling: a
+/// second system over `CastLadder` would share its resources with every other cast-send system
+/// in an order the ambiguity gate has no way to know is safe.
+fn drain_spell_casts(
+    script: Option<NonSendMut<UiScript>>,
+    targeting: cast_target::CastTargeting,
+    hovered: Option<Res<crate::target::Hovered>>,
+    mut ladder: CastLadder,
+) {
+    let Some(mut script) = script else {
+        return;
+    };
+    for spell_id in script.take_mouseover_spell_casts() {
+        let Some(guid) = hovered.as_ref().and_then(|h| h.guid) else {
+            debug!("ui_spellbook: CLICK cast {spell_id} — no mouseover unit");
+            continue;
+        };
+        ladder.commit_targeted(spell_id, CastCommit::Spell, TargetedBind::Unit(guid));
+    }
+    for spell_id in script.take_spell_casts() {
+        // `CastSpell`'s two cancel forks (`0x4b3300`), in order: the active-action toggle
+        // (`0x4b36f0`), then the form match (`0x4b348b`), which `UseAction` lacks, with its silent
+        // no-op (`0x4b35cf`).
+        if let (Some(sp), Some(store)) =
+            (ladder.spells.as_ref(), targeting.self_store.iter().next())
+        {
+            if let Some(d) = sp.catalog.get(spell_id) {
+                if crate::ui_action::toggle::active_action_toggle(spell_id, d, store) {
+                    debug!("ui_spellbook: cast {spell_id} re-pressed — aura cancels");
                     let _ = ladder
                         .commands
                         .0
                         .send(crate::net::ClientCommand::CancelAura { spell_id });
-                    return;
+                    continue;
                 }
-                Some(false) => {
-                    debug!("ui_spellbook: cast {spell_id} — non-cancelable form, silent no-op");
-                    return;
+                let form = store.0.unit_shapeshift_form();
+                let row = sp.forms.get(&u32::from(form));
+                match crate::ui_action::toggle::form_recast_disposition(d, form, row) {
+                    Some(true) => {
+                        debug!("ui_spellbook: cast {spell_id} — the active form cancels");
+                        let _ = ladder
+                            .commands
+                            .0
+                            .send(crate::net::ClientCommand::CancelAura { spell_id });
+                        continue;
+                    }
+                    Some(false) => {
+                        debug!("ui_spellbook: cast {spell_id} — non-cancelable form, silent no-op");
+                        continue;
+                    }
+                    None => {}
                 }
-                None => {}
             }
         }
+        debug!(
+            "ui_spellbook: cast {spell_id} (target {:?})",
+            targeting.selection.guid
+        );
+        ladder.send(spell_id, &targeting.context(), CastCommit::Spell);
     }
-    debug!(
-        "ui_spellbook: cast {spell_id} (target {:?}{})",
-        targeting.selection.guid,
-        if on_self { ", on self" } else { "" }
-    );
-    ladder.send_spell(spell_id, &targeting.context().self_bound(on_self), on_self);
 }
 
 #[cfg(test)]

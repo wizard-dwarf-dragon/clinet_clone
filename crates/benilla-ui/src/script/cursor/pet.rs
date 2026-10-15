@@ -1,18 +1,14 @@
-//! The pet bar's one drag verb, `PickupPetAction`: a drop with a pet payload held, a pickup
-//! otherwise (`PetActionBarFrame.lua:252-283`). Only a pet slot makes or takes the
+//! The pet bar's one drag verb, `PickupPetAction`: a pickup with an empty cursor, a drop with a
+//! pet payload held (`PetActionBarFrame.lua:252-283`). Only a pet slot makes or takes the
 //! payload, a word carried verbatim (`0x4bce00`), so a drag only rearranges the bar the server
 //! sent. A drop clears the cursor before deciding (`0x495190`) and only a write that relocated
 //! nothing refills it (`0x4bce38`), so a refused drop loses the payload, as in the reference.
-//! Both bar writes, the drop's (`0x4bce33`) and the pickup's blank (`0x4be27f`), ask the pet's
-//! usability predicate first (`0x4bc9d0`): on an unusable pet the drop writes nothing and refills
-//! nothing, and the pickup holds its action with the slot left as it was.
 
 use mlua::Lua;
 
-use crate::script::tick::verb;
 use crate::script::Model;
 
-use super::{clear_cursor, set_cursor, CursorPayload, CursorPetAction};
+use super::{queue_cursor_update, CursorPayload, CursorPetAction};
 
 /// Pet bar slots (`NUM_PET_ACTION_SLOTS`, vmangos `MAX_UNIT_ACTION_BAR_INDEX`). Deviation: slot
 /// 11 is refused, because the reference's gate (`cmp esi,0xa; jbe`) admits it and neither
@@ -93,104 +89,71 @@ fn assign(slots: &mut [u32], target: usize, source: u32, passive: bool) -> Optio
     })
 }
 
-/// `PickupPetAction(slot)` (`0x4be180`), 1-based. A pet whose object does not resolve
-/// (`0x4be1f7`) or is `UNIT_FLAG_POSSESSED` (`0x4be20a`) blocks both ends, the gate sitting above
-/// the cursor fork, so the cursor is left as it was. Past it the binding clears with
-/// `ClearCursor(1,1)` (`0x4be220`), whatever is held, before anything is decided: a held pet
-/// action drops, anything else is dropped and the slot picked up. The pickup is the pet-action
-/// setter (`0x494e20`), whose own inner clear signals again on the empty cursor before the set
-/// and its `PET_BAR_SHOWGRID`. A pickup blanks only a spell slot (`0x4be268`), so a dragged token
-/// is copied, not moved; the blank comes after the setter's events, so they read the slot as it
-/// was. Returns whether to repaint.
-pub(super) fn pickup_pet_action(lua: &Lua, slot: u32) -> bool {
-    let held = {
-        let model = lua.app_data_ref::<Model>().expect("model app_data");
-        if !model.pet_bar.pickup_allowed {
-            return false;
-        }
-        match &model.cursor {
-            Some(CursorPayload::PetAction(held)) => Some(held.clone()),
-            _ => None,
-        }
-    };
-    verb(lua, clear_cursor);
-    match held {
-        Some(held) => {
-            let (wrote, displaced) = verb(lua, |model| place_pet_action(model, slot, &held));
-            if let Some(displaced) = displaced {
-                set_pet_action(lua, displaced);
-            }
-            wrote
-        }
-        None => {
-            let picked = {
-                let model = lua.app_data_ref::<Model>().expect("model app_data");
-                pick_pet_action(&model, slot)
-            };
-            let Some((payload, blank)) = picked else {
-                return false;
-            };
-            set_pet_action(lua, payload);
-            if let Some((index, word)) = blank {
-                verb(lua, |model| {
-                    write_slot(model, index, word, false);
-                });
-            }
-            true
-        }
+/// `PickupPetAction(slot)` (`0x4be180`), 1-based. `UNIT_FLAG_POSSESSED` blocks both ends, its
+/// gate sitting above the cursor fork (`0x4be20a`). Another payload stays held here, where the
+/// reference clears it (`0x4be220`) and picks the slot up. A pickup blanks only a spell slot
+/// (`0x4be268`), so a dragged token is copied, not moved.
+pub(super) fn pickup_pet_action(model: &mut Model, slot: u32) -> bool {
+    if !model.pet_bar.pickup_allowed {
+        return false;
     }
-}
+    match &model.cursor {
+        Some(CursorPayload::PetAction(_)) => return place_pet_action(model, slot),
+        Some(_) => return false,
+        None => {}
+    }
+    let Some(index) = slot_index(model, slot) else {
+        return false;
+    };
+    let view = model.pet_bar.slots[index].view.clone();
+    let Some(packed) = payload_word(view.packed) else {
+        return false;
+    };
 
-/// The pet-action setter (`0x494e20`): a token's icon is resolved before its inner clear, then
-/// the clear and the set run as their own segments ([`set_cursor`]).
-fn set_pet_action(lua: &Lua, mut payload: CursorPetAction) {
-    resolve_token_icon(lua, &mut payload);
-    set_cursor(lua, true, |_| Some(CursorPayload::PetAction(payload)));
-}
-
-/// The slot's word as a payload past the binding's clear (`0x4be23e`): the bar must exist and the
-/// word be one the setter takes. A spell slot also owes its blank, `(index, word)`: it keeps its
-/// type and autocast bits with id 0, and the server is told. `false` is right for that write: the
-/// passive gate reads the source's spell record, and id 0 has none.
-fn pick_pet_action(model: &Model, slot: u32) -> Option<(CursorPetAction, Option<(usize, u32)>)> {
-    let index = slot_index(model, slot)?;
-    let view = &model.pet_bar.slots[index].view;
-    let packed = payload_word(view.packed)?;
-    let payload = CursorPetAction {
+    model.cursor = Some(CursorPayload::PetAction(CursorPetAction {
         src_slot: slot,
         packed,
         passive: view.passive,
         texture: view.texture.clone(),
-    };
-    Some((
-        payload,
-        (kind(packed) == 1).then_some((index, packed & 0xFFFF_0000)),
-    ))
+    }));
+    // A spell slot keeps its type and autocast bits with id 0, and the server is told. `false` is
+    // right: the passive gate reads the source's spell record, and id 0 has none.
+    if kind(packed) == 1 {
+        write_slot(model, index, packed & 0xFFFF_0000, false);
+    }
+    queue_cursor_update(model);
+    true
 }
 
-/// The drop past its clear: the bar write (`0x4bce00`). Only a homeless occupant goes back on the
-/// cursor (`0x4bce3d`), through the setter as a pickup does. Returns whether anything was
-/// written, and that occupant.
-fn place_pet_action(
-    model: &mut Model,
-    slot: u32,
-    held: &CursorPetAction,
-) -> (bool, Option<CursorPetAction>) {
+/// The drop: the cursor always empties, and only a homeless occupant refills it (`0x4bce3d`).
+/// Returns whether anything was written; the cursor empties on `false` too.
+fn place_pet_action(model: &mut Model, slot: u32) -> bool {
+    let Some(CursorPayload::PetAction(held)) = model.cursor.clone() else {
+        return false;
+    };
+    // `ClearCursor(1,1)`, unconditionally, before anything is decided.
+    model.cursor = None;
     let Some(index) = slot_index(model, slot) else {
-        return (false, None);
+        queue_cursor_update(model);
+        return false;
     };
     // Read before the write: a displaced word's passive bit and icon are its slot's.
     let occupant_view = model.pet_bar.slots[index].view.clone();
     let Some(assigned) = write_slot(model, index, held.packed, held.passive) else {
-        return (false, None);
+        queue_cursor_update(model);
+        return false;
     };
-    let displaced = assigned.displaced.map(|packed| CursorPetAction {
-        src_slot: slot,
-        packed,
-        passive: occupant_view.passive,
-        texture: occupant_view.texture.clone(),
+
+    model.cursor = assigned.displaced.map(|packed| {
+        CursorPayload::PetAction(CursorPetAction {
+            src_slot: slot,
+            packed,
+            passive: occupant_view.passive,
+            texture: occupant_view.texture.clone(),
+        })
     });
-    (true, displaced)
+    queue_cursor_update(model);
+    true
 }
 
 /// The 0-based index of a 1-based slot on a bar that exists.
@@ -203,14 +166,8 @@ fn slot_index(model: &Model, slot: u32) -> Option<usize> {
 }
 
 /// Run [`assign`] on the engine's optimistic mirror of the ten words and queue the send; the
-/// pickup's blank goes through it too, as in the reference (`0x4be268`). `0x4bc9a0` takes its
-/// send flag from both callers as 1, which makes it ask `0x4bcf70` before anything else
-/// (`0x4bc9c7`-`0x4bc9d7`); the app's answer, the one the bar's `GetPetActionsUsable` reads, is
-/// `PetBarState::actions_usable`.
+/// pickup's blank goes through it too, as in the reference (`0x4be268`).
 fn write_slot(model: &mut Model, target: usize, source: u32, passive: bool) -> Option<Assigned> {
-    if !model.pet_bar.actions_usable {
-        return None;
-    }
     let mut words: Vec<u32> = model.pet_bar.slots.iter().map(|s| s.view.packed).collect();
     let assigned = assign(&mut words, target, source, passive)?;
 
@@ -230,16 +187,23 @@ fn write_slot(model: &mut Model, target: usize, source: u32, passive: bool) -> O
 }
 
 /// A token's texture is a global's name (`GetPetActionInfo`, `0x4bdc50`), which the bar resolves
-/// with `getglobal` (`PetActionBarFrame.lua:102`); the cursor needs the path, resolved here, as
-/// the setter resolves the token's string before its clear (`0x494ede`).
-fn resolve_token_icon(lua: &Lua, payload: &mut CursorPetAction) {
-    if !is_token(payload.packed) {
-        return;
-    }
-    let Some(name) = payload.texture.clone() else {
+/// with `getglobal` (`PetActionBarFrame.lua:102`); the cursor needs the path, resolved here.
+fn resolve_token_icon(lua: &Lua) {
+    let name = {
+        let model = lua.app_data_ref::<Model>().expect("model app_data");
+        match &model.cursor {
+            Some(CursorPayload::PetAction(p)) if is_token(p.packed) => p.texture.clone(),
+            _ => None,
+        }
+    };
+    let Some(name) = name else {
         return;
     };
-    payload.texture = lua.globals().raw_get(name.as_str()).unwrap_or_default();
+    let path: Option<String> = lua.globals().get(name.as_str()).unwrap_or_default();
+    let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+    if let Some(CursorPayload::PetAction(p)) = &mut model.cursor {
+        p.texture = path;
+    }
 }
 
 /// Register the pet bar's one cursor global.
@@ -247,8 +211,13 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     lua.globals().set(
         "PickupPetAction",
         lua.create_function(|lua, slot: u32| {
-            pickup_pet_action(lua, slot);
-            Ok(())
+            let took = {
+                let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+                pickup_pet_action(&mut model, slot)
+            };
+            // Both the pickup and a drop's displaced occupant can put a token on the cursor.
+            resolve_token_icon(lua);
+            Ok(took)
         })?,
     )?;
     Ok(())
@@ -257,7 +226,6 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::script::cursor::bar::place_action;
     use crate::script::{PetActionView, UiScript};
 
     /// A hunter's bar words. `FILLER` is vmangos's unused slot, `ACT_DISABLED` with spell 0: type
@@ -359,49 +327,14 @@ mod tests {
         s
     }
 
-    /// A drop clears first (`0x4be220`): its grid hide and `CURSOR_UPDATE` read the bar before the
-    /// write (`0x4bce00`). The displaced occupant goes through the setter after it (`0x4bce40`):
-    /// its inner clear's `CURSOR_UPDATE`, then the set's `PET_BAR_SHOWGRID` (`0x494f28`), and no
-    /// `CURSOR_UPDATE` after. The written word is engine state, read here through a test global.
-    #[test]
-    fn a_drop_signals_its_clear_before_the_bar_write() {
-        let s = bar_script();
-        let word = s
-            .lua
-            .create_function(|lua, ()| {
-                let model = lua.app_data_ref::<Model>().expect("model app_data");
-                Ok(model.pet_bar.slots[4].view.packed == CLAW)
-            })
-            .unwrap();
-        s.lua.globals().set("SlotFiveIsClaw", word).unwrap();
-        s.run("PickupPetAction(4)").unwrap();
-        crate::script::tick::heard::listen(
-            &s,
-            &["PET_BAR_HIDEGRID", "CURSOR_UPDATE", "PET_BAR_SHOWGRID"],
-            Some("SlotFiveIsClaw()"),
-        );
-        // Growl is displaced and rides the cursor out, signalling after the write.
-        s.run("PickupPetAction(5)").unwrap();
-        assert_eq!(
-            crate::script::tick::heard::take(&s),
-            [
-                "PET_BAR_HIDEGRID false",
-                "CURSOR_UPDATE false",
-                "CURSOR_UPDATE true",
-                "PET_BAR_SHOWGRID true"
-            ]
-        );
-        assert!(s.eval::<bool>("return SlotFiveIsClaw()").unwrap());
-    }
-
     #[test]
     fn picking_up_a_spell_blanks_its_slot_and_sends() {
         let mut s = bar_script();
-        assert!(pickup_pet_action(&s.lua, 4));
-        assert!(
-            matches!(s.cursor_payload(), Some(crate::script::CursorPayload::PetAction(c)) if c.src_slot == 4),
-            "{:?}",
-            s.cursor_payload()
+        assert!(s.eval::<bool>("return PickupPetAction(4)").unwrap());
+        assert_eq!(
+            s.eval::<(String, i64)>("local k, slot = GetCursorInfo() return k, slot")
+                .unwrap(),
+            ("petaction".to_string(), 4)
         );
         assert_eq!(
             s.take_pet_set_actions(),
@@ -436,68 +369,10 @@ mod tests {
         assert_eq!(p.texture, None);
     }
 
-    /// `0x4bc9d0`: the write asks the pet's usability predicate first, and the app's answer is the
-    /// one the bar last pushed. The pickup still lifts its action (`0x4be25d`), but its blank
-    /// (`0x4be27f`) is refused, so the slot keeps the word and nothing is sent; the drop clears the
-    /// cursor before it decides (`0x4be220`), and its refused write refills nothing (`0x4bce38`).
-    #[test]
-    fn an_unusable_bar_writes_nothing_at_either_end() {
-        let mut s = UiScript::new().unwrap();
-        s.set_pet_actions(true, false, true, hunter_bar());
-
-        assert!(pickup_pet_action(&s.lua, 4));
-        assert!(
-            matches!(s.cursor_payload(), Some(crate::script::CursorPayload::PetAction(c))
-                if c.src_slot == 4 && c.packed == CLAW),
-            "the pickup lifted Claw: {:?}",
-            s.cursor_payload()
-        );
-        assert!(
-            s.take_pet_set_actions().is_empty(),
-            "but its blank was refused, so nothing is sent"
-        );
-
-        s.run("PickupPetAction(5)").unwrap();
-        assert!(
-            s.cursor_payload().is_none(),
-            "the drop cleared the cursor and nothing refilled it"
-        );
-        assert!(s.take_pet_set_actions().is_empty(), "and wrote nothing");
-
-        // Slot 4 was never blanked: a second pickup lifts the whole word, autocast bits and all,
-        // where a blanked slot would give the type with id 0.
-        s.run("PickupPetAction(4)").unwrap();
-        assert!(
-            matches!(s.cursor_payload(), Some(crate::script::CursorPayload::PetAction(c))
-                if c.packed == CLAW),
-            "{:?}",
-            s.cursor_payload()
-        );
-        // Growl kept its slot too: the refused drop never displaced it.
-        s.run("ClearCursor() PickupPetAction(5)").unwrap();
-        assert!(matches!(
-            s.cursor_payload(),
-            Some(crate::script::CursorPayload::PetAction(c)) if c.packed == GROWL
-        ));
-        assert!(s.take_pet_set_actions().is_empty());
-    }
-
-    /// The same bar made usable takes the same two writes, which is what the test above stops.
-    #[test]
-    fn a_usable_bar_takes_both_writes() {
-        let mut s = bar_script();
-        s.run("PickupPetAction(4) PickupPetAction(5)").unwrap();
-        assert_eq!(
-            s.take_pet_set_actions().len(),
-            2,
-            "the pickup's blank and the drop"
-        );
-    }
-
     #[test]
     fn picking_up_a_token_leaves_the_slot_alone() {
         let mut s = bar_script();
-        assert!(pickup_pet_action(&s.lua, 1));
+        assert!(s.eval::<bool>("return PickupPetAction(1)").unwrap());
         assert!(
             s.take_pet_set_actions().is_empty(),
             "nothing was written, so nothing is sent"
@@ -512,10 +387,11 @@ mod tests {
             s.take_pet_set_actions(),
             vec![vec![(3, CLAW & 0xFFFF_0000)], vec![(4, CLAW)]]
         );
-        assert!(
-            matches!(s.cursor_payload(), Some(crate::script::CursorPayload::PetAction(c)) if c.src_slot == 5),
-            "Growl was displaced and is now held, addressed as the slot it came from: {:?}",
-            s.cursor_payload()
+        assert_eq!(
+            s.eval::<(String, i64)>("local k, slot = GetCursorInfo() return k, slot")
+                .unwrap(),
+            ("petaction".to_string(), 5),
+            "Growl was displaced and is now held, addressed as the slot it came from"
         );
     }
 
@@ -533,7 +409,7 @@ mod tests {
             "the relocation pair FIRST, then the write — the binary's own order. And the slot the \
              spell was just picked OUT of is the first candidate, so Attack lands there."
         );
-        assert!(s.cursor_payload().is_none());
+        assert!(s.eval::<bool>("return GetCursorInfo() == nil").unwrap());
     }
 
     /// The reachable refusal is a passive spell, which the pickup does not gate; its blank
@@ -555,7 +431,7 @@ mod tests {
             "the pickup's own blank went through; the drop wrote and sent nothing"
         );
         assert!(
-            s.cursor_payload().is_none(),
+            s.eval::<bool>("return GetCursorInfo() == nil").unwrap(),
             "and the cursor is empty — the reference cleared it before it ever decided"
         );
     }
@@ -563,18 +439,18 @@ mod tests {
     #[test]
     fn slot_eleven_is_refused_rather_than_written_past_the_array() {
         let mut s = bar_script();
-        assert!(!pickup_pet_action(&s.lua, 11));
-        assert!(!pickup_pet_action(&s.lua, 0));
+        assert!(!s.eval::<bool>("return PickupPetAction(11)").unwrap());
+        assert!(!s.eval::<bool>("return PickupPetAction(0)").unwrap());
         assert!(s.take_pet_set_actions().is_empty());
-        assert!(s.cursor_payload().is_none());
+        assert!(s.eval::<bool>("return GetCursorInfo() == nil").unwrap());
     }
 
-    /// The third flag, `pickup_allowed`, is false for a pet that is out of view or possessed.
+    /// The third flag, `pickup_allowed`, is false under `UNIT_FLAG_POSSESSED`.
     #[test]
     fn a_possessed_bar_takes_no_drag_at_all() {
         let mut s = UiScript::new().unwrap();
         s.set_pet_actions(true, true, false, hunter_bar());
-        assert!(!pickup_pet_action(&s.lua, 4));
+        assert!(!s.eval::<bool>("return PickupPetAction(4)").unwrap());
         assert!(s.take_pet_set_actions().is_empty());
     }
 
@@ -615,41 +491,13 @@ mod tests {
             "the action bar's grid stays down — nothing can land there"
         );
         // PlaceAction refuses it outright and leaves it held.
-        assert!(!place_action(&s.lua, 1));
-        assert!(matches!(
-            s.cursor_payload(),
-            Some(crate::script::CursorPayload::PetAction(_))
-        ));
+        assert!(!s.eval::<bool>("return PlaceAction(1)").unwrap());
+        assert!(s
+            .eval::<bool>("local k = GetCursorInfo() return k == 'petaction'")
+            .unwrap());
         assert!(
             s.take_action_sets().is_empty(),
             "and writes nothing to the action bar"
-        );
-    }
-
-    /// The binding's `ClearCursor(1,1)` (`0x4be220`) drops whatever is held, then the pet-action
-    /// setter clears again (`0x494f00`) before the set and its `PET_BAR_SHOWGRID` (`0x494f28`):
-    /// two `CURSOR_UPDATE`s on the emptied cursor and none after.
-    #[test]
-    fn a_pickup_clears_twice_then_shows_the_pet_grid() {
-        let mut s = bar_script();
-        s.set_cursor_for_test(CursorPayload::Macro(crate::script::cursor::CursorMacro {
-            index: 1,
-            texture: None,
-        }));
-        crate::script::cursor::install_kind_probe(&s);
-        crate::script::tick::heard::listen(
-            &s,
-            &["CURSOR_UPDATE", "PET_BAR_SHOWGRID", "PET_BAR_HIDEGRID"],
-            Some("CursorKind()"),
-        );
-        assert!(pickup_pet_action(&s.lua, 4));
-        assert_eq!(
-            crate::script::tick::heard::take(&s),
-            [
-                "CURSOR_UPDATE none",
-                "CURSOR_UPDATE none",
-                "PET_BAR_SHOWGRID pet"
-            ]
         );
     }
 }

@@ -127,6 +127,22 @@ pub struct CreatureCatalog {
 }
 
 impl CreatureCatalog {
+    /// Every display id that resolves to a drawable model, with its path.
+    ///
+    /// For the UI side, which cannot borrow this catalog: a Lua model pane asked to show a
+    /// creature by display id (`PlayerModel:SetUnit(<displayID>)`) holds a `'static` probe, so it
+    /// takes an owned map built once per VM rather than a reference. Zero-scale rows are dropped,
+    /// as the world path drops them.
+    pub fn display_model_paths(&self) -> HashMap<u32, (String, [Option<String>; 3])> {
+        self.display
+            .iter()
+            .filter_map(|(&id, row)| {
+                let model = self.models.get(&row.model_id)?;
+                (row.scale > 0.0).then(|| (id, (model.path.clone(), row.textures.clone())))
+            })
+            .collect()
+    }
+
     /// A display's own `creatureModelScale`, the mount scale law: a mount renders at
     /// `OBJECT_FIELD_SCALE_X × creatureModelScale`, without `modelScale` (`0x613ef0`).
     pub fn display_scale(&self, display_id: u32) -> Option<f32> {
@@ -259,14 +275,6 @@ impl CreatureCatalog {
             blood_model: model.blood,
             collision_height: model.collision_height,
         })
-    }
-
-    /// The `(race, sex)` of a display's `CreatureDisplayInfoExtra` row, the unit's display
-    /// override (`[unit+0xb38]`, `0x60afb0`); `None` for a display with no extra row.
-    pub fn display_race_sex(&self, display_id: u32) -> Option<(u8, u8)> {
-        let extra = self.display.get(&display_id)?.extended_id;
-        let row = (extra != 0).then(|| self.extra.get(&extra)).flatten()?;
-        Some((row.race, row.sex))
     }
 
     /// Number of display entries (for logging/diagnostics).

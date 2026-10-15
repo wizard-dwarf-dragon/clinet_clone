@@ -47,10 +47,7 @@ pub(super) fn seed_realm_list(
     }
     match *step {
         0 => {
-            lists.write(crate::net::RealmListMessage {
-                realms: fixture(),
-                failed: false,
-            });
+            lists.write(crate::net::RealmListMessage { realms: fixture() });
         }
         2 => crate::realm_select::open_over_char_select(&mut realms, &choice),
         3.. => return,

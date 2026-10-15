@@ -35,6 +35,8 @@ pub(crate) enum LoginAction {
     Login,
     Quit,
     ToggleSave,
+    /// Tick/untick Remember Password ([`crate::autologin::AutoLogin::enabled`]).
+    ToggleAutoLogin,
     /// Open the realmlist editor, from the button or the address readout under it.
     Realmlist,
 }
@@ -52,9 +54,15 @@ pub(super) struct AccountText;
 /// The password box's row items, displayed as the `*` mask.
 #[derive(Component, Clone)]
 pub(super) struct PasswordText;
-/// The checkbox's checked overlay, shown while the form's save flag is set.
-#[derive(Component)]
-pub(super) struct CheckMark;
+/// A checkbox's checked overlay, shown while the flag it names is set. Two boxes sit on this
+/// screen, so the mark says which one it belongs to.
+#[derive(Component, Clone, Copy, PartialEq, Eq)]
+pub(super) enum CheckMark {
+    /// Remember Account Name, the stock box (`form.save`).
+    Save,
+    /// Remember Password, the store's `enabled`.
+    AutoLogin,
+}
 /// The checkbox's hover highlight, driven by [`refresh_checkbox`].
 #[derive(Component)]
 pub(super) struct CheckHilight;
@@ -75,6 +83,7 @@ pub(super) fn materialize_screen(
     mut add_mats: ResMut<Assets<crate::glue::add_material::AddUiMaterial>>,
     strings: Option<Res<GlueStrings>>,
     form: Res<LoginForm>,
+    auto: Res<crate::autologin::AutoLogin>,
     realmlist: Res<crate::realmlist::Realmlist>,
     window: Query<&Window, With<PrimaryWindow>>,
     time: Res<Time>,
@@ -95,6 +104,7 @@ pub(super) fn materialize_screen(
                     &art,
                     strings.as_deref(),
                     &form,
+                    &auto,
                     &realmlist,
                     &window,
                 );
@@ -109,6 +119,7 @@ pub(super) fn materialize_screen(
                     &art,
                     strings.as_deref(),
                     &form,
+                    &auto,
                     &realmlist,
                     &window,
                 );
@@ -124,6 +135,7 @@ fn spawn_screen(
     art: &GlueArt,
     strings: Option<&GlueStrings>,
     form: &LoginForm,
+    auto: &crate::autologin::AutoLogin,
     realmlist: &crate::realmlist::Realmlist,
     window: &Query<&Window, With<PrimaryWindow>>,
 ) {
@@ -138,10 +150,12 @@ fn spawn_screen(
     let px = |v: f32| Val::Px(v * s);
     let empty = GlueStrings::default();
     let strings = strings.unwrap_or(&empty);
+    // `cleanLoginScreen`, latched by `enter_login`: the branding and legal furniture at the
+    // bottom of the screen.
+    let clean = form.clean_screen;
 
     let root = commands
         .spawn((
-            crate::glue::NativeGlue,
             LoginUi {
                 with_art: art.button_up.is_some(),
                 s,
@@ -173,7 +187,7 @@ fn spawn_screen(
 
         // The Blizzard logo (100×100 at BOTTOM (0,8), ARTWORK) under the `BLIZZ_DISCLAIMER`
         // line at BOTTOM (0,10), an authored overlap.
-        if let Some(blizz) = &art.blizzard_logo {
+        if let (false, Some(blizz)) = (clean, &art.blizzard_logo) {
             ui.spawn((Node {
                 position_type: PositionType::Absolute,
                 bottom: px(8.0),
@@ -192,29 +206,31 @@ fn spawn_screen(
                     ));
                 });
         }
-        outlined_text(
-            ui,
-            Node {
-                position_type: PositionType::Absolute,
-                bottom: px(10.0),
-                width: Val::Percent(100.0),
-                justify_content: JustifyContent::Center,
-                ..default()
-            },
-            (),
-            (),
-            GlueText {
-                text: strings.text(
-                    "BLIZZ_DISCLAIMER",
-                    "Copyright 2004-2006  Blizzard Entertainment. All Rights Reserved.",
-                ),
-                size: 12.0, // GlueFontNormalSmall
-                color: GOLD,
-                wrap: false,
-            },
-            &font,
-            s,
-        );
+        if !clean {
+            outlined_text(
+                ui,
+                Node {
+                    position_type: PositionType::Absolute,
+                    bottom: px(10.0),
+                    width: Val::Percent(100.0),
+                    justify_content: JustifyContent::Center,
+                    ..default()
+                },
+                (),
+                (),
+                GlueText {
+                    text: strings.text(
+                        "BLIZZ_DISCLAIMER",
+                        "Copyright 2004-2006  Blizzard Entertainment. All Rights Reserved.",
+                    ),
+                    size: 12.0, // GlueFontNormalSmall
+                    color: GOLD,
+                    wrap: false,
+                },
+                &font,
+                s,
+            );
+        }
 
         // `AccountLoginVersion` (GlueFontNormalSmall at BOTTOMLEFT (0,10)): `VERSION_TEMPLATE`
         // filled with versionType, version, internalVersion, buildType and date.
@@ -233,25 +249,27 @@ fn spawn_screen(
             }
             out
         };
-        outlined_text(
-            ui,
-            Node {
-                position_type: PositionType::Absolute,
-                left: Val::Px(0.0),
-                bottom: px(10.0),
-                ..default()
-            },
-            (),
-            (),
-            GlueText {
-                text: &version,
-                size: 12.0,
-                color: GOLD,
-                wrap: false,
-            },
-            &font,
-            s,
-        );
+        if !clean {
+            outlined_text(
+                ui,
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: Val::Px(0.0),
+                    bottom: px(10.0),
+                    ..default()
+                },
+                (),
+                (),
+                GlueText {
+                    text: &version,
+                    size: 12.0,
+                    color: GOLD,
+                    wrap: false,
+                },
+                &font,
+                s,
+            );
+        }
 
         // The account box (160×37 at BOTTOM (8,345)) and password box (160×37 at BOTTOM
         // (8,270)): a 16·s left margin in a centred row makes the +8 x offset.
@@ -441,96 +459,141 @@ fn spawn_screen(
 
         // The Remember Account Name checkbox (20×20 at (17, top 653), resolved from its anchor
         // under the absent Community button) and its label at LEFT+24.
-        ui.spawn((Node {
-            position_type: PositionType::Absolute,
-            left: px(17.0),
-            top: px(653.0),
-            height: px(20.0),
-            align_items: AlignItems::Center,
-            flex_direction: FlexDirection::Row,
-            ..default()
-        },))
-            .with_children(|row| {
-                let mut b = row.spawn((
-                    LoginAction::ToggleSave,
-                    Button,
-                    Node {
-                        width: px(20.0),
-                        height: px(20.0),
-                        ..default()
-                    },
-                ));
-                match &art.checkbox {
-                    Some(check) => {
-                        b.insert((
-                            ImageNode::new(check.up.clone()),
-                            ArtSwap {
-                                up: check.up.clone(),
-                                down: check.down.clone(),
-                            },
+        checkbox_row(
+            ui,
+            art,
+            &font,
+            s,
+            653.0,
+            LoginAction::ToggleSave,
+            CheckMark::Save,
+            form.save,
+            &strings.text("SAVE_ACCOUNT_NAME", "Remember Account Name"),
+        );
+        // Remember Password, one row below. Not a reference control at all — 1.12 stores an
+        // account name and never a secret — so the label is literal rather than a `GlueStrings`
+        // lookup that would only ever miss. It fills the box and nothing more: the player still
+        // presses Login.
+        checkbox_row(
+            ui,
+            art,
+            &font,
+            s,
+            675.0,
+            LoginAction::ToggleAutoLogin,
+            CheckMark::AutoLogin,
+            auto.enabled,
+            "Remember Password",
+        );
+    });
+}
+
+/// One 20×20 glue checkbox with its label, at `top` in the screen's own coordinates.
+///
+/// Extracted when the second box arrived: the stock Remember Account Name control and the
+/// auto-login one are the same widget down to the art swap and the hover ring, and the only
+/// reason the reference has no helper is that it only ever had one.
+#[allow(clippy::too_many_arguments)]
+fn checkbox_row(
+    ui: &mut ChildSpawnerCommands,
+    art: &GlueArt,
+    font: &Handle<Font>,
+    s: f32,
+    top: f32,
+    action: LoginAction,
+    mark: CheckMark,
+    checked: bool,
+    label: &str,
+) {
+    let px = |v: f32| Val::Px(v * s);
+    let shown = |on: bool| {
+        if on {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        }
+    };
+    ui.spawn((Node {
+        position_type: PositionType::Absolute,
+        left: px(17.0),
+        top: px(top),
+        height: px(20.0),
+        align_items: AlignItems::Center,
+        flex_direction: FlexDirection::Row,
+        ..default()
+    },))
+        .with_children(|row| {
+            let mut b = row.spawn((
+                action,
+                Button,
+                Node {
+                    width: px(20.0),
+                    height: px(20.0),
+                    ..default()
+                },
+            ));
+            match &art.checkbox {
+                Some(check) => {
+                    b.insert((
+                        ImageNode::new(check.up.clone()),
+                        ArtSwap {
+                            up: check.up.clone(),
+                            down: check.down.clone(),
+                        },
+                    ));
+                    b.with_children(|inner| {
+                        inner.spawn((
+                            mark,
+                            shown(checked),
+                            ImageNode::new(check.checked.clone()),
+                            overlay(),
                         ));
-                        b.with_children(|inner| {
+                        if let Some(hi) = &check.hi {
                             inner.spawn((
-                                CheckMark,
-                                if form.save {
-                                    Visibility::Inherited
-                                } else {
-                                    Visibility::Hidden
-                                },
-                                ImageNode::new(check.checked.clone()),
+                                CheckHilight,
+                                Hilight,
+                                Visibility::Hidden,
+                                bevy::ui_render::ui_material::MaterialNode(hi.clone()),
                                 overlay(),
                             ));
-                            if let Some(hi) = &check.hi {
-                                inner.spawn((
-                                    CheckHilight,
-                                    Hilight,
-                                    Visibility::Hidden,
-                                    bevy::ui_render::ui_material::MaterialNode(hi.clone()),
-                                    overlay(),
-                                ));
-                            }
-                        });
-                    }
-                    None => {
-                        b.insert(BackgroundColor(Color::srgba(1.0, 1.0, 1.0, 0.15)));
-                        b.with_children(|inner| {
-                            inner.spawn((
-                                CheckMark,
-                                if form.save {
-                                    Visibility::Inherited
-                                } else {
-                                    Visibility::Hidden
-                                },
-                                Text::new("x"),
-                                TextFont {
-                                    font: font.clone(),
-                                    font_size: 14.0 * s,
-                                    ..default()
-                                },
-                                TextColor(GOLD),
-                            ));
-                        });
-                    }
+                        }
+                    });
                 }
-                row.spawn((
-                    Text::new(strings.text("SAVE_ACCOUNT_NAME", "Remember Account Name")),
-                    TextFont {
-                        font: font.clone(),
-                        font_size: 10.0 * s, // the authored FontHeight 10
-                        ..default()
-                    },
-                    TextColor(GOLD),
-                    TextShadow {
-                        offset: Vec2::new(s, s),
-                        color: Color::BLACK,
-                    },
-                    Node {
-                        margin: UiRect::left(px(4.0)), // LEFT+24 from the checkbox's left edge
-                        ..default()
-                    },
-                ));
-            });
-    });
+                None => {
+                    b.insert(BackgroundColor(Color::srgba(1.0, 1.0, 1.0, 0.15)));
+                    b.with_children(|inner| {
+                        inner.spawn((
+                            mark,
+                            shown(checked),
+                            Text::new("x"),
+                            TextFont {
+                                font: font.clone(),
+                                font_size: 14.0 * s,
+                                ..default()
+                            },
+                            TextColor(GOLD),
+                        ));
+                    });
+                }
+            }
+            row.spawn((
+                Text::new(label.to_string()),
+                TextFont {
+                    font: font.clone(),
+                    font_size: 10.0 * s, // the authored FontHeight 10
+                    ..default()
+                },
+                TextColor(GOLD),
+                TextShadow {
+                    offset: Vec2::new(s, s),
+                    color: Color::BLACK,
+                },
+                Node {
+                    margin: UiRect::left(px(4.0)), // LEFT+24 from the checkbox's left edge
+                    ..default()
+                },
+            ));
+        });
 }
 
 /// Paint both boxes from their [`EditBoxState`]s through the shared [`paint_glue_field`].
@@ -574,12 +637,17 @@ pub(super) fn refresh_realmlist(
 #[allow(clippy::type_complexity)]
 pub(super) fn refresh_checkbox(
     form: Res<LoginForm>,
+    auto: Res<crate::autologin::AutoLogin>,
     boxes: Query<(&Interaction, &Children), With<ArtSwap>>,
-    mut marks: Query<&mut Visibility, (With<CheckMark>, Without<CheckHilight>)>,
+    mut marks: Query<(&CheckMark, &mut Visibility), Without<CheckHilight>>,
     mut hilights: Query<&mut Visibility, With<CheckHilight>>,
 ) {
-    for mut vis in &mut marks {
-        let want = if form.save {
+    for (mark, mut vis) in &mut marks {
+        let on = match mark {
+            CheckMark::Save => form.save,
+            CheckMark::AutoLogin => auto.enabled,
+        };
+        let want = if on {
             Visibility::Inherited
         } else {
             Visibility::Hidden
@@ -604,25 +672,23 @@ pub(super) fn refresh_checkbox(
     }
 }
 
-/// Leaving the login screen: drop the tree and any open dialog.
+/// Leaving the login screen: drop the tree, the scene, and any open dialog.
 pub(super) fn exit_login(
     mut commands: Commands,
     roots: Query<Entity, With<LoginUi>>,
+    mut preview: ResMut<crate::portrait::GluePreview>,
     mut dialog: ResMut<crate::glue::dialog::GlueDialog>,
 ) {
     for e in &roots {
         commands.entity(e).despawn();
     }
+    // The next screen sets its own scene the same frame.
+    preview.scene = None;
+    preview.look = None;
     if let Some(root) = dialog.root.take() {
         commands.entity(root).despawn();
     }
     dialog.close();
-}
-
-/// Leaving the native login screen drops its scene; the next screen sets its own the same frame.
-pub(super) fn clear_login_scene(mut preview: ResMut<crate::portrait::GluePreview>) {
-    preview.scene = None;
-    preview.look = None;
 }
 
 /// `WOW_LOGIN_SHOT_OUT=<path>`: one PNG of the login screen once it has settled.

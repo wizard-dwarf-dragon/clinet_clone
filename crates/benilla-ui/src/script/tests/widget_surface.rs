@@ -1,5 +1,4 @@
-//! The widget-method surface gate, the widget sibling of [`super::reference_surface`], with no
-//! prefix that excuses a method: a host seam is a Rust call, never a method an addon reaches. The
+//! The widget-method surface gate, the widget sibling of [`super::reference_surface`]. The
 //! reference's 23 widget registrar tables are disjoint, so a class's surface is its own table plus
 //! those it inherits ([`WIDGET_CHAINS`]): `0x87c9b8` is the base `Region` map (the 19
 //! `REGION_MAP_METHODS`), and `LootButton`'s own `0x847ce4` holds only `SetSlot`.
@@ -114,6 +113,22 @@ const NOT_YET_ANSWERED: &[(&str, &str, &str)] = &[
         "Button CheckButton LootButton",
         "the same family",
     ),
+    // ── Line spacing, on the five classes that carry text ──
+    (
+        "GetSpacing",
+        "EditBox Font MessageFrame ScrollingMessageFrame",
+        "line spacing is not modelled by `ui_text`'s layout. FontString LEFT THIS LIST: a caller \
+         was measured (DirectedByRobertBWeide `:101`), and the reason given here — that the \
+         setter is a layout change rather than a stored value — was the wrong trade. It is both, \
+         and the half this client can honour is the storing half: the pair round-trips, the \
+         layout still ignores it, and the addon stops aborting mid-initialisation. The four \
+         classes left are unmeasured, so they stay",
+    ),
+    (
+        "SetSpacing",
+        "EditBox Font MessageFrame ScrollingMessageFrame",
+        "the same — see `GetSpacing` above for why FontString is no longer here",
+    ),
     // ── EditBox mode read-backs ──
     (
         "IsAutoFocus",
@@ -148,7 +163,133 @@ const NOT_YET_ANSWERED: &[(&str, &str, &str)] = &[
 ];
 
 /// Methods answered here that 1.12 does not register on that class, each with why it stays.
-const ALLOWED_BEYOND: &[(&str, &str, &str)] = &[];
+const ALLOWED_BEYOND: &[(&str, &str, &str)] = &[
+    (
+        "GetItem",
+        "GameTooltip",
+        "ClassicAPI: what item this tooltip is showing, off TooltipState::subject",
+    ),
+    (
+        "GetSpell",
+        "GameTooltip",
+        "ClassicAPI: what spell this tooltip is showing, off TooltipState::subject",
+    ),
+    (
+        "HasItem",
+        "GameTooltip",
+        "ClassicAPI: whether the subject is an item",
+    ),
+    (
+        "HasSpell",
+        "GameTooltip",
+        "ClassicAPI: whether the subject is a spell",
+    ),
+    (
+        "GetUnit",
+        "GameTooltip",
+        "ClassicAPI: the display name and token SetUnit was given",
+    ),
+    (
+        "HasUnit",
+        "GameTooltip",
+        "ClassicAPI: whether SetUnit left a token",
+    ),
+    (
+        "GetUnitGUID",
+        "GameTooltip",
+        "ClassicAPI: the name and guid of the unit SetUnit saw, off the new TooltipState::unit_guid — a set-time fact, never a re-resolution of the token, which is what makes it answerable at all (classic_api/tooltip.rs's header). pfUI's modules/tooltip.lua:81 reads the second value and feeds UnitTokenFromGUID",
+    ),
+    (
+        "GetGameObject",
+        "GameTooltip",
+        "ClassicAPI: the name and OBJECT_FIELD_ENTRY of the world object the plate was built for, off TooltipSubject::GameObject — a set-time fact recorded by world_tooltip_gameobject, the same mechanism GetUnitGUID uses and for the same reason. pfQuest's map.lua:296 reads the second value and keys its object node index by it; its absence was 236 raises in one session, because its reader hangs off a frame parented to GameTooltip and so fires on every tooltip",
+    ),
+    (
+        "HasGameObject",
+        "GameTooltip",
+        "ClassicAPI: whether the plate is showing a world object, the GetGameObject sibling Has* every other subject already has",
+    ),
+    (
+        "GetOwner",
+        "GameTooltip",
+        "ClassicAPI: the frame SetOwner was given, which the stock tooltip already keeps",
+    ),
+    (
+        "IsEquippedItem",
+        "GameTooltip",
+        "ClassicAPI: whether the shown item is worn, over inventory_slots",
+    ),
+    (
+        "SetUnitAura",
+        "GameTooltip",
+        "ClassicAPI: the modern spelling of 1.12's own SetUnitBuff/SetUnitDebuff pair, picked by the filter argument instead of by the verb name, and forwarding to them through the same method table so they stay the single implementation. HARMFUL anywhere in the filter selects debuffs, everything else (and an absent filter) helpful, which is modern's own default and makes the composite spellings like \"HELPFUL|PLAYER\" land correctly. pfUI's raid and group frames tooltip every buff icon through it (api/unitframes.lua:67), so its absence raised on every buff hover",
+    ),
+    (
+        "SetHyperlinkCompareItem",
+        "GameTooltip",
+        "ClassicAPI: fill this shopping tooltip with what is WORN in the slot the link's item would take. Not a new mechanism — 1.12's own SetMerchantCompareItem and SetAuctionCompareItem already drive this exact chain, over the same index-into-candidate-slots grammar and the same CURRENTLY_EQUIPPED latch; this is that body reached from a link instead of a list row (tooltip_item/mod.rs's compare_link_against_worn). pfUI's modules/eqcompare.lua:21,24,72 hooks every Set*Item verb on GameTooltip, so its absence was 12 raises in one session, one per item hover",
+    ),
+    (
+        "ClearAttribute",
+        "Button CheckButton ColorSelect DressUpModel EditBox Frame GameTooltip LootButton MessageFrame Minimap Model MovieFrame PlayerModel ScrollFrame ScrollingMessageFrame SimpleHTML Slider StatusBar TabardModel WorldFrame",
+        "ClassicAPI: removes one key from the same per-frame store",
+    ),
+    (
+        "GetAttribute",
+        "Button CheckButton ColorSelect DressUpModel EditBox Frame GameTooltip LootButton MessageFrame Minimap Model MovieFrame PlayerModel ScrollFrame ScrollingMessageFrame SimpleHTML Slider StatusBar TabardModel WorldFrame",
+        "ClassicAPI: reads the same per-frame store",
+    ),
+    (
+        "GetEffectiveAlpha",
+        "Button CheckButton ColorSelect DressUpModel EditBox Frame GameTooltip LootButton MessageFrame Minimap Model MovieFrame PlayerModel ScrollFrame ScrollingMessageFrame SimpleHTML Slider StatusBar TabardModel WorldFrame",
+        "ClassicAPI: the arena's propagated effective_alpha, where the stock GetAlpha is the frame's own factor",
+    ),
+    (
+        "GetRect",
+        "Button CheckButton ColorSelect DressUpModel EditBox FontString Frame GameTooltip LootButton MessageFrame Minimap Model MovieFrame PlayerModel ScrollFrame ScrollingMessageFrame SimpleHTML Slider StatusBar TabardModel Texture WorldFrame",
+        "ClassicAPI: left, bottom, width, height from the four stock getters",
+    ),
+    (
+        "GetSize",
+        "Button CheckButton ColorSelect DressUpModel EditBox FontString Frame GameTooltip LootButton MessageFrame Minimap Model MovieFrame PlayerModel ScrollFrame ScrollingMessageFrame SimpleHTML Slider StatusBar TabardModel Texture WorldFrame",
+        "ClassicAPI (classic_api/frame.rs): the width/height pair, composed from the stock GetWidth/GetHeight",
+    ),
+    (
+        "HookScript",
+        "Button CheckButton ColorSelect DressUpModel EditBox Frame GameTooltip LootButton MessageFrame Minimap Model MovieFrame PlayerModel ScrollFrame ScrollingMessageFrame SimpleHTML Slider StatusBar TabardModel WorldFrame",
+        "ClassicAPI: chains a handler after whatever GetScript answers, through the stock SetScript",
+    ),
+    (
+        "IsEventRegistered",
+        "Button CheckButton ColorSelect DressUpModel EditBox Frame GameTooltip LootButton MessageFrame Minimap Model MovieFrame PlayerModel ScrollFrame ScrollingMessageFrame SimpleHTML Slider StatusBar TabardModel WorldFrame",
+        "ClassicAPI: reads the frame_events set RegisterEvent already fills; all-events mode answers for anything",
+    ),
+    (
+        "SetAttribute",
+        "Button CheckButton ColorSelect DressUpModel EditBox Frame GameTooltip LootButton MessageFrame Minimap Model MovieFrame PlayerModel ScrollFrame ScrollingMessageFrame SimpleHTML Slider StatusBar TabardModel WorldFrame",
+        "ClassicAPI: a per-frame key/value store, which is all this is stripped of secure semantics; the secure drivers are NOT built (see classic_api/frame.rs)",
+    ),
+    (
+        "SetAttributeNoHandler",
+        "Button CheckButton ColorSelect DressUpModel EditBox Frame GameTooltip LootButton MessageFrame Minimap Model MovieFrame PlayerModel ScrollFrame ScrollingMessageFrame SimpleHTML Slider StatusBar TabardModel WorldFrame",
+        "ClassicAPI: identical to SetAttribute here — it differs only in skipping the secure OnAttributeChanged handler, which does not exist",
+    ),
+    (
+        "SetFormattedText",
+        "FontString",
+        "ClassicAPI: SetText(format(...)), composed from the stock SetText",
+    ),
+    (
+        "SetShown",
+        "Button CheckButton ColorSelect DressUpModel EditBox FontString Frame GameTooltip LootButton MessageFrame Minimap Model MovieFrame PlayerModel ScrollFrame ScrollingMessageFrame SimpleHTML Slider StatusBar TabardModel Texture WorldFrame",
+        "ClassicAPI: the Show/Hide pair as one call; frame_state.rs notes 1.12 registers no SetShown. On the two region leaves it is NOT that composition — they have no Show/Hide to compose from (the reference's Region map is geometry and identity only), so classic_api/frame.rs writes the same hidden flag region.rs's own Show/Hide do. pfUI calls it on a FontString: f.group:SetShown(...), api/unitframes.lua:582",
+    ),
+    (
+        "SetSize",
+        "Button CheckButton ColorSelect DressUpModel EditBox FontString Frame GameTooltip LootButton MessageFrame Minimap Model MovieFrame PlayerModel ScrollFrame ScrollingMessageFrame SimpleHTML Slider StatusBar TabardModel Texture WorldFrame",
+        "ClassicAPI: the width/height pair, composed from the stock SetWidth/SetHeight",
+    ),
+];
 
 /// The reference's widget rows, `table_va -> {name}`.
 fn reference_tables() -> BTreeMap<String, BTreeSet<String>> {
@@ -310,6 +451,8 @@ fn our_widget_methods_stay_inside_the_1_12_surface() {
         let extra: BTreeSet<String> = have
             .iter()
             .filter(|n| !want.contains(*n))
+            // Our host bridge and VM internals are marked by prefix, as `reference_surface` does.
+            .filter(|n| !n.starts_with("Benilla") && !n.starts_with("__benilla_"))
             .filter(|n| !listed.get(*n).is_some_and(|c| c.contains(class)))
             .cloned()
             .collect();

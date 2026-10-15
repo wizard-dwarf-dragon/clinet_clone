@@ -11,10 +11,9 @@
 
 use mlua::{Lua, MultiValue, Value};
 
-use super::binding_abi::{bool_or_default, flag};
-use super::cursor::{clear_cursor, set_cursor, CursorPayload, CursorSpell};
-use super::tick::verb;
-use super::{Model, ScriptCall};
+use super::binding_abi::flag;
+use super::cursor::{queue_cursor_update, CursorPayload, CursorSpell};
+use super::Model;
 
 const BOOKTYPE_SPELL: &str = "spell";
 const BOOKTYPE_PET: &str = "pet";
@@ -84,6 +83,23 @@ pub struct SpellBookState {
 }
 
 impl super::UiScript {
+    /// Install the creature display id → model path lookup behind `PlayerModel:SetUnit(<id>)`.
+    pub fn set_creature_model_probe(&mut self, probe: super::CreatureModelProbe) {
+        self.model_mut().creature_model_probe = Some(probe);
+    }
+
+    /// Install the `SpellIcon.dbc` lookup behind `GetSpellIconTexture`.
+    pub fn set_spell_icon_probe(&mut self, probe: super::SpellIconProbe) {
+        self.model_mut().spell_icon_probe = Some(probe);
+    }
+
+    /// Replace the live per-spell usability map ([`super::SpellUsable`]), nampower's
+    /// `IsSpellUsable`/`IsSpellInRange` source. Pushed by the action feed, which already holds
+    /// every input the reference's own usable walk reads.
+    pub fn set_spell_usable(&mut self, map: std::collections::HashMap<u32, super::SpellUsable>) {
+        self.model_mut().spell_usable = map;
+    }
+
     /// Replace the book; the app fires `SPELLS_CHANGED` on its own diff.
     pub fn set_spellbook(&mut self, state: SpellBookState) {
         self.model_mut().spellbook = state;
@@ -95,13 +111,22 @@ impl super::UiScript {
         self.model_mut().pet_book = state;
     }
 
-    /// Take the `CastSpell(id, "pet")` calls out of the call stream as `(spell id, onSelf)`: each
-    /// is a `CMSG_PET_ACTION` with a type-1 word (`0x4b34ce`), not a player cast.
-    pub fn take_pet_spell_casts(&mut self) -> Vec<(u32, bool)> {
-        self.take_calls_where(|c| match c {
-            ScriptCall::CastPetSpell { spell_id, on_self } => Some((*spell_id, *on_self)),
-            _ => None,
-        })
+    /// Install the host's `Spell.dbc` reader, which widens ClassicAPI's `C_Spell` getters from
+    /// "the spells I know" to every spell that shipped. Install it on every VM build, as the
+    /// texture and font probes are: a VM without one answers from the book alone.
+    pub fn set_spell_probe(&mut self, probe: crate::script::SpellProbe) {
+        self.model_mut().spell_probe = Some(probe);
+    }
+
+    /// Install the `Spell.dbc` mechanic lookup; see [`crate::script::SpellMechanicProbe`].
+    pub fn set_spell_mechanic_probe(&mut self, probe: crate::script::SpellMechanicProbe) {
+        self.model_mut().spell_mechanic_probe = Some(probe);
+    }
+
+    /// Drain the pet spell ids `CastSpell(id, "pet")` queued: each is a `CMSG_PET_ACTION` with a
+    /// type-1 word (`0x4b34ce`), not a player cast.
+    pub fn take_pet_spell_casts(&mut self) -> Vec<u32> {
+        std::mem::take(&mut self.model_mut().pet_spell_casts)
     }
 
     /// Drain the spell ids `ToggleSpellAutocast` queued: `CMSG_PET_SPELL_AUTOCAST` (0x2F3, sent by
@@ -116,13 +141,15 @@ impl super::UiScript {
         self.model_mut().spellbook.clone()
     }
 
-    /// Take the `CastSpell` and `CastSpellByName` calls out of the call stream as
-    /// `(spell id, onSelf)`.
-    pub fn take_spell_casts(&mut self) -> Vec<(u32, bool)> {
-        self.take_calls_where(|c| match c {
-            ScriptCall::CastSpell { spell_id, on_self } => Some((*spell_id, *on_self)),
-            _ => None,
-        })
+    /// Drain the spell ids `CastSpell` and `CastSpellByName` queued.
+    pub fn take_spell_casts(&mut self) -> Vec<u32> {
+        std::mem::take(&mut self.model_mut().spell_casts)
+    }
+
+    /// Drain SuperWoW's `CastSpellByName(name, "CLICK")` ids: cast at `"mouseover"`, not the
+    /// current selection.
+    pub fn take_mouseover_spell_casts(&mut self) -> Vec<u32> {
+        std::mem::take(&mut self.model_mut().mouseover_spell_casts)
     }
 
     /// Whether `SpellStopCasting()` has something to stop: an auto-repeat or an in-flight cast,
@@ -132,12 +159,10 @@ impl super::UiScript {
         self.model_mut().casting = casting;
     }
 
-    /// Take the `SpellStopCasting()` calls out of the call stream: whether there was one. The app
-    /// stops the auto-repeat first, else the in-flight cast, the reference's order.
+    /// Drain the `SpellStopCasting()` trigger; the app stops the auto-repeat first, else the
+    /// in-flight cast, the reference's order.
     pub fn take_spell_stop(&mut self) -> bool {
-        !self
-            .take_calls_where(|c| matches!(c, ScriptCall::SpellStopCasting).then_some(()))
-            .is_empty()
+        std::mem::take(&mut self.model_mut().spell_stop)
     }
 
     /// Whether the spell-targeting cursor is up, for `SpellIsTargeting()` and
@@ -152,29 +177,23 @@ impl super::UiScript {
         }
     }
 
-    /// Take the `SpellStopTargeting()` calls, the ESC chain's rung (`UIParent.lua:1490`), out of
-    /// the call stream: whether there was one. The app clears its targeting mode.
+    /// Drain the `SpellStopTargeting()` trigger, the ESC chain's rung (`UIParent.lua:1490`); the
+    /// app clears its targeting mode.
     pub fn take_stop_targeting(&mut self) -> bool {
-        !self
-            .take_calls_where(|c| matches!(c, ScriptCall::SpellStopTargeting).then_some(()))
-            .is_empty()
+        std::mem::take(&mut self.model_mut().spell_stop_targeting)
     }
 }
 
 /// Whether `bookType` names the pet book: a case-insensitive compare with `"pet"` alone
 /// (`0x4b3f27`), so any other string, `"spell"` included, is the player's book.
-pub(super) fn is_pet_book(book_type: &str) -> bool {
+fn is_pet_book(book_type: &str) -> bool {
     book_type.eq_ignore_ascii_case(BOOKTYPE_PET)
 }
 
 /// The reference's shared spell-slot marshaller (`0x4b3ec0`): arg 1 a number, arg 2 a number or
 /// string (`0x4b3ee8`), and the index `trunc(arg1 - 1)` in `[0, 0x400)`, else the binding raises
 /// `Invalid spell slot in <Verb>`. Answers the 1-based id and the normalised book type.
-pub(super) fn spell_slot_args(
-    id: Value,
-    book_type: Value,
-    verb: &str,
-) -> mlua::Result<(u32, String)> {
+fn spell_slot_args(id: Value, book_type: Value, verb: &str) -> mlua::Result<(u32, String)> {
     let invalid = || mlua::Error::runtime(format!("Invalid spell slot in {verb}"));
     // `lua_isnumber` + `lua_tonumber` (`0x6f34d0`/`0x6f3620`): a numeric string is a number.
     let index = match id {
@@ -192,10 +211,8 @@ pub(super) fn spell_slot_args(
         Value::Integer(_) | Value::Number(_) => String::new(),
         _ => return Err(invalid()),
     };
-    // `fsub 1.0` then `_ftol` (`0x4b3efd`, `0x532dd9`): the cast wraps to its low dword, so
-    // 4294967297 is slot 1, and the signed result must lie in `[0, 0x400)`.
-    let index = super::binding_abi::ftol(index - 1.0);
-    if !(0..1024).contains(&index) {
+    let index = (index - 1.0).trunc();
+    if !(0.0..1024.0).contains(&index) {
         return Err(invalid());
     }
     let book = if is_pet_book(&book) {
@@ -225,6 +242,45 @@ pub(super) fn book_slot<'a>(
         &model.spellbook.slots
     };
     slots.get(slot_index(id)?)
+}
+
+/// A spell id's display strings — name, rank subtext, icon — from the player's own book when it
+/// holds the spell, else from the host's `Spell.dbc` probe.
+///
+/// Book first on purpose: a book slot carries the live icon substitutions the player is looking at
+/// (Attack shows the equipped weapon, `ui_spellbook.rs`), and its name and rank come from the same
+/// DBC columns the probe would quote, so nothing is lost. The probe then answers for every id the
+/// character has not learned, which is what ClassicAPI's `C_Spell` and SuperWoW's `SpellInfo` both
+/// promise and what addons rely on at file scope. A VM with no host has no probe and sees only the
+/// book — narrower, never wrong.
+pub(super) fn spell_display(model: &Model, spell_id: u32) -> Option<super::SpellLookup> {
+    let in_book = model
+        .spellbook
+        .slots
+        .iter()
+        .chain(model.pet_book.slots.iter())
+        .find(|s| s.spell_id == spell_id);
+    if let Some(s) = in_book {
+        let probed = model.spell_probe.as_ref().and_then(|probe| probe(spell_id));
+        return Some(super::SpellLookup {
+            name: s.name.clone(),
+            rank: s.rank.clone(),
+            icon: s.texture.clone(),
+            // Reagents still come from the probe, even on the book arm. A spellbook slot carries
+            // no reagent columns, so taking the book's answer wholesale would report "no reagents"
+            // for exactly the spells a caller is most likely to ask about — the ones the player
+            // knows and has on a bar. pfUI's action-bar reagent counter is precisely that case.
+            // Name, rank and icon stay the book's, which is authoritative for display.
+            // One probe call for both of the columns a book slot does not carry, rather than
+            // two: `reagents` and `dispel` are both `Spell.dbc` fields the spellbook never sees.
+            reagents: probed
+                .as_ref()
+                .map(|d| d.reagents.clone())
+                .unwrap_or_default(),
+            dispel: probed.as_ref().map_or(0, |d| d.dispel),
+        });
+    }
+    model.spell_probe.as_ref().and_then(|probe| probe(spell_id))
 }
 
 /// Resolve a spell by name against the player's book, for `CastSpellByName` and so `/cast`, whose
@@ -288,54 +344,43 @@ fn rank_number(subtext: Option<&str>) -> u32 {
         .fold(0u32, |acc, c| acc * 10 + c.to_digit(10).unwrap_or(0))
 }
 
-/// `PickupSpell(id, bookType)` (`0x4b42a0` into `0x4b3260`), the spell button's drag and
-/// shift-click (`SpellBookFrame.lua:266-290`). It reads the held spell, then clears with
-/// `ClearCursor(1,1)` (`0x4b3293`) whatever is held. Picking up the spell already held only puts
-/// it down (`0x4b329a`), and with another spell held the clear is all (`0x4b32aa`). Otherwise the
-/// slot's setter runs, its own inner clear signalling again on the empty cursor: the pet arm puts
-/// the pet's raw word on the cursor (`0x494e20`, cursor mode 4), the player arm a spell id
-/// (`0x494d20`, mode 3); only the pet word drops on the pet bar. Returns whether a payload went
-/// on.
-fn pickup_spell(lua: &Lua, id: u32, book_type: &str) -> bool {
-    let (payload, target, held) = {
-        let model = lua.app_data_ref::<Model>().expect("model app_data");
-        let held = match &model.cursor {
-            Some(CursorPayload::Spell(s)) => s.spell_id,
-            _ => 0,
-        };
-        let Some(slot) = book_slot(&model, id, book_type) else {
-            drop(model);
-            verb(lua, clear_cursor);
-            return false;
-        };
-        let payload = if is_pet_book(book_type) {
-            // `0x494e20` refuses type 0 and types 8 and up, before its clear.
-            let packed = slot.packed;
-            (1..=7).contains(&((packed >> 24) & 0x3F)).then(|| {
-                CursorPayload::PetAction(super::cursor::CursorPetAction {
-                    // No source slot: the word comes from the book, not the bar.
-                    src_slot: 0,
-                    packed,
-                    passive: slot.passive,
-                    texture: slot.texture.clone(),
-                })
-            })
-        } else {
-            Some(CursorPayload::Spell(CursorSpell {
-                book_slot: id,
-                book_type: book_type.to_string(),
-                spell_id: slot.spell_id,
-                texture: slot.texture.clone(),
-                passive: slot.passive,
-            }))
-        };
-        (payload, slot.spell_id, held)
-    };
-    verb(lua, clear_cursor);
-    if target == held || held != 0 {
+/// `PickupSpell(id, bookType)`, the spell button's drag and shift-click
+/// (`SpellBookFrame.lua:266-290`). It refuses while the cursor holds anything, where the
+/// reference's setters clear the cursor first (`0x495190`, called at `0x494dab` and `0x494f00`).
+fn pickup_spell(model: &mut Model, id: u32, book_type: &str) -> bool {
+    if model.cursor.is_some() {
         return false;
     }
-    payload.is_some_and(|payload| set_cursor(lua, true, |_| Some(payload)))
+    let Some(slot) = book_slot(model, id, book_type) else {
+        return false;
+    };
+    // The pet arm of `0x4b3260` puts the pet's raw word on the cursor (`0x494e20`, cursor mode 4),
+    // the player arm a spell id (`0x494d20`, mode 3); only the pet word drops on the pet bar.
+    let payload = if is_pet_book(book_type) {
+        // `0x494e20` refuses type 0 and types 8 and up.
+        let packed = slot.packed;
+        if !(1..=7).contains(&((packed >> 24) & 0x3F)) {
+            return false;
+        }
+        CursorPayload::PetAction(super::cursor::CursorPetAction {
+            // No source slot: the word comes from the book, not the bar.
+            src_slot: 0,
+            packed,
+            passive: slot.passive,
+            texture: slot.texture.clone(),
+        })
+    } else {
+        CursorPayload::Spell(CursorSpell {
+            book_slot: id,
+            book_type: book_type.to_string(),
+            spell_id: slot.spell_id,
+            texture: slot.texture.clone(),
+            passive: slot.passive,
+        })
+    };
+    model.cursor = Some(payload);
+    queue_cursor_update(model);
+    true
 }
 
 /// Register the spellbook globals.
@@ -464,7 +509,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "GetSpellCooldown",
         lua.create_function(|lua, (id, book_type): (Value, Value)| {
             let (id, book_type) = spell_slot_args(id, book_type, "GetSpellCooldown")?;
-            let now = crate::script::clock::now(lua);
+            let now: f64 = lua.globals().get("__benilla_now").unwrap_or(0.0);
             let model = lua.app_data_ref::<Model>().expect("model app_data");
             let cooldown = book_slot(&model, id, &book_type).and_then(|s| s.cooldown);
             Ok(match cooldown {
@@ -493,34 +538,28 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // CastSpell(id, bookType [, onSelf]), the plain click, queues the slot's spell unless it is
-    // passive. The third argument goes through `GetBoolOrDefault(L, 3, 0)` (`0x4b4333`-`0x4b433c`),
-    // and a nonzero one swaps the target guid for the active player's (`0x4b4345`) before the
-    // dispatcher `0x4b3300`. On the pet book that forks at `0x4b34c8` (the player's cast is
-    // `0x6e5a90`) to send `CMSG_PET_ACTION` (0x175), `{ u64 [0xb714a0], u32 (spellId & 0xFFFF) |
-    // 0x01000000, u64 target }` (`0x4b34ce`), so the pet book casts a spell not on the bar; the
-    // target falls back to the selection (`0x4b34af`), as in `CastPetAction`. The app sends both at
-    // the drain.
+    // CastSpell(id, bookType), the plain click, queues the slot's spell unless it is passive. On
+    // the pet book `0x4b3300` forks at `0x4b34c8` (the player's cast is `0x6e5a90`) to send
+    // `CMSG_PET_ACTION` (0x175), `{ u64 [0xb714a0], u32 (spellId & 0xFFFF) | 0x01000000, u64
+    // target }` (`0x4b34ce`), so the pet book casts a spell not on the bar; the target falls back
+    // to the selection (`0x4b34af`), as in `CastPetAction`. The app sends both at the drain.
     g.set(
         "CastSpell",
-        lua.create_function(
-            |lua, (id, book_type, on_self): (Value, Value, Option<Value>)| {
-                let (id, book_type) = spell_slot_args(id, book_type, "CastSpell")?;
-                let on_self = bool_or_default(on_self.as_ref(), false);
-                let mut model = lua.app_data_mut::<Model>().expect("model app_data");
-                if let Some(slot) = book_slot(&model, id, &book_type) {
-                    if !slot.passive {
-                        let spell_id = slot.spell_id;
-                        model.script_calls.push(if is_pet_book(&book_type) {
-                            ScriptCall::CastPetSpell { spell_id, on_self }
-                        } else {
-                            ScriptCall::CastSpell { spell_id, on_self }
-                        });
+        lua.create_function(|lua, (id, book_type): (Value, Value)| {
+            let (id, book_type) = spell_slot_args(id, book_type, "CastSpell")?;
+            let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+            if let Some(slot) = book_slot(&model, id, &book_type) {
+                if !slot.passive {
+                    let spell_id = slot.spell_id;
+                    if is_pet_book(&book_type) {
+                        model.pet_spell_casts.push(spell_id);
+                    } else {
+                        model.spell_casts.push(spell_id);
                     }
                 }
-                Ok(())
-            },
-        )?,
+            }
+            Ok(())
+        })?,
     )?;
 
     // HasPetSpells() -> numPetSpells, petToken: always two returns (`0x4b4410`), `(nil, nil)` with
@@ -577,19 +616,26 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     )?;
 
     // CastSpellByName(name [, onSelf]) (`0x4b4ab0`) shares the dispatcher `0x4b3300` with
-    // `CastSpell`, so it queues the same call; `SlashCmdList["CAST"]` calls it. The target guid
-    // defaults to the selection (`0x4b4adb`), and a nonzero `GetBoolOrDefault(L, 2, 0)`
-    // (`0x4b4aea`-`0x4b4af1`) swaps it for the active player's (`0x4b4afa`).
+    // `CastSpell`, so it queues on the same list; `SlashCmdList["CAST"]` calls it. `onSelf` is
+    // accepted and ignored: self-cast is not built.
+    //
+    // SuperWoW: `arg2` also takes the literal string `"CLICK"` — an instant cast at the
+    // `"mouseover"` unit, skipping the targeting cursor a reticle/ground spell would otherwise
+    // raise (`take_mouseover_spell_casts`). `arg2` as some other unit *name* (SuperWoW's other
+    // documented form) is not built: there is no name-to-unit index here, only tokens, and
+    // guessing one would be wrong as often as right.
     g.set(
         "CastSpellByName",
-        lua.create_function(|lua, (name, on_self): (String, Option<Value>)| {
-            let on_self = bool_or_default(on_self.as_ref(), false);
+        lua.create_function(|lua, (name, arg2): (String, Option<Value>)| {
             let mut model = lua.app_data_mut::<Model>().expect("model app_data");
             if let Some(slot) = resolve_spell_by_name(&model.spellbook, &name) {
                 let spell_id = slot.spell_id;
-                model
-                    .script_calls
-                    .push(ScriptCall::CastSpell { spell_id, on_self });
+                let click = matches!(&arg2, Some(Value::String(s)) if s.to_str().ok().as_deref() == Some("CLICK"));
+                if click {
+                    model.mouseover_spell_casts.push(spell_id);
+                } else {
+                    model.spell_casts.push(spell_id);
+                }
             }
             Ok(())
         })?,
@@ -599,8 +645,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "PickupSpell",
         lua.create_function(|lua, (id, book_type): (Value, Value)| {
             let (id, book_type) = spell_slot_args(id, book_type, "PickupSpell")?;
-            pickup_spell(lua, id, &book_type);
-            Ok(())
+            let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+            Ok(pickup_spell(&mut model, id, &book_type))
         })?,
     )?;
 
@@ -614,7 +660,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(|lua, ()| {
             let mut model = lua.app_data_mut::<Model>().expect("model app_data");
             if model.casting {
-                model.script_calls.push(ScriptCall::SpellStopCasting);
+                model.spell_stop = true;
                 Ok(Value::Integer(1))
             } else {
                 Ok(Value::Nil)
@@ -622,33 +668,35 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // SpellIsTargeting() (`0x6e6cd0`): 1 while the targeting cursor is up, else nil.
+    // SpellIsTargeting() (`0x6e6cd0`): true while the targeting cursor is up, else nil.
     g.set(
         "SpellIsTargeting",
         lua.create_function(|lua, ()| {
             let model = lua.app_data_ref::<Model>().expect("model app_data");
-            Ok(flag(model.spell_targeting))
+            if model.spell_targeting {
+                Ok(Value::Boolean(true))
+            } else {
+                Ok(Value::Nil)
+            }
         })?,
     )?;
 
-    // SpellCanTargetUnit("unit") (`0x6e6d00`): the argument is a string or a number (`0x6e6d0e`,
-    // else `Usage:`), resolved through `0x515970` (`0x6e6d3a`), which raises for a token it does
-    // not know; a token naming nobody answers nil (`0x6e6d43`), and a guid asks `0x6e6460`'s unit
-    // leg whether the standing word clears against it, answering 1 or nil.
+    // SpellCanTargetUnit("unit") (`0x6e6d00`) asks `0x6e6460`'s unit leg whether the standing
+    // word clears against that resolved unit.
     g.set(
         "SpellCanTargetUnit",
-        lua.create_function(|lua, unit: Value| {
-            let token = crate::script::binding_abi::string_arg(
-                lua,
-                unit,
-                r#"Usage: SpellCanTargetUnit("unit")"#,
-            )?;
+        lua.create_function(|lua, unit: Option<String>| {
             let model = lua.app_data_ref::<Model>().expect("model app_data");
-            let can = model
-                .unit_guids
-                .guid_of(&token)?
-                .is_some_and(|guid| model.spell_targetable_units.contains(&guid));
-            Ok(flag(can))
+            let can = unit.is_some_and(|unit| {
+                model
+                    .spell_targetable_units
+                    .contains(&unit.to_ascii_lowercase())
+            });
+            if can {
+                Ok(Value::Boolean(true))
+            } else {
+                Ok(Value::Nil)
+            }
         })?,
     )?;
 
@@ -660,7 +708,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(|lua, ()| {
             let mut model = lua.app_data_mut::<Model>().expect("model app_data");
             if model.spell_targeting {
-                model.script_calls.push(ScriptCall::SpellStopTargeting);
+                model.spell_stop_targeting = true;
                 Ok(Value::Integer(1))
             } else {
                 Ok(Value::Nil)
@@ -673,19 +721,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{pickup_spell, PetBookState, SpellBookState, SpellSlotView, SpellTabView};
+    use super::{PetBookState, SpellBookState, SpellSlotView, SpellTabView};
     use crate::script::cursor::{CursorAction, CursorPayload};
     use crate::script::UiScript;
-
-    #[test]
-    fn spell_is_targeting_answers_one_or_nil() {
-        let mut s = UiScript::new().unwrap();
-        assert!(s.eval::<bool>("return SpellIsTargeting() == nil").unwrap());
-        s.set_spell_targeting(true);
-        assert!(s.eval::<bool>("return SpellIsTargeting() == 1").unwrap());
-        s.set_spell_targeting(false);
-        assert!(s.eval::<bool>("return SpellIsTargeting() == nil").unwrap());
-    }
 
     /// Two tabs: Fire (Fireball, and Fire Blast marked passive) and Frost (Frost Armor).
     fn book() -> SpellBookState {
@@ -930,19 +968,21 @@ mod tests {
         let mut s = UiScript::new().unwrap();
         s.set_spellbook(book());
 
-        s.run(r#"PickupSpell(1, BOOKTYPE_SPELL)"#).unwrap();
+        s.run(r#"picked = PickupSpell(1, BOOKTYPE_SPELL)"#).unwrap();
+        assert!(s.eval::<bool>("return picked").unwrap());
         assert!(s.cursor_payload().is_some());
-        assert!(
-            matches!(
-                s.cursor_payload(),
-                Some(crate::script::CursorPayload::Spell(c))
-                    if c.book_slot == 1 && c.book_type == "spell" && c.spell_id == 133
-            ),
-            "{:?}",
-            s.cursor_payload()
+        let (kind, book_id, book, spell_id) = s
+            .eval::<(String, i64, String, i64)>(
+                "local k, slot, book, id = GetCursorInfo() return k, slot, book, id",
+            )
+            .unwrap();
+        assert_eq!(
+            (kind.as_str(), book_id, book.as_str(), spell_id),
+            ("spell", 1, "spell", 133)
         );
 
-        // The pickup's events fired inside it; the listener below counts the next call's alone.
+        // Tick first to flush the first pickup's `CURSOR_UPDATE`, so the count below is the
+        // refused call's alone.
         s.tick(0.0);
         s.run(
             r#"
@@ -953,52 +993,43 @@ mod tests {
             "#,
         )
         .unwrap();
-        // Another spell held: the binding's clear is all (`0x4b3293`, `0x4b32aa`).
-        s.run(r#"PickupSpell(3, BOOKTYPE_SPELL)"#).unwrap();
+        s.run(r#"PickupSpell(3, BOOKTYPE_SPELL)"#).unwrap(); // already holding -> refused, no-op
         s.tick(0.01);
-        assert_eq!(s.eval::<i64>("return cursorUpdates").unwrap(), 1);
-        assert!(s.cursor_payload().is_none(), "{:?}", s.cursor_payload());
+        assert_eq!(
+            s.eval::<i64>("return cursorUpdates").unwrap(),
+            0,
+            "refused pickup fires no CURSOR_UPDATE"
+        );
+        // Still holding the first pickup: a refusal never clobbers it.
+        assert_eq!(
+            s.eval::<(String, i64, String, i64)>(
+                "local k, slot, book, id = GetCursorInfo() return k, slot, book, id"
+            )
+            .unwrap(),
+            ("spell".to_string(), 1, "spell".to_string(), 133)
+        );
     }
 
     #[test]
-    fn pickup_spell_clears_a_held_payload_first() {
+    fn pickup_spell_refuses_while_already_holding_any_payload() {
         let mut s = UiScript::new().unwrap();
         s.set_spellbook(book());
-        crate::script::tick::heard::listen(
-            &s,
-            &["CURSOR_UPDATE", "ACTIONBAR_SHOWGRID", "ACTIONBAR_HIDEGRID"],
-            Some("CursorHasSpell()"),
-        );
-        // Another payload: the binding's clear (`0x4b3293`) and the setter's (`0x494dab`) drop
-        // it, then the spell goes on with its grid and no `CURSOR_UPDATE` after (`0x494dd1`).
         s.set_cursor_for_test(CursorPayload::Action(CursorAction {
             src_slot: 1,
             kind: 0,
             action: 111,
             texture: None,
         }));
-        assert!(pickup_spell(&s.lua, 1, "spell"));
-        assert!(matches!(s.cursor_payload(), Some(CursorPayload::Spell(_))));
+
+        assert!(!s
+            .eval::<bool>(r#"return PickupSpell(1, BOOKTYPE_SPELL)"#)
+            .unwrap());
+        // The original (action) payload survives untouched.
         assert_eq!(
-            crate::script::tick::heard::take(&s),
-            [
-                "CURSOR_UPDATE nil",
-                "CURSOR_UPDATE nil",
-                "ACTIONBAR_SHOWGRID 1"
-            ]
+            s.eval::<String>("local k = GetCursorInfo() return k")
+                .unwrap(),
+            "action"
         );
-        // The held spell again: put down, nothing picked up (`0x4b329a`).
-        assert!(!pickup_spell(&s.lua, 1, "spell"));
-        assert!(s.cursor_payload().is_none());
-        assert_eq!(
-            crate::script::tick::heard::take(&s),
-            ["ACTIONBAR_HIDEGRID nil", "CURSOR_UPDATE nil"]
-        );
-        // Another spell held: the clear is all (`0x4b32aa`).
-        assert!(pickup_spell(&s.lua, 1, "spell"));
-        crate::script::tick::heard::take(&s);
-        assert!(!pickup_spell(&s.lua, 2, "spell"));
-        assert!(s.cursor_payload().is_none());
     }
 
     #[test]
@@ -1007,7 +1038,7 @@ mod tests {
         s.set_spellbook(book());
 
         s.run(r#"CastSpell(1, BOOKTYPE_SPELL)"#).unwrap(); // Fireball: active
-        assert_eq!(s.take_spell_casts(), vec![(133, false)]);
+        assert_eq!(s.take_spell_casts(), vec![133]);
 
         s.run(r#"CastSpell(2, BOOKTYPE_SPELL)"#).unwrap(); // Fire Blast: passive, refused
         assert!(s.take_spell_casts().is_empty());
@@ -1020,73 +1051,32 @@ mod tests {
             .unwrap());
     }
 
-    /// `CastSpellByName`'s second argument goes through `GetBoolOrDefault(L, 2, 0)`
-    /// (`0x4b4aea`-`0x4b4af1`), which is not Lua truthiness: `"0"`, `"false"` and `0.5` are false.
+    /// SuperWoW: `CastSpellByName(name, "CLICK")` queues apart from the stock path, at
+    /// `"mouseover"` rather than the current selection; any other second argument (including a
+    /// plain truthy `onSelf`, still unbuilt) takes the stock queue unchanged.
     #[test]
-    fn cast_spell_by_name_reads_on_self_as_the_reference_coerces_it() {
+    fn cast_spell_by_name_click_queues_apart_from_the_stock_path() {
         let mut s = UiScript::new().unwrap();
         s.set_spellbook(book());
-        for (arg, on_self) in [
-            ("", false),
-            (", nil", false),
-            (", false", false),
-            (", 0", false),
-            (", 0.5", false),
-            (r#", "0""#, false),
-            (r#", "false""#, false),
-            (r#", "off""#, false),
-            (", 1", true),
-            (", true", true),
-            (", 1, 0", true),
-            (r#", "1""#, true),
-            (r#", "yes""#, true),
-            (r#", "on""#, true),
-            (r#", "enabled""#, true),
-        ] {
-            s.run(&format!(r#"CastSpellByName("Fireball"{arg})"#))
-                .unwrap();
-            assert_eq!(
-                s.take_spell_casts(),
-                vec![(133, on_self)],
-                "CastSpellByName(\"Fireball\"{arg})"
-            );
-        }
-    }
 
-    /// `CastSpell`'s third argument is `GetBoolOrDefault(L, 3, 0)` (`0x4b4333`-`0x4b433c`), on the
-    /// pet book as well, and a passive is refused whatever it says.
-    #[test]
-    fn cast_spell_reads_on_self_from_its_third_argument() {
-        let mut s = UiScript::new().unwrap();
-        s.set_spellbook(book());
-        s.set_pet_book(pet_book());
-        for (arg, on_self) in [
-            ("", false),
-            (", 0.5", false),
-            (r#", "false""#, false),
-            (", 1", true),
-            (", 1, 0", true),
-            (r#", "yes""#, true),
-            (r#", "on""#, true),
-        ] {
-            s.run(&format!("CastSpell(1, BOOKTYPE_SPELL{arg})"))
-                .unwrap();
-            assert_eq!(
-                s.take_spell_casts(),
-                vec![(133, on_self)],
-                "CastSpell(1, BOOKTYPE_SPELL{arg})"
-            );
-            s.run(&format!("CastSpell(1, BOOKTYPE_PET{arg})")).unwrap();
-            assert_eq!(
-                s.take_pet_spell_casts(),
-                vec![(2649, on_self)],
-                "CastSpell(1, BOOKTYPE_PET{arg})"
-            );
-        }
-        s.run("CastSpell(2, BOOKTYPE_SPELL, 1) CastSpell(3, BOOKTYPE_PET, 1)")
-            .unwrap();
-        assert!(s.take_spell_casts().is_empty(), "a passive is refused");
-        assert!(s.take_pet_spell_casts().is_empty(), "a passive is refused");
+        s.run(r#"CastSpellByName("Fireball", "CLICK")"#).unwrap();
+        assert_eq!(s.take_mouseover_spell_casts(), vec![133]);
+        assert!(
+            s.take_spell_casts().is_empty(),
+            "CLICK does not also queue the stock path"
+        );
+
+        s.run(r#"CastSpellByName("Fireball")"#).unwrap();
+        assert_eq!(s.take_spell_casts(), vec![133]);
+        assert!(s.take_mouseover_spell_casts().is_empty());
+
+        s.run(r#"CastSpellByName("Fireball", 1)"#).unwrap();
+        assert_eq!(
+            s.take_spell_casts(),
+            vec![133],
+            "a non-CLICK onSelf still takes the stock (ignored) path"
+        );
+        assert!(s.take_mouseover_spell_casts().is_empty());
     }
 
     /// With no pet book, as when the reference's count `[0xb71174]` is 0, every pet arm answers
@@ -1113,7 +1103,9 @@ mod tests {
         assert!(s.take_spell_casts().is_empty(), "pet cast is a no-op");
         assert!(s.take_pet_spell_casts().is_empty());
 
-        assert!(!pickup_spell(&s.lua, 1, "pet"));
+        assert!(!s
+            .eval::<bool>(r#"return PickupSpell(1, BOOKTYPE_PET)"#)
+            .unwrap());
         assert!(s.cursor_payload().is_none(), "pet pickup is a no-op");
     }
 
@@ -1286,12 +1278,8 @@ mod tests {
                CastSpell(1, BOOKTYPE_SPELL)"#,
         )
         .unwrap();
-        assert_eq!(
-            s.take_pet_spell_casts(),
-            vec![(2649, false)],
-            "the passive refused"
-        );
-        assert_eq!(s.take_spell_casts(), vec![(133, false)]);
+        assert_eq!(s.take_pet_spell_casts(), vec![2649], "the passive refused");
+        assert_eq!(s.take_spell_casts(), vec![133]);
         assert!(s.take_pet_spell_casts().is_empty(), "drain empties");
     }
 
@@ -1301,7 +1289,9 @@ mod tests {
         s.set_spellbook(book());
         s.set_pet_book(pet_book());
 
-        assert!(pickup_spell(&s.lua, 1, "pet"));
+        assert!(s
+            .eval::<bool>(r#"return PickupSpell(1, BOOKTYPE_PET)"#)
+            .unwrap());
         let Some(CursorPayload::PetAction(p)) = s.cursor_payload() else {
             panic!(
                 "expected a pet action payload, got {:?}",
@@ -1313,7 +1303,9 @@ mod tests {
 
         // The player book still produces a spell payload.
         s.run("ClearCursor()").unwrap();
-        assert!(pickup_spell(&s.lua, 1, "spell"));
+        assert!(s
+            .eval::<bool>(r#"return PickupSpell(1, BOOKTYPE_SPELL)"#)
+            .unwrap());
         assert!(matches!(s.cursor_payload(), Some(CursorPayload::Spell(_))));
     }
 

@@ -1,0 +1,762 @@
+//! ClassicAPI's `Frame` namespace: widget **methods**, not globals, so nothing here goes in a
+//! `C_*` table. Each one is written straight into the class method table it belongs on
+//! (`__benilla_frame_methods` and the two region leaves) — the per-kind metatables link those
+//! tables rather than copying them (`script/object.rs`'s `frame_meta_for`: "a later write to a
+//! table shows through"), so installing from `compat/` after the stock registrars have run lands
+//! on every widget already made and every one made later.
+//!
+//! Two shapes, picked per method by what it needs:
+//! - **delegating**, as a Lua chunk over the stock methods ([`DELEGATES`]): `GetSize` is
+//!   `GetWidth, GetHeight` and nothing else, so composing the stock verbs reuses their own
+//!   resolution exactly instead of duplicating it in Rust, where it could drift.
+//! - **state-backed**, in Rust, where the answer is engine state no stock verb exposes.
+//!
+//! Not built, each for a stated reason rather than a guess (`docs/ADDON_COMPAT.md` carries the
+//! same list):
+//! - The **mask-texture** family (`SetMask`, `CreateMaskTexture`, `AddMaskTexture`,
+//!   `RemoveMaskTexture`, `GetNumMaskTextures`, `GetMaskTexture`) and the **atlas** family
+//!   (`SetAtlas`, `GetAtlas`, `SetSpriteSheetCell`, `ResetTexCoord`, `SetVertexOffset`): benilla's
+//!   UI render path has neither concept — a quad carries one texture and a UV rect
+//!   (`ui_pass.rs`'s `UiQuad`/`UvRect`), with no mask slot and no atlas registry to name a cell
+//!   in. Each needs a render-path feature first, not a binding.
+//! - The **secure-template** family (`RegisterStateDriver`, `UnregisterStateDriver`,
+//!   `RegisterAttributeDriver`, `UnregisterAttributeDriver`, `RegisterUnitWatch`,
+//!   `UnregisterUnitWatch`, `UnitWatchRegistered`, `SecureCmdOptionParse`, `GetClickFrame`,
+//!   `SecureButton_GetAttribute`, `SecureButton_GetUnit`): modern WoW's restricted-execution
+//!   subsystem, which 1.12 has no equivalent of at all. `SetAttribute`/`GetAttribute` below ARE
+//!   built, because stripped of secure semantics they are a per-frame key/value store and that
+//!   much is honest; the drivers that *watch* attributes and re-evaluate macro conditionals are
+//!   the actual subsystem and are not.
+//! - The **text-measurement** getters (`GetNumLines`, `GetStringHeight`, `GetUnboundedStringWidth`,
+//!   `GetWrappedWidth`, `GetLineHeight`, `IsTruncated`, `SetMaxLines`, `GetMaxLines`): these need
+//!   per-line layout facts the host measurer is not asked for today (`script/measure.rs` answers a
+//!   whole-string width/height through one `TextMeasure` hook), so each would need a new host
+//!   question, not a read of something already known.
+//! - `IsMouseOver`, `GetMouseFoci`, `IsDragging`, `SetResizeBounds`, `RegisterUnitEvent`,
+//!   `SetColorTexture`, `SetDesaturation`/`GetDesaturation`, `SetRotation`, and the EditBox
+//!   cursor/highlight/history getters: each plausible, none traced this pass.
+
+use mlua::{Lua, MultiValue, Table, Value};
+
+use crate::script::object::frame_handle_of;
+use crate::script::{
+    Model, ScriptValue, REG_FONTSTRING_METHODS, REG_FRAME_METHODS, REG_TEXTURE_METHODS,
+};
+
+/// The methods that are a pure composition of stock verbs, as one Lua chunk per table family. The
+/// chunk is called with the method table, so it writes the same table the stock registrars did.
+///
+/// `GetRect` answers `left, bottom, width, height`, the modern order, from the four stock getters.
+/// `SetSize`/`GetSize` are the width/height pair. A region (Texture, FontString) gets the geometry
+/// four; `SetShown` is Frame-only (a region has no `Show`/`Hide` of its own on the shared table),
+/// and `SetFormattedText` FontString-only.
+const GEOMETRY_DELEGATES: &str = r#"
+return function(m)
+function m.GetSize(self) return self:GetWidth(), self:GetHeight() end
+function m.SetSize(self, w, h) self:SetWidth(w) self:SetHeight(h) end
+function m.GetRect(self)
+    return self:GetLeft(), self:GetBottom(), self:GetWidth(), self:GetHeight()
+end
+end
+"#;
+
+/// `SetShown` over the stock `Show`/`Hide` pair. `script/object/frame_state.rs` notes the reference
+/// registers no `SetShown` at all, which is exactly why ClassicAPI backports it.
+///
+/// Goes on **all three** method tables, not just Frame's. A region has `Show`/`Hide` of its own to
+/// compose from: `script::REGION_LEAF_SHARED` registers the visibility four onto each leaf
+/// separately (Texture `0x79b580`, FontString `0x79cb70`) rather than hoisting them to the Region
+/// map, exactly as the reference does. pfUI depends on the region arm — `f.group:SetShown(...)` on
+/// a FontString (`api/unitframes.lua:582`), its raid-group label.
+const SHOWN_DELEGATES: &str = r#"
+return function(m)
+function m.SetShown(self, shown)
+    if shown then self:Show() else self:Hide() end
+end
+end
+"#;
+
+/// FontString-only: `SetFormattedText` is `SetText(format(...))`. 1.12's `string.format` is the
+/// `format` global here, as `lua50.rs` leaves it.
+const FONTSTRING_DELEGATES: &str = r#"
+return function(m)
+function m.SetFormattedText(self, fmt, ...)
+    self:SetText(format(fmt, unpack(arg)))
+end
+end
+"#;
+
+/// An attribute value as [`ScriptValue`], so no Lua handle is held past the call. The four scalar
+/// kinds round-trip; anything else (a table, a function) stores as nil, since this crate keeps no
+/// reference to a Lua object and a half-stored table would read back wrong.
+fn attribute_value(v: &Value) -> ScriptValue {
+    match v {
+        Value::Boolean(b) => ScriptValue::Bool(*b),
+        Value::Integer(i) => ScriptValue::Int(*i),
+        Value::Number(n) => ScriptValue::Number(*n),
+        Value::String(s) => s
+            .to_str()
+            .map(|s| ScriptValue::Str(s.to_string()))
+            .unwrap_or(ScriptValue::Nil),
+        _ => ScriptValue::Nil,
+    }
+}
+
+/// Run one delegate chunk against one method table. The chunk returns a function rather than
+/// reading `...`: this VM is the 1.12 client's Lua 5.0 (`script/lua50.rs`), where `...` is a
+/// parameter-list token and never an expression.
+fn delegate(lua: &Lua, key: &str, chunk: &str) -> mlua::Result<()> {
+    let m: Table = lua.named_registry_value(key)?;
+    let install: mlua::Function = lua.load(chunk).call(())?;
+    install.call::<()>(m)
+}
+
+/// `HookScript(scriptType, handler)`: the widget-script sibling of `hooksecurefunc`. Chains over
+/// whatever `GetScript` answers, through the widget's own `SetScript`, so the stock script plumbing
+/// (`object/events_regions.rs`) stays the single owner of what a script *is* — this only composes
+/// two handlers into one. With no handler set, it is a plain `SetScript`.
+///
+/// A hook that errors does not stop the one it wrapped: the error is recorded the way a failing
+/// handler's is. Chaining twice runs both, in install order.
+fn hook_script(lua: &Lua, this: Table, name: String, hook: mlua::Function) -> mlua::Result<()> {
+    let get: mlua::Function = this.get("GetScript")?;
+    let set: mlua::Function = this.get("SetScript")?;
+    let existing: Value = get.call((this.clone(), name.clone()))?;
+    let combined = match existing {
+        Value::Function(old) => {
+            let old = lua.create_registry_value(old)?;
+            let hook = lua.create_registry_value(hook)?;
+            lua.create_function(move |lua, args: MultiValue| {
+                let old: mlua::Function = lua.registry_value(&old)?;
+                let hook: mlua::Function = lua.registry_value(&hook)?;
+                // The handler that was already there keeps its own error behaviour.
+                old.call::<()>(args.clone())?;
+                if let Err(e) = hook.call::<()>(args) {
+                    lua.app_data_mut::<Model>()
+                        .expect("model app_data")
+                        .record_script_error(e.to_string());
+                }
+                Ok(())
+            })?
+        }
+        // Nothing to chain over.
+        _ => hook,
+    };
+    set.call((this, name, combined))
+}
+
+/// Install everything onto the three method tables.
+pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
+    for key in [
+        REG_FRAME_METHODS,
+        REG_TEXTURE_METHODS,
+        REG_FONTSTRING_METHODS,
+    ] {
+        delegate(lua, key, GEOMETRY_DELEGATES)?;
+        delegate(lua, key, SHOWN_DELEGATES)?;
+    }
+    delegate(lua, REG_FONTSTRING_METHODS, FONTSTRING_DELEGATES)?;
+
+    let m: Table = lua.named_registry_value(REG_FRAME_METHODS)?;
+
+    m.set(
+        "HookScript",
+        lua.create_function(|lua, (this, name, hook): (Table, String, mlua::Function)| {
+            hook_script(lua, this, name, hook)
+        })?,
+    )?;
+
+    // `IsEventRegistered(event)`: 1 or nil, the 1.12 predicate shape. A frame in all-events mode
+    // (`RegisterAllEvents`) answers 1 for anything, since that is what it will receive.
+    m.set(
+        "IsEventRegistered",
+        lua.create_function(|lua, (this, event): (Table, String)| {
+            let h = frame_handle_of(lua, &this)?;
+            let model = lua.app_data_ref::<Model>().expect("model app_data");
+            let on = model.all_event_frames.contains(&h)
+                || model
+                    .frame_events
+                    .get(&h)
+                    .is_some_and(|set| set.contains(&event));
+            Ok(crate::script::binding_abi::flag(on))
+        })?,
+    )?;
+
+    // `GetEffectiveAlpha()`: the propagated alpha the arena already resolves, where the stock
+    // `GetAlpha` answers only this frame's own factor.
+    m.set(
+        "GetEffectiveAlpha",
+        lua.create_function(|lua, this: Table| {
+            let h = frame_handle_of(lua, &this)?;
+            let model = lua.app_data_ref::<Model>().expect("model app_data");
+            Ok(model
+                .arena
+                .frame(h)
+                .map_or(1.0, |f| f64::from(f.effective_alpha)))
+        })?,
+    )?;
+
+    // `SetAttribute(name, value)` / `GetAttribute(name)` / `ClearAttribute(name)`, plus
+    // `SetAttributeNoHandler`, which differs from `SetAttribute` only in not running the secure
+    // `OnAttributeChanged` handler — and no such handler exists here, so the two are one function.
+    // See this module's header on what "secure" is and is not being claimed.
+    for name in ["SetAttribute", "SetAttributeNoHandler"] {
+        m.set(
+            name,
+            lua.create_function(|lua, (this, key, value): (Table, String, Value)| {
+                let h = frame_handle_of(lua, &this)?;
+                let value = attribute_value(&value);
+                let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+                model
+                    .frame_attributes
+                    .entry(h)
+                    .or_default()
+                    .insert(key, value);
+                Ok(())
+            })?,
+        )?;
+    }
+    m.set(
+        "GetAttribute",
+        lua.create_function(|lua, (this, key): (Table, String)| {
+            let h = frame_handle_of(lua, &this)?;
+            let stored = {
+                let model = lua.app_data_ref::<Model>().expect("model app_data");
+                model
+                    .frame_attributes
+                    .get(&h)
+                    .and_then(|a| a.get(&key))
+                    .cloned()
+            };
+            match stored {
+                Some(v) => v.into_lua(lua),
+                None => Ok(Value::Nil),
+            }
+        })?,
+    )?;
+    m.set(
+        "ClearAttribute",
+        lua.create_function(|lua, (this, key): (Table, String)| {
+            let h = frame_handle_of(lua, &this)?;
+            let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+            if let Some(a) = model.frame_attributes.get_mut(&h) {
+                a.remove(&key);
+            }
+            Ok(())
+        })?,
+    )?;
+
+    Ok(())
+}
+
+/// Act on a click through the frame's **secure attributes**, the dispatch that makes
+/// `SetAttribute("type1", "target")` mean anything.
+///
+/// This module's header is right that modern WoW's restricted-execution subsystem is not built
+/// here and should not be claimed — but it drew the line in the wrong place. `SetAttribute` as a
+/// bare key/value store is not "honest about what is built": it is a frame that silently does
+/// nothing when clicked. pfUI drives **every one of its unit frames** this way the moment Clique
+/// is absent (`api/unitframes.lua:1320-1326`, `type1`/`type2` plus `EnableClickCast`), so with no
+/// dispatch the player frame cannot be clicked to target, right-clicked for its menu, or used for
+/// click-casting at all.
+///
+/// What is dispatched is the *action*, not the security model: no taint, no protected call, no
+/// combat lockdown — none of which 1.12 has to begin with.
+///
+/// Returns whether a click was consumed, so the caller can tell a handled attribute click from a
+/// frame that merely has attributes.
+pub(in crate::script) fn dispatch_attribute_click(
+    lua: &Lua,
+    h: crate::widget::FrameHandle,
+    button: &str,
+) -> bool {
+    // `LeftButton` -> 1 … `Button5` -> 5, the ids `EnableClickCast` writes.
+    let bid = match button {
+        "LeftButton" => 1,
+        "RightButton" => 2,
+        "MiddleButton" => 3,
+        "Button4" => 4,
+        "Button5" => 5,
+        _ => return false,
+    };
+    // The modifier prefixes pfUI writes, most specific first: a `shift-type1` must beat `type1`.
+    let modifier = {
+        let g = lua.globals();
+        let down = |n: &str| {
+            g.get::<mlua::Function>(n)
+                .and_then(|f| f.call::<Value>(()))
+                .map(|v| !matches!(v, Value::Nil | Value::Boolean(false)))
+                .unwrap_or(false)
+        };
+        if down("IsShiftKeyDown") {
+            "shift-"
+        } else if down("IsControlKeyDown") {
+            "ctrl-"
+        } else if down("IsAltKeyDown") {
+            "alt-"
+        } else {
+            ""
+        }
+    };
+    let attr = |key: &str| -> Option<String> {
+        let model = lua.app_data_ref::<Model>().expect("model app_data");
+        match model.frame_attributes.get(&h)?.get(key)? {
+            ScriptValue::Str(s) => Some(s.clone()),
+            ScriptValue::Number(n) => Some(n.to_string()),
+            ScriptValue::Int(i) => Some(i.to_string()),
+            _ => None,
+        }
+    };
+    // A modified click with no modified binding falls back to the plain one, as the reference's
+    // attribute lookup does.
+    let Some(kind) = attr(&format!("{modifier}type{bid}"))
+        .or_else(|| attr(&format!("type{bid}")))
+        // `type` with no id is the catch-all form; pfUI does not write it, other addons do.
+        .or_else(|| attr("type"))
+    else {
+        return false;
+    };
+    let suffix = |base: &str| -> Option<String> {
+        attr(&format!("{modifier}{base}{bid}"))
+            .or_else(|| attr(&format!("{base}{bid}")))
+            .or_else(|| attr(base))
+    };
+    let unit = attr("unit");
+    let call = |name: &str, arg: Option<String>| {
+        let g = lua.globals();
+        if let Ok(f) = g.get::<mlua::Function>(name) {
+            let _ = match arg {
+                Some(a) => f.call::<()>(a),
+                None => f.call::<()>(()),
+            };
+        }
+    };
+    match kind.as_str() {
+        "target" => {
+            let Some(unit) = unit else { return false };
+            call("TargetUnit", Some(unit));
+        }
+        // The unit dropdown. `ClassicAPI_ToggleUnitMenu` is the name pfUI's own Lua path calls
+        // (`api/unitframes.lua:1301`), so the two routes open the same menu.
+        "menu" => {
+            let Some(unit) = unit else { return false };
+            call("ClassicAPI_ToggleUnitMenu", Some(unit));
+        }
+        "focus" => {
+            let Some(unit) = unit else { return false };
+            call("FocusUnit", Some(unit));
+        }
+        "spell" => {
+            let Some(spell) = suffix("spell") else {
+                return false;
+            };
+            // Cast on the frame's unit when it names one, which is what click-casting is for.
+            let g = lua.globals();
+            match (unit, g.get::<mlua::Function>("CastSpellByName")) {
+                (Some(u), Ok(f)) => {
+                    let _ = f.call::<()>((spell, u));
+                }
+                (None, Ok(f)) => {
+                    let _ = f.call::<()>(spell);
+                }
+                _ => return false,
+            }
+        }
+        // `macrotext` is a literal body, `macro` names a saved macro. Both run through the
+        // slash-command path, which is what a macro is.
+        "macro" => {
+            let Some(body) = suffix("macrotext").or_else(|| suffix("macro")) else {
+                return false;
+            };
+            call("RunMacroText", Some(body));
+        }
+        _ => return false,
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::script::UiScript;
+
+    fn frame(s: &UiScript) {
+        s.run(r#"f = CreateFrame("Frame", "CAFrame")"#).unwrap();
+    }
+
+    #[test]
+    fn set_shown_drives_the_stock_show_and_hide() {
+        let s = UiScript::new().unwrap();
+        frame(&s);
+        s.run("f:SetShown(false)").unwrap();
+        assert_eq!(s.eval::<Option<i64>>("return f:IsShown()").unwrap(), None);
+        s.run("f:SetShown(true)").unwrap();
+        assert_eq!(s.eval::<i64>("return f:IsShown()").unwrap(), 1);
+    }
+
+    #[test]
+    fn the_geometry_four_compose_the_stock_getters_on_a_frame_and_a_region() {
+        let s = UiScript::new().unwrap();
+        frame(&s);
+        s.run(
+            r#"
+            f:SetPoint("BOTTOMLEFT", nil, "BOTTOMLEFT", 10, 20)
+            f:SetSize(120, 40)
+            tex = f:CreateTexture("CATex")
+            tex:SetSize(120, 40)
+            "#,
+        )
+        .unwrap();
+
+        assert_eq!(
+            s.eval::<(f64, f64)>("return f:GetSize()").unwrap(),
+            (120.0, 40.0),
+            "SetSize then GetSize round-trips through the stock width/height pair"
+        );
+        let (l, b, w, h) = s
+            .eval::<(f64, f64, f64, f64)>("return f:GetRect()")
+            .unwrap();
+        assert_eq!((l, b, w, h), (10.0, 20.0, 120.0, 40.0));
+        // The same pair on a Texture, which has its own leaf method table — so the delegates
+        // really did land on all three tables, not just the frame's.
+        assert_eq!(
+            s.eval::<(f64, f64)>("return tex:GetSize()").unwrap(),
+            (120.0, 40.0),
+            "the region leaf answers them too, through its own SetWidth/SetHeight"
+        );
+    }
+
+    #[test]
+    fn set_formatted_text_formats_through_the_stock_set_text() {
+        let s = UiScript::new().unwrap();
+        frame(&s);
+        s.run(
+            r#"
+            fs = f:CreateFontString("CAFS")
+            fs:SetFormattedText("%s has %d", "bag", 7)
+            "#,
+        )
+        .unwrap();
+        assert_eq!(
+            s.eval::<String>("return fs:GetText()").unwrap(),
+            "bag has 7"
+        );
+    }
+
+    #[test]
+    fn hook_script_chains_over_an_existing_handler_and_survives_a_hook_error() {
+        let s = UiScript::new().unwrap();
+        frame(&s);
+        s.run(
+            r#"
+            log = ""
+            f:SetScript("OnShow", function() log = log .. "orig" end)
+            f:HookScript("OnShow", function() log = log .. "+hook" end)
+            f:HookScript("OnShow", function() error("bad hook") end)
+            f:Hide()
+            f:Show()
+            "#,
+        )
+        .unwrap();
+
+        assert_eq!(
+            s.eval::<String>("return log").unwrap(),
+            "orig+hook",
+            "the original ran first, then the chained hook; the erroring third did not stop them"
+        );
+        assert!(
+            s.errors().iter().any(|e| e.contains("bad hook")),
+            "the hook's own error is recorded: {:?}",
+            s.errors()
+        );
+    }
+
+    #[test]
+    fn hook_script_with_no_existing_handler_is_a_plain_set_script() {
+        let s = UiScript::new().unwrap();
+        frame(&s);
+        s.run(
+            r#"
+            ran = nil
+            f:HookScript("OnShow", function() ran = 1 end)
+            f:Hide()
+            f:Show()
+            "#,
+        )
+        .unwrap();
+        assert_eq!(s.eval::<i64>("return ran").unwrap(), 1);
+        assert_eq!(
+            s.eval::<String>(r#"return type(f:GetScript("OnShow"))"#)
+                .unwrap(),
+            "function",
+            "it lands as the frame's own OnShow, reachable through the stock getter"
+        );
+    }
+
+    #[test]
+    fn is_event_registered_tracks_register_and_unregister_and_all_events_mode() {
+        let s = UiScript::new().unwrap();
+        frame(&s);
+        assert_eq!(
+            s.eval::<Option<i64>>(r#"return f:IsEventRegistered("UNIT_AURA")"#)
+                .unwrap(),
+            None,
+            "nil, not 0 — the 1.12 predicate shape"
+        );
+        s.run(r#"f:RegisterEvent("UNIT_AURA")"#).unwrap();
+        assert_eq!(
+            s.eval::<i64>(r#"return f:IsEventRegistered("UNIT_AURA")"#)
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            s.eval::<Option<i64>>(r#"return f:IsEventRegistered("UNIT_HEALTH")"#)
+                .unwrap(),
+            None,
+            "only the one it registered"
+        );
+        s.run(r#"f:UnregisterEvent("UNIT_AURA")"#).unwrap();
+        assert_eq!(
+            s.eval::<Option<i64>>(r#"return f:IsEventRegistered("UNIT_AURA")"#)
+                .unwrap(),
+            None
+        );
+        // All-events mode answers for anything, since that is what it will receive.
+        s.run("f:RegisterAllEvents()").unwrap();
+        assert_eq!(
+            s.eval::<i64>(r#"return f:IsEventRegistered("ANYTHING_AT_ALL")"#)
+                .unwrap(),
+            1
+        );
+    }
+
+    /// pfUI's own setup, transcribed: with Clique absent it sets `type1`/`type2` and a `unit`
+    /// attribute and installs **no `OnClick` script at all**
+    /// (`api/unitframes.lua:1320-1326`). So the click has to be dispatched through the
+    /// attributes or the frame is inert — which is what it was: no targeting, no right-click
+    /// menu, no click-casting on any pfUI unit frame.
+    #[test]
+    fn a_click_is_dispatched_through_the_frames_type_attributes() {
+        let s = UiScript::new().unwrap();
+        s.run(
+            r#"
+            targeted, menued, focused, cast, macroed = nil, nil, nil, nil, nil
+            function TargetUnit(u) targeted = u end
+            function ClassicAPI_ToggleUnitMenu(u) menued = u end
+            function FocusUnit(u) focused = u end
+            function CastSpellByName(n, u) cast = n .. "@" .. tostring(u) end
+            function RunMacroText(t) macroed = t end
+            function IsShiftKeyDown() return nil end
+            function IsControlKeyDown() return nil end
+            function IsAltKeyDown() return nil end
+
+            f = CreateFrame("Button", "AttrFrame")
+            f:SetAttribute("unit", "player")
+            f:SetAttribute("type1", "target")
+            f:SetAttribute("type2", "menu")
+        "#,
+        )
+        .unwrap();
+
+        s.run(r#"f:Click("LeftButton")"#).unwrap();
+        assert_eq!(
+            s.eval::<String>("return targeted").unwrap(),
+            "player",
+            "left-click targets the frame's unit — this is the player frame being clickable"
+        );
+        s.run(r#"f:Click("RightButton")"#).unwrap();
+        assert_eq!(
+            s.eval::<String>("return menued").unwrap(),
+            "player",
+            "right-click opens the unit menu"
+        );
+
+        // The click-cast forms `EnableClickCast` writes.
+        s.run(
+            r#"
+            f:SetAttribute("type3", "focus")
+            f:SetAttribute("type4", "spell")
+            f:SetAttribute("spell4", "Flash Heal")
+            f:SetAttribute("type5", "macro")
+            f:SetAttribute("macrotext5", "/say hi")
+        "#,
+        )
+        .unwrap();
+        s.run(r#"f:Click("MiddleButton")"#).unwrap();
+        assert_eq!(s.eval::<String>("return focused").unwrap(), "player");
+        s.run(r#"f:Click("Button4")"#).unwrap();
+        assert_eq!(
+            s.eval::<String>("return cast").unwrap(),
+            "Flash Heal@player",
+            "a click-cast spell goes on the frame's unit, which is the whole point"
+        );
+        s.run(r#"f:Click("Button5")"#).unwrap();
+        assert_eq!(s.eval::<String>("return macroed").unwrap(), "/say hi");
+
+        // A modified binding wins, and falls back to the plain one when absent.
+        s.run(
+            r#"
+            function IsShiftKeyDown() return 1 end
+            f:SetAttribute("shift-type1", "focus")
+            focused, targeted = nil, nil
+        "#,
+        )
+        .unwrap();
+        s.run(r#"f:Click("LeftButton")"#).unwrap();
+        assert_eq!(s.eval::<String>("return focused").unwrap(), "player");
+        assert!(
+            s.eval::<Option<String>>("return targeted")
+                .unwrap()
+                .is_none(),
+            "the modified binding replaces the plain one, not adds to it"
+        );
+        s.run(r#"f:Click("RightButton")"#).unwrap();
+        assert_eq!(
+            s.eval::<String>("return menued").unwrap(),
+            "player",
+            "a modified click with no modified binding falls back to the plain one"
+        );
+
+        // A frame with no attributes is untouched.
+        s.run(
+            r#"
+            targeted = nil
+            plain = CreateFrame("Button", "PlainFrame")
+            plain:Click("LeftButton")
+        "#,
+        )
+        .unwrap();
+        assert!(s
+            .eval::<Option<String>>("return targeted")
+            .unwrap()
+            .is_none());
+        assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
+    }
+
+    #[test]
+    fn attributes_round_trip_and_clear_per_frame() {
+        let s = UiScript::new().unwrap();
+        frame(&s);
+        s.run(
+            r#"
+            g = CreateFrame("Frame", "CAFrame2")
+            f:SetAttribute("unit", "player")
+            f:SetAttribute("n", 3)
+            g:SetAttributeNoHandler("unit", "target")
+            "#,
+        )
+        .unwrap();
+
+        assert_eq!(
+            s.eval::<String>(r#"return f:GetAttribute("unit")"#)
+                .unwrap(),
+            "player"
+        );
+        assert_eq!(s.eval::<i64>(r#"return f:GetAttribute("n")"#).unwrap(), 3);
+        assert_eq!(
+            s.eval::<String>(r#"return g:GetAttribute("unit")"#)
+                .unwrap(),
+            "target",
+            "each frame keeps its own store, and NoHandler writes the same one"
+        );
+        assert_eq!(
+            s.eval::<Option<String>>(r#"return f:GetAttribute("missing")"#)
+                .unwrap(),
+            None
+        );
+        s.run(r#"f:ClearAttribute("unit")"#).unwrap();
+        assert_eq!(
+            s.eval::<Option<String>>(r#"return f:GetAttribute("unit")"#)
+                .unwrap(),
+            None
+        );
+    }
+
+    /// `GetEffectiveAlpha` reads the arena's own `effective_alpha`, which is what the propagation
+    /// pass writes. That pass does not run in a bare VM (no tick, no layout), so this pins the
+    /// binding — it reads the field and tracks `SetAlpha` — rather than asserting a propagated
+    /// product the harness never computes. The parent-multiplied value is `widget/propagation.rs`'s
+    /// to produce and is covered by its own tests.
+    #[test]
+    fn get_effective_alpha_reads_the_arenas_own_effective_alpha_field() {
+        let s = UiScript::new().unwrap();
+        frame(&s);
+        assert!(
+            (s.eval::<f64>("return f:GetEffectiveAlpha()").unwrap() - 1.0).abs() < 1e-6,
+            "a fresh frame is fully opaque"
+        );
+        s.run("f:SetAlpha(0.25)").unwrap();
+        assert!((s.eval::<f64>("return f:GetEffectiveAlpha()").unwrap() - 0.25).abs() < 1e-6);
+    }
+
+    /// pfUI's own call, the one that made this necessary: `f.group:SetShown(...)` on a FontString
+    /// (`api/unitframes.lua:582`). A region cannot get `SetShown` from the Frame chunk's
+    /// `Show`/`Hide` composition, because the reference's region maps carry neither.
+    #[test]
+    fn set_shown_works_on_both_region_leaves_and_drives_is_shown() {
+        let s = UiScript::new().unwrap();
+        s.run(
+            r#"f = CreateFrame("Frame", "SetShownHost", UIParent)
+               fs = f:CreateFontString(nil, "OVERLAY")
+               tx = f:CreateTexture(nil, "ARTWORK")"#,
+        )
+        .unwrap();
+
+        for region in ["fs", "tx"] {
+            s.run(&format!("{region}:SetShown(false)")).unwrap();
+            assert_eq!(
+                s.eval::<Option<i64>>(&format!("return {region}:IsShown()"))
+                    .unwrap(),
+                None,
+                "{region}:SetShown(false) must hide it"
+            );
+            s.run(&format!("{region}:SetShown(true)")).unwrap();
+            assert_eq!(
+                s.eval::<Option<i64>>(&format!("return {region}:IsShown()"))
+                    .unwrap(),
+                Some(1),
+                "{region}:SetShown(true) must show it again"
+            );
+            // Lua truthiness, as the Frame chunk's `if shown then` has: 0 is truthy in Lua, so a
+            // caller passing a 1.12-style numeric flag gets "shown", not "hidden".
+            s.run(&format!("{region}:SetShown(0)")).unwrap();
+            assert_eq!(
+                s.eval::<Option<i64>>(&format!("return {region}:IsShown()"))
+                    .unwrap(),
+                Some(1),
+                "0 is truthy in Lua"
+            );
+            s.run(&format!("{region}:SetShown(nil)")).unwrap();
+            assert_eq!(
+                s.eval::<Option<i64>>(&format!("return {region}:IsShown()"))
+                    .unwrap(),
+                None,
+                "nil hides"
+            );
+        }
+    }
+
+    /// `SetShown` on a region is a composition, so it is only correct while the pair it composes
+    /// still reaches the leaf tables. `REGION_LEAF_SHARED` registers them per-leaf rather than on
+    /// the Region map, which is the kind of arrangement a tidying pass moves — pinned here so that
+    /// move breaks this test rather than silently breaking pfUI's group label.
+    #[test]
+    fn the_region_pair_set_shown_composes_from_is_actually_on_the_leaf() {
+        let s = UiScript::new().unwrap();
+        s.run(
+            r#"f = CreateFrame("Frame", "NarrowHost", UIParent)
+               fs = f:CreateFontString(nil, "OVERLAY")
+               tx = f:CreateTexture(nil, "ARTWORK")"#,
+        )
+        .unwrap();
+        for region in ["fs", "tx"] {
+            for name in ["Show", "Hide", "IsShown", "SetShown"] {
+                assert_eq!(
+                    s.eval::<String>(&format!("return type({region}.{name})"))
+                        .unwrap(),
+                    "function",
+                    "{region}.{name}"
+                );
+            }
+        }
+    }
+}

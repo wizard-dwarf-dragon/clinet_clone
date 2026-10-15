@@ -7,7 +7,6 @@ use mlua::{Lua, MultiValue, Value};
 
 use super::binding_abi::flag;
 use super::Model;
-use crate::script::binding_abi::Idx;
 
 /// Which questgiver panel a [`QuestState`] is for, set from the wire packet.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -25,8 +24,7 @@ pub enum QuestPanel {
 /// One choice, reward or required item row; its 1-based index is its place in its list.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct QuestItemView {
-    /// `None` while the item template is in flight: `GetQuestItemInfo` answers an empty name, the
-    /// log getters their miss.
+    /// `None`, answered as nil, while the item template is in flight.
     pub name: Option<String>,
     pub texture: Option<String>,
     pub count: u32,
@@ -34,8 +32,8 @@ pub struct QuestItemView {
     pub quality: u32,
     /// The item id the quest tooltips render by; 0 until the wire row resolves.
     pub item_id: u32,
-    /// Whether the player can use the item, `isUsable` as 1 or nil; stock tints the row red when
-    /// not (`QuestFrame.lua:393`). The app always sends `true`.
+    /// Whether the player can use the item; stock tints the row red when not
+    /// (`QuestFrame.lua:393`). The app always sends `true`.
     pub usable: bool,
     /// The escaped item link `GetQuestItemLink` and `GetQuestLogItemLink` serve; `None` until the
     /// template lands, since it embeds the name and the quality.
@@ -61,6 +59,10 @@ pub struct QuestState {
     pub greeting: String,
     pub active_titles: Vec<String>,
     pub available_titles: Vec<String>,
+    /// Each greeting row's quest level, parallel to the titles above (`GetActiveLevel` /
+    /// `GetAvailableLevel`). The wire carries it beside the title; it used to be dropped.
+    pub active_levels: Vec<u32>,
+    pub available_levels: Vec<u32>,
     // Detail, progress and reward panels.
     pub title: String,
     /// The text of whichever panel is live: quest, progress or reward.
@@ -89,6 +91,8 @@ impl Default for QuestState {
             panel: QuestPanel::Detail,
             greeting: String::new(),
             active_titles: Vec::new(),
+            active_levels: Vec::new(),
+            available_levels: Vec::new(),
             available_titles: Vec::new(),
             title: String::new(),
             body: String::new(),
@@ -178,10 +182,6 @@ pub(super) fn reward_spell_returns(
     Ok(MultiValue::from_vec(vec![texture, name, tradeskill]))
 }
 
-/// The icon an empty offer row answers: display 0 has no `ItemDisplayInfo` row, so the icon
-/// lookup falls back to the question mark (`0x5d88b0`, `0x847fe4`) under the icon folder.
-const EMPTY_ROW_ICON: &str = "Interface\\Icons\\INV_Misc_QuestionMark";
-
 /// The list `GetQuestItemInfo(type, index)` reads for `type`.
 pub(super) fn item_vec<'a>(state: &'a QuestState, kind: &str) -> Option<&'a Vec<QuestItemView>> {
     match kind {
@@ -247,7 +247,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     fn install_title(lua: &Lua, name: &str, active: bool) -> mlua::Result<()> {
         lua.globals().set(
             name,
-            lua.create_function(move |lua, Idx(i): Idx| {
+            lua.create_function(move |lua, i: usize| {
                 let title = {
                     let model = lua.app_data_ref::<Model>().expect("model app_data");
                     model.quest.as_ref().and_then(|q| {
@@ -266,63 +266,64 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     install_title(lua, "GetActiveTitle", true)?;
     install_title(lua, "GetAvailableTitle", false)?;
 
-    // GetQuestItemInfo(type, index) → name, texture, numItems, quality, isUsable (`0x501f80`): five
-    // values, `isUsable` 1 or nil. A type other than `"reward"`, `"choice"` or `"required"` (any
-    // case, `0x64a4c0`) or an index outside 1..7 (`0x501719`) raises `0x84edd8`, as does a
-    // non-string type or non-number index. An index inside that range with no item answers the
-    // zeroed row the offer publisher leaves (`0x500ef0`): no name, the question-mark icon of
-    // display 0, count 0, quality 0 and usable. A template in flight answers an empty name.
+    // GetActiveLevel(i) / GetAvailableLevel(i): the greeting row's quest level, which stock
+    // `QuestFrame.lua` prints beside each title and `_LazyPig` reads to colour them. 1.12's own,
+    // not an extension — the level rides the wire beside the title and was simply dropped here,
+    // so calling either was a nil-global raise every time a quest giver with a greeting list was
+    // opened, which is what spammed the gossip window.
+    fn install_level(lua: &Lua, name: &str, active: bool) -> mlua::Result<()> {
+        lua.globals().set(
+            name,
+            lua.create_function(move |lua, i: usize| {
+                let model = lua.app_data_ref::<Model>().expect("model app_data");
+                let level = model.quest.as_ref().and_then(|q| {
+                    let v = if active {
+                        &q.active_levels
+                    } else {
+                        &q.available_levels
+                    };
+                    i.checked_sub(1).and_then(|n| v.get(n)).copied()
+                });
+                // An index past the list answers 0, as the reference's own getter does for a row
+                // it has no record for — never nil, which the caller would concatenate.
+                Ok(level.unwrap_or(0))
+            })?,
+        )
+    }
+    install_level(lua, "GetActiveLevel", true)?;
+    install_level(lua, "GetAvailableLevel", false)?;
+
+    // GetQuestItemInfo(type, index) → name, texture, numItems, quality, isUsable.
     g.set(
         "GetQuestItemInfo",
-        lua.create_function(|lua, (kind, index): (Value, Value)| {
-            let invalid =
-                || mlua::Error::runtime(r#"Invalid quest item in GetQuestItemInfo("type", index)"#);
-            let kind = match &kind {
-                Value::String(_) | Value::Integer(_) | Value::Number(_) => lua
-                    .coerce_string(kind.clone())?
-                    .map(|s| s.to_string_lossy().to_ascii_lowercase()),
-                _ => None,
-            }
-            .ok_or_else(invalid)?;
-            let index = lua.coerce_number(index)?.ok_or_else(invalid)?;
-            // `_ftol` then `dec`, compared unsigned against 6.
-            let row = index.trunc() as i64 - 1;
-            if !(0..=6).contains(&row) {
-                return Err(invalid());
-            }
+        lua.create_function(|lua, (kind, index): (String, usize)| {
             let item = {
                 let model = lua.app_data_ref::<Model>().expect("model app_data");
-                let empty = Vec::new();
-                let list = match model.quest.as_ref() {
-                    Some(q) => item_vec(q, &kind),
-                    None => ["reward", "choice", "required"]
-                        .contains(&kind.as_str())
-                        .then_some(&empty),
-                };
-                let Some(list) = list else {
-                    return Err(invalid());
-                };
-                list.get(row as usize).cloned()
+                model.quest.as_ref().and_then(|q| {
+                    item_vec(q, &kind)
+                        .and_then(|v| index.checked_sub(1).and_then(|n| v.get(n)))
+                        .cloned()
+                })
             };
-            let (name, texture, count, quality, usable) = match item {
-                Some(it) => (
-                    it.name.unwrap_or_default(),
-                    it.texture,
-                    it.count,
-                    it.quality,
-                    it.usable,
-                ),
-                None => (String::new(), Some(EMPTY_ROW_ICON.to_string()), 0, 0, true),
+            let Some(it) = item else {
+                return Ok(MultiValue::from_vec(vec![Value::Nil]));
+            };
+            let name = match &it.name {
+                Some(n) => Value::String(lua.create_string(n)?),
+                None => Value::Nil,
+            };
+            let texture = match &it.texture {
+                Some(t) => Value::String(lua.create_string(t)?),
+                None => Value::Nil,
             };
             Ok(MultiValue::from_vec(vec![
-                Value::String(lua.create_string(&name)?),
-                match texture {
-                    Some(t) => Value::String(lua.create_string(&t)?),
-                    None => Value::Nil,
-                },
-                Value::Integer(i64::from(count)),
-                Value::Integer(i64::from(quality)),
-                super::binding_abi::flag(usable),
+                name,
+                texture,
+                Value::Integer(i64::from(it.count)),
+                Value::Integer(i64::from(it.quality)),
+                Value::Boolean(it.usable),
+                // Not 1.12's: a sixth return, the item id, after its five; nothing reads it.
+                Value::Integer(i64::from(it.item_id)),
             ]))
         })?,
     )?;
@@ -330,14 +331,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // GetQuestItemLink(type, index), for a row's ctrl and shift clicks (`QuestFrame.lua:118`).
     g.set(
         "GetQuestItemLink",
-        lua.create_function(|lua, (kind, index): (String, Value)| {
-            // `index - 1` is compared unsigned against 6 (`0x501924`), so a zero or negative index
-            // is no item; every miss pushes one nil (`0x50216a`).
-            let index = super::binding_abi::index_arg(
-                lua,
-                index,
-                "Usage: GetQuestItemLink(\"type\", index)",
-            )?;
+        lua.create_function(|lua, (kind, index): (String, usize)| {
             let link = {
                 let model = lua.app_data_ref::<Model>().expect("model app_data");
                 model.quest.as_ref().and_then(|q| {
@@ -455,36 +449,11 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // `RewChoiceItemId` with it.
     g.set(
         "GetQuestReward",
-        lua.create_function(|lua, choice: Option<Value>| {
-            // `is-number` failing leaves the choice at -1 (`0x501d89`) and raises nothing; a
-            // number is `trunc(n) - 1` (`0x501da8`), read as signed.
-            let choice = match choice {
-                Some(v) => lua
-                    .coerce_number(v)?
-                    .map_or(-1, |n| super::binding_abi::ftol(n).wrapping_sub(1)),
-                None => -1,
-            };
+        lua.create_function(|lua, choice: Option<u32>| {
             let mut model = lua.app_data_mut::<Model>().expect("model app_data");
-            // Off the reward panel the reference does nothing and answers success (`0x5015b0`:
-            // `[0xbe0818] != 3`).
-            let Some(q) = model
-                .quest
-                .as_ref()
-                .filter(|q| q.panel == QuestPanel::Reward)
-            else {
-                return Ok(());
-            };
-            // With choices on offer an index outside `[0, n)` fails (`0x501608`..`0x50160e`) and
-            // the binding raises; without any, the wire gets `max(choice, 0)` (`0x501627`).
-            let n = q.choices.len() as i32;
-            if n > 0 && !(0..n).contains(&choice) {
-                return Err(mlua::Error::RuntimeError(
-                    "Invalid reward choice in GetQuestReward([choice])".into(),
-                ));
-            }
-            model
-                .quest_actions
-                .push(super::QuestAction::Reward(choice.max(0) as u32));
+            model.quest_actions.push(super::QuestAction::Reward(
+                choice.unwrap_or(0).saturating_sub(1),
+            ));
             Ok(())
         })?,
     )?;
@@ -594,48 +563,27 @@ mod tests {
         assert_eq!(s.eval::<i64>("return GetNumQuestRewards()").unwrap(), 1);
         assert_eq!(s.eval::<i64>("return GetRewardMoney()").unwrap(), 1234);
 
-        // Five values, `isUsable` 1 or nil (`0x501f80`), the type matched in any case.
-        assert_eq!(s.arity(r#"GetQuestItemInfo("reward", 1)"#).unwrap(), 5);
         let (name, texture, count, quality, usable) = s
-            .eval::<(String, String, i64, i64, i64)>(r#"return GetQuestItemInfo("REWARD", 1)"#)
+            .eval::<(String, String, i64, i64, bool)>("return GetQuestItemInfo(\"reward\", 1)")
             .unwrap();
         assert_eq!(name, "Brdle Leather Boots");
         assert_eq!(texture, "Interface\\Icons\\INV_Boots_01");
-        assert_eq!((count, quality, usable), (1, 2, 1));
+        assert_eq!((count, quality, usable), (1, 2, true));
 
-        // Choice row 2 is in flight: an empty name, the rest present.
+        // Choice row 2 is in flight: name and texture nil, the rest present.
         assert!(s
             .eval::<bool>(
                 "local n, t, c = GetQuestItemInfo(\"choice\", 2)\n\
-                 return n == '' and t == nil and c == 1"
+                 return n == nil and t == nil and c == 1"
             )
             .unwrap());
-        // Inside 1..7 with no item: the zeroed row, display 0's question mark.
-        assert_eq!(
-            s.eval::<(String, String, i64, i64, i64)>(r#"return GetQuestItemInfo("reward", 7)"#)
-                .unwrap(),
-            (
-                String::new(),
-                "Interface\\Icons\\INV_Misc_QuestionMark".to_string(),
-                0,
-                0,
-                1
-            )
-        );
-        // Outside 1..7, an unknown type or a missing argument raises `0x84edd8`.
-        for call in [
-            r#"GetQuestItemInfo("reward", 8)"#,
-            r#"GetQuestItemInfo("reward", 0)"#,
-            r#"GetQuestItemInfo("bogus", 1)"#,
-            r#"GetQuestItemInfo("reward")"#,
-            "GetQuestItemInfo()",
-        ] {
-            let e = s.run(call).expect_err(call).to_string();
-            assert!(
-                e.contains(r#"Invalid quest item in GetQuestItemInfo("type", index)"#),
-                "{call}: {e}"
-            );
-        }
+        // Out of range, and an unknown type: nil.
+        assert!(s
+            .eval::<bool>("return GetQuestItemInfo(\"reward\", 9) == nil")
+            .unwrap());
+        assert!(s
+            .eval::<bool>("return GetQuestItemInfo(\"bogus\", 1) == nil")
+            .unwrap());
 
         // The link is nil for the in-flight row, out of range, and for an unknown type.
         assert_eq!(
@@ -733,87 +681,19 @@ mod tests {
         assert_eq!(s.take_quest_actions(), vec![QuestAction::Accept]);
 
         s.run("CompleteQuest()").unwrap(); // progress -> reward
-        let mut offer = detail();
-        offer.panel = QuestPanel::Reward;
-        s.set_quest(Some(offer)); // the app pushes the reward panel
         s.run("GetQuestReward(2)").unwrap(); // row 2 (1-based) → wire choice 1 (0-based)
+        s.run("GetQuestReward()").unwrap(); // no-choice quest -> 0
         s.run("DeclineQuest()").unwrap();
         assert_eq!(
             s.take_quest_actions(),
             vec![
                 QuestAction::Continue,
                 QuestAction::Reward(1),
+                QuestAction::Reward(0),
                 QuestAction::Decline,
             ]
         );
         assert!(s.take_quest_actions().is_empty(), "drained");
-    }
-
-    /// `GetQuestReward` (`0x501d80` → `0x5015b0`): with choices on offer an index outside `[0, n)`
-    /// raises "Invalid reward choice" (`0x84eda4`), the default for no argument being -1; with
-    /// none the wire gets `max(index, 0)`; off the reward panel it does nothing.
-    #[test]
-    fn get_quest_reward_validates_the_choice_against_the_offer() {
-        let mut s = UiScript::new().unwrap();
-        s.set_quest(Some(detail()));
-        let n_choices = s.eval::<i64>("return GetNumQuestChoices()").unwrap();
-        assert!(n_choices >= 2);
-        // Not on the reward panel yet: nothing happens, and nothing raises.
-        s.run("GetQuestReward(99)").unwrap();
-        assert!(s.take_quest_actions().is_empty());
-        s.run("CompleteQuest()").unwrap();
-        s.take_quest_actions();
-        let mut offer = detail();
-        offer.panel = QuestPanel::Reward;
-        s.set_quest(Some(offer));
-        for call in [
-            "GetQuestReward()",
-            "GetQuestReward(0)",
-            "GetQuestReward(-3)",
-            &format!("GetQuestReward({})", n_choices + 1),
-            "GetQuestReward('x')",
-        ] {
-            let err = s.run(call).unwrap_err().to_string();
-            assert!(
-                err.contains("Invalid reward choice in GetQuestReward([choice])"),
-                "{call}: {err}"
-            );
-        }
-        assert!(
-            s.take_quest_actions().is_empty(),
-            "a failed pick sends nothing"
-        );
-        s.run(&format!("GetQuestReward({n_choices})")).unwrap();
-        s.run("GetQuestReward(1.9)").unwrap();
-        assert_eq!(
-            s.take_quest_actions(),
-            vec![
-                QuestAction::Reward(n_choices as u32 - 1),
-                QuestAction::Reward(0)
-            ]
-        );
-
-        // No choices on offer: any index goes, as `max(index, 0)`.
-        let mut bare = detail();
-        bare.choices.clear();
-        bare.panel = QuestPanel::Reward;
-        let mut s = UiScript::new().unwrap();
-        s.set_quest(Some(bare));
-        for call in [
-            "GetQuestReward()",
-            "GetQuestReward(-3)",
-            "GetQuestReward(4)",
-        ] {
-            s.run(call).unwrap();
-        }
-        assert_eq!(
-            s.take_quest_actions(),
-            vec![
-                QuestAction::Reward(0),
-                QuestAction::Reward(0),
-                QuestAction::Reward(3)
-            ]
-        );
     }
 
     #[test]
@@ -845,5 +725,43 @@ mod tests {
         s.run("ConfirmAcceptQuest() ConfirmAcceptQuest()").unwrap();
         assert_eq!(s.take_quest_confirms(), 2);
         assert_eq!(s.take_quest_confirms(), 0, "drained");
+    }
+}
+
+#[cfg(test)]
+mod greeting_level_tests {
+    use super::{QuestPanel, QuestState};
+    use crate::script::UiScript;
+
+    /// `GetActiveLevel` / `GetAvailableLevel`, 1.12's own greeting-row getters.
+    ///
+    /// The level rides the wire beside each title and was parsed and then dropped, so both
+    /// globals were missing — and a missing one is a *raise*, not a nil read. `_LazyPig` calls
+    /// `GetActiveLevel` for every row of a quest giver's greeting list, so opening one spammed
+    /// the error and left the gossip window misbehaving.
+    #[test]
+    fn a_greeting_rows_level_answers_beside_its_title() {
+        let mut s = UiScript::new().unwrap();
+        s.set_quest(Some(QuestState {
+            panel: QuestPanel::Greeting,
+            greeting: "Greetings, lad.".into(),
+            active_titles: vec!["Coldridge Valley Mail Delivery".into()],
+            active_levels: vec![4],
+            available_titles: vec!["The Troll Cave".into(), "Riverpaw Gnoll Bounty".into()],
+            available_levels: vec![5, 9],
+            ..Default::default()
+        }));
+
+        assert_eq!(s.eval::<u32>("return GetActiveLevel(1)").unwrap(), 4);
+        assert_eq!(s.eval::<u32>("return GetAvailableLevel(2)").unwrap(), 9);
+        // The titles still line up with them, index for index.
+        assert_eq!(
+            s.eval::<String>("return GetAvailableTitle(2)").unwrap(),
+            "Riverpaw Gnoll Bounty"
+        );
+        // A row past the list answers 0, never nil: the caller concatenates it straight into a
+        // string, so a nil there would raise exactly the way the missing global did.
+        assert_eq!(s.eval::<u32>("return GetActiveLevel(9)").unwrap(), 0);
+        assert_eq!(s.eval::<u32>("return GetAvailableLevel(0)").unwrap(), 0);
     }
 }

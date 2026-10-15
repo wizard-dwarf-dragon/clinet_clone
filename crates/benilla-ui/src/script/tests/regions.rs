@@ -281,6 +281,41 @@ fn set_portrait_texture_binds_unit_token_then_settexture_clears_it() {
     assert!(s.errors().is_empty(), "{:?}", s.errors());
 }
 
+/// `BenillaSetBoothTexture`, the paper doll's square booth binding: `SetPortraitTexture`'s
+/// carriage with `circular` false, as the model pane has no ring to mask for.
+#[test]
+fn benilla_set_booth_texture_binds_square() {
+    let mut s = script();
+    s.set_screen_size(800.0, 600.0);
+    s.run(
+        r#"
+        local f = CreateFrame("Frame", "DollFrame")
+        f:SetPoint("TOPLEFT", 0, 0)
+        f:SetWidth(200); f:SetHeight(300)
+        local m = f:CreateTexture("DollFrameModel", "ARTWORK")
+        m:SetAllPoints()
+        BenillaSetBoothTexture(m, "paperdoll")
+    "#,
+    )
+    .unwrap();
+    s.resolve();
+    let bound = s.extract().into_iter().find_map(|q| match q.content {
+        QuadContent::Texture {
+            portrait_unit: Some(u),
+            circular,
+            ..
+        } => Some((u, circular)),
+        _ => None,
+    });
+    let (token, circular) = bound.expect("a booth-bound quad is extracted");
+    assert_eq!(token, "paperdoll");
+    assert!(
+        !circular,
+        "the booth pane draws square — no inscribed-circle mask"
+    );
+    assert!(s.errors().is_empty(), "{:?}", s.errors());
+}
+
 /// The quest log detail pane's shape: a region anchor chain about 15 deep (title, objectives,
 /// description, rewards) with a frame anchored to its tail, which the resolve runs to a fixpoint.
 #[test]
@@ -549,7 +584,7 @@ fn desaturation_rides_the_extract_for_art_and_never_for_a_solid() {
 fn desaturated(s: &UiScript, name: &str) -> bool {
     let lua = s.lua();
     let model = lua.app_data_ref::<crate::script::Model>().expect("model");
-    let id = *model.region_by_name.get(name).expect("region name");
+    let id = *model.region_names.get(name).expect("region name");
     let h = *model.id_to_region.get(&id).expect("region handle");
     model.region_data.get(&h).is_some_and(|d| d.desaturated)
 }
@@ -684,6 +719,66 @@ fn set_texture_ignores_arguments_past_the_path_like_the_client_does() {
         .expect("clear, blank and the plain colour form are unaffected");
 }
 
+/// The colour form accepts **numeric strings**, because `lua_isnumber` — the reference's own
+/// gate — coerces.
+///
+/// This is how pfUI's options panel paints its colour swatches: it stores a colour as the string
+/// `"0.05,0.15,0.15,0.75"` and hands `SetTexture` what `strsplit` returns, which is four strings
+/// (`modules/gui.lua:188`). Reading the first of those as a file path left every swatch black
+/// until it was clicked — clicking being the one path that passes real numbers.
+#[test]
+fn the_colour_form_takes_numeric_strings_as_the_reference_coercion_does() {
+    let mut s = script();
+    s.run(
+        r#"
+        local f = CreateFrame("Frame", "SwatchOwner")
+        f:SetPoint("BOTTOMLEFT", 0, 0)
+        f:SetWidth(100); f:SetHeight(50)
+        -- pfUI's own two lines.
+        local cr, cg, cb, ca = strsplit(",", "0.05,0.15,0.15,0.75")
+        Swatch = f:CreateTexture("Swatch", "OVERLAY")
+        Ret = Swatch:SetTexture(cr, cg, cb, ca)
+        Swatch:SetWidth(0); Swatch:SetHeight(12)
+        Swatch:SetPoint("TOPLEFT", 0, 0)
+    "#,
+    )
+    .unwrap();
+    s.resolve();
+
+    assert_eq!(
+        s.eval::<Option<f64>>("return Ret").unwrap(),
+        Some(1.0),
+        "the colour form answers 1, where a path that will not load answers nil"
+    );
+    // The solid is an 8x8, so a zero-width region derives 8 from it. A string read as a path
+    // would load nothing and leave the region with no art to size from.
+    assert_eq!(
+        s.eval::<f64>("return Swatch:GetRight() - Swatch:GetLeft()")
+            .unwrap(),
+        8.0,
+        "the swatch took the solid's own 8 texels, so a colour really was set"
+    );
+}
+
+/// The narrowing that keeps a path a path: one argument is never the colour form, however
+/// numeric it looks, because the colour form always names at least a red and a green.
+#[test]
+fn a_lone_numeric_string_is_still_a_texture_path() {
+    let s = script();
+    // No probe is installed, so a path answers nil and a colour answers 1 — the two are told
+    // apart by the return alone.
+    assert_eq!(
+        s.eval::<Option<f64>>(
+            r#"local f = CreateFrame("Frame")
+               local t = f:CreateTexture(nil, "ARTWORK")
+               return t:SetTexture("0.5")"#
+        )
+        .unwrap(),
+        None,
+        "one argument is a path, not a colour"
+    );
+}
+
 /// A gradient fills the texture slot the colour form fills, so a gradient-only region paints;
 /// both stops are stored, and the quad paints their midpoint, not the gradient.
 #[test]
@@ -816,6 +911,45 @@ fn the_two_region_leaves_answer_their_own_maps() {
     // The near-miss pair: Texture has SetGradientAlpha, FontString has SetAlphaGradient.
     assert!(has(&s, "Tex", "SetGradientAlpha") && !has(&s, "Str", "SetGradientAlpha"));
     assert!(has(&s, "Str", "SetAlphaGradient") && !has(&s, "Tex", "SetAlphaGradient"));
+}
+
+/// `SetPortraitToTexture` also takes the **region itself**, not only its name.
+///
+/// Both stock callers pass a name, so the object form went untested and the binding refused it —
+/// "bad argument #1: error converting Lua table to String". OctoWoW's shop passes the region
+/// (`Turtle_ShopUI.lua:893`) and works on the real client, so the reference clearly accepts both.
+/// The refusal raised inside the shop's own entry loop, which aborted it after the first card;
+/// the page count is written *before* that loop, so the window showed "Page 1/2" with a single
+/// item and seven empty cells.
+///
+/// A nil path clears instead of raising, because that same caller takes its texture from
+/// `GetItemInfo`, which answers nothing for an item the client has not cached.
+#[test]
+fn set_portrait_to_texture_takes_the_region_itself_or_its_name() {
+    let s = crate::script::UiScript::new().unwrap();
+    s.run(
+        r#"
+        Host = CreateFrame("Frame", "Host")
+        ByObject = Host:CreateTexture("HostByObject", "ARTWORK")
+        SetPortraitToTexture(ByObject, "Interface\\Icons\\INV_Misc_Bomb_02")
+        "#,
+    )
+    .unwrap();
+    assert_eq!(
+        s.eval::<String>("return ByObject:GetTexture()").unwrap(),
+        "Interface\\Icons\\INV_Misc_Bomb_02",
+        "the region object resolves like its name"
+    );
+    assert!(s.errors().is_empty(), "{:?}", s.errors());
+
+    // An uncached item's nil texture clears rather than raising on argument #2.
+    s.run("SetPortraitToTexture(ByObject, nil)").unwrap();
+    assert!(
+        s.eval::<bool>("return ByObject:GetTexture() == nil")
+            .unwrap(),
+        "a nil path clears the texture"
+    );
+    assert!(s.errors().is_empty(), "{:?}", s.errors());
 }
 
 /// `SetPortraitToTexture` is a 1.12 global, not a Texture method; stock `ContainerFrame.lua:419`
@@ -996,7 +1130,7 @@ fn the_constructors_string_arguments_are_four_shapes_not_one() {
     let layer_of = |s: &UiScript, name: &str| {
         let lua = s.lua();
         let model = lua.app_data_ref::<crate::script::Model>().expect("model");
-        let id = *model.region_by_name.get(name).expect("published region");
+        let id = *model.region_names.get(name).expect("published region");
         let rh = *model.id_to_region.get(&id).expect("live region");
         model.arena.region(rh).expect("region").draw_layer
     };
@@ -1275,5 +1409,121 @@ fn tex_coord_modifies_rect_is_one_slash_nil_and_moves_no_rect_yet() {
         s.eval::<bool>("return TCMTex:GetTexCoordModifiesRect() == nil")
             .unwrap(),
         "cleared back to nil"
+    );
+}
+
+/// pfUI's map-reveal tile, assembled exactly as `modules/mapreveal.lua:150-164` assembles one: the
+/// tile geometry `C_Map.GetMapOverlays` pre-cut for it, then `SetTexture` on the overlay BLP, then
+/// `SetVertexColor` with the four values `GetStringColor(C.appearance.worldmap.mapreveal_color)`
+/// hands back — which are **strings**, because that helper only `strsplit`s the stored
+/// `".4,.4,.4,1"` and says so in its own comment (`api/api.lua:1085-1096`).
+///
+/// The reference takes them: every channel is a bare `lua_tonumber` (`SetVertexColor 0x79abd0`),
+/// and `lua_tonumber` runs `strtod` over a string. Reading `Value::String` as an untagged "other"
+/// instead put `[0, 0, 0, 1]` in the vertex slot, so each tile drew its art multiplied by opaque
+/// black: the unexplored areas came out as solid black rectangles, art and all, with no Lua error
+/// to say why. The art is beside the point — this is a tint bug, and the tile files load: the
+/// overlay cells only reach `tiles` once the host's texel probe has decoded them
+/// (`compat/classic_api/map.rs`'s `overlay_tiles`).
+#[test]
+fn a_map_reveal_tile_keeps_its_art_under_a_tint_passed_as_strings() {
+    let mut s = script();
+    s.set_screen_size(1024.0, 768.0);
+    s.run(
+        r#"
+        local canvas = CreateFrame("Frame", "WorldMapDetailFrameStub")
+        canvas:SetPoint("TOPLEFT", 0, 0)
+        canvas:SetWidth(1002) canvas:SetHeight(668)
+        tile = canvas:CreateTexture(nil, "BORDER")
+        -- The one cell `overlay_tiles` emits for Elwynn's CRYSTALLAKE row, off this install's
+        -- WorldMapOverlay.dbc: TextureWidth/Height 196x192 at OffsetX/Y 435,345, one 256-cell on
+        -- each axis, art shipped at 2x in a 512x512 DXT5 file. So the crops are 392/512 and
+        -- 384/512 and the drawn span is the rect's own.
+        tile:SetWidth(196) tile:SetHeight(192)
+        tile:SetTexCoord(0, 0.765625, 0, 0.75)
+        tile:SetPoint("TOPLEFT", canvas, "TOPLEFT", 435, -345)
+        tile:SetTexture("Interface\\WorldMap\\Elwynn\\CrystalLake1")
+        tile:SetVertexColor(".4", ".4", ".4", "1")
+        "#,
+    )
+    .unwrap();
+    s.resolve();
+
+    let (path, color, coords) = s
+        .extract()
+        .iter()
+        .find_map(|q| match &q.content {
+            QuadContent::Texture {
+                path: Some(p),
+                color,
+                tex_coords,
+                ..
+            } if p.contains("CrystalLake") => Some((p.clone(), *color, *tex_coords)),
+            _ => None,
+        })
+        .expect("the reveal tile reaches extract as an art quad");
+
+    assert_eq!(
+        color,
+        Some([0.4, 0.4, 0.4, 1.0]),
+        "the reveal tint is 40% grey, not black: {path} would be a black rectangle at [0,0,0,1]"
+    );
+    assert!(
+        color.is_some_and(|c| c[..3].iter().any(|&ch| ch > 0.0)),
+        "a channel that reads 0 off a numeric string is the whole bug"
+    );
+    assert_eq!(
+        coords,
+        Some(TexCoords::Rect([0.0, 0.765625, 0.0, 0.75])),
+        "the 2x crop survives the repaint, so the cell shows its own 256-px cell and no neighbour"
+    );
+}
+
+/// The flash tracer's reading covers **regions**, not only frames.
+///
+/// A texture shown and hidden every frame flashes exactly as visibly as a window, and the first
+/// cut of `named_visibility` walked `iter_frames()` alone — so a session where Tmog's "Loading"
+/// overlay was toggling reported that nothing was. A region reads as shown only when it is not
+/// hidden *and* its owner is visible, which is what a player sees.
+#[test]
+fn the_visibility_reading_includes_named_regions_and_their_owners_state() {
+    let s = crate::script::UiScript::new().unwrap();
+    s.run(
+        r#"
+        Host = CreateFrame("Frame", "FlashHost")
+        Tex = Host:CreateTexture("FlashHostOverlay", "ARTWORK")
+        "#,
+    )
+    .unwrap();
+
+    // The sweep carries handles, not names (they cost 6 ms a frame to clone); the name comes back
+    // through `vis_key_name`, so reading one by name is the two together.
+    let read = |s: &crate::script::UiScript, name: &str| {
+        let mut out = Vec::new();
+        s.named_visibility(&mut out);
+        out.into_iter()
+            .find(|&(key, _)| s.vis_key_name(key).as_deref() == Some(name))
+            .map(|(_, v)| v)
+    };
+
+    assert_eq!(
+        read(&s, "FlashHostOverlay"),
+        Some(true),
+        "a shown texture on a shown frame"
+    );
+    s.run("Tex:Hide()").unwrap();
+    assert_eq!(
+        read(&s, "FlashHostOverlay"),
+        Some(false),
+        "hidden by itself"
+    );
+    s.run("Tex:Show()").unwrap();
+    assert_eq!(read(&s, "FlashHostOverlay"), Some(true));
+    // Its owner hiding takes it with it, which is what the eye sees.
+    s.run("Host:Hide()").unwrap();
+    assert_eq!(
+        read(&s, "FlashHostOverlay"),
+        Some(false),
+        "an owner that is hidden hides its regions"
     );
 }

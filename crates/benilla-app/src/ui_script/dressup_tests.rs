@@ -12,47 +12,49 @@ use super::test_ui::{bag_slot_button, click, load_ui as load_xml, BAG_UI, CHARAC
 /// A real 1.12 item link: Tough Jerky (117), quality white.
 const JERKY_LINK: &str = "|cffffffff|Hitem:117|h[Tough Jerky]|h|r";
 
-/// The room's own files, in the production order; both loaders end with these.
+/// The room's own files, in manifest order; both loaders end with these.
 const ROOM_UI: &[&str] = &[
+    "Interface\\FrameXML\\UIDropDownMenu.xml",
     "Interface\\FrameXML\\GlobalStrings.lua",
     "Interface\\FrameXML\\BasicControls.xml", // `TEXT`, which UnitPopup.lua reads at file scope
-    "Interface\\FrameXML\\LocaleProperties.lua",
-    r"Interface\FrameXML\UIParent.xml",
+    "Interface\\FrameXML\\UnitPopup.xml",
+    "Interface\\FrameXML\\ItemRef.xml",
+    "ScrollTemplates.xml", // our scroll kits
+    "Interface\\FrameXML\\CharacterFrameTemplates.xml",
+    "Interface\\FrameXML\\MerchantFrame.xml",
+    "Interface\\FrameXML\\StackSplitFrame.xml",
     "Interface\\FrameXML\\UIMenu.xml", // the kit ChatMenu/EmoteMenu/VoiceMacroMenu build from
-    "Interface\\FrameXML\\UIDropDownMenu.xml",
+    "Interface\\FrameXML\\GlobalStrings.lua",
+    "Interface\\FrameXML\\BasicControls.xml",
+    "Interface\\FrameXML\\ChatFrame.xml",
     "Interface\\FrameXML\\UIPanelTemplates.lua",
     "Interface\\FrameXML\\UIPanelTemplates.xml",
-    "Interface\\FrameXML\\CharacterFrameTemplates.xml",
-    "Interface\\FrameXML\\StackSplitFrame.xml",
-    "Interface\\FrameXML\\UnitPopup.xml",
-    "Interface\\FrameXML\\ChatFrame.xml",
-    "Interface\\FrameXML\\FloatingChatFrame.xml",
-    "Interface\\FrameXML\\MerchantFrame.xml",
-    "Interface\\FrameXML\\ItemRef.xml",
     // After the panel kit: the room's Close and Reset buttons inherit its templates at load.
     "Interface\\FrameXML\\DressUpFrame.xml",
-    "ScrollTemplates.xml", // our scroll kits
+    r"Interface\FrameXML\UIParent.xml",
+    "Interface\\FrameXML\\LocaleProperties.lua",
+    "Interface\\FrameXML\\FloatingChatFrame.xml",
 ];
 
 /// The room with no bag window, for the click sites that never touch a container.
 fn load_room(s: &UiScript) {
-    for file in crate::ui_script::test_ui::production_order(&[
-        &[
-            "Interface\\FrameXML\\GlobalStrings.lua",
-            "Interface\\FrameXML\\Fonts.xml",
-            "Interface\\FrameXML\\BasicControls.xml",
-            "Interface\\FrameXML\\LocaleProperties.lua",
-            r"Interface\FrameXML\UIParent.xml",
-            r"Interface\FrameXML\MoneyFrame.lua",
-            r"Interface\FrameXML\MoneyFrame.xml",
-            "Interface\\FrameXML\\GameTooltip.xml",
-            r"Interface\FrameXML\UIPanelTemplates.lua",
-            r"Interface\FrameXML\UIPanelTemplates.xml",
-            "Interface\\FrameXML\\StaticPopup.xml",
-            "Interface\\FrameXML\\Cooldown.xml",
-        ],
-        ROOM_UI,
-    ]) {
+    for file in [
+        "Interface\\FrameXML\\Fonts.xml",
+        r"Interface\FrameXML\MoneyFrame.lua",
+        r"Interface\FrameXML\MoneyFrame.xml",
+        r"Interface\FrameXML\UIParent.xml",
+        r"Interface\FrameXML\UIPanelTemplates.lua",
+        r"Interface\FrameXML\UIPanelTemplates.xml",
+        "Interface\\FrameXML\\LocaleProperties.lua",
+        "Interface\\FrameXML\\GlobalStrings.lua",
+        "Interface\\FrameXML\\BasicControls.xml",
+        "Interface\\FrameXML\\StaticPopup.xml",
+        "Interface\\FrameXML\\GameTooltip.xml",
+        "Interface\\FrameXML\\Cooldown.xml",
+    ] {
+        load_xml(s, file);
+    }
+    for file in ROOM_UI {
         load_xml(s, file);
     }
 }
@@ -60,11 +62,11 @@ fn load_room(s: &UiScript) {
 /// The room over the stock bag windows; `UIParent.xml` leads because every window parents to it
 /// and `BAG_UI` has no line for it.
 fn load_room_with_bags(s: &UiScript) {
-    for file in crate::ui_script::test_ui::production_order(&[
-        &[r"Interface\FrameXML\UIParent.xml"],
-        BAG_UI,
-        ROOM_UI,
-    ]) {
+    load_xml(s, r"Interface\FrameXML\UIParent.xml");
+    for file in BAG_UI {
+        load_xml(s, file);
+    }
+    for file in ROOM_UI {
         load_xml(s, file);
     }
 }
@@ -75,23 +77,23 @@ fn load_room_with_bags(s: &UiScript) {
 fn shown_paper_doll() -> UiScript {
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
-    for file in crate::ui_script::test_ui::production_order(&[
-        CHARACTER_UI,
-        &[
-            "Interface\\FrameXML\\GlobalStrings.lua",
-            "Interface\\FrameXML\\BasicControls.xml",
-            "Interface\\FrameXML\\LocaleProperties.lua",
-            r"Interface\FrameXML\UIParent.xml",
-            "Interface\\FrameXML\\UIMenu.xml",
-            "Interface\\FrameXML\\UIDropDownMenu.xml",
-            "Interface\\FrameXML\\UIPanelTemplates.lua",
-            "Interface\\FrameXML\\UIPanelTemplates.xml",
-            "Interface\\FrameXML\\ChatFrame.xml",
-            "Interface\\FrameXML\\FloatingChatFrame.xml",
-            // After the panel kit its buttons inherit from.
-            "Interface\\FrameXML\\DressUpFrame.xml",
-        ],
-    ]) {
+    for file in CHARACTER_UI {
+        super::test_ui::load_ui_strict(&s, file);
+    }
+    for file in [
+        "Interface\\FrameXML\\GlobalStrings.lua",
+        "Interface\\FrameXML\\BasicControls.xml",
+        "Interface\\FrameXML\\UIMenu.xml",
+        "Interface\\FrameXML\\ChatFrame.xml",
+        "Interface\\FrameXML\\UIDropDownMenu.xml",
+        "Interface\\FrameXML\\UIPanelTemplates.lua",
+        "Interface\\FrameXML\\UIPanelTemplates.xml",
+        // After the panel kit its buttons inherit from.
+        "Interface\\FrameXML\\DressUpFrame.xml",
+        r"Interface\FrameXML\UIParent.xml",
+        "Interface\\FrameXML\\LocaleProperties.lua",
+        "Interface\\FrameXML\\FloatingChatFrame.xml",
+    ] {
         super::test_ui::load_ui_strict(&s, file);
     }
     s.set_unit(
@@ -161,7 +163,7 @@ fn ctrl_click_on_a_bag_item_opens_the_room_wearing_it() {
         "ctrl-click opened the dressing room"
     );
     assert_eq!(
-        s.take_dressup_intents(),
+        s.take_dressup_intent_kinds(),
         vec![DressUpIntent::Dress, DressUpIntent::TryOn(117)],
         "re-dress first, then try the clicked item on"
     );
@@ -229,7 +231,7 @@ fn ctrl_clicking_a_chat_link_previews_it() {
     s.set_modifiers(false, false, false);
 
     assert_eq!(
-        s.take_dressup_intents(),
+        s.take_dressup_intent_kinds(),
         vec![DressUpIntent::Dress, DressUpIntent::TryOn(117)],
         "a chat link's id reached TryOn through DressUpItemLink's own gsub"
     );
@@ -264,14 +266,14 @@ fn the_paper_doll_slots_preview_and_post_what_you_wear() {
         "|cff1eff00|Hitem:1234:0:0:0|h[Test Helm]|h|r"
     );
     s.run(r#"ToggleCharacter("PaperDollFrame")"#).unwrap();
-    let _ = s.take_dressup_intents();
+    let _ = s.take_dressup_intent_kinds();
     s.resolve();
 
     s.set_modifiers(false, true, false);
     click(&mut s, "CharacterHeadSlot", "LeftButton");
     s.set_modifiers(false, false, false);
     assert_eq!(
-        s.take_dressup_intents(),
+        s.take_dressup_intent_kinds(),
         vec![DressUpIntent::Dress, DressUpIntent::TryOn(1234)]
     );
 
@@ -307,7 +309,7 @@ fn shift_clicking_an_unresolved_slot_posts_nothing_and_never_raises() {
     });
     s.set_inventory_slots(slots);
     s.run(r#"ToggleCharacter("PaperDollFrame")"#).unwrap();
-    let _ = s.take_dressup_intents();
+    let _ = s.take_dressup_intent_kinds();
     s.resolve();
     assert!(s.focus_editbox("ChatFrameEditBox"));
 
@@ -327,7 +329,7 @@ fn shift_clicking_an_unresolved_slot_posts_nothing_and_never_raises() {
     click(&mut s, "CharacterHeadSlot", "LeftButton");
     s.set_modifiers(false, false, false);
     assert!(
-        s.take_dressup_intents().is_empty(),
+        s.take_dressup_intent_kinds().is_empty(),
         "no try-on for an item we cannot even name yet"
     );
     assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
@@ -343,7 +345,7 @@ fn reset_re_dresses_close_empties_and_the_arrows_spin_the_pane() {
     load_room(&s);
     s.run("ShowUIPanel(DressUpFrame)").unwrap();
     let _ = s.take_sounds();
-    let _ = s.take_dressup_intents();
+    let _ = s.take_dressup_intent_kinds();
     s.resolve();
 
     // `Model_OnLoad` seeds the default facing.
@@ -353,7 +355,7 @@ fn reset_re_dresses_close_empties_and_the_arrows_spin_the_pane() {
     );
 
     s.run("DressUpFrameResetButton:Click()").unwrap();
-    assert_eq!(s.take_dressup_intents(), vec![DressUpIntent::Dress]);
+    assert_eq!(s.take_dressup_intent_kinds(), vec![DressUpIntent::Dress]);
     assert_eq!(
         s.take_sounds(),
         vec![SoundRequest::KitName("gsTitleOptionOK".into())],
@@ -381,6 +383,6 @@ fn reset_re_dresses_close_empties_and_the_arrows_spin_the_pane() {
     s.run("HideUIPanel(DressUpFrame)").unwrap();
     // The app empties the booth off the frame's visibility; the stock `OnHide` queues nothing.
     assert!(!s.frame_visible("DressUpFrame"), "the room is hidden");
-    assert!(s.take_dressup_intents().is_empty());
+    assert!(s.take_dressup_intent_kinds().is_empty());
     assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
 }

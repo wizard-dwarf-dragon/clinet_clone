@@ -97,6 +97,7 @@ fn content_kind(c: &QuadContent) -> &'static str {
         QuadContent::Texture { .. } => "texture",
         QuadContent::ColorWheel => "colorwheel",
         QuadContent::ColorValue { .. } => "colorvalue",
+        QuadContent::Backdrop { .. } => "backdrop",
         QuadContent::Text { .. } => "text",
     }
 }
@@ -114,9 +115,8 @@ pub(crate) fn tiling_axes(uv: &UvRect) -> (bool, bool) {
 }
 
 /// The [`UiQuad::uv_clamp`] window of an atlas crop, inset half a texel so a magnified cell does
-/// not filter in its neighbour (in `ChatBubble-Backdrop`, a white alpha-0 column: a pale line
-/// through the speech bubble). A tiling axis is left alone, or each period would land short and
-/// walk the art; a whole-texture axis needs no window.
+/// not filter in its neighbour. A tiling axis is left alone, as
+/// [`benilla_ui::script::inset_atlas_bleed`] does; a whole-texture axis needs no window.
 fn uv_clamp_window(uv: &UvRect, size: (u32, u32)) -> Option<[f32; 4]> {
     let mut out = [1.0, 1.0, 0.0, 0.0]; // both axes off: `min > max`
     let mut any = false;
@@ -280,10 +280,14 @@ fn span_bounds(spans: &[u32], i: usize) -> (usize, usize) {
 fn splice_simple(eq: &benilla_ui::script::ExtractedQuad) -> bool {
     match &eq.content {
         QuadContent::Frame
-        // At most one quad and one idempotent tile request.
-        | QuadContent::ModelPane { .. }
+        | QuadContent::Backdrop { .. }
         | QuadContent::ColorWheel
         | QuadContent::ColorValue { .. } => true,
+        // A file pane writes at most one quad and one idempotent tile request. A **unit** pane
+        // claims a pooled booth slot, and the claim sweep runs only on the full path — exactly
+        // why a `portrait_unit` texture below is unspliceable too: an entry whose side channel
+        // decides which booth renders has to be seen by the pass that rebuilds the whole map.
+        QuadContent::ModelPane { unit, .. } => unit.is_none(),
         // Region text only: a message line's link spans replace the whole set, and a line losing
         // its link would leave a stale rect while the tripwire's scratch stays empty.
         QuadContent::Text { .. } => matches!(eq.target, benilla_ui::order::ZTarget::Region(_)),
@@ -424,30 +428,29 @@ pub(super) fn tick_script(
     mut last_seam: Local<f32>,
     // The `scale_factor` measures were last answered under; 0 until the first frame.
     mut last_dpi: Local<f32>,
-    // The dial, `UIParent`'s scale in the VM, and the automatic scale's last display.
-    (ui_scale, mut auto_cache): (
-        Res<super::UiScaleCvar>,
-        Option<ResMut<super::UiAutoScaleCache>>,
-    ),
+    ui_scale: Res<super::UiScaleCvar>,
     mut ui_cost: ResMut<super::UiFrameCost>,
     mut pass: ResMut<super::UiPassState>,
 ) {
     pass.live = false;
     let Some(mut script) = script else {
         // No VM, no UI sampling a booth pane: a stranded pane would keep the paper-doll camera
-        // rendering behind a dead UI.
+        // rendering behind a dead UI, and a stranded claim would hold a pooled booth for a
+        // `FrameHandle` the next VM will reuse for something else.
         booths.panes.0.clear();
+        booths.unit_panes.release_all();
         return;
     };
     let Ok(window) = window.single() else {
         booths.panes.0.clear();
+        booths.unit_panes.release_all();
         return;
     };
     let (w, h) = (window.width(), window.height());
     // The client's UI space is 768 units tall at every aspect (`f(screenH) = 768`, `0x41ad10`; the
-    // caret's `H_px/192`, `0x77b8c0`), the dial being `UIParent`'s scale inside it. The VM lives in
-    // it: quads scale ×s out, and the mouse and the measures ÷s in.
-    let s = super::seam_scale(h);
+    // caret's `H_px/192`, `0x77b8c0`), `768/uiScale` with the dial. The VM lives in it: quads
+    // scale ×s out, and the mouse and the measures ÷s in.
+    let s = super::seam_scale(h, ui_scale.0);
     // A moved seam scale or DPI stales every text metric the engine caches: integer-stepped
     // advances do not rescale, and the size snap moves a string's width by several percent,
     // enough for the ellipsis to eat fitting text. A monitor hop moves the DPI alone.
@@ -489,28 +492,9 @@ pub(super) fn tick_script(
     {
         let _span = bevy::log::info_span!("ui_script: tick").entered();
         let resized = script.set_screen_size(w / s, if h > 0.0 { h / s } else { 768.0 });
-        // The UI scale is `UIParent`'s, which only the in-game state has; the glue lays out on
-        // the root alone (`0x46dd30`).
-        if script.vm_kind() == benilla_ui::script::VmKind::InGame {
-            // A display change re-applies the UI scale (`0x492e90`), whose narrow-aspect cap
-            // follows the window; a moved dial applies once, as its CVar callback does
-            // (`0x490770`). Deviation: the reference then re-reads the aspect (`0x492f13`), and on
-            // a change of 0.001 or more calls `0x491380`, which sets the reload trigger
-            // (`[0xb4b3f4]`) when the script-context check `0x494a50(0xa)` allows it; here a
-            // resize re-lays out the live UI, the chat bubbles' window-derived `BubbleGeometry`
-            // with it, because the window resizes freely and a reload on each resize would tear
-            // down every addon's state mid-play.
-            if resized {
-                let display = (w.round() as u32, h.round() as u32);
-                let mut none = None;
-                let cache = auto_cache.as_deref_mut().map_or(&mut none, |c| &mut c.0);
-                script.apply_ui_scale(display, cache);
-            }
-            let rescaled = script.set_ui_scale(ui_scale.0);
-            // Either re-runs what the interface computed from the old `GetScreenHeight()`.
-            if resized || rescaled {
-                super::manifest::on_screen_resized(&script);
-            }
+        // A resize re-runs what the interface computed from the old screen size.
+        if resized {
+            super::manifest::on_screen_resized(&script);
         }
         script.tick(time.delta_secs());
     }
@@ -523,8 +507,7 @@ pub(super) fn tick_script(
     let us_tick = lap();
     // ── The FontString measure round-trip, before the resolve ────────────────────────────────
     // A request reads only region data, never a resolved rect, and `resolve` writes no region's
-    // size, so measuring first lets the resolve below see the answers. The tick drained the layout
-    // after its walk; this resolve takes the measures and what the tick's tail moved.
+    // size, so measuring first lets the frame's one resolve see the answers.
     let mut measured_any = false;
     if let Some(atlas) = font_atlas.as_deref_mut() {
         measured_any = measure_fontstrings(&mut script, atlas, s, &mut ui_cost, ui_cost_wanted.0);
@@ -560,9 +543,6 @@ pub(super) fn tick_script(
                             path: r.font.as_deref(),
                             height: crate::ui_text::drawn_px(r.height, None, s * r.scale),
                             outline: r.outline, // the outline biases the stepped width
-                            spacing: 0.0,       // the gap moves rows, never counts them
-                            // The drawn shadow seeds each row, as the draw's does.
-                            shadow_x: r.shadow_x * s * r.scale,
                             alpha_gradient: None,
                         },
                     );
@@ -582,13 +562,6 @@ pub(super) fn tick_script(
     }
     for w in script.take_warnings() {
         warn!("ui_script: {w}");
-    }
-    // A runtime `LoadAddOn`'s record, appended to `Logs\FrameXML.log`; the glue has none, but
-    // whatever its VM drains is the glue log's.
-    let writes = script.take_load_log_writes();
-    match script.vm_kind() {
-        benilla_ui::script::VmKind::InGame => super::load_log::write(writes),
-        benilla_ui::script::VmKind::Glue => super::load_log::write_glue(writes),
     }
 
     // ── The handover ────────────────────────────────────────────────────────────────────────
@@ -694,8 +667,23 @@ pub(super) fn paint_script(
     // The focused editbox's per-byte advances, measured as it draws, for click and scroll.
     if let Some(atlas) = font_atlas.as_deref_mut() {
         if let Some(req) = script.editbox_advances_request() {
-            let (cum, rows, cell_h) = crate::ui_text::editbox_advances(&mut atlas.lock(), s, &req);
-            script.set_editbox_advances(req.id, req.key, cum, rows, cell_h);
+            let spec = crate::ui_text::FontSpec {
+                path: req.font.as_deref(),
+                // At the drawn size, divided by the seam alone: screen UI units, like the mouse.
+                height: crate::ui_text::drawn_px(req.height, None, s * req.scale),
+                outline: req.outline,
+                alpha_gradient: None, // alpha never changes metrics
+            };
+            let cum: Vec<f32> = crate::ui_text::line_advances(&mut atlas.lock(), &req.text, spec)
+                .iter()
+                .map(|a| a / s)
+                .collect();
+            // A multiline box also gets the draw's row starts and pitch, in UI units.
+            let (rows, cell_h) = match req.wrap_width {
+                Some(w) => crate::ui_text::line_rows(&mut atlas.lock(), &req.text, w * s, spec),
+                None => (vec![0], 0.0),
+            };
+            script.set_editbox_advances(req.id, req.key, cum, rows, cell_h / s);
         }
     }
     // The focused editbox's text UI: its Text quad, scroll window, caret and selection spans,
@@ -708,7 +696,13 @@ pub(super) fn paint_script(
     // ── The extract gate ──────────────────────────────────────────────────────
     // Equal inputs skip the conversion; the quads, minimap slot and link spans stay as they are.
     let dims = (w.to_bits(), h.to_bits(), s.to_bits(), dpi.to_bits());
+    // A pooled unit-pane booth came free while a pane was waiting for one: take the full path
+    // once so the claim can move ([`crate::portrait::UnitPaneBooths::take_handover`]). The claim
+    // sweep runs only there, and a refused pane would otherwise sit empty until something else
+    // in the UI happened to change.
+    let pool_handover = booths.unit_panes.take_handover();
     let settled = capture.is_none()
+        && !pool_handover
         && prev.dims == Some(dims)
         && prev.generation == generation
         && text_ui == prev.text_ui
@@ -772,6 +766,9 @@ pub(super) fn paint_script(
         }
         if capture.is_some() {
             no_splice!("capture mode");
+        }
+        if pool_handover {
+            no_splice!("a pooled unit-pane booth came free");
         }
         if ui_diff_enabled() {
             no_splice!("WOW_UI_DIFF pins the full path");
@@ -976,8 +973,12 @@ pub(super) fn paint_script(
     prev.portraits = booths.images.0.clone();
     prev.extracted = extracted.clone();
     // Cleared only on the full-conversion path: a settled frame's map is still true, and
-    // clearing it would put the body panes' cameras to sleep.
+    // clearing it would put the body panes' cameras to sleep. The dynamic unit-pane claims are
+    // swept on the same edge and for the same reason — this is the one path that sees every
+    // drawn pane, so it is the only one that can tell a pane that stopped drawing from one whose
+    // entry simply did not change ([`crate::portrait::UnitPaneBooths::sweep_begin`]).
     booths.panes.0.clear();
+    booths.unit_panes.sweep_begin();
     let mut spans: Vec<u32> = Vec::with_capacity(prev.extracted.len());
     for eq in extracted {
         convert_entry(
@@ -999,6 +1000,8 @@ pub(super) fn paint_script(
         spans.push(out.len() as u32);
     }
     prev.spans = spans;
+    // Every drawn pane has now re-claimed its booth; release the slots nobody asked for.
+    booths.unit_panes.sweep_end();
     // Capture mode only: the held payload's icon at the mouse, for the hardware cursor a capture
     // cannot show; every payload kind, as `crate::cursor`'s `payload_icon`.
     if capture.is_some() {
@@ -1130,23 +1133,32 @@ fn convert_entry(
         // A frame draws nothing itself; its regions carry the visuals.
         QuadContent::Frame => {}
         // The `<Minimap>` content hole, parked for the minimap renderer to fill at this `z`.
-        QuadContent::Minimap { zoom, inside_zoom } => {
+        QuadContent::Minimap {
+            zoom,
+            inside_zoom,
+            arrow_scale,
+        } => {
             *minimap_slot = Some(crate::minimap::MinimapSlot {
                 rect,
                 z: eq.z,
                 zoom,
                 inside_zoom,
                 alpha: eq.alpha,
+                arrow_scale,
             });
         }
         // A `<Model>`/`<PlayerModel>` pane draws itself, as the stock files declare a bare pane
-        // with no Texture: a glue `ModelFFX` is the glue booth's scene, a file pane is a model
-        // tile, a unit pane samples its window's body bake square
-        // ([`crate::portrait::model_pane_booth`]), and an unclaimed pane draws nothing.
+        // with no Texture: a file pane is a model tile, and a unit pane samples a booth's bake
+        // square — its window's, by the pane's global name
+        // ([`crate::portrait::model_pane_booth`]), or a pooled dynamic one for an addon's own
+        // pane ([`crate::portrait::UnitPaneBooths`]). A pane with neither a file nor a unit, and
+        // one past the pool's cap, draw nothing.
         QuadContent::ModelPane {
             handle,
             name,
             model,
+            skins,
+            unit,
             facing,
             model_scale,
             position,
@@ -1155,41 +1167,8 @@ fn convert_entry(
             camera,
             light,
             fog,
-            ffx,
         } => {
             use crate::portrait::PortraitSource;
-            // A `ModelFFX`'s scene draws once, at its own bucket's ARTWORK callback (`0x46fa90`
-            // overrides the paint registration `0x76d160`), so every UI region paints over it.
-            // The scene is the glue booth's, which renders the window's view of the stage the
-            // glue VM feeds it (`crate::ui_script::glue_scene`); the pane shows its part of it.
-            if ffx {
-                let Some(PortraitSource::Live(image)) =
-                    booths.images.0.get(crate::portrait::GLUE_SLOT)
-                else {
-                    return;
-                };
-                if w <= 0.0 || h <= 0.0 {
-                    return;
-                }
-                out.push(UiQuad {
-                    rect,
-                    z_key: eq.z,
-                    texture: Some(image.clone()),
-                    uv: UvRect::from_tex_coords([
-                        rect.min.x / w,
-                        rect.max.x / w,
-                        rect.min.y / h,
-                        rect.max.y / h,
-                    ]),
-                    // The scene draws at the widget's own alpha (`0x76d120`).
-                    color: [1.0, 1.0, 1.0, own_alpha],
-                    // The booth's target is premultiplied.
-                    premultiplied: true,
-                    clip,
-                    ..default()
-                });
-                return;
-            }
             // A file pane publishes an idempotent tile request; `ui_models::compose_tiles` draws
             // its quad each frame, so a cell packed later needs no re-conversion.
             if let Some(path) = model.as_deref() {
@@ -1206,6 +1185,7 @@ fn convert_entry(
                     handle,
                     crate::ui_models::TileRequest {
                         path: path.to_string(),
+                        skins: skins.clone(),
                         size_px,
                         // 1 model unit is `1280 · modelScale · layoutScale` FrameXML units
                         // (`0x76d1a0`).
@@ -1250,7 +1230,7 @@ fn convert_entry(
                 }
                 return;
             }
-            let Some(slot) = name.as_deref().and_then(crate::portrait::model_pane_booth) else {
+            let Some(slot) = booths.model_pane_slot(name.as_deref(), handle, unit, facing) else {
                 return;
             };
             // The aspect is published before the readiness check: the bake waits on the publish.
@@ -1330,7 +1310,7 @@ fn convert_entry(
                     },
                     color: [1.0, 1.0, 1.0, eq.alpha],
                     // `SetPortraitTexture` cuts the inscribed circle, as the reference stamps into
-                    // its 64² bake's alpha.
+                    // its 64² bake's alpha; `BenillaSetBoothTexture` samples square.
                     circular,
                     premultiplied,
                     clip,
@@ -1456,6 +1436,44 @@ fn convert_entry(
                 ..default()
             });
         }
+        QuadContent::Backdrop {
+            path,
+            color,
+            uvs,
+            tile,
+        } => {
+            // A backdrop piece, the bg or one of the 8 border pieces, sampled `Repeat` when `tile`;
+            // its UVs are per-corner, as the TOP and BOTTOM edges are rotated.
+            let handle = assets.as_mut().and_then(|a| {
+                if tile {
+                    a.sprite_texture_tiled(&path, images)
+                } else {
+                    a.sprite_texture(&path, images)
+                }
+            });
+            // A missing BLP draws nothing.
+            let Some(handle) = handle else { return };
+            // The 8 border pieces share one atlas, so a `tile` piece is pulled half a texel in on
+            // its bounded axes; a stretched bg is a whole texture.
+            let uvs = match images.get(&handle) {
+                Some(img) if tile => {
+                    let sz = img.texture_descriptor.size;
+                    benilla_ui::script::inset_atlas_bleed(uvs, sz.width as f32, sz.height as f32)
+                }
+                _ => uvs,
+            };
+            let mut color = color;
+            color[3] *= eq.alpha;
+            out.push(UiQuad {
+                rect,
+                z_key: eq.z,
+                texture: Some(handle),
+                uv: UvRect::from_corners(uvs),
+                color,
+                clip,
+                ..default()
+            });
+        }
         QuadContent::Text {
             text,
             color,
@@ -1466,7 +1484,6 @@ fn convert_entry(
             text_height,
             shadow,
             outline,
-            spacing,
             alpha_gradient,
             world_seat,
         } => {
@@ -1486,7 +1503,6 @@ fn convert_entry(
                     text_height,
                     shadow,
                     outline,
-                    spacing,
                     alpha_gradient,
                     world_seat,
                 },
@@ -1701,6 +1717,7 @@ mod clip_plumb_tests {
         app.init_resource::<Assets<Image>>();
         app.init_resource::<PortraitImages>();
         app.init_resource::<crate::portrait::BoothPanes>();
+        app.init_resource::<crate::portrait::UnitPaneBooths>();
         app.init_resource::<crate::ui_models::UiModelTiles>();
         app.init_resource::<crate::minimap::MinimapWidget>();
         app.init_resource::<crate::ui_script::UiFrameCost>();
@@ -1742,10 +1759,9 @@ mod clip_plumb_tests {
         );
     }
 
-    /// The dial is `UIParent`'s scale, so a ScrollFrame with no parent keeps its px rect and clip
-    /// at dial 0.5: the root stays 768 units tall.
+    /// At dial 0.5 the VM sees a 2048×1536 screen, and every window-px rect halves.
     #[test]
-    fn the_uiscale_dial_leaves_a_parentless_frame_alone() {
+    fn the_uiscale_dial_scales_the_extracted_rects() {
         let mut app = app_with_scrolled_marker();
         app.insert_resource(crate::ui_script::UiScaleCvar(0.5));
         app.update();
@@ -1756,10 +1772,12 @@ mod clip_plumb_tests {
             .find(|q| q.color[0] == 1.0 && q.color[1] == 0.0 && q.color[2] == 0.0)
             .expect("the colored marker quad extracted");
 
+        // WoW space: top 1536 − 100 = 1436, bottom 1236, right 300; ×0.5 is y-up px 618..718,
+        // and y-down through the 768 window the top is 50 and the bottom 150.
         assert_eq!(
             marker.clip,
-            Some(Rect::new(0.0, 100.0, 300.0, 300.0)),
-            "dial 0.5 moves nothing outside UIParent"
+            Some(Rect::new(0.0, 50.0, 150.0, 150.0)),
+            "dial 0.5 halves the px rect and re-hangs the frame from the taller virtual top"
         );
     }
 
@@ -1786,6 +1804,7 @@ mod clip_plumb_tests {
         app.init_resource::<Assets<Image>>();
         app.init_resource::<PortraitImages>();
         app.init_resource::<crate::portrait::BoothPanes>();
+        app.init_resource::<crate::portrait::UnitPaneBooths>();
         app.init_resource::<crate::ui_models::UiModelTiles>();
         app.init_resource::<crate::minimap::MinimapWidget>();
         app.init_resource::<crate::ui_script::UiFrameCost>();
@@ -1973,11 +1992,6 @@ mod extract_gate_tests {
     fn app_from_script(lua: &str) -> App {
         let script = UiScript::new().unwrap();
         script.run(lua).unwrap();
-        app_over(script)
-    }
-
-    /// [`app_from_script`] over a VM of the caller's.
-    fn app_over(script: UiScript) -> App {
         let mut app = App::new();
         app.insert_non_send_resource(script);
         app.init_resource::<UiQuads>();
@@ -1985,6 +1999,7 @@ mod extract_gate_tests {
         app.init_resource::<Assets<Image>>();
         app.init_resource::<PortraitImages>();
         app.init_resource::<crate::portrait::BoothPanes>();
+        app.init_resource::<crate::portrait::UnitPaneBooths>();
         app.init_resource::<crate::ui_models::UiModelTiles>();
         app.init_resource::<crate::minimap::MinimapWidget>();
         app.init_resource::<crate::ui_script::UiFrameCost>();
@@ -2054,151 +2069,208 @@ mod extract_gate_tests {
         );
     }
 
-    /// A glue `ModelFFX` draws the glue booth's image over its own rect, sampling the window's
-    /// part of the booth's view, at its bucket's callback rank, and asks the UI model tiles for
-    /// nothing; a plain `Model` beside it is still a tile.
+    /// `PaperDollFrame.xml:204` declares a bare `<PlayerModel name="CharacterModelFrame">`, and a
+    /// window feeds it a subject and a yaw; an addon's own pane has no window, so `SetUnit` is the
+    /// whole request — and it used to draw nothing at all, which is the empty 3D portrait box in
+    /// pfUI. The rule now, in one test because the three halves only mean anything together:
+    ///
+    /// 1. a stock name still takes its window's booth ([`crate::portrait::model_pane_booth`]),
+    /// 2. any other pane that names a unit takes a pooled dynamic booth
+    ///    ([`crate::portrait::UnitPaneBooths`]), one slot each, in the order they draw,
+    /// 3. and the first pane past the pool's cap draws nothing — the same answer
+    ///    `UI_MODEL_CAM_LAYERS` already gives a ninth perspective file pane, and deliberately not
+    ///    a round 2D bust stand-in, which would look plausible and be a different thing.
     #[test]
-    fn a_model_ffx_draws_the_glue_booth_and_asks_for_no_tile() {
-        let script = UiScript::new_glue().unwrap();
-        script
-            .run(
-                r#"
-            local holder = CreateFrame("Frame", "Holder")
-            holder:SetPoint("TOPLEFT", 0, 0); holder:SetWidth(1024); holder:SetHeight(768)
-            holder:SetAlpha(0.5)
-            local scene = CreateFrame("ModelFFX", "Scene", holder)
-            scene:SetPoint("TOPLEFT", 100, -50)
-            scene:SetWidth(400); scene:SetHeight(300)
-            scene:SetModel("Interface\\Glues\\Models\\UI_Orc\\UI_Orc.mdx")
-            scene:SetAlpha(0.8)
-            local art = scene:CreateTexture(nil, "ARTWORK")
-            art:SetAllPoints(scene); art:SetTexture(1, 0, 0)
-            local over = scene:CreateTexture(nil, "OVERLAY")
-            over:SetAllPoints(scene); over:SetTexture(0, 1, 0)
-            local child = CreateFrame("Frame", "Child", scene)
-            child:SetAllPoints(scene)
-            local under = child:CreateTexture(nil, "BACKGROUND")
-            under:SetAllPoints(child); under:SetTexture(0, 0, 1)
-            local plain = CreateFrame("Model", "Plain")
-            plain:SetPoint("TOPLEFT", 600, -50)
-            plain:SetWidth(64); plain:SetHeight(64)
-            plain:SetModel("Plain.mdx")
-        "#,
-            )
-            .unwrap();
-        let mut app = app_over(script);
-        let image = app
-            .world_mut()
-            .resource_mut::<Assets<Image>>()
-            .add(Image::default());
-        app.world_mut().resource_mut::<PortraitImages>().0.insert(
-            crate::portrait::GLUE_SLOT.to_string(),
-            crate::portrait::PortraitSource::Live(image.clone()),
-        );
-        app.update();
-
-        let paths: Vec<String> = app
-            .world()
-            .resource::<crate::ui_models::UiModelTiles>()
-            .requests
-            .values()
-            .map(|r| r.path.clone())
-            .collect();
-        assert_eq!(paths, ["Plain.mdx"], "the ModelFFX is no tile");
-
-        let quads = &app.world().resource::<UiQuads>().quads;
-        let scene: Vec<_> = quads
-            .iter()
-            .filter(|q| q.texture.as_ref() == Some(&image))
-            .collect();
-        assert_eq!(scene.len(), 1, "the pane draws the glue booth's image once");
-        let q = scene[0];
-        assert!(q.premultiplied);
-        // The widget's own alpha (`0x76d120`); `SetAlpha` writes the raw value down the subtree
-        // with no product, so the holder's earlier 0.5 is gone.
-        assert!((q.color[3] - 0.8).abs() < 1e-3, "{:?}", q.color);
-        // The ARTWORK callback of the pane's own bucket: after its ARTWORK regions, before its
-        // OVERLAY ones and every child frame's (`0x46fa90`, layer 2).
-        let z_of = |rgb: [f32; 3]| {
-            quads
-                .iter()
-                .find(|q| q.texture.is_none() && q.color[..3] == rgb)
-                .map(|q| q.z_key)
-                .expect("the region drew")
-        };
-        let (art, over, child) = (
-            z_of([1.0, 0.0, 0.0]),
-            z_of([0.0, 1.0, 0.0]),
-            z_of([0.0, 0.0, 1.0]),
-        );
-        assert!(
-            art < q.z_key && q.z_key < over && over < child,
-            "{art} {} {over} {child}",
-            q.z_key
-        );
-        assert!(q.rect.width() > 0.0 && q.rect.height() > 0.0);
-        let (w, h) = (1024.0, 768.0);
-        assert!(
-            q.uv == super::UvRect::from_tex_coords([
-                q.rect.min.x / w,
-                q.rect.max.x / w,
-                q.rect.min.y / h,
-                q.rect.max.y / h,
-            ]),
-            "the pane samples its own part of the window's view"
-        );
-    }
-
-    /// `PaperDollFrame.xml:204` declares a bare `<PlayerModel name="CharacterModelFrame">`; a pane
-    /// no window claims ([`crate::portrait::model_pane_booth`]) must not borrow a bake.
-    #[test]
-    fn a_named_model_pane_samples_its_booth_and_an_unclaimed_one_draws_nothing() {
-        let mut app = app_from_script(
+    fn a_named_pane_keeps_its_window_booth_while_addon_panes_fill_the_pool_and_the_first_past_the_cap_draws_nothing(
+    ) {
+        use crate::portrait::UNIT_PANE_SLOTS;
+        // One more pane than the pool has slots, so the cap is exercised, not just approached.
+        let panes = UNIT_PANE_SLOTS.len() + 1;
+        let mut app = app_from_script(&format!(
             r#"
             local doll = CreateFrame("PlayerModel", "CharacterModelFrame")
             doll:SetPoint("TOPLEFT", 0, 0)
             doll:SetWidth(233); doll:SetHeight(224)
             doll:SetUnit("player")
-            local stray = CreateFrame("PlayerModel", "SomeAddonsModelPane")
-            stray:SetPoint("TOPLEFT", 300, 0)
-            stray:SetWidth(233); stray:SetHeight(224)
-            stray:SetUnit("player")
-        "#,
+            for i = 1, {panes} do
+              local p = CreateFrame("PlayerModel", "pfPortraitModelraid" .. i)
+              p:SetPoint("TOPLEFT", 300, -40 * i)
+              p:SetWidth(64); p:SetHeight(32)
+              p:SetUnit("player")
+              p:SetCamera(0)
+            end
+        "#
+        ));
+        // The pane's token has to name something: the booth is handed a GUID, so a token that
+        // resolves to nothing claims no slot.
+        app.world_mut()
+            .non_send_resource_mut::<UiScript>()
+            .set_unit(
+                "player",
+                Some(benilla_ui::script::UnitState {
+                    guid: 0xdead_beef,
+                    exists: true,
+                    ..default()
+                }),
+            );
+        // One distinguishable bake per booth: the paper doll's and the pool's eight.
+        let bake_for = |app: &mut App, slot: &str| {
+            let bake = app
+                .world_mut()
+                .resource_mut::<Assets<Image>>()
+                .add(Image::default());
+            app.world_mut().resource_mut::<PortraitImages>().0.insert(
+                slot.to_string(),
+                crate::portrait::PortraitSource::Live(bake.clone()),
+            );
+            bake
+        };
+        let doll_bake = bake_for(&mut app, "paperdoll");
+        let pool_bakes: Vec<Handle<Image>> = UNIT_PANE_SLOTS
+            .iter()
+            .map(|slot| bake_for(&mut app, slot))
+            .collect();
+        app.update();
+
+        let drawn = |app: &App, bake: &Handle<Image>| {
+            app.world()
+                .resource::<UiQuads>()
+                .quads
+                .iter()
+                .filter(|q| q.texture.as_ref() == Some(bake))
+                .count()
+        };
+        assert_eq!(
+            drawn(&app, &doll_bake),
+            1,
+            "exactly the named pane draws the paper doll's bake"
         );
+        for (i, bake) in pool_bakes.iter().enumerate() {
+            assert_eq!(
+                drawn(&app, bake),
+                1,
+                "pool slot {i} ({}) must be drawn by exactly one pane",
+                UNIT_PANE_SLOTS[i]
+            );
+        }
+        // The cap: nine panes asked, eight booths exist, so one pane drew no bake at all.
+        let pane_quads: usize = std::iter::once(&doll_bake)
+            .chain(&pool_bakes)
+            .map(|b| drawn(&app, b))
+            .sum();
+        assert_eq!(
+            pane_quads,
+            1 + UNIT_PANE_SLOTS.len(),
+            "the pane past the cap must draw nothing, not borrow a booth"
+        );
+        let booths = app.world().resource::<crate::portrait::BoothPanes>();
+        let aspect = booths
+            .0
+            .get("paperdoll")
+            .copied()
+            .expect("the named pane publishes its aspect");
+        assert!(
+            (aspect - 233.0 / 224.0).abs() < 0.01,
+            "the pane's own rect is the aspect, got {aspect}"
+        );
+        for slot in UNIT_PANE_SLOTS {
+            let a = booths
+                .0
+                .get(slot)
+                .copied()
+                .unwrap_or_else(|| panic!("pool slot {slot} publishes its aspect"));
+            assert!(
+                (a - 64.0 / 32.0).abs() < 0.01,
+                "a pooled booth frames at its own pane's aspect, got {a} for {slot}"
+            );
+        }
+        let bake_quad = app
+            .world()
+            .resource::<UiQuads>()
+            .quads
+            .iter()
+            .find(|q| q.texture.as_ref() == Some(&pool_bakes[0]))
+            .expect("slot 0 drew");
+        assert!(
+            bake_quad.premultiplied,
+            "a render-target bake carries premultiplied colour"
+        );
+    }
+
+    /// The cap is only acceptable if a booth comes back: without a release the first eight panes
+    /// to draw would own the pool for the session, and pfUI's ninth unit frame would be
+    /// permanently empty. A pane hiding frees its slot, and the pane that was refused takes it —
+    /// which needs the extract to run one more full conversion, since the claim sweep runs
+    /// nowhere else (`UnitPaneBooths::take_handover`); with no UI change to force it, a settled
+    /// frame would leave the refused pane blank forever.
+    #[test]
+    fn a_hidden_unit_pane_frees_its_pooled_booth_for_the_pane_the_cap_refused() {
+        use crate::portrait::UNIT_PANE_SLOTS;
+        let filling = UNIT_PANE_SLOTS.len();
+        let mut app = app_from_script(&format!(
+            r#"
+            panes = {{}}
+            for i = 1, {filling} do
+              local p = CreateFrame("PlayerModel", "pfPortraitModelraid" .. i)
+              p:SetPoint("TOPLEFT", 10 * i, 0)
+              p:SetWidth(64); p:SetHeight(32)
+              p:SetUnit("player")
+              panes[i] = p
+            end
+            -- The pane past the cap, at an x no filling pane uses.
+            refused = CreateFrame("PlayerModel", "pfPortraitModelrefused")
+            refused:SetPoint("TOPLEFT", 500, 0)
+            refused:SetWidth(64); refused:SetHeight(32)
+            refused:SetUnit("player")
+        "#
+        ));
+        app.world_mut()
+            .non_send_resource_mut::<UiScript>()
+            .set_unit(
+                "player",
+                Some(benilla_ui::script::UnitState {
+                    guid: 0xdead_beef,
+                    exists: true,
+                    ..default()
+                }),
+            );
+        // One shared bake under every slot, so "drew a booth" is a texture match and which slot
+        // the claim landed in is not part of the property.
         let bake = app
             .world_mut()
             .resource_mut::<Assets<Image>>()
             .add(Image::default());
-        app.world_mut().resource_mut::<PortraitImages>().0.insert(
-            "paperdoll".to_string(),
-            crate::portrait::PortraitSource::Live(bake.clone()),
-        );
+        for slot in UNIT_PANE_SLOTS {
+            app.world_mut().resource_mut::<PortraitImages>().0.insert(
+                slot.to_string(),
+                crate::portrait::PortraitSource::Live(bake.clone()),
+            );
+        }
+        let refused_drew = |app: &App| {
+            app.world()
+                .resource::<UiQuads>()
+                .quads
+                .iter()
+                .any(|q| q.texture.as_ref() == Some(&bake) && q.rect.min.x == 500.0)
+        };
         app.update();
+        assert!(
+            !refused_drew(&app),
+            "the pool is full, so the ninth pane draws nothing yet"
+        );
 
-        let quads = &app.world().resource::<UiQuads>().quads;
-        let panes: Vec<_> = quads
-            .iter()
-            .filter(|q| q.texture.as_ref() == Some(&bake))
-            .collect();
-        assert_eq!(
-            panes.len(),
-            1,
-            "exactly the claimed pane draws the paper doll's bake"
-        );
+        // One filling pane leaves. Its slot frees at the end of that conversion, which is after
+        // the refused pane already asked, so the handover costs one more conversion — and the
+        // only thing that changed in the UI is the hide, so nothing else will force one.
+        app.world_mut()
+            .non_send_resource_mut::<UiScript>()
+            .run("panes[1]:Hide()")
+            .unwrap();
+        app.update();
+        app.update();
         assert!(
-            panes[0].premultiplied,
-            "a render-target bake carries premultiplied colour"
-        );
-        let aspect = app
-            .world()
-            .resource::<crate::portrait::BoothPanes>()
-            .0
-            .get("paperdoll")
-            .copied()
-            .expect("the pane publishes its aspect");
-        assert!(
-            (aspect - 233.0 / 224.0).abs() < 0.01,
-            "the pane's own rect is the aspect, got {aspect}"
+            refused_drew(&app),
+            "the freed booth must reach the pane the cap refused"
         );
     }
 
@@ -2209,15 +2281,15 @@ mod extract_gate_tests {
         let mut app = app_with_marker();
         app.world_mut()
             .non_send_resource_mut::<UiScript>()
-            .run("SetPortraitTexture(marker, 'target')")
+            .run("BenillaSetBoothTexture(marker, 'paperdoll')")
             .unwrap();
-        // The booth publishes a live bake for that unit; without an entry the region draws nothing.
+        // The booth publishes a live bake for that slot; without an entry the region draws nothing.
         let bake = app
             .world_mut()
             .resource_mut::<Assets<Image>>()
             .add(Image::default());
         app.world_mut().resource_mut::<PortraitImages>().0.insert(
-            "target".to_string(),
+            "paperdoll".to_string(),
             crate::portrait::PortraitSource::Live(bake.clone()),
         );
         app.update();

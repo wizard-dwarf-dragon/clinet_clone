@@ -1,16 +1,15 @@
 //! Where interfaces come from: addon discovery under [`root`] and the load walk ([`Walk::load`]).
-//! An [`Addon`] is a name, a parsed `.toc` and the [`Source`] its files come from. The core
-//! interface (the chain's own FrameXML) and benilla's layer (the compiled-in tree) are two more,
-//! but not for the lifecycle: they load outside `AddOn_Load`
-//! ([`super::manifest::load_ingame_ui`]), get no `ADDON_LOADED` and have no registry row.
+//! An [`Addon`] is a name, a parsed `.toc` and the [`Source`] its files come from. benilla's own
+//! interface is one too, with the compiled-in tree as its source, but not for the lifecycle: like
+//! FrameXML it loads outside `AddOn_Load` ([`super::manifest::load_ingame_ui`]) and gets no
+//! `ADDON_LOADED`.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use bevy::prelude::*;
 
-use benilla_ui::script::{EnableHash, UiScript};
-use benilla_ui::status::{self, Status};
+use benilla_ui::script::{ScriptValue, UiScript};
 use benilla_ui::toc::Toc;
 
 use super::content;
@@ -24,7 +23,7 @@ pub(crate) const LOAD_INSTRUCTION_BUDGET: u64 = 200_000_000;
 
 /// Where one interface's files come from.
 pub(super) enum Source {
-    /// The layer's own files: the compiled-in tree, shadowed by `assets/ui` in a dev build.
+    /// benilla's own interface: the compiled-in tree, shadowed by `assets/ui` in a dev build.
     Builtin,
     /// The AddOns root on disk, not this addon's own folder: a request under `Interface/AddOns/`
     /// maps onto it, so a dependent can reach a shared library addon beside it.
@@ -35,8 +34,8 @@ pub(super) enum Source {
 
 /// One loadable interface: a name, its parsed manifest, and where its files come from.
 pub(super) struct Addon {
-    /// The folder name (`"FrameXML"` for the core and `"benilla"` for the layer, which have no
-    /// registry row): what the AddOn API keys on and what `ADDON_LOADED` carries.
+    /// The folder name (`"benilla"` for the builtin): what the AddOn API keys on and what
+    /// `ADDON_LOADED` carries.
     pub(super) name: String,
     /// The parsed `.toc`: the ordered file list plus every directive.
     pub(super) toc: Toc,
@@ -49,18 +48,15 @@ impl Addon {
         Addon { name, toc, source }
     }
 
-    /// benilla's layer, [`super::manifest::LAYER_MANIFEST`], which is in the binary and so cannot
-    /// be missing.
-    pub(super) fn layer() -> Self {
-        Self::shipped(super::manifest::LAYER_MANIFEST)
-    }
-
-    /// The interface one shipped `.toc` names.
-    fn shipped(manifest: &str) -> Self {
-        let toc = content::read(manifest)
+    /// benilla's own interface, which is in the binary and so cannot be missing.
+    pub(super) fn builtin() -> Self {
+        let toc = content::read(super::manifest::MANIFEST)
             .map(|t| Toc::parse(&t))
             .unwrap_or_else(|| {
-                error!("ui_script: {manifest} is not in the shipped UI — it will not load");
+                error!(
+                    "ui_script: {} is not in the shipped UI — no interface will load",
+                    super::manifest::MANIFEST
+                );
                 Toc::default()
             });
         Addon {
@@ -71,7 +67,7 @@ impl Addon {
     }
 
     /// One file's bytes, by a path already resolved into the source's path space. A `Dir` reads
-    /// under the AddOns root, then the chain ([`read_addon_file`]); only the flat shipped tree falls
+    /// under the AddOns root, then the chain ([`read_addon_file`]); only the flat builtin falls
     /// back to the basename, which for a `Dir` would rescue an escaping path. Bytes, not text: a
     /// `.lua` reaches Lua as it is on disk.
     fn read(&self, req: &str) -> Option<Vec<u8>> {
@@ -88,13 +84,8 @@ impl Addon {
         }
     }
 
-    /// Whether the files come off the player's patch chain.
-    fn is_chain(&self) -> bool {
-        matches!(self.source, Source::Chain)
-    }
-
     /// The base this addon's manifest entries resolve against: `Interface/AddOns/<Folder>` for a
-    /// `Dir`, empty for the shipped flat tree and the chain's full paths.
+    /// `Dir`, empty for the builtin's flat tree and the chain's full paths.
     fn prefix(&self) -> String {
         match &self.source {
             Source::Builtin | Source::Chain => String::new(),
@@ -104,7 +95,7 @@ impl Addon {
 
     /// The chunk name, which addons parse: `"@%s"` (`0x8716e0`) over the resolved install path,
     /// built by `0x704bc0` for every `.lua`, as for `<Script file=>`. Ace2 libraries find their
-    /// addon by splitting a `debugstack` frame on `\AddOns\` (`AceDB-2.0.lua:742`). The shipped
+    /// addon by splitting a `debugstack` frame on `\AddOns\` (`AceDB-2.0.lua:742`). The builtin's
     /// flat tree keeps [`benilla_ui::script::addon_chunk_name`].
     fn chunk_name(&self, file: &str, path: &str) -> String {
         match &self.source {
@@ -113,29 +104,16 @@ impl Addon {
         }
     }
 
-    /// Load this addon's `.toc`-listed files, in listed order, reporting into `toc`, the `.toc`'s
-    /// load record. Each error is logged as it happens and also returned, tagged
-    /// `"<Addon>/<file>: <error>"`, for the tests to assert empty.
-    fn load(&self, script: &UiScript, toc: &mut Status) -> Vec<String> {
-        self.load_files_into(script, &self.toc.files, toc)
+    /// Load this addon's `.toc`-listed files, in listed order. Each error is logged as it happens
+    /// and also returned, tagged `"<Addon>/<file>: <error>"`, for the tests to assert empty.
+    fn load(&self, script: &UiScript) -> Vec<String> {
+        self.load_files(script, &self.toc.files)
     }
 
-    /// [`Addon::load_files_into`] with the load record dropped.
+    /// [`Addon::load`] over an explicit slice, for the builtin's two-phase boot. A manifest lists
+    /// both kinds of file (the reference's `FrameXML.toc` opens with `GlobalStrings.lua`): a `.lua`
+    /// runs as a chunk in the shared state, anything else is parsed as FrameXML and materialized.
     pub(super) fn load_files(&self, script: &UiScript, files: &[String]) -> Vec<String> {
-        self.load_files_into(script, files, &mut Status::default())
-    }
-
-    /// [`Addon::load`] over an explicit slice. A manifest lists both kinds of file (the
-    /// reference's `FrameXML.toc` opens with `GlobalStrings.lua`): a `.lua` runs as a chunk in the
-    /// shared state, anything else is parsed as FrameXML and materialized. What the reference's
-    /// `.toc` runner (`0x6edb90`) reports goes into `toc`: a file that did not open or parse, and
-    /// each document's own record under its banner.
-    pub(super) fn load_files_into(
-        &self,
-        script: &UiScript,
-        files: &[String],
-        toc: &mut Status,
-    ) -> Vec<String> {
         let mut failures = Vec::new();
         // The `<Include>` / `<Script file=>` provider; `read` is the sandbox.
         let provider = |req: &str| -> Option<Vec<u8>> { self.read(req) };
@@ -143,12 +121,10 @@ impl Addon {
             // Resolved once into the source's path space, for `read` and the loader alike.
             let path = benilla_ui::loader::join_ref(&self.prefix(), file);
             let Some(bytes) = self.read(&path) else {
-                toc.report(status::FAILURE, status::missing(&path, is_lua(file)));
                 let e = format!("{}/{file}: not found", self.name);
-                // Severity follows whose manifest is wrong. Ours, or the core's (a shipped file, or
-                // a `FrameXML.toc` row the player's chain lacks), is an ERROR. A player's addon is
-                // the package's fault, which the reference skips silently, and an ERROR line fails
-                // `smoke.sh`.
+                // Severity follows whose manifest is wrong. Ours (the builtin, or a `benilla.toc`
+                // line the player's chain lacks) is an ERROR. A player's addon is the package's
+                // fault, which the reference skips silently, and an ERROR line fails `smoke.sh`.
                 match self.source {
                     Source::Builtin | Source::Chain => error!("ui_script: {e}"),
                     Source::Dir(_) => warn!("ui_script: {e}"),
@@ -163,11 +139,11 @@ impl Addon {
                 // order, as `AddOn_Load 0x51f240` hands every listed file to `0x6edb90`.
                 match script.run_chunk_named(&bytes, &self.chunk_name(file, &path)) {
                     Ok(()) => info!("ui_script: {}/{file} ran", self.name),
-                    Err(err) => {
-                        let e = format!("{}/{file}: {err}", self.name);
+                    Err(e) => {
+                        let e = format!("{}/{file}: {e}", self.name);
                         error!("ui_script: {e}");
                         // A script error: it reaches the player through the Lua error handler.
-                        script.report_script_error(&e, &benilla_ui::script::lua_message(&err));
+                        script.report_script_error(&e);
                         failures.push(e);
                     }
                 }
@@ -176,7 +152,6 @@ impl Addon {
             let doc = match benilla_ui::framexml::parse(&benilla_ui::source::decode(&bytes)) {
                 Ok(d) => d,
                 Err(e) => {
-                    toc.report(status::FAILURE, status::unparsed(&path));
                     let e = format!("{}/{file}: {e}", self.name);
                     error!("ui_script: parsing {e}");
                     // No dialog, as the reference only logs it (FrameXML.log); still retained.
@@ -187,12 +162,7 @@ impl Addon {
             };
             // The loader resolves relative references against the document's own directory, and
             // names the file a raise came from.
-            let mut report = benilla_ui::loader::load_in(script, &doc, &path, &provider);
-            std::mem::take(&mut report.status).close_into(
-                toc,
-                script.framexml_debug(),
-                status::file_banner(&path),
-            );
+            let report = benilla_ui::loader::load_in(script, &doc, &path, &provider);
             // `FrameXML_Debug` traces go to the log only: the reference files them at severity 0
             // (`0x6ee2bc`) in a per-document record whose surface is untraced.
             for t in &report.traces {
@@ -205,7 +175,7 @@ impl Addon {
             }
             // A file the document names and the provider lacks is a `.toc` line naming no file:
             // never a script error, as the reference logs `Couldn't open %s` and carries on, but a
-            // `failures` entry, so our boot tests catch one in a core or layer document.
+            // `failures` entry, so our boot tests catch one in a `benilla.toc` document.
             for m in &report.missing_files {
                 let e = format!("{}/{file}: {m}", self.name);
                 match self.source {
@@ -215,11 +185,11 @@ impl Addon {
                 script.report_load_failure(&e);
                 failures.push(e);
             }
-            for (e, heard) in report.raised() {
+            for e in &report.errors {
                 error!("ui_script({}/{file}): {e}", self.name);
                 // A script error, as in the Lua arm; `_ERRORMESSAGE`'s IsVisible guard shows only
                 // a burst's first, as in the reference.
-                script.report_script_error(&format!("{}/{file}: {e}", self.name), heard);
+                script.report_script_error(&format!("{}/{file}: {e}", self.name));
                 failures.push(format!("{}/{file}: {e}", self.name));
             }
             info!(
@@ -242,16 +212,37 @@ fn is_lua(entry: &str) -> bool {
         .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("lua"))
 }
 
+/// `root/rel`, refusing to escape `root`. `rel` is already resolved by
+/// [`benilla_ui::loader::join_ref`], so an escape shows as a leading `..`, refused with anything
+/// absolute before any filesystem call; a symlinked addon folder still works.
+fn read_under(root: &Path, rel: &str) -> Option<Vec<u8>> {
+    let rel = Path::new(rel);
+    if rel
+        .components()
+        .any(|c| !matches!(c, std::path::Component::Normal(_)))
+    {
+        return None;
+    }
+    std::fs::read(root.join(rel)).ok()
+}
+
 /// The one file namespace, install-relative, as in the reference: `0x647e60` answers a name from
 /// the install tree's hash index, then the archive chain, after `0x6ede10` collapses `..`. So an
 /// addon's `..\Blizzard_AuctionUI\…` reaches the archive behind a `.pub`-only folder. Only a path
-/// under `Interface/AddOns/` touches the filesystem, never above the AddOns root, and each of its
-/// components matches case-insensitively, as on the reference's Windows filesystem: the resolver
-/// addon art and sound use ([`benilla_assets::loose_addon_file`]).
+/// under `Interface/AddOns/` touches the filesystem, and never above the AddOns root.
 pub(crate) fn read_addon_file(root: &Path, req: &str) -> Option<Vec<u8>> {
-    benilla_assets::loose_addon_file(root, &benilla_assets::normalize_path(req))
-        .and_then(|file| std::fs::read(file).ok())
+    under_addons(req)
+        .and_then(|rel| read_under(root, rel))
         .or_else(|| super::reference_ui::read(&req.replace('/', "\\")))
+}
+
+/// `req` with the `Interface/AddOns/` prefix stripped, or `None` without it; matched
+/// case-insensitively, as the reference is a Windows client (`Interface\Addons\` is the same path).
+fn under_addons(req: &str) -> Option<&str> {
+    let rest = req.get(ADDONS_PREFIX.len()..)?;
+    req.get(..ADDONS_PREFIX.len())
+        .filter(|p| p.eq_ignore_ascii_case(ADDONS_PREFIX))
+        .map(|_| rest)
 }
 
 /// A `Dir` addon's base before its folder name ([`Addon::prefix`]), `/`-separated as `join_ref` is.
@@ -400,55 +391,32 @@ fn manifest_in(dir: &Path, name: &str) -> Option<String> {
 
 /// The AddOn API's registry row for one discovered addon.
 fn info_for(addon: &Addon) -> benilla_ui::script::AddOnInfo {
-    info_from_toc(&addon.name, &addon.toc, addon.is_chain())
-}
-
-/// The `## Secure: 1` directive. It grants nothing by itself: the client sends every such addon
-/// in `CMSG_AUTH_SESSION`'s addon block, and only [`secure`] makes one SECURE.
-pub(crate) fn toc_secure(toc: &Toc) -> bool {
-    toc.secure()
-}
-
-/// Whether an addon is SECURE, the security state `[rec+0x24] == 0`: `GetAddOnInfo`'s security
-/// answer and the context it loads under ([`benilla_ui::script::addon_load_context`]). The
-/// reference sets it only when the `SMSG_ADDON_INFO` handler's `%s.sig` check `0x6f10f0` answers 3
-/// (`0x51dbfb`); the state starts INSECURE (`0x5205b6`). benilla verifies no signature, and the
-/// `.sig` files ship only with Blizzard's own addons in the player's patch chain, so this stands in
-/// for the check: off the chain and `## Secure: 1`. A folder addon claiming it stays INSECURE.
-pub(crate) fn secure(chain: bool, toc: &Toc) -> bool {
-    chain && toc_secure(toc)
+    let mut info = info_from_toc(&addon.name, &addon.toc);
+    info.chain = matches!(addon.source, Source::Chain);
+    info
 }
 
 /// [`info_for`]'s body, shared with `addon_harness` so its survey seats the registry row
-/// production does. `chain` is whether the addon comes off the player's patch chain.
-pub(crate) fn info_from_toc(name: &str, toc: &Toc, chain: bool) -> benilla_ui::script::AddOnInfo {
+/// production does.
+pub(crate) fn info_from_toc(name: &str, toc: &Toc) -> benilla_ui::script::AddOnInfo {
     benilla_ui::script::AddOnInfo {
         name: name.to_owned(),
-        // From the metadata map, whose `Title` the reader seeds with the folder (`0x51cb3d`).
-        title: toc.metadata_value(name, "Title"),
-        notes: toc.metadata_value(name, "Notes"),
-        // The `.toc` has no URL: `0x51e180` answers `[rec+0x30]`, which only the server's
-        // `SMSG_ADDON_INFO` writes (`0x51db6a`).
-        url: None,
-        secure: secure(chain, toc),
+        title: toc.directive("Title").map(str::to_owned),
+        notes: toc.directive("Notes").map(str::to_owned),
+        url: toc.directive("URL").map(str::to_owned),
+        // `## Secure: 1` grants nothing; it only sets `GetAddOnInfo`'s security answer.
+        secure: toc.directive("Secure").map(str::trim) == Some("1"),
         load_on_demand: toc.load_on_demand(),
         dependencies: toc.dependencies().into_iter().map(str::to_owned).collect(),
-        optional_dependencies: toc
-            .optional_dependencies()
-            .into_iter()
-            .map(str::to_owned)
-            .collect(),
-        load_with: toc.load_with().into_iter().map(str::to_owned).collect(),
-        dependents: Vec::new(), // filled by `register_addons`
-        directives: toc.metadata(name),
+        directives: toc.directives.clone(),
         files: toc.files.clone(),
         saved_variables: toc
-            .saved_variables()
+            .list("SavedVariables")
             .into_iter()
             .map(str::to_owned)
             .collect(),
         saved_variables_per_character: toc
-            .saved_variables_per_character()
+            .list("SavedVariablesPerCharacter")
             .into_iter()
             .map(str::to_owned)
             .collect(),
@@ -460,7 +428,7 @@ pub(crate) fn info_from_toc(name: &str, toc: &Toc, chain: bool) -> benilla_ui::s
         loaded: false,
         // The version gate's dword: the leading integer, 0 when absent (out of date, not unknown).
         interface: toc.interface_version(),
-        chain,
+        chain: false, // `info_for` stamps the chain rows; the harness's rows are folder addons
     }
 }
 
@@ -535,9 +503,9 @@ pub(crate) fn installed_rows() -> Vec<InstalledAddOn> {
         .into_iter()
         .map(|addon| InstalledAddOn {
             default_state: addon.toc.default_state(),
-            title: addon.toc.metadata_value(&addon.name, "Title"),
-            notes: addon.toc.metadata_value(&addon.name, "Notes"),
-            url: None, // the server's, never the `.toc`'s (`0x51e180`, `0x51db6a`)
+            title: addon.toc.directive("Title").map(str::to_owned),
+            notes: addon.toc.directive("Notes").map(str::to_owned),
+            url: addon.toc.directive("URL").map(str::to_owned),
             dependencies: addon
                 .toc
                 .dependencies()
@@ -559,14 +527,13 @@ pub(crate) fn installed_rows() -> Vec<InstalledAddOn> {
 
 /// The reference's `ADDONSTATELIST` (`0xbe1bd0`): a node per character in `SMSG_CHAR_ENUM` order,
 /// rebuilt whole (`0x51f0b0` clears it, then callback `0x472300` fills a node per record through
-/// `AddOnList_LoadCharacter 0x51ebe0`), each holding that character's enable hash. A character
-/// with no file is an empty node, whose enable bit is answered from the others.
+/// `AddOnList_LoadCharacter 0x51ebe0`), each holding that character's explicit `AddOns.txt` rows.
+/// A character with no file is an empty node, whose enable bit is answered from the others.
 #[derive(Default)]
 pub(crate) struct EnableStore {
-    /// The realm half of every node's file.
-    realm: String,
-    /// `(character, enable hash)` in character-list order.
-    nodes: Vec<(String, EnableHash)>,
+    /// `(character, explicit rows)` in character-list order; names lowercased, as every compare in
+    /// the reference is `SStrCmpI`.
+    nodes: Vec<(String, HashMap<String, bool>)>,
 }
 
 impl EnableStore {
@@ -581,36 +548,26 @@ impl EnableStore {
                     .and_then(|p| std::fs::read(p).ok())
                     .map(|b| parse_enable_state(&benilla_ui::source::decode(&b)))
                     .unwrap_or_default();
-                (character.clone(), EnableHash::from_rows(rows))
+                let hash = rows
+                    .into_iter()
+                    // Last line wins, like the reference's hash insert (`0x51eeef`).
+                    .map(|(name, on)| (name.to_ascii_lowercase(), on))
+                    .collect();
+                (character.clone(), hash)
             })
             .collect();
-        Self {
-            realm: realm.to_string(),
-            nodes,
-        }
-    }
-
-    /// A node per character, none with a row, as for characters with no file; for tests that
-    /// must not read the state folder.
-    #[cfg(test)]
-    pub(crate) fn blank(realm: &str, characters: &[String]) -> Self {
-        Self {
-            realm: realm.to_string(),
-            nodes: characters
-                .iter()
-                .map(|c| (c.clone(), EnableHash::default()))
-                .collect(),
-        }
+        Self { nodes }
     }
 
     /// `0x51e470(addon, NULL, useDefault = 0)`, the explicit-only aggregate over the nodes with a
     /// row (`0x51e5df je 0x51e60a`): `Some(v)` when all say `v` (the reference's 2 or 0), `None`
     /// when they are mixed or there are none.
     fn aggregate(&self, addon: &str) -> Option<bool> {
+        let key = addon.to_ascii_lowercase();
         let mut total = 0usize;
         let mut on = 0usize;
         for (_, hash) in &self.nodes {
-            if let Some(v) = hash.get(addon) {
+            if let Some(&v) = hash.get(&key) {
                 total += 1;
                 on += usize::from(v);
             }
@@ -624,7 +581,7 @@ impl EnableStore {
     }
 
     /// The bit a character gets, `0x51e470(addon, character, useDefault = 1)` (0 or 2 as a bool):
-    /// * an explicit row in their hash wins;
+    /// * an explicit row in their file wins;
     /// * a node with no row takes [`Self::aggregate`] (`0x51e5f0`'s self-recursion), then
     ///   `## DefaultState` where that is undecided;
     /// * no node at all, or no character, takes `## DefaultState`: the walk passes each
@@ -639,33 +596,13 @@ impl EnableStore {
         let Some(node) = character.and_then(|c| self.node(c)) else {
             return default_state;
         };
-        match node.get(addon) {
-            Some(explicit) => explicit,
+        match node.get(&addon.to_ascii_lowercase()) {
+            Some(&explicit) => explicit,
             None => self.aggregate(addon).unwrap_or(default_state),
         }
     }
 
-    /// The setter `0x51ea20`: `None` is every node (the glue's All), a name its one node; a name
-    /// with no node is a no-op, as the setter never creates one.
-    pub(crate) fn set(&mut self, addon: &str, character: Option<&str>, on: bool) {
-        for (name, hash) in &mut self.nodes {
-            if character.is_none_or(|c| name.eq_ignore_ascii_case(c)) {
-                hash.set(addon, on);
-            }
-        }
-    }
-
-    /// The writer `0x51ef20`, glue `SaveAddOns` (`0x46d990`): each dirty node's file, rewritten
-    /// from its hash; a clean node is skipped (`0x51ef59`) and its file left as it is.
-    pub(crate) fn save(&mut self) {
-        for (name, hash) in &mut self.nodes {
-            if let Some(rows) = hash.take_dirty() {
-                write_enable_state(Some(&(self.realm.clone(), name.clone())), &rows);
-            }
-        }
-    }
-
-    pub(crate) fn node(&self, character: &str) -> Option<&EnableHash> {
+    fn node(&self, character: &str) -> Option<&HashMap<String, bool>> {
         self.nodes
             .iter()
             .find(|(name, _)| name.eq_ignore_ascii_case(character))
@@ -685,25 +622,40 @@ fn store_nodes(identity: Option<&(String, String)>, roster: &[String]) -> Vec<St
     names
 }
 
-/// Write one character's enable hash as its whole file, a line per entry (`0x853968`), as the
-/// writer `0x51ef20` creates it afresh (`CREATE_ALWAYS`). The hash holds every row the file had,
-/// so an uninstalled addon's row survives and a name keeps its spelling.
-pub(crate) fn write_enable_state(identity: Option<&(String, String)>, rows: &[(String, bool)]) {
+/// Write a character's enable state, from the AddOns screen and at logout, merged into the file:
+/// the reference's writer `0x51ef20` emits its enable hash a line per entry (`0x853968`), built by
+/// `0x51ebe0` from the file, so an uninstalled addon's row survives and names keep their spelling.
+pub(crate) fn write_enable_state(identity: Option<&(String, String)>, states: &[(String, bool)]) {
     let Some(path) = enable_state_path(identity) else {
         return; // no character picked, or no state folder
     };
-    match crate::local_state::write_atomic(&path, &render_enable_state(rows)) {
-        Ok(()) => info!("addons: wrote {} ({} rows)", path.display(), rows.len()),
+    let mut merged: Vec<(String, bool)> = std::fs::read(&path)
+        .ok()
+        .map(|b| parse_enable_state(&benilla_ui::source::decode(&b)))
+        .unwrap_or_default();
+    for (name, on) in states {
+        match merged
+            .iter_mut()
+            .find(|(n, _)| n.eq_ignore_ascii_case(name))
+        {
+            Some(row) => row.1 = *on,
+            None => merged.push((name.clone(), *on)),
+        }
+    }
+    match crate::local_state::write_atomic(&path, &render_enable_state(&merged)) {
+        Ok(()) => info!("addons: wrote {} ({} rows)", path.display(), merged.len()),
         Err(e) => warn!("addons: cannot write {}: {e}", path.display()),
     }
 }
 
-/// Write the current character's enable hash at shutdown, the reference's last step (`0x490c88`,
-/// after the saved-variables files), only when a verb changed it this session.
+/// Write the enable state back at shutdown, the reference's last step (`0x490c88`, after the
+/// saved-variables files), through the AddOns screen's merging writer.
 pub(super) fn save_enable_state(script: &UiScript, identity: Option<&(String, String)>) {
-    if let Some(rows) = script.take_addon_enable_rows() {
-        write_enable_state(identity, &rows);
+    let states = script.addon_enable_states();
+    if states.is_empty() {
+        return; // nothing registered: a glue-only run or a capture
     }
+    write_enable_state(identity, &states);
 }
 
 /// Write every loaded addon's declared saved variables at shutdown (`0x490c83`, after the flat
@@ -775,18 +727,16 @@ pub(super) fn load_third_party(
     for (info, addon) in infos.iter_mut().zip(addons.iter()) {
         info.enabled = store.enabled_for(&info.name, addon.toc.default_state(), character);
     }
+    let disabled_names: HashSet<String> = infos
+        .iter()
+        .filter(|i| !i.enabled)
+        .map(|i| i.name.to_ascii_lowercase())
+        .collect();
     script.register_addons(
         infos,
         root(),
         crate::local_state::addon_saved_account_dir(),
         identity.and_then(|(r, c)| crate::local_state::addon_saved_character_dir(r, c)),
-    );
-    // The verbs write through the character's own hash, so logout saves only what they changed.
-    script.set_addon_enable_hash(
-        character
-            .and_then(|c| store.node(c))
-            .cloned()
-            .unwrap_or_default(),
     );
     if addons.is_empty() {
         return Vec::new();
@@ -800,8 +750,12 @@ pub(super) fn load_third_party(
             .collect::<Vec<_>>()
             .join(", ")
     );
-    let mut state = Walk::new(script, &addons, version_check);
-    for (i, addon) in addons.iter().enumerate() {
+    let mut state = Walk {
+        disabled: disabled_names,
+        version_check,
+        ..Walk::default()
+    };
+    for addon in &addons {
         // `## LoadOnDemand: 1` waits for `LoadAddOn`: `0x51f600` loads only records whose
         // LoadOnDemand byte is 0.
         if addon.toc.load_on_demand() {
@@ -814,7 +768,7 @@ pub(super) fn load_third_party(
         // Re-armed per addon, so one runaway cannot fail every addon after it; a dependency
         // chain loads under its dependent's arming, as in the harness's survey.
         script.set_instruction_budget(LOAD_INSTRUCTION_BUDGET);
-        state.load(i);
+        let _ = state.load(script, &addons, &addon.name);
         let spent = script.instructions_used();
         if spent > 1_000_000 {
             // A heavy load gets a line: this counter is what the budget was chosen from.
@@ -827,65 +781,103 @@ pub(super) fn load_third_party(
     state.failures
 }
 
-/// The startup walk's side of `AddOn_Load` (`0x51f240`): the shared loader
-/// ([`UiScript::load_addon_row`]) decides what loads and in what order, and this runs an addon's
-/// files and keeps the load failures the player is told of. `all` is the registry's rows in order.
-struct Walk<'a> {
-    script: &'a UiScript,
-    all: &'a [Addon],
+/// The recursive load's bookkeeping, for [`Walk::load`].
+#[derive(Default)]
+struct Walk {
+    loaded: HashSet<String>,
+    /// Addons whose load failed, so a later dependent gets the same answer without a rerun.
+    failed: HashSet<String>,
+    /// The current dependency chain, for cycle detection and for naming the cycle when it happens.
+    loading: Vec<String>,
     failures: Vec<String>,
-    /// Rows already reported as blocked by a dependency, so a later attempt (a `## LoadWith`
-    /// trigger, the row's own turn) does not report it again.
-    reported: HashSet<usize>,
+    /// Addons the player turned off, lowercased; empty means every addon is enabled.
+    disabled: HashSet<String>,
     /// `checkAddonVersion`: when on, an addon whose `## Interface` is not exactly the client's is
-    /// skipped like a disabled one, and a dependent is blocked (`DEP_INTERFACE_VERSION`).
+    /// skipped like a disabled one, and a dependent gets `Err` (`DEP_INTERFACE_VERSION`).
     version_check: bool,
 }
 
-impl<'a> Walk<'a> {
-    fn new(script: &'a UiScript, all: &'a [Addon], version_check: bool) -> Self {
-        Walk {
-            script,
-            all,
-            failures: Vec::new(),
-            reported: HashSet::new(),
-            version_check,
+impl Walk {
+    /// Load one addon by name; `Err` means it did not load, which a hard dependent propagates. The
+    /// order is `AddOn_Load 0x51f240`'s: optional dependencies (failures ignored), required ones (a
+    /// failure aborts only this addon), the `.toc` files in order (`0x51f3fa`), `Bindings.xml`
+    /// (`0x51f400`), the account then per-character saved variables (`0x51f4b5`, `0x51f53b`), then
+    /// `ADDON_LOADED` (event 429, `0x51f5ad`), whose handlers see the restored values. The
+    /// reference then loads the addons whose `## LoadWith` names this one; this walk does not.
+    fn load(&mut self, script: &mut UiScript, all: &[Addon], name: &str) -> Result<(), ()> {
+        // Key on the addon's own spelling: a `.toc` may name a dependency in any case, and keying
+        // on the caller's would load the same addon twice.
+        let Some(addon) = all.iter().find(|a| a.name.eq_ignore_ascii_case(name)) else {
+            return Err(()); // not installed: the caller decides whether that is fatal
+        };
+        let key = addon.name.as_str();
+        if self.loaded.contains(key) {
+            return Ok(());
         }
-    }
+        if self.failed.contains(key) {
+            return Err(());
+        }
+        // Disabled is the player's choice, not a failure: nothing is pushed to `failures`, and a
+        // dependent still gets `Err` (the reference's `DEP_DISABLED`).
+        if self.disabled.contains(&key.to_ascii_lowercase()) {
+            info!("ui_script: {key} is disabled — not loaded");
+            self.failed.insert(addon.name.clone());
+            return Err(());
+        }
+        // The version gate, `AddOn_CanLoad` check 6: after the enable state, before the dependency
+        // loop, an exact `==` (a missing `## Interface` is 0). Not a failure either: the AddOns
+        // screens show it, and the Load out of date AddOns checkbox loads it anyway.
+        if self.version_check
+            && addon.toc.interface_version() != benilla_ui::script::addon_gate::CLIENT_INTERFACE
+        {
+            info!(
+                "ui_script: {key} is out of date (## Interface: {}, client {}) — not loaded \
+                 (the AddOns screen's 'Load out of date AddOns' loads it anyway)",
+                addon.toc.interface_version(),
+                benilla_ui::script::addon_gate::CLIENT_INTERFACE
+            );
+            self.failed.insert(addon.name.clone());
+            return Err(());
+        }
+        if self.loading.iter().any(|n| n == key) {
+            let chain = self.loading.join(" → ");
+            let e = format!("{key}: dependency cycle ({chain} → {key})");
+            error!("ui_script: {e}");
+            script.report_load_failure(&e);
+            self.failures.push(e);
+            self.failed.insert(addon.name.clone());
+            return Err(());
+        }
+        self.loading.push(addon.name.clone());
 
-    /// `AddOn_Load` for row `i` with `dl` 0, the walk's flavour (`0x51f62b`). The order is the
-    /// reference's: optional dependencies (failures ignored), required ones (a failure fails only
-    /// this addon), the `.toc` files in order (`0x51f3fa`), `Bindings.xml` (`0x51f400`), the
-    /// account then per-character saved variables (`0x51f4b5`, `0x51f53b`), then `ADDON_LOADED`
-    /// (event 429, `0x51f5ad`), whose handlers see the restored values, and the addons whose
-    /// `## LoadWith` names this one. A cycle of required dependencies loads both, and nothing here
-    /// is a failure for the player: disabled and out of date are their choice.
-    fn load(&mut self, i: usize) -> bool {
-        let (script, version_check) = (self.script, self.version_check);
-        script.load_addon_row(self, i, false, version_check)
-    }
-}
+        // Optional dependencies first: a failure is ignored, a present one still loads first.
+        for dep in addon.toc.optional_dependencies() {
+            let _ = self.load(script, all, dep);
+        }
+        // Hard dependencies: a failure aborts this addon and nothing else.
+        let mut blocked = None;
+        for dep in addon.toc.dependencies() {
+            if self.load(script, all, dep).is_err() {
+                blocked = Some(dep.to_string());
+                break;
+            }
+        }
 
-impl benilla_ui::script::AddonLoad for Walk<'_> {
-    fn run(&mut self, i: usize) {
-        let script = self.script;
-        let addon = &self.all[i];
-        // The add-on's record: its `.toc`'s under that banner (`0x6eddc8`), then its own banner
-        // (`0x51f464`), merged into the UI load's.
-        let debug = script.framexml_debug();
-        let mut toc = Status::default();
-        // The files, `Bindings.xml` and the saved variables run under the addon's context.
-        let outer = script.swap_exec_context(benilla_ui::script::addon_load_context(
-            &addon.name,
-            secure(addon.is_chain(), &addon.toc),
-        ));
-        self.failures.extend(addon.load(script, &mut toc));
-        let mut own = Status::default();
-        let toc_path = status::addon_toc_path(&addon.name);
-        toc.close_into(&mut own, debug, status::toc_banner(&toc_path));
-        let mut block = Status::default();
-        own.close_into(&mut block, debug, status::addon_banner(&addon.name));
-        script.report_load_status(block);
+        self.loading.pop();
+        if let Some(dep) = blocked {
+            let e = format!(
+                "{}: required dependency {dep} is missing or failed",
+                addon.name
+            );
+            error!("ui_script: {e}");
+            // Retained for the player, who can usually fix it by installing the dependency.
+            script.report_load_failure(&e);
+            self.failures.push(e);
+            self.failed.insert(addon.name.clone());
+            return Err(());
+        }
+
+        self.failures.extend(addon.load(script));
         // `Bindings.xml` (`0x51f400`), after the files whose functions a binding calls, through
         // the addon's own sandboxed reader; absent is normal.
         let bindings_xml = benilla_ui::loader::join_ref(&addon.prefix(), "Bindings.xml");
@@ -903,38 +895,13 @@ impl benilla_ui::script::AddonLoad for Walk<'_> {
         // The saved variables, account then per-character (`0x51f4b5`, `0x51f53b`): after the
         // files set their defaults, before `ADDON_LOADED`.
         script.load_addon_saved_variables(&addon.name);
-        script.swap_exec_context(outer);
-    }
-
-    /// Disabled is the player's choice, and so is out of date (the AddOns screens show it, and
-    /// the Load out of date AddOns checkbox loads it anyway): a line in the log, no failure.
-    fn refused(&mut self, i: usize, reason: &str) {
-        let addon = &self.all[i];
-        match reason {
-            "DISABLED" => info!("ui_script: {} is disabled — not loaded", addon.name),
-            "INTERFACE_VERSION" => info!(
-                "ui_script: {} is out of date (## Interface: {}, client {}) — not loaded \
-                 (the AddOns screen's 'Load out of date AddOns' loads it anyway)",
-                addon.name,
-                addon.toc.interface_version(),
-                benilla_ui::script::addon_gate::CLIENT_INTERFACE
-            ),
-            other => info!("ui_script: {} is not loaded ({other})", addon.name),
-        }
-    }
-
-    fn dep_failed(&mut self, i: usize, dep: &str) {
-        if !self.reported.insert(i) {
-            return;
-        }
-        let e = format!(
-            "{}: required dependency {dep} is missing or failed",
-            self.all[i].name
-        );
-        error!("ui_script: {e}");
-        // Retained for the player, who can usually fix it by installing the dependency.
-        self.script.report_load_failure(&e);
-        self.failures.push(e);
+        self.loaded.insert(addon.name.clone());
+        script.mark_addon_loaded(&addon.name);
+        // `arg1` is the addon's own folder name, whatever case a dependent used. Marked loaded
+        // first: the reference sets `[rec+0x18]` before `0x51f5ad`, so a handler's
+        // `IsAddOnLoaded` about itself is true.
+        script.fire_event("ADDON_LOADED", vec![ScriptValue::Str(addon.name.clone())]);
+        Ok(())
     }
 }
 
@@ -1091,14 +1058,14 @@ mod tests {
             "the archive's copy won"
         );
         assert_ne!(
-            row.toc.metadata_value(&row.name, "Title").as_deref(),
+            row.toc.directive("Title"),
             Some("Impostor"),
             "the loose manifest did not overwrite the archive's"
         );
     }
 
     /// Every chain row is LoadOnDemand and chain-sourced, the eight windows the interface opens
-    /// through them are rows, and the core, the chain's `FrameXML.toc`, lists none.
+    /// through them are rows, and `benilla.toc` lists none, like the reference's `FrameXML.toc`.
     #[test]
     fn the_chain_carries_blizzards_load_on_demand_addons_as_registry_rows() {
         let _data = benilla_formats::wow_data_or_skip!();
@@ -1137,13 +1104,12 @@ mod tests {
             );
         }
         assert!(
-            !super::super::reference_ui::core()
-                .expect("the player's FrameXML.toc")
+            !Addon::builtin()
                 .toc
                 .files
                 .iter()
                 .any(|f| f.replace('/', "\\").starts_with("Interface\\AddOns\\")),
-            "the core lists a Blizzard addon eagerly; the reference loads every one on demand"
+            "benilla.toc lists a Blizzard addon eagerly; the reference loads every one on demand"
         );
         // The glue's list is the player's folder alone.
         assert!(installed_rows()
@@ -1152,27 +1118,6 @@ mod tests {
     }
 
     use super::*;
-
-    /// Register `all` as the registry and run the startup walk over it as `load_third_party` does
-    /// (every addon that is not LoadOnDemand, in order), with the version check off; returns the
-    /// failures.
-    fn walk_all(script: &mut UiScript, all: &[Addon]) -> Vec<String> {
-        script.register_addons(all.iter().map(info_for).collect(), None, None, None);
-        let mut w = Walk::new(script, all, false);
-        for (i, a) in all.iter().enumerate() {
-            if !a.toc.load_on_demand() {
-                w.load(i);
-            }
-        }
-        w.failures
-    }
-
-    /// `IsAddOnLoaded(name)` as a script sees it.
-    fn is_loaded(script: &UiScript, name: &str) -> bool {
-        script
-            .eval::<bool>(&format!("return IsAddOnLoaded('{name}') == 1"))
-            .unwrap()
-    }
 
     /// Build an addon over a temp AddOns root, so the walk can be tested without an install.
     fn dir_addon(root: &Path, name: &str, toc: &str) -> Addon {
@@ -1240,44 +1185,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
-    /// A manifest entry names its file in whatever case its author typed on Windows: Questie's
-    /// `.toc` lists `Astrolabe\Astrolabe.lua` from a folder shipped as `astrolabe`. Every
-    /// component matches case-insensitively, the folder and the file alike, on any filesystem.
-    #[test]
-    fn an_addon_file_is_found_whatever_the_case_of_its_path() {
-        let tmp =
-            std::env::temp_dir().join(format!("benilla-addon-case-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
-        let root = tmp.join("AddOns");
-        std::fs::create_dir_all(root.join("!Probe/astrolabe")).unwrap();
-        std::fs::write(
-            root.join("!Probe/astrolabe/astrolabe.lua"),
-            "Astrolabe = {}",
-        )
-        .unwrap();
-        let addon = Addon {
-            name: "!Probe".into(),
-            toc: Toc::default(),
-            source: Source::Dir(root),
-        };
-
-        for req in [
-            "Interface/AddOns/!Probe/Astrolabe/Astrolabe.lua",
-            "Interface/AddOns/!PROBE/ASTROLABE/ASTROLABE.LUA",
-            "interface/addons/!probe/astrolabe/astrolabe.lua",
-        ] {
-            assert_eq!(
-                addon.read(req).as_deref(),
-                Some(&b"Astrolabe = {}"[..]),
-                "{req} names the file on disk as the reference's filesystem would"
-            );
-        }
-        assert!(addon
-            .read("Interface/AddOns/!Probe/astrolabe/missing.lua")
-            .is_none());
-        let _ = std::fs::remove_dir_all(&tmp);
-    }
-
     /// A `.toc`-listed `Bindings.xml` is walked as FrameXML, each `<Binding>` an unknown frame
     /// type, which the reference logs and carries on from (`0x6ee356`).
     #[test]
@@ -1303,7 +1210,7 @@ mod tests {
         };
 
         let script = UiScript::new().unwrap();
-        let failures = addon.load(&script, &mut Status::default());
+        let failures = addon.load(&script);
         assert!(
             failures.is_empty(),
             "a listed Bindings.xml costs log lines, not script errors: {failures:?}"
@@ -1347,7 +1254,7 @@ mod tests {
         };
 
         let script = UiScript::new().unwrap();
-        assert!(addon.load(&script, &mut Status::default()).is_empty());
+        assert!(addon.load(&script).is_empty());
 
         // The exact pattern the libraries run, on each file's own traceback.
         let folder = |global: &str| -> Option<String> {
@@ -1390,20 +1297,24 @@ mod tests {
             dir_addon(&tmp, "WantsGhost", "## OptionalDeps: Ghost\n"),
         ];
         let mut script = UiScript::new().unwrap();
-        let failures = walk_all(&mut script, &all);
-        assert!(is_loaded(&script, "Alone"), "an independent addon loads");
+        let mut w = Walk::default();
+        for a in &all {
+            let _ = w.load(&mut script, &all, &a.name);
+        }
+        assert!(w.loaded.contains("Alone"), "an independent addon loads");
         assert!(
-            is_loaded(&script, "WantsGhost"),
+            w.loaded.contains("WantsGhost"),
             "a MISSING OPTIONAL dependency must not block its dependent"
         );
         assert!(
-            !is_loaded(&script, "NeedsGhost"),
+            !w.loaded.contains("NeedsGhost"),
             "a missing REQUIRED dependency must block its dependent"
         );
         assert_eq!(
-            failures.len(),
+            w.failures.len(),
             1,
-            "and reports exactly that one: {failures:?}"
+            "and reports exactly that one: {:?}",
+            w.failures
         );
         let _ = std::fs::remove_dir_all(&tmp);
     }
@@ -1464,7 +1375,7 @@ mod tests {
         };
         let mut script = UiScript::new().unwrap();
         script.set_screen_size(1024.0, 768.0);
-        let failures = addon.load(&script, &mut Status::default());
+        let failures = addon.load(&script);
         assert!(failures.is_empty(), "addon load errors: {failures:#?}");
 
         assert_eq!(
@@ -1536,12 +1447,40 @@ mod tests {
             dir_addon(&tmp, "LowerDep", "## Dependencies: shared\n"),
         ];
         let mut script = UiScript::new().unwrap();
-        let failures = walk_all(&mut script, &all);
-        assert!(failures.is_empty(), "no failures: {failures:?}");
+        let mut w = Walk::default();
+        for a in &all {
+            let _ = w.load(&mut script, &all, &a.name);
+        }
+        assert!(w.failures.is_empty(), "no failures: {:?}", w.failures);
         assert_eq!(
             script.eval::<i64>("return SharedLoads").ok(),
             Some(1),
             "the shared dependency's files ran exactly once"
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// A dependency cycle is reported once and does not recurse forever.
+    #[test]
+    fn a_dependency_cycle_is_caught() {
+        let tmp =
+            std::env::temp_dir().join(format!("benilla-addon-cycle-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let all = vec![
+            dir_addon(&tmp, "Ping", "## Dependencies: Pong\n"),
+            dir_addon(&tmp, "Pong", "## Dependencies: Ping\n"),
+        ];
+        let mut script = UiScript::new().unwrap();
+        let mut w = Walk::default();
+        for a in &all {
+            let _ = w.load(&mut script, &all, &a.name);
+        }
+        assert!(w.loaded.is_empty(), "neither side of a cycle loads");
+        assert!(
+            w.failures.iter().any(|f| f.contains("cycle")),
+            "the cycle is named: {:?}",
+            w.failures
         );
         let _ = std::fs::remove_dir_all(&tmp);
     }
@@ -1638,8 +1577,9 @@ mod tests {
         }];
         let mut script = UiScript::new().unwrap();
         script.set_screen_size(1024.0, 768.0);
-        let failures = walk_all(&mut script, &all);
-        assert!(failures.is_empty(), "load errors: {failures:?}");
+        let mut w = Walk::default();
+        let _ = w.load(&mut script, &all, "EventProbe");
+        assert!(w.failures.is_empty(), "load errors: {:?}", w.failures);
 
         assert_eq!(
             event_log(&script),
@@ -1676,9 +1616,11 @@ mod tests {
             toc: Toc::parse(&std::fs::read_to_string(dir.join("EventProbe.toc")).unwrap()),
             source: Source::Dir(tmp.clone()),
         }];
-        walk_all(&mut script, &all);
-        // The core, loaded as production loads it: the chain's own toc, not the walk.
-        let _ = super::super::manifest::load_core(&script);
+        let mut w = Walk::default();
+        let _ = w.load(&mut script, &all, "EventProbe");
+        // The builtin, loaded as production loads it: its own manifest, not the walk.
+        let builtin = Addon::builtin();
+        let _ = builtin.load_files(&script, builtin.toc.files.get(..1).unwrap_or_default());
 
         let log = event_log(&script);
         assert!(
@@ -1692,10 +1634,9 @@ mod tests {
         );
     }
 
-    /// `UI_Init 0x48fbf0` loads the addons at `0x4900a3` (each `ADDON_LOADED` at `0x51f5ad`),
-    /// fires `VARIABLES_LOADED` at `0x4900b2` and arms `PLAYER_LOGIN` (`0x49011d`), which the
-    /// world-enter cascade fires: on a fresh login from the player's create (`0x5deb60` →
-    /// `0x4908c0`), on a `/reload` from `0x490168`.
+    /// `UI_Init 0x48fbf0` loads the addons at `0x4900a3` (each `ADDON_LOADED` at `0x51f5ad`) and
+    /// fires `VARIABLES_LOADED` at `0x4900b2`; `PLAYER_LOGIN` comes after, on a fresh login from
+    /// the player's create (`0x5deb60` → `0x4908c0`), on a `/reload` from `0x490168`.
     #[test]
     fn the_ui_init_events_fire_in_the_reference_order() {
         let _l = crate::local_state::test_env::ENV_LOCK
@@ -1729,12 +1670,6 @@ mod tests {
         let failures = load_third_party(&mut script, None, &[], true);
         assert!(failures.is_empty(), "load errors: {failures:?}");
         crate::ui_script::finish_ui_load(&mut script);
-        assert_eq!(
-            event_log(&script),
-            vec!["ADDON_LOADED:EventProbe", "VARIABLES_LOADED:nil"],
-            "the load only arms PLAYER_LOGIN"
-        );
-        script.fire_world_enter();
 
         assert_eq!(
             event_log(&script),
@@ -1908,10 +1843,9 @@ mod tests {
         );
     }
 
-    /// A row for an addon not installed now survives the AddOns screen's write: the loader put it
-    /// in the hash, and the writer writes the hash.
+    /// A row for an addon not installed now survives the AddOns screen's write.
     #[test]
-    fn the_addons_screen_write_keeps_the_rows_the_file_had() {
+    fn the_addons_screen_write_merges_with_what_is_already_on_disk() {
         let _l = crate::local_state::test_env::ENV_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1921,10 +1855,7 @@ mod tests {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, "Gone: disabled\nStays: enabled\n").unwrap();
 
-        let mut store = EnableStore::load("Realm", &["Char".to_string()]);
-        store.set("Stays", Some("char"), false);
-        store.set("New", None, true);
-        store.save();
+        write_enable_state(Some(&id), &[("Stays".into(), false), ("New".into(), true)]);
 
         let written = std::fs::read_to_string(&path).unwrap();
         assert!(
@@ -1950,60 +1881,6 @@ mod tests {
             .map(|a| a.name.to_string())
             .collect();
         script.note_addon_info_reply(&hidden);
-    }
-
-    /// A folder addon that writes `## Secure: 1` has no signature behind it, so it stays INSECURE
-    /// (`[rec+0x24]` starts 1 at `0x5205b6`; only the `.sig` check `0x6f10f0` answering 3 clears it,
-    /// `0x51dbfb`): it loads under its own context, so it cannot take a name an insecure addon
-    /// registered, and a later context-0 registration replaces its template.
-    #[test]
-    fn a_folder_addon_claiming_secure_loads_insecure() {
-        let _l = crate::local_state::test_env::ENV_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _c = crate::local_state::test_env::EnvGuard::unset("WOW_CAPTURE");
-        let (home, _h) = hermetic_root("claimsecure");
-        let tmpl = |width: u32| {
-            format!(
-                r#"<Ui><Frame name="ClaimTemplate" virtual="true">
-                    <Size><AbsDimension x="{width}" y="5"/></Size>
-                </Frame></Ui>"#
-            )
-        };
-        let (plain, claim) = (tmpl(10), tmpl(20));
-        write_addon(
-            &home,
-            "Plain",
-            "## Interface: 11200\nPlain.xml\n",
-            &[("Plain.xml", &plain)],
-        );
-        write_addon(
-            &home,
-            "Zclaim",
-            "## Interface: 11200\n## Secure: 1\nZclaim.xml\n",
-            &[("Zclaim.xml", &claim)],
-        );
-        let mut script = UiScript::new().unwrap();
-        script.set_screen_size(1024.0, 768.0);
-        let _ = load_third_party(&mut script, None, &[], true);
-        seat_stock_addon_reply(&mut script);
-        let width = |s: &UiScript| {
-            s.eval::<f64>("return CreateFrame('Frame', nil, nil, 'ClaimTemplate'):GetWidth()")
-                .unwrap()
-        };
-        assert_eq!(
-            script
-                .eval::<String>("local _, _, _, _, _, _, s = GetAddOnInfo('Zclaim') return s")
-                .ok(),
-            Some("INSECURE".to_string())
-        );
-        assert_eq!(width(&script), 10.0, "the claim replaced Plain's template");
-        // A context-0 registration replaces it, which a SECURE entry would refuse.
-        let doc = benilla_ui::framexml::parse(&tmpl(30)).unwrap();
-        let report = benilla_ui::loader::load(&script, &doc, &|_| None);
-        assert!(report.status.is_empty(), "{:?}", report.status.lines());
-        assert_eq!(width(&script), 30.0);
-        let _ = home;
     }
 
     /// The in-game `GetAddOnInfo` (`0x48e390`) answers seven values, `name, title, notes, enabled,
@@ -2082,166 +1959,6 @@ mod tests {
                 .ok(),
             Some(true)
         );
-        let _ = std::fs::remove_dir_all(home.parent().unwrap());
-    }
-
-    /// The file-list runner (`0x6edb90`) takes any line whose first byte is not `#` as a file
-    /// name, so a tab-indented `## Includes: ..\\other\\x.lua` opens nothing (`0x6ede10` collapses
-    /// a `..` only between separators): the load goes on with a failure on the list, and the
-    /// neighbour's file never runs.
-    #[test]
-    fn an_indented_directive_line_is_a_file_that_does_not_open() {
-        let _l = crate::local_state::test_env::ENV_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _c = crate::local_state::test_env::EnvGuard::unset("WOW_CAPTURE");
-        let (home, _h) = hermetic_root("indented-directive");
-        write_addon(
-            &home,
-            "Other",
-            "## Interface: 11200\nx.lua\n",
-            &[("x.lua", "OtherRan = true")],
-        );
-        write_addon(
-            &home,
-            "Indented",
-            "## Interface: 11200\n\t## Includes: ..\\Other\\x.lua\nmain.lua\n",
-            &[("main.lua", "IndentedRan = true")],
-        );
-        std::fs::remove_dir_all(home.join("AddOns/Other")).unwrap();
-        let mut script = UiScript::new().unwrap();
-        let failures = load_third_party(&mut script, None, &[], true);
-        assert_eq!(
-            script.eval::<bool>("return IndentedRan == true").ok(),
-            Some(true),
-            "the load goes on past the file that did not open"
-        );
-        assert_eq!(
-            script.eval::<bool>("return OtherRan == nil").ok(),
-            Some(true)
-        );
-        assert_eq!(failures.len(), 1, "{failures:?}");
-        assert!(failures[0].contains("not found"), "{failures:?}");
-        let _ = std::fs::remove_dir_all(home.parent().unwrap());
-    }
-
-    /// The url getter `0x51e180` answers `[rec+0x30]`, written only by the `SMSG_ADDON_INFO`
-    /// handler (`0x51db6a`): a `## URL` line in the `.toc` gives the glue's list none.
-    #[test]
-    fn the_toc_gives_an_addon_no_url() {
-        let _l = crate::local_state::test_env::ENV_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _c = crate::local_state::test_env::EnvGuard::unset("WOW_CAPTURE");
-        let (home, _h) = hermetic_root("toc-url");
-        write_addon(
-            &home,
-            "Linked",
-            "## Interface: 11200\n## URL: http://example.invalid\nmain.lua\n",
-            &[("main.lua", "")],
-        );
-        let rows = installed_rows();
-        let row = rows.iter().find(|r| r.name == "Linked").unwrap();
-        assert_eq!(row.url, None);
-        let _ = std::fs::remove_dir_all(home.parent().unwrap());
-    }
-
-    /// `Toc_Parse` seeds the metadata map's `Title` with the folder (`0x51cbee`), and
-    /// `GetAddOnInfo`'s title and notes (`0x51df20`, `0x51e050`) and `GetAddOnMetadata` read that
-    /// map: an addon that never says `## Title` is titled by its folder. The url (`0x51e180`) is
-    /// `[rec+0x30]`, which only `SMSG_ADDON_INFO` writes (`0x51db6a`), so a `## URL` line gives
-    /// none.
-    #[test]
-    fn an_addon_without_a_title_is_titled_by_its_folder_and_the_toc_gives_no_url() {
-        let _l = crate::local_state::test_env::ENV_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _c = crate::local_state::test_env::EnvGuard::unset("WOW_CAPTURE");
-        let (home, _h) = hermetic_root("folder-title");
-        write_addon(
-            &home,
-            "Plain",
-            "## Interface: 11200\n## URL: http://example.invalid\n## Notes-deDE: Deutsch\n\
-             ## Notes: English\nmain.lua\n",
-            &[("main.lua", "")],
-        );
-        let mut script = UiScript::new().unwrap();
-        let _ = load_third_party(&mut script, None, &[], true);
-        assert_eq!(
-            script
-                .eval::<(String, String, String)>(
-                    "local n, title, notes = GetAddOnInfo('Plain') \
-                     return n, title, notes"
-                )
-                .ok(),
-            Some(("Plain".into(), "Plain".into(), "English".into()))
-        );
-        assert_eq!(
-            script
-                .eval::<String>("return GetAddOnMetadata('Plain', 'Title')")
-                .ok()
-                .as_deref(),
-            Some("Plain")
-        );
-        assert_eq!(
-            script
-                .eval::<Option<String>>("return GetAddOnMetadata('Plain', 'URL')")
-                .unwrap(),
-            None
-        );
-        let rows = installed_rows();
-        let row = rows.iter().find(|r| r.name == "Plain").unwrap();
-        assert_eq!(row.title.as_deref(), Some("Plain"));
-        assert_eq!(
-            row.url, None,
-            "the `.toc` has no URL line the reference reads"
-        );
-        let _ = std::fs::remove_dir_all(home.parent().unwrap());
-    }
-
-    /// `GetAddOnMetadata` (`0x48e530` through `0x51e220`) reads the record's metadata map, which
-    /// only `Title`, `Notes`, `Author`, `Version` and `X-*` lines reach (`0x51d580`); the typed
-    /// directives jump past it (`0x51d3d0`), so they answer nil.
-    #[test]
-    fn get_addon_metadata_answers_only_what_enters_the_metadata_map() {
-        let _l = crate::local_state::test_env::ENV_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _c = crate::local_state::test_env::EnvGuard::unset("WOW_CAPTURE");
-        let (home, _h) = hermetic_root("metadata-map");
-        write_addon(
-            &home,
-            "Probe",
-            "## Interface: 11200\n## Title: T\n## Notes: N\n## Author: A\n## Version: 1.2\n\
-             ## X-Website: http://x\n## SavedVariables: V\n## LoadOnDemand: 0\n## Dependencies: D\n\
-             ## Includes: nothing\nmain.lua\n",
-            &[("main.lua", "")],
-        );
-        let mut script = UiScript::new().unwrap();
-        let _ = load_third_party(&mut script, None, &[], true);
-        let meta = |key: &str| -> Option<String> {
-            script
-                .eval::<Option<String>>(&format!("return GetAddOnMetadata('Probe', '{key}')"))
-                .unwrap()
-        };
-        for (key, want) in [
-            ("Title", "T"),
-            ("Notes", "N"),
-            ("Author", "A"),
-            ("Version", "1.2"),
-            ("X-Website", "http://x"),
-        ] {
-            assert_eq!(meta(key).as_deref(), Some(want), "{key}");
-        }
-        for key in [
-            "Interface",
-            "SavedVariables",
-            "LoadOnDemand",
-            "Dependencies",
-            "Includes",
-        ] {
-            assert_eq!(meta(key), None, "{key} never enters the map");
-        }
         let _ = std::fs::remove_dir_all(home.parent().unwrap());
     }
 
@@ -2381,51 +2098,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(home.parent().unwrap());
     }
 
-    /// A runtime `LoadAddOn`'s misses are one block appended to `Logs\FrameXML.log`
-    /// (`0x46aac0`): the add-on's banner, its toc's, then each document by its own record, an
-    /// included miss under its includer's banner (`0x6ee21c`).
-    #[test]
-    fn a_load_addon_appends_its_misses_as_one_block() {
-        let _l = crate::local_state::test_env::ENV_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _c = crate::local_state::test_env::EnvGuard::unset("WOW_CAPTURE");
-        let (home, _h) = hermetic_root("lod-log");
-        write_addon(
-            &home,
-            "Demand",
-            "## Interface: 11200\n## LoadOnDemand: 1\nlate.xml\ngone.xml\ngone.lua\n",
-            &[("late.xml", "<Ui><Include file=\"nope.xml\"/></Ui>")],
-        );
-        let mut script = UiScript::new().unwrap();
-        script.set_screen_size(1024.0, 768.0);
-        let _ = load_third_party(&mut script, None, &[], true);
-        seat_stock_addon_reply(&mut script);
-        assert!(script.take_load_log_writes().is_empty());
-        script.run("LoadAddOn('Demand')").unwrap();
-        assert_eq!(
-            script.take_load_log_writes(),
-            vec![benilla_ui::status::LogWrite::Append(
-                [
-                    "Loading add-on Demand",
-                    "** Loading table of contents Interface\\AddOns\\Demand\\Demand.toc",
-                    "++ Loading file Interface\\AddOns\\Demand\\late.xml",
-                    "Couldn't open Interface\\AddOns\\Demand\\nope.xml",
-                    "Couldn't open Interface\\AddOns\\Demand\\gone.xml",
-                    "Error loading Interface\\AddOns\\Demand\\gone.lua",
-                ]
-                .map(String::from)
-                .to_vec()
-            )]
-        );
-        script.run("LoadAddOn('Demand')").unwrap();
-        assert!(
-            script.take_load_log_writes().is_empty(),
-            "an already loaded add-on reports nothing"
-        );
-        let _ = std::fs::remove_dir_all(home.parent().unwrap());
-    }
-
     /// A LoadOnDemand options package on a dependency the startup walk loaded (`/msbt`'s shape):
     /// without the walk's `mark_addon_loaded` stamp the gate answers `DEP_NOT_DEMAND_LOADED`.
     #[test]
@@ -2444,7 +2116,7 @@ mod tests {
         write_addon(
             &home,
             "BaseOptions",
-            "## Interface: 11200\n## Title: Base Options\n## Dependencies: Base\n## LoadOnDemand: 1\nopts.lua\n",
+            "## Interface: 11200\n## Title: Base Options\n## Dependencies: Base\n             ## LoadOnDemand: 1\nopts.lua\n",
             &[("opts.lua", "OptsRan = BaseRan")],
         );
         let mut script = UiScript::new().unwrap();
@@ -2693,10 +2365,16 @@ mod tests {
         save_enable_state(&script, Some(&id));
 
         let written = std::fs::read_to_string(home.join("addons/Realm-Char.txt")).unwrap();
+        // Registry order: the chain's Blizzard rows, then the folder's two (`0x51c777` before
+        // `0x51c78f`, tail-inserted), one line per registry row.
+        let mut expected = String::new();
+        for a in chain_addons() {
+            expected.push_str(&format!("{}: enabled\n", a.name));
+        }
+        expected.push_str("Drop: disabled\nKeep: enabled\n");
         assert_eq!(
-            written, "Drop: disabled\n",
-            "one line per hash entry (`0x51f006`), and the hash holds only the toggled addon: no \
-             `Keep`, no `Blizzard_*` row"
+            written, expected,
+            "the reference's own one-line-per-addon format"
         );
 
         let mut next = UiScript::new().unwrap();
@@ -2705,94 +2383,6 @@ mod tests {
             next.eval::<bool>("return DropRan == nil").ok(),
             Some(true),
             "the disable survived the session"
-        );
-        let _ = std::fs::remove_dir_all(home.parent().unwrap());
-    }
-
-    /// A session whose verbs changed nothing leaves the node clean, and the writer skips a clean
-    /// node (`0x51ef59`): no file is created, and one that exists keeps its bytes, even through
-    /// a verb that sets a row to the value it already has and a toggle `ResetDisabledAddOns`
-    /// reverts (`0x48e830` reloads the hash clean, `0x51ec59`).
-    #[test]
-    fn a_session_that_toggles_nothing_writes_nothing() {
-        let _l = crate::local_state::test_env::ENV_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _c = crate::local_state::test_env::EnvGuard::unset("WOW_CAPTURE");
-        let (home, _h) = hermetic_root("untouched");
-        write_addon(&home, "Keep", "## Interface: 11200\n", &[]);
-        write_addon(&home, "Off", "## Interface: 11200\n", &[]);
-        let fresh = ("Realm".to_string(), "Fresh".to_string());
-        let mut script = UiScript::new().unwrap();
-        let _ = load_third_party(&mut script, Some(&fresh), &[], true);
-        crate::ui_script::shutdown_ui_state(&mut script, Some(&fresh), true);
-        assert!(
-            !enable_state_path(Some(&fresh)).unwrap().exists(),
-            "a login and logout with no toggle creates no AddOns file"
-        );
-
-        let id = ("Realm".to_string(), "Char".to_string());
-        let path = enable_state_path(Some(&id)).unwrap();
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        let before = "off: disabled\nstray line\n";
-        std::fs::write(&path, before).unwrap();
-        for (lua, why) in [
-            ("DisableAddOn('Off')", "a row set to the value it has"),
-            (
-                "DisableAddOn('Keep') ResetDisabledAddOns()",
-                "a toggle reverted",
-            ),
-        ] {
-            let mut script = UiScript::new().unwrap();
-            let _ = load_third_party(&mut script, Some(&id), &[], true);
-            script.run(lua).unwrap();
-            crate::ui_script::shutdown_ui_state(&mut script, Some(&id), true);
-            assert_eq!(
-                std::fs::read_to_string(&path).unwrap(),
-                before,
-                "{why} leaves the file as it was"
-            );
-        }
-        let _ = std::fs::remove_dir_all(home.parent().unwrap());
-    }
-
-    /// The issue's example end to end, through the logout writer and the query `0x51e470`: Alice
-    /// and Bob have both played with `Shared` installed, then Bob turns it off. Alice, with no
-    /// row of her own, and a character created afterwards both follow Bob.
-    #[test]
-    fn a_character_that_never_chose_follows_the_realms_other_characters() {
-        let _l = crate::local_state::test_env::ENV_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _c = crate::local_state::test_env::EnvGuard::unset("WOW_CAPTURE");
-        let (home, _h) = hermetic_root("follow");
-        write_addon(
-            &home,
-            "Shared",
-            "## Interface: 11200\nran.lua\n",
-            &[("ran.lua", "SharedRan = true")],
-        );
-        let roster = ["Alice".to_string(), "Bob".to_string()];
-        let session = |who: &str, roster: &[String], lua: &str| -> bool {
-            let id = ("Realm".to_string(), who.to_string());
-            let mut script = UiScript::new().unwrap();
-            script.set_screen_size(1024.0, 768.0);
-            let _ = load_third_party(&mut script, Some(&id), roster, true);
-            let ran = script.eval::<bool>("return SharedRan == true").unwrap();
-            script.run(lua).unwrap();
-            crate::ui_script::shutdown_ui_state(&mut script, Some(&id), true);
-            ran
-        };
-        assert!(session("Alice", &roster, ""), "enabled by default");
-        assert!(session("Bob", &roster, "DisableAddOn('Shared')"));
-        assert!(
-            !session("Alice", &roster, ""),
-            "Alice's first logout wrote no row, so she follows Bob's disable"
-        );
-        let with_new = ["Alice".to_string(), "Bob".to_string(), "Newbie".to_string()];
-        assert!(
-            !session("Newbie", &with_new, ""),
-            "and so does a character created afterwards"
         );
         let _ = std::fs::remove_dir_all(home.parent().unwrap());
     }
@@ -3008,300 +2598,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(home.parent().unwrap());
     }
 
-    /// An addon whose only file appends its own name to `Order`, so the load order is readable;
-    /// `watch` below records the `ADDON_LOADED` order beside it.
-    fn write_marking_addon(home: &Path, name: &str, directives: &str) {
-        write_addon(
-            home,
-            name,
-            &format!("## Interface: 11200\n{directives}main.lua\n"),
-            &[(
-                "main.lua",
-                &format!(
-                    "Order = (Order or '') .. '{name},' \
-                     Self_{name} = IsAddOnLoaded('{name}')"
-                ),
-            )],
-        );
-    }
-
-    /// Record every `ADDON_LOADED` into `AddonOrder` before anything loads.
-    fn watch_addon_loaded(script: &UiScript) {
-        script
-            .eval::<()>(
-                "AddonOrder = '' \
-                 Watch = CreateFrame('Frame') \
-                 Watch:RegisterEvent('ADDON_LOADED') \
-                 Watch:SetScript('OnEvent', function() AddonOrder = AddonOrder .. arg1 .. ',' end)",
-            )
-            .unwrap();
-    }
-
-    fn string(script: &UiScript, global: &str) -> Option<String> {
-        script.eval::<String>(&format!("return {global}")).ok()
-    }
-
-    /// `AddOn_Load 0x51f240` marks the addon loaded (`0x51f313`) before its dependency loops, and
-    /// `AddOn_CanLoad` answers "can load" for an addon it is already checking (`0x51e812`), so two
-    /// addons that require each other both load at startup: the second one's files and
-    /// `ADDON_LOADED` run first, and `IsAddOnLoaded` is 1 from an addon's own files.
-    #[test]
-    fn a_mutual_requirement_cycle_loads_both_and_the_second_goes_first() {
-        let _l = crate::local_state::test_env::ENV_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _c = crate::local_state::test_env::EnvGuard::unset("WOW_CAPTURE");
-        let (home, _h) = hermetic_root("walk-cycle");
-        write_marking_addon(&home, "Ping", "## Dependencies: Pong\n");
-        write_marking_addon(&home, "Pong", "## Dependencies: Ping\n");
-        let mut script = UiScript::new().unwrap();
-        script.set_screen_size(1024.0, 768.0);
-        watch_addon_loaded(&script);
-        let failures = load_third_party(&mut script, None, &[], true);
-
-        assert!(
-            failures.is_empty(),
-            "a cycle is no load failure: {failures:?}"
-        );
-        assert_eq!(string(&script, "Order").as_deref(), Some("Pong,Ping,"));
-        assert_eq!(string(&script, "AddonOrder").as_deref(), Some("Pong,Ping,"));
-        assert!(is_loaded(&script, "Ping") && is_loaded(&script, "Pong"));
-        assert_eq!(
-            script
-                .eval::<(i64, i64)>("return Self_Ping, Self_Pong")
-                .ok(),
-            Some((1, 1)),
-            "an addon is flagged loaded from its own files, and from its dependencies' files"
-        );
-        let _ = std::fs::remove_dir_all(home.parent().unwrap());
-    }
-
-    /// `OptionalDeps` that name each other end the same way (`0x51f2db`) and report no failure.
-    #[test]
-    fn mutual_optional_dependencies_load_both_and_report_nothing() {
-        let _l = crate::local_state::test_env::ENV_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _c = crate::local_state::test_env::EnvGuard::unset("WOW_CAPTURE");
-        let (home, _h) = hermetic_root("walk-optional-cycle");
-        write_marking_addon(&home, "Left", "## OptionalDeps: Right\n");
-        write_marking_addon(&home, "Right", "## OptionalDeps: Left\n");
-        let mut script = UiScript::new().unwrap();
-        script.set_screen_size(1024.0, 768.0);
-        let failures = load_third_party(&mut script, None, &[], true);
-
-        assert!(failures.is_empty(), "no failure to report: {failures:?}");
-        assert_eq!(string(&script, "Order").as_deref(), Some("Right,Left,"));
-        assert_eq!(
-            script
-                .eval::<(i64, i64)>("return Self_Left, Self_Right")
-                .ok(),
-            Some((1, 1))
-        );
-        let _ = std::fs::remove_dir_all(home.parent().unwrap());
-    }
-
-    /// A required dependency the gate refuses blocks its dependent before anything of it runs
-    /// (`AddOn_CanLoad`'s dependency pass, `0x51e8a3`-`0x51e8ec`), so its optional dependencies
-    /// are not pulled in by it either.
-    #[test]
-    fn a_blocked_addon_loads_nothing_on_the_way() {
-        let _l = crate::local_state::test_env::ENV_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _c = crate::local_state::test_env::EnvGuard::unset("WOW_CAPTURE");
-        let (home, _h) = hermetic_root("walk-blocked");
-        write_marking_addon(
-            &home,
-            "Needs",
-            "## OptionalDeps: Extra\n## Dependencies: Ghost\n",
-        );
-        write_marking_addon(&home, "Extra", "## LoadOnDemand: 1\n");
-        let mut script = UiScript::new().unwrap();
-        script.set_screen_size(1024.0, 768.0);
-        let failures = load_third_party(&mut script, None, &[], true);
-
-        assert_eq!(failures.len(), 1, "{failures:?}");
-        assert!(!is_loaded(&script, "Needs") && !is_loaded(&script, "Extra"));
-        let _ = std::fs::remove_dir_all(home.parent().unwrap());
-    }
-
-    /// `## LoadWith: X` loads the addon right after X's `ADDON_LOADED` (`0x51f5b2`-`0x51f5e1`).
-    /// At startup a LoadOnDemand addon is never walked, so this is the only way it loads there; a
-    /// plain addon that sorts after X is already loaded when the walk reaches it, and one that
-    /// sorts before X loaded at its own place and X's load finds it done.
-    #[test]
-    fn a_load_with_addon_loads_right_after_the_addon_it_names() {
-        let _l = crate::local_state::test_env::ENV_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _c = crate::local_state::test_env::EnvGuard::unset("WOW_CAPTURE");
-        let (home, _h) = hermetic_root("walk-load-with");
-        write_marking_addon(&home, "AEarly", "## LoadWith: Host\n");
-        write_marking_addon(&home, "Host", "");
-        write_marking_addon(&home, "Mid", "");
-        write_marking_addon(&home, "OnDemand", "## LoadOnDemand: 1\n## LoadWith: host\n");
-        write_marking_addon(&home, "ZLate", "## LoadWith: Host\n");
-        write_marking_addon(
-            &home,
-            "Stranger",
-            "## LoadWith: NotInstalled\n## LoadOnDemand: 1\n",
-        );
-        let mut script = UiScript::new().unwrap();
-        script.set_screen_size(1024.0, 768.0);
-        watch_addon_loaded(&script);
-        let failures = load_third_party(&mut script, None, &[], true);
-
-        assert!(failures.is_empty(), "{failures:?}");
-        assert_eq!(
-            string(&script, "Order").as_deref(),
-            Some("AEarly,Host,OnDemand,ZLate,Mid,"),
-            "AEarly at its own place; Host's dependents, in list order, before the walk goes on"
-        );
-        assert_eq!(
-            string(&script, "AddonOrder").as_deref(),
-            Some("AEarly,Host,OnDemand,ZLate,Mid,")
-        );
-        assert!(
-            !is_loaded(&script, "Stranger"),
-            "a name nothing answers to loads nothing"
-        );
-        let _ = std::fs::remove_dir_all(home.parent().unwrap());
-    }
-
-    /// `LoadAddOn` is the same `AddOn_Load` (`0x48ea90`): the addons that name the loaded one in
-    /// `## LoadWith` load after its `ADDON_LOADED`, also when the whole chain is LoadOnDemand.
-    #[test]
-    fn load_addon_loads_the_load_with_dependents_too() {
-        let _l = crate::local_state::test_env::ENV_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _c = crate::local_state::test_env::EnvGuard::unset("WOW_CAPTURE");
-        let (home, _h) = hermetic_root("demand-load-with");
-        write_marking_addon(&home, "Host", "## LoadOnDemand: 1\n");
-        write_marking_addon(&home, "Child", "## LoadOnDemand: 1\n## LoadWith: Host\n");
-        write_marking_addon(
-            &home,
-            "Grandchild",
-            "## LoadOnDemand: 1\n## LoadWith: Child\n",
-        );
-        let mut script = UiScript::new().unwrap();
-        script.set_screen_size(1024.0, 768.0);
-        watch_addon_loaded(&script);
-        let _ = load_third_party(&mut script, None, &[], true);
-        assert_eq!(string(&script, "Order"), None, "none ran at startup");
-
-        assert_eq!(
-            script
-                .eval::<(Option<i64>, Option<String>)>("return LoadAddOn('Host')")
-                .ok(),
-            Some((Some(1), None))
-        );
-        assert_eq!(
-            string(&script, "AddonOrder").as_deref(),
-            Some("Host,Child,Grandchild,")
-        );
-        assert_eq!(
-            string(&script, "Order").as_deref(),
-            Some("Host,Child,Grandchild,")
-        );
-        let _ = std::fs::remove_dir_all(home.parent().unwrap());
-    }
-
-    /// `LoadAddOn` runs `AddOn_Load` with `dl` 1, so the `## LoadWith` loop (`0x51f5d3` forwards
-    /// it) meets `AddOn_CanLoad`'s demand check (`0x51e902`-`0x51e91b`): a dependent that is not
-    /// LoadOnDemand and not loaded, here one disabled at startup and enabled mid-session, stays
-    /// unloaded and answers `NOT_DEMAND_LOADED` itself.
-    #[test]
-    fn load_addon_leaves_a_plain_load_with_dependent_unloaded() {
-        let _l = crate::local_state::test_env::ENV_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _c = crate::local_state::test_env::EnvGuard::unset("WOW_CAPTURE");
-        let (home, _h) = hermetic_root("demand-load-with-plain");
-        write_marking_addon(&home, "Host", "## LoadOnDemand: 1\n");
-        write_marking_addon(&home, "Plain", "## LoadWith: Host\n");
-        write_marking_addon(&home, "OnDemand", "## LoadOnDemand: 1\n## LoadWith: Host\n");
-        std::fs::create_dir_all(home.join("addons")).unwrap();
-        std::fs::write(
-            home.join("addons/Realm-Char.txt"),
-            "Plain: disabled\nOnDemand: disabled\n",
-        )
-        .unwrap();
-        let mut script = UiScript::new().unwrap();
-        script.set_screen_size(1024.0, 768.0);
-        let id = ("Realm".to_string(), "Char".to_string());
-        let _ = load_third_party(&mut script, Some(&id), &[], true);
-        script
-            .eval::<()>("EnableAddOn('Plain') EnableAddOn('OnDemand')")
-            .unwrap();
-
-        assert_eq!(
-            script
-                .eval::<(Option<i64>, Option<String>)>("return LoadAddOn('Host')")
-                .ok(),
-            Some((Some(1), None))
-        );
-        assert!(is_loaded(&script, "Host"));
-        assert!(
-            is_loaded(&script, "OnDemand"),
-            "a LoadOnDemand dependent loads"
-        );
-        assert!(
-            !is_loaded(&script, "Plain"),
-            "a plain one waits for the walk, which has passed"
-        );
-        assert_eq!(
-            script
-                .eval::<(Option<i64>, Option<String>)>("return LoadAddOn('Plain')")
-                .ok(),
-            Some((None, Some("NOT_DEMAND_LOADED".into())))
-        );
-        let _ = std::fs::remove_dir_all(home.parent().unwrap());
-    }
-
-    /// The setter `0x51ea20` keeps a toggle for a name nothing installed answers to, and the
-    /// logout writer `0x51ef20` saves it with the rest, in the caller's spelling.
-    #[test]
-    fn a_toggle_for_an_uninstalled_name_reaches_the_file_at_logout() {
-        let _l = crate::local_state::test_env::ENV_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _c = crate::local_state::test_env::EnvGuard::unset("WOW_CAPTURE");
-        let (home, _h) = hermetic_root("uninstalled-toggle");
-        let id = ("Realm".to_string(), "Char".to_string());
-        let p = crate::local_state::addons_state_path("Realm", "Char").unwrap();
-        let mut script = UiScript::new().unwrap();
-        let _ = load_third_party(&mut script, Some(&id), &[], true);
-        script
-            .eval::<()>("DisableAddOn('ComesLater') EnableAddOn('AlsoLater')")
-            .unwrap();
-        save_enable_state(&script, Some(&id));
-
-        let rows = parse_enable_state(&std::fs::read_to_string(&p).unwrap());
-        assert_eq!(
-            rows,
-            vec![
-                ("ComesLater".to_string(), false),
-                ("AlsoLater".to_string(), true)
-            ]
-        );
-        // The addon arrives disabled when it is installed.
-        write_addon(
-            &home,
-            "ComesLater",
-            "## Interface: 11200\nmain.lua\n",
-            &[("main.lua", "ComesLaterRan = true")],
-        );
-        let mut next = UiScript::new().unwrap();
-        let _ = load_third_party(&mut next, Some(&id), &[], true);
-        assert_eq!(
-            next.eval::<bool>("return ComesLaterRan == nil").ok(),
-            Some(true)
-        );
-        let _ = std::fs::remove_dir_all(home.parent().unwrap());
-    }
-
     /// `AddOn_Load 0x51f240` has no re-entrancy guard (the visiting byte `[UIADDON+0x2d]` lives in
     /// `AddOn_CanLoad 0x51e780`) but stamps the loaded byte before the dependency loops
     /// (`0x51f313 mov byte [rec+0x18],1`), so the re-entered frame exits at `0x51f2d6`/`0x51f2db`
@@ -3381,75 +2677,5 @@ mod tests {
             "inside a cycle an addon is flagged loaded before its own files run"
         );
         let _ = std::fs::remove_dir_all(home.parent().unwrap());
-    }
-
-    /// The error handler hears what 1.12's `lua_pcall` error function hands it (`0x703b40`, from
-    /// `FS_DoBuffer 0x704ae0` for a file's top level and its syntax error, `0x704f10` for a
-    /// handler): the bare Lua message, with no frame, `OnLoad: `, addon or file word and no
-    /// traceback. The decorated text stays on the failures list and the host log.
-    #[test]
-    fn the_error_handler_hears_the_bare_message_of_every_load_failure() {
-        let tmp = std::env::temp_dir().join(format!("benilla-addon-bare-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
-        let addon = dir_addon(
-            &tmp,
-            "Bare",
-            "## Interface: 11200\ntop.lua\nsyntax.lua\nframe.xml\n",
-        );
-        std::fs::write(tmp.join("Bare/top.lua"), "local t = nil\nt.x = 1\n").unwrap();
-        std::fs::write(tmp.join("Bare/syntax.lua"), "x = = 1\n").unwrap();
-        std::fs::write(
-            tmp.join("Bare/frame.xml"),
-            r#"<Ui><Frame name="BareFrame"><Scripts><OnLoad>this:NoSuchMethod()</OnLoad></Scripts></Frame>
-<Script>local u = nil; u.y = 2</Script></Ui>"#,
-        )
-        .unwrap();
-        let mut script = UiScript::new().unwrap();
-        script.set_screen_size(1024.0, 768.0);
-        script
-            .run("Heard = {} seterrorhandler(function(m) table.insert(Heard, m) end)")
-            .unwrap();
-        let failures = addon.load(&script, &mut Status::default());
-        assert_eq!(failures.len(), 4, "{failures:#?}");
-        script.dispatch_script_errors_to_handler();
-        let heard: Vec<String> = script.eval("return Heard").unwrap();
-        assert_eq!(heard.len(), 4, "{heard:#?}");
-        for m in &heard {
-            assert!(
-                !m.contains("runtime error")
-                    && !m.contains("syntax error")
-                    && !m.contains("stack traceback")
-                    && !m.contains("OnLoad: ")
-                    && !m.contains("Bare/")
-                    && !m.contains('\n'),
-                "{m:?}"
-            );
-        }
-        assert!(
-            heard[0].ends_with("top.lua:2: attempt to index local `t' (a nil value)"),
-            "{:?}",
-            heard[0]
-        );
-        assert!(
-            heard[0].starts_with("Interface\\AddOns\\Bare\\top.lua"),
-            "{:?}",
-            heard[0]
-        );
-        assert!(
-            heard[1].contains("syntax.lua:1:") && heard[1].contains("unexpected symbol"),
-            "{:?}",
-            heard[1]
-        );
-        assert!(
-            heard[2].ends_with("attempt to call method `NoSuchMethod' (a nil value)"),
-            "{:?}",
-            heard[2]
-        );
-        assert!(
-            heard[3].ends_with("attempt to index local `u' (a nil value)"),
-            "{:?}",
-            heard[3]
-        );
-        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

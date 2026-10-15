@@ -7,9 +7,9 @@ use mlua::{Lua, MultiValue, Value};
 use super::Model;
 
 /// The 1.12.1 client's build identity, as the strings in its binary spell it.
-pub(super) const VERSION: &str = "1.12.1";
-pub(super) const BUILD: &str = "5875";
-pub(super) const BUILD_DATE: &str = "Sep 19 2006";
+const VERSION: &str = "1.12.1";
+const BUILD: &str = "5875";
+const BUILD_DATE: &str = "Sep 19 2006";
 
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     let g = lua.globals();
@@ -22,65 +22,6 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(|lua, ()| lua.create_string("enUS"))?,
     )?;
     g.set("IsMacClient", lua.create_function(|_, ()| Ok(Value::Nil))?)?;
-    // The PC build's other two platform answers: `IsWindowsClient()` (`0x48c960`) pushes the
-    // number 1 and `IsLinuxClient()` (`0x48c990`) one nil. Arguments are ignored.
-    g.set(
-        "IsWindowsClient",
-        lua.create_function(|_, _: MultiValue| Ok(1.0))?,
-    )?;
-    g.set(
-        "IsLinuxClient",
-        lua.create_function(|_, _: MultiValue| Ok(Value::Nil))?,
-    )?;
-
-    // `GetDebugStats()` (`0x488af0`, `xor eax,eax; ret`): zero values, which `StatsFrame.lua:20`
-    // hands straight to `SetText`.
-    g.set(
-        "GetDebugStats",
-        lua.create_function(|_, _: MultiValue| Ok(MultiValue::new()))?,
-    )?;
-
-    // `OpeningCinematic()` (`0x48c8c0`): sends an empty `CMSG_OPENING_CINEMATIC` (`0xf9`,
-    // `0x48c8c9` into `0x5ab630`) and returns nothing; the server may answer with
-    // `SMSG_TRIGGER_CINEMATIC`. Arguments are ignored.
-    g.set(
-        "OpeningCinematic",
-        lua.create_function(|lua, _: MultiValue| {
-            lua.app_data_mut::<Model>()
-                .expect("model app_data")
-                .opening_cinematic_asks += 1;
-            Ok(())
-        })?,
-    )?;
-
-    // `SetLayoutMode([mode])` (`0x488540`): a number or numeric string (`0x6f34d0`) truncates
-    // (`0x40a2b0`, [`super::binding_abi::ftol`]) into the UI root's `+0xcf8`, anything else
-    // stores 1 (`0x488573`); never raises, returns zero values. The press handler reads it
-    // (`0x766301`).
-    g.set(
-        "SetLayoutMode",
-        lua.create_function(|lua, v: Value| {
-            let mode = lua.coerce_number(v)?.map_or(1, super::binding_abi::ftol);
-            lua.app_data_mut::<Model>()
-                .expect("model app_data")
-                .layout_mode = mode;
-            Ok(())
-        })?,
-    )?;
-
-    // Two setters whose state has no reader here, so each takes its argument as the reference
-    // does, never raising, and stores nothing; both return zero values.
-    // - `SetEuropeanNumbers(flag)` (`0x48dec0`): `GetBoolOrDefault(1, true)` into `[0xcf4d24]`,
-    //   which turns on `FontString:SetText`'s digit-group pass (`0x771daa` into `0x771c50`).
-    //   benilla's `SetText` has no such pass.
-    // - `SetConsoleKey(key)` (`0x488640`): a one-character or named key becomes the console's
-    //   toggle key (`0x63cb00`), a non-string the default `0x30e`. benilla has no console screen.
-    for name in ["SetEuropeanNumbers", "SetConsoleKey"] {
-        g.set(
-            name,
-            lua.create_function(|_, _: MultiValue| Ok(MultiValue::new()))?,
-        )?;
-    }
 
     // `FrameXML_Debug([v])` (`0x488440`): get-or-set of the XML loader's trace flag `[0xceea30]`,
     // which gates `crate::loader::LoadReport::traces`. A Lua-truthy argument sets it, truncated
@@ -144,10 +85,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 .set_mode(mlua::ChunkMode::Text)
                 .exec()
             {
-                let bare = super::stdlib::lua_message(&e);
                 lua.app_data_mut::<crate::script::Model>()
                     .expect("model")
-                    .record_script_error(bare.clone(), bare);
+                    .record_script_error(super::stdlib::lua_message(&e));
             }
             Ok(())
         })?,
@@ -206,11 +146,6 @@ impl super::UiScript {
         std::mem::take(&mut self.model_mut().played_time_asks)
     }
 
-    /// Drain the `OpeningCinematic()` calls, each an empty `CMSG_OPENING_CINEMATIC`.
-    pub fn take_opening_cinematic_asks(&mut self) -> u32 {
-        std::mem::take(&mut self.model_mut().opening_cinematic_asks)
-    }
-
     /// Push the bind location's name, resolved from `SMSG_BINDPOINTUPDATE`'s AreaTable id through
     /// the catalog the hearthstone's `$z` uses, so the two agree; empty until the packet lands.
     pub fn set_bind_location(&mut self, area_name: &str) {
@@ -224,7 +159,11 @@ impl super::UiScript {
     /// char-enum row at Enter World, before any addon file runs, as `UnitName("player")` at file
     /// scope is common. A record with no name is refused: nothing empties the reference's record
     /// once it holds a character, so the last one stands.
-    pub fn set_player_record(&mut self, record: super::PlayerRecord) {
+    /// Takes `&self`: the write goes through [`Self::model_mut`]'s interior mutability like
+    /// every other push here, and the offline UI load needs to seat a record while holding the
+    /// script by shared reference (`ui_script::manifest::load_default_ui`). A `&mut` caller
+    /// still compiles unchanged.
+    pub fn set_player_record(&self, record: super::PlayerRecord) {
         if record.name.is_empty() {
             return;
         }
@@ -345,47 +284,5 @@ mod tests {
             s.eval::<bool>("return IsMacClient() == nil").unwrap(),
             "nil is the PC arm, which is the arm this client wants"
         );
-    }
-
-    /// `IsWindowsClient` (`0x48c960`) pushes 1 and `IsLinuxClient` (`0x48c990`) nil, one value
-    /// each; `GetDebugStats` (`0x488af0`) pushes none.
-    #[test]
-    fn the_platform_queries_and_debug_stats_answer_the_pc_build() {
-        let s = UiScript::new().unwrap();
-        assert_eq!(s.arity("IsWindowsClient()").unwrap(), 1);
-        assert_eq!(s.eval::<f64>("return IsWindowsClient(0)").unwrap(), 1.0);
-        assert_eq!(s.arity("IsLinuxClient()").unwrap(), 1);
-        assert!(s.eval::<bool>("return IsLinuxClient() == nil").unwrap());
-        assert_eq!(s.arity("GetDebugStats()").unwrap(), 0);
-    }
-
-    /// Each `OpeningCinematic()` queues one send and returns nothing.
-    #[test]
-    fn opening_cinematic_queues_one_send_per_call() {
-        let mut s = UiScript::new().unwrap();
-        assert_eq!(s.arity("OpeningCinematic()").unwrap(), 0);
-        s.run("OpeningCinematic(1)").unwrap();
-        assert_eq!(s.take_opening_cinematic_asks(), 2);
-        assert_eq!(
-            s.take_opening_cinematic_asks(),
-            0,
-            "the drain empties the queue"
-        );
-    }
-
-    /// The two stateless setters and `SetLayoutMode` never raise, whatever they are handed, and
-    /// return zero values.
-    #[test]
-    fn the_setters_take_any_argument() {
-        let s = UiScript::new().unwrap();
-        for name in ["SetEuropeanNumbers", "SetLayoutMode", "SetConsoleKey"] {
-            for arg in ["", "nil", "1", "\"x\"", "{}", "\"ESCAPE\""] {
-                assert_eq!(
-                    s.arity(&format!("{name}({arg})")).unwrap(),
-                    0,
-                    "{name}({arg})"
-                );
-            }
-        }
     }
 }

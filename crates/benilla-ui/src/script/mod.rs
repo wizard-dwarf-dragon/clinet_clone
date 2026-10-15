@@ -30,16 +30,15 @@ mod tutorial;
 mod worldmap_arrow;
 // `camera_view`: the five camera views and `FlipCameraYaw`, the reference's `UIUtil\Camera.cpp`.
 mod button;
-mod calls;
 mod camera_view;
+mod cast_events;
 mod channel;
 mod char_stats;
-pub mod chat_bubble;
-pub use chat_bubble::{BubbleGeometry, BubbleState};
 mod chat_misc;
 mod chat_send;
 mod chat_types;
 mod chat_window;
+mod class_info;
 mod clip;
 mod colorselect;
 mod container;
@@ -51,10 +50,9 @@ mod editbox;
 pub mod instance;
 pub(crate) use editbox::{adopt_text_region, editbox_text_region_wrapper};
 pub(crate) mod addon;
-mod addon_enable;
 pub mod addon_gate;
 mod client;
-mod clock;
+mod compat;
 mod cvars;
 mod dressup;
 mod duel;
@@ -63,57 +61,54 @@ mod extract;
 mod follow;
 pub(crate) mod font;
 mod font_block;
-mod frame_enum;
-mod glue;
-mod glue_core;
-mod glue_realm;
-mod glue_select;
-pub use glue::{VmKind, GLUE_EVENTS};
-pub use glue_core::{
-    launch_url_allowed, GlueCredentials, GlueNotice, GlueRequest, GlueServer, NoticeState,
-};
-pub use glue_realm::{
-    realm_load_classify, realm_load_stats, GlueRealm, GlueRealmCategory, GlueRealmCells,
-    GlueRealmType, RealmSortKey,
-};
-pub use glue_select::{GlueCharacter, GlueScenePane, GlueSelectCells};
 mod gm_ticket;
 mod gossip;
 mod guild;
 mod handler_prof;
-mod hyperlink;
+mod raise_prof;
 mod screenshot;
 mod tabard;
+mod tick_prof;
 pub use handler_prof::HandlerRow;
+pub use raise_prof::RaiseRow;
+pub use tick_prof::{Phase as TickPhase, TickPhaseRow, TimerSiteRow};
 
 mod surface;
 pub use surface::widget_method_census;
-mod input_verbs;
 mod inspect;
-mod inventory_verbs;
 mod item_stats;
 mod item_text;
 pub mod keybind;
 mod keyboard;
-pub(crate) use keyboard::enable_for_script;
-pub use keyboard::{KeyUp, KeyWalk};
 mod layout;
 mod layout_cache;
 mod loot;
 mod loot_roll;
-mod lua50;
+pub(in crate::script) mod lua50;
 mod macros;
 mod mail;
 mod measure;
 mod merchant;
 mod messageframe;
 mod minimap;
-mod movieframe;
 pub mod nameplate;
-pub use nameplate::{PlateBitWrites, PlateGeometry, PlateState, PLATE_BIT_ENEMY, PLATE_BIT_FRIEND};
+pub use nameplate::{PlateFeed, PlateGeometry, PlateState};
+
+/// What one [`UiScript::named_visibility`] sample is keyed on: a named frame or a named region,
+/// by handle rather than by name.
+///
+/// `Copy` and `Hash` on purpose. The sweep that produces these runs every frame over every named
+/// widget — tens of thousands on a loaded interface — so a key that has to be allocated and
+/// string-hashed turns a debugging aid into a 6 ms frame tax, which is exactly what it did before
+/// this existed. Names come back from [`UiScript::vis_key_name`] for the rows a caller prints.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum VisKey {
+    Frame(crate::widget::FrameHandle),
+    /// The region's widget id, the value `region_names` holds.
+    Region(u32),
+}
 mod model;
 mod modelframe;
-mod mouseover;
 mod net_stats;
 pub(crate) mod object;
 pub use object::frame_kind_from_tag;
@@ -124,11 +119,14 @@ mod pointer;
 mod pvp;
 mod quest;
 mod quest_log;
+mod race_info;
 pub(crate) mod region;
 mod region_map;
 mod reputation;
 mod saved;
 mod scrollframe;
+mod self_movement;
+mod server_clock;
 mod session;
 mod shapeshift;
 mod simplehtml;
@@ -141,8 +139,6 @@ mod spellbook;
 mod stable;
 mod statusbar;
 mod stdlib;
-/// An mlua error's bare Lua message, the one value the error handler is called with.
-pub use stdlib::lua_message;
 mod summon;
 mod talent;
 mod taxi;
@@ -152,39 +148,32 @@ mod tooltip_item;
 mod tooltip_spell;
 mod tooltip_unit;
 mod ui_errors;
-mod ui_scale;
-mod update_walk;
 pub use tooltip_unit::TooltipTint;
 mod trade;
 mod tradeskill;
 mod trainer;
 mod types;
 mod unit;
-mod video_pairs;
-pub(crate) mod visibility;
 mod weapon_enchant;
 mod who_sort;
 mod worldmap;
 mod worldstate;
 mod worn_display;
-mod zone_text;
 
 pub use action::{ActionSlot, ActionState, ActionUse};
-pub use addon::{addon_load_context, AddOnInfo, AddonLoad};
-pub use addon_enable::EnableHash;
+pub use addon::AddOnInfo;
 pub use addon_message::{AddonDistribution, AddonSend};
 pub use auction::{
-    AuctionBid, AuctionCategory, AuctionHighBidder, AuctionItemRow, AuctionListState, AuctionQuery,
+    AuctionBid, AuctionCategory, AuctionItemRow, AuctionListState, AuctionQuery,
     AuctionStartRequest, AuctionState, AuctionSubCategory, BIDDER, LIST, OWNER, SORT_KEYS,
 };
 pub use aura::{AuraState, TrackingState};
-pub use backdrop::{Backdrop, Insets};
+pub use backdrop::{inset_atlas_bleed, pieces, Backdrop, BackdropPiece, Insets};
 pub use bank::BankState;
 pub use battlefield_positions::{BattlefieldFlagView, BattlefieldPositionView};
 pub use battlefield_queue::{BattlefieldListView, BattlefieldMapInfo, BattlefieldQueueSlot};
 pub use battlefield_score::{BattlefieldScoreRow, BattlefieldScores, BattlefieldStatColumn};
 pub use bind_confirm::PendingEquipAnswer;
-pub use calls::{NearestMode, ScriptCall};
 pub use camera_view::{CameraViewRequest, CAMERA_VIEW_COUNT};
 pub use channel::{ChannelCommand, ZoneChannelRow};
 pub use char_stats::{
@@ -205,10 +194,9 @@ pub use cursor::{
     CursorAction, CursorItem, CursorMacro, CursorMerchantItem, CursorMoney, CursorPayload,
     CursorPetAction, CursorSpell, CursorStablePet, EnchantConfirm, WorldPick, EQUIPMENT_BAG,
 };
-pub use cvars::{small_cull_text, sstr_to_int};
 pub use cvars::{
     MultisampleFormat, ScreenResolution, SeededCvar, VideoCaps, CVAR_FRILL_DENSITY, CVAR_GAMMA,
-    CVAR_SMALL_CULL, CVAR_WORLD_DETAIL, IN_WORLD_READ_ONLY_CVARS, VIDEO_DEFAULT_CVARS,
+    CVAR_NAMEPLATE_ENEMIES, CVAR_NAMEPLATE_FRIENDS, CVAR_WORLD_DETAIL, VIDEO_DEFAULT_CVARS,
     WORLD_DETAIL_STOPS,
 };
 pub use death::{DeathAction, DeathUiState};
@@ -221,7 +209,6 @@ pub use guild::{
     GuildMemberInfo, GuildRankEdit, GuildRankInfo, GuildRequest, GuildState, LastOnline, UnitGuild,
     MAX_RANKS, MIN_RANKS, RANK_RIGHT_BITS,
 };
-pub use input_verbs::{BindingInput, FiredInput, HeldInput};
 pub use modelframe::ModelPaneFrame;
 pub use petition::{
     validate_guild_name, PetitionRecordView, PetitionRequest, PetitionState, PETITION_TYPE_CHARTER,
@@ -231,33 +218,38 @@ pub use tabard::{
     emblem_mask_path, TabardHost, TabardIntent, EMBLEM_MASK_TOKEN, TABARD_COUNTS,
     TABARD_CREATION_COST,
 };
-pub use video_pairs::VIDEO_PAIR_CVARS;
 pub use worldmap_arrow::ARROW_MODEL;
 
 pub(crate) use button::{set_label_font_justify_h_lua, LabelFont};
 pub use inspect::{InspectView, UnitReach};
 pub use item_stats::{item_usable, ItemSetView, ItemTemplateView, PlayerReqState};
 pub use item_text::ItemTextState;
-pub use layout_cache::{AnchorLayout, FrameLayout, LayoutPoint};
-pub use loot::{LootRow, LootState, LOOT_PORTRAIT_UNIT};
+pub use layout_cache::{FrameLayout, LayoutPoint};
+pub use loot::{LootRow, LootState};
 pub use loot_roll::{LootRollEntry, LootRollsState};
-pub use macros::{MacroBinding, MacroState, MacroView, MAX_MACROS, MAX_MACRO_BODY, MAX_MACRO_NAME};
-pub use mail::{
-    MailInboxRow, MailInvoice, MailSendRequest, MailState, PackageView, StationeryView,
-};
+pub use macros::{MacroState, MacroView, MAX_MACROS, MAX_MACRO_BODY, MAX_MACRO_NAME};
+pub use mail::{MailInboxRow, MailInvoice, MailSendRequest, MailState, StationeryView};
 pub use measure::TextMeasure;
-pub use merchant::{ItemStatsHead, MerchantItem, MerchantState, RepairCosts};
+pub use merchant::{ItemStatsHead, MerchantItem, MerchantState};
 pub(crate) use minimap::apply_model_attrs as apply_minimap_model_attrs;
-pub(crate) use model::Model;
-pub use model::{FontProbe, TextureProbe, TextureSizeProbe, WorldLocProjector};
+pub use model::{
+    BlipOverrideKey, BlipOverrideRequest, ClassInfo, CreatureModelProbe, CreatureModelView,
+    RaceInfo,
+};
+pub use model::{
+    FontProbe, SpellDbcExtras, SpellIconProbe, SpellLookup, SpellMechanicProbe, SpellProbe,
+    SpellUsable, TextureProbe, TextureSizeProbe,
+};
+pub(crate) use model::{Model, PendingTimer};
+pub use model::{PlayerCacheEntry, SelfMovement, ServerClock};
 pub use party::{PartyMemberInfo, PartyRequest, PartyState, RaidMemberInfo, SavedInstanceInfo};
 pub use pet::{PetActionView, PetStats};
-pub use pvp::{decorated_name, pvp_name_global_keys, HonorState, InspectHonorData, RankTitle};
+pub use pvp::{HonorState, InspectHonorData};
 pub use quest::{
     QuestAction, QuestItemView, QuestPanel, QuestRewardSpell, QuestSelect, QuestState,
 };
 pub use quest_log::{QuestLogDetail, QuestLogEntryView, QuestLogObjectiveView, QuestLogState};
-pub(crate) use region::{apply_font_parts, implicit_creation_anchor_lua, install_loaded_texture};
+pub(crate) use region::{apply_font_parts, implicit_creation_anchor_lua};
 pub use reputation::{FactionEntry, ReputationSend, ReputationState};
 pub use session::SessionRequest;
 pub use shapeshift::ShapeshiftFormView;
@@ -283,24 +275,23 @@ pub use trainer::{
     TrainerState, TrainerTooltip, TRAINER_GROUP_KNOWN,
 };
 pub use types::{
-    BlendMode, EditAction, EditBoxAdvanceRequest, EditBoxTextUi, EditOutcome, EditUnit,
-    ExtractedQuad, FontObject, FontShadow, Gradient, JustifyH, JustifyV, LineMeasureRequest,
-    MeasureRequest, Outline, QuadContent, ScriptValue, TexCoords,
+    BlendMode, EditAction, EditBoxTextUi, EditOutcome, EditUnit, ExtractedQuad, FontObject,
+    FontShadow, Gradient, JustifyH, JustifyV, LineMeasureRequest, MeasureRequest, Outline,
+    QuadContent, ScriptValue, TexCoords, UnitPaneSubject,
 };
 pub(crate) use types::{FontExplicit, MeasuredText, RegionData};
 pub use unit::{
-    grey_band, level_reads_unknown, parse_unit_token, power_token, unit_is_grey, PlayerRecord,
-    SelectionRequest, UnitBase, UnitGuids, UnitState, UnitTokenParse,
+    grey_band, guid_token, level_reads_unknown, power_token, unit_is_grey, PlayerRecord,
+    SelectionRequest, UnitCastState, UnitState,
 };
 pub use weapon_enchant::WeaponEnchant;
 pub use who_sort::{WhoSortChain, WhoSortKey};
 pub use worldmap::{
-    WorldMapContinentView, WorldMapLandmarkSource, WorldMapLandmarkView, WorldMapLevel,
-    WorldMapOverlayView, WorldMapState, WorldMapZoneView,
+    WorldMapContinentView, WorldMapLandmarkView, WorldMapOverlayView, WorldMapState,
+    WorldMapZoneView,
 };
 pub use worldstate::WorldStateUiView;
 pub use worn_display::WornDisplay;
-pub use zone_text::ZoneTexts;
 
 use mlua::Lua;
 
@@ -311,7 +302,7 @@ use crate::widget::{FrameHandle, KindState};
 // Registry keys, the only roots of Lua-side state (the `LUAI_MAXCSTACK` discipline).
 const REG_FRAME_META: &str = "__benilla_frame_meta";
 const REG_REGION_META: &str = "__benilla_region_meta";
-const REG_FRAME_METHODS: &str = "__benilla_frame_methods";
+pub(in crate::script) const REG_FRAME_METHODS: &str = "__benilla_frame_methods";
 const REG_REGION_METHODS: &str = "__benilla_region_methods";
 #[cfg(test)]
 pub(crate) const REG_REGION_METHODS_FOR_TEST: &str = REG_REGION_METHODS;
@@ -319,13 +310,13 @@ pub(crate) const REG_REGION_METHODS_FOR_TEST: &str = REG_REGION_METHODS;
 const REG_TITLE_METHODS: &str = "__benilla_title_methods";
 const REG_TITLE_META: &str = "__benilla_title_meta";
 /// The region leaf tables and metatables: Texture and FontString each answer their own map.
-const REG_TEXTURE_METHODS: &str = "__benilla_texture_methods";
+pub(in crate::script) const REG_TEXTURE_METHODS: &str = "__benilla_texture_methods";
 const REG_TEXTURE_META: &str = "__benilla_texture_meta";
-const REG_FONTSTRING_METHODS: &str = "__benilla_fontstring_methods";
+pub(in crate::script) const REG_FONTSTRING_METHODS: &str = "__benilla_fontstring_methods";
 const REG_FONTSTRING_META: &str = "__benilla_fontstring_meta";
-/// The error handler `seterrorhandler` holds, the reference's registry reference `[0x8722cc]`;
-/// unset until one is given, as the reference's starts at -1.
-const REG_ERRORHANDLER: &str = "__benilla_errorhandler";
+/// The stdlib's default error handler, kept by identity for
+/// [`UiScript::dispatch_script_errors_to_handler`] to skip; stored at [`stdlib::install`].
+const REG_DEFAULT_ERRORHANDLER: &str = "__benilla_default_errorhandler";
 
 /// Names on both region leaves, each leaf registering its own copy (Texture's `SetAlpha`
 /// `0x79b580`, FontString's `0x79cb70`), so they are not on the Region map and must not be hoisted
@@ -360,7 +351,7 @@ pub(crate) const TEXTURE_ONLY_METHODS: [&str; 12] = [
     "GetVertexColor",
 ];
 
-/// FontString-only: the font, text, justify, shadow and spacing block and the string metrics.
+/// FontString-only: the font, text, justify and shadow block and the string metrics.
 /// `GetStringHeight`, `SetFormattedText` and `SetSize` are not 1.12 FontString methods.
 pub(crate) const FONTSTRING_ONLY_METHODS: [&str; 23] = [
     "SetFont",
@@ -373,8 +364,6 @@ pub(crate) const FONTSTRING_ONLY_METHODS: [&str; 23] = [
     "GetShadowColor",
     "SetShadowOffset",
     "GetShadowOffset",
-    "SetSpacing",
-    "GetSpacing",
     "SetJustifyH",
     "GetJustifyH",
     "SetJustifyV",
@@ -383,6 +372,8 @@ pub(crate) const FONTSTRING_ONLY_METHODS: [&str; 23] = [
     "GetText",
     "SetTextHeight",
     "GetStringWidth",
+    "SetSpacing",
+    "GetSpacing",
     "SetNonSpaceWrap",
     "CanNonSpaceWrap",
     "SetAlphaGradient",
@@ -412,6 +403,8 @@ pub(crate) const REGION_MAP_METHODS: [&str; 19] = [
 ];
 const REG_WRAPPERS: &str = "__benilla_wrappers";
 const REG_SCRIPTS: &str = "__benilla_scripts";
+/// `{ call, args }`: the `xpcall` trampoline every handler fires through ([`event::install`]).
+const REG_PROTECTED_CALL: &str = "__benilla_protected_call";
 
 /// The layout handle of the screen root (the client's `CSimpleTop`, not the `UIParent` frame),
 /// which a top-level `SetPoint` without `relativeTo` anchors to; frame ids, from 1, are the rest.
@@ -426,13 +419,12 @@ pub const SCREEN: crate::layout::Handle = 0;
 /// ScrollFrame's three scroll kinds are `+0x32c`/`+0x334`/`+0x33c` (script-name map `0x786c40`).
 /// The EditBox's vtable (`0x81c910`) replaces the key and char slots: an EditBox never fires
 /// `OnKeyDown`, and fires `OnChar` only from `Insert`, with the inserted text (`0x77c13c`).
-const SCRIPT_KINDS: [&str; 44] = [
+const SCRIPT_KINDS: [&str; 41] = [
     "OnLoad",
     "OnEvent",
     "OnUpdate",
-    // The model pane's two: `OnUpdateModel` from its paint in the draw pass
-    // (`paint_model_panes`), `OnAnimFinished` from its clock advance in the update walk
-    // (`advance_pane`) when the armed sequence completes.
+    // The model pane's two, fired by the tick's model pass (`tick_model_panes`): `OnUpdateModel`
+    // at the top of a visible pane's paint, `OnAnimFinished` when the armed sequence completes.
     "OnUpdateModel",
     "OnAnimFinished",
     "OnShow",
@@ -450,9 +442,8 @@ const SCRIPT_KINDS: [&str; 44] = [
     "OnTabPressed",
     "OnTextChanged",
     "OnTextSet",
-    // The caret leg's own (`0x77da80`), fired by the box's flush on dirty bit 2, which a caret
-    // move, an edit, a focus change and a re-seat raise: the edge `ScrollingEdit_OnCursorChanged`
-    // scrolls a multiline box by.
+    // The caret flush's own (`0x77da80`), fired by the tick's `drain_cursor_changed` when the
+    // caret moved: the edge `ScrollingEdit_OnCursorChanged` scrolls a multiline box by.
     "OnCursorChanged",
     "OnEditFocusGained",
     "OnEditFocusLost",
@@ -462,10 +453,14 @@ const SCRIPT_KINDS: [&str; 44] = [
     "OnDragStart",
     "OnDragStop",
     "OnReceiveDrag",
-    // A text frame's hyperlink button hands it these ([`hyperlink`]): the click as
-    // `OnHyperlinkClick(link, text, button)`, which `ChatFrameTemplate` passes to `SetItemRef`
-    // (`ChatFrame.xml:15`, `ChatFrame.lua:1534`), and the enter and leave with the link alone.
+    // A release over a message-frame hyperlink span, `OnHyperlinkClick(link, text, button)`;
+    // `ChatFrameTemplate` passes it to `SetItemRef` (`ChatFrame.xml:15`, `ChatFrame.lua:1534`).
     "OnHyperlinkClick",
+    // The hover edges for the same spans, `OnHyperlinkEnter/Leave(link, markup)`. **Not 1.12's**
+    // — that client routes a link only on release — but TurtleWoW's client added them and the
+    // addons built against it register them at load, so refusing the name raised outright
+    // (`ChatSuey-ItemLinkHover` is two handlers and nothing else). Fired by
+    // `pointer::update_hyperlink_hover` off the same rasterized spans the click path reads.
     "OnHyperlinkEnter",
     "OnHyperlinkLeave",
     // The GameTooltip's engine-fired scripts: money render, money clear and world-hover default
@@ -480,15 +475,9 @@ const SCRIPT_KINDS: [&str; 44] = [
     "OnDoubleClick",
     // The layout event (base map `0x76a0d0`, `+0x120`), fired by the resolve pass on a size change.
     "OnSizeChanged",
-    // The movie frame's three (script map `0x78c2e0`): fired by its player alone, which does not
-    // exist here ([`movieframe`]), so they are stored and never run.
-    "OnMovieFinished",
-    "OnMovieShowSubtitle",
-    "OnMovieHideSubtitle",
-    // The key channels: `OnChar` and `OnKeyDown` fired by [`keyboard`]'s walks (`0x765df0`,
-    // `0x765f10`), `OnKeyUp` by the key-up dispatcher (`0x765fd0`) on the frame that took the
-    // key's down. A frame carrying only `OnKeyUp` still consumes every key-down and runs nothing
-    // on it, the reference's own asymmetry.
+    // The key channels, fired by [`keyboard`]'s walk (`0x765f10`). `OnKeyUp` never fires, as the
+    // host feeds no key-up, but a frame carrying only `OnKeyUp` still consumes every key-down and
+    // runs nothing, the reference's own asymmetry.
     "OnChar",
     "OnKeyDown",
     "OnKeyUp",
@@ -521,172 +510,125 @@ pub fn addon_chunk_name(folder: &str, file: &str) -> String {
     format!("@Interface\\AddOns\\{folder}\\{}", file.replace('/', "\\"))
 }
 
-/// What both FrameScript states hold: FrameScript's Lua init (`0x7039e0`), the bare state the glue
-/// builder starts from (left by startup `0x402aee` on its first build, re-run by its reset
-/// `0x703b80` on a later one) and `UI_Init` rebuilds through its own, and the three registrars
-/// the glue registrar `0x46abb0` shares with `UI_Init`: `0x51bb20` (the clock, `ConsoleExec` and
-/// the file trio), `0x706350` (the frame factory globals and the 17 widget method tables) and
-/// `0x4587f0` (sound).
-fn install_framescript(vm: VmKind) -> mlua::Result<Lua> {
-    let lua = Lua::new();
-    let mut model = Model::new();
-    model.vm = vm;
-    lua.set_app_data(model);
-    // Before anything can fire a handler and while no app-data borrow is held, as the
-    // profiler's slot requires.
-    handler_prof::install(&lua);
-
-    // `0x7039e0`: the base array `0x811e28`, the four libraries and the compat chunk `0x8722e8`.
-    stdlib::sandbox(&lua)?;
-    // Before the stdlib layer, so its aliases bind the 5.0-shaped functions.
-    lua50::install(&lua)?;
-    stdlib::install(&lua)?;
-
-    // `0x51bb20` (table `0x8503f4`): `GetTime`, `GetGameTime` and `ConsoleExec`. `ReadFile`,
-    // `DeleteFile` and `AppendToFile` are not built.
-    clock::install(&lua)?;
-    chat_misc::install_console_exec(&lua)?;
-
-    // `0x706350`: `CreateFrame`, `CreateFont`, `GetNumFrames`, `EnumerateFrames` (table
-    // `0x872e74`), then the widget method tables `0x7a2e70`..`0x78dc60`.
-    object::install(&lua)?;
-    frame_enum::install(&lua)?;
-    // After `object`, whose `publish_global` it reuses, and before any FrameXML loads:
-    // `Loader::do_font` publishes into the tables this builds.
-    font::install(&lua)?;
-    messageframe::install(&lua)?;
-    scrollframe::install(&lua)?;
-    simplehtml::install(&lua)?;
-    slider::install(&lua)?;
-    colorselect::install(&lua)?;
-    movieframe::install(&lua)?;
-    modelframe::install(&lua)?;
-
-    // `0x4587f0` (table `0x835a50`): `PlaySound`, `PlayMusic`, `PlaySoundFile`, `StopMusic`.
-    sound::install(&lua)?;
-    Ok(lua)
-}
-
-/// The in-game surface: everything `UI_Init` registers past the shared registrars (`0x490250` and
-/// the calls around it), the in-game widget types' method tables among it.
-fn install_in_game(lua: &Lua) -> mlua::Result<()> {
-    addon::install(lua)?;
-    addon_message::install(lua)?;
-    chat_send::install(lua)?;
-    chat_types::install(lua)?;
-    chat_misc::install(lua)?;
-    channel::install(lua)?;
-    chat_window::install(lua)?;
-    client::install(lua)?;
-    screenshot::install(lua)?;
-    zone_text::install(lua)?;
-    object::install_in_game(lua)?;
-    region::install_in_game(lua)?;
-    modelframe::install_player_model(lua)?;
-    unit::install(lua)?;
-    party::install(lua)?;
-    social::install(lua)?;
-    guild::install(lua)?;
-    petition::install(lua)?;
-    binder::install(lua)?;
-    summon::install(lua)?;
-    bind_confirm::install(lua)?;
-    instance::install(lua)?;
-    gm_ticket::install(lua)?;
-    duel::install(lua)?;
-    follow::install(lua)?;
-    camera_view::install(lua)?;
-    input_verbs::install(lua)?;
-    session::install(lua)?;
-    pvp::install(lua)?;
-    worn_display::install(lua)?;
-    death::install(lua)?;
-    aura::install(lua)?;
-    cvars::install(lua)?;
-    nameplate::install_verbs(lua)?;
-    saved::install(lua)?;
-    keybind::install(lua)?;
-    ui_errors::install(lua)?;
-    pointer::install(lua)?;
-    action::install(lua)?;
-    action_bar_toggles::install(lua)?;
-    container::install(lua)?;
-    cursor::install(lua)?;
-    spellbook::install(lua)?;
-    macros::install(lua)?;
-    talent::install(lua)?;
-    dialog_verbs::install(lua)?;
-    battlefield_score::install(lua)?;
-    battlefield_queue::install(lua)?;
-    battlefield_positions::install(lua)?;
-    tutorial::install(lua)?;
-    worldmap_arrow::install(lua)?;
-    shapeshift::install(lua)?;
-    pet::install(lua)?;
-    gossip::install(lua)?;
-    merchant::install(lua)?;
-    bank::install(lua)?;
-    stable::install(lua)?;
-    item_text::install(lua)?;
-    mail::install(lua)?;
-    auction::install(lua)?;
-    trainer::install(lua)?;
-    taxi::install(lua)?;
-    trade::install(lua)?;
-    inspect::install(lua)?;
-    dressup::install(lua)?;
-    tabard::install(lua)?;
-    tradeskill::install(lua)?;
-    craft::install(lua)?;
-    reputation::install(lua)?;
-    skills::install(lua)?;
-    item_stats::install(lua)?;
-    char_stats::install(lua)?;
-    inventory_verbs::install(lua)?;
-    weapon_enchant::install(lua)?;
-    loot::install(lua)?;
-    loot_roll::install(lua)?;
-    quest::install(lua)?;
-    quest_log::install(lua)?;
-    minimap::install(lua)?;
-    tooltip::install(lua)?;
-    worldmap::install(lua)?;
-    worldstate::install(lua)?;
-    net_stats::install(lua)?;
-    Ok(())
-}
-
 impl UiScript {
-    /// The in-game VM: FrameScript's base set and the registrars both states share
-    /// ([`install_framescript`]), then the in-game surface `UI_Init` (`0x48fbf0`) registers.
+    /// Build a fully sandboxed, stdlib- and object-model-equipped host.
     pub fn new() -> mlua::Result<UiScript> {
-        let lua = install_framescript(VmKind::InGame)?;
-        install_in_game(&lua)?;
-        Ok(Self::host(lua))
-    }
+        let lua = Lua::new();
+        lua.set_app_data(Model::new());
+        // Before anything can fire a handler and while no app-data borrow is held, as the
+        // profiler's slot requires.
+        handler_prof::install(&lua);
+        // Beside it, and for the same reason: the slot must exist before anything can tick.
+        tick_prof::install(&lua);
 
-    /// The glue screens' VM, as the glue builder (`0x46a7b0`) leaves its state before GlueXML
-    /// loads: the base set and the shared registrars, with the glue event table and the glue frame
-    /// types ([`glue`]), and none of the in-game surface. Of the glue registrar's own four tables
-    /// (`0x46ddf0`, `0x4736c0`, `0x471a20`, `0x46f480`) the screen verbs and the realm list are
-    /// built ([`glue::install`]).
-    pub fn new_glue() -> mlua::Result<UiScript> {
-        let lua = install_framescript(VmKind::Glue)?;
-        glue::install(&lua)?;
-        Ok(Self::host(lua))
-    }
+        addon::install(&lua)?;
+        addon_message::install(&lua)?;
+        chat_send::install(&lua)?;
+        chat_types::install(&lua)?;
+        chat_misc::install(&lua)?;
+        channel::install(&lua)?;
+        chat_window::install(&lua)?;
+        client::install(&lua)?;
+        screenshot::install(&lua)?;
+        stdlib::sandbox(&lua)?;
+        // Before the stdlib layer, so its aliases bind the 5.0-shaped functions.
+        lua50::install(&lua)?;
+        stdlib::install(&lua)?;
+        // After the stdlib: its chunk defines `debugstack`'s Lua-visible name, which the
+        // trampoline captures, and before anything can fire a handler.
+        event::install(&lua)?;
+        object::install(&lua)?;
+        // After `object`, whose `publish_global` it reuses, and before any FrameXML loads:
+        // `Loader::do_font` publishes into the tables this builds.
+        font::install(&lua)?;
+        unit::install(&lua)?;
+        party::install(&lua)?;
+        social::install(&lua)?;
+        guild::install(&lua)?;
+        petition::install(&lua)?;
+        binder::install(&lua)?;
+        summon::install(&lua)?;
+        bind_confirm::install(&lua)?;
+        instance::install(&lua)?;
+        gm_ticket::install(&lua)?;
+        duel::install(&lua)?;
+        follow::install(&lua)?;
+        camera_view::install(&lua)?;
+        session::install(&lua)?;
+        pvp::install(&lua)?;
+        worn_display::install(&lua)?;
+        death::install(&lua)?;
+        aura::install(&lua)?;
+        cvars::install(&lua)?;
+        saved::install(&lua)?;
+        keybind::install(&lua)?;
+        sound::install(&lua)?;
+        ui_errors::install(&lua)?;
+        pointer::install(&lua)?;
+        action::install(&lua)?;
+        action_bar_toggles::install(&lua)?;
+        container::install(&lua)?;
+        cursor::install(&lua)?;
+        spellbook::install(&lua)?;
+        macros::install(&lua)?;
+        talent::install(&lua)?;
+        dialog_verbs::install(&lua)?;
+        battlefield_score::install(&lua)?;
+        battlefield_queue::install(&lua)?;
+        battlefield_positions::install(&lua)?;
+        tutorial::install(&lua)?;
+        worldmap_arrow::install(&lua)?;
+        shapeshift::install(&lua)?;
+        pet::install(&lua)?;
+        gossip::install(&lua)?;
+        merchant::install(&lua)?;
+        bank::install(&lua)?;
+        stable::install(&lua)?;
+        item_text::install(&lua)?;
+        mail::install(&lua)?;
+        auction::install(&lua)?;
+        trainer::install(&lua)?;
+        taxi::install(&lua)?;
+        trade::install(&lua)?;
+        inspect::install(&lua)?;
+        dressup::install(&lua)?;
+        tabard::install(&lua)?;
+        tradeskill::install(&lua)?;
+        craft::install(&lua)?;
+        reputation::install(&lua)?;
+        skills::install(&lua)?;
+        item_stats::install(&lua)?;
+        char_stats::install(&lua)?;
+        weapon_enchant::install(&lua)?;
+        loot::install(&lua)?;
+        loot_roll::install(&lua)?;
+        quest::install(&lua)?;
+        quest_log::install(&lua)?;
+        messageframe::install(&lua)?;
+        scrollframe::install(&lua)?;
+        simplehtml::install(&lua)?;
+        slider::install(&lua)?;
+        colorselect::install(&lua)?;
+        minimap::install(&lua)?;
+        modelframe::install(&lua)?;
+        tooltip::install(&lua)?;
+        worldmap::install(&lua)?;
+        worldstate::install(&lua)?;
+        net_stats::install(&lua)?;
+        diagnostics::install(&lua)?;
+        // Last: some of its functions extend or wrap stock globals, which must already exist.
+        compat::install(&lua)?;
+        // After everything of ours that captures `pcall`/`xpcall` — the handler trampoline above
+        // most of all — so `WOW_UI_RAISES`' wrappers are seen only by the addon code that loads
+        // next, and the dispatch paths the host already logs stay on the stock pair.
+        raise_prof::install(&lua)?;
 
-    fn host(lua: Lua) -> UiScript {
-        UiScript {
+        let s = UiScript {
             lua,
             instructions: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
             session: NEXT_SESSION.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
-        }
-    }
-
-    /// Which FrameScript state this VM is.
-    pub fn vm_kind(&self) -> VmKind {
-        self.model_ref().vm
+        };
+        Ok(s)
     }
 
     /// The embedded VM, for the app and the loader to add their bindings over this object model.
@@ -816,8 +758,7 @@ impl UiScript {
         self.model_mut().minimap_ping = ping;
     }
 
-    /// Drain a `Minimap:PingLocation(x, y)`: centre-relative offsets in the screen root's units,
-    /// x right, y up.
+    /// Drain a `Minimap:PingLocation(x, y)`: centre-relative offsets in UI units, x right, y up.
     pub fn take_minimap_ping_request(&mut self) -> Option<(f32, f32)> {
         self.model_mut().minimap_ping_request.take()
     }
@@ -924,13 +865,12 @@ impl UiScript {
         ) {
             return false;
         }
-        model.set_shown_silent(h, true);
+        model.arena.set_shown(h, true);
         model.focused_editbox = Some(h);
         true
     }
 
-    /// Drain the chat lines queued since the last call (a probe's, a host `SlashCmdList` row's), for
-    /// the app to parse.
+    /// Drain the chat lines `SubmitChatInput` queued since the last call, for the app to parse.
     pub fn take_chat_input(&mut self) -> Vec<String> {
         std::mem::take(&mut self.model_mut().chat_input)
     }
@@ -940,10 +880,107 @@ impl UiScript {
         self.model_mut().chat_input.push(line);
     }
 
+    /// Whether Tab was pressed in the chat edit box since the last call: the whisper cycle's cue.
+    pub fn take_chat_tab(&mut self) -> bool {
+        std::mem::take(&mut self.model_mut().chat_tab)
+    }
+
     /// Replace the hyperlink spans `(frame, y-up rect, link, markup)` the app rasterized this
-    /// frame: each is a hyperlink button over its span, a child of its frame ([`hyperlink`]).
+    /// frame; a release inside one fires `OnHyperlinkClick` on its frame ([`pointer`]).
     pub fn set_link_spans(&mut self, spans: Vec<(FrameHandle, Rect, String, String)>) {
-        hyperlink::set_spans(&self.lua, spans);
+        let mut model = self.model_mut();
+        model.link_spans.clear();
+        for (fh, rect, link, markup) in spans {
+            model
+                .link_spans
+                .entry(fh)
+                .or_default()
+                .push((rect, link, markup));
+        }
+    }
+
+    /// Every **named** frame's effective visibility, appended to `out` (cleared first).
+    ///
+    /// For the flash tracer (`WOW_FLASH_TRACE`), which diffs this frame against the last to find
+    /// what is toggling: a window that "flashes" is one being shown and hidden faster than a
+    /// player can see, and the only way to name it is to watch every frame at once. The buffer is
+    /// the caller's so a per-frame sweep allocates nothing.
+    pub fn named_visibility(&self, out: &mut Vec<(VisKey, bool)>) {
+        out.clear();
+        let model = self.model_ref();
+        out.extend(model.arena.iter_frames().filter_map(|(h, f)| {
+            // Named only — an anonymous frame has nothing to report — but the *name* is not
+            // carried: cloning one per named frame per frame is what made this sweep cost 6 ms a
+            // frame on a 17 000-frame interface, and a key the caller can hash without allocating
+            // makes the sweep proportional to the walk and nothing else.
+            f.name
+                .as_ref()
+                .map(|_| (VisKey::Frame(h), f.effective_visible))
+        }));
+        // **Regions too, not only frames.** A texture shown and hidden every frame flashes just as
+        // visibly as a window does — Tmog's "Loading" overlay is exactly that — and walking frames
+        // alone made the tracer answer "nothing is toggling" while something plainly was. A region
+        // counts as shown when it is not hidden *and* its owner is visible, which is the state a
+        // player actually sees.
+        out.extend(model.region_names.iter().filter_map(|(_, &id)| {
+            let rh = model.id_to_region.get(&id).copied()?;
+            let hidden = model.region_data.get(&rh).is_some_and(|d| d.hidden);
+            let owner_visible = model
+                .arena
+                .region(rh)
+                .map(|r| r.owner)
+                .and_then(|owner| model.arena.frame(owner))
+                .is_some_and(|f| f.effective_visible);
+            Some((VisKey::Region(id), !hidden && owner_visible))
+        }));
+    }
+
+    /// The global name behind a [`VisKey`], for a report.
+    ///
+    /// Separate from the sweep because it allocates: a caller samples tens of thousands of keys a
+    /// frame and names the handful it decides to print, once.
+    pub fn vis_key_name(&self, key: VisKey) -> Option<String> {
+        let model = self.model_ref();
+        match key {
+            VisKey::Frame(h) => model.arena.frame(h).and_then(|f| f.name.clone()),
+            // `region_names` is keyed the other way, so this is a scan. It runs for the printed
+            // rows only, which is why the sweep above can afford to carry an id.
+            VisKey::Region(id) => model
+                .region_names
+                .iter()
+                .find(|(_, &v)| v == id)
+                .map(|(name, _)| name.clone()),
+        }
+    }
+
+    /// The handle of the frame with this global name, if it exists.
+    ///
+    /// The inverse of [`Self::frame_name`], for a caller that keys state by handle and needs to
+    /// find one stock frame among them — the dressing room's booth, which draws the stock pane
+    /// while the pooled booths draw the rest.
+    pub fn frame_handle_by_name(&self, name: &str) -> Option<FrameHandle> {
+        self.model_ref()
+            .arena
+            .iter_frames()
+            .find(|(_, f)| f.name.as_deref() == Some(name))
+            .map(|(h, _)| h)
+    }
+
+    /// Whether this frame is shown with every ancestor, by handle.
+    ///
+    /// [`Self::frame_visible`]'s sibling for a caller holding a handle rather than a name — the
+    /// dressing-room feed, which keys a room per `DressUpModel` pane and must ask about panes an
+    /// addon never named.
+    pub fn frame_handle_visible(&self, h: FrameHandle) -> bool {
+        self.model_ref()
+            .arena
+            .frame(h)
+            .is_some_and(|f| f.effective_visible)
+    }
+
+    /// Whether this handle still names a live frame; a `/reload` builds a fresh arena.
+    pub fn frame_handle_alive(&self, h: FrameHandle) -> bool {
+        self.model_ref().arena.frame(h).is_some()
     }
 
     /// Whether the frame with this global name is shown with every ancestor (`IsVisible()`).
@@ -964,8 +1001,7 @@ impl UiScript {
             .map(|(_, f)| f.effective_alpha)
     }
 
-    /// The layout drain (`0x768ed0`), which [`Self::tick`] runs before and after its walk: resolve
-    /// and cache every frame's rect, which `GetWidth`/`GetHeight`/`extract` read, then fire
+    /// Resolve and cache every frame's rect, which `GetWidth`/`GetHeight`/`extract` read, then fire
     /// `OnSizeChanged` for frames whose size moved ([`event::fire_size_changes`]) and re-seat the
     /// text of every resized EditBox.
     pub fn resolve(&mut self) {
@@ -1015,10 +1051,8 @@ impl UiScript {
                 d.measured = Some(new);
             }
             if moved {
-                // Touched per region, so the layout gate need not re-walk the whole roster; stored
-                // whole, as the reference's `SetText` clears the resolved bit (`0x771ea4`).
+                // Touched per region, so the layout gate need not re-walk the whole roster.
                 model.touch_layout_region(rh);
-                model.queue_force(id);
             }
         }
     }
@@ -1061,9 +1095,6 @@ impl UiScript {
                 KindState::EditBox(eb) => {
                     eb.advances_key = eb.advances_key.wrapping_add(1);
                     eb.line_height = None;
-                    // A multi-line box's height is its text's measure: owed again on the new
-                    // raster, which moves no rect here to re-seat it.
-                    eb.relayout_owed = true;
                 }
                 _ => {}
             }
@@ -1075,33 +1106,6 @@ impl UiScript {
     }
 
     // ── Input: the pointer leaving the window ────────────────────────────────────────────────────
-
-    /// The OS pointer left the window: the hovered frame loses the hover, with its leave notify
-    /// ([`mouseover::leave`]) as a walk that found nothing would run it. It is no cursor event, so
-    /// it feeds no position: no probe runs and a move or size in flight holds its last sample
-    /// (`[root+0xd08]`/`[root+0xd0c]`), as the reference's pump only sees real cursor events
-    /// (`0x7655b0`). The saved cursor position stays too.
-    pub fn pointer_left_hover(&mut self) {
-        let leave = {
-            let mut model = self.model_mut();
-            // A frame destroyed since it took the hover gets no leave.
-            let old = model
-                .mouseover
-                .take()
-                .filter(|&h| model.arena.frame(h).is_some());
-            old.map(|h| {
-                let script = model
-                    .frame_to_id
-                    .get(&h)
-                    .copied()
-                    .filter(|_| button::hover_notify_runs(&model, Some(h)));
-                (h, script)
-            })
-        };
-        if let Some((h, script)) = leave {
-            mouseover::leave(&self.lua, h, script);
-        }
-    }
 
     /// The OS pointer left the window, so no release will be fed: clears [`Model::drag`], which
     /// would start a drag on re-entry, and [`Model::mouse_down_on`], which would click the frame
@@ -1117,8 +1121,7 @@ impl UiScript {
             self.fire_drag_stop(source);
         }
         let mut model = self.model_mut();
-        let held: Vec<crate::widget::FrameHandle> =
-            model.mouse_down_on.values().copied().flatten().collect();
+        let held: Vec<crate::widget::FrameHandle> = model.mouse_down_on.values().copied().collect();
         model.mouse_down_on.clear();
         // Every held button gets the release edge never fed (`0x7793de`), else it stays pushed.
         for h in held {
@@ -1134,17 +1137,16 @@ impl UiScript {
 
     // ── Keyboard entry ───────────────────────────────────────────────────────────────────────────
     //
-    // Keys arrive by name; the host maps its keycodes. Every EditBox is a frame in the key and
-    // char walks ([`keyboard`]): the focused box consumes every event at its own strata and level;
-    // with none focused, the first visible `autoFocus` box in walk order takes focus and
+    // Keys arrive by name; the host maps its keycodes. The box routing: a focused box consumes
+    // every event; with none focused, the topmost visible `autoFocus` box takes focus and
     // processes that same event; otherwise nothing is consumed.
 
     /// A typed character (UTF-8) from the host: a focused box inserts it (numeric, cap and
     /// password rules apply) or, for Ctrl+A's control code, selects all. `true` if consumed.
     pub fn char_input(&mut self, text: &str) -> bool {
-        // The one dispatcher (`0x765df0`): the boxes are frames in the walk, at their own strata
-        // and level.
-        keyboard::char_input(&self.lua, text)
+        // The frame walk first ([`keyboard`]), the focused box a participant at its own strata and
+        // level, as in the reference's one dispatcher; an unconsumed event goes to the box routing.
+        keyboard::char_input(&self.lua, text) || editbox::char_input(&self.lua, text)
     }
 
     /// Paste host clipboard text into the focused EditBox as one edit: newlines survive only in a
@@ -1153,45 +1155,18 @@ impl UiScript {
         editbox::paste(&self.lua, text)
     }
 
-    /// A key pressed, by name (`"ENTER"`, `"A"`, `"SHIFT"`, `"UNKNOWN"`): the key-down walk
-    /// (`0x765f10`), which an EditBox joins at its own place. `Box` means the walk reached a box
-    /// that took the key, and the host then runs the key's editing action on it
-    /// ([`Self::editbox_action`], [`Self::paste`]); `Frame`, a frame that took it, and the host
-    /// runs neither the action nor the key's binding (`0x76b7d0`).
-    pub fn key_down(&mut self, key: &str) -> KeyWalk {
-        keyboard::key_down(&self.lua, key)
-    }
-
-    /// A key held down and repeating, by name: the auto-repeat dispatcher (`0x766070`) hands it to
-    /// the frame that took the press, a stub on a plain frame and the key-down again on a box.
-    pub fn key_repeat(&mut self, key: &str) -> KeyWalk {
-        keyboard::key_repeat(&self.lua, key)
-    }
-
-    /// A key released, by the name its press went by: the key-up dispatcher (`0x765fd0`) runs
-    /// `OnKeyUp` on the frame that consumed that key's last down.
-    pub fn key_up(&mut self, key: &str) -> KeyUp {
-        keyboard::key_up(&self.lua, key)
-    }
-
-    /// A binding took this key's press: the world frame is its consumer (`0x483b70`).
-    pub fn note_world_key(&mut self, key: &str) {
-        keyboard::note_world_key(&self.lua, key);
-    }
-
-    /// Whether ALT is held, which an alt-arrow EditBox reads for the arrows (`0x77b1b3`).
-    pub fn set_alt_down(&mut self, alt: bool) {
-        self.model_mut().alt_down = alt;
-    }
-
-    /// Whether the key-down walk takes `key`, a frame or a box.
+    /// A non-character key by name (`"ENTER"`, `"ESCAPE"`, `"TAB"`); editing keys come through
+    /// [`Self::editbox_action`]. A focused box consumes a key even when it does nothing with it.
     pub fn key_input(&mut self, key: &str) -> bool {
-        self.key_down(key) != KeyWalk::Declined
+        // The same two stages as `char_input`.
+        keyboard::key_input(&self.lua, key) || editbox::key_input(&self.lua, key)
     }
 
-    /// Whether a frame, not a box, takes `key`.
+    /// An editing key (BACKSPACE, DELETE, the arrows, HOME, END) offered to the keyboard frames
+    /// before the focused box gets it as an [`EditAction`]. On `true` the caller dispatches neither
+    /// the action nor the key's binding (consumption suppresses it, `0x76b7d0`).
     pub fn frame_key_input(&mut self, key: &str) -> bool {
-        self.key_down(key) == KeyWalk::Frame
+        keyboard::frame_key_input(&self.lua, key)
     }
 
     /// One text-editing operation on the focused EditBox, from the host's per-OS keymap.
@@ -1202,7 +1177,7 @@ impl UiScript {
     /// Whether the focused EditBox is in alt-arrow mode (XML `ignoreArrows`, Lua
     /// `SetAltArrowKeyMode`, `[editbox+0x318] & 0x10`): without ALT the reference declines the four
     /// arrows (`0x77b1c4`), so they reach the world's bindings and turn the player while chat has
-    /// focus. The gate is on the key, not the [`EditAction`]: HOME and END also move the caret.
+    /// focus. The gate is on the key, not the [`EditAction`]: HOME and END also move to an edge.
     pub fn editbox_alt_arrow_mode(&self) -> bool {
         let model = self.model_ref();
         model.focused_editbox.is_some_and(|h| {
@@ -1261,7 +1236,9 @@ impl UiScript {
     /// Whether `name` is a registered FrameXML template, case-folded as the loader resolves it, for
     /// the corpus harness: an addon naming a missing template gets a bare frame and no load error.
     pub fn has_framexml_template(&self, name: &str) -> bool {
-        self.model_ref().framexml_templates.borrow().contains(name)
+        let model = self.model_ref();
+        let templates = model.framexml_templates.borrow();
+        templates.contains_key(name) || templates.keys().any(|k| k.eq_ignore_ascii_case(name))
     }
 
     /// Whether `name` is a registered font object, the other namespace an `inherits=` may name
@@ -1301,7 +1278,7 @@ impl UiScript {
             });
         }
         // Region leaves publish into their own name table, not the arena's.
-        let id = *model.region_by_name.get(name)?;
+        let id = *model.region_names.get(name)?;
         let h = *model.id_to_region.get(&id)?;
         model.arena.region(h).map(|r| match r.kind {
             crate::widget::RegionKind::Texture => "Texture",
@@ -1333,32 +1310,41 @@ impl UiScript {
 
     /// Report a script error the host caught outside the VM's dispatch (an addon file that failed
     /// to compile or raised at file scope): it joins the handler-dispatch queue and the retained
-    /// log, not `errors`, since the caller has already logged it. `log` is the decorated text the
-    /// log keeps; `handler` is the one value the error handler is called with, the bare Lua
-    /// message as `lua_pcall` leaves it (`0x703b40`).
-    pub fn report_script_error(&self, log: &str, handler: &str) {
+    /// log, not `errors`, since the caller has already logged it.
+    pub fn report_script_error(&self, msg: &str) {
         // A Load row, not an Error one: to the player a file scope that raised and a missing file
         // are the same fact, the addon is not running.
-        diagnostics::record_load_failure(&self.lua, log);
+        diagnostics::record_load_failure(&self.lua, msg);
         self.model_mut()
             .pending_error_dispatch
-            .push(handler.to_string());
+            .push(msg.to_string());
     }
 
-    /// Hand each queued script error to the Lua error handler, as the reference's catch closure
-    /// (`0x703b40`) calls the one `seterrorhandler` (`0x702900`) holds, read from its slot and not
-    /// through the `geterrorhandler` global; FrameXML installs `_ERRORMESSAGE`, the ScriptErrors
-    /// dialog (`BasicControls.xml:16`). With none installed the error stays on the host channel,
-    /// [`UiScript::errors`], alone; a handler that raises is recorded there only and stops the
-    /// batch, so the path cannot recurse.
+    /// Hand each queued script error to the Lua error handler, as the reference invokes the one
+    /// `seterrorhandler`/`geterrorhandler` (`0x702900`/`0x702950`) hold on a caught error;
+    /// FrameXML installs `_ERRORMESSAGE`, the ScriptErrors dialog (`BasicControls.xml:16`). The
+    /// stdlib default is skipped, as it already reported into [`UiScript::errors`]; a handler that
+    /// raises is recorded on the host channel only and stops the batch, so the path cannot recurse.
     pub fn dispatch_script_errors_to_handler(&mut self) {
         let pending = std::mem::take(&mut self.model_mut().pending_error_dispatch);
         if pending.is_empty() {
             return;
         }
-        let Some(handler) = stdlib::error_handler(&self.lua) else {
-            return;
-        };
+        let handler: Option<mlua::Function> = self
+            .lua
+            .globals()
+            .get::<mlua::Function>("geterrorhandler")
+            .ok()
+            .and_then(|g| g.call::<mlua::Function>(()).ok());
+        let Some(handler) = handler else { return };
+        if let Ok(default) = self
+            .lua
+            .named_registry_value::<mlua::Function>(REG_DEFAULT_ERRORHANDLER)
+        {
+            if handler == default {
+                return;
+            }
+        }
         for msg in pending {
             if let Err(e) = handler.call::<()>(msg) {
                 self.model_mut()
@@ -1384,6 +1370,16 @@ impl UiScript {
         self.model_ref().font_object(name).cloned()
     }
 
+    /// Every registered [`FontObject`]: the glyph atlas bakes outlined cells for the distinct
+    /// `(font, height, outline)` triples here.
+    pub fn font_objects(&self) -> Vec<FontObject> {
+        self.model_ref()
+            .font_objects_by_lower
+            .values()
+            .cloned()
+            .collect()
+    }
+
     // ── internals ────────────────────────────────────────────────────────────────────────────
 
     fn model_ref(&self) -> mlua::AppDataRef<'_, Model> {
@@ -1399,7 +1395,7 @@ impl UiScript {
     }
 
     fn push_error(&self, e: mlua::Error) {
-        self.model_mut().record_lua_error(&e);
+        self.model_mut().record_script_error(e.to_string());
     }
 }
 

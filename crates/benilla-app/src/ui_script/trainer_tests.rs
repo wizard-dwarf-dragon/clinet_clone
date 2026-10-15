@@ -9,7 +9,7 @@ use benilla_ui::script::{
 use super::test_ui::load_ui as load_xml;
 
 /// The trainer window with every state filter on, for the full tree at fixed indices.
-pub(super) fn trainer_script() -> UiScript {
+fn trainer_script() -> UiScript {
     let mut s = trainer_script_base();
     load_xml(
         &s,
@@ -25,38 +25,38 @@ fn trainer_script_base() -> UiScript {
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     s.set_text_measurer(Box::new(super::FixedWidthFont(7.0)));
-    // In the production order: the window calls
+    // In manifest order (ScrollTemplates before UIPanelTemplates): the window calls
     // `UpdateMicroButtons` and inherits the panel templates.
     for f in [
-        "Interface\\FrameXML\\GlobalStrings.lua",
         "Interface\\FrameXML\\Fonts.xml",
+        "Interface\\FrameXML\\GlobalStrings.lua",
         "Interface\\FrameXML\\BasicControls.xml",
-        "Interface\\FrameXML\\LocaleProperties.lua",
         r"Interface\FrameXML\UIParent.xml",
-        r"Interface\FrameXML\MoneyFrame.lua",
-        r"Interface\FrameXML\MoneyFrame.xml",
-        "Interface\\FrameXML\\GameTooltip.xml",
-        "Interface\\FrameXML\\UIDropDownMenu.xml",
-        r"Interface\FrameXML\UIPanelTemplates.lua",
-        r"Interface\FrameXML\UIPanelTemplates.xml",
-        r"Interface\FrameXML\OptionsFrameTemplates.xml",
-        "Interface\\FrameXML\\CharacterFrameTemplates.xml",
-        "Interface\\FrameXML\\StaticPopup.xml",
+        "Interface\\FrameXML\\Cooldown.xml",
+        "Interface\\FrameXML\\ActionButtonTemplate.xml",
         "Interface\\FrameXML\\TextStatusBar.lua",
         "Interface\\FrameXML\\TextStatusBar.xml",
         "Interface\\FrameXML\\MainMenuBar.xml",
-        r"Interface\FrameXML\MainMenuBarMicroButtons.xml",
-        "Interface\\FrameXML\\Cooldown.xml",
-        "Interface\\FrameXML\\ActionButtonTemplate.xml",
+        r"Interface\FrameXML\MoneyFrame.lua",
+        r"Interface\FrameXML\MoneyFrame.xml",
+        "Interface\\FrameXML\\GameTooltip.xml",
         "Interface\\FrameXML\\ActionBarFrame.xml",
-        "Interface\\FrameXML\\MultiActionBars.xml",
-        r"Interface\FrameXML\ReputationFrame.xml",
-        "Interface\\FrameXML\\MerchantFrame.xml",
         "Interface\\FrameXML\\BonusActionBarFrame.xml",
-        "Interface\\FrameXML\\ClassTrainerFrameTemplates.xml",
         "ScrollTemplates.xml",
+        r"Interface\FrameXML\UIPanelTemplates.lua",
+        r"Interface\FrameXML\UIPanelTemplates.xml",
+        r"Interface\FrameXML\OptionsFrameTemplates.xml",
+        r"Interface\FrameXML\ReputationFrame.xml",
+        "Interface\\FrameXML\\LocaleProperties.lua",
+        "Interface\\FrameXML\\StaticPopup.xml",
+        "Interface\\FrameXML\\UIDropDownMenu.xml",
         "KeyBindingsPage.xml",
         "OptionsFrame.xml",
+        "Interface\\FrameXML\\MultiActionBars.xml",
+        r"Interface\FrameXML\MainMenuBarMicroButtons.xml",
+        "Interface\\FrameXML\\CharacterFrameTemplates.xml",
+        "Interface\\FrameXML\\MerchantFrame.xml",
+        "Interface\\FrameXML\\ClassTrainerFrameTemplates.xml",
     ] {
         load_xml(&s, f);
     }
@@ -132,7 +132,7 @@ fn service(
         name: Some(name.into()),
         subtext: None,
         texture: Some("Interface\\Icons\\INV_Sword_04".into()),
-        description: None,
+        description: String::new(),
         cost,
         prof_first_rank: false,
         category,
@@ -148,7 +148,7 @@ fn service(
 /// A two-line warrior menu. Groups sort by name, services by level then name, so the tree is:
 ///   1 H:Arms · 2 Heroic Strike(avail,10c,l1) · 3 Cleave(unavail,l20,skill+ability) ·
 ///   4 H:Fury · 5 Rend(used,30c) · 6 Thunder Clap(avail,500c)
-pub(super) fn menu() -> TrainerState {
+fn menu() -> TrainerState {
     TrainerState {
         greeting: "Well met. Let me show you the way of the warrior.".into(),
         trainer_type: 0,
@@ -654,7 +654,11 @@ fn the_state_filter_survives_a_restart_through_the_saved_variables_file() {
             .map(|b| benilla_ui::toc::Toc::parse(&benilla_ui::source::decode(&b)))
             .expect("the addon's toc off the chain");
     assert!(toc.load_on_demand(), "the reference ships it LoadOnDemand");
-    let info = || super::addons::info_from_toc("Blizzard_TrainerUI", &toc, true);
+    let info = || {
+        let mut i = super::addons::info_from_toc("Blizzard_TrainerUI", &toc);
+        i.chain = true;
+        i
+    };
     let saved_dir =
         std::env::temp_dir().join(format!("benilla-trainer-saved-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&saved_dir);

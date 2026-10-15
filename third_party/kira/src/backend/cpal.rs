@@ -3,11 +3,8 @@
 #![cfg_attr(docsrs, doc(cfg(feature = "cpal")))]
 
 mod error;
-
-pub use cpal;
-pub use error::*;
-
 use cpal::{Device, StreamConfig};
+pub use error::*;
 
 /// Settings for the cpal backend.
 #[derive(Clone, Default)]

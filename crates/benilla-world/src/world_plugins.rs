@@ -64,7 +64,6 @@ impl PluginGroup for WorldPlugins {
             .add(crate::rig_anim::plugin)
             // The per-instance body tint (a state kit's CharProc-1 colour), on the palette's slot.
             .add(crate::instance_tint::plugin)
-            .add(crate::instance_surface::plugin) // MONKEY: zero-default surface slot table.
             // The mat-anim table: each frame's UV and tint samples, so no material is mutated.
             .add(crate::mat_anim_table::plugin)
             // The M2 render lane: render alpha, water far-side twins and depth-prime twins.
@@ -119,8 +118,6 @@ impl PluginGroup for WorldPlugins {
             // Stuck-modifier reconciliation: macOS system shortcuts (⇧⌘5) swallow modifier
             // releases without a focus loss, wedging every bare-key binding.
             .add(crate::modkeys::ModKeysPlugin)
-            // Off macOS: a named key the keyboard layout moved (`caps:escape`) acts as that key.
-            .add(crate::layout_keys::LayoutKeysPlugin)
             // Terrain streaming (`AdtTile` through the `AssetServer`): tiles with their doodads,
             // WMOs, liquid and clutter.
             .add(crate::terrain_stream::TerrainPlugin)

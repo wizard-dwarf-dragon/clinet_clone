@@ -73,51 +73,48 @@ impl Plugin for CharSelectPlugin {
             )
             .init_resource::<dialog::DeleteDialog>()
             .init_resource::<addons::AddonsPanel>()
-            .init_resource::<refresh::SelectBackground>()
             .add_systems(
                 OnEnter(ClientState::CharSelect),
-                (
-                    screen::enter_select.run_if(crate::ui_script::glue::native_glue),
-                    stamp_select_entry,
-                ),
+                (screen::enter_select, stamp_select_entry),
             )
             .add_systems(
                 OnExit(ClientState::CharSelect),
-                (
-                    screen::exit_select,
-                    screen::clear_select_scene.run_if(crate::ui_script::glue::native_glue),
-                    clear_select_entry,
-                ),
-            )
-            .add_systems(
-                OnEnter(ClientState::InWorld),
-                refresh::reset_select_background,
+                (screen::exit_select, clear_select_entry),
             )
             .add_systems(Update, (debug_glue_roundtrip, debug_logout_smoke))
             .add_systems(
                 Update,
                 (
-                    session_edges(),
+                    // Runs in every state: the reconnect auto-answer and the logout edge arrive
+                    // `InWorld`. `back_on_disconnect` runs after the entry: a session that died
+                    // during entry queues both edges into one frame, and the dead one must win.
+                    (
+                        apply_roster_policy,
+                        enter_on_connected,
+                        back_on_logout,
+                        back_on_login_refused,
+                        back_on_disconnect,
+                        // Last and ungated: it mirrors the pick the frame ended with, and world
+                        // entry is reached from the create screen too.
+                        persist_last_character,
+                    )
+                        .chain(),
                     (
                         screen::materialize_screen,
-                        input::select_input.run_if(crate::ui_script::glue::native_glue),
-                        input::rotate_model.run_if(crate::ui_script::glue::native_glue),
+                        input::select_input,
+                        input::rotate_model,
                         debug_select_dialog,
-                        dialog::drive_delete_dialog.run_if(crate::ui_script::glue::native_glue),
+                        dialog::drive_delete_dialog,
                         // Ahead of the dialog driver, so a refused delete shows the frame it lands.
                         delete_result,
                         // The one `GlueDialog`: here, the refused login and the refused delete.
-                        crate::glue::dialog::drive_glue_dialog
-                            .run_if(crate::ui_script::glue::native_glue),
+                        crate::glue::dialog::drive_glue_dialog,
                         debug_select_addons,
                         debug_select_walk,
-                        addons::drive_addons_panel.run_if(crate::ui_script::glue::native_glue),
+                        addons::drive_addons_panel,
                         refresh::refresh_list,
                         refresh::refresh_banner_and_buttons,
-                        // The stock screens drive the booth off the glue VM instead.
-                        refresh::feed_glue_preview
-                            .run_if(crate::ui_script::glue::native_glue)
-                            .in_set(crate::portrait::GluePreviewFeed),
+                        refresh::feed_glue_preview,
                         debug_select_shot,
                     )
                         .chain()
@@ -138,26 +135,6 @@ impl Plugin for CharSelectPlugin {
                     .run_if(in_state(ClientState::CharSelect)),
             );
     }
-}
-
-/// The session's edges, in every state: the reconnect auto-answer and the logout edge arrive
-/// `InWorld`. A logout or a refused login clears the pick before the roster policy reads it: the
-/// roster comes right behind them on the kept link, often in the same drain, and must be shown,
-/// not answered with the pick just left. `back_on_disconnect` runs after the entry: a session that
-/// died during entry queues both edges into one frame, and the dead one must win.
-fn session_edges() -> bevy::ecs::schedule::ScheduleConfigs<bevy::ecs::system::ScheduleSystem> {
-    (
-        back_on_logout,
-        back_on_login_refused,
-        apply_roster_policy,
-        enter_on_connected,
-        back_on_disconnect,
-        // Last and ungated: it mirrors the pick the frame ended with, and world entry is reached
-        // from the create screen too.
-        persist_last_character,
-    )
-        .chain()
-        .into_configs()
 }
 
 // ── The roster and pick policy ──────────────────────────────────────────────────────────────────
@@ -338,6 +315,7 @@ pub(crate) fn send_pick(roster: &mut Roster, pick: &CharPick, guid: u64) {
 fn apply_roster_policy(
     mut msgs: MessageReader<CharListMessage>,
     mut roster: ResMut<Roster>,
+    auto: Res<crate::autologin::AutoLogin>,
     pick: Res<CharPick>,
     // The remembered row, read off the registry, the store that outlives every VM.
     cvars: Res<crate::cvars::Cvars>,
@@ -367,6 +345,20 @@ fn apply_roster_policy(
     for msg in msgs.read() {
         roster.chars = msg.characters.clone();
         roster.realm = msg.realm.clone();
+        // The player's own row order (the AutoLogin mod's per-realm `order`), applied here
+        // because everything below indexes a row: the remembered-row CVar, `select_created_by_name`
+        // and `WOW_CHARSELECT_PICK` all mean rows as the player sees them.
+        if let Some(mem) = roster
+            .realm
+            .as_ref()
+            .and_then(|r| auto.realm(&r.name))
+            .filter(|m| !m.order.is_empty())
+        {
+            let names: Vec<String> = roster.chars.iter().map(|c| c.name.clone()).collect();
+            let perm = crate::autologin::apply_order(&mem.order, &names);
+            let reordered: Vec<_> = perm.iter().map(|&i| roster.chars[i].clone()).collect();
+            roster.chars = reordered;
+        }
         // A still-armed create selects by name, else the last row: the reference's
         // `SELECT_LAST_CHARACTER` is `SelectCharacter(numChars)`, and vmangos enumerates
         // `ORDER BY create_time, guid`. It outranks the remembered row: the reference pushes the
@@ -387,9 +379,25 @@ fn apply_roster_policy(
         } else if !created {
             // Re-applied on every roster: the reference reads the CVar in the list rebuild
             // (`0x4724d0` to `0x472740`), not once at startup.
-            let row = remembered_row(&cvars, roster.chars.len());
+            //
+            // The store's remembered name outranks the CVar when it has one, and that is not a
+            // preference — the CVar is a row *index*, and this screen now lets the player
+            // reorder rows, so after a reorder the index names whoever moved into that slot.
+            // A name survives the reordering the index cannot.
+            let by_name = roster
+                .realm
+                .as_ref()
+                .and_then(|r| auto.realm(&r.name))
+                .and_then(|m| m.last_character.as_deref())
+                .and_then(|want| {
+                    roster
+                        .chars
+                        .iter()
+                        .position(|c| c.name.eq_ignore_ascii_case(want))
+                });
+            let row = by_name.unwrap_or_else(|| remembered_row(&cvars, roster.chars.len()));
             let who = roster.chars[row].name.clone();
-            info!("char select: {CVAR_LAST_CHARACTER} selects row {row} ({who})");
+            info!("char select: selecting row {row} ({who})");
             roster.select(Some(row));
         }
         // `WOW_CHARSELECT_PICK=<name>` selects that row and stays on the screen.
@@ -464,7 +472,7 @@ fn back_on_disconnect(
 
 /// `SMSG_CHARACTER_LOGIN_FAILED`: back to select with the refusal in the glue dialog. The IO
 /// thread announces the entry with the pick, so this undoes a half-built one. The pick must be
-/// cleared, or the roster behind the refusal is auto-answered and the refused login loops.
+/// cleared, or the relist behind the refusal is auto-answered and the refused login loops.
 fn back_on_login_refused(
     mut msgs: MessageReader<CharacterLoginFailedMessage>,
     mut roster: ResMut<Roster>,
@@ -611,8 +619,7 @@ fn debug_glue_roundtrip(
 }
 
 /// The logout smoke (`WOW_LOGOUT_SMOKE=1`, with `WOW_CHAR`): once in the world, `/logout`, return
-/// to CharSelect, wait for the roster the logout brings on the link the world was entered by,
-/// enter the world again and close the window. The second entry streams a map
+/// to CharSelect, enter the world again and close the window. The second entry streams a map
 /// `terrain_stream::release_world` tore down. It ends by a window close, not an `AppExit`, since
 /// only the close reaches the shutdown tail that saves variables and addon files.
 fn debug_logout_smoke(
@@ -626,34 +633,11 @@ fn debug_logout_smoke(
     mut exit: MessageWriter<AppExit>,
     mut close: MessageWriter<bevy::window::WindowCloseRequested>,
     windows: Query<Entity, With<bevy::window::PrimaryWindow>>,
-    mut lists: MessageReader<CharListMessage>,
-    // The world session's number at the entry, and whether a roster has come since the logout.
-    mut link: Local<Option<u64>>,
-    mut relisted: Local<bool>,
     mut phase: Local<u8>,
     mut mark: Local<f32>,
 ) {
     if std::env::var("WOW_LOGOUT_SMOKE").is_err() {
         return;
-    }
-    for list in lists.read() {
-        if *phase < 2 {
-            *link = Some(list.epoch);
-        } else if !*relisted {
-            *relisted = true;
-            if Some(list.epoch) == *link {
-                info!(
-                    "logout-smoke: roster after the logout on the same link — {} char(s)",
-                    list.characters.len()
-                );
-            } else {
-                error!(
-                    "logout-smoke: FAILED — the roster after the logout came on world session {} \
-                     where the world was entered on {:?}",
-                    list.epoch, *link
-                );
-            }
-        }
     }
     let now = time.elapsed_secs();
     match *phase {
@@ -672,24 +656,21 @@ fn debug_logout_smoke(
         }
         // Residency is read here, not on arrival: `release_world` runs about 150 ms after the
         // state edge, on the world-live falling edge.
-        // The roster the logout brings, not the one that survived it, decides the re-entry.
-        3 if now - *mark > 4.0 && *relisted => {
-            match roster.chars.first().map(|c| (c.guid, c.name.clone())) {
-                Some((guid, name)) => {
-                    info!(
-                        "logout-smoke: {} tiles resident after the release (must be 0)",
-                        streamer.residency().1
-                    );
-                    info!("logout-smoke: re-entering the world as {name}");
-                    send_pick(&mut roster, &pick, guid);
-                    (*phase, *mark) = (4, now);
-                }
-                None => {
-                    warn!("logout-smoke: empty roster — cannot test re-entry");
-                    *phase = 5;
-                }
+        3 if now - *mark > 4.0 => match roster.chars.first().map(|c| (c.guid, c.name.clone())) {
+            Some((guid, name)) => {
+                info!(
+                    "logout-smoke: {} tiles resident after the release (must be 0)",
+                    streamer.residency().1
+                );
+                info!("logout-smoke: re-entering the world as {name}");
+                send_pick(&mut roster, &pick, guid);
+                (*phase, *mark) = (4, now);
             }
-        }
+            None => {
+                warn!("logout-smoke: empty roster — cannot test re-entry");
+                *phase = 5;
+            }
+        },
         4 if *state.get() == ClientState::InWorld && player.active && now - *mark > 3.0 => {
             // The suppressor reading catches a character that re-entered unable to move;
             // `scripts/smoke.sh` fails on anything but `none`. A GM account's logout is instant,
@@ -906,21 +887,15 @@ pub(crate) fn wow_font(assets: &AssetServer) -> Handle<Font> {
 
 // ── 1.12 display names ──────────────────────────────────────────────────────────────────────────
 
+/// A race's caption on the glue screens: the race button's hover label and the create screen's
+/// race-panel title.
+///
+/// One table, [`crate::ui_unit::race_names`], which reads the chain's own `ChrRaces.dbc` first —
+/// the realm is the authority on what a race is called, and a second frozen table here used to
+/// disagree with the world's (OctoWoW row 10 is "High Elf", not "Blood Elf"). `"?"` only for a
+/// race id the chain and the frozen fallback both have no row for.
 pub(crate) fn race_name(race: u8) -> &'static str {
-    match race {
-        1 => "Human",
-        2 => "Orc",
-        3 => "Dwarf",
-        4 => "Night Elf",
-        5 => "Undead",
-        6 => "Tauren",
-        7 => "Gnome",
-        8 => "Troll",
-        // TurtleWoW's additions, absent from stock 1.12 (see `ui_unit::race_names`).
-        9 => "Goblin",
-        10 => "Blood Elf",
-        _ => "?",
-    }
+    crate::ui_unit::race_names(race).map_or("?", |(display, _)| display)
 }
 
 pub(crate) fn class_name(class: u8) -> &'static str {
@@ -973,7 +948,8 @@ pub(crate) fn test_character(guid: u64, name: &str) -> Character {
 pub(crate) fn add_test_systems(app: &mut App, pick: crossbeam_channel::Sender<CharRequest>) {
     app.insert_state(ClientState::CharSelect)
         .init_resource::<Roster>()
-        .insert_resource(CharPick(pick.into()))
+        .init_resource::<crate::autologin::AutoLogin>()
+        .insert_resource(CharPick(pick))
         .add_message::<CharListMessage>()
         .add_systems(
             Update,
@@ -1106,56 +1082,6 @@ mod tests {
             "World server is down",
             "a refusal the player cannot see is the bug this whole path exists to end",
         );
-    }
-
-    /// A logout, or a refused login, and the roster the kept link sends right behind it can land
-    /// in one drain: the pick the world was entered with goes first, so the roster is shown and
-    /// not answered with that pick again.
-    #[test]
-    fn a_return_and_its_roster_in_one_drain_show_the_roster() {
-        for refused in [false, true] {
-            let (tx, rx) = crossbeam_channel::unbounded();
-            let mut app = App::new();
-            app.add_plugins((MinimalPlugins, bevy::state::app::StatesPlugin))
-                .insert_state(ClientState::InWorld)
-                .insert_resource(Roster::with_pending_pick(vec![character(7, "Seven")], 7))
-                .insert_resource(CharPick(tx.into()))
-                .init_resource::<crate::cvars::Cvars>()
-                .init_resource::<crate::glue::dialog::GlueDialog>()
-                .add_message::<CharListMessage>()
-                .add_message::<EnteredWorldMessage>()
-                .add_message::<LoggedOutMessage>()
-                .add_message::<CharacterLoginFailedMessage>()
-                .add_message::<crate::net::DisconnectedMessage>()
-                .add_systems(Update, session_edges());
-            app.world_mut().resource_mut::<Roster>().env_read = true;
-            if refused {
-                app.world_mut()
-                    .write_message(CharacterLoginFailedMessage { result: 0x01 });
-            } else {
-                app.world_mut().write_message(LoggedOutMessage);
-            }
-            app.world_mut().write_message(CharListMessage {
-                characters: vec![character(7, "Seven")],
-                realm: None,
-                cause: benilla_protocol::RosterCause::Park,
-                epoch: 1,
-                generation: 0,
-            });
-            app.update();
-            app.update();
-
-            assert_eq!(
-                *app.world().resource::<State<ClientState>>().get(),
-                ClientState::CharSelect,
-                "refused: {refused}"
-            );
-            assert!(
-                rx.try_recv().is_err(),
-                "refused: {refused} — the roster was answered with the pick just left"
-            );
-            assert_eq!(app.world().resource::<Roster>().pending_pick, None);
-        }
     }
 
     /// Every refusal byte resolves to the sentence 1.12 ships, off the player's chain. `4` is
@@ -1299,13 +1225,14 @@ mod tests {
         let mut app = App::new();
         app.add_plugins(MinimalPlugins)
             .init_resource::<Roster>()
-            .insert_resource(CharPick(tx.into()))
+            .insert_resource(CharPick(tx))
             .insert_resource(match stored {
                 Some(v) => crate::cvars::Cvars::with_value(CVAR_LAST_CHARACTER, v),
                 None => crate::cvars::Cvars::default(),
             })
             .add_message::<CharListMessage>()
             .add_message::<AppExit>()
+            .init_resource::<crate::autologin::AutoLogin>()
             .add_systems(Update, apply_roster_policy);
         if let Some(row) = preselected {
             app.world_mut().resource_mut::<Roster>().select(Some(row));
@@ -1317,15 +1244,141 @@ mod tests {
                 .map(|(i, n)| character(i as u64 + 1, n))
                 .collect(),
             realm: None,
-            cause: benilla_protocol::RosterCause::Park,
-            epoch: 0,
-            generation: 0,
         });
         app.update();
         app.world().resource::<Roster>().selected()
     }
 
-    /// The screen opens on the character last logged in as; the stored value is 0-based.
+    /// A realm the auto-login store has memory for, as the wire names it.
+    fn realm_named(name: &str) -> benilla_protocol::RealmInfo {
+        benilla_protocol::RealmInfo {
+            name: name.to_string(),
+            address: "127.0.0.1:8085".into(),
+            population: 1.0,
+            characters: 0,
+            realm_type: 0,
+            flags: 0,
+            category: 0,
+            id: 1,
+        }
+    }
+
+    /// Run `apply_roster_policy` over `names` with the given store, and read back the row
+    /// order, whether a pick went out, and which row ended up selected.
+    fn policy_with_store(
+        auto: crate::autologin::AutoLogin,
+        names: &[&str],
+    ) -> (Vec<String>, Option<u64>, Option<usize>) {
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let mut app = App::new();
+        app.add_plugins(bevy::state::app::StatesPlugin)
+            .insert_state(ClientState::CharSelect)
+            .init_resource::<Roster>()
+            .insert_resource(CharPick(tx))
+            .insert_resource(crate::cvars::Cvars::default())
+            .insert_resource(auto)
+            .add_message::<CharListMessage>()
+            .add_message::<AppExit>()
+            .add_systems(Update, apply_roster_policy);
+        app.world_mut().resource_mut::<Roster>().env_read = true;
+        app.world_mut().write_message(CharListMessage {
+            characters: names
+                .iter()
+                .enumerate()
+                .map(|(i, n)| test_character(i as u64 + 1, n))
+                .collect(),
+            realm: Some(realm_named("C'Thun")),
+        });
+        app.update();
+        let order = app
+            .world()
+            .resource::<Roster>()
+            .chars
+            .iter()
+            .map(|c| c.name.clone())
+            .collect();
+        let picked = match rx.try_recv() {
+            Ok(crate::net::CharRequest::Enter(guid)) => Some(guid),
+            _ => None,
+        };
+        (order, picked, app.world().resource::<Roster>().selected())
+    }
+
+    fn store_with(
+        order: &[&str],
+        last: Option<&str>,
+        enabled: bool,
+    ) -> crate::autologin::AutoLogin {
+        let mut auto = crate::autologin::AutoLogin {
+            enabled,
+            account: "ACCT".into(),
+            password: if enabled { "pw".into() } else { String::new() },
+            ..Default::default()
+        };
+        let mem = auto.realm_mut("C'Thun");
+        mem.order = order.iter().map(|s| (*s).to_string()).collect();
+        mem.last_character = last.map(str::to_string);
+        auto
+    }
+
+    /// The player's own row order is what the screen shows, not the server's enumeration.
+    #[test]
+    fn the_saved_row_order_is_applied_to_the_roster() {
+        let (order, ..) = policy_with_store(
+            store_with(&["Zzbullone", "Kerwind", "Xero"], None, false),
+            &["Kerwind", "Xero", "Zzbullone"],
+        );
+        assert_eq!(order, vec!["Zzbullone", "Kerwind", "Xero"]);
+    }
+
+    /// A character made since the order was saved still appears — at the bottom, never dropped.
+    #[test]
+    fn a_character_missing_from_the_saved_order_is_still_shown() {
+        let (order, ..) = policy_with_store(
+            store_with(&["Xero"], None, false),
+            &["Kerwind", "Xero", "Newbie"],
+        );
+        assert_eq!(order, vec!["Xero", "Kerwind", "Newbie"]);
+    }
+
+    /// The point of the change: the roster is shown, never entered for the player.
+    #[test]
+    fn a_remembered_character_is_selected_and_the_world_is_never_entered() {
+        let (_, picked, _) = policy_with_store(
+            store_with(&[], Some("Xero"), true),
+            &["Kerwind", "Xero", "Zzbullone"],
+        );
+        assert_eq!(
+            picked, None,
+            "the store fills a password and remembers a row; entering the world stays the \
+             player's own click"
+        );
+    }
+
+    /// Remembered by **name**, which is why it outranks the stock CVar: that CVar is a row
+    /// index, and reordering moves whoever is in a given row.
+    #[test]
+    fn the_remembered_name_outranks_the_row_index_after_a_reorder() {
+        // The CVar says row 0; the store says Zzbullone, who the saved order puts last.
+        let auto = store_with(&["Kerwind", "Xero", "Zzbullone"], Some("Zzbullone"), false);
+        let (order, _, selected) = policy_with_store(auto, &["Zzbullone", "Kerwind", "Xero"]);
+        assert_eq!(order, vec!["Kerwind", "Xero", "Zzbullone"]);
+        assert_eq!(
+            selected,
+            Some(2),
+            "the name followed its character to row 2; the index would have kept row 0"
+        );
+    }
+
+    /// Deleted, or on another realm: fall back to the stock remembered row rather than nothing.
+    #[test]
+    fn a_remembered_character_who_is_gone_falls_back_to_the_stock_row() {
+        let (_, _, selected) =
+            policy_with_store(store_with(&[], Some("Ghost"), false), &["Kerwind", "Xero"]);
+        assert_eq!(selected, Some(0));
+    }
+
+    /// The screen opens on the character last logged in as; the stored value is 0-based.    /// The screen opens on the character last logged in as; the stored value is 0-based.
     #[test]
     fn the_roster_opens_on_the_remembered_character() {
         assert_eq!(
@@ -1414,10 +1467,11 @@ mod tests {
         let mut app = App::new();
         app.add_plugins(MinimalPlugins)
             .init_resource::<Roster>()
-            .insert_resource(CharPick(tx.into()))
+            .insert_resource(CharPick(tx))
             .insert_resource(crate::cvars::Cvars::with_value(CVAR_LAST_CHARACTER, "0"))
             .add_message::<CharListMessage>()
             .add_message::<AppExit>()
+            .init_resource::<crate::autologin::AutoLogin>()
             .add_systems(Update, apply_roster_policy);
         // The create result lands before the fresh roster, the order `apply_roster_policy` answers.
         app.world_mut()
@@ -1430,9 +1484,6 @@ mod tests {
                 character(3, "Zzbullone"),
             ],
             realm: None,
-            cause: benilla_protocol::RosterCause::Park,
-            epoch: 0,
-            generation: 0,
         });
         app.update();
         assert_eq!(
@@ -1469,7 +1520,7 @@ mod tests {
         app.add_plugins(MinimalPlugins)
             .init_resource::<Roster>()
             .init_resource::<crate::cvars::Cvars>()
-            .insert_resource(CharPick(tx.into()))
+            .insert_resource(CharPick(tx))
             .add_systems(Update, persist_last_character);
         {
             let mut roster = app.world_mut().resource_mut::<Roster>();

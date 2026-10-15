@@ -98,6 +98,9 @@ pub(crate) struct GuildState {
     /// Apart from the roster: `GE_MOTD` sets it alone, and at login vmangos sends that event before
     /// any roster (`CharacterHandler.cpp:558`).
     motd: String,
+    /// Set when a `GE_MOTD` lands with no roster held yet, and cleared by the send it causes:
+    /// one roster request at login. See [`feed::drain_guild`] for why this is a deviation.
+    want_login_roster: bool,
     /// The guild information text (`GuildInfoFrame`), carried only by the roster.
     info_text: String,
     /// One rights word per rank id; its length is the guild's real rank count.
@@ -274,6 +277,11 @@ impl GuildState {
                 // Stored so `GetGuildRosterMOTD` agrees with the event before the next roster.
                 self.motd = notice.params.first().cloned().unwrap_or_default();
                 self.dirty = true;
+                // At login vmangos sends this before any roster, so an empty member list here is
+                // "we have just joined the world", not "a guild of nobody".
+                if self.members.is_empty() {
+                    self.want_login_roster = true;
+                }
             }
             guild_event::UPDATE_RANK_NAME => {
                 // Written into the cached record with no event of its own (`0x560e30`); params are
@@ -728,6 +736,35 @@ mod tests {
             params: params.iter().map(|p| (*p).to_string()).collect(),
             guid,
         }
+    }
+
+    /// The login MOTD arms a single roster request; a later one, with members already held,
+    /// does not. The deviation is in `feed::drain_guild`, and this is the half that decides
+    /// *when* — an MOTD edit mid-session must not re-ask.
+    #[test]
+    fn only_the_login_motd_arms_the_roster_request() {
+        let mut guild = GuildState::default();
+        assert!(!guild.want_login_roster, "nothing armed from cold");
+
+        // Login: `GE_MOTD` before any roster, so the member list is empty.
+        guild.apply_event(&event(guild_event::MOTD, &["Welcome back"], None));
+        assert!(
+            guild.want_login_roster,
+            "an MOTD with no roster held is the login one"
+        );
+
+        // The send takes it; it does not re-arm itself.
+        assert!(std::mem::take(&mut guild.want_login_roster));
+        assert!(!guild.want_login_roster);
+
+        // Mid-session, with a roster in hand: an MOTD edit is not a reason to re-ask, since the
+        // event already marks the roster stale for anything watching.
+        guild.members.push(GuildRosterMember::default());
+        guild.apply_event(&event(guild_event::MOTD, &["Raid at eight"], None));
+        assert!(
+            !guild.want_login_roster,
+            "an MOTD with members held is an edit, not a login"
+        );
     }
 
     #[test]

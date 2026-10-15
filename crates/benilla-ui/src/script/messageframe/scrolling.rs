@@ -4,9 +4,8 @@
 //! every scroll call re-arming the displayed lines' fade (`0x788b80` when refused at an end,
 //! `0x788af0` when it moves), which is what brings a faded chat back.
 
-use mlua::{Lua, MultiValue, Table, Value};
+use mlua::{Lua, Table, Value};
 
-use super::{channel, is_number};
 use crate::script::object::frame_handle_of;
 use crate::script::{Model, UiScript};
 use crate::widget::{KindState, ScrollingMessageState};
@@ -31,6 +30,24 @@ fn with_smf<T>(
     match &mut frame.kind_state {
         KindState::ScrollingMessage(smf) => Ok(f(smf)),
         _ => Err(mlua::Error::runtime("not a ScrollingMessageFrame")),
+    }
+}
+
+/// `lua_isnumber`: a number or a numeric string. The rgb presence test is three of these.
+fn is_number(v: &Value) -> bool {
+    match v {
+        Value::Integer(_) | Value::Number(_) => true,
+        Value::String(s) => s.to_str().is_ok_and(|s| s.trim().parse::<f64>().is_ok()),
+        _ => false,
+    }
+}
+
+/// A colour argument as f32, 0 for anything but a number.
+fn num_f32(v: &Value) -> f32 {
+    match v {
+        Value::Number(n) => *n as f32,
+        Value::Integer(i) => *i as f32,
+        _ => 0.0,
     }
 }
 
@@ -77,13 +94,15 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 let Some(text) = super::message_text(lua, &text) else {
                     return Ok(());
                 };
-                let has_rgb = [&r, &g, &b].iter().all(|v| is_number(lua, v).is_some());
-                // The chat-type index (`ChatFrame.lua` passes `info.id`), stack index 6 or 3, a
-                // `lua_isnumber`-gated `_ftol` (`0x792b1b`, `0x792b4f`); 0 when the gate fails.
-                let id = is_number(lua, if has_rgb { &id } else { &r })
-                    .map_or(0, |n| crate::script::binding_abi::ftol(n) as u32);
+                let has_rgb = is_number(&r) && is_number(&g) && is_number(&b);
+                // The chat-type index (`ChatFrame.lua` passes `info.id`), stack index 6 or 3.
+                let id = match if has_rgb { &id } else { &r } {
+                    Value::Integer(i) => u32::try_from(*i).unwrap_or(0),
+                    Value::Number(n) if n.is_finite() && *n >= 0.0 => *n as u32,
+                    _ => 0,
+                };
                 let (r, g, b) = if has_rgb {
-                    (channel(lua, &r), channel(lua, &g), channel(lua, &b))
+                    (num_f32(&r), num_f32(&g), num_f32(&b))
                 } else {
                     (1.0, 1.0, 1.0)
                 };
@@ -98,17 +117,12 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "UpdateColorByID",
         lua.create_function(
             |lua, (this, id, r, g, b): (Table, Value, Value, Value, Value)| {
-                // All four arguments are `lua_isnumber`-gated (`0x793345`-`0x793388`); any failure
-                // is a silent no-op, and the id is an `_ftol` (`0x7933a1`).
-                if ![&id, &r, &g, &b]
-                    .iter()
-                    .all(|v| is_number(lua, v).is_some())
-                {
-                    return Ok(());
-                }
-                let id =
-                    crate::script::binding_abi::ftol(is_number(lua, &id).unwrap_or(0.0)) as u32;
-                let (r, g, b) = (channel(lua, &r), channel(lua, &g), channel(lua, &b));
+                let id = match &id {
+                    Value::Integer(i) => u32::try_from(*i).unwrap_or(0),
+                    Value::Number(n) if n.is_finite() && *n >= 0.0 => *n as u32,
+                    _ => return Ok(()),
+                };
+                let (r, g, b) = (num_f32(&r), num_f32(&g), num_f32(&b));
                 with_smf(lua, &this, |smf| {
                     smf.update_color_by_id(id, r, g, b);
                 })
@@ -154,23 +168,13 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             scroll(lua, &this, ScrollingMessageState::page_down)
         })?,
     )?;
-    // AtTop (`0x793130`) pushes 1 (`0x7931c3`) or nil (`0x7931d6`); AtBottom (`0x7931f0`) pushes 1
-    // (`0x793283`) or nil (`0x793296`).
     m.set(
         "AtTop",
-        lua.create_function(|lua, this: Table| {
-            with_smf(lua, &this, |smf| {
-                crate::script::binding_abi::flag(smf.at_top())
-            })
-        })?,
+        lua.create_function(|lua, this: Table| with_smf(lua, &this, |smf| smf.at_top()))?,
     )?;
     m.set(
         "AtBottom",
-        lua.create_function(|lua, this: Table| {
-            with_smf(lua, &this, |smf| {
-                crate::script::binding_abi::flag(smf.at_bottom())
-            })
-        })?,
+        lua.create_function(|lua, this: Table| with_smf(lua, &this, |smf| smf.at_bottom()))?,
     )?;
 
     // SetMaxLines wipes the ring (`0x7938a0`).
@@ -191,9 +195,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
 
     m.set(
         "SetFading",
-        lua.create_function(|lua, (this, args): (Table, MultiValue)| {
-            // `GetBoolOrDefault` (`0x6f1c10`, `0x7939a0`) with default 1: a bare call enables.
-            let on = crate::script::binding_abi::bool_or_default(args.front(), true);
+        lua.create_function(|lua, (this, on): (Table, Value)| {
+            let on = !matches!(on, Value::Nil | Value::Boolean(false));
             with_smf(lua, &this, |smf| smf.fading_enabled = on)
         })?,
     )?;
@@ -239,12 +242,32 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             super::ensure_font_region(lua, h)
                 .ok_or_else(|| mlua::Error::runtime("not a ScrollingMessageFrame"))
         },
-        crate::script::font_block::FontKind::Instance,
+        "ScrollingMessageFrame",
         None,
     )?;
 
     lua.set_named_registry_value(REG_SCROLLINGMESSAGEFRAME_METHODS, m)?;
 
+    // BenillaChatTabPressed(): the chat edit box's OnTabPressed sets a flag for the app's whisper
+    // cycle (`UiScript::take_chat_tab`).
+    lua.globals().set(
+        "BenillaChatTabPressed",
+        lua.create_function(|lua, ()| {
+            let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+            model.chat_tab = true;
+            Ok(())
+        })?,
+    )?;
+    // SubmitChatInput(text): the chat edit box's OnEnterPressed queues the line for the app to
+    // parse as a chat command; an empty line is queued too, and the app takes it as a cancel.
+    lua.globals().set(
+        "SubmitChatInput",
+        lua.create_function(|lua, text: Option<String>| {
+            let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+            model.chat_input.push(text.unwrap_or_default());
+            Ok(())
+        })?,
+    )?;
     Ok(())
 }
 
@@ -668,6 +691,69 @@ mod tests {
         assert!((texts[1].1 - 14.0).abs() < 0.01);
     }
 
+    /// The hover edges over the same spans: `OnHyperlinkEnter`/`OnHyperlinkLeave(link, markup)`.
+    ///
+    /// Not 1.12's — that client routes a link only on release — but TurtleWoW's client added them
+    /// and `ChatSuey-ItemLinkHover` is nothing but these two handlers, so registering one used to
+    /// raise and take the addon with it.
+    #[test]
+    fn moving_in_and_out_of_a_hyperlink_span_fires_the_hover_edges() {
+        let mut s = UiScript::new().unwrap();
+        s.set_screen_size(800.0, 600.0);
+        s.run(
+            "local f = CreateFrame('ScrollingMessageFrame', 'CF2')\n\
+             f:SetPoint('BOTTOMLEFT', 0, 0)\n\
+             f:SetWidth(430)\n\
+             f:SetHeight(120)\n\
+             TRAIL = ''\n\
+             f:SetScript('OnHyperlinkEnter', function(self, link, text)\n\
+                 TRAIL = TRAIL .. 'enter:' .. link .. ' '\n\
+             end)\n\
+             f:SetScript('OnHyperlinkLeave', function(self, link, text)\n\
+                 TRAIL = TRAIL .. 'leave:' .. link .. ' '\n\
+             end)",
+        )
+        .unwrap();
+        s.run("CF2:AddMessage('x', 1, 1, 1)").unwrap();
+        s.resolve();
+        let fh = s
+            .extract()
+            .iter()
+            .find_map(|q| match (&q.content, q.target) {
+                (
+                    crate::script::QuadContent::Text { text: Some(t), .. },
+                    crate::order::ZTarget::Frame(fh),
+                ) if t == "x" => Some(fh),
+                _ => None,
+            })
+            .expect("the ring line extracts");
+        s.set_link_spans(vec![(
+            fh,
+            crate::layout::Rect::new(20.0, 10.0, 34.0, 60.0),
+            "item:7073".to_string(),
+            "|Hitem:7073|h[Broken Fang]|h".to_string(),
+        )]);
+
+        s.mouse_move(30.0, 25.0);
+        assert_eq!(
+            s.eval::<String>("return TRAIL").unwrap(),
+            "enter:item:7073 ",
+            "entering the span fires once"
+        );
+        // Still inside: no second enter, however far the cursor moves within it.
+        s.mouse_move(40.0, 28.0);
+        assert_eq!(
+            s.eval::<String>("return TRAIL").unwrap(),
+            "enter:item:7073 "
+        );
+        // Out of the span: the leave carries the link it left.
+        s.mouse_move(200.0, 100.0);
+        assert_eq!(
+            s.eval::<String>("return TRAIL").unwrap(),
+            "enter:item:7073 leave:item:7073 "
+        );
+    }
+
     #[test]
     fn hyperlink_span_release_fires_on_hyperlink_click() {
         let mut s = UiScript::new().unwrap();
@@ -677,8 +763,7 @@ mod tests {
              f:SetPoint('BOTTOMLEFT', 0, 0)\n\
              f:SetWidth(430)\n\
              f:SetHeight(120)\n\
-             f:SetScript('OnHyperlinkClick', function()\n\
-                 local link, text, button = arg1, arg2, arg3\n\
+             f:SetScript('OnHyperlinkClick', function(self, link, text, button)\n\
                  CLICKED = link .. '#' .. text .. '#' .. button\n\
              end)",
         )

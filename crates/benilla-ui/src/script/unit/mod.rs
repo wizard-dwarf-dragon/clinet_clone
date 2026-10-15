@@ -1,11 +1,10 @@
 //! The `Unit*` bindings. The app pushes each token's [`UnitState`] every frame through
-//! [`UiScript::set_unit`], and the units a `target` chain ends on by guid through
-//! [`UiScript::set_unit_by_guid`]; the globals read that plain data, which keeps this crate free of
+//! [`UiScript::set_unit`], and the globals read that plain data, which keeps this crate free of
 //! the ECS. Every predicate answers the number `1` or nil, never a Lua boolean.
 
 use mlua::Lua;
 
-use super::{Model, NearestMode, ScriptCall};
+use super::Model;
 
 /// A selection ask from Lua, queued in call order for the app to resolve and commit. The reference
 /// routes `TargetUnit`, `AssistUnit` and `TargetLastEnemy` through one helper (`0x489a40`: commit,
@@ -22,6 +21,21 @@ pub enum SelectionRequest {
     AssistByName(String),
     /// `TargetLastEnemy()`: the last attackable unit committed.
     LastEnemy,
+    /// `AttackTarget()` (`0x489b50`): start swinging at whatever is already selected. Not a
+    /// selection change at all — it rides this queue because this is the Lua→app channel the
+    /// unit verbs share, and the app's drain is where a request earns the target context.
+    AttackTarget,
+    /// UnitXP_SP3's `UnitXP("target", "nearestEnemy")` (`compat/unitxp.rs`,
+    /// `docs/ADDON_COMPAT.md`): the closest attackable enemy in sight and in view. Not a 1.12
+    /// verb; it runs the same candidate scan the tab-target and attack-order paths already use, so
+    /// "nearest" means what it means there (off-centre plus distance, fighting-me bonus).
+    NearestEnemy,
+    /// UnitXP_SP3's `UnitXP("target", "nextMarkedEnemyInCycle"/"previousMarkedEnemyInCycle")`:
+    /// step through the raid-marked enemies in icon order, skull first as the mod documents.
+    MarkCycle {
+        /// `next` forward, `previous` backward.
+        forward: bool,
+    },
 }
 
 /// The reference's local player record (`0xc27d80`): a copy of the chosen `SMSG_CHAR_ENUM` row,
@@ -47,9 +61,8 @@ pub struct PlayerRecord {
     pub sex: u8,
 }
 
-/// One unit's snapshot, pushed by the app each frame under a token, or under a guid for a unit a
-/// `target` chain ends on, and read by the `Unit*` bindings; plain data, with no mlua handles or
-/// ECS types.
+/// One unit token's snapshot, pushed by the app each frame and read by the `Unit*` bindings;
+/// plain data, with no mlua handles or ECS types.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct UnitState {
     /// `UnitExists`, true for an out-of-range party member through the roster fallback. The
@@ -86,6 +99,20 @@ pub struct UnitState {
     pub power: u32,
     /// Maximum power of the active type (`UnitManaMax`).
     pub max_power: u32,
+    /// Every power slot, `UNIT_FIELD_POWER1..5` in `power_type` order (mana, rage, focus, energy,
+    /// happiness), read exactly as `power`/`max_power` are — dead-gated, display-scaled.
+    ///
+    /// 1.12's Lua reaches only the *active* slot (`UnitMana`), which is why `power` exists
+    /// separately and stays the one every stock verb answers from. These are for ClassicAPI's
+    /// `UnitPower(unit, powerType)`, whose whole reason to exist is reading a slot the unit is not
+    /// currently *on* — pfUI's druid secondary-mana bar asks for mana while the unit is in cat or
+    /// bear form, and its own comment names that as the reason it uses the two-argument form.
+    ///
+    /// Zeroed where nothing fed them (a UI-only test harness, a snapshot call site with no store),
+    /// so `powers[i]` reads 0 rather than wrong.
+    pub powers: [u32; 5],
+    /// Maximum of every power slot, `UNIT_FIELD_MAXPOWER1..5`. See [`UnitState::powers`].
+    pub max_powers: [u32; 5],
     /// `UnitIsDead`; a released ghost is not dead by it, as its health is 1.
     pub dead: bool,
     /// `UnitIsCharmed` (`0x516cf0`): `UNIT_FIELD_CHARMEDBY` (fields 10-11) is non-zero.
@@ -109,9 +136,6 @@ pub struct UnitState {
     /// `UnitHasRelicSlot` (`0x519e50`): INVSLOT 17 is a relic slot, from `ChrClasses.dbc` field
     /// 16. Players only, true for Paladin, Shaman and Druid.
     pub has_relic_slot: bool,
-    /// `ChrClasses.dbc` field 2 for a player's class, 0-based (Strength 0, Agility 1), which
-    /// `GetDamageBonusStat` (`0x48b520`) reads for the active player; `None` with no class row.
-    pub damage_bonus_stat: Option<u32>,
     /// `UnitSex`'s scale, 2 male and 3 female, from `UNIT_FIELD_BYTES_0` byte 2 (0 male, 1
     /// female). The unfilled 0 answers 2, the reference's unresolved answer (`0x517f9f`).
     pub sex: u8,
@@ -139,11 +163,14 @@ pub struct UnitState {
     pub guild: Option<super::guild::UnitGuild>,
     /// The creature template's subname ("Stable Master"), the tooltip's second line.
     pub subtitle: Option<String>,
-    /// The word ("Beast") from `CreatureType.dbc` for the type the reference's resolver `0x605570`
-    /// returns for any unit: the shapeshift form's, else the creature template's, else the
-    /// race's. `UnitCreatureType` answers it, and a creature's level line takes it as its class
-    /// slot; a player's reads race and class instead. `None` for type 0 or no descriptor.
+    /// The creature type word ("Beast") from `CreatureType.dbc`, the level line's class slot.
     pub creature_type_name: Option<String>,
+    /// The same creature type as a **number** (`SMSG_CREATURE_QUERY_RESPONSE`'s `CreatureType`),
+    /// which `creature_type_name` is the localized word for. Both are carried because the word is
+    /// what 1.12's `UnitCreatureType` answers and the number is what ClassicAPI's
+    /// `UnitCreatureTypeID` does — deriving either from the other would mean a reverse lookup
+    /// through a localized string, which is wrong on any non-enUS realm.
+    pub creature_type_id: Option<u32>,
     /// Creature rank 0..=4 as the reference's getter (`0x605620`) answers it, so already gated:
     /// 0 without a cached creature template or with a pet number. The tooltip's rank word,
     /// `UnitLevel`'s boss -1 and `UnitClassification` all read it.
@@ -159,11 +186,14 @@ pub struct UnitState {
     /// The faction name ("Stormwind"), the tooltip line after the level line, from `Faction.dbc`
     /// through the faction template with its hiding gates applied; `None` shows no line.
     pub faction_name: Option<String>,
-    /// `UnitIsConnected`: any unit the object manager holds answers 1 (`0x517daf`); a party token
-    /// with no object takes the roster status byte's `0x01`. The default `false` reads
-    /// disconnected, which greys a stock mana bar (`UnitFrame.lua:214`), so a hand-built live
-    /// unit must set it; the app's `snapshot` does for every held one.
+    /// `UnitIsConnected`; party tokens take the roster status byte's `0x01`. The default `false`
+    /// reads disconnected, which greys a stock mana bar (`UnitFrame.lua:214`), so a synthetic
+    /// live unit must set it.
     pub is_connected: bool,
+    /// `UnitIsAFK`, the roster status byte's `0x40`, fed for party tokens.
+    pub is_afk: bool,
+    /// `UnitIsDND`, the roster status byte's `0x80`, fed for party tokens.
+    pub is_dnd: bool,
     /// `UnitIsPVPFreeForAll`: `PLAYER_FLAGS` bit `0x80`, or the roster status byte's `0x10`;
     /// independent of [`Self::pvp`].
     pub is_pvp_ffa: bool,
@@ -192,7 +222,7 @@ pub struct UnitState {
     pub raid_target: u8,
     /// Whether the player can attack the unit, `UnitCanAttack("player", unit)`, which the binding
     /// (`0x516c50`, delegating to `CanAttack` `0x606980`) answers for both argument orders. Fed for
-    /// `target`, `targettarget`, `npc` and the units a chain ends on; other tokens read false.
+    /// `target`, `targettarget` and `npc`; other tokens read false.
     pub can_attack: bool,
     /// `UnitIsCorpse` (`0x5161c0`): the token names a `TYPEID_CORPSE` object, which a dead unit
     /// is not. No feed sets it.
@@ -200,11 +230,75 @@ pub struct UnitState {
     /// `UnitAffectingCombat` (`0x517e10`): `UNIT_FIELD_FLAGS` bit `0x00080000`, for every token
     /// including `"player"`; the reference has no separate player combat flag.
     pub in_combat: bool,
-    /// A held player's `PLAYER_QUEST_LOG` window, `[quest id, count-state, timer]` per slot, all
-    /// zero off a player: the 20 slots of 12 bytes at `[player+0xe68]+0x28` that `IsUnitOnQuest`
-    /// scans (`0x4dfebd`) and the `UNIT_QUEST_LOG_CHANGED` watch compares (`0x51bc63`). Whole, so
-    /// a change anywhere in it is a snapshot change; a group mate's carries the ids alone.
-    pub quest_log: [[u32; 3]; 20],
+    /// World XYZ, for SuperWoW's `UnitPosition`/`CursorPosition` and UnitXP_SP3's
+    /// `distanceBetween`: not a 1.12 verb at all, so fed only for the tokens a feed site has a
+    /// `Transform` beside; `None` elsewhere, not a missing-unit signal on its own.
+    pub position: Option<(f32, f32, f32)>,
+}
+
+/// One unit's live cast or channel window, behind ClassicAPI's
+/// `C_Spell.UnitCastingInfo`/`UnitChannelInfo` (`compat/classic_api/spell.rs`,
+/// `docs/ADDON_COMPAT.md`).
+///
+/// **Keyed by GUID, not by token, and deliberately not a [`UnitState`] field.** A cast belongs to
+/// the *unit*, and unit tokens are a naming layer over units that moves under them: `"target"`
+/// names a different unit the instant the player retargets, and a nameplate slot is handed to
+/// whichever unit the pool reuses it for. A cast carried on the token's snapshot would travel with
+/// the token — the retarget would hand the new target the old one's half-finished bar, which is the
+/// one failure mode a cast bar must not have, because the player reads it as truth. Keying on the
+/// GUID also means a cast outlives the unit being named by *no* token at all (the caster walks out
+/// of the target/mouseover/nameplate set mid-cast and back in), where a per-token field would have
+/// been dropped and restarted.
+///
+/// A token read resolves token -> GUID through [`Model::unit`](crate::script::Model) — which is
+/// also what makes every SuperWoW token spelling (a raw GUID string, `"mark3"`, `"<base>owner"`)
+/// and ClassicAPI's `"focus"` work here for free, since they all resolve to a GUID there.
+///
+/// The app owns the arithmetic: `benilla-app`'s `ui_cast_events.rs` folds the same wire edges that
+/// raise SuperWoW's `UNIT_CASTEVENT` into these windows, so the event and the window can never
+/// disagree about a cast. Plain data, no mlua handles, as every other pushed snapshot here.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct UnitCastState {
+    /// The caster's GUID; the key, carried in the row so the push is one flat list.
+    pub guid: u64,
+    /// `Spell.dbc` id, the 9th return of `UnitCastingInfo` and the 8th of `UnitChannelInfo`. Name
+    /// and icon are *not* carried: the bindings read them through the same `spell_display` the
+    /// rest of `C_Spell` uses (the player's book first, then the host's `Spell.dbc` probe), so a
+    /// caller's `C_Spell.GetSpellSubtext(spellID)` fallback — pfUI's `castbar.lua:106` — cannot
+    /// name a different spell than the bar it is labelling.
+    pub spell_id: u32,
+    /// Window start in `GetTime()` seconds. The bindings multiply by 1000: both verbs answer
+    /// **milliseconds**, which is what every consumer divides back down (`startMs / 1000`).
+    pub start: f64,
+    /// Window end in `GetTime()` seconds. Pushback moves this and leaves [`Self::start`] alone,
+    /// which is the behaviour pfUI's `castbar.lua:395-402` reads the real ClassicAPI as having
+    /// ("`SpellDelayed_h` bumps `g_cast.endMs` ... while `startMs` stays put, so we diff endMs").
+    pub end: f64,
+    /// A channel (`MSG_CHANNEL_START`) rather than a cast (`SMSG_SPELL_START`): the two verbs are
+    /// disjoint, as upstream's are — a unit mid-channel answers nil from `UnitCastingInfo`, which
+    /// is exactly how every consumer picks between them (`if not name then ... UnitChannelInfo`).
+    pub channel: bool,
+    /// Pushback accumulated on this window, in ms: `UnitCastingInfo`'s 11th return, which pfUI
+    /// renders as the `+0.5` text beside the bar. 0 on an undisturbed cast.
+    pub delay_ms: u32,
+}
+
+/// SuperWoW's GUID handoff to Lua (`UnitExists`'s second return, `frame:GetName(1)` on a
+/// nameplate): a 16-digit lowercase hex string, an opaque token an addon only ever compares or
+/// passes back into another `Unit*` call, never decodes. SuperWoW's own byte layout for this
+/// isn't documented publicly; hex keeps it valid UTF-8 so it always round-trips through every
+/// existing `String`-typed unit-token parameter here, which a raw 8-byte binary string would not
+/// reliably do.
+pub fn guid_token(guid: u64) -> String {
+    format!("{guid:016x}")
+}
+
+/// The inverse of [`guid_token`]: `None` for anything that isn't exactly 16 hex digits, so a real
+/// token name (`"player"`, `"party1"`, …) never misparses as a GUID.
+pub(crate) fn token_guid(token: &str) -> Option<u64> {
+    (token.len() == 16 && token.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then(|| u64::from_str_radix(token, 16).ok())
+        .flatten()
 }
 
 /// The name of a unit whose name is not yet known, as the reference's `UnitName` (`0x517220`) and
@@ -318,34 +412,19 @@ impl super::UiScript {
                 }
             }
         }
-        // A push of the unit a tooltip shows re-drives its health bar, without a line rebuild.
+        // A push for a tooltip's live unit token re-drives its health bar, without a line rebuild.
         super::tooltip_unit::on_unit_push(&self.lua, token);
     }
 
-    /// Push, or clear with `None`, the snapshot of a unit a `target` chain can end on, by guid. A
-    /// token with a hop that no push names (`"party1target"`, `"raid3targettarget"`) resolves
-    /// through [`UnitGuids`] to a guid and reads that guid's entry, the reference's order
-    /// (`0x515970`, then each getter's object lookup `0x468460`); the guids to cover are
-    /// [`Self::chain_end_guids`]. A token without a hop reads its own push, not this.
-    pub fn set_unit_by_guid(&mut self, guid: u64, state: Option<UnitState>) {
-        let mut model = self.model_mut();
-        match state {
-            Some(s) => {
-                model.units_by_guid.insert(guid, s);
-            }
-            None => {
-                model.units_by_guid.remove(&guid);
-            }
-        }
-    }
-
-    /// The guids the chains a script can spell end on ([`UnitGuids::chain_ends`]), each once: the
-    /// units whose snapshots [`Self::set_unit_by_guid`] serves.
-    pub fn chain_end_guids(&self) -> Vec<u64> {
-        let mut ends: Vec<u64> = self.model_ref().unit_guids.chain_ends().collect();
-        ends.sort_unstable();
-        ends.dedup();
-        ends
+    /// Replace the live cast/channel windows (`docs/ADDON_COMPAT.md`), one row per casting unit,
+    /// keyed by GUID — see [`UnitCastState`] for why that key and not a token.
+    ///
+    /// Replaced whole rather than merged: the app holds the authoritative set and prunes a window
+    /// the instant it ends, so a row that is gone is gone, and no stale cast can survive a push
+    /// the way a per-key `remove` could miss one. Called once a tick by the same system that fires
+    /// `UNIT_CASTEVENT`.
+    pub fn set_unit_casts(&mut self, casts: Vec<UnitCastState>) {
+        self.model_mut().unit_casts = casts;
     }
 
     /// Push the player's copper (`PLAYER_FIELD_COINAGE`), read by `GetMoney`.
@@ -422,37 +501,25 @@ impl super::UiScript {
         model.combo_target = target;
     }
 
-    /// Take the queued [`SelectionRequest`]s out of the call stream, in call order.
+    /// Drain the queued [`SelectionRequest`]s, in call order.
     pub fn take_selection_requests(&mut self) -> Vec<SelectionRequest> {
-        self.take_calls_where(|c| match c {
-            ScriptCall::Select(r) => Some(r.clone()),
-            _ => None,
-        })
+        std::mem::take(&mut self.model_mut().selection_requests)
     }
 
-    /// Take the `TargetNearest*([reverse])` calls out of the call stream, `true` for reverse.
-    /// They name no unit: the reference runs the TAB cycler (`0x493f60`) straight into
-    /// `SetSelection`.
-    pub fn take_target_nearest_requests(&mut self) -> Vec<(NearestMode, bool)> {
-        self.take_calls_where(|c| match c {
-            ScriptCall::TargetNearest { mode, reverse } => Some((*mode, *reverse)),
-            _ => None,
-        })
+    /// Drain the `TargetNearestFriend([reverse])` calls, `true` for reverse. It names no unit: the
+    /// reference runs the TAB cycler (`0x493f60`, mode 2) straight into `SetSelection`.
+    pub fn take_target_nearest_friend_requests(&mut self) -> Vec<bool> {
+        std::mem::take(&mut self.model_mut().target_nearest_friend_requests)
     }
 
-    /// Take the `TargetByName(name, exactMatch)` calls out of the call stream.
+    /// Drain the `TargetByName(name, exactMatch)` calls for the app's by-name resolver.
     pub fn take_target_by_name_requests(&mut self) -> Vec<(String, bool)> {
-        self.take_calls_where(|c| match c {
-            ScriptCall::TargetByName { name, exact } => Some((name.clone(), *exact)),
-            _ => None,
-        })
+        std::mem::take(&mut self.model_mut().target_by_name_requests)
     }
 
-    /// Take the `ClearTarget()` calls out of the call stream: whether there was one.
+    /// Drain `ClearTarget()`: true if it fired with a live target; the app deselects (guid 0).
     pub fn take_target_clear(&mut self) -> bool {
-        !self
-            .take_calls_where(|c| matches!(c, ScriptCall::ClearTarget).then_some(()))
-            .is_empty()
+        std::mem::take(&mut self.model_mut().target_clear)
     }
 
     /// Drain `DropItemOnUnit`'s tokens; on the pet the app casts the learned Feed Pet spell at
@@ -461,12 +528,9 @@ impl super::UiScript {
         std::mem::take(&mut self.model_mut().drop_item_on_unit)
     }
 
-    /// Take the `SpellTargetUnit` calls out of the call stream.
+    /// Drain `SpellTargetUnit` calls for the host's pending unit-target spell binder.
     pub fn take_spell_target_unit(&mut self) -> Vec<String> {
-        self.take_calls_where(|c| match c {
-            ScriptCall::SpellTargetUnit(token) => Some(token.clone()),
-            _ => None,
-        })
+        std::mem::take(&mut self.model_mut().spell_target_unit)
     }
 }
 
@@ -480,15 +544,101 @@ fn pick_unit_token(a: &Option<String>, b: &Option<String>) -> Option<String> {
     }
 }
 
-use resolve::token_recognised;
+/// The token prefixes the resolver (`0x515970`) tests, in its order (`partypet` before `party`).
+/// Each is a prefix test, so `"playerfoo"` is recognised; `npc`, its one full-string compare, is
+/// tested apart.
+const UNIT_TOKEN_PREFIXES: [&str; 8] = [
+    "player",
+    "pet",
+    "target",
+    "partypet",
+    "party",
+    "raidpet",
+    "raid",
+    "mouseover",
+];
+
+/// Whether the resolver recognises the token, not whether it names a unit: `"party5"` solo is
+/// recognised and answers nil, and only a token none of its nine compares match raises.
+pub(crate) fn token_recognised(token: &str) -> bool {
+    // `npc` full-string, the rest prefixes, all folded as `_strnicmp` folds: ASCII only.
+    token.eq_ignore_ascii_case("npc")
+        || UNIT_TOKEN_PREFIXES
+            .iter()
+            // Bytes, not a `str` slice, which panics mid-character on a multibyte token.
+            .any(|p| {
+                token.len() >= p.len()
+                    && token.as_bytes()[..p.len()].eq_ignore_ascii_case(p.as_bytes())
+            })
+}
+
+/// The token minus a trailing case-insensitive `"owner"`, if the split lands on a char boundary
+/// (bytes, never a `&str` slice: a multibyte token must not panic, as `token_recognised` already
+/// takes care to avoid) and leaves something before it.
+fn owner_suffix_base(token: &str) -> Option<&str> {
+    let bytes = token.as_bytes();
+    let n = bytes.len().checked_sub("owner".len())?;
+    if n == 0 || !bytes[n..].eq_ignore_ascii_case(b"owner") || !token.is_char_boundary(n) {
+        return None;
+    }
+    Some(&token[..n])
+}
+
+/// SuperWoW's shapes, [`token_recognised`]'s reference list widened for its wiki-documented unit
+/// grammar: a GUID ([`token_guid`]'s 16 hex digits), a `"<base>owner"` suffix over a shape this
+/// or the reference recognises, or a `"markN"` raid-target token. Kept apart from
+/// [`token_recognised`] so that one keeps tracking the reference's own compare table exactly.
+fn superwow_token_recognised(token: &str) -> bool {
+    token_guid(token).is_some()
+        || owner_suffix_base(token)
+            .is_some_and(|base| token_recognised(base) || superwow_token_recognised(base))
+        || (token.len() >= 4 && token.as_bytes()[..4].eq_ignore_ascii_case(b"mark"))
+}
+
+/// ClassicAPI's own token shapes, [`token_recognised`]'s list widened the way
+/// [`superwow_token_recognised`] widens it. Prefixes, not whole-string compares, because that is
+/// how the reference recognises its own chains: `"focus"` and `"focustarget"` are fed, and
+/// `"focustargettarget"` is recognised and answers nil, exactly as the reference's `"target"`
+/// prefix recognises `"targettargettarget"` and answers nil for the hop it does not feed. Kept
+/// apart from [`token_recognised`] so that one keeps tracking the reference's compare table
+/// exactly.
+///
+/// `"nameplate"` covers the modern `nameplate1`..`nameplateN` family and the `<token>target` that
+/// composes off it. Both *resolve* now, from the per-plate snapshots `UiScript::sync_nameplates`
+/// pushes every frame (`script/nameplate.rs`, fed by `benilla-app`'s `vplates.rs`); recognition
+/// here is what keeps the spellings those feeds do not fill — a plate slot with no unit, or
+/// `nameplate7targettarget` — answering nil instead of raising.
+///
+/// Recognition alone would still be the fix it looks like, because a *raise* is not a soft
+/// failure.
+/// pfUI's aggro scanner walks its whole `pfValidUnits` table — which includes `nameplate1..40` and
+/// each one's `target` (`env/tables.lua:48-49`) — calling `UnitExists` on each
+/// (`api/unitframes.lua:186`). An unrecognised token longjmps out of `GetAggroState` entirely, so
+/// the 206 `Unknown unit name: nameplate1target` lines a real session logged were also 206 aggro
+/// scans that never reached their *party and raid* tokens. Answering "no such unit" for a plate
+/// token lets the rest of that scan run, and is the same answer the reference gives for `"raid5"`
+/// in a solo session.
+fn classic_api_token_recognised(token: &str) -> bool {
+    const PREFIXES: [&str; 2] = ["focus", "nameplate"];
+    PREFIXES.iter().any(|p| {
+        token.len() >= p.len() && token.as_bytes()[..p.len()].eq_ignore_ascii_case(p.as_bytes())
+    })
+}
 
 /// The resolver's token check: an unrecognised token raises `Unknown unit name`, as `0x515970`
 /// ends in `luaL_error`; `""`, an absent token and a recognised one naming nothing pass. Whether
 /// nil arrives is per binding: of the 83 in the table at `0x850438`, 53 raise `Usage:` first and
-/// 13 unit-token bindings take nil with no gate.
+/// 13 unit-token bindings take nil with no gate. Widened past the reference by
+/// [`superwow_token_recognised`] for SuperWoW's own unit grammar and by
+/// [`classic_api_token_recognised`] for ClassicAPI's focus tokens.
 pub(crate) fn check_unit_token(token: &Option<String>) -> mlua::Result<()> {
     match token {
-        Some(t) if !t.is_empty() && !token_recognised(t) => {
+        Some(t)
+            if !t.is_empty()
+                && !token_recognised(t)
+                && !superwow_token_recognised(t)
+                && !classic_api_token_recognised(t) =>
+        {
             Err(mlua::Error::runtime(format!("Unknown unit name: {t}")))
         }
         _ => Ok(()),
@@ -526,11 +676,6 @@ fn unit_predicate(
 /// The `Unit*` and `GetQuestGreenRange` registrations.
 mod bindings;
 #[cfg(test)]
-mod chain_tests;
-mod resolve;
-#[cfg(test)]
 mod tests;
-
-pub use resolve::{parse_unit_token, UnitBase, UnitGuids, UnitTokenParse};
 
 pub(super) use bindings::install;

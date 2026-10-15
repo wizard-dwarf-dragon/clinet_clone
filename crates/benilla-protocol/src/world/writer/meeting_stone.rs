@@ -25,8 +25,7 @@ impl WorldWriter {
         )
     }
 
-    /// `CMSG_MEETINGSTONE_STATUS_QUERY`, empty: the reference sends it at each world-enter
-    /// cascade, so at login, after every cross-map worldport and on every `/reload`.
+    /// `CMSG_MEETINGSTONE_STATUS_QUERY`, empty: the reference sends it once per world session.
     pub fn meeting_stone_status_query(&mut self) -> Result<()> {
         self.send(opcode::CMSG_MEETINGSTONE_STATUS_QUERY, &[])
     }

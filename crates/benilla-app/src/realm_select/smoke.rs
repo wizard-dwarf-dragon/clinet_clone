@@ -12,7 +12,7 @@
 use bevy::prelude::*;
 
 use crate::char_select::{ClientState, Roster};
-use crate::net::RealmChoice;
+use crate::net::{RealmChoice, RealmRequest};
 
 use super::Realms;
 
@@ -41,7 +41,6 @@ pub(super) fn debug_realm_smoke(
     roster: Res<Roster>,
     state: Res<State<ClientState>>,
     choice: Res<RealmChoice>,
-    abandon: Option<Res<crate::net::LoginAbandon>>,
     time: Res<Time>,
     mut walk: Local<Walk>,
     mut exit: MessageWriter<AppExit>,
@@ -111,11 +110,7 @@ pub(super) fn debug_realm_smoke(
                 return;
             }
             info!("realm-smoke: dialog up, character select still underneath → Okay");
-            okay(
-                realms,
-                &choice,
-                crate::net::LoginAbandon::now(abandon.as_deref()),
-            );
+            okay(realms, &choice);
             (walk.phase, walk.mark, walk.rosters) = (2, now, walk.seen + 1);
         }
         // ── 2 · Okay has to land: a fresh roster, dialog down, still at select. ──────────────
@@ -127,7 +122,7 @@ pub(super) fn debug_realm_smoke(
         // ── 3 · Cancel changes nothing. ──────────────────────────────────────────────────────
         3 if realms.shown && now - walk.mark > DWELL => {
             info!("realm-smoke: dialog up → Cancel");
-            cancel(realms);
+            cancel(realms, &choice);
             (walk.phase, walk.mark) = (4, now);
         }
         4 if !realms.shown && now - walk.mark > DWELL => {
@@ -142,11 +137,7 @@ pub(super) fn debug_realm_smoke(
             (walk.phase, walk.mark) = (5, now);
         }
         5 if realms.shown && now - walk.mark > DWELL => {
-            okay(
-                realms,
-                &choice,
-                crate::net::LoginAbandon::now(abandon.as_deref()),
-            );
+            okay(realms, &choice);
             (walk.phase, walk.mark, walk.rosters) = (6, now, walk.seen + 1);
         }
         6 if walk.seen >= walk.rosters && !realms.shown && at_select => {
@@ -168,7 +159,7 @@ fn open(mut realms: ResMut<Realms>, choice: &RealmChoice) {
 }
 
 /// `RealmList_OnOk` on whatever the dialog opened with highlighted, or the first row.
-fn okay(mut realms: ResMut<Realms>, choice: &RealmChoice, generation: u64) {
+fn okay(mut realms: ResMut<Realms>, choice: &RealmChoice) {
     let name = realms.selected().map(|r| r.name.clone()).or_else(|| {
         realms
             .rows()
@@ -179,10 +170,11 @@ fn okay(mut realms: ResMut<Realms>, choice: &RealmChoice, generation: u64) {
         return;
     };
     realms.hide();
-    realms.enter(choice, name, generation);
+    let _ = choice.0.send(RealmRequest::Enter(name));
 }
 
-/// `RealmList_OnCancel` over character select, where it only hides the list.
-fn cancel(mut realms: ResMut<Realms>) {
+/// `RealmList_OnCancel`.
+fn cancel(mut realms: ResMut<Realms>, choice: &RealmChoice) {
     realms.hide();
+    let _ = choice.0.send(RealmRequest::Abandon);
 }

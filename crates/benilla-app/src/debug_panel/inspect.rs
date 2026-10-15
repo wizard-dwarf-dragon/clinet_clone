@@ -123,9 +123,6 @@ pub(super) struct InspectStores<'w, 's> {
     /// The meeting-stone queue (`[0xb72038]`), part of MEETINGSTONE(23)'s highlightable term, so
     /// the card's `interact` verdict reads the same predicate as the cursor.
     stone: Option<Res<'w, crate::ui_dialog_verbs::MeetingStone>>,
-    /// Whether the player is in a battleground, whose objective faction term the card's `interact`
-    /// verdict must skip to match the cursor.
-    battleground: crate::target::cursor_mode::BattlegroundMap<'w>,
     /// The published GameObject mouseover the tooltip reads; the card's own dev pick bypasses the
     /// publish, so this shows when the two differ.
     hovered_go: Res<'w, crate::target::HoveredObject>,
@@ -212,7 +209,6 @@ pub(super) fn inspect_ui(
         (&*stores.reputations, &stores.plates.0, &*stores.plate_mode);
     let go_templates = &*stores.go_templates;
     let queued_area = stores.stone.as_deref().map_or(0, |s| s.area);
-    let battleground = stores.battleground.active();
     let hovered_go = &*stores.hovered_go;
     // The picked submesh's shading payload, off the hit entity itself.
     let tag_line = mouseover
@@ -355,7 +351,6 @@ pub(super) fn inspect_ui(
                     go_guid.and_then(|g| Some(go_templates.get(g)?.meeting_stone?.area)),
                     queued_area,
                 ),
-                battleground,
             };
             let interact = if crate::target::cursor_mode::go_highlightable(s, reaction, overrides) {
                 "interact ✓"

@@ -17,7 +17,6 @@ use mlua::{Lua, Value};
 
 use super::binding_abi::flag;
 use super::{binding_abi, Model};
-use crate::script::binding_abi::Idx;
 
 /// The `SkillLine.dbc` id behind weapon subclass `0..=20` (vmangos `Item.cpp:700-707`), `None`
 /// for the obsolete, exotic and misc rows; with no weapon the skill is [`SKILL_UNARMED`]
@@ -78,9 +77,14 @@ pub struct UnitCombatStats {
     /// Offhand damage range (`UNIT_FIELD_MINOFFHANDDAMAGE`/`MAXOFFHANDDAMAGE`).
     pub min_offhand_damage: f32,
     pub max_offhand_damage: f32,
-    /// Physical damage-done bonuses (`PLAYER_FIELD_MOD_DAMAGE_DONE_POS[0]` / `_NEG[0]`, neg ≤ 0).
-    pub physical_bonus_pos: i32,
-    pub physical_bonus_neg: i32,
+    /// Damage-done bonuses per school (`PLAYER_FIELD_MOD_DAMAGE_DONE_POS` / `_NEG`, neg ≤ 0).
+    ///
+    /// `[0]` is physical, the pair `UnitDamage` reports. `[1..7]` are the spell schools: a
+    /// vanilla server folds item spell power into this same field (`_ApplyItemBonuses` →
+    /// `ApplySpellDamageBonus`), so it is where a school's spell power actually lives and what
+    /// `GetSpellBonusDamage` reads.
+    pub damage_bonus_pos: [i32; 7],
+    pub damage_bonus_neg: [i32; 7],
     /// The physical damage multiplier (`PLAYER_FIELD_MOD_DAMAGE_DONE_PCT[0]`), 1.0 until streamed.
     pub damage_percent: f32,
     /// Attack speeds in ms (`UNIT_FIELD_BASEATTACKTIME[0..2]`).
@@ -134,8 +138,8 @@ impl Default for UnitCombatStats {
             max_damage: 0.0,
             min_offhand_damage: 0.0,
             max_offhand_damage: 0.0,
-            physical_bonus_pos: 0,
-            physical_bonus_neg: 0,
+            damage_bonus_pos: [0; 7],
+            damage_bonus_neg: [0; 7],
             damage_percent: 1.0,
             main_attack_time_ms: 0,
             offhand_attack_time_ms: 0,
@@ -165,7 +169,7 @@ impl Default for UnitCombatStats {
 /// [`super::container::ContainerSlot`].
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct InvSlotView {
-    /// The item's template entry, the id inside `GetInventoryItemLink`'s link.
+    /// The item's template entry (`GetInventoryItemID`).
     pub item_id: u32,
     /// Whether the item may go on an action bar, by the same filter as a bag slot's.
     pub bar_placeable: bool,
@@ -183,6 +187,13 @@ pub struct InvSlotView {
     pub name: Option<String>,
     /// Live durability `(current, max)`, the tooltip's "Durability X / Y" line.
     pub durability: Option<(u32, u32)>,
+    /// What repairing this item costs in copper right now, the number `0x4faf30` computes from
+    /// `DurabilityCosts.dbc`/`DurabilityQuality.dbc` over the points lost — already discounted by
+    /// the open merchant's price discount (`0x4faf8a`), full price with no merchant open. `0` is
+    /// the only answer for an item that needs no repair, carries no durability, or is neither
+    /// weapon nor armor, exactly as the reference's own helper answers. Read by
+    /// `GameTooltip:SetInventoryItem`'s third return and by `GetInventoryItemRepairCost`.
+    pub repair_cost: u32,
     /// `ITEM_FIELD_FLAGS`; the alert recompute `0x4c7ee0` reads two bits: `0x10` force-red
     /// (status 4) and `0x08` wrapped (no durability alert).
     pub flags: u32,
@@ -313,8 +324,15 @@ impl super::UiScript {
     pub fn set_inventory_slots(&mut self, slots: InventorySlots) {
         {
             let mut model = self.model_mut();
+            let alerts: [u8; 12] = std::array::from_fn(|i| {
+                if i == 11 {
+                    ammo_alert_status(&slots[ALERT_SLOTS[i]])
+                } else {
+                    alert_status(&slots[ALERT_SLOTS[i]])
+                }
+            });
             model.inventory_slots = slots;
-            recompute_inventory_alerts(&mut model);
+            model.inventory_alerts = alerts;
         }
         // Every recompute fires it, never diffed against the last (`0x4c7ee0`); the app pushes
         // only on a real change.
@@ -327,32 +345,16 @@ impl super::UiScript {
         self.model_mut().bank_bag_slots = slots;
     }
 
-    /// Take the `UseInventoryItem` calls out of the call stream; the app sends each as
-    /// `CMSG_USE_ITEM`, bag 255 and the 0-based slot.
+    /// Drain the slot ids `UseInventoryItem` queued; the app sends each as `CMSG_USE_ITEM`, bag
+    /// 255 and the 0-based slot.
     pub fn take_inventory_uses(&mut self) -> Vec<u32> {
-        self.take_calls_where(|c| match c {
-            super::ScriptCall::UseInventoryItem(id) => Some(*id),
-            _ => None,
-        })
+        std::mem::take(&mut self.model_mut().inventory_uses)
     }
 
     /// Drain equipped slots clicked in repair mode, for `CMSG_REPAIR_ITEM`.
     pub fn take_inventory_repairs(&mut self) -> Vec<u32> {
         std::mem::take(&mut self.model_mut().inventory_repairs)
     }
-}
-
-/// The 12 alert statuses off the doll snapshot (`0x4c7ee0`'s recompute), without the event.
-pub(super) fn recompute_inventory_alerts(model: &mut Model) {
-    let slots = &model.inventory_slots;
-    let alerts: [u8; 12] = std::array::from_fn(|i| {
-        if i == 11 {
-            ammo_alert_status(&slots[ALERT_SLOTS[i]])
-        } else {
-            alert_status(&slots[ALERT_SLOTS[i]])
-        }
-    });
-    model.inventory_alerts = alerts;
 }
 
 fn with_unit_stats<T>(
@@ -401,28 +403,14 @@ const BANK_BAG_INV_SLOTS: std::ops::RangeInclusive<usize> = 64..=69;
 /// The vault's container id; must match `ui_items::BANK_CONTAINER` in the app.
 const BANK_CONTAINER: i64 = -1;
 
-/// The keyring's live-API ids: `KeyRingButtonIDToInvSlotID` adds `0x51` to a 1-based button id
-/// (`0x4c818b`), and the slot reader takes 0-based 81..=112 (`0x4c8567`).
-pub(super) const KEYRING_INV_SLOTS: std::ops::RangeInclusive<usize> = 82..=113;
-
-/// The keyring's container id (`KEYRING_CONTAINER`, `MainMenuBarBagButtons.lua:1`); must match
-/// `ui_items::KEYRING_CONTAINER` in the app, which feeds the keys as that container.
-pub(super) const KEYRING_CONTAINER: i64 = -2;
-
 impl Model {
     /// The item `token` exposes at live-API id `slot`, the one routing the `GetInventoryItem*`
     /// getters and `GameTooltip:SetInventoryItem` share. Stock paints the bank through this API
-    /// (`BankFrame.lua:35`) and hovers a key through it (`ContainerFrame.lua:616-619`), so the
-    /// bank and keyring bands are answered from the container snapshots.
+    /// (`BankFrame.lua:35`), so the bank band is answered from the container snapshot.
     pub(super) fn inv_slot(&self, token: &str, slot: usize) -> Option<InvSlotView> {
         if token.eq_ignore_ascii_case("player") {
             if let Some(view) = self.bank_inv_slot(slot) {
                 return Some(view);
-            }
-            if KEYRING_INV_SLOTS.contains(&slot) {
-                let n = (slot - KEYRING_INV_SLOTS.start() + 1) as u32;
-                let keyring = self.containers.get(&KEYRING_CONTAINER)?;
-                return keyring.slots.get(&n).map(InvSlotView::from_container_slot);
             }
             return self.inventory_slots.get(slot)?.clone();
         }
@@ -432,24 +420,6 @@ impl Model {
             .slots
             .get(slot)?
             .clone()
-    }
-
-    /// The player's repair cost at live id `slot`, the vault and keyring bands by their container
-    /// slots.
-    pub(super) fn inv_repair_cost(&self, slot: usize) -> u32 {
-        let costs = &self.repair_costs;
-        let cost = if BANK_INV_SLOTS.contains(&slot) {
-            let n = (slot - BANK_INV_SLOTS.start() + 1) as u32;
-            costs.bags.get(&(BANK_CONTAINER, n))
-        } else if KEYRING_INV_SLOTS.contains(&slot) {
-            let n = (slot - KEYRING_INV_SLOTS.start() + 1) as u32;
-            costs.bags.get(&(KEYRING_CONTAINER, n))
-        } else {
-            u32::try_from(slot)
-                .ok()
-                .and_then(|s| costs.equipped.get(&s))
-        };
-        cost.copied().unwrap_or(0)
     }
 
     fn bank_inv_slot(&self, slot: usize) -> Option<InvSlotView> {
@@ -471,7 +441,7 @@ impl Model {
 /// The inventory-slot reader's whitelist (`0x4c8520`) on its 0-based slot (`0x4c8546`); outside
 /// it the binding raises "Invalid inventory slot in …". The backpack's item slots (23..=38) and
 /// buyback (69..=80) are container-API slots, not in it.
-pub(super) fn inventory_slot_reader_accepts(slot0: i32) -> bool {
+fn inventory_slot_reader_accepts(slot0: i32) -> bool {
     slot0 == -1                            // Lua 0      the ammo leg
         || (0x00..=0x16).contains(&slot0)  // Lua 1..=23   the doll + the four equipped bags
         || (0x27..=0x3e).contains(&slot0)  // Lua 40..=63  the bank vault
@@ -502,9 +472,6 @@ impl InvSlotView {
             locked: slot.locked,
             creator: slot.creator.clone(),
             enchants: slot.enchants.clone(),
-            // The item's own flags (UNLOCKED, WRAPPED) and expiry, which the tooltip builder reads.
-            flags: slot.flags,
-            duration_ms: slot.duration_ms,
             // Slot 20 (`Bag0Slot`) among `equip_slots` marks a container (`INVTYPE_BAG`). The bank
             // vault is past the `0x16` short-circuit, so only `Some` versus `None` matters.
             contents_count: slot.equip_slots.contains(&20).then_some(0),
@@ -609,10 +576,33 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     f64::from(s.max_damage),
                     f64::from(s.min_offhand_damage),
                     f64::from(s.max_offhand_damage),
-                    i64::from(s.physical_bonus_pos),
-                    i64::from(s.physical_bonus_neg),
+                    i64::from(s.damage_bonus_pos[0]),
+                    i64::from(s.damage_bonus_neg[0]),
                     f64::from(s.damage_percent),
                 )
+            }))
+        })?,
+    )?;
+
+    // GetSpellBonusDamage(school) → that school's spell power, ClassicAPI's backport of a
+    // later-client global. It reads the same `PLAYER_FIELD_MOD_DAMAGE_DONE_POS`/`_NEG` pair
+    // `UnitDamage` reports for physical, one index along: a vanilla server folds item spell
+    // power into that field (`_ApplyItemBonuses` → `ApplySpellDamageBonus`), so `[1..7]` already
+    // carries the number without needing a stat the wire does not have.
+    //
+    // The school is 1-based as everywhere else in the API — 1 physical, 2 holy, 3 fire, 4
+    // nature, 5 frost, 6 shadow, 7 arcane — and anything off that range answers 0 rather than
+    // raising, which is what pfUI's `GetSpellBonusDamage(i) or 0` already assumes
+    // (`modules/player.lua:92`, polled from a 0.25s OnUpdate on every class).
+    g.set(
+        "GetSpellBonusDamage",
+        lua.create_function(|lua, school: Option<i64>| {
+            let slot = school
+                .and_then(|s| usize::try_from(s - 1).ok())
+                .filter(|&i| i < 7);
+            let Some(i) = slot else { return Ok(0i64) };
+            Ok(with_unit_stats(lua, &Some("player".to_string()), |s| {
+                i64::from(s.damage_bonus_pos[i] + s.damage_bonus_neg[i])
             }))
         })?,
     )?;
@@ -751,8 +741,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     f64::from(s.ranged_attack_time_ms) / 1000.0,
                     f64::from(s.ranged_min_damage),
                     f64::from(s.ranged_max_damage),
-                    i64::from(s.physical_bonus_pos),
-                    i64::from(s.physical_bonus_neg),
+                    i64::from(s.damage_bonus_pos[0]),
+                    i64::from(s.damage_bonus_neg[0]),
                     f64::from(s.damage_percent),
                 )
             }))
@@ -770,6 +760,17 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     .as_ref()
                     .is_some_and(|s| s.has_wand),
             ))
+        })?,
+    )?;
+
+    // GetInventoryItemID(unit, slot) → itemId or nil.
+    g.set(
+        "GetInventoryItemID",
+        lua.create_function(|lua, (token, slot): (Option<String>, i64)| {
+            match player_inv_slot(lua, &token, slot) {
+                Some(v) if v.item_id != 0 => Ok(Value::Integer(i64::from(v.item_id))),
+                _ => Ok(Value::Nil),
+            }
         })?,
     )?;
 
@@ -863,7 +864,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // 4 broken.
     g.set(
         "GetInventoryAlertStatus",
-        lua.create_function(|lua, Idx(index): Idx| {
+        lua.create_function(|lua, index: usize| {
             let model = lua.app_data_mut::<Model>().expect("model app_data");
             Ok(if (1..=12).contains(&index) {
                 i64::from(model.inventory_alerts[index - 1])
@@ -946,8 +947,9 @@ mod tests {
             max_damage: 19.5,
             min_offhand_damage: 5.0,
             max_offhand_damage: 9.0,
-            physical_bonus_pos: 25,
-            physical_bonus_neg: -3,
+            // [0] physical, then holy, fire, nature, frost, shadow, arcane.
+            damage_bonus_pos: [25, 0, 60, 0, 0, 94, 7],
+            damage_bonus_neg: [-3, 0, 0, 0, 0, -14, 0],
             damage_percent: 1.1,
             main_attack_time_ms: 2900,
             offhand_attack_time_ms: 1500,
@@ -1172,6 +1174,51 @@ mod tests {
         assert!(s
             .eval::<(i64, i64, i64, i64)>(r#"return UnitResistance("player", 0)"#)
             .is_ok());
+    }
+
+    /// pfUI's player module polls every school each 0.25s tick and takes the best, so the whole
+    /// 1..7 range has to answer, and a school with no gear has to answer 0 rather than nil.
+    #[test]
+    fn get_spell_bonus_damage_reads_each_school() {
+        let mut s = UiScript::new().unwrap();
+        s.set_player_combat_stats(Some(stats()));
+        assert_eq!(
+            s.eval::<Vec<i64>>(
+                "local t = {} for i = 1, 7 do t[i] = GetSpellBonusDamage(i) end return t"
+            )
+            .unwrap(),
+            // Physical 25-3, fire 60, shadow 94-14, arcane 7; the rest unstreamed.
+            vec![22, 0, 60, 0, 0, 80, 7],
+            "each school is its own POS+NEG pair, and NEG is already signed"
+        );
+    }
+
+    /// The shape pfUI relies on: `GetSpellBonusDamage(i) or 0` never has to catch a raise, and
+    /// a school off the end is 0, not an error and not the next school along.
+    #[test]
+    fn get_spell_bonus_damage_answers_zero_outside_the_schools() {
+        let mut s = UiScript::new().unwrap();
+        s.set_player_combat_stats(Some(stats()));
+        assert_eq!(
+            s.eval::<Vec<i64>>(
+                "return {GetSpellBonusDamage(0), GetSpellBonusDamage(8), \
+                 GetSpellBonusDamage(-1), GetSpellBonusDamage()}"
+            )
+            .unwrap(),
+            vec![0, 0, 0, 0]
+        );
+    }
+
+    /// Before the first snapshot there is nothing to read, and it still must not raise: this is
+    /// the call that was erroring 433 times a session on a fresh warlock login.
+    #[test]
+    fn get_spell_bonus_damage_is_zero_without_a_snapshot() {
+        let s = UiScript::new().unwrap();
+        assert_eq!(
+            s.eval::<i64>("return GetSpellBonusDamage(6)").unwrap(),
+            0,
+            "no snapshot is 0 spell power, not a nil the caller has to guard"
+        );
     }
 
     #[test]
@@ -1575,14 +1622,6 @@ mod tests {
         );
     }
 
-    /// The item id in `GetInventoryItemLink("player", slot)`'s link, 1.12's only road to it.
-    fn link_id(slot: &str) -> String {
-        format!(
-            r#"local _, _, id = string.find(GetInventoryItemLink("player", {slot}), "item:(%d+)")
-               return tonumber(id)"#
-        )
-    }
-
     #[test]
     fn inventory_item_bindings_serve_occupied_empty_and_absent_shapes() {
         let mut s = UiScript::new().unwrap();
@@ -1594,7 +1633,6 @@ mod tests {
             count: 1,
             quality: 2,
             name: Some("Brawler's Harness".into()),
-            link: Some("|cff1eff00|Hitem:2263:0:0:0|h[Brawler's Harness]|h|r".into()),
             ..Default::default()
         });
         slots[0] = Some(InvSlotView {
@@ -1603,12 +1641,15 @@ mod tests {
             count: 200,
             quality: 1,
             name: Some("Rough Arrow".into()),
-            link: Some("|cffffffff|Hitem:2512:0:0:0|h[Rough Arrow]|h|r".into()),
             ..Default::default()
         });
         s.set_inventory_slots(slots);
 
-        assert_eq!(s.eval::<i64>(&link_id("1")).unwrap(), 2263);
+        assert_eq!(
+            s.eval::<i64>(r#"return GetInventoryItemID("player", 1)"#)
+                .unwrap(),
+            2263
+        );
         assert_eq!(
             s.eval::<String>(r#"return GetInventoryItemTexture("player", 1)"#)
                 .unwrap(),
@@ -1625,7 +1666,11 @@ mod tests {
             2
         );
         // The ammo slot (0) reads through the same family.
-        assert_eq!(s.eval::<i64>(&link_id("0")).unwrap(), 2512);
+        assert_eq!(
+            s.eval::<i64>(r#"return GetInventoryItemID("player", 0)"#)
+                .unwrap(),
+            2512
+        );
         assert_eq!(
             s.eval::<i64>(r#"return GetInventoryItemCount("player", 0)"#)
                 .unwrap(),
@@ -1633,7 +1678,7 @@ mod tests {
         );
         // An empty slot: nil id, texture and quality, and count 1 (`0x4c8797`).
         assert!(s
-            .eval::<bool>(r#"return GetInventoryItemLink("player", 5) == nil"#)
+            .eval::<bool>(r#"return GetInventoryItemID("player", 5) == nil"#)
             .unwrap());
         assert!(s
             .eval::<bool>(r#"return GetInventoryItemTexture("player", 5) == nil"#)
@@ -1648,7 +1693,7 @@ mod tests {
             .unwrap());
         // A token with no items behind it: the empty shape.
         assert!(s
-            .eval::<bool>(r#"return GetInventoryItemLink("target", 1) == nil"#)
+            .eval::<bool>(r#"return GetInventoryItemID("target", 1) == nil"#)
             .unwrap());
         assert_eq!(
             s.eval::<i64>(r#"return GetInventoryItemCount("target", 1)"#)
@@ -1658,10 +1703,10 @@ mod tests {
         );
         // Out-of-range slots: the empty shape, no error.
         assert!(s
-            .eval::<bool>(r#"return GetInventoryItemLink("player", 25) == nil"#)
+            .eval::<bool>(r#"return GetInventoryItemID("player", 25) == nil"#)
             .unwrap());
         assert!(s
-            .eval::<bool>(r#"return GetInventoryItemLink("player", -1) == nil"#)
+            .eval::<bool>(r#"return GetInventoryItemID("player", -1) == nil"#)
             .unwrap());
     }
 

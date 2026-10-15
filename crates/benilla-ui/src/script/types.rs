@@ -1,6 +1,6 @@
 use mlua::{Lua, Value};
 
-use crate::layout::{Anchors, Rect};
+use crate::layout::{Anchor, Rect};
 use crate::order::ZTarget;
 
 /// A value the host passes into Lua, such as a `fire_event` argument, without an mlua handle.
@@ -11,6 +11,15 @@ pub enum ScriptValue {
     Int(i64),
     Number(f64),
     Str(String),
+    /// A widget object, by the arena id its handle maps to ([`crate::script::Model::frame_id`]).
+    ///
+    /// 1.12 fires no event whose argument is a frame, and the app has no business minting one —
+    /// this variant exists for `NAME_PLATE_CREATED`, whose `arg1` *is* the plate frame
+    /// (`script/nameplate.rs`), so it is produced inside the widget layer, which is the only
+    /// place that holds a [`crate::widget::FrameHandle`] to turn into an id. Still plain data: the
+    /// id, not an mlua handle, so [`ScriptValue`] keeps its no-`Function`-handles property
+    /// (`LUAI_MAXCSTACK`).
+    Frame(u32),
 }
 
 impl ScriptValue {
@@ -21,6 +30,11 @@ impl ScriptValue {
             ScriptValue::Int(i) => Value::Integer(i),
             ScriptValue::Number(n) => Value::Number(n),
             ScriptValue::Str(s) => Value::String(lua.create_string(&s)?),
+            // The cached wrapper (`0x701bd0`), so every handler in one dispatch — and every later
+            // dispatch — sees the *same* Lua table. pfUI keys its per-plate registry by that
+            // object identity (`registry[arg1]`, `nameplates.lua:580`), so a fresh table per fire
+            // would build a second overlay on every plate.
+            ScriptValue::Frame(id) => Value::Table(crate::script::object::frame_wrapper(lua, id)?),
         })
     }
 }
@@ -52,6 +66,27 @@ impl TexCoords {
     }
 }
 
+/// Who a `<PlayerModel>` pane is pointed at and how it is framed, for the renderer's booth.
+///
+/// A GUID, not the token, because a token is a name for whatever it reaches *now*: the host's
+/// booth looks a unit up by GUID, and handing it the string would make it re-run a resolver this
+/// crate already owns (with the whole SuperWoW/ClassicAPI token grammar in it).
+///
+/// Deviation: re-resolved every paint, where the reference duplicates the subject's model once at
+/// `SetUnit` (`0x505d70` → `0x707400`) and re-duplicates only on the show edge (`0x505d00`). The
+/// cost is one hash lookup per drawn unit pane, it is how every other benilla booth already reads
+/// its slot (the round portraits walk their token list each frame), and it makes a token that
+/// resolved late — a `SetUnit("target")` run before the target's snapshot landed — start drawing
+/// instead of staying blank until the addon happens to call `SetUnit` again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UnitPaneSubject {
+    /// The GUID the pane's unit token names this frame.
+    pub guid: u64,
+    /// The raw camera-table index the pane frames through
+    /// ([`crate::widget::ModelState::unit_camera`]): 1 unless `SetCamera` asked otherwise.
+    pub camera: i32,
+}
+
 /// What an [`ExtractedQuad`] carries to a renderer, beyond its rect.
 #[derive(Clone, Debug, PartialEq)]
 pub enum QuadContent {
@@ -64,6 +99,16 @@ pub enum QuadContent {
         zoom: u8,
         /// The indoor zoom index (`0x86f69c`), sent too so the renderer picks by its own test.
         inside_zoom: u8,
+        /// The player arrow's scale, relative to the Minimap's own.
+        ///
+        /// The arrow is engine child 9 (`minimapPlayerModel`, `0x4ee260`), a `Model` an addon can
+        /// reach and scale — pfUI's minimap module finds it by walking the children for the one
+        /// whose model names `MinimapArrow` and calls `SetScale` on it
+        /// (`modules/minimap.lua:41-54`). The arrow itself is drawn by the host's own minimap
+        /// renderer, not by that child, so without carrying the factor across the seam the call
+        /// changes nothing visible. Relative, not effective: the renderer already sizes the arrow
+        /// from the map's own side length, so the map's scale is counted once.
+        arrow_scale: f32,
     },
     /// A `Model` or `PlayerModel` widget's 3D pane: a `model` file draws as a tile, a unit pane
     /// samples the bake of the window its name belongs to, or nothing. The host memoizes on this
@@ -75,6 +120,13 @@ pub enum QuadContent {
         name: Option<String>,
         /// The `SetModel` file; `None` for a unit pane or an empty one.
         model: Option<String>,
+        /// The creature skin variations for a pane showing a display id
+        /// ([`crate::widget::kinds::ModelState::skins`]); all `None` for an ordinary file, whose
+        /// batches name their own textures.
+        skins: [Option<String>; 3],
+        /// `PlayerModel:SetUnit`'s subject, resolved this frame; `None` for a file pane, an empty
+        /// one, or a token that names nothing right now.
+        unit: Option<UnitPaneSubject>,
         /// `SetFacing`'s radians (0 default).
         facing: f32,
         /// `SetModelScale`'s factor (1 default).
@@ -93,11 +145,8 @@ pub enum QuadContent {
         /// The embedded `CGLight`, off on every shipped pane; a lit batch under it draws black, as
         /// in the reference.
         light: crate::widget::ModelLight,
-        /// The fog the scene draws with ([`crate::widget::ModelState::scene_fog`]); a material
-        /// with the UNFOGGED bit ignores it.
+        /// The fog, when armed; a material with the UNFOGGED bit ignores it.
         fog: Option<crate::widget::ModelFog>,
-        /// A `ModelFFX` (`0x46fa00`): the glue screens' scene, which the app's glue booth draws.
-        ffx: bool,
     },
     /// A `Texture` region: a BLP path, a solid or vertex colour, or both (a tinted texture).
     Texture {
@@ -107,7 +156,8 @@ pub enum QuadContent {
         additive: bool,
         /// `None` is the full texture.
         tex_coords: Option<TexCoords>,
-        /// A portrait, masked to the inscribed circle.
+        /// A portrait, masked to the inscribed circle; false with a `portrait_unit` is the square
+        /// booth pane (`BenillaSetBoothTexture`).
         circular: bool,
         /// A live unit portrait's unit: the renderer samples the app's bake of it instead of
         /// `path` and `color`.
@@ -132,6 +182,17 @@ pub enum QuadContent {
         /// `0..=1`; the widget's value moves only its marker, never the strip.
         sat: f32,
     },
+    /// One `Backdrop` piece, the tiled background or one of the 8 border pieces, drawn in the
+    /// frame's slot behind its regions; per-corner UVs, since the top and bottom edges turn 90°.
+    Backdrop {
+        path: String,
+        /// The `SetBackdropColor` or `SetBackdropBorderColor` tint, pre-alpha.
+        color: [f32; 4],
+        /// `[TL, TR, BR, BL]`, screen order.
+        uvs: [[f32; 2]; 4],
+        /// Sample with repeat (wrap) addressing.
+        tile: bool,
+    },
     /// A `FontString` region with its resolved font; the app measures and draws it.
     Text {
         text: Option<String>,
@@ -147,9 +208,6 @@ pub enum QuadContent {
         /// 1.12's `MasterFont` sets `(1,-1)` black, so nearly every stock font has one.
         shadow: Option<FontShadow>,
         outline: Outline,
-        /// The gap between lines in logical px, never negative: the line step is the font height
-        /// plus this, rounded up to a whole device pixel (`LayoutLines` `0x5cdc20`).
-        spacing: f32,
         /// `SetAlphaGradient`: before `start` opaque, the next `length` characters fading from 1
         /// to 0, the rest invisible.
         alpha_gradient: Option<(f32, f32)>,
@@ -289,8 +347,6 @@ pub struct FontObject {
     pub outline: Outline,
     pub justify_h: Option<JustifyH>,
     pub justify_v: Option<JustifyV>,
-    /// The gap between lines (`spacing=`, `SetSpacing`), stored as given (`+0x50`).
-    pub spacing: Option<f32>,
 }
 
 /// One entry of [`UiScript::extract`](super::UiScript::extract)'s render list, in the client's
@@ -358,7 +414,8 @@ pub(crate) struct RegionData {
     /// drawn as `texel × colour` per channel, alpha included: a `<Color 1,1,1,0.2>` tinted
     /// `(0, 0, 0.75, 0.5)` draws at alpha 0.1, as `SkillFrame`'s row trough does.
     pub(crate) vertex_color: Option<[f32; 4]>,
-    /// A portrait (`SetPortraitToTexture`, `SetPortraitTexture`), masked to the inscribed circle.
+    /// A portrait (`SetPortraitToTexture`, `SetPortraitTexture`), masked to the inscribed circle;
+    /// false with a `portrait_unit` is the square booth pane (`BenillaSetBoothTexture`).
     pub(crate) circular: bool,
     /// A live unit portrait's unit, drawn from the app's bake instead of the texture or colour;
     /// cleared by `SetTexture` and `SetPortraitToTexture`.
@@ -378,21 +435,27 @@ pub(crate) struct RegionData {
     /// extent, never the owner's rect; one still unset leaves the region unresolved (`0x767a20`).
     /// Empty is a Lua region nobody anchored, which never draws: every other has an authored or
     /// creation-time anchor ([`super::region::implicit_creation_anchor`]).
-    pub(crate) anchors: Anchors,
+    pub(crate) anchors: Vec<Anchor>,
     /// `SetDesaturated` (`0x79c1e0`): the renderer greys the texel, so the binding reports support.
     pub(crate) desaturated: bool,
     /// `SetNonSpaceWrap`/`CanNonSpaceWrap` (`0x79e9f0`/`0x79ead0`), `None` on. Stored, not applied:
     /// the reference's flag `0x40` drives a mid-word wrap and the ellipsis fit count (`0x771ec0`).
     pub(crate) non_space_wrap: Option<bool>,
+    /// `SetSpacing`/`GetSpacing`: extra pixels between the lines of a wrapped FontString.
+    /// **Stored, not applied** — this client's text layout models no line gap at all, so there is
+    /// nothing for the number to drive yet. Kept rather than discarded because the pair must
+    /// round-trip (`GetSpacing` answers what `SetSpacing` was given, 0 by default, as the
+    /// reference does) and because the absence of the *setter* was the real cost: it aborted
+    /// `DirectedByRobertBWeide.Initialize` partway (`:101`), leaving that addon half-built.
+    pub(crate) spacing: Option<f32>,
     /// The client's dword at `CSimpleFontString+0x120`: bits 0-2 horizontal, 3-5 vertical, `0x212`
     /// from the constructor. A cleared axis answers `"UNKNOWN"` to the getter and draws centred.
     pub(crate) justify: crate::justify::Justify,
     /// The `<TexCoords>`/`SetTexCoord` mapping; `None` is the full texture.
     pub(crate) tex_coords: Option<TexCoords>,
-    /// The reference's `+0x124`: `SetTexCoordModifiesRect` writes it (`0x79c113`, in `0x79c080`)
-    /// and installing the texture as a StatusBar's bar sets it (`0x783220`, in `0x7831f0`). Stored,
-    /// not applied: there a set flag makes `SetTexCoord` re-derive the rect from the UV quad
-    /// (`0x770462`); no stock or corpus code sets it.
+    /// `SetTexCoordModifiesRect`, the reference's `+0x124` (written only at `0x79c113`, in
+    /// `0x79c080`). Stored, not applied: there a set flag makes `SetTexCoord` re-derive the rect
+    /// from the UV quad (`0x770462`); no stock or corpus code sets it.
     pub(crate) tex_coord_modifies_rect: bool,
     /// Rotation about the centre, radians counterclockwise; always 0: 1.12 has no Texture setter.
     pub(crate) rotation: f32,
@@ -413,11 +476,6 @@ pub(crate) struct RegionData {
     pub(crate) outline: Outline,
     /// Resolved drop shadow (font object `<Shadow>`), drawn behind the glyphs.
     pub(crate) font_shadow: Option<FontShadow>,
-    /// The gap between lines, as set (`SetSpacing`, XML `spacing=` or the font object): a
-    /// FontString's own setter clamps it (`0x772240`), the message frames' and the EditBox's font
-    /// stores it raw (`0x79fb40`). A line string reads it through [`Self::line_gap`]; the plain
-    /// message frame's pitch reads it raw (`0x785f06`).
-    pub(crate) spacing: f32,
     /// The host-measured size of a FontString with no explicit height.
     pub(crate) measured: Option<MeasuredText>,
 }
@@ -442,8 +500,6 @@ pub(crate) struct FontExplicit {
     pub(crate) justify_h: bool,
     /// `SetJustifyV`, or XML `justifyV=`.
     pub(crate) justify_v: bool,
-    /// `SetSpacing`, or XML `spacing=` (inherit bit `0x10`).
-    pub(crate) spacing: bool,
 }
 
 /// A cached host measurement of a FontString's laid-out text.
@@ -471,20 +527,9 @@ impl MeasuredText {
 }
 
 impl RegionData {
-    /// The gap a line string lays its lines out by: [`Self::spacing`] clamped at 0, as a line
-    /// string stores it through `0x772240`.
-    pub(crate) fn line_gap(&self) -> f32 {
-        self.spacing.max(0.0)
-    }
-
-    /// The shadow's x offset in UI units, 0 for none ([`MeasureRequest::shadow_x`]).
-    pub(crate) fn shadow_x(&self) -> f32 {
-        self.font_shadow.map_or(0.0, |s| s.offset[0])
-    }
-
-    /// The measure-cache key of the text, font, wrap width, outline, line gap, shadow and owner
-    /// scale. A Lua metric read treats a measure under another key as absent; the layout keeps the
-    /// old box until the new one lands, except for empty text, which is never measured.
+    /// The measure-cache key of the text, font, wrap width, outline and owner scale. A Lua metric
+    /// read treats a measure under another key as absent; the layout keeps the old box until the
+    /// new one lands, except for empty text, which is never measured.
     pub(crate) fn measure_key(&self, scale: f32) -> u64 {
         // By reference: `String` hashes as `str` does, and this runs for every FontString every
         // frame, so a clone would allocate for nothing.
@@ -502,10 +547,8 @@ impl RegionData {
         let wrap_width = self.size.map(|s| s.0).filter(|w| *w > 0.0);
         wrap_width.map(f32::to_bits).hash(&mut hasher);
         // The outline changes the measure: a THICK one steps each glyph 1 px further
-        // (`GlyphStepBase 0x5ca2b0`); so does the shadow's x offset, which seeds the line.
+        // (`GlyphStepBase 0x5ca2b0`).
         (self.outline as u8).hash(&mut hasher);
-        self.line_gap().to_bits().hash(&mut hasher);
-        self.shadow_x().to_bits().hash(&mut hasher);
         scale.to_bits().hash(&mut hasher);
         hasher.finish()
     }
@@ -523,11 +566,6 @@ pub struct EditBoxAdvanceRequest {
     pub height: Option<f32>,
     /// A THICK outline adds 1 px to every glyph step (`GlyphStepBase 0x5ca2b0`).
     pub outline: Outline,
-    /// The gap between a multiline box's rows, in frame-local units: the row pitch is the height
-    /// plus it (`0x77d133`-`0x77d161`).
-    pub spacing: f32,
-    /// The shadow's x offset in UI units, 0 for none: it seeds each drawn row's pen.
-    pub shadow_x: f32,
     /// The box's `effective_scale`. The host measures at `height × scale × seam` but divides by
     /// the seam alone, so advances come back in screen UI units, like the mouse feed and the
     /// box's rect; a [`MeasureRequest`] answer is frame-local instead.
@@ -581,12 +619,6 @@ pub struct MeasureRequest {
     pub wrap_width: Option<f32>,
     /// A THICK outline adds 1 px to every glyph step (`GlyphStepBase 0x5ca2b0`).
     pub outline: Outline,
-    /// The gap between wrapped lines in frame-local units ([`RegionData::line_gap`]), scaled like
-    /// the height: the measure is `N·S + (N−1)·gap` (`0x5c2070`).
-    pub spacing: f32,
-    /// The shadow's x offset in UI units, 0 for none: `GetStringWidth` seeds its line with it,
-    /// unscaled by the frame (`0x772890` hands `[fs+0x108]` to the kernel as it is).
-    pub shadow_x: f32,
     /// The owner's `effective_scale`. The host measures at `font_height × scale × seam` and
     /// divides by that whole product: advances step to whole pixels, so a measure at the
     /// unscaled size is not proportional to the drawn one.
@@ -610,8 +642,6 @@ pub struct LineMeasureRequest {
     /// The frame's inner width: already scale-multiplied, unlike `height`, the font's own size.
     pub wrap_width: f32,
     pub outline: Outline,
-    /// The font's shadow x offset in UI units, 0 for none: it seeds each drawn row's pen.
-    pub shadow_x: f32,
     /// As for [`MeasureRequest::scale`].
     pub scale: f32,
     pub text: String,

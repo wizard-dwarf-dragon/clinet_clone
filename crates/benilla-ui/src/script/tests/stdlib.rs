@@ -394,7 +394,14 @@ fn the_rest_of_the_bare_globals() {
         -- string.match/gmatch, and claiming otherwise misleads an addon that feature-detects.
         assert(strmatch == nil and gmatch == nil and strrev == nil)
         assert(strlenutf8 == nil and strcmputf8i == nil)
-        assert(securecall == nil and hooksecurefunc == nil and issecure == nil)
+        -- `securecall`/`issecure` stay absent: both are the modern restricted-execution system,
+        -- which has no 1.12 counterpart and nothing here implements. `hooksecurefunc` is NOT in
+        -- this list any more — it is a deliberate addon-compat addition (ClassicAPI backports it,
+        -- and a large share of real addons call it), listed with its reason in
+        -- `reference_surface.rs`'s `allowed_beyond_1_12` and built in
+        -- `script/compat/classic_api/hooks.rs`. See `docs/ADDON_COMPAT.md`.
+        assert(securecall == nil and issecure == nil)
+        assert(type(hooksecurefunc) == "function")
 
         -- math family
         assert(exp(0) == 1 and log(1) == 0 and log10(100) == 2)

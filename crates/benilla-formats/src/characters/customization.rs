@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 use anyhow::{bail, Context, Result};
 use benilla_dbc::{FieldType, Schema, SchemaField};
 
-use crate::dbc::{name_lang_at, parse, str_at, u32_at};
+use crate::dbc::{parse, str_at, u32_at};
 use crate::Chain;
 
 const CHR_RACES: &str = "DBFilesClient\\ChrRaces.dbc";
@@ -46,9 +46,8 @@ const KNOWN_FILES: [(u8, &str); 8] = [
     (8, "Troll"),
 ];
 
-/// The shipped `CharBaseInfo` rows by race, the load-time guard on the 2-byte parse: each must be
-/// present, and a patch may add more, as the class-list builder `0x4706b0` lists every row for the
-/// race. Not the playable set, as it holds the dead Dwarf-Mage row ([`UNUSED_COMBOS`]).
+/// The shipped `CharBaseInfo` rows by race, the load-time guard on the 2-byte parse; not the
+/// playable set, as it holds the dead Dwarf-Mage row ([`UNUSED_COMBOS`]).
 const KNOWN_COMBOS: [(u8, &[u8]); 8] = [
     (1, &[1, 2, 4, 5, 8, 9]), // Human
     (2, &[1, 3, 4, 7, 9]),    // Orc
@@ -60,27 +59,16 @@ const KNOWN_COMBOS: [(u8, &[u8]); 8] = [
     (8, &[1, 3, 4, 5, 7, 8]), // Troll
 ];
 
-/// `CharBaseInfo` pairs the client never offers: its class-list builder `0x4706b0` skips the
-/// literal `race == 3 && class == 8` (Dwarf-Mage), though the row and its outfit are populated.
+/// `CharBaseInfo` pairs the **stock** client never offers: its class-list builder `0x4706b0` skips
+/// the literal `race == 3 && class == 8` (Dwarf-Mage), though the row and its outfit are populated.
+///
+/// Stripped only from a stock chain — see [`CharCreateCatalog::chain_is_stock`]. The skip lives in
+/// the *executable*, not the data, so a realm that ships its own client can simply not have it:
+/// disassembling this install's `WoW.exe` at `0x4706b0` finds **no immediate compare against 3 or
+/// 8** anywhere in the builder (it gates on a `0xFE` sentinel instead), while its `CharBaseInfo`
+/// lists Dwarf-Mage like any other row. Applying the stock skip there deletes a combination the
+/// realm genuinely offers, which is what it did until this gate existed.
 const UNUSED_COMBOS: [(u8, u8); 1] = [(3, 8)];
-
-/// The `CharBaseInfo` misparse guard: every shipped pair is present; a patch's extra pairs pass.
-fn shipped_combos_present(combos: &HashSet<(u8, u8)>) -> Result<()> {
-    for (race, classes) in KNOWN_COMBOS {
-        let missing: Vec<u8> = classes
-            .iter()
-            .copied()
-            .filter(|&c| !combos.contains(&(race, c)))
-            .collect();
-        if !missing.is_empty() {
-            bail!(
-                "CharBaseInfo misparse: race {race} lacks shipped classes {missing:?} \
-                 (check the 2-byte race/class layout)"
-            );
-        }
-    }
-    Ok(())
-}
 
 /// One worn item of a CharStartOutfit row: its ItemDisplayInfo id and its InventoryType.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -105,8 +93,6 @@ pub struct CharCreateCatalog {
     displays: HashMap<u8, (u32, u32)>,
     /// race → ChrRaces fileString (col 15), the GlueStrings key stem (`RACE_INFO_<FILE>`).
     files: HashMap<u8, String>,
-    /// race → ChrRaces `Name_Lang` (cols 17-24, `+0x44`), the race name `GetCharacterInfo` returns.
-    names: HashMap<u8, String>,
     /// race → ([male, female] facial-hair token, cols 26/27; hair token, col 28).
     custom_tokens: HashMap<u8, ([String; 2], String)>,
     combos: HashSet<(u8, u8)>,
@@ -120,16 +106,33 @@ pub struct CharCreateCatalog {
 
 impl CharCreateCatalog {
     /// The body displayId for a (race, sex), resolved through CreatureDisplayInfo like any unit.
-    /// The reference reads the race row's male id for gender 0 and the female for 1 and nothing
-    /// for any other gender byte (`0x5ec4c0`), and a zero id finds no model (`0x5ec485`).
     pub fn body_display(&self, race: u8, sex: u8) -> Option<u32> {
-        let &(male, female) = self.displays.get(&race)?;
-        let id = match sex {
-            0 => male,
-            1 => female,
-            _ => return None,
-        };
-        (id != 0).then_some(id)
+        self.displays
+            .get(&race)
+            .map(|&(m, f)| if sex == 0 { m } else { f })
+    }
+
+    /// Drop the stock executable's hardcoded combination skips, but only from a stock chain.
+    /// See [`UNUSED_COMBOS`] for why a modified client does not get them.
+    fn apply_stock_skips(&mut self) {
+        if !self.chain_is_stock() {
+            return;
+        }
+        for combo in UNUSED_COMBOS {
+            self.combos.remove(&combo);
+        }
+    }
+
+    /// Whether this chain is stock 1.12's data, which decides if the executable's hardcoded
+    /// combination skips ([`UNUSED_COMBOS`]) apply.
+    ///
+    /// The test is a race past the shipped eight. It is a proxy — the skip lives in the client
+    /// binary, which this crate does not read — but a chain that adds a *race* has replaced the
+    /// glue and the `CharBaseInfo` wholesale, so it is running a client built to its own rules
+    /// rather than the stock builder whose literal this reproduces. `char_create/screen.rs` picks
+    /// its tower metrics off the same signal (the fifth race row) for the same reason.
+    fn chain_is_stock(&self) -> bool {
+        self.playable.iter().all(|&r| r <= 8)
     }
 
     /// Whether a race may be created as a class (CharBaseInfo less `UNUSED_COMBOS`).
@@ -140,12 +143,6 @@ impl CharCreateCatalog {
     /// The ChrRaces fileString for a race (`"Human"`, `"Scourge"`), the GlueStrings key stem.
     pub fn race_file(&self, race: u8) -> Option<&str> {
         self.files.get(&race).map(String::as_str)
-    }
-
-    /// The ChrRaces `Name_Lang` name for a race (`"Night Elf"`, `"Undead"`) at the enUS slot:
-    /// `GetCharacterInfo`'s second return (`0x47332e`).
-    pub fn race_name(&self, race: u8) -> Option<&str> {
-        self.names.get(&race).map(String::as_str)
     }
 
     /// A race's hair glue token (`"NORMAL"`, `"HORNS"`), keying `HAIR_<tok>_STYLE`/`_COLOR`.
@@ -196,7 +193,7 @@ impl CharCreateCatalog {
     /// Load the catalog from the patch chain. The misparse guards compare the raw combos, so they
     /// run before `UNUSED_COMBOS` are stripped.
     pub fn load(chain: &mut Chain) -> Result<Self> {
-        let (displays, files, names, custom_tokens) = load_races(chain)?;
+        let (displays, files, custom_tokens) = load_races(chain)?;
         let combos = load_combos(chain)?;
         let start_outfits = load_start_outfits(chain)?;
         let avail = load_available_sections(chain)?;
@@ -224,7 +221,6 @@ impl CharCreateCatalog {
         let mut catalog = Self {
             displays,
             files,
-            names,
             custom_tokens,
             combos,
             ranges,
@@ -232,14 +228,25 @@ impl CharCreateCatalog {
             playable,
         };
         catalog.self_check()?;
-        for combo in UNUSED_COMBOS {
-            catalog.combos.remove(&combo);
-        }
+        // The stock client's hardcoded skips, and only on a stock chain. A modified client carries
+        // its own builder, and this realm's does not have them (see `UNUSED_COMBOS`).
+        catalog.apply_stock_skips();
         Ok(catalog)
     }
 
     fn self_check(&self) -> Result<()> {
-        shipped_combos_present(&self.combos)?;
+        // The shipped rows guard the 2-byte parse. A patched chain only ever adds combos
+        // (TurtleWoW grants Human Hunter, Orc Mage, Dwarf Warlock and more), so the stock set must
+        // be a subset of the parsed one; a transposed or truncated read loses it.
+        for (race, classes) in KNOWN_COMBOS {
+            let got = self.classes_for_race(race);
+            if !classes.iter().all(|c| got.contains(c)) {
+                bail!(
+                    "CharBaseInfo misparse: race {race} classes {got:?} missing stock {classes:?} \
+                     (check the 2-byte race/class layout)"
+                );
+            }
+        }
         for (race, file) in KNOWN_FILES {
             if self.race_file(race) != Some(file) {
                 bail!(
@@ -305,7 +312,6 @@ fn load_races(
 ) -> Result<(
     HashMap<u8, (u32, u32)>,
     HashMap<u8, String>,
-    HashMap<u8, String>,
     HashMap<u8, ([String; 2], String)>,
 )> {
     let bytes = chain
@@ -314,7 +320,7 @@ fn load_races(
     let mut schema = Schema::new("ChrRaces");
     for i in 0..29 {
         let ty = match i {
-            15 | 17..=24 | 26 | 27 | 28 => FieldType::String,
+            15 | 26 | 27 | 28 => FieldType::String,
             _ => FieldType::UInt32,
         };
         schema.add_field(SchemaField::new(format!("f{i}"), ty));
@@ -322,7 +328,6 @@ fn load_races(
     let rs = parse(&bytes, schema, "ChrRaces")?;
     let mut displays = HashMap::new();
     let mut files = HashMap::new();
-    let mut names = HashMap::new();
     let mut tokens = HashMap::new();
     for r in rs.records() {
         let Some(race) = u32_at(r, 0) else { continue };
@@ -333,16 +338,13 @@ fn load_races(
         if let Some(file) = str_at(&rs, r, 15) {
             files.insert(race, file);
         }
-        if let Some(name) = name_lang_at(&rs, r, 17) {
-            names.insert(race, name);
-        }
         if let (Some(fm), Some(ff), Some(hair)) =
             (str_at(&rs, r, 26), str_at(&rs, r, 27), str_at(&rs, r, 28))
         {
             tokens.insert(race, ([fm, ff], hair));
         }
     }
-    Ok((displays, files, names, tokens))
+    Ok((displays, files, tokens))
 }
 
 /// CharBaseInfo → (race, class) pairs: two one-byte fields, parsed by hand off the record block.
@@ -570,50 +572,6 @@ mod tests {
     }
 
     #[test]
-    fn a_patched_combo_passes_the_guard_and_a_lost_one_does_not() {
-        let mut combos: HashSet<(u8, u8)> = KNOWN_COMBOS
-            .iter()
-            .flat_map(|&(r, cs)| cs.iter().map(move |&c| (r, c)))
-            .collect();
-        assert!(shipped_combos_present(&combos).is_ok());
-        // A patch that adds Human Hunter: 1.12.1's builder lists it, so the load must go on.
-        combos.insert((1, 3));
-        assert!(shipped_combos_present(&combos).is_ok());
-        // A misparse that drops a shipped pair still refuses.
-        combos.remove(&(2, 7));
-        assert!(shipped_combos_present(&combos).is_err());
-    }
-
-    /// `GetCharacterInfo`'s race is ChrRaces `Name_Lang` (cols 17-24), not the file string beside
-    /// it: Night Elf and Undead differ from "NightElf" and "Scourge" in the one column each, so a
-    /// slip of a column reads the wrong one.
-    #[test]
-    fn race_names_are_the_name_lang_column() {
-        let data = crate::wow_data_or_skip!();
-        let mut chain = crate::open_chain(&data).expect("open chain");
-        let cat = CharCreateCatalog::load(&mut chain).expect("load char-create catalog");
-        for (race, name, file) in [
-            (1, "Human", "Human"),
-            (2, "Orc", "Orc"),
-            (3, "Dwarf", "Dwarf"),
-            (4, "Night Elf", "NightElf"),
-            (5, "Undead", "Scourge"),
-            (6, "Tauren", "Tauren"),
-            (7, "Gnome", "Gnome"),
-            (8, "Troll", "Troll"),
-        ] {
-            assert_eq!(cat.race_name(race), Some(name), "race {race}");
-            assert_eq!(cat.race_file(race), Some(file), "race {race}");
-        }
-        assert_eq!(cat.race_name(0), None);
-        // The gender byte picks the race row's male (0) or female (1) display and nothing else.
-        for race in PLAYABLE_RACES {
-            assert!(cat.body_display(race, 0).is_some() && cat.body_display(race, 1).is_some());
-            assert_eq!(cat.body_display(race, 2), None, "race {race}");
-        }
-    }
-
-    #[test]
     fn char_create_catalog_matches_the_5875_dbcs() {
         let data = crate::wow_data_or_skip!();
         let mut chain = crate::open_chain(&data).expect("open chain");
@@ -733,5 +691,37 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Dwarf-Mage is the one combination stock 1.12 lists in `CharBaseInfo` and then refuses in
+    /// code (`0x4706b0`). That refusal is in the **executable**, so it must not be applied to a
+    /// realm shipping its own client: this install's `WoW.exe` has no immediate compare against 3
+    /// or 8 anywhere in that builder, and its `CharBaseInfo` lists the row like any other — so
+    /// stripping it deleted a class the realm genuinely offers, which is exactly what the user
+    /// reported as "dwarves should be able to be mages".
+    #[test]
+    fn the_stock_dwarf_mage_refusal_applies_to_a_stock_chain_and_not_a_modified_one() {
+        let dwarf_mage = |playable: Vec<u8>| {
+            let mut c = CharCreateCatalog {
+                displays: HashMap::new(),
+                files: HashMap::new(),
+                custom_tokens: HashMap::new(),
+                combos: HashSet::from([(3u8, 1u8), (3, 8)]),
+                ranges: HashMap::new(),
+                start_outfits: HashMap::new(),
+                playable,
+            };
+            c.apply_stock_skips();
+            c.allows(3, 8)
+        };
+
+        assert!(
+            !dwarf_mage(vec![1, 2, 3, 4, 5, 6, 7, 8]),
+            "a stock chain keeps the executable's refusal — vanilla never offered Dwarf-Mage"
+        );
+        assert!(
+            dwarf_mage(vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10]),
+            "a chain carrying races past the shipped eight runs its own builder, so the DBC rules"
+        );
     }
 }

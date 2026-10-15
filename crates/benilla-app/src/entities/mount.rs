@@ -44,14 +44,9 @@ pub(super) fn spawn_mount_child(
     display: u32,
     scale: f32,
     fade_skip: bool,
-    // The rider's arrival, so the mount rides the rider's appear ramp.
-    arrival: Option<super::Arrival>,
 ) -> Entity {
-    // Child-side `ChildOf(host)`, not `add_child`: a parent-side add panics against a host that a
-    // same-frame teardown despawned mid-build.
     let child = commands
         .spawn((
-            ChildOf(host),
             NetEntity {
                 kind: EntityKind::Unit,
                 display_id: Some(display),
@@ -62,15 +57,11 @@ pub(super) fn spawn_mount_child(
             Visibility::default(),
         ))
         .id();
-    if let Some(arrival) = arrival {
-        commands.entity(child).insert(arrival);
-    }
     if fade_skip {
         commands.entity(child).insert(super::equipment::Reattached);
     }
-    // `try_`: the host may be torn down in the same frame this build runs (a battleground's
-    // stream churn), and a plain insert would panic where `despawn` only warns.
-    commands.entity(host).try_insert(MountChild(child));
+    commands.entity(host).add_child(child);
+    commands.entity(host).insert(MountChild(child));
     child
 }
 
@@ -86,13 +77,13 @@ fn spawn_seat_anchor(
 ) -> Entity {
     let anchor = commands
         .spawn((
-            ChildOf(joint),
             Transform::from_translation(offset)
                 .with_scale(Vec3::splat(1.0 / mount_scale.max(0.001))),
             Visibility::default(),
             benilla_world::rig_anim::RigFrame(rider),
         ))
         .id();
+    commands.entity(joint).add_child(anchor);
     anchor
 }
 
@@ -129,30 +120,22 @@ pub(super) fn seat_or_spawn_mount(
     child: Option<Entity>,
     mount_display: u32,
     fade_skip: bool,
-    arrival: Option<super::Arrival>,
 ) -> Seat {
     // `0x607a75`: `SCALE_X` × `creatureModelScale` alone, without `CreatureModelData.modelScale`.
     let mount_scale = creatures
         .and_then(|c| c.catalog.display_scale(mount_display))
         .unwrap_or(1.0);
     let Some(child) = child else {
-        spawn_mount_child(
-            commands,
-            unit,
-            mount_display,
-            mount_scale,
-            fade_skip,
-            arrival,
-        );
+        spawn_mount_child(commands, unit, mount_display, mount_scale, fade_skip);
         return Seat::Wait;
     };
     // Built for a display the field has left, or gone: drop it and start over next pass.
     let built = children.get(child).map(|(_, _, n)| n.display_id).ok();
     if built != Some(Some(mount_display)) {
         if let Ok(mut ec) = commands.get_entity(child) {
-            ec.try_despawn();
+            ec.despawn();
         }
-        commands.entity(unit).try_remove::<MountChild>();
+        commands.entity(unit).remove::<MountChild>();
         return Seat::Wait;
     }
     let Ok((true, Some(bones), _)) = children.get(child) else {
@@ -200,12 +183,12 @@ fn ground_frame(
     }
     let node = commands
         .spawn((
-            ChildOf(unit),
             super::conform::ConformNode { unit, mode: tilt },
             Transform::default(),
             Visibility::default(),
         ))
         .id();
+    commands.entity(unit).add_child(node);
     node
 }
 
@@ -217,16 +200,15 @@ fn reseat_rig(commands: &mut Commands, rig: &mut RigPose, frame: Entity, conform
         return;
     }
     let anchors: Vec<Entity> = rig.anchors.iter().map(|&(_, a)| a).collect();
-    for anchor in anchors {
-        // Child-side, so a frame despawned in the same frame warns rather than panicking.
-        commands.entity(anchor).try_insert(ChildOf(frame));
+    if !anchors.is_empty() {
+        commands.entity(frame).add_children(&anchors);
     }
     let old = std::mem::replace(&mut rig.joints_root, frame);
     rig.pose_dirty = true;
     // A conform node the rig just left is empty, so it goes; a seat anchor dies with its mount.
     if conform {
         if let Ok(mut ec) = commands.get_entity(old) {
-            ec.try_despawn();
+            ec.despawn();
         }
     }
 }
@@ -244,13 +226,8 @@ pub(super) fn reseat_mounts(
             &ObjectStore,
             Option<&AppliedMount>,
             Option<&MountChild>,
-            Option<&super::Arrival>,
         ),
-        // A torn-down unit is freed, not re-seated (`0x464920`).
-        (
-            With<super::VisualAttached>,
-            Without<benilla_world::model_fade::DespawnFade>,
-        ),
+        With<super::VisualAttached>,
     >,
     // One pose query for both sides, the rider's rig and the mount's, borrowed in sequence below.
     mut poses: Query<&mut RigPose>,
@@ -258,7 +235,7 @@ pub(super) fn reseat_mounts(
     conforms: Query<(), With<super::conform::ConformNode>>,
     creatures: Option<Res<super::Creatures>>,
 ) {
-    for (entity, net, store, applied, child, arrival) in &units {
+    for (entity, net, store, applied, child) in &units {
         if !matches!(net.kind, EntityKind::Unit | EntityKind::Player) {
             continue;
         }
@@ -275,11 +252,11 @@ pub(super) fn reseat_mounts(
         let Ok(seated_root) = poses.get(entity).map(|r| r.joints_root) else {
             if let Some(&MountChild(child)) = child {
                 if let Ok(mut ec) = commands.get_entity(child) {
-                    ec.try_despawn();
+                    ec.despawn();
                 }
-                commands.entity(entity).try_remove::<MountChild>();
+                commands.entity(entity).remove::<MountChild>();
             }
-            commands.entity(entity).try_insert(AppliedMount(live));
+            commands.entity(entity).insert(AppliedMount(live));
             continue;
         };
         let child = child.map(|&MountChild(c)| c);
@@ -297,13 +274,13 @@ pub(super) fn reseat_mounts(
             }
             if let Some(child) = child {
                 if let Ok(mut ec) = commands.get_entity(child) {
-                    ec.try_despawn();
+                    ec.despawn();
                 }
             }
             commands
                 .entity(entity)
-                .try_remove::<MountChild>()
-                .try_insert(AppliedMount(0));
+                .remove::<MountChild>()
+                .insert(AppliedMount(0));
             continue;
         }
         // ── Leg 2 · `0x607a00`: build the mount model and attach the body to its seat.
@@ -316,7 +293,6 @@ pub(super) fn reseat_mounts(
             child,
             live,
             true,
-            arrival.copied(),
         ) {
             Seat::Wait => {}
             Seat::Frame(anchor) => {
@@ -324,10 +300,10 @@ pub(super) fn reseat_mounts(
                     let leaving_conform = conforms.contains(seated_root);
                     reseat_rig(&mut commands, &mut rig, anchor, leaving_conform);
                 }
-                commands.entity(entity).try_insert(AppliedMount(live));
+                commands.entity(entity).insert(AppliedMount(live));
             }
             Seat::UnitMatrix => {
-                commands.entity(entity).try_insert(AppliedMount(live));
+                commands.entity(entity).insert(AppliedMount(live));
             }
         }
     }

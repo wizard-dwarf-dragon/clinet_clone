@@ -379,8 +379,9 @@ pub(super) fn spawn_booth_own_emitters(
 }
 
 /// How the bake's Stand runs: `Frozen` at t = 0 for a portrait still (the reference's bake is a
-/// still; its sampling time is untraced), `Loop` for the live glue scenes.
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// still; its sampling time is untraced), `Loop` for everything that animates — the glue scenes,
+/// the dressing room and every `<PlayerModel>` pane ([`super::PaneLife::motion`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum BoothMotion {
     Frozen,
     Loop,
@@ -393,6 +394,25 @@ pub(super) enum BoothMotion {
 /// (anim 0) is armed frozen or looping per `motion`; the reference's bake sampling clock is
 /// untraced, and t = 0 is a valid Stand frame. Without a rig, parts bake at bind pose and riders
 /// are dropped. Seat any remaining consumers on the returned [`BoothRig`], then `finish()` it.
+/// Booth geometry casts no shadow.
+///
+/// A `<PlayerModel>` pane is a portrait in a 36-point box, lit by its own shade lane
+/// ([`super::light::BoothLight`]) through material variants rather than by a Bevy light — so there
+/// is no shadow of its own to lose. What it *was* doing was entering the **world sun's** shadow
+/// cascades: a character standing in a shop card darkened the ground outside, and more to the
+/// point every skinned-rig shadow specialization it needed compiled the first time it was drawn.
+///
+/// That cost is not theoretical. A session with a shop page of previews open compiled eight
+/// pipelines live — five `pbr_prepass_pipeline` variants carrying `WOW_RIG_SKIN` and two shadow
+/// casters on the cascade's `VIEW_PROJECTION_NONSTANDARD` view — and the client's own hitch
+/// detector logged **"main thread blocked 1316 ms"** on the frame beside one of them, with 581 ms,
+/// 556 ms and 271 ms freezes beside the others. `pipe_warm`'s menagerie never warmed those lanes
+/// because nothing outside a booth draws a skinned rig into a shadow view.
+///
+/// Excluding the geometry is the fix rather than warming the lanes: the shadow pass should not be
+/// drawing seventeen portrait characters every frame either, warmed or not.
+const NO_BOOTH_SHADOW: bevy::light::NotShadowCaster = bevy::light::NotShadowCaster;
+
 pub(super) fn spawn_booth_model(
     commands: &mut Commands,
     palettes: &mut benilla_world::rig_palette::RigPalettes,
@@ -425,6 +445,7 @@ pub(super) fn spawn_booth_model(
                 MeshMaterial3d(instance.material(&p.material, &p.twins)),
                 Transform::IDENTITY,
                 layer.clone(),
+                NO_BOOTH_SHADOW,
                 ChildOf(root),
             ));
             mark_mat_anim(&mut child, p);
@@ -520,6 +541,7 @@ pub(super) fn spawn_booth_model(
             MeshMaterial3d(instance.material(&p.material, &p.twins)),
             Transform::IDENTITY,
             layer.clone(),
+            NO_BOOTH_SHADOW,
             ChildOf(root),
         ));
         mark_mat_anim(&mut child, p);
@@ -571,6 +593,7 @@ pub(super) fn spawn_booth_model(
             MeshMaterial3d(instance.material(&r.material, &r.twins)),
             Transform::from_translation(r.offset),
             layer.clone(),
+            NO_BOOTH_SHADOW,
             ChildOf(anchor),
         ));
         // An attached model composes onto its parent's colour and alpha (`0x714000`). Untagged
@@ -596,6 +619,7 @@ pub(super) fn spawn_booth_model(
             MeshMaterial3d(instance.material(&bb.material, &bb.twins)),
             Transform::from_translation(bb.offset),
             layer.clone(),
+            NO_BOOTH_SHADOW,
             ChildOf(anchor),
             BoothBillboard { kind: bb.kind },
         ));
@@ -1601,5 +1625,48 @@ mod instance_tests {
         let ghost = BoothInstance { alpha: 0.5 };
         assert_eq!(ghost.material(&steady, &none), steady);
         assert!(ghost.fade_materials(&steady, &none).is_none());
+    }
+}
+
+#[cfg(test)]
+mod shadow_exclusion_tests {
+    /// Every booth spawn that carries geometry also carries [`super::NO_BOOTH_SHADOW`].
+    ///
+    /// Read off this file's own source rather than by building a booth, because what needs
+    /// guarding is the *spawn site*: the cost of forgetting it is not a wrong picture — the pane
+    /// looks identical either way — but a skinned-rig shadow specialization compiling live, which
+    /// cost one session a 1,316 ms frame. A regression would therefore pass every visual check
+    /// and show up only as a freeze, so the test watches the construction instead of the result.
+    #[test]
+    fn every_booth_mesh_spawn_excludes_shadow_casting() {
+        let src = include_str!("booth.rs");
+        let mut offenders = Vec::new();
+        for (nth, after) in src.split("commands.spawn((").enumerate().skip(1) {
+            // The tuple ends at the first `));` — booth spawns are flat, so this is exact.
+            let tuple = &after[..after.find("));").unwrap_or(after.len())];
+            if tuple.contains("Mesh3d(") && !tuple.contains("NO_BOOTH_SHADOW") {
+                offenders.push(nth);
+            }
+        }
+        assert!(
+            offenders.is_empty(),
+            "booth spawn site(s) {offenders:?} put geometry in the world's shadow cascades; \
+             add NO_BOOTH_SHADOW to the tuple"
+        );
+    }
+
+    /// And the guard is not vacuous: there are geometry spawns here to guard.
+    #[test]
+    fn there_are_booth_mesh_spawns_to_guard() {
+        let src = include_str!("booth.rs");
+        let with_mesh = src
+            .split("commands.spawn((")
+            .skip(1)
+            .filter(|after| after[..after.find("));").unwrap_or(after.len())].contains("Mesh3d("))
+            .count();
+        assert!(
+            with_mesh >= 4,
+            "expected the body, the skinned body, attachments and billboards — found {with_mesh}"
+        );
     }
 }

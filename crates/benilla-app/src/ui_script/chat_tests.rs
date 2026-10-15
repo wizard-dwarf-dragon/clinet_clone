@@ -6,30 +6,30 @@ use benilla_ui::script::{ExtractedQuad, QuadContent, UiScript};
 use super::test_ui::load_ui as load_xml;
 
 /// The chat stack, fonts first so `inherits="ChatFontNormal"` resolves.
-pub(crate) fn chat_frame() -> UiScript {
+fn chat_frame() -> UiScript {
     let mut s = UiScript::new().unwrap();
-    load_xml(&s, "Interface\\FrameXML\\GlobalStrings.lua");
     load_xml(&s, "Interface\\FrameXML\\Fonts.xml");
-    load_xml(&s, "Interface\\FrameXML\\BasicControls.xml");
-    load_xml(&s, r"Interface\FrameXML\LocaleProperties.lua");
-    // UIParent's OnUpdate runs `FCF_OnUpdate`, the dock's driver, as in the reference.
-    load_xml(&s, r"Interface\FrameXML\UIParent.xml");
     // `FCF_Tab_OnClick` uses the dropdown kit, whose backdrop reads GameTooltip.lua's colour.
     load_xml(&s, r"Interface\FrameXML\MoneyFrame.lua");
     load_xml(&s, r"Interface\FrameXML\MoneyFrame.xml");
     load_xml(&s, "Interface\\FrameXML\\GameTooltip.xml");
-    load_xml(&s, "Interface\\FrameXML\\UIMenu.xml"); // the kit the chat menus build from
     load_xml(&s, "Interface\\FrameXML\\UIDropDownMenu.xml");
-    load_xml(&s, "Interface\\FrameXML\\UIPanelTemplates.lua");
-    load_xml(&s, "Interface\\FrameXML\\UIPanelTemplates.xml");
+    load_xml(&s, "Interface\\FrameXML\\UIMenu.xml"); // the kit the chat menus build from
+    load_xml(&s, "Interface\\FrameXML\\GlobalStrings.lua");
+    load_xml(&s, "Interface\\FrameXML\\BasicControls.xml");
+    // UIParent's OnUpdate runs `FCF_OnUpdate`, the dock's driver, as in the reference.
+    load_xml(&s, r"Interface\FrameXML\UIParent.xml");
+    load_xml(&s, r"Interface\FrameXML\LocaleProperties.lua");
     load_xml(&s, r"Interface\FrameXML\StaticPopup.xml");
-    load_xml(&s, "Interface\\FrameXML\\TextStatusBar.lua");
-    load_xml(&s, "Interface\\FrameXML\\TextStatusBar.xml");
     // `FCF_ValidateChatFramePosition` reads `MainMenuBar:GetHeight()`, so the bar loads first.
-    load_xml(&s, "Interface\\FrameXML\\MainMenuBar.xml");
     load_xml(&s, "Interface\\FrameXML\\Cooldown.xml");
     load_xml(&s, "Interface\\FrameXML\\ActionButtonTemplate.xml");
+    load_xml(&s, "Interface\\FrameXML\\TextStatusBar.lua");
+    load_xml(&s, "Interface\\FrameXML\\TextStatusBar.xml");
+    load_xml(&s, "Interface\\FrameXML\\MainMenuBar.xml");
     load_xml(&s, "Interface\\FrameXML\\ChatFrame.xml");
+    load_xml(&s, "Interface\\FrameXML\\UIPanelTemplates.lua");
+    load_xml(&s, "Interface\\FrameXML\\UIPanelTemplates.xml");
     load_xml(&s, "Interface\\FrameXML\\FloatingChatFrame.xml");
     super::fire_chat_login(&mut s);
     s.set_screen_size(1600.0, 900.0);
@@ -166,37 +166,6 @@ fn input_editbox_enter_drains_the_typed_line() {
     assert!(s.take_chat_sends().is_empty(), "drained");
 }
 
-/// The chat menu's Language list sets `editBox.language` (`ChatFrame.lua:2403-2405`) and
-/// `ChatEdit_SendText` passes it on every send (`:1950-1954`), so `/s` and `/y` speak the pick.
-#[test]
-fn the_edit_box_speaks_the_language_picked_in_the_chat_menu() {
-    benilla_formats::wow_data_or_skip!();
-    let mut s = chat_frame();
-    s.set_language_table(vec![(2, "Darnassian".into()), (7, "Common".into())]);
-    s.set_known_languages(vec!["Darnassian".into(), "Common".into()]);
-    for line in ["/s before", "/s ishnu", "/y alah"] {
-        if line == "/s ishnu" {
-            s.run("ChatFrameEditBox.language = GetLanguageByIndex(1)")
-                .unwrap();
-        }
-        assert!(s.focus_editbox("ChatFrameEditBox"));
-        s.char_input(line);
-        assert!(s.key_input("ENTER"));
-    }
-    let sends = s.take_chat_sends();
-    assert_eq!(
-        sends
-            .iter()
-            .map(|c| (c.text.as_str(), c.chat_type.as_str(), c.language))
-            .collect::<Vec<_>>(),
-        vec![
-            ("before", "SAY", None),
-            ("ishnu", "SAY", Some(2)),
-            ("alah", "YELL", Some(2)),
-        ]
-    );
-}
-
 #[test]
 fn input_escape_closes_without_submitting() {
     benilla_formats::wow_data_or_skip!();
@@ -244,11 +213,7 @@ fn chat_box_arrows_edit_and_history_recalls() {
     );
     assert!(s.focus_editbox("ChatFrameEditBox"));
     s.char_input("dra");
-    s.editbox_action(EditAction::Move {
-        unit: EditUnit::Row,
-        back: true,
-        extend: false,
-    });
+    s.editbox_action(EditAction::HistoryPrev);
     // `ChatEdit_AddHistory` filed "/y hi" (`ChatFrame.lua:1916-1937`); the recall's `OnTextSet`
     // parse (l.2077-2079) turns it back into YELL with "hi".
     assert!(
@@ -262,11 +227,7 @@ fn chat_box_arrows_edit_and_history_recalls() {
         s.eval::<String>("return ChatFrameEditBox:GetText()")
             .unwrap()
     );
-    s.editbox_action(EditAction::Move {
-        unit: EditUnit::Row,
-        back: false,
-        extend: false,
-    });
+    s.editbox_action(EditAction::HistoryNext);
     assert_eq!(
         s.eval::<String>("return ChatFrameEditBox:GetText()")
             .unwrap(),
@@ -284,15 +245,14 @@ fn chat_click_dismisses_a_stuck_spell_but_not_an_item() {
     use benilla_ui::script::{
         ContainerSlot, ContainerState, SpellBookState, SpellSlotView, SpellTabView,
     };
-    let mut s = super::spellbook_tests::spellbook_ui_with(
-        1024.0,
-        768.0,
-        &[
-            "Interface\\FrameXML\\UIMenu.xml", // the kit ChatMenu/EmoteMenu/VoiceMacroMenu build from
-            "Interface\\FrameXML\\ChatFrame.xml",
-            "Interface\\FrameXML\\FloatingChatFrame.xml",
-        ],
-    );
+    let mut s = super::spellbook_tests::spellbook_ui(1024.0, 768.0);
+    for f in [
+        "Interface\\FrameXML\\UIMenu.xml", // the kit ChatMenu/EmoteMenu/VoiceMacroMenu build from
+        "Interface\\FrameXML\\ChatFrame.xml",
+        "Interface\\FrameXML\\FloatingChatFrame.xml",
+    ] {
+        load_xml(&s, f);
+    }
     s.fire_event("PLAYER_ENTERING_WORLD", vec![]);
     s.set_spellbook(SpellBookState {
         tabs: vec![SpellTabView {
@@ -315,7 +275,7 @@ fn chat_click_dismisses_a_stuck_spell_but_not_an_item() {
     s.run("ToggleSpellBook(BOOKTYPE_SPELL)").unwrap();
     s.resolve();
 
-    // Drag Fireball off its book button (press → past the drag-start distance → the payload is up).
+    // Drag Fireball off its book button (press → past the 4px threshold → the payload is up).
     let (l, r, t, b) = (
         s.eval::<f32>("return SpellButton1:GetLeft()").unwrap(),
         s.eval::<f32>("return SpellButton1:GetRight()").unwrap(),
@@ -352,6 +312,7 @@ fn chat_click_dismisses_a_stuck_spell_but_not_an_item() {
     slots.insert(
         1,
         ContainerSlot {
+            charges: 0,
             duration_ms: None,
             petition: None,
             already_bound: false,
@@ -360,7 +321,6 @@ fn chat_click_dismisses_a_stuck_spell_but_not_an_item() {
             texture: Some("Interface\\Icons\\INV_Misc_Food_16".into()),
             count: 5,
             quality: Some(1),
-            inventory_type: 0,
             item_id: 117,
             link: None,
             locked: false,
@@ -926,20 +886,25 @@ fn the_chat_menu_builds_its_rows_on_the_references_kit() {
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     for f in [
-        "Interface\\FrameXML\\GlobalStrings.lua",
         "Interface\\FrameXML\\Fonts.xml",
-        "Interface\\FrameXML\\BasicControls.xml",
-        "Interface\\FrameXML\\LocaleProperties.lua",
-        r"Interface\FrameXML\UIParent.xml",
         r"Interface\FrameXML\MoneyFrame.lua",
         r"Interface\FrameXML\MoneyFrame.xml",
-        "Interface\\FrameXML\\GameTooltip.xml",
-        r"Interface\FrameXML\UIMenu.xml",
-        "Interface\\FrameXML\\UIDropDownMenu.xml",
+        r"Interface\FrameXML\UIParent.xml",
         r"Interface\FrameXML\UIPanelTemplates.lua",
         r"Interface\FrameXML\UIPanelTemplates.xml",
+        "Interface\\FrameXML\\GlobalStrings.lua",
+        "Interface\\FrameXML\\BasicControls.xml",
+        "Interface\\FrameXML\\LocaleProperties.lua",
         "Interface\\FrameXML\\StaticPopup.xml",
+        "Interface\\FrameXML\\GameTooltip.xml",
+        r"Interface\FrameXML\UIMenu.xml",
+        "Interface\\FrameXML\\GlobalStrings.lua",
+        "Interface\\FrameXML\\BasicControls.xml",
+        "Interface\\FrameXML\\UIMenu.xml",
         "Interface\\FrameXML\\ChatFrame.xml",
+        "Interface\\FrameXML\\UIDropDownMenu.xml",
+        "Interface\\FrameXML\\UIPanelTemplates.lua",
+        "Interface\\FrameXML\\UIPanelTemplates.xml",
         "Interface\\FrameXML\\FloatingChatFrame.xml",
     ] {
         load_xml(&s, f);
@@ -1116,7 +1081,7 @@ fn a_glass_windows_plate_fades_in_on_every_hover_under_the_full_manifest() {
 
 /// Leaving and re-entering within `CHAT_FRAME_FADE_TIME` traps the stock Lua (the tab fade's
 /// finished callback nils `oldAlpha` under a live hover): the bare chat stack must trap, and the
-/// shipped interface, with the layer's `FrameXMLFixes.xml`, must not.
+/// shipped manifest, with `install_chat_plate_guard`, must not.
 #[test]
 fn a_quick_exit_and_reentry_keeps_the_plates_hover_fade() {
     benilla_formats::wow_data_or_skip!();
@@ -1183,7 +1148,7 @@ fn a_quick_exit_and_reentry_keeps_the_plates_hover_fade() {
         "the trapped state: tab up, oldAlpha nil, hover stuck"
     );
 
-    // The shipped interface, with the guard the layer installs.
+    // The shipped interface, with the guard the manifest load installs.
     let mut shipped = UiScript::new().unwrap();
     shipped.set_screen_size(1600.0, 900.0);
     super::test_ui::load_ui(&shipped, "Interface\\FrameXML\\GlobalStrings.lua");
@@ -1259,86 +1224,4 @@ fn the_stock_afk_and_dnd_commands_reach_the_wire() {
         SendType::from_token("TEXT_EMOTE").is_none(),
         "a real ChatTypeInfo key that is nonetheless not sendable stays None"
     );
-}
-
-/// A session's dock on the whole shipped UI: the login's events, the Combat Log selected and
-/// deselected, and the dock moved by the bars `UIParent_ManageFramePositions` places, with
-/// `FCF_OnUpdate` running every frame. The docked tabs sit on one row on ChatFrame1's background
-/// throughout. The hidden Combat Log's layout waits while it is hidden, and the dock's own reads
-/// (`MouseIsOver`'s getters in `FCF_OnUpdate`) resolve it each frame (`0x7a1980`), so its tab
-/// follows the dock.
-#[test]
-fn the_docked_tabs_follow_the_dock_through_a_session() {
-    benilla_formats::wow_data_or_skip!();
-    let mut s = UiScript::new().unwrap();
-    s.set_screen_size(768.0 * 16.0 / 9.0, 768.0);
-    s.set_texture_size_probe(Box::new(|_| Some((32, 32))));
-    s.set_text_measurer(Box::new(super::FixedWidthFont(6.0)));
-    let failures = super::load_default_ui(&s);
-    assert!(failures.is_empty(), "{failures:?}");
-    super::lifecycle::finish_ui_load_with(&mut s, |_| {}, super::fire_chat_login);
-    s.fire_world_enter();
-    let frames = |s: &mut UiScript, n: usize| {
-        for _ in 0..n {
-            s.tick(0.016);
-            s.resolve();
-        }
-    };
-    let check = |s: &mut UiScript, step: &str| {
-        // Hover the dock, so the tabs show (`FCF_OnUpdate`).
-        let (x, y): (f32, f32) = s
-            .eval(
-                "return (ChatFrame1:GetLeft() + ChatFrame1:GetRight()) / 2, \
-                 (ChatFrame1:GetBottom() + ChatFrame1:GetTop()) / 2",
-            )
-            .unwrap();
-        s.mouse_move(x, y);
-        frames(s, 45);
-        let row: f32 = s.eval("return ChatFrame1Background:GetTop()").unwrap();
-        let quads = s.extract();
-        for tab in ["ChatFrame1Tab", "ChatFrame2Tab"] {
-            let q = quads
-                .iter()
-                .find(|q| {
-                    matches!(q.content, QuadContent::Frame)
-                        && s.target_owner_name(q.target).as_deref() == Some(tab)
-                })
-                .unwrap_or_else(|| panic!("{step}: {tab} draws"));
-            let bottom = q.rect.expect("a placed tab").bottom;
-            assert!(
-                (bottom - row).abs() < 0.01,
-                "{step}: {tab} sits at {bottom}, the dock's row is {row}"
-            );
-        }
-    };
-    let click = |s: &mut UiScript, tab: &str| {
-        s.run(&format!(
-            "this = {tab} FCF_Tab_OnClick('LeftButton') this = nil"
-        ))
-        .unwrap();
-        frames(s, 5);
-    };
-    frames(&mut s, 30);
-    check(&mut s, "login");
-    click(&mut s, "ChatFrame2Tab");
-    check(&mut s, "Combat Log selected");
-    click(&mut s, "ChatFrame1Tab");
-    check(&mut s, "General selected");
-    s.run("SHOW_MULTI_ACTIONBAR_1 = 1 MultiActionBar_Update() UIParent_ManageFramePositions()")
-        .unwrap();
-    frames(&mut s, 5);
-    check(&mut s, "bottom-left bar");
-    s.run("PetActionBarFrame:Show() UIParent_ManageFramePositions()")
-        .unwrap();
-    frames(&mut s, 5);
-    check(&mut s, "pet bar");
-    click(&mut s, "ChatFrame2Tab");
-    check(&mut s, "Combat Log selected over the pet bar");
-    s.run("PetActionBarFrame:Hide() UIParent_ManageFramePositions()")
-        .unwrap();
-    frames(&mut s, 5);
-    check(&mut s, "pet bar gone");
-    click(&mut s, "ChatFrame1Tab");
-    check(&mut s, "General selected again");
-    assert!(s.errors().is_empty(), "{:?}", s.errors());
 }

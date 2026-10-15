@@ -1,6 +1,6 @@
 //! The `Unit*` binding tests.
 
-use crate::script::{PartyState, PlayerRecord, UiScript, UnitGuids, UnitState};
+use crate::script::{PartyState, PlayerRecord, UiScript, UnitState};
 
 fn player() -> UnitState {
     UnitState {
@@ -61,18 +61,12 @@ fn spell_target_unit_checks_in_the_references_order() {
 #[test]
 fn spell_can_target_unit_answers_per_validated_token() {
     let mut s = UiScript::new().unwrap();
-    s.set_unit_guids(&UnitGuids {
-        player: 0x10,
-        party: [0x21, 0, 0, 0],
-        target: 0x30,
-        ..Default::default()
-    });
-    s.set_spell_targetable_units([0x10, 0x21]);
+    s.set_spell_targetable_units(["player", "party1"]);
     assert!(s
-        .eval::<bool>(r#"return SpellCanTargetUnit("player") == 1"#)
+        .eval::<bool>(r#"return SpellCanTargetUnit("player") == true"#)
         .unwrap());
     assert!(s
-        .eval::<bool>(r#"return SpellCanTargetUnit("PARTY1") == 1"#)
+        .eval::<bool>(r#"return SpellCanTargetUnit("PARTY1") == true"#)
         .unwrap());
     assert!(s
         .eval::<bool>(r#"return SpellCanTargetUnit("target") == nil"#)
@@ -299,30 +293,6 @@ fn corpse_can_attack_and_green_range_bindings() {
             .unwrap(),
         1
     );
-    // `UnitCanAssist` answers nil for the attackable target above, 1 for a friendly one, and the
-    // player can always assist itself.
-    assert!(s
-        .eval::<bool>(r#"return UnitCanAssist("player", "target") == nil"#)
-        .unwrap());
-    s.set_unit(
-        "target",
-        Some(UnitState {
-            exists: true,
-            reaction: 5,
-            ..Default::default()
-        }),
-    );
-    assert_eq!(
-        s.eval::<i64>(r#"return UnitCanAssist("player", "target")"#)
-            .unwrap(),
-        1
-    );
-    assert_eq!(
-        s.eval::<i64>(r#"return UnitCanAssist("player", "player")"#)
-            .unwrap(),
-        1,
-        "the player can assist itself"
-    );
     assert!(s
         .eval::<bool>(r#"return UnitIsCorpse("target") == nil"#)
         .unwrap());
@@ -359,6 +329,30 @@ fn target_unit_queues_the_token_for_the_app_to_resolve() {
     assert!(s.take_selection_requests().is_empty());
 }
 
+/// `AttackTarget()` is a stock 1.12 engine global that was simply never built here. pfUI's
+/// nameplate click calls it unguarded (`modules/nameplates.lua:1930`), so a nil global raised on
+/// every click that targeted something hostile — 48 in one logged session.
+#[test]
+fn attack_target_queues_a_swing_at_whatever_is_selected() {
+    use crate::script::SelectionRequest;
+    let mut s = UiScript::new().unwrap();
+    assert!(s.take_selection_requests().is_empty());
+
+    // The call site's own shape: no argument, no return, and it must not raise.
+    s.eval::<()>("AttackTarget()").unwrap();
+    assert_eq!(
+        s.take_selection_requests(),
+        vec![SelectionRequest::AttackTarget],
+        "it carries no token: the app swings at the selection it already has"
+    );
+    assert!(s.take_selection_requests().is_empty());
+
+    // pfUI's line, transcribed, on a VM with no units: the guard answers false and nothing is
+    // queued, but the *global* has to exist for the `and` to be evaluated at all.
+    s.eval::<()>(r#"if UnitCanAttack("player", "target") then AttackTarget() end"#)
+        .unwrap();
+}
+
 /// A nil `AssistUnit` argument is dropped like `TargetUnit`'s.
 #[test]
 fn the_selection_queue_carries_all_three_verbs_in_call_order() {
@@ -379,37 +373,22 @@ fn the_selection_queue_carries_all_three_verbs_in_call_order() {
     assert!(s.take_selection_requests().is_empty());
 }
 
-/// The reverse flag as `0x6f1c10` reads it (default 0): absent, nil, 0 and `"0"` are forward, 1,
-/// `true` and `"1"` reverse (`Bindings.xml:458`). The four shims differ only in the mode.
+/// The reverse flag as `0x6f1c10` reads it: absent, nil and 0 are forward, 1 and `true` reverse
+/// (`Bindings.xml:458`).
 #[test]
-fn target_nearest_queues_its_mode_and_reverse_flag() {
-    use crate::script::NearestMode::{Enemy, Friend, PartyMember, RaidMember};
+fn target_nearest_friend_queues_its_reverse_flag() {
     let mut s = UiScript::new().unwrap();
-    assert!(s.take_target_nearest_requests().is_empty());
+    assert!(s.take_target_nearest_friend_requests().is_empty());
     s.eval::<()>("TargetNearestFriend()").unwrap();
     s.eval::<()>("TargetNearestFriend(1)").unwrap();
     s.eval::<()>("TargetNearestFriend(true)").unwrap();
     s.eval::<()>("TargetNearestFriend(0)").unwrap();
     s.eval::<()>("TargetNearestFriend(nil)").unwrap();
-    s.eval::<()>(r#"TargetNearestFriend("0")"#).unwrap();
-    s.eval::<()>(r#"TargetNearestEnemy("1")"#).unwrap();
-    s.eval::<()>("TargetNearestPartyMember()").unwrap();
-    s.eval::<()>("TargetNearestRaidMember(1)").unwrap();
     assert_eq!(
-        s.take_target_nearest_requests(),
-        vec![
-            (Friend, false),
-            (Friend, true),
-            (Friend, true),
-            (Friend, false),
-            (Friend, false),
-            (Friend, false),
-            (Enemy, true),
-            (PartyMember, false),
-            (RaidMember, true),
-        ]
+        s.take_target_nearest_friend_requests(),
+        vec![false, true, true, false, false]
     );
-    assert!(s.take_target_nearest_requests().is_empty());
+    assert!(s.take_target_nearest_friend_requests().is_empty());
 }
 
 #[test]
@@ -560,11 +539,27 @@ fn power_bindings_read_the_active_type() {
         100
     );
     // `UnitMana` reports the active power, here rage, as `UnitFrame.lua:218` reads it for every
-    // type; `UnitPower` and `UnitPowerMax` are not 1.12 verbs.
-    assert!(
-        s.eval::<bool>("return UnitPower == nil and UnitPowerMax == nil")
-            .unwrap(),
-        "UnitPower and UnitPowerMax are not 1.12 globals"
+    // type.
+    //
+    // `UnitPower`/`UnitPowerMax` are **not** 1.12 verbs, and this used to assert they were nil.
+    // They now exist, deliberately: ClassicAPI defines them, this build sets `CLASSIC_API_VERSION`,
+    // and an addon on this server sees them on a real install — see
+    // `compat/classic_api/unit_extra.rs` and `docs/ADDON_COMPAT.md`. Unlike `string.gmatch` (a
+    // Lua-version probe `lua50.rs` keeps nil on purpose), these are unambiguously part of
+    // ClassicAPI's documented surface, so claiming ClassicAPI while withholding them would be the
+    // inconsistent position.
+    //
+    // What is pinned instead is the property that actually matters here: the new verb must agree
+    // with the stock one it shadows, so `UnitMana` stays the source of truth rather than drifting
+    // from a parallel implementation of the same read.
+    assert_eq!(
+        s.eval::<(i64, i64)>(
+            r#"return UnitPower("player") - UnitMana("player"),
+                      UnitPowerMax("player") - UnitManaMax("player")"#
+        )
+        .unwrap(),
+        (0, 0),
+        "the ClassicAPI pair must answer exactly what the stock pair does for the active slot"
     );
     // An absent unit is the number 0, never nil: `UnitFrame.lua:122` indexes `ManaBarColor` by it.
     assert_eq!(
@@ -616,6 +611,8 @@ fn party_frame_predicates_report_1_or_nil() {
         Some(UnitState {
             exists: true,
             is_connected: true,
+            is_afk: true,
+            is_dnd: false,
             pvp: true,
             is_pvp_ffa: false,
             ..Default::default()
@@ -626,6 +623,10 @@ fn party_frame_predicates_report_1_or_nil() {
             .unwrap(),
         1
     );
+    assert_eq!(s.eval::<i64>(r#"return UnitIsAFK("party1")"#).unwrap(), 1);
+    assert!(s
+        .eval::<bool>(r#"return UnitIsDND("party1") == nil"#)
+        .unwrap());
     assert_eq!(s.eval::<i64>(r#"return UnitIsPVP("party1")"#).unwrap(), 1);
     assert!(s
         .eval::<bool>(r#"return UnitIsPVPFreeForAll("party1") == nil"#)
@@ -636,6 +637,8 @@ fn party_frame_predicates_report_1_or_nil() {
         Some(UnitState {
             exists: true,
             is_connected: false,
+            is_afk: false,
+            is_dnd: true,
             pvp: false,
             is_pvp_ffa: true,
             ..Default::default()
@@ -644,6 +647,10 @@ fn party_frame_predicates_report_1_or_nil() {
     assert!(s
         .eval::<bool>(r#"return UnitIsConnected("party1") == nil"#)
         .unwrap());
+    assert!(s
+        .eval::<bool>(r#"return UnitIsAFK("party1") == nil"#)
+        .unwrap());
+    assert_eq!(s.eval::<i64>(r#"return UnitIsDND("party1")"#).unwrap(), 1);
     assert!(s
         .eval::<bool>(r#"return UnitIsPVP("party1") == nil"#)
         .unwrap());
@@ -1083,7 +1090,7 @@ fn an_unrecognised_unit_token_raises_and_a_recognised_empty_one_does_not() {
     let mut s = UiScript::new().unwrap();
     s.set_unit("player", Some(player()));
 
-    for bogus in ["bogus", "focus", "boss1", "arena1"] {
+    for bogus in ["bogus", "boss1", "arena1"] {
         let err = s
             .run(&format!(r#"UnitName("{bogus}")"#))
             .expect_err(&format!("{bogus} must raise"))
@@ -1097,6 +1104,11 @@ fn an_unrecognised_unit_token_raises_and_a_recognised_empty_one_does_not() {
     assert!(s.run(r#"UnitName("npctarget")"#).is_err());
     assert!(s.run(r#"UnitName("NPC")"#).is_ok());
 
+    // `focus`/`focustarget` are NOT in the reference's compare table — 1.12 raises on both, and
+    // this test used to pin that. They are recognised here because ClassicAPI's `Focus` namespace
+    // is reimplemented natively and always on (`compat/classic_api/focus.rs`,
+    // `docs/ADDON_COMPAT.md`), which is what `classic_api_token_recognised` widens the check by;
+    // with no focus set they answer nil, like every other recognised-and-unseated token.
     for absent in [
         "party5",
         "raid17",
@@ -1104,6 +1116,14 @@ fn an_unrecognised_unit_token_raises_and_a_recognised_empty_one_does_not() {
         "mouseover",
         "partypet2",
         "raidpet3",
+        "focus",
+        "focustarget",
+        // Same widening, same file: the modern `nameplateN` family and the `target` that composes
+        // off it. Recognised so pfUI's aggro scan can walk past them; naming a unit would need a
+        // per-plate feed that does not exist (`docs/ADDON_COMPAT.md`).
+        "nameplate1",
+        "nameplate1target",
+        "nameplate40target",
     ] {
         assert!(
             s.eval::<Option<String>>(&format!(r#"return UnitName("{absent}")"#))
@@ -1409,35 +1429,6 @@ fn unit_is_party_leader_ors_two_legs_and_answers_one_when_solo() {
     assert!(s.run(r#"UnitIsPartyLeader("notatoken")"#).is_err());
 }
 
-/// `GetDamageBonusStat()` (`0x48b520`) is the player's class row's field 2 plus one, 0 with no
-/// player or no row; it takes no unit, so another unit's class never answers.
-#[test]
-fn damage_bonus_stat_is_the_player_class_stat_one_based() {
-    let mut s = UiScript::new().unwrap();
-    assert_eq!(s.eval::<i64>("return GetDamageBonusStat()").unwrap(), 0);
-
-    let mut rogue = player();
-    rogue.damage_bonus_stat = Some(1);
-    s.set_unit("target", Some(rogue.clone()));
-    assert_eq!(
-        s.eval::<i64>("return GetDamageBonusStat()").unwrap(),
-        0,
-        "the target is not the player"
-    );
-    s.set_unit("player", Some(rogue));
-    assert_eq!(s.eval::<i64>("return GetDamageBonusStat()").unwrap(), 2);
-
-    let mut warrior = player();
-    warrior.damage_bonus_stat = Some(0);
-    s.set_unit("player", Some(warrior));
-    assert_eq!(s.eval::<i64>("return GetDamageBonusStat()").unwrap(), 1);
-
-    let mut rowless = player();
-    rowless.damage_bonus_stat = None;
-    s.set_unit("player", Some(rowless));
-    assert_eq!(s.eval::<i64>("return GetDamageBonusStat()").unwrap(), 0);
-}
-
 /// Stock calls it unconditionally (`PaperDollFrame.lua:429`, `PaperDollFrame.lua:580`), so the
 /// global must exist for every class.
 #[test]
@@ -1483,6 +1474,87 @@ fn unit_has_relic_slot_answers_one_or_nil() {
     );
 }
 
+/// `CanAssist` (`0x6066f0`) is three terms, not one, and the two that are not the reaction are the
+/// ones a reaction-only stand-in would get wrong: an unselectable unit and a friendly creature that
+/// carries neither the player-controlled nor the PvP bit are both refused, which is why a priest
+/// cannot heal a quest giver. pfUI's nameplate module reads this as "skip the combat tint", so a
+/// wrong 1 silently blanks the tint on every hostile plate.
+#[test]
+fn unit_can_assist_needs_a_friendly_reaction_and_a_player_controlled_or_pvp_flagged_unit() {
+    let friendly = |extra: fn(&mut UnitState)| {
+        let mut u = UnitState {
+            exists: true,
+            reaction: 5,
+            player_controlled: true,
+            ..Default::default()
+        };
+        extra(&mut u);
+        u
+    };
+    let cases: [(&str, UnitState, bool); 6] = [
+        ("a friendly player-controlled unit", friendly(|_| {}), true),
+        (
+            "a friendly unit that is PvP-flagged but not player-controlled",
+            friendly(|u| {
+                u.player_controlled = false;
+                u.pvp = true;
+            }),
+            true,
+        ),
+        (
+            "a friendly creature with neither bit",
+            friendly(|u| u.player_controlled = false),
+            false,
+        ),
+        ("a hostile player", friendly(|u| u.reaction = 2), false),
+        (
+            "a neutral unit, which is reaction 4 and so below the cut",
+            friendly(|u| u.reaction = 4),
+            false,
+        ),
+        (
+            "a friendly unit carrying UNIT_FLAG_NOT_SELECTABLE",
+            friendly(|u| u.flags = 1 << 25),
+            false,
+        ),
+    ];
+
+    for (what, state, assistable) in cases {
+        let mut s = UiScript::new().unwrap();
+        s.set_unit("player", Some(player()));
+        s.set_unit("target", Some(state));
+        assert_eq!(
+            s.eval::<Option<i64>>(r#"return UnitCanAssist("player", "target")"#)
+                .unwrap(),
+            assistable.then_some(1),
+            "{what}"
+        );
+    }
+}
+
+/// `0x6061e0` answers 5 for a unit toward itself, so `CanAssist(P, P)` is true — but every feed
+/// site holds the reaction *toward* the player, leaving the player's own snapshot at 0. The guid
+/// compare is what keeps that one call shape from answering nil.
+#[test]
+fn unit_can_assist_answers_one_for_the_player_themselves_despite_an_unfed_reaction() {
+    let mut s = UiScript::new().unwrap();
+    s.set_unit(
+        "player",
+        Some(UnitState {
+            guid: 0x1234,
+            reaction: 0,
+            player_controlled: true,
+            ..player()
+        }),
+    );
+    assert_eq!(
+        s.eval::<Option<i64>>(r#"return UnitCanAssist("player", "player")"#)
+            .unwrap(),
+        Some(1),
+        "the player can assist themselves"
+    );
+}
+
 /// Each of these carries two `lua_isstring` gates in the table at `0x850438`, so either argument
 /// nil raises.
 #[test]
@@ -1496,8 +1568,8 @@ fn a_two_token_predicate_raises_on_either_nil_argument() {
         "UnitIsEnemy",
         "UnitIsFriend",
         "UnitCanCooperate",
-        "UnitCanAttack",
         "UnitCanAssist",
+        "UnitCanAttack",
         "UnitReaction",
     ] {
         assert!(
@@ -1667,6 +1739,24 @@ fn every_unit_predicate_is_one_or_nil_and_never_a_boolean() {
             },
         ),
         (
+            "UnitIsAFK",
+            r#"UnitIsAFK("target")"#,
+            UnitState {
+                exists: true,
+                is_afk: true,
+                ..Default::default()
+            },
+        ),
+        (
+            "UnitIsDND",
+            r#"UnitIsDND("target")"#,
+            UnitState {
+                exists: true,
+                is_dnd: true,
+                ..Default::default()
+            },
+        ),
+        (
             "UnitIsPVP",
             r#"UnitIsPVP("target")"#,
             UnitState {
@@ -1736,6 +1826,7 @@ fn every_unit_predicate_is_one_or_nil_and_never_a_boolean() {
             UnitState {
                 exists: true,
                 reaction: 5,
+                player_controlled: true,
                 ..Default::default()
             },
         ),
@@ -1799,6 +1890,74 @@ fn every_unit_predicate_is_one_or_nil_and_never_a_boolean() {
             "{name} returns exactly one value on the false leg too — nil, never zero values"
         );
     }
+}
+
+/// SuperWoW: `UnitExists`'s second return round-trips as a unit id, `"<token>owner"` resolves
+/// the owner, and `"markN"` the unit holding that raid-target icon (`Model::unit`).
+#[test]
+fn superwow_guid_owner_and_mark_tokens_resolve() {
+    let mut s = UiScript::new().unwrap();
+    s.set_unit("player", Some(player()));
+    s.set_unit(
+        "target",
+        Some(UnitState {
+            exists: true,
+            guid: 42,
+            name: Some("Totem".into()),
+            owner: 7,
+            raid_target: 3,
+            ..Default::default()
+        }),
+    );
+    s.set_unit(
+        "party1",
+        Some(UnitState {
+            exists: true,
+            guid: 7,
+            name: Some("Shaman".into()),
+            ..Default::default()
+        }),
+    );
+
+    let guid = s
+        .eval::<String>(r#"local _, guid = UnitExists("target") return guid"#)
+        .unwrap();
+    assert_eq!(
+        guid.len(),
+        16,
+        "a 16-hex-digit opaque id, guid_token's shape"
+    );
+    assert_eq!(
+        s.eval::<String>(&format!(r#"return UnitName("{guid}")"#))
+            .unwrap(),
+        "Totem",
+        "the returned guid resolves back to the same unit by UnitName"
+    );
+    assert_eq!(
+        s.eval::<i64>(&format!(r#"return UnitExists("{guid}")"#))
+            .unwrap(),
+        1,
+        "and by UnitExists"
+    );
+
+    assert_eq!(
+        s.eval::<String>(r#"return UnitName("targetowner")"#)
+            .unwrap(),
+        "Shaman",
+        "targetowner is the totem's owner, found by guid among the other live tokens"
+    );
+
+    assert_eq!(
+        s.eval::<String>(r#"return UnitName("mark3")"#).unwrap(),
+        "Totem",
+        "mark3 is whichever live token carries that raid-target icon"
+    );
+    assert_eq!(
+        s.eval::<Option<String>>(r#"return UnitName("mark4")"#)
+            .unwrap(),
+        None,
+        "no live token carries mark4"
+    );
 }
 
 /// The addon idiom: under a boolean, neither `== 1` nor `== nil` would ever be true.
@@ -2010,5 +2169,40 @@ fn an_unseeded_player_record_answers_the_references_four_ways() {
         s.eval::<i64>(r#"return UnitSex("playerfoo")"#).unwrap(),
         2,
         "…which for UnitSex is the same 2, by the binding's own unresolved-token default"
+    );
+}
+
+/// pfUI's aggro scanner (`api/unitframes.lua:178-194`) walks its whole `pfValidUnits` table, which
+/// `env/tables.lua:48-49` fills with `nameplate1..40` and each one's `target`, calling `UnitExists`
+/// on every entry. A raise does not merely skip the plate tokens — it longjmps out of the whole
+/// scan, so the party and raid tokens *after* the first plate token in `pairs` order never get
+/// looked at either. That is what the 206 `Unknown unit name: nameplate1target` lines in a real
+/// session cost, and it is the property this pins: the loop completes.
+#[test]
+fn pfuis_aggro_scan_walks_past_the_nameplate_tokens_to_reach_the_raid_ones() {
+    let mut s = UiScript::new().unwrap();
+    s.set_unit("player", Some(player()));
+    let seen: i64 = s
+        .eval(
+            r#"
+            local valid = { "player", "target", "party1" }
+            for i = 1, 40 do
+                table.insert(valid, "nameplate" .. i)
+                table.insert(valid, "nameplate" .. i .. "target")
+            end
+            table.insert(valid, "raid1")
+            local exists = 0
+            for i = 1, table.getn(valid) do
+                local u = valid[i]
+                if UnitExists(u) then exists = exists + 1 end
+                if UnitExists(u .. "target") then exists = exists + 1 end
+            end
+            return exists
+            "#,
+        )
+        .expect("the scan must complete rather than raise");
+    assert_eq!(
+        seen, 1,
+        "only the seated `player` exists; the point is that the walk reached `raid1` at all"
     );
 }

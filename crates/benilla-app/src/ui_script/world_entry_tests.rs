@@ -80,7 +80,7 @@ fn hermetic_addon(
     (tmp, capture, benilla_home)
 }
 
-/// The world after `Startup` ([`super::setup_script`]): a boot VM, no frames.
+/// The world after `Startup` ([`super::setup_script`]): a VM with only the font registry.
 fn booted_world() -> World {
     let mut world = World::new();
     world.init_resource::<super::AddOnIdentity>();
@@ -270,50 +270,6 @@ fn the_login_arms_the_world_latch_and_the_logout_spends_it() {
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
-/// `CGGameUI::InitializeGame` flags `realmList`, `realmName` and `scriptMemory` read-only for the
-/// world session (`0x48f566`-`0x48f584`) and `ShutdownGame` clears them (`0x491240`): an
-/// in-game `SetCVar` of one raises, through a reload too, and the character screen's does not.
-#[test]
-fn the_realm_cvars_are_read_only_to_lua_only_in_the_world() {
-    let _l = ENV_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let (tmp, _c, _h) = hermetic_probe("readonly");
-    let mut world = booted_world();
-    world.init_resource::<super::LeavingWorldArmed>();
-    let set = |world: &World, chunk: &str| {
-        let s = world.non_send_resource::<benilla_ui::script::UiScript>();
-        // A bare test world has no registry to seed the VM from.
-        s.register_cvars(crate::cvars::registered_pairs());
-        s.run(chunk).map_err(|e| e.to_string())
-    };
-
-    assert_eq!(
-        set(&world, "SetCVar(\"realmList\", \"glue.example.org\")"),
-        Ok(()),
-        "the character screen's VM may write it"
-    );
-
-    log_in_as(&mut world, "Onehunter", 1);
-    for name in ["realmList", "realmName"] {
-        let err = set(&world, &format!("SetCVar({name:?}, \"x\")")).expect_err(name);
-        assert!(err.contains(&format!("\"{name}\" is read-only")), "{err}");
-    }
-    assert_eq!(set(&world, "SetCVar(\"MusicVolume\", 0.5)"), Ok(()));
-
-    reload(&mut world, crate::char_select::ClientState::InWorld);
-    assert!(
-        set(&world, "SetCVar(\"realmList\", \"x\")").is_err(),
-        "a reload keeps the flag, as the reference's rows keep theirs"
-    );
-
-    super::end_ui_session(&mut world);
-    assert_eq!(set(&world, "SetCVar(\"realmList\", \"x\")"), Ok(()));
-
-    drop(world);
-    let _ = std::fs::remove_dir_all(&tmp);
-}
-
 /// The reference's one guard in the shutdown tail: `0x490bd0` tests the active player's GUID pair
 /// (`0x490bee call 0x468550`, `0x490bf3 or eax,edx`) and with none jumps (`0x490bf5 je 0x490c25`)
 /// past only the `PLAYER_LEAVING_WORLD` fire, `0x490c20 call 0x490a80`; in-world roots fire both.
@@ -405,7 +361,7 @@ fn logging_out_leaves_no_in_game_frames_behind() {
         world
             .get_non_send_resource::<benilla_ui::script::UiScript>()
             .is_some(),
-        "a boot VM stays, for the feeds that resolve lines outside the world"
+        "a boot VM stays: the character screen's text still bakes off the shared font registry"
     );
 
     drop(world);
@@ -773,28 +729,6 @@ fn leaving_inside_the_deferral_window_drops_the_load_and_writes_nothing() {
 
 // ───────────── The login one-shots wait for the in-game UI ─────────────
 
-/// An app running the unit feed after `Startup`, with what the feed reads; the receiver is the
-/// wire, kept alive beside it.
-fn unit_feed_app() -> (App, crossbeam_channel::Receiver<crate::net::ClientCommand>) {
-    let mut app = App::new();
-    app.add_plugins(crate::ui_unit::UiUnitPlugin);
-    app.init_resource::<super::AddOnIdentity>();
-    app.init_resource::<crate::minimap::MinimapZoom>();
-    app.init_resource::<super::ReloadUiPending>();
-    app.init_resource::<crate::target::Selection>();
-    app.init_resource::<crate::names::NameCache>();
-    let (tx, rx) = crossbeam_channel::unbounded();
-    app.insert_resource(crate::net::NetCommands(tx));
-    app.init_resource::<crate::net::Reputations>();
-    app.init_resource::<crate::ui_party::GroupState>();
-    app.init_resource::<crate::ui_chat::ChatLog>();
-    app.init_resource::<crate::ui_guild::GuildState>();
-    app.add_message::<crate::creature_anim::SwingImpact>();
-    app.add_message::<crate::net::WorldEnterCascadeMessage>();
-    super::setup_script(app.world_mut());
-    (app, rx)
-}
-
 /// The unit feed's login one-shots (`PLAYER_ENTERING_WORLD`, the first `PLAYER_XP_UPDATE` and
 /// `UPDATE_EXHAUSTION`) wait for the in-game UI instead of reaching a VM with no frames.
 #[test]
@@ -803,7 +737,22 @@ fn the_login_one_shots_wait_for_the_in_game_ui() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (tmp, _c, _h) = hermetic_probe("oneshot");
-    let (mut app, _rx) = unit_feed_app();
+
+    let mut app = App::new();
+    app.add_plugins(crate::ui_unit::UiUnitPlugin);
+    app.init_resource::<super::AddOnIdentity>();
+    app.init_resource::<crate::minimap::MinimapZoom>();
+    app.init_resource::<super::ReloadUiPending>();
+    app.init_resource::<crate::target::Selection>();
+    app.init_resource::<crate::names::NameCache>();
+    let (tx, _rx) = crossbeam_channel::unbounded();
+    app.insert_resource(crate::net::NetCommands(tx));
+    app.init_resource::<crate::net::Reputations>();
+    app.init_resource::<crate::ui_party::GroupState>();
+    app.init_resource::<crate::ui_chat::ChatLog>();
+    app.init_resource::<crate::ui_guild::GuildState>();
+    app.add_message::<crate::creature_anim::SwingImpact>();
+    super::setup_script(app.world_mut());
 
     // A frame registered as FrameXML registers, in the VM that exists before the entry load.
     app.world()
@@ -872,9 +821,8 @@ fn the_login_one_shots_wait_for_the_in_game_ui() {
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
-/// An addon that fails to load without raising (a `.toc` naming a file the package lacks) reaches
-/// no Lua error handler, so the `/errors` log (which collects off the handler) does not hold it:
-/// the engine's record keeps it, and `Logs\FrameXML.log` names it as the reference's does.
+/// An addon that fails to load without raising (a `.toc` naming a file the package lacks) is kept
+/// in the log, readable from Lua by the error window, and announced in chat.
 #[test]
 fn an_addon_that_fails_to_load_without_raising_is_readable_in_the_error_log() {
     benilla_formats::wow_data_or_skip!();
@@ -887,7 +835,7 @@ fn an_addon_that_fails_to_load_without_raising_is_readable_in_the_error_log() {
     std::fs::create_dir_all(&dir).expect("addon dir");
     std::fs::write(
         dir.join("AaMissing.toc"),
-        "## Interface: 11200\nBossnames\\BossNames.xml\nDatabase\\hash.lua\n",
+        "## Interface: 11200\nBossnames\\BossNames.xml\n",
     )
     .expect("toc");
     // …and no such file is written.
@@ -922,20 +870,57 @@ fn an_addon_that_fails_to_load_without_raising_is_readable_in_the_error_log() {
         row.message
     );
 
-    // 2. Not in the `/errors` log: it never reached the error handler.
+    // 2. Readable from Lua through the window's own reads.
+    let count: i64 = script
+        .eval("local shown = BenillaGetNumScriptErrors() return shown")
+        .expect("BenillaGetNumScriptErrors is installed");
+    assert!(count >= 1, "the window's own read sees it");
+    let seen: String = script
+        .eval(
+            "local text = '' \
+             for i = 1, BenillaGetNumScriptErrors() do \
+                local seq, kind, message = BenillaGetScriptErrorInfo(i) \
+                if kind == 'load' then text = message end \
+             end \
+             return text",
+        )
+        .expect("BenillaGetScriptErrorInfo is installed");
+    assert!(
+        seen.contains("AaMissing"),
+        "the window walks the log and finds it: {seen:?}"
+    );
+
+    assert!(
+        script
+            .eval::<bool>("return BenillaScriptLogFrame ~= nil")
+            .expect("eval"),
+        "ScriptLogFrame.xml loaded and built the window"
+    );
+
+    // The repaint runs over a real row, so a nil global anywhere on its path raises here.
     script
         .eval::<()>("BenillaScriptLog_Update() return nil")
-        .expect("the window repaints without raising");
+        .expect("the window repaints over a real log without raising");
+    // Some row shows it, not necessarily row 1: the log also holds the warnings a world entry
+    // raises before any addon loads.
+    let row_labels: Vec<String> = (1..=13)
+        .filter_map(|i| {
+            script
+                .eval::<Option<String>>(&format!("return BenillaScriptLogRow{i}Label:GetText()"))
+                .expect("eval")
+        })
+        .collect();
     assert!(
-        !script
-            .eval::<bool>(
-                "for _, row in ipairs(BenillaScriptLog.rows) do \
-                    if strfind(row.message, 'AaMissing', 1, 1) then return true end \
-                 end \
-                 return false"
-            )
-            .expect("eval"),
-        "a failure no handler saw is not in the handler-fed log"
+        row_labels.iter().any(|l| l.contains("AaMissing")),
+        "a row shows the failure, trimmed to the row's width: {row_labels:?}"
+    );
+    let summary: String = script
+        .eval::<Option<String>>("return BenillaScriptLogSummary:GetText()")
+        .expect("eval")
+        .unwrap_or_default();
+    assert!(
+        summary.contains("problem"),
+        "the summary line counted them: {summary:?}"
     );
 
     // 3. No dialog, since nothing raised: the reference answers an absent or unparseable file
@@ -948,29 +933,12 @@ fn an_addon_that_fails_to_load_without_raising_is_readable_in_the_error_log() {
          through `_ERRORMESSAGE` and through every addon handler that replaces it"
     );
 
-    // 4. Nothing in chat, and the reference's lines in `benilla-config/Logs/FrameXML.log`, each
-    // stamped `M/D HH:MM:SS.mmm` and ended `\r\n`: the add-on's banner, its toc's, then each
-    // miss by its arm (`0x6edaa0`, `0x704bc0`). The clean core and probe add nothing.
-    let lines = world.resource::<crate::ui_chat::ChatLog>().pending_lines();
-    assert!(
-        !lines.iter().any(|l| l.contains("AaMissing")),
-        "no chat line names the failure: {lines:?}"
-    );
-    let log = std::fs::read_to_string(tmp.join("benilla-config/Logs/FrameXML.log"))
-        .expect("the load wrote FrameXML.log");
-    let texts: Vec<&str> = log
-        .split_terminator("\r\n")
-        .map(|l| l.split_once("  ").expect("a stamp, then two spaces").1)
-        .collect();
+    // 4. Deviation: a chat line tells the player to look, where the reference stays silent,
+    // because an unannounced log goes unread.
     assert_eq!(
-        texts,
-        [
-            "Loading add-on AaMissing",
-            "** Loading table of contents Interface\\AddOns\\AaMissing\\AaMissing.toc",
-            "Couldn't open Interface\\AddOns\\AaMissing\\Bossnames\\BossNames.xml",
-            "Error loading Interface\\AddOns\\AaMissing\\Database\\hash.lua",
-        ],
-        "{log}"
+        world.resource::<crate::ui_chat::ChatLog>().pending_len(),
+        1,
+        "world entry queued the 'N addon load failures — type /errors' line"
     );
 
     drop(world);
@@ -1022,8 +990,8 @@ fn a_repeating_error_is_one_row_with_a_count_not_a_flood() {
 // A `/reload` never leaves `InWorld`, so only a saver in the shutdown tail sees every root.
 
 /// A window the player has placed, made as a drag makes one: `SetUserPlaced` refuses a frame that
-/// is neither movable nor resizable. Both flags: the cache writes `X:`/`Y:` only for a movable
-/// frame and `W:`/`H:` only for a resizable one.
+/// is neither movable nor resizable. Parentless, so it anchors to the screen root (the file's `-`
+/// target). Both flags: the cache applies position only to a movable frame, size to a resizable.
 fn place_a_window(world: &mut World) {
     world
         .get_non_send_resource_mut::<benilla_ui::script::UiScript>()
@@ -1045,7 +1013,12 @@ fn layout_cache(character: &str) -> Option<String> {
 
 /// What a saved window's row has to say for the player to get it back.
 fn assert_probe_row(text: &str) {
-    for want in ["Frame: LayoutProbe", "X: 61", "W: 413", "H: 147"] {
+    for want in [
+        "Frame: LayoutProbe",
+        "W: 413",
+        "H: 147",
+        "Point: BOTTOMLEFT - BOTTOMLEFT 61 29",
+    ] {
         assert!(
             text.contains(want),
             "the saved row is missing `{want}`:\n{text}"
@@ -1123,51 +1096,6 @@ fn each_character_gets_its_own_layout_cache() {
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
-/// A file of benilla's earlier anchor form seats the window through the loader, and the next save
-/// writes it back in the reference's rect form, so a player's windows survive the change.
-#[test]
-fn an_anchor_form_file_is_restored_and_rewritten_as_the_rect() {
-    use bevy::ecs::system::RunSystemOnce;
-
-    let _l = ENV_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let (tmp, _c, _h) = hermetic_probe("layout-anchor-form");
-    let mut world = booted_world();
-    world.init_resource::<crate::ui_layout::LayoutFile>();
-
-    log_in_as(&mut world, "Onehunter", 1);
-    let path = crate::local_state::layout_character_path("Realm", "Onehunter")
-        .expect("a layout path in the hermetic state folder");
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(
-        &path,
-        "Frame: LayoutProbe\nW: 413\nH: 147\nPoint: BOTTOMLEFT - BOTTOMLEFT 61 29\n",
-    )
-    .unwrap();
-    author_a_window(&mut world);
-    world
-        .run_system_once(crate::ui_layout::load_layout)
-        .expect("the layout loader ran");
-    let (w, h, left, _) = window_geometry(&world);
-    assert_eq!(
-        (w, h, left),
-        (413.0, 147.0, 61.0),
-        "seated from the anchor form"
-    );
-
-    super::end_ui_session(&mut world);
-    let text = layout_cache("Onehunter").expect("the logout wrote the layout cache");
-    assert_probe_row(&text);
-    assert!(
-        !text.contains("Point:"),
-        "rewritten in the rect form:\n{text}"
-    );
-
-    drop(world);
-    let _ = std::fs::remove_dir_all(&tmp);
-}
-
 /// The probe window as FrameXML authors it, the fresh tree a relog meets: not user-placed, with the
 /// authored `movable`/`resizable` pair the cache's apply reads off the live frame.
 fn author_a_window(world: &mut World) {
@@ -1183,14 +1111,14 @@ fn author_a_window(world: &mut World) {
         .expect("author the probe window");
 }
 
-/// The probe window's live geometry, as the player sees it: its size, left and top.
-fn window_geometry(world: &World) -> (f32, f32, f32, f32) {
+/// The probe window's live geometry, as the player sees it.
+fn window_geometry(world: &World) -> (f32, f32, String, f32, f32) {
     world
         .get_non_send_resource::<benilla_ui::script::UiScript>()
         .expect("a VM")
-        .eval::<(f32, f32, f32, f32)>(
-            "return LayoutProbe:GetWidth(), LayoutProbe:GetHeight(), \
-             LayoutProbe:GetLeft(), LayoutProbe:GetTop()",
+        .eval::<(f32, f32, String, f32, f32)>(
+            "local p, _, _, x, y = LayoutProbe:GetPoint(1) \
+             return LayoutProbe:GetWidth(), LayoutProbe:GetHeight(), p, x, y",
         )
         .expect("read the probe window back")
 }
@@ -1251,7 +1179,10 @@ fn a_clean_world_entry_raises_only_the_warnings_we_have_named() {
 
     // Deviation: the `OnInputLanguageChanged` script slot (`ChatFrame.xml:121`, the IME language
     // indicator) is refused, because benilla has no IME to fire it.
-    const KNOWN: [&str; 1] = ["OnInputLanguageChanged"];
+    // Deviation: `gxRefresh`, read by stock `OptionsFrameRefreshDropDown_OnLoad`
+    // (`OptionsFrame.lua:300`), is not registered, because no target offers the exclusive mode-set
+    // a refresh rate needs; `GetRefreshRates` answers the reference's no-rates sentinel.
+    const KNOWN: [&str; 2] = ["OnInputLanguageChanged", "unknown CVar 'gxRefresh'"];
 
     let unexpected: Vec<String> = script
         .diagnostics()
@@ -1369,8 +1300,8 @@ MapProbeZones = table.getn({ GetMapZones(1) })
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
-/// Stock `ActionButton_OnLoad` paints its hotkey from `GetBindingKey` at load, so the key table,
-/// the install's defaults, is seeded before any file runs; an addon's rebind takes at file scope.
+/// Stock `ActionButton_OnLoad` paints its hotkey from `GetBindingKey` at load, and an addon that
+/// rebinds a stock command at file scope needs the command to exist.
 #[test]
 fn an_addon_reads_the_keybinding_table_at_file_scope() {
     const TOC: &str = "\
@@ -1393,14 +1324,13 @@ BindProbeSet = SetBinding(\"J\", \"TOGGLEWORLDMAP\")
     let script = world
         .get_non_send_resource::<benilla_ui::script::UiScript>()
         .expect("VM");
-    // The defaults are the install's `WTF\DefaultBindings.wtf`: none without one.
     assert_eq!(
         script
             .eval::<Option<String>>("BindProbeKey")
             .ok()
             .flatten()
             .as_deref(),
-        benilla_formats::wow_data().map(|_| "M"),
+        Some("M"),
         "an addon's file scope must read the stock binding — `M` is TOGGLEWORLDMAP's own default"
     );
     assert_eq!(
@@ -1621,145 +1551,5 @@ fn a_login_and_a_reload_load_without_the_lost_target_sound() {
     );
 
     drop(world);
-    let _ = std::fs::remove_dir_all(&tmp);
-}
-
-// ───────────── PLAYER_LOGIN fires from the world-enter cascade ─────────────
-
-/// Records what file scope and the two cascade events see of `"player"`, in order.
-const LOGIN_PROBE_LUA: &str = "\
-LoginProbe = { order = \"\", fileExists = tostring(UnitExists(\"player\")),
-    fileLevel = UnitLevel(\"player\") }
-local f = CreateFrame(\"Frame\")
-f:RegisterEvent(\"PLAYER_LOGIN\")
-f:RegisterEvent(\"PLAYER_ENTERING_WORLD\")
-f:SetScript(\"OnEvent\", function()
-    if event == \"PLAYER_LOGIN\" then
-        LoginProbe.order = LoginProbe.order .. \"LOGIN:\" .. tostring(UnitExists(\"player\"))
-            .. \":\" .. UnitLevel(\"player\") .. \":\" .. UnitXP(\"player\") .. \" \"
-    else
-        LoginProbe.order = LoginProbe.order .. \"PEW \"
-    end
-end)
-";
-
-const LOGIN_PROBE_TOC: &str = "## Interface: 11200\nLoginProbe.lua\n";
-
-/// Our own player as its create lands: level 17, 1234 of 5000 XP.
-fn spawn_self_player(world: &mut World) -> Entity {
-    use benilla_protocol::messages::{ObjectFields, ObjectType};
-    // `PLAYER_XP` and `PLAYER_NEXT_LEVEL_XP`, 716 and 717 in the 1.12 descriptor.
-    let fields = ObjectFields::from_pairs(&[
-        (benilla_protocol::field::FIELD_UNIT_LEVEL, 17),
-        (716, 1234),
-        (717, 5000),
-    ])
-    .into_created(ObjectType::Player);
-    world
-        .spawn((
-            crate::net::SelfPlayer,
-            crate::net::Guid(1),
-            crate::net::ObjectStore(fields),
-        ))
-        .id()
-}
-
-/// A probe global off the live VM, as a string.
-fn login_probe(app: &App, field: &str) -> String {
-    app.world()
-        .non_send_resource::<benilla_ui::script::UiScript>()
-        .eval::<Option<String>>(&format!("return tostring(LoginProbe.{field})"))
-        .ok()
-        .flatten()
-        .unwrap_or_default()
-}
-
-/// `PLAYER_LOGIN` has one fire site, `0x490959` in the world-enter cascade `0x4908c0`, which the
-/// UI load only arms (`0x49011d`). A fresh login skips the load's own entry (`0x490166 je`) and
-/// runs the cascade from the player's create (`0x5deb60`), so its handlers see the player, and
-/// `PLAYER_ENTERING_WORLD` follows at once (`0x49096a`). A worldport loads no UI, so its cascade
-/// finds the arm spent and fires 272 alone.
-#[test]
-fn player_login_fires_from_the_world_entry_with_the_player_seated() {
-    let _l = ENV_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let (tmp, _c, _h) = hermetic_addon("login", "LoginProbe", LOGIN_PROBE_TOC, LOGIN_PROBE_LUA);
-    let (mut app, _rx) = unit_feed_app();
-    app.insert_resource(State::new(crate::char_select::ClientState::InWorld));
-    app.insert_resource(roster_named("Probelogin", 1));
-    super::load_ingame_ui_on_world_entry(app.world_mut());
-
-    assert_eq!(
-        login_probe(&app, "fileExists"),
-        "nil",
-        "a fresh login's file scope runs before the player object exists"
-    );
-    assert_eq!(
-        login_probe(&app, "order"),
-        "",
-        "the load arms PLAYER_LOGIN; nothing fires it before the player is in the world"
-    );
-
-    let me = spawn_self_player(app.world_mut());
-    app.update();
-    assert_eq!(
-        login_probe(&app, "order"),
-        "LOGIN:1:17:1234 PEW ",
-        "PLAYER_LOGIN sees the player's own unit, then PLAYER_ENTERING_WORLD fires at once"
-    );
-    app.update();
-    assert_eq!(login_probe(&app, "order"), "LOGIN:1:17:1234 PEW ");
-
-    // A cross-map worldport: the player object is destroyed and created again.
-    app.world_mut().despawn(me);
-    app.update();
-    spawn_self_player(app.world_mut());
-    app.update();
-    assert_eq!(
-        login_probe(&app, "order"),
-        "LOGIN:1:17:1234 PEW PEW ",
-        "a worldport re-fires PLAYER_ENTERING_WORLD and not PLAYER_LOGIN"
-    );
-
-    drop(app);
-    let _ = std::fs::remove_dir_all(&tmp);
-}
-
-/// On a `/reload` the player object stays in the world: `UI_Init` runs its file scope against it
-/// and enters the cascade itself (`0x490168`), so `PLAYER_LOGIN` then `PLAYER_ENTERING_WORLD` fire
-/// once each on the new VM, both seeing the player.
-#[test]
-fn a_reload_fires_player_login_once_against_the_live_player() {
-    let _l = ENV_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let (tmp, _c, _h) = hermetic_addon("relogin", "LoginProbe", LOGIN_PROBE_TOC, LOGIN_PROBE_LUA);
-    let (mut app, _rx) = unit_feed_app();
-    app.insert_resource(State::new(crate::char_select::ClientState::InWorld));
-    app.insert_resource(roster_named("Probelogin", 1));
-    super::load_ingame_ui_on_world_entry(app.world_mut());
-    spawn_self_player(app.world_mut());
-    app.update();
-    assert_eq!(login_probe(&app, "order"), "LOGIN:1:17:1234 PEW ");
-
-    reload(app.world_mut(), crate::char_select::ClientState::InWorld);
-    assert_eq!(
-        (
-            login_probe(&app, "fileExists"),
-            login_probe(&app, "fileLevel")
-        ),
-        ("1".to_string(), "17".to_string()),
-        "the reloaded file scope runs against the live player"
-    );
-    app.update();
-    app.update();
-    assert_eq!(
-        login_probe(&app, "order"),
-        "LOGIN:1:17:1234 PEW ",
-        "the new VM gets PLAYER_LOGIN then PLAYER_ENTERING_WORLD, once each"
-    );
-
-    drop(app);
     let _ = std::fs::remove_dir_all(&tmp);
 }

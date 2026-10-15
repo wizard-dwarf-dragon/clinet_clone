@@ -96,18 +96,11 @@
             BenillaScrollBar_UpdateArrows(bar)
         end
 
-        -- The range the bar follows: the engine's, the reference's union of the child's whole
-        -- subtree, unless the frame measures its own content (`sf.contentRange`).
-        function BenillaScroll_Range(sf)
-            if sf.contentRange then return sf.contentRange(sf) end
-            return sf:GetVerticalScrollRange()
-        end
-
         -- Hides the bar when the content fits (reference: ScrollFrame_OnScrollRangeChanged).
         function BenillaScroll_SyncBar(sf)
             local bar = getglobal(sf:GetName() .. "Bar")
             if not bar then return end
-            local range = BenillaScroll_Range(sf)
+            local range = sf:GetVerticalScrollRange()
             bar:SetValueStep(BENILLA_SCROLL_STEP)
             bar:SetMinMaxValues(0, range)
             bar:SetValue(sf:GetVerticalScroll())
@@ -118,7 +111,7 @@
         -- Clamped here: SetVerticalScroll stores any value, as the reference's does.
         function BenillaScroll_Step(sf, delta)
             local target = sf:GetVerticalScroll() + delta
-            local range = BenillaScroll_Range(sf)
+            local range = sf:GetVerticalScrollRange()
             if target > range then target = range end
             if target < 0 then target = 0 end
             sf:SetVerticalScroll(target)
@@ -190,7 +183,7 @@
             </Button>
         </Frames>
         <Scripts>
-            <OnValueChanged>BenillaFauxScrollBar_OnValueChanged(this, arg1)</OnValueChanged>
+            <OnValueChanged>BenillaFauxScrollBar_OnValueChanged(self, arg1)</OnValueChanged>
         </Scripts>
         <ThumbTexture name="$parentThumbTexture" file="Interface\Buttons\UI-ScrollBar-Knob">
             <Size><AbsDimension x="16" y="16"/></Size>

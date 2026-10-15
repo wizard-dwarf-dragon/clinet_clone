@@ -1,13 +1,11 @@
 //! Frame methods: visibility, hierarchy, strata, level, scale, alpha, backdrop and input flags.
 
-use mlua::{Lua, MultiValue, Table, Value};
-
-use crate::script::binding_abi::bool_or_default;
+use mlua::{Lua, Table, Value};
 
 use crate::script::region_map::{set_shared, Side};
 
 use crate::order::Strata;
-use crate::script::{visibility, Backdrop, Insets, Model};
+use crate::script::{event, Backdrop, Insets, Model};
 use crate::widget::FrameKind;
 
 use super::{decode_id, draw_layer_from_str, frame_handle_of, frame_wrapper, strata_from_str};
@@ -48,17 +46,35 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
         })?,
     )?;
     // Identity / hierarchy
-    set_shared(lua, m, Side::Frame, "GetName", |lua, this: Table| {
-        let h = frame_handle_of(lua, &this)?;
-        let name = {
+    //
+    // SuperWoW: `GetName(1)` on a nameplate frame answers the unit's GUID (`guid_token`)
+    // instead of the frame's own name; any other frame, or a truthy-less call, is unchanged.
+    set_shared(
+        lua,
+        m,
+        Side::Frame,
+        "GetName",
+        |lua, (this, superwow_guid): (Table, Option<Value>)| {
+            let h = frame_handle_of(lua, &this)?;
+            let truthy = !matches!(
+                superwow_guid,
+                None | Some(Value::Nil) | Some(Value::Boolean(false))
+            );
             let model = lua.app_data_ref::<Model>().expect("model");
-            model.arena.frame(h).and_then(|f| f.name.clone())
-        };
-        match name {
-            Some(n) => Ok(Value::String(lua.create_string(&n)?)),
-            None => Ok(Value::Nil),
-        }
-    })?;
+            if truthy {
+                if let Some(guid) = model.nameplates.guid_for_frame(h) {
+                    return Ok(Value::String(
+                        lua.create_string(crate::script::unit::guid_token(guid))?,
+                    ));
+                }
+            }
+            let name = model.arena.frame(h).and_then(|f| f.name.clone());
+            match name {
+                Some(n) => Ok(Value::String(lua.create_string(&n)?)),
+                None => Ok(Value::Nil),
+            }
+        },
+    )?;
     // GetID/SetID (`0x775280`/`0x775340`): a plain numeric label at `+0xb0` (XML `id=`), default 0.
     m.set(
         "GetID",
@@ -250,8 +266,8 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
     )?;
     // `SetParent` (`0x7a1550`): a frame, a name (`0x76c760`) or an explicit nil; an absent argument
     // raises like an unknown name (`0x6f3400` gives -1), and so does a cycle (`0x87cb14`). As in
-    // the reference, the hide transition runs between `reparent_begin` and `reparent_finish`, and
-    // the show transition after.
+    // the reference, hide fires before show, between `reparent_begin` and `reparent_finish`,
+    // since `fire_visibility_changes` reads each frame's live state for the direction.
     set_shared(
         lua,
         m,
@@ -332,28 +348,24 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
                     )));
                 }
             }
-            let was_visible = {
+            let hidden = {
                 let mut model = lua.app_data_mut::<Model>().expect("model");
                 model.arena.reparent_begin(h, new_parent)
             };
             // None: the same parent, a total no-op (`0x76ab20`), not even a layout touch.
-            let Some(was_visible) = was_visible else {
-                return Ok(());
-            };
-            if was_visible {
-                visibility::hide(lua, h);
-            }
-            {
+            let Some(hidden) = hidden else { return Ok(()) };
+            let was_visible = !hidden.is_empty();
+            event::fire_visibility_changes(lua, hidden);
+            let shown = {
                 let mut model = lua.app_data_mut::<Model>().expect("model");
-                model.arena.reparent_finish(h, new_parent);
+                let shown = model.arena.reparent_finish(h, new_parent, was_visible);
                 // A reparent moves the subtree's effective scale, a layout input and part of every
                 // descendant FontString's measure key.
-                model.touch_layout_subtree(h);
+                model.touch_layout_reparent(h);
                 model.touch_measure_all();
-            }
-            if was_visible {
-                visibility::show(lua, h);
-            }
+                shown
+            };
+            event::fire_visibility_changes(lua, shown);
             Ok(())
         },
     )?;
@@ -362,20 +374,8 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
         "SetFrameStrata",
         lua.create_function(|lua, (this, strata): (Table, String)| {
             let h = frame_handle_of(lua, &this)?;
-            // A name off the table raises, naming the frame or `<unnamed>` (`0x774450`), and the
-            // stratum stays.
-            let Some(s) = strata_from_str(&strata) else {
-                let name = lua
-                    .app_data_ref::<Model>()
-                    .expect("model")
-                    .arena
-                    .frame(h)
-                    .and_then(|f| f.name.clone())
-                    .unwrap_or_else(|| "<unnamed>".to_string());
-                return Err(mlua::Error::runtime(format!(
-                    "{name}:SetFrameStrata(): Unknown frame strata: {strata}"
-                )));
-            };
+            let s = strata_from_str(&strata)
+                .ok_or_else(|| mlua::Error::runtime(format!("unknown frameStrata '{strata}'")))?;
             lua.app_data_mut::<Model>()
                 .expect("model")
                 .arena
@@ -420,9 +420,14 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
         "SetScale",
         lua.create_function(|lua, (this, scale): (Table, f32)| {
             let h = frame_handle_of(lua, &this)?;
-            lua.app_data_mut::<Model>()
-                .expect("model")
-                .set_frame_scale(h, scale);
+            let mut model = lua.app_data_mut::<Model>().expect("model");
+            let changed = model.arena.frame(h).is_some_and(|f| f.scale != scale);
+            model.arena.set_scale(h, scale);
+            if changed {
+                model.touch_layout();
+                // The owner's effective scale is in every descendant FontString's measure key.
+                model.touch_measure_all();
+            }
             Ok(())
         })?,
     )?;
@@ -455,9 +460,8 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
         })?,
     )?;
     // `SetBackdrop(table|nil)` (`0x7776e0` → `0x76a5d0`) installs or removes the tiled background
-    // and 8-piece border, nine Texture regions on the frame (`script::backdrop::install`), both
-    // white until tinted; the two colour setters tint the background and the border respectively
-    // (`0x77f410`/`0x77f440`).
+    // and 8-piece border, both white until tinted; the two colour setters tint the background and
+    // the border respectively (`0x77f410`/`0x77f440`).
     m.set(
         "SetBackdrop",
         lua.create_function(|lua, (this, arg): (Table, Value)| {
@@ -473,7 +477,14 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
                 }
             };
             let mut model = lua.app_data_mut::<Model>().expect("model");
-            crate::script::backdrop::install(&mut model, h, bd);
+            match bd {
+                Some(b) => {
+                    model.backdrops.insert(h, b);
+                }
+                None => {
+                    model.backdrops.remove(&h);
+                }
+            }
             Ok(())
         })?,
     )?;
@@ -489,7 +500,7 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
             // re-enters and would panic on the app-data borrow.
             let bd = {
                 let model = lua.app_data_ref::<Model>().expect("model");
-                model.backdrops.get(&h).map(|i| i.spec.clone())
+                model.backdrops.get(&h).cloned()
             };
             let Some(bd) = bd else {
                 return Ok(mlua::MultiValue::new());
@@ -531,7 +542,9 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
             let color = backdrop_color(lua, args);
             let h = frame_handle_of(lua, &this)?;
             let mut model = lua.app_data_mut::<Model>().expect("model");
-            crate::script::backdrop::set_color(&mut model, h, false, color);
+            if let Some(bd) = model.backdrops.get_mut(&h) {
+                bd.bg_color = color;
+            }
             Ok(())
         })?,
     )?;
@@ -541,7 +554,9 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
             let color = backdrop_color(lua, args);
             let h = frame_handle_of(lua, &this)?;
             let mut model = lua.app_data_mut::<Model>().expect("model");
-            crate::script::backdrop::set_color(&mut model, h, true, color);
+            if let Some(bd) = model.backdrops.get_mut(&h) {
+                bd.border_color = color;
+            }
             Ok(())
         })?,
     )?;
@@ -550,7 +565,7 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
         lua.create_function(|lua, this: Table| {
             let h = frame_handle_of(lua, &this)?;
             let model = lua.app_data_ref::<Model>().expect("model");
-            match model.backdrops.get(&h).map(|i| &i.spec) {
+            match model.backdrops.get(&h) {
                 Some(bd) => Ok((
                     bd.bg_color[0],
                     bd.bg_color[1],
@@ -566,7 +581,7 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
         lua.create_function(|lua, this: Table| {
             let h = frame_handle_of(lua, &this)?;
             let model = lua.app_data_ref::<Model>().expect("model");
-            match model.backdrops.get(&h).map(|i| &i.spec) {
+            match model.backdrops.get(&h) {
                 Some(bd) => Ok((
                     bd.border_color[0],
                     bd.border_color[1],
@@ -580,10 +595,12 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
     // Mouse interaction: `EnableMouse` gates hit-testing.
     m.set(
         "EnableMouse",
-        lua.create_function(|lua, (this, args): (Table, MultiValue)| {
-            let enable = bool_or_default(args.front(), true); // `0x7770fe`
+        lua.create_function(|lua, (this, enable): (Table, bool)| {
             let h = frame_handle_of(lua, &this)?;
-            visibility::set_mouse_enabled(lua, h, enable);
+            lua.app_data_mut::<Model>()
+                .expect("model")
+                .arena
+                .set_mouse_enabled(h, enable);
             Ok(())
         })?,
     )?;
@@ -601,8 +618,7 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
     // (`script::keyboard`), separate from having a handler (`0x76af00`).
     m.set(
         "EnableKeyboard",
-        lua.create_function(|lua, (this, args): (Table, MultiValue)| {
-            let enable = bool_or_default(args.front(), true); // `0x776f4e`
+        lua.create_function(|lua, (this, enable): (Table, bool)| {
             let h = frame_handle_of(lua, &this)?;
             lua.app_data_mut::<Model>()
                 .expect("model")
@@ -651,8 +667,7 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
     // in the reference, and the one the wheel hit test gates on.
     m.set(
         "EnableMouseWheel",
-        lua.create_function(|lua, (this, args): (Table, MultiValue)| {
-            let enable = bool_or_default(args.front(), true); // `0x77727e`
+        lua.create_function(|lua, (this, enable): (Table, bool)| {
             let h = frame_handle_of(lua, &this)?;
             lua.app_data_mut::<Model>()
                 .expect("model")
@@ -671,18 +686,18 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
             ))
         })?,
     )?;
-    // Clamp-to-screen (`0x776c00`/`0x776cb0`, geometry flags `0x10`): the layout resolve keeps the
+    // Clamp-to-screen (`0x776c00`/`0x776cb0`, geometry flags bit 4): the layout resolve keeps the
     // frame's rect inside the window, size preserved.
     m.set(
         "SetClampedToScreen",
-        lua.create_function(|lua, (this, args): (Table, MultiValue)| {
-            let clamp = bool_or_default(args.front(), true); // `0x776c8e`
+        lua.create_function(|lua, (this, clamp): (Table, bool)| {
             let h = frame_handle_of(lua, &this)?;
             let mut model = lua.app_data_mut::<Model>().expect("model");
             let changed = model.arena.is_clamped_to_screen(h) != clamp;
             model.arena.set_clamped_to_screen(h, clamp);
-            // `0x768cc0` invalidates whether or not the flag moved.
-            model.invalidate_frame(h, changed);
+            if changed {
+                model.touch_layout();
+            }
             Ok(())
         })?,
     )?;
@@ -732,9 +747,10 @@ fn backdrop_from_table(t: &Table) -> mlua::Result<Backdrop> {
     if let Ok(Value::String(s)) = t.get::<Value>("edgeFile") {
         bd.edge_file = Some(s.to_str()?.to_string());
     }
-    // `GetBoolOrDefault` (`0x7778a3`) with default 0 on the `tile` key's value, so `tile = "0"`
-    // and `tile = 0` are off and `tile = "yes"` is on.
-    bd.tile = bool_or_default(Some(&t.get::<Value>("tile").unwrap_or(Value::Nil)), false);
+    bd.tile = !matches!(
+        t.get::<Value>("tile").unwrap_or(Value::Nil),
+        Value::Nil | Value::Boolean(false)
+    );
     if let Ok(Value::Number(n)) = t.get::<Value>("tileSize") {
         bd.tile_size = n as f32;
     } else if let Ok(Value::Integer(n)) = t.get::<Value>("tileSize") {
@@ -774,12 +790,17 @@ fn strata_name(s: Strata) -> &'static str {
         Strata::Fullscreen => "FULLSCREEN",
         Strata::FullscreenDialog => "FULLSCREEN_DIALOG",
         Strata::Tooltip => "TOOLTIP",
+        Strata::Blizzard => "BLIZZARD",
     }
 }
 
 fn set_shown(lua: &Lua, this: &Table, shown: bool) -> mlua::Result<()> {
     let h = frame_handle_of(lua, this)?;
-    visibility::set_shown(lua, h, shown);
+    let changed = {
+        let mut model = lua.app_data_mut::<Model>().expect("model");
+        model.arena.set_shown(h, shown)
+    };
+    event::fire_visibility_changes(lua, changed);
     Ok(())
 }
 
@@ -821,7 +842,8 @@ fn regions_of(lua: &Lua, this: &Table) -> mlua::Result<Vec<u32>> {
 /// stored as a byte, rounded half up (`×255 + 0.5`, `__ftol`).
 fn backdrop_channel(lua: &Lua, v: Option<Value>, gated: bool) -> f32 {
     let x = if gated {
-        v.and_then(|v| lua.coerce_number(v).ok().flatten())
+        v.as_ref()
+            .and_then(|v| crate::script::binding_abi::coerced_opt_number(lua, v))
             .unwrap_or(1.0)
     } else {
         crate::script::binding_abi::coerced_number(lua, v)

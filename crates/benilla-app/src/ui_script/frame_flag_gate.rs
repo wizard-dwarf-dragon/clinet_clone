@@ -253,8 +253,7 @@ fn reference_takes_mouse(name: &str, frames: &HashMap<String, Element>) -> bool 
     if tag_mouse_enabled_by_ctor(&el.tag) {
         return true;
     }
-    if resolved_attr(name, frames, "enableMouse", 0)
-        .is_some_and(benilla_ui::strings::string_to_bool)
+    if resolved_attr(name, frames, "enableMouse", 0).is_some_and(|v| v.eq_ignore_ascii_case("true"))
     {
         return true;
     }
@@ -348,7 +347,7 @@ fn the_shipped_frames_carry_the_references_flags() {
         compared += 1;
 
         let want_toplevel = resolved_attr(theirs, &reference, "toplevel", 0)
-            .is_some_and(benilla_ui::strings::string_to_bool);
+            .is_some_and(|v| v.eq_ignore_ascii_case("true"));
         let want_mouse = reference_takes_mouse(theirs, &reference);
         let want_id: i64 = resolved_attr(theirs, &reference, "id", 0)
             .and_then(|v| v.trim().parse().ok())
@@ -402,7 +401,7 @@ fn the_shipped_frames_carry_the_references_flags() {
     assert!(
         // The floor guards the pairing, not the census: the paired count falls as each of our
         // files declaring a reference-named frame retires.
-        compared >= 1,
+        compared > 5,
         "only {compared} frames compared — the pairing broke, and the sweep guards nothing"
     );
     assert!(

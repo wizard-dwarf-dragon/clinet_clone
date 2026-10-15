@@ -5,7 +5,6 @@ use bevy::prelude::*;
 
 use benilla_ui::script::{ScriptValue, UiScript, UnitState};
 
-use crate::creature_type::CreatureTypeSources;
 use crate::names::NameCache;
 use crate::net::{NetCommands, ObjectStore};
 use crate::ui_script::gate;
@@ -39,22 +38,18 @@ pub(super) const UNIT_FLAG_PET_IN_COMBAT: u32 = 0x0000_0800;
 pub(super) fn feed_pet_unit(
     script: Option<NonSendMut<UiScript>>,
     bar: Res<PetBar>,
-    pet: PetUnit,
-    // The per-field edges, for `fire_transitions`' watch-bridge arms.
-    mut field_edges: MessageReader<crate::net::FieldChanged>,
+    mut pet: PetUnit,
     changed_stores: Query<(), Changed<ObjectStore>>,
     mut removed_stores: RemovedComponents<ObjectStore>,
     mut names: ResMut<NameCache>,
     commands: Res<NetCommands>,
-    // The form table, the creature-type resolver's first stage.
-    spells: Option<Res<crate::ui_action::Spells>>,
     mut memory: Local<crate::ui_script::VmMemo<PetUnitMemory>>,
 ) {
     let Some(mut script) = script else {
         return;
     };
     let (memory, vm_reset) = memory.get_reset(&script);
-    let edges = crate::net::FieldEdges::collect(&mut field_edges);
+    let edges = crate::net::FieldEdges::collect(&mut pet.edges);
     let names_moved = memory.names_generation.moved(names.generation());
     let bar_changed = bar.is_changed();
     let stores_changed = !changed_stores.is_empty();
@@ -86,8 +81,10 @@ pub(super) fn feed_pet_unit(
                 .resolve_unit(pet_guid, Some(store), &commands)
                 .map(str::to_string);
             // No `ChrClasses.dbc`: the reference reads a class only for TYPEMASK_PLAYER.
-            let types = CreatureTypeSources::of_resources(&names, spells.as_deref());
-            snapshot(store, pet_guid, name, 0, None, types)
+            // `position` unwired here (`docs/ADDON_COMPAT.md`).
+            let mut s = snapshot(store, name, 0, None, None);
+            s.guid = pet_guid;
+            s
         });
 
     let dirty = match (&fresh, &memory.pushed) {

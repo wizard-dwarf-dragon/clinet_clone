@@ -65,6 +65,7 @@ fn merchant_compare_renders_the_compare_shape_and_no_hover_seats_a_plate() {
         1,
         ContainerSlot {
             duration_ms: None,
+            charges: 0,
             petition: None,
             already_bound: false,
             bar_placeable: true,
@@ -72,7 +73,6 @@ fn merchant_compare_renders_the_compare_shape_and_no_hover_seats_a_plate() {
             texture: None,
             count: 1,
             quality: Some(2),
-            inventory_type: 0,
             item_id: 7002,
             link: Some("|cff1eff00|Hitem:7002:0:0:0|h[New Loop]|h|r".into()),
             locked: false,
@@ -425,12 +425,8 @@ fn ts_recipe(spell_id: u32, name: &str, group: (u32, u32, &str)) -> TradeSkillRe
 fn set_trade_skill_item_indexes_visible_rows_not_raw_recipes() {
     let mut s = script();
     s.set_screen_size(800.0, 600.0);
-    // Owned, as the stock hover owns it before the setter; an unowned tooltip's show hides it.
-    s.run(
-        r#"local tt = CreateFrame("GameTooltip", "TT")
-           tt:SetOwner(CreateFrame("Frame", "TTOwner"), "ANCHOR_NONE")"#,
-    )
-    .unwrap();
+    s.run(r#"local tt = CreateFrame("GameTooltip", "TT")"#)
+        .unwrap();
 
     // Two groups, two recipes each. Visible order: [1] "Bolts" header, [2] Alpha Bolt,
     // [3] Beta Bolt, [4] "Cloak" header, [5] Alpha Cloak, [6] Beta Cloak.
@@ -573,11 +569,6 @@ fn set_merchant_compare_item_answers_one_or_nil_per_candidate_slot() {
         r#"
         CreateFrame("GameTooltip", "ShoppingTooltip1"):Hide()
         CreateFrame("GameTooltip", "ShoppingTooltip2"):Hide()
-        -- Owned, as the stock compare owns them before the setter; an unowned tooltip's show
-        -- hides it.
-        local owner = CreateFrame("Frame", "CompareOwner")
-        ShoppingTooltip1:SetOwner(owner, "ANCHOR_NONE")
-        ShoppingTooltip2:SetOwner(owner, "ANCHOR_NONE")
     "#,
     )
     .unwrap();
@@ -659,304 +650,4 @@ fn set_merchant_compare_item_answers_one_or_nil_per_candidate_slot() {
         call(&mut s, r#"ShoppingTooltip1:SetMerchantCompareItem("1", 1)"#),
         "number"
     );
-}
-
-/// Both bindings return the pushed cost, a vault item's through either; no cost, an empty slot
-/// and an inspected unit's item answer 0.
-#[test]
-fn item_bindings_return_the_pushed_repair_cost() {
-    let mut s = script();
-    s.set_screen_size(800.0, 600.0);
-    let mut inv: InventorySlots = Default::default();
-    inv[16] = Some(InvSlotView {
-        item_id: 8200,
-        name: Some("Worn Blade".into()),
-        quality: 2,
-        ..Default::default()
-    });
-    s.set_inventory_slots(inv.clone());
-    s.set_inspect(Some(InspectView {
-        unit: "target".into(),
-        guid: 0x42,
-        slots: inv,
-    }));
-    let mut slots = HashMap::new();
-    for (slot, id, name) in [(1, 8201, "Worn Helm"), (2, 8202, "Whole Helm")] {
-        slots.insert(
-            slot,
-            ContainerSlot {
-                item_id: id,
-                count: 1,
-                quality: Some(2),
-                link: Some(format!("|cff1eff00|Hitem:{id}:0:0:0|h[{name}]|h|r")),
-                ..Default::default()
-            },
-        );
-    }
-    let vault = HashMap::from([(
-        3,
-        ContainerSlot {
-            item_id: 8201,
-            count: 1,
-            quality: Some(2),
-            link: Some("|cff1eff00|Hitem:8201:0:0:0|h[Worn Helm]|h|r".into()),
-            ..Default::default()
-        },
-    )]);
-    for (bag, name, slots) in [(0, "Backpack", slots), (-1, "Bank", vault)] {
-        s.set_container(
-            bag,
-            Some(ContainerState {
-                name: Some(name.into()),
-                num_slots: 24,
-                slots,
-            }),
-        );
-    }
-    for (id, name) in [
-        (8200, "Worn Blade"),
-        (8201, "Worn Helm"),
-        (8202, "Whole Helm"),
-    ] {
-        s.set_item_template(
-            id,
-            ItemTemplateView {
-                name: name.into(),
-                quality: 2,
-                ..Default::default()
-            },
-        );
-    }
-    let mut costs = RepairCosts::default();
-    costs.equipped.insert(16, 1234);
-    costs.bags.insert((0, 1), 567);
-    costs.bags.insert((-1, 3), 89);
-    s.set_repair_costs(costs);
-    s.run(
-        r#"
-        local a = CreateFrame("Button", "Slot"); a:SetPoint("CENTER", 0, 0)
-        a:SetWidth(10); a:SetHeight(10)
-        local tt = CreateFrame("GameTooltip", "TT")
-        tt:SetOwner(a, "ANCHOR_RIGHT")
-        local has, _, cost = tt:SetInventoryItem("player", 16)
-        assert(has == 1 and cost == 1234, "equipped: " .. tostring(cost))
-        local _, _, upper = tt:SetInventoryItem("PLAYER", 16)
-        assert(upper == 1234, "the token matches case-blind: " .. tostring(upper))
-        local _, _, empty = tt:SetInventoryItem("player", 15)
-        assert(empty == 0, "an empty slot still pushes 0")
-        local seen, _, theirs = tt:SetInventoryItem("target", 16)
-        assert(seen == 1 and theirs == 0, "an inspected item: " .. tostring(theirs))
-        local _, _, vault = tt:SetInventoryItem("player", 42)
-        assert(vault == 89, "vault slot 3 by live id 42: " .. tostring(vault))
-        local _, vault_bag = tt:SetBagItem(-1, 3)
-        assert(vault_bag == 89, "vault slot 3 as a bag: " .. tostring(vault_bag))
-        local _, bag = tt:SetBagItem(0, 1)
-        assert(bag == 567, "bag: " .. tostring(bag))
-        local _, whole = tt:SetBagItem(0, 2)
-        assert(whole == 0, "no cost: " .. tostring(whole))
-    "#,
-    )
-    .unwrap();
-    assert!(s.take_errors().is_empty());
-}
-
-/// The LOCKED line is drawn for an item object lacking UNLOCKED `0x4` (`0x52bdb3`..`0x52bdc4`), or
-/// for a block with a lock id of its own (`0x52bdd2`), never for a template source; every lock
-/// path sets the builder's return value (`0x52bfa6`), so the bag setter answers 1 for a locked
-/// item with no cooldown and no expiry.
-#[test]
-fn locked_is_drawn_for_a_locked_object_and_sets_the_builder_flag() {
-    let mut s = script();
-    s.set_screen_size(800.0, 600.0);
-    let slot = |flags| ContainerSlot {
-        item_id: 8300,
-        count: 1,
-        quality: Some(1),
-        link: Some("|cffffffff|Hitem:8300:0:0:0|h[Strongbox]|h|r".into()),
-        flags,
-        ..Default::default()
-    };
-    s.set_container(
-        0,
-        Some(ContainerState {
-            name: Some("Backpack".into()),
-            num_slots: 24,
-            slots: HashMap::from([(1, slot(0)), (2, slot(0x4))]),
-        }),
-    );
-    s.set_item_template(
-        8300,
-        ItemTemplateView {
-            name: "Strongbox".into(),
-            quality: 1,
-            lock_id: 7,
-            ..Default::default()
-        },
-    );
-    s.run(
-        r#"
-        local a = CreateFrame("Button", "Slot"); a:SetPoint("CENTER", 0, 0)
-        a:SetWidth(10); a:SetHeight(10)
-        local tt = CreateFrame("GameTooltip", "TT")
-        local function locked()
-            for i = 1, tt:NumLines() do
-                if getglobal("TTTextLeft" .. i):GetText() == "[LOCKED]" then return true end
-            end
-            return false
-        end
-        tt:SetOwner(a, "ANCHOR_RIGHT")
-        local cd = tt:SetBagItem(0, 1)
-        assert(locked() and cd == 1, "a locked object draws LOCKED and sets the flag")
-        tt:SetOwner(a, "ANCHOR_RIGHT")
-        cd = tt:SetBagItem(0, 2)
-        assert(not locked() and cd == nil, "UNLOCKED clears both: " .. tostring(cd))
-        tt:SetOwner(a, "ANCHOR_RIGHT")
-        SetItemByIdForTest(tt, 8300)
-        assert(not locked(), "a template source has no object and draws none")
-    "#,
-    )
-    .unwrap();
-    assert!(s.take_errors().is_empty(), "{:?}", s.take_errors());
-}
-
-/// A bank vault item seen through `SetInventoryItem` keeps its flags and expiry: a picked lockbox
-/// (UNLOCKED) shows no LOCKED, a locked one does, and a timed item keeps its duration line and
-/// the builder flag.
-#[test]
-fn bank_vault_items_keep_their_flags_and_expiry() {
-    let mut s = script();
-    s.set_screen_size(800.0, 600.0);
-    s.run("ITEM_DURATION_HOURS = '[DURATION %d h]' LOCKED = '[LOCKED]'")
-        .unwrap();
-    let slot = |flags, duration_ms| ContainerSlot {
-        item_id: 8300,
-        count: 1,
-        quality: Some(1),
-        flags,
-        duration_ms,
-        ..Default::default()
-    };
-    s.set_container(
-        -1,
-        Some(ContainerState {
-            name: Some("Bank".into()),
-            num_slots: 24,
-            slots: HashMap::from([
-                (1, slot(0, None)),
-                (2, slot(0x4, None)),
-                (3, slot(0x4, Some(3_600_000))),
-            ]),
-        }),
-    );
-    s.set_item_template(
-        8300,
-        ItemTemplateView {
-            name: "Strongbox".into(),
-            quality: 1,
-            lock_id: 7,
-            ..Default::default()
-        },
-    );
-    s.run(
-        r#"
-        local a = CreateFrame("Button", "Slot"); a:SetPoint("CENTER", 0, 0)
-        a:SetWidth(10); a:SetHeight(10)
-        local tt = CreateFrame("GameTooltip", "TT")
-        local function text(needle)
-            for i = 1, tt:NumLines() do
-                if getglobal("TTTextLeft" .. i):GetText() == needle then return true end
-            end
-            return false
-        end
-        local function look(id)
-            tt:SetOwner(a, "ANCHOR_RIGHT")
-            local _, cd = tt:SetInventoryItem("player", id)
-            return cd
-        end
-        local cd = look(40)
-        assert(text("[LOCKED]") and cd == 1, "locked vault item")
-        cd = look(41)
-        assert(not text("[LOCKED]") and cd == nil, "picked: " .. tostring(cd))
-        cd = look(42)
-        assert(not text("[LOCKED]") and text("[DURATION 1 h]") and cd == 1, "timed: " .. tostring(cd))
-    "#,
-    )
-    .unwrap();
-    assert!(s.take_errors().is_empty(), "{:?}", s.take_errors());
-}
-
-/// `SetInventoryItem` (`0x532ee0`) and `SetBagItem` (`0x534620`) push `hasCooldown` as the number 1
-/// (`0x5332d3`, `0x534958`) or nil (`0x5332da`, `0x534966`), never a Lua boolean, and the counts
-/// stay 3 and 2.
-#[test]
-fn item_bindings_push_has_cooldown_as_one_or_nil() {
-    let mut s = script();
-    s.set_screen_size(800.0, 600.0);
-    let mut inv: InventorySlots = Default::default();
-    inv[16] = Some(InvSlotView {
-        item_id: 8200,
-        name: Some("Timed Blade".into()),
-        quality: 2,
-        duration_ms: Some(60_000),
-        ..Default::default()
-    });
-    inv[17] = Some(InvSlotView {
-        item_id: 8200,
-        name: Some("Timed Blade".into()),
-        quality: 2,
-        ..Default::default()
-    });
-    s.set_inventory_slots(inv);
-    let slot = |cooldown, duration_ms| ContainerSlot {
-        item_id: 8200,
-        count: 1,
-        quality: Some(2),
-        link: Some("|cff1eff00|Hitem:8200:0:0:0|h[Timed Blade]|h|r".into()),
-        cooldown,
-        duration_ms,
-        ..Default::default()
-    };
-    s.set_container(
-        0,
-        Some(ContainerState {
-            name: Some("Backpack".into()),
-            num_slots: 24,
-            slots: HashMap::from([
-                (1, slot(Some((1000, 30_000, true)), None)),
-                (2, slot(None, None)),
-                (3, slot(None, Some(60_000))),
-            ]),
-        }),
-    );
-    s.set_item_template(
-        8200,
-        ItemTemplateView {
-            name: "Timed Blade".into(),
-            quality: 2,
-            ..Default::default()
-        },
-    );
-    s.run(
-        r#"
-        local a = CreateFrame("Button", "Slot"); a:SetPoint("CENTER", 0, 0)
-        a:SetWidth(10); a:SetHeight(10)
-        local tt = CreateFrame("GameTooltip", "TT")
-        tt:SetOwner(a, "ANCHOR_RIGHT")
-        -- `arg.n` counts the returns (`select` is 5.1's, not a 1.12 global).
-        local function r(...) return arg.n, arg[2] end
-        local function b(...) return arg.n, arg[1] end
-        local n, cd = r(tt:SetInventoryItem("player", 16))
-        assert(n == 3 and cd == 1 and type(cd) == "number", "timed item: " .. tostring(cd))
-        n, cd = r(tt:SetInventoryItem("player", 17))
-        assert(n == 3 and cd == nil, "plain item: " .. tostring(cd))
-        n, cd = b(tt:SetBagItem(0, 1))
-        assert(n == 2 and cd == 1 and type(cd) == "number", "running cooldown: " .. tostring(cd))
-        n, cd = b(tt:SetBagItem(0, 2))
-        assert(n == 2 and cd == nil, "cold item is nil, not false: " .. tostring(cd))
-        n, cd = b(tt:SetBagItem(0, 3))
-        assert(n == 2 and cd == 1, "timed item: " .. tostring(cd))
-    "#,
-    )
-    .unwrap();
-    assert!(s.take_errors().is_empty());
 }

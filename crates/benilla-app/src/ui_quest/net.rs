@@ -170,6 +170,7 @@ fn quest_giver_status(npc: u64, status: u32, quest: &mut QuestGiver) {
         quest.refuse_status(npc, status);
         return;
     }
+    debug!("net: questgiver status {npc:#x} → {status}");
     quest.set_status(npc, status);
 }
 
@@ -240,6 +241,8 @@ fn quest_complete(c: QuestComplete, quest: &mut QuestGiver, lines: &mut QuestLin
         c.money,
         c.items.len()
     );
+    // The questID the VM cannot learn any other way; see `feed_quest`'s drain for why.
+    quest.push_turned_in(c.quest_id, c.xp, c.money);
     lines.push(QuestLine::Completed(c.quest_id));
     if c.xp != 0 {
         lines.push(QuestLine::Experience(c.xp));
@@ -437,6 +440,50 @@ mod tests {
             &mut lines,
         );
         assert_eq!(lines.queued(), [QuestLine::Completed(7)]);
+    }
+
+    /// The turn-in queues `QUEST_TURNED_IN`'s arguments. This is the whole reason the packet is
+    /// worth more than its chat lines: `SMSG_QUESTGIVER_QUEST_COMPLETE` is the only place the
+    /// questID of the quest the server just removed from the log appears, and an addon tracking
+    /// which quests are done (pfQuest) has nothing else to read.
+    #[test]
+    fn a_turn_in_queues_the_quest_id_for_the_turned_in_event() {
+        let mut giver = QuestGiver::default();
+        let mut lines = QuestLines::default();
+        quest_complete(
+            QuestComplete {
+                quest_id: 3_912,
+                xp: 450,
+                money: 1_025,
+                items: vec![],
+            },
+            &mut giver,
+            &mut lines,
+        );
+        assert_eq!(
+            giver.take_turned_in(),
+            [(3_912, 450, 1_025)],
+            "questID, xp and money, in the modern event's argument order"
+        );
+        assert!(
+            giver.take_turned_in().is_empty(),
+            "draining is destructive, so a second feed does not re-fire the turn-in"
+        );
+
+        // Two turn-ins between feeds (a quest chain handed in back to back) both survive.
+        for id in [11u32, 12] {
+            quest_complete(
+                QuestComplete {
+                    quest_id: id,
+                    xp: 0,
+                    money: 0,
+                    items: vec![],
+                },
+                &mut giver,
+                &mut QuestLines::default(),
+            );
+        }
+        assert_eq!(giver.take_turned_in(), [(11, 0, 0), (12, 0, 0)]);
     }
 
     fn open_detail(quest_id: u32) -> QuestGiver {

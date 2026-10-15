@@ -4,12 +4,9 @@
 //!
 //! Resolution, in order, the same shape as [`benilla_formats::wow_data`]:
 //! 1. `$BENILLA_HOME`.
-//! 2. An unattended run ([`crate::run_mode::unattended`]): a fresh folder of its own for the run,
-//!    under the system temp folder, so a probe neither reads the player's settings nor writes back
-//!    over them.
-//! 3. `<project folder>/benilla-config/`, dev builds only ([`benilla_formats::project_folder`], the
-//!    launcher's): a shipped binary must not carry the build machine's source tree.
-//! 4. `<exe dir>/benilla-config/`.
+//! 2. `<project folder>/benilla-config/`, dev builds only: a shipped binary must not carry the
+//!    build machine's source tree.
+//! 3. `<exe dir>/benilla-config/`.
 //!
 //! With `$WOW_CAPTURE` set every path resolves to `None`: a capture neither reads nor writes
 //! player state.
@@ -25,60 +22,28 @@ const STATE_DIR: &str = "benilla-config";
 /// It may not exist yet: [`write_atomic`] creates it, and a reader treats a missing file as
 /// defaults.
 pub(crate) fn home() -> Option<PathBuf> {
-    home_in(cfg!(test))
-}
-
-/// [`home`], with the unit-test stop as an argument so a test can walk the steps behind it.
-fn home_in(unit_test: bool) -> Option<PathBuf> {
     if std::env::var_os("WOW_CAPTURE").is_some() {
         return None; // hermetic: captures neither read nor write player state
     }
     if let Some(over) = std::env::var_os("BENILLA_HOME") {
         return Some(PathBuf::from(over));
     }
-    if unit_test {
-        return None; // a unit test reaches no real state folder unless it pins `$BENILLA_HOME`
-    }
-    if crate::run_mode::unattended() {
-        return Some(run_home().to_path_buf());
-    }
-    resident_home()
-}
-
-/// Step 2 of [`home`]: the unattended run's own folder, one per process, created on first write.
-/// Left behind for whoever reads what the run wrote; the system cleans its temp folder.
-pub(crate) fn run_home() -> &'static Path {
-    static RUN_HOME: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
-    RUN_HOME.get_or_init(|| run_home_in(&std::env::temp_dir(), std::process::id()))
-}
-
-/// [`run_home`]'s path under `temp` for process `pid`.
-fn run_home_in(temp: &Path, pid: u32) -> PathBuf {
-    temp.join(format!("benilla-run-{pid}")).join(STATE_DIR)
-}
-
-/// Steps 3 and 4 of [`home`]: the folder the build itself lives in.
-fn resident_home() -> Option<PathBuf> {
-    // 3 · the project folder, dev builds only.
+    // 2 · the project folder, dev builds only.
     if let Some(root) = dev_project_root() {
         return Some(root.join(STATE_DIR));
     }
-    // 4 · beside the binary; a dev build never reaches here.
+    // 3 · beside the binary; a dev build never reaches here.
     std::env::current_exe()
         .ok()
         .and_then(|e| e.parent().map(Path::to_path_buf))
         .map(|dir| dir.join(STATE_DIR))
 }
 
-/// The project folder a dev build keeps its state in ([`benilla_formats::project_folder`]), through
-/// [`shared_root`].
+/// The project folder a dev build keeps its state in: the primary checkout, whichever worktree
+/// built the binary, so every worktree shares one settings folder. Anything unexpected falls back
+/// to the crate root's grandparent rather than `None`.
 fn dev_project_root() -> Option<PathBuf> {
-    Some(shared_root(benilla_formats::project_folder()?))
-}
-
-/// `here`, or for a linked worktree its primary checkout, whichever worktree built the binary, so
-/// every worktree shares one settings folder. Anything unexpected keeps `here`.
-fn shared_root(here: &Path) -> PathBuf {
+    let here = crate::run_mode::dev_source_dir()?.ancestors().nth(2)?;
     let dot_git = here.join(".git");
     // A linked worktree: `.git` is a file pointing at `<primary>/.git/worktrees/<name>`.
     if dot_git.is_file() {
@@ -94,12 +59,12 @@ fn shared_root(here: &Path) -> PathBuf {
                 .and_then(|d| d.parent())
             {
                 if primary.is_dir() {
-                    return primary.to_path_buf();
+                    return Some(primary.to_path_buf());
                 }
             }
         }
     }
-    here.to_path_buf()
+    Some(here.to_path_buf())
 }
 
 /// `benilla-config/config.toml`: the CVar overrides, the `Config.wtf` analog.
@@ -172,6 +137,17 @@ pub(crate) fn saved_account_path() -> Option<PathBuf> {
     home().map(|h| h.join("account"))
 }
 
+/// `benilla-config/autologin.toml`: the auto-login account and what the character screen
+/// remembers per realm (last character, custom row order, the reorder lock).
+///
+/// Its own file rather than a key in `config.toml`, because **it holds the account password in
+/// plaintext** and is written with owner-only permissions ([`write_atomic_private`]) — mixing it
+/// into the settings file would quietly make that file secret too, and `config.toml` is the one
+/// a player is most likely to paste into a bug report.
+pub(crate) fn autologin_path() -> Option<PathBuf> {
+    home().map(|h| h.join("autologin.toml"))
+}
+
 /// `benilla-config/chat/<realm>-<character>.txt`: the chat windows' tint, alpha, font size and
 /// lock, the four the reference keeps in its per-character `chat-cache.txt`.
 pub(crate) fn chat_character_path(realm: &str, character: &str) -> Option<PathBuf> {
@@ -203,6 +179,33 @@ pub(crate) fn name_cache_path(realm: &str) -> Option<PathBuf> {
         home()?
             .join("cache")
             .join(format!("{}.tsv", file_token(realm))),
+    )
+}
+
+/// `benilla-config/cache/<realm>-items.jsonl`: the item templates the server has answered, the
+/// reference's `WDB/itemcache.wdb`.
+///
+/// Realm-scoped for the same reason as [`name_cache_path`]: another server may hold a different
+/// template under the same entry id, and a custom realm very often does.
+///
+/// One JSON record per line, appended, because the whole-map rewrite this replaced cost 50 ms of
+/// main thread per save at ten thousand templates — a visible stutter every ten seconds in any
+/// window that asks about items in bulk ([`crate::item_persist`]).
+pub(crate) fn item_cache_path(realm: &str) -> Option<PathBuf> {
+    Some(
+        home()?
+            .join("cache")
+            .join(format!("{}-items.jsonl", file_token(realm))),
+    )
+}
+
+/// The whole-map `<realm>-items.json` written by builds before the append-only format. Read once
+/// at login and never written again, so an upgrade keeps the templates it already paid for.
+pub(crate) fn legacy_item_cache_path(realm: &str) -> Option<PathBuf> {
+    Some(
+        home()?
+            .join("cache")
+            .join(format!("{}-items.json", file_token(realm))),
     )
 }
 
@@ -268,6 +271,44 @@ pub(crate) fn write_atomic_bytes(path: &Path, contents: &[u8]) -> std::io::Resul
         let mut f = std::fs::File::create(&tmp)?;
         f.write_all(contents)?;
         f.sync_all()?;
+    }
+    std::fs::rename(&tmp, path)
+}
+
+/// [`write_atomic`] for a file only the owner may read: the auto-login store holds a password in
+/// plaintext, so it is created `0600` and the mode is reasserted on every write (a file that
+/// already existed world-readable is tightened, not left as found).
+///
+/// The temp file is created with the restricted mode *before* any bytes reach it, so the secret
+/// is never briefly readable under the default umask. Permissions are a Unix concept; elsewhere
+/// this is a plain [`write_atomic`] and the doc comment on [`autologin_path`] is the only
+/// protection, which is why that path's own warning says plaintext rather than protected.
+pub(crate) fn write_atomic_private(path: &Path, contents: &str) -> std::io::Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let tmp = path.with_extension("tmp");
+    {
+        #[cfg(unix)]
+        let mut f = {
+            use std::os::unix::fs::OpenOptionsExt;
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .mode(0o600)
+                .open(&tmp)?
+        };
+        #[cfg(not(unix))]
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(contents.as_bytes())?;
+        f.sync_all()?;
+    }
+    // `.mode()` only applies to a file this call created; an existing tmp keeps its own.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
     }
     std::fs::rename(&tmp, path)
 }
@@ -407,59 +448,6 @@ mod tests {
         std::fs::remove_dir_all(&tmp).ok();
     }
 
-    /// An unattended run keeps its state in a folder of its own, never the player's, unless
-    /// `$BENILLA_HOME` pins one; a capture still resolves none.
-    #[test]
-    fn an_unattended_run_keeps_its_own_state_folder() {
-        let _l = ENV_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _c = EnvGuard::unset("WOW_CAPTURE");
-        let _r = EnvGuard::unset("WOW_RIG");
-        let _h = EnvGuard::unset("BENILLA_HOME");
-        let _u = EnvGuard::set("WOW_UNATTENDED", "1");
-        let run = home_in(false).expect("an unattended run has a state folder");
-        assert_eq!(run, run_home());
-        assert_ne!(
-            Some(&run),
-            resident_home().as_ref(),
-            "never the player's folder"
-        );
-        assert_eq!(
-            home_in(false),
-            Some(run.clone()),
-            "one folder for the whole run"
-        );
-        assert_eq!(
-            run_home_in(Path::new("/tmp"), 42),
-            Path::new("/tmp/benilla-run-42/benilla-config")
-        );
-
-        // A rig is unattended too.
-        let _u2 = EnvGuard::unset("WOW_UNATTENDED");
-        let _r2 = EnvGuard::set("WOW_RIG", "tauren druid 60");
-        assert_eq!(home_in(false), Some(run));
-
-        // The override still wins, and a capture still resolves nothing.
-        let _h2 = EnvGuard::set("BENILLA_HOME", "/tmp/benilla-pinned");
-        assert_eq!(home_in(false), Some(PathBuf::from("/tmp/benilla-pinned")));
-        let _c2 = EnvGuard::set("WOW_CAPTURE", "ui-options");
-        assert_eq!(home_in(false), None);
-    }
-
-    /// A unit test that does not pin `$BENILLA_HOME` resolves no state folder, so no test can write
-    /// the real one.
-    #[test]
-    fn a_test_without_an_override_has_no_state_folder() {
-        let _l = ENV_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _c = EnvGuard::unset("WOW_CAPTURE");
-        let _h = EnvGuard::unset("BENILLA_HOME");
-        assert_eq!(home(), None);
-        assert_eq!(config_path(), None);
-    }
-
     /// A missing or wrong `$WOW_DATA` does not move or lose the state folder.
     #[test]
     fn the_state_folder_no_longer_depends_on_finding_the_install() {
@@ -469,8 +457,7 @@ mod tests {
         let _c = EnvGuard::unset("WOW_CAPTURE");
         let _h = EnvGuard::unset("BENILLA_HOME");
         let _d = EnvGuard::set("WOW_DATA", "/nonexistent/benilla-test/Data");
-        let h =
-            resident_home().expect("a broken install path must not cost the player their config");
+        let h = home().expect("a broken install path must not cost the player their config");
         assert!(
             !h.starts_with("/nonexistent"),
             "home() still reads $WOW_DATA: {}",
@@ -488,10 +475,11 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let _c = EnvGuard::unset("WOW_CAPTURE");
         let _h = EnvGuard::unset("BENILLA_HOME");
-        let h = resident_home().expect("the resident folder always resolves");
+        let h = home().expect("home() always resolves outside a capture");
         assert!(h.ends_with(STATE_DIR), "{}", h.display());
 
-        let Some(here) = benilla_formats::project_folder() else {
+        let Some(here) = crate::run_mode::dev_source_dir().and_then(|d| d.ancestors().nth(2))
+        else {
             // Player build: beside the binary.
             let exe_dir = std::env::current_exe()
                 .unwrap()
@@ -518,86 +506,6 @@ mod tests {
         }
     }
 
-    /// A project folder that is a linked worktree keeps its state in the primary checkout, so every
-    /// worktree shares one; any other folder, a crate on top of benilla's included, keeps its own.
-    #[test]
-    fn the_state_root_is_the_folder_or_its_primary_checkout() {
-        let tmp = std::env::temp_dir().join(format!("benilla-root-{}", std::process::id()));
-        std::fs::remove_dir_all(&tmp).ok();
-        let primary = tmp.join("benilla");
-        std::fs::create_dir_all(primary.join(".git/worktrees/pool-3")).unwrap();
-        let slot = tmp.join("pool-3");
-        std::fs::create_dir_all(&slot).unwrap();
-        let gitdir = primary.join(".git/worktrees/pool-3");
-        std::fs::write(slot.join(".git"), format!("gitdir: {}\n", gitdir.display())).unwrap();
-        assert_eq!(shared_root(&slot), primary);
-        assert_eq!(shared_root(&primary), primary);
-        let hello_mod = tmp.join("hello-mod");
-        std::fs::create_dir_all(hello_mod.join(".git")).unwrap();
-        assert_eq!(shared_root(&hello_mod), hello_mod);
-        let plain = tmp.join("plain");
-        std::fs::create_dir_all(&plain).unwrap();
-        assert_eq!(shared_root(&plain), plain);
-        std::fs::remove_dir_all(&tmp).ok();
-    }
-
-    /// A launcher's recorded folder is where a dev build keeps its state and reads its probe
-    /// identity; a player build resolves neither from it. Recording is process-wide, so the parent
-    /// runs this same test in a child process of the test binary, which records and resolves.
-    #[test]
-    fn a_recorded_launcher_folder_holds_the_state_and_the_identity() {
-        const CHILD: &str = "BENILLA_TEST_LAUNCHER_FOLDER";
-        if let Some(dir) = std::env::var_os(CHILD) {
-            let dir = PathBuf::from(dir);
-            benilla_formats::set_project_folder(dir.to_str().unwrap());
-            if crate::run_mode::dev_affordances() {
-                assert_eq!(resident_home(), Some(dir.join(STATE_DIR)));
-                assert_eq!(
-                    crate::run_mode::declared_identity(),
-                    Some(crate::run_mode::DeclaredIdentity {
-                        user: "probe9".into(),
-                        character: "Modchar".into()
-                    })
-                );
-            } else {
-                let exe_dir = std::env::current_exe().unwrap();
-                assert_eq!(
-                    resident_home(),
-                    Some(exe_dir.parent().unwrap().join(STATE_DIR))
-                );
-                assert_eq!(crate::run_mode::declared_identity(), None);
-            }
-            return;
-        }
-        let tmp = std::env::temp_dir().join(format!("benilla-launcher-{}", std::process::id()));
-        std::fs::remove_dir_all(&tmp).ok();
-        std::fs::create_dir_all(&tmp).unwrap();
-        std::fs::write(
-            tmp.join(".probe-identity"),
-            "WOW_USER=probe9\nWOW_PASS=unused\nWOW_CHAR=Modchar\n",
-        )
-        .unwrap();
-        let name =
-            "local_state::tests::a_recorded_launcher_folder_holds_the_state_and_the_identity";
-        let out = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", name, "--nocapture"])
-            .env(CHILD, &tmp)
-            .env_remove("BENILLA_HOME")
-            .env_remove("WOW_CAPTURE")
-            .output()
-            .unwrap();
-        let report = format!(
-            "{}{}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
-        assert!(
-            out.status.success() && report.contains("1 passed"),
-            "the child run:\n{report}"
-        );
-        std::fs::remove_dir_all(&tmp).ok();
-    }
-
     #[test]
     fn write_atomic_creates_dirs_and_replaces_whole_files() {
         let _l = ENV_LOCK
@@ -611,6 +519,39 @@ mod tests {
         write_atomic(&path, "a = \"2\"\n").unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "a = \"2\"\n");
         assert!(!path.with_extension("tmp").exists(), "tmp renamed away");
+        std::fs::remove_dir_all(&tmp).ok();
+    }
+
+    /// The auto-login store holds a password in plaintext, so the claim that it is owner-only
+    /// is worth asserting rather than trusting the `.mode()` call to have meant it.
+    #[cfg(unix)]
+    #[test]
+    fn a_private_write_is_owner_only_even_over_a_world_readable_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = std::env::temp_dir().join(format!("benilla-priv-{}", std::process::id()));
+        std::fs::remove_dir_all(&tmp).ok();
+        let path = tmp.join("secret.toml");
+
+        write_atomic_private(&path, "password = \"hunter2\"\n").unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(
+            mode, 0o600,
+            "a fresh secret is owner-only, whatever the umask"
+        );
+
+        // A file that already existed world-readable — say, written by an older build — is
+        // tightened by the next write, not left as found.
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        write_atomic_private(&path, "password = \"hunter3\"\n").unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(
+            mode, 0o600,
+            "the rename carries the tmp file's own mode over"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "password = \"hunter3\"\n"
+        );
         std::fs::remove_dir_all(&tmp).ok();
     }
 }

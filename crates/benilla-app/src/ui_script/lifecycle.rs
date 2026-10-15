@@ -1,148 +1,50 @@
 //! The UI session's lifecycle, all edges and nothing per-frame: `Startup` installs a boot VM
-//! (strings and emote tokens), or the stock glue screens' VM under `WOW_GLUE_STOCK=1`; world entry
-//! builds a fresh VM and loads the in-game UI and every addon onto it; leaving the world runs the
-//! reference's shutdown tail and installs the glue-side VM again; `ReloadUI()` is the two edges
-//! back to back without leaving the world.
+//! (strings, emote tokens, fonts); world entry builds a fresh VM and loads the in-game UI and
+//! every addon onto it; leaving the world runs the reference's shutdown tail and installs a boot
+//! VM again; `ReloadUI()` is the two edges back to back without leaving the world.
 
 use bevy::prelude::*;
 
 use benilla_assets::LockRecover;
-use benilla_ui::script::{GlueNotice, UiScript};
+use benilla_ui::script::UiScript;
 
 use super::manifest::silenced_ui_load;
-use super::{load_ingame_ui, CursorPayloadHeld, PlayerUiHover, UiClock, UiKeyboardCapture};
+use super::{
+    load_font_registry, load_ingame_ui, CursorPayloadHeld, PlayerUiHover, UiClock,
+    UiKeyboardCapture,
+};
 use crate::ui_script::addons;
 
 pub(crate) fn setup_script(world: &mut World) {
-    install_glue_side_vm(world, super::glue::GlueScreen::Login);
+    install_boot_vm(world);
 }
 
-/// Install the VM the world holds outside the world: the stock glue screens' under
-/// [`super::glue::GlueStock`], put up on `screen`, else a boot VM.
-///
-/// The IO thread's roster policy follows the VM that is up: the screen asks for its roster only
-/// when the stock glue VM was built and its character select screen loaded, so a run whose stock VM failed to build (logged as an error
-/// by [`new_vm`]) falls back to the park's own enumeration instead of waiting on a screen that
-/// never asks.
-fn install_glue_side_vm(world: &mut World, screen: super::glue::GlueScreen) {
-    let stock_asked = world
-        .get_resource::<super::glue::GlueStock>()
-        .is_some_and(|s| s.0);
-    let stock_up = if stock_asked {
-        install_glue_vm(world, screen)
-    } else {
-        install_boot_vm(world);
-        false
-    };
-    if stock_asked && !stock_up {
-        error!("ui_script: WOW_GLUE_STOCK=1 but the stock glue VM did not come up with its character select screen; the roster is fetched at the park");
-    }
-    if let Some(policy) = world.get_resource::<crate::net::RosterPolicy>() {
-        policy
-            .0
-            .store(stock_up, std::sync::atomic::Ordering::SeqCst);
-    }
-}
-
-/// Build and install a boot VM, the one the world holds outside an in-game UI session: the
-/// strings the feeds resolve lines from and the emote tokens `/`-commands are built from
-/// (`ui_chat::commands`), no frames and no font objects. Installed at `Startup` and at every
-/// [`end_ui_session`], unless the stock glue screens stand there instead ([`install_glue_vm`]).
+/// Build and install a boot VM: strings, emote tokens and the font-object registry, no frames.
+/// Installed at `Startup`, at every [`end_ui_session`] and at every world entry, so no login
+/// shares a session id (and so a [`super::VmMemo`]) with the character screen before it. The
+/// registry is here because the glyph atlas bakes from it on the first `Update`; the reference
+/// re-loads `Fonts.xml` per rebuild too, as a font object dies with its session (the native
+/// `CSimpleFont` with the frame-script owner `0x7839c0`, torn down at `0x490c97`).
 fn install_boot_vm(world: &mut World) {
-    if let Some(script) = strings_vm(world) {
-        world.insert_non_send_resource(script);
-    }
-}
-
-/// A boot VM's contents on a VM of their own: `GlobalStrings.lua` and the emote tokens, for a
-/// reader that needs them where the world holds the glue VM. `None` (the world's VM removed) when
-/// the VM cannot start.
-pub(crate) fn strings_vm(world: &mut World) -> Option<UiScript> {
-    let script = new_vm(world, UiScript::new)?;
-    load_global_strings(world, &script);
-    load_emote_tokens(world, &script);
-    Some(script)
-}
-
-/// Build the glue VM, load the stock GlueXML onto it, install it and put `screen` up: the glue
-/// builder `0x46a7b0` then `SET_GLUE_SCREEN` (`0x402b65` at startup, `0x402090` back from the
-/// world). It holds what the glue state holds and nothing of the boot VM's: no `GlobalStrings.lua`,
-/// no emote tokens.
-fn install_glue_vm(world: &mut World, screen: super::glue::GlueScreen) -> bool {
-    let Some(mut script) = new_vm(world, UiScript::new_glue) else {
-        return false;
-    };
-    seat_raster_seam_for_load(world, &mut script);
-    seed_agreements(world, &mut script);
-    let start = std::time::Instant::now();
-    let failures = super::glue::load_glue(&mut script);
-    super::glue::finish_glue_load_log(&mut script);
-    start_server_alert(world, &script);
-    super::glue::set_glue_screen(&mut script, screen);
-    info!(
-        "ui_script: stock glue up in {:.0} ms on \"{}\" ({} load failure(s))",
-        start.elapsed().as_secs_f32() * 1000.0,
-        screen.key(),
-        failures.len()
-    );
-    // Up means the screen that asks for the roster exists: the stock files loaded far enough to
-    // define the character select frame and its `OnShow`, not merely that a VM started.
-    let charselect = script
-        .eval::<bool>(
-            "return type(CharacterSelect) == 'table' and type(CharacterSelect_OnShow) == 'function'",
-        )
-        .unwrap_or(false);
-    world.insert_non_send_resource(script);
-    charselect
-}
-
-/// Start the server alert's fetch, as the glue manager's init does after the GlueXML load and
-/// before the first screen (`0x46a541`-`0x46a564`, `0x402b36`): the global `SERVER_ALERT_URL` as
-/// the glue files left it, so `GlueLocalization` wins over `GlueStrings`, fetched once per
-/// process ([`super::server_alert::begin_once`]).
-fn start_server_alert(world: &mut World, script: &UiScript) {
-    let url = script.global_text("SERVER_ALERT_URL");
-    if let Some(fetch) = super::server_alert::begin_once(&url) {
-        if let Some(mut mgr) = world.get_resource_mut::<super::glue_mgr::GlueMgr>() {
-            mgr.set_alert_fetch(fetch);
-        }
-    }
-}
-
-/// Read the four agreement CVars into the glue VM and the manager before any screen is set, as
-/// the reference does (`0x46a400` at `0x402b36`, then `SET_GLUE_SCREEN` at `0x402b65`): the login
-/// screen's `OnShow` asks them at once, and nothing asks again.
-fn seed_agreements(world: &mut World, script: &mut UiScript) {
-    let Some(cvars) = world.get_resource::<crate::cvars::Cvars>() else {
-        return;
-    };
-    let notices = super::glue_mgr::read_agreements(cvars);
-    for notice in GlueNotice::ALL {
-        script.set_glue_notice(notice, notices[notice as usize]);
-    }
-    if let Some(mut mgr) = world.get_resource_mut::<super::glue_mgr::GlueMgr>() {
-        mgr.set_notices(notices);
-    }
-}
-
-/// A fresh VM from `make` on the process clock with the addon asset probes wired, or `None` (the
-/// world's VM removed) when the VM cannot start.
-fn new_vm<E: std::fmt::Display>(
-    world: &mut World,
-    make: fn() -> Result<UiScript, E>,
-) -> Option<UiScript> {
-    let mut script = match make() {
+    let mut script = match UiScript::new() {
         Ok(s) => s,
         Err(e) => {
             error!("ui_script: VM init failed: {e}");
             world.remove_non_send_resource::<UiScript>();
-            return None;
+            return;
         }
     };
     seed_vm_clock(world, &mut script);
     install_addon_asset_resolvers(world, &mut script);
-    info!("ui_script: new VM, session {}", script.session());
-    Some(script)
+    install_spell_catalog_probe(world, &mut script);
+    seed_creature_info(world, &mut script);
+    load_global_strings(world, &script);
+    load_emote_tokens(world, &script);
+    if ui_wanted(world) {
+        // Errors are logged per file as they happen; the returned list is for the tests.
+        let _ = load_font_registry(&script);
+    }
+    world.insert_non_send_resource(script);
 }
 
 /// Start the new VM's `GetTime()` where the process already is and re-anchor [`UiClock`] to it,
@@ -157,6 +59,7 @@ fn seed_vm_clock(world: &mut World, script: &mut UiScript) {
             (t.last_update(), t.elapsed_secs_f64())
         });
     script.set_now(elapsed);
+    script.set_local_utc_offset(local_utc_offset_secs());
     if let Some(mut clock) = world.get_resource_mut::<UiClock>() {
         *clock = UiClock {
             anchor: anchor.unwrap_or_else(std::time::Instant::now),
@@ -218,6 +121,157 @@ fn install_addon_asset_resolvers(world: &mut World, script: &mut UiScript) {
     }));
 }
 
+/// Widen ClassicAPI's `C_Spell` getters past the player's own spellbook: a probe over the whole
+/// `Spell.dbc` display table, shared by refcount rather than copied ([`SpellCatalog::
+/// displays_shared`]), so the closure outlives the system run that built it.
+///
+/// Shared with the addon survey (`addon_harness`), which builds its VMs outside this lifecycle and
+/// loads its own catalog — that harness is how the `C_Spell` coverage is measured, so the two must
+/// install the same probe.
+pub(crate) fn install_spell_probe(script: &mut UiScript, catalog: &benilla_formats::SpellCatalog) {
+    let displays = catalog.displays_shared();
+    script.set_spell_probe(Box::new(move |spell_id| {
+        displays
+            .get(&spell_id)
+            .map(|d| benilla_ui::script::SpellLookup {
+                name: d.name.clone(),
+                rank: d.rank.clone(),
+                icon: d.icon.clone(),
+                // `Spell.dbc` carries eight fixed reagent columns, most of them empty. The empty
+                // ones are dropped here rather than in Lua, so `reagents[1]` is the first *real*
+                // reagent and a spell needing none answers an empty list.
+                reagents: d
+                    .reagents
+                    .iter()
+                    .copied()
+                    .filter(|&(item, count)| item != 0 && count != 0)
+                    .collect(),
+                dispel: d.dispel,
+            })
+    }));
+}
+
+/// Install [`install_spell_probe`] from the world's catalog, if it has one. The boot VM built at
+/// `Startup` runs before `ui_action`'s loader has inserted [`crate::ui_action::Spells`] (its
+/// `insert_resource` is a command, applied at the end of that schedule), so the character-screen
+/// VM goes without — nothing there reads `C_Spell`, and every later VM build, including the
+/// world-entry one every addon loads onto, has the resource.
+fn install_spell_catalog_probe(world: &World, script: &mut UiScript) {
+    if let Some(spells) = world.get_resource::<crate::ui_action::Spells>() {
+        install_spell_probe(script, &spells.catalog);
+        // The extra `Spell.dbc` columns four verbs read: `C_Spell.GetSpellMechanicByID`,
+        // `GetSpellPowerCost`, nampower's `GetSpellDuration` and its `spellIconID`.
+        //
+        // It hangs off `Spells` **alone**. `SpellMechanic.dbc` is a second file and only the
+        // mechanic *name* needs it, so a missing or unreadable one costs exactly that name — not
+        // the duration, the cost and the icon id beside it, which was the case while this whole
+        // block sat inside `if let Some(mechanics)`.
+        install_spell_extras_probes(
+            script,
+            &spells.catalog,
+            spells.durations.clone(),
+            world
+                .get_resource::<crate::ui_action::SpellMechanics>()
+                .map(|m| m.catalog.clone()),
+        );
+    }
+}
+
+/// The extra `Spell.dbc` columns, installed the same way for the live VM and the addon survey.
+///
+/// Split out because the survey builds its VMs outside the lifecycle and this is what the API
+/// coverage is measured through: a probe only one of them installs reads as a gap that is really
+/// a harness artefact (`install_spell_probe` carries the same note).
+pub(crate) fn install_spell_extras_probes(
+    script: &mut UiScript,
+    catalog: &benilla_formats::SpellCatalog,
+    durations: benilla_formats::SpellDurationCatalog,
+    names: Option<benilla_formats::SpellMechanicCatalog>,
+) {
+    {
+        let displays = catalog.displays_shared();
+        script.set_spell_mechanic_probe(Box::new(move |spell_id| {
+            // `None` only for an id no spell owns. A real spell with no mechanic answers
+            // `(0, None)`, which the consumer reads as "no mechanic" — collapsing the two
+            // would reclassify every unknown id as plain damage.
+            let d = displays.get(&spell_id)?;
+            Some(benilla_ui::script::SpellDbcExtras {
+                mechanic: d.mechanic,
+                mechanic_name: names
+                    .as_ref()
+                    .and_then(|n| n.name(d.mechanic))
+                    .map(str::to_string),
+                mana_cost: d.mana_cost,
+                power_type: d.power_type,
+                duration_ms: crate::ui_cast_events::aura_duration_ms(
+                    durations.get(d.duration_index),
+                ),
+                icon_id: d.icon_id,
+            })
+        }));
+    }
+    // `GetSpellIconTexture`: `SpellIcon.dbc` by row id, the other half of
+    // `GetSpellRecField(id, "spellIconID")`. Shared by refcount like the display table.
+    let icons = catalog.icons_shared();
+    script.set_spell_icon_probe(Box::new(move |icon_id| icons.get(&icon_id).cloned()));
+}
+
+/// Push `C_CreatureInfo`'s race and class tables onto the new VM.
+///
+/// Their own `PostStartup` systems (`ui_chr_races`, `ui_chr_classes`) fire **once, at boot**, so
+/// they reach the VM that exists then and no other. World entry and `/reload` each build a fresh
+/// VM, which saw an empty `C_CreatureInfo` — and that is not a cosmetic gap: pfQuest builds its
+/// race and class bitmasks at **file scope** from `GetClassInfo` (`database.lua:402-413`), so an
+/// empty table left `GetBitByClass` answering nil, `bit.band(…, nil)` raising in `QuestFilter`
+/// (`database.lua:1707`) **every frame**, and `SearchQuests` aborting before its queue drain —
+/// 380 raises in one session, no map icons, and a tracker that only filled when some other path
+/// happened to populate it.
+///
+/// Seeded here rather than by moving the systems to `Update`, so the tables are present *before*
+/// the first addon file runs: pfQuest reads them at file scope, so a push one frame later is a
+/// push too late.
+fn seed_creature_info(world: &World, script: &mut UiScript) {
+    if let Some(races) = world.get_resource::<crate::ui_chr_races::ChrRaceTable>() {
+        crate::ui_chr_races::seed_race_info(script, races);
+    }
+    if let Some(classes) = world.get_resource::<crate::chr_classes::ChrClassTable>() {
+        crate::ui_chr_classes::seed_class_info(script, classes);
+    }
+    // `PlayerModel:SetUnit(<creature display id>)`, the realm's extension to a 1.12 verb that
+    // takes only a unit token. OctoWoW's shop draws every mount, companion and illusion card with
+    // it; without the lookup those four tabs showed empty cards while the texture-backed ones
+    // drew fine.
+    if let Some(creatures) = world.get_resource::<crate::entities::Creatures>() {
+        // An owned map, because the probe outlives this borrow: the VM is rebuilt on every
+        // `/reload` and world entry, and the closure it installs has to survive that.
+        let paths = creatures.display_model_paths();
+        script.set_creature_model_probe(Box::new(move |id| {
+            paths
+                .get(&id)
+                .map(|(path, skins)| benilla_ui::script::CreatureModelView {
+                    path: path.clone(),
+                    skins: skins.clone(),
+                })
+        }));
+    }
+    // The auction class tree, for the same reason and the same deadline. `feed_auction` already
+    // pushes it with no session — its own comment says the stock `AuctionFrameBrowse_OnLoad`
+    // reads `GetAuctionItemClasses()` as the addon loads — but a system's first run is a frame
+    // after the addons, and an addon reading it at *file scope* is already past.
+    //
+    // Tmog is that addon: `Localization.lua` builds its whole locale table out of
+    // `GetAuctionItemSubClasses(1)`/`(2)`, so an empty answer left every key nil and the next
+    // file died on `[L["Leather"]] = 1` — "table index is nil" — taking the addon with it, which
+    // is why its `TmogTooltip` was nil on every hover afterwards.
+    let classes = crate::ui_auction::categories(
+        world.get_resource::<crate::ui_items::ItemClasses>(),
+        world.get_resource::<crate::ui_items::ItemSubClasses>(),
+    );
+    if !classes.is_empty() {
+        script.set_auction_item_classes(classes);
+    }
+}
+
 /// Whether this run wants the player UI: always outside a capture, and in one only when opted in
 /// ([`crate::run_mode::capture_ui_opted_in`]), since capture baselines test the world render.
 fn ui_wanted(world: &World) -> bool {
@@ -246,17 +300,13 @@ pub(crate) fn arm_entry_ui_load(world: &mut World) {
 }
 
 /// Retire the glue VM and build the one the entry load runs on: the reference re-makes its Lua
-/// state inside `UI_Init` (`0x48fe97`, in `0x48fbf0`), so no login shares a session id (and so a
-/// [`super::VmMemo`]) with the character screen before it. The glue VM's CVars fold first, since
-/// the character screen can write one (the AddOns panel's out-of-date toggle) and this is the last
+/// state inside `UI_Init` (`0x48fe97`, in `0x48fbf0`). The glue VM's CVars fold first, since the
+/// character screen can write one (the AddOns panel's out-of-date toggle) and this is the last
 /// moment its table exists. Everything else is re-seeded onto the new VM or is a
-/// [`super::VmMemo`], which is meant to reset here. It starts bare: `FrameXML.toc` runs
-/// `GlobalStrings.lua` and `Fonts.xml` as its first rows, and `ChatFrame.lua` the emote tokens.
+/// [`super::VmMemo`], which is meant to reset here.
 fn mint_entry_vm(world: &mut World) {
     crate::cvars::fold_dying_vm_cvars(world);
-    if let Some(script) = new_vm(world, UiScript::new) {
-        world.insert_non_send_resource(script);
-    }
+    install_boot_vm(world);
 }
 
 /// Put the parked boot VM back into the world, if one is parked.
@@ -315,8 +365,6 @@ pub(crate) fn run_pending_entry_load(world: &mut World) {
     world.remove_resource::<PendingEntryUiLoad>();
     let start = std::time::Instant::now();
     load_ingame_ui_on_world_entry(world);
-    // The world entry's own step after the UI load, which a `ReloadUI()` never takes.
-    crate::vplates::clear_at_world_entry(world);
     // Every entry logs the load's cost, whether the cover hid it, and the session every
     // `VmMemo` keys on.
     info!(
@@ -329,22 +377,26 @@ pub(crate) fn run_pending_entry_load(world: &mut World) {
     );
 }
 
-/// Seat the VM's screen size and text measurer for the load, under the current window: the
-/// load-edge half of [`super::extract::tick_script`]'s per-frame pair. A fresh VM answers 1024×768
-/// until then, and a value computed once at load keeps it: stock `WorldMapFrame_OnLoad` sizes the
-/// full-screen `BlackoutWorld` from `GetScreenWidth()` and `GetScreenHeight()` and never again
-/// (`WorldMapFrame.lua:19-28`), which answer the root while `UIParent` is still at scale 1. With no
-/// atlas yet (it bakes on the first `Update`) the per-frame pass seats the measurer.
+/// Seat the VM's screen size and text measurer for the load, under the current window and
+/// `uiScale`: the load-edge half of [`super::extract::tick_script`]'s per-frame pair. A fresh VM
+/// answers 1024×768 until then, and a value computed once at load keeps it: stock
+/// `WorldMapFrame_OnLoad` sizes the full-screen `BlackoutWorld` from `GetScreenWidth()` and
+/// `GetScreenHeight()` and never again (`WorldMapFrame.lua:19-28`). With no atlas yet (it bakes on
+/// the first `Update`) the per-frame pass seats the measurer.
 fn seat_raster_seam_for_load(world: &mut World, script: &mut UiScript) {
+    let ui_scale = world
+        .get_resource::<super::UiScaleCvar>()
+        .map_or(1.0, |c| c.0);
     let (w, h) = {
         let mut q = world.query_filtered::<&Window, With<bevy::window::PrimaryWindow>>();
         q.single(world)
             .map_or((0.0, 0.0), |win| (win.width(), win.height()))
     };
-    let s = super::seam_scale(h);
+    let s = super::seam_scale(h, ui_scale);
     if w > 0.0 && h > 0.0 {
-        // The VM lives in a 768-tall root, so logical size over the seam scale is its screen. No
-        // `UIParent_ManageFramePositions` here, unlike `tick_script`: nothing is laid out yet.
+        // The VM lives in 768-tall virtual space, so logical size over the seam scale is its
+        // screen. No `UIParent_ManageFramePositions` here, unlike `tick_script`: nothing is laid
+        // out yet.
         script.set_screen_size(w / s, h / s);
     }
     let Some(atlas) = world.get_resource::<crate::ui_text::UiFontAtlas>() else {
@@ -353,29 +405,12 @@ fn seat_raster_seam_for_load(world: &mut World, script: &mut UiScript) {
     super::extract::seat_text_measurer(script, atlas, s);
 }
 
-/// Which `"player"` a UI load runs its files under, by the edge that runs it.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum LoadSeat {
-    /// World entry: `UI_Init` runs before `CMSG_PLAYER_LOGIN` goes out (the load at `0x46c236`,
-    /// the send in a later step at `0x46c272`), so no player object exists and the roster's
-    /// record stands in ([`seat_from_roster`]).
-    Roster,
-    /// `/reload`: the player object stays in the world through the teardown and the load, so the
-    /// live one is seated ([`crate::ui_unit::live_player_seat`]), the roster's if none exists.
-    Live,
-}
-
 /// Load the in-game UI for this session onto a VM built for it, once per world entry. The
 /// reference builds the UI in `UI_Init` (`0x48fbf0`, re-making the Lua state at `0x48fe97`) and
 /// destroys it at `0x490bd0`, so every login runs every addon's file scope afresh. Safe on the
 /// state edge because the initial transition runs after `PostStartup`: a capture booting straight
 /// into `InWorld` still loads after [`benilla_assets::AssetSet::Open`].
 pub(crate) fn load_ingame_ui_on_world_entry(world: &mut World) {
-    load_ingame_ui_seated(world, LoadSeat::Roster);
-}
-
-/// [`load_ingame_ui_on_world_entry`] under the `"player"` its edge has.
-fn load_ingame_ui_seated(world: &mut World, seat: LoadSeat) {
     // The parked VM goes back into the world, where the CVar fold reads it; a reload has none
     // parked and uses the live one.
     unpark_boot_vm(world);
@@ -425,40 +460,21 @@ fn load_ingame_ui_seated(world: &mut World, seat: LoadSeat) {
         .and_then(|r| r.realm.as_ref().map(|r| r.name.clone()))
         .unwrap_or_default();
     script.set_realm_name(&realm);
-    // `CGGameUI::InitializeGame` flags these read-only before `UI_Init` loads anything
-    // (`0x48f566`-`0x48f584`), so an in-game `SetCVar` of one raises, logout handlers included;
-    // `ShutdownGame` clears them (`0x491240`), and here the flags die with this VM. The host's
-    // own realm writes are engine writes, which the flag does not stop.
-    for name in benilla_ui::script::IN_WORLD_READ_ONLY_CVARS {
-        script.set_cvar_read_only(name, true);
-    }
     // The player too, before the addon walk. The record first: the reference's
     // `UnitName`/`UnitRace`/`UnitClass`/`UnitSex` read only a copy of the char-enum row made at the
-    // Enter World commit (`0x5abd9e`) and never cleared, and each rebuilt VM is told once. Then
-    // the unit: the live player on a `/reload`, else the roster's stand-in until the descriptor
-    // streams in.
+    // Enter World commit (`0x5abd9e`) and never cleared, and each rebuilt VM is told once. The
+    // snapshot stands in for the descriptor until that streams in.
     if let Some(record) = world
         .get_resource::<crate::char_select::Roster>()
         .and_then(record_from_roster)
     {
         script.set_player_record(record);
     }
-    match (seat == LoadSeat::Live)
-        .then(|| live_player_seat(world))
-        .flatten()
+    if let Some(seat) = world
+        .get_resource::<crate::char_select::Roster>()
+        .and_then(seat_from_roster)
     {
-        Some(live) => {
-            script.set_unit("player", Some(live.state));
-            script.set_player_xp(live.xp.0, live.xp.1);
-        }
-        None => {
-            if let Some(seat) = world
-                .get_resource::<crate::char_select::Roster>()
-                .and_then(seat_from_roster)
-            {
-                script.set_unit("player", Some(seat));
-            }
-        }
+        script.set_unit("player", Some(seat));
     }
     // The addon version gate, read from the persisted base the fold above just made current, so a
     // character-screen "Load out of date AddOns" click counts. A bare test world is check on.
@@ -467,52 +483,33 @@ fn load_ingame_ui_seated(world: &mut World, seat: LoadSeat) {
         .is_none_or(crate::cvars::Cvars::addon_version_check);
     // Per-VM `Update` claims the load itself reads, seeded now: the zone-channel catalog (empty,
     // `General` would be filed and joined as a custom channel), the binding table (stock
-    // `ActionButton_OnLoad` paints the hotkeys), the default language (`ChatFrame_OnEvent`'s
-    // `PLAYER_ENTERING_WORLD` arm stores it, `ChatFrame.lua:1275-1276`) and the language table a
-    // file-scope `SendChatMessage` names its tongue from.
+    // `ActionButton_OnLoad` paints the hotkeys) and the default language (`ChatFrame_OnEvent`'s
+    // `PLAYER_ENTERING_WORLD` arm stores it, `ChatFrame.lua:1275-1276`).
     crate::ui_chat::seed_zone_channel_catalog(world, &mut script);
     crate::bindings::seed_bindings_for_vm(world, &mut script);
     crate::ui_unit::seed_default_language(world, &mut script);
-    crate::ui_unit::seed_language_table(world, &mut script);
     // The world map's continent and zone lists: static DBC data in the reference, read at file
     // scope (Astrolabe builds its whole zone table from `GetMapContinents`/`GetMapZones` there).
     crate::ui_world_map::seed_world_map_catalog(world, &mut script);
-    // The auction house's category tree, the other static DBC data the reference holds from load:
-    // `Blizzard_AuctionUI.lua` reads `GetAuctionItemClasses()` at file scope, and addons such as
-    // Tmog build their item-type tables from `GetAuctionItemSubClasses` there, before any session.
-    // `feed_auction` recreates it per open; a nil `cloth` from an empty tree fails such a load.
-    {
-        let classes = world.get_resource::<crate::ui_items::ItemClasses>();
-        let subclasses = world.get_resource::<crate::ui_items::ItemSubClasses>();
-        script.set_auction_item_classes(crate::ui_auction::categories(classes, subclasses));
-    }
+    // The whole `AreaTable` name column, beside it and for the same reason: pfQuest reads it at
+    // file scope for `C_Map.GetAreas` and caches the answer for the session.
+    crate::ui_world_map::seed_area_names(world, &mut script);
     // Screen size and measurer before the first `<OnLoad>`: this VM is loaded before `tick_script`
     // seats either, and the load measures text (the stock tab template's `OnLoad` sizes from its
     // text width, `UIPanelTemplates.xml:370-373`), which answers 0 with no measurer.
     seat_raster_seam_for_load(world, &mut script);
     // Read out of the world first: the bracket below borrows `world` for the chat-cache restore.
-    let ui_scale = world
-        .get_resource::<super::UiScaleCvar>()
-        .map_or(1.0, |c| c.0);
     let zoom = {
         let z = world.resource::<crate::minimap::MinimapZoom>();
         (z.outdoor, z.inside)
     };
-    // A plate setting `config.toml` still holds, carried into FrameXML's saved variables once.
-    // Only by a load with the layer, which registers `FRIENDNAMEPLATES_ON` for save; a stock-UI
-    // load leaves it for the next layered one.
-    let legacy_plates = if super::manifest::layer_enabled() {
-        world
-            .get_resource_mut::<crate::cvars::Cvars>()
-            .map(|mut cvars| crate::vplates::take_legacy_settings(&mut cvars))
-            .unwrap_or_default()
-    } else {
-        Default::default()
-    };
+    let plates = world
+        .get_resource::<crate::vplates::VPlateMode>()
+        .copied()
+        .unwrap_or_default();
     // No sound during the load edge, as in the reference's `UI_Init` (`0x48fbfa` → `0x49016d`).
     silenced_ui_load(&mut script, |script| {
         let _ = load_ingame_ui(script, identity.as_ref(), &roster, version_check);
-        crate::ui_chat::commands::register_dev_commands(script, crate::run_mode::dev_affordances());
         // The new Minimap's zoom indices from the persisted CVars, as the reference's minimap reset
         // copies each CVar into its live index; `Minimap:SetZoom` owns them from here.
         script.set_minimap_zoom(zoom.0, zoom.1);
@@ -523,33 +520,36 @@ fn load_ingame_ui_seated(world: &mut World, seat: LoadSeat) {
         // events (`ChatFrame.lua:1261-1273`).
         finish_ui_load_with(
             script,
-            // Before `VARIABLES_LOADED`, whose `UIParent_OnEvent` arm runs the first
-            // `UpdateNameplates()` (`UIParent.lua:231-234`).
-            |script| crate::vplates::seat_legacy_settings(script, &legacy_plates),
+            // `NAMEPLATES_ON`/`FRIENDNAMEPLATES_ON` before `VARIABLES_LOADED`, whose
+            // `UIParent_OnEvent` arm runs the first `UpdateNameplates()` (`UIParent.lua:231-234`).
+            |script| crate::vplates::push_plate_globals(script, plates),
             |script| {
                 crate::ui_chat::restore_chat_looks(world, script);
-                // The UI scale lands on `UIParent` once the files, the addons and
-                // `VARIABLES_LOADED` are done, after the chat reader (`0x4900d6`) and before the
-                // `PLAYER_LOGIN` arm (`0x49011d`), through the display handler (`0x49010e` →
-                // `0x492e90`). So every `OnLoad` sees `UIParent` at scale 1 and the root's size.
-                let display = {
-                    let mut q =
-                        world.query_filtered::<&Window, With<bevy::window::PrimaryWindow>>();
-                    q.single(world).map_or((0, 0), |w| {
-                        (w.width().round() as u32, w.height().round() as u32)
-                    })
-                };
-                let mut none = None;
-                let mut cache = world.get_resource_mut::<super::UiAutoScaleCache>();
-                let cache = cache.as_deref_mut().map_or(&mut none, |c| &mut c.0);
-                script.seat_ui_scale(ui_scale, display, cache);
             },
         );
     });
-    // The load's record goes to `Logs\FrameXML.log` (`0x490187`-`0x4901b6`), after any
-    // `LoadAddOn` block the load ran; nothing reaches chat.
-    script.finish_ui_load_log();
-    super::load_log::write(script.take_load_log_writes());
+    // Deviation: failed addons are reported in chat, because otherwise an addon that does not
+    // load says nothing on screen. Counted from the deduplicated diagnostics log as `/errors`
+    // lists them, after the whole load edge (handlers included); the VM is fresh, so every `Load`
+    // row is this load's.
+    let failed = script
+        .diagnostics()
+        .iter()
+        .filter(|d| d.kind == benilla_ui::script::diagnostics::DiagnosticKind::Load)
+        .count();
+    if failed > 0 {
+        if let Some(mut chat) = world.get_resource_mut::<crate::ui_chat::ChatLog>() {
+            // Queued: the chat feed drains `ChatLog` once the UI is up.
+            chat.push_event(crate::ui_chat::ChatEvent::text_only(
+                crate::ui_chat::ChatEventKind::System,
+                format!(
+                    "{failed} addon load {} — type /errors to see {}.",
+                    if failed == 1 { "failure" } else { "failures" },
+                    if failed == 1 { "it" } else { "them" }
+                ),
+            ));
+        }
+    }
     // `DAMAGE_TEXT_FONT` binds at the end of the load, after every addon's `ADDON_LOADED` (where
     // MikScrollingBattleText and pfUI assign it). The reference reads it eagerly, once per world
     // entry (`0x6c8470`, called at `0x401620` in `0x401570`, after the UI load at `0x401602`),
@@ -567,17 +567,6 @@ fn load_ingame_ui_seated(world: &mut World, seat: LoadSeat) {
     if let Some(mut armed) = world.get_resource_mut::<LeavingWorldArmed>() {
         armed.arm();
     }
-}
-
-/// The live player's seat off the world, through the unit feed's own builder; `None` before our
-/// own create. A world without the feed's resources (a bare test world) has none to read.
-fn live_player_seat(world: &mut World) -> Option<crate::ui_unit::LivePlayerSeat> {
-    world
-        .run_system_cached(crate::ui_unit::live_player_seat)
-        .unwrap_or_else(|e| {
-            warn!("ui_script: no live player to seat for the load ({e}); the roster stands in");
-            None
-        })
 }
 
 /// The wire's gender byte (0 male, 1 female) on `UnitSex`'s 2/3 scale, as `ui_unit::snapshot`
@@ -648,52 +637,13 @@ pub(crate) fn seat_from_roster(
 pub(crate) struct AddOnIdentity(pub(crate) Option<(String, String)>);
 
 /// The world latch, the reference's `[0xb4b424]`: set at `0x4908ce` in the world-enter cascade
-/// `0x4908c0` and cleared at `0x490a8d` by the leave-world sweep `0x490a80`, which then fires
-/// `PLAYER_LEAVING_WORLD` (`0x490b4d`, its one site), so the first departure in a world sweeps
-/// and the rest are no-ops until the next entry. Ours is spent through [`LeaveWorldSweep`] or
-/// [`run_leave_world_sweep`], by [`shutdown_ui_state`]'s roots and `ui_unit`'s worldport fire. A
+/// `0x4908c0` and cleared at `0x490a8d` as `PLAYER_LEAVING_WORLD` fires (`0x490b4d`, its one
+/// site), so the first departure in a world fires and the rest are no-ops until the next entry.
+/// Ours has two producers, [`shutdown_ui_state`]'s tail and `ui_unit`'s worldport fire. A
 /// cross-map worldport spends it without leaving `InWorld`, so a quit on its loading screen
 /// fires nothing; a `/reload` fires, and its rebuild re-arms.
 #[derive(Resource, Default)]
 pub(crate) struct LeavingWorldArmed(bool);
-
-/// The leave-world sweep `0x490a80` ran past its latch: a cross-map worldport (the local
-/// player's destructor, `0x5dd543`), a `/reload` (`0x490c20`) or leaving the world. Its legs
-/// past the clear read this, as the meeting stone's text drop (`0x490b2f` → `0x4c9f80`) does; a
-/// same-map teleport destroys nothing and never sweeps.
-#[derive(Message)]
-pub(crate) struct WorldLeaveSweepMessage;
-
-/// The latch and the sweep it gates, for a system: spending one writes the other.
-#[derive(bevy::ecs::system::SystemParam)]
-pub(crate) struct LeaveWorldSweep<'w> {
-    armed: ResMut<'w, LeavingWorldArmed>,
-    sweeps: MessageWriter<'w, WorldLeaveSweepMessage>,
-}
-
-impl LeaveWorldSweep<'_> {
-    /// Run the sweep: `true`, and [`WorldLeaveSweepMessage`] written, at most once per world.
-    pub(crate) fn run(&mut self) -> bool {
-        let swept = self.armed.spend();
-        if swept {
-            self.sweeps.write(WorldLeaveSweepMessage);
-        }
-        swept
-    }
-}
-
-/// [`LeaveWorldSweep::run`] for an exclusive edge; no latch is no world to leave.
-pub(crate) fn run_leave_world_sweep(world: &mut World) -> bool {
-    let swept = world
-        .get_resource_mut::<LeavingWorldArmed>()
-        .is_some_and(|mut l| l.spend());
-    if swept {
-        if let Some(mut sweeps) = world.get_resource_mut::<Messages<WorldLeaveSweepMessage>>() {
-            sweeps.write(WorldLeaveSweepMessage);
-        }
-    }
-    swept
-}
 
 impl LeavingWorldArmed {
     /// A world began. Idempotent, like the reference's `mov byte [0xb4b424],1`.
@@ -702,7 +652,7 @@ impl LeavingWorldArmed {
     }
 
     /// Take the one-shot: `true` at most once per world, `0x490a8d`'s clear folded in.
-    fn spend(&mut self) -> bool {
+    pub(crate) fn spend(&mut self) -> bool {
         std::mem::take(&mut self.0)
     }
 
@@ -756,24 +706,9 @@ pub(crate) fn shutdown_ui_state(
 /// shutdown tail, then end this session's Lua state, so no frame, global or addon upvalue reaches
 /// the next login. The reference's state outlives `0x490bd0` and is replaced twice through
 /// `0x703b80`, in `ShutdownGame` (at `0x491231`) and then in the glue build (`0x46a7b0`), so the
-/// character screen runs on a state of its own. Ours is a fresh boot VM, or the stock glue's
-/// ([`install_glue_side_vm`]).
+/// character screen runs on a state of its own. Ours is a fresh boot VM, which also carries the
+/// font registry the shared glyph atlas needs.
 pub(crate) fn end_ui_session(world: &mut World) {
-    close_ui_session(world);
-    // `0x401ee0`'s glue leg: `"charselect"` after a logout, `"login"` after a disconnect
-    // (`0x402084`); the state this exit enters says which.
-    let screen = match world
-        .get_resource::<State<crate::char_select::ClientState>>()
-        .map(|s| *s.get())
-    {
-        Some(crate::char_select::ClientState::CharSelect) => super::glue::GlueScreen::CharSelect,
-        _ => super::glue::GlueScreen::Login,
-    };
-    install_glue_side_vm(world, screen);
-}
-
-/// [`end_ui_session`] up to the new VM: the shutdown tail, the folds and the host values reset.
-fn close_ui_session(world: &mut World) {
     // A VM still parked (the load never ran) goes back into the world first.
     unpark_boot_vm(world);
     // An entry load still armed means no in-game UI was built, and the tail would overwrite the
@@ -783,7 +718,9 @@ fn close_ui_session(world: &mut World) {
         .get_resource::<AddOnIdentity>()
         .and_then(|id| id.0.clone());
     // Spent at the root: of this edge and the worldport's, the first to a departure owns it.
-    let leaving_world = run_leave_world_sweep(world);
+    let leaving_world = world
+        .get_resource_mut::<LeavingWorldArmed>()
+        .is_some_and(|mut l| l.spend());
     if !ui_never_loaded {
         if let Some(mut script) = world.get_non_send_resource_mut::<UiScript>() {
             shutdown_ui_state(&mut script, identity.as_ref(), leaving_world);
@@ -814,6 +751,8 @@ fn close_ui_session(world: &mut World) {
     if let Some(mut minimap) = world.get_resource_mut::<crate::minimap::MinimapWidget>() {
         minimap.0 = None;
     }
+
+    install_boot_vm(world);
 }
 
 /// A `ReloadUI()` waiting to run: set when [`crate::ui_logout`] drains
@@ -824,13 +763,11 @@ fn close_ui_session(world: &mut World) {
 pub(crate) struct ReloadUiPending(pub(crate) bool);
 
 /// Run a pending `ReloadUI()`: the reference's teardown and rebuild (`0x495664 call 0x490bd0`,
-/// `0x495669 call 0x48fbf0`), for us [`end_ui_session`] then the load without leaving the world,
-/// so a `DisableAddOn` staged in the dying VM reaches `AddOns.txt` before the rebuild reads it.
-/// The load runs under the live player, which never left. `UI_Init` then enters the world-enter
-/// cascade itself (`0x490168`), firing the `PLAYER_LOGIN` it armed and `PLAYER_ENTERING_WORLD`;
-/// ours fire from [`crate::ui_unit`]'s feed on the new VM's first `Update`, once it has re-seated
-/// the player. In-world only, as the reference's gate (`0x494a50(0xa)`) is; elsewhere the request
-/// is dropped.
+/// `0x495669 call 0x48fbf0`), for us [`end_ui_session`] then [`load_ingame_ui_on_world_entry`]
+/// without leaving the world, so a `DisableAddOn` staged in the dying VM reaches `AddOns.txt`
+/// before the rebuild reads it. `PLAYER_ENTERING_WORLD` then refires from [`crate::ui_unit`]'s
+/// feed on the new VM. In-world only, as the reference's gate (`0x494a50(0xa)`) is; elsewhere the
+/// request is dropped.
 pub(crate) fn run_pending_reload(world: &mut World) {
     if !std::mem::take(&mut world.resource_mut::<ReloadUiPending>().0) {
         return;
@@ -844,22 +781,8 @@ pub(crate) fn run_pending_reload(world: &mut World) {
         return;
     }
     info!("ui_script: ReloadUI — ending the UI session and building a new one");
-    // A boot VM, never the glue's: the reload builds no glue (`0x495664` then `0x495669`), and the
-    // load replaces this VM at once.
-    close_ui_session(world);
-    install_boot_vm(world);
-    load_ingame_ui_seated(world, LoadSeat::Live);
-    // `UI_Init` ends by re-entering the world-enter cascade (`0x490168`), its sends included, but
-    // only with the active player set (`0x490166 je`): our own player's entity exists. Not
-    // `SetActiveMover`, which only the player's create runs.
-    let seated = world
-        .query_filtered::<(), With<crate::net::SelfPlayer>>()
-        .iter(world)
-        .next()
-        .is_some();
-    if seated {
-        world.write_message(crate::net::WorldEnterCascadeMessage);
-    }
+    end_ui_session(world);
+    load_ingame_ui_on_world_entry(world);
 }
 
 /// `AppExit`, the quit roots, read as a message because a quit from in-world never leaves
@@ -869,7 +792,7 @@ pub(crate) fn shutdown_on_exit(
     script: Option<NonSendMut<UiScript>>,
     id: Res<AddOnIdentity>,
     pending_entry: Option<Res<PendingEntryUiLoad>>,
-    mut sweep: LeaveWorldSweep,
+    mut armed: ResMut<LeavingWorldArmed>,
     mut exits: MessageReader<AppExit>,
 ) {
     if exits.read().next().is_none() {
@@ -879,7 +802,7 @@ pub(crate) fn shutdown_on_exit(
     if pending_entry.is_some() {
         return;
     }
-    let leaving_world = sweep.run();
+    let leaving_world = armed.spend();
     if let Some(mut script) = script {
         shutdown_ui_state(&mut script, id.0.as_ref(), leaving_world);
     }
@@ -891,24 +814,23 @@ pub(crate) fn shutdown_on_exit(
 /// saved file and fires `VARIABLES_LOADED` (`0x4900b2` → `0x4913b0`), and arms `PLAYER_LOGIN`
 /// (`[0xb4e260]`, set at `0x49011d`). The world-enter cascade `0x4908c0` fires `PLAYER_LOGIN` if
 /// armed (read at `0x49094b`, fired at `0x490959`, disarmed at `0x49095e`), then
-/// `PLAYER_ENTERING_WORLD` (`0x49096a`): [`UiScript::fire_world_enter`].
+/// `PLAYER_ENTERING_WORLD` (`0x49096a`).
 ///
 /// On a `/reload`, `UI_Init` enters the cascade itself (`0x490168`). On a fresh login that call is
 /// skipped (`0x490166 je`, the active-player GUID still 0) and the cascade runs from the local
-/// player's own create (`0x5deb60 call 0x4908c0`). Either way the player object exists when it
-/// runs, so this only arms, and [`crate::ui_unit`]'s feed fires both once it has seated the
-/// player.
+/// player's own create (`0x5deb60 call 0x4908c0`). This fires `PLAYER_LOGIN` at the end of the
+/// load on both, the `/reload` shape; `PLAYER_ENTERING_WORLD` fires from [`crate::ui_unit`] once
+/// the self descriptor lands.
 #[cfg(test)]
 pub(crate) fn finish_ui_load(script: &mut UiScript) {
     finish_ui_load_with(script, |_| {}, |_| {});
 }
 
 /// [`finish_ui_load`] with its two host seams. `host_settings` runs between the saved-variables
-/// chunk and `VARIABLES_LOADED`, carrying over a setting `config.toml` held before it moved into
-/// the saved variables. `between` runs after `VARIABLES_LOADED` and before the `PLAYER_LOGIN` arm
-/// (so before the event too): the chat-cache restore's `UPDATE_CHAT_WINDOWS` +
-/// `UPDATE_CHAT_COLOR` burst, where the reference registers its reader (`0x4900d6` → `0x498a20`),
-/// then the UI scale (`0x49010e`). On a fresh login the reference's cache (`0x5afe50`) defers that
+/// chunk and `VARIABLES_LOADED`, pushing the settings benilla keeps in `config.toml`. `between`
+/// is the chat-cache restore's `UPDATE_CHAT_WINDOWS` + `UPDATE_CHAT_COLOR` burst, after
+/// `VARIABLES_LOADED` and before `PLAYER_LOGIN`, where the reference registers its reader
+/// (`0x4900d6` → `0x498a20`). On a fresh login the reference's cache (`0x5afe50`) defers that
 /// reader until the server's account data reconciles (`0x5afa42`/`0x5afd01`), after `UI_Init` has
 /// returned. Either way a `VARIABLES_LOADED` handler sees the boot chat colours, not the file's.
 pub(crate) fn finish_ui_load_with(
@@ -917,12 +839,11 @@ pub(crate) fn finish_ui_load_with(
     between: impl FnOnce(&mut UiScript),
 ) {
     // Still the load edge, so still bounded: re-armed so the saved variables and every
-    // `VARIABLES_LOADED` handler get the full allowance; the entry edge disarms it after. The
-    // world-enter events fire later, unbounded, as every event the feeds fire is.
+    // `PLAYER_LOGIN` handler get the full allowance; the entry edge disarms it after.
     script.set_instruction_budget(addons::LOAD_INSTRUCTION_BUDGET);
     crate::ui_saved::load_saved_variables(script, host_settings);
     between(script);
-    script.arm_player_login();
+    script.fire_event("PLAYER_LOGIN", vec![]);
 }
 
 /// Run the patch chain's `Interface\FrameXML\GlobalStrings.lua`, the first file in the reference's
@@ -1043,175 +964,6 @@ mod tests {
         assert!(world.get_non_send_resource::<ParkedBootVm>().is_none());
     }
 
-    /// The plate bits clear at the world entry (`0x401639`, in the entry setup `0x401570`) and
-    /// not at a `ReloadUI()`, which never runs that setup. A capture world, so no UI is built.
-    #[test]
-    fn the_world_entry_clears_the_plate_bits_and_a_reload_does_not() {
-        use crate::vplates::VPlateMode;
-        let on = VPlateMode {
-            enemies: true,
-            friends: true,
-        };
-        let world_with = |on: VPlateMode| {
-            let mut world = World::new();
-            world.insert_resource(State::new(crate::char_select::ClientState::InWorld));
-            world.insert_resource(crate::run_mode::CaptureMode);
-            world.insert_resource(on);
-            world
-        };
-
-        let mut world = world_with(on);
-        world.insert_resource(PendingEntryUiLoad);
-        run_pending_entry_load(&mut world);
-        assert_eq!(*world.resource::<VPlateMode>(), VPlateMode::default());
-
-        let mut world = world_with(on);
-        world.insert_resource(ReloadUiPending(true));
-        run_pending_reload(&mut world);
-        assert!(!world.resource::<ReloadUiPending>().0, "the reload ran");
-        assert_eq!(*world.resource::<VPlateMode>(), on, "a reload keeps them");
-    }
-
-    /// A `ReloadUI()` runs the leave-world sweep (`0x490c20`, past the armed latch) and then
-    /// re-enters the world-enter cascade (`0x490168`), whose readers re-send the time, mail,
-    /// battlefield and meeting-stone queries, only with the active player set (`0x490166 je`).
-    #[test]
-    fn a_reload_sweeps_and_reenters_the_world_enter_cascade_once_the_player_exists() {
-        use crate::net::WorldEnterCascadeMessage;
-        let reload = |seated: bool| {
-            let mut world = World::new();
-            world.insert_resource(State::new(crate::char_select::ClientState::InWorld));
-            world.insert_resource(crate::run_mode::CaptureMode);
-            world.init_resource::<Messages<WorldEnterCascadeMessage>>();
-            world.init_resource::<Messages<WorldLeaveSweepMessage>>();
-            world.init_resource::<LeavingWorldArmed>();
-            world.resource_mut::<LeavingWorldArmed>().arm();
-            if seated {
-                world.spawn(crate::net::SelfPlayer);
-            }
-            world.insert_resource(ReloadUiPending(true));
-            run_pending_reload(&mut world);
-            assert!(!world.resource::<ReloadUiPending>().0, "the reload ran");
-            let sweeps = world
-                .resource_mut::<Messages<WorldLeaveSweepMessage>>()
-                .drain()
-                .count();
-            let cascades = world
-                .resource_mut::<Messages<WorldEnterCascadeMessage>>()
-                .drain()
-                .count();
-            (sweeps, cascades)
-        };
-        assert_eq!(reload(true), (1, 1), "in the world");
-        assert_eq!(
-            reload(false).1,
-            0,
-            "no cascade before our own player's create"
-        );
-    }
-
-    /// The IO thread's roster policy follows the VM that came up: the screen asks only when the
-    /// stock glue VM stands, so a boot VM leaves the park to fetch the roster.
-    #[test]
-    fn the_roster_policy_follows_the_vm_that_stands() {
-        use std::sync::atomic::Ordering;
-        for stock in [true, false] {
-            let mut world = World::new();
-            let policy = crate::net::RosterPolicy(Default::default());
-            policy.0.store(!stock, Ordering::SeqCst);
-            world.insert_resource(policy.clone());
-            world.insert_resource(super::super::glue::GlueStock(stock));
-            world.insert_resource(State::new(crate::char_select::ClientState::Login));
-            setup_script(&mut world);
-            // The stock policy needs the stock files to have loaded: no install, no screen.
-            let up = stock && benilla_formats::wow_data().is_some();
-            assert_eq!(policy.0.load(Ordering::SeqCst), up, "stock {stock}");
-        }
-    }
-
-    /// The agreements are read from their CVars before the first screen is set (`0x46a400` at
-    /// `0x402b36`, `SET_GLUE_SCREEN` at `0x402b65`): a returning player's login shows the boxes,
-    /// not the EULA, and a first launch still shows the EULA.
-    #[test]
-    fn the_login_screen_comes_up_on_the_accepted_agreements() {
-        use crate::char_select::ClientState;
-        let _ = benilla_formats::wow_data_or_skip!();
-        let screens = |cvars: crate::cvars::Cvars| {
-            let mut world = World::new();
-            world.insert_resource(super::super::glue::GlueStock(true));
-            world.insert_resource(State::new(ClientState::Login));
-            world.insert_resource(cvars);
-            world.init_resource::<super::super::glue_mgr::GlueMgr>();
-            setup_script(&mut world);
-            world
-                .non_send_resource::<UiScript>()
-                .eval::<(bool, bool, bool)>(
-                    "return TOSFrame:IsShown() == 1, AccountLoginUI:IsShown() == 1, \
-                     AccountLoginAccountEdit:IsVisible() == 1",
-                )
-                .unwrap()
-        };
-        let mut accepted = crate::cvars::Cvars::with_value("readEULA", "1");
-        accepted.set("readTOS", "1");
-        assert_eq!(
-            screens(accepted),
-            (false, true, true),
-            "accepted agreements go straight to the login boxes"
-        );
-        assert_eq!(
-            screens(crate::cvars::Cvars::default()),
-            (true, false, false),
-            "a first launch is asked for the EULA"
-        );
-    }
-
-    /// Under `WOW_GLUE_STOCK=1` the world holds the glue VM where it holds a boot VM, at startup
-    /// on the login screen (`0x402b65`) and back from the world on the screen the exit enters
-    /// (`0x402090`); a `ReloadUI()` never builds the glue.
-    #[test]
-    fn the_stock_glue_stands_where_the_boot_vm_does() {
-        use crate::char_select::ClientState;
-        use benilla_ui::script::VmKind;
-        let shown = |world: &World, frame: &str| {
-            benilla_formats::wow_data().is_none()
-                || world
-                    .non_send_resource::<UiScript>()
-                    .eval::<bool>(&format!("return {frame}:IsShown() == 1"))
-                    .unwrap()
-        };
-        let mut world = World::new();
-        world.insert_resource(super::super::glue::GlueStock(true));
-        world.insert_resource(State::new(ClientState::Login));
-        setup_script(&mut world);
-        assert_eq!(
-            world.non_send_resource::<UiScript>().vm_kind(),
-            VmKind::Glue
-        );
-        assert!(shown(&world, "AccountLogin"), "the boot screen is login");
-
-        world.insert_resource(State::new(ClientState::CharSelect));
-        world.init_resource::<PendingEntryUiLoad>();
-        end_ui_session(&mut world);
-        assert_eq!(
-            world.non_send_resource::<UiScript>().vm_kind(),
-            VmKind::Glue
-        );
-        assert!(
-            shown(&world, "CharacterSelect"),
-            "a logout puts the character screen up"
-        );
-
-        world.insert_resource(State::new(ClientState::InWorld));
-        world.insert_resource(crate::run_mode::CaptureMode);
-        world.insert_resource(ReloadUiPending(true));
-        run_pending_reload(&mut world);
-        assert_eq!(
-            world.non_send_resource::<UiScript>().vm_kind(),
-            VmKind::InGame,
-            "the reload's VM is a boot VM, never the glue's"
-        );
-    }
-
     /// The reference re-makes its Lua state inside `UI_Init` (`0x48fe97`).
     #[test]
     fn the_world_entry_builds_its_own_vm_rather_than_adopting_the_glue_phases() {
@@ -1310,5 +1062,29 @@ mod tests {
              anything but `start > 0`",
             triple.0
         );
+    }
+}
+
+/// The player's UTC offset in seconds, for `date()` and `C_DateAndTime.GetServerTimeLocal`.
+///
+/// `std` has no local-time support, so this is `localtime_r` on the current instant: the offset
+/// *as it stands now*, DST included, rather than the zone's standard offset. Read once at VM setup
+/// — a session that crosses a DST boundary keeps the offset it booted with, which is one hour
+/// wrong for the rest of that session and is the same thing every client that caches it does.
+///
+/// 0 on failure, which is UTC — the behaviour this tree had everywhere before, so a broken or
+/// missing zone database leaves the clock exactly where it used to be rather than off by a
+/// garbage amount.
+fn local_utc_offset_secs() -> i32 {
+    // SAFETY: `localtime_r` writes a caller-owned `tm` and takes a pointer to a live `time_t`;
+    // both live for the call, and the `_r` form keeps no global state.
+    unsafe {
+        let now: libc::time_t = libc::time(std::ptr::null_mut());
+        let mut tm: libc::tm = std::mem::zeroed();
+        if libc::localtime_r(&now, &mut tm).is_null() {
+            return 0;
+        }
+        // `tm_gmtoff` is seconds EAST of UTC, which is the sign `date()` wants to add.
+        i32::try_from(tm.tm_gmtoff).unwrap_or(0)
     }
 }

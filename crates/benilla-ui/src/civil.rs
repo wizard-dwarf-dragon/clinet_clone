@@ -1,5 +1,5 @@
 //! Broken-down UTC time from an epoch second, the calendar behind `date()` and screenshot names.
-//! Deviation: UTC where the reference's callers use local time, because this crate has no
+//! Deviation: UTC where the reference's callers use local time, because the workspace has no
 //! timezone source.
 
 /// Broken-down UTC time.
@@ -121,5 +121,49 @@ mod tests {
                 yearday: 365
             }
         );
+    }
+}
+
+/// The inverse of [`from_unix`] for a date and time of day: Howard Hinnant's `days_from_civil`,
+/// the companion to the algorithm above, so the two round-trip exactly.
+///
+/// Used by `C_DateAndTime.GetServerTimeLocal` (`script/compat/classic_api/date_and_time.rs`),
+/// which has the server's broken-down clock and needs the epoch an addon can hand to `date()`.
+/// UTC, matching this module's standing deviation — and because `date()` here formats UTC too,
+/// the pair composes: `date(fmt, to_unix(server_clock))` prints the server's own wall time.
+pub fn to_unix(year: i64, month: u32, day: u32, hour: u32, min: u32, sec: u32) -> i64 {
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400; // [0, 399]
+    let m = month as i64;
+    let d = day as i64;
+    // Day of year counting from March 1, which puts the leap day last.
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    days * 86_400 + i64::from(hour) * 3600 + i64::from(min) * 60 + i64::from(sec)
+}
+
+#[cfg(test)]
+mod to_unix_tests {
+    use super::*;
+
+    #[test]
+    fn it_is_the_exact_inverse_of_from_unix() {
+        // A spread including a leap day, a year boundary and the epoch itself.
+        for secs in [
+            0,
+            951_782_400,   // 2000-02-29, a leap day in a century-leap year
+            1_234_567_890, // 2009-02-13 23:31:30
+            1_767_225_599, // 2025-12-31 23:59:59
+            2_000_000_000,
+        ] {
+            let c = from_unix(secs);
+            assert_eq!(
+                to_unix(c.year, c.month, c.day, c.hour, c.min, c.sec),
+                secs,
+                "round-trip failed for {secs} ({c:?})"
+            );
+        }
     }
 }

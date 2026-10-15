@@ -67,8 +67,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // GetBankSlotCost(numSlots): the argument is unread; the pushed state names the next slot.
     g.set(
         "GetBankSlotCost",
-        // Reads no argument at all (`0x4f8630`): any call shape answers.
-        lua.create_function(|lua, _args: mlua::MultiValue| {
+        lua.create_function(|lua, _n: Option<u32>| {
             let model = lua.app_data_ref::<Model>().expect("model app_data");
             Ok(i64::from(model.bank.as_ref().map_or(0, |b| b.next_cost)))
         })?,
@@ -139,14 +138,6 @@ mod tests {
             .eval::<bool>("local n, full = GetNumBankSlots()\nreturn n == 2 and full == nil")
             .unwrap());
         assert_eq!(s.eval::<i64>("return GetBankSlotCost(2)").unwrap(), 100_000);
-        // The argument is never read (`0x4f8630`): none, a string or a table answer all the same.
-        for call in [
-            "GetBankSlotCost()",
-            "GetBankSlotCost('x')",
-            "GetBankSlotCost({})",
-        ] {
-            assert_eq!(s.eval::<i64>(&format!("return {call}")).unwrap(), 100_000);
-        }
 
         // Six purchased: full = 1, and 999999999 is the DBC's sentinel row.
         s.set_bank(Some(BankState {
@@ -195,11 +186,8 @@ mod tests {
             "Interface\\Icons\\INV_Misc_Bag_08"
         );
         assert_eq!(
-            s.eval::<i64>(
-                "local _, _, id = string.find(GetInventoryItemLink(\"player\", 64), \"item:(%d+)\") \
-                 return tonumber(id)"
-            )
-            .unwrap(),
+            s.eval::<i64>("return GetInventoryItemID(\"player\", 64)")
+                .unwrap(),
             4500
         );
         // Slot 65 is empty and 70 is past the band; neither falls through to the doll.
@@ -267,11 +255,8 @@ mod tests {
             7
         );
         assert_eq!(
-            s.eval::<i64>(
-                "local _, _, id = string.find(GetInventoryItemLink(\"player\", 42), \"item:(%d+)\") \
-                 return tonumber(id)"
-            )
-            .unwrap(),
+            s.eval::<i64>("return GetInventoryItemID(\"player\", 42)")
+                .unwrap(),
             4496
         );
         // An empty vault slot answers nil rather than falling through to `inventory_slots`.

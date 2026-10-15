@@ -32,15 +32,15 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 # macOS AppKit calls, at `benilla-app`'s pins so the graph has one objc2.
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-app-kit = { version = "0.2", features = [
-  # `bgwin`'s Accessory demotion and window ordering, and `modkeys`' modifier read.
-  "NSApplication",
-  "NSEvent",
-  # `mac_quit` walks the default menu bar to re-point the Quit item.
-  "NSMenu",
-  "NSMenuItem",
-  "NSResponder",
-  "NSRunningApplication",
-  "NSWindow",
+    # `bgwin`'s Accessory demotion and window ordering, and `modkeys`' modifier read.
+    "NSApplication",
+    "NSEvent",
+    # `mac_quit` walks the default menu bar to re-point the Quit item.
+    "NSMenu",
+    "NSMenuItem",
+    "NSResponder",
+    "NSRunningApplication",
+    "NSWindow",
 ] }
 # `MainThreadMarker`, for the AppKit calls above.
 objc2-foundation = "0.2"

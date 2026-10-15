@@ -52,11 +52,11 @@ use booth::{
     BoothBillboardSpec, BoothEffects, BoothInstance, BoothMotion, BoothPart, BoothRider,
 };
 mod dressup;
-pub(crate) use dressup::{DressUpBake, DressUpLook, DressUpPreview};
+pub(crate) use dressup::{DressUpBake, DressUpBakes, DressUpLook, DressUpPreview};
 mod glue_booth;
 pub(crate) use glue_booth::{
     CreateLook, GhostKit, GlueLook, GluePetBake, GluePreview, GluePreviewBake, GlueScene, PetLook,
-    PreviewBillboard, PreviewEffects, PreviewPart, PreviewRider, SceneFog, SelectLook, GLUE_SLOT,
+    PreviewBillboard, PreviewEffects, PreviewPart, PreviewRider, SelectLook, GLUE_SLOT,
 };
 mod light;
 pub(crate) use light::{material_variant, VariantLane};
@@ -64,10 +64,8 @@ use light::{model_pane_light, studio_light, BoothLight};
 pub(crate) mod test_bake;
 
 /// The round portrait slots, each with its own layer and camera. `"npc"` is an interaction
-/// window's NPC ([`crate::ui_session::InteractNpc`]); `"targettarget"` resolves only while drawn,
-/// and so do a party member's pet, `"partypetN"`, and the loot source `SetLootPortrait` binds
-/// ([`benilla_ui::script::LOOT_PORTRAIT_UNIT`]).
-const SLOTS: [&str; 14] = [
+/// window's NPC ([`crate::ui_session::InteractNpc`]); `"targettarget"` resolves only while drawn.
+const SLOTS: [&str; 9] = [
     "player",
     "target",
     "targettarget",
@@ -77,11 +75,6 @@ const SLOTS: [&str; 14] = [
     "party2",
     "party3",
     "party4",
-    "partypet1",
-    "partypet2",
-    "partypet3",
-    "partypet4",
-    benilla_ui::script::LOOT_PORTRAIT_UNIT,
 ];
 /// The character window's full-body pane: the dressed player, sampled square.
 const PAPERDOLL_SLOT: &str = "paperdoll";
@@ -97,7 +90,9 @@ const STABLE_SLOT: &str = "stable";
 /// Which booth a `<Model>`/`<PlayerModel>` pane samples, keyed by the pane's global name from the
 /// stock file (`PaperDollFrame.xml`, `TabardFrame.xml`, `PetPaperDollFrame.xml`,
 /// `InspectPaperDollFrame.xml`, `PetStable.xml`, `DressUpFrame.xml`,
-/// `Blizzard_AuctionDressUp.xml`). A pane not in this table draws nothing.
+/// `Blizzard_AuctionDressUp.xml`). Each of these has a window feeding it a subject and a yaw; a
+/// pane outside the table asks for its unit through `SetUnit` alone and takes a pooled dynamic
+/// booth instead ([`UnitPaneBooths`]).
 const MODEL_PANE_BOOTHS: [(&str, &str); 7] = [
     ("CharacterModelFrame", PAPERDOLL_SLOT),
     // The tabard designer's pane: the paper doll's bake, wearing the design under preview.
@@ -119,11 +114,6 @@ pub(crate) fn model_pane_booth(name: &str) -> Option<&'static str> {
         .find(|(pane, _)| *pane == name)
         .map(|(_, slot)| *slot)
 }
-
-/// The systems that write [`GluePreview`], one per glue screen set (the native screens', the
-/// stock glue VM's); the glue booth reads it after them, the same frame.
-#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) struct GluePreviewFeed;
 
 /// World is layer 0, the UI pass layer 1; each portrait slot gets its own layer from here up.
 const PORTRAIT_LAYER_BASE: usize = 2;
@@ -150,10 +140,13 @@ pub(crate) const MINIMAP_COMPOSITE_LAYER: usize = WARM_ORTHO_LAYER + 1;
 /// atlas through one camera on it.
 pub(crate) const UI_MODELS_LAYER: usize = MINIMAP_COMPOSITE_LAYER + 1;
 /// The first perspective model pane layer: a `<Model>` framed by its own camera needs a camera,
-/// and so a layer, of its own. The block tops the ladder so it can widen.
+/// and so a layer, of its own.
 pub(crate) const UI_MODEL_CAM_LAYER_BASE: usize = UI_MODELS_LAYER + 1;
 /// How many perspective model panes draw at once; a ninth draws nothing.
 pub(crate) const UI_MODEL_CAM_LAYERS: usize = 8;
+/// The first dynamic unit-pane booth layer ([`UnitPaneBooths`]). The block tops the ladder so it
+/// can widen.
+const UNIT_PANE_LAYER_BASE: usize = UI_MODEL_CAM_LAYER_BASE + UI_MODEL_CAM_LAYERS;
 
 // A booth camera's layer is its identity, for rendering and for the emitter-to-camera match.
 const _: () = assert!(
@@ -172,8 +165,15 @@ const _: () = assert!(
         && WARM_ORTHO_LAYER > WARM_BOOTH_LAYER
         && MINIMAP_COMPOSITE_LAYER > WARM_ORTHO_LAYER
         && UI_MODELS_LAYER > MINIMAP_COMPOSITE_LAYER
-        && UI_MODEL_CAM_LAYER_BASE > UI_MODELS_LAYER,
+        && UI_MODEL_CAM_LAYER_BASE > UI_MODELS_LAYER
+        && UNIT_PANE_LAYER_BASE >= UI_MODEL_CAM_LAYER_BASE + UI_MODEL_CAM_LAYERS,
     "booth render layers must be distinct — see GLUE_LAYER"
+);
+// `RenderLayers` grows past 64, but a camera whose layers spill into a second word pays a wider
+// intersect on every view; the whole ladder is meant to stay in the first.
+const _: () = assert!(
+    UNIT_PANE_LAYER_BASE + UNIT_PANE_SLOTS.len() < 64,
+    "the booth layer ladder must fit one RenderLayers word"
 );
 const _: () = assert!(
     PAPERDOLL_LAYER > PORTRAIT_LAYER_BASE + SLOTS.len() - 1,
@@ -430,6 +430,23 @@ struct Booth {
     baked: Option<LookKey>,
     /// Whose face the bake is, for the handover into [`PortraitBakes`] (party slots only).
     baked_guid: Option<u64>,
+    /// Which pane's assembled look stands in this booth, and at which
+    /// [`dressup::DressUpBake::revision`]; `None` means the booth holds a mirror (or nothing).
+    ///
+    /// **The pane is half the key, and leaving it out was a bug.** Each pane's bake numbers its
+    /// own revisions from 1, so a slot reassigned from one pane to another — which is what paging
+    /// a shop or a transmog grid does — met a fresh pane at revision 1 while the booth still said
+    /// 1, read that as "already current", and kept the previous pane's character. A page of cards
+    /// then showed one look wearing everything.
+    ///
+    /// The two paths hand the booth back and forth through this: staging an assembled look clears
+    /// [`Self::snap`] so a later mirror pass rebuilds, and mirroring clears this so a later
+    /// try-on restages.
+    staged: Option<(benilla_ui::widget::FrameHandle, u64)>,
+    /// Fresh bakes since the booth was made, for `WOW_FLASH_TRACE`'s churn report. A booth that
+    /// re-bakes dozens of times a second is rebuilding its contents instead of holding them, which
+    /// is what a pane "flashing" looks like from the renderer's side.
+    bakes: u32,
     /// Body panes only: the last snapshot, in place of `baked` ([`SnapKey`]).
     snap: Option<SnapKey>,
     /// The pane was drawn last frame: the edge detector for the show override (`0x505d00`).
@@ -440,6 +457,14 @@ struct Booth {
     wake: u32,
     /// A live widget (a body pane): it renders every frame its pane is drawn ([`BoothPanes`]).
     live: bool,
+    /// An animating widget rendered at the pool's shared rate instead of every frame
+    /// ([`PaneLife::Paced`]): a pooled unit pane with a rig standing in it. Never set beside
+    /// `live`, and cleared when the booth empties or the bake turns out to be rig-less — a
+    /// rig-less bake cannot move, so waking its camera on a cadence would buy nothing.
+    pool_paced: bool,
+    /// Wall second the pacer last tested this booth, so a cadence crossing is read as an edge
+    /// ([`pace_due`]).
+    pace_seen: f64,
     /// Textures the bake referenced that were not yet resident; the camera waits for each.
     pending: Vec<Handle<Image>>,
     /// When the `pending` hold began (wall secs), released at [`PENDING_LANDING_SECS`].
@@ -640,16 +665,269 @@ fn wake_booth<'a>(
     // A fresh bake owes a pipeline settle, judged once the settle window drains.
     booth.pipes_settling = true;
     booth.pipes_since = None;
+    booth.bakes = booth.bakes.saturating_add(1);
 }
 
 #[derive(Resource, Default)]
 struct Booths(HashMap<String, Booth>);
+
+/// `WOW_FLASH_TRACE=1`: name the booths that re-bake instead of holding their picture.
+///
+/// A model pane that "flashes" is almost always one whose booth is rebuilding its contents over
+/// and over — the UI's own visibility is steady, which `flash_trace` reports on, so a silent run
+/// there and a loud one here says the fault is in the render and not in the window. A booth that
+/// settles bakes a handful of times and then holds; one baking tens of times a second is thrashing.
+fn trace_booth_churn(
+    booths: Res<Booths>,
+    time: Res<Time>,
+    mut last: Local<HashMap<String, u32>>,
+    mut window_start: Local<Option<f64>>,
+    mut armed: Local<Option<bool>>,
+) {
+    if !*armed.get_or_insert_with(|| std::env::var_os("WOW_FLASH_TRACE").is_some()) {
+        return;
+    }
+    let now = f64::from(time.elapsed_secs());
+    let start = *window_start.get_or_insert(now);
+    if now - start < 1.0 {
+        return;
+    }
+    *window_start = Some(now);
+    let mut loud: Vec<(String, u32)> = Vec::new();
+    for (slot, booth) in &booths.0 {
+        let was = last
+            .insert(slot.clone(), booth.bakes)
+            .unwrap_or(booth.bakes);
+        let grew = booth.bakes.saturating_sub(was);
+        // **Any** bake is worth naming, not just a storm of them. The first cut asked for ten a
+        // second, which hid the case that matters: assembling one character costs tens of
+        // milliseconds, so a *single* bake in a frame is a visible lurch at 55 fps and eight of
+        // them across a shop page is a stutter. A quiet booth prints nothing, so this stays silent
+        // when it should.
+        if grew >= 1 {
+            loud.push((slot.clone(), grew));
+        }
+    }
+    if loud.is_empty() {
+        return;
+    }
+    loud.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let list = loud
+        .iter()
+        .map(|(s, n)| format!("{s} {n}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    warn!("flash: booths baked in the last second — {list}");
+}
 
 /// Where each booth is sampled on screen this frame: slot token to the region's aspect, from the
 /// UI extract. A body pane frames at that aspect and renders only while drawn; one frame stale,
 /// so the aspect latches into [`Booth::aspect`].
 #[derive(Resource, Default)]
 pub(crate) struct BoothPanes(pub(crate) HashMap<String, f32>);
+
+/// The dynamic unit-pane booths' slot names, one per pool slot. Fixed strings, not minted per
+/// pane, so the whole String-keyed booth machinery ([`Booths`], [`BoothCam`], [`PortraitImages`],
+/// [`BoothPanes`]) carries them with no second rendering path: a slot is a booth like any other,
+/// it is only *who stands in it* that moves.
+///
+/// **Sized for a grid of them, not a handful of portraits.** This was 8, which covers unit-frame
+/// portraits and nothing else: Tmog browses transmog with a page of **15** `DressUpModel` cells
+/// (`Tmog.itemsPerPage`) plus its own full-body pane, so with 8 slots its grid drew seven models
+/// and then a page of empty squares, and the log said so once per session ("all 8 dynamic
+/// unit-pane booths are taken"). 24 covers that page, its own pane, and the unit frames' own
+/// portraits at the same time.
+///
+/// The ceiling is the `RenderLayers` word: `UNIT_PANE_LAYER_BASE` is 29, so 34 is the most that
+/// fits and the assert below holds the line. The cost of an unclaimed slot is its render target
+/// alone — the booths are spawned **inactive** and only a claimed one renders — so this trades
+/// VRAM (24 × 256² ≈ 12 MB) for grids that fill, not per-frame work.
+pub(crate) const UNIT_PANE_SLOTS: [&str; 24] = [
+    "unitpane0",
+    "unitpane1",
+    "unitpane2",
+    "unitpane3",
+    "unitpane4",
+    "unitpane5",
+    "unitpane6",
+    "unitpane7",
+    "unitpane8",
+    "unitpane9",
+    "unitpane10",
+    "unitpane11",
+    "unitpane12",
+    "unitpane13",
+    "unitpane14",
+    "unitpane15",
+    "unitpane16",
+    "unitpane17",
+    "unitpane18",
+    "unitpane19",
+    "unitpane20",
+    "unitpane21",
+    "unitpane22",
+    "unitpane23",
+];
+
+/// The dynamic unit-pane bake size, square. Deviation: the reference draws a `<PlayerModel>`
+/// straight into the back buffer at the pane's own rect (`0x76d240`), so it has no bake size at
+/// all; here a pane needs a render target, and 256² is the round portraits' size rather than the
+/// body panes' 512² because the panes this pool serves are unit-frame portrait boxes a few dozen
+/// points across — eight 512² float targets would be 16 MB of VRAM for pixels nothing samples.
+/// The pane's own aspect still frames the camera ([`framing::pane_frame_at`]), so a non-square
+/// box is drawn un-stretched; only its resolution is capped.
+const UNIT_PANE_SIZE: u32 = 256;
+
+/// Which pane holds a pool slot, and what it asked for.
+#[derive(Clone, Copy, PartialEq)]
+struct UnitPaneClaim {
+    /// The pane that holds the slot. The claim key is the `FrameHandle`, not the frame's name:
+    /// `pfPortraitModelplayer` and an anonymous `CreateFrame("PlayerModel")` are the same kind of
+    /// caller, and a name is not a thing the renderer should have an opinion about.
+    pane: benilla_ui::widget::FrameHandle,
+    /// The GUID and camera index the pane published this frame.
+    subject: benilla_ui::script::UnitPaneSubject,
+    /// `SetFacing`/`SetRotation`'s yaw, spent on the booth's model root.
+    facing: f32,
+    /// The pane asked again this sweep; a slot that did not is released.
+    asked: bool,
+}
+
+/// The pooled dynamic booths behind `PlayerModel:SetUnit` on a pane no stock window claims
+/// ([`MODEL_PANE_BOOTHS`]).
+///
+/// pfUI alone creates one pane per unit frame — player, target, targettarget, pet, party1-4 and
+/// raid1-40, up to ~48 — and only the drawn ones need a booth, so the booths are pooled and
+/// capped exactly as the file panes' perspective cameras are ([`UI_MODEL_CAM_LAYERS`], whose doc
+/// says "a ninth draws nothing"). Past the cap a pane draws nothing: **not** the round 2D bust
+/// bake `SetPortraitTexture` produces, which would look plausible in a square portrait box while
+/// being a different thing entirely — a `<PlayerModel>` is a live model through a model camera.
+///
+/// Liveness comes from the UI extract, which claims a slot for every unit pane it *draws*; a
+/// claim that goes unrenewed through a full conversion is released ([`Self::sweep_begin`]). That
+/// is why a pane with no rect — pfUI's parentless `model.next`, a `SetUnit` change detector
+/// (`api/unitframes.lua:1456`) — never costs a slot: it is never drawn.
+#[derive(Resource, Default)]
+pub(crate) struct UnitPaneBooths {
+    /// One entry per [`UNIT_PANE_SLOTS`] index; `None` is free.
+    slots: [Option<UnitPaneClaim>; UNIT_PANE_SLOTS.len()],
+    /// The cap was refused at least once since the last frame it was not: one warning per edge,
+    /// never one a frame.
+    over_cap: bool,
+    /// A pane was refused during the sweep now open.
+    denied: bool,
+    /// The sweep that just closed both refused a pane and freed a slot, so the extract owes one
+    /// more full conversion for the claim to move across ([`Self::take_handover`]).
+    handover: bool,
+}
+
+impl UnitPaneBooths {
+    /// The panes currently holding a pool slot.
+    ///
+    /// The assembler ([`crate::entities::attach::build_pane_previews`]) uses this to spend its
+    /// per-frame assembly on panes that can actually be drawn: [`DressUpPreview::panes`] carries a
+    /// look for every open room, the stock dressing room's included, and that one has a booth of
+    /// its own.
+    pub(crate) fn pooled_panes(
+        &self,
+    ) -> impl Iterator<Item = benilla_ui::widget::FrameHandle> + '_ {
+        self.slots.iter().flatten().map(|claim| claim.pane)
+    }
+
+    /// The slot `pane` draws through, taking a free one if it holds none; `None` past the cap.
+    ///
+    /// A held slot stays held, so the first panes to ask keep their booths instead of the pool
+    /// thrashing between them — the policy `ui_models`' camera pool already runs ("Held slots stay
+    /// put so no tile rebuilds for its layer").
+    fn claim(
+        &mut self,
+        pane: benilla_ui::widget::FrameHandle,
+        subject: benilla_ui::script::UnitPaneSubject,
+        facing: f32,
+    ) -> Option<&'static str> {
+        let fresh = UnitPaneClaim {
+            pane,
+            subject,
+            facing,
+            asked: true,
+        };
+        if let Some(i) = self
+            .slots
+            .iter()
+            .position(|s| s.is_some_and(|c| c.pane == pane))
+        {
+            self.slots[i] = Some(fresh);
+            return Some(UNIT_PANE_SLOTS[i]);
+        }
+        match self.slots.iter().position(Option::is_none) {
+            Some(i) => {
+                self.slots[i] = Some(fresh);
+                self.over_cap = false;
+                Some(UNIT_PANE_SLOTS[i])
+            }
+            None => {
+                self.denied = true;
+                if !self.over_cap {
+                    self.over_cap = true;
+                    warn!(
+                        "portrait: all {} dynamic unit-pane booths are taken — a further \
+                         PlayerModel:SetUnit pane draws nothing until one frees",
+                        UNIT_PANE_SLOTS.len()
+                    );
+                }
+                None
+            }
+        }
+    }
+
+    /// Open a liveness sweep: every claim must be renewed by a [`Self::claim`] before
+    /// [`Self::sweep_end`] or it is dropped. Called only where the extract rebuilds its whole
+    /// pane map, so a settled or spliced frame — which re-converts no unchanged entry — cannot
+    /// evict a pane that is still on screen.
+    pub(crate) fn sweep_begin(&mut self) {
+        self.denied = false;
+        for slot in self.slots.iter_mut().flatten() {
+            slot.asked = false;
+        }
+    }
+
+    /// Close the sweep: release every slot whose pane did not ask again.
+    ///
+    /// A slot frees *after* the claims, so a pane refused during this sweep cannot take the slot
+    /// a pane that left this frame was still holding when it asked. That is what
+    /// [`Self::take_handover`] is for: the one extra conversion that moves the claim across.
+    /// Releasing at the top of the sweep instead would let an early new pane evict a slot a
+    /// later-drawn pane was about to renew, and a target frame hiding — pfUI hides it whenever
+    /// there is no target — would reshuffle every pane's slot and re-bake all eight.
+    pub(crate) fn sweep_end(&mut self) {
+        let mut freed = false;
+        for slot in self.slots.iter_mut() {
+            if slot.is_some_and(|c| !c.asked) {
+                *slot = None;
+                freed = true;
+            }
+        }
+        self.handover = self.denied && freed;
+        // A freed slot ends this exhaustion episode: the next one warns again, so a pool that
+        // fills, drains and fills again is two lines, not one followed by silence.
+        self.over_cap &= !freed;
+    }
+
+    /// Does the extract owe one full conversion so a refused pane can take a slot that just
+    /// freed? Clears on read.
+    ///
+    /// Gated on a slot actually freeing, not merely on a refusal: nine permanently drawn panes
+    /// refuse one pane every sweep, and asking for a conversion on that alone would pin the UI's
+    /// full-conversion path on forever.
+    pub(crate) fn take_handover(&mut self) -> bool {
+        std::mem::take(&mut self.handover)
+    }
+
+    /// Release every slot: no VM or no window, so no pane is drawing.
+    pub(crate) fn release_all(&mut self) {
+        self.slots = Default::default();
+    }
+}
 
 /// Both directions of the booth-UI bridge: the bake a region samples and the pane geometry the
 /// extract publishes.
@@ -659,6 +937,33 @@ pub(crate) struct BoothBridge<'w> {
     pub(crate) panes: ResMut<'w, BoothPanes>,
     /// The file panes' half: a tile request per pane, sampled back from the atlas.
     pub(crate) tiles: ResMut<'w, crate::ui_models::UiModelTiles>,
+    /// The unit panes' half: which pooled booth each drawn `SetUnit` pane samples.
+    pub(crate) unit_panes: ResMut<'w, UnitPaneBooths>,
+}
+
+impl BoothBridge<'_> {
+    /// The booth a `<Model>`/`<PlayerModel>` pane samples: the stock window's, by the pane's
+    /// global name, else a pooled dynamic one for a pane that named a unit. `None` draws nothing —
+    /// an unclaimed pane with no unit, or one past the pool's cap.
+    ///
+    /// The stock table is tried first and unconditionally, so the seven window panes keep the
+    /// booths their windows feed even though they also call `SetUnit`.
+    pub(crate) fn model_pane_slot(
+        &mut self,
+        name: Option<&str>,
+        handle: benilla_ui::widget::FrameHandle,
+        unit: Option<benilla_ui::script::UnitPaneSubject>,
+        facing: f32,
+    ) -> Option<&'static str> {
+        if let Some(stock) = name.and_then(model_pane_booth) {
+            return Some(stock);
+        }
+        // A pane whose token names nothing right now draws nothing and lets its slot go at the
+        // sweep, where the reference's widget would keep the duplicate it last loaded. The slot
+        // is the scarce thing: pfUI has more panes than the pool has booths, and holding one for
+        // a frame with no target would starve a pane that has one.
+        self.unit_panes.claim(handle, unit?, facing)
+    }
 }
 
 /// [`sync_portraits`]'s group inputs and overflow (it sits at Bevy's 16-parameter limit). The name
@@ -670,10 +975,8 @@ pub(crate) struct PartyBooths<'w, 's> {
     palettes: ResMut<'w, benilla_world::rig_palette::RigPalettes>,
     pet_bar: Res<'w, crate::ui_pet::PetBar>,
     names: Res<'w, crate::names::NameCache>,
-    /// What the UI drew last frame, read by `"targettarget"` and the loot source.
+    /// What the UI drew last frame, read by `"targettarget"` alone.
     panes: Res<'w, BoothPanes>,
-    /// The open loot, whose source `SetLootPortrait` bakes (`0x4c2bc5`, `[0xb71b48]`).
-    loot: Option<Res<'w, crate::ui_loot::LootState>>,
     /// The guid-keyed bake cache, and a fresh target plus the camera's [`RenderTarget`] for the
     /// handover.
     bakes: ResMut<'w, PortraitBakes>,
@@ -717,23 +1020,96 @@ fn feed_gx_aspect(
     }
 }
 
+/// Renders a second the whole pooled unit-pane pool shares ([`PaneLife::Paced`]), the registered
+/// default of `boothPaneRate`. It is the same budget whatever the frame rate, which is the
+/// property that makes the feature affordable at all; the panes divide it between them.
+///
+/// **240, raised from 60.** The original 60 was sized against a pool of eight — the player, the
+/// target and a party — where it bought 7.5 Hz each, and against a camera-frame measured at 462 µs
+/// of process CPU. Both premises moved: [`UNIT_PANE_SLOTS`] grew to 24 to seat a shop page of
+/// previews, which cut a drawn pane to ~3.5 Hz and read as a slideshow rather than an animation;
+/// and booth geometry no longer enters the sun's shadow cascades
+/// ([`booth::NO_BOOTH_SHADOW`]), so a camera-frame costs materially less than that measurement
+/// included.
+///
+/// At 240 a lone pane is display-smooth, two run at 120, eight at 30, a full shop page of
+/// seventeen at ~14 Hz and all 24 at 10 — coarse, but a portrait's idle breathing reads fine at
+/// 14 Hz where it does not at 3.5. The shared-budget property is untouched: a 40-man raid's
+/// portraits still cost exactly what one player's does.
+const PANE_POOL_RENDERS_PER_SEC: f32 = 240.0;
+
 /// The body panes' render rate: with `boothHalfRate` on (the default), a pane's camera renders
 /// every other frame while nothing else keeps it awake; the pose and item effects run at full
-/// rate ([`benilla_world::particles::ViewThrottled`]). The glue screens are exempt.
+/// rate ([`benilla_world::particles::ViewThrottled`]). The glue screens are exempt. The pooled
+/// unit panes run on [`Self::pool_per_sec`] instead, a rate rather than a frame divisor.
 ///
-/// Deviation: `boothHalfRate` is benilla's own CVar, because the reference draws its doll in the
-/// main pass and has no second view; a full-rate pass costs up to 7.6 ms a frame at 4K.
-#[derive(Resource, Clone, Copy, PartialEq, Eq, Debug)]
+/// Deviation: both CVars are benilla's own, because the reference draws its doll in the main pass
+/// and has no second view; a full-rate pass costs up to 7.6 ms a frame at 4K.
+#[derive(Resource, Clone, Copy, PartialEq, Debug)]
 pub(crate) struct PaneRate {
     /// Welded to the registered CVar's default in `cvars::tests`.
     pub(crate) half: bool,
+    /// `boothPaneRate`: pooled unit-pane renders a second, shared between the drawn panes. 0
+    /// freezes the pool at its last render (the pre-animation behaviour, kept reachable as the
+    /// one knob that costs nothing). Welded to the registered default in `cvars::tests`.
+    pub(crate) pool_per_sec: f32,
 }
 
 impl Default for PaneRate {
     /// Half-rate, hand-written so the default is not silently `false`.
     fn default() -> Self {
-        Self { half: true }
+        Self {
+            half: true,
+            pool_per_sec: PANE_POOL_RENDERS_PER_SEC,
+        }
     }
+}
+
+impl PaneRate {
+    /// Seconds between one pooled pane's renders with `drawn` of them on screen sharing the
+    /// budget; `None` renders none at all — the rate is off, or no pane is drawn.
+    ///
+    /// Sharing rather than paying per pane is the point: a 40-man raid's portraits cost exactly
+    /// what the player's own costs, they just each animate more coarsely.
+    fn pool_period(self, drawn: usize) -> Option<f64> {
+        (self.pool_per_sec > 0.0 && drawn > 0).then(|| drawn as f64 / f64::from(self.pool_per_sec))
+    }
+}
+
+/// Does a paced pane owe a render on the frame spanning `(prev, now)`? A cadence phase-locked to
+/// the wall clock, `phase` of a period in: the drawn pool slots sit a slice apart
+/// ([`pool_pace_phases`]), so their renders land on different frames instead of all eight on one
+/// frame and none on the next five.
+///
+/// Phase-locked rather than "one period on from the last render" so a frame-rate change, a hitch
+/// or a pane joining the pool cannot collapse the eight phases onto each other, and a stall is
+/// never paid back as a burst.
+fn pace_due(prev: f64, now: f64, period: f64, phase: f64) -> bool {
+    let tick = |t: f64| (t / period - phase).floor();
+    tick(now) > tick(prev)
+}
+
+/// Each pooled slot's slice of the shared cadence, in periods (`0..1`), and how many panes
+/// `drawn` says are on screen. An undrawn slot's phase is meaningless and reads 0.
+///
+/// The slice is the pane's **rank among the drawn panes**, not its index in [`UNIT_PANE_SLOTS`],
+/// because the period shrinks with the pane count: with three panes up, a fixed eighth-of-a-period
+/// stagger would land all three ticks inside one frame and leave the next five idle — the periodic
+/// hitch the stagger exists to prevent. Ranked in slot order, which is stable while the claims
+/// are, so a pane keeps its slice frame to frame.
+fn pool_pace_phases(drawn: [bool; UNIT_PANE_SLOTS.len()]) -> ([f64; UNIT_PANE_SLOTS.len()], usize) {
+    let mut phases = [0.0f64; UNIT_PANE_SLOTS.len()];
+    let mut n = 0usize;
+    for (phase, on_screen) in phases.iter_mut().zip(drawn) {
+        if on_screen {
+            *phase = n as f64;
+            n += 1;
+        }
+    }
+    for phase in &mut phases {
+        *phase /= n.max(1) as f64;
+    }
+    (phases, n)
 }
 
 /// A body booth's framing inputs: the pane geometry and the display aspect.
@@ -746,10 +1122,15 @@ pub(crate) struct BoothFraming<'w> {
 /// Owns the portrait bake pipeline: the [`PortraitImages`] bridge and the per-slot booths.
 pub(crate) struct PortraitPlugin;
 
-/// `boothHalfRate`'s change callback.
+/// `boothHalfRate`'s and `boothPaneRate`'s change callback.
 pub(crate) fn on_cvar(ev: On<crate::cvars::CvarChanged>, mut rate: ResMut<PaneRate>) {
     if ev.is("boothHalfRate") {
         rate.half = ev.flag();
+    }
+    if ev.is("boothPaneRate") {
+        // Negative is nonsense and would read as "off" through `pool_period`'s `> 0.0`; clamp so
+        // it reads as off deliberately rather than by accident.
+        rate.pool_per_sec = ev.num().max(0.0);
     }
 }
 
@@ -758,6 +1139,11 @@ impl Plugin for PortraitPlugin {
         app.init_resource::<PortraitImages>()
             .init_resource::<PortraitBakes>()
             .init_resource::<PaneRate>()
+            // `WOW_FLASH_TRACE=1` only; a no-op otherwise. In `Last` rather than `Update`: it
+            // reads `Booths` once a second against systems that write it all frame, which in
+            // `Update` is nine undeclared orders for an observer — and reading after the frame's
+            // booth work is what it means anyway.
+            .add_systems(Last, trace_booth_churn)
             .add_observer(on_cvar)
             .init_resource::<PaperDollBooth>()
             .init_resource::<InspectBooth>()
@@ -769,8 +1155,10 @@ impl Plugin for PortraitPlugin {
             .init_resource::<glue_booth::GluePetBake>()
             .init_resource::<dressup::DressUpPreview>()
             .init_resource::<dressup::DressUpBake>()
+            .init_resource::<dressup::DressUpBakes>()
             .init_resource::<Booths>()
             .init_resource::<BoothPanes>()
+            .init_resource::<UnitPaneBooths>()
             .init_resource::<GxAspect>()
             .init_resource::<BoothLight>()
             .add_systems(Startup, setup_booths)
@@ -786,12 +1174,13 @@ impl Plugin for PortraitPlugin {
                     bump_model_revision,
                     test_bake::sync_test_portraits,
                     sync_portraits,
-                    sync_paperdoll,
-                    sync_inspect_booth,
-                    sync_petdoll_booth,
                     // The stand-in must exist before the booth mirrors it.
                     sync_stable_standin,
-                    sync_stable_booth,
+                    // Every `<PlayerModel>` pane in one system: the four window panes and the
+                    // dynamic pool ([`sync_body_booths`]).
+                    // After the assembler that fills `DressUpBakes`: a pane's own look should
+                    // reach its booth the frame it is assembled, not the frame after.
+                    sync_body_booths.after(crate::entities::PaneLooksSet),
                     // The scene before the character standing in it: they commit as one pair
                     // (`glue_booth::PendingSwap`), and the booth reads the stage off the scene.
                     glue_booth::sync_glue_scene,
@@ -808,8 +1197,7 @@ impl Plugin for PortraitPlugin {
                     // Last: it reads the wake/pending state every sync above may have armed.
                     gate_booth_cameras,
                 )
-                    .chain()
-                    .after(GluePreviewFeed),
+                    .chain(),
             )
             // Re-face each booth's eye-glow cards to its own camera.
             .add_systems(Update, booth::face_booth_billboards)
@@ -968,11 +1356,15 @@ fn setup_booths(
                 target: image,
                 baked: None,
                 baked_guid: None,
+                bakes: 0,
                 snap: None,
+                staged: None,
                 shown: false,
                 show_rev: 0,
                 wake: 0,
                 live: false,
+                pool_paced: false,
+                pace_seen: 0.0,
                 pending: Vec::new(),
                 pending_since: None,
                 pipes_settling: false,
@@ -987,66 +1379,35 @@ fn setup_booths(
 
     // The four body booths: the paper doll, inspect, the pet paper doll and the stable
     // (`0x4cb870`), at 512², aimed per bake by `sync_body_booth`.
-    for (i, (slot, layer_index)) in [
+    for (slot, layer_index) in [
         (PAPERDOLL_SLOT, PAPERDOLL_LAYER),
         (INSPECT_SLOT, INSPECT_LAYER),
         (PETDOLL_SLOT, PETDOLL_LAYER),
         (STABLE_SLOT, STABLE_LAYER),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let image = images.add(new_target_image(PAPERDOLL_SIZE));
-        portraits
-            .0
-            .insert(slot.to_string(), PortraitSource::Live(image.clone()));
-        let layer = RenderLayers::layer(layer_index);
-        let root = commands
-            .spawn((Transform::IDENTITY, Visibility::Visible, layer.clone()))
-            .id();
-        commands.spawn((
-            booth_view_shape(),
-            Camera {
-                order: -100 + (SLOTS.len() + i) as isize,
-                // Transparent: a `<PlayerModel>` has no backdrop; the page's art shows behind.
-                clear_color: ClearColorConfig::Custom(Color::NONE),
-                ..default()
-            },
-            RenderTarget::Image(image.clone().into()),
-            // No glow: the reference paints `<PlayerModel>` widgets after the WorldFrame's FFX.
-            benilla_world::ffx_glow::FfxGlow::UI_PANE,
-            // A placeholder until the first bake.
-            Projection::from(PerspectiveProjection {
-                fov: PORTRAIT_FOV,
-                near: 0.02,
-                far: 100.0,
-                ..default()
-            }),
-            layer.clone(),
-            BoothCam(slot.to_string()),
-        ));
-        booths.0.insert(
-            slot.to_string(),
-            Booth {
-                layer,
-                root,
-                target: image,
-                baked: None,
-                baked_guid: None,
-                snap: None,
-                shown: false,
-                show_rev: 0,
-                wake: 0,
-                live: false,
-                pending: Vec::new(),
-                pending_since: None,
-                pipes_settling: false,
-                pipes_since: None,
-                aspect: 1.0,
-                rigged: false,
-                parked: false,
-                turn: Turn::default(),
-            },
+    ] {
+        spawn_pane_booth(
+            &mut commands,
+            &mut images,
+            &mut portraits,
+            &mut booths,
+            slot,
+            layer_index,
+            PAPERDOLL_SIZE,
+        );
+    }
+
+    // The dynamic unit-pane pool ([`UnitPaneBooths`]): spawned up front, inactive, exactly as
+    // `ui_models` spawns its perspective camera pool and for its reason — a camera spawned
+    // mid-frame misses the render world's extract, so its pane would skip a frame.
+    for (i, slot) in UNIT_PANE_SLOTS.iter().enumerate() {
+        spawn_pane_booth(
+            &mut commands,
+            &mut images,
+            &mut portraits,
+            &mut booths,
+            slot,
+            UNIT_PANE_LAYER_BASE + i,
+            UNIT_PANE_SIZE,
         );
     }
 
@@ -1056,9 +1417,94 @@ fn setup_booths(
     dressup::spawn_dressup_booth(&mut commands, &mut images, &mut portraits, &mut booths);
 }
 
+/// One `<PlayerModel>` pane booth: its render layer, model root, square render target and the
+/// camera that renders that layer into it before the world camera. Aimed per bake by
+/// [`sync_body_booth`], which is why the projection here is only a placeholder. The camera order
+/// follows the layer, the ladder every booth camera's order is read off.
+fn spawn_pane_booth(
+    commands: &mut Commands,
+    images: &mut Assets<Image>,
+    portraits: &mut PortraitImages,
+    booths: &mut Booths,
+    slot: &str,
+    layer_index: usize,
+    size: u32,
+) {
+    let image = images.add(new_target_image(size));
+    portraits
+        .0
+        .insert(slot.to_string(), PortraitSource::Live(image.clone()));
+    let layer = RenderLayers::layer(layer_index);
+    let root = commands
+        .spawn((Transform::IDENTITY, Visibility::Visible, layer.clone()))
+        .id();
+    commands.spawn((
+        booth_view_shape(),
+        Camera {
+            order: -100 + layer_index as isize,
+            // Transparent: a `<PlayerModel>` has no backdrop; the page's art shows behind.
+            clear_color: ClearColorConfig::Custom(Color::NONE),
+            is_active: false,
+            ..default()
+        },
+        RenderTarget::Image(image.clone().into()),
+        // No glow: the reference paints `<PlayerModel>` widgets after the WorldFrame's FFX.
+        benilla_world::ffx_glow::FfxGlow::UI_PANE,
+        // A placeholder until the first bake.
+        Projection::from(PerspectiveProjection {
+            fov: PORTRAIT_FOV,
+            near: 0.02,
+            far: 100.0,
+            ..default()
+        }),
+        layer.clone(),
+        BoothCam(slot.to_string()),
+    ));
+    booths.0.insert(
+        slot.to_string(),
+        Booth {
+            layer,
+            root,
+            target: image,
+            baked: None,
+            baked_guid: None,
+            bakes: 0,
+            snap: None,
+            staged: None,
+            shown: false,
+            show_rev: 0,
+            wake: 0,
+            live: false,
+            pool_paced: false,
+            pace_seen: 0.0,
+            pending: Vec::new(),
+            pending_since: None,
+            pipes_settling: false,
+            pipes_since: None,
+            aspect: 1.0,
+            rigged: false,
+            parked: false,
+            turn: Turn::default(),
+        },
+    );
+}
+
 /// `true` while the `WOW_PORTRAIT_TEST` debug bake owns the booths (read once).
 fn test_mode(cached: &mut Option<bool>) -> bool {
     *cached.get_or_insert_with(|| std::env::var("WOW_PORTRAIT_TEST").is_ok_and(|s| !s.is_empty()))
+}
+
+/// Whether the debug bake hands the demand gate its say back (`WOW_PORTRAIT_TEST_GATE=1`).
+///
+/// By default the bake pins every booth camera on, because a bake exists to be looked at and the
+/// gate would sleep most of the slots a frame after they land. That pinning also makes the bake
+/// useless for measuring the gate itself: every camera renders every frame by construction, which
+/// is the expensive case whatever the gate would have decided. Honouring the gate is how its real
+/// behaviour gets measured with no server — the one load the gate is there to bound (a screenful
+/// of baked panes) is exactly what this bake can build on the login screen.
+fn test_gate_honored() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("WOW_PORTRAIT_TEST_GATE").is_some())
 }
 
 /// benilla's `UNIT_MODEL_CHANGED` for the producers that are not a change of dress; a body pane
@@ -1124,10 +1570,14 @@ struct SnapKey {
     rev: u32,
     show: u32,
     aspect_bits: u32,
+    /// The raw camera index the pane frames through: `SetCamera` moves it (`0x76cec0` writes the
+    /// same `+0x31c` slot `SetUnit`'s load did), and the aim happens inside the bake.
+    camera: i32,
 }
 
 impl SnapKey {
     /// The key for `unit`'s pane this frame.
+    #[allow(clippy::too_many_arguments)]
     fn build(
         unit: Entity,
         parts: &[&PortraitPart],
@@ -1138,6 +1588,7 @@ impl SnapKey {
         rev: u32,
         show: u32,
         aspect: f32,
+        camera: i32,
     ) -> Self {
         // Sorted, so sibling order cannot move the key.
         let mut stable: Vec<(AssetId<Mesh>, AssetId<WowModelMaterial>)> = parts
@@ -1177,6 +1628,7 @@ impl SnapKey {
             rev,
             show,
             aspect_bits: aspect.to_bits(),
+            camera,
         }
     }
 }
@@ -1341,32 +1793,6 @@ fn sync_portraits(
                 entity
             }
             "npc" => interact_npc.0,
-            // Gated on the UI drawing it, as `"targettarget"`: no stock file binds it.
-            benilla_ui::script::LOOT_PORTRAIT_UNIT => party
-                .panes
-                .0
-                .contains_key(token)
-                .then(|| {
-                    party
-                        .loot
-                        .as_ref()
-                        .and_then(|l| l.source())
-                        .and_then(|g| party.index.0.get(&g).copied())
-                })
-                .flatten(),
-            // A party member's pet, gated on the UI drawing it as `"targettarget"` is: a slot's
-            // frame ships hidden, and an undrawn one would bake for nothing.
-            tok if tok.starts_with("partypet") => {
-                let (entity, stand_in) = party_pet_subject(
-                    &party.roster,
-                    tok,
-                    party.panes.0.contains_key(tok),
-                    |g| party.index.0.get(&g).copied(),
-                    |g| party.index.0.get(&g).and_then(|e| stores_q.get(*e).ok()),
-                );
-                unseen = stand_in.or(unseen);
-                entity
-            }
             // Out of range, the stand-in's race and sex come from the name cache.
             tok => {
                 let member = tok
@@ -1557,134 +1983,6 @@ fn sync_portraits(
     }
 }
 
-/// Each frame, bake the self player's dressed look into the paper-doll booth, full-body and spun
-/// to [`PaperDollBooth::yaw`]. A [`SnapKey`] change re-bakes; a yaw change only re-rotates.
-fn sync_paperdoll(
-    mut commands: Commands,
-    mut booths: ResMut<Booths>,
-    mut portraits: ResMut<PortraitImages>,
-    mut booth_light: ResMut<BoothLight>,
-    creatures: Option<Res<Creatures>>,
-    self_q: Query<Entity, With<SelfPlayer>>,
-    ent_q: Query<&NetEntity>,
-    look: DressedLook,
-    paperdoll: Res<PaperDollBooth>,
-    mut palettes: ResMut<benilla_world::rig_palette::RigPalettes>,
-    mut wow_mats: ResMut<Assets<WowModelMaterial>>,
-    mut env_cache: Local<Option<bool>>,
-    mut last_pose: Local<Option<(f32, f32)>>,
-    mut cams: Query<(&BoothCam, &mut Transform, &mut Projection)>,
-    framing_in: BoothFraming,
-    anim_data: Option<Res<crate::creature_anim::AnimData>>,
-) {
-    if test_mode(&mut env_cache) {
-        return; // the test bake owns the booths
-    }
-    sync_body_booth(
-        &mut palettes,
-        PAPERDOLL_SLOT,
-        self_q.single().ok(),
-        paperdoll.yaw,
-        &mut last_pose,
-        framing_in.gx.0,
-        &mut commands,
-        &mut booths,
-        &mut portraits,
-        &mut booth_light,
-        creatures.as_deref(),
-        &ent_q,
-        &look,
-        &mut wow_mats,
-        &mut cams,
-        anim_data.as_deref(),
-        &framing_in.panes,
-    );
-}
-
-/// The inspect window's pane, pointed at [`crate::ui_inspect`]'s unit.
-fn sync_inspect_booth(
-    mut commands: Commands,
-    mut booths: ResMut<Booths>,
-    mut portraits: ResMut<PortraitImages>,
-    mut booth_light: ResMut<BoothLight>,
-    creatures: Option<Res<Creatures>>,
-    ent_q: Query<&NetEntity>,
-    look: DressedLook,
-    inspect: Res<InspectBooth>,
-    mut palettes: ResMut<benilla_world::rig_palette::RigPalettes>,
-    mut wow_mats: ResMut<Assets<WowModelMaterial>>,
-    mut env_cache: Local<Option<bool>>,
-    mut last_pose: Local<Option<(f32, f32)>>,
-    mut cams: Query<(&BoothCam, &mut Transform, &mut Projection)>,
-    framing_in: BoothFraming,
-    anim_data: Option<Res<crate::creature_anim::AnimData>>,
-) {
-    if test_mode(&mut env_cache) {
-        return;
-    }
-    sync_body_booth(
-        &mut palettes,
-        INSPECT_SLOT,
-        inspect.unit,
-        inspect.yaw,
-        &mut last_pose,
-        framing_in.gx.0,
-        &mut commands,
-        &mut booths,
-        &mut portraits,
-        &mut booth_light,
-        creatures.as_deref(),
-        &ent_q,
-        &look,
-        &mut wow_mats,
-        &mut cams,
-        anim_data.as_deref(),
-        &framing_in.panes,
-    );
-}
-
-/// The pet paper doll's pane, pointed at [`crate::ui_pet_doll`]'s pet.
-fn sync_petdoll_booth(
-    mut commands: Commands,
-    mut booths: ResMut<Booths>,
-    mut portraits: ResMut<PortraitImages>,
-    mut booth_light: ResMut<BoothLight>,
-    creatures: Option<Res<Creatures>>,
-    ent_q: Query<&NetEntity>,
-    look: DressedLook,
-    petdoll: Res<PetDollBooth>,
-    mut palettes: ResMut<benilla_world::rig_palette::RigPalettes>,
-    mut wow_mats: ResMut<Assets<WowModelMaterial>>,
-    mut env_cache: Local<Option<bool>>,
-    mut last_pose: Local<Option<(f32, f32)>>,
-    mut cams: Query<(&BoothCam, &mut Transform, &mut Projection)>,
-    framing_in: BoothFraming,
-    anim_data: Option<Res<crate::creature_anim::AnimData>>,
-) {
-    if test_mode(&mut env_cache) {
-        return;
-    }
-    sync_body_booth(
-        &mut palettes,
-        PETDOLL_SLOT,
-        petdoll.unit,
-        petdoll.yaw,
-        &mut last_pose,
-        framing_in.gx.0,
-        &mut commands,
-        &mut booths,
-        &mut portraits,
-        &mut booth_light,
-        creatures.as_deref(),
-        &ent_q,
-        &look,
-        &mut wow_mats,
-        &mut cams,
-        anim_data.as_deref(),
-        &framing_in.panes,
-    );
-}
-
 /// The stable pane's stand-in subject ([`PortraitStandIn`]), keyed on the display: two pets that
 /// share one are the same model, as in the reference's cached branch.
 #[derive(Resource, Default)]
@@ -1750,8 +2048,41 @@ fn sync_stable_standin(
     );
 }
 
-/// The stable window's pane, with the stand-in as the fallback subject.
-fn sync_stable_booth(
+/// Which window feeds each stock body pane, and the dynamic pool's guid lookup: one system param
+/// so [`sync_body_booths`] stays under Bevy's 16-parameter ceiling.
+#[derive(SystemParam)]
+struct PaneSubjects<'w, 's> {
+    self_q: Query<'w, 's, Entity, With<SelfPlayer>>,
+    paperdoll: Res<'w, PaperDollBooth>,
+    inspect: Res<'w, InspectBooth>,
+    petdoll: Res<'w, PetDollBooth>,
+    stable: Res<'w, StableBooth>,
+    /// The stable pane's fallback subject, a bodiless stabled pet ([`sync_stable_standin`]).
+    stand_in: Res<'w, StableStandIn>,
+    /// The dynamic pool's claims, written by the UI extract.
+    unit_panes: Res<'w, UnitPaneBooths>,
+    /// Guid to entity, for a pooled pane's subject: the extract hands over a GUID, because the
+    /// unit-token grammar lives in the VM and only the VM should own it.
+    index: Res<'w, crate::net::GuidIndex>,
+    /// Each pooled pane's assembled try-on look, when it has one
+    /// ([`crate::entities::attach::build_pane_previews`]). Grouped here rather than taken as its
+    /// own system param because `sync_body_booths` is at bevy's parameter-tuple limit, and this
+    /// belongs with the claims it is keyed by.
+    bakes: Res<'w, dressup::DressUpBakes>,
+}
+
+/// Each frame, bake every `<PlayerModel>` pane's subject into its booth.
+///
+/// One system for all of them, not one per pane: each body-pane sync was an identical wrapper
+/// around [`sync_body_booth`] holding the same `Commands`, `Booths`, `PortraitImages`, booth
+/// camera `Transform` and material store, so four of them cost four copies of the same ~130
+/// undeclared-order pairs against everything else that touches a `Transform`
+/// (`game_plugins::UPDATE_ACTIONABLE_CEILING`). Folding them — and the dynamic pool with them —
+/// leaves one set.
+///
+/// The stock panes are driven first, in the order their chain ran them, then the dynamic pool
+/// ([`UnitPaneBooths`]): a slot with no claim is handed `None`, which empties its booth.
+fn sync_body_booths(
     mut commands: Commands,
     mut booths: ResMut<Booths>,
     mut portraits: ResMut<PortraitImages>,
@@ -1759,47 +2090,304 @@ fn sync_stable_booth(
     creatures: Option<Res<Creatures>>,
     ent_q: Query<&NetEntity>,
     look: DressedLook,
-    stable: Res<StableBooth>,
-    stand_in: Res<StableStandIn>,
+    subjects: PaneSubjects,
     mut palettes: ResMut<benilla_world::rig_palette::RigPalettes>,
     mut wow_mats: ResMut<Assets<WowModelMaterial>>,
     mut env_cache: Local<Option<bool>>,
-    mut last_pose: Local<Option<(f32, f32)>>,
+    // The applied `(yaw, root scale)` per slot, which a resize re-latches without a re-bake;
+    // `None` is a booth with nothing posed in it.
+    mut last_pose: Local<HashMap<&'static str, Option<(f32, f32)>>>,
     mut cams: Query<(&BoothCam, &mut Transform, &mut Projection)>,
     framing_in: BoothFraming,
     anim_data: Option<Res<crate::creature_anim::AnimData>>,
 ) {
     if test_mode(&mut env_cache) {
-        return;
+        return; // the test bake owns the booths
     }
-    sync_body_booth(
-        &mut palettes,
-        STABLE_SLOT,
-        stable.unit.or(stand_in.entity),
-        stable.yaw,
-        &mut last_pose,
-        framing_in.gx.0,
-        &mut commands,
-        &mut booths,
-        &mut portraits,
-        &mut booth_light,
-        creatures.as_deref(),
-        &ent_q,
-        &look,
-        &mut wow_mats,
-        &mut cams,
-        anim_data.as_deref(),
-        &framing_in.panes,
-    );
+    // The four stock window panes: full-body, live, framed through the characterinfo camera.
+    let stock: [(&'static str, Option<Entity>, f32); 4] = [
+        (
+            PAPERDOLL_SLOT,
+            subjects.self_q.single().ok(),
+            subjects.paperdoll.yaw,
+        ),
+        (INSPECT_SLOT, subjects.inspect.unit, subjects.inspect.yaw),
+        (PETDOLL_SLOT, subjects.petdoll.unit, subjects.petdoll.yaw),
+        (
+            STABLE_SLOT,
+            subjects.stable.unit.or(subjects.stand_in.entity),
+            subjects.stable.yaw,
+        ),
+    ];
+    for (slot, unit, yaw) in stock {
+        sync_body_booth(
+            &mut palettes,
+            slot,
+            unit,
+            yaw,
+            benilla_ui::widget::PANE_UNIT_CAMERA,
+            pane_life(slot),
+            last_pose.entry(slot).or_default(),
+            framing_in.gx.0,
+            &mut commands,
+            &mut booths,
+            &mut portraits,
+            &mut booth_light,
+            creatures.as_deref(),
+            &ent_q,
+            &look,
+            &mut wow_mats,
+            &mut cams,
+            anim_data.as_deref(),
+            &framing_in.panes,
+        );
+    }
+    // The dynamic pool: an addon's own pane, through the camera it asked for, animating at the
+    // pool's shared render rate ([`PaneLife::Paced`]).
+    for (i, slot) in UNIT_PANE_SLOTS.iter().enumerate() {
+        let claim = subjects.unit_panes.slots[i];
+        let unit = claim.and_then(|c| subjects.index.0.get(&c.subject.guid).copied());
+        let camera = claim.map_or(benilla_ui::widget::PANE_UNIT_CAMERA, |c| c.subject.camera);
+        let yaw = claim.map_or(0.0, |c| c.facing);
+        // A pane that has been dressed draws its **own** look, not a mirror of the live player.
+        //
+        // The shop builds a `DressUpModel` per card and calls `SetUnit("player")`, `Undress()` and
+        // `TryOn(itemid)` on each, so every card is a different look on the same body. The mirror
+        // path below can only ever show what the player is actually wearing, which is why a page of
+        // cards used to be a page of the same character and the Fashion tab could not show an item
+        // on you. When `build_pane_previews` has assembled this pane's look, stage that instead.
+        if let Some((pane, staged)) = claim
+            .map(|c| c.pane)
+            .and_then(|pane| subjects.bakes.by_pane.get(&pane).map(|bake| (pane, bake)))
+            .filter(|(_, bake)| !bake.parts.is_empty())
+        {
+            if stage_pane_look(
+                slot,
+                pane,
+                staged,
+                camera,
+                yaw,
+                framing_in.gx.0,
+                &mut commands,
+                &mut booths,
+                &mut booth_light,
+                creatures.as_deref(),
+                &mut wow_mats,
+                &mut palettes,
+                &mut cams,
+                anim_data.as_deref(),
+                &framing_in.panes,
+                last_pose.entry(slot).or_default(),
+            ) {
+                continue;
+            }
+            // Not ready (a material or the rig is still loading): fall through to the mirror for
+            // this frame rather than leaving the pane blank, and restage when it lands.
+        }
+        sync_body_booth(
+            &mut palettes,
+            slot,
+            unit,
+            yaw,
+            camera,
+            pane_life(slot),
+            last_pose.entry(slot).or_default(),
+            framing_in.gx.0,
+            &mut commands,
+            &mut booths,
+            &mut portraits,
+            &mut booth_light,
+            creatures.as_deref(),
+            &ent_q,
+            &look,
+            &mut wow_mats,
+            &mut cams,
+            anim_data.as_deref(),
+            &framing_in.panes,
+        );
+    }
 }
 
-/// Bake `unit`'s full-body dressed look into the `slot` booth at `yaw`, for all four body panes;
-/// `None` empties it. `unit` may be a [`PortraitStandIn`].
+/// Does the booth have to be rebuilt for this pane's bake?
+///
+/// Keyed on the **pane and** the revision, never the revision alone: every pane numbers its own
+/// bakes from 1, so a slot handed from one pane to another meets a fresh pane at revision 1 while
+/// the booth still holds 1. Comparing numbers alone read that as "already current" and kept the
+/// previous pane's character, which is how a shop page came to show one look wearing everything.
+fn needs_restage(
+    staged: Option<(benilla_ui::widget::FrameHandle, u64)>,
+    pane: benilla_ui::widget::FrameHandle,
+    revision: u64,
+    had_aspect: f32,
+    aspect: f32,
+) -> bool {
+    staged != Some((pane, revision)) || had_aspect != aspect
+}
+
+/// Stage a pooled pane's own assembled look into its booth, framed and turned like the mirrored
+/// path frames and turns one. `true` when the booth now holds this bake — including when it
+/// already did and there was nothing to do.
+///
+/// `false` means the rig or a material has not landed and the caller should mirror for this frame;
+/// the latch is left alone, so the next frame tries again.
+#[allow(clippy::too_many_arguments)]
+fn stage_pane_look(
+    slot: &'static str,
+    pane: benilla_ui::widget::FrameHandle,
+    bake: &dressup::DressUpBake,
+    camera: i32,
+    yaw: f32,
+    display_aspect: f32,
+    commands: &mut Commands,
+    booths: &mut Booths,
+    booth_light: &mut BoothLight,
+    creatures: Option<&Creatures>,
+    wow_mats: &mut Assets<WowModelMaterial>,
+    palettes: &mut benilla_world::rig_palette::RigPalettes,
+    cams: &mut Query<(&BoothCam, &mut Transform, &mut Projection)>,
+    anim_data: Option<&crate::creature_anim::AnimData>,
+    panes: &BoothPanes,
+    last_pose: &mut Option<(f32, f32)>,
+) -> bool {
+    let Some(creatures) = creatures else {
+        return false;
+    };
+    let Some(booth) = booths.0.get_mut(slot) else {
+        return false;
+    };
+    let aspect = panes.0.get(slot).copied().unwrap_or(booth.aspect);
+    let fresh = needs_restage(booth.staged, pane, bake.revision, booth.aspect, aspect);
+    let Some(anchors) = booth_anchors(Some(creatures), Some(bake.display_id)) else {
+        booth.wake = booth.wake.max(BOOTH_SETTLE_FRAMES);
+        return false;
+    };
+    if fresh {
+        if dressup::stage_assembled_bake(
+            commands,
+            booth,
+            bake,
+            booth_light,
+            wow_mats,
+            palettes,
+            creatures,
+            anim_data.map(|a| &a.0),
+        )
+        .is_none()
+        {
+            return false;
+        }
+        booth.aspect = aspect;
+        booth.staged = Some((pane, bake.revision));
+        if booth_log() {
+            eprintln!(
+                "[booth] pane stage slot={slot} pane={pane:?} rev={} display={} parts={}",
+                bake.revision,
+                bake.display_id,
+                bake.parts.len(),
+            );
+        }
+        // The mirrored path keys on `snap`; clearing it means a pane that stops being dressed
+        // (its room closed) rebuilds from the live unit instead of keeping this bake forever.
+        booth.snap = None;
+        booth.baked = None;
+        booth.baked_guid = None;
+        *last_pose = None;
+        log_frame(
+            slot,
+            &anchors,
+            &framing::pane_frame_at(&anchors, aspect, camera).0,
+        );
+    }
+    aim(
+        cams,
+        slot,
+        &framing::pane_frame_at(&anchors, aspect, camera),
+    );
+    // The root's yaw and scale, as [`sync_body_booth`] applies them: latched together, because
+    // both move on a resize.
+    let model_scale = framing::pane_root_scale_at(&anchors, display_aspect, camera);
+    if *last_pose != Some((yaw, model_scale)) {
+        commands.entity(booth.root).insert(
+            Transform::from_rotation(Quat::from_rotation_y(yaw))
+                .with_scale(Vec3::splat(model_scale)),
+        );
+        *last_pose = Some((yaw, model_scale));
+        booth.wake = booth.wake.max(BOOTH_SETTLE_FRAMES);
+    }
+    true
+}
+
+/// How a pane booth runs. Both arms animate — a `<PlayerModel>` is a live model (`0x76d680`),
+/// which is the whole point of the widget — and they differ only in how often the bake is
+/// re-rendered and whether the worn items' emitters come with it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum PaneLife {
+    /// The reference's `<PlayerModel>` exactly: animating, carrying the worn items' emitters, and
+    /// rendered every frame its pane is drawn (half-rate under `boothHalfRate`, [`PaneRate`]).
+    /// The four stock window panes, each of which is on screen only while its window is open.
+    Live,
+    /// Animating, but re-rendered at a bounded rate the whole pool shares
+    /// ([`PaneRate::pool_period`]) instead of every frame, and with no item emitters: the pooled
+    /// dynamic unit panes ([`UnitPaneBooths`]), which are on screen for the whole session and of
+    /// which there can be eight.
+    ///
+    /// Between its renders the camera sleeps and [`benilla_world::rig_anim::AnimParked`] holds
+    /// the pose while the sequence clock keeps running, so each wake lands on the pose the
+    /// absolute clock says — the clip plays at speed, sampled coarsely, never a slowed-down walk
+    /// of it.
+    ///
+    /// Deviation, and the reason for it in one place: the reference drew one `<PlayerModel>` at a
+    /// time *in the main pass*, so it cost a draw and no second view. Here every pane is its own
+    /// off-screen camera, and an active camera is not cheap — bevy's `check_visibility` sweeps
+    /// the whole visible population once per active view, then the render world extracts, queues
+    /// and encodes a pass for it. Measured at 256² against a 14.9 k-entity outdoor scene
+    /// (release, Ryzen 7 7800X3D / RX 7900 XTX): **38 µs of GPU, 117 µs of main-thread CPU and
+    /// 462 µs of process CPU per camera-frame**, so eight of them every frame would be ~0.9 ms of
+    /// main thread and ~3.7 ms of process CPU — a real frame-rate cost for a 36-point portrait
+    /// box. Spending a *rate* instead makes the whole feature cost the same at 20 fps as at 300,
+    /// and the same with one portrait up as with eight.
+    Paced,
+}
+
+impl PaneLife {
+    /// How the bake's Stand runs. Every pane animates: the widget is a live model (`0x76d680`),
+    /// and a paced pane's coarseness lives in its render cadence, never in the clip's own clock —
+    /// a portrait sampled at 7.5 Hz still breathes at the rate the artist authored, it is just
+    /// seen in fewer frames.
+    fn motion(self) -> BoothMotion {
+        BoothMotion::Loop
+    }
+
+    /// Does the bake carry the worn items' emitters (a weapon's `ItemVisuals` glow)? Only a live
+    /// pane: a paced one renders a frame at a time with its emitters frozen in between, which
+    /// crawls a glow rather than running it, and through a unit frame's camera-0 bust an item is
+    /// out of frame anyway.
+    fn emitters(self) -> bool {
+        self == PaneLife::Live
+    }
+}
+
+/// How the booth behind a `<PlayerModel>` slot runs: a pooled dynamic unit pane is paced, every
+/// stock window pane is the reference's live widget. The split is the slot's, not the caller's,
+/// so the two loops in [`sync_body_booths`] cannot drift apart.
+fn pane_life(slot: &str) -> PaneLife {
+    if UNIT_PANE_SLOTS.contains(&slot) {
+        PaneLife::Paced
+    } else {
+        PaneLife::Live
+    }
+}
+
+/// Bake `unit`'s dressed look into the `slot` booth at `yaw`, framed through raw camera index
+/// `camera`; `None` empties it. `unit` may be a [`PortraitStandIn`].
+#[allow(clippy::too_many_arguments)]
 fn sync_body_booth(
     palettes: &mut benilla_world::rig_palette::RigPalettes,
     slot: &str,
     unit: Option<Entity>,
     yaw: f32,
+    camera: i32,
+    life: PaneLife,
     last_pose: &mut Option<(f32, f32)>,
     display_aspect: f32,
     commands: &mut Commands,
@@ -1839,9 +2427,11 @@ fn sync_body_booth(
             commands.entity(booth.root).despawn_related::<Children>();
             booth.snap = None;
             *last_pose = None;
-            // Render the emptied stage; with no emitters left it is not live.
+            // Render the emptied stage; with no emitters left it is not live, and with no rig
+            // left there is nothing for the pacer to advance.
             booth.wake = BOOTH_SETTLE_FRAMES;
             booth.live = false;
+            booth.pool_paced = false;
             booth.pending.clear();
             clear_booth_rig(commands, booth.root);
             booth.rigged = false;
@@ -1861,6 +2451,7 @@ fn sync_body_booth(
         rev,
         booth.show_rev,
         aspect,
+        camera,
     );
     // A stand-in carries its display on itself.
     let display_id = ent_q
@@ -1870,9 +2461,9 @@ fn sync_body_booth(
         .or_else(|| look.stand_in_display(unit));
     // Anchors before any teardown; the root scale needs them on idle frames too.
     let anchors_now = booth_anchors(creatures, display_id);
-    let model_scale = anchors_now
-        .as_ref()
-        .map_or(1.0, |a| framing::pane_root_scale(a, display_aspect));
+    let model_scale = anchors_now.as_ref().map_or(1.0, |a| {
+        framing::pane_root_scale_at(a, display_aspect, camera)
+    });
     // The reference's re-`SetUnit` set (`SnapKey`), which a weapon draw is not in.
     let parts_changed = booth.snap.as_ref() != Some(&key);
     if parts_changed {
@@ -1945,29 +2536,38 @@ fn sync_body_booth(
                     .map(|ibp| (r.skeleton, ibp, r.animations))
             }),
             anim_data.map(|a| &a.0),
-            // The pane animates, as the reference's `<PlayerModel>` renders live.
-            BoothMotion::Loop,
+            life.motion(),
             hand_grip(&riders, &billboards, &effects),
             &booth_billboards,
             BoothInstance::default(),
         );
-        // Item effects: only the body panes, live widgets in the reference, carry them.
-        spawn_booth_effects(
-            commands,
-            &mut booth_rig,
-            &booth.layer,
-            booth_light.pane.buffer.as_ref(),
-            &booth_effects,
-            BoothInstance::default(),
-        );
+        // Item effects: only the live window panes carry them. A paced pane renders a frame at a
+        // time with its emitters frozen in between, which would crawl a glow instead of running
+        // it; and through a unit frame's camera-0 bust an item's emitters are out of frame
+        // anyway. The round portrait bake spawns none for the adjacent reason.
+        if life.emitters() {
+            spawn_booth_effects(
+                commands,
+                &mut booth_rig,
+                &booth.layer,
+                booth_light.pane.buffer.as_ref(),
+                &booth_effects,
+                BoothInstance::default(),
+            );
+        }
         booth.turn.rebaked();
-        // Live, emitters or not: rendered every frame its pane is drawn.
-        booth.live = true;
+        // Live, emitters or not: rendered every frame its pane is drawn. A paced pane instead
+        // wakes for one frame per cadence tick ([`gate_booth_cameras`]) and sleeps between, the
+        // target keeping the last render — and only with a rig, since a bake with no skeleton
+        // cannot move and waking its camera would re-render the same pixels.
+        booth.live = life == PaneLife::Live;
         booth.rigged = booth_rig.rigged();
+        booth.pool_paced = life == PaneLife::Paced && booth.rigged;
         booth_rig.finish(commands);
         booth.parked = false;
-        log_frame(slot, &anchors, &body_frame(&anchors, aspect).0);
-        aim(cams, slot, &body_frame(&anchors, aspect));
+        let cam_rig = framing::pane_frame_at(&anchors, aspect, camera);
+        log_frame(slot, &anchors, &cam_rig.0);
+        aim(cams, slot, &cam_rig);
         log_bake(slot, "bake", &parts, &riders, &billboards, &effects);
         wake_booth(
             booth,
@@ -2031,6 +2631,14 @@ fn pipe_settle(compiling: bool, wake_drained: bool, held_for: f64) -> PipeSettle
 /// The demand-render gate: a booth camera renders only for [`Booth::wake`] frames after a content
 /// edge, while a texture or pipeline is pending, or while its content is live (the glue scene, a
 /// drawn body pane), and throughout the warm pass, which compiles the booths' pipelines.
+///
+/// It is also where the pooled unit panes animate: a paced booth ([`Booth::pool_paced`]) is armed
+/// for one frame per cadence tick ([`pace_due`]), which both renders it and lifts
+/// [`benilla_world::rig_anim::AnimParked`] for that frame, so the wake lands on the pose the
+/// absolute clock says. Running from here rather than from a system of its own is deliberate: the
+/// wake field, the park marker and the camera flag are one state machine, and a second writer of
+/// it would be a second undeclared order against everything this one already pairs with
+/// (`game_plugins::UPDATE_ACTIONABLE_CEILING`).
 fn gate_booth_cameras(
     mut commands: Commands,
     mut booths: ResMut<Booths>,
@@ -2053,10 +2661,20 @@ fn gate_booth_cameras(
     markers: Query<(), With<benilla_world::rig_anim::AnimParked>>,
     mut env_cache: Local<Option<bool>>,
 ) {
-    let test = test_mode(&mut env_cache);
+    // `test` here means "the bake pins this camera on", not "the bake is running": with
+    // `WOW_PORTRAIT_TEST_GATE` the bake still owns the booths and the gate still decides.
+    let test = test_mode(&mut env_cache) && !test_gate_honored();
     // Only once the loading cover is on the glass: the flip frame owes it a loading screen,
     // not fifteen booth passes.
     let warming = !warm.satisfied() && cover.presented();
+    // The pool's render budget is shared between the panes actually drawn, so eight portraits
+    // cost what one does ([`PaneRate::pool_period`]). Read once: `BoothPanes` is this frame's
+    // drawn set, and every pool booth must take its slice of the same cadence.
+    let pool_drawn: [bool; UNIT_PANE_SLOTS.len()] =
+        std::array::from_fn(|i| panes.0.contains_key(UNIT_PANE_SLOTS[i]));
+    let (pool_phase, pool_panes) = pool_pace_phases(pool_drawn);
+    let pool_period = rate.pool_period(pool_panes);
+    let wall = time.elapsed_secs_f64();
     for (cam_entity, BoothCam(token), mut cam, was_paced) in &mut cams {
         let Some(booth) = booths.0.get_mut(token.as_str()) else {
             continue;
@@ -2112,6 +2730,28 @@ fn gate_booth_cameras(
         let live_scene = token.as_str() == GLUE_SLOT && preview.scene.is_some();
         // The glue screens publish no pane and stay on `live_scene`.
         let live_pane = booth.live && panes.0.contains_key(token.as_str());
+        // The pool's cadence: one armed frame per tick while the pane is drawn, which is both the
+        // render and the one frame the rig is unparked for. `pace_seen` is the previous test's
+        // wall second, so a tick is an edge and a frame that spans several periods (a 20 fps
+        // frame against a 7.5 Hz pane) still arms exactly once.
+        //
+        // One frame is enough, and that is the whole economy: this runs in `Update`, so the
+        // unpark command applies before `PostUpdate`, where the pose evaluates, the joint worlds
+        // finalize, the palette rows recompute and publish — and the render world uploads them in
+        // the same frame's `PrepareResources`. `rig_anim`'s own `parked_rig_freezes_bones_only`
+        // is the upstream witness that a single unparked step lands on the absolute-clock pose.
+        // Even were a stage of that chain a frame late, the portrait would animate one tick
+        // behind rather than freeze, because the clock never stopped.
+        if let (true, Some(period), Some(i)) = (
+            booth.pool_paced,
+            pool_period,
+            UNIT_PANE_SLOTS.iter().position(|s| *s == token.as_str()),
+        ) {
+            if pool_drawn[i] && pace_due(booth.pace_seen, wall, period, pool_phase[i]) {
+                booth.wake = booth.wake.max(1);
+            }
+        }
+        booth.pace_seen = wall;
         let active = test
             || warming
             || live_scene
@@ -2148,7 +2788,7 @@ fn gate_booth_cameras(
         {
             eprintln!(
                 "[booth] t={:7.2} {} active={} render={} wake={} pending={} settling={} \
-                 marker={}",
+                 marker={} paced={}{}",
                 time.elapsed_secs(),
                 token.as_str(),
                 active,
@@ -2157,6 +2797,10 @@ fn gate_booth_cameras(
                 booth.pending.len(),
                 settling,
                 markers.contains(booth.root),
+                booth.pool_paced,
+                // The cadence the pool is spending, so a portrait that looks frozen can be told
+                // apart from one whose budget is divided eight ways.
+                pool_period.map_or(String::new(), |p| format!(" period={p:.3}")),
             );
         }
         if cam.is_active != render {
@@ -2217,54 +2861,10 @@ fn player_temporary_portrait(race: Option<u8>, sex: Option<u8>) -> String {
     format!("{TEMPORARY_PORTRAIT}-{sex}-{race}.blp")
 }
 
-/// What `"partypetN"`'s portrait shows, as the entity to bake and the stand-in file: the pet the
-/// roster names for that party slot (`0x4e81d0`) while the UI draws the slot. A pet the client does
-/// not hold takes the roster pet's stand-in (`0x525cb0`), and one with no pet record, blank
-/// (`0x51a0ce`), so neither.
-///
-/// Deviation: the reference probes a bake cache keyed by the record's display id (`0x525cb0`,
-/// `0xc0cea4`) before the stand-in, so a pet out of view keeps its face. benilla holds no such
-/// cache, and [`PortraitBakes`] is keyed by guid for the party slots alone: the stand-in shows.
-fn party_pet_subject<'a>(
-    roster: &crate::ui_party::GroupState,
-    token: &str,
-    drawn: bool,
-    entity_of: impl Fn(u64) -> Option<Entity>,
-    store_of: impl Fn(u64) -> Option<&'a crate::net::ObjectStore>,
-) -> (Option<Entity>, Option<String>) {
-    if !drawn {
-        return (None, None);
-    }
-    let Some(member) = token
-        .strip_prefix("partypet")
-        .and_then(|n| n.parse::<usize>().ok())
-        .and_then(|n| n.checked_sub(1))
-        .and_then(|n| roster.party_slots().nth(n))
-    else {
-        return (None, None);
-    };
-    let Some(pet) = roster.party_pet_guid(member.guid, store_of(member.guid).map(|s| &s.0)) else {
-        return (None, None);
-    };
-    match entity_of(pet) {
-        Some(entity) => (Some(entity), None),
-        None => (
-            None,
-            roster.pet_record(pet).map(|_| pet_temporary_portrait()),
-        ),
-    }
-}
-
 /// The creature stand-in, benilla's own file: the reference's only creature stand-in is `-Pet`,
 /// for a roster pet with no object (`0x525cb0`), and a live creature not yet loaded shows blank.
 fn creature_temporary_portrait() -> String {
     format!("{TEMPORARY_PORTRAIT}-Monster.blp")
-}
-
-/// A roster pet with no object and no bake under its display id (`0x525cb0`): the reference's
-/// creature stand-in, its only.
-fn pet_temporary_portrait() -> String {
-    format!("{TEMPORARY_PORTRAIT}-Pet.blp")
 }
 
 /// Set the named slot's camera transform and projection to `rig`.
@@ -2285,117 +2885,6 @@ fn aim(
 mod tests {
     use super::*;
     use crate::entities::ItemModelKind;
-
-    /// The stock pet frame binds `"partypetN"` (`PartyFrameTemplates.xml`, `UnitFrame_Initialize`),
-    /// and `SetPortraitTexture` draws only a token a slot bakes.
-    #[test]
-    fn every_party_pet_token_has_a_portrait_slot() {
-        for token in crate::ui_party::PARTY_PET_TOKENS {
-            assert!(SLOTS.contains(&token), "{token} has no slot");
-        }
-    }
-
-    /// The party pet's portrait, by what the client holds: the pet's own model while it is held,
-    /// the roster pet's stand-in (`0x525cb0`) while only its owner's record names it, blank with no
-    /// record (`0x51a0ce`), and nothing while the UI is not drawing the slot.
-    #[test]
-    fn a_party_pets_portrait_is_its_bake_else_the_roster_pets_stand_in() {
-        use benilla_protocol::messages::{
-            member_status, GroupMemberEntry, ObjectFields, PartyMemberStatsInfo,
-        };
-        const MEMBER: u64 = 0x1001;
-        const PET: u64 = 0xF140_0000_0000_0001;
-        let mut world = World::new();
-        let held = world.spawn_empty().id();
-        let summon = |guid: u64| {
-            crate::net::ObjectStore(ObjectFields::from_pairs(&[
-                (8, guid as u32),
-                (9, (guid >> 32) as u32),
-            ]))
-        };
-        let group = |status: u8| {
-            let mut g = crate::ui_party::GroupState::default();
-            g.apply_list(
-                0,
-                0,
-                vec![GroupMemberEntry {
-                    name: "Brisca".into(),
-                    guid: MEMBER,
-                    status,
-                    flags: 0,
-                }],
-                MEMBER,
-                None,
-                None,
-            );
-            g.stats.insert(
-                MEMBER,
-                PartyMemberStatsInfo {
-                    status: Some(status),
-                    pet_guid: Some(PET),
-                    ..Default::default()
-                },
-            );
-            g
-        };
-        let subject = |g: &crate::ui_party::GroupState,
-                       drawn: bool,
-                       pet_held: bool,
-                       owner: Option<&crate::net::ObjectStore>| {
-            party_pet_subject(
-                g,
-                "partypet1",
-                drawn,
-                |guid| (pet_held && guid == PET).then_some(held),
-                |guid| owner.filter(|_| guid == MEMBER),
-            )
-        };
-        let online = group(member_status::ONLINE);
-        let stand_in = Some(pet_temporary_portrait());
-        assert!(stand_in
-            .as_deref()
-            .is_some_and(|f| f.ends_with("TemporaryPortrait-Pet.blp")));
-
-        assert_eq!(
-            subject(&online, false, true, None),
-            (None, None),
-            "not drawn"
-        );
-        assert_eq!(
-            subject(&online, true, true, None),
-            (Some(held), None),
-            "held"
-        );
-        assert_eq!(
-            subject(&online, true, false, None),
-            (None, stand_in.clone()),
-            "the record"
-        );
-        // A held owner names its pet off its descriptor, whatever the record holds.
-        let owner = summon(PET);
-        assert_eq!(
-            subject(&online, true, false, Some(&owner)),
-            (None, stand_in)
-        );
-        let mut no_record = group(member_status::ONLINE);
-        no_record.stats.clear();
-        assert_eq!(
-            subject(&no_record, true, false, Some(&owner)),
-            (None, None),
-            "a pet with no record is blank"
-        );
-        let offline = group(member_status::OFFLINE);
-        assert_eq!(
-            subject(&offline, true, true, None),
-            (None, None),
-            "an offline owner's pet"
-        );
-        assert_eq!(
-            party_pet_subject(&online, "partypet2", true, |_| Some(held), |_| None),
-            (None, None),
-            "a slot with no member"
-        );
-    }
 
     #[test]
     fn the_bake_cache_replaces_in_place_and_evicts_oldest_first() {
@@ -2631,6 +3120,7 @@ mod tests {
             rev,
             show,
             1.0,
+            benilla_ui::widget::PANE_UNIT_CAMERA,
         )
     }
 
@@ -2853,5 +3343,234 @@ mod tests {
             pipe_settle(true, true, PIPELINE_SETTLING_SECS + 0.1),
             PipeSettle::Expired,
         );
+    }
+
+    /// Run `secs` of frames at `fps` through the pool's cadence with `drawn` panes on screen, and
+    /// report how many renders each pane was armed for and the worst frame's total — the two
+    /// numbers the whole cost argument rests on.
+    fn spend_pool(rate: PaneRate, drawn: usize, fps: f64, secs: f64) -> (Vec<u32>, u32) {
+        let on_screen: [bool; UNIT_PANE_SLOTS.len()] = std::array::from_fn(|i| i < drawn);
+        let (phases, n) = pool_pace_phases(on_screen);
+        assert_eq!(n, drawn, "the fixture drew what it said");
+        let period = rate.pool_period(n);
+        let mut armed = vec![0u32; drawn];
+        let mut worst = 0u32;
+        let (dt, frames) = (1.0 / fps, (secs * fps).round() as u32);
+        // A real session's wall clock is not 0 when a portrait appears: the pacer is phase-locked
+        // to the clock, not to first sight of the pane, so the fixture starts mid-second.
+        let mut prev = 61.25_f64;
+        for _ in 0..frames {
+            let now = prev + dt;
+            let mut this_frame = 0;
+            for (i, hits) in armed.iter_mut().enumerate() {
+                let Some(period) = period else { continue };
+                // One arm a frame, whatever the frame spans: `Booth::wake` is a frame count and
+                // the pacer raises it to 1.
+                if pace_due(prev, now, period, phases[i]) {
+                    *hits += 1;
+                    this_frame += 1;
+                }
+            }
+            worst = worst.max(this_frame);
+            prev = now;
+        }
+        (armed, worst)
+    }
+
+    /// The claim the pooled 3D portraits are affordable on: the pool spends a *rate*, not a
+    /// camera per pane per frame. Eight animating portraits cost what one does — they each
+    /// animate more coarsely — and the bill is the same at 20 fps as at 300, which is what makes
+    /// a measured 462 µs of process CPU per booth camera-frame something a client can pay.
+    #[test]
+    fn eight_pooled_portraits_spend_the_same_render_budget_as_one_at_any_frame_rate() {
+        let rate = PaneRate::default();
+        let secs = 4.0;
+        for fps in [20.0, 60.0, 144.0, 300.0] {
+            for drawn in 1..=UNIT_PANE_SLOTS.len() {
+                let (armed, worst) = spend_pool(rate, drawn, fps, secs);
+                let total: u32 = armed.iter().sum();
+                // The budget, except that a pane cannot render more often than the client draws
+                // frames: at 20 fps one pane tops out at 20 renders a second, not 60.
+                let want = (f64::from(rate.pool_per_sec).min(drawn as f64 * fps) * secs) as u32;
+                assert!(
+                    total.abs_diff(want) <= drawn as u32,
+                    "{drawn} pane(s) at {fps} fps spent {total} renders over {secs} s; the pool's \
+                     budget is {want} however many panes share it"
+                );
+                // …and they share it evenly: no pane is starved by a louder neighbour.
+                let (lo, hi) = (
+                    armed.iter().copied().min().unwrap_or(0),
+                    armed.iter().copied().max().unwrap_or(0),
+                );
+                assert!(
+                    hi - lo <= 1,
+                    "{drawn} pane(s) at {fps} fps split the budget {armed:?} — a pooled \
+                     portrait must not starve"
+                );
+                // The stagger, which is the difference between a bounded cost and a hitch: ranked
+                // phases space the pool's ticks `period/n` apart — one every 1/budget seconds,
+                // whatever `n` is — so the pool never wakes its eight cameras on one frame and
+                // idles the next five. Two can still share a frame where the cadence resonates
+                // with the frame rate (60 fps against a 60-a-second budget lands every tick on a
+                // frame boundary, and which side it falls is float noise).
+                if fps >= f64::from(rate.pool_per_sec) {
+                    assert!(
+                        worst <= 2,
+                        "{drawn} pane(s) at {fps} fps woke {worst} cameras on one frame; \
+                         `pool_pace_phases` must keep the pool's ticks on different frames"
+                    );
+                }
+                // Clear of the resonance there is no sharing at all: at twice the budget's rate
+                // or better, every frame wakes exactly one booth camera or none.
+                if fps >= 2.0 * f64::from(rate.pool_per_sec) {
+                    assert_eq!(
+                        worst, 1,
+                        "{drawn} pane(s) at {fps} fps must wake one camera a frame at most"
+                    );
+                }
+            }
+        }
+    }
+
+    /// `boothPaneRate 0` is the one setting that costs nothing: the pool freezes at its last
+    /// render, which is what these portraits did before they animated.
+    #[test]
+    fn a_zero_pane_rate_freezes_the_pool_instead_of_running_it_slowly() {
+        let off = PaneRate {
+            pool_per_sec: 0.0,
+            ..PaneRate::default()
+        };
+        assert_eq!(off.pool_period(8), None, "no rate, no period");
+        let (armed, worst) = spend_pool(off, 8, 144.0, 4.0);
+        assert_eq!(armed, vec![0; 8], "a frozen pool renders nothing");
+        assert_eq!(worst, 0);
+        // Nothing drawn is the same answer at any rate: an off-screen pane is not animated.
+        assert_eq!(PaneRate::default().pool_period(0), None);
+    }
+
+    /// A hitch must not be paid back. The cadence is phase-locked to the wall clock rather than
+    /// counted forward from the last render, so one 1 s frame owes one render, not sixty.
+    #[test]
+    fn a_stalled_frame_owes_the_pool_one_render_and_not_the_whole_backlog() {
+        let period = PaneRate::default()
+            .pool_period(1)
+            .expect("the default rate is on");
+        assert!(
+            pace_due(10.0, 11.0, period, 0.0),
+            "the stalled frame still owes its render"
+        );
+        assert!(
+            !pace_due(11.0, 11.0 + period * 0.4, period, 0.0),
+            "…and the frame after it owes nothing until the next tick"
+        );
+    }
+
+    /// What the feature is, in one place: a pooled unit pane animates, at the pool's shared rate
+    /// and without the worn items' emitters; the four stock window panes are the reference's
+    /// widget exactly, live and emitter-bearing. Before this, the pool baked a frozen still.
+    #[test]
+    fn a_pooled_unit_pane_animates_at_the_pools_rate_where_a_window_pane_runs_live() {
+        for slot in UNIT_PANE_SLOTS {
+            let life = pane_life(slot);
+            assert_eq!(life, PaneLife::Paced, "{slot} is a pooled dynamic pane");
+            assert_eq!(
+                life.motion(),
+                BoothMotion::Loop,
+                "{slot} must animate — a `<PlayerModel>` is a live model, and a frozen Stand is \
+                 the still portrait this feature exists to replace"
+            );
+            assert!(
+                !life.emitters(),
+                "{slot} renders a frame at a time, so an item glow would crawl rather than run"
+            );
+        }
+        for slot in [PAPERDOLL_SLOT, INSPECT_SLOT, PETDOLL_SLOT, STABLE_SLOT] {
+            let life = pane_life(slot);
+            assert_eq!(life, PaneLife::Live, "{slot} is a stock window pane");
+            assert_eq!(life.motion(), BoothMotion::Loop);
+            assert!(life.emitters(), "a window pane shows a weapon's glow");
+        }
+        // A full pool's phases span one period and never collide; the undrawn slots sit out.
+        let (full, n) = pool_pace_phases([true; UNIT_PANE_SLOTS.len()]);
+        assert_eq!(n, UNIT_PANE_SLOTS.len());
+        let mut sorted = full.to_vec();
+        sorted.sort_by(f64::total_cmp);
+        sorted.dedup();
+        assert_eq!(sorted.len(), UNIT_PANE_SLOTS.len(), "one slice per pane");
+        assert!(
+            sorted.first() == Some(&0.0) && sorted.last().is_some_and(|p| *p < 1.0),
+            "the slices are fractions of one period: {sorted:?}"
+        );
+        // Rank, not slot index: with slots 0 and 7 drawn they split the period in half, so their
+        // two ticks land half a period apart instead of 7/8 of one apart and 1/8 the other way.
+        let mut two = [false; UNIT_PANE_SLOTS.len()];
+        (two[0], two[7]) = (true, true);
+        let (phases, n) = pool_pace_phases(two);
+        assert_eq!((n, phases[0], phases[7]), (2, 0.0, 0.5));
+        assert_eq!(
+            pool_pace_phases([false; UNIT_PANE_SLOTS.len()]).1,
+            0,
+            "an empty pool draws no cadence at all"
+        );
+    }
+}
+
+#[cfg(test)]
+mod stage_latch_tests {
+    use benilla_ui::widget::{FrameKind, WidgetArena};
+
+    use super::needs_restage;
+
+    fn two_panes() -> (
+        benilla_ui::widget::FrameHandle,
+        benilla_ui::widget::FrameHandle,
+    ) {
+        let mut arena = WidgetArena::default();
+        (
+            arena.create(FrameKind::Frame, None, None),
+            arena.create(FrameKind::Frame, None, None),
+        )
+    }
+
+    /// The bug this guards: a pool slot handed from one pane to another, both at revision 1.
+    /// Comparing revisions alone said "already current" and the booth kept the first pane's
+    /// character — a page of shop cards all wearing one look.
+    #[test]
+    fn a_slot_handed_to_another_pane_restages_even_at_the_same_revision() {
+        let (first, second) = two_panes();
+        let staged = Some((first, 1));
+        assert!(
+            needs_restage(staged, second, 1, 1.0, 1.0),
+            "a different pane at the same revision is a different character"
+        );
+    }
+
+    /// And the booth is not rebuilt for nothing: the same pane at the same revision and shape is
+    /// already on screen, which is the steady state every settled page sits in.
+    #[test]
+    fn the_same_pane_and_revision_is_left_alone() {
+        let (pane, _) = two_panes();
+        assert!(!needs_restage(Some((pane, 7)), pane, 7, 1.0, 1.0));
+    }
+
+    /// A try-on bumps the revision, so the same pane restages — the whole point of the feature.
+    #[test]
+    fn a_new_revision_of_the_same_pane_restages() {
+        let (pane, _) = two_panes();
+        assert!(needs_restage(Some((pane, 7)), pane, 8, 1.0, 1.0));
+    }
+
+    /// A pane that changed shape reframes, since the camera is framed to its aspect.
+    #[test]
+    fn a_changed_aspect_restages() {
+        let (pane, _) = two_panes();
+        assert!(needs_restage(Some((pane, 7)), pane, 7, 1.0, 0.75));
+    }
+
+    /// Nothing staged yet is always fresh.
+    #[test]
+    fn an_empty_booth_is_fresh() {
+        let (pane, _) = two_panes();
+        assert!(needs_restage(None, pane, 1, 1.0, 1.0));
     }
 }

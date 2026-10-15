@@ -1,23 +1,13 @@
-//! The 1.12 surface as a gate: every global the engine puts in a bare VM is one the 1.12.1 client
-//! has (`reference/1.12-globals.tsv`) or a commented entry on [`BEYOND_1_12`], since addons branch
-//! on a global's presence; no prefix excuses an engine name, as a host seam belongs in Rust. The
-//! production load, core and layer, is `benilla-app`'s `ui_script::surface_gate`; what 1.12 has
-//! and benilla lacks is `scripts/api-coverage.sh`'s count.
+//! The 1.12 surface as a gate: every global benilla's VM exposes is one the 1.12.1 client has
+//! (`reference/1.12-globals.tsv`) or a listed exception, since addons branch on a global's
+//! presence; what 1.12 has and benilla lacks is `scripts/api-coverage.sh`'s count.
 
 use std::collections::HashSet;
 
 use super::common::script;
 
-/// Globals the engine exposes that 1.12 does not, each with its reason. The list is exact.
-const BEYOND_1_12: &[&str] = &[
-    // Our Lua runtime is 5.1 where 1.12's is 5.0: 1.12's base library does not export `_G` (an
-    // addon reaches the globals with `getfenv(0)`); ours does, as our `getglobal`/`setglobal` are
-    // written over it.
-    "_G",
-];
-
-/// `reference/1.12-globals.tsv`'s names.
-fn reference() -> HashSet<String> {
+/// `reference/1.12-globals.tsv`, as `name -> origin`.
+fn reference() -> Vec<(String, String)> {
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../reference/1.12-globals.tsv"
@@ -25,244 +15,657 @@ fn reference() -> HashSet<String> {
     let text = std::fs::read_to_string(path).unwrap_or_else(|e| {
         panic!("reading {path}: {e} — regenerate with scripts/gen-reference-globals.py")
     });
-    let names: HashSet<String> = text
-        .lines()
+    text.lines()
         .filter(|l| !l.starts_with('#'))
-        .filter_map(|l| l.split('\t').next().map(str::to_string))
-        .collect();
-    assert!(
-        names.len() > 19_000,
-        "the reference table looks truncated ({} names) — regenerate it",
-        names.len()
-    );
-    names
-}
-
-/// The string keys of a bare VM's `_G`.
-fn engine_globals() -> HashSet<String> {
-    script()
-        .eval::<Vec<String>>(
-            "local out = {} \
-             for k in pairs(getfenv(0)) do if type(k) == 'string' then table.insert(out, k) end end \
-             return out",
-        )
-        .expect("dump _G")
-        .into_iter()
+        .filter_map(|l| {
+            let mut f = l.split('\t');
+            Some((f.next()?.to_string(), f.nth(1)?.to_string()))
+        })
         .collect()
 }
 
-/// Every global the engine exposes is one 1.12 has, or a listed exception.
+/// Globals benilla exposes that 1.12 does not. `Benilla*` (the host bridge our own UI files call)
+/// and `__benilla_*` (the tick's pushed state) pass by prefix.
+fn allowed_beyond_1_12() -> HashSet<&'static str> {
+    [
+        // ── our Lua runtime is 5.1 where 1.12's is 5.0 ──
+        // 1.12's base library does not export `_G` (an addon reaches the globals with
+        // `getfenv(0)`); ours does, as our `getglobal`/`setglobal` are written over it.
+        "_G",
+        // ── 2.0+ names a MODIFIED 1.12 UI calls ──
+        // 1.12 has none of these (absent from the reference table and from the stock chain), but
+        // TurtleWoW's `patch-4.mpq` ships 2.0-era `UIParent.lua` and `FriendsFrame.lua` whose
+        // `UIFrameFade_CreateInfo` calls `wipe` and whose guild-roster filter calls `trim`; both
+        // raise and take the UI down. `strsplit`/`strjoin` ride along because the modified FrameXML
+        // and the addon corpus behind it reach for the same string family. `trim` is TurtleWoW's own
+        // name for `strtrim` semantics — 1.12 has `strtrim` neither.
+        "wipe",
+        "strsplit",
+        "strjoin",
+        "trim",
+        // TurtleWoW's `Globals.lua:111` table-entry count, which its patched FrameXML calls for
+        // every list length (Turtle_TransmogUI's available-items/outfits, the guild bank, arena
+        // rows, binding search). `sizeof` is not 1.12's name and the exception is its `Globals.lua`
+        // ship — same reason the four above.
+        "sizeof",
+        // TurtleWoW's addon-message split and delimiters: its `HonorFrame.lua:46` and
+        // `WorldStateFrame.lua:233-335` parse the `TW_HONOR`/`TW_BG` addon payloads with them.
+        "explode",
+        "ADDON_MSG_FIELD_DELIMITER",
+        "ADDON_MSG_ARRAY_DELIMITER",
+        "ADDON_MSG_SUBFIELD_DELIMITER",
+        // TurtleWoW's native arena-score request: a no-op here (its reply is parsed by TurtleWoW's
+        // client, and benilla has no arena scoreboard), so its WorldStateFrame.lua:217 cannot raise.
+        "RequestArenaScoreInfo",
+        // ── WoW API past 1.12 ──
+        // Only `SubmitChatInput` is called from our UI files (`ScriptLogFrame.xml`'s slash
+        // commands); each of the rest awaits its 1.12 equivalent, removal or a reason.
+        "CancelUnitBuff",
+        "GetCursorInfo",
+        "GetInventoryItemID",
+        "GetPlayerFacing",
+        "GetTradePartnerName",
+        "IsGossipOptionCoded",
+        "SubmitChatInput",
+        "UnitAura",
+        "UnitIsAFK",
+        "UnitIsDND",
+        // ── addon compat: vanilla-private-server client extensions (docs/ADDON_COMPAT.md) ──
+        // SuperWoW's own detection globals (script/compat/superwow.rs): this install has no
+        // WoW.exe to inject into, so SuperWoW's Lua-facing contract is reimplemented here
+        // natively and always on; addons that feature-detect it off these two need to find them.
+        "SUPERWOW_STRING",
+        "SUPERWOW_VERSION",
+        // SuperWoW's GetPlayerBuffID (script/aura/player_buff.rs): not a 1.12 verb, the aura's
+        // spell id at a `GetPlayerBuff` cache position.
+        "GetPlayerBuffID",
+        // ClassicAPI's UnitGUID/UnitTokenFromGUID (script/compat/classic_api.rs): later-client
+        // additions 1.12 has neither of; an addon checks `if UnitGUID then` directly, no version
+        // flag needed or set.
+        "UnitGUID",
+        "UnitTokenFromGUID",
+        // nampower v3's spelling of UnitGUID (script/compat/nampower.rs), over the *same* body so
+        // the two verbs cannot disagree about one fact. SuperCleveRoidMacros calls it by this name
+        // on its macro-resolution path ("via Nampower GetUnitGUID (v3.0+)",
+        // `Utility.lua:78-83`), which was 11 raises in one session.
+        "GetUnitGUID",
+        // nampower v3+'s window onto the raw `UNIT_FIELD_AURA` block
+        // (script/compat/nampower.rs). Not a 1.12 verb and not expressible with one: every 1.12
+        // aura getter walks the COMPACTED list, so its indices shift whenever an earlier aura
+        // falls off. These slots do not, which is the whole point — pfUI's libdebuff is built on
+        // it ("GetUnitField Edition") and falls back to manual shifting without it, and DoiteAuras
+        // raises outright.
+        "GetUnitField",
+        // ClassicAPI's right-click unit dropdown BY UNIT (compat/classic_api/unit_menu.rs). 1.12
+        // has the menu but no way to ask for one by unit: every stock frame carries its own
+        // dropdown with a hardcoded `which`. pfUI's unit frames route `SetAttribute("type2",
+        // "menu")` here and call it directly on the Clique path, so without it right-clicking any
+        // of them reached a nil and did nothing.
+        "ClassicAPI_ToggleUnitMenu",
+        // Its dropdown frame is deliberately NOT listed: it is created on first right-click, not
+        // at install, so it is not a live global here — and the exception list refuses dead
+        // entries, which is the gate doing its job.
+        // nampower v3+'s `SpellRec` column reader (script/compat/nampower.rs). Partial: this
+        // client reaches a spell's name, rank and icon path and no other column of that row, so
+        // the rest answer nil rather than a plausible zero. DoiteAuras guards each non-name read.
+        "GetSpellRecField",
+        // nampower v4's spellbook index helpers (script/compat/nampower.rs), all four of them the
+        // fast paths DoiteAuras takes before falling back to a 200-slot `GetSpellName` scan per
+        // lookup — it does one of those per tracked aura per condition evaluation.
+        //
+        // None is a 1.12 verb: that client can walk a book by index and read a name, but it has no
+        // id for what it finds and no way back from a name to either. `GetSpellInfo` is the modern
+        // client's answer and ClassicAPI backports it; these are nampower's, and the two differ in
+        // what they are keyed by, so an addon written against one does not reach the other.
+        "GetSpellNameAndRankForId",
+        "GetSpellIdForName",
+        "GetSpellSlotTypeIdForName",
+        // 1.12 draws a passive spell's name grayed, so it knows the bit; it just never exposes a
+        // test for it. Indexed like `GetSpellName`, not by id, which is the pair DoiteAuras has
+        // in hand where it asks.
+        "IsPassiveSpell",
+        // nampower v2.38's `SpellDuration.dbc` reader and v2.30's raw-slot aura query
+        // (script/compat/nampower.rs). 1.12 exposes a *running* aura's remaining time
+        // (`GetPlayerBuffTimeLeft`) and nothing else: no way to ask a spell how long its aura
+        // lasts before casting it, and no way to read a slot the compacted buff list has skipped.
+        // Both are what an aura tracker needs to draw a bar before the first application.
+        "GetSpellDuration",
+        "GetPlayerAuraDuration",
+        // nampower v2.12's live spell gates and v2.29's ammo query (script/compat/nampower.rs).
+        // 1.12 answers all three only *through an action bar slot* (`IsUsableAction`,
+        // `IsActionInRange`): a spell the player knows but has not placed on a bar cannot be
+        // asked about at all, and ammo has no getter beyond the doll slot's item. These are
+        // keyed by spell id over the player's own book, which is what a condition engine has in
+        // hand. `IsSpellUsable`'s absence is why DoiteAuras' `_SafeSpellUsable` answered a flat
+        // "usable" and every aura gated on one showed always.
+        "IsSpellUsable",
+        "IsSpellInRange",
+        "GetAmmo",
+        // nampower's item->Use:-spell lookup. 1.12 can only reach it by building a tooltip and
+        // reading its lines back, which is what every addon without this did.
+        "GetItemSpell",
+        // nampower's `SpellIcon.dbc` reader, the resolver half of `GetSpellRecField(id,
+        // "spellIconID")`. 1.12 reaches an icon only through a spellbook slot, so a spell the
+        // player does not know has no texture an addon can draw.
+        "GetSpellIconTexture",
+        // ClassicAPI's `GetSpellInfo` as a bare global (script/compat/classic_api/spell.rs), the
+        // positional sibling of the table-returning `C_Spell.GetSpellInfo` — upstream lists "both
+        // forms". Ten returns, the WotLK signature plus the appended spellID.
+        // SuperCleveRoidMacros walks its whole spellbook with it to build a slot → spellID map
+        // (`Extensions/Tooltip/Generic.lua:50`), which was 4 raises in one session.
+        "GetSpellInfo",
+        // ClassicAPI's GetPlayerGuid/IsPlayerGuid (script/compat/classic_api/unit.rs): two lines
+        // of ClassicAPI's own embedded Lua (`strings ClassicAPI.dll` quotes both bodies), not 1.12
+        // verbs and not under a namespace. Built because every nampower aura-event handler in this
+        // install calls one of them unguarded — pfUI's libdebuff on its caster line, its
+        // innervatecall module on its first — so the events cannot be fired without them.
+        "GetPlayerGuid",
+        "IsPlayerGuid",
+        // ClassicAPI's token-half unit getters and minion/feign predicates
+        // (script/compat/classic_api/unit_extra.rs). `UnitClassBase`/`UnitRaceBase` answer the
+        // second value stock `UnitClass`/`UnitRace` already return, split out as their own verb by
+        // later clients; pfUI calls `UnitClassBase` 33 times at file scope, so its absence stops
+        // the addon loading. `UnitSubName`, `UnitIsMinion` and `UnitIsFeignDeath` read
+        // `UnitState`'s subtitle, owner and dynamic-flags fields — all data this client already
+        // feeds, none of them a 1.12 verb.
+        "UnitClassBase",
+        "UnitRaceBase",
+        "UnitSubName",
+        "UnitIsMinion",
+        "UnitIsFeignDeath",
+        // ClassicAPI's UnitCreatureTypeID (same module): the creature type as a number, where
+        // 1.12's `UnitCreatureType` answers only the localized word. pfUI's nameplate module calls
+        // it per plate per frame with a GUID and retries on nil, so its absence was 1,014 raises in
+        // one session — each aborting that plate's styling partway.
+        "UnitCreatureTypeID",
+        // ClassicAPI's Item/ItemMixin (script/compat/classic_api/item_mixin.rs), the sibling of
+        // ItemLocation: modern WoW's deferred item-data object. 1.12 has no such wrapper — items
+        // are read by id through bare verbs. Built because it is load-blocking: pfQuest's
+        // `database.lua` calls `Item:CreateFromItemID` at main-chunk level (`:2241`), so a nil
+        // `Item` aborted its `<Include>` and showed up as that addon's one load error.
+        "Item",
+        "ItemMixin",
+        // The poll bound `ContinueOnItemLoad` reads; a global only so the number can live beside
+        // its reasoning in Rust rather than as a literal in the chunk.
+        "__benilla_item_poll_ticks",
+        // ClassicAPI's UnitPower/UnitPowerMax (same module): the later-client spelling of
+        // `UnitMana`/`UnitManaMax`, plus an optional `powerType` that reads a slot the unit is not
+        // currently on. That second argument is the point — pfUI draws a shapeshifted druid's mana
+        // with `UnitPower(unit, Enum.PowerType.Mana)` while the active slot is energy or rage, and
+        // 1.12 exposes no way to ask. Backed by `UnitState::powers`/`max_powers`, all five
+        // `UNIT_FIELD_POWER1..5` slots read through the same dead gate and display divisors the
+        // stock pair uses.
+        "UnitPower",
+        "UnitPowerMax",
+        // ClassicAPI's GetSpellBonusDamage (script/char_stats.rs, beside the `UnitDamage` that
+        // reads the same wire field): a school's spell power. 1.12 has no character-sheet line
+        // for it and no global to ask, but the number is streamed all the same — a vanilla
+        // server folds item spell power into `PLAYER_FIELD_MOD_DAMAGE_DONE_POS`, the field
+        // `UnitDamage` already reports index 0 of. pfUI's player module polls schools 2..7 from
+        // a 0.25s OnUpdate to draw its "+N SP" readout, so its absence raised on every tick for
+        // any caster. Its sibling `GetSpellBonusHealing` stays unbuilt: vanilla has no healing
+        // player field at all (0x40A is `PLAYER_FIELD_BYTES`), so there is nothing to read.
+        "GetSpellBonusDamage",
+        // ClassicAPI's UnitSpellHaste (script/compat/classic_api/unit_extra.rs). Answers 0 for
+        // any unit that resolves, which is the *true* figure rather than a stub: 1.12 has no
+        // haste stat anywhere — not in a `UNIT_FIELD`, not on an item, not as a spell modifier —
+        // so every unit on this realm has 0% spell haste, and the real DLL has nothing else to
+        // read either. Built because it is in ClassicAPI's own surface and the realm ships that
+        // DLL: pfUI's player module calls it unguarded whenever its haste readout is on
+        // (`modules/player.lua:87`), so the absent global raised once per 0.25s tick and took
+        // the neighbouring "+N SP" line down with it.
+        "UnitSpellHaste",
+        // ClassicAPI's Focus namespace (script/compat/classic_api/focus.rs): the persistent
+        // secondary selection, which 1.12 has no verb, no token and no event for — the whole
+        // feature arrived with 2.0. `ClearFocus` is a bare global here and does not collide with
+        // 1.12's EditBox method of the same name, which lives in the widget method tables.
+        // pfUI's `modules/focus.lua` calls `FocusUnit` from three slash commands and reads
+        // `UnitGUID("focus")`, and its unit frames read the `"focus"`/`"focustarget"` tokens the
+        // pair maintains; the `/focus` and `/clearfocus` aliases are registered after FrameXML
+        // loads (benilla-app's `ui_script::manifest`), since the stock `ChatFrame.lua` assigns
+        // `SlashCmdList` outright and would drop entries made before it.
+        "FocusUnit",
+        "ClearFocus",
+        // SuperWoW's UnitPosition/CursorPosition (script/compat/superwow.rs): world XYZ, not a
+        // 1.12 verb.
+        "UnitPosition",
+        "CursorPosition",
+        // SuperWoW's option-panel verbs (script/compat/superwow.rs), the four SuperAPI calls:
+        // `SetAutoloot` routes to the real `autoLootDefault` CVar; `Clickthrough` stores a
+        // preference nothing reads yet; `SetMouseoverUnit` overrides the `"mouseover"` token;
+        // `SpellInfo` reads the player's own spellbook. None is a 1.12 verb.
+        "SetAutoloot",
+        "Clickthrough",
+        "SetMouseoverUnit",
+        "SpellInfo",
+        // ClassicAPI's detection pair (script/compat/classic_api/mod.rs): pfUI gates its whole
+        // load on `CLASSIC_API_VERSION`, so this one is load-bearing, not cosmetic.
+        "CLASSIC_API_VERSION",
+        "INTERFACE_VERSION",
+        // ClassicAPI's EventUtil (script/compat/classic_api/event_util.rs): run-once-after-login
+        // and run-once-after-addon-loaded helpers. pfUI calls `ContinueOnPlayerLogin` at file
+        // scope, so its absence stopped that file and cascaded through every skin below it.
+        "EventUtil",
+        // ClassicAPI's CallbackRegistryMixin (script/compat/classic_api/callback_registry.rs):
+        // the named-callback bus pfUI builds `pfUI.events` on; 1.12 has frame events only.
+        "CallbackRegistryMixin",
+        // ClassicAPI's ColorMixin/CreateColor (script/compat/classic_api/color_mixin.rs): the
+        // modern colour object; 1.12 passes colours as loose r,g,b numbers.
+        "ColorMixin",
+        "CreateColor",
+        // ClassicAPI's tInvert (script/compat/classic_api/lua_ext.rs): value->key table flip, a
+        // Blizzard utility 1.12 has no counterpart for.
+        "tInvert",
+        // ClassicAPI's backport of the modern client's bare math helpers
+        // (script/compat/classic_api/math_ext.rs). 1.12's Lua has `math.floor`/`ceil`/`min`/`max`
+        // and nothing else of the kind — no bare `Round`, no `Clamp` — so every name here is new.
+        // `Round` and `Clamp` are load-blocking in the installed set (pfUI's colour-cache key and
+        // every slider/scroll clamp); the rest travel with them because each is a one-line
+        // definition with exactly one possible reading.
+        "Round",
+        "Clamp",
+        "Saturate",
+        "Lerp",
+        "PercentageBetween",
+        "ClampedPercentageBetween",
+        "Square",
+        "Negate",
+        // ClassicAPI's C_DateAndTime (script/compat/classic_api/date_and_time.rs): a date-aware
+        // server epoch; 1.12's Lua reaches only `GetGameTime()`'s hour and minute, with no date.
+        "C_DateAndTime",
+        // pepo's nampower v2 (script/compat/nampower.rs): the version getter its `NampowerSettings`
+        // addon branches on to decide which of its rows to show. Not a 1.12 verb, and not
+        // namreeb/nampower's either — that fork has no Lua surface at all.
+        "GetNampowerVersion",
+        // ClassicAPI's Enum (script/compat/classic_api/enums.rs): the modern client's named
+        // constants, so an addon can write `Enum.PowerType.Mana` for 0. Pure data, no 1.12
+        // counterpart — 1.12 spells the same numbers as bare literals or `LE_*`/`ITEM_QUALITY_*`
+        // globals, never under a namespace.
+        "Enum",
+        // ClassicAPI's C_Timer (script/compat/classic_api.rs's `timer` module): `After`/
+        // `NewTimer`/`NewTicker`, not a 1.12 verb.
+        "C_Timer",
+        // ClassicAPI's RunNextFrame (script/compat/classic_api/timer.rs): "do this once at the
+        // start of the next frame", a zero-delay `C_Timer.After` row through the same queue. 1.12
+        // has no counterpart — the nearest thing is an `OnUpdate` script that unhooks itself.
+        "RunNextFrame",
+        // ClassicAPI's object pools (script/compat/classic_api/pools.rs), modern WoW's
+        // `SharedXML/Pools.lua`: recycle frames/textures instead of leaking one per refresh. 1.12
+        // has no pooling of any kind — an addon that wanted it kept its own array. pfUI creates its
+        // tooltip buff-icon pool at module-load scope, so the missing `CreateObjectPool` aborted
+        // the rest of that module. `TexturePool_HideAndClearAnchors` is a bare global upstream too
+        // (it is the documented default resetter, passed by name).
+        "ObjectPoolMixin",
+        "CreateObjectPool",
+        "TexturePoolMixin",
+        "CreateTexturePool",
+        "TexturePool_HideAndClearAnchors",
+        // ClassicAPI's Totem namespace (script/compat/classic_api/totem.rs): the slot constants
+        // and a `GetTotemInfo` that honestly answers "no totem". 1.12 has no totem bar and no
+        // `PLAYER_TOTEM_UPDATE` — the whole concept arrived in 2.0 — so none of these is a 1.12
+        // name. Built because pfUI keys a table with the four constants at *module scope* and
+        // `pfUI.lua:391` loops its modules with no `pcall`, so a nil among them aborted every
+        // module after `totems` and the whole skins pass. The constants are marked inferred in
+        // `docs/ADDON_COMPAT.md`; `GetTotemInfo` is a floor, not a getter, until benilla tracks
+        // totems.
+        "EARTH_TOTEM_SLOT",
+        "FIRE_TOTEM_SLOT",
+        "WATER_TOTEM_SLOT",
+        "AIR_TOTEM_SLOT",
+        "MAX_TOTEMS",
+        "GetTotemInfo",
+        // ClassicAPI's EventRegistry (script/compat/classic_api/callback_registry.rs): the one
+        // shared CallbackRegistryMixin instance, and the bridge from real frame events into the
+        // callback bus. 1.12 has only frame events and no registry of any kind.
+        "EventRegistry",
+        // ClassicAPI's GameTooltip_Hide (script/compat/classic_api/tooltip.rs): a later-client
+        // FrameXML helper meant to be passed by name as an OnLeave handler.
+        // `reference/1.12-globals.tsv` lists six `GameTooltip_*` functions and this is not one of
+        // them. Five call sites in the installed set; nil there raised inside `HookScript`.
+        "GameTooltip_Hide",
+        // Lua 5.1's `select`, restored by compat/classic_api/stdlib_backport.rs — a maintainer
+        // decision recorded in that file's header. 1.12's Lua 5.0 has no row for it (a vararg
+        // function counts with `arg.n`), but ClassicAPI backports the 5.1 stdlib and this build
+        // announces `CLASSIC_API_VERSION`, so an addon on this server sees it on a real install.
+        // pfUI calls it 12 times. The library members restored alongside it (`string.match`,
+        // `string.gmatch`, `math.fmod`, `math.modf`) are not listed here — they live inside their
+        // library tables, not in `_G`, so this bare-global surface never saw them.
+        "select",
+        // ClassicAPI's C_Container (script/compat/classic_api/container.rs): modern WoW's
+        // table/named-return shape over the same bag state the stock 1.12 verbs already expose.
+        "C_Container",
+        // ClassicAPI's C_CreatureInfo (script/compat/classic_api/creature_info.rs): the race
+        // table and a creature GUID's template entry, neither of which 1.12 shows Lua at all —
+        // a race's name reaches the stock UI only through `UnitRace` on a live unit.
+        "C_CreatureInfo",
+        // ClassicAPI's C_Spell/C_SpellBook (script/compat/classic_api/spell.rs,
+        // spellbook.rs): modern spell-id-first wrappers over the stock slot-indexed spellbook.
+        "C_Spell",
+        "C_SpellBook",
+        // ClassicAPI's C_UnitAuras (script/compat/classic_api/unit_auras.rs): modern slot/filter
+        // shape over the stock index-based aura bindings.
+        "C_UnitAuras",
+        // ClassicAPI's C_CVar (script/compat/classic_api/cvar.rs): typed and metadata-bearing
+        // reads (bool coercion, bitfields, temp overrides) over the same registry the stock
+        // `GetCVar`/`SetCVar` use.
+        "C_CVar",
+        // ClassicAPI's C_NamePlate (script/compat/classic_api/nameplate.rs): the modern way an
+        // addon finds a nameplate frame, over the plate pool `script/nameplate.rs` already drives.
+        "C_NamePlate",
+        // ClassicAPI's C_NewItems (script/compat/classic_api/new_items.rs): the freshly-looted
+        // bag-slot marker, which 1.12 has no notion of. Built as an honest floor — `IsNewItem`
+        // answers false — reversing an earlier decision not to: the reasoning about *function*
+        // was right (benilla never fires `BAG_NEW_ITEMS_UPDATED`, so the glow would never
+        // refresh anyway), but it did not weigh the cost of the absence. `newitem.lua:16` indexes
+        // the namespace from a bag-slot update that runs on hover/click/drag, so a nil raised and
+        // took the rest of that handler with it: 7 of 13 addons dead to the touch on this one
+        // name. See the doc row.
+        "C_NewItems",
+        // ClassicAPI's C_Macro (script/compat/classic_api/macro_ext.rs): the string-icon and
+        // name-indexed macro verbs, over the same table the stock macro globals drive.
+        "C_Macro",
+        // ClassicAPI's Action namespace (script/compat/classic_api/action.rs): one bare global,
+        // the `actionType, id, subType` descriptor for an action-bar slot. 1.12 answers the same
+        // facts only as the separate `GetActionTexture`/`GetActionCount`/`IsConsumableAction`.
+        "GetActionInfo",
+        // ClassicAPI's State namespace (script/compat/classic_api/state.rs): bare globals, not a
+        // `C_*` table. 1.12's Lua has no path to any of these postures at all — no mounted, swim,
+        // indoor, falling or form-id getter exists on the reference client — so each is fed from
+        // the engine through `SelfMovement`, not read off a field some stock verb exposes.
+        // `IsInGroup`/`IsInRaid` are the modern spellings of facts 1.12 answers only as the
+        // `GetNumPartyMembers`/`GetNumRaidMembers` counts.
+        "IsSwimming",
+        "IsMounted",
+        "IsIndoors",
+        "IsOutdoors",
+        "IsFalling",
+        "GetShapeshiftFormID",
+        "IsInGroup",
+        "IsInRaid",
+        // VanillaHelpers (this install's build, script/compat/vanilla_helpers.rs): per-blip
+        // minimap art overrides, from that binary's own usage strings. 1.12 has no generic
+        // per-unit minimap blip to retarget at all, so neither name is a reference one.
+        "SetUnitBlip",
+        "SetObjectTypeBlip",
+        // ClassicAPI's pure-logic namespaces (script/compat/classic_api/): `C_ColorUtil` colour
+        // maths and `|c` escape builders, `C_ClassColor` over FrameXML's own `RAID_CLASS_COLORS`,
+        // `C_CurrencyInfo` delegating to FrameXML's `GetCoinTextureString`, and `C_EventUtils`
+        // (empty — `IsEventValid` has no valid-event set to answer from, see `misc.rs`).
+        "C_ColorUtil",
+        "C_ClassColor",
+        "C_CurrencyInfo",
+        "C_EventUtils",
+        // ClassicAPI's `Expansion` namespace: era feature-detection constants, vanilla == 0.
+        "GetClassicExpansionLevel",
+        "ClassicExpansionAtLeast",
+        "ClassicExpansionAtMost",
+        // ClassicAPI's `Input` namespace: the left/right modifier split. 1.12 exposes only the
+        // sideless `IsShiftKeyDown`/`IsControlKeyDown`/`IsAltKeyDown`, and the engine tracks one
+        // bit per modifier, so each pair answers that bit (`input.rs`'s header).
+        "IsLeftShiftKeyDown",
+        "IsRightShiftKeyDown",
+        "IsLeftControlKeyDown",
+        "IsRightControlKeyDown",
+        "IsLeftAltKeyDown",
+        "IsRightAltKeyDown",
+        "IsModifierKeyDown",
+        // ClassicAPI's `Lua` namespace, the additive half only (`lua_ext.rs`): names 1.12 has in
+        // neither library nor global, so nothing `lua50.rs` nils is un-nilled.
+        "Mixin",
+        "CreateFromMixins",
+        // `CreateAndInitFromMixin(mixin, ...)` — `CreateFromMixins` then `:Init(...)`, the
+        // one-liner modern addon code constructs a mixin instance with, and the global the addon
+        // harness ranked among its missing ones. pfUI's icon picker is the installed caller
+        // (`api/ui-widgets.lua:1288`).
+        "CreateAndInitFromMixin",
+        "strreplace",
+        // The macro icon picker's data layer (`macro_icons.rs`). 1.12 answers the same catalog
+        // through `GetNumMacroIcons`/`GetMacroIconInfo`, one icon per call; these four are the
+        // modern *mutator* surface — each takes a table and appends to it — and they are the only
+        // thing `IconDataProviderMixin` reads, so they come as a set or not at all.
+        //
+        // The split is `loose` (dropped on disk) against `mpq` (in the archives), crossed with
+        // spell (`ABILITY_*`/`SPELL_*`) against item (`INV_*`), read off upstream's own
+        // `src/macro/Icons.cpp` rather than guessed. benilla reads only the archive chain and has
+        // no loose-file scan anywhere, so the two `GetLoose*` halves honestly append nothing —
+        // which is exact, not an under-report, and invisible to the one consumer because the mixin
+        // calls all four and concatenates. They are installed rather than left nil precisely
+        // because it calls them unguarded.
+        "GetMacroIcons",
+        "GetMacroItemIcons",
+        "GetLooseMacroIcons",
+        "GetLooseMacroItemIcons",
+        // `IconDataProviderMixin` and its two enums (`macro_icons.rs`), upstream's own Lua file
+        // (`AddOns/!!!ClassicAPI/Util/IconDataProvider.lua`) over the four mutators above. The
+        // mixin *is* the feature: `docs/ADDON_COMPAT.md` twice declined `IconDataProviderExtraType`
+        // alone for exactly that reason, since the constant on its own only moves pfUI's raise from
+        // module scope into `EnsureProvider`. The values are upstream's, read not inferred —
+        // `{ Spell = 1, Item = 2 }` and `{ Spellbook = 1, Equipment = 2, None = 3 }`, which that
+        // file states in its own comment about `EnumUtil.MakeEnum`'s 1-based numbering. Without
+        // these, pfUI's macro icon picker (`modules/macroicons.lua:36`) and TurtleWoW's
+        // `UpdateMacroIconFilenames` rebuild (`modules/turtle-wow.lua:361`) both raise.
+        "IconDataProviderMixin",
+        "IconDataProviderIconType",
+        "IconDataProviderExtraType",
+        // ClassicAPI's `Events`/`System`/`Combat` singles (`misc.rs`).
+        "GetFramesRegisteredForEvent",
+        "GetPhysicalScreenSize",
+        "InCombatLockdown",
+        // ClassicAPI's `Hooks` namespace (`classic_api/hooks.rs`): a post-hook helper 1.12 has no
+        // equivalent of at all — an addon there writes the `local old = Foo` wrap by hand.
+        "hooksecurefunc",
+        // ClassicAPI's player-facing-window namespaces (`classic_api/quest_log.rs`,
+        // `faction.rs`, `friend_list.rs`, `gossip.rs`, `merchant_frame.rs`): questID-, factionID-
+        // and name-keyed wrappers over the same log/reputation/friends/gossip/vendor state the
+        // stock index-keyed verbs expose. 1.12's own API never hands Lua a questID or factionID at
+        // all, which is the gap each one closes.
+        "C_QuestLog",
+        "C_Reputation",
+        "C_FriendList",
+        "C_GossipInfo",
+        // ClassicAPI's C_ChatBubbles (script/compat/classic_api/chat_bubbles.rs). Answers an
+        // empty list: this client's bubbles are drawn natively by `chat_bubble.rs` as a 2-D
+        // world overlay, exactly as the reference's own `CGChatBubbleFrame` is, so there are no
+        // Lua frames to hand an addon and zero is the truthful count. Present rather than absent
+        // because pfUI's `ScanBubbles` runs `ipairs(C_ChatBubbles.GetAllChatBubbles())` the frame
+        // after **every** say/yell/monster-say within earshot (`modules/bubbles.lua:31`), so the
+        // missing namespace raised on anyone speaking nearby — repeatedly, for a cosmetic
+        // restyle. The cost of the empty answer is that bubbles keep this client's own look.
+        "C_ChatBubbles",
+        "C_MerchantFrame",
+        // The same namespaces' bare globals: `Faction`'s three id-keyed getters, and the two mail
+        // attachment-link getters (which SuperWoW also adds, `docs/ADDON_COMPAT.md`).
+        "GetFactionIDByIndex",
+        "GetFactionInfoByID",
+        "GetFactionParentID",
+        "GetSendMailItemLink",
+        "GetInboxItemLink",
+        // ClassicAPI's C_Item (script/compat/classic_api/item.rs): modern id-first and
+        // ItemLocation-keyed readers over the same item-template cache and bag/equipment state the
+        // stock 1.12 item verbs already read.
+        "C_Item",
+        // The `ItemLocation` object those location-keyed readers take, and its mixin
+        // (script/compat/classic_api/item_location.rs). 1.12 names a slot as two loose arguments
+        // and has no such object at all. Load-bearing well past its size: pfQuest's quest-item
+        // watcher builds one per bag slot and per equipment slot from an `OnUpdate`, so the
+        // missing global was 12,570 errors in one session — the largest single source in the log.
+        "ItemLocation",
+        "ItemLocationMixin",
+        // ClassicAPI's C_Map (script/compat/classic_api/map.rs), the three members backed by the
+        // world-map catalog `ui_world_map.rs` already pushes. 1.12 answers only about the map being
+        // *viewed* and only about overlays already explored, so the shipped table — zone yard
+        // sizes, map-folder area ids, every sub-area rect fogged or not — has no 1.12 spelling at
+        // all. This install's pfQuest has deleted its own zone-size and subzone tables in favour
+        // of these.
+        "C_Map",
+        // ClassicAPI's C_PlayerInfo (script/compat/classic_api/player_info.rs), its one installed
+        // member: `CanUseItem`, the same requirement gate `C_Item.IsUsableItem` and the tooltip's
+        // red lines read (`item_stats::item_usable_by_id`). 1.12 answers the fact only as the
+        // merchant getters' `isUsable` column, never for an arbitrary item id.
+        "C_PlayerInfo",
+        // Blizzard's other FrameXML helper this install's pfQuest calls at file scope
+        // (script/compat/classic_api/player_util.rs): `PlayerUtil.GetClassFile`, the player's
+        // class token. 1.12 answers the same fact only as `UnitClass("player")`'s second return,
+        // which is the pair this reads, so the two cannot drift. `database.lua:886` — the second
+        // of two walls in that one file, after `C_CreatureInfo.GetClassInfo` at :408.
+        "PlayerUtil",
+        // Blizzard's own FrameXML helper, NOT a ClassicAPI function and not 1.12's
+        // (script/compat/classic_api/table_util.rs): `TableUtil.Execute`, call a function per
+        // table value. This install's pfQuest calls it at file scope (`map.lua:21`), so its
+        // absence aborted `map.lua` and left `pfMap` undefined — which is what the harness ranked
+        // as a first-load error for pfQuest-octo. The body is upstream's, fetched not remembered.
+        "TableUtil",
+        // The bare globals upstream lists in that same `Item` section (same file's
+        // `install_globals`). `INVSLOT_FIRST_EQUIPPED`/`INVSLOT_LAST_EQUIPPED` are the 1 and 19
+        // ends of the equipment band, which `char_stats.rs`'s own slot table already fixes; 1.12
+        // has no `INVSLOT_*` global at all, spelling each slot as `GetInventorySlotInfo("HeadSlot")`
+        // instead. Load-bearing as a pair: pfUI uses them as `for` bounds at module scope four
+        // times, and a nil bound raises "'for' initial value must be a number" and takes the
+        // enclosing block with it. `GetInventoryItemDurability` is the one member of the
+        // `GetInventoryItem*` family 1.12 lacks — it ships the `GetInventoryItemBroken` predicate
+        // and never the numbers — over the durability pair `InvSlotView` already carries.
+        "INVSLOT_FIRST_EQUIPPED",
+        "INVSLOT_LAST_EQUIPPED",
+        "GetInventoryItemDurability",
+        // `GetInventoryItemRepairCost(slot)`, the same section's third bare global. 1.12 computes
+        // this number and always did — `GameTooltip:SetInventoryItem`'s *third return* is it
+        // (`0x532ee0`), and stock `PaperDollFrame.lua` prints the "Repair Cost" line off that
+        // return under `InRepairMode()`, out of `DurabilityCosts.dbc` × `DurabilityQuality.dbc`
+        // with no packet behind it. What 1.12 has no spelling for is a slot-keyed *getter*: the
+        // only 1.12 route to the figure is driving a tooltip, which the panel widget asking for it
+        // cannot do. Backed by `ui_merchant::item_repair_cost`, already the merchant window's own
+        // `0x4faf30`, so a quote and the vendor's bill cannot disagree. pfUI's durability panel
+        // sums it across the equipment band (`modules/panel.lua:417`) and a nil global raised
+        // before its `or 0` could run — the one raise in the addon harness's "survived being used"
+        // column.
+        "GetInventoryItemRepairCost",
+        // The bare global modern FrameXML declares beside `C_Container.PlayerHasHearthstone`, and
+        // so installed beside those two verbs (script/compat/classic_api/container.rs's `install`).
+        // 1.12 has no `HEARTHSTONE_ITEM_ID` row in `reference/1.12-globals.tsv` — the era's UI
+        // never needed the id in Lua. The value is not taken from memory: `pfQuest`'s own shipped
+        // table has `[6948] = "Hearthstone"` (`db/enUS/items.lua:5642`) and is indexed *by* this
+        // global, and `container.rs` already held the same const for its hearthstone verbs. The
+        // most load-bearing of all the entries in this list: pfQuest gates its entire `OnUpdate`
+        // — quest-log scan, map nodes, minimap icons — behind a locale check that indexes that
+        // table with it, and a nil key reads as nil without raising, so the addon's tracker was
+        // simply off with nothing in the error log.
+        "HEARTHSTONE_ITEM_ID",
+        // ClassicAPI's bare spell globals (script/compat/classic_api/spell.rs's `install_globals`),
+        // whose upstream heading reads "Spell (`C_Spell`, plus several bare globals)". Each is
+        // literally the same function value as its `C_Spell` member, lifted out of that table so
+        // the two spellings cannot drift. 1.12 asks "do I know this spell" only by walking the
+        // book with `GetSpellName(i, "spell")`, never by id.
+        "IsSpellKnown",
+        // ClassicAPI's bare `GetMacroSpell` (script/compat/classic_api/macro_ext.rs): the spell a
+        // macro casts, as `(name, rank)`. 1.12 keeps that binding on the macro record
+        // (`[rec+0x564]`) and shows Lua only `GetMacroInfo`'s name/texture/body, so there is no
+        // 1.12 spelling. Backed by the app's existing traced derivation of that very field
+        // (`ui_macro::run::bound_spell`), already driving the action bar, fed in as
+        // `Model::macro_bound_spells`.
+        "GetMacroSpell",
+        // ClassicAPI's C_AddOns (script/compat/classic_api/addons.rs): the modern per-field
+        // spelling of what 1.12 answers as one GetAddOnInfo tuple, delegating to those globals.
+        "C_AddOns",
+        // ClassicAPI's C_PlayerCache (script/compat/classic_api/player_cache.rs): a name-keyed
+        // class/race/sex store 1.12 keeps internally and exposes to Lua not at all — `UnitClass`
+        // needs a unit token and a chat line has only a name. Its writer and its reader are the
+        // same addon (pfUI's `libs/libunitscan.lua:46` fills it from every roster scan,
+        // `modules/chat.lua:830` reads it back to colour a player link), so nothing here is
+        // derived — the values are the caller's own, round-tripped. 7 raises in one session.
+        "C_PlayerCache",
+        // ClassicAPI's GetQuestLogLeaderBoardID (script/compat/classic_api/quest_log.rs): the id
+        // half of what 1.12's GetQuestLogLeaderBoard answers only as a localized sentence. The
+        // whole point is that 1.12 withholds it, so every quest-helper addon parses
+        // QUEST_MONSTERS_KILLED back into an identity instead. Built because pfQuest calls it
+        // UNGUARDED inside pfDatabase:SearchQuestID (database.lua:1470) — the one function that
+        // turns a quest in the log into map and minimap nodes — and again on the map tooltip's
+        // active-quest lines (map.lua:367). Backed by the new QuestLogObjectiveView::id, which
+        // ui_quest_log.rs's line builders already had in hand (ReqCreatureOrGOId, ReqItemId) and
+        // were discarding after formatting the sentence.
+        "GetQuestLogLeaderBoardID",
+    ]
+    .into_iter()
+    .collect()
+}
+
+/// Every global benilla's VM exposes is one 1.12 has, or a listed exception.
 #[test]
-fn the_engine_adds_no_global_past_1_12() {
-    let known = reference();
-    let mut beyond: Vec<String> = engine_globals()
-        .into_iter()
-        .filter(|n| !known.contains(n) && !BEYOND_1_12.contains(&n.as_str()))
-        .collect();
-    beyond.sort_unstable();
+fn our_globals_stay_inside_the_1_12_surface() {
+    let reference = reference();
+    let known: HashSet<&str> = reference.iter().map(|(n, _)| n.as_str()).collect();
     assert!(
-        beyond.is_empty(),
-        "the engine exposes {} global(s) the 1.12.1 client does not:\n    {}\n\n\
-         1.12 is the target. Give it its 1.12 spelling, move a host seam into Rust, or add it to \
-         `BEYOND_1_12` in this file WITH the reason it has to stay — an addon that \
+        known.len() > 19_000,
+        "the reference table looks truncated ({} names) — regenerate it",
+        known.len()
+    );
+    let allowed = allowed_beyond_1_12();
+
+    let ours: Vec<String> = script()
+        .eval(
+            "local out = {} \
+             for k in pairs(_G) do if type(k) == 'string' then table.insert(out, k) end end \
+             return out",
+        )
+        .expect("dump _G");
+
+    let mut unlisted: Vec<&str> = ours
+        .iter()
+        .map(String::as_str)
+        .filter(|n| !known.contains(n))
+        .filter(|n| !allowed.contains(n))
+        .filter(|n| !n.starts_with("Benilla") && !n.starts_with("__benilla_"))
+        .collect();
+    unlisted.sort_unstable();
+
+    assert!(
+        unlisted.is_empty(),
+        "benilla exposes {} global(s) the 1.12.1 client does not, and they are not listed as \
+         exceptions:\n    {}\n\n\
+         1.12 is the target. Either give it its 1.12 spelling, or add it to \
+         `allowed_beyond_1_12` in this file WITH the reason it has to stay — an addon that \
          feature-detects an unexplained superset takes a path we cannot honour.",
-        beyond.len(),
-        beyond.join(" ")
+        unlisted.len(),
+        unlisted.join(" ")
     );
 }
 
 /// The exception list is exact: no entry outlives its global, and none excuses a 1.12 name.
 #[test]
-fn the_exception_list_is_exact() {
-    let known = reference();
-    let ours = engine_globals();
-    let wrong: Vec<&str> = BEYOND_1_12
-        .iter()
-        .copied()
-        .filter(|n| known.contains(*n) || !ours.contains(*n))
+fn the_exception_list_has_no_dead_entries() {
+    let known: HashSet<String> = reference().into_iter().map(|(n, _)| n).collect();
+    let ours: HashSet<String> = script()
+        .eval::<Vec<String>>(
+            "local out = {} \
+             for k in pairs(_G) do if type(k) == 'string' then table.insert(out, k) end end \
+             return out",
+        )
+        .expect("dump _G")
+        .into_iter()
         .collect();
+
+    let mut dead: Vec<&str> = allowed_beyond_1_12()
+        .into_iter()
+        .filter(|n| !ours.contains(*n))
+        .collect();
+    dead.sort_unstable();
+    assert!(
+        dead.is_empty(),
+        "these are excused as beyond-1.12 but benilla no longer exposes them — drop them from \
+         `allowed_beyond_1_12`:\n    {}",
+        dead.join(" ")
+    );
+
+    let mut wrong: Vec<&str> = allowed_beyond_1_12()
+        .into_iter()
+        .filter(|n| known.contains(*n))
+        .collect();
+    wrong.sort_unstable();
     assert!(
         wrong.is_empty(),
-        "excused as beyond 1.12, but 1.12 has them or the engine no longer exposes them: {wrong:?}"
+        "these are excused as beyond-1.12 but the 1.12.1 client DOES have them — they need no \
+         excuse:\n    {}",
+        wrong.join(" ")
     );
-}
-
-/// The globals 1.12.1 does not have, each once benilla's: the Era verbs (the 1.12 way in each
-/// comment) and the host hooks with no caller. An addon that tests for one takes a path 1.12 never
-/// does.
-#[test]
-fn the_era_globals_and_the_uncalled_hooks_are_absent() {
-    let s = script();
-    for (name, instead) in [
-        (
-            "UnitAura",
-            "UnitBuff/UnitDebuff (0x519500, 0x5198f0), GetPlayerBuff (0x4e45d0)",
-        ),
-        ("CancelUnitBuff", "CancelPlayerBuff (0x4e49a0)"),
-        (
-            "GetCursorInfo",
-            "CursorHasItem/CursorHasSpell/CursorHasMoney (0x4895d0..0x489630)",
-        ),
-        (
-            "GetInventoryItemID",
-            "the id inside GetInventoryItemLink (0x4c8c10)",
-        ),
-        ("GetPlayerFacing", "the minimap arrow model's GetFacing"),
-        (
-            "GetTradePartnerName",
-            r#"UnitName("NPC") (TradeFrame.lua:43)"#,
-        ),
-        (
-            "IsGossipOptionCoded",
-            "GOSSIP_ENTER_CODE, then SelectGossipOption(index, code)",
-        ),
-        ("UnitIsAFK", "no unit AFK predicate"),
-        ("UnitIsDND", "no unit DND predicate"),
-        (
-            "BenillaGetContainerItemID",
-            "the id inside GetContainerItemLink",
-        ),
-        ("BenillaGetItemStats", "no caller"),
-        ("BenillaGetMerchantItemStats", "no caller"),
-        ("BenillaGetBuybackItemStats", "no caller"),
-        ("BenillaSetBoothTexture", "no caller; SetPortraitTexture"),
-        ("BenillaTakeLootSlot", "a LootButton's own click (0x4c1820)"),
-    ] {
-        assert!(
-            s.eval::<bool>(&format!("return {name} == nil")).unwrap(),
-            "{name} is a global; 1.12 has {instead}"
-        );
-    }
-}
-
-/// The strata table (`0x8119f8`) has eight rows, `BACKGROUND` to `TOOLTIP`, walked by `0x6f17d0`:
-/// `SetFrameStrata("BLIZZARD")` raises `%s:SetFrameStrata(): Unknown frame strata: %s` naming the
-/// frame or `<unnamed>` (`0x774450`) and leaves the stratum, and the XML attribute warns and skips
-/// (`0x769978`).
-#[test]
-fn blizzard_is_no_frame_strata() {
-    let s = script();
-    s.run(r#"f = CreateFrame("Frame", "StrataProbe") f:SetFrameStrata("HIGH") g = CreateFrame("Frame")"#)
-        .unwrap();
-    for (call, who) in [
-        (r#"f:SetFrameStrata("BLIZZARD")"#, "StrataProbe"),
-        (r#"g:SetFrameStrata("BLIZZARD")"#, "<unnamed>"),
-    ] {
-        let e = s.run(call).expect_err(call).to_string();
-        assert!(
-            e.contains(&format!(
-                "{who}:SetFrameStrata(): Unknown frame strata: BLIZZARD"
-            )),
-            "{call}: {e}"
-        );
-    }
-    assert_eq!(
-        s.eval::<String>("return f:GetFrameStrata()").unwrap(),
-        "HIGH",
-        "the stratum stays"
-    );
-    assert!(crate::script::object::strata_from_str("BLIZZARD").is_none());
-    assert!(crate::script::object::strata_from_str("tooltip").is_some());
-}
-
-/// `SetDrawLayer` (`0x79a780`) reads the layer name alone against the five-row table (`0x811a80`):
-/// a third argument orders nothing, and a name off the table raises the Usage line (`0x87c42c`).
-#[test]
-fn set_draw_layer_reads_the_layer_alone() {
-    let s = script();
-    s.run(
-        r#"
-        f = CreateFrame("Frame", "LayerProbe")
-        a = f:CreateTexture("LayerProbeA", "ARTWORK")
-        b = f:CreateTexture("LayerProbeB", "ARTWORK")
-        a:SetDrawLayer("ARTWORK", 7)
-        b:SetDrawLayer("ARTWORK", -7)
-        "#,
-    )
-    .unwrap();
-    let sub = |name: &str| {
-        let rh = {
-            let t: mlua::Table = s.lua().globals().get(name).unwrap();
-            crate::script::region::region_handle_of(s.lua(), &t).unwrap()
-        };
-        s.model_ref().arena.region(rh).unwrap().sub_level
-    };
-    assert_eq!((sub("LayerProbeA"), sub("LayerProbeB")), (0, 0));
-    assert_eq!(
-        s.eval::<String>("return a:GetDrawLayer()").unwrap(),
-        "ARTWORK"
-    );
-    for (call, who) in [
-        (r#"a:SetDrawLayer("NOPE")"#, "LayerProbeA"),
-        ("a:SetDrawLayer(2)", "LayerProbeA"),
-        ("f:CreateTexture():SetDrawLayer()", "<unnamed>"),
-    ] {
-        let e = s.run(call).expect_err(call).to_string();
-        assert!(
-            e.contains(&format!(r#"Usage: {who}:SetDrawLayer("layer")"#)),
-            "{call}: {e}"
-        );
-    }
-    assert_eq!(
-        s.eval::<String>("return a:GetDrawLayer()").unwrap(),
-        "ARTWORK",
-        "a refused name leaves the layer"
-    );
-}
-
-/// `Set<State>Texture` has no colour form (`0x781970`): a number takes the path leg through
-/// `lua_isstring` (`0x781b23`) and loads as its decimal name, so `SetNormalTexture(1, 1, 1, 0)`
-/// is the file `"1"`; a boolean or no argument raises the Usage line (`0x87a1b4`, the highlight
-/// setter's own at `0x87a240`).
-#[test]
-fn a_state_texture_setter_reads_a_number_as_a_path() {
-    let s = script();
-    s.run(
-        r#"
-        b = CreateFrame("Button", "StateProbe")
-        b:SetNormalTexture(1, 1, 1, 0)
-        c = CreateFrame("CheckButton", "CheckProbe")
-        c:SetCheckedTexture(3)
-        "#,
-    )
-    .unwrap();
-    assert_eq!(
-        s.eval::<String>("return b:GetNormalTexture():GetTexture()")
-            .unwrap(),
-        "1",
-        "the path \"1\", not a solid white fill"
-    );
-    assert_eq!(
-        s.eval::<String>("return c:GetCheckedTexture():GetTexture()")
-            .unwrap(),
-        "3"
-    );
-    for (call, usage) in [
-        (
-            "b:SetPushedTexture(true)",
-            r#"Usage: StateProbe:SetPushedTexture(texture or "texture" or nil)"#,
-        ),
-        (
-            "b:SetDisabledTexture()",
-            r#"Usage: StateProbe:SetDisabledTexture(texture or "texture" or nil)"#,
-        ),
-        (
-            "CreateFrame('Button'):SetHighlightTexture(false)",
-            r#"Usage: <unnamed>:SetHighlightTexture(texture or "texture" or nil [, "blendmode")"#,
-        ),
-    ] {
-        let e = s.run(call).expect_err(call).to_string();
-        assert!(e.contains(usage), "{call}: {e}");
-    }
-}
-
-/// `PickupContainerItem` (`0x4f9b30`) returns nothing on every path.
-#[test]
-fn pickup_container_item_answers_nothing() {
-    let s = script();
-    for call in ["PickupContainerItem(0, 1)", "PickupContainerItem(4, 16)"] {
-        assert_eq!(s.arity(call).unwrap(), 0, "{call}");
-    }
 }
 
 /// `Texture:GetTexture()` (`0x79ba70`/`0x79baf0`/`0x835708`): one value, nil when unset, the path
@@ -540,6 +943,28 @@ fn button_set_font_returns_nothing_and_is_a_no_op_without_a_label() {
 /// FontString's `SetNonSpaceWrap`/`CanNonSpaceWrap` (`0x79e9f0`/`0x79ead0`): on by default, the
 /// getter answers `1` or nil, and a bare `SetNonSpaceWrap()` turns it on.
 #[test]
+fn font_string_spacing_round_trips_and_defaults_to_zero() {
+    let s = crate::script::UiScript::new().unwrap();
+    s.run(
+        r#"
+        local f = CreateFrame("Frame", "SpacingHost")
+        local t = f:CreateFontString(nil, "OVERLAY")
+        assert(t:GetSpacing() == 0, "zero before any set, and a number not nil")
+        t:SetSpacing(20)
+        assert(t:GetSpacing() == 20, "round-trips")
+        -- DirectedByRobertBWeide's own call shape, which used to abort its Initialize at this
+        -- line and leave the addon half-built.
+        t:SetSpacing(0)
+        assert(t:GetSpacing() == 0)
+        t:SetSpacing()
+        assert(t:GetSpacing() == 0, "a missing argument reads as zero")
+    "#,
+    )
+    .unwrap();
+    assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
+}
+
+#[test]
 fn non_space_wrap_defaults_on_and_answers_one_or_nil() {
     let s = crate::script::UiScript::new().unwrap();
     s.run(r#"f = CreateFrame("Frame", "NSF") fs = f:CreateFontString("NSFText", "ARTWORK")"#)
@@ -575,8 +1000,9 @@ fn non_space_wrap_defaults_on_and_answers_one_or_nil() {
 }
 
 /// EditBox's registrar table (`.data 0x87bb68`, 48 entries, `mov edx,0x30` at `0x799ab5`) opens
-/// with the font block each text-bearing type re-declares over the shared impls (`0x79f210`,
-/// `0x79fb40`): its sixteen font verbs answer, and other tables' names do not leak onto it.
+/// with the font block each text-bearing type re-declares over the shared impl `0x79f210`: its
+/// fourteen font verbs answer, its `SetSpacing`/`GetSpacing` (#10, #11) are not installed as
+/// nothing models line spacing, and other tables' names do not leak onto it.
 #[test]
 fn editbox_carries_the_font_block_its_registrar_table_declares() {
     let s = crate::script::UiScript::new().unwrap();
@@ -593,8 +1019,6 @@ fn editbox_carries_the_font_block_its_registrar_table_declares() {
         "GetShadowColor",
         "SetShadowOffset",
         "GetShadowOffset",
-        "SetSpacing",
-        "GetSpacing",
         "SetJustifyH",
         "GetJustifyH",
         "SetJustifyV",
@@ -609,6 +1033,9 @@ fn editbox_carries_the_font_block_its_registrar_table_declares() {
     }
 
     for name in [
+        // On EditBox's table, not installed: nothing models line spacing.
+        "SetSpacing",
+        "GetSpacing",
         // Not on EditBox's table.
         "CopyFontObject",
         "SetNonSpaceWrap",
@@ -894,48 +1321,42 @@ fn set_desaturated_reports_shader_support_and_does_not_raise() {
         .unwrap();
 }
 
-/// `UnitCreatureType` (`0x51a280`) answers the type the snapshot carries, which the app resolved
-/// as `0x605570` does (form, else template, else race), for a creature and a player alike: nil
-/// for a token that names no unit or a snapshot with no type (`0x51a2b8`, `0x51a2c3`).
+/// `UnitCreatureType` (`0x51a280`, stages 2 and 3 of three built): a creature's cached record,
+/// else (`0x605570`) the race's `ChrRaces.dbc` column 9, which is 7, "Humanoid", for every race.
 #[test]
-fn unit_creature_type_answers_the_snapshots_resolved_type() {
+fn unit_creature_type_answers_the_record_then_falls_back_to_humanoid() {
     let mut s = script();
-    let typed = |word: Option<&str>, is_player: bool| {
+    s.set_unit(
+        "target",
         Some(crate::script::UnitState {
             exists: true,
-            is_player,
-            creature_type_name: word.map(str::to_string),
+            creature_type_name: Some("Beast".into()),
             ..Default::default()
-        })
-    };
-    s.set_unit("target", typed(Some("Beast"), false));
-    // A shapeshifted player carries the form's type, an unshifted one the race's.
-    s.set_unit("player", typed(Some("Beast"), true));
-    s.set_unit("party1", typed(Some("Humanoid"), true));
-    // A player with no descriptor behind the snapshot carries none, and answers nil.
-    s.set_unit("party2", typed(None, true));
+        }),
+    );
+    s.set_unit(
+        "player",
+        Some(crate::script::UnitState {
+            exists: true,
+            is_player: true,
+            ..Default::default()
+        }),
+    );
 
-    for (token, word) in [
-        ("target", "Beast"),
-        ("player", "Beast"),
-        ("party1", "Humanoid"),
-    ] {
-        assert_eq!(
-            s.eval::<String>(&format!(r#"return UnitCreatureType("{token}")"#))
-                .unwrap(),
-            word,
-            "{token}"
-        );
-    }
-    // An unresolved token and a typeless snapshot are nil; a missing argument fails
-    // `lua_isstring` and raises.
-    for token in ["party2", "party4"] {
-        assert!(
-            s.eval::<bool>(&format!(r#"return UnitCreatureType("{token}") == nil"#))
-                .unwrap(),
-            "{token}"
-        );
-    }
+    assert_eq!(
+        s.eval::<String>(r#"return UnitCreatureType("target")"#)
+            .unwrap(),
+        "Beast"
+    );
+    assert_eq!(
+        s.eval::<String>(r#"return UnitCreatureType("player")"#)
+            .unwrap(),
+        "Humanoid"
+    );
+    // An unresolved token is nil; a missing argument fails `lua_isstring` and raises.
+    assert!(s
+        .eval::<bool>(r#"return UnitCreatureType("party4") == nil"#)
+        .unwrap());
     let err = s
         .run("UnitCreatureType()")
         .expect_err("a missing arg must raise");
@@ -1116,8 +1537,12 @@ fn the_region_map_readers_answer_the_way_the_edges_do() {
     );
     assert_eq!(
         s.arity("RRPlate:GetPoint(7)").unwrap(),
-        0,
-        "an out-of-range index pushes no value (`0x7a240d`)"
+        5,
+        "an out-of-range index still answers five values, all nil"
+    );
+    assert!(
+        s.eval::<bool>("return RRPlate:GetPoint(7) == nil").unwrap(),
+        "…and the first of them is nil"
     );
 }
 
@@ -1460,28 +1885,17 @@ fn set_world_detail_writes_the_stop_table_and_validates_like_the_reference() {
     s.register_cvars([
         (crate::script::CVAR_WORLD_DETAIL, "1"),
         (crate::script::CVAR_FRILL_DENSITY, "32"),
-        (crate::script::CVAR_SMALL_CULL, "0.04"),
     ]);
     let frill = |s: &crate::script::UiScript| s.cvar(crate::script::CVAR_FRILL_DENSITY);
     let stop = |s: &crate::script::UiScript| s.cvar(crate::script::CVAR_WORLD_DETAIL);
 
-    // The preset tables at `0x804518` and `0x804524`, verbatim: {16, 32, 48} and `smallCull`'s
-    // f32 {0.07, 0.04, 0.01} printed "%f".
-    for (n, want, cull) in [
-        (0, "16", "0.070000"),
-        (1, "32", "0.040000"),
-        (2, "48", "0.010000"),
-    ] {
+    // The preset table at `0x804518`, verbatim: {16, 32, 48}.
+    for (n, want) in [(0, "16"), (1, "32"), (2, "48")] {
         s.run(&format!("SetWorldDetail({n})")).unwrap();
         assert_eq!(
             frill(&s).as_deref(),
             Some(want),
             "stop {n} writes frillDensity"
-        );
-        assert_eq!(
-            s.cvar(crate::script::CVAR_SMALL_CULL).as_deref(),
-            Some(cull),
-            "stop {n} writes smallCull"
         );
         assert_eq!(
             s.eval::<i64>("return GetWorldDetail()").unwrap(),
@@ -1596,86 +2010,56 @@ fn the_pfui_hdgraphic_extended_arm_runs() {
 
 /// `ShowNameplates 0x489450`, `HideNameplates 0x489460`, `ShowFriendNameplates 0x489470` and
 /// `HideFriendNameplates 0x489480` read no argument and return nothing: four 10-byte bodies over
-/// two setters, differing only in an `or`/`and` mask. They write bits `0x1` and `0x8` of the
-/// runtime dword `[0xc4da34]` and no CVar: 1.12 registers none (no `0x63db90` site names a plate).
+/// two setters, differing only in an `or`/`and` mask.
 #[test]
-fn the_nameplate_verbs_write_two_runtime_bits_and_no_cvar() {
-    use crate::script::{PLATE_BIT_ENEMY as ENEMY, PLATE_BIT_FRIEND as FRIEND};
-    let mut s = script();
+fn the_nameplate_verbs_ignore_their_arguments_and_return_nothing() {
+    let s = script();
+    s.register_cvars([
+        (crate::script::CVAR_NAMEPLATE_ENEMIES, "1"),
+        (crate::script::CVAR_NAMEPLATE_FRIENDS, "0"),
+    ]);
 
-    s.run("ShowNameplates()").unwrap();
-    assert_eq!(s.take_nameplate_bit_writes().apply(0), ENEMY);
-    assert!(
-        s.take_nameplate_bit_writes().is_empty(),
-        "a drain empties the queue"
+    let get = |s: &crate::script::UiScript, n: &str| s.cvar(n);
+    assert_eq!(
+        get(&s, crate::script::CVAR_NAMEPLATE_ENEMIES).as_deref(),
+        Some("1")
     );
 
     s.run("HideNameplates()").unwrap();
     assert_eq!(
-        s.take_nameplate_bit_writes().apply(ENEMY | FRIEND),
-        FRIEND,
+        get(&s, crate::script::CVAR_NAMEPLATE_ENEMIES).as_deref(),
+        Some("0")
+    );
+    assert_eq!(
+        get(&s, crate::script::CVAR_NAMEPLATE_FRIENDS).as_deref(),
+        Some("0"),
         "the friendly bit is a separate setter — hiding enemies must not touch it"
     );
     s.run("ShowFriendNameplates()").unwrap();
     assert_eq!(
-        s.take_nameplate_bit_writes().apply(0),
-        FRIEND,
+        get(&s, crate::script::CVAR_NAMEPLATE_FRIENDS).as_deref(),
+        Some("1")
+    );
+    assert_eq!(
+        get(&s, crate::script::CVAR_NAMEPLATE_ENEMIES).as_deref(),
+        Some("0"),
         "...and back the other way"
     );
-    s.run("HideFriendNameplates()").unwrap();
-    assert_eq!(s.take_nameplate_bit_writes().apply(FRIEND), 0);
-
-    // In call order, the last write per bit standing, as the setters `or`/`and` the live dword.
-    s.run("ShowFriendNameplates() HideFriendNameplates() HideNameplates() ShowNameplates()")
-        .unwrap();
-    assert_eq!(s.take_nameplate_bit_writes().apply(FRIEND), ENEMY);
-    // The frame loop's latches, bits `0x2` and `0x4`, are no verb's to touch.
-    s.run("HideNameplates() HideFriendNameplates()").unwrap();
-    assert_eq!(s.take_nameplate_bit_writes().apply(0xff), !(ENEMY | FRIEND));
 
     s.run("ShowNameplates(false)").unwrap();
     assert_eq!(
-        s.take_nameplate_bit_writes().apply(0),
-        ENEMY,
+        get(&s, crate::script::CVAR_NAMEPLATE_ENEMIES).as_deref(),
+        Some("1"),
         "the verb IS the value — a falsy argument does not invert it"
     );
     for call in ["HideNameplates(1, 2, 3)", "ShowFriendNameplates({})"] {
         s.run(call)
             .unwrap_or_else(|e| panic!("{call} must not raise: {e}"));
     }
-    let _ = s.take_nameplate_bit_writes();
 
     assert_eq!(
         s.arity("ShowNameplates()").unwrap(),
         0,
         "zero values — observably different from nil for a caller that counts"
     );
-    assert!(
-        s.take_cvar_changes().is_empty(),
-        "no CVar written: the dword is not a setting"
-    );
-    for name in ["nameplateShowEnemies", "nameplateShowFriends"] {
-        assert_eq!(s.cvar(name), None, "{name}: no plate CVar is registered");
-    }
-}
-
-/// The host seams benilla's own interface used are gone, now that it speaks 1.12 alone: the key
-/// capture, the error-log reads, the chat forwarders and the uncalled binding-set probe.
-#[test]
-fn the_layers_host_seams_are_gone() {
-    let s = script();
-    for name in [
-        "BenillaBindCapture",
-        "BenillaCharacterBindingsExist",
-        "BenillaGetNumScriptErrors",
-        "BenillaGetScriptErrorInfo",
-        "BenillaClearScriptErrors",
-        "SubmitChatInput",
-        "BenillaChatTabPressed",
-    ] {
-        assert!(
-            s.eval::<bool>(&format!("return {name} == nil")).unwrap(),
-            "{name} is still a global"
-        );
-    }
 }

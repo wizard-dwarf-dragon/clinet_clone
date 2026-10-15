@@ -47,6 +47,12 @@ impl Series {
         (!self.samples.is_empty())
             .then(|| self.samples.iter().sum::<f32>() / self.samples.len() as f32)
     }
+
+    /// The worst sample in the window; `None` on an empty one. A mean hides the shape of a
+    /// stutter — 60 good frames and one 200 ms frame average out to something that reads fine.
+    pub(super) fn worst(&self) -> Option<f32> {
+        self.samples.iter().copied().reduce(f32::max)
+    }
 }
 
 /// The per-frame cost meters; `Clone` is for the HUD's 4 Hz snapshot.
@@ -124,6 +130,59 @@ pub(super) fn sample_frame_time(
     if wall_ms > HITCH_LOG_MS && stats.wall.len() > 1 {
         warn!("frame hitch: {wall_ms:.0} ms (main thread blocked this long)");
     }
+}
+
+/// `WOW_FLASH_TRACE=1`: a frame-cost line a second, for a stutter that is the whole client.
+///
+/// The hitch warning above only fires past 250 ms, so a client running at 25 fps instead of 150
+/// says nothing at all — and "the entire client stutters" is exactly that shape. This prints the
+/// three meters together, which is the part that distinguishes causes: `wall` far above `cpu` is
+/// waiting on the GPU or the present, `main` close to `wall` is the main thread doing the work,
+/// and a `worst` far above the mean is a few bad frames rather than a uniformly slow second.
+pub(super) fn trace_frame_cost(
+    stats: Res<FrameStats>,
+    time: Res<Time<Real>>,
+    // `WOW_GPU_MS=1`'s whole-frame GPU duration, absent unless that meter is armed too.
+    gpu: Option<Res<super::gpu::GpuMsShared>>,
+    mut window_start: Local<Option<f32>>,
+    mut armed: Local<Option<bool>>,
+    // The worst frame *in this second*, which the windowed `worst` below cannot show: that one
+    // spans 300 samples, so a single bad frame haunts five seconds of reports and there is no
+    // telling a fresh lurch from an old one.
+    mut spike: Local<f32>,
+) {
+    if !*armed.get_or_insert_with(|| std::env::var_os("WOW_FLASH_TRACE").is_some()) {
+        return;
+    }
+    *spike = spike.max(time.delta_secs() * 1000.0);
+    let now = time.elapsed_secs();
+    let start = *window_start.get_or_insert(now);
+    if now - start < 1.0 {
+        return;
+    }
+    *window_start = Some(now);
+    let this_second = std::mem::take(&mut *spike);
+    let ms = |s: &Series| s.mean().unwrap_or(0.0);
+    // The GPU half, when `WOW_GPU_MS=1` armed it. This is the comparison that matters with vsync
+    // off: the CPU can queue frames faster than the GPU drains them, so `wall` reads a healthy
+    // 60 fps while the picture on screen is seconds behind and input feels disconnected. A `gpu`
+    // far above `wall` is that, and nothing in the CPU meters can show it.
+    let gpu_ms = gpu
+        .map(|g| g.0.load(std::sync::atomic::Ordering::Relaxed) as f64 / 1.0e6)
+        .filter(|&ms| ms > 0.0);
+    let gpu_part = match gpu_ms {
+        Some(ms) => format!(", gpu {ms:.1} ms"),
+        None => String::new(),
+    };
+    info!(
+        "flash: frame cost — {:.0} fps, wall {:.1} ms (spike {this_second:.0} this second, \
+         worst {:.0} windowed), cpu {:.1} ms, main {:.1} ms{gpu_part}",
+        stats.fps(),
+        ms(&stats.wall),
+        stats.wall.worst().unwrap_or(0.0),
+        ms(&stats.cpu),
+        ms(&stats.main),
+    );
 }
 
 #[cfg(test)]

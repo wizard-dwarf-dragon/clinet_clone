@@ -1,14 +1,24 @@
 //! The `WOW_PORTRAIT_TEST=<Model\\Path.mdx>` debug bake (optional
 //! `WOW_PORTRAIT_TEST_SKIN=<blp>`): bakes that model into every booth slot with no server and owns
 //! the booths, so the live syncs and the demand gate stand down.
+//!
+//! Each slot runs its production motion, so a dump shows what that slot really does: the nine
+//! round portraits are **stills** frozen at Stand (`0x707400`), and the two `<PlayerModel>` pane
+//! slots — the paper doll and the first pooled unit pane — **loop**, because both are live panes
+//! ([`super::PaneLife`]). Two `WOW_BOOTH_DUMP` shots of a pane slot at different `:<secs>` are
+//! therefore two different poses, which is the thing to check when a portrait looks frozen.
 
 use benilla_assets::M2Model;
 use bevy::prelude::*;
 
 use super::booth::{spawn_booth_model, BoothInstance, BoothMotion, BoothPart, BoothTwins};
-use super::framing::{body_frame, frame, head_anchor, PortraitAnchors};
-use super::{aim, test_mode, BoothCam, BoothLight, Booths, PaperDollBooth, PAPERDOLL_SLOT, SLOTS};
+use super::framing::{frame, head_anchor, pane_frame_at, PortraitAnchors};
+use super::{
+    aim, test_mode, BoothCam, BoothLight, Booths, PaperDollBooth, PAPERDOLL_SLOT, SLOTS,
+    UNIT_PANE_SLOTS,
+};
 use benilla_assets::m2_url;
+use benilla_ui::widget::PANE_UNIT_CAMERA;
 
 /// When `WOW_PORTRAIT_TEST` is set, bake the named model into every slot once it loads.
 pub(super) fn sync_test_portraits(
@@ -182,35 +192,46 @@ fn bake_test(
         .finish(commands);
         aim(cams, token, &rig);
     }
-    // The paper-doll booth too, to check the full-body framing, spun to the pane's default yaw.
-    if let Some(booth) = booths.0.get(PAPERDOLL_SLOT) {
-        commands.entity(booth.root).despawn_related::<Children>();
-        spawn_booth_model(
-            commands,
-            palettes,
-            booth.root,
-            booth.layer.clone(),
-            &pane_parts, // the pane's own light, not the portraits' studio
-            &[],
-            Some((
-                &model.skeleton,
-                &model.inverse_bindposes,
-                model.animations.as_ref(),
-            )),
-            catalog,
-            BoothMotion::Frozen,
-            [false, false], // the harness bake holds no weapons, so no in-hand grip
-            &[],            // no eye-glow
-            BoothInstance::default(),
-        )
-        .finish(commands);
-        // No live UI publishes a pane aspect here, so it bakes square.
-        aim(cams, PAPERDOLL_SLOT, &body_frame(&anchors, 1.0));
-        commands
-            .entity(booth.root)
-            .insert(Transform::from_rotation(Quat::from_rotation_y(
-                PaperDollBooth::default().yaw,
-            )));
+    // The paper-doll booth and the first dynamic unit-pane booth too, to check both pane framings
+    // off one model: the paper doll through camera 1 spun to the pane's default yaw, and the pool
+    // slot through camera 0, which is what a 3D-portrait addon asks for (`SetUnit` + `SetCamera(0)`).
+    // Both loop, as both do in production: a `<PlayerModel>` is a live model (`0x76d680`), and a
+    // pane slot baked frozen here would hide exactly the bug this instrument is for.
+    for (slot, camera, yaw) in [
+        (
+            PAPERDOLL_SLOT,
+            PANE_UNIT_CAMERA,
+            PaperDollBooth::default().yaw,
+        ),
+        (UNIT_PANE_SLOTS[0], 0, 0.0),
+    ] {
+        if let Some(booth) = booths.0.get(slot) {
+            commands.entity(booth.root).despawn_related::<Children>();
+            spawn_booth_model(
+                commands,
+                palettes,
+                booth.root,
+                booth.layer.clone(),
+                &pane_parts, // the pane's own light, not the portraits' studio
+                &[],
+                Some((
+                    &model.skeleton,
+                    &model.inverse_bindposes,
+                    model.animations.as_ref(),
+                )),
+                catalog,
+                BoothMotion::Loop,
+                [false, false], // the harness bake holds no weapons, so no in-hand grip
+                &[],            // no eye-glow
+                BoothInstance::default(),
+            )
+            .finish(commands);
+            // No live UI publishes a pane aspect here, so it bakes square.
+            aim(cams, slot, &pane_frame_at(&anchors, 1.0, camera));
+            commands
+                .entity(booth.root)
+                .insert(Transform::from_rotation(Quat::from_rotation_y(yaw)));
+        }
     }
     true
 }

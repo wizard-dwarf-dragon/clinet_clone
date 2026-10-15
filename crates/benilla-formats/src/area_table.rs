@@ -102,6 +102,14 @@ impl AreaTableCatalog {
         self.by_id.values()
     }
 
+    /// Every `(id, name)` pair, unordered: the whole name column, which is what an addon that
+    /// replaced its own shipped zone-name table with a client read asks for (ClassicAPI's
+    /// `C_Map.GetAreas`, fed by `benilla-app`'s `ui_world_map::seed_area_names`). [`Self::rows`]
+    /// cannot answer it because a row does not carry its own id.
+    pub fn names(&self) -> impl Iterator<Item = (u32, &str)> {
+        self.by_id.iter().map(|(id, row)| (*id, row.name.as_str()))
+    }
+
     pub fn len(&self) -> usize {
         self.by_id.len()
     }

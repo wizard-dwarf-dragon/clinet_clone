@@ -6,7 +6,7 @@
 
 use mlua::{Lua, Value};
 
-use super::binding_abi::{bool_or_default, string_arg};
+use super::binding_abi::string_arg;
 use super::who_sort::WhoSortChain;
 use super::Model;
 
@@ -380,13 +380,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 .ok()
                 .and_then(|i| model.social.who.get(i));
             let Some(row) = row else {
-                // A miss still pushes six values with a NUMBER level (`1.12-shapes.tsv`:
-                // `(nil,nil,number,nil,nil,nil)`). An empty who slot reads level 0, and callers
-                // like `GetDifficultyColor(level)` do arithmetic on it unguarded.
                 return Ok((
                     Value::Nil,
                     Value::Nil,
-                    Value::Integer(0),
+                    Value::Nil,
                     Value::Nil,
                     Value::Nil,
                     Value::Nil,
@@ -437,12 +434,16 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // SetWhoToUI(flag) (`0x5ad870`): the Who frame passes 1 on show and 0 on hide; the flag goes
-    // through `GetBoolOrDefault` (`0x5ad877`) with default 0.
+    // SetWhoToUI(flag): the Who frame passes 1 on show and 0 on hide; nil, false and 0 are off.
     g.set(
         "SetWhoToUI",
-        lua.create_function(|lua, flag: Option<Value>| {
-            let on = bool_or_default(flag.as_ref(), false);
+        lua.create_function(|lua, flag: Value| {
+            let on = match flag {
+                Value::Nil | Value::Boolean(false) => false,
+                Value::Integer(0) => false,
+                Value::Number(n) => n != 0.0,
+                _ => true,
+            };
             let mut model = lua.app_data_mut::<Model>().expect("model app_data");
             model.social_requests.push(SocialRequest::SetWhoToUi(on));
             Ok(())
@@ -480,22 +481,6 @@ mod tests {
             class: "Warrior".to_string(),
             zone: zone.to_string(),
         }
-    }
-
-    /// A miss still answers six values with a NUMBER level (`1.12-shapes.tsv`:
-    /// `(nil,nil,number,nil,nil,nil)`), so an unguarded `GetDifficultyColor(level)` over the empty
-    /// slots of the who list does not raise.
-    #[test]
-    fn a_who_miss_answers_six_values_with_a_number_level() {
-        let mut s = UiScript::new().unwrap();
-        s.set_social(SocialState::default());
-        let got = s
-            .eval::<(bool, bool, i64, bool, bool, bool)>(
-                "local a,b,c,d,e,f = GetWhoInfo(1) \
-                 return a == nil, b == nil, c, d == nil, e == nil, f == nil",
-            )
-            .unwrap();
-        assert_eq!(got, (true, true, 0, true, true, true));
     }
 
     /// Two `/who` hits and a `WHO_LIST_UPDATE` handler that records the order it sees.

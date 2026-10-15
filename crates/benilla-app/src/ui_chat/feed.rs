@@ -98,13 +98,6 @@ enum Pending {
     },
     /// An area discovery (`SMSG_EXPLORATION_EXPERIENCE`), fired at the drain, which holds the VM.
     Discovery { area: String, xp: u32 },
-    /// "You are now <rank> with <faction>." (`0x62c670`), parked by the wire handler in packet
-    /// order and resolved against the VM's strings at the drain.
-    Standing {
-        faction: String,
-        rank: u8,
-        female: bool,
-    },
     /// One combat-log line, classified at the packet, waiting on its two endpoint names; the
     /// reference's deferred queue (`0xc4e208`) waits only on an item name.
     Combat(Box<super::combat::PendingCombat>),
@@ -319,55 +312,9 @@ impl ChatLog {
         });
     }
 
-    /// Queue a reputation rank line (`FACTION_STANDING_CHANGED`) for the drain to fill.
-    pub(crate) fn push_standing(&mut self, faction: &str, rank: u8, female: bool) {
-        self.pending.push(Pending::Standing {
-            faction: faction.to_string(),
-            rank,
-            female,
-        });
-    }
-
     /// Drop every pending item on disconnect.
     pub(crate) fn clear_session(&mut self) {
         self.pending.clear();
-    }
-
-    /// What is parked, in order, by kind: the order a packet batch left the lines in.
-    #[cfg(test)]
-    pub(crate) fn pending_kinds(&self) -> Vec<&'static str> {
-        self.pending
-            .iter()
-            .map(|p| match p {
-                Pending::Wire { .. } => "wire",
-                Pending::Notice { .. } => "notice",
-                Pending::Addon { .. } => "addon",
-                Pending::Roll { .. } => "roll",
-                Pending::XpGain { .. } => "xp",
-                Pending::HonorGain { .. } => "honor",
-                Pending::TextEmote { .. } => "emote",
-                Pending::Discovery { .. } => "discovery",
-                Pending::Standing { .. } => "standing",
-                Pending::Combat(_) => "combat",
-                Pending::Event(_) => "event",
-            })
-            .collect()
-    }
-
-    /// The parked rank lines as `(faction, rank, female)`, in order.
-    #[cfg(test)]
-    pub(crate) fn pending_standing(&self) -> Vec<(String, u8, bool)> {
-        self.pending
-            .iter()
-            .filter_map(|p| match p {
-                Pending::Standing {
-                    faction,
-                    rank,
-                    female,
-                } => Some((faction.clone(), *rank, *female)),
-                _ => None,
-            })
-            .collect()
     }
 
     /// The parked addon lines as `(prefix, message, distribution)`.
@@ -864,19 +811,17 @@ pub(super) fn feed_chat(
                     });
                     continue;
                 }
-                // Stamped against the channel list as it stands at delivery: the reference hands
-                // the composer `0x49a870` the notice's channel name, directly when the names are
-                // cached (`0x49c59f`-`0x49c5b0`), else from the queued line's node (`+0x2c`) in
-                // the name-query callback (`0x49cfb4`-`0x49cfc1`), and the composer looks it up
-                // among the joined channels (`0x49aa1e`-`0x49aa31`). Unstamped, arg7-arg9 are
-                // empty and the stock filter (`ChatFrame.lua:1374-1392`) drops the line.
-                if let Some(mut event) = notice_event(
+                // Not stamped: a guid-tail notice (a member joining or leaving, a kick, a
+                // moderation change) has arg7-arg9 empty, so the stock filter
+                // (`ChatFrame.lua:1374-1392`) finds no channel for it and it never prints; the
+                // reference stamps it as it stamps speech.
+                if let Some(event) = notice_event(
                     notice,
                     channel,
                     Some(a.unwrap_or_else(|| "Unknown".into())),
                     b,
                 ) {
-                    deliver(&mut script, &mut windows, &mut channels, &mut event);
+                    route(&mut script, &mut windows, &event);
                 }
             }
             Pending::Addon {
@@ -1126,21 +1071,6 @@ pub(super) fn feed_chat(
                         &mut script,
                         &mut windows,
                         &ChatEvent::text_only(line.kind, text),
-                    );
-                }
-            }
-            Pending::Standing {
-                faction,
-                rank,
-                female,
-            } => {
-                let line =
-                    crate::ui_reputation::standing_text(&globals(&script), rank, female, &faction);
-                if let Some(text) = line {
-                    route(
-                        &mut script,
-                        &mut windows,
-                        &ChatEvent::text_only(ChatEventKind::System, text),
                     );
                 }
             }

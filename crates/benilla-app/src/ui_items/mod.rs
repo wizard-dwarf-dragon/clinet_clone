@@ -28,10 +28,8 @@ mod net;
 pub(crate) use drain::send_auto_equip;
 use drain::{
     drain_bag_autostores, drain_container_autoequips, drain_container_destroys,
-    drain_container_moves, drain_container_repairs,
+    drain_container_moves, drain_container_uses, drain_inventory_uses,
 };
-// `UseContainerItem` and `UseInventoryItem`, applied in call order by `crate::script_calls`.
-pub(crate) use drain::ScriptItemUse;
 use feed::{
     feed_containers, feed_item_sets, feed_item_stats, feed_player_req, feed_random_properties,
 };
@@ -63,30 +61,22 @@ pub(crate) const KEYRING_CONTAINER: i64 = -2;
 /// The first keyring slot in the player array (vmangos `KEYRING_SLOT_START`).
 pub(super) const KEYRING_SLOT_FIRST: u8 = 81;
 /// Addressable keyring positions, 81..96 (vmangos `KEYRING_SLOT_END` 97): the descriptor array is
-/// 32 wide, but the server uses 16. The usable count is [`keyring_size`].
+/// 32 wide, but the server uses 16. **All of them are fed**, whatever the player's level: stock
+/// `GetKeyRingSize` sizes the keyring by *scanning* for the highest filled slot
+/// (`ContainerFrame.lua:816-844`), not by a level ladder — `UnitLevel` appears nowhere in that
+/// file — so a key in a high slot has to be answerable or the scan cannot see it. How many the
+/// server lets the player fill is the server's to enforce; a click past it is its refusal.
 pub(super) const KEYRING_SLOTS: u8 = 16;
 /// `BAG_FAMILY_KEYS`: what the server routes into the keyring (`Player::_CanStoreItem`) and the
 /// reference's `HasKey` searches for.
 pub(super) const BAG_FAMILY_KEYS: u32 = 9;
-
-/// Keyring slots usable at `level`, the ladder `GetKeyRingSize` (`ContainerFrame.lua:773`) and the
-/// server's `Player::GetMaxKeyringSize` (`Player.h:985`) share: 4 below 40, 8 at 40, 12 at 50,
-/// 16 above 60. The feed sizes the keyring container with it.
-pub(crate) fn keyring_size(level: u32) -> u32 {
-    match level {
-        61.. => 16,
-        50..=60 => 12,
-        40..=49 => 8,
-        _ => 4,
-    }
-}
 
 /// Lua `(bag, 1-based slot)` to the wire `(bag_index, slot)`, the one mapping every drain shares.
 /// The backpack, the bank's generic slots, the keyring and the doll ([`EQUIPMENT_BAG`]: live id
 /// minus one, 1..=23 and the bank-bag buttons 64..=69) all land on [`BAG_PLAYER_INVENTORY`], so a
 /// move between them is `CMSG_SWAP_INV_ITEM`; an equipped or bank bag is addressed by its own
 /// player-array slot, with a 0-based inner slot. The keyring spans the wire's 16 positions, not
-/// [`keyring_size`]: a click past the unlocked count is the server's to refuse.
+/// A click past the unlocked count is the server's to refuse.
 pub(crate) fn wire_pos(bag: i64, slot1: u32) -> Option<(u8, u8)> {
     let slot0 = u8::try_from(slot1.checked_sub(1)?).ok()?;
     match bag {
@@ -949,9 +939,8 @@ impl Plugin for UiItemsPlugin {
                     // The roll table, pushed whole once per VM, before the first hover.
                     feed_random_properties.in_set(UnitFeed),
                     feed_player_req.in_set(UnitFeed),
-                    // After the input pass, so a repair-mode click goes out the same frame; a
-                    // plain `UseContainerItem` is a script call.
-                    drain_container_repairs.after(UiInput),
+                    // After the input pass, so a click's UseContainerItem goes out the same frame.
+                    drain_container_uses.after(UiInput),
                     // Pick, place and split: `CMSG_SWAP_INV_ITEM`, `CMSG_SWAP_ITEM` or
                     // `CMSG_SPLIT_ITEM`.
                     drain_container_moves.after(UiInput),
@@ -960,6 +949,8 @@ impl Plugin for UiItemsPlugin {
                     // `AutoEquipCursorItem`: `CMSG_AUTOEQUIP_ITEM`.
                     drain_container_autoequips.after(UiInput),
                     drain_bag_autostores.after(UiInput),
+                    // `UseInventoryItem`: `CMSG_USE_ITEM` at the equipped position.
+                    drain_inventory_uses.after(UiInput),
                     // The soulbind confirmations' answers (`EquipPendingItem`,
                     // `CancelPendingEquip`, `ConfirmBindOnUse`). A dialog is answered in a later
                     // frame than it was raised, so no order against the other drains is needed.
@@ -973,22 +964,11 @@ impl Plugin for UiItemsPlugin {
 #[cfg(test)]
 mod tests {
     use super::{
-        find_equip_slot, item_use_route, keyring_size, wire_pos, ItemUse, ItemUseRoute,
-        KEYRING_CONTAINER,
+        find_equip_slot, item_use_route, wire_pos, ItemUse, ItemUseRoute, KEYRING_CONTAINER,
     };
     use benilla_ui::script::EQUIPMENT_BAG;
 
     /// Both ends of every rung of `GetKeyRingSize` (`ContainerFrame.lua:773`).
-    #[test]
-    fn keyring_size_walks_the_reference_ladder() {
-        assert_eq!(keyring_size(1), 4);
-        assert_eq!(keyring_size(39), 4, "the rung ends at 39");
-        assert_eq!(keyring_size(40), 8, "40 opens the second rung");
-        assert_eq!(keyring_size(49), 8);
-        assert_eq!(keyring_size(50), 12);
-        assert_eq!(keyring_size(60), 12, "the level cap still sits on 12");
-        assert_eq!(keyring_size(61), 16, "> 60, unreachable in 1.12");
-    }
 
     /// The wire's 16 positions (vmangos `KEYRING_SLOT_END` 97), not the level-gated count.
     #[test]

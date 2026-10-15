@@ -14,40 +14,12 @@ use mlua::{Function, ObjectLike, Table, Value};
 
 use crate::framexml::{self, Element, ParsedDocument, ScriptRef, TopLevel};
 use crate::script::{FontObject, JustifyH, JustifyV, Outline, UiScript};
-use crate::status;
 
 mod backdrop;
 mod geometry;
 mod regions;
 mod scripts;
 mod widgets;
-
-impl LoadReport {
-    /// A load fault that is no script raise: the handler hears the row's own text.
-    pub(super) fn fault(&mut self, text: String) {
-        self.handler_errors.push(text.clone());
-        self.errors.push(text);
-    }
-
-    /// A script raise: the row is `text`, the handler hears the bare Lua message of `e`.
-    pub(super) fn raise(&mut self, text: String, e: &mlua::Error) {
-        self.handler_errors.push(crate::script::lua_message(e));
-        self.errors.push(text);
-    }
-
-    /// Each of [`Self::errors`] with what the Lua error handler is called with for it.
-    pub fn raised(&self) -> impl Iterator<Item = (&str, &str)> {
-        debug_assert_eq!(
-            self.errors.len(),
-            self.handler_errors.len(),
-            "every error row is written through `fault` or `raise`"
-        );
-        self.errors
-            .iter()
-            .map(String::as_str)
-            .zip(self.handler_errors.iter().map(String::as_str))
-    }
-}
 
 /// The outcome of a [`load`]; nothing aborts a load, as the reference logs and continues.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -58,11 +30,6 @@ pub struct LoadReport {
     /// Failures the reference raises on: a handler that fails to compile, a method call that
     /// errors, a malformed included document.
     pub errors: Vec<String>,
-    /// What the Lua error handler is called with for each of [`Self::errors`], row for row
-    /// ([`Self::raised`]): the bare Lua message of a raise, as `lua_pcall` leaves it for the
-    /// reference's error function (`0x703b40`), and the row's own text for a fault that is no
-    /// script raise.
-    handler_errors: Vec<String>,
     /// `<Include file=>` and `<Script file=>` paths the provider lacks. The reference logs
     /// `"Couldn't open %s"` (`0x6edaa0`, `0x846ff4`) or `"Error loading %s"` (`0x872e50`) and goes
     /// on (`0x6ee00d`); kept apart from `warnings` so a load that resolved nothing is not clean.
@@ -72,11 +39,6 @@ pub struct LoadReport {
     /// Trace lines, only while `FrameXML_Debug` is on: the reference's flag (`[0xceea30]`) boots 0
     /// and its loader traces gate on `flag > 0` (`0x6ee298`). A trace is severity 0, not a warning.
     pub traces: Vec<String>,
-    /// The document's own load status, the lines `0x6ede10` reports into its record for
-    /// `Logs\FrameXML.log`: the traces, each `<Include>` or `<Script file=>` that did not open or
-    /// parse, and each included document's own record under its banner. The caller closes it
-    /// under the document's banner ([`crate::status::Status::close_into`]).
-    pub status: crate::status::Status,
 }
 
 /// Materialize a parsed FrameXML document into live frames in `script`, in document order
@@ -107,23 +69,10 @@ pub fn load_into(
     path: &str,
     files: &dyn Fn(&str) -> Option<Vec<u8>>,
 ) -> LoadReport {
-    load_into_under(lua, doc, path, files, "")
-}
-
-/// [`load_into`] for a provider whose path space sits under `status_root` in the install's, so
-/// the status lines name the install path (`LoadAddOn` reads under `Interface\AddOns\`).
-pub fn load_into_under(
-    lua: &mlua::Lua,
-    doc: &ParsedDocument,
-    path: &str,
-    files: &dyn Fn(&str) -> Option<Vec<u8>>,
-    status_root: &str,
-) -> LoadReport {
     let mut loader = Loader {
         lua,
         files,
         path: path.to_string(),
-        status_root,
         report: LoadReport::default(),
         warned: HashSet::new(),
         deferred_anchors: Vec::new(),
@@ -133,17 +82,15 @@ pub fn load_into_under(
     loader.report
 }
 
-/// Apply a template to an existing frame, `CreateFrame`'s fourth argument. Returns the report:
-/// its errors are script errors for the error handler, as the reference's `CreateFrame` builds the
-/// template through the XML instantiator `0x6ee280`, whose OnLoad runs under the error function
-/// (`0x704d50`). The frame always survives an error, and only virtual elements are registered; an
-/// unknown name never gets here, since the binding raises first. The frame's own name is the `$parent`
+/// Apply a template to an existing frame, `CreateFrame`'s fourth argument. Returns the warnings,
+/// then the errors. The frame always survives: an unknown name leaves it bare, as in the
+/// reference, and only virtual elements are registered. The frame's own name is the `$parent`
 /// base (`MyButton` makes `$parentText` `MyButtonText`). Runs inside the `CreateFrame` binding, so
 /// it enters at [`Loader::decorate`]: [`Loader::materialize`] would recurse.
-pub fn apply_template(lua: &mlua::Lua, wrapper: &Table, kind: &str, template: &str) -> LoadReport {
+pub fn apply_template(lua: &mlua::Lua, wrapper: &Table, kind: &str, template: &str) -> Vec<String> {
     let template = template.trim();
     if template.is_empty() {
-        return LoadReport::default();
+        return Vec::new();
     }
     // A template never reads a file: `<Include>` and `<Script file=>` are top-level only.
     let no_files = |_: &str| -> Option<Vec<u8>> { None };
@@ -151,7 +98,6 @@ pub fn apply_template(lua: &mlua::Lua, wrapper: &Table, kind: &str, template: &s
         lua,
         files: &no_files,
         path: String::new(),
-        status_root: "",
         report: LoadReport::default(),
         warned: HashSet::new(),
         deferred_anchors: Vec::new(),
@@ -170,8 +116,14 @@ pub fn apply_template(lua: &mlua::Lua, wrapper: &Table, kind: &str, template: &s
     {
         let model = loader.model();
         let templates = model.framexml_templates.borrow();
+        // Looked up as `framexml::expand` looks it up (exact, then case-folded); keep them in step.
         for name in [template].into_iter().filter(|s| !s.is_empty()) {
-            let Some(el) = templates.get(name) else {
+            let Some(el) = templates.get(name).or_else(|| {
+                templates
+                    .iter()
+                    .find(|(k, _)| k.eq_ignore_ascii_case(name))
+                    .map(|(_, v)| v)
+            }) else {
                 continue;
             };
             any_resolved = true;
@@ -207,7 +159,9 @@ pub fn apply_template(lua: &mlua::Lua, wrapper: &Table, kind: &str, template: &s
 
     loader.decorate(&expanded, wrapper, &self_name, &parent_name, &dbg);
 
-    loader.report
+    let mut out = loader.report.warnings;
+    out.extend(loader.report.errors);
+    out
 }
 
 /// Join a FrameXML reference to its file's directory, lexically: `\` and `/` both separate, `..`
@@ -235,22 +189,18 @@ pub fn join_ref(base: &str, path: &str) -> String {
     out.join("/")
 }
 
-/// A `CSimpleModel` kind, whose `LoadXML` (`0x76cac0`) reads `scale=` as the model's scale;
-/// `ModelFFX` shares it (its second vtable's slot 2).
+/// A `CSimpleModel` kind, whose `LoadXML` (`0x76cac0`) reads `scale=` as the model's scale.
 pub(super) fn model_kind_tag(tag: &str) -> bool {
-    crate::script::frame_kind_from_tag(tag).is_some_and(crate::widget::FrameKind::is_model)
+    ["Model", "PlayerModel", "DressUpModel", "TabardModel"]
+        .iter()
+        .any(|k| k.eq_ignore_ascii_case(tag))
 }
 
-impl Loader<'_> {
-    /// A provider path as a status line names it: under [`Loader::status_root`], `\`-separated.
-    fn status_path(&self, path: &str) -> String {
-        status::install_path(&format!("{}{path}", self.status_root))
-    }
-
-    /// `FrameXML_Debug` above 0, read where the reference reads it, at each close.
-    fn debug(&self) -> bool {
-        self.model().framexml_debug.get() > 0
-    }
+/// The `.lua` test `0x6ede10` opens with: the last `.` anywhere in the resolved path, not the
+/// basename's (`strrchr`), compared case-insensitively to `".lua"` (`0x8710c8`, via `0x64a4c0`).
+fn has_lua_suffix(path: &str) -> bool {
+    path.rsplit_once('.')
+        .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("lua"))
 }
 
 /// The directory part of a provider path, `""` for a bare name.
@@ -269,8 +219,6 @@ struct Loader<'a> {
     /// The current document's path: its directory resolves relative references, the whole path
     /// names inline `<Script>` chunks. Swapped for each nested include and restored after.
     pub(super) path: String,
-    /// What the provider's path space sits under in the install's, for the status lines.
-    pub(super) status_root: &'a str,
     // The template and font registries live on the `Model` and persist across loads: the
     // reference's template table is global (`0x6ee500`), so `MerchantFrame.xml` inherits a template
     // `CharacterFrameTemplates.xml` registered. Fonts are their own namespace, stored flattened.
@@ -372,23 +320,37 @@ impl Loader<'_> {
                 // scans from Storm's base path `0xc52418` (the basename retry at `0x647ed3` is
                 // off), where a stock install has no such file, so joining breaks nothing.
                 TopLevel::Script(ScriptRef::File(path)) => {
-                    let joined = join_ref(self.base(), path);
+                    // A value that already names itself from the install root is used **verbatim**,
+                    // as the reference always does. The join below is the deviation, and it was
+                    // written on the premise that a stock install has no file at the raw path — an
+                    // addon's own `Interface\AddOns\<Name>\…` is exactly the case where that
+                    // premise is false, and joining doubled it into
+                    // `Interface/AddOns/X/Interface/AddOns/X/…`. RoleplayingHelper writes every one
+                    // of its 22 locale files that way, so all 22 were silently missing.
+                    //
+                    // The join is still tried as a fallback, so a relative name keeps resolving
+                    // the way it did.
+                    let verbatim = join_ref("", path);
+                    let root_relative = verbatim
+                        .get(..10)
+                        .is_some_and(|p| p.eq_ignore_ascii_case("Interface/"));
+                    let joined = if root_relative && (self.files)(&verbatim).is_some() {
+                        verbatim
+                    } else {
+                        join_ref(self.base(), path)
+                    };
                     match (self.files)(&joined) {
                         Some(bytes) => {
                             if let Err(e) = self.run(crate::source::chunk(&bytes), &joined) {
                                 self.report
-                                    .raise(format!("<Script file=\"{path}\">: {e}"), &e);
+                                    .errors
+                                    .push(format!("<Script file=\"{path}\">: {e}"));
                             }
                         }
-                        None => {
-                            // The chunk arm (`0x704bc0`), whatever the extension.
-                            let line = status::missing(&self.status_path(&joined), true);
-                            self.report.status.report(status::FAILURE, line);
-                            self.report.missing_files.push(format!(
-                                "<Script file=\"{path}\">: no provider hit for \"{joined}\"; \
-                                 every handler in it is missing"
-                            ))
-                        }
+                        None => self.report.missing_files.push(format!(
+                            "<Script file=\"{path}\">: no provider hit for \"{joined}\"; \
+                             every handler in it is missing"
+                        )),
                     }
                 }
                 TopLevel::Script(ScriptRef::Inline { body, line }) => {
@@ -401,11 +363,20 @@ impl Loader<'_> {
                     // `[string "Interface\FrameXML\Foo.xml:<Scripts>"]`, not a file path.
                     let name = format!("{}:<Scripts>", self.path.replace('/', "\\"));
                     if let Err(e) = self.run_named(&chunk, &name) {
-                        self.report.raise(format!("inline <Script>: {e}"), &e);
+                        self.report.errors.push(format!("inline <Script>: {e}"));
                     }
                 }
                 TopLevel::Font(el) => self.do_font(el),
-                TopLevel::Template(el) => self.register_template(el),
+                TopLevel::Template(el) => {
+                    // Registered raw; `expand` resolves its own `inherits` at instantiation. An
+                    // unnamed one was warned at parse time.
+                    if let Some(name) = el.name() {
+                        self.model()
+                            .framexml_templates
+                            .borrow_mut()
+                            .insert(name.to_string(), el.clone());
+                    }
+                }
                 TopLevel::Instance(el) => {
                     let expanded = self.expand(el);
                     self.materialize(&expanded, None, framexml::DEFAULT_PARENT_NAME);
@@ -414,49 +385,9 @@ impl Loader<'_> {
         }
     }
 
-    /// A top-level `virtual` element, registered raw (`0x6ee500`, called at `0x6ee1bd` under the
-    /// live context word): `expand` resolves its own `inherits` at instantiation.
-    fn register_template(&mut self, el: &Element) {
-        // No name, or an empty one (`0x6ee1a9` tests its first byte): `0x871020` at severity 1
-        // into the document's record (`0x6ee1c4`-`0x6ee1cf`), and nothing registers.
-        let Some(name) = el.name().filter(|n| !n.is_empty()) else {
-            let line = "Unnamed virtual node at top level";
-            self.report.status.report(status::WARNING, line);
-            self.report.warnings.push(line.to_string());
-            return;
-        };
-        let model = self.model();
-        let context = model.exec_context.borrow().clone();
-        let registered =
-            model
-                .framexml_templates
-                .borrow_mut()
-                .register(name, el.clone(), context.as_deref());
-        drop(model);
-        match registered {
-            framexml::Registration::Refused => {
-                // `0x871188` over the refused spelling, at severity 1 into the document's record.
-                let line = format!("Virtual object named {name} already exists");
-                self.report.status.report(status::WARNING, line.clone());
-                self.report.warnings.push(line);
-            }
-            // Either way the entry now holds this node, traced at `0x6ee6dd` (`0x87116c`).
-            framexml::Registration::Added | framexml::Registration::Replaced => {
-                if self.debug() {
-                    let trace = format!("-- Added virtual frame {name}");
-                    self.report.status.report(status::TRACE, trace.clone());
-                    self.report.traces.push(trace);
-                }
-            }
-        }
-    }
-
     pub(super) fn do_include(&mut self, path: &str) {
         let joined = join_ref(self.base(), path);
         let Some(bytes) = (self.files)(&joined) else {
-            // Reported into this document's record, before the included one has its own.
-            let line = status::missing(&self.status_path(&joined), status::runs_as_lua(&joined));
-            self.report.status.report(status::FAILURE, line);
             self.report.missing_files.push(format!(
                 "<Include file=\"{path}\">: no provider hit for \"{joined}\"; the whole \
                  document it names is missing"
@@ -467,10 +398,11 @@ impl Loader<'_> {
         // which dispatches on the resolved path's extension, never its content: a `.lua` suffix
         // (`0x6edee6`-`0x6edf0f`) runs the file as a chunk (`0x704bc0`), anything else parses as
         // XML. A `.toc` line goes through the same routine.
-        if status::runs_as_lua(&joined) {
+        if has_lua_suffix(&joined) {
             if let Err(e) = self.run(crate::source::chunk(&bytes), &joined) {
                 self.report
-                    .raise(format!("<Include file=\"{path}\">: {e}"), &e);
+                    .errors
+                    .push(format!("<Include file=\"{path}\">: {e}"));
             }
             return;
         }
@@ -478,22 +410,15 @@ impl Loader<'_> {
         match framexml::parse(&crate::source::decode(&bytes)) {
             Ok(sub) => {
                 self.report.warnings.extend(sub.warnings.iter().cloned());
-                // The included document resolves and names against its own path until it is done,
-                // and reports into a record of its own, closed under its banner (`0x6ee21c`).
+                // The included document resolves and names against its own path until it is done.
                 let outer = std::mem::replace(&mut self.path, joined.clone());
-                let outer_status = std::mem::take(&mut self.report.status);
                 self.load_doc(&sub);
                 self.path = outer;
-                let own = std::mem::replace(&mut self.report.status, outer_status);
-                let banner = status::file_banner(&self.status_path(&joined));
-                let debug = self.debug();
-                own.close_into(&mut self.report.status, debug, banner);
             }
-            Err(e) => {
-                let line = status::unparsed(&self.status_path(&joined));
-                self.report.status.report(status::FAILURE, line);
-                self.report.fault(format!("<Include file=\"{path}\">: {e}"))
-            }
+            Err(e) => self
+                .report
+                .errors
+                .push(format!("<Include file=\"{path}\">: {e}")),
         }
     }
 
@@ -501,14 +426,17 @@ impl Loader<'_> {
     pub(super) fn expand(&mut self, el: &Element) -> Element {
         let model = self.model();
         let templates = model.framexml_templates.borrow();
+        let view: HashMap<&str, &Element> =
+            templates.iter().map(|(k, v)| (k.as_str(), v)).collect();
         // A font object in an inherit chain is skipped, not warned as an unknown template.
         let fonts = model.framexml_fonts.borrow();
         let font_names: std::collections::HashSet<&str> =
             fonts.keys().map(|k| k.as_str()).collect();
         let mut warns = Vec::new();
-        let out = framexml::expand_known(el, &*templates, &font_names, &mut warns);
+        let out = framexml::expand_known(el, &view, &font_names, &mut warns);
         drop(font_names);
         drop(fonts);
+        drop(view);
         drop(templates);
         drop(model);
         self.report.warnings.extend(warns);
@@ -520,7 +448,11 @@ impl Loader<'_> {
     pub(super) fn expand_region(&mut self, el: &Element) -> Element {
         // One verbatim name, matched case-insensitively, as `framexml::expand` looks it up.
         let hit = el.attr("inherits").is_some_and(|name| {
-            !name.is_empty() && self.model().framexml_templates.borrow().contains(name)
+            let model = self.model();
+            let templates = model.framexml_templates.borrow();
+            !name.is_empty()
+                && (templates.contains_key(name)
+                    || templates.keys().any(|k| k.eq_ignore_ascii_case(name)))
         });
         if hit {
             self.expand(el)
@@ -642,7 +574,8 @@ impl Loader<'_> {
             Ok(f) => f,
             Err(e) => {
                 self.report
-                    .fault(format!("CreateFrame global missing: {e}"));
+                    .errors
+                    .push(format!("CreateFrame global missing: {e}"));
                 return None;
             }
         };
@@ -650,7 +583,7 @@ impl Loader<'_> {
             match create.call((el.tag.clone(), resolved_name.clone(), parent.cloned())) {
                 Ok(w) => w,
                 Err(e) => {
-                    self.report.fault(format!(
+                    self.report.errors.push(format!(
                         "CreateFrame(<{}>{}): {e}",
                         el.tag,
                         resolved_name
@@ -669,10 +602,10 @@ impl Loader<'_> {
 
         // One of the reference's five loader traces: `Instantiate 0x6ee280`'s `"-- Creating %s
         // named %s"` (`0x871154`), gated `flag > 0` at `0x6ee298`; the first `%s` is the tag.
-        if self.debug() {
-            let trace = format!("-- Creating {} named {dbg_name}", el.tag);
-            self.report.status.report(status::TRACE, trace.clone());
-            self.report.traces.push(trace);
+        if self.model().framexml_debug.get() > 0 {
+            self.report
+                .traces
+                .push(format!("-- Creating {} named {dbg_name}", el.tag));
         }
 
         // `$parent` for its contents; a nameless frame passes its nearest named ancestor on.
@@ -683,7 +616,7 @@ impl Loader<'_> {
     }
 
     /// Everything a frame element does to an existing frame, from `LoadXML` attributes to its
-    /// `OnLoad` (bottom-up, `0x76a060`) and the post-load OnShow; shared by [`Self::materialize`] and
+    /// `OnLoad` (last, bottom-up, `0x76a060`); shared by [`Self::materialize`] and
     /// [`apply_template`]. `$parent` is `self_name` in this frame's contents and `parent_name` in
     /// its own anchors (`0x76c5b0`).
     pub(super) fn decorate(
@@ -696,33 +629,22 @@ impl Loader<'_> {
     ) {
         // This frame's deferred anchors drain before its OnLoad; a nested frame drains its own.
         let deferred_mark = self.deferred_anchors.len();
-        // 1c · the pre-load hook opens the frame's load window (`0x7697c2`): until the post-load
-        //      hook, its own OnShow and OnHide fire nothing.
-        crate::script::visibility::set_load_window(self.lua(), wrapper, true);
         // 2 · LoadXML attributes (`0x769820`).
         self.apply_attrs(el, wrapper, dbg_name);
         // 3 · <Size> and 4 · <Anchors> (the CLayoutFrame geometry base, `0x767800`).
         self.apply_size(el, wrapper, dbg_name);
         self.apply_anchors(el, wrapper, parent_name, dbg_name);
-        // 5 · <Layers> regions (`0x769d70`) and the <Backdrop> plate (`0x77e6c0`), whose nine
-        //     pieces are regions too, in document order: both are arms of the one child loop
-        //     (`0x769b1c`), so the order they link into `GetRegions` is the file's. A template's
-        //     children come first, as its LoadXML runs first. `$parent` in a region name is this
-        //     frame.
-        for child in &el.children {
-            if child.tag.eq_ignore_ascii_case("Layers") {
-                self.apply_layers(child, wrapper, self_name, dbg_name);
-            } else if child.tag.eq_ignore_ascii_case("Backdrop") {
-                self.apply_backdrop(child, wrapper, dbg_name);
-            }
-        }
+        // 5 · <Layers> regions (`0x769d70`); `$parent` in a region name is this frame.
+        self.apply_layers(el, wrapper, self_name, dbg_name);
         // 5·b · a direct-child `<FontString>`: the widget's own text font (EditBox, message frame).
         self.apply_special_fontstrings(el, wrapper, self_name, dbg_name);
+        // 5a · <Backdrop> plate (LoadXML `0x77e6c0`): the tiled bg + 8-piece border.
+        self.apply_backdrop(el, wrapper, dbg_name);
         // 5a' · <TitleRegion>: the drag handle, through the API's own CreateTitleRegion.
         self.apply_title_region(el, wrapper, self_name, dbg_name);
         // 5b · per-kind LoadXML extras (EditBox `0x779fb0`), each gated on the element's own tag,
         //      so a Frame wearing a <Button> template skips the Button steps.
-        self.apply_statusbar(el, wrapper, self_name, dbg_name);
+        self.apply_statusbar(el, wrapper, dbg_name);
         self.apply_slider(el, wrapper, self_name, dbg_name);
         self.apply_colorselect(el, wrapper, self_name, dbg_name);
         self.apply_button(el, wrapper, self_name, dbg_name);
@@ -732,17 +654,34 @@ impl Loader<'_> {
         self.apply_minimap(el, wrapper, dbg_name);
         // 6 · <Scripts> handlers (`0x769ef0`); OnLoad is captured to fire bottom-up below.
         let onload = self.apply_scripts(el, wrapper, dbg_name);
-        // 6b · a ScrollFrame's <ScrollChild> (`0x786bc0`, after the base load `0x769820`): still
-        //      inside the load window, so ahead of every <Frames> child and of our own OnLoad.
-        self.apply_scrollframe(el, wrapper, self_name, dbg_name);
 
-        // 7 · the post-load hook (`0x76a2f0`): close the window (`0x76a2ff`), then the nested
-        //     <Frames>, whose OnLoads fire before ours (`0x76a060`).
-        crate::script::visibility::set_load_window(self.lua(), wrapper, false);
+        // 7 · nested <Frames>, whose OnLoads fire before ours (`0x76a060`).
         for frames_el in children_named(el, "Frames") {
             for child in &frames_el.children {
                 let expanded = self.expand(child);
                 self.materialize(&expanded, Some(wrapper), self_name);
+            }
+        }
+
+        // 7b · <ScrollChild>: its one child is built through `Instantiate 0x6ee280` like
+        //      `<Frames>`, then stored at `+0x318` with `+0x314 = 1`, which is `SetScrollChild`
+        //      and gives the ScrollFrame its scroll range. An empty one errors in the reference.
+        for sc in children_named(el, "ScrollChild") {
+            let Some(child) = sc.children.first() else {
+                self.report.errors.push(format!(
+                    "{dbg_name}: <ScrollChild> is empty — the reference errors here, and a \
+                     ScrollFrame with no child has no scroll range at all"
+                ));
+                continue;
+            };
+            let expanded = self.expand(child);
+            let Some(child_wrapper) = self.materialize(&expanded, Some(wrapper), self_name) else {
+                continue; // materialize already reported why
+            };
+            if let Err(e) = wrapper.call_method::<()>("SetScrollChild", child_wrapper) {
+                self.report
+                    .errors
+                    .push(format!("{dbg_name}: <ScrollChild>: {e}"));
             }
         }
 
@@ -752,8 +691,6 @@ impl Loader<'_> {
         if let Some(func) = onload {
             self.fire_onload(wrapper, &func, dbg_name);
         }
-        // 9 · and its OnShow, if it is visible now (`0x76a3b3`).
-        crate::script::visibility::post_load_show(self.lua(), wrapper);
     }
 
     /// Apply one anchor, deferring it (when `may_defer`) while its named `relativeTo` is unbuilt.
@@ -932,18 +869,8 @@ pub(super) fn font_object_from_element(el: &Element) -> FontObject {
         justify_h,
         justify_v,
         shadow,
-        // `spacing=` (`0x783ee0`, read with `atof` when not empty), inherited down the flattened
-        // chain like the other attributes.
-        spacing: el
-            .attr("spacing")
-            .filter(|v| !v.is_empty())
-            .map(crate::framexml::atof),
     }
 }
 
-#[cfg(test)]
-mod template_name_tests;
-#[cfg(test)]
-mod template_registry_tests;
 #[cfg(test)]
 mod tests;

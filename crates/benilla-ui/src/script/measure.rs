@@ -16,35 +16,16 @@ pub trait TextMeasure {
     /// unwrapped width, is what `GetStringWidth` reports. It runs with the model mutably borrowed,
     /// so it must not re-enter Lua.
     fn measure(&mut self, req: &MeasureRequest) -> (f32, f32, f32);
-
-    /// An EditBox's advance table, answered inline as
-    /// [`UiScript::set_editbox_advances`](super::UiScript::set_editbox_advances) answers it a
-    /// frame later: the cumulative widths, the wrapped-row starts and the row pitch, as the draw
-    /// measures them. The box's flush reads it for `OnCursorChanged`, whose position the caret
-    /// leg measures in the call (`0x77da80` → `0x772ae0`). `None`, the default, leaves the table
-    /// to the host.
-    fn editbox_advances(
-        &mut self,
-        req: &super::EditBoxAdvanceRequest,
-    ) -> Option<(Vec<f32>, Vec<usize>, f32)> {
-        let _ = req;
-        None
-    }
 }
 
 /// Measure region `rh` now if a measurer is installed and its stored measure is stale; a current
 /// one is left alone, so a per-frame poll does not re-measure.
 pub(super) fn ensure_measured(lua: &Lua, rh: RegionHandle) {
     let mut model = lua.app_data_mut::<Model>().expect("model app_data");
-    ensure_measured_in(&mut model, rh);
-}
-
-/// [`ensure_measured`] on a borrowed model, for the engine's own widgets.
-pub(super) fn ensure_measured_in(model: &mut Model, rh: RegionHandle) {
     if model.measurer.is_none() {
         return;
     }
-    let Some(req) = super::layout::measure_request_for(model, rh) else {
+    let Some(req) = super::layout::measure_request_for(&mut model, rh) else {
         return; // not a FontString, no text, or already current
     };
     // Taken out and put back: the measurer needs `&mut self` while the model is borrowed, and it
@@ -66,9 +47,8 @@ pub(super) fn ensure_measured_in(model: &mut Model, rh: RegionHandle) {
     }
     if moved {
         // Only a box that moved touches the layout, as in `set_measured_text`: a same-width
-        // re-measure (a countdown tick) must not cost a whole-roster hash. Stored whole, as there.
+        // re-measure (a countdown tick) must not cost a whole-roster hash.
         model.touch_layout_region(rh);
-        model.queue_force(req.id);
     }
 }
 

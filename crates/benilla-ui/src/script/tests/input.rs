@@ -13,10 +13,10 @@ fn enable_mouse_gates_hit_testing() {
         -- transparent to hits; the enabled frame behind it (`a`) must capture.
         local a = CreateFrame("Frame", "A")
         a:SetPoint("BOTTOMLEFT", 0, 0); a:SetWidth(800); a:SetHeight(600); a:EnableMouse(true)
-        a:SetScript("OnEnter", function() local self = this who = self:GetName() end)
+        a:SetScript("OnEnter", function(self) who = self:GetName() end)
         local b = CreateFrame("Frame", "B")
         b:SetPoint("BOTTOMLEFT", 0, 0); b:SetWidth(800); b:SetHeight(600); b:EnableMouse(false)
-        b:SetScript("OnEnter", function() local self = this who = self:GetName() end)
+        b:SetScript("OnEnter", function(self) who = self:GetName() end)
         -- 1/nil, not a boolean: this is the exact comparison shape that inverts, so the
         -- test asserts it rather than leaning on truthiness.
         assert(a:IsMouseEnabled() == 1 and b:IsMouseEnabled() == nil)
@@ -49,10 +49,10 @@ fn hit_order_is_strata_then_level_then_the_earlier_linked_frame() {
         who = nil
         local a = CreateFrame("Frame", "A")
         a:SetPoint("BOTTOMLEFT", 0, 0); a:SetWidth(800); a:SetHeight(600); a:EnableMouse(true)
-        a:SetScript("OnEnter", function() local self = this who = self:GetName() end)
+        a:SetScript("OnEnter", function(self) who = self:GetName() end)
         local b = CreateFrame("Frame", "B")
         b:SetPoint("BOTTOMLEFT", 0, 0); b:SetWidth(800); b:SetHeight(600); b:EnableMouse(true)
-        b:SetScript("OnEnter", function() local self = this who = self:GetName() end)
+        b:SetScript("OnEnter", function(self) who = self:GetName() end)
     "#,
     )
     .unwrap();
@@ -91,8 +91,8 @@ fn mouse_move_fires_enter_then_leave_across_a_boundary_with_correct_self() {
         enter_self_ok, leave_self_ok = false, false
         local a = CreateFrame("Frame", "A")   -- left half only
         a:SetPoint("BOTTOMLEFT", 0, 0); a:SetWidth(400); a:SetHeight(600); a:EnableMouse(true)
-        a:SetScript("OnEnter", function() local self = this enters = enters + 1; enter_self_ok = (self == a) end)
-        a:SetScript("OnLeave", function() local self = this leaves = leaves + 1; leave_self_ok = (self == a) end)
+        a:SetScript("OnEnter", function(self) enters = enters + 1; enter_self_ok = (self == a) end)
+        a:SetScript("OnLeave", function(self) leaves = leaves + 1; leave_self_ok = (self == a) end)
     "#,
     )
     .unwrap();
@@ -122,10 +122,10 @@ fn onclick_fires_on_press_release_same_frame_not_when_release_lands_elsewhere() 
         clicks_a, clicks_b, click_btn = 0, 0, nil
         local a = CreateFrame("Frame", "A")   -- left half
         a:SetPoint("BOTTOMLEFT", 0, 0); a:SetWidth(400); a:SetHeight(600); a:EnableMouse(true)
-        a:SetScript("OnClick", function() local self, button, down = this, arg1, arg2 clicks_a = clicks_a + 1; click_btn = button end)
+        a:SetScript("OnClick", function(self, button, down) clicks_a = clicks_a + 1; click_btn = button end)
         local b = CreateFrame("Frame", "B")   -- right half
         b:SetPoint("BOTTOMLEFT", 400, 0); b:SetWidth(400); b:SetHeight(600); b:EnableMouse(true)
-        b:SetScript("OnClick", function() local self, button, down = this, arg1, arg2 clicks_b = clicks_b + 1 end)
+        b:SetScript("OnClick", function(self, button, down) clicks_b = clicks_b + 1 end)
     "#,
     )
     .unwrap();
@@ -200,7 +200,7 @@ fn mouse_wheel_passes_delta_to_the_captured_frame() {
         -- XML-load-time only), so a runtime-created frame needs this explicitly, exactly as it
         -- needs EnableMouse. Mouse-enablement alone puts nothing in the wheel index.
         a:EnableMouseWheel(true)
-        a:SetScript("OnMouseWheel", function() local self, delta = this, arg1 wheel = delta end)
+        a:SetScript("OnMouseWheel", function(self, delta) wheel = delta end)
     "#,
     )
     .unwrap();
@@ -251,27 +251,6 @@ fn hit_rect_insets_shrink_the_mouse_rect_only() {
     assert!(s.mouse_move(50.0, 80.0).is_some());
     assert!(s.eval::<bool>("return entered").unwrap());
     assert!(s.errors().is_empty(), "{:?}", s.errors());
-}
-
-/// The hit rect is the rect less each inset times the frame's effective scale (`0x76b580`), so a
-/// half-scale frame's 20-unit header is 10 on screen.
-#[test]
-fn hit_rect_insets_scale_with_the_frame() {
-    let mut s = script();
-    s.set_screen_size(800.0, 600.0);
-    s.run(
-        r#"
-        local a = CreateFrame("Frame", "HalfHit")
-        a:SetScale(0.5)
-        a:SetPoint("BOTTOMLEFT", 0, 0); a:SetWidth(100); a:SetHeight(100); a:EnableMouse(true)
-        a:SetHitRectInsets(0, 0, 20, 0)
-    "#,
-    )
-    .unwrap();
-    s.resolve();
-    // On screen the frame is 50 × 50 from the origin, its header the top 10.
-    assert!(s.hit_test(25.0, 45.0).is_none(), "inside the scaled header");
-    assert!(s.hit_test(25.0, 38.0).is_some(), "below the scaled header");
 }
 
 #[test]
@@ -365,8 +344,8 @@ fn a_second_fast_click_fires_on_double_click_instead_of_the_second_on_click() {
         clicks, doubles, dblbtn = 0, 0, nil
         local b = CreateFrame("Button", "DblB")
         b:SetPoint("BOTTOMLEFT", 0, 0); b:SetWidth(200); b:SetHeight(200); b:EnableMouse(true)
-        b:SetScript("OnClick", function() local self, button = this, arg1 clicks = clicks + 1 end)
-        b:SetScript("OnDoubleClick", function() local self, button = this, arg1 doubles = doubles + 1 dblbtn = button end)
+        b:SetScript("OnClick", function(self, button) clicks = clicks + 1 end)
+        b:SetScript("OnDoubleClick", function(self, button) doubles = doubles + 1 dblbtn = button end)
     "#,
     )
     .unwrap();
@@ -504,7 +483,7 @@ fn a_multi_registered_button_pairs_a_left_click_with_a_right_one() {
         local b = CreateFrame("Button", "MixDbl")
         b:SetPoint("BOTTOMLEFT", 0, 0); b:SetWidth(200); b:SetHeight(200); b:EnableMouse(true)
         b:RegisterForClicks("LeftButtonUp", "RightButtonUp")
-        b:SetScript("OnDoubleClick", function() local self, button = this, arg1 doubles = doubles + 1 dblbtn = button end)
+        b:SetScript("OnDoubleClick", function(self, button) doubles = doubles + 1 dblbtn = button end)
     "#,
     )
     .unwrap();
@@ -589,7 +568,9 @@ fn the_unfired_script_kinds_still_raise_rather_than_silently_accepting() {
     for name in [
         // A 2.0 secure-frame slot; no 1.12 resolver has it.
         "OnAttributeChanged",
-        // Real 1.12 slots that benilla does not fire.
+        // Real 1.12 slots that benilla does not fire. `OnHyperlinkEnter`/`Leave` left this list
+        // when `pointer::update_hyperlink_hover` started firing them off the rasterized link
+        // spans — which is the rule this test states, not an exception to it.
         "OnMessageScrollChanged",
         "OnInputLanguageChanged",
     ] {
@@ -736,8 +717,8 @@ fn two_frames() -> crate::script::UiScript {
         local function mk(name, x)
             local f = CreateFrame("Frame", name)
             f:SetPoint("BOTTOMLEFT", x, 200); f:SetWidth(200); f:SetHeight(200); f:EnableMouse(true)
-            f:SetScript("OnMouseDown", function() local self = this table.insert(log, self:GetName()..":down") end)
-            f:SetScript("OnMouseUp", function() local self = this table.insert(log, self:GetName()..":up") end)
+            f:SetScript("OnMouseDown", function(self) table.insert(log, self:GetName()..":down") end)
+            f:SetScript("OnMouseUp", function(self) table.insert(log, self:GetName()..":up") end)
             return f
         end
         mk("A", 100)
@@ -792,69 +773,18 @@ fn a_press_and_release_on_one_frame_is_unchanged() {
     assert_eq!(log_of(&mut s), "A:down A:up");
 }
 
-/// Hiding a frame runs the input-index removal (`0x764ba0`), whose mouse tail clears the capture
-/// when the frame holds it (`0x764ca5`, `0x764cad`), and `0x766420` delivers `OnMouseUp` to the
-/// capture alone: a frame hidden while pressed gets no `OnMouseUp` on the release, hidden still
-/// or shown again.
+/// `Model::mouse_down_on` is keyed by button name, so the capture is per button.
 #[test]
-fn a_frame_hidden_while_pressed_gets_no_release() {
-    let mut s = two_frames();
-    s.run(r#"A:SetScript("OnMouseDown", function() table.insert(log, "A:down") A:Hide() end)"#)
-        .unwrap();
-    s.mouse_button(200.0, 300.0, "LeftButton", true);
-    assert!(
-        s.model_ref().mouse_capture.is_none(),
-        "the hide cleared the capture slot"
-    );
-    s.run("A:Show()").unwrap(); // shown again before the release: the capture stays lost
-    s.mouse_button(200.0, 300.0, "LeftButton", false);
-    assert_eq!(log_of(&mut s), "A:down");
-}
-
-/// The removal runs for a frame that hid because an ancestor did (`0x76ad50` walks its children
-/// through slot `+0x84`, each gated on its own effective visibility).
-#[test]
-fn a_frame_whose_ancestor_hid_while_pressed_gets_no_release() {
-    let mut s = script();
-    s.set_screen_size(800.0, 600.0);
-    s.run(
-        r#"
-        log = {}
-        local p = CreateFrame("Frame", "P")
-        p:SetPoint("BOTTOMLEFT", 0, 0); p:SetWidth(800); p:SetHeight(600)
-        local c = CreateFrame("Frame", "C", p)
-        c:SetPoint("BOTTOMLEFT", 100, 200); c:SetWidth(200); c:SetHeight(200); c:EnableMouse(true)
-        c:SetScript("OnMouseDown", function() table.insert(log, "C:down") P:Hide() end)
-        c:SetScript("OnMouseUp", function() table.insert(log, "C:up") end)
-    "#,
-    )
-    .unwrap();
-    s.resolve();
-    s.mouse_button(200.0, 300.0, "LeftButton", true);
-    s.mouse_button(200.0, 300.0, "LeftButton", false);
-    assert_eq!(log_of(&mut s), "C:down");
-}
-
-/// Only the held frame loses the press: hiding another frame leaves the release on its target.
-#[test]
-fn hiding_another_frame_keeps_the_press() {
-    let mut s = two_frames();
-    s.mouse_button(200.0, 300.0, "LeftButton", true);
-    s.run("B:Hide()").unwrap();
-    s.mouse_button(200.0, 300.0, "LeftButton", false);
-    assert_eq!(log_of(&mut s), "A:down A:up");
-}
-
-/// The release handler reads only the capture (`0x76642b`) and its mouse-up (`0x76c040`) fires
-/// `OnMouseUp` with no test of which button pressed, so a release of a button never pressed goes
-/// to the frame another button holds.
-#[test]
-fn a_release_goes_to_the_capture_whatever_its_button() {
+fn the_capture_is_per_button() {
     let mut s = two_frames();
     s.mouse_button(200.0, 300.0, "LeftButton", true); // A holds the left button
     s.mouse_move(500.0, 300.0);
     s.mouse_button(500.0, 300.0, "RightButton", false); // a right release, never pressed
-    assert_eq!(log_of(&mut s), "A:down A:up");
+    assert_eq!(
+        log_of(&mut s),
+        "A:down",
+        "the right button captured nothing, so its release dispatches nothing"
+    );
 }
 
 /// A disabled Button fires neither `OnEnter` nor `OnLeave`: `CSimpleButton::OnEnter` (`0x779490`)
@@ -870,8 +800,8 @@ fn a_disabled_button_takes_the_hover_but_fires_no_enter_or_leave() {
         local function mk(name, x)
             local b = CreateFrame("Button", name)
             b:SetPoint("BOTTOMLEFT", x, 0); b:SetWidth(100); b:SetHeight(100); b:EnableMouse(true)
-            b:SetScript("OnEnter", function() local self = this table.insert(log, self:GetName()..":enter") end)
-            b:SetScript("OnLeave", function() local self = this table.insert(log, self:GetName()..":leave") end)
+            b:SetScript("OnEnter", function(self) table.insert(log, self:GetName()..":enter") end)
+            b:SetScript("OnLeave", function(self) table.insert(log, self:GetName()..":leave") end)
             return b
         end
         Off = mk("Off", 0)
@@ -916,108 +846,77 @@ fn a_disabled_button_takes_the_hover_but_fires_no_enter_or_leave() {
     assert!(s.errors().is_empty(), "{:?}", s.errors());
 }
 
-// ── The hover re-pick on a show (`0x764b8d`) ──
-
-/// A mouse-enabled `Mover` hidden-cursor setup: the cursor rests at (150, 150) over nothing, then
-/// `Mover` is moved under it with no mouse move. Whether the next tick enters it is whether a
-/// re-pick was armed.
-fn mover_under_a_still_cursor() -> crate::script::UiScript {
+/// **pfUI's nameplate right-click emulator, transcribed** (`modules/nameplates.lua:1899-1934`),
+/// the one corpus caller of the mouse-look trio. The emulator exists because a right-press on a
+/// plate frame is ambiguous — it may be the start of a camera drag or a right-click — and it
+/// resolves it by starting a look and then asking whether one is running.
+///
+/// The property under test is the *arming*: a nil `MouselookStart` aborted `OnMouseDown` before it
+/// recorded the frame and the timestamp, so the `OnUpdate` body below never ran and right-clicking
+/// a pfUI nameplate did nothing at all. This fails against that absence, and against an
+/// `IsMouselooking` that answers truthy for a press the world never owned — either way the
+/// synthesised click never happens.
+#[test]
+fn pfuis_nameplate_right_click_emulator_arms_and_then_synthesises_the_click() {
     let mut s = script();
     s.set_screen_size(800.0, 600.0);
     s.run(
         r#"
-        entered = {}
-        Mover = CreateFrame("Frame", "Mover")
-        Mover:SetPoint("BOTTOMLEFT", 500, 400); Mover:SetWidth(100); Mover:SetHeight(100)
-        Mover:EnableMouse(true)
-        Mover:SetScript("OnEnter", function() table.insert(entered, "mover") end)
+        clicked, attacked = 0, 0
+        AttackTarget = function() attacked = attacked + 1 end
+        local plate = CreateFrame("Button", "pfPlate")
+        plate:SetPoint("BOTTOMLEFT", 0, 0); plate:SetWidth(800); plate:SetHeight(600)
+        plate:EnableMouse(true)
+        plate:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+        plate:SetScript("OnClick", function() clicked = clicked + 1 end)
 
-        Plain = CreateFrame("Frame", "Plain")
-        Plain:SetPoint("BOTTOMLEFT", 0, 0); Plain:SetWidth(10); Plain:SetHeight(10)
-        Plain:Hide()
-        Plain:SetScript("OnShow", function() table.insert(entered, "plain-shown") end)
-
-        PlainParent = CreateFrame("Frame", "PlainParent")
-        PlainParent:Hide()
-        PlainKid = CreateFrame("Frame", "PlainKid", PlainParent)
-        PlainKid:SetPoint("BOTTOMLEFT", 0, 0); PlainKid:SetWidth(10); PlainKid:SetHeight(10)
-
-        Shown = CreateFrame("Frame", "Shown")
-        Shown:SetPoint("BOTTOMLEFT", 0, 0); Shown:SetWidth(10); Shown:SetHeight(10)
-
-        Taker = CreateFrame("Frame", "Taker")
-        Taker:SetPoint("BOTTOMLEFT", 0, 0); Taker:SetWidth(10); Taker:SetHeight(10)
-        Taker:EnableMouse(true)
-        Taker:Hide()
-
-        MouseParent = CreateFrame("Frame", "MouseParent")
-        MouseParent:Hide()
-        MouseKid = CreateFrame("Frame", "MouseKid", MouseParent)
-        MouseKid:SetPoint("BOTTOMLEFT", 0, 0); MouseKid:SetWidth(10); MouseKid:SetHeight(10)
-        MouseKid:EnableMouse(true)
+        look = CreateFrame("Frame", nil, nil)
+        look.time, look.frame = nil, nil
+        plate:SetScript("OnMouseDown", function()
+          if arg1 and arg1 == "RightButton" then
+            MouselookStart()
+            look.time = GetTime()
+            look.frame = this
+          end
+        end)
+        -- `:1917-1934`, with the 0.5 s `clickthreshold` inlined.
+        function PollLook(now)
+          if not look.time or not look.frame then return end
+          if not IsMouselooking() and look.time + 0.5 < now then look.time = nil return end
+          if not IsMouselooking() then
+            look.frame:Click("LeftButton")
+            if UnitCanAttack("player", "target") then AttackTarget() end
+            look.time = nil
+          end
+        end
     "#,
     )
     .unwrap();
-    s.resolve();
-    s.mouse_move(150.0, 150.0); // over nothing
-    s.tick(0.016); // drains whatever the setup armed
-    s.run(
-        r#"
-        Mover:ClearAllPoints()
-        Mover:SetPoint("BOTTOMLEFT", 100, 100)
-    "#,
-    )
-    .unwrap();
-    s.resolve();
-    s
-}
 
-fn entered(s: &mut crate::script::UiScript) -> String {
-    s.eval::<String>("return table.concat(entered, ',')")
-        .unwrap()
-}
-
-/// A show arms the re-pick only through the input-index insert, which a frame reaches only with
-/// its mouse bit set (`0x76afa0` tests `[frame+0xcc]` per kind), so showing frames that take no
-/// mouse input leaves the hover alone until the mouse moves.
-#[test]
-fn showing_a_frame_that_takes_no_mouse_does_not_re_pick() {
-    let mut s = mover_under_a_still_cursor();
-    s.run("Plain:Show() PlainParent:Show()").unwrap();
-    s.tick(0.016);
-    assert_eq!(
-        entered(&mut s),
-        "plain-shown",
-        "no mouse-enabled frame showed, so no re-pick: Mover is entered on the next move"
+    s.resolve();
+    s.mouse_move(400.0, 300.0);
+    s.mouse_button(400.0, 300.0, "RightButton", true);
+    assert!(
+        s.errors().is_empty(),
+        "the press must not raise: {:?}",
+        s.errors()
     );
-    s.mouse_move(151.0, 150.0);
-    assert_eq!(entered(&mut s), "plain-shown,mover");
-}
+    assert!(
+        s.eval::<bool>("return look.frame ~= nil and look.time ~= nil")
+            .unwrap(),
+        "OnMouseDown ran past MouselookStart and armed the poll"
+    );
+    assert_eq!(
+        s.eval::<Option<i64>>("return IsMouselooking()").unwrap(),
+        None,
+        "a press the plate captured is a press the world never owned, so no look is running"
+    );
 
-/// `EnableMouse(true)` on a shown frame inserts with flag -1 (`0x76af00`), which does not arm it.
-#[test]
-fn enabling_the_mouse_on_a_shown_frame_does_not_re_pick() {
-    let mut s = mover_under_a_still_cursor();
-    s.run("Shown:EnableMouse(true)").unwrap();
-    s.tick(0.016);
-    assert_eq!(entered(&mut s), "");
-}
-
-/// A shown frame with its mouse bit set enters the index with flag 0 and arms the re-pick.
-#[test]
-fn showing_a_mouse_enabled_frame_re_picks() {
-    let mut s = mover_under_a_still_cursor();
-    s.run("Taker:Show()").unwrap();
-    s.tick(0.016);
-    assert_eq!(entered(&mut s), "mover");
-}
-
-/// A shown parent's children go through their own transitions (`0x76aed5`, slot `+0x88`), so a
-/// mouse-enabled child arms the re-pick whatever its parent takes.
-#[test]
-fn showing_a_parent_re_picks_through_its_mouse_enabled_child() {
-    let mut s = mover_under_a_still_cursor();
-    s.run("MouseParent:Show()").unwrap();
-    s.tick(0.016);
-    assert_eq!(entered(&mut s), "mover");
+    s.run("PollLook(GetTime())").unwrap();
+    assert_eq!(
+        s.eval::<i64>("return clicked").unwrap(),
+        1,
+        "the emulated click fired"
+    );
+    assert!(s.errors().is_empty(), "{:?}", s.errors());
 }

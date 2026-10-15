@@ -35,56 +35,6 @@ impl Model {
         768.0 * (a * a + 1.0).sqrt()
     }
 
-    /// `ApplyRect`'s size threshold, 2⁻²² in the reference's layout units (`0x76b5e7`,
-    /// `0x76b602`, `[0x8029d4]`), in ours: [`crate::layout::SIZE_EPS`] times the layout unit.
-    pub(crate) fn size_eps(&self) -> f64 {
-        crate::layout::SIZE_EPS * f64::from(self.layout_unit())
-    }
-
-    /// The aspect globals `SetPoint`'s unchanged-anchor test quantizes offsets by
-    /// ([`crate::layout::Anchors::set`]), for the screen aspect [`Self::layout_unit`] reads.
-    pub(crate) fn layout_units(&self) -> crate::layout::LayoutUnits {
-        let (w, h) = (self.screen.width(), self.screen.height());
-        let a = if h > 0.0 && w > 0.0 { w / h } else { 4.0 / 3.0 };
-        crate::layout::LayoutUnits::from_aspect(a)
-    }
-
-    /// The drain's keep threshold, 1e-5 in the reference's layout units (`[0x80c5c8]`, tested in
-    /// `0x768d20`), in ours: [`crate::layout::RESOLVE_EPS`] times the layout unit.
-    pub(crate) fn resolve_eps(&self) -> f64 {
-        crate::layout::RESOLVE_EPS * f64::from(self.layout_unit())
-    }
-
-    /// `SetModel` on the pane `h` (`0x76cce0`): the file, seeded now if its facts are held (else
-    /// asked for), and the implicit rect it may give a size-less pane. A frame that is no model
-    /// pane is left as it is.
-    pub(crate) fn set_pane_model(&mut self, h: FrameHandle, path: String) {
-        // The reference's asset-resident test (`0x71d5a3`): the loader's Stand seed runs now, or
-        // when the file lands.
-        let facts = self.model_facts_for(&path);
-        let instance = self.model_instances + 1;
-        let Some(KindState::Model(m)) = self.arena.frame_mut(h).map(|f| &mut f.kind_state) else {
-            return;
-        };
-        m.set_file(path, facts.as_deref());
-        m.instance = instance;
-        self.model_instances = instance;
-        // A size-less pane takes the file's rect as soon as the file is known.
-        self.apply_implicit_rect(h);
-    }
-
-    /// `SetCamera(idx)` on the pane `h` (`0x76cec0`), against the facts of the file it holds.
-    pub(crate) fn set_pane_camera(&mut self, h: FrameHandle, idx: i32) {
-        let path = match self.arena.frame(h).map(|f| &f.kind_state) {
-            Some(KindState::Model(m)) => m.path.clone(),
-            _ => return,
-        };
-        let facts = path.and_then(|p| self.model_facts_for(&p));
-        if let Some(KindState::Model(m)) = self.arena.frame_mut(h).map(|f| &mut f.kind_state) {
-            m.install_camera(idx, facts.as_deref());
-        }
-    }
-
     /// The implicit rect: a pane with no authored size takes its file's bounding-box extent, in
     /// layout units, as the reference's geometry overrides answer it (`0x76d080`, `0x76d0d0`).
     pub(crate) fn apply_implicit_rect(&mut self, h: FrameHandle) {
@@ -116,8 +66,9 @@ impl Model {
             input.width.to_bits() != w.to_bits() || input.height.to_bits() != ht.to_bits();
         input.width = w;
         input.height = ht;
-        // The model-ready size write invalidates the frame (`0x76ce70`).
-        self.invalidate_frame(h, changed);
+        if changed {
+            self.touch_layout_frame(h);
+        }
         if let Some(KindState::Model(m)) = self.arena.frame_mut(h).map(|f| &mut f.kind_state) {
             m.implicit_size = true;
         }
@@ -331,12 +282,18 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let path = string_arg(&path)
                 .ok_or_else(|| usage(lua, &this, "SetModel(\"file\")"))?
                 .to_string();
-            // A pane of this kind, or the error.
-            with_model(lua, &this, |_| ())?;
+            // The reference's asset-resident test (`0x71d5a3`): the loader's Stand seed runs now,
+            // or when the file lands.
+            let facts = lua
+                .app_data_mut::<Model>()
+                .expect("model app_data")
+                .model_facts_for(&path);
+            with_model(lua, &this, |m| m.set_file(path, facts.as_deref()))?;
+            // A size-less pane takes the file's rect as soon as the file is known.
             let h = frame_handle_of(lua, &this)?;
             lua.app_data_mut::<Model>()
                 .expect("model app_data")
-                .set_pane_model(h, path);
+                .apply_implicit_rect(h);
             Ok(())
         })?,
     )?;
@@ -404,12 +361,13 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "SetCamera",
         lua.create_function(|lua, (this, c): (Table, Value)| {
             let c = int(&c);
-            with_model(lua, &this, |_| ())?;
-            let h = frame_handle_of(lua, &this)?;
-            lua.app_data_mut::<Model>()
-                .expect("model app_data")
-                .set_pane_camera(h, c);
-            Ok(())
+            let facts = facts_of_pane(lua, &this)?;
+            with_model(lua, &this, |m| {
+                // Both legs: `+0x31c` is one slot, so a `SetCamera` after a `SetUnit` reframes the
+                // unit's duplicate too ([`crate::widget::ModelState::unit_camera`]).
+                m.unit_camera = c;
+                m.install_camera(c, facts.as_deref())
+            })
         })?,
     )?;
     m.set(
@@ -554,20 +512,57 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    lua.set_named_registry_value(REG_MODEL_METHODS, m)
+    lua.set_named_registry_value(REG_MODEL_METHODS, m)?;
+    playermodel_install(lua)
 }
 
 /// `PlayerModel`'s own three methods (table `0x84f1fc`); the rest are `Model`'s, reached on a miss.
-/// Only the in-game state registers it (`0x506230`, from `0x490260`), where `Model`'s is in the
-/// widget set both states install (`0x76f840`, from `0x706350`).
-pub(super) fn install_player_model(lua: &Lua) -> mlua::Result<()> {
+fn playermodel_install(lua: &Lua) -> mlua::Result<()> {
     let m = lua.create_table()?;
 
     // `SetUnit(unit)` (`0x84f1fc[0]` → `0x505d70`) clears the `SetModel` path; the unit token is
     // resolved at render.
+    //
+    // **A number is a creature display id**, not a token. That is the realm's extension, not
+    // 1.12's, and OctoWoW's shop is built on it: every mount, companion and illusion card calls
+    // `model:SetUnit(entry.modelid)` with a `CreatureDisplayInfo` id. Dropping the argument left
+    // those four category tabs showing empty cards while the texture-backed ones (skins,
+    // gameplay, miscellaneous) drew fine. It resolves to the same `path` slot `SetModel` writes,
+    // so everything downstream — the loader, the booth, the camera — is unchanged.
     m.set(
         "SetUnit",
         lua.create_function(|lua, (this, unit): (Table, Value)| {
+            let display_id = match &unit {
+                Value::Integer(i) => u32::try_from(*i).ok(),
+                Value::Number(n) => (*n >= 0.0 && n.fract() == 0.0).then_some(*n as u32),
+                _ => None,
+            };
+            // A display id takes the file path exactly as `SetModel` would, seed and implicit
+            // rect included; it is a *file*, not a unit, so the dress-up redress below must not
+            // run and overwrite it with the player's own body.
+            if let Some(view) = display_id.filter(|&id| id != 0).and_then(|id| {
+                let model = lua.app_data_ref::<Model>().expect("model app_data");
+                model
+                    .creature_model_probe
+                    .as_ref()
+                    .and_then(|probe| probe(id))
+            }) {
+                let facts = lua
+                    .app_data_mut::<Model>()
+                    .expect("model app_data")
+                    .model_facts_for(&view.path);
+                // The skins land after the file, since `set_file` clears them: a creature M2
+                // names no texture for its skin slots, so without them the pane draws white.
+                with_model(lua, &this, |m| {
+                    m.set_file(view.path.clone(), facts.as_deref());
+                    m.skins = view.skins.clone();
+                })?;
+                let h = frame_handle_of(lua, &this)?;
+                lua.app_data_mut::<Model>()
+                    .expect("model app_data")
+                    .apply_implicit_rect(h);
+                return Ok(());
+            }
             let unit = match &unit {
                 Value::String(s) => Some(s.to_str()?.to_string()),
                 _ => None,
@@ -575,6 +570,9 @@ pub(super) fn install_player_model(lua: &Lua) -> mlua::Result<()> {
             with_model(lua, &this, |m| {
                 m.unit = unit;
                 m.path = None;
+                // The duplicate's load installs the characterinfo camera (`0x505890`); an addon
+                // that wants the portrait bust asks for index 0 after this call, as pfUI does.
+                m.unit_camera = crate::widget::PANE_UNIT_CAMERA;
             })?;
             // A dress-up pane rebuilds from the unit's live model, dropping try-ons (`0x5059a0`).
             super::dressup::redress_if_dressup(lua, &this)
@@ -660,7 +658,7 @@ impl crate::script::UiScript {
         let mut model = self.model_mut();
         let panes: Vec<FrameHandle> = model
             .arena
-            .model_kinds()
+            .ticked_kinds()
             .iter()
             .copied()
             .filter(|&h| {
@@ -691,7 +689,7 @@ impl crate::script::UiScript {
         let model = self.model_ref();
         model
             .arena
-            .model_kinds()
+            .ticked_kinds()
             .iter()
             .filter_map(|&h| {
                 let f = model.arena.frame(h)?;
@@ -703,8 +701,8 @@ impl crate::script::UiScript {
                 };
                 let path = m.path.as_deref()?;
                 let facts = model.model_facts.get(&model_key(path))?;
-                // A pane whose camera is still pending draws nothing (`0x76d5f0`); its
-                // `OnUpdateModel` still fires, from the paint hook ahead of that gate (`0x76d5ea`).
+                // A pane whose camera is still pending paints nothing, not even its
+                // `OnUpdateModel` (`0x76d5f0`).
                 if m.camera_pending.is_some() {
                     return None;
                 }
@@ -726,4 +724,64 @@ pub struct ModelPaneFrame {
     pub clock_ms: u64,
     /// The armed sequence's play head; `None` draws the rest pose.
     pub play: Option<crate::widget::ModelPlayHead>,
+}
+
+#[cfg(test)]
+mod display_id_tests {
+    use crate::script::UiScript;
+
+    /// `PlayerModel:SetUnit(<creature display id>)` takes the display's model file.
+    ///
+    /// 1.12's `SetUnit` takes only a unit token; a number is the realm's extension, and OctoWoW's
+    /// shop is built on it — every mount, companion and illusion card calls
+    /// `model:SetUnit(entry.modelid)` with a `CreatureDisplayInfo` id. Dropping the argument left
+    /// those tabs drawing empty cards while the texture-backed ones were fine. It lands in the
+    /// same `path` slot `SetModel` writes, so the loader and camera are unchanged.
+    #[test]
+    fn set_unit_takes_a_creature_display_id_as_a_model_file() {
+        let mut s = UiScript::new().unwrap();
+        s.set_creature_model_probe(Box::new(|id| {
+            (id == 307).then(|| crate::script::CreatureModelView {
+                path: "Creature\\Rat\\Rat.mdx".to_string(),
+                skins: [Some("RatSkinBrown".into()), None, None],
+            })
+        }));
+        s.run("Pane = CreateFrame('PlayerModel', 'Pane')").unwrap();
+
+        s.run("Pane:SetUnit(307)").unwrap();
+        assert_eq!(
+            s.eval::<String>("return Pane:GetModel()").unwrap(),
+            "Creature\\Rat\\Rat.mdx",
+            "the display id resolved to its file"
+        );
+        // ...and its skins came with it, all the way out to the quad the app builds its tile
+        // from: a creature M2 names no texture for those slots, so a pane without them draws the
+        // model white, which is what every mount and companion card in the shop did.
+        s.set_screen_size(800.0, 600.0);
+        s.resolve();
+        let skins = s
+            .extract()
+            .iter()
+            .find_map(|q| match &q.content {
+                crate::script::QuadContent::ModelPane { skins, .. } => Some(skins.clone()),
+                _ => None,
+            })
+            .expect("the pane extracts a model quad");
+        assert_eq!(
+            skins,
+            [Some("RatSkinBrown".to_string()), None, None],
+            "the display's skin variations rode along with the file"
+        );
+
+        // A token still sets the unit, not a file.
+        s.run("Pane:SetUnit('player')").unwrap();
+        assert!(
+            s.eval::<bool>("return Pane:GetModel() == nil").unwrap(),
+            "a unit token clears the file, as it always did"
+        );
+
+        // An id the catalog does not know falls through to the token arm and sets nothing.
+        s.run("Pane:SetUnit(999999)").unwrap();
+        assert!(s.eval::<bool>("return Pane:GetModel() == nil").unwrap());
+    }
 }

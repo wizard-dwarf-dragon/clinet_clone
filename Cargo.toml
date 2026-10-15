@@ -21,14 +21,14 @@ anyhow = "1.0.102"
 # and `vorbis`, and the client mixes through kira. Add a feature by name, never `2d`/`3d`/`ui`; a
 # plugin that takes bevy with its default features brings the audio stack back too.
 bevy = { version = "0.18.1", default-features = false, features = [
-  "default_app",
-  "default_platform",
-  "2d_bevy_render",
-  "3d_bevy_render",
-  "ui_api",
-  "ui_bevy_render",
-  "scene",
-  "picking",
+    "default_app",
+    "default_platform",
+    "2d_bevy_render",
+    "3d_bevy_render",
+    "ui_api",
+    "ui_bevy_render",
+    "scene",
+    "picking",
 ] }
 # For the `WOW_GPU_MS` meter's query set, which bevy 0.18 does not wrap; must match bevy's wgpu.
 wgpu = "27"
@@ -39,9 +39,15 @@ sha1 = "0.10.6"
 # the hunks and the command that checks them: `third_party/lua-src/BENILLA.md`.
 [patch.crates-io]
 lua-src = { path = "third_party/lua-src" }
-# kira 0.12.4, patched to compute spatial gains and the volume tween per output chunk and
+# kira 0.12.1, patched to compute spatial gains and the volume tween per output chunk and
 # interpolate them, not per sample frame (`third_party/kira/BENILLA.md`).
 kira = { path = "third_party/kira" }
+# mlua-sys 0.10.0, patched so its Lua 5.1 traceback names a frame from `lua_getinfo`, as 5.1's own
+# `debug.traceback` does, instead of searching the whole global table per stack level. mlua builds
+# that traceback for every `Err` a Rust binding returns, which on this interface's 27,114 globals
+# cost ~7 ms a raise — invisibly, for the raises an addon wraps in `pcall`: five a frame measured
+# 44.7 ms of VM tick with an empty error log (`third_party/mlua-sys/BENILLA.md`).
+mlua-sys = { path = "third_party/mlua-sys" }
 
 # Dependencies at opt-level 3 in dev: at opt-level 0, avian/parry collision drops a run to <1 fps.
 # Line tables only, and never packed into the binary, for the reason under `[profile.dev]` below.
@@ -49,13 +55,9 @@ kira = { path = "third_party/kira" }
 opt-level = 3
 debug = "line-tables-only"
 split-debuginfo = "unpacked"
-# One codegen unit each, since `lto = "off"` below drops the ThinLTO that inlines across a crate's
-# units: at 16 units the dependencies cost +1.2 cpu_ms at the leg pin, at one nothing, and a cold
-# build is no slower.
-codegen-units = 1
 
 # Our crates at opt-level 1: Bevy's generic hot paths monomorphize into them, and at opt-level 0
-# Stormwind drops from a pinned 60 fps to ~45.
+# Stormwind drops from a pinned 60 fps to ~45; the warm incremental rebuild cost is ~0.
 [profile.dev]
 opt-level = 1
 # Line tables only, not `debug = 2`. DWARF is ~97% of what rustc writes for this tree: the largest
@@ -70,10 +72,6 @@ opt-level = 1
 # with sccache and no disk pressure. Re-measure on macOS before assuming it holds there.
 debug = "line-tables-only"
 split-debuginfo = "unpacked"
-# No ThinLTO: above opt-level 0 rustc runs it over a crate's own codegen units by default, and an
-# incremental rebuild redoes it whole: 19 s of a one-line `benilla-app` edit's 25 s, and half its
-# 5.3 GB. Off, our crates cost +0.7 cpu_ms (+6 %) at the leg pin.
-lto = "off"
 
 # The shipping build (`--profile ship`): fat LTO measures -1.0 cpu_ms (-5 %) against `release`,
 # which stays the measured profile because fat LTO's link time would tax every iteration.
@@ -92,8 +90,3 @@ incremental = true
 # Not for speed: under `incremental`, thin-local LTO leaves promoted `anon.*.llvm.*` symbols
 # unresolved and the link fails intermittently (rustc #86049).
 lto = "off"
-
-# One codegen unit each, as in dev: at 16 the dependencies cost +1.2 cpu_ms against `release` at
-# the leg pin, at one the profile is +0.5, and a cold build is no slower.
-[profile.play.package."*"]
-codegen-units = 1

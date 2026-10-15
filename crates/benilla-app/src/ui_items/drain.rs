@@ -145,39 +145,24 @@ pub(super) fn drain_bag_autostores(
     }
 }
 
-/// What a `UseContainerItem` or `UseInventoryItem` call reads and writes.
-#[derive(bevy::ecs::system::SystemParam)]
-pub(crate) struct ScriptItemUse<'w, 's> {
-    self_q: Query<'w, 's, &'static ObjectStore, With<SelfPlayer>>,
-    merchant: Res<'w, crate::ui_merchant::MerchantOpen>,
-    bank: Res<'w, crate::ui_bank::BankOpen>,
-    equip_sound: MessageWriter<'w, crate::sound::AutoEquipSound>,
-    item_text: ResMut<'w, crate::ui_item_text::ItemTextOpen>,
-    targeting: crate::spell::cast_target::CastTargeting<'w, 's>,
-    pending_items: ResMut<'w, PendingItemOps>,
-    // The loot latch the open arm sets, so `SMSG_LOOT_RESPONSE` admits an item loot.
-    loot_latch: ResMut<'w, crate::ui_loot::LootLatch>,
-    ladder: crate::spell::CastLadder<'w, 's>,
-    ui_errors: ResMut<'w, crate::ui_action::UiErrorKeys>,
-    gate: crate::ui_bind_confirm::BindGate<'w>,
-}
-
-impl ScriptItemUse<'_, '_> {
-    /// `UseInventoryItem(id)`, a doll right-click, sent through [`super::send_item_use`], as the
-    /// reference's doll click reaches the same `CGItem::Use` a bag click does (`0x4c7af0`): a worn
-    /// quest-starter offers its quest. Ids outside 1..=19 are refused.
-    pub(crate) fn use_inventory_item(&mut self, script: &mut UiScript, id: u32) {
-        let Self {
-            self_q,
-            targeting,
-            ladder,
-            ui_errors,
-            gate,
-            ..
-        } = self;
+/// Sends the doll right-clicks `UseInventoryItem` queued through [`super::send_item_use`], as the
+/// reference's doll click reaches the same `CGItem::Use` a bag click does (`0x4c7af0`): a worn
+/// quest-starter offers its quest. Ids outside 1..=19 are refused.
+pub(super) fn drain_inventory_uses(
+    script: Option<NonSendMut<UiScript>>,
+    self_q: Query<&ObjectStore, With<SelfPlayer>>,
+    targeting: crate::spell::cast_target::CastTargeting,
+    mut ladder: crate::spell::CastLadder,
+    mut ui_errors: ResMut<crate::ui_action::UiErrorKeys>,
+    mut gate: crate::ui_bind_confirm::BindGate,
+) {
+    let Some(mut script) = script else {
+        return;
+    };
+    for id in script.take_inventory_uses() {
         if !(1..=19).contains(&id) {
             debug!("ui_items: UseInventoryItem({id}) out of range — ignored");
-            return;
+            continue;
         }
         let slot = (id - 1) as u8;
         let (guid, start_quest, spell_index, use_spell, entry, is_charter) = self_q
@@ -211,30 +196,81 @@ impl ScriptItemUse<'_, '_> {
                 is_charter,
             },
             &targeting.context(),
-            ladder,
-            script,
-            gate,
+            &mut ladder,
+            &mut script,
+            &mut gate,
             false,
-            ui_errors,
+            &mut ui_errors,
         );
     }
+}
 
-    /// `UseContainerItem(bag, slot)` outside repair mode: a sale with a merchant open, a bank
-    /// move with the bank open, else the reference's equip-vs-use fork and use dispatcher.
-    pub(crate) fn use_container_item(&mut self, script: &mut UiScript, bag: i64, slot: u32) {
-        let Self {
-            self_q,
-            merchant,
-            bank,
-            equip_sound,
-            item_text,
-            targeting,
-            pending_items,
-            loot_latch,
-            ladder,
-            ui_errors,
-            gate,
-        } = self;
+pub(super) fn drain_container_uses(
+    script: Option<NonSendMut<UiScript>>,
+    self_q: Query<&ObjectStore, With<SelfPlayer>>,
+    merchant: Res<crate::ui_merchant::MerchantOpen>,
+    bank: Res<crate::ui_bank::BankOpen>,
+    mut equip_sound: MessageWriter<crate::sound::AutoEquipSound>,
+    mut item_text: ResMut<crate::ui_item_text::ItemTextOpen>,
+    targeting: crate::spell::cast_target::CastTargeting,
+    mut pending_items: ResMut<PendingItemOps>,
+    // The loot latch the open arm sets, so `SMSG_LOOT_RESPONSE` admits an item loot.
+    mut loot_latch: ResMut<crate::ui_loot::LootLatch>,
+    mut ladder: crate::spell::CastLadder,
+    mut ui_errors: ResMut<crate::ui_action::UiErrorKeys>,
+    mut gate: crate::ui_bind_confirm::BindGate,
+    mut purse: crate::ui_merchant::RepairPurse,
+) {
+    let Some(mut script) = script else {
+        return;
+    };
+    let me = self_q.iter().next();
+    // Repair-mode clicks (the reference's `0x4f9c7b` route) repair the one item: the purse test
+    // first (`0x4f9cc8`), then `ITEM_REPAIR` as it goes out (`0x4f9ce4`).
+    for (bag, slot) in script.take_container_repairs() {
+        let (Some(vendor), Some(me)) = (merchant.vendor, me) else {
+            continue;
+        };
+        let slot0 = u8::try_from(slot.saturating_sub(1)).unwrap_or(0);
+        match slot_guid(&me.0, bag, slot0, &ladder.objects) {
+            Some(guid) => {
+                if purse.refuses(&mut script, &merchant, me, [guid]) {
+                    continue;
+                }
+                debug!("ui_items: repair lua bag {bag} slot {slot} (item {guid:#x})");
+                script.queue_sound_kit("ITEM_REPAIR");
+                let _ = ladder.commands.0.send(ClientCommand::RepairItem {
+                    vendor,
+                    item_guid: guid,
+                });
+            }
+            None => debug!("ui_items: repair on empty slot (bag {bag} slot {slot}) — ignored"),
+        }
+    }
+    // The paper doll's repair clicks (`0x4c7714`, `0x4c79c4`), the same arm on a worn item.
+    for id in script.take_inventory_repairs() {
+        let (Some(vendor), Some(me)) = (merchant.vendor, me) else {
+            continue;
+        };
+        let item_guid = u8::try_from(id.wrapping_sub(1))
+            .ok()
+            .and_then(|slot0| slot_guid(&me.0, EQUIPMENT_BAG, slot0, &ladder.objects));
+        match item_guid {
+            Some(guid) if (1..=19).contains(&id) => {
+                if purse.refuses(&mut script, &merchant, me, [guid]) {
+                    continue;
+                }
+                debug!("ui_items: repair worn lua slot {id} (item {guid:#x})");
+                script.queue_sound_kit("ITEM_REPAIR");
+                let _ = ladder.commands.0.send(ClientCommand::RepairItem {
+                    vendor,
+                    item_guid: guid,
+                });
+            }
+            _ => debug!("ui_items: repair on worn lua slot {id}, empty or out of range — ignored"),
+        }
+    }
+    for (bag, slot) in script.take_container_uses() {
         let slot0 = u8::try_from(slot.saturating_sub(1)).ok();
         // With a merchant open, the click sells the whole stack (`CMSG_SELL_ITEM`, count 0).
         if let (true, Some(vendor)) = (merchant.is_open(), merchant.vendor) {
@@ -253,16 +289,16 @@ impl ScriptItemUse<'_, '_> {
                 }
                 None => debug!("ui_items: sell on empty slot (bag {bag} slot {slot}) — ignored"),
             }
-            return;
+            continue;
         }
         let Some((bag_index, wire_slot)) = wire_pos(bag, slot) else {
             debug!("ui_items: UseContainerItem({bag}, {slot}) out of range — ignored");
-            return;
+            continue;
         };
         // With the bank open, a vault or bank-bag item withdraws (`CMSG_AUTOSTORE_BANK_ITEM`) and
         // any other deposits (`CMSG_AUTOBANK_ITEM`): the reference's bank flag, set for bags -1
         // and 5..10 (`0x4f9820`), picks the opcode (`0x4fa2f2`). Doll clicks come through
-        // `use_inventory_item`, so worn gear keeps its plain use.
+        // `drain_inventory_uses`, so worn gear keeps its plain use.
         if bank.is_open() {
             let withdrawing = bag == super::BANK_CONTAINER || (5..=10).contains(&bag);
             if withdrawing {
@@ -278,7 +314,7 @@ impl ScriptItemUse<'_, '_> {
                     slot: wire_slot,
                 });
             }
-            return;
+            continue;
         }
         // `None` (empty, or the template in flight) falls through to a plain use.
         let clicked = self_q
@@ -315,8 +351,8 @@ impl ScriptItemUse<'_, '_> {
             // This path never moves the cursor, so it plays the equip sound itself; a deferred
             // equip plays none, as the reference's sound rides the arm that sends.
             if send_auto_equip(
-                script,
-                gate,
+                &mut script,
+                &mut gate,
                 &ladder.objects,
                 &ladder.items,
                 &ladder.commands,
@@ -329,7 +365,7 @@ impl ScriptItemUse<'_, '_> {
                     display_id: c.display_info_id,
                 });
             }
-            return;
+            continue;
         }
         // A wrapped gift unwraps with `CMSG_OPEN_ITEM` (`0x5d8d92`, emitter `0x5edd60`), first in
         // the dispatcher; vmangos swaps the entry back from `character_gifts`.
@@ -342,7 +378,7 @@ impl ScriptItemUse<'_, '_> {
                 bag_index,
                 slot: wire_slot,
             });
-            return;
+            continue;
         }
         // Wrapping paper (`0x5d8d9d`'s other branch, `0x5edea0`) sends nothing: its slot locks and
         // the cursor becomes mode 2 until a left-click on a container slot sends `CMSG_WRAP_ITEM`.
@@ -352,7 +388,7 @@ impl ScriptItemUse<'_, '_> {
                 c.guid
             );
             script.arm_gift_wrap(bag, slot);
-            return;
+            continue;
         }
         // A quest-starter (`0x5d8dd2`) offers its quest, ahead of the readable and open arms.
         if let Some(c) = clicked.filter(|c| c.start_quest != 0) {
@@ -373,13 +409,13 @@ impl ScriptItemUse<'_, '_> {
                     is_charter: c.is_charter,
                 },
                 &targeting.context(),
-                ladder,
-                script,
-                gate,
+                &mut ladder,
+                &mut script,
+                &mut gate,
                 false,
-                ui_errors,
+                &mut ui_errors,
             );
-            return;
+            continue;
         }
         // A book, a template with `PageText` (`0x5d8e4c`), opens the reader with no packet
         // (`0x4e32e0`). It precedes the open arm, the inverse of the tooltip: an item both
@@ -394,7 +430,7 @@ impl ScriptItemUse<'_, '_> {
                 );
                 item_text.open_pages(c.guid);
             }
-            return;
+            continue;
         }
         // A letter from mail (`ITEM_FIELD_ITEM_TEXT_ID`) opens the reader with no packet; vmangos's
         // `CMSG_READ_ITEM` wants a template `PageText`, so the text comes by item-text query.
@@ -408,7 +444,7 @@ impl ScriptItemUse<'_, '_> {
                 );
                 item_text.open_letter(c.guid, c.item_text_id);
             }
-            return;
+            continue;
         }
         // A lootable template (`0x5d8f7c`, emitter `0x5edc80`) sends `CMSG_OPEN_ITEM`, which the
         // server answers with a loot window on the item (`SpellHandler.cpp:227`). Unlike the
@@ -436,7 +472,7 @@ impl ScriptItemUse<'_, '_> {
                 bag_index,
                 slot: wire_slot,
             });
-            return;
+            continue;
         }
         // A plain use (food, potions, the hearthstone); quest-starters took the arm above.
         debug!("ui_items: use item (lua bag {bag} → wire {bag_index}/{wire_slot})");
@@ -453,72 +489,12 @@ impl ScriptItemUse<'_, '_> {
                 is_charter: clicked.is_some_and(|c| c.is_charter),
             },
             &targeting.context(),
-            ladder,
-            script,
-            gate,
+            &mut ladder,
+            &mut script,
+            &mut gate,
             false,
-            ui_errors,
+            &mut ui_errors,
         );
-    }
-}
-
-/// Sends the repair-mode clicks, bag and paper doll, as `CMSG_REPAIR_ITEM`.
-pub(super) fn drain_container_repairs(
-    script: Option<NonSendMut<UiScript>>,
-    self_q: Query<&ObjectStore, With<SelfPlayer>>,
-    merchant: Res<crate::ui_merchant::MerchantOpen>,
-    objects: Objects,
-    commands: Res<NetCommands>,
-    mut purse: crate::ui_merchant::RepairPurse,
-) {
-    let Some(mut script) = script else {
-        return;
-    };
-    let me = self_q.iter().next();
-    // Repair-mode clicks (the reference's `0x4f9c7b` route) repair the one item: the purse test
-    // first (`0x4f9cc8`), then `ITEM_REPAIR` as it goes out (`0x4f9ce4`).
-    for (bag, slot) in script.take_container_repairs() {
-        let (Some(vendor), Some(me)) = (merchant.vendor, me) else {
-            continue;
-        };
-        let slot0 = u8::try_from(slot.saturating_sub(1)).unwrap_or(0);
-        match slot_guid(&me.0, bag, slot0, &objects) {
-            Some(guid) => {
-                if purse.refuses(&mut script, &merchant, me, [guid]) {
-                    continue;
-                }
-                debug!("ui_items: repair lua bag {bag} slot {slot} (item {guid:#x})");
-                script.queue_sound_kit("ITEM_REPAIR");
-                let _ = commands.0.send(ClientCommand::RepairItem {
-                    vendor,
-                    item_guid: guid,
-                });
-            }
-            None => debug!("ui_items: repair on empty slot (bag {bag} slot {slot}) — ignored"),
-        }
-    }
-    // The paper doll's repair clicks (`0x4c7714`, `0x4c79c4`), the same arm on a worn item.
-    for id in script.take_inventory_repairs() {
-        let (Some(vendor), Some(me)) = (merchant.vendor, me) else {
-            continue;
-        };
-        let item_guid = u8::try_from(id.wrapping_sub(1))
-            .ok()
-            .and_then(|slot0| slot_guid(&me.0, EQUIPMENT_BAG, slot0, &objects));
-        match item_guid {
-            Some(guid) if (1..=19).contains(&id) => {
-                if purse.refuses(&mut script, &merchant, me, [guid]) {
-                    continue;
-                }
-                debug!("ui_items: repair worn lua slot {id} (item {guid:#x})");
-                script.queue_sound_kit("ITEM_REPAIR");
-                let _ = commands.0.send(ClientCommand::RepairItem {
-                    vendor,
-                    item_guid: guid,
-                });
-            }
-            _ => debug!("ui_items: repair on worn lua slot {id}, empty or out of range — ignored"),
-        }
     }
 }
 
@@ -741,30 +717,11 @@ pub(super) fn drain_container_destroys(
     }
 }
 
-/// The bag clicks as the frame applies them: the repair-mode drain, then the queued
-/// `UseContainerItem` calls through their applier.
-#[cfg(test)]
-fn run_container_clicks(world: &mut World) {
-    use benilla_ui::script::ScriptCall;
-    use bevy::ecs::system::RunSystemOnce;
-    world.run_system_once(drain_container_repairs).unwrap();
-    world
-        .run_system_once(
-            |mut script: NonSendMut<UiScript>, mut items: ScriptItemUse| {
-                crate::script_calls::in_call_order(&mut script, |script, call| {
-                    if let ScriptCall::UseContainerItem { bag, slot } = call {
-                        items.use_container_item(script, bag, slot);
-                    }
-                });
-            },
-        )
-        .unwrap();
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use benilla_protocol::messages::{ItemInfo, ObjectFields, ITEM_FLAG_LOOTABLE};
+    use bevy::ecs::system::RunSystemOnce;
 
     /// Small Barnacled Clam.
     const CLAM_ENTRY: u32 = 7973;
@@ -803,7 +760,6 @@ mod tests {
             .init_resource::<crate::spell::AutoRepeatActive>()
             .init_resource::<crate::ui_tradeskill::TradeSkillOpens>()
             .init_resource::<crate::spell::targeting::SpellTargeting>()
-            .init_resource::<crate::spell::HeldForPick>()
             .init_resource::<Items>()
             .init_resource::<crate::net::GuidIndex>()
             .insert_resource(NetCommands(tx));
@@ -834,7 +790,9 @@ mod tests {
         let script = UiScript::new().unwrap();
         script.run("UseContainerItem(0, 1)").unwrap();
         app.insert_non_send_resource(script);
-        run_container_clicks(app.world_mut());
+        app.world_mut()
+            .run_system_once(drain_container_uses)
+            .unwrap();
         (app, rx)
     }
 
@@ -899,7 +857,9 @@ mod tests {
                 .run("ShowRepairCursor() UseContainerItem(0, 1)")
                 .unwrap();
         }
-        run_container_clicks(app.world_mut());
+        app.world_mut()
+            .run_system_once(drain_container_uses)
+            .unwrap();
 
         assert!(matches!(
             rx.try_recv(),
@@ -958,7 +918,9 @@ mod tests {
                 .run("ShowRepairCursor() PickupInventoryItem(1)")
                 .unwrap();
         }
-        run_container_clicks(app.world_mut());
+        app.world_mut()
+            .run_system_once(drain_container_uses)
+            .unwrap();
 
         assert!(matches!(
             rx.try_recv(),
@@ -1041,7 +1003,9 @@ mod tests {
             };
             script.run(click).unwrap();
         }
-        run_container_clicks(app.world_mut());
+        app.world_mut()
+            .run_system_once(drain_container_uses)
+            .unwrap();
         let sounded = crate::ui_merchant::purse_fixture::sounded(app.world());
         let mut script = app.world_mut().non_send_resource_mut::<UiScript>();
         RepairClick {
@@ -1123,7 +1087,9 @@ mod tests {
             let script = app.world().non_send_resource::<UiScript>();
             script.run("UseContainerItem(0, 1)").unwrap();
         }
-        run_container_clicks(app.world_mut());
+        app.world_mut()
+            .run_system_once(drain_container_uses)
+            .unwrap();
 
         assert!(
             rx.try_recv().is_err(),
@@ -1270,13 +1236,13 @@ mod bind_confirm_tests {
     fn load_ui(s: &UiScript) {
         // Chain files, so through the chain-aware reader.
         for file in [
-            "Interface\\FrameXML\\GlobalStrings.lua",
             "Interface\\FrameXML\\Fonts.xml",
-            "Interface\\FrameXML\\BasicControls.xml",
-            "Interface\\FrameXML\\LocaleProperties.lua",
-            r"Interface\FrameXML\UIParent.xml",
             r"Interface\FrameXML\MoneyFrame.lua",
             r"Interface\FrameXML\MoneyFrame.xml",
+            r"Interface\FrameXML\UIParent.xml",
+            "Interface\\FrameXML\\GlobalStrings.lua",
+            "Interface\\FrameXML\\BasicControls.xml",
+            "Interface\\FrameXML\\LocaleProperties.lua",
             "Interface\\FrameXML\\StaticPopup.xml",
         ] {
             crate::ui_script::load_ui_for_test(s, file);
@@ -1288,6 +1254,7 @@ mod bind_confirm_tests {
         slots.insert(
             1,
             ContainerSlot {
+                charges: 0,
                 duration_ms: None,
                 petition: None,
                 already_bound: false,
@@ -1296,7 +1263,6 @@ mod bind_confirm_tests {
                 texture: Some("Interface\\Icons\\INV_Axe_01".into()),
                 count: 1,
                 quality: Some(quality),
-                inventory_type: 0,
                 item_id: FLURRY_AXE,
                 link: Some("|cffa335ee|Hitem:871:0:0:0|h[Flurry Axe]|h|r".into()),
                 locked: false,
@@ -1693,12 +1659,9 @@ mod bind_confirm_tests {
                 },
             );
         }
-        // Re-run the place now that the item is out of reach. The fixture's own place asked
-        // first, unjudged; the re-run's pickup retires that question with its `CURSOR_UPDATE`,
-        // which fires inside the verb.
+        // Re-run the place now that the item is out of reach.
         {
-            let mut s = app.world_mut().non_send_resource_mut::<UiScript>();
-            s.tick(0.01);
+            let s = app.world_mut().non_send_resource_mut::<UiScript>();
             s.run("PickupContainerItem(0, 1)").unwrap();
             s.run("PickupInventoryItem(16)").unwrap();
         }
@@ -1752,7 +1715,6 @@ mod bind_confirm_tests {
             .init_resource::<crate::spell::AutoRepeatActive>()
             .init_resource::<crate::ui_tradeskill::TradeSkillOpens>()
             .init_resource::<crate::spell::targeting::SpellTargeting>()
-            .init_resource::<crate::spell::HeldForPick>()
             .init_resource::<Items>()
             .init_resource::<crate::net::GuidIndex>()
             .insert_resource(NetCommands(tx));
@@ -1799,7 +1761,9 @@ mod bind_confirm_tests {
         script.set_container(0, Some(bag_with_the_axe(3)));
         script.run("UseContainerItem(0, 1)").unwrap();
         app.insert_non_send_resource(script);
-        run_container_clicks(app.world_mut());
+        app.world_mut()
+            .run_system_once(drain_container_uses)
+            .unwrap();
         (app, rx)
     }
 

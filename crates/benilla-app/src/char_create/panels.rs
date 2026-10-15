@@ -163,33 +163,36 @@ pub(super) fn right_stack(
                         })
                         .id();
                     if let Some(sc) = &art.scroll {
-                        scrollbar(panel, sc, scroll, height, s);
+                        // `GlueScrollFrameTemplate` in panel coordinates: the frame is inset 10
+                        // top and bottom, and the bar is 9 right of the CharacterCreate track art.
+                        scrollbar(panel, sc, scroll, (213.0, 10.0, height - 20.0), s);
                     }
                 });
             }
         });
 }
 
-/// One panel's scrollbar, `GlueScrollFrameTemplate` in panel coordinates; the whole bar hides
-/// while the panel fits its text, like the reference's `scrollBarHideable`.
-fn scrollbar(
+/// A `GlueScrollFrameTemplate` scrollbar beside a scrolling box, in the parent's coordinates;
+/// `bar` is the 16-wide slider column's `(left, top, height)`, and the decorative
+/// `UI-CharacterCreate-ScrollBar` track rides 9 to its left. The whole bar hides while the box
+/// fits its content, like the reference's `scrollBarHideable`.
+pub(super) fn scrollbar(
     panel: &mut ChildSpawnerCommands,
     sc: &ScrollArt,
     scroll: Entity,
-    panel_h: f32,
+    bar: (f32, f32, f32),
     s: f32,
 ) {
-    // The frame is inset 10 top and bottom; the slider 16 more for the buttons.
-    let bar_h = panel_h - 20.0;
-    let track_h = bar_h - 32.0;
+    let (bar_x, bar_y, bar_h) = bar;
     // `UI-CharacterCreate-ScrollBar-Top` (32×128 at frame TOPRIGHT (-3,4)) and the ClassTrainer
-    // strip's authored sub-rect (30×123 at BOTTOMRIGHT (-3,-2)), both at panel x 204.
+    // strip's authored sub-rect (30×123 at BOTTOMRIGHT (-3,-2)), both 9 left of the slider.
+    let track_x = bar_x - 9.0;
     if let Some((top, _)) = &sc.track_top {
         panel.spawn((
             ScrollHides { scroll },
             Visibility::Hidden,
             ImageNode::new(top.clone()),
-            abs(s, 204.0, 6.0, 32.0, 128.0),
+            abs(s, track_x, bar_y - 4.0, 32.0, 128.0),
         ));
     }
     if let Some((bottom, size)) = &sc.track_bottom {
@@ -201,14 +204,29 @@ fn scrollbar(
                 rect: Some(tc_rect(*size, [0.53125, 1.0, 0.03125, 1.0])),
                 ..default()
             },
-            abs(s, 204.0, panel_h - 8.0 - 123.0, 30.0, 123.0),
+            abs(s, track_x, bar_y + bar_h - 121.0, 30.0, 123.0),
         ));
     }
+    scroll_slider(panel, sc, scroll, bar, s);
+}
+
+/// The slider column alone (`GlueScrollBarTemplate`): an arrow at each end of a 16-wide column
+/// and the knob between them. Split from [`scrollbar`] because the track behind it is per-frame
+/// art — the info panels use the CharacterCreate pieces, `ChallengeList.xml` its own three.
+pub(super) fn scroll_slider(
+    panel: &mut ChildSpawnerCommands,
+    sc: &ScrollArt,
+    scroll: Entity,
+    bar: (f32, f32, f32),
+    s: f32,
+) {
+    let (bar_x, bar_y, bar_h) = bar;
+    let track_h = bar_h - 32.0;
     panel
         .spawn((
             ScrollHides { scroll },
             Visibility::Hidden,
-            abs(s, 213.0, 10.0, 16.0, bar_h),
+            abs(s, bar_x, bar_y, 16.0, bar_h),
         ))
         .with_children(|bar| {
             for (up, top, art) in [(true, 0.0, &sc.up_btn), (false, bar_h - 16.0, &sc.down_btn)] {

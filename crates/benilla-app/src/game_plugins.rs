@@ -23,6 +23,7 @@ use crate::cursor::CursorPlugin;
 use crate::entities::EntitiesPlugin;
 use crate::fishing_line::FishingLinePlugin;
 use crate::footprints::FootprintsPlugin;
+use crate::item_persist::ItemPersistPlugin;
 use crate::loading_screen::LoadingScreenPlugin;
 use crate::name_persist::NamePersistPlugin;
 use crate::net::NetPlugin;
@@ -43,8 +44,11 @@ use crate::ui_battlefield_positions::BattlefieldPositionsPlugin;
 use crate::ui_battlefield_score::BattlefieldScorePlugin;
 use crate::ui_binder::UiBinderPlugin;
 use crate::ui_cast::UiCastPlugin;
+use crate::ui_cast_events::SuperWowEventsPlugin;
 use crate::ui_char::UiCharPlugin;
 use crate::ui_chat::UiChatPlugin;
+use crate::ui_chr_classes::ChrClassInfoPlugin;
+use crate::ui_chr_races::ChrRacesPlugin;
 use crate::ui_craft::UiCraftPlugin;
 use crate::ui_dialog_verbs::UiDialogVerbsPlugin;
 use crate::ui_duel::UiDuelPlugin;
@@ -107,8 +111,6 @@ impl PluginGroup for GamePlugins {
             // The game's own WGSL, compiled in, before anything that could ask for one.
             .add(crate::shaders::plugin)
             .add(benilla_world::liquid::WaterDepthPlugin)
-            // MONKEY (planar water): the High tier's mirrored view, rendered before the world.
-            .add(benilla_world::liquid::WaterMirrorPlugin)
             .add(BowstringPlugin)
             .add(crate::weapon_trail::WeaponTrailPlugin)
             .add(FishingLinePlugin)
@@ -182,6 +184,10 @@ impl PluginGroup for GamePlugins {
             .add(crate::volumetric_light::VolumetricLightPlugin)
             // MONKEY (p0 graphics programme): the programme's cvar bridges (skyDither, ...).
             .add(crate::monkey_gfx::MonkeyGfxPlugin)
+            // A wgpu validation error logs instead of panicking: one bad pipeline is a missing
+            // shadow, not a lost session. First, so it covers every later plugin'''s own
+            // pipelines too.
+            .add(crate::gpu_errors::GpuErrorPlugin)
             // MONKEY (post): world-only HDR effects, before the legacy FFX clamp/UI composite.
             .add(crate::post::PostPlugin)
             // MONKEY (sky): the sky tier bridge.
@@ -245,17 +251,22 @@ impl PluginGroup for GamePlugins {
             // After UiActionPlugin, whose `Spells` and cooldown clock it shares.
             .add(UiPetPlugin)
             .add(ChrClassesPlugin)
+            .add(ChrClassInfoPlugin)
+            .add(ChrRacesPlugin)
             .add(UiPetBookPlugin)
             .add(UiPetStatsPlugin)
             .add(UiPetDollPlugin)
             .add(UiNetPlugin)
             .add(UiCastPlugin)
             .add(UiMirrorPlugin)
+            .add(SuperWowEventsPlugin)
             .add(crate::combat_text::CombatTextPlugin)
             .add(crate::nameplates::NameplatesPlugin)
             .add(crate::raid_marks::RaidMarksPlugin)
             .add(crate::vplates::VPlatesPlugin)
             .add(crate::chat_bubble::ChatBubblePlugin)
+            // TOGGLEUI (`ALT-Z`): the whole quad layer goes dark, leaving the world and the cursor.
+            .add(crate::ui_hide::UiHidePlugin)
             .add(UiItemsPlugin)
             .add(UiGossipPlugin)
             .add(UiMerchantPlugin)
@@ -266,6 +277,8 @@ impl PluginGroup for GamePlugins {
             .add(UiItemTextPlugin)
             .add(UiSavedPlugin)
             .add(NamePersistPlugin)
+            // Item templates across sessions, the reference's `itemcache.wdb`.
+            .add(ItemPersistPlugin)
             .add(UiStablePlugin)
             .add(TabardUiPlugin)
             .add(UiTrainerPlugin)
@@ -537,125 +550,6 @@ pub(crate) mod schedule_tests {
         c.systems.values().any(|s| s.name.contains("benilla_app::"))
     }
 
-    /// The systems of one schedule whose declared access writes the resource `T`, each with every
-    /// run condition on it or on a set it is under, by name.
-    fn resource_writers<T: Resource>(
-        app: &mut App,
-        label: impl ScheduleLabel,
-    ) -> Vec<(String, Vec<String>)> {
-        app.world_mut()
-            .schedule_scope(label.intern(), |world, schedule| {
-                schedule.graph_mut().systems.initialize(world);
-                let Some(id) = world.components().get_resource_id(TypeId::of::<T>()) else {
-                    return Vec::new();
-                };
-                let graph = schedule.graph();
-                let mut out = Vec::new();
-                for (key, system, conds) in graph.systems.iter() {
-                    let writes = graph
-                        .systems
-                        .get(key)
-                        .is_some_and(|s| s.access.combined_access().has_resource_write(id));
-                    if !writes {
-                        continue;
-                    }
-                    let mut conditions: Vec<String> = conds
-                        .iter()
-                        .map(|c| c.condition.name().to_string())
-                        .collect();
-                    let mut stack = vec![NodeId::System(key)];
-                    while let Some(node) = stack.pop() {
-                        for parent in graph
-                            .hierarchy()
-                            .graph()
-                            .neighbors_directed(node, Direction::Incoming)
-                        {
-                            if let NodeId::Set(set) = parent {
-                                if let Some((_, set_conds)) = graph
-                                    .system_sets
-                                    .iter()
-                                    .find(|(k, _, _)| *k == set)
-                                    .map(|(_, s, c)| (s, c))
-                                {
-                                    conditions.extend(
-                                        set_conds.iter().map(|c| c.condition.name().to_string()),
-                                    );
-                                }
-                                stack.push(parent);
-                            }
-                        }
-                    }
-                    out.push((system.name().to_string(), conditions));
-                }
-                out
-            })
-    }
-
-    /// The glue booth has one feeder per switch: under `WOW_GLUE_STOCK=1` only the glue VM's
-    /// writes `GluePreview`, and off it only the native screens' do. A writer of neither kind is
-    /// named here with why it cannot run against the other.
-    #[test]
-    fn the_glue_preview_has_one_feeder_per_switch() {
-        use crate::char_select::ClientState;
-        // The create screen's state, which only the native select screen enters, and its
-        // instrument.
-        const EITHER: [&str; 2] = ["benilla_app::char_create::", "drive_create_test"];
-        let mut app = headless_client();
-        let mut writers = Vec::new();
-        writers.extend(resource_writers::<crate::portrait::GluePreview>(
-            &mut app, Update,
-        ));
-        for state in [ClientState::Login, ClientState::CharSelect] {
-            writers.extend(resource_writers::<crate::portrait::GluePreview>(
-                &mut app,
-                OnEnter(state),
-            ));
-            writers.extend(resource_writers::<crate::portrait::GluePreview>(
-                &mut app,
-                OnExit(state),
-            ));
-        }
-        if !writers.iter().any(|(n, _)| n.contains("benilla_app::")) {
-            eprintln!(
-                "skipped: this build carries no type names (bevy/debug rides with the dev feature)"
-            );
-            return;
-        }
-        let has = |conds: &[String], c: &str| conds.iter().any(|n| n.ends_with(c));
-        let mut stock = Vec::new();
-        let mut native = Vec::new();
-        let mut neither = Vec::new();
-        for (name, conds) in &writers {
-            match (has(conds, "::stock_glue"), has(conds, "::native_glue")) {
-                (true, false) => stock.push(name.as_str()),
-                (false, true) => native.push(name.as_str()),
-                _ if EITHER.iter().any(|e| name.contains(e)) => {}
-                _ => neither.push(name.as_str()),
-            }
-        }
-        assert!(
-            neither.is_empty(),
-            "GluePreview writers on neither switch: {neither:?}"
-        );
-        assert_eq!(
-            stock,
-            ["benilla_app::ui_script::glue_scene::feed_stock_glue_preview"],
-            "the stock screens' one feeder"
-        );
-        for want in [
-            "benilla_app::char_select::refresh::feed_glue_preview",
-            "benilla_app::login::show_main_menu",
-            "benilla_app::login::screen::clear_login_scene",
-            "benilla_app::char_select::screen::enter_select",
-            "benilla_app::char_select::screen::clear_select_scene",
-        ] {
-            assert!(
-                native.contains(&want),
-                "{want} is not gated to the native screens: {native:?}"
-            );
-        }
-    }
-
     /// One row of the class table: the type's name for the message, and its `TypeId`.
     type ClassRow = (&'static str, fn() -> TypeId);
 
@@ -810,40 +704,29 @@ pub(crate) mod schedule_tests {
     ///   would, off the same clock;
     /// - the area-spirit-healer poll over `Transform` and `NetEntity`: it is level-triggered, so a
     ///   unit seen a frame early or late is decided again next frame;
-    /// - `ui_script::glue_scene::feed_stock_glue_preview` against the native glue screens'
-    ///   writers of `GluePreview`: the switch runs one side or the other (`stock_glue` against
-    ///   `native_glue`), never both;
+    /// - `ui_models::forget_dead_vm_tiles` against `portrait::glue_booth::sync_glue_scene` over
+    ///   `MatAnimTable`, a slot allocator whose owners touch disjoint slots;
     /// - the cursor classifier against `world_focus`'s focus publish and settle release over
     ///   `Player`: it reads `control_lost`, and they write only `settling` and `world_stale`;
     /// - `ui_quest::lines::feed_quest_lines` against `ui_items::feed_item_stats` and
     ///   `ui_tooltip::feed_spell_tooltips` over `Items` and the VM: it only reads templates, which
     ///   those two do not write, and a chat line commutes with their pushes;
-    /// - `script_calls::apply_script_calls`, in the target chain, against the `.after(UiInput)`
-    ///   drains of gestures that are not such script calls (the ATTACKTARGET binding, the
-    ///   item-pick commit, the GameObject openers, the chat, party, duel, trade and death drains)
-    ///   over the `CastLadder`, the selection and the unit-token resolver: the class
-    ///   `drop_item_on_unit` and the world click's legs already carry, as none of those drains
-    ///   orders against the target chain. Such a gesture and a script call in one frame take
-    ///   either order;
-    /// - the range compare's readers (`ui_action::state::feed_action_state`,
-    ///   `ui_tooltip::spell_feed::feed_spell_tooltips`, `spell::targeting::feed_targeting_to_vm`,
-    ///   the targeting cursor and the object-click commit) against the writers of `Player` and
-    ///   `RemoteMotion` (`camera_saved::load_camera_pose`, `world_focus`'s focus publish and settle
-    ///   release, `transport::compose_riders` and `ground_deck_riders`): the readers take the
-    ///   movement flags of the caster (`Player::move_flags`) and its target
-    ///   (`RemoteMotion::flags`), and those writers touch `login_pitch`, the settle fields and a
-    ///   rider's pose, never the flags;
-    /// - Click to Move's steer and arrival (`player::approach::steer_approach`,
-    ///   `target::click::act_on_arrival`) against what `steer_follow` and `act_on_right_click`
-    ///   already pair with: the steer is chained after follow's and writes the same `Player`
-    ///   fields, the arrival runs the click's dispatchers, and their `Transform` reads are the
-    ///   disjoint-lane kind. The dispatchers also carry the walk's start (`Player`,
-    ///   `FollowState`, `Approach`, the stand request), which only a click, an arrival or a
-    ///   crate's interaction writes;
-    /// - a crate's interaction (`target::click::act_on_interact`) against what
-    ///   `act_on_right_click` and the cursor classifier already pair with: it runs the click's
-    ///   dispatchers over the classifier's reading of its object, and its attack leg
-    ///   selects as the click does, so it writes `Selection` where the click's drain does.
+    /// - `spell::targeting::drain_spell_target_unit` against the lone `.after(UiInput)` cast
+    ///   drains over the `CastLadder`, and the party, pet-book and chat drains over the unit-token
+    ///   resolver: the class `drop_item_on_unit` and the world click's legs already carry, as none
+    ///   of those drains orders against the target chain. A cast press and a unit-frame bind in one
+    ///   frame take either order until the cast drains share a set that does.
+    /// - addon compat (`docs/ADDON_COMPAT.md`): `ui_spellbook::drain_spell_casts` now reads
+    ///   `target::Hovered` for SuperWoW's `CastSpellByName(name, "CLICK")`, against
+    ///   `target::hover::update_hover`, its only writer — the same one-frame-stale tolerance the
+    ///   unit-token resolver's `"mouseover"` already carries against the cast drains above.
+    /// - addon compat (`docs/ADDON_COMPAT.md`): `ui_unit::UnitStores` (`feed_units`) and
+    ///   `ui_tooltip::drive_mouseover_tooltip` each gained a `Query<&Transform, With<Guid>>` for
+    ///   `UnitState::position` (SuperWoW's `UnitPosition`/`CursorPosition`, UnitXP_SP3's
+    ///   `distanceBetween`): a read-only, one-frame-stale-tolerant snapshot, same as the rest of
+    ///   this feed, but `Transform` is written by enough movement/animation/physics systems that
+    ///   `With<Guid>` (network-synced objects only, not UI/particles) still leaves +30 pairs no
+    ///   narrower filter resolves without declaring an order against each one individually.
     ///
     /// Raising the ceiling is a claim that a new undeclared order is acceptable: make it with the
     /// reason read off the dump, or declare the order (`.after`, a set, a `chain`). A resource
@@ -855,8 +738,91 @@ pub(crate) mod schedule_tests {
     /// `skybox::animate_skyboxes` against the `MatAnimTable` allocators (it writes only its own
     /// rows) and one pair each of the new systems against the two exclusive systems. Upstream
     /// 5,481 + ours = 5,509, read off the merged tree (upstream v0.2.0 ba7fe6e2; three more of ours
-    /// pair with upstream's new v0.2.0 systems).
-    const UPDATE_ACTIONABLE_CEILING: usize = 5_509;
+    /// pair with upstream's new v0.2.0 systems); +1 for addon compat's `Hovered` read above; +30
+    /// for addon compat's `UnitState::position` reads above; +3 for `ui_unit::feed_self_movement`
+    /// (addon compat, `docs/ADDON_COMPAT.md`): ClassicAPI's `State` namespace needs the self
+    /// player's swim/fall/mount/indoor/form posture once per tick, which means reading the mover's
+    /// `Player` resource and the area pass's `WorldPoint` beside their own writers — the same
+    /// one-frame-stale tolerance every other `feed_*` in that set already carries; +1 for
+    /// `minimap::blips::drain_blip_overrides` (addon compat): VanillaHelpers' `SetUnitBlip` art
+    /// map, written here and read by `emit_minimap`, which it already declares `.before`; +37 for
+    /// `target::scan::target_nearest_enemy` (addon compat): UnitXP_SP3's
+    /// `UnitXP("target", "nearestEnemy")` runs the existing candidate scan and commits a
+    /// selection, so it pairs with everything that reads those components or `Selection` outside
+    /// the `TargetUpdate` chain. Measured as **exactly** the 37 its sibling
+    /// `scan::acquire_and_attack` already contributes (`WOW_AMBIGUITY_DUMP=1`, both grep to 37) —
+    /// the same `TargetScan`-plus-commit shape, so this is a second instance of an accepted cost,
+    /// not a new kind of one. Chaining the pair removed the one pair they had with each other.
+    ///
+    /// 5,581 → 5,194 (addon compat, `docs/ADDON_COMPAT.md`, 3D unit portraits on an addon's own
+    /// `PlayerModel` pane): the four body-pane booth syncs — `portrait::sync_paperdoll`,
+    /// `sync_inspect_booth`, `sync_petdoll_booth`, `sync_stable_booth` — were identical wrappers
+    /// around one `sync_body_booth` call, each holding the same `Commands`, `Booths`,
+    /// `PortraitImages`, booth-camera `Transform`/`Projection` and material store, so each paid
+    /// its own copy of the ~130 `Transform` pairs that access implies (131/130/130/130 measured
+    /// under `WOW_AMBIGUITY_DUMP=1`). They are now one system, `portrait::sync_body_booths`, which
+    /// also drives the new pooled dynamic unit-pane booths: 134 pairs where the four were 521.
+    /// The feature itself cost **zero** new pairs, read off the dump: `UnitPaneBooths` names
+    /// exactly two pairs, `sync_body_booths` ↔ `paint_script` and ↔ `tick_script`, and both list
+    /// `PortraitImages` and `BoothPanes` beside it — pairs those two resources already made, so
+    /// the new resource only lengthened an existing pair's component list. `net::GuidIndex`
+    /// appears in no pair at all.
+    ///
+    /// Unmoved at 5,194 (addon compat, `docs/ADDON_COMPAT.md`, animating those portraits): the
+    /// pool's render cadence runs inside `portrait::gate_booth_cameras`, which already held every
+    /// piece of state it touches — `Booths`, `BoothPanes`, `PaneRate`, `Time<Real>` — so the
+    /// feature added no system and read no resource that system did not already read. A pacer of
+    /// its own would have been a second writer of `Booth::wake` and of the `AnimParked` marker,
+    /// and would have paired with everything this one already pairs with.
+    ///
+    /// 5,194 → 5,197 (the create screen's challenge picker): `char_create::refresh::refresh_hover`
+    /// now writes the picker's description panel, which is the first `Text` it has ever written,
+    /// and that one new component access names three pairs. Measured under
+    /// `WOW_AMBIGUITY_DUMP=1`, not guessed: the feature first cost 32, and 29 of those were
+    /// removed rather than paid for — the taken-entry band moved from `Visibility` to the `Node`
+    /// `display` `refresh_dynamic` already writes (−19), and the realm's RP flag is now read once
+    /// in `enter_create` (an `OnEnter` system) instead of `Roster` being read per frame against
+    /// `char_select`'s writers of it (−10). Nothing else the picker added — its `Challenges`
+    /// resource, its extra `Node` queries, its `CreateAction` variants — names a pair at all.
+    /// 5,197 → 5,203 (auto-login, `autologin.rs`): six pairs, every one of them a login-screen
+    /// system against a character-select one, and all on the one new resource —
+    /// `apply_roster_policy`/`refresh_list` against `login_input`/`to_select_on_roster`, and
+    /// `select_input` against `materialize_screen`/`refresh_checkbox`. They share
+    /// [`crate::autologin::AutoLogin`] because the store spans both screens by its nature: the
+    /// login half writes the credential, the select half the per-realm memory. Nothing orders
+    /// them because nothing can usefully — the two sets run in different [`ClientState`]s and
+    /// never in the same frame, which is a run condition the ambiguity pass does not model, and
+    /// `.after`-ing a character-select system against a login one would state an order that
+    /// never arises. Not `Classes` either: the resource does **not** commute (one side's write
+    /// of `password` and the other's of `last_character` would interleave if they ever did run
+    /// together), so claiming it does would be the stronger and falser statement.
+    ///
+    /// Measured, not guessed: the feature first cost **41**, and 35 of those were removed rather
+    /// than paid for. The password fill lives in `enter_login` and `login_input` — systems that
+    /// already held every parameter it needs, the store included — instead of a system of its
+    /// own, and the character rows' reorder arrows fold into `refresh_list`'s existing row loop
+    /// (they are `Button`s carrying a `SelectAction`, so that query was already walking past
+    /// them) instead of a second `Visibility` writer pairing with every other one in `Update`.
+    ///
+    /// `cleanLoginScreen` then cost **zero**, the same way: read once in `enter_login`, an
+    /// `OnEnter` system, and latched on `LoginForm`. Reading it where it is *used* — per frame
+    /// in `materialize_screen` — measured at six, that system against every writer of the
+    /// registry, for a value that cannot change while the screen it configures is up.
+    /// +1 for `flash_trace::trace_visibility_churn`, the `WOW_FLASH_CHURN` observer: it holds the
+    /// VM to read every named frame's visibility, so it pairs with the other VM holders it has no
+    /// declared order against. It is a **read-only observer** — it writes nothing a system could
+    /// disagree with, and with the variable unset it returns before touching the VM at all — so
+    /// the order it runs in cannot change what any of them see.
+    ///
+    /// **Down from 5_204**, and the drop is the interesting part. Adding the per-pane look
+    /// assembler (`attach::preview::build_pane_previews`) and its consumer in the pooled booths
+    /// cost 15 pairs of the same shape `build_dressup_preview` already carries — both assemble
+    /// into the same shared caches, each inserting only its own entries — but declaring the
+    /// consumer's order against the producer (`sync_body_booths.after(entities::PaneLooksSet)`)
+    /// resolved 261 pairs that `sync_body_booths` previously had no declared order against at
+    /// all. One honest edge in a busy part of the graph is worth more than a long allowance,
+    /// which is the whole reason this number ratchets.
+    const UPDATE_ACTIONABLE_CEILING: usize = 4_958;
     const UPDATE_ACTIONABLE_SLACK: usize = 40;
 
     fn ratchet(what: &str, n: usize, ceiling: usize, slack: usize) {
@@ -1312,7 +1278,7 @@ pub(crate) mod schedule_tests {
         ("ui_bank/mod.rs", "feed_bank", Because::PlayerRoundTrip,
          "`BankErrors` answers a `BuyBankSlot` click; the OPENED edge rides `VmMemo`s"),
         ("ui_battlefield.rs", "feed_battlefield", Because::SelfHealing,
-         "`reset_on_world_enter` runs before it at each world-enter cascade, clears the session and re-sends `BattlefieldStatusRequest`"),
+         "`reset_on_world_enter` runs before it, clears the session and re-sends `BattlefieldStatusRequest`"),
         ("ui_binder.rs", "feed_binder", Because::PlayerRoundTrip,
          "`SMSG_BINDER_CONFIRM` only answers the innkeeper's gossip line"),
         ("ui_char.rs", "feed_char", Because::MemoLatched,
@@ -1320,7 +1286,7 @@ pub(crate) mod schedule_tests {
         ("ui_chat/recruitment.rs", "guild_recruitment_cascade", Because::SelfHealing,
          "`pending` is held until the zone mask and zone id are settled, which happens on the entry VM"),
         ("ui_dialog_verbs.rs", "feed_meeting_stone", Because::SelfHealing,
-         "the query waits for the world-enter cascade (`meeting_stone_enter_world`), our own create a server round trip past the login edge, and every `/reload` re-asks onto its new VM"),
+         "the query is sent once per VM (`asked: VmMemo<bool>`), so the entry VM re-asks and the reply lands after the UI is up"),
         ("ui_duel.rs", "feed_duel", Because::PlayerRoundTrip,
          "a duel exists only after someone's Duel cast, and the server ends any duel at logout; FINISHED/bounds ride `VmMemo<FedDuel>` (another player's act: coincidence-only residual)"),
         ("ui_follow.rs", "feed_follow", Because::MemoLatched,
@@ -1337,12 +1303,12 @@ pub(crate) mod schedule_tests {
          "`told` is a `VmMemo` inside the session (a fresh VM re-begins), and the open is a player click"),
         ("ui_items/drain.rs", "drain_container_destroys", Because::FilledByVm,
          "`take_container_destroys` is a VM-owned queue filled by Lua's `DeleteCursorItem`"),
+        ("ui_items/drain.rs", "drain_container_uses", Because::FilledByVm,
+         "`take_container_uses` and `take_container_repairs` are Lua intents held by the VM"),
         ("ui_logout.rs", "feed_logout", Because::PlayerRoundTrip,
          "both packets answer the `CMSG_LOGOUT_REQUEST`/cancel the game menu sent"),
         ("ui_loot/mod.rs", "drain_loot", Because::Deliberate,
          "the pre-VM take of `LootMoveStart` is documented at the line and publishes nothing to the VM; the event-firing takes are Lua's queues"),
-        ("ui_loot/mod.rs", "feed_loot", Because::PlayerRoundTrip,
-         "it takes `LootMoveStart` only on a window it has just opened, which answers a loot click"),
         ("ui_loot_roll.rs", "drain_loot_rolls", Because::FilledByVm,
          "only a Need/Greed/Pass click queues a confirm or vote, held in the VM"),
         ("ui_loot_roll.rs", "feed_loot_rolls", Because::PlayerRoundTrip,

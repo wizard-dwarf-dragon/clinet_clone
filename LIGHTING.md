@@ -15,7 +15,7 @@ behind each constant.
 | Lane | What you see | Main switch |
 |---|---|---|
 | Sun shadows, characters | real silhouettes for units instead of the oval blob | `characterShadows` |
-| Sun shadows, world | trees, buildings and alpha-tested foliage cast; baked terrain shadows step aside, and so does the MCSH 0.5 sun dim on models standing on them (`wow_model.wgsl` / `static_gx.wgsl`, terrain's gate and dusk weight); the static caster cache also refreshes when streamed geometry arrives, so a standing camera picks up late trees (`world_shadow.rs::refresh_streamed_shadows`, independent of volumetric fog) | `worldShadows` |
+| Sun shadows, world | trees, buildings and alpha-tested foliage cast; baked terrain shadows step aside; the static caster cache also refreshes when streamed geometry arrives, so a standing camera picks up late trees (`world_shadow.rs::refresh_streamed_shadows`, independent of volumetric fog) | `worldShadows` |
 | Dynamic interiors | WMO rooms are lit per fragment by their own fixtures with a soft falloff, gated per room so light does not leak through walls | `interiorLight`, `interiorRoomGate` |
 | Synthesised lights | torches, braziers, lanterns, campfires and lampposts emit a light in the colour of their flame, with flicker | `fireLightGain`, `fireFlicker` |
 | Torch shadows | cube-map shadows from point lights onto buildings, models and terrain, with a contact-hardening penumbra and a shadow floor | `interiorShadows`, `exteriorShadows`, `torchShadowStrength`, `interiorShadowSoft` |
@@ -61,19 +61,19 @@ every row the lighting ladder owns (`LIGHTING_PRESETS`: both sun lanes, shadow r
 room and torch lanes, moon shadows, `waterQuality`, `volumetricFog`, `bloom`, `sunShafts`,
 `colorGrading`, `foliageWind`, the fire/spell/lava gains, `nightGain`, `interiorGain`) follows it.
 
-| row                             | Classic | Low | Medium | High | Ultra |
-| ------------------------------- | ------- | --- | ------ | ---- | ----- |
-| `lightingQuality`               | Off     | Low | Medium | High | Ultra |
-| `farclip` (Render Distance, yd) | 350     | 350 | 477    | 777  | 1497  |
-| `skyQuality`                    | 0       | 1   | 1      | 2    | 2     |
-| `skyDither`                     | 0       | 1   | 1      | 1    | 1     |
-| `fogModel`                      | 0       | 1   | 1      | 1    | 1     |
-| `rainSurfaces`                  | 0       | 1   | 1      | 1    | 1     |
-| `torchTerrainShadows`           | 0       | 0   | 0      | 1    | 1     |
-| `daylightWindowSplit`           | 0       | 1   | 1      | 1    | 1     |
-| `ambientOcclusion`              | 0       | 0   | 1      | 2    | 2     |
-| `zoneSkyboxes`                  | 0       | 0   | 1      | 1    | 1     |
-| `lampFog`                       | 0       | 0   | 1      | 2    | 2     |
+| row | Classic | Low | Medium | High | Ultra |
+|---|---|---|---|---|---|
+| `lightingQuality` | Off | Low | Medium | High | Ultra |
+| `farclip` (Render Distance, yd) | 350 | 350 | 477 | 777 | 1497 |
+| `skyQuality` | 0 | 1 | 1 | 2 | 2 |
+| `skyDither` | 0 | 1 | 1 | 1 | 1 |
+| `fogModel` | 0 | 1 | 1 | 1 | 1 |
+| `rainSurfaces` | 0 | 1 | 1 | 1 | 1 |
+| `torchTerrainShadows` | 0 | 0 | 0 | 1 | 1 |
+| `daylightWindowSplit` | 0 | 1 | 1 | 1 | 1 |
+| `ambientOcclusion` | 0 | 0 | 1 | 2 | 2 |
+| `zoneSkyboxes` | 0 | 0 | 1 | 1 | 1 |
+| `lampFog` | 0 | 0 | 1 | 2 | 2 |
 
 What the lighting rungs set, beyond Off (everything off, gains 1.0) and High (the registered
 defaults): Low = character shadows only at a 1024 map, no torch or moon shadows, bloom Low;
@@ -151,17 +151,17 @@ is its own module, documented in `WATER.md`.
   it moves). Every `WowLight` mirror (terrain, wow_model, static_gx, liquid, enhanced_water,
   wow_effect, wdl) declares it as `monkey: monkey_frame::MonkeyFrame` after `points`:
 
-  | row          | x                                                   | y                 | z                          | w                |
-  | ------------ | --------------------------------------------------- | ----------------- | -------------------------- | ---------------- |
-  | `fog_a`      | height_fog_density                                  | height_fog_height | height_fog_falloff         | curve_blend      |
-  | `fog_b`      | sun_fog r                                           | g                 | b                          | sun_fog_strength |
-  | `fog_c`      | end_fog r                                           | g                 | b                          | end_fog_distance |
-  | `fog_d`      | fog_model (0 classic; Modern = scene fog end in yd) | sun_fog_angle     | sun direction octahedral x | y                |
-  | `wind_a`     | dir_x                                               | dir_y             | base_heading (rad)         | gust             |
-  | `wind_b`     | travel (yd, wrapped at 4096)                        | sway_strength     | grass_strength             | tree_strength    |
-  | `wet_a`      | rain_rate                                           | wetness           | ripple_time_s              | snow             |
-  | `misc`       | bender_count                                        | time_of_day 0..1  | night 0..1                 | 0                |
-  | `benders[8]` | world x                                             | world y           | world z                    | radius           |
+  | row | x | y | z | w |
+  |---|---|---|---|---|
+  | `fog_a` | height_fog_density | height_fog_height | height_fog_falloff | curve_blend |
+  | `fog_b` | sun_fog r | g | b | sun_fog_strength |
+  | `fog_c` | end_fog r | g | b | end_fog_distance |
+  | `fog_d` | fog_model (0 classic; Modern = scene fog end in yd) | sun_fog_angle | sun direction octahedral x | y |
+  | `wind_a` | dir_x | dir_y | base_heading (rad) | gust |
+  | `wind_b` | travel (yd, wrapped at 4096) | sway_strength | grass_strength | tree_strength |
+  | `wet_a` | rain_rate | wetness | ripple_time_s | snow |
+  | `misc` | bender_count | time_of_day 0..1 | night 0..1 | 0 |
+  | `benders[8]` | world x | world y | world z | radius |
 
   MONKEY (rainshelter): the rain-shelter region follows the MonkeyFrame block (row 549: two
   header rows, then 16384 packed `u32` cells, 65568 B; `weather/shelter.rs`), and the prop-probe
@@ -172,7 +172,6 @@ is its own module, documented in `WATER.md`.
   direction is a unit vector in world XZ. Lanes write the `MonkeyFrame` resource
   (`benilla-world/src/lighting/monkey_frame.rs`); `global_light::pack_monkey_frame` packs it after
   the point table and fills `time_of_day` / `night` itself. All zero = no visual change.
-
 - World lights use upstream's `WorldPointLight`, never Bevy's `PointLight`.
 - Foliage wind is vertex-only. Tree and leaf shadow meshes stay static; the small mismatch is the
   accepted first-stage cost/complexity tradeoff.

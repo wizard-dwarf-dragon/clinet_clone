@@ -363,4 +363,46 @@ mod tests {
         let below = Rect::new(500.0, 400.0, 540.0, 420.0);
         assert_eq!(seat(&mut b, below), below);
     }
+
+    /// What a frame of plate placement costs at a plate count, printed. The BFS is bounded per
+    /// rect but scans every rect already claimed on every try, so a frame is quadratic in the
+    /// plate count; this says where that becomes frame time. Ignored: it is a measurement, not a
+    /// property.
+    ///
+    /// ```text
+    /// cargo test --release -p benilla-app --lib -- --ignored --nocapture smart_rect_frame_cost
+    /// ```
+    #[test]
+    #[ignore = "measurement, not a property"]
+    fn smart_rect_frame_cost() {
+        // 2560x1440 plates are 211x53 px (`vplates::plate_basis` past its knee).
+        const VP4: Vec2 = Vec2::new(2560.0, 1440.0);
+        const PW: f32 = 211.0;
+        const PH: f32 = 53.0;
+        // Two anchor spreads. "spread" walks a patch the size of a pull; "stacked" puts every
+        // anchor within a few pixels, which is what a bunched spawn camp or a raid projects to and
+        // is the regime where the BFS never finds a free cell and burns its whole bound.
+        for (shape, step) in [("spread", 40.0f32), ("stacked", 3.0)] {
+            for plates in [10usize, 20, 40, 60, 80, 120, 160, 200] {
+                let t = std::time::Instant::now();
+                // Ten frames, so a fast count still times above the clock's noise.
+                for _ in 0..10 {
+                    let mut b = SmartBucket::default();
+                    for i in 0..plates {
+                        #[allow(clippy::cast_precision_loss)]
+                        let (x, y) = (
+                            1100.0 + (i % 7) as f32 * step,
+                            600.0 + (i / 7) as f32 * step * 0.45,
+                        );
+                        let r = b.resolve(Rect::new(x, y, x + PW, y + PH), VP4);
+                        b.claim(r);
+                    }
+                }
+                println!(
+                    "[smart_rect] {shape:8} {plates:3} plates: {:7.3} ms/frame",
+                    t.elapsed().as_secs_f64() * 100.0
+                );
+            }
+        }
+    }
 }

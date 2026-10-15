@@ -6,11 +6,13 @@
 
 use anyhow::{Context, Result};
 use benilla_formats::{
-    equip_blits, equip_tile, forearm_dressed, load_item_display_catalog, BlitSource, Chain,
-    CharSections, CharacterGeosets, EmblemLayer, EquipGeosets, GuildEmblem, ItemDisplay,
+    atlas_rect, equip_blits, equip_tile, forearm_dressed, load_item_display_catalog, BlitSource,
+    Chain, CharSections, CharacterGeosets, EmblemLayer, EquipGeosets, GuildEmblem, ItemDisplay,
 };
 
-/// The body's ten fixed tiles in its 256² atlas (the reference's bbox table `0xb42450`).
+/// The body's ten fixed tiles in the reference's 256² partition (its bbox table `0xb42450`).
+/// A composited atlas is whatever size the chain's base skin is, so every rect below is read
+/// through `atlas_rect` before it indexes pixels — an HD skin pack makes the two differ by 4×.
 const TILES: [(&str, u32, u32, u32, u32); 10] = [
     ("g0 ArmUpper", 0, 0, 128, 64),
     ("g1 ArmLower", 0, 64, 128, 64),
@@ -88,10 +90,28 @@ pub fn charatlas(chain: &mut Chain, look: &Look, out: Option<&std::path::Path>) 
         }
     }
 
+    // The atlas is whatever the base skin is, so the tiles are reported at its scale: a stock
+    // install reads 256² and a replacement pack reads its own size. `SIZE≠TILE` below then means
+    // a region texture that disagrees with the *scaled* rect, the only mismatch the compositor
+    // has to resample.
+    let base_skin = sections
+        .skin_texture(look.race, look.sex, look.skin)
+        .map(str::to_string);
+    let (aw, ah) = base_skin
+        .as_deref()
+        .and_then(|p| blp_shape(chain, p))
+        .map_or((256, 256), |(w, h, _)| (w, h));
+    println!(
+        "base skin {} → atlas {aw}x{ah} (reference partition 256², tiles scaled {:.3}x/{:.3}x)",
+        base_skin.as_deref().unwrap_or("<none>"),
+        aw as f32 / 256.0,
+        ah as f32 / 256.0,
+    );
+
     // (1) The plan, in the composite's order; worn garments and the three emblem layers share it.
     println!("\nequipment blits (by ascending cell; later covers earlier within a tile):");
     for step in equip_blits(&equipment, look.emblem, false) {
-        let (_x, y, w, h) = equip_tile(step.layer).expect("layer < 8");
+        let (_x, y, w, h) = atlas_rect(equip_tile(step.layer).expect("layer < 8"), aw, ah);
         let candidates = step.candidates(look.sex);
         let basename = |p: &str| p.rsplit('\\').next().unwrap_or(p).to_string();
         let (who, name) = match step.source {
@@ -184,7 +204,8 @@ pub fn charatlas(chain: &mut Chain, look: &Look, out: Option<&std::path::Path>) 
         dressed.height,
         dressed.mips.len()
     );
-    for (name, x, y, tw, th) in TILES {
+    for (name, rx, ry, rtw, rth) in TILES {
+        let (x, y, tw, th) = atlas_rect((rx, ry, rtw, rth), dressed.width, dressed.height);
         let painted: Vec<u32> = (0..th)
             .map(|r| {
                 (0..tw)
@@ -218,7 +239,7 @@ pub fn charatlas(chain: &mut Chain, look: &Look, out: Option<&std::path::Path>) 
     // The shirt-cuff geoset's gate is the ArmLower tile's occupancy, read off the same plan.
     eq.forearm_dressed = forearm_dressed(&equipment);
     let ids = geosets.visible_geosets(look.race, look.sex, look.hair_style, look.facial_hair, &eq);
-    println!("\nvisible geosets: {ids:?} + all IDs above 1700");
+    println!("\nvisible geosets: {ids:?}");
 
     if let Some(path) = out {
         let img =

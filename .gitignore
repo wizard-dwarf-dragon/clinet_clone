@@ -45,3 +45,6 @@ __pycache__/
 # A zipped snapshot of this checkout, taken by hand to move the tree somewhere. Binary, and
 # redundant with the history it would land in.
 /benilla-octo.zip
+
+# run.sh's per-run client logs (logs/latest.log, logs/errors.log point at the newest).
+logs/

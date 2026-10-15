@@ -2,10 +2,9 @@
 //! [`super::addons::Source`]; the parse, `<Include>` and `<Script file=>` resolution and chunk
 //! naming are [`super::addons::Addon`]'s.
 //!
-//! The core is the chain's own `FrameXML.toc` ([`core`]), its rows in its order, as `UI_Init`
-//! walks it; benilla's layer (`assets/ui/layer.toc`) follows it. An entry with a path separator
-//! comes off the chain, a bare filename is a file we ship ([`is_chain_entry`]). Without client
-//! data the chain files are absent, and the log says so once.
+//! `assets/ui/benilla.toc` is the one load order. An entry with a path separator comes off the
+//! chain, a bare filename is a file we ship ([`is_chain_entry`]), and a name defined by both goes
+//! to the later line. Without client data the chain files are absent, and the log says so once.
 
 use std::sync::OnceLock;
 
@@ -20,73 +19,16 @@ use super::addons::{Addon, Source};
 /// does, so an addon's `\AddOns\` debugstack pattern never matches a FrameXML frame.
 pub(super) const NAME: &str = "FrameXML";
 
-/// Whether a test kit's entry comes off the player's chain: it has a path separator. Decidable
+/// Whether a manifest entry comes off the player's chain: it has a path separator. Decidable
 /// because `assets/ui` is flat, which `manifest::tests` pins.
-#[cfg(test)]
 pub(super) fn is_chain_entry(entry: &str) -> bool {
     entry.contains('\\') || entry.contains('/')
 }
 
-/// The stock interface's table of contents, which `UI_Init` (`0x48fbf0`) hands to the `.toc`
-/// runner (`0x6edb90`) at `0x48ffed`, once per UI build, `ReloadUI` included.
-pub(super) const TOC: &str = r"Interface\FrameXML\FrameXML.toc";
-
-/// The stock key-binding commands, which `UI_Init` loads after the [`TOC`] walk (`0x490018`).
-pub(super) const BINDINGS: &str = r"Interface\FrameXML\Bindings.xml";
-
-/// The default key set, which `UI_Init` reads through `0x4b62b0` (`0x4900c7`).
-pub(super) const DEFAULT_BINDINGS: &str = r"WTF\DefaultBindings.wtf";
-
-/// The core interface: the chain's own [`TOC`], patched or not, as an [`Addon`] over the chain, or
-/// `None` when the chain has no such file.
-pub(super) fn core() -> Option<Addon> {
-    read(TOC).map(|bytes| core_from(&benilla_ui::source::decode(&bytes)))
-}
-
-/// The core over `toc`'s text: each file line prefixed with the toc's own directory, in the toc's
-/// order, as the runner builds its paths (`0x6edbe5`, `0x6edcf4`, `0x6edd0c`) and dispatches each
-/// in turn (`0x6edd51`).
-pub(super) fn core_from(toc: &str) -> Addon {
-    toc_addon(NAME, TOC, toc)
-}
-
-/// The glue screens' table of contents, which the glue builder (`0x46a7b0`) hands to the same
-/// `.toc` runner (`0x6edb90`) at `0x46a9b3`, once per glue build.
-pub(super) const GLUE_TOC: &str = r"Interface\GlueXML\GlueXML.toc";
-
-/// The name the stock glue files load under, as [`NAME`] is the in-game core's.
-pub(super) const GLUE_NAME: &str = "GlueXML";
-
-/// The glue screens' interface: the chain's own [`GLUE_TOC`] as an [`Addon`] over the chain, or
-/// `None` when the chain has no such file.
-pub(super) fn glue() -> Option<Addon> {
-    read(GLUE_TOC).map(|bytes| toc_addon(GLUE_NAME, GLUE_TOC, &benilla_ui::source::decode(&bytes)))
-}
-
-/// The interface `toc_text` lists, the `.toc` at chain path `toc_path`: its rows under the toc's
-/// own directory, in its order.
-fn toc_addon(name: &str, toc_path: &str, toc_text: &str) -> Addon {
-    let dir = toc_path.rsplit_once('\\').map_or("", |(d, _)| d);
-    named_addon(
-        name,
-        Toc::parse(toc_text)
-            .files
-            .iter()
-            .map(|f| format!("{dir}\\{f}"))
-            .collect(),
-    )
-}
-
 /// The stock interface as an [`Addon`] over the chain; `files` are full chain paths.
-#[cfg(test)]
 pub(super) fn addon(files: Vec<String>) -> Addon {
-    named_addon(NAME, files)
-}
-
-/// [`addon`] under `name`.
-fn named_addon(name: &str, files: Vec<String>) -> Addon {
     Addon::new(
-        name.to_string(),
+        NAME.to_string(),
         Toc {
             directives: Vec::new(),
             files,
@@ -98,13 +40,6 @@ fn named_addon(name: &str, files: Vec<String>) -> Addon {
 /// One file's bytes off the player's patch chain, by internal path. Bytes, not a string: Lua
 /// takes a chunk as stored, and a cp1252 file is not valid UTF-8.
 pub(super) fn read(req: &str) -> Option<Vec<u8>> {
-    #[cfg(test)]
-    if let Some(overlaid) = fixture::read(req) {
-        return overlaid;
-    }
-    if let Some(bytes) = read_loose(req) {
-        return Some(bytes);
-    }
     let chain = chain()?;
     match chain.read(req) {
         Ok(bytes) => Some(bytes),
@@ -113,53 +48,6 @@ pub(super) fn read(req: &str) -> Option<Vec<u8>> {
             None
         }
     }
-}
-
-/// A bare file name off the install's own folders, read-only: Storm's open tries the install
-/// directory (its base path `0xc52418`) and its `Data\` before the archives, which is where the
-/// login screen's agreements (`<SimpleHTML file="eula.html">`) are found, loose in `Data\`. The
-/// lookup ignores case, as the reference's file system does, so `credits.html` finds
-/// `Data/Credits.html` on a case-sensitive one. Only a bare name looks on disk; every chain path
-/// keeps reading the archives alone.
-fn read_loose(req: &str) -> Option<Vec<u8>> {
-    if req.is_empty() || req.contains(['\\', '/']) || req.contains("..") {
-        return None;
-    }
-    static INDEX: OnceLock<std::collections::HashMap<String, std::path::PathBuf>> = OnceLock::new();
-    let index = INDEX.get_or_init(|| {
-        benilla_formats::wow_data()
-            .map(|data| {
-                let install = data.parent().map(std::path::Path::to_path_buf);
-                let dirs: Vec<std::path::PathBuf> =
-                    install.into_iter().chain(std::iter::once(data)).collect();
-                loose_index(&dirs)
-            })
-            .unwrap_or_default()
-    });
-    std::fs::read(index.get(&req.to_ascii_lowercase())?).ok()
-}
-
-/// The files directly in `dirs` by lowercased name, read once; an earlier directory wins a name
-/// two share.
-fn loose_index(
-    dirs: &[std::path::PathBuf],
-) -> std::collections::HashMap<String, std::path::PathBuf> {
-    let mut index = std::collections::HashMap::new();
-    for dir in dirs {
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if !path.is_file() {
-                continue;
-            }
-            if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-                index.entry(name.to_ascii_lowercase()).or_insert(path);
-            }
-        }
-    }
-    index
 }
 
 /// The player's patch chain, opened once per process and shared by every VM. Process-local, not
@@ -171,9 +59,9 @@ fn chain() -> Option<&'static Chain> {
         .get_or_init(|| {
             let Some(data) = benilla_formats::wow_data() else {
                 warn!(
-                    "ui_script: no client data — the stock interface, `FrameXML.toc` and every \
-                     file it lists, is absent off the player's install, so its windows do not \
-                     exist and addons that call their globals will raise"
+                    "ui_script: no client data — every interface file this client SOURCES off the \
+                     player's install (benilla.toc's `Interface\\…` entries) is absent, so the \
+                     windows they build do not exist and addons that call their globals will raise"
                 );
                 return None;
             };
@@ -188,48 +76,6 @@ fn chain() -> Option<&'static Chain> {
         .as_ref()
 }
 
-/// Files a test lays over the chain, per test thread: an entry with bytes reads as a chain file,
-/// one with `None` as a file the chain lacks, and any other path falls through to the chain.
-#[cfg(test)]
-pub(super) mod fixture {
-    use std::cell::RefCell;
-    use std::collections::HashMap;
-
-    thread_local! {
-        static OVERLAY: RefCell<HashMap<String, Option<Vec<u8>>>> = RefCell::new(HashMap::new());
-    }
-
-    fn key(path: &str) -> String {
-        path.replace('/', "\\").to_ascii_lowercase()
-    }
-
-    /// Lays `files` over the chain until the guard drops.
-    pub(in crate::ui_script) fn lay(files: &[(&str, Option<&[u8]>)]) -> Guard {
-        OVERLAY.with(|o| {
-            let mut o = o.borrow_mut();
-            o.clear();
-            for (path, bytes) in files {
-                o.insert(key(path), bytes.map(<[u8]>::to_vec));
-            }
-        });
-        Guard
-    }
-
-    /// The overlay's answer for `path`, `None` when it has no entry.
-    pub(super) fn read(path: &str) -> Option<Option<Vec<u8>>> {
-        OVERLAY.with(|o| o.borrow().get(&key(path)).cloned())
-    }
-
-    /// Clears the overlay on drop.
-    pub(in crate::ui_script) struct Guard;
-
-    impl Drop for Guard {
-        fn drop(&mut self) {
-            OVERLAY.with(|o| o.borrow_mut().clear());
-        }
-    }
-}
-
 #[cfg(test)]
 fn is_word(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
@@ -238,23 +84,6 @@ fn is_word(c: char) -> bool {
 #[cfg(test)]
 mod tests {
     use benilla_ui::script::UiScript;
-
-    /// A bare name finds its loose file whatever the case on disk, the install root ahead of
-    /// `Data`.
-    #[test]
-    fn the_loose_index_ignores_case_and_prefers_the_install_root() {
-        let tmp = std::env::temp_dir().join(format!("benilla-loose-{}", std::process::id()));
-        let data = tmp.join("Data");
-        std::fs::create_dir_all(&data).unwrap();
-        std::fs::write(data.join("Credits.html"), b"data").unwrap();
-        std::fs::write(data.join("eula.html"), b"data").unwrap();
-        std::fs::write(tmp.join("EULA.html"), b"root").unwrap();
-        let index = super::loose_index(&[tmp.clone(), data.clone()]);
-        let read = |name: &str| std::fs::read(&index[name]).unwrap();
-        assert_eq!(read("credits.html"), b"data");
-        assert_eq!(read("eula.html"), b"root");
-        let _ = std::fs::remove_dir_all(&tmp);
-    }
 
     /// Every `RegisterForSave`'d UI global defaults to the value the reference's own
     /// `UIOptionsFrame_Init` assigns, the FrameXML half of the rule `cvars::REGISTERED` holds for
@@ -520,8 +349,7 @@ mod tests {
             .map(str::to_string)
             .collect();
 
-        let migrated: Vec<String> = super::core()
-            .expect("the player's FrameXML.toc")
+        let migrated: Vec<String> = super::super::addons::Addon::builtin()
             .toc
             .files
             .iter()
@@ -726,8 +554,7 @@ mod tests {
             "the method probe is not working — it answered {got:?} for {control:?}"
         );
 
-        let migrated: std::collections::HashSet<String> = super::core()
-            .expect("the player's FrameXML.toc")
+        let migrated: std::collections::HashSet<String> = super::super::addons::Addon::builtin()
             .toc
             .files
             .iter()
@@ -1043,7 +870,7 @@ mod tests {
         };
 
         // Every function each chain entry and its same-name `.lua` define.
-        let toc = &super::super::manifest::manifest_files();
+        let toc = &super::super::addons::Addon::builtin().toc.files;
         // Load order: each manifest entry at its line, ours included (`ours_wins` reads both
         // sides), then each reached addon's files after everything.
         let chain = gated_chain_entries();
@@ -1281,6 +1108,14 @@ mod tests {
         // refuses an entry whose gap has closed.
         const KNOWN: &[(&str, &str, &str)] = &[
             (
+                "ContainerFrame.xml",
+                "KeyRingButtonIDToInvSlotID",
+                "an engine binding (`1.12-globals.tsv`). `ContainerFrame.lua:617` hovers a KEYRING \
+                 slot with it, so the raise needs the keyring open and a key hovered. Ours drives \
+                 keyring tooltips through `ContainerFrameAdapters.xml`'s wrapper, which is \
+                 why nothing has hit it — the wrapper answers first for our own rows.",
+            ),
+            (
                 "SkillFrame.xml",
                 "BuySkillTier",
                 "a 5875 binding (`0x4d3e50`: marshals and delegates to a C++ \
@@ -1306,6 +1141,13 @@ mod tests {
                  that button shows only while `UnitCharacterPoints`'s second value or a row's \
                  step/rank cost is non-zero — which no 1.12 server sends. Unreachable until the \
                  skill-point wire exists; not built.",
+            ),
+            (
+                "DurabilityFrame.xml",
+                "UpdateInventoryAlertStatus",
+                "an engine binding. `DurabilityFrame.lua:81` calls it from the armor guy's own \
+                 update; our `inventory_alerts` snapshot is recomputed on every inventory push \
+                 instead, so the recompute exists and only the Lua verb that forces one does not.",
             ),
             (
                 "Blizzard_GMSurveyUI.xml",
@@ -1479,7 +1321,7 @@ mod tests {
     #[test]
     fn every_chain_xml_brings_its_own_lua() {
         let _data = benilla_formats::wow_data_or_skip!();
-        let toc = &super::super::manifest::manifest_files();
+        let toc = &super::super::addons::Addon::builtin().toc.files;
         let listed: std::collections::HashSet<&str> = toc
             .iter()
             .map(|f| f.rsplit(['\\', '/']).next().unwrap_or(f))
@@ -1621,7 +1463,7 @@ mod tests {
     #[test]
     fn nothing_we_ship_is_shadowed_by_a_later_chain_entry() {
         let _data = benilla_formats::wow_data_or_skip!();
-        let toc = &super::super::manifest::manifest_files();
+        let toc = &super::super::addons::Addon::builtin().toc.files;
         let mut ours: std::collections::HashMap<String, String> = std::collections::HashMap::new();
         let mut shadowed: Vec<String> = Vec::new();
         for entry in toc.iter() {
@@ -1651,7 +1493,7 @@ mod tests {
     #[test]
     fn every_template_the_manifest_inherits_is_declared_by_the_manifest() {
         let _data = benilla_formats::wow_data_or_skip!();
-        let toc = &super::super::manifest::manifest_files();
+        let toc = &super::super::addons::Addon::builtin().toc.files;
 
         let mut declared: std::collections::HashSet<String> = std::collections::HashSet::new();
         let mut wanted: Vec<(String, String)> = Vec::new();
@@ -1724,7 +1566,7 @@ mod tests {
     fn reached_addons() -> Vec<String> {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/ui");
         let mut out: Vec<String> = Vec::new();
-        for entry in &super::super::manifest::manifest_files() {
+        for entry in &super::super::addons::Addon::builtin().toc.files {
             let texts = if super::is_chain_entry(entry) {
                 entry_sources(entry)
             } else {
@@ -1752,8 +1594,7 @@ mod tests {
     /// Every chain file the shipped interface loads, in load order: the manifest's chain entries,
     /// then each reached addon's files in its own toc order.
     fn gated_chain_entries() -> Vec<String> {
-        let mut out: Vec<String> = super::core()
-            .expect("the player's FrameXML.toc")
+        let mut out: Vec<String> = super::super::addons::Addon::builtin()
             .toc
             .files
             .iter()
@@ -1935,6 +1776,19 @@ mod tests {
 
         // Registered by a chain file we load and fired by nothing here; each says why.
         const UNPRODUCED: &[(&str, &str)] = &[
+            (
+                "CHAT_MSG_HARDCORE",
+                "ChatFrame.xml — the realm's own hardcore-death broadcast channel. Its chat type \
+                 has no producer here: benilla routes no such server message, so the window \
+                 simply never receives one. Costs the death announcements, nothing functional",
+            ),
+            (
+                "MODIFIER_STATE_CHANGED",
+                "AIO's Dep_LibWindow-1.1 — a 2.x event for live modifier-key tracking, used to \
+                 decide whether a window drag snaps. benilla tracks modifiers by polling \
+                 (IsShiftKeyDown and friends), which is the 1.12 way and what the drag falls \
+                 back to, so the library degrades to its unmodified drag rather than breaking",
+            ),
             // ── The stock `UIParent.lua`'s listeners first, then the other files' ──
             (
                 "ADDON_ACTION_FORBIDDEN",
@@ -2031,6 +1885,12 @@ mod tests {
             ("SYSMSG", "UIErrorsFrame.lua"),
             ("UNIT_DEFENSE", "PetPaperDollFrame.lua"),
             (
+                "UNIT_QUEST_LOG_CHANGED",
+                "QuestLogFrame.lua — a party member's quest-log fields changing (the reference \
+                 fires it off the unit's PLAYER_QUEST_LOG_* descriptor updates); benilla's unit \
+                 feed does not derive it yet",
+            ),
+            (
                 "UNIT_MODEL_CHANGED",
                 "four files — the paperdoll model refresh",
             ),
@@ -2103,12 +1963,10 @@ mod tests {
                     // rustfmt splits a long chain at its dots, so the three shapes are matched
                     // with the whitespace before each `.` removed.
                     let text = glue_chains(&text);
-                    // A verb's `model.raise(name, args)` and the host queue,
-                    // `pending_events.push((name, args))`, fire too.
-                    const CALLS: [&str; 4] = [
+                    // The engine's deferred lane, `pending_events.push((name, args))`, fires too.
+                    const CALLS: [&str; 3] = [
                         concat!("fire_event", "("),
                         concat!("fire_event_into", "("),
-                        concat!("model.raise", "("),
                         concat!("pending_events.push", "(("),
                     ];
                     let mut fires_indirectly = false;
@@ -2278,10 +2136,69 @@ mod tests {
             fired.len()
         );
 
+        // Events that are deliberately beyond 1.12 because an **injected DLL this client
+        // reimplements** defines them under a name we do not get to choose (`docs/ADDON_COMPAT.md`).
+        // A `BENILLA_` prefix is the escape hatch for events we invent, but these are not ours to
+        // rename: an addon feature-detects and registers the exact upstream spelling, so renaming
+        // them would simply mean the addon never hears them. Each row says who defines it and what
+        // its absence costs, the same bargain `reference_surface.rs::allowed_beyond_1_12` strikes
+        // for functions and `widget_surface.rs::ALLOWED_BEYOND` for widget methods.
+        const ALLOWED_BEYOND: &[(&str, &str)] = &[
+            (
+                "UNIT_CASTEVENT",
+                "SuperWoW's own event, the one every cast-tracking addon on this realm registers; \
+                 1.12 reports another unit's casts nowhere at all",
+            ),
+            (
+                "DEBUFF_ADDED_OTHER",
+                "SuperWoW: another unit's debuff gained, which 1.12's aura surface cannot express",
+            ),
+            (
+                "DEBUFF_REMOVED_OTHER",
+                "SuperWoW: the removal half of the pair above",
+            ),
+            (
+                "BUFF_ADDED_SELF",
+                "nampower: the player's own helpful aura block gaining a slot. DoiteAuras reads \
+                 the whole block once at PLAYER_ENTERING_WORLD and then relies ENTIRELY on these \
+                 four to keep it current (Modules/DoitePlayerAuras.lua:403-490 register them, and \
+                 UpdateAuras is called nowhere else), so without them its table froze at login \
+                 and every buff gained afterwards read as missing",
+            ),
+            (
+                "BUFF_REMOVED_SELF",
+                "nampower: the removal half of the pair above",
+            ),
+            (
+                "DEBUFF_ADDED_SELF",
+                "nampower: the player's own harmful half, the `*_SELF` twin of the \
+                 DEBUFF_*_OTHER pair this client already fired for every other unit",
+            ),
+            (
+                "DEBUFF_REMOVED_SELF",
+                "nampower: the removal half of the pair above",
+            ),
+            (
+                "BAG_NEW_ITEMS_UPDATED",
+                "ClassicAPI's new-item marker, fired from its own callback registry",
+            ),
+            (
+                "QUEST_TURNED_IN",
+                "ClassicAPI. Carries the one fact reachable nowhere else on this surface: the \
+                 questID of the quest the server has just removed from the log. 1.12's \
+                 QUEST_FINISHED is argless and fires on the quest FRAME closing, so it cannot \
+                 distinguish a turn-in from a quest the player merely read, nor say which quest it \
+                 was. pfQuest stamps pfQuest_history[arg1] from this and nothing else \
+                 (quest.lua:261,310), so without it a handed-in quest keeps its map and minimap \
+                 markers",
+            ),
+        ];
+
         let ghosts: Vec<String> = fired
             .iter()
             // A `BENILLA_` prefix marks an event as ours, never mistaken for a 1.12 name.
             .filter(|(ev, _)| !ev.starts_with("BENILLA_"))
+            .filter(|(ev, _)| !ALLOWED_BEYOND.iter().any(|(a, _)| a == ev))
             .filter(|(ev, _)| {
                 let needle: Vec<u8> = ev.bytes().chain(std::iter::once(0)).collect();
                 !bytes.windows(needle.len()).any(|w| w == needle)

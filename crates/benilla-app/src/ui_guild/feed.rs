@@ -285,6 +285,23 @@ pub(super) fn drain_guild(
     commands: Res<NetCommands>,
     time: Res<Time<Real>>,
 ) {
+    // **Deviation: one roster request at login.** 1.12's own FrameXML never asks — its only
+    // unprompted `GuildRoster()` is on a `GUILD_ROSTER_UPDATE` *while the guild pane is open*
+    // (`FriendsFrame.lua:705-711`) — so a panel addon showing "Guild: N online" reads 0 until
+    // something opens that pane or its own poll comes round, which for pfUI is a 60-second
+    // ticker (`modules/panel.lua:396`). That is faithful and it is also a minute of wrong
+    // number on every login, for a count the server will answer immediately if asked.
+    //
+    // Asked once, on the `GE_MOTD` that arrives before any roster, and through the same 10 s
+    // throttle every other request takes, so it cannot stack with the addon's own poll.
+    if std::mem::take(&mut guild.want_login_roster) {
+        let now = time.elapsed_secs_f64();
+        if now >= guild.roster_allowed_at {
+            guild.roster_allowed_at = now + ROSTER_REQUEST_THROTTLE_SECS;
+            debug!("guild: requesting the roster once at login");
+            let _ = commands.0.send(ClientCommand::GuildRosterRequest);
+        }
+    }
     let Some(mut script) = script else {
         return;
     };

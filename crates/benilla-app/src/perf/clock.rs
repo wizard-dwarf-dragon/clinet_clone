@@ -261,7 +261,9 @@ pub(crate) fn thread_cpu_table() -> Option<Vec<(usize, String, f64, f64)>> {
             let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else {
                 continue;
             };
-            let Some(close) = stat.rfind(')') else { continue };
+            let Some(close) = stat.rfind(')') else {
+                continue;
+            };
             let name = stat[..close].trim_start_matches('(').to_string();
             let fields: Vec<&str> = stat[close + 1..].split_whitespace().collect();
             let (Some(u), Some(s)) = (fields.get(11), fields.get(12)) else {

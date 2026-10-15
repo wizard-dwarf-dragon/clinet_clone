@@ -283,3 +283,158 @@ fn every_macro_chooser_icon_resolves_in_the_client_archives() {
         "the chooser list must be case-insensitively sorted"
     );
 }
+
+/// The icon picker's two buckets come out of the same walk as the chooser list, in the shape
+/// `IconDataProviderMixin` re-prefixes — and every entry has to resolve to a real texture through
+/// the renderer's own candidate list, or the grid draws white squares. The item bucket is the half
+/// 1.12's `BuildMacroIconList` filter throws away, so this is the only test that covers it at all.
+#[test]
+fn the_icon_picker_buckets_are_bare_uppercase_stems_that_all_resolve() {
+    /// The prefix the mixin concatenates (`IconDataProvider_GetBaseIconTexture`).
+    const PREFIX: &str = "INTERFACE\\ICONS\\";
+
+    let data = benilla_formats::wow_data_or_skip!();
+    let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+    let cat = benilla_formats::load_macro_icon_catalog(&mut chain).expect("load icon catalog");
+
+    // The spell bucket covers exactly the chooser's files — same `Spell_`/`Ability_` filter, same
+    // dedup — and differs only in spelling. If these ever diverge, one of the two filters moved.
+    assert!(
+        cat.spell.len() <= cat.chooser.len(),
+        "the spell bucket and 1.12's chooser list run the same `Spell_`/`Ability_` filter, so the \
+         bucket can only be shorter — by the `Foo.tga.blp` names whose first-dot key collapses \
+         into the plain one ({} vs {})",
+        cat.spell.len(),
+        cat.chooser.len()
+    );
+    assert!(
+        cat.chooser.len() - cat.spell.len() < cat.chooser.len() / 10,
+        "and only by a handful: {} chooser entries, {} bucket keys",
+        cat.chooser.len(),
+        cat.spell.len()
+    );
+    assert!(
+        !cat.item.is_empty(),
+        "the archives hold `INV_*` icons; an empty item bucket means the classifier missed them"
+    );
+
+    for (which, bucket) in [("spell", &cat.spell), ("item", &cat.item)] {
+        let mut sorted = bucket.clone();
+        sorted.sort();
+        assert_eq!(bucket, &sorted, "{which}: upstream sorts each bucket");
+        for name in bucket {
+            assert_eq!(
+                name.to_ascii_uppercase(),
+                *name,
+                "{which}: entries are uppercase basenames"
+            );
+            assert!(
+                !name.contains('\\') && !name.contains('.'),
+                "{which}: no prefix and no extension — the mixin adds `{PREFIX}` itself, and a \
+                 path here would be prefixed twice: {name}"
+            );
+        }
+    }
+    assert!(
+        cat.spell
+            .iter()
+            .all(|n| n.starts_with("SPELL_") || n.starts_with("ABILITY_")),
+        "the spell bucket is upstream's `Ability_`/`Spell_` classification"
+    );
+    assert!(
+        cat.item.iter().all(|n| n.starts_with("INV_")),
+        "the item bucket is upstream's `INV_` classification"
+    );
+
+    // Every entry, prefixed as the mixin prefixes it, has to resolve the same way the chooser's
+    // own paths do — `sprite_candidates` is what the renderer asks for.
+    let missing: Vec<String> = cat
+        .spell
+        .iter()
+        .chain(cat.item.iter())
+        .map(|n| format!("{PREFIX}{n}"))
+        .filter(|p| {
+            !benilla_assets::sprite_candidates(p)
+                .iter()
+                .any(|c| chain.contains(c))
+        })
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "picker icons that resolve to nothing (each draws as a white square): {missing:#?}"
+    );
+}
+
+/// The one derivation feeds both readers. `rebind_macro_spells` already computed the reference's
+/// `[rec+0x564]` for the action bar; this pins that the same map reaches the VM, where
+/// ClassicAPI's `GetMacroSpell` reads it — so an addon asking what a macro casts and the bar
+/// drawing that spell's cooldown cannot disagree.
+#[test]
+fn the_rebind_feeds_the_vm_the_same_bound_spell_the_action_bar_reads() {
+    use bevy::prelude::*;
+
+    let mut script = UiScript::new().unwrap();
+    script.set_spellbook(benilla_ui::script::SpellBookState {
+        tabs: Vec::new(),
+        slots: vec![benilla_ui::script::SpellSlotView {
+            spell_id: 1464,
+            name: "Slam".into(),
+            rank: Some("Rank 4".into()),
+            ..Default::default()
+        }],
+    });
+    script.set_macros(MacroState {
+        account: vec![
+            macro_view("Slammer", "/cast Slam"),
+            macro_view("Pyro", "/cast Pyroblast"), // not in this book: unresolved
+            macro_view("Chatty", "/say hi"),       // no cast line at all
+        ],
+        character: Vec::new(),
+    });
+
+    let mut app = App::new();
+    app.init_resource::<crate::ui_action::PlayerActions>()
+        .init_resource::<super::MacroBoundSpells>()
+        // The alias table as boot builds it, through the same global-string reader.
+        .insert_resource(crate::ui_chat::commands::SlashCommands::build(
+            |name| (name == "SLASH_CAST1").then(|| "/cast".to_string()),
+            |_| None,
+        ));
+    app.insert_non_send_resource(script);
+    app.add_systems(Update, super::rebind_macro_spells);
+    app.update();
+
+    let script = app.world().non_send_resource::<UiScript>();
+    assert_eq!(
+        script
+            .eval::<(String, String)>("return GetMacroSpell(1)")
+            .unwrap(),
+        ("Slam".to_string(), "Rank 4".to_string()),
+        "the app derived it from the body and the VM reads it back by index"
+    );
+    // Both "casts nothing" and "casts something unknown" stay absent: the bar needs those apart
+    // and Lua has one way to say either, so only resolved rows cross.
+    assert_eq!(script.arity("GetMacroSpell(2)").unwrap(), 0);
+    assert_eq!(script.arity("GetMacroSpell(3)").unwrap(), 0);
+
+    // A second VM with the identical macro table still gets the push: the resource already holds
+    // that map, so a diff-gated push would have skipped it and left the new VM blind for good.
+    let mut fresh = UiScript::new().unwrap();
+    fresh.set_spellbook(
+        app.world()
+            .non_send_resource::<UiScript>()
+            .spellbook()
+            .clone(),
+    );
+    fresh.set_macros(app.world().non_send_resource::<UiScript>().macros());
+    app.world_mut().insert_non_send_resource(fresh);
+    app.update();
+    assert_eq!(
+        app.world()
+            .non_send_resource::<UiScript>()
+            .eval::<String>("return GetMacroSpell(1)")
+            .unwrap(),
+        "Slam",
+        "a relog meets a fresh VM, and its map has to be filled too"
+    );
+}

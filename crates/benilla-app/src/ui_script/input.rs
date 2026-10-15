@@ -7,10 +7,10 @@ use bevy::input::ButtonState;
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 
-use benilla_ui::script::{KeyWalk, UiScript};
+use benilla_ui::script::UiScript;
 
 use super::{
-    CursorPayloadHeld, PlayerUiClickConsumed, PlayerUiHover, PlayerUiPressConsumed,
+    CursorPayloadHeld, PlayerUiClickConsumed, PlayerUiHover, PlayerUiWheelConsumed,
     UiKeyboardCapture,
 };
 use crate::bindings::WheelNotches;
@@ -23,11 +23,13 @@ use crate::textinput::{self, keymap, HostClipboard};
 pub(super) struct PointerFeed<'w> {
     hover: ResMut<'w, PlayerUiHover>,
     click_consumed: ResMut<'w, PlayerUiClickConsumed>,
-    press_consumed: ResMut<'w, PlayerUiPressConsumed>,
+    wheel_consumed: ResMut<'w, PlayerUiWheelConsumed>,
     hovered: Res<'w, crate::target::Hovered>,
     hovered_object: Res<'w, crate::target::HoveredObject>,
     occlusion: Res<'w, crate::target::PickOcclusion>,
     payload_held: ResMut<'w, CursorPayloadHeld>,
+    /// TOGGLEUI ([`crate::ui_hide::UiHidden`]): a hidden UI takes no mouse at all.
+    hidden: Res<'w, crate::ui_hide::UiHidden>,
     /// A headless probe drives the pointer ([`super::SyntheticPointer`]), not the real cursor.
     synthetic: Res<'w, super::SyntheticPointer>,
     /// A capture owns the pointer ([`super::CapturePointerPinned`]): no OS cursor in the shot.
@@ -49,33 +51,35 @@ impl PointerFeed<'_> {
     }
 }
 
-/// The buttons the pointer feed hands the UI, by the names its handlers read (`arg1` of `OnClick`,
-/// `OnMouseDown` and `OnMouseUp`, and the ones `RegisterForClicks` takes,
-/// `Blizzard_BindingUI.xml:10`); buttons 4 and 5 on the physical buttons the binding chords call
-/// BUTTON4 and BUTTON5 (`bindings::chord`).
-const UI_MOUSE_BUTTONS: [(MouseButton, &str); 5] = [
-    (MouseButton::Left, "LeftButton"),
-    (MouseButton::Right, "RightButton"),
-    (MouseButton::Middle, "MiddleButton"),
-    (MouseButton::Forward, "Button4"),
-    (MouseButton::Back, "Button5"),
-];
-
 /// One `OnMouseWheel` call per whole notch, `arg1 = ±1`, the fraction carried in `notches`: a
 /// trackpad gesture arrives as a `Pixel` trickle, and the stock handlers act on the sign alone
 /// (`ScrollFrameTemplate_OnMouseWheel` scrolls half a pane per call, `UIPanelTemplates.lua:150`).
+///
+/// Returns whether the UI took the gesture, which [`PlayerUiWheelConsumed`] carries to the camera
+/// zoom: the reference's rule is that only an *unclaimed* notch reaches `CGWorldFrame` and its
+/// `CAMERAZOOMIN` binding (`0x483d6f`).
 fn feed_wheel(
     script: &mut UiScript,
     notches: &mut WheelNotches,
     x: f32,
     y: f32,
     scroll: &AccumulatedMouseScroll,
-) {
-    let whole = notches.feed(crate::bindings::wheel_lines(scroll.unit, scroll.delta.y));
+) -> bool {
+    let lines = crate::bindings::wheel_lines(scroll.unit, scroll.delta.y);
+    let whole = notches.feed(lines);
     let step = whole.signum() as f32;
+    let mut consumed = false;
     for _ in 0..whole.unsigned_abs() {
-        script.mouse_wheel(x, y, step);
+        consumed |= script.mouse_wheel(x, y, step);
     }
+    // A sub-notch frame fired nothing, yet the gesture is already the frame's: the zoom spends the
+    // raw line delta (`bindings::latch_and_dispatch`), not whole notches, so without this a
+    // trackpad's `Pixel` trickle over a chat window would zoom the camera between every notch.
+    // One extra wheel hit test, and only on a frame that has travel but completed no notch.
+    if whole == 0 && lines != 0.0 {
+        consumed = script.wheel_belongs_to_ui(x, y);
+    }
+    consumed
 }
 
 /// Feeds cursor, buttons, wheel and keys into the UI engine, publishing [`PlayerUiHover`] (the
@@ -96,32 +100,27 @@ pub(super) fn feed_ui_input(
         ResMut<UiKeyboardCapture>,
         NonSendMut<HostClipboard>,
     ),
-    // The keys this feed believes down, a fact about the keyboard and not the VM.
-    mut pressed: Local<crate::bindings::KeyDownList>,
-    // Who sends the key-ups: the bindings pass in the world, this feed on the glue screens.
-    state: Option<Res<State<crate::char_select::ClientState>>>,
-    // The characters the active layout makes, which name a key for a keyboard frame.
-    layout: Res<crate::bindings::LayoutNames>,
+    // The uiScale dial folded into the seam scale.
+    ui_scale: Res<super::UiScaleCvar>,
 ) {
     let (keyboard, keys, capture, clipboard) = (&mut kbd.0, &kbd.1, &mut kbd.2, &mut kbd.3);
-    // In the world the bindings pass sends the key-ups, in event order with the presses it
-    // follows; on the glue screens, which have none, this feed does.
-    let releases = !state
-        .as_ref()
-        .is_some_and(|s| *s.get() == crate::char_select::ClientState::InWorld);
     let world_pick = pointer.world_pick();
+    let ui_hidden = pointer.hidden.0;
     // The OS pointer is not ours while a probe drives a gesture through the real pointer path or a
     // capture pins it: skip the mouse half whole, else-arm included, whose `pointer_left_window`
     // would disarm the probe's gesture between its press and release.
     let synthetic = pointer.synthetic.0 || pointer.capture_pinned.0;
-    let (hover, click_consumed, press_consumed, payload_held) = (
+    let (hover, click_consumed, wheel_consumed, payload_held) = (
         &mut pointer.hover,
         &mut pointer.click_consumed,
-        &mut pointer.press_consumed,
+        &mut pointer.wheel_consumed,
         &mut pointer.payload_held,
     );
     click_consumed.0 = false;
-    press_consumed.0 = false;
+    // Cleared unconditionally, like the click's: a notch is consumed for exactly the frame the UI
+    // took it, and every early return below leaves the wheel to the camera — a UI hidden by
+    // TOGGLEUI or a cursor off the window owns nothing.
+    wheel_consumed.0 = false;
     let Some(mut script) = script else {
         capture.typing = false;
         capture.arrows_fall_through = false;
@@ -144,16 +143,18 @@ pub(super) fn feed_ui_input(
     let ctrl = keys.pressed(KeyCode::ControlLeft) || keys.pressed(KeyCode::ControlRight);
     let alt = keys.pressed(KeyCode::AltLeft) || keys.pressed(KeyCode::AltRight);
     script.set_modifiers(shift, ctrl, alt);
-    // ── Mouse ── A cursor off the window skips only the mouse feed.
+    // ── Mouse ── A cursor off the window, or a UI hidden by TOGGLEUI, skips only the mouse feed.
     // The headless hover probe's aim stands in for a missing cursor, so `PointerOverUi` rises and
     // falls over a panel in an automated run as it does for a person; a real pointer always wins.
     if let Some(cursor) = window
         .cursor_position()
         .or_else(crate::target::hover_probe_point)
-        .filter(|_| !synthetic)
+        .filter(|_| !ui_hidden && !synthetic)
     {
-        // The window cursor in the root's y-up 768-high units, as `GetCursorPosition` answers it.
-        let Vec2 { x, y } = super::window_to_ui(window.height(), cursor);
+        // The window cursor is logical px, y-down from the top left; the UI is y-up in 768-high
+        // units under uiScale: flip through the window height, then undo the extract seam's scale.
+        let s = super::seam_scale(window.height(), ui_scale.0);
+        let (x, y) = (cursor.x / s, (window.height() - cursor.y) / s);
         // `WOW_HIT_COST=1` meters this call's per-frame hit-test rebuild, one line a second.
         static HIT_COST: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         let metering =
@@ -184,7 +185,11 @@ pub(super) fn feed_ui_input(
                 );
             }
         }
-        for (btn, name) in UI_MOUSE_BUTTONS {
+        for (btn, name) in [
+            (MouseButton::Left, "LeftButton"),
+            (MouseButton::Right, "RightButton"),
+            (MouseButton::Middle, "MiddleButton"),
+        ] {
             if buttons.just_pressed(btn) {
                 // A left press that would drop into the world (`world_drop_click`: any payload over
                 // terrain or nothing) is consumed now: the drop fires on the release, but the world
@@ -198,19 +203,18 @@ pub(super) fn feed_ui_input(
                         click_consumed.0 = true;
                     }
                 }
-                // A press the UI consumed is not the world's, hovered frame or not.
-                press_consumed.0 |= script.mouse_button(x, y, name, true);
+                script.mouse_button(x, y, name, true);
             }
             if buttons.just_released(btn) {
                 script.mouse_button(x, y, name, false);
             }
         }
-        feed_wheel(&mut script, &mut notches, x, y, &scroll);
+        wheel_consumed.0 = feed_wheel(&mut script, &mut notches, x, y, &scroll);
     } else if !synthetic {
         // The OS pointer left: leave the hovered frame once, and disarm any press or drag every
         // frame, since no release ends it and a stale gesture would fire on re-entry.
         if hover.0.take().is_some() {
-            script.pointer_left_hover();
+            script.mouse_move(f32::MIN, f32::MIN);
         }
         script.pointer_left_window();
     }
@@ -219,20 +223,15 @@ pub(super) fn feed_ui_input(
     // and before the keys (an Escape that clears focus still counts as captured this frame).
     capture.typing = script.has_keyboard_focus();
     capture.consumed.clear();
-    script.set_alt_down(alt);
     // ── The alt-arrow exemption ────────────────────────────────────────────────────────────────
     // An EditBox in alt-arrow mode (`ignoreArrows`, set on the chat box at `ChatFrame.xml:21`)
     // passes the arrows on unless ALT is held: its handler returns 0 at `0x77b1c4` and the
-    // binding runs at `CGWorldFrame`; a focused box swallows any other key (`0x77b35e` returns 1),
-    // PRINTSCREEN excepted (`0x77b17f`, see `crate::bindings`).
+    // binding runs at `CGWorldFrame`; a focused box swallows any other key (`0x77b35e` returns 1).
     capture.arrows_fall_through = !alt && script.editbox_alt_arrow_mode();
 
-    // ── Keyboard → VM ── every press is one key-down walk by name (`0x765f10`), in which a box is
-    // a frame like the rest; a box the walk reached then takes the key's editing action through
-    // the per-OS chord table as an `EditAction` or a clipboard operation (the macOS NSPasteboard
-    // needs this main-thread system), and the characters go to `char_input`, a walk of its own.
-    // A repeat goes to the frame that took the press instead (`0x766070`), a release likewise
-    // (`0x765fd0`).
+    // ── Keyboard → VM ── box-event keys go to `key_input` by name, editing keys through the
+    // per-OS chord table as an `EditAction` or a clipboard operation (the macOS NSPasteboard
+    // needs this main-thread system), the rest to `char_input`. Repeats arrive as `Pressed`.
     let sup = keys.pressed(KeyCode::SuperLeft) || keys.pressed(KeyCode::SuperRight);
     let mods = keymap::Mods {
         shift,
@@ -240,121 +239,80 @@ pub(super) fn feed_ui_input(
         alt,
         sup,
     };
-    feed_keys(
-        &mut script,
-        capture,
-        keyboard.read(),
-        keys,
-        &mut pressed,
-        releases,
-        mods,
-        &layout,
-        clipboard,
-        wl_display,
-    );
-
-    // The payload-held mirror, written last so a same-frame pickup or ESC clear shows: the
-    // Send-side view the world-click deselect gates on.
-    payload_held.0 = script.cursor_payload().is_some();
-
-    for err in script.take_errors() {
-        warn!("ui_script(input): {err}");
-    }
-}
-
-/// The keyboard half of the frame: each event as the key-down or repeat walk and what a box the
-/// walk reached does with the key. `down` is this feed's pressed-key list, which decides repeat
-/// as the bindings' does (`0x4248b3`), never from the OS flag: after an alt-tab wipes it
-/// (`0x424790`, the reconcile against `keys`) the first repeat is a fresh press, and a platform
-/// that never sets the flag still repeats right. `releases` says whether the key-up dispatch is
-/// this feed's: in the world the bindings pass sends it, in order with the press it follows
-/// (`crate::bindings`).
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn feed_keys<'a>(
-    script: &mut UiScript,
-    capture: &mut UiKeyboardCapture,
-    events: impl Iterator<Item = &'a KeyboardInput>,
-    keys: &ButtonInput<KeyCode>,
-    down: &mut crate::bindings::KeyDownList,
-    releases: bool,
-    mods: keymap::Mods,
-    layout: &crate::bindings::LayoutNames,
-    clipboard: &mut HostClipboard,
-    wl_display: Option<*mut std::ffi::c_void>,
-) {
-    down.reconcile(keys);
-    let keymap::Mods {
-        shift: _,
-        ctrl,
-        alt,
-        sup,
-    } = mods;
     let mac = cfg!(target_os = "macos");
-    for ev in events {
-        // What the layout names the key: the clipboard chords' letters, and a keyboard frame's
-        // `arg1`, which the Key Bindings window also stores, so a key's press dispatches by the
-        // name it was bound under.
-        let token = crate::bindings::chord::key_token(ev.key_code, layout);
-        // `None` is a key the client drops before any walk (a Windows or Command key, a media
-        // key): no down, no up, and no focus granted to an `autoFocus` box.
-        let name = crate::bindings::chord::walk_name(ev.key_code, layout);
+    for ev in keyboard.read() {
         if ev.state != ButtonState::Pressed {
-            down.release(ev.key_code);
-            if let Some(name) = name.as_deref().filter(|_| releases) {
-                script.key_up(name);
-            }
             continue;
         }
-        let repeat = down.press(ev.key_code);
-        let named = matches!(
-            ev.key_code,
-            KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Escape | KeyCode::Tab
-        );
-        let walk = match name.as_deref() {
-            Some(name) if repeat => script.key_repeat(name),
-            Some(name) => script.key_down(name),
-            None => KeyWalk::Declined,
+        let named = match ev.key_code {
+            KeyCode::Enter | KeyCode::NumpadEnter => Some("ENTER"),
+            KeyCode::Escape => Some("ESCAPE"),
+            KeyCode::Tab => Some("TAB"),
+            _ => None,
         };
-        // The gate is existence, not handling: a shown keyboard frame with an `OnKeyDown` swallows
-        // the key whatever its script does (`0x76b7d0`, `0x76ba25`). Consumption suppresses only
-        // the key's binding: `OnChar` is a separate dispatcher (`0x765df0`), so the stack-split
-        // spinner still gets a digit its `OnKeyDown` ate, and it is not a focus change, so it
-        // releases nothing held. A box that took the key counts too: it returned 1 (`0x77b1db`
-        // -> `0x77b35e`) and the world frame, last in the walk, never saw it, so an F-key that
-        // gave an `autoFocus` box the focus runs no binding. An unconsumed press is acted on in
-        // the binding dispatch (`crate::bindings`), which runs after this pass and reads the
-        // capture gate.
-        if walk != KeyWalk::Declined {
-            capture.consumed.push(ev.key_code);
+        // Dispatched unconditionally: unfocused, they fall through to the camera and turn keys.
+        let chord = keymap::chord(ev.key_code, mods, mac);
+        // A keyboard frame gets these by name before their chord runs (a dialog needs BACKSPACE);
+        // `frame_key_input` declines at a focused box, so no frame steals its editing keys. `true`
+        // suppresses the chord and the key's binding (the reference's existence gate, `0x76b7d0`).
+        let frame_named = match ev.key_code {
+            KeyCode::Backspace => Some("BACKSPACE"),
+            KeyCode::Delete => Some("DELETE"),
+            KeyCode::ArrowLeft => Some("LEFT"),
+            KeyCode::ArrowRight => Some("RIGHT"),
+            KeyCode::ArrowUp => Some("UP"),
+            KeyCode::ArrowDown => Some("DOWN"),
+            KeyCode::Home => Some("HOME"),
+            KeyCode::End => Some("END"),
+            _ => None,
+        };
+        if let Some(name) = frame_named {
+            if script.frame_key_input(name) {
+                // Not `typing`: a frame eating one key is not a box taking focus, and treating it
+                // as one would stop a held movement key.
+                capture.consumed.push(ev.key_code);
+                continue;
+            }
         }
-        let editing_key = matches!(
-            ev.key_code,
-            KeyCode::Backspace
-                | KeyCode::Delete
-                | KeyCode::ArrowLeft
-                | KeyCode::ArrowRight
-                | KeyCode::ArrowUp
-                | KeyCode::ArrowDown
-                | KeyCode::Home
-                | KeyCode::End
-        );
-        if walk == KeyWalk::Frame && editing_key {
-            // Not `typing`: a frame eating one key is not a box taking focus, and treating it as
-            // one would stop a held movement key.
-            continue;
+        // Every other key reaches a keyboard frame by name too: the reference's key-down walk
+        // takes its `arg1` from the table the binding chord uses (`0x4b66b0`), `chord::key_token`
+        // here, and the gate is existence, not handling: a shown keyboard frame with an
+        // `OnKeyDown` swallows the key whatever its script does (`0x76b7d0`, `0x76ba25`).
+        // Consumption suppresses only the key's binding: `OnChar` is a separate dispatcher
+        // (`0x765df0`), so the stack-split spinner still gets a digit its `OnKeyDown` ate, and it
+        // is not a focus change, so it releases nothing held.
+        else if named.is_none() {
+            if let Some(token) = crate::bindings::chord::key_token(ev.key_code) {
+                if script.frame_key_input(token) {
+                    capture.consumed.push(ev.key_code);
+                }
+            }
         }
-        if named {
-            continue;
-        }
-        // The box's own key-down switch (`0x77b160`) does the editing, copy, cut, paste and
-        // select-all, so only a box the walk reached acts; a frame that took the key, or a gated
-        // arrow the box declined, leaves it alone.
-        let chord = keymap::chord(ev.key_code, token, mods, mac);
-        if let Some(chord) = chord.filter(|_| walk == KeyWalk::Box) {
+        if let Some(name) = named {
+            // An unconsumed press is not acted on here: ESCAPE's close ladder, TAB's targeting and
+            // ENTER's chat open live in the binding dispatch (`crate::bindings`), which runs after
+            // this pass and reads the capture gate.
+            if script.key_input(name) {
+                capture.consumed.push(ev.key_code);
+            }
+        } else if let Some(chord) = chord {
+            // The gate is on the key, not the action: a gated arrow never reaches the box (the
+            // reference's `return 0`), while HOME/END, which also make `Move { unit: Edge }`, do.
+            let gated_arrow = capture.arrows_fall_through
+                && matches!(
+                    ev.key_code,
+                    KeyCode::ArrowLeft
+                        | KeyCode::ArrowRight
+                        | KeyCode::ArrowUp
+                        | KeyCode::ArrowDown
+                );
             match chord {
-                keymap::Chord::Edit(action) => {
+                keymap::Chord::Edit(action) if !gated_arrow => {
                     script.editbox_action(action);
                 }
+                // Declined: the key falls through to its binding, which `bindings.rs` allows
+                // because `arrows_fall_through` exempts exactly these four from the typing gate.
+                keymap::Chord::Edit(_) => {}
                 // Copy and cut need a selection (`0x77e1d0`), and a password box yields its mask
                 // run, never the real text; paste sanitizes and inserts.
                 keymap::Chord::Copy => {
@@ -373,15 +331,25 @@ pub(crate) fn feed_keys<'a>(
                     }
                 }
             }
-        } else if chord.is_none() && !(sup || (ctrl && !alt)) {
+        } else if !(sup || (ctrl && !alt)) {
             // Command-modified chars never insert (Cmd+L must not type "l"), but Ctrl+Alt passes:
             // that is AltGr, and macOS Option+letter arrives with only `alt`.
-            // The char walk gates no binding (`0x765df0` reaches no keybinding), so whether a
-            // frame took the character is not recorded: the key-down already decided that.
             if let Some(text) = &ev.text {
-                script.char_input(text);
+                // Same suppression as the named keys: the number row is a binding, so a digit typed
+                // into a keyboard frame (the stack-split spinner) must not also fire an action.
+                if script.char_input(text) {
+                    capture.consumed.push(ev.key_code);
+                }
             }
         }
+    }
+
+    // The payload-held mirror, written last so a same-frame pickup or ESC clear shows: the
+    // Send-side view the world-click deselect gates on.
+    payload_held.0 = script.cursor_payload().is_some();
+
+    for err in script.take_errors() {
+        warn!("ui_script(input): {err}");
     }
 }
 
@@ -445,30 +413,131 @@ mod tests {
         assert!(sum <= 1.0, "…and they may move at most one notch: {sum}");
     }
 
-    /// Every button 1.12's frames take reaches the UI, under the name its binding chord agrees
-    /// with, so the Key Bindings page binds mouse 4 and 5 from a click.
+    /// A frame with no `OnMouseWheel` anywhere up its chain, wheel flag and all: the notch is
+    /// nobody's, and the camera's.
+    fn deaf_pane() -> UiScript {
+        let mut s = UiScript::new().unwrap();
+        s.set_screen_size(1024.0, 768.0);
+        s.run(
+            r#"
+            local f = CreateFrame("Frame", "DeafProbe")
+            f:SetWidth(200) f:SetHeight(200) f:SetPoint("CENTER", nil, "CENTER", 0, 0)
+            f:EnableMouseWheel(true)
+            f:Show()
+            "#,
+        )
+        .unwrap();
+        s.resolve();
+        s
+    }
+
+    /// The bug the user reported: scrolling over the chat scrolled the chat **and** zoomed the
+    /// camera. A chat window takes the wheel without ever taking the mouse (`[+0xcc] = 0`; pfUI's
+    /// `chat.lua:504-505` calls `EnableMouseWheel` and sets `OnMouseWheel`, and never
+    /// `EnableMouse`), so the hover-derived chrome flag is blind to it — which the first assert
+    /// pins — and only the wheel's own dispatch can say the notch was taken. The minimap never
+    /// showed the bug because it takes the mouse as well.
     #[test]
-    fn the_ui_takes_all_five_buttons_under_the_chords_names() {
-        let names: Vec<&str> = UI_MOUSE_BUTTONS.iter().map(|(_, n)| *n).collect();
-        assert_eq!(
-            names,
-            [
-                "LeftButton",
-                "RightButton",
-                "MiddleButton",
-                "Button4",
-                "Button5"
-            ]
+    fn a_wheel_over_a_frame_that_takes_the_wheel_without_the_mouse_is_the_frames_not_the_cameras() {
+        let mut s = wheel_pane();
+        assert!(
+            s.hit_test(512.0, 384.0).is_none(),
+            "the probe must take no mouse, as a chat window takes none: \
+             otherwise this tests chrome, not the wheel"
         );
-        for (i, (button, _)) in UI_MOUSE_BUTTONS.iter().enumerate() {
-            let chord = crate::bindings::chord::Chord::parse(&format!("BUTTON{}", i + 1));
-            assert_eq!(
-                chord.map(|c| c.key),
-                Some(crate::bindings::chord::BindKey::Mouse(*button)),
-                "BUTTON{} is {button:?}",
-                i + 1
-            );
-        }
+        let mut notches = WheelNotches::default();
+        let consumed = feed_wheel(
+            &mut s,
+            &mut notches,
+            512.0,
+            384.0,
+            &frame_of(MouseScrollUnit::Line, 1.0),
+        );
+        assert_eq!(calls(&s), (1, 1.0), "the frame scrolled");
+        assert!(consumed, "…and the camera must not also zoom");
+    }
+
+    /// The trackpad half of the same rule: the zoom spends the raw line delta, not whole notches,
+    /// so a `Pixel` trickle has to be withheld before the first notch completes or it leaks into
+    /// the camera on every sub-notch frame.
+    #[test]
+    fn a_sub_notch_trickle_over_a_wheel_frame_is_withheld_from_the_camera_before_a_notch_completes()
+    {
+        let mut s = wheel_pane();
+        let mut notches = WheelNotches::default();
+        let consumed = feed_wheel(
+            &mut s,
+            &mut notches,
+            512.0,
+            384.0,
+            &frame_of(
+                MouseScrollUnit::Pixel,
+                MouseScrollUnit::SCROLL_UNIT_CONVERSION_FACTOR / 10.0,
+            ),
+        );
+        assert_eq!(calls(&s), (0, 0.0), "a tenth of a notch fires no handler");
+        assert!(consumed, "…and still belongs to the frame under the cursor");
+    }
+
+    /// The guard against an over-eager fix: with nothing under the cursor that handles the wheel,
+    /// the notch is still the camera's. This is the assert that would catch a gate which simply
+    /// swallowed every wheel event.
+    #[test]
+    fn a_wheel_over_open_world_still_reaches_the_camera() {
+        let mut s = UiScript::new().unwrap();
+        s.set_screen_size(1024.0, 768.0);
+        let mut notches = WheelNotches::default();
+        assert!(
+            !feed_wheel(
+                &mut s,
+                &mut notches,
+                512.0,
+                384.0,
+                &frame_of(MouseScrollUnit::Line, 1.0),
+            ),
+            "an empty screen owns no notch"
+        );
+        // And with the world frame up — wheel-enabled from its ctor (`0x481b1f`) and covering the
+        // screen, so it is the wheel hit test's answer everywhere. A handler on it still runs, as
+        // the reference runs world-frame scripts, but a world hit is not the UI consuming the
+        // notch: `CGWorldFrame` is where `CAMERAZOOMIN` lives.
+        s.run(
+            r#"WorldFrame = CreateFrame("WorldFrame", "WorldFrame") WorldFrame:SetAllPoints()
+               WorldFrame:SetScript("OnMouseWheel", function() WorldCalls = (WorldCalls or 0) + 1 end)"#,
+        )
+        .unwrap();
+        s.resolve();
+        assert!(
+            !feed_wheel(
+                &mut s,
+                &mut notches,
+                512.0,
+                384.0,
+                &frame_of(MouseScrollUnit::Line, 1.0),
+            ),
+            "the world frame's own handler does not take the notch from the camera"
+        );
+        assert_eq!(
+            s.eval::<Option<i64>>("return WorldCalls").unwrap(),
+            Some(1),
+            "…though it did run"
+        );
+    }
+
+    /// The other half of the fallthrough rule: the wheel flag alone is not ownership. A pane that
+    /// takes the wheel but handles it nowhere up its chain leaves the notch to the camera, as the
+    /// reference's sweep walks past a frame with no script (`0x76c180`).
+    #[test]
+    fn a_wheel_over_a_frame_that_handles_nothing_still_reaches_the_camera() {
+        let mut s = deaf_pane();
+        let mut notches = WheelNotches::default();
+        assert!(!feed_wheel(
+            &mut s,
+            &mut notches,
+            512.0,
+            384.0,
+            &frame_of(MouseScrollUnit::Line, 1.0),
+        ));
     }
 
     #[test]

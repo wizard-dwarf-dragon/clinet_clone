@@ -35,13 +35,14 @@ pub(super) fn select_input(
     mut next: ResMut<NextState<ClientState>>,
     mut sounds: MessageWriter<GlueSound>,
     mut intent: ResMut<crate::login::LoginIntent>,
+    mut auto: ResMut<crate::autologin::AutoLogin>,
     glue_dialog: Res<crate::glue::dialog::GlueDialog>,
     time: Res<Time>,
     mut last_click: Local<Option<(usize, f32)>>,
 ) {
     // A modal owns the input while it is up: the delete confirm, the AddOns list, the realm list
     // over this screen, or the glue dialog (whose Okay must not double as Enter World or Escape).
-    if dialog.open || panel.open || realms.owns_input() || glue_dialog.is_open() {
+    if dialog.open || panel.open || realms.shown || glue_dialog.is_open() {
         return;
     }
     let now = time.elapsed_secs();
@@ -77,6 +78,42 @@ pub(super) fn select_input(
             SelectAction::CreateChar => {
                 sounds.write(GlueSound("gsCharacterSelectionCreateNew"));
                 next.set(ClientState::CharCreate);
+            }
+            SelectAction::ToggleCharLock => {
+                sounds.write(GlueSound("gsTitleOptionOK"));
+                if let Some(realm) = roster.realm.as_ref().map(|r| r.name.clone()) {
+                    let mem = auto.realm_mut(&realm);
+                    mem.characters_locked = !mem.characters_locked;
+                    auto.save();
+                }
+            }
+            SelectAction::MoveRow { row, up } => {
+                sounds.write(GlueSound("gsTitleOptionOK"));
+                let (row, up) = (row, up);
+                // The swap partner; an end stop is a no-op, and the arrow is hidden there anyway.
+                let other = if up {
+                    row.checked_sub(1)
+                } else {
+                    Some(row + 1)
+                };
+                let Some(other) =
+                    other.filter(|&o| o < roster.chars.len() && row < roster.chars.len())
+                else {
+                    continue;
+                };
+                roster.chars.swap(row, other);
+                // The selection follows the character, not the row: swapping the rows under a
+                // highlighted name would otherwise silently re-aim Enter World at its neighbour.
+                match roster.selected() {
+                    Some(sel) if sel == row => roster.select(Some(other)),
+                    Some(sel) if sel == other => roster.select(Some(row)),
+                    _ => {}
+                }
+                if let Some(realm) = roster.realm.as_ref().map(|r| r.name.clone()) {
+                    let order: Vec<String> = roster.chars.iter().map(|c| c.name.clone()).collect();
+                    auto.realm_mut(&realm).order = order;
+                    auto.save();
+                }
             }
             SelectAction::Addons => {
                 // The stock `OnClick` plays no sound (`CharacterSelect.xml:231-233`); this plays
@@ -139,6 +176,16 @@ pub(super) fn select_input(
         let target = roster.selected_char().map(|c| (c.guid, c.name.clone()));
         if let Some((guid, name)) = target {
             info!("char select: entering world as {name}");
+            // Remembered here rather than in `send_pick`, which every path funnels through:
+            // this is the one that means *the player chose*. A reconnect's re-pick and the env
+            // fast paths must not rewrite what the player last played on purpose.
+            if let Some(realm) = roster.realm.as_ref().map(|r| r.name.clone()) {
+                let mem = auto.realm_mut(&realm);
+                if mem.last_character.as_deref() != Some(name.as_str()) {
+                    mem.last_character = Some(name.clone());
+                    auto.save();
+                }
+            }
             sounds.write(GlueSound("gsCharacterSelectionEnterWorld"));
             send_pick(&mut roster, &pick, guid);
         }
@@ -166,92 +213,6 @@ pub(super) fn rotate_model(
             SelectAction::RotateLeft => preview.yaw -= ROTATE_RATE * time.delta_secs(),
             SelectAction::RotateRight => preview.yaw += ROTATE_RATE * time.delta_secs(),
             _ => {}
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::net::{RealmChoice, RealmRequest};
-    use crate::realm_select::{list_keys, take_input, Realms};
-
-    /// Escape on the realm list raised by Change Realm closes the list and nothing else: the
-    /// press is the list's (`Realms::owns_input`), so this screen does not also go back to
-    /// login, in either order the two run.
-    #[test]
-    fn escape_on_the_realm_list_does_not_also_leave_for_login() {
-        for list_first in [true, false] {
-            let (pick_tx, pick_rx) = crossbeam_channel::unbounded();
-            let (realm_tx, realm_rx) = crossbeam_channel::unbounded();
-            let mut app = App::new();
-            app.add_plugins((MinimalPlugins, bevy::state::app::StatesPlugin))
-                .insert_state(ClientState::CharSelect)
-                .init_resource::<crate::glue::GlueClicks>()
-                .init_resource::<ButtonInput<KeyCode>>()
-                .init_resource::<Roster>()
-                .init_resource::<Realms>()
-                .init_resource::<DeleteDialog>()
-                .init_resource::<super::super::addons::AddonsPanel>()
-                .init_resource::<crate::login::LoginIntent>()
-                .init_resource::<crate::glue::dialog::GlueDialog>()
-                .insert_resource(CharPick(pick_tx.into()))
-                .insert_resource(RealmChoice(realm_tx.into()))
-                .add_message::<GlueSound>()
-                .add_message::<crate::login::GlueLogin>()
-                .add_message::<bevy::input::mouse::MouseWheel>()
-                .add_systems(PreUpdate, take_input);
-            if list_first {
-                app.add_systems(Update, (list_keys, select_input).chain());
-            } else {
-                app.add_systems(Update, (select_input, list_keys).chain());
-            }
-            app.world_mut()
-                .resource_scope(|world, mut realms: Mut<Realms>| {
-                    crate::realm_select::open_over_char_select(
-                        &mut realms,
-                        world.resource::<RealmChoice>(),
-                    );
-                });
-            app.world_mut()
-                .resource_mut::<ButtonInput<KeyCode>>()
-                .press(KeyCode::Escape);
-            app.update();
-            app.world_mut()
-                .resource_mut::<ButtonInput<KeyCode>>()
-                .clear();
-            app.update(); // `StateTransition` applies a pending state at the next frame
-
-            let order = if list_first {
-                "list first"
-            } else {
-                "screen first"
-            };
-            assert!(
-                !app.world().resource::<Realms>().shown,
-                "{order}: the list's Cancel ran"
-            );
-            assert!(
-                realm_rx
-                    .try_iter()
-                    .all(|r| matches!(r, RealmRequest::Refresh)),
-                "{order}: and over character select it closes nothing"
-            );
-            assert!(
-                app.world()
-                    .resource::<bevy::ecs::message::Messages<crate::login::GlueLogin>>()
-                    .is_empty(),
-                "{order}: nor ends the login"
-            );
-            assert_eq!(
-                *app.world().resource::<State<ClientState>>().get(),
-                ClientState::CharSelect,
-                "{order}: the press was the list's, so the screen under it stays"
-            );
-            assert!(
-                pick_rx.try_recv().is_err(),
-                "{order}: and the session is not dropped"
-            );
         }
     }
 }

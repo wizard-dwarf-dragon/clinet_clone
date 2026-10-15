@@ -31,6 +31,13 @@ mod probe_tests;
 pub mod render;
 #[cfg(test)]
 mod render_tests;
+/// A frame's cost on the player's whole interface, the shared VM loaded as the client loads it.
+///
+/// Named `_tests` like its `render_tests` sibling so `tests/ui_script_wall.rs` classifies it as the
+/// test code it already is (`#[cfg(test)]`): that wall gates how many *gameplay* files may name
+/// `UiScript`, and a `#[ignore]`d measurement harness is not one.
+#[cfg(test)]
+mod tick_bench_tests;
 /// The control for the one-VM-per-addon bound: the whole folder in one VM, as the 1.12 client runs
 /// it.
 pub mod together;
@@ -162,7 +169,7 @@ fn corpus(
             let toc = Toc::parse(&benilla_ui::source::decode(
                 &std::fs::read(manifest_path(root, n)?).unwrap_or_default(),
             ));
-            Some(crate::ui_script::addons::info_from_toc(n, &toc, false))
+            Some(crate::ui_script::addons::info_from_toc(n, &toc))
         })
         .collect();
 
@@ -264,10 +271,15 @@ fn survey_one(
     // The addon's dependencies, first and recursively, as `AddOn_Load` (`0x51f240`) does in its
     // first two steps. Loaded before `globals_of` below, so a name a dependency provides is not
     // missing.
-    // Marked first, as `AddOn_Load` marks an addon before its dependency loops (`0x51f313`): a
-    // dependency that requires the surveyed addon finds it loaded and does not load it here.
-    script.mark_addon_loaded(name);
-    let dep_loads = load_dependencies(&script, root, registry, &toc);
+    let mut dep_loads: Vec<LoadedDep> = Vec::new();
+    load_dependencies(
+        &mut script,
+        root,
+        &toc,
+        installed,
+        &mut BTreeSet::new(),
+        &mut dep_loads,
+    );
     let dep_order: Vec<String> = dep_loads.into_iter().map(|d| d.name).collect();
     let known = globals_of(&script);
     // The methods the dependency chain defines, read from its source (a method has no VM read).
@@ -284,11 +296,15 @@ fn survey_one(
     let warn_mark = script.diagnostics().last().map_or(0, |d| d.seq);
 
     let files = load_addon_files(&script, root, name, &toc);
+    // The live walk stamps each addon as loaded just before its `ADDON_LOADED` (`0x51f5ad`);
+    // without it `IsAddOnLoaded` answers nil and a LoadOnDemand dependent gets
+    // `DEP_NOT_DEMAND_LOADED`. The dependencies stamped themselves in `load_dependencies`.
+    script.mark_addon_loaded(name);
     let wants = missing_calls(root, name, &toc, &known, &dep_methods);
     // After the addon's files, so a template its own XML declares is registered.
     let missing_templates = missing_templates(&script, root, name, &toc);
     let missing_inherits = missing_inherits(&script, root, name, &toc);
-    let session_errors = drive_session_start(&mut script, name, installed, root, registry);
+    let session_errors = drive_session_start(&mut script, name, installed);
     let probe_errors = drive_ui_probe(&mut script);
     // Warnings only; errors have their own columns.
     let warnings: Vec<String> = script
@@ -567,8 +583,6 @@ fn drive_session_start(
     script: &mut UiScript,
     name: &str,
     installed: &BTreeSet<String>,
-    root: &Path,
-    registry: &[benilla_ui::script::AddOnInfo],
 ) -> Vec<String> {
     // Errors are attributed by the raising chunk, not the event window: AceAddon runs every queued
     // consumer's `OnInitialize` on any `ADDON_LOADED` it sees (`AceAddon-2.0.lua:104-105`, `:230`),
@@ -580,15 +594,6 @@ fn drive_session_start(
         "ADDON_LOADED",
         vec![benilla_ui::script::ScriptValue::Str(name.to_string())],
     );
-    // `AddOn_Load` goes on to the addons whose `## LoadWith` names this one (`0x51f5b2`-
-    // `0x51f5e1`), their files and events inside this window; a raise in their own files is
-    // exempted below by its chunk name, like a dependency's.
-    if let Some(row) = script.addon_row(name) {
-        let mut host = HarnessLoad::new(script, root, registry);
-        for dependent in script.addon_dependents(row) {
-            script.load_addon_row(&mut host, dependent, false, false);
-        }
-    }
     for event in ["VARIABLES_LOADED", "PLAYER_LOGIN", "PLAYER_ENTERING_WORLD"] {
         script.fire_event(event, Vec::new());
     }
@@ -728,75 +733,54 @@ fn drive_ui_probe(script: &mut UiScript) -> Vec<String> {
     out
 }
 
-/// Load an addon's declared dependencies into the VM through the shared `AddOn_Load` driver
-/// (`0x51f240`): optional ones first, failures ignored, then required ones, each through the gate,
-/// its own dependencies first, its files, then `ADDON_LOADED` with its folder name, then the
-/// addons whose `## LoadWith` names it. The surveyed addon's own gate and abort are not
-/// reproduced, so a survey still measures it when a required dependency is missing; that is
-/// reported ([`AddonReport::missing_deps`]). Errors inside a dependency are its own row, never the
-/// dependent's. The caller marks the surveyed addon loaded first (`0x51f313`).
+/// Load an addon's declared dependencies into the VM, depth-first, each at most once.
+///
+/// The 1.12 client's order (`AddOn_Load`, `0x51f240`): optional dependencies first, failures
+/// ignored; required ones next, a failure aborting the dependent; then its own files. The abort is
+/// not reproduced, only the state the dependent's file scope meets; a missing required dependency
+/// is reported ([`AddonReport::missing_deps`]), an absent optional one is silent. Errors inside a
+/// dependency are its own row, never the dependent's.
 fn load_dependencies(
-    script: &UiScript,
+    script: &mut UiScript,
     root: &Path,
-    registry: &[benilla_ui::script::AddOnInfo],
     toc: &Toc,
-) -> Vec<LoadedDep> {
+    installed: &BTreeSet<String>,
+    seen: &mut BTreeSet<String>,
+    loaded: &mut Vec<LoadedDep>,
+) {
     // Optional first, then required: `FuBar_BagFu` lists `FuBarPlugin-2.0.lua` before
     // `AceLibrary.lua`, and FuBarPlugin raises unless the optional `Ace2` loaded first.
-    let mut host = HarnessLoad::new(script, root, registry);
-    for dep in toc
+    let deps: Vec<&str> = toc
         .optional_dependencies()
         .into_iter()
         .chain(toc.dependencies())
-    {
-        if let Some(row) = script.addon_row(dep) {
-            // Every addon loads: the harness forces past the version check, as the AddOns screen's
-            // Load out of date AddOns does.
-            script.load_addon_row(&mut host, row, false, false);
+        .collect();
+    for dep in deps {
+        let key = dep.to_ascii_lowercase();
+        if !installed.contains(&key) || !seen.insert(key) {
+            continue; // not installed (already reported), or already in this VM
         }
-    }
-    host.loaded
-}
-
-/// The harness's side of `AddOn_Load`: run a registry row's `.toc` files out of the corpus folder
-/// and keep what each did. Rows are the corpus's, in [`corpus`]'s order.
-struct HarnessLoad<'a> {
-    script: &'a UiScript,
-    root: &'a Path,
-    registry: &'a [benilla_ui::script::AddOnInfo],
-    /// Every addon the driver ran, in load order.
-    loaded: Vec<LoadedDep>,
-}
-
-impl<'a> HarnessLoad<'a> {
-    fn new(
-        script: &'a UiScript,
-        root: &'a Path,
-        registry: &'a [benilla_ui::script::AddOnInfo],
-    ) -> Self {
-        HarnessLoad {
-            script,
-            root,
-            registry,
-            loaded: Vec::new(),
-        }
-    }
-}
-
-impl benilla_ui::script::AddonLoad for HarnessLoad<'_> {
-    fn run(&mut self, i: usize) {
-        let name = &self.registry[i].name;
-        let Some(toc) = manifest_path(self.root, name)
+        let Some(dep_toc) = manifest_path(root, dep)
             .and_then(|p| std::fs::read(p).ok())
             .map(|b| Toc::parse(&benilla_ui::source::decode(&b)))
         else {
-            return;
+            continue;
         };
-        // `ADDON_LOADED` follows from the driver, after the files (`0x51f5ad`); a raise in a
-        // library's initialiser is its own row, outside the surveyed addon's error mark.
-        let files = load_addon_files(self.script, self.root, name, &toc);
-        self.loaded.push(LoadedDep {
-            name: name.clone(),
+        load_dependencies(script, root, &dep_toc, installed, seen, loaded);
+        let files = load_addon_files(script, root, dep, &dep_toc);
+        // `ADDON_LOADED` fires here, at the 1.12 client's position: `AddOn_Load` (`0x51f240`) runs
+        // an addon's dependencies, its `.toc` files (`0x51f3fa`), `Bindings.xml`, the two
+        // SavedVariables chunks, then `ADDON_LOADED` (event 429, `0x51f5ad`), before the next
+        // addon. The loaded flag is set first (`[rec+0x18]=1` at `0x51f313`), so a handler's
+        // `IsAddOnLoaded` is true. Fired outside the surveyed addon's error mark: a library raising
+        // in its initialiser is its own row.
+        script.mark_addon_loaded(dep);
+        script.fire_event(
+            "ADDON_LOADED",
+            vec![benilla_ui::script::ScriptValue::Str(dep.to_string())],
+        );
+        loaded.push(LoadedDep {
+            name: dep.to_string(),
             files,
         });
     }
@@ -1054,6 +1038,23 @@ fn seat_a_session(script: &mut UiScript) {
     }
     // The shipped CVar table, before the realm below writes into it.
     script.register_cvars(crate::cvars::registered_pairs());
+    // `Spell.dbc` behind ClassicAPI's `C_Spell` getters, the same installer the live VM lifecycle
+    // runs. Without it an addon that keys a table on `C_Spell.GetSpellTexture(<an id this seated
+    // warrior has not learned>)` reads nil here but not in the client — a harness artefact, and
+    // this survey is what the `C_Spell` coverage is measured by.
+    if let Some(catalog) = spell_catalog() {
+        crate::ui_script::install_spell_probe(script, catalog);
+        // The extra columns too (nampower's `GetSpellDuration`/`spellIconID`,
+        // `GetSpellIconTexture`, `C_Spell.GetSpellMechanicByID`), or the survey reports them as
+        // gaps the client does not actually have. `SpellDuration.dbc` and `SpellMechanic.dbc` are
+        // separate files: when either is missing only the columns it owns go quiet.
+        crate::ui_script::install_spell_extras_probes(
+            script,
+            catalog,
+            spell_durations().cloned().unwrap_or_default(),
+            spell_mechanics().cloned(),
+        );
+    }
     // A display: `GetScreenResolutions()` empty and `GetCurrentResolution()` 0 is no state the 1.12
     // client can be in (`CT_Viewport` indexes its screen size by it at load). One mode, the
     // `set_screen_size(1024, 768)` the interface is already told.
@@ -1080,6 +1081,33 @@ fn seat_a_session(script: &mut UiScript) {
     script.set_realm_name("Harness");
     // The bind point: the server sends `SMSG_BINDPOINTUPDATE` at login, before any addon runs.
     script.set_bind_location("Stormwind City");
+    // A zone. The live client pushes these four host globals from `area.rs` on every area change
+    // and so always has them in world; an in-world session with `GetRealZoneText() == ""` is a
+    // state only the harness reaches. Elwynn Forest to agree with the quest log seated below,
+    // whose header row is that zone — pfQuest's zone tracker (`trackingmethod` 5, its default)
+    // matches a quest's log header against `pfMap:GetCurrentZone()`'s name (`map.lua:678` falls
+    // back to `GetRealZoneText()` when `GetMapZones()` cannot name the browsed map), so with no
+    // zone at all its tracker lists nothing however full the quest log is.
+    {
+        let g = script.lua().globals();
+        let _ = g
+            .set("__benilla_zone_name", "Elwynn Forest")
+            .and_then(|()| g.set("__benilla_real_zone_name", "Elwynn Forest"))
+            // `GetSubZoneText()` is "" when the leaf *is* the zone (`stdlib.rs`'s own note), and
+            // `GetMinimapZoneText()` is subzone-else-zone.
+            .and_then(|()| g.set("__benilla_subzone_name", ""))
+            .and_then(|()| g.set("__benilla_zone_text", "Elwynn Forest"));
+    }
+    // The `AreaTable.dbc` name column behind ClassicAPI's `C_Map.GetAreas`, which the live client
+    // pushes at every VM build off the player's own install (`ui_world_map::seed_area_names`), so
+    // an in-world session with an empty one is another state only the harness reaches. Seated here
+    // because the fault it hides is invisible to the survey's error columns: pfQuest repoints
+    // `pfDB.zones.loc` at this table (`database.lua:265-290`) and its minimap pass resolves the
+    // player's zone out of it by name alone (`map.lua:1365`), so an empty table is a minimap with
+    // no pins, no raise and no log line.
+    if let Some(names) = area_names() {
+        script.set_area_names(names.clone());
+    }
     script.set_unit(
         "player",
         Some(benilla_ui::script::UnitState {
@@ -1097,9 +1125,6 @@ fn seat_a_session(script: &mut UiScript) {
             class_file: Some("WARRIOR".into()),
             sex: 2,
             is_player: true,
-            // `UnitCreatureType("player")`: the feed's snapshot carries the race's type, and a
-            // Human is a Humanoid.
-            creature_type_name: Some("Humanoid".into()),
             // `UnitFactionGroup("player")`: every playable race has a side, and AceDB-2.0
             // concatenates it into its per-realm key at file scope.
             faction_group: Some("Alliance".into()),
@@ -1109,25 +1134,68 @@ fn seat_a_session(script: &mut UiScript) {
         }),
     );
 
+    // `C_CreatureInfo`'s race and class tables. The live client pushes these once in `PostStartup`
+    // off the player's own `ChrRaces.dbc`/`ChrClasses.dbc` (`ui_chr_races.rs`,
+    // `ui_chr_classes.rs`), so every logged-in session has them and a harness without them is a
+    // state the client never reaches. Seated from this crate's own id tables rather than a second
+    // copy written here, so the harness cannot disagree with `UnitRace`/`UnitClass` above.
+    //
+    // Load-bearing, and not only for a getter: pfQuest builds `pfDB.bitraces`/`pfDB.bitclasses` by
+    // walking `for id = 1, 32` over these two (`database.lua:402-412`), and `GetBitByClass` has
+    // **no fallback** — an empty table answers nil, which then reaches `bit.band(…, nil)` inside
+    // `QuestFilter` (`:1707`). That raise aborts `SearchQuests` at `quest.lua:383`, which runs
+    // *before* the queue drain in the same `OnUpdate`, so it also costs every `SearchQuestID` map
+    // node — and `updateQuestGivers` is only cleared after the call, so it re-raises every frame.
+    {
+        use std::collections::BTreeMap;
+        let races: BTreeMap<u32, benilla_ui::script::RaceInfo> = (1..=10u8)
+            .filter_map(|id| {
+                let (name, file) = crate::ui_unit::race_names(id)?;
+                Some((
+                    u32::from(id),
+                    benilla_ui::script::RaceInfo {
+                        name: name.into(),
+                        client_file_string: file.into(),
+                        faction_group: crate::ui_unit::race_faction_group(id).map(str::to_owned),
+                    },
+                ))
+            })
+            .collect();
+        script.set_race_info(races);
+        // 1.12's class ids have gaps at 6 and 10; `class_names` answers `None` there, which is the
+        // same nil `GetClassInfo` gives for a missing row, so the walk sees the real shape.
+        let classes: BTreeMap<u32, benilla_ui::script::ClassInfo> = (1..=11u8)
+            .filter_map(|id| {
+                let (name, file) = crate::ui_unit::class_names(id)?;
+                Some((
+                    u32::from(id),
+                    benilla_ui::script::ClassInfo {
+                        name: name.into(),
+                        class_file: file.into(),
+                    },
+                ))
+            })
+            .collect();
+        script.set_class_info(classes);
+    }
+
     // ── A populated world ──
     //
     // One buff, one target and one action with a running cooldown, so an addon that only draws when
     // there is content (a buff bar, a target frame, cooldown text) is separated from one that
     // failed.
-    // The player's guid, which a token resolves to before its aura list is read.
-    script.set_unit_guids(&benilla_ui::script::UnitGuids {
-        player: 1,
-        ..Default::default()
-    });
-    script.set_player_auras(vec![benilla_ui::script::AuraState {
-        spell_id: 1243,
-        name: Some("Power Word: Fortitude".into()),
-        icon: Some("Interface\\Icons\\Spell_Holy_WordFortitude".into()),
-        count: 1,
-        helpful: true,
-        cancelable: true,
-        ..Default::default()
-    }]);
+    script.set_auras(
+        "player",
+        Some(vec![benilla_ui::script::AuraState {
+            spell_id: 1243,
+            name: Some("Power Word: Fortitude".into()),
+            icon: Some("Interface\\Icons\\Spell_Holy_WordFortitude".into()),
+            count: 1,
+            helpful: true,
+            cancelable: true,
+            ..Default::default()
+        }]),
+    );
     script.set_unit(
         "target",
         Some(benilla_ui::script::UnitState {
@@ -1177,6 +1245,9 @@ fn seat_a_session(script: &mut UiScript) {
             finished: cur >= req,
             cur,
             req,
+            // Kobold Vermin, `creature_template` 6, so `GetQuestLogLeaderBoardID` has an identity
+            // to answer with: pfQuest's node builder keys its unit lookup on it.
+            id: 6,
         };
         let header = QuestLogEntryView {
             quest_id: 0,
@@ -1234,6 +1305,30 @@ fn seat_a_session(script: &mut UiScript) {
                 num_slots: 16,
                 slots,
             }),
+        );
+        // The Hearthstone's *template*, not just its bag slot. In a live session the bag push is
+        // itself what queries it (`ui_items/feed.rs` calls `items.template(entry, …)` per slot and
+        // the answer lands in `Model::item_templates`), so a logged-in character always has it —
+        // and a harness bag with no template behind it is a state the real client never reaches.
+        // Load-bearing for pfQuest: `database.lua:2238` branches on
+        // `C_Item.IsItemDataCachedByID(HEARTHSTONE_ITEM_ID)`, and only the cached arm resolves
+        // synchronously. The uncached arm is a `ContinueOnItemLoad` poll bounded at 600 ticks,
+        // which a session start of ten 0.1 s ticks never reaches — so without this the probe
+        // cannot reach pfQuest's run gate (`pfDatabase.localized`) at all, and every quest feature
+        // behind it reads as absent for a reason that is the harness's and not the client's.
+        script.set_item_template(
+            6948,
+            benilla_ui::script::ItemTemplateView {
+                name: "Hearthstone".into(),
+                quality: 1,
+                // `ITEM_CLASS_MISCELLANEOUS`, subclass 0, bind-on-pickup and unique, as the real
+                // template is; nothing in the harness branches on these, they just stop a reader
+                // from meeting an all-zero row.
+                class: 15,
+                bonding: 1,
+                max_count: 1,
+                ..Default::default()
+            },
         );
     }
     script.set_spellbook(benilla_ui::script::SpellBookState {
@@ -1300,27 +1395,78 @@ fn auction_item_classes() -> Vec<benilla_ui::script::AuctionCategory> {
     .clone()
 }
 
+/// `Spell.dbc` once per process, shared by every VM the survey builds: it backs ClassicAPI's
+/// `C_Spell` getters (through [`crate::ui_script::install_spell_probe`], the same installer the
+/// live client's VM lifecycle uses) and the talent pages' spell lookup. `None` with no install.
+/// The whole `AreaTable.dbc` name column, read once per process; `None` with no install, which is
+/// also the only state in which the live client has none.
+fn area_names() -> Option<&'static std::collections::BTreeMap<u32, String>> {
+    use std::sync::OnceLock;
+    static NAMES: OnceLock<Option<std::collections::BTreeMap<u32, String>>> = OnceLock::new();
+    NAMES
+        .get_or_init(|| {
+            let data = benilla_formats::wow_data()?;
+            let mut chain = benilla_formats::open_chain(&data).ok()?;
+            let cat = benilla_formats::load_area_table_catalog(&mut chain).ok()?;
+            Some(
+                cat.names()
+                    .map(|(id, name)| (id, name.to_owned()))
+                    .collect(),
+            )
+        })
+        .as_ref()
+}
+
+/// `SpellDuration.dbc`, behind nampower's `GetSpellDuration`; `None` when the chain lacks it.
+fn spell_durations() -> Option<&'static benilla_formats::SpellDurationCatalog> {
+    use std::sync::OnceLock;
+    static ROWS: OnceLock<Option<benilla_formats::SpellDurationCatalog>> = OnceLock::new();
+    ROWS.get_or_init(|| {
+        let data = benilla_formats::wow_data()?;
+        let mut chain = benilla_formats::open_chain(&data).ok()?;
+        benilla_formats::load_spell_durations(&mut chain).ok()
+    })
+    .as_ref()
+}
+
+/// `SpellMechanic.dbc`, behind `C_Spell.GetSpellMechanicByID`'s name.
+fn spell_mechanics() -> Option<&'static benilla_formats::SpellMechanicCatalog> {
+    use std::sync::OnceLock;
+    static ROWS: OnceLock<Option<benilla_formats::SpellMechanicCatalog>> = OnceLock::new();
+    ROWS.get_or_init(|| {
+        let data = benilla_formats::wow_data()?;
+        let mut chain = benilla_formats::open_chain(&data).ok()?;
+        benilla_formats::load_spell_mechanic_catalog(&mut chain).ok()
+    })
+    .as_ref()
+}
+
+fn spell_catalog() -> Option<&'static benilla_formats::SpellCatalog> {
+    use std::sync::OnceLock;
+    static CATALOG: OnceLock<Option<benilla_formats::SpellCatalog>> = OnceLock::new();
+    CATALOG
+        .get_or_init(|| {
+            let data = benilla_formats::wow_data()?;
+            let mut chain = benilla_formats::open_chain(&data).ok()?;
+            benilla_formats::load_spell_catalog(&mut chain).ok()
+        })
+        .as_ref()
+}
+
 /// The seated character's talent pages, built by the live client's `build_pages`. The DBCs are read
 /// once per process; the pages are built per VM, since the requirement lines come from that VM's
 /// `GlobalStrings.lua`. `None` with no install.
 fn talent_snapshot(script: &UiScript) -> Option<benilla_ui::script::TalentUiState> {
     use std::sync::OnceLock;
-    #[allow(clippy::type_complexity)]
-    static DBCS: OnceLock<
-        Option<(
-            benilla_formats::TalentCatalog,
-            benilla_formats::SpellCatalog,
-        )>,
-    > = OnceLock::new();
-    let (talents, spells) = DBCS
+    static TALENTS: OnceLock<Option<benilla_formats::TalentCatalog>> = OnceLock::new();
+    let talents = TALENTS
         .get_or_init(|| {
             let data = benilla_formats::wow_data()?;
             let mut chain = benilla_formats::open_chain(&data).ok()?;
-            let talents = benilla_formats::load_talent_catalog(&mut chain).ok()?;
-            let spells = benilla_formats::load_spell_catalog(&mut chain).ok()?;
-            Some((talents, spells))
+            benilla_formats::load_talent_catalog(&mut chain).ok()
         })
         .as_ref()?;
+    let spells = spell_catalog()?;
     let get = |key: &str| {
         script
             .lua()
@@ -1420,19 +1566,6 @@ struct FileLoad {
 /// FrameXML, in the install-relative path space (`Interface/AddOns/<Folder>`, as
 /// `ui_script::addons::Addon::prefix`), so chunk names match a live session's.
 fn load_addon_files(script: &UiScript, root: &Path, name: &str, toc: &Toc) -> FileLoad {
-    // Under the addon's own context, as the live walk loads it.
-    let outer = script.swap_exec_context(benilla_ui::script::addon_load_context(
-        name,
-        // The corpus is folder addons, never the chain.
-        crate::ui_script::addons::secure(false, toc),
-    ));
-    let load = load_addon_files_in_context(script, root, name, toc);
-    script.swap_exec_context(outer);
-    load
-}
-
-/// [`load_addon_files`]' body.
-fn load_addon_files_in_context(script: &UiScript, root: &Path, name: &str, toc: &Toc) -> FileLoad {
     let provider = |req: &str| -> Option<Vec<u8>> { read_under(root, req) };
     let base = addon_base(name);
     let mut errors = Vec::new();
@@ -2669,134 +2802,6 @@ mod dependency_tests {
         let orphan = reports.iter().find(|r| r.name == "Orphan").unwrap();
         assert_eq!(orphan.missing_deps, vec!["Nowhere".to_string()]);
 
-        let _ = std::fs::remove_dir_all(&tmp);
-    }
-
-    /// A folder of addons under a temp root, `(name, toc, lua body)` each with one file `main.lua`;
-    /// every body starts by appending its folder to `Order`.
-    fn corpus_folder(tag: &str, addons: &[(&str, &str, &str)]) -> PathBuf {
-        let tmp =
-            std::env::temp_dir().join(format!("benilla-harness-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
-        for (name, toc, body) in addons {
-            let dir = tmp.join(name);
-            std::fs::create_dir_all(&dir).unwrap();
-            std::fs::write(
-                dir.join(format!("{name}.toc")),
-                format!("## Interface: 11200\n{toc}main.lua\n"),
-            )
-            .unwrap();
-            std::fs::write(
-                dir.join("main.lua"),
-                format!("Order = (Order or '') .. '{name},'\n{body}"),
-            )
-            .unwrap();
-        }
-        tmp
-    }
-
-    /// What one probe step answers, `= <value>`.
-    fn answer(root: &Path, name: &str, chunk: &str) -> String {
-        let out = probe::probe(root, name, &[probe::Step::Eval(chunk.into())]).unwrap();
-        out.answers[0].1.clone()
-    }
-
-    /// `AddOn_Load` fires `ADDON_LOADED` with the record's folder name (`[rec+0x14]`, `0x51f573`,
-    /// `0x51f5a2`), whatever case the dependent's `.toc` spelled it in.
-    #[test]
-    fn a_dependencys_addon_loaded_carries_its_folder_name() {
-        let tmp = corpus_folder(
-            "deps-spelling",
-            &[
-                (
-                    "Lib",
-                    "",
-                    "Seen = {} Watch = CreateFrame('Frame') Watch:RegisterEvent('ADDON_LOADED') \
-                     Watch:SetScript('OnEvent', function() table.insert(Seen, arg1) end)",
-                ),
-                ("User", "## Dependencies: LIB\n", ""),
-            ],
-        );
-        assert_eq!(
-            answer(&tmp, "User", "return table.concat(Seen, ',')"),
-            "= Lib,User"
-        );
-        let _ = std::fs::remove_dir_all(&tmp);
-    }
-
-    /// The gate runs before anything loads (`0x51f2fa`): a dependency that requires a missing
-    /// addon does not load, its files do not run, and its own dependencies are left alone.
-    #[test]
-    fn a_dependency_the_gate_refuses_does_not_load() {
-        let tmp = corpus_folder(
-            "deps-gate",
-            &[
-                ("Blocked", "## Dependencies: Ghost\n", ""),
-                ("User", "## Dependencies: Blocked\n", ""),
-            ],
-        );
-        assert_eq!(answer(&tmp, "User", "return Order"), "= User,");
-        assert_eq!(
-            answer(&tmp, "User", "return IsAddOnLoaded('Blocked')"),
-            "= nil"
-        );
-        let _ = std::fs::remove_dir_all(&tmp);
-    }
-
-    /// `AddOn_Load` loads the addons whose `## LoadWith` names the loaded one, right after its
-    /// `ADDON_LOADED` (`0x51f5b2`).
-    #[test]
-    fn a_dependencys_load_with_dependents_load_after_it() {
-        let tmp = corpus_folder(
-            "deps-load-with",
-            &[
-                ("Lib", "", ""),
-                ("Tag", "## LoadWith: Lib\n", ""),
-                ("User", "## Dependencies: Lib\n", ""),
-            ],
-        );
-        assert_eq!(answer(&tmp, "User", "return Order"), "= Lib,Tag,User,");
-        let _ = std::fs::remove_dir_all(&tmp);
-    }
-
-    /// The surveyed addon's own `AddOn_Load` ends with the addons that name it in `## LoadWith`
-    /// (`0x51f5b2`-`0x51f5e1`): they load right after its `ADDON_LOADED`, before the session events.
-    #[test]
-    fn the_surveyed_addons_load_with_dependents_load_after_its_addon_loaded() {
-        let tmp = corpus_folder(
-            "deps-own-load-with",
-            &[
-                ("Lib", "", ""),
-                (
-                    "Tag",
-                    "## LoadWith: User\n",
-                    "TagSawUser = IsAddOnLoaded('User')",
-                ),
-                ("User", "## Dependencies: Lib\n", ""),
-            ],
-        );
-        assert_eq!(answer(&tmp, "User", "return Order"), "= Lib,User,Tag,");
-        assert_eq!(answer(&tmp, "User", "return TagSawUser"), "= 1");
-        let _ = std::fs::remove_dir_all(&tmp);
-    }
-
-    /// The surveyed addon is loaded (`0x51f313`) before its dependencies, so one that requires it
-    /// back finds it loaded and neither runs twice.
-    #[test]
-    fn a_dependency_cycle_through_the_surveyed_addon_loads_each_once() {
-        let tmp = corpus_folder(
-            "deps-cycle",
-            &[
-                ("Ping", "## Dependencies: Pong\n", ""),
-                (
-                    "Pong",
-                    "## Dependencies: Ping\n",
-                    "PingLoadedForPong = IsAddOnLoaded('Ping')\n",
-                ),
-            ],
-        );
-        assert_eq!(answer(&tmp, "Ping", "return Order"), "= Pong,Ping,");
-        assert_eq!(answer(&tmp, "Ping", "return PingLoadedForPong"), "= 1");
         let _ = std::fs::remove_dir_all(&tmp);
     }
 

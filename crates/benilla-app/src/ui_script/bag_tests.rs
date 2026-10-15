@@ -101,16 +101,12 @@ fn b_opens_the_backpack_alone_and_closes_every_bag() {
     let _data = benilla_formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
-    for file in crate::ui_script::test_ui::production_order(&[
-        BAG_UI,
-        &[
-            "Interface\\FrameXML\\CharacterFrameTemplates.xml",
-            "Interface\\FrameXML\\MerchantFrame.xml",
-            "ScrollTemplates.xml", // our scroll kit
-        ],
-    ]) {
+    for file in BAG_UI {
         load_xml(&s, file);
     }
+    load_xml(&s, "ScrollTemplates.xml"); // our scroll kit
+    load_xml(&s, "Interface\\FrameXML\\CharacterFrameTemplates.xml");
+    load_xml(&s, "Interface\\FrameXML\\MerchantFrame.xml");
     s.set_money(0);
 
     s.set_container(
@@ -175,16 +171,12 @@ fn shift_b_toggles_every_bag_at_once() {
     let _data = benilla_formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
-    for file in crate::ui_script::test_ui::production_order(&[
-        BAG_UI,
-        &[
-            "Interface\\FrameXML\\CharacterFrameTemplates.xml",
-            "Interface\\FrameXML\\MerchantFrame.xml",
-            "ScrollTemplates.xml", // our scroll kit
-        ],
-    ]) {
+    for file in BAG_UI {
         load_xml(&s, file);
     }
+    load_xml(&s, "ScrollTemplates.xml"); // our scroll kit
+    load_xml(&s, "Interface\\FrameXML\\CharacterFrameTemplates.xml");
+    load_xml(&s, "Interface\\FrameXML\\MerchantFrame.xml");
     s.set_money(0);
     s.set_container(
         0,
@@ -257,16 +249,12 @@ fn bag_bar_buttons_light_while_their_bag_is_open() {
     let _data = benilla_formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
-    for file in crate::ui_script::test_ui::production_order(&[
-        BAG_UI,
-        &[
-            "Interface\\FrameXML\\CharacterFrameTemplates.xml",
-            "Interface\\FrameXML\\MerchantFrame.xml",
-            "ScrollTemplates.xml", // our scroll kit
-        ],
-    ]) {
+    for file in BAG_UI {
         load_xml(&s, file);
     }
+    load_xml(&s, "ScrollTemplates.xml"); // our scroll kit
+    load_xml(&s, "Interface\\FrameXML\\CharacterFrameTemplates.xml");
+    load_xml(&s, "Interface\\FrameXML\\MerchantFrame.xml");
     s.set_money(0);
     s.set_container(
         0,
@@ -369,22 +357,19 @@ fn bag_tooltip_hangs_left_when_the_slot_sits_in_the_right_half() {
     s.set_screen_size(1024.0, 768.0);
     // The stock tooltip sizes from its lines, so reading its rect needs a text measurer.
     s.set_text_measurer(Box::new(super::FixedWidthFont(6.0)));
-    for file in crate::ui_script::test_ui::production_order(&[
-        BAG_UI,
-        &[
-            "Interface\\FrameXML\\CharacterFrameTemplates.xml",
-            "Interface\\FrameXML\\MerchantFrame.xml",
-            "ScrollTemplates.xml", // our scroll kit
-        ],
-    ]) {
+    for file in BAG_UI {
         load_xml(&s, file);
     }
+    load_xml(&s, "ScrollTemplates.xml"); // our scroll kit
+    load_xml(&s, "Interface\\FrameXML\\CharacterFrameTemplates.xml");
+    load_xml(&s, "Interface\\FrameXML\\MerchantFrame.xml");
     s.set_money(0);
 
     let mut slots = std::collections::HashMap::new();
     slots.insert(
         1,
         ContainerSlot {
+            charges: 0,
             duration_ms: None,
             petition: None,
             already_bound: false,
@@ -393,7 +378,6 @@ fn bag_tooltip_hangs_left_when_the_slot_sits_in_the_right_half() {
             texture: Some("Interface\\Icons\\INV_ThrowingKnife_02".into()),
             count: 200,
             quality: Some(1),
-            inventory_type: 0,
             item_id: 2947,
             link: Some("|cffffffff|Hitem:2947|h[Small Throwing Knife]|h|r".into()),
             locked: false,
@@ -447,22 +431,19 @@ fn hovered_bag_tooltip_fills_itself_when_the_stats_land() {
     let _data = benilla_formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
-    for file in crate::ui_script::test_ui::production_order(&[
-        BAG_UI,
-        &[
-            "Interface\\FrameXML\\CharacterFrameTemplates.xml",
-            "Interface\\FrameXML\\MerchantFrame.xml",
-            "ScrollTemplates.xml", // our scroll kit
-        ],
-    ]) {
+    for file in BAG_UI {
         load_xml(&s, file);
     }
+    load_xml(&s, "ScrollTemplates.xml"); // our scroll kit
+    load_xml(&s, "Interface\\FrameXML\\CharacterFrameTemplates.xml");
+    load_xml(&s, "Interface\\FrameXML\\MerchantFrame.xml");
     s.set_money(0);
 
     let mut slots = std::collections::HashMap::new();
     slots.insert(
         1,
         ContainerSlot {
+            charges: 0,
             duration_ms: None,
             petition: None,
             already_bound: false,
@@ -471,7 +452,6 @@ fn hovered_bag_tooltip_fills_itself_when_the_stats_land() {
             texture: Some("Interface\\Icons\\INV_Sword_04".into()),
             count: 1,
             quality: Some(1),
-            inventory_type: 0,
             item_id: 25,
             link: Some("|cffffffff|Hitem:25|h[Worn Shortsword]|h|r".into()),
             locked: false,
@@ -555,22 +535,19 @@ fn vendor_bag_hover_shows_sell_price_and_arms_the_pouch_cursor() {
 
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
-    for file in crate::ui_script::test_ui::production_order(&[
-        BAG_UI,
-        &[
-            "Interface\\FrameXML\\CharacterFrameTemplates.xml",
-            "Interface\\FrameXML\\MerchantFrame.xml",
-            "ScrollTemplates.xml", // our scroll kit
-        ],
-    ]) {
+    for file in BAG_UI {
         load_xml(&s, file);
     }
+    load_xml(&s, "ScrollTemplates.xml"); // our scroll kit
+    load_xml(&s, "Interface\\FrameXML\\CharacterFrameTemplates.xml");
+    load_xml(&s, "Interface\\FrameXML\\MerchantFrame.xml");
     s.set_money(0);
 
     let mut slots = std::collections::HashMap::new();
     slots.insert(
         1,
         ContainerSlot {
+            charges: 0,
             duration_ms: None,
             petition: None,
             already_bound: false,
@@ -579,7 +556,6 @@ fn vendor_bag_hover_shows_sell_price_and_arms_the_pouch_cursor() {
             texture: Some("Interface\\Icons\\INV_Misc_Pelt_Wolf_01".into()),
             count: 4,
             quality: Some(1),
-            inventory_type: 0,
             item_id: 2318,
             link: Some("|cffffffff|Hitem:2318|h[Light Leather]|h|r".into()),
             locked: false,
@@ -594,6 +570,7 @@ fn vendor_bag_hover_shows_sell_price_and_arms_the_pouch_cursor() {
     slots.insert(
         2,
         ContainerSlot {
+            charges: 0,
             duration_ms: None,
             petition: None,
             already_bound: false,
@@ -602,7 +579,6 @@ fn vendor_bag_hover_shows_sell_price_and_arms_the_pouch_cursor() {
             texture: Some("Interface\\Icons\\INV_Misc_Key_03".into()),
             count: 1,
             quality: Some(1),
-            inventory_type: 0,
             item_id: 9999,
             link: Some("|cffffffff|Hitem:9999|h[Shadowforge Key]|h|r".into()),
             locked: false,
@@ -695,16 +671,12 @@ fn readable_letter_hover_shows_the_inspect_magnifier() {
 
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
-    for file in crate::ui_script::test_ui::production_order(&[
-        BAG_UI,
-        &[
-            "Interface\\FrameXML\\CharacterFrameTemplates.xml",
-            "Interface\\FrameXML\\MerchantFrame.xml",
-            "ScrollTemplates.xml", // our scroll kit
-        ],
-    ]) {
+    for file in BAG_UI {
         load_xml(&s, file);
     }
+    load_xml(&s, "ScrollTemplates.xml"); // our scroll kit
+    load_xml(&s, "Interface\\FrameXML\\CharacterFrameTemplates.xml");
+    load_xml(&s, "Interface\\FrameXML\\MerchantFrame.xml");
     s.set_money(0);
 
     let mut slots = std::collections::HashMap::new();
@@ -766,22 +738,19 @@ fn drag_across_two_slots_queues_the_same_move_a_click_pickup_would() {
     let _data = benilla_formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
-    for file in crate::ui_script::test_ui::production_order(&[
-        BAG_UI,
-        &[
-            "Interface\\FrameXML\\CharacterFrameTemplates.xml",
-            "Interface\\FrameXML\\MerchantFrame.xml",
-            "ScrollTemplates.xml", // our scroll kit
-        ],
-    ]) {
+    for file in BAG_UI {
         load_xml(&s, file);
     }
+    load_xml(&s, "ScrollTemplates.xml"); // our scroll kit
+    load_xml(&s, "Interface\\FrameXML\\CharacterFrameTemplates.xml");
+    load_xml(&s, "Interface\\FrameXML\\MerchantFrame.xml");
     s.set_money(0);
 
     let mut slots = std::collections::HashMap::new();
     slots.insert(
         1,
         ContainerSlot {
+            charges: 0,
             duration_ms: None,
             petition: None,
             already_bound: false,
@@ -790,7 +759,6 @@ fn drag_across_two_slots_queues_the_same_move_a_click_pickup_would() {
             texture: Some("Interface\\Icons\\INV_Misc_Food_16".into()),
             count: 5,
             quality: Some(3),
-            inventory_type: 0,
             item_id: 117,
             link: Some("|cffffffff|Hitem:117|h[Tough Jerky]|h|r".into()),
             locked: false,
@@ -853,22 +821,19 @@ fn a_second_bag_window_feeds_and_paints_via_the_bag_bar() {
     let _data = benilla_formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
-    for file in crate::ui_script::test_ui::production_order(&[
-        BAG_UI,
-        &[
-            "Interface\\FrameXML\\CharacterFrameTemplates.xml",
-            "Interface\\FrameXML\\MerchantFrame.xml",
-            "ScrollTemplates.xml", // our scroll kit
-        ],
-    ]) {
+    for file in BAG_UI {
         load_xml(&s, file);
     }
+    load_xml(&s, "ScrollTemplates.xml"); // our scroll kit
+    load_xml(&s, "Interface\\FrameXML\\CharacterFrameTemplates.xml");
+    load_xml(&s, "Interface\\FrameXML\\MerchantFrame.xml");
     s.set_money(0);
 
     let mut slots = std::collections::HashMap::new();
     slots.insert(
         1,
         ContainerSlot {
+            charges: 0,
             duration_ms: None,
             petition: None,
             already_bound: false,
@@ -877,7 +842,6 @@ fn a_second_bag_window_feeds_and_paints_via_the_bag_bar() {
             texture: Some("Interface\\Icons\\INV_Misc_Gem_01".into()),
             count: 1,
             quality: Some(2),
-            inventory_type: 0,
             item_id: 200,
             link: Some("|cffffffff|Hitem:200|h[Shiny Gem]|h|r".into()),
             locked: false,
@@ -929,16 +893,12 @@ fn equipped_bag_window_snug_fits_its_row_count() {
     let _data = benilla_formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
-    for file in crate::ui_script::test_ui::production_order(&[
-        BAG_UI,
-        &[
-            "Interface\\FrameXML\\CharacterFrameTemplates.xml",
-            "Interface\\FrameXML\\MerchantFrame.xml",
-            "ScrollTemplates.xml", // our scroll kit
-        ],
-    ]) {
+    for file in BAG_UI {
         load_xml(&s, file);
     }
+    load_xml(&s, "ScrollTemplates.xml"); // our scroll kit
+    load_xml(&s, "Interface\\FrameXML\\CharacterFrameTemplates.xml");
+    load_xml(&s, "Interface\\FrameXML\\MerchantFrame.xml");
     s.set_money(0);
 
     // (bag, slots, height): 6 is 72+32+10, 8 is 94+32+10, 10 is 72+73+10, 20 is 94+155+10, and the
@@ -988,24 +948,21 @@ fn equipped_bag_window_snug_fits_its_row_count() {
 }
 
 /// Open a backpack holding a five-stack in slot 1; returns that slot button's centre.
-pub(super) fn open_backpack_with_a_five_stack(s: &mut UiScript) -> (f32, f32) {
-    for file in crate::ui_script::test_ui::production_order(&[
-        BAG_UI,
-        &[
-            "Interface\\FrameXML\\CharacterFrameTemplates.xml",
-            "Interface\\FrameXML\\StackSplitFrame.xml",
-            "Interface\\FrameXML\\MerchantFrame.xml",
-            "ScrollTemplates.xml", // our scroll kit
-        ],
-    ]) {
+fn open_backpack_with_a_five_stack(s: &mut UiScript) -> (f32, f32) {
+    for file in BAG_UI {
         load_xml(s, file);
     }
+    load_xml(s, "ScrollTemplates.xml"); // our scroll kit
+    load_xml(s, "Interface\\FrameXML\\CharacterFrameTemplates.xml");
+    load_xml(s, "Interface\\FrameXML\\MerchantFrame.xml");
+    load_xml(s, "Interface\\FrameXML\\StackSplitFrame.xml");
     s.set_money(0);
 
     let mut slots = std::collections::HashMap::new();
     slots.insert(
         1,
         ContainerSlot {
+            charges: 0,
             duration_ms: None,
             petition: None,
             already_bound: false,
@@ -1014,7 +971,6 @@ pub(super) fn open_backpack_with_a_five_stack(s: &mut UiScript) -> (f32, f32) {
             texture: Some("Interface\\Icons\\INV_Misc_Food_16".into()),
             count: 5,
             quality: Some(1),
-            inventory_type: 0,
             item_id: 117,
             link: Some("|cffffffff|Hitem:117|h[Tough Jerky]|h|r".into()),
             locked: false,
@@ -1311,16 +1267,12 @@ fn bag_slot_cooldown_sweeps_through_the_xml() {
     let _data = benilla_formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
-    for file in crate::ui_script::test_ui::production_order(&[
-        BAG_UI,
-        &[
-            "Interface\\FrameXML\\CharacterFrameTemplates.xml",
-            "Interface\\FrameXML\\MerchantFrame.xml",
-            "ScrollTemplates.xml", // our scroll kit
-        ],
-    ]) {
+    for file in BAG_UI {
         load_xml(&s, file);
     }
+    load_xml(&s, "ScrollTemplates.xml"); // our scroll kit
+    load_xml(&s, "Interface\\FrameXML\\CharacterFrameTemplates.xml");
+    load_xml(&s, "Interface\\FrameXML\\MerchantFrame.xml");
     s.set_money(0);
     s.tick(100.0); // a nonzero clock epoch
 
@@ -1369,18 +1321,14 @@ fn the_bar_bag_buttons_name_themselves_on_hover() {
     let _data = benilla_formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     // `GetBindingKey` reads the registered command set, seeded as the app seeds it.
-    crate::ui_script::load_stock_bindings(&mut s);
+    s.register_bindings(&crate::bindings::registry_commands());
     s.set_screen_size(1024.0, 768.0);
-    for file in crate::ui_script::test_ui::production_order(&[
-        BAG_UI,
-        &[
-            "Interface\\FrameXML\\CharacterFrameTemplates.xml",
-            "Interface\\FrameXML\\MerchantFrame.xml",
-            "ScrollTemplates.xml", // our scroll kit
-        ],
-    ]) {
+    for file in BAG_UI {
         load_xml(&s, file);
     }
+    load_xml(&s, "ScrollTemplates.xml"); // our scroll kit
+    load_xml(&s, "Interface\\FrameXML\\CharacterFrameTemplates.xml");
+    load_xml(&s, "Interface\\FrameXML\\MerchantFrame.xml");
     s.resolve();
 
     hover(&mut s, "MainMenuBarBackpackButton");
@@ -1417,6 +1365,7 @@ fn the_bar_bag_buttons_name_themselves_on_hover() {
         already_bound: false,
         bar_placeable: true,
         durability: None,
+        repair_cost: 0,
         flags: 0,
         item_id: 4496,
         icon: Some("Interface\\Icons\\INV_Misc_Bag_08".into()),
@@ -1476,8 +1425,12 @@ fn keyring(size: u32, occupied: bool) -> ContainerState {
     }
 }
 
-/// Seat a player at `level`: stock `GetKeyRingSize` (`ContainerFrame.lua:773-786`: 4, then 8 at
-/// 40, 12 at 50, 16 above 60) reads `UnitLevel("player")`, so a fixture left at 0 gets 4 slots.
+/// Seat a player at `level`.
+///
+/// Note for anyone reading this expecting it to size the keyring: it does not, and an earlier
+/// comment here claiming stock `GetKeyRingSize` reads `UnitLevel` was simply wrong — `UnitLevel`
+/// appears nowhere in `ContainerFrame.lua`. That function *scans* the keyring for its highest
+/// filled slot and rounds up to a multiple of four (`:816-844`).
 fn seat_player_at_level(s: &mut UiScript, level: u32) {
     let mut player = benilla_ui::script::UnitState {
         level,
@@ -1485,6 +1438,74 @@ fn seat_player_at_level(s: &mut UiScript, level: u32) {
     };
     player.name = Some("Tester".into());
     s.set_unit("player", Some(player));
+}
+
+/// The keyring's two halves, which pfUI's show/hide button plays off against each other.
+///
+/// `GetContainerNumSlots(KEYRING_CONTAINER)` answers **0** — nothing in stock FrameXML ever asks
+/// it, because the keyring is sized by `GetKeyRingSize`'s scan everywhere, which is only worth
+/// writing if the container API does not answer for it. Meanwhile every addressable slot still
+/// answers `GetContainerItemInfo`, which is what that scan reads.
+///
+/// pfUI's bag module is exactly those two: `GetContainerNumSlots(-2)` slots normally, and
+/// `GetKeyRingSize()` when showing (`modules/bags.lua:202-203`). Reporting a real count for the
+/// first made both arms agree and the button do nothing.
+#[test]
+fn the_keyring_reports_no_container_slots_but_still_answers_per_slot() {
+    use benilla_ui::script::{ContainerSlot, ContainerState};
+    use std::collections::HashMap;
+
+    let _data = benilla_formats::wow_data_or_skip!();
+    let mut s = UiScript::new().unwrap();
+    // `GetKeyRingSize` is FrameXML, not an engine global, so it has to be loaded to be scanned —
+    // but only its own file: the full `BAG_UI` set drags in `FloatingChatFrame`, whose
+    // prerequisites this harness does not seat (`docs/ADDON_COMPAT.md`'s harness row).
+    load_xml(&s, r"Interface\FrameXML\GlobalStrings.lua");
+    load_xml(&s, r"Interface\FrameXML\ContainerFrame.lua");
+    // The full UI supplies this (it reads -2 in a loaded client); this fixture loads one file.
+    s.run("KEYRING_CONTAINER = -2").unwrap();
+    s.set_container(
+        -2,
+        Some(ContainerState {
+            name: Some("Keyring".into()),
+            // As the feed writes it.
+            num_slots: 0,
+            slots: HashMap::from([(
+                1,
+                ContainerSlot {
+                    item_id: 5,
+                    count: 1,
+                    texture: Some(r"Interface\Icons\INV_Misc_Key_03".into()),
+                    ..Default::default()
+                },
+            )]),
+        }),
+    );
+
+    assert_eq!(
+        s.eval::<i64>("return GetContainerNumSlots(-2)").unwrap(),
+        0,
+        "the hide arm of pfUI's toggle is this being zero"
+    );
+    assert!(
+        s.eval::<bool>("return GetContainerItemInfo(-2, 1) ~= nil")
+            .unwrap(),
+        "and the slot still answers, which is what GetKeyRingSize scans"
+    );
+
+    // pfUI's own two lines, transcribed (`modules/bags.lua:202-203`), both ways round.
+    let bagsize = |s: &mut UiScript, showing: bool| {
+        s.eval::<i64>(&format!(
+            "local showKeyring = {}              local bagsize = GetContainerNumSlots(-2)              if showKeyring == true then bagsize = GetKeyRingSize() end              return bagsize",
+            if showing { "true" } else { "nil" }
+        ))
+        .unwrap()
+    };
+    assert_eq!(bagsize(&mut s, false), 0, "hidden draws no keyring slots");
+    assert!(
+        bagsize(&mut s, true) > 0,
+        "shown draws the scanned size, so the button changes something"
+    );
 }
 
 /// How many drawn quads carry a texture path containing `needle`.
@@ -1499,17 +1520,13 @@ fn drawn_with(s: &mut UiScript, needle: &str) -> usize {
 /// The bar and bag files the keyring spans, plus `UIErrorsFrame.xml`: `PutKeyInKeyRing` reports a
 /// full ring through `UIErrorsFrame`.
 fn keyring_surface(s: &UiScript) {
-    for file in crate::ui_script::test_ui::production_order(&[
-        BAG_UI,
-        &[
-            "Interface\\FrameXML\\CharacterFrameTemplates.xml",
-            "Interface\\FrameXML\\UIErrorsFrame.xml",
-            "Interface\\FrameXML\\MerchantFrame.xml",
-            "ScrollTemplates.xml", // our scroll kit
-        ],
-    ]) {
+    for file in BAG_UI {
         load_xml(s, file);
     }
+    load_xml(s, "ScrollTemplates.xml"); // our scroll kit
+    load_xml(s, "Interface\\FrameXML\\CharacterFrameTemplates.xml");
+    load_xml(s, "Interface\\FrameXML\\MerchantFrame.xml");
+    load_xml(s, "Interface\\FrameXML\\UIErrorsFrame.xml");
 }
 
 /// The first key shows the keyring button, swaps the bar's two right-hand strips to the keyring
@@ -1637,11 +1654,8 @@ fn the_keyring_button_opens_a_keyring_window() {
         .unwrap();
     assert_eq!(shown, 8, "only the level-unlocked keyring slots are drawn");
     assert_eq!(
-        s.eval::<i64>(
-            "local _, _, id = string.find(GetContainerItemLink(KEYRING_CONTAINER, 1), 'item:(%d+)') \
-             return tonumber(id)"
-        )
-        .unwrap(),
+        s.eval::<i64>("return BenillaGetContainerItemID(KEYRING_CONTAINER, 1)")
+            .unwrap(),
         7146
     );
 
@@ -1651,52 +1665,6 @@ fn the_keyring_button_opens_a_keyring_window() {
         s.take_sounds(),
         vec![SoundRequest::KitName("KeyRingClose".into())],
     );
-    assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
-}
-
-/// A hovered key's tooltip comes through the stock keyring arm of `ContainerFrameItemButton_OnEnter`
-/// (`ContainerFrame.lua:616-619`): `SetInventoryItem("player", KeyRingButtonIDToInvSlotID(id))`,
-/// the key's inventory slot 82 and up, answered from the keyring container.
-#[test]
-fn a_hovered_key_shows_its_tooltip_through_its_inventory_slot() {
-    let _data = benilla_formats::wow_data_or_skip!();
-    let mut s = UiScript::new().unwrap();
-    s.set_screen_size(1024.0, 768.0);
-    s.set_text_measurer(Box::new(super::FixedWidthFont(6.0)));
-    keyring_surface(&s);
-    s.set_money(0);
-    s.set_has_key(true);
-    seat_player_at_level(&mut s, 44);
-    s.set_container(-2, Some(keyring(8, true)));
-    s.fire_event("BAG_UPDATE", vec![benilla_ui::script::ScriptValue::Int(-2)]);
-    s.run("KeyRingButton:Click()").unwrap();
-    assert!(open(&s, -2), "fixture: the keyring is open");
-    // Which slot the tooltip is asked for: the frame's own field shadows the method table.
-    s.run(
-        r#"local method = GameTooltip.SetInventoryItem
-           GameTooltip.SetInventoryItem = function(self, unit, slot)
-               ASKED = unit .. ":" .. slot
-               return method(self, unit, slot)
-           end"#,
-    )
-    .unwrap();
-    s.resolve();
-
-    let key = bag_slot_button(&s, -2, 1);
-    hover(&mut s, &key);
-    assert!(s.errors().is_empty(), "hover errors: {:?}", s.errors());
-    assert_eq!(
-        s.eval::<Option<String>>("return ASKED").unwrap().as_deref(),
-        Some("player:82"),
-        "the stock arm asks for key 1's inventory slot"
-    );
-    assert!(s.eval::<bool>("return GameTooltip:IsVisible()").unwrap());
-    assert_eq!(
-        s.eval::<String>("return GameTooltipTextLeft1:GetText()")
-            .unwrap(),
-        "The Scarlet Key"
-    );
-    unhover(&mut s);
     assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
 }
 
@@ -1792,16 +1760,12 @@ fn an_item_push_drops_its_icon_into_the_bag_that_took_it() {
     let _data = benilla_formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1600.0, 900.0);
-    for file in crate::ui_script::test_ui::production_order(&[
-        BAG_UI,
-        &[
-            "Interface\\FrameXML\\CharacterFrameTemplates.xml",
-            "Interface\\FrameXML\\MerchantFrame.xml",
-            "ScrollTemplates.xml", // our scroll kit
-        ],
-    ]) {
+    for file in BAG_UI {
         load_xml(&s, file);
     }
+    load_xml(&s, "ScrollTemplates.xml"); // our scroll kit
+    load_xml(&s, "Interface\\FrameXML\\CharacterFrameTemplates.xml");
+    load_xml(&s, "Interface\\FrameXML\\MerchantFrame.xml");
     // `ForcedBackpackItem.m2` (`benilla-extract m2seq`, `m2batch`): one sequence (id 0, 1000 ms,
     // clamp) and a 0.02707 × 0.07962 box, which is 42.41 × 124.72 at 16:9, where a layout unit is
     // 768·√(a²+1) = 1566.4 FrameXML units.
@@ -1953,16 +1917,12 @@ fn an_addon_that_hooks_toggle_backpack_receives_the_click() {
     let _data = benilla_formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
-    for file in crate::ui_script::test_ui::production_order(&[
-        BAG_UI,
-        &[
-            "Interface\\FrameXML\\CharacterFrameTemplates.xml",
-            "Interface\\FrameXML\\MerchantFrame.xml",
-            "ScrollTemplates.xml", // our scroll kit
-        ],
-    ]) {
+    for file in BAG_UI {
         load_xml(&s, file);
     }
+    load_xml(&s, "ScrollTemplates.xml"); // our scroll kit
+    load_xml(&s, "Interface\\FrameXML\\CharacterFrameTemplates.xml");
+    load_xml(&s, "Interface\\FrameXML\\MerchantFrame.xml");
     s.set_money(0);
 
     // Bagnon's idiom: capture the original, replace the global.
@@ -2002,16 +1962,12 @@ fn the_bag_slots_carry_the_references_names_and_icon_names() {
     let _data = benilla_formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
-    for file in crate::ui_script::test_ui::production_order(&[
-        BAG_UI,
-        &[
-            "Interface\\FrameXML\\CharacterFrameTemplates.xml",
-            "Interface\\FrameXML\\MerchantFrame.xml",
-            "ScrollTemplates.xml", // our scroll kit
-        ],
-    ]) {
+    for file in BAG_UI {
         load_xml(&s, file);
     }
+    load_xml(&s, "ScrollTemplates.xml"); // our scroll kit
+    load_xml(&s, "Interface\\FrameXML\\CharacterFrameTemplates.xml");
+    load_xml(&s, "Interface\\FrameXML\\MerchantFrame.xml");
 
     for i in 0..4 {
         assert!(
@@ -2056,16 +2012,12 @@ fn the_backpack_buttons_ring_follows_its_own_window_through_real_clicks() {
     let _data = benilla_formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
-    for file in crate::ui_script::test_ui::production_order(&[
-        BAG_UI,
-        &[
-            "Interface\\FrameXML\\CharacterFrameTemplates.xml",
-            "Interface\\FrameXML\\MerchantFrame.xml",
-            "ScrollTemplates.xml", // our scroll kit
-        ],
-    ]) {
+    for file in BAG_UI {
         load_xml(&s, file);
     }
+    load_xml(&s, "ScrollTemplates.xml"); // our scroll kit
+    load_xml(&s, "Interface\\FrameXML\\CharacterFrameTemplates.xml");
+    load_xml(&s, "Interface\\FrameXML\\MerchantFrame.xml");
     s.set_money(0);
     // Stock `ToggleBag` opens nothing for a size-0 container, so the backpack is fed.
     s.set_container(

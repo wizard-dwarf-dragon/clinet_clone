@@ -8,9 +8,8 @@
 use mlua::{Lua, MultiValue, Value};
 
 use super::binding_abi::flag;
-use super::cursor;
+use super::cursor::{self, CursorPayload};
 use super::Model;
-use crate::script::binding_abi::{Idx, Idx32};
 
 /// The three list types, in the order the app pushes them.
 pub const LIST: usize = 0;
@@ -60,28 +59,14 @@ pub struct AuctionItemRow {
     pub buyout_price: u32,
     /// The current high bid; 0 before any bid.
     pub bid_amount: u32,
-    /// `GetAuctionItemInfo`'s eleventh value, which the app picks per list and row.
-    pub high_bidder: AuctionHighBidder,
+    /// Whether the player holds the high bid: a flag, not a name.
+    pub high_bidder: bool,
     /// The seller's name; `None` while the name query is in flight.
     pub owner: Option<String>,
     /// The time-left bucket, `1..=4` (Short, Medium, Long, Very Long); 0 when not known yet.
     pub time_left: u32,
     /// The full item link: auction rows carry entry, enchant, random property and suffix.
     pub link: Option<String>,
-}
-
-/// `GetAuctionItemInfo`'s `highBidder` (`0x4cf12a`–`0x4cf1a0`): on an `"owner"` row the player
-/// owns, the bidder's name from the name cache; on any other row, `1` when the player holds the
-/// bid. Nil otherwise, which the stock Auctions tab prints as `NO_BIDS`.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub enum AuctionHighBidder {
-    /// No bid, another player's bid on a row the player does not own, or a name not arrived.
-    #[default]
-    Nil,
-    /// The player holds the bid on a row it does not own: `1`.
-    Player,
-    /// The bidder on the player's own auction, by name.
-    Name(String),
 }
 
 /// One of the three lists: the batch the server sent, the pre-cap match count and its sort stack.
@@ -248,13 +233,9 @@ impl super::UiScript {
             .map(|it| (it.bag, it.slot))
     }
 
-    /// Empty the sell slot, once the auction is sent and on session close: the sell-slot clear
-    /// (`0x4cd640`), which lifts the attached item's lock with its `ITEM_LOCK_CHANGED`
-    /// (`0x495420` at `0x4cd653`).
+    /// Empty the sell slot, once the auction is sent and on session close.
     pub fn clear_auction_sell_item(&mut self) {
-        if self.model_mut().auction_sell_item.take().is_some() {
-            self.fire_event("ITEM_LOCK_CHANGED", Vec::new());
-        }
+        self.model_mut().auction_sell_item = None;
     }
 }
 
@@ -269,19 +250,7 @@ fn row_at(model: &Model, kind: &str, index: usize) -> Option<AuctionItemRow> {
 
 /// The sell slot's `(name, texture, count, quality, canUse, stackValue)`, `stackValue` being the
 /// vendor price times the stack: the base of the suggested opening price and the deposit.
-#[allow(clippy::type_complexity)]
-fn sell_item_info(
-    model: &Model,
-) -> Option<(
-    String,
-    Option<String>,
-    u32,
-    i64,
-    bool,
-    u32,
-    u32,
-    Option<String>,
-)> {
+fn sell_item_info(model: &Model) -> Option<(String, Option<String>, u32, i64, bool, u32)> {
     let it = model.auction_sell_item.as_ref()?;
     // The real stack size, not the split-carry field: the deposit is per stack.
     let count = cursor::held_count(model, it);
@@ -290,9 +259,6 @@ fn sell_item_info(
     let quality = it.quality.map_or(-1, i64::from);
     let sell_price = template.map_or(0, |v| v.sell_price);
     let can_use = super::item_stats::item_usable_by_id(model, it.item_id);
-    // The item's stack size, the seventh value the patched 1.12 Lua reads for its deposit
-    // (`Blizzard_AuctionUI.lua:1123`); 1 when the template is unknown, so the arithmetic is safe.
-    let max_stack = template.map_or(1, |v| v.stackable.max(1));
     Some((
         name,
         it.texture.clone(),
@@ -300,8 +266,6 @@ fn sell_item_info(
         quality,
         can_use,
         sell_price.saturating_mul(count),
-        max_stack,
-        it.link.clone(),
     ))
 }
 
@@ -339,15 +303,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // GetAuctionItemInfo(type, index) → twelve values; `highBidder` is a name, `1` or nil.
+    // GetAuctionItemInfo(type, index) → twelve values; `highBidder` is a flag, not the seller.
     g.set(
         "GetAuctionItemInfo",
-        lua.create_function(|lua, (kind, index): (String, Value)| {
-            let index = crate::script::binding_abi::index_arg(
-                lua,
-                index,
-                "Usage: GetAuctionItemInfo(\"type\", index)",
-            )?;
+        lua.create_function(|lua, (kind, index): (String, usize)| {
             let row = {
                 let model = lua.app_data_ref::<Model>().expect("model app_data");
                 row_at(&model, &kind, index)
@@ -395,11 +354,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 Value::Integer(i64::from(r.min_increment)),
                 Value::Integer(i64::from(r.buyout_price)),
                 Value::Integer(i64::from(r.bid_amount)),
-                match &r.high_bidder {
-                    AuctionHighBidder::Nil => Value::Nil,
-                    AuctionHighBidder::Player => flag(true),
-                    AuctionHighBidder::Name(n) => Value::String(lua.create_string(n)?),
-                },
+                flag(r.high_bidder),
                 opt_str(&r.owner)?,
             ]))
         })?,
@@ -409,7 +364,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // live countdown: it moves only when a new list lands.
     g.set(
         "GetAuctionItemTimeLeft",
-        lua.create_function(|lua, (kind, Idx(index)): (String, Idx)| {
+        lua.create_function(|lua, (kind, index): (String, usize)| {
             let model = lua.app_data_ref::<Model>().expect("model app_data");
             Ok(row_at(&model, &kind, index).map_or(0, |r| i64::from(r.time_left)))
         })?,
@@ -417,12 +372,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
 
     g.set(
         "GetAuctionItemLink",
-        lua.create_function(|lua, (kind, index): (String, Value)| {
-            let index = crate::script::binding_abi::index_arg(
-                lua,
-                index,
-                "Usage: GetAuctionItemLink(\"type\", index)",
-            )?;
+        lua.create_function(|lua, (kind, index): (String, usize)| {
             let link = {
                 let model = lua.app_data_ref::<Model>().expect("model app_data");
                 row_at(&model, &kind, index).and_then(|r| r.link)
@@ -461,7 +411,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // SetSelectedAuctionItem(type, index): remembers the auction at that row; out of range clears.
     g.set(
         "SetSelectedAuctionItem",
-        lua.create_function(|lua, (kind, Idx(index)): (String, Idx)| {
+        lua.create_function(|lua, (kind, index): (String, usize)| {
             let mut model = lua.app_data_mut::<Model>().expect("model app_data");
             let Some(i) = list_index(&kind) else {
                 return Ok(());
@@ -659,23 +609,17 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // GetOwnerAuctionItems([page]) / GetBidderAuctionItems([page]): unthrottled, page 0 by default.
     g.set(
         "GetOwnerAuctionItems",
-        lua.create_function(|lua, page: Option<Value>| {
-            // A page that is not a number is page 0 (`0x4cecaa`, `0x4cecfa`): the query never
-            // raises, and `trunc(n)` is the signed page (`0x40a2b0`).
-            let page = crate::script::binding_abi::coerced_number(lua, page);
+        lua.create_function(|lua, page: Option<u32>| {
             let mut model = lua.app_data_mut::<Model>().expect("model app_data");
-            model.auction_owner_query = Some(crate::script::binding_abi::ftol(page) as u32);
+            model.auction_owner_query = Some(page.unwrap_or(0));
             Ok(())
         })?,
     )?;
     g.set(
         "GetBidderAuctionItems",
-        lua.create_function(|lua, page: Option<Value>| {
-            // A page that is not a number is page 0 (`0x4cecaa`, `0x4cecfa`): the query never
-            // raises, and `trunc(n)` is the signed page (`0x40a2b0`).
-            let page = crate::script::binding_abi::coerced_number(lua, page);
+        lua.create_function(|lua, page: Option<u32>| {
             let mut model = lua.app_data_mut::<Model>().expect("model app_data");
-            model.auction_bidder_query = Some(crate::script::binding_abi::ftol(page) as u32);
+            model.auction_bidder_query = Some(page.unwrap_or(0));
             Ok(())
         })?,
     )?;
@@ -714,7 +658,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // CancelAuction(index), always an "owner" row.
     g.set(
         "CancelAuction",
-        lua.create_function(|lua, Idx32(index): Idx32| {
+        lua.create_function(|lua, index: u32| {
             let mut model = lua.app_data_mut::<Model>().expect("model app_data");
             model.auction_cancels.push(index);
             Ok(())
@@ -738,16 +682,13 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(|lua, minutes: u32| {
             let model = lua.app_data_ref::<Model>().expect("model app_data");
             let rate = model.auction.as_ref().map_or(0, |a| a.deposit_percent);
-            let stack_value = sell_item_info(&model).map_or(0, |(_, _, _, _, _, v, _, _)| v);
+            let stack_value = sell_item_info(&model).map_or(0, |(_, _, _, _, _, v)| v);
             Ok(i64::from(deposit_for(rate, stack_value, minutes)))
         })?,
     )?;
 
-    // GetAuctionSellItemInfo() → name, texture, count, quality, canUse, price, maxStack, link: the
-    // eight the patched 1.12 Lua reads (`Blizzard_AuctionUI.lua:1123` reads `maxStack` for the
-    // deposit; the era's own six plus the stacked-item pair). An empty slot answers count 1,
-    // quality -1 and maxStack 1: the stock Lua reads `count > 1` and does `maxStack - stackSize`
-    // unguarded, so both must be numbers.
+    // GetAuctionSellItemInfo() → name, texture, count, quality, canUse, price: six values always.
+    // An empty slot answers count 1 and quality -1: the stock Lua reads `count > 1` unguarded.
     g.set(
         "GetAuctionSellItemInfo",
         lua.create_function(|lua, ()| {
@@ -755,8 +696,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 let model = lua.app_data_ref::<Model>().expect("model app_data");
                 sell_item_info(&model)
             };
-            let Some((name, texture, count, quality, can_use, price, max_stack, link)) = info
-            else {
+            let Some((name, texture, count, quality, can_use, price)) = info else {
                 return Ok(MultiValue::from_vec(vec![
                     Value::Nil,
                     Value::Nil,
@@ -764,8 +704,6 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     Value::Integer(-1),
                     Value::Nil,
                     Value::Integer(0),
-                    Value::Integer(1),
-                    Value::Nil,
                 ]));
             };
             Ok(MultiValue::from_vec(vec![
@@ -782,22 +720,17 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 Value::Integer(quality),
                 flag(can_use),
                 Value::Integer(i64::from(price)),
-                Value::Integer(i64::from(max_stack)),
-                match &link {
-                    Some(l) => Value::String(lua.create_string(l)?),
-                    None => Value::Nil,
-                },
             ]))
         })?,
     )?;
 
-    // ClickAuctionSellItemButton() (`0x4ce310`): attach the cursor's item, putting an earlier
-    // attachment back on the cursor ([`cursor::click_attach_slot`]). The app signals
-    // `NEW_AUCTION_UPDATE` when it sees the sell slot change.
+    // ClickAuctionSellItemButton(): attach the cursor's item, or pick the attached one back up;
+    // every cursor write queues both CURSOR_UPDATE and ITEM_LOCK_CHANGED.
     g.set(
         "ClickAuctionSellItemButton",
         lua.create_function(|lua, ()| {
-            cursor::click_attach_slot(lua, |model| &mut model.auction_sell_item);
+            let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+            click_auction_sell_item(&mut model);
             Ok(())
         })?,
     )?;
@@ -834,31 +767,32 @@ const AUCTION_INV_TYPES: [(u32, &str); 14] = [
     (23, "INVTYPE_HOLDABLE"),
 ];
 
-#[cfg(test)]
-mod tests {
-    /// The owner and bidder queries (`0x4cec80`, `0x4cecd0`) read `trunc(n)` as the page and take
-    /// anything else for page 0; they never raise.
-    #[test]
-    fn owner_and_bidder_queries_default_to_page_zero_and_never_raise() {
-        let mut s = crate::script::UiScript::new().unwrap();
-        for (call, page) in [
-            ("()", 0),
-            ("(2)", 2),
-            ("(2.9)", 2),
-            ("('x')", 0),
-            ("({})", 0),
-            ("(nil)", 0),
-            ("(-1)", u32::MAX),
-        ] {
-            s.run(&format!(
-                "GetOwnerAuctionItems{call} GetBidderAuctionItems{call}"
-            ))
-            .unwrap_or_else(|e| panic!("{call} raised: {e}"));
-            assert_eq!(s.take_auction_owner_query(), Some(page), "owner {call}");
-            assert_eq!(s.take_auction_bidder_query(), Some(page), "bidder {call}");
+/// Attach the cursor's item to the sell slot, or with an empty cursor pick the attached one back
+/// up; any other payload stays on the cursor.
+fn click_auction_sell_item(model: &mut Model) {
+    match model.cursor.take() {
+        Some(CursorPayload::Item(item)) => {
+            let (bag, slot) = (item.bag, item.slot);
+            model.auction_sell_item = Some(item);
+            cursor::queue_cursor_update(model);
+            cursor::queue_lock_changed(model, bag, slot);
+        }
+        None => {
+            if let Some(item) = model.auction_sell_item.take() {
+                let (bag, slot) = (item.bag, item.slot);
+                model.cursor = Some(CursorPayload::Item(item));
+                cursor::queue_cursor_update(model);
+                cursor::queue_lock_changed(model, bag, slot);
+            }
+        }
+        Some(other) => {
+            model.cursor = Some(other);
         }
     }
+}
 
+#[cfg(test)]
+mod tests {
     use super::*;
     use crate::script::UiScript;
 
@@ -984,30 +918,6 @@ mod tests {
         assert_eq!(n, 0, "zero values, not one nil");
     }
 
-    /// The eleventh value is the name, `1` or nil as the app picked it (`0x4cf12a`–`0x4cf1a0`).
-    #[test]
-    fn high_bidder_answers_a_name_a_one_or_nil() {
-        let mut s = UiScript::new().unwrap();
-        let mut state = page(&[1, 2, 3]);
-        state.lists[LIST].rows[0].high_bidder = AuctionHighBidder::Name("Bidder".into());
-        state.lists[LIST].rows[1].high_bidder = AuctionHighBidder::Player;
-        s.set_auction(Some(state));
-        let eleventh = |i: usize| {
-            s.eval::<Value>(&format!(
-                r#"local _,_,_,_,_,_,_,_,_,_,h = GetAuctionItemInfo("list", {i}) return h"#
-            ))
-            .unwrap()
-        };
-        assert_eq!(
-            eleventh(1)
-                .as_string()
-                .map(|v| v.to_str().unwrap().to_string()),
-            Some("Bidder".into())
-        );
-        assert_eq!(eleventh(2), Value::Integer(1));
-        assert_eq!(eleventh(3), Value::Nil);
-    }
-
     /// A 9-copper stack at 5% over 24 h deposits 0 here, where vmangos charges 5.
     #[test]
     fn the_deposit_is_the_clients_arithmetic_truncation_and_all() {
@@ -1126,72 +1036,5 @@ mod tests {
         assert!(list.reversed("quality"), "remembered, and reversed");
         assert!(!list.reversed("level"));
         assert!(!list.reversed("seller"), "never sorted by: not reversed");
-    }
-
-    /// The attach clears with `SetCursorItem(0, …)` (`0x4ce56a`): no unlock and no
-    /// `ITEM_LOCK_CHANGED`, so the item stays locked in its bag and cannot be picked up again,
-    /// until the sell-slot clear lifts the lock with its event (`0x4cd653`).
-    #[test]
-    fn an_item_in_the_sell_slot_keeps_its_lock_until_it_leaves() {
-        use crate::script::cursor::{bag_lock_probe, two_item_bag};
-        use crate::script::tick::heard;
-        let mut s = UiScript::new().unwrap();
-        s.set_container(0, Some(two_item_bag()));
-        s.run("PickupContainerItem(0, 1)").unwrap();
-        heard::listen(
-            &s,
-            &["ITEM_LOCK_CHANGED", "CURSOR_UPDATE"],
-            Some(&bag_lock_probe(1)),
-        );
-        s.run("ClickAuctionSellItemButton()").unwrap();
-        assert_eq!(heard::take(&s), ["CURSOR_UPDATE 1"]);
-        s.run("PickupContainerItem(0, 1)").unwrap();
-        assert!(
-            s.cursor_payload().is_none(),
-            "a locked item is not picked up"
-        );
-        s.clear_auction_sell_item();
-        assert_eq!(heard::take(&s), ["ITEM_LOCK_CHANGED nil"]);
-        s.clear_auction_sell_item();
-        assert!(
-            heard::take(&s).is_empty(),
-            "an empty slot's clear signals nothing"
-        );
-    }
-
-    /// An occupied sell slot puts the old item back on the cursor through `SetCursorItem(0, …)`
-    /// (`0x4ce4f2`-`0x4ce56c`), both items staying locked; with nothing held and nothing attached
-    /// the click is `ClearCursor(1,1)` (`0x4ce523`).
-    #[test]
-    fn an_attach_onto_an_occupied_sell_slot_puts_the_old_item_on_the_cursor() {
-        use crate::script::cursor::{bag_lock_probe, install_kind_probe, two_item_bag};
-        use crate::script::tick::heard;
-        let mut s = UiScript::new().unwrap();
-        s.set_container(0, Some(two_item_bag()));
-        install_kind_probe(&s);
-        s.run("PickupContainerItem(0, 1) ClickAuctionSellItemButton() PickupContainerItem(0, 2)")
-            .unwrap();
-        heard::listen(
-            &s,
-            &["CURSOR_UPDATE", "ITEM_LOCK_CHANGED"],
-            Some("CursorKind()"),
-        );
-        s.run("ClickAuctionSellItemButton()").unwrap();
-        assert_eq!(
-            heard::take(&s),
-            ["CURSOR_UPDATE none", "CURSOR_UPDATE item"]
-        );
-        assert_eq!(s.cursor_item().map(|i| i.slot), Some(1));
-        assert_eq!(s.auction_sell_item(), Some((0, 2)));
-        for slot in [1, 2] {
-            let probe = bag_lock_probe(slot);
-            assert!(s.eval::<bool>(&format!("return {probe} == 1")).unwrap());
-        }
-        s.run("ClearCursor() ClickAuctionSellItemButton() ClearCursor()")
-            .unwrap();
-        assert_eq!(s.auction_sell_item(), None);
-        heard::take(&s);
-        s.run("ClickAuctionSellItemButton()").unwrap();
-        assert_eq!(heard::take(&s), ["CURSOR_UPDATE none"]);
     }
 }

@@ -28,6 +28,10 @@ pub(super) enum DynIcon {
     ClassSlot(u8),
     /// An info-panel header icon.
     Info(InfoKind),
+    /// One `ChallengeIcon<n>` under the Challenges header: the `n`-th *taken* challenge's icon,
+    /// which is how `ChallengeList_OnHide` packs them (it walks the list and fills the icons in
+    /// order, hiding the rest).
+    Challenge(u8),
 }
 
 /// A text whose content follows the selection.
@@ -42,6 +46,13 @@ pub(super) enum DynText {
     InfoAbilities,
     /// A class slot's hover label.
     ClassSlotLabel(u8),
+    /// The picker's description panel: `ChallengesTooltipTitle` and `ChallengesTooltipNotes` for
+    /// whichever entry the pointer is over, or empty with the pointer elsewhere.
+    ChallengeTipTitle,
+    ChallengeTipNotes,
+    /// The red line `ChallengesTooltip_Update` appends when the hovered entry's gate would refuse
+    /// the click; empty otherwise.
+    ChallengeTipRefusal,
 }
 
 /// A tint that follows the selected faction, the reference's `SetBackdropColor`: an `ImageNode`
@@ -80,3 +91,16 @@ pub(super) struct ScrollThumb {
 pub(super) struct ScrollHides {
     pub(super) scroll: Entity,
 }
+
+/// The `ChallengeList` modal, shown while the picker is open.
+#[derive(Component)]
+pub(super) struct ChallengeFrame;
+
+/// One entry's `$parentSelected` band (`Glue-CharacterSelect-Highlight`, ADD), lit while that
+/// challenge is staged.
+#[derive(Component)]
+pub(super) struct ChallengeSelected(pub(super) u8);
+
+/// The picker's description panel, shown while the pointer is over an entry.
+#[derive(Component)]
+pub(super) struct ChallengeTip;
