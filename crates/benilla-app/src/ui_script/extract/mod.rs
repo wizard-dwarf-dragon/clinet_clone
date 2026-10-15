@@ -438,11 +438,15 @@ pub(super) fn tick_script(
         // rendering behind a dead UI, and a stranded claim would hold a pooled booth for a
         // `FrameHandle` the next VM will reuse for something else.
         booths.panes.0.clear();
+        booths.bake_sizes.0.clear();
+        booths.bake_sizes.0.clear();
         booths.unit_panes.release_all();
         return;
     };
     let Ok(window) = window.single() else {
         booths.panes.0.clear();
+        booths.bake_sizes.0.clear();
+        booths.bake_sizes.0.clear();
         booths.unit_panes.release_all();
         return;
     };
@@ -978,6 +982,7 @@ pub(super) fn paint_script(
     // drawn pane, so it is the only one that can tell a pane that stopped drawing from one whose
     // entry simply did not change ([`crate::portrait::UnitPaneBooths::sweep_begin`]).
     booths.panes.0.clear();
+    booths.bake_sizes.0.clear();
     booths.unit_panes.sweep_begin();
     let mut spans: Vec<u32> = Vec::with_capacity(prev.extracted.len());
     for eq in extracted {
@@ -1239,6 +1244,16 @@ fn convert_entry(
                     .panes
                     .0
                     .insert(slot.to_string(), rect.width() / rect.height());
+                // Separately from the aspect, and read by nothing that decides what the pane
+                // shows: the bake's resolution in physical pixels, as the model tiles measure
+                // themselves. The rect is in FrameXML units; a bake has to be sized in real ones.
+                let dpi = booths.tiles.dpi.max(0.01);
+                let longest = (rect.width().max(rect.height()) * dpi).round().max(1.0);
+                #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
+                booths.bake_sizes.0.insert(
+                    slot.to_string(),
+                    crate::portrait::pane_bake_size(longest as u32),
+                );
             }
             // The bake is premultiplied; the 2D stand-in while a model streams is straight alpha.
             let (handle, premultiplied) = match booths.images.0.get(slot) {
@@ -1717,6 +1732,7 @@ mod clip_plumb_tests {
         app.init_resource::<Assets<Image>>();
         app.init_resource::<PortraitImages>();
         app.init_resource::<crate::portrait::BoothPanes>();
+        app.init_resource::<crate::portrait::PaneBakeSizes>();
         app.init_resource::<crate::portrait::UnitPaneBooths>();
         app.init_resource::<crate::ui_models::UiModelTiles>();
         app.init_resource::<crate::minimap::MinimapWidget>();
@@ -1804,6 +1820,7 @@ mod clip_plumb_tests {
         app.init_resource::<Assets<Image>>();
         app.init_resource::<PortraitImages>();
         app.init_resource::<crate::portrait::BoothPanes>();
+        app.init_resource::<crate::portrait::PaneBakeSizes>();
         app.init_resource::<crate::portrait::UnitPaneBooths>();
         app.init_resource::<crate::ui_models::UiModelTiles>();
         app.init_resource::<crate::minimap::MinimapWidget>();
@@ -1999,6 +2016,7 @@ mod extract_gate_tests {
         app.init_resource::<Assets<Image>>();
         app.init_resource::<PortraitImages>();
         app.init_resource::<crate::portrait::BoothPanes>();
+        app.init_resource::<crate::portrait::PaneBakeSizes>();
         app.init_resource::<crate::portrait::UnitPaneBooths>();
         app.init_resource::<crate::ui_models::UiModelTiles>();
         app.init_resource::<crate::minimap::MinimapWidget>();

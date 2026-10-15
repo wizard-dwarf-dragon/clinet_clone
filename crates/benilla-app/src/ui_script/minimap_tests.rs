@@ -480,6 +480,7 @@ fn a_shown_ping_pane_asks_for_a_tile_and_draws_its_cell() {
     app.init_resource::<Assets<Image>>();
     app.init_resource::<crate::portrait::PortraitImages>();
     app.init_resource::<crate::portrait::BoothPanes>();
+    app.init_resource::<crate::portrait::PaneBakeSizes>();
     app.init_resource::<crate::portrait::UnitPaneBooths>();
     app.init_resource::<UiModelTiles>();
     app.init_resource::<crate::minimap::MinimapWidget>();

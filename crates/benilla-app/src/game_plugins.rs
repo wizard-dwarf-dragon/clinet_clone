@@ -822,7 +822,14 @@ pub(crate) mod schedule_tests {
     /// resolved 261 pairs that `sync_body_booths` previously had no declared order against at
     /// all. One honest edge in a busy part of the graph is worth more than a long allowance,
     /// which is the whole reason this number ratchets.
-    const UPDATE_ACTIONABLE_CEILING: usize = 4_958;
+    /// +4 for `portrait::resize_pane_targets`, which steps a pooled pane's bake between 256² and
+    /// 512² as the pane drawing it changes size. It holds `Assets<Image>`, so it pairs with the
+    /// other holders — two debug observers (`log_booth_pose`, `dump_booth_target`), the UI paint
+    /// that only *reads* the target to draw it, and a collider finisher that shares the collection
+    /// and nothing in it. It is the sole writer of a booth target's size, and it reaches for
+    /// `get_mut` only when the size actually changes, so in every other frame it writes nothing at
+    /// all for an order to matter to.
+    const UPDATE_ACTIONABLE_CEILING: usize = 4_962;
     const UPDATE_ACTIONABLE_SLACK: usize = 40;
 
     fn ratchet(what: &str, n: usize, ceiling: usize, slack: usize) {

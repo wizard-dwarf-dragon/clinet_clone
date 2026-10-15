@@ -726,6 +726,41 @@ fn trace_booth_churn(
 #[derive(Resource, Default)]
 pub(crate) struct BoothPanes(pub(crate) HashMap<String, f32>);
 
+/// The bake a pane larger than [`UNIT_PANE_SIZE`] gets instead.
+///
+/// The pool was built for unit-frame portrait boxes, where 256² is generous. It now also serves
+/// whole windows: Tmog's full-body preview is ~500 physical pixels tall, and drawn from a 256²
+/// bake it is visibly soft beside its own grid of cards — which 256² oversamples. One size cannot
+/// serve both. 512² is one step, taken only by panes big enough to show it, so a page of fifteen
+/// cards plus one large preview pays for a single upgrade (2 MB), not sixteen.
+const UNIT_PANE_MAX_SIZE: u32 = 512;
+
+/// The bake size a pane `longest_px` physical pixels along its longest side deserves.
+///
+/// A step rather than a fit, so dragging a window or moving the UI-scale slider cannot reallocate
+/// a render target every frame.
+pub(crate) fn pane_bake_size(longest_px: u32) -> u32 {
+    if longest_px > UNIT_PANE_SIZE {
+        UNIT_PANE_MAX_SIZE
+    } else {
+        UNIT_PANE_SIZE
+    }
+}
+
+/// The bake size each **drawn** pooled pane asks for, written by the UI extract and read by
+/// [`resize_pane_targets`] alone.
+///
+/// A channel of its own rather than a field on [`BoothPanes`], deliberately. The first attempt at
+/// this widened `BoothPanes`' value type, which `sync_body_booth` and the dressing room read to
+/// frame their cameras — so a change meant for resolution reached into the path that decides what
+/// a pane *shows*, and a page of previews stopped showing their own looks. What size a booth bakes
+/// at is nobody's business but the booth's.
+///
+/// Only drawn panes appear: an absent entry means "not on screen this frame", never "wants the
+/// default", so a paced pane cannot shrink its own target between renders.
+#[derive(Resource, Default)]
+pub(crate) struct PaneBakeSizes(pub(crate) HashMap<String, u32>);
+
 /// The dynamic unit-pane booths' slot names, one per pool slot. Fixed strings, not minted per
 /// pane, so the whole String-keyed booth machinery ([`Booths`], [`BoothCam`], [`PortraitImages`],
 /// [`BoothPanes`]) carries them with no second rendering path: a slot is a booth like any other,
@@ -768,6 +803,79 @@ pub(crate) const UNIT_PANE_SLOTS: [&str; 24] = [
     "unitpane22",
     "unitpane23",
 ];
+
+/// A booth standing on `target` and nothing else, for the resize tests.
+#[cfg(test)]
+fn test_booth(world: &mut World, target: Handle<Image>) -> Booth {
+    Booth {
+        layer: RenderLayers::layer(0),
+        root: world.spawn_empty().id(),
+        target,
+        baked: None,
+        baked_guid: None,
+        staged: None,
+        bakes: 0,
+        snap: None,
+        shown: false,
+        show_rev: 0,
+        wake: 0,
+        live: false,
+        pool_paced: false,
+        pace_seen: 0.0,
+        pending: Vec::new(),
+        pending_since: None,
+        pipes_settling: false,
+        pipes_since: None,
+        aspect: 1.0,
+        rigged: false,
+        turn: Turn::default(),
+        parked: false,
+    }
+}
+
+/// Size each pooled pane's bake to the pane that draws it.
+///
+/// **The size is probed read-only and `get_mut` is reached for only when it must change.** That is
+/// the whole trick, and getting it wrong is what sank the first attempt: `Assets::get_mut` marks
+/// the asset modified, a modified `Image` is re-uploaded from its CPU pixels, and those pixels are
+/// the zero-fill the target was created with — so calling it every frame quietly wiped whatever
+/// the booth had just rendered into the target, and every pane showed the same nothing.
+///
+/// A resize does drop what the target held, which is why the booth is woken after one: otherwise a
+/// paced pane would sit on an empty box until its next cadence tick.
+fn resize_pane_targets(
+    sizes: Res<PaneBakeSizes>,
+    mut booths: ResMut<Booths>,
+    mut images: ResMut<Assets<Image>>,
+) {
+    for slot in UNIT_PANE_SLOTS {
+        // Only a pane that is on screen may size its bake.
+        let Some(&want) = sizes.0.get(slot) else {
+            continue;
+        };
+        let Some(booth) = booths.0.get_mut(slot) else {
+            continue;
+        };
+        let have = images
+            .get(&booth.target)
+            .map(|image| image.texture_descriptor.size.width);
+        if have.is_none_or(|have| have == want) {
+            continue;
+        }
+        let Some(image) = images.get_mut(&booth.target) else {
+            continue;
+        };
+        image.resize(Extent3d {
+            width: want,
+            height: want,
+            depth_or_array_layers: 1,
+        });
+        booth.wake = booth.wake.max(BOOTH_SETTLE_FRAMES);
+        if booth_log() {
+            eprintln!("[booth] pane target slot={slot} resized {have:?} -> {want}");
+        }
+    }
+}
 
 /// The dynamic unit-pane bake size, square. Deviation: the reference draws a `<PlayerModel>`
 /// straight into the back buffer at the pane's own rect (`0x76d240`), so it has no bake size at
@@ -939,6 +1047,8 @@ pub(crate) struct BoothBridge<'w> {
     pub(crate) tiles: ResMut<'w, crate::ui_models::UiModelTiles>,
     /// The unit panes' half: which pooled booth each drawn `SetUnit` pane samples.
     pub(crate) unit_panes: ResMut<'w, UnitPaneBooths>,
+    /// How big a bake each drawn pooled pane wants ([`PaneBakeSizes`]).
+    pub(crate) bake_sizes: ResMut<'w, PaneBakeSizes>,
 }
 
 impl BoothBridge<'_> {
@@ -1158,6 +1268,7 @@ impl Plugin for PortraitPlugin {
             .init_resource::<dressup::DressUpBakes>()
             .init_resource::<Booths>()
             .init_resource::<BoothPanes>()
+            .init_resource::<PaneBakeSizes>()
             .init_resource::<UnitPaneBooths>()
             .init_resource::<GxAspect>()
             .init_resource::<BoothLight>()
@@ -1195,6 +1306,9 @@ impl Plugin for PortraitPlugin {
                     // After the syncs, the only writers of the yaw it spends.
                     booth::drive_booth_turn,
                     // Last: it reads the wake/pending state every sync above may have armed.
+                    // Before the gate, so a pane that just changed size is repainted on the
+                    // same frame its booth is woken for it.
+                    resize_pane_targets,
                     gate_booth_cameras,
                 )
                     .chain(),
@@ -3572,5 +3686,120 @@ mod stage_latch_tests {
     fn an_empty_booth_is_fresh() {
         let (pane, _) = two_panes();
         assert!(needs_restage(None, pane, 1, 1.0, 1.0));
+    }
+}
+
+#[cfg(test)]
+mod pane_bake_size_tests {
+    use bevy::asset::{AssetApp, AssetEvent, AssetPlugin, Assets};
+    use bevy::prelude::*;
+
+    use super::{
+        new_target_image, pane_bake_size, resize_pane_targets, Booths, PaneBakeSizes,
+        UNIT_PANE_MAX_SIZE, UNIT_PANE_SIZE, UNIT_PANE_SLOTS,
+    };
+
+    /// A portrait box keeps the small bake; 256² already oversamples one.
+    #[test]
+    fn a_portrait_box_keeps_the_small_bake() {
+        assert_eq!(pane_bake_size(36), UNIT_PANE_SIZE);
+        assert_eq!(pane_bake_size(140), UNIT_PANE_SIZE);
+        // Exactly the bake's size is a 1:1 sample, so it does not step up.
+        assert_eq!(pane_bake_size(UNIT_PANE_SIZE), UNIT_PANE_SIZE);
+    }
+
+    /// A pane with more pixels than its bake steps up — Tmog's preview, the case this exists for.
+    #[test]
+    fn a_pane_larger_than_its_bake_steps_up() {
+        assert_eq!(pane_bake_size(UNIT_PANE_SIZE + 1), UNIT_PANE_MAX_SIZE);
+        assert_eq!(pane_bake_size(520), UNIT_PANE_MAX_SIZE);
+        // One step only: a third size would cost every slot that took it.
+        assert_eq!(pane_bake_size(4096), UNIT_PANE_MAX_SIZE);
+    }
+
+    /// Build an app holding one pooled booth whose target is `size`² .
+    fn app_with_booth(size: u32) -> (App, Handle<Image>) {
+        let mut app = App::new();
+        app.add_plugins(AssetPlugin::default())
+            .init_asset::<Image>()
+            .init_resource::<Booths>()
+            .init_resource::<PaneBakeSizes>();
+        let target = app
+            .world_mut()
+            .resource_mut::<Assets<Image>>()
+            .add(new_target_image(size));
+        let booth = super::test_booth(app.world_mut(), target.clone());
+        app.world_mut()
+            .resource_mut::<Booths>()
+            .0
+            .insert(UNIT_PANE_SLOTS[0].to_string(), booth);
+        app.add_systems(Update, resize_pane_targets);
+        (app, target)
+    }
+
+    /// Whether the image asset was announced as modified during the last update.
+    fn was_modified(app: &mut App, target: &Handle<Image>) -> bool {
+        let id = target.id();
+        app.world_mut()
+            .resource_mut::<Messages<AssetEvent<Image>>>()
+            .drain()
+            .any(|e| matches!(e, AssetEvent::Modified { id: got } if got == id))
+    }
+
+    /// **The bug that sank the first attempt.** A target already at the right size must not be
+    /// touched: `Assets::get_mut` marks the asset modified, a modified `Image` is re-uploaded from
+    /// its CPU pixels — the zero-fill it was created with — and that silently erases whatever the
+    /// booth rendered into it. Reaching for `get_mut` to *read* a size cost a page of previews
+    /// their content.
+    #[test]
+    fn a_target_already_the_right_size_is_not_touched() {
+        let (mut app, target) = app_with_booth(UNIT_PANE_SIZE);
+        app.world_mut()
+            .resource_mut::<PaneBakeSizes>()
+            .0
+            .insert(UNIT_PANE_SLOTS[0].to_string(), UNIT_PANE_SIZE);
+        app.update();
+        assert!(
+            !was_modified(&mut app, &target),
+            "the target was marked modified without changing size; its pixels will be re-uploaded \
+             over the booth's render"
+        );
+    }
+
+    /// A pane that is not drawn publishes no size, so nothing is touched at all.
+    #[test]
+    fn an_undrawn_pane_touches_nothing() {
+        let (mut app, target) = app_with_booth(UNIT_PANE_SIZE);
+        app.update(); // `PaneBakeSizes` is empty
+        assert!(!was_modified(&mut app, &target));
+        let size = app
+            .world()
+            .resource::<Assets<Image>>()
+            .get(&target)
+            .expect("target")
+            .texture_descriptor
+            .size
+            .width;
+        assert_eq!(size, UNIT_PANE_SIZE, "an undrawn pane must not resize");
+    }
+
+    /// And when the size really differs, it does resize — the feature still works.
+    #[test]
+    fn a_pane_that_grew_gets_a_bigger_bake() {
+        let (mut app, target) = app_with_booth(UNIT_PANE_SIZE);
+        app.world_mut()
+            .resource_mut::<PaneBakeSizes>()
+            .0
+            .insert(UNIT_PANE_SLOTS[0].to_string(), UNIT_PANE_MAX_SIZE);
+        app.update();
+        let size = app
+            .world()
+            .resource::<Assets<Image>>()
+            .get(&target)
+            .expect("target")
+            .texture_descriptor
+            .size
+            .width;
+        assert_eq!(size, UNIT_PANE_MAX_SIZE);
     }
 }
