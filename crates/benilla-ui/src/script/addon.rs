@@ -701,6 +701,16 @@ impl super::UiScript {
     }
 
     /// Mark an addon the startup walk ran as loaded, for `IsAddOnLoaded`.
+    /// Is this addon's load already done? True for one the startup walk ran **and** for one an
+    /// earlier addon pulled in with `LoadAddOn` from its own `ADDON_LOADED` handler, which is how
+    /// every LoadOnDemand data module actually arrives.
+    pub fn addon_is_loaded(&self, name: &str) -> bool {
+        self.model_ref()
+            .addons
+            .iter()
+            .any(|a| a.name.eq_ignore_ascii_case(name) && a.loaded)
+    }
+
     pub fn mark_addon_loaded(&mut self, name: &str) {
         if let Some(a) = self
             .model_mut()

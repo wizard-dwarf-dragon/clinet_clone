@@ -759,10 +759,17 @@ pub(super) fn load_third_party(
         // `## LoadOnDemand: 1` waits for `LoadAddOn`: `0x51f600` loads only records whose
         // LoadOnDemand byte is 0.
         if addon.toc.load_on_demand() {
-            info!(
-                "ui_script: {} is LoadOnDemand — not loaded (no LoadAddOn() yet)",
-                addon.name
-            );
+            // Said only while it is still true. An addon earlier in the walk can have loaded this
+            // one already, from its own `ADDON_LOADED`: AI_VoiceOver's `OnInitialize` does
+            // exactly that for its three data modules, 224 ms of it, and this line then went on
+            // claiming "no LoadAddOn() yet" for addons that were already in memory — which reads
+            // as the bug it is not, and cost a debugging session saying so.
+            if !script.addon_is_loaded(&addon.name) {
+                info!(
+                    "ui_script: {} is LoadOnDemand — not loaded (no LoadAddOn() yet)",
+                    addon.name
+                );
+            }
             continue;
         }
         // Re-armed per addon, so one runaway cannot fail every addon after it; a dependency
