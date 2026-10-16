@@ -463,6 +463,7 @@ mod caret_tests {
         app.init_resource::<PortraitImages>();
         app.init_resource::<crate::portrait::BoothPanes>();
         app.init_resource::<crate::portrait::PaneBakeSizes>();
+        app.init_resource::<crate::portrait::PanePositions>();
         app.init_resource::<crate::portrait::UnitPaneBooths>();
         app.init_resource::<crate::ui_models::UiModelTiles>();
         app.init_resource::<crate::minimap::MinimapWidget>();

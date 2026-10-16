@@ -761,6 +761,26 @@ pub(crate) fn pane_bake_size(longest_px: u32) -> u32 {
 #[derive(Resource, Default)]
 pub(crate) struct PaneBakeSizes(pub(crate) HashMap<String, u32>);
 
+/// Each drawn pane's `Model:SetPosition`, as the translation its booth's model root carries: one
+/// model unit per `SetPosition` unit, in bevy's axes, converted at the publish so no booth has to
+/// know the widget's coordinate order. The extract's `ModelPane` arm says why the reference's
+/// `· layoutScale` is deliberately left off here.
+///
+/// A channel of its own, keyed by slot, for the reason [`PaneBakeSizes`] gives and one more: it
+/// serves the four stock window panes as well as the pool, and only the extract can see a pane's
+/// effective scale. Written where the aspect is and cleared with it; an absent entry means "not
+/// drawn this frame", which keeps the translation already applied rather than snapping the model
+/// back to the origin ([`pane_position`]).
+///
+/// It shows at all because `<PlayerModel>`'s camera is frozen (`0x7acf10`). A plain `<Model>`'s
+/// perspective leg publishes its authored camera through this very root (`0x718960`), so there
+/// the translate cancels and moves nothing — which is what
+/// [`crate::capture::probe_model_camera`]'s `position` leg pins. On a `<PlayerModel>` it is how
+/// Tmog zooms its preview with the wheel, pans it with a right-drag, and frames each browse card
+/// on the slot being browsed (`Tmog.lua`'s `Positions[slot][race][sex]`).
+#[derive(Resource, Default)]
+pub(crate) struct PanePositions(pub(crate) HashMap<String, Vec3>);
+
 /// The dynamic unit-pane booths' slot names, one per pool slot. Fixed strings, not minted per
 /// pane, so the whole String-keyed booth machinery ([`Booths`], [`BoothCam`], [`PortraitImages`],
 /// [`BoothPanes`]) carries them with no second rendering path: a slot is a booth like any other,
@@ -1065,6 +1085,8 @@ pub(crate) struct BoothBridge<'w> {
     pub(crate) unit_panes: ResMut<'w, UnitPaneBooths>,
     /// How big a bake each drawn pooled pane wants ([`PaneBakeSizes`]).
     pub(crate) bake_sizes: ResMut<'w, PaneBakeSizes>,
+    /// Where each drawn pane puts its model ([`PanePositions`]).
+    pub(crate) positions: ResMut<'w, PanePositions>,
 }
 
 impl BoothBridge<'_> {
@@ -1242,6 +1264,8 @@ fn pool_pace_phases(drawn: [bool; UNIT_PANE_SLOTS.len()]) -> ([f64; UNIT_PANE_SL
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct BoothFraming<'w> {
     pub(crate) panes: Res<'w, BoothPanes>,
+    /// `Model:SetPosition`, the model root's translate ([`PanePositions`]).
+    pub(crate) positions: Res<'w, PanePositions>,
     pub(crate) gx: Res<'w, GxAspect>,
 }
 
@@ -1285,6 +1309,7 @@ impl Plugin for PortraitPlugin {
             .init_resource::<Booths>()
             .init_resource::<BoothPanes>()
             .init_resource::<PaneBakeSizes>()
+            .init_resource::<PanePositions>()
             .init_resource::<UnitPaneBooths>()
             .init_resource::<GxAspect>()
             .init_resource::<BoothLight>()
@@ -2224,9 +2249,9 @@ fn sync_body_booths(
     mut palettes: ResMut<benilla_world::rig_palette::RigPalettes>,
     mut wow_mats: ResMut<Assets<WowModelMaterial>>,
     mut env_cache: Local<Option<bool>>,
-    // The applied `(yaw, root scale)` per slot, which a resize re-latches without a re-bake;
-    // `None` is a booth with nothing posed in it.
-    mut last_pose: Local<HashMap<&'static str, Option<(f32, f32)>>>,
+    // The applied root pose per slot ([`RootPose`]), which a resize or a `SetPosition`
+    // re-latches without a re-bake; `None` is a booth with nothing posed in it.
+    mut last_pose: Local<HashMap<&'static str, Option<RootPose>>>,
     mut cams: Query<(&BoothCam, &mut Transform, &mut Projection)>,
     framing_in: BoothFraming,
     anim_data: Option<Res<crate::creature_anim::AnimData>>,
@@ -2273,6 +2298,7 @@ fn sync_body_booths(
             &mut cams,
             anim_data.as_deref(),
             &framing_in.panes,
+            &framing_in.positions,
         );
     }
     // The dynamic pool: an addon's own pane, through the camera it asked for, animating at the
@@ -2322,6 +2348,7 @@ fn sync_body_booths(
                 &mut cams,
                 anim_data.as_deref(),
                 &framing_in.panes,
+                &framing_in.positions,
                 last_pose.entry(slot).or_default(),
             ) {
                 log_pane_source(slot, claim.map(|c| c.pane), why, &mut pane_source);
@@ -2352,6 +2379,7 @@ fn sync_body_booths(
             &mut cams,
             anim_data.as_deref(),
             &framing_in.panes,
+            &framing_in.positions,
         );
     }
 }
@@ -2385,6 +2413,69 @@ fn needs_restage(
     staged != Some((pane, revision)) || had_aspect != aspect
 }
 
+/// The pose a pane's model root carries: the widget's own `T(pos) · R(facing) · S(s)`
+/// (`0x76d1a0`), latched per slot so a frame that moves none of the three writes no transform and
+/// wakes no camera.
+///
+/// One type for the three because they are one transform, and because the latch has to carry all
+/// of it: keyed on `(yaw, scale)` alone, a frame that only moved the model would compare equal
+/// and write nothing, so Tmog's wheel would zoom once and then stop.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct RootPose {
+    /// `SetFacing`/`SetRotation`'s radians, about the model's up axis.
+    yaw: f32,
+    /// [`framing::pane_root_scale_at`], the renormalizer — not `SetModelScale`.
+    scale: f32,
+    /// [`PanePositions`]: `SetPosition · layoutScale`, bevy's axes.
+    pos: Vec3,
+}
+
+/// The translation `slot`'s root should carry: this frame's publish, else the one it already has.
+///
+/// A pane that is not drawn publishes nothing, and that must not read as "back to the origin" —
+/// it would re-pose and wake the camera on the frame a window closes, and again on the frame it
+/// opens. The aspect latches into [`Booth::aspect`] for the same reason; the applied pose is this
+/// one's latch, so it needs no field.
+fn pane_position(positions: &PanePositions, slot: &str, last_pose: Option<RootPose>) -> Vec3 {
+    positions
+        .0
+        .get(slot)
+        .copied()
+        .or(last_pose.map(|p| p.pos))
+        .unwrap_or(Vec3::ZERO)
+}
+
+/// Put `pose` on the booth's model root, unless it already holds it; `force` writes regardless,
+/// for a bake whose root was just rebuilt from nothing.
+///
+/// bevy composes a `Transform` as `T·R·S`, which is the reference's product order: the translate
+/// is in model units and is **not** multiplied by the scale.
+fn pose_booth_root(
+    commands: &mut Commands,
+    booth: &mut Booth,
+    slot: &str,
+    pose: RootPose,
+    last_pose: &mut Option<RootPose>,
+    force: bool,
+) {
+    if !force && *last_pose == Some(pose) {
+        return;
+    }
+    commands.entity(booth.root).insert(
+        Transform::from_translation(pose.pos)
+            .with_rotation(Quat::from_rotation_y(pose.yaw))
+            .with_scale(Vec3::splat(pose.scale)),
+    );
+    *last_pose = Some(pose);
+    booth.wake = booth.wake.max(BOOTH_SETTLE_FRAMES);
+    if booth_log() {
+        eprintln!(
+            "[booth] pane pose slot={slot} yaw={:.3} scale={:.3} pos=[{:.3}, {:.3}, {:.3}]",
+            pose.yaw, pose.scale, pose.pos.x, pose.pos.y, pose.pos.z
+        );
+    }
+}
+
 /// Stage a pooled pane's own assembled look into its booth, framed and turned like the mirrored
 /// path frames and turns one. `true` when the booth now holds this bake — including when it
 /// already did and there was nothing to do.
@@ -2408,7 +2499,8 @@ fn stage_pane_look(
     cams: &mut Query<(&BoothCam, &mut Transform, &mut Projection)>,
     anim_data: Option<&crate::creature_anim::AnimData>,
     panes: &BoothPanes,
-    last_pose: &mut Option<(f32, f32)>,
+    positions: &PanePositions,
+    last_pose: &mut Option<RootPose>,
 ) -> bool {
     let Some(creatures) = creatures else {
         return false;
@@ -2465,17 +2557,14 @@ fn stage_pane_look(
         slot,
         &framing::pane_frame_at(&anchors, aspect, camera),
     );
-    // The root's yaw and scale, as [`sync_body_booth`] applies them: latched together, because
-    // both move on a resize.
-    let model_scale = framing::pane_root_scale_at(&anchors, display_aspect, camera);
-    if *last_pose != Some((yaw, model_scale)) {
-        commands.entity(booth.root).insert(
-            Transform::from_rotation(Quat::from_rotation_y(yaw))
-                .with_scale(Vec3::splat(model_scale)),
-        );
-        *last_pose = Some((yaw, model_scale));
-        booth.wake = booth.wake.max(BOOTH_SETTLE_FRAMES);
-    }
+    // The root, as [`sync_body_booth`] applies it: turn, scale and position latched together,
+    // because they are one transform and the scale moves on a resize.
+    let pose = RootPose {
+        yaw,
+        scale: framing::pane_root_scale_at(&anchors, display_aspect, camera),
+        pos: pane_position(positions, slot, *last_pose),
+    };
+    pose_booth_root(commands, booth, slot, pose, last_pose, false);
     true
 }
 
@@ -2550,7 +2639,7 @@ fn sync_body_booth(
     yaw: f32,
     camera: i32,
     life: PaneLife,
-    last_pose: &mut Option<(f32, f32)>,
+    last_pose: &mut Option<RootPose>,
     display_aspect: f32,
     commands: &mut Commands,
     booths: &mut Booths,
@@ -2563,6 +2652,7 @@ fn sync_body_booth(
     cams: &mut Query<(&BoothCam, &mut Transform, &mut Projection)>,
     anim_data: Option<&crate::creature_anim::AnimData>,
     panes: &BoothPanes,
+    positions: &PanePositions,
 ) {
     let Some(booth) = booths.0.get_mut(slot) else {
         return;
@@ -2753,8 +2843,9 @@ fn sync_body_booth(
         );
         booth.snap = Some(key);
     }
-    // The model root: the widget's `T(pos)·R(facing)·S(s)` with `pos` at the origin. `s`
-    // (`framing::pane_root_scale`) is latched with the yaw: both move on a resize.
+    // The model root: the widget's `T(pos)·R(facing)·S(s)`, all three latched together
+    // ([`RootPose`]) — `s` (`framing::pane_root_scale`) moves on a resize, `pos` whenever the
+    // pane calls `SetPosition`.
     //
     // The turn keys on the yaw alone, as `0x505bb0` picks the shuffle before storing the angle,
     // and compares the Lua-facing scalar the reference passes to `SetRotation`.
@@ -2764,14 +2855,12 @@ fn sync_body_booth(
         }
         booth.turn.faced = Some(yaw);
     }
-    if parts_changed || *last_pose != Some((yaw, model_scale)) {
-        commands.entity(booth.root).insert(
-            Transform::from_rotation(Quat::from_rotation_y(yaw))
-                .with_scale(Vec3::splat(model_scale)),
-        );
-        *last_pose = Some((yaw, model_scale));
-        booth.wake = booth.wake.max(BOOTH_SETTLE_FRAMES);
-    }
+    let pose = RootPose {
+        yaw,
+        scale: model_scale,
+        pos: pane_position(positions, slot, *last_pose),
+    };
+    pose_booth_root(commands, booth, slot, pose, last_pose, parts_changed);
 }
 
 /// What one frame owes a booth's pipeline settle ([`Booth::pipes_settling`]).

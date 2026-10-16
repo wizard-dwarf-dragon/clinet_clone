@@ -175,6 +175,7 @@ pub(super) fn sync_dressup_booth(
     bake: Res<DressUpBake>,
     mut booths: ResMut<Booths>,
     panes: Res<super::BoothPanes>,
+    positions: Res<super::PanePositions>,
     mut booth_light: ResMut<BoothLight>,
     mut materials: ResMut<Assets<WowModelMaterial>>,
     creatures: Option<Res<Creatures>>,
@@ -182,7 +183,7 @@ pub(super) fn sync_dressup_booth(
     mut cams: Query<(&BoothCam, &mut Transform, &mut Projection)>,
     mut palettes: ResMut<benilla_world::rig_palette::RigPalettes>,
     mut env_cache: Local<Option<bool>>,
-    mut last: Local<Option<(u64, f32)>>,
+    mut last: Local<Option<(u64, f32, Vec3)>>,
     // Whether a bake stands on the stage; `Booth::baked` keys the mirrored booths, not this one.
     mut staged_flag: Local<bool>,
 ) {
@@ -194,9 +195,17 @@ pub(super) fn sync_dressup_booth(
     };
     // The pane's aspect, latched while on screen: the dressing room's is 316×351, not square.
     let aspect = panes.0.get(DRESSUP_SLOT).copied().unwrap_or(booth.aspect);
-    let (last_rev, last_yaw) = last.unwrap_or((u64::MAX, f32::NAN));
+    // `Model:SetPosition` on the stock room's own pane, latched with the yaw because they are
+    // one root transform; absent, the last applied one, as [`super::pane_position`] keeps it.
+    let pos = positions
+        .0
+        .get(DRESSUP_SLOT)
+        .copied()
+        .or(last.map(|l| l.2))
+        .unwrap_or(Vec3::ZERO);
+    let (last_rev, last_yaw, last_pos) = last.unwrap_or((u64::MAX, f32::NAN, Vec3::NAN));
     let rebake = last_rev != bake.revision || booth.aspect != aspect;
-    if !rebake && last_yaw == preview.yaw {
+    if !rebake && last_yaw == preview.yaw && last_pos == pos {
         return;
     }
     booth.aspect = aspect;
@@ -217,7 +226,7 @@ pub(super) fn sync_dressup_booth(
                 booth.parked = false;
                 *staged_flag = false;
             }
-            *last = Some((bake.revision, preview.yaw));
+            *last = Some((bake.revision, preview.yaw, pos));
             return;
         }
         // Rig and framing come from the display cache the assembly gated on; if not ready,
@@ -266,9 +275,9 @@ pub(super) fn sync_dressup_booth(
     }
     commands
         .entity(booth.root)
-        .insert(Transform::from_rotation(Quat::from_rotation_y(preview.yaw)));
+        .insert(Transform::from_translation(pos).with_rotation(Quat::from_rotation_y(preview.yaw)));
     booth.wake = booth.wake.max(BOOTH_SETTLE_FRAMES);
-    *last = Some((bake.revision, preview.yaw));
+    *last = Some((bake.revision, preview.yaw, pos));
 }
 /// What [`stage_assembled_bake`] put on the stage, for a caller's log line.
 pub(super) struct Staged {
