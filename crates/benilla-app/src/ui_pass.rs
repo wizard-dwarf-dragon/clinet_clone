@@ -741,20 +741,45 @@ fn rebuild_ui_mesh(
         Res<crate::ui_script::UiCostWanted>,
     ),
 ) {
-    // Forget the materials of removed images first, before any early return, since a missed read
-    // leaks: a cached material holds a strong image handle and, prepared, its GPU texture.
-    // `Removed`, not `Unused`: this cache is itself a strong handle, so `Unused` never fires for a
-    // cached image, and a producer retiring an image removes the asset explicitly.
-    let retired: Vec<AssetId<Image>> = stores
-        .2
-        .read()
-        .filter_map(|e| match e {
-            AssetEvent::Removed { id } => Some(*id),
-            _ => None,
-        })
-        .collect();
+    // Hear the image stream first, before any early return, since a missed read both leaks and
+    // freezes (below).
+    let (mut retired, mut reshaped): (Vec<AssetId<Image>>, Vec<AssetId<Image>>) =
+        (Vec::new(), Vec::new());
+    for event in stores.2.read() {
+        match event {
+            AssetEvent::Removed { id } => retired.push(*id),
+            AssetEvent::Modified { id } => reshaped.push(*id),
+            _ => {}
+        }
+    }
+    // Forget the materials of removed images: a cached material holds a strong image handle and,
+    // prepared, its GPU texture. `Removed`, not `Unused`: this cache is itself a strong handle, so
+    // `Unused` never fires for a cached image, and a producer retiring an image removes the asset
+    // explicitly.
     if !retired.is_empty() {
         pools.materials.retain(|key, _| !retired.contains(&key.0));
+    }
+    // Re-prepare the materials of modified images. A modified image is a *new* GPU texture behind
+    // the same asset id — `GpuImage::prepare_asset` creates one every time it runs — and nothing
+    // re-prepares a material because an image it names changed: `PreparedMaterial2d` is prepared
+    // from `AssetEvent<UiQuadMaterial>` alone. So the cached material's bind group goes on holding
+    // the dead view and the quad samples a texture nothing renders into any more.
+    //
+    // That is a frozen picture, and it is how a booth pane froze: a unit pane's target is resized
+    // between 256 and 512 as the pane it is lent to changes size
+    // ([`crate::portrait::resize_pane_targets`]), so the first window to claim a slot bound a live
+    // texture and every later one bound a corpse — the camera rendering all the while, the bakes
+    // restaging all the while, into a texture no longer on screen.
+    //
+    // Touching the material re-extracts it, and `as_bind_group` reads the image's current view.
+    // Only the two resize sites emit this event, so a steady frame does no work here.
+    if !reshaped.is_empty() {
+        for (key, material) in &pools.materials {
+            if reshaped.contains(&key.0) || key.7.is_some_and(|mask| reshaped.contains(&mask)) {
+                // The touch is the point; the value is not wanted.
+                let _ = stores.1.get_mut(material.id());
+            }
+        }
     }
     let (hidden, mesh_cost, cost_wanted) =
         (&hide_and_meter.0, &mut hide_and_meter.1, &hide_and_meter.2);
@@ -1309,6 +1334,78 @@ mod tests {
             !names_image(&app, art_id),
             "a material for a removed image is dead weight: it pins the image AND the GPU \
              texture behind its prepared bind group for as long as the cache holds the key"
+        );
+    }
+
+    /// A resized image is a new GPU texture behind the same id, and only a material event
+    /// re-prepares a material: without the touch the quad samples the dead one for good.
+    #[test]
+    fn a_resized_image_re_prepares_the_material_that_samples_it() {
+        let mut app = rebuild_app();
+        let art = app
+            .world_mut()
+            .resource_mut::<Assets<Image>>()
+            .add(Image::new_fill(
+                Extent3d {
+                    width: 256,
+                    height: 256,
+                    depth_or_array_layers: 1,
+                },
+                TextureDimension::D2,
+                &[255; 4],
+                TextureFormat::Rgba8Unorm,
+                RenderAssetUsages::default(),
+            ));
+        let art_id = art.id();
+        {
+            let mut q = app.world_mut().resource_mut::<UiQuads>();
+            q.quads.push(UiQuad {
+                rect: Rect::new(0.0, 0.0, 32.0, 32.0),
+                texture: Some(art.clone()),
+                ..default()
+            });
+            q.dirty = true;
+        }
+        app.update();
+
+        // A cursor, not the current buffer: this harness ticks faster than the message swap.
+        let mut cursor = bevy::ecs::message::MessageCursor::<AssetEvent<UiQuadMaterial>>::default();
+        let mut touched = |app: &App| {
+            cursor
+                .read(
+                    app.world()
+                        .resource::<Messages<AssetEvent<UiQuadMaterial>>>(),
+                )
+                .filter(|e| matches!(e, AssetEvent::Modified { .. }))
+                .count()
+        };
+        touched(&app);
+
+        // The booth's resize, as `resize_pane_targets` makes it.
+        app.world_mut()
+            .resource_mut::<Assets<Image>>()
+            .get_mut(art_id)
+            .expect("the image is still there")
+            .resize(Extent3d {
+                width: 512,
+                height: 512,
+                depth_or_array_layers: 1,
+            });
+        // `Modified` is written in `PostUpdate` and read in `Update`, so the touch is next frame's.
+        app.update();
+        app.update();
+        assert!(
+            touched(&app) > 0,
+            "a material naming the resized image must be re-prepared, or its bind group keeps \
+             the texture the image no longer has"
+        );
+
+        // And a frame that resizes nothing touches nothing: this runs before every early return.
+        app.update();
+        assert_eq!(
+            touched(&app),
+            0,
+            "a steady frame re-prepares no material (the UI cost meter asserts this too)"
         );
     }
 
