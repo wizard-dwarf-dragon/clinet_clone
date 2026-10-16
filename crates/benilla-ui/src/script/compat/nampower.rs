@@ -545,6 +545,7 @@ mod tests {
         let extras = |duration_ms: u32| crate::script::SpellDbcExtras {
             mechanic: 0,
             mechanic_name: None,
+            effect_mechanics: [0; 3],
             mana_cost: 0,
             power_type: 0,
             duration_ms,

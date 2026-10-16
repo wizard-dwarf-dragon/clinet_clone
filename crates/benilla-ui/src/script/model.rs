@@ -84,6 +84,11 @@ pub struct SpellDbcExtras {
     /// That mechanic's enUS `SpellMechanic.dbc` name, lower-case as the data holds it; `None` for
     /// mechanic 0 and for an id with no row.
     pub mechanic_name: Option<String>,
+    /// `EffectMechanic[3]`, the per-effect column, where [`Self::mechanic`] is the spell-level
+    /// one. Vanilla puts some mechanics on an effect instead of the spell — Rake's bleed is the
+    /// consumer's own example — so a caller that reads only the spell-level field misses them.
+    /// `0` in a slot means that effect carries no mechanic.
+    pub effect_mechanics: [u32; 3],
     /// `manaCost` (column 32): the flat cost, in [`Self::power_type`]'s unit.
     pub mana_cost: u32,
     /// `powerType`: 0 mana, 1 rage, 3 energy — the unit [`Self::mana_cost`] is counted in.

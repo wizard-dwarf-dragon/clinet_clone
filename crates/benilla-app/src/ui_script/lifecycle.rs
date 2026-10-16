@@ -197,6 +197,7 @@ pub(crate) fn install_spell_extras_probes(
             let d = displays.get(&spell_id)?;
             Some(benilla_ui::script::SpellDbcExtras {
                 mechanic: d.mechanic,
+                effect_mechanics: d.effect_mechanic,
                 mechanic_name: names
                     .as_ref()
                     .and_then(|n| n.name(d.mechanic))
