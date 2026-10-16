@@ -27,11 +27,13 @@
 //!   built, because stripped of secure semantics they are a per-frame key/value store and that
 //!   much is honest; the drivers that *watch* attributes and re-evaluate macro conditionals are
 //!   the actual subsystem and are not.
-//! - The **text-measurement** getters (`GetNumLines`, `GetStringHeight`, `GetUnboundedStringWidth`,
+//! - The **per-line** text-measurement getters (`GetNumLines`, `GetUnboundedStringWidth`,
 //!   `GetWrappedWidth`, `GetLineHeight`, `IsTruncated`, `SetMaxLines`, `GetMaxLines`): these need
 //!   per-line layout facts the host measurer is not asked for today (`script/measure.rs` answers a
 //!   whole-string width/height through one `TextMeasure` hook), so each would need a new host
-//!   question, not a read of something already known.
+//!   question, not a read of something already known. **`GetStringHeight` was on this list and
+//!   should not have been**: the whole-string height is the other half of the number
+//!   `GetStringWidth` already reads, so it is built below.
 //! - `IsMouseOver`, `GetMouseFoci`, `IsDragging`, `SetResizeBounds`, `RegisterUnitEvent`,
 //!   `SetColorTexture`, `SetDesaturation`/`GetDesaturation`, `SetRotation`, and the EditBox
 //!   cursor/highlight/history getters: each plausible, none traced this pass.
@@ -156,6 +158,32 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         delegate(lua, key, SHOWN_DELEGATES)?;
     }
     delegate(lua, REG_FONTSTRING_METHODS, FONTSTRING_DELEGATES)?;
+
+    // `GetStringHeight()`: the laid-out height of the current text — wrapped to the declared
+    // width, so a three-line paragraph answers three lines tall, where the font's own height
+    // would answer one. Measured inline exactly as the stock `GetStringWidth` is
+    // (`script/measure::current_measure`, which both read), and 0 before the host has answered
+    // for this text, never the previous string's height.
+    //
+    // 1.12 registers no such method at all (`script/button.rs`: `0x782390` reads the label's
+    // height instead), and that absence is load-bearing for AceGUI-3.0, which calls it
+    // **unguarded**: `AceGUIWidget-Label.lua:54` is `height = label:GetStringHeight()` and
+    // `AceGUIWidget-CheckBox.lua:90,210` is `self:SetHeight(28 + self.desc:GetStringHeight())`.
+    // Without it every Ace options panel on this install draws its labels and checkbox
+    // descriptions at the library's own "avoid zero-height labels" fallback of **1 pixel** — the
+    // whole of an options panel's prose, invisible. AI_VoiceOver's is the one that was reported.
+    {
+        let fs: Table = lua.named_registry_value(REG_FONTSTRING_METHODS)?;
+        fs.set(
+            "GetStringHeight",
+            lua.create_function(|lua, this: Table| {
+                let rh = crate::script::region::region_handle_of(lua, &this)?;
+                Ok(crate::script::measure::current_measure(lua, rh)
+                    .map(|m| m.h)
+                    .unwrap_or(0.0))
+            })?,
+        )?;
+    }
 
     let m: Table = lua.named_registry_value(REG_FRAME_METHODS)?;
 

@@ -280,6 +280,12 @@ const ALLOWED_BEYOND: &[(&str, &str, &str)] = &[
         "ClassicAPI: SetText(format(...)), composed from the stock SetText",
     ),
     (
+        "GetStringHeight",
+        "FontString",
+        "ClassicAPI: the laid-out wrapped height, the other half of GetStringWidth's measure — \
+         AceGUI-3.0's Label and CheckBox call it unguarded",
+    ),
+    (
         "SetShown",
         "Button CheckButton ColorSelect DressUpModel EditBox FontString Frame GameTooltip LootButton MessageFrame Minimap Model MovieFrame PlayerModel ScrollFrame ScrollingMessageFrame SimpleHTML Slider StatusBar TabardModel Texture WorldFrame",
         "ClassicAPI: the Show/Hide pair as one call; frame_state.rs notes 1.12 registers no SetShown. On the two region leaves it is NOT that composition — they have no Show/Hide to compose from (the reference's Region map is geometry and identity only), so classic_api/frame.rs writes the same hidden flag region.rs's own Show/Hide do. pfUI calls it on a FontString: f.group:SetShown(...), api/unitframes.lua:582",

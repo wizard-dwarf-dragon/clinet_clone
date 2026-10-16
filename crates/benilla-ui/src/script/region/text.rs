@@ -59,22 +59,10 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
     // `GetStringHeight`; `GetHeight` (`0x7a2030`) serves.
     fn natural_w(lua: &Lua, this: &Table) -> mlua::Result<f32> {
         let rh = region_handle_of(lua, this)?;
-        // Measure now when a host font engine is installed, as the reference measures inline, so
+        // Measured now when a host font engine is installed, as the reference measures inline, so
         // `SetText` then `GetStringWidth` works in one tick; without one it is 0 until the host
         // answers.
-        crate::script::measure::ensure_measured(lua, rh);
-        let model = lua.app_data_ref::<Model>().expect("model");
-        let Some(d) = model.region_data.get(&rh) else {
-            return Ok(0.0);
-        };
-        let scale = model
-            .arena
-            .region(rh)
-            .and_then(|r| model.arena.frame(r.owner))
-            .map(|f| f.effective_scale)
-            .unwrap_or(1.0);
-        Ok(d.measured
-            .filter(|m| m.key == d.measure_key(scale))
+        Ok(crate::script::measure::current_measure(lua, rh)
             .map(|m| m.natural_w)
             .unwrap_or(0.0))
     }

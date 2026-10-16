@@ -514,3 +514,83 @@ fn a_settled_region_is_refound_after_each_measure_input_write() {
     assert_eq!(reqs[0].text, "Go");
     assert!(s.errors().is_empty(), "{:?}", s.errors());
 }
+
+/// `GetStringHeight` is the laid-out, **wrapped** height of the current text: the other half of
+/// the one measure `GetStringWidth` reads, so it costs no new host question. 1.12 registers no
+/// such FontString method (`script/button.rs`: `0x782390` reads the label's height instead) and
+/// ClassicAPI backports it, which is why it lives in `compat/classic_api/frame.rs`.
+///
+/// It is not cosmetic. AceGUI-3.0 calls it **unguarded** — `AceGUIWidget-Label.lua:54` is
+/// `height = label:GetStringHeight()` and `AceGUIWidget-CheckBox.lua:90` is
+/// `self:SetHeight(28 + self.desc:GetStringHeight())` — so with the method missing every Ace
+/// options panel fell back to the library's own "avoid zero-height labels" value of 1 pixel and
+/// the prose of the panel was invisible.
+#[test]
+fn get_string_height_is_the_wrapped_height_the_measure_already_carries() {
+    let mut s = script();
+    s.set_screen_size(800.0, 600.0);
+    s.run(
+        r#"
+        local w = CreateFrame("Frame", "Panel")
+        w:SetPoint("TOPLEFT", 0, 0); w:SetWidth(400); w:SetHeight(300)
+        local d = w:CreateFontString("Desc", "ARTWORK")
+        d:SetText("an option description long enough to wrap")
+        d:SetWidth(270)
+        d:SetPoint("TOPLEFT", 0, 0)
+    "#,
+    )
+    .unwrap();
+    s.resolve();
+    // Before the host answers, 0 — never a guess and never another string's number.
+    assert_eq!(s.eval::<f64>("return Desc:GetStringHeight()").unwrap(), 0.0);
+    let reqs = s.fontstrings_needing_measure();
+    assert_eq!(reqs.len(), 1, "the height-less FontString wants measuring");
+    let r = &reqs[0];
+    // Three wrapped lines of 16, as the host would answer at this width.
+    s.set_measured_text_unwrapped(&[(r.id, 250.0, 48.0, r.key)]);
+    assert_eq!(
+        s.eval::<f64>("return Desc:GetStringHeight()").unwrap(),
+        48.0,
+        "the wrapped height, not the font's single line"
+    );
+    // And the pair really is one measure read two ways: the width arm is the *unwrapped* number.
+    assert_eq!(
+        s.eval::<f64>("return Desc:GetStringWidth()").unwrap(),
+        250.0
+    );
+    // A changed string reads 0 until its own measure lands, exactly as the width arm does: both
+    // go through `measure::current_measure`, which checks the key.
+    s.run(r#"Desc:SetText("something else entirely, also long enough to wrap")"#)
+        .unwrap();
+    assert_eq!(
+        s.eval::<f64>("return Desc:GetStringHeight()").unwrap(),
+        0.0,
+        "a stale measure is not an answer"
+    );
+    assert!(s.errors().is_empty(), "{:?}", s.errors());
+}
+
+/// The AceGUI line that was failing, as written: a nil method raises in 1.12's Lua, so the
+/// library's own zero-height fallback below it never ran — the label kept whatever height it
+/// had. This is the regression that pins the method stays *callable*, not merely present.
+#[test]
+fn the_acegui_label_line_runs_against_a_fontstring() {
+    let mut s = script();
+    s.set_screen_size(800.0, 600.0);
+    s.run(
+        r#"
+        local f = CreateFrame("Frame", "AceLabelish")
+        f:SetWidth(400); f:SetHeight(20); f:SetPoint("TOPLEFT", 0, 0)
+        label = f:CreateFontString(nil, "ARTWORK")
+        label:SetText("a description")
+        label:SetPoint("TOPLEFT")
+        label:SetWidth(400)
+        -- AceGUIWidget-Label.lua:54-63, verbatim in shape.
+        local height = label:GetStringHeight()
+        if not height or height == 0 then height = 1 end
+        f:SetHeight(height)
+    "#,
+    )
+    .unwrap();
+    assert!(s.errors().is_empty(), "{:?}", s.errors());
+}

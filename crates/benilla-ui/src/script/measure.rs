@@ -18,6 +18,28 @@ pub trait TextMeasure {
     fn measure(&mut self, req: &MeasureRequest) -> (f32, f32, f32);
 }
 
+/// This FontString's measure as it stands *right now*, measuring first when a host engine is
+/// installed ([`ensure_measured`]); `None` when nothing has been measured under the key the
+/// region's current text, font and width make — which every metric read answers as 0, never as
+/// the previous string's number.
+///
+/// One owner for that staleness rule, because two readers want the same measure for different
+/// halves of it: the stock `GetStringWidth` takes `natural_w` (`region/text.rs`) and ClassicAPI's
+/// `GetStringHeight` takes `h` (`compat/classic_api/frame.rs`).
+pub(super) fn current_measure(lua: &Lua, rh: RegionHandle) -> Option<MeasuredText> {
+    ensure_measured(lua, rh);
+    let model = lua.app_data_ref::<Model>().expect("model app_data");
+    let d = model.region_data.get(&rh)?;
+    // The measure is keyed by the drawn size, so the owner's scale is part of the key.
+    let scale = model
+        .arena
+        .region(rh)
+        .and_then(|r| model.arena.frame(r.owner))
+        .map(|f| f.effective_scale)
+        .unwrap_or(1.0);
+    d.measured.filter(|m| m.key == d.measure_key(scale))
+}
+
 /// Measure region `rh` now if a measurer is installed and its stored measure is stale; a current
 /// one is left alone, so a per-frame poll does not re-measure.
 pub(super) fn ensure_measured(lua: &Lua, rh: RegionHandle) {
