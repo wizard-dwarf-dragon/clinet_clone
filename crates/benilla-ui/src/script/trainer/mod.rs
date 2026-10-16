@@ -129,6 +129,11 @@ pub struct TrainerService {
     /// The header text: the skill line's name, `KNOWN_TALENTS_HEADER` for the known group, or at
     /// type 2 `TRADESKILL_SERVICE_STEP`/`_LEARN`.
     pub group_name: String,
+    /// The taught spell's own skill line name, which is **not** the header at a tradeskill
+    /// trainer: there the group is labelled `TRADESKILL_SERVICE_STEP` ("Development Skills") for
+    /// every service, while this stays "Mining". `None` when no line resolves, where
+    /// [`Self::group_name`] serves.
+    pub skill_line_name: Option<String>,
     pub tooltip: TrainerTooltip,
 }
 
@@ -492,8 +497,13 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // GetTrainerServiceSkillLine(index): the group name, nil for a header. The reference's return
-    // (`0x4d9160`) is untraced; the stock `CONFIRM_PROFESSION` dialog shows it as the profession.
+    // GetTrainerServiceSkillLine(index): the service's **skill line**, nil for a header. Not the
+    // group header text, which this used to answer: at a tradeskill trainer every group is
+    // labelled from `TRADESKILL_SERVICE_STEP`/`_LEARN` (`0x4d7786`), so a mining trainer's header
+    // reads "Development Skills" — and the stock `PROFESSION_CONFIRMATION2` dialog
+    // (`Blizzard_TrainerUI.lua:28`) formats this very return into "Would you like to learn %s as
+    // your second one?", which then asked whether to learn Development Skills. The reference's
+    // return (`0x4d9160`) is untraced, but the one call site settles what it has to be.
     g.set(
         "GetTrainerServiceSkillLine",
         lua.create_function(|lua, index: usize| {
@@ -508,9 +518,11 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 .trainer
                 .as_ref()
                 .expect("a resolved row ⇒ an open trainer");
-            Ok(Value::String(
-                lua.create_string(&t.services[si].group_name)?,
-            ))
+            let svc = &t.services[si];
+            // The group name is the fallback, not the answer: at a class trainer the two are the
+            // same string (the group *is* the skill line), so this changes nothing there.
+            let line = svc.skill_line_name.as_deref().unwrap_or(&svc.group_name);
+            Ok(Value::String(lua.create_string(line)?))
         })?,
     )?;
 

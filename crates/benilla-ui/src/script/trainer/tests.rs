@@ -29,6 +29,7 @@ fn svc(
         is_trade_skill: false,
         group_key,
         group_name: group_name.into(),
+        skill_line_name: Some(group_name.into()),
     }
 }
 
@@ -690,5 +691,50 @@ fn a_rank_less_service_subtexts_empty_so_the_stock_window_can_format_it() {
             .unwrap(),
         "()",
         "the stock line must not raise"
+    );
+}
+
+/// `GetTrainerServiceSkillLine` answers the service's **skill line**, not its group header. The
+/// two differ at a tradeskill trainer: every group there is labelled `TRADESKILL_SERVICE_STEP`
+/// ("Development Skills") or `_LEARN` (`0x4d7786`), while the service's line stays "Mining". The
+/// stock window formats this return straight into `PROFESSION_CONFIRMATION2`
+/// (`Blizzard_TrainerUI.lua:28`), so answering the header asked the player whether they would
+/// like to learn Development Skills as their second profession.
+#[test]
+fn a_tradeskill_services_skill_line_is_the_profession_not_the_group_header() {
+    let mut apprentice = svc(
+        2581,
+        "Apprentice Miner",
+        TrainerServiceCategory::Available,
+        1,
+        "Development Skills",
+    );
+    apprentice.skill_line_name = Some("Mining".into());
+    apprentice.is_trade_skill = true;
+    let mut s = UiScript::new().unwrap();
+    s.set_trainer(Some(TrainerState {
+        greeting: "You have not lived until you have dug deep into the earth.".into(),
+        trainer_type: 2,
+        groups: Vec::new(),
+        services: vec![apprentice],
+    }));
+    // Row 1 is the group header, row 2 the service.
+    assert_eq!(
+        s.eval::<Option<String>>("return GetTrainerServiceSkillLine(1)")
+            .unwrap(),
+        None,
+        "a header has no skill line"
+    );
+    assert_eq!(
+        s.eval::<String>("return GetTrainerServiceSkillLine(2)")
+            .unwrap(),
+        "Mining",
+        "the profession, which is what the confirmation dialog prints"
+    );
+    // The header row still carries the client's own label, which is a different question.
+    assert_eq!(
+        s.eval::<String>("local n = GetTrainerServiceInfo(1) return n")
+            .unwrap(),
+        "Development Skills"
     );
 }

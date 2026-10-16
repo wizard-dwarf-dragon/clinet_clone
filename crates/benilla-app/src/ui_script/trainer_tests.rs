@@ -142,6 +142,8 @@ fn service(
         is_trade_skill: false,
         group_key: skill_line,
         group_name: line_name.into(),
+        // At a class trainer the group is the skill line, so the two agree.
+        skill_line_name: Some(line_name.into()),
     }
 }
 

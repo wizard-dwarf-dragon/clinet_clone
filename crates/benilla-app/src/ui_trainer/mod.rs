@@ -232,6 +232,11 @@ fn resolve_service(
         is_trade_skill: trainer_type == TRAINER_TYPE_TRADESKILL,
         group_key,
         group_name,
+        // The taught spell's line, resolved whatever the group turned out to be: at a tradeskill
+        // trainer the group is a fixed label and only this says "Mining".
+        skill_line_name: skill_lines
+            .and_then(|c| c.spell_to_line(taught).and_then(|l| c.line(l)))
+            .map(|l| l.name.clone()),
         tooltip: service_tooltip(wire.spell, spells),
     }
 }
