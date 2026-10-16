@@ -3,7 +3,9 @@
 A graphics fork of [**benilla**](https://github.com/samwhosung/benilla), the from-scratch World of Warcraft
 1.12.1 client in Rust and Bevy by samwhosung. This repository adds an optional modern look on top of it.
 Every feature has its own switch under **Options → Advanced Graphics**, and the **Classic** preset keeps
-the original 1.12 image. The goal of this particular fork is baking in certain dlls like Superwow and nampower into Rust to allow the use of common addons on Octowow.
+the original 1.12 image. 
+
+**The goal of this particular fork is baking in certain dlls like Superwow and nampower into Rust to allow the use of common addons on Octowow.**
 
 **This repository is maintained and will stay open source. Contributions are welcome:** open an issue or a
 pull request.
