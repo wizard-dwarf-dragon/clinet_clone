@@ -803,6 +803,32 @@ pub(super) fn acquire_and_attack(
     seam.start(guid, false, false);
 }
 
+/// `TargetLastTarget`'s memory: the selection held immediately **before** the current one,
+/// whatever its reaction, where [`LastEnemy`] keeps the last *attackable* one. `None` is a real
+/// answer, not an absent one — the verb spends it as a deselect (`0x489b00` reaches
+/// `0x493540(0, 0)`), which is what makes it swap back and forth rather than stick.
+#[derive(Resource, Default)]
+pub(crate) struct LastTarget {
+    /// What the verb swaps to.
+    pub(crate) prev: Option<u64>,
+    /// What the selection was when the stamp last ran, so a change can be noticed. It lives here
+    /// rather than in a system `Local` because it is part of the memory, not of one system
+    /// instance — and a `Local` is unreachable from a test that drives the system directly.
+    held: Option<u64>,
+}
+
+/// Stamp [`LastTarget`] on every selection change: the outgoing guid becomes the memory.
+///
+/// Sampled per frame rather than written at each selection site, as [`remember_last_enemy`] is
+/// and for the same reason — every writer is covered, including the ones that are not
+/// `SetSelection` calls here (a stream-out, a death clear, a click-off).
+pub(super) fn remember_last_target(selection: Res<Selection>, mut last: ResMut<LastTarget>) {
+    if last.held != selection.guid {
+        last.prev = last.held;
+        last.held = selection.guid;
+    }
+}
+
 /// `TargetLastEnemy`'s memory, the reference's last-attackable guid `[0xb4e2e8]`, read at
 /// `0x489b45` and written at `0x49377d` in `SetSelection`. Never cleared: an unresolved guid is a
 /// bare `ret` in the select helper `0x489a40`, not a deselect.

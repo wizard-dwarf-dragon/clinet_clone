@@ -21,6 +21,10 @@ pub enum SelectionRequest {
     AssistByName(String),
     /// `TargetLastEnemy()`: the last attackable unit committed.
     LastEnemy,
+    /// `TargetLastTarget()` (`0x489b00`): the selection held *before* the current one, whatever
+    /// its reaction. Unlike [`Self::LastEnemy`], an empty memory is **not** a no-op — the verb
+    /// reaches `0x493540(0, 0)` and deselects, which is what makes it a toggle.
+    LastTarget,
     /// `AttackTarget()` (`0x489b50`): start swinging at whatever is already selected. Not a
     /// selection change at all — it rides this queue because this is the Lua→app channel the
     /// unit verbs share, and the app's drain is where a request earns the target context.

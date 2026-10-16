@@ -542,6 +542,15 @@ pub(crate) struct SelectCommit<'w, 's> {
 }
 
 impl SelectCommit<'_, '_> {
+    /// Drop the selection, `TargetLastTarget`'s empty-memory arm: the reference reaches
+    /// `0x493540(0, 0)` there and deselects, where every other verb on this queue treats a miss
+    /// as a no-op. Routed through [`super::click::clear`] so the loot close, the
+    /// `CMSG_SET_SELECTION 0` and the melee stop are the ones a click-off or an Esc would do.
+    pub(super) fn deselect(&mut self) {
+        let engaged = self.me.iter().next().is_some_and(|(_, _, engaged)| engaged);
+        super::click::clear(&mut self.selection, &mut self.seam, engaged);
+    }
+
     /// The shared assist tail (`0x489bb2`-`0x489c07`, byte-identical in `AssistByName` at
     /// `0x489cae`-`0x489d07`): select the basis unit's `UNIT_FIELD_TARGET` if it is streamed.
     /// Every miss is silent and deselects nothing: no basis, a basis targeting nothing, or an

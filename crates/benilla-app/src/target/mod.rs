@@ -264,6 +264,7 @@ impl Plugin for TargetPlugin {
             .init_resource::<CombatFlash>()
             .init_resource::<scan::TabHistory>()
             .init_resource::<scan::LastEnemy>()
+            .init_resource::<scan::LastTarget>()
             .add_message::<AttackNearestRequest>()
             .add_message::<scan::AttackTargetRequest>()
             .add_message::<scan::TargetNearestRequest>()
@@ -347,7 +348,14 @@ impl Plugin for TargetPlugin {
                     // The last-enemy stamp before the ring's death-clear, so a hostile that dies
                     // selected is still remembered (the reference's `TargetLastEnemy` has no
                     // liveness gate).
-                    (scan::remember_last_enemy, ring::update_ring).chain(),
+                    (
+                        // Before the enemy stamp and the death clear alike: this one wants the
+                        // *outgoing* selection, so it has to see the frame's change first.
+                        scan::remember_last_target,
+                        scan::remember_last_enemy,
+                        ring::update_ring,
+                    )
+                        .chain(),
                 )
                     .chain()
                     .in_set(TargetUpdate)

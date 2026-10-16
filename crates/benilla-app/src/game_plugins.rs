@@ -829,7 +829,16 @@ pub(crate) mod schedule_tests {
     /// and nothing in it. It is the sole writer of a booth target's size, and it reaches for
     /// `get_mut` only when the size actually changes, so in every other frame it writes nothing at
     /// all for an order to matter to.
-    const UPDATE_ACTIONABLE_CEILING: usize = 4_962;
+    /// +2 for `target::scan::remember_last_target`, `TargetLastTarget`'s memory. It is a second
+    /// per-frame sampler of `Selection` in the same chain as the first (`remember_last_enemy`),
+    /// so it inherits that one's shape: the two pairs are against a pet-action drain and a
+    /// collider finisher, both of which can move the selection. The order against those cannot
+    /// change what it records, only which frame it records it in — it stamps the *outgoing*
+    /// selection whenever the current one differs from what it last saw, so a change seen a
+    /// frame later is still seen exactly once, with the same two guids. Its order against the
+    /// systems that do matter — the enemy stamp and the ring's death clear — is declared by the
+    /// chain it sits in.
+    const UPDATE_ACTIONABLE_CEILING: usize = 4_964;
     const UPDATE_ACTIONABLE_SLACK: usize = 40;
 
     fn ratchet(what: &str, n: usize, ceiling: usize, slack: usize) {

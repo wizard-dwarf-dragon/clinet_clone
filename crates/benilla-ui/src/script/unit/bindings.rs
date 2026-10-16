@@ -1097,6 +1097,24 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
+    // TargetLastTarget() (`0x489b00`): swap back to the selection held before this one. Its
+    // memory is every selection's predecessor, not just the attackable ones, and an empty one
+    // **deselects** (`0x493540(0, 0)`) where `TargetLastEnemy`'s shim tests nothing and returns —
+    // that difference is the whole verb: it toggles.
+    //
+    // unitscan is the consumer that found this missing. It probes for a watched rare by
+    // targeting the name and reading `UnitName("target")` back, then calls this to put the old
+    // target back (`unitscan.lua:84`); with the global absent the probe's target just stayed,
+    // which looks exactly like the addon stealing your target on every scan tick.
+    g.set(
+        "TargetLastTarget",
+        lua.create_function(|lua, ()| {
+            let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+            model.selection_requests.push(SelectionRequest::LastTarget);
+            Ok(())
+        })?,
+    )?;
+
     // TargetNearestFriend([reverse]) (`0x489aa0`): the Tab cycler `0x493f60` in mode 2 (enemy is
     // 1), whose filter (`0x493eca`) wants `CanAssist` and health above 0. Argument 1 reverses
     // (`0x6f1c10`, absent is 0); stock `Bindings.xml` says "1 (or "true")", so a number or a

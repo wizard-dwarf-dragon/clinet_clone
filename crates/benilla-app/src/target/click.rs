@@ -1032,6 +1032,9 @@ pub(super) fn selection_requests(
     tokens: crate::ui_unit::UnitTokens,
     // `TargetLastEnemy`'s memory (`[0xb4e2e8]`), stamped by `scan::remember_last_enemy`.
     last_enemy: Res<scan::LastEnemy>,
+    // `TargetLastTarget`'s, stamped by `scan::remember_last_target`: the previous selection
+    // whatever its reaction, and `None` means deselect rather than do nothing.
+    last_target: Res<scan::LastTarget>,
     // The SetSelection tail shared with `/target` and `/assist`, classification included.
     mut commit: super::by_name::SelectCommit,
     mut assist_by_name: MessageWriter<super::by_name::AssistRequest>,
@@ -1082,6 +1085,16 @@ pub(super) fn selection_requests(
                     ),
                 }
             }
+            // `0x489b00`. The one verb on this queue that deselects: an empty memory reaches
+            // `0x493540(0, 0)`, and a stale one does the same, because the memory is a guid and
+            // a guid that no longer streams names nothing to swap to.
+            SelectionRequest::LastTarget => match last_target.prev.and_then(|g| tokens.held(g)) {
+                Some((entity, guid)) => commit.commit(entity, guid),
+                None => {
+                    info!("TargetLastTarget: no previous selection is streamed; deselecting");
+                    commit.deselect();
+                }
+            },
             // UnitXP_SP3's `UnitXP("target", "nearestEnemy")`: handed to the scan's own system.
             SelectionRequest::NearestEnemy => {
                 nearest.write(scan::TargetNearestRequest);
@@ -1703,6 +1716,7 @@ mod tests {
         world.init_resource::<super::AssistAttack>();
         world.init_resource::<Selection>();
         world.init_resource::<scan::LastEnemy>();
+        world.init_resource::<scan::LastTarget>();
         world.init_resource::<Messages<super::by_name::AssistRequest>>();
         // UnitXP_SP3's `nearestEnemy` rides this out of the drain to `scan::target_nearest_enemy`.
         world.init_resource::<Messages<super::scan::TargetNearestRequest>>();
@@ -1762,6 +1776,106 @@ mod tests {
         assert_eq!(run(&mut world, "TargetLastEnemy()"), Some(VICTIM));
         set(&mut world, None);
         assert_eq!(run(&mut world, "TargetLastEnemy()"), None);
+    }
+
+    /// `TargetLastTarget` (`0x489b00`), the one verb on this queue that deselects. Its memory is
+    /// the selection held *before* the current one — any unit, not just an attackable one — and
+    /// an empty or stale memory reaches `0x493540(0, 0)` rather than the bare `ret` every other
+    /// arm takes. That is what makes it a toggle, and what unitscan leans on: it targets a
+    /// watched name to see whether the rare is in range, then calls this to put the old target
+    /// back (`unitscan.lua:84`). With the global missing the probe's target simply stayed.
+    #[test]
+    fn target_last_target_swaps_back_and_deselects_when_its_memory_is_empty() {
+        use crate::net::NetCommands;
+        use benilla_ui::script::UiScript;
+        use bevy::ecs::system::RunSystemOnce;
+
+        const ME: u64 = 1;
+        const BOAR: u64 = 0xB0A2;
+        const WOLF: u64 = 0xC0DE;
+        const GONE: u64 = 0x6017;
+        let store =
+            |pairs: &[(u16, u32)]| ObjectStore(benilla_protocol::ObjectFields::from_pairs(pairs));
+
+        let (tx, _rx) = crossbeam_channel::unbounded();
+        let mut world = World::new();
+        world.insert_resource(NetCommands(tx));
+        world.init_resource::<crate::spell::QueuedMeleeSpell>();
+        world.init_resource::<crate::spell::AutoRepeatActive>();
+        world.init_resource::<crate::ui_loot::LootState>();
+        world.init_resource::<crate::ui_loot::LootLatch>();
+        world.init_resource::<Messages<crate::creature_anim::SheathRequest>>();
+        world.init_resource::<crate::ui_party::GroupState>();
+        world.init_resource::<crate::net::GuidIndex>();
+        world.init_resource::<crate::net::Reputations>();
+        world.init_resource::<super::AssistAttack>();
+        world.init_resource::<Selection>();
+        world.init_resource::<scan::LastEnemy>();
+        world.init_resource::<scan::LastTarget>();
+        world.init_resource::<Messages<super::by_name::AssistRequest>>();
+        world.init_resource::<Messages<super::scan::TargetNearestRequest>>();
+        world.init_resource::<Messages<super::scan::AttackTargetRequest>>();
+        world.insert_non_send_resource(UiScript::new().expect("a bare VM"));
+
+        world.spawn((SelfPlayer, Guid(ME), store(&[(22, 100), (28, 100)])));
+        let boar = world
+            .spawn((Guid(BOAR), store(&[(22, 100), (28, 100)])))
+            .id();
+        let wolf = world
+            .spawn((Guid(WOLF), store(&[(22, 100), (28, 100)])))
+            .id();
+        let index = &mut world.resource_mut::<crate::net::GuidIndex>().0;
+        index.insert(BOAR, boar);
+        index.insert(WOLF, wolf);
+
+        let set = |world: &mut World, target: Option<(Entity, u64)>| {
+            let mut sel = world.resource_mut::<Selection>();
+            sel.target = target.map(|(e, _)| e);
+            sel.guid = target.map(|(_, g)| g);
+        };
+        let run = |world: &mut World, lua: &str| {
+            world
+                .non_send_resource_mut::<UiScript>()
+                .eval::<()>(lua)
+                .expect("the binding runs");
+            world
+                .run_system_once(selection_requests)
+                .expect("the drain runs as a one-shot system");
+            world.resource::<Selection>().guid
+        };
+        // The memory is the *outgoing* selection, stamped by sampling the change.
+        let remember = |world: &mut World| {
+            world
+                .run_system_once(scan::remember_last_target)
+                .expect("the stamp runs");
+            world.resource::<scan::LastTarget>().prev
+        };
+
+        // Nothing selected yet, then the boar: the memory is what we left, which is nothing.
+        assert_eq!(remember(&mut world), None);
+        set(&mut world, Some((boar, BOAR)));
+        assert_eq!(remember(&mut world), None, "we came from no selection");
+        // Boar → wolf remembers the boar.
+        set(&mut world, Some((wolf, WOLF)));
+        assert_eq!(remember(&mut world), Some(BOAR));
+
+        // …and the verb swaps back to it.
+        assert_eq!(run(&mut world, "TargetLastTarget()"), Some(BOAR));
+
+        // An empty memory deselects, where `TargetLastEnemy` would have done nothing.
+        set(&mut world, Some((wolf, WOLF)));
+        world.resource_mut::<scan::LastTarget>().prev = None;
+        assert_eq!(run(&mut world, "TargetLastTarget()"), None);
+        assert_eq!(
+            run(&mut world, "TargetLastEnemy()"),
+            None,
+            "the sibling verb still never deselects, and had nothing to select"
+        );
+
+        // A guid that no longer streams names nothing to swap to: the same deselect.
+        set(&mut world, Some((wolf, WOLF)));
+        world.resource_mut::<scan::LastTarget>().prev = Some(GONE);
+        assert_eq!(run(&mut world, "TargetLastTarget()"), None);
     }
     use crate::net::{ClientCommand, NetCommands, ObjectStore};
     use bevy::ecs::system::RunSystemOnce;
