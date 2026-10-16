@@ -436,7 +436,9 @@ pub(crate) const REGISTERED: &[Registered] = &[
     same("cameraSmoothTrackingStyle", "1"),
     // AUTO_FOLLOW_SPEED (`UIOptionsFrame.lua:88`), deg/s, registered "180.0" (`[0xbe1070]`): it
     // sets the transition's duration (`|dyaw| / rate * factor`), an average rate, not a slew. The
-    // knob clamps it to `FOLLOW_SPEED_RANGE`. The stock Save also writes `cameraPitchSmoothSpeed`
+    // validator `0x50c000` refuses outside [0.1, 360] and the follow reader (`0x512d75`) uses the
+    // stored value as is; 90 to 270 is only the stock slider's range, and clamping to it made
+    // `/console cameraYawSmoothSpeed 360` follow at 270. The stock Save also writes `cameraPitchSmoothSpeed`
     // at a quarter (`:353`), unregistered here: `FollowRig` has one rate.
     same("cameraYawSmoothSpeed", "180"),
     // `cameraPivot` `[0xbe10a4]` "1" (`0x50bda3`), smart pivot: gate `0x510690`, routing
@@ -4171,8 +4173,13 @@ mod tests {
             FollowStyle::Smart,
             "and only that one"
         );
-        apply(&mut app, "cameraYawSmoothSpeed", "270");
-        assert_eq!(res::<FollowConfig>(&app).yaw_speed, 270.0);
+        // The validator's [0.1, 360] (`0x50c000`) is the range, not the stock slider's 90 to 270:
+        // a value inside it is stored and used as is (`0x512d75`). 360 is the case that was wrong.
+        for (text, want) in [("270", 270.0), ("360", 360.0), ("0.2", 0.2), ("30", 30.0)] {
+            apply(&mut app, "cameraYawSmoothSpeed", text);
+            assert_eq!(res::<FollowConfig>(&app).yaw_speed, want, "{text}");
+        }
+        // Outside it the reference refuses the set; we clamp to the edge (see FOLLOW_SPEED_RANGE).
         apply(&mut app, "cameraYawSmoothSpeed", "9000");
         assert_eq!(
             res::<FollowConfig>(&app).yaw_speed,

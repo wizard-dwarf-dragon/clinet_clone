@@ -142,6 +142,8 @@ pub(crate) fn on_cvar(
         // The stock dropdown writes 1 Smart, 2 Always, 0 Never (`UIOptionsFrame.lua:518`).
         "camerasmoothstyle" => follow.style = FollowStyle::from_cvar(v),
         "camerasmoothtrackingstyle" => follow.tracking_style = FollowStyle::from_cvar(v),
+        // The follow reader takes the stored rate as is (`0x512d75`); 90 to 270 is only the stock
+        // slider's range, so a `/console` value inside the validator's own stands.
         "camerayawsmoothspeed" => {
             follow.yaw_speed = v.clamp(*FOLLOW_SPEED_RANGE.start(), *FOLLOW_SPEED_RANGE.end());
         }
@@ -202,8 +204,17 @@ impl LookConfig {
 /// `cameraYawSmoothSpeed`, default 180°/s (`[0xbe1070]`, read at `0x512d75`): a duration divisor,
 /// as a return lasts `|Δyaw| / rate × factor`. The AUTO_FOLLOW_SPEED slider, greyed under Never.
 pub(crate) const FOLLOW_SPEED_DEFAULT: f32 = 180.0;
-/// The 1.12 slider's own range for [`FollowConfig::yaw_speed`].
-pub(crate) const FOLLOW_SPEED_RANGE: std::ops::RangeInclusive<f32> = 90.0..=270.0;
+/// What the reference's validator `0x50c000` accepts for [`FollowConfig::yaw_speed`]: outside
+/// [0.1, 360] it refuses the set outright (`0x50b330`, `Value out of range` at `0x50b36c`), and
+/// the follow reader then uses the stored rate as is (`0x512d75`). 90 to 270 is the AUTO_FOLLOW_
+/// SPEED slider's range alone, and clamping to it made `/console cameraYawSmoothSpeed 360` follow
+/// at 270.
+///
+/// Deviation: the reference *refuses* an out-of-range set and keeps the old rate; we clamp to the
+/// edge, because this registry has no veto channel — upstream's `Registered::checked` validators
+/// and `SetOutcome::Vetoed` are not in this fork, so there is nowhere to report the refusal. The
+/// accepted window is now the reference's; only what happens outside it still differs.
+pub(crate) const FOLLOW_SPEED_RANGE: std::ops::RangeInclusive<f32> = 0.1..=360.0;
 /// `cameraSmoothTimeMin`/`Max`: 0.1 s and 2.0 s (`[0xbe105c]`/`[0xbe1038]`, clamped at `0x510f4d`).
 const FOLLOW_TIME_MIN: f32 = 0.1;
 const FOLLOW_TIME_MAX: f32 = 2.0;
