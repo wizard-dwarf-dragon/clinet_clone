@@ -2214,6 +2214,9 @@ fn sync_body_booths(
     mut cams: Query<(&BoothCam, &mut Transform, &mut Projection)>,
     framing_in: BoothFraming,
     anim_data: Option<Res<crate::creature_anim::AnimData>>,
+    // The last reason each pooled slot drew what it drew, so `WOW_BOOTH_LOG` prints one line per
+    // change instead of one a frame.
+    mut pane_source: Local<HashMap<&'static str, &'static str>>,
 ) {
     if test_mode(&mut env_cache) {
         return; // the test bake owns the booths
@@ -2270,6 +2273,18 @@ fn sync_body_booths(
         // path below can only ever show what the player is actually wearing, which is why a page of
         // cards used to be a page of the same character and the Fashion tab could not show an item
         // on you. When `build_pane_previews` has assembled this pane's look, stage that instead.
+        // Why this slot draws what it draws, logged under `WOW_BOOTH_LOG` and only when it
+        // changes. A pooled pane that falls through to the mirror shows the live player, and on a
+        // page of cards that is indistinguishable by eye from the per-pane dress-up never having
+        // run at all — so the one thing the log has to say is *which* of the three it is.
+        let mut why = match claim {
+            None => "idle: no pane claims this slot",
+            Some(c) => match subjects.bakes.by_pane.get(&c.pane) {
+                None => "mirror: no bake (its room is closed, or it has not assembled yet)",
+                Some(bake) if bake.parts.is_empty() => "mirror: the bake assembled to no parts",
+                Some(_) => "staged: its own look",
+            },
+        };
         if let Some((pane, staged)) = claim
             .map(|c| c.pane)
             .and_then(|pane| subjects.bakes.by_pane.get(&pane).map(|bake| (pane, bake)))
@@ -2293,11 +2308,14 @@ fn sync_body_booths(
                 &framing_in.panes,
                 last_pose.entry(slot).or_default(),
             ) {
+                log_pane_source(slot, claim.map(|c| c.pane), why, &mut pane_source);
                 continue;
             }
             // Not ready (a material or the rig is still loading): fall through to the mirror for
             // this frame rather than leaving the pane blank, and restage when it lands.
+            why = "mirror: the bake's rig or a material is still loading";
         }
+        log_pane_source(slot, claim.map(|c| c.pane), why, &mut pane_source);
         sync_body_booth(
             &mut palettes,
             slot,
@@ -2320,6 +2338,19 @@ fn sync_body_booths(
             &framing_in.panes,
         );
     }
+}
+
+/// `WOW_BOOTH_LOG=1`: one line whenever a pooled slot changes where its character comes from.
+fn log_pane_source(
+    slot: &'static str,
+    pane: Option<benilla_ui::widget::FrameHandle>,
+    why: &'static str,
+    seen: &mut HashMap<&'static str, &'static str>,
+) {
+    if !booth_log() || seen.insert(slot, why) == Some(why) {
+        return;
+    }
+    eprintln!("[booth] pane source slot={slot} pane={pane:?} {why}");
 }
 
 /// Does the booth have to be rebuilt for this pane's bake?
