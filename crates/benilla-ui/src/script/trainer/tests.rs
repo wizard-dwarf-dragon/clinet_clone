@@ -660,3 +660,35 @@ fn talent_order_sorts_on_state_within_a_group() {
     let got: Vec<String> = visible(&mut s).into_iter().map(|(n, _)| n).collect();
     assert_eq!(got, ["Riding", "Aye", "Bee", "Cee"]);
 }
+
+/// A rank-less service's subtext is the empty string, never nil. `Blizzard_TrainerUI.lua:275`
+/// formats it unguarded, so a nil raises inside `ClassTrainer_SelectFirstLearnableSkill` and the
+/// `ClassTrainerFrame_Update` on the line below it never runs: an empty window that trains
+/// nothing. Every profession recipe and every rank-less ability (Parry) takes this path.
+#[test]
+fn a_rank_less_service_subtexts_empty_so_the_stock_window_can_format_it() {
+    let mut parry = svc(3127, "Parry", TrainerServiceCategory::Available, 26, "Arms");
+    parry.subtext = None;
+    let mut s = UiScript::new().unwrap();
+    s.set_trainer(Some(TrainerState {
+        greeting: "What would you like to learn?".into(),
+        trainer_type: 0,
+        groups: Vec::new(),
+        services: vec![parry],
+    }));
+    // Row 1 is the group header, row 2 the service.
+    assert_eq!(
+        s.eval::<Option<String>>("local _,sub = GetTrainerServiceInfo(2) return sub")
+            .unwrap()
+            .as_deref(),
+        Some(""),
+        "a service with no rank subtexts empty — nil is what broke the window"
+    );
+    // `ClassTrainerSubSkillName:SetText(format(PARENS_TEMPLATE, serviceSubText))`, as written.
+    assert_eq!(
+        s.eval::<String>("local _,sub = GetTrainerServiceInfo(2) return format('(%s)', sub)")
+            .unwrap(),
+        "()",
+        "the stock line must not raise"
+    );
+}

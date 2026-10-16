@@ -466,8 +466,24 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 Row::Service(si) => {
                     let s = &t.services[si];
                     Ok(MultiValue::from_vec(vec![
+                        // The name may be nil, and the stock window says so itself: it tests
+                        // `serviceName` before using it as a header's (`Blizzard_TrainerUI.lua:209`)
+                        // and falls back to `UNKNOWN` for a service's (l.287).
                         opt_str(lua, s.name.as_ref())?,
-                        opt_str(lua, s.subtext.as_ref())?,
+                        // The subtext may not. It is empty for a spell with no rank, never nil:
+                        // the client reads it from the spell record's string block, where an
+                        // absent rank is the empty string at offset 0 rather than a null.
+                        //
+                        // It has to be, because the stock window formats it **unguarded** —
+                        // `ClassTrainerSubSkillName:SetText(format(PARENS_TEMPLATE, serviceSubText))`
+                        // (l.275) — twenty lines before its own `not serviceSubText` fallback.
+                        // A nil raises there and takes `ClassTrainerFrame_Show` down with it,
+                        // after `ClassTrainer_SelectFirstLearnableSkill` and before
+                        // `ClassTrainerFrame_Update` (l.48-49), so the list never populates and
+                        // `SelectTrainerService` (l.277) never runs: a trainer window that shows
+                        // nothing and trains nothing. Every rank-less service reaches it — every
+                        // profession recipe, and class abilities like Parry.
+                        Value::String(lua.create_string(s.subtext.as_deref().unwrap_or_default())?),
                         Value::String(lua.create_string(s.category.era_str())?),
                         Value::Nil,
                     ]))
