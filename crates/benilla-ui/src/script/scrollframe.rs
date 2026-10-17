@@ -9,6 +9,7 @@ use mlua::{Lua, Table, Value};
 
 use super::object::{decode_id, frame_handle_of, frame_wrapper};
 use super::{event, Model};
+use crate::layout::{Anchor, Point};
 use crate::widget::{FrameHandle, KindState, ScrollFrameState};
 
 /// Registry key of the ScrollFrame method table.
@@ -136,6 +137,43 @@ fn subtree_font_strings(model: &Model, f: FrameHandle) -> Vec<crate::widget::Reg
     out
 }
 
+/// The reference's re-anchor of the scroll child, `0x787100`: its `TOPLEFT` to the ScrollFrame's
+/// `TOPLEFT` at the raw, unnegated `(horizontal, vertical)` — y up, so a positive vertical lifts
+/// the child and a positive horizontal moves it right.
+///
+/// **Written through to the child's own anchors, at the setter, on a change** — not applied as a
+/// per-frame layout override. That is what `0x787100` being a `SetPoint` call means, and what the
+/// three setters' own notes here already said; the timing is the whole behaviour. An addon that
+/// scrolls by moving the child *itself* has to be able to win, and AceGUI-3.0 is exactly that
+/// addon: its `SetScroll` is `content:ClearAllPoints()` then `content:SetPoint("TOPLEFT", 0,
+/// offset)` (`AceGUIContainer-ScrollFrame.lua:62-77`), and it never calls `SetVerticalScroll` at
+/// all. Re-applying the engine's anchor every frame put the content back at the top every frame,
+/// so an Ace options panel could be opened and read but not scrolled.
+///
+/// One point, merged, because `SetPoint` merges: a child authored `TOPLEFT`/`TOPRIGHT` keeps the
+/// `TOPRIGHT` that gives it its width.
+fn reanchor_child(lua: &Lua, this: &Table) -> mlua::Result<()> {
+    let h = frame_handle_of(lua, this)?;
+    let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+    let Some(frame) = model.arena.frame(h) else {
+        return Ok(());
+    };
+    let KindState::Scroll(s) = &frame.kind_state else {
+        return Ok(());
+    };
+    let (child, horizontal, vertical) = (s.child, s.horizontal, s.vertical);
+    let Some(child) = child.filter(|&c| model.arena.frame(c).is_some()) else {
+        return Ok(()); // no child, or one that has been destroyed: nothing to place
+    };
+    let id = model.frame_id(h);
+    crate::script::object::layout_methods::write_anchor(
+        &mut model,
+        child,
+        Anchor::new(Point::TopLeft, id, Point::TopLeft, horizontal, vertical),
+    );
+    Ok(())
+}
+
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     let m = lua.create_table()?;
 
@@ -173,6 +211,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             if changed {
                 // The child is an input of the layout resolve, so a real change dirties it.
                 lua.app_data_mut::<Model>().expect("model").touch_layout();
+                // And the new child is placed now, as `0x790fa0` does, not at the next resolve:
+                // a caller sets its own points straight after this and must win.
+                reanchor_child(lua, &this)?;
             }
             Ok(())
         })?,
@@ -210,6 +251,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 return Ok(());
             }
             lua.app_data_mut::<Model>().expect("model").touch_layout();
+            reanchor_child(lua, &this)?;
             fire_scroll(lua, &this, "OnVerticalScroll", px)
         })?,
     )?;
@@ -242,6 +284,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 return Ok(());
             }
             lua.app_data_mut::<Model>().expect("model").touch_layout();
+            reanchor_child(lua, &this)?;
             fire_scroll(lua, &this, "OnHorizontalScroll", px)
         })?,
     )?;

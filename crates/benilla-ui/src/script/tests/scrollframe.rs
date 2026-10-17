@@ -131,7 +131,7 @@ fn get_scroll_child_roundtrips_wrapper_and_name_and_clears_on_nil() {
 /// A positive offset lifts the child; offsets past the range or below zero are stored and applied
 /// as given, since `0x786db0` never reads the range.
 #[test]
-fn scroll_child_top_tracks_vertical_scroll_unclamped_then_restores_on_clear() {
+fn scroll_child_top_tracks_vertical_scroll_unclamped_and_keeps_it_on_clear() {
     let mut s = script();
     s.set_screen_size(800.0, 600.0); // screen rect: bottom 0, left 0, top 600, right 800
 
@@ -199,15 +199,97 @@ fn scroll_child_top_tracks_vertical_scroll_unclamped_then_restores_on_clear() {
         "a negative offset lowers the child: frame top 500 - 30"
     );
 
-    // Clearing the child stops the override, and its own untouched anchor applies again.
+    // Clearing the child does **not** put its authored anchor back: the re-anchor was a
+    // `SetPoint` on the child, so the authored TOPLEFT was replaced the first time the frame took
+    // it as a scroll child, and there is nothing saved to restore. The child simply stops being
+    // moved, keeping the last position the scroll put it in.
     s.run("SF:SetScrollChild(nil)").unwrap();
     s.resolve();
     let quads = s.extract();
     assert_eq!(
         marker_rect(&quads, "marker:child").map(|r| r.top),
-        Some(580.0),
-        "authored anchor survives: screen top 600 - 20"
+        Some(470.0),
+        "it stays where the last scroll left it; nothing restores the authored anchor"
     );
+
+    // And the child's own `SetPoint` wins from here, because the engine is no longer writing it.
+    s.run(r#"Child:SetPoint("TOPLEFT", 20, -20)"#).unwrap();
+    s.resolve();
+    let quads = s.extract();
+    assert_eq!(
+        marker_rect(&quads, "marker:child").map(|r| r.top),
+        Some(580.0),
+        "screen top 600 - 20, set by the caller rather than inherited"
+    );
+}
+
+/// An addon that scrolls by moving the child **itself** has to win, and that is the whole reason
+/// the re-anchor is a write at the setter and not a per-frame override.
+///
+/// AceGUI-3.0 is that addon: its `SetScroll` is `content:ClearAllPoints()` followed by
+/// `content:SetPoint("TOPLEFT", 0, offset)` (`AceGUIContainer-ScrollFrame.lua:62-77`), and it
+/// never calls `SetVerticalScroll` at all. Re-applying the engine's anchor every frame put the
+/// content back at the top on every frame, so an Ace options panel opened, drew, and could not be
+/// scrolled — which is exactly what AI_VoiceOver's did.
+#[test]
+fn a_scroll_child_the_addon_re_anchors_itself_stays_where_the_addon_put_it() {
+    let mut s = script();
+    s.set_screen_size(800.0, 600.0);
+    s.run(
+        r#"
+        local frame = CreateFrame("ScrollFrame", "AceScroll")
+        frame:SetPoint("TOPLEFT", 0, -100)      -- screen top 600 -> 500
+        frame:SetWidth(300) frame:SetHeight(200)
+
+        local content = CreateFrame("Frame", "AceContent", frame)
+        content:SetPoint("TOPLEFT", 0, 0)
+        content:SetPoint("TOPRIGHT", 0, 0)
+        content:SetHeight(600)
+        frame:SetScrollChild(content)
+
+        local marker = content:CreateTexture(nil, "ARTWORK")
+        marker:SetTexture("marker:content")
+        marker:SetAllPoints()
+    "#,
+    )
+    .unwrap();
+    s.resolve();
+    assert_eq!(
+        marker_rect(&s.extract(), "marker:content").map(|r| r.top),
+        Some(500.0),
+        "SetScrollChild places it at the viewport's top, as the reference's does"
+    );
+
+    // The library's own scroll: clear the points and re-anchor lower, with no scroll verb at all.
+    s.run(
+        r#"
+        AceContent:ClearAllPoints()
+        AceContent:SetPoint("TOPLEFT", 0, 120)
+        AceContent:SetPoint("TOPRIGHT", 0, 120)
+    "#,
+    )
+    .unwrap();
+    s.resolve();
+    assert_eq!(
+        marker_rect(&s.extract(), "marker:content").map(|r| r.top),
+        Some(620.0),
+        "the addon's own offset stands: nothing re-applies the engine's anchor behind it"
+    );
+
+    // A real scroll verb still takes it back, which is the other half of the contract.
+    s.run("AceScroll:SetVerticalScroll(40)").unwrap();
+    s.resolve();
+    assert_eq!(
+        marker_rect(&s.extract(), "marker:content").map(|r| r.top),
+        Some(540.0),
+        "frame top 500 + 40, and the addon's TOPRIGHT still gives it its width"
+    );
+    assert_eq!(
+        s.eval::<f32>("return AceContent:GetRight()").unwrap(),
+        300.0,
+        "the TOPRIGHT the merge must not drop"
+    );
+    assert!(s.errors().is_empty(), "{:?}", s.errors());
 }
 
 /// `0x786db0` acts only when the offset differs from the stored one; a value past the range is

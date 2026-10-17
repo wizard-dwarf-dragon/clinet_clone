@@ -288,8 +288,23 @@ fn set_point(lua: &Lua, this: &Table, args: &MultiValue) -> mlua::Result<()> {
     let rel_to_id = resolve_rel_target(&model, &p.target, &who, "SetPoint", me, parent)?;
     let (point, rel_point, x, y) = (p.point, p.rel_point, p.x, p.y);
 
+    write_anchor(
+        &mut model,
+        h,
+        Anchor::new(point, rel_to_id, rel_point, x, y),
+    );
+    Ok(())
+}
+
+/// Merge one anchor into a frame's stored list, which is all `SetPoint` does: the entry at that
+/// same point is replaced, every other point kept, and the layout is told whether the change
+/// moved a target.
+///
+/// Shared with the ScrollFrame setters, because the reference's re-anchor of a scroll child
+/// (`0x787100`) **is** a `SetPoint` call — see `script/scrollframe.rs`.
+pub(crate) fn write_anchor(model: &mut Model, h: FrameHandle, new: Anchor) {
+    let point = new.point;
     let input = model.layout_inputs.entry(h).or_default();
-    let new = Anchor::new(point, rel_to_id, rel_point, x, y);
     // A no-op only when the identical anchor is already last and no earlier one has this point,
     // mirroring the retain and push below; bits compared, as the fingerprint tells -0.0 from 0.0.
     let same_at_tail = input
@@ -299,27 +314,27 @@ fn set_point(lua: &Lua, this: &Table, args: &MultiValue) -> mlua::Result<()> {
         && !input.anchors[..input.anchors.len() - 1]
             .iter()
             .any(|a| a.point == point);
-    if !same_at_tail {
-        // Target lists are collected only for a retarget: the value-only change is the per-frame
-        // idiom (a dragged window) and must stay allocation-free.
-        let structural = anchor_retarget_is_structural(&input.anchors, &new);
-        let old_targets: Option<Vec<u32>> =
-            structural.then(|| input.anchors.iter().map(|a| a.relative_to).collect());
-        input.anchors.retain(|a| a.point != point);
-        input.anchors.push(new);
-        match old_targets {
-            None => model.touch_layout_frame(h),
-            Some(old) => {
-                let new_targets: Vec<u32> = model.layout_inputs[&h]
-                    .anchors
-                    .iter()
-                    .map(|a| a.relative_to)
-                    .collect();
-                model.touch_layout_retarget_frame(h, &old, &new_targets);
-            }
+    if same_at_tail {
+        return;
+    }
+    // Target lists are collected only for a retarget: the value-only change is the per-frame
+    // idiom (a dragged window) and must stay allocation-free.
+    let structural = anchor_retarget_is_structural(&input.anchors, &new);
+    let old_targets: Option<Vec<u32>> =
+        structural.then(|| input.anchors.iter().map(|a| a.relative_to).collect());
+    input.anchors.retain(|a| a.point != point);
+    input.anchors.push(new);
+    match old_targets {
+        None => model.touch_layout_frame(h),
+        Some(old) => {
+            let new_targets: Vec<u32> = model.layout_inputs[&h]
+                .anchors
+                .iter()
+                .map(|a| a.relative_to)
+                .collect();
+            model.touch_layout_retarget_frame(h, &old, &new_targets);
         }
     }
-    Ok(())
 }
 
 /// Whether this `SetPoint` changes the node's anchor targets, mirroring the setters' retain and
