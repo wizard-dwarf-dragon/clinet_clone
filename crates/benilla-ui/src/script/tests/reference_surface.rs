@@ -256,6 +256,11 @@ fn allowed_beyond_1_12() -> HashSet<&'static str> {
         // ClassicAPI's tInvert (script/compat/classic_api/lua_ext.rs): value->key table flip, a
         // Blizzard utility 1.12 has no counterpart for.
         "tInvert",
+        // ClassicAPI's token -> display-name class tables (script/class_info.rs), published from
+        // the same `ChrClasses` columns `C_CreatureInfo.GetClassInfo` answers from. The pair this
+        // tree's `tInvert` exists to flip: pfUI inverts the male one to key its class colours.
+        "LOCALIZED_CLASS_NAMES_MALE",
+        "LOCALIZED_CLASS_NAMES_FEMALE",
         // ClassicAPI's backport of the modern client's bare math helpers
         // (script/compat/classic_api/math_ext.rs). 1.12's Lua has `math.floor`/`ceil`/`min`/`max`
         // and nothing else of the kind — no bare `Round`, no `Clamp` — so every name here is new.

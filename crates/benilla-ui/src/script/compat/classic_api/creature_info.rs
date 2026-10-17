@@ -193,6 +193,47 @@ mod tests {
         s
     }
 
+    /// The class table also publishes `LOCALIZED_CLASS_NAMES_MALE`/`_FEMALE`, keyed by the
+    /// `classFile` token and valued by the display name — the later client's tables, which
+    /// ClassicAPI backports and pfUI inverts to key its class colours (`pfUI.lua:227`, through
+    /// this tree's own `tInvert`). Without them that flip inverts nil, `pfUI.env.L["class"]` is
+    /// empty, and the guild and friends lists silently lose every class colour and icon.
+    #[test]
+    fn the_class_table_publishes_the_localized_class_name_globals_pfui_inverts() {
+        let s = seeded();
+        assert_eq!(
+            s.eval::<String>(r#"return LOCALIZED_CLASS_NAMES_MALE["WARRIOR"]"#)
+                .unwrap(),
+            "Warrior",
+            "keyed by the token, valued by the display name"
+        );
+        assert_eq!(
+            s.eval::<String>(r#"return LOCALIZED_CLASS_NAMES_FEMALE["DRUID"]"#)
+                .unwrap(),
+            "Druid",
+            "1.12 has one name column, so both tables carry it"
+        );
+        // The round trip pfUI actually performs: invert, then look up by display name.
+        assert_eq!(
+            s.eval::<String>(
+                r#"local t = tInvert(LOCALIZED_CLASS_NAMES_MALE) return t["Paladin"]"#
+            )
+            .unwrap(),
+            "PALADIN",
+            "the inverted table is what keys PFUI_CLASS_COLORS"
+        );
+        // A run with no install feeds no classes, and the tables are then empty rather than
+        // absent — `tInvert` of an empty table is an empty table, which is what the consumer
+        // already copes with.
+        let bare = UiScript::new().unwrap();
+        assert_eq!(
+            bare.eval::<Option<String>>(r#"return LOCALIZED_CLASS_NAMES_MALE and "present""#)
+                .unwrap(),
+            None,
+            "never fed, never published: the global stays absent rather than lying"
+        );
+    }
+
     #[test]
     fn get_race_info_returns_the_three_fields_pfui_reads() {
         let s = seeded();
