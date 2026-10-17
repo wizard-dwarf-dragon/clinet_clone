@@ -222,15 +222,20 @@ mod tests {
             "PALADIN",
             "the inverted table is what keys PFUI_CLASS_COLORS"
         );
-        // A run with no install feeds no classes, and the tables are then empty rather than
-        // absent — `tInvert` of an empty table is an empty table, which is what the consumer
-        // already copes with.
+        // A run with no install feeds no classes, and the tables are then **empty rather than
+        // absent** (`class_info::install` seeds both): ClassicAPI publishes them at load, so a
+        // consumer may invert one in its own file scope — pfUI does — and `tInvert(nil)` raises
+        // where `tInvert({})` answers an empty map. An empty class lookup is what the consumer
+        // already copes with; a load error is not.
         let bare = UiScript::new().unwrap();
         assert_eq!(
-            bare.eval::<Option<String>>(r#"return LOCALIZED_CLASS_NAMES_MALE and "present""#)
-                .unwrap(),
-            None,
-            "never fed, never published: the global stays absent rather than lying"
+            bare.eval::<i64>(
+                r#"local n = 0 for _ in pairs(tInvert(LOCALIZED_CLASS_NAMES_MALE)) do n = n + 1 end
+                   return n"#
+            )
+            .unwrap(),
+            0,
+            "present and empty, so the consumer's own invert cannot raise"
         );
     }
 

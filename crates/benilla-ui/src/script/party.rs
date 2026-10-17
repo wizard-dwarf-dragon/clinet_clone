@@ -1156,28 +1156,30 @@ mod tests {
         );
     }
 
-    /// SuperWoW: a third argument other than the literal `"local"` (including none) is the stock,
-    /// wire-sent mark.
+    /// SuperWoW's third argument is a **flag**, not a magic word: anything Lua reads as true
+    /// means the local-only mark, nil or false the stock wire-sent one. The first pass of this
+    /// honoured the literal string `"local"` alone — the one spelling the mod's own wiki does not
+    /// use — so `SoloRaidTargetIcons`, which passes `1`, marked nothing locally.
     #[test]
-    fn set_raid_target_local_is_only_the_literal_string() {
+    fn set_raid_targets_third_argument_is_a_flag_not_a_magic_word() {
         let mut s = UiScript::new().unwrap();
-        s.run(r#"SetRaidTarget("target", 3, "local")"#).unwrap();
-        s.run(r#"SetRaidTarget("target", 3, "raid")"#).unwrap();
-        assert_eq!(
-            s.take_party_requests(),
-            vec![
-                PartyRequest::SetRaidTarget {
-                    unit: "target".into(),
-                    index: 3,
-                    local: true,
-                },
-                PartyRequest::SetRaidTarget {
-                    unit: "target".into(),
-                    index: 3,
-                    local: false,
-                },
-            ]
-        );
+        for call in [
+            r#"SetRaidTarget("target", 3, 1)"#,
+            r#"SetRaidTarget("target", 3, "local")"#,
+            r#"SetRaidTarget("target", 3, false)"#,
+            r#"SetRaidTarget("target", 3)"#,
+        ] {
+            s.run(call).unwrap();
+        }
+        let flags: Vec<bool> = s
+            .take_party_requests()
+            .into_iter()
+            .map(|r| match r {
+                PartyRequest::SetRaidTarget { local, .. } => local,
+                other => panic!("not a mark: {other:?}"),
+            })
+            .collect();
+        assert_eq!(flags, [true, true, false, false]);
     }
 
     /// Nil until `0x4bb910`'s body is traced; "rank >= 1" would be a guess.

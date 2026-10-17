@@ -894,10 +894,13 @@ fn the_two_region_leaves_answer_their_own_maps() {
             "{m} is the Region map"
         );
     }
-    // 1.12 has no `GetStringHeight` on any table; `GetHeight` reads the same measurement.
+    // `GetStringHeight` is **not** 1.12's; it is installed deliberately over the same measurer
+    // `GetHeight` reads, because AceGUI calls it unguarded on a FontString
+    // (`AceGUIWidget-Label.lua:42,54`) and a nil method raises in 1.12's Lua, taking the
+    // library's own zero-height fallback with it (`docs/ADDON_COMPAT.md`).
     assert!(
-        !has(&s, "Str", "GetStringHeight"),
-        "1.12 has no GetStringHeight"
+        has(&s, "Str", "GetStringHeight"),
+        "GetStringHeight is installed for AceGUI, past 1.12's own surface"
     );
     assert!(
         has(&s, "Str", "GetStringWidth"),

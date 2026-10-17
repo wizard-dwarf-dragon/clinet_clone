@@ -8,7 +8,23 @@
 
 use std::collections::BTreeMap;
 
+use mlua::Lua;
+
 use super::ClassInfo;
+
+/// Seed `LOCALIZED_CLASS_NAMES_MALE`/`_FEMALE` as empty tables, before any class data is fed.
+///
+/// ClassicAPI publishes both at load, so a consumer may read them in an addon's own file scope —
+/// and pfUI does, inverting the male one (`pfUI.lua:227`). `tInvert(nil)` raises, where
+/// `tInvert({})` answers an empty map, so the table existing from the start is the difference
+/// between a load error and a class lookup that finds nothing until
+/// [`UiScript::set_class_info`] fills it. A run with no patch chain never gets further than this.
+pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
+    let g = lua.globals();
+    g.set("LOCALIZED_CLASS_NAMES_MALE", lua.create_table()?)?;
+    g.set("LOCALIZED_CLASS_NAMES_FEMALE", lua.create_table()?)?;
+    Ok(())
+}
 
 impl super::UiScript {
     /// Replace the class table. Called once, at startup, when the patch chain is readable; a run

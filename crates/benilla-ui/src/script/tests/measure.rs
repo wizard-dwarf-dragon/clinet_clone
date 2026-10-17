@@ -570,9 +570,13 @@ fn get_string_height_is_the_wrapped_height_the_measure_already_carries() {
     assert!(s.errors().is_empty(), "{:?}", s.errors());
 }
 
-/// The AceGUI line that was failing, as written: a nil method raises in 1.12's Lua, so the
-/// library's own zero-height fallback below it never ran — the label kept whatever height it
-/// had. This is the regression that pins the method stays *callable*, not merely present.
+/// The shape an Ace label reads it in: call the method, then fall back on a zero. What this pins
+/// is that the method stays *callable* on a FontString, not merely present — a nil method raises
+/// in 1.12's Lua and would take the caller's own fallback with it.
+///
+/// Which library copy calls it matters, and this test does **not** claim this install's does: the
+/// `2.4.3`, `3.3.5` and Mainline AceGUI trees call `GetStringHeight`, while the `1.12/` tree
+/// AI_VoiceOver's TOC actually loads reads `label:GetHeight()` instead (`docs/ADDON_COMPAT.md`).
 #[test]
 fn the_acegui_label_line_runs_against_a_fontstring() {
     let mut s = script();
@@ -583,7 +587,10 @@ fn the_acegui_label_line_runs_against_a_fontstring() {
         f:SetWidth(400); f:SetHeight(20); f:SetPoint("TOPLEFT", 0, 0)
         label = f:CreateFontString(nil, "ARTWORK")
         label:SetText("a description")
-        label:SetPoint("TOPLEFT")
+        -- Three arguments, not one: 1.12 raises `Usage:` on an absent `relativeTo`, which is
+        -- `LUA_TNONE` and not `LUA_TNIL` (`script/tests/anchors.rs`), and the 1.12 AceGUI tree
+        -- had every one-argument call rewritten for exactly that reason.
+        label:SetPoint("TOPLEFT", 0, 0)
         label:SetWidth(400)
         -- AceGUIWidget-Label.lua:54-63, verbatim in shape.
         local height = label:GetStringHeight()

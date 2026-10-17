@@ -559,6 +559,7 @@ impl UiScript {
         worn_display::install(&lua)?;
         death::install(&lua)?;
         aura::install(&lua)?;
+        class_info::install(&lua)?;
         cvars::install(&lua)?;
         saved::install(&lua)?;
         keybind::install(&lua)?;
