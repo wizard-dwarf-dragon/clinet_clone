@@ -1653,6 +1653,26 @@ fn an_anim_only_state_kit_still_arms_on_the_aura_add_edge() {
     );
 }
 
+/// The switch's applied default must equal the row it reads, or the feature ships inert.
+///
+/// A boot fires `CvarChanged` only for rows `config.toml` carries, and re-writing a row with the
+/// value it already holds is a no-op that fires nothing either — so a derived `false` beside a
+/// registered `"1"` is never corrected, by the boot or by the player. That is how the sparkle
+/// shipped off: the decision below was right, the switch feeding it was never turned on. Twin of
+/// `vplates.rs`'s `the_occlusion_default_agrees_with_its_registered_cvar`.
+#[test]
+fn the_loot_sparkle_default_agrees_with_its_registered_cvar() {
+    let registered = crate::cvars::registered_pairs()
+        .find(|(n, _)| n.eq_ignore_ascii_case(super::CVAR_LOOT_SPARKLE))
+        .map(|(_, d)| d)
+        .expect("LootSparkle is registered");
+    assert_eq!(
+        super::LootSparkleMode::default().0,
+        registered != "0",
+        "the applied default must equal the registered CVar's ({registered:?})"
+    );
+}
+
 /// SuperWoW's `LootSparkle`: 1.12 sparkles a lootable corpse and nothing else, so the GameObject
 /// arm is a deviation that has to be switchable, and the switch off has to answer exactly 1.12.
 ///

@@ -1086,10 +1086,23 @@ pub(crate) fn arm_aura_state_fx(
 /// just a corpse. The mod's own spelling; registered in `cvars.rs`.
 pub(crate) const CVAR_LOOT_SPARKLE: &str = "LootSparkle";
 
-/// [`CVAR_LOOT_SPARKLE`]'s applied value, seeded by the boot-time `CvarChanged` observer as
-/// `vplates.rs`'s `VPlateMode` is.
-#[derive(Resource, Default)]
+/// [`CVAR_LOOT_SPARKLE`]'s applied value.
+///
+/// **The default must equal the registered row's**, because a boot emits `CvarChanged` only for
+/// rows `config.toml` actually carries, and a write of `"1"` over a `"1"` is a no-op that emits
+/// nothing either — so nothing would ever tell a derived `false` that the CVar reads on. That is
+/// exactly how this feature shipped inert: the row registered `"1"`, the resource derived
+/// `false`, and no vein, herb or chest sparkled for anyone who had never touched the CVar.
+/// `vplates.rs`'s `VPlateMode::default` carries the same warning for the same reason;
+/// [`tests::the_loot_sparkle_default_agrees_with_its_registered_cvar`] is the check.
+#[derive(Resource)]
 pub(crate) struct LootSparkleMode(pub(crate) bool);
+
+impl Default for LootSparkleMode {
+    fn default() -> Self {
+        Self(true)
+    }
+}
 
 /// Apply a change of the switch.
 pub(crate) fn on_loot_sparkle_cvar(
