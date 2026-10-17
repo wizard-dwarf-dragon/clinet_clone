@@ -48,6 +48,9 @@ kira = { path = "third_party/kira" }
 # cost ~7 ms a raise — invisibly, for the raises an addon wraps in `pcall`: five a frame measured
 # 44.7 ms of VM tick with an empty error log (`third_party/mlua-sys/BENILLA.md`).
 mlua-sys = { path = "third_party/mlua-sys" }
+# A lock-only stand-in: bevy_audio's unbuilt cpal 0.15 would otherwise hold `alsa-sys` 0.3 against
+# cpal 0.17's 0.4, and a lock holds one `links = "alsa"` (`third_party/alsa-0.9/BENILLA.md`).
+alsa = { path = "third_party/alsa-0.9" }
 
 # Dependencies at opt-level 3 in dev: at opt-level 0, avian/parry collision drops a run to <1 fps.
 # Line tables only, and never packed into the binary, for the reason under `[profile.dev]` below.
