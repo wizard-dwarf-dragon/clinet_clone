@@ -761,10 +761,33 @@ pub(crate) fn pane_bake_size(longest_px: u32) -> u32 {
 #[derive(Resource, Default)]
 pub(crate) struct PaneBakeSizes(pub(crate) HashMap<String, u32>);
 
-/// Each drawn pane's `Model:SetPosition`, as the translation its booth's model root carries: one
-/// model unit per `SetPosition` unit, in bevy's axes, converted at the publish so no booth has to
-/// know the widget's coordinate order. The extract's `ModelPane` arm says why the reference's
-/// `· layoutScale` is deliberately left off here.
+/// Model units per `SetPosition` unit on the booth path, **measured** rather than traced.
+///
+/// The measurement, off one `WOW_BOOTH_LOG` run with Tmog open, because every term in it is a
+/// number this client printed:
+///
+/// - Tmog's browse cards frame on the slot being browsed, so its per-race head row is a request
+///   to put that race's head on the pane camera's axis. For a dwarf that row's vertical is
+///   `-1.2` (`Tmog.lua:248`).
+/// - The cards draw through the paper-doll camera, logged as `eye=(0.003, 1.103, -2.919)`, and
+///   the same run logged the subject's `head_y=1.364`.
+/// - So the displacement that centres the head is `1.364 - 1.103 = 0.261` model units, against a
+///   request of `1.2`: **0.2175**, rounded here.
+///
+/// It cross-checks on depth. At this factor the head row's `6.3` moves the model 1.37 of its
+/// 2.92 standoff, leaving it 1.55 out — a view about 0.75 units tall around a head of roughly
+/// 0.35, which is a head filling half a card. The two previous values are what make the
+/// arithmetic worth trusting over a guess: 1.0 put every card *behind* its camera (the grid drew
+/// empty) and `G48` ≈ 0.49 left them at 1.06, the extreme close-up grom photographed.
+///
+/// Still a measurement of an addon's table against this client, not of the reference's own root;
+/// a capture of `0x76d1a0` would supersede it. The extract's `ModelPane` arm says why the
+/// reference's `· layoutScale` is left off entirely.
+pub(crate) const SET_POSITION_UNIT: f32 = 0.22;
+
+/// Each drawn pane's `Model:SetPosition`, as the translation its booth's model root carries:
+/// [`SET_POSITION_UNIT`] model units per unit, in bevy's axes, converted at the publish so no
+/// booth has to know the widget's coordinate order.
 ///
 /// A channel of its own, keyed by slot, for the reason [`PaneBakeSizes`] gives and one more: it
 /// serves the four stock window panes as well as the pool, and only the extract can see a pane's
