@@ -69,6 +69,10 @@ pub(crate) struct Lifecycle<'w> {
     auto_repeat: ResMut<'w, AutoRepeatActive>,
     channel: ResMut<'w, ActiveChannel>,
     aura_durations: ResMut<'w, AuraDurations>,
+    /// Every other unit's aura durations, learned from the GO that applies them: 1.12 sends
+    /// `SMSG_UPDATE_AURA_DURATION` for the player alone, so a target's debuff timer has no packet
+    /// of its own behind it (`crate::ui_aura::OtherAuraDurations`).
+    other_aura_durations: ResMut<'w, crate::ui_aura::OtherAuraDurations>,
     spell_mods: ResMut<'w, crate::spell::SpellModifiers>,
     pet_bar: ResMut<'w, crate::ui_pet::PetBar>,
     /// The PlayAnimation call-order counter: every animation-bearing message stamps `next()`,
@@ -274,7 +278,12 @@ fn on_spell_start(In(ev): In<SessionEvent>, mut l: Lifecycle, mut sc: Scene) {
     }
 }
 
-fn on_spell_go(In(ev): In<SessionEvent>, mut l: Lifecycle, mut sc: Scene) {
+fn on_spell_go(
+    In(ev): In<SessionEvent>,
+    mut l: Lifecycle,
+    mut sc: Scene,
+    real_clock: Res<Time<Real>>,
+) {
     if let SessionEvent::SpellGo {
         caster,
         spell_id,
@@ -292,6 +301,17 @@ fn on_spell_go(In(ev): In<SessionEvent>, mut l: Lifecycle, mut sc: Scene) {
         // nampower v2's `AURA_CAST_ON_SELF`/`_OTHER`, queued before `spell_go` consumes the hit
         // list. Pushed, not fired: these handlers hold no `UiScript`. Nothing below writes this
         // queue, so the position is about borrowing `hits`, not about ordering.
+        // The target-side duration stamps, before the hit list is consumed and for the same
+        // reason the queue above is pushed here: `Spell.dbc` is already in hand. Ungated by
+        // `NP_EnableAuraCastEvents` — that switch is about firing nampower's events, where these
+        // stamps are this client's own aura state and feed its own frames.
+        l.other_aura_durations.record_spell_go(
+            &hits,
+            spell_id,
+            l.self_guid.0,
+            l.spells.as_deref(),
+            real_clock.elapsed_secs_f64(),
+        );
         l.aura_casts_lua.push_spell_go(
             caster,
             &hits,

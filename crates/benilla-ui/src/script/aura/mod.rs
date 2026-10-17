@@ -8,8 +8,12 @@
 //! ([`player_buff`]) takes a 0-based index and returns a cache position, the same number under
 //! every filter, which its siblings and `GameTooltip:SetPlayerBuff` take in place of the counter.
 //!
-//! `source` is always nil, and only the player's auras carry a duration: the 1.12 wire has no aura
-//! caster and sends durations for the player alone, so the stock target frame shows no timers.
+//! `source` is always nil. The player's durations come off the wire
+//! (`SMSG_UPDATE_AURA_DURATION`); every other unit's are learned app-side from the
+//! `SMSG_SPELL_GO` that applied the aura (`benilla::ui_aura`'s `OtherAuraDurations`), because
+//! 1.12 sends durations for the player alone — which is why the *stock* target frame shows no
+//! timers and why pfUI-for-ClassicAPI's, reading `expirationTime` straight off `C_UnitAuras`,
+//! needs them to be filled here.
 
 use mlua::{Lua, MultiValue, Value};
 
@@ -30,7 +34,8 @@ pub struct AuraState {
     pub count: u8,
     /// `"Magic"`, `"Curse"`, `"Disease"`, `"Poison"` or `None`; the debuff border tints by it.
     pub debuff_type: Option<String>,
-    /// Seconds, from the last apply or refresh; 0 when permanent or on a unit not the player.
+    /// Seconds, from the last apply or refresh; 0 when permanent, and on another unit when no
+    /// cast of ours applied the aura or this client will not state its length.
     pub duration: f64,
     /// The `GetTime()` instant it runs out; 0 when [`Self::duration`] is 0.
     pub expiration_time: f64,
