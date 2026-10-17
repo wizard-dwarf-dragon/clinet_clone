@@ -60,6 +60,25 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(
             |lua, (this, owner, anchor, x, y): (Table, Table, Value, Option<f32>, Option<f32>)| {
                 let h = frame_handle_of(lua, &this)?;
+                // **The plate hides first.** The binding zeroes the content gate (`+0xd0`,
+                // `0x531179`) and calls the tooltip's own virtual `Hide` (`0x531183`,
+                // `[vtable+0x84]` = `0x530a60`) on *itself* before it even reads the owner
+                // argument; that `Hide` is the `SetOwner(NULL)` core (`0x52ffe0`: clear, so
+                // `OnTooltipCleared`) followed by the base hide (`0x76ad50`, so `OnHide`). The
+                // content `Set*` that follows then re-shows it through `0x530a80`, and the base
+                // show raises `OnShow` because the frame really was hidden (`0x76ae3b` early-outs
+                // on an already-visible one).
+                //
+                // That hide/show pair is the **only** signal an addon gets that the plate was
+                // wiped and wants its lines back, and the hover loop wipes it five times a second:
+                // `ContainerFrameItemButton_OnUpdate` re-enters `..._OnEnter` every
+                // `TOOLTIP_UPDATE_TIME` (`ContainerFrame.lua:693`, and pfUI's bag slots inherit
+                // `ContainerFrameItemButtonTemplate`), which is `SetOwner` + `SetBagItem`. Without
+                // the hide the rebuild is silent, so an addon's lines live 0.2 s and never come
+                // back: `LibItemTooltip-1.0` (MasterTradeSkills, Gromissingcrafts) hangs its whole
+                // contract on a scratch child frame's `OnShow`, and pfQuest and pfUI read the
+                // tooltip from `OnShow` too.
+                super::hide_tooltip(lua, h);
                 let owner_h = frame_handle_of(lua, &owner)?;
                 // The gate is `lua_isstring` (`0x6f3510`): a string or number is read, and any
                 // other type counts as absent rather than raising.

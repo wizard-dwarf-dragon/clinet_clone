@@ -162,6 +162,56 @@ fn owner_clear_and_hide_lifecycle() {
     assert!(s.take_errors().is_empty());
 }
 
+/// **A hover rebuild gives the addon its `OnShow` back.** The bag loop re-enters
+/// `ContainerFrameItemButton_OnEnter` every `TOOLTIP_UPDATE_TIME` (`ContainerFrame.lua:693`; pfUI's
+/// bag slots inherit `ContainerFrameItemButtonTemplate`, so they run it too), and that is
+/// `SetOwner` + a content `Set*` — the clear wipes every line an addon appended. The reference
+/// hides the plate inside `SetOwner` itself (`0x531183` calls `[vtable+0x84]` = `0x530a60`, the
+/// `SetOwner(NULL)` core plus the base hide) and the content `Set*` re-shows it (`0x530a80`), so
+/// every turn of the loop raises `OnHide` then `OnShow`.
+///
+/// `LibItemTooltip-1.0` — MasterTradeSkills' and Gromissingcrafts' whole tooltip contract — listens
+/// on a scratch child frame of `GameTooltip`, so without that pair it is told once: the enhanced
+/// tooltip lasts 0.2 s and reverts to the bare one for as long as the cursor stays.
+#[test]
+fn every_hover_rebuild_raises_onshow_for_the_addon_that_annotates_it() {
+    let mut s = script();
+    s.set_screen_size(800.0, 600.0);
+    s.run(
+        r#"
+        shows = 0
+        hides = 0
+        local slot = CreateFrame("Button", "BagSlot")
+        slot:SetPoint("CENTER", 0, 0); slot:SetWidth(10); slot:SetHeight(10)
+        local tt = CreateFrame("GameTooltip", "TTHover")
+        -- LibItemTooltip's mechanism verbatim: a scratch child of the tooltip, on OnShow.
+        local probe = CreateFrame("Frame", nil, tt)
+        probe:SetScript("OnShow", function()
+            shows = shows + 1
+            tt:AddLine("Recipes")
+            tt:Show()
+        end)
+        probe:SetScript("OnHide", function() hides = hides + 1 end)
+        -- Start where a real hover starts: the plate is down (a `CreateFrame`d one is born shown).
+        tt:Hide()
+        shows = 0
+        hides = 0
+        -- Three turns of the hover loop, in the shape ContainerFrameItemButton_OnEnter has.
+        for i = 1, 3 do
+            tt:SetOwner(slot, "ANCHOR_RIGHT")
+            tt:SetText("Copper Ore")
+        end
+        assert(shows == 3, "every rebuild raises OnShow, got " .. tostring(shows))
+        -- The first SetOwner found the plate hidden; the other two hid it.
+        assert(hides == 2, "a rebuild over a shown plate raises OnHide, got " .. tostring(hides))
+        assert(tt:NumLines() == 2, "the addon's line survives the rebuild, got "
+               .. tostring(tt:NumLines()))
+    "#,
+    )
+    .unwrap();
+    assert!(s.take_errors().is_empty());
+}
+
 /// `SetText` shows the tooltip and `AddLine` does not. `r, g, b` apply only when the r slot is a
 /// number, so `AddLine(text, "", r, g, b)` draws in the default gold, as the reference's zone
 /// tooltip does.
