@@ -776,6 +776,61 @@ mod tests {
         }
     }
 
+    /// An addon's `.ogg` decodes. `PlaySoundFile` is how every addon alert plays, and on this
+    /// install 75 of those files are Vorbis — BigWigs, DoiteAuras, unitscan, HCWarn, TWThreat and
+    /// Cleanup — so with kira built without the `ogg`/`vorbis` pair they all failed in
+    /// `sfx_from_bytes` and went silent. The play site logs that at `debug!`, so nothing said so.
+    ///
+    /// Gated on a local file the way the chain-backed tests are gated on a WoW install: the
+    /// addon folder is the player's and is not in the tree, so elsewhere this skips rather than
+    /// carrying someone else's audio into the repo as a fixture.
+    #[test]
+    fn an_addons_ogg_decodes() {
+        let Some(root) = std::env::var_os("CARGO_MANIFEST_DIR").map(std::path::PathBuf::from)
+        else {
+            return;
+        };
+        let addons = root
+            .parent()
+            .and_then(|p| p.parent())
+            .map(|p| p.join("benilla-config/AddOns"));
+        let Some(addons) = addons.filter(|p| p.is_dir()) else {
+            eprintln!("skipping: no benilla-config/AddOns to read a .ogg from");
+            return;
+        };
+        // The first `.ogg` under the folder, whichever addon ships it.
+        fn find_ogg(dir: &std::path::Path, depth: u32) -> Option<std::path::PathBuf> {
+            if depth == 0 {
+                return None;
+            }
+            let mut dirs = Vec::new();
+            for entry in std::fs::read_dir(dir).ok()?.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    dirs.push(path);
+                } else if path
+                    .extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("ogg"))
+                {
+                    return Some(path);
+                }
+            }
+            dirs.into_iter().find_map(|d| find_ogg(&d, depth - 1))
+        }
+        let Some(ogg) = find_ogg(&addons, 4) else {
+            eprintln!("skipping: no .ogg under {}", addons.display());
+            return;
+        };
+        let bytes = std::fs::read(&ogg).expect("the file reads");
+        let data =
+            sfx_from_bytes(bytes).unwrap_or_else(|e| panic!("decoding {}: {e:#}", ogg.display()));
+        assert!(
+            data.duration() > std::time::Duration::ZERO,
+            "{} decoded to no audio",
+            ogg.display()
+        );
+    }
+
     #[test]
     fn freeverb_projection_orders_the_presets() {
         // PRESET_GENERIC / PRESET_CAVE / PRESET_HANGAR: decay 1.49 / 3.0 / 10.05 s.
