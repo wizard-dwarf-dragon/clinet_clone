@@ -101,6 +101,10 @@ impl super::UiScript {
         // `WOW_UI_TICK=<secs>`: the phase split ([`super::tick_prof`]). Inert when off, and every
         // phase below marks, so the row sums to the `[ui-cost] tick=` figure.
         let mut split = Split::open(&self.lua);
+        // A `TargetByName` answers `"target"` for the rest of the Lua frame it ran in and no
+        // longer: by the next tick the app has drained the selection and pushed the real token
+        // snapshot, so an override left standing could only contradict it.
+        self.model_mut().target_override = None;
         let clock = {
             let g = self.lua.globals();
             let now: f64 = g.get("__benilla_now").unwrap_or(0.0);

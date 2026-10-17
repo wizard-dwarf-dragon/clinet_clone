@@ -1228,6 +1228,31 @@ pub(crate) struct Model {
     /// SERVER's wall clock: the two compose, and neither is correct without the other.
     pub(crate) local_utc_offset_secs: i32,
     pub(crate) mouseover_override: Option<u64>,
+    /// Every `(lowercased query, exactMatch)` a script has passed to `TargetByName`, so the app
+    /// can hold each one's resolved unit ready *before* the next call ([`Self::named_targets`]).
+    ///
+    /// Capped at [`BY_NAME_ASKED_CAP`]: an addon's watch list is a fixed set, but nothing stops
+    /// one feeding this a new string every frame, and each entry costs the app a candidate rank
+    /// per streamed unit per frame. Past the cap a query simply keeps the one-frame-late path it
+    /// has always had.
+    pub(crate) by_name_asked: std::collections::BTreeSet<(String, bool)>,
+    /// Those queries resolved against the streamed units, pushed once per frame by the app
+    /// (`benilla-app`'s `target::by_name::feed_named_targets`) and **not** written here.
+    pub(crate) named_targets: HashMap<(String, bool), UnitState>,
+    /// The unit a `TargetByName` selected during this Lua frame: `"target"`'s answer until the
+    /// app's own push replaces it, cleared at the top of every tick.
+    ///
+    /// The reference selects inside the call — `TargetByName 0x489d60` runs the resolver and
+    /// `CGGameUI::Target` before it returns — so an addon can read `UnitName("target")` on the
+    /// very next line and see what it just picked. Here the selection is a request the app drains
+    /// later in the frame, and the token snapshots were pushed *before* Lua ran, so without this
+    /// that read answers the previous target. One frame is the whole window: unitscan probes for
+    /// a rare by targeting its name, reading the name back, and calling `TargetLastTarget` to put
+    /// the old target back only `if prevTarget ~= foundTarget` (`unitscan.lua:112-130`). A frame
+    /// late, the probing frame sees no change and the frame that *does* see the mob has already
+    /// re-read `prevTarget` as the mob — so the restore never fires and the scan keeps your
+    /// target. That is the "unitscan steals my target" report, and it is this field's whole job.
+    pub(crate) target_override: Option<UnitState>,
     /// ClassicAPI's `FocusUnit(unit)`/`ClearFocus()` (`compat/classic_api/focus.rs`): the focus
     /// unit's GUID, the persistent secondary selection 1.12 has no verb and no token for. Stored
     /// as a GUID for the same reason [`Self::mouseover_override`] is — the `"focus"` token must
@@ -1389,6 +1414,15 @@ impl Model {
         if lower == "mouseover" {
             if let Some(guid) = self.mouseover_override {
                 return self.unit_by_guid(guid);
+            }
+        }
+        // A `TargetByName` that resolved during this very tick, for the reason above: the
+        // reference's selection is synchronous and ours is a queued request, so the call's own
+        // read has to see it. Dropped at the top of the next tick, so it never outlives the Lua
+        // frame that made it.
+        if lower == "target" {
+            if let Some(state) = &self.target_override {
+                return Some(state);
             }
         }
         // ClassicAPI's focus (`compat/classic_api/focus.rs`), both its tokens. Checked before the
@@ -1903,6 +1937,9 @@ impl Model {
             cursor_pos: (0.0, 0.0),
             local_utc_offset_secs: 0,
             mouseover_override: None,
+            by_name_asked: std::collections::BTreeSet::new(),
+            named_targets: HashMap::new(),
+            target_override: None,
             focus_guid: None,
             clickthrough_corpses: false,
             race_info: std::collections::BTreeMap::new(),

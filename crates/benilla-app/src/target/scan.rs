@@ -826,16 +826,31 @@ pub(crate) struct LastTarget {
     held: Option<u64>,
 }
 
+impl LastTarget {
+    /// Catch the memory up to `current`: if the selection has moved since the last look, the one
+    /// we are leaving becomes what the verb swaps to.
+    pub(crate) fn note(&mut self, current: Option<u64>) {
+        if self.held != current {
+            self.prev = self.held;
+            self.held = current;
+        }
+    }
+}
+
 /// Stamp [`LastTarget`] on every selection change: the outgoing guid becomes the memory.
 ///
 /// Sampled per frame rather than written at each selection site, as [`remember_last_enemy`] is
 /// and for the same reason — every writer is covered, including the ones that are not
 /// `SetSelection` calls here (a stream-out, a death clear, a click-off).
+///
+/// The sampling has one blind spot, which [`crate::target::click::selection_requests`] closes by
+/// calling [`LastTarget::note`] itself before each request: **two selection verbs in one Lua
+/// frame**. The reference stamps inside the selection, so `TargetByName` then `TargetLastTarget`
+/// — unitscan's probe and restore — swaps back to what was held before the probe. Sampled once a
+/// frame, the memory would still name whatever preceded *that*, and the restore would land on the
+/// wrong unit.
 pub(super) fn remember_last_target(selection: Res<Selection>, mut last: ResMut<LastTarget>) {
-    if last.held != selection.guid {
-        last.prev = last.held;
-        last.held = selection.guid;
-    }
+    last.note(selection.guid);
 }
 
 /// `TargetLastEnemy`'s memory, the reference's last-attackable guid `[0xb4e2e8]`, read at

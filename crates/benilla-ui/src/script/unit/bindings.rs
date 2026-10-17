@@ -1155,7 +1155,29 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
                 Some(_) => true,
             };
             let mut model = lua.app_data_mut::<Model>().expect("model app_data");
-            model.target_by_name_requests.push((name, exact));
+            // The reference resolves and selects before returning, so the caller's own
+            // `UnitName("target")` on the next line sees the pick. Ours is a queued request, so
+            // the app keeps each asked query's unit resolved a frame ahead and the hit is
+            // answered here: `"target"` is overridden for the rest of this Lua frame and the
+            // selection rides the shared queue, in call order with whatever else the frame does
+            // (unitscan's own `TargetLastTarget` right after, for one). A query asked for the
+            // first time has nothing resolved yet and takes the old, one-frame-late path.
+            let key = (name.to_ascii_lowercase(), exact);
+            if model.by_name_asked.len() < super::BY_NAME_ASKED_CAP
+                || model.by_name_asked.contains(&key)
+            {
+                model.by_name_asked.insert(key.clone());
+            }
+            match model.named_targets.get(&key) {
+                Some(state) => {
+                    let guid = state.guid;
+                    model.target_override = Some(state.clone());
+                    model
+                        .selection_requests
+                        .push(SelectionRequest::ByGuid(guid));
+                }
+                None => model.target_by_name_requests.push((name, exact)),
+            }
             Ok(())
         })?,
     )?;

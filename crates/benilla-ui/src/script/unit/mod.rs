@@ -2,9 +2,17 @@
 //! [`UiScript::set_unit`], and the globals read that plain data, which keeps this crate free of
 //! the ECS. Every predicate answers the number `1` or nil, never a Lua boolean.
 
+use std::collections::HashMap;
+
 use mlua::Lua;
 
 use super::Model;
+
+/// How many distinct `TargetByName` queries the app keeps resolved ahead of the call
+/// ([`Model::by_name_asked`]). Each costs one candidate rank per streamed unit per frame, so this
+/// is a budget, not a limit on what works: a query past it resolves a frame late, as every query
+/// did before.
+pub(crate) const BY_NAME_ASKED_CAP: usize = 32;
 
 /// A selection ask from Lua, queued in call order for the app to resolve and commit. The reference
 /// routes `TargetUnit`, `AssistUnit` and `TargetLastEnemy` through one helper (`0x489a40`: commit,
@@ -13,6 +21,12 @@ use super::Model;
 pub enum SelectionRequest {
     /// `TargetUnit(unit)` (`0x4899d0`): the unit the token names.
     Unit(String),
+    /// A `TargetByName` that resolved **inside the call**, naming the unit it picked.
+    ///
+    /// Not a 1.12 verb of its own — it is `TargetByName`'s own selection, carried on this queue
+    /// rather than the by-name one so that it keeps its place among the other selection verbs a
+    /// script calls in the same frame. See [`UiScript::set_named_targets`].
+    ByGuid(u64),
     /// `AssistUnit(unit)` (`0x489b80`): the token's own `UNIT_FIELD_TARGET`; a token with no
     /// target is a silent no-op that sends nothing.
     Assist(String),
@@ -517,8 +531,33 @@ impl super::UiScript {
     }
 
     /// Drain the `TargetByName(name, exactMatch)` calls for the app's by-name resolver.
+    ///
+    /// Only the ones this VM could **not** answer itself: a query whose unit was already resolved
+    /// into [`Self::set_named_targets`] selects inside the call and rides
+    /// [`SelectionRequest::ByGuid`] instead, so it keeps its order among the frame's other
+    /// selection verbs. What is left here is a query's first-ever ask, and a human `/target`.
     pub fn take_target_by_name_requests(&mut self) -> Vec<(String, bool)> {
         std::mem::take(&mut self.model_mut().target_by_name_requests)
+    }
+
+    /// The `(lowercased query, exactMatch)` pairs a script has asked `TargetByName` for, for the
+    /// app to resolve ahead of the next call. Grows to a cap and is never pruned: an addon's
+    /// watch list is the same set every tick, and an entry whose unit is absent simply resolves
+    /// to nothing.
+    pub fn by_name_asked(&self) -> Vec<(String, bool)> {
+        self.model_ref().by_name_asked.iter().cloned().collect()
+    }
+
+    /// Publish those queries' resolved units, replacing the last push.
+    ///
+    /// This is what makes `TargetByName` synchronous, as the reference's is: with the unit already
+    /// in hand the binding can answer `"target"` for the rest of the Lua frame
+    /// (`Model::target_override`) and queue the selection by GUID. The app owns the resolution
+    /// because the matching rule — exact, then longest prefix, then nearest — lives there with
+    /// the object list, and because the *same* resolved GUID is then what gets selected: the
+    /// optimistic answer and the committed selection cannot name different units.
+    pub fn set_named_targets(&mut self, resolved: HashMap<(String, bool), UnitState>) {
+        self.model_mut().named_targets = resolved;
     }
 
     /// Drain `ClearTarget()`: true if it fired with a live target; the app deselects (guid 0).

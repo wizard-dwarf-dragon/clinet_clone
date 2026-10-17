@@ -1033,8 +1033,9 @@ pub(super) fn selection_requests(
     // `TargetLastEnemy`'s memory (`[0xb4e2e8]`), stamped by `scan::remember_last_enemy`.
     last_enemy: Res<scan::LastEnemy>,
     // `TargetLastTarget`'s, stamped by `scan::remember_last_target`: the previous selection
-    // whatever its reaction, and `None` means deselect rather than do nothing.
-    last_target: Res<scan::LastTarget>,
+    // whatever its reaction, and `None` means deselect rather than do nothing. `ResMut` because
+    // this drain stamps it too, per request — see the `note` call in the loop.
+    mut last_target: ResMut<scan::LastTarget>,
     // The SetSelection tail shared with `/target` and `/assist`, classification included.
     mut commit: super::by_name::SelectCommit,
     mut assist_by_name: MessageWriter<super::by_name::AssistRequest>,
@@ -1054,12 +1055,29 @@ pub(super) fn selection_requests(
         return;
     }
     for request in requests {
+        // Catch the memory up to the selection as it stands *now*, before this request moves it.
+        // The per-frame sampler cannot: two verbs in one Lua frame both run inside this loop, and
+        // unitscan's probe is exactly that pair — target the watched name, then `TargetLastTarget`
+        // back. The reference stamps inside the selection itself, so its memory is always the
+        // thing being left behind; this is where ours earns the same.
+        last_target.note(commit.selection.guid);
         match request {
             SelectionRequest::Unit(token) => {
                 if let Some((entity, guid)) = tokens.resolve(&token, &commit.selection) {
                     commit.commit(entity, guid);
                 }
             }
+            // A `TargetByName` that resolved inside its own call: the GUID *is* the answer, so
+            // there is nothing left to resolve and the optimistic `"target"` the binding published
+            // and the unit committed here are the same by construction. A GUID that stopped
+            // streaming between the call and this drain is a silent no-op, as a by-name miss is.
+            SelectionRequest::ByGuid(guid) => match tokens.held(guid) {
+                Some((entity, guid)) => commit.commit(entity, guid),
+                None => info!(
+                    "TargetByName: {guid:#x} stopped streaming before the commit; \
+                     target left untouched"
+                ),
+            },
             // `0x489ba9 call 0x515940(token)`, then the shared tail. An unresolvable token is
             // silent here; the reference shows message `0xb8` `ERR_GENERIC_NO_TARGET` (`0x489c0e`).
             SelectionRequest::Assist(token) => match tokens.resolve(&token, &commit.selection) {
@@ -2109,5 +2127,161 @@ mod tests {
             .next()
             .is_none());
         assert!(rx.try_iter().next().is_none());
+    }
+
+    /// unitscan's probe-and-restore, end to end, which is the sequence the whole synchronous
+    /// `TargetByName` exists for:
+    ///
+    /// ```lua
+    /// prev  = UnitName("target")
+    /// TargetByName(name, true)
+    /// found = UnitName("target")
+    /// if found and prev ~= found then TargetLastTarget() end
+    /// ```
+    ///
+    /// Two things have to hold inside that one Lua frame. The read after the call must see the new
+    /// unit — a frame late, `prev` has already become the mob and the restore never fires, which
+    /// is "unitscan steals my target". And `TargetLastTarget` must swap back to what was held
+    /// *before the probe*, not to whatever the per-frame sampler last recorded, which is why the
+    /// drain stamps the memory itself per request.
+    #[test]
+    fn a_by_name_probe_and_the_restore_right_after_it_both_land_in_one_frame() {
+        use crate::net::NetCommands;
+        use benilla_ui::script::{UiScript, UnitState};
+        use bevy::ecs::system::RunSystemOnce;
+
+        const ME: u64 = 1;
+        const BOAR: u64 = 0xB0A2;
+        const TIMMY: u64 = 0x7144;
+        const OLDER: u64 = 0x0105;
+        let store =
+            |pairs: &[(u16, u32)]| ObjectStore(benilla_protocol::ObjectFields::from_pairs(pairs));
+        let named = |guid: u64, name: &str| UnitState {
+            exists: true,
+            has_object: true,
+            guid,
+            name: Some(name.to_string()),
+            ..Default::default()
+        };
+
+        let (tx, _rx) = crossbeam_channel::unbounded();
+        let mut world = World::new();
+        world.insert_resource(NetCommands(tx));
+        world.init_resource::<crate::spell::QueuedMeleeSpell>();
+        world.init_resource::<crate::spell::AutoRepeatActive>();
+        world.init_resource::<crate::ui_loot::LootState>();
+        world.init_resource::<crate::ui_loot::LootLatch>();
+        world.init_resource::<Messages<crate::creature_anim::SheathRequest>>();
+        world.init_resource::<crate::ui_party::GroupState>();
+        world.init_resource::<crate::net::GuidIndex>();
+        world.init_resource::<crate::net::Reputations>();
+        world.init_resource::<super::AssistAttack>();
+        world.init_resource::<Selection>();
+        world.init_resource::<scan::LastEnemy>();
+        world.init_resource::<scan::LastTarget>();
+        world.init_resource::<Messages<super::by_name::AssistRequest>>();
+        world.init_resource::<Messages<super::scan::TargetNearestRequest>>();
+        world.init_resource::<Messages<super::scan::AttackTargetRequest>>();
+        world.insert_non_send_resource(UiScript::new().expect("a bare VM"));
+
+        world.spawn((SelfPlayer, Guid(ME), store(&[(22, 100), (28, 100)])));
+        let boar = world
+            .spawn((Guid(BOAR), store(&[(22, 100), (28, 100)])))
+            .id();
+        let timmy = world
+            .spawn((Guid(TIMMY), store(&[(22, 100), (28, 100)])))
+            .id();
+        let index = &mut world.resource_mut::<crate::net::GuidIndex>().0;
+        index.insert(BOAR, boar);
+        index.insert(TIMMY, timmy);
+
+        // The boar is selected, and the memory is a frame stale: it still names what the boar
+        // replaced. A restore that trusted it would land on `OLDER`.
+        world.resource_mut::<Selection>().target = Some(boar);
+        world.resource_mut::<Selection>().guid = Some(BOAR);
+        {
+            // Through the real stamp, two frames of it: something older, then the boar.
+            let mut last = world.resource_mut::<scan::LastTarget>();
+            last.note(Some(OLDER));
+            last.note(Some(BOAR));
+            assert_eq!(last.prev, Some(OLDER));
+        }
+        {
+            let mut script = world.non_send_resource_mut::<UiScript>();
+            script.set_unit("target", Some(named(BOAR, "Grizzled Boar")));
+            // What the app's pre-resolve publishes: the watched name, already resolved.
+            script.set_named_targets(
+                [(
+                    ("timmy the cruel".to_string(), true),
+                    named(TIMMY, "Timmy the Cruel"),
+                )]
+                .into_iter()
+                .collect(),
+            );
+        }
+
+        let (prev, found): (String, String) = world
+            .non_send_resource_mut::<UiScript>()
+            .eval(
+                r#"
+                local prev = UnitName("target")
+                TargetByName("Timmy the Cruel", true)
+                local found = UnitName("target")
+                if found and prev ~= found then TargetLastTarget() end
+                return prev, found
+            "#,
+            )
+            .expect("the probe runs");
+        assert_eq!(prev, "Grizzled Boar");
+        assert_eq!(
+            found, "Timmy the Cruel",
+            "the read on the next line sees the pick, as it does in the reference"
+        );
+
+        world
+            .run_system_once(selection_requests)
+            .expect("the drain runs as a one-shot system");
+        assert_eq!(
+            world.resource::<Selection>().guid,
+            Some(BOAR),
+            "the restore swaps back to what the probe displaced, not to the stale memory"
+        );
+        // The frame's own stamp still runs after the drain, and the two compose: the restore is
+        // the last selection change, so the memory ends up naming the probe and the verb keeps
+        // toggling.
+        world
+            .run_system_once(scan::remember_last_target)
+            .expect("the per-frame stamp runs");
+        assert_eq!(
+            world.resource::<scan::LastTarget>().prev,
+            Some(TIMMY),
+            "and the memory now names the probe, so the verb still toggles"
+        );
+    }
+
+    /// The first ask for a query has nothing resolved yet, so it keeps the one-frame-late path:
+    /// the by-name queue takes it and no selection is queued. That ask is also what tells the app
+    /// to start resolving the query, so the next one is synchronous.
+    #[test]
+    fn a_query_the_app_has_not_resolved_yet_falls_back_to_the_by_name_queue() {
+        use benilla_ui::script::{SelectionRequest, UiScript};
+
+        let mut script = UiScript::new().expect("a bare VM");
+        script
+            .eval::<()>(r#"TargetByName("Timmy the Cruel", 1)"#)
+            .expect("the binding runs");
+        assert_eq!(
+            script.take_target_by_name_requests(),
+            vec![("Timmy the Cruel".to_string(), true)]
+        );
+        assert_eq!(
+            script.take_selection_requests(),
+            Vec::<SelectionRequest>::new()
+        );
+        assert_eq!(
+            script.by_name_asked(),
+            vec![("timmy the cruel".to_string(), true)],
+            "lowercased and keyed with the exact flag, for the app to resolve ahead of next time"
+        );
     }
 }

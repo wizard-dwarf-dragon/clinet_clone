@@ -271,6 +271,17 @@ impl Plugin for TargetPlugin {
             .add_message::<TargetByNameRequest>()
             .add_message::<AssistRequest>()
             .add_message::<click::DeselectGuid>()
+            // The `TargetByName` pre-resolve, in the **unit feed**: the whole point is that a
+            // binding called during this frame's Lua tick finds its answer already published, and
+            // the tick runs `.after(UnitFeed)`. It holds the VM, so it declares its side of the
+            // tick (`game_plugins.rs`'s
+            // `every_vm_holder_in_update_declares_its_side_of_the_tick`).
+            .add_systems(
+                Update,
+                by_name::feed_named_targets
+                    .in_set(crate::ui_unit::UnitFeed)
+                    .before(crate::ui_unit::UnitFeedDispatch),
+            )
             .add_systems(
                 Startup,
                 (

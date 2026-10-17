@@ -247,6 +247,47 @@ impl ByNameScan<'_, '_> {
     }
 
     /// Resolve a name to a unit through [`scan_units`], the mode argument deciding the filter.
+    /// Resolve many `TargetByName` queries in one walk of the candidates, each `(query, exact)`
+    /// scored by the same [`Rank`] ladder [`scan_units`] uses — exact, then the longer prefix,
+    /// then the nearest — so a query answered here picks the unit a full resolve would have.
+    ///
+    /// Typemask 8 and filter mode 0, which is what `TargetByName` passes: no range, facing,
+    /// reaction, liveness, visibility or self test.
+    fn resolve_many(&self, queries: &[(String, bool)]) -> Vec<((String, bool), Entity, u64)> {
+        let Some(origin) = self.origin() else {
+            return Vec::new();
+        };
+        let mut best: Vec<Option<(Entity, u64, Rank)>> = vec![None; queries.len()];
+        for (entity, g, tf, _) in self.units.iter() {
+            let guid = g.0;
+            if !NameSearch::AnyUnit.accepts(guid) {
+                continue;
+            }
+            let Some(name) = self.names.peek(guid) else {
+                continue;
+            };
+            let dist2 = tf.translation.distance_squared(origin);
+            for (slot, (query, exact)) in queries.iter().enumerate() {
+                let mode = if *exact {
+                    Match::ExactOnly
+                } else {
+                    Match::PrefixOk
+                };
+                let Some(r) = rank(query, name, dist2, mode) else {
+                    continue;
+                };
+                if best[slot].is_none_or(|(_, _, b)| r.beats(b)) {
+                    best[slot] = Some((entity, guid, r));
+                }
+            }
+        }
+        queries
+            .iter()
+            .zip(best)
+            .filter_map(|(q, b)| b.map(|(e, g, _)| (q.clone(), e, g)))
+            .collect()
+    }
+
     fn resolve(
         &self,
         query: &str,
@@ -340,6 +381,69 @@ fn scan_units<'a>(
         ),
     }
     best.map(|(e, g, _, name)| (e, g, name))
+}
+
+/// Everything [`feed_named_targets`] needs to build a unit snapshot, bundled: the same inputs
+/// `ui_unit`'s own token build reads, so a named unit and a token naming the same unit cannot
+/// disagree.
+#[derive(SystemParam)]
+pub(crate) struct NamedSnapshot<'w, 's> {
+    names: Res<'w, NameCache>,
+    commands: Res<'w, crate::net::NetCommands>,
+    factions: Option<Res<'w, super::Factions>>,
+    reputations: Res<'w, crate::net::Reputations>,
+    self_q: Query<'w, 's, &'static ObjectStore, With<SelfPlayer>>,
+    classes: Option<Res<'w, crate::chr_classes::ChrClassTable>>,
+    group: Res<'w, crate::ui_party::GroupState>,
+    stores: Query<'w, 's, &'static ObjectStore>,
+    positions: Query<'w, 's, &'static Transform, With<Guid>>,
+}
+
+/// Keep every `TargetByName` query a script has asked for resolved **a frame ahead**, so the
+/// binding can select inside the call as `0x489d60` does (`UiScript::set_named_targets`, whose
+/// doc carries the why).
+///
+/// One candidate walk for the whole asked set rather than one per query: the [`NameCache`] peek
+/// dominates and happens once per unit either way, leaving a short string compare per query. With
+/// no script having ever called the verb — every session without a rare scanner — nothing is
+/// walked at all.
+///
+/// Deliberately silent, where [`scan_units`] logs: this runs every frame against names that are
+/// by design almost never present, and the selection it leads to is logged where it is committed.
+pub(super) fn feed_named_targets(
+    script: Option<NonSendMut<benilla_ui::script::UiScript>>,
+    scan: ByNameScan,
+    ctx: NamedSnapshot,
+) {
+    let Some(mut script) = script else {
+        return;
+    };
+    let asked = script.by_name_asked();
+    if asked.is_empty() {
+        return;
+    }
+    let snap = crate::ui_unit::SnapshotCtx {
+        names: &ctx.names,
+        commands: &ctx.commands,
+        factions: ctx.factions.as_deref(),
+        reputations: &ctx.reputations,
+        self_store: ctx.self_q.single().ok(),
+        classes: ctx.classes.as_deref().map(|t| &t.0),
+        group: &ctx.group,
+    };
+    let mut resolved = std::collections::HashMap::new();
+    for (query, entity, guid) in scan.resolve_many(&asked) {
+        let Ok(store) = ctx.stores.get(entity) else {
+            continue;
+        };
+        let position = ctx
+            .positions
+            .get(entity)
+            .ok()
+            .map(|tf| (tf.translation.x, tf.translation.y, tf.translation.z));
+        resolved.insert(query, snap.full(guid, store, position));
+    }
+    script.set_named_targets(resolved);
 }
 
 /// The player-only name search for a caller that holds the [`NameCache`] mutably and so cannot

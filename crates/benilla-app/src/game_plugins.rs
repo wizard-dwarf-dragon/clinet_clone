@@ -838,7 +838,16 @@ pub(crate) mod schedule_tests {
     /// frame later is still seen exactly once, with the same two guids. Its order against the
     /// systems that do matter — the enemy stamp and the ring's death clear — is declared by the
     /// chain it sits in.
-    const UPDATE_ACTIONABLE_CEILING: usize = 4_964;
+    /// +8 for `target::by_name::feed_named_targets`, the `TargetByName` pre-resolve. All eight are
+    /// its `&Transform` read — the distance tiebreak among same-named units — against the frame's
+    /// `Transform` writers: the two booth/portrait syncs, the billboard facing, the quest-marker
+    /// scale and the four transport-rider systems. The same class of pair `UnitStores::positions`
+    /// already carries for the same reason, and its own note applies unchanged: the order can only
+    /// decide whether a rank is computed against this frame's position or last frame's, and the
+    /// unit it picks is then committed **by GUID**, so a stale yard or two cannot select something
+    /// else. The pairs that would matter — its order against the script tick that reads what it
+    /// publishes — are declared (`UnitFeed`, `.before(UnitFeedDispatch)`).
+    const UPDATE_ACTIONABLE_CEILING: usize = 4_972;
     const UPDATE_ACTIONABLE_SLACK: usize = 40;
 
     fn ratchet(what: &str, n: usize, ceiling: usize, slack: usize) {
