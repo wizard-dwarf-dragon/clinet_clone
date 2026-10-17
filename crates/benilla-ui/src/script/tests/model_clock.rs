@@ -316,6 +316,51 @@ fn on_update_model_fires_per_visible_paint_with_this() {
     assert!(s.errors().is_empty(), "{:?}", s.errors());
 }
 
+/// A pane whose subject is a **unit** paints too, so its `OnUpdateModel` fires. It keeps no file
+/// path at all — `SetUnit` nils it and the subject resolves per render — and the reference's gate
+/// is the loaded model (`[widget+0x318]`), not the path. unitscan's alert is the live consumer:
+/// its model is made visible only from inside that handler, so gating on the path alone drew a
+/// transparent model behind the horn.
+#[test]
+fn a_unit_panes_handler_fires_once_its_token_names_a_unit() {
+    let mut s = script();
+    s.set_screen_size(800.0, 600.0);
+    s.run(
+        r#"
+        seen = 0
+        m = CreateFrame("PlayerModel", "U", UIParent)
+        m:SetScript("OnUpdateModel", function() seen = seen + 1 end)
+        m:SetUnit("target")
+    "#,
+    )
+    .unwrap();
+
+    // No target: the token names nothing, which is the `≠ 0` half of the reference's gate.
+    s.tick(0.1);
+    assert_eq!(s.eval::<i64>("return seen").unwrap(), 0);
+
+    s.set_unit(
+        "target",
+        Some(crate::script::UnitState {
+            name: Some("Timmy".into()),
+            ..Default::default()
+        }),
+    );
+    s.tick(0.1);
+    s.tick(0.1);
+    assert_eq!(
+        s.eval::<i64>("return seen").unwrap(),
+        2,
+        "one per paint, as a file-backed pane gets"
+    );
+
+    // `ClearModel` drops the unit with the path, so the pane stops painting.
+    s.run("U:ClearModel()").unwrap();
+    s.tick(0.1);
+    assert_eq!(s.eval::<i64>("return seen").unwrap(), 2);
+    assert!(s.errors().is_empty(), "{:?}", s.errors());
+}
+
 /// `0x719370` enqueues the completion before it tests the loop flag, so a loop's first pass fires
 /// `OnAnimFinished`; a pane with no file fails `0x76d24c`'s gate and never paints.
 #[test]
