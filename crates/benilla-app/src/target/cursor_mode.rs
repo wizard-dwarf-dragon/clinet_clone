@@ -214,12 +214,13 @@ fn go_interact_range_sq(type_id: i32) -> f32 {
     }
 }
 /// `GameObjectFlags` IN_USE (`0x1`) and NO_INTERACT (`0x10`), which `0x5f2f80` rejects together.
-const GO_FLAG_IN_USE_OR_NO_INTERACT: u32 = 0x11;
+pub(crate) const GO_FLAG_IN_USE_OR_NO_INTERACT: u32 = 0x11;
 /// `GO_FLAG_INTERACT_COND`: usable only while the per-player activate bit is set, the quest gate.
 const GO_FLAG_INTERACT_COND: u32 = 0x4;
 /// `GO_DYNFLAG_LO_ACTIVATE` in `GAMEOBJECT_DYN_FLAGS`, set per player by the server
-/// (`GameObject::ActivateToQuest`); read only under `INTERACT_COND`.
-const GO_DYNFLAG_ACTIVATE: u32 = 0x1;
+/// (`GameObject::ActivateToQuest`); read only under `INTERACT_COND` here, and by SuperWoW's
+/// `LootSparkle` as the whole test for whether an object sparkles.
+pub(crate) const GO_DYNFLAG_ACTIVATE: u32 = 0x1;
 
 /// The types whose highlightable slot `+0x14` is constant false, so `0x5f2f80` never runs.
 fn strategy_never_highlightable(type_id: i32) -> bool {

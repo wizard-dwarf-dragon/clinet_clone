@@ -1082,10 +1082,87 @@ pub(crate) fn arm_aura_state_fx(
     armed.retain(|e, _| units.contains(*e));
 }
 
-/// Arm and reap the loot sparkle on a dead lootable unit and on a corpse object with
-/// `CORPSE_FIELD_DYNAMIC_FLAGS` bit 0 (`0x5d6de0`): the `"HARDCODED Loot Art"` row at `0x13`.
-/// Edge-driven (`0x600440`) with no viewer or distance logic, since the server strips the flag per
-/// viewer; the falling edge reaps with no fade (`0x600680`).
+/// SuperWoW's `LootSparkle` (`docs/ADDON_COMPAT.md`): the sparkle on a lootable **object**, not
+/// just a corpse. The mod's own spelling; registered in `cvars.rs`.
+pub(crate) const CVAR_LOOT_SPARKLE: &str = "LootSparkle";
+
+/// [`CVAR_LOOT_SPARKLE`]'s applied value, seeded by the boot-time `CvarChanged` observer as
+/// `vplates.rs`'s `VPlateMode` is.
+#[derive(Resource, Default)]
+pub(crate) struct LootSparkleMode(pub(crate) bool);
+
+/// Apply a change of the switch.
+pub(crate) fn on_loot_sparkle_cvar(
+    ev: On<crate::cvars::CvarChanged>,
+    mut mode: ResMut<LootSparkleMode>,
+) {
+    if ev.is(CVAR_LOOT_SPARKLE) {
+        mode.0 = ev.flag();
+    }
+}
+
+/// `GAMEOBJECT_TYPE_CHEST`, which is also every herb and every mining node
+/// (`capture/probe_chest.rs`) — the "lootable treasure" of the mod's own description.
+const GO_TYPE_CHEST: i32 = 3;
+
+/// Whether this object carries the loot sparkle right now.
+///
+/// A unit: dead and `UNIT_DYNFLAG_LOOTABLE`. A corpse: `CORPSE_FIELD_DYNAMIC_FLAGS` bit 0, the
+/// insignia — bit 0 rising is what calls `0x5d6e30` in the reference, the same row at the same
+/// tag. A corpse has no UNIT block, so the unit arm would read its bytes as a live unit's.
+///
+/// A GameObject is SuperWoW's `LootSparkle`, and it takes **two** tests, because the mod's own
+/// phrase is "lootable treasure" and neither test alone is that:
+///
+/// - `GO_DYNFLAG_LO_ACTIVATE`, the server's per-viewer bit, documented on its own field reader as
+///   "the sparkle". But vmangos raises it through `GameObject::ActivateToQuest`, so on a chest it
+///   means *quest* loot: an ordinary chest, herb or vein need never carry it, and keying on it
+///   alone could light up nothing but quest objects.
+/// - `GAMEOBJECT_TYPE_CHEST`, which is exactly chests, herbs and mining nodes — treasure by
+///   construction, and a type the client reads for itself without the server's help.
+///
+/// `GO_FLAG_IN_USE` and `NO_INTERACT` exclude the second arm, so an emptied or disabled chest
+/// does not keep sparkling; the activate bit is trusted on its own, since the server raises it
+/// only for a viewer who can act on the object.
+///
+/// Both arms are a judgement about what the mod does, not a trace of it — no source and no
+/// published default — so they are written to be read and corrected: if only quest objects light
+/// up, the first arm is doing all the work; if doors and signs do, the second is too wide.
+fn shows_loot_sparkle(
+    kind: benilla_protocol::EntityKind,
+    store: &ObjectStore,
+    sparkle_objects: bool,
+) -> bool {
+    use benilla_protocol::EntityKind;
+    match kind {
+        EntityKind::Corpse => store.0.corpse_lootable(),
+        EntityKind::GameObject => {
+            use crate::target::cursor_mode::{GO_DYNFLAG_ACTIVATE, GO_FLAG_IN_USE_OR_NO_INTERACT};
+            if !sparkle_objects {
+                return false; // the switch off is stock 1.12: an object never sparkles
+            }
+            store.0.gameobject_dynamic_flags() & GO_DYNFLAG_ACTIVATE != 0
+                || (store.0.gameobject_type_id() == GO_TYPE_CHEST
+                    && store.0.gameobject_flags() & GO_FLAG_IN_USE_OR_NO_INTERACT == 0)
+        }
+        _ => store.0.unit_is_dead() && store.0.unit_lootable(),
+    }
+}
+
+/// Arm and reap the loot sparkle on a dead lootable unit, on a corpse object with
+/// `CORPSE_FIELD_DYNAMIC_FLAGS` bit 0 (`0x5d6de0`), and — behind SuperWoW's `LootSparkle` — on a
+/// **GameObject** the server says this viewer can activate: the `"HARDCODED Loot Art"` row at
+/// `0x13` in each case. Edge-driven (`0x600440`) with no viewer or distance logic, since the
+/// server strips the flag per viewer; the falling edge reaps with no fade (`0x600680`).
+///
+/// The GameObject arm is the deviation, and it is the mod's whole feature: 1.12 sparkles a
+/// lootable corpse and nothing else, where a chest, a herb, a vein or a quest object is found by
+/// eye. Sparkling them arrived in 2.3.0 ("interactable game objects sparkle and display their
+/// names") and SuperWoW backports it as `LootSparkle`, "the sparkling effect on lootable
+/// treasure". The flag it keys on is the server's own per-viewer `GO_DYNFLAG_LO_ACTIVATE`
+/// (`GameObject::ActivateToQuest`, documented on the field reader as "the sparkle"), so what
+/// lights up is exactly what this character can currently use — not every door and sign in the
+/// zone.
 pub(super) fn arm_loot_fx(
     // Re-read on an edge of any of the four fields and on first sight (armed at build, `0x5d6e30`).
     units: Query<(Entity, &ObjectStore, &crate::net::NetEntity)>,
@@ -1095,6 +1172,7 @@ pub(super) fn arm_loot_fx(
     mut fx: MessageWriter<SpellKitFx>,
     mut armed: Local<EntityHashSet>,
     mut tutorials: Option<MessageWriter<crate::tutorial::TutorialEvent>>,
+    sparkle: Res<LootSparkleMode>,
 ) {
     let full_sweep = visuals.as_ref().is_some_and(|v| v.is_changed());
     let Some((effect, path)) = visuals.as_ref().and_then(|v| v.0.loot_art_effect()) else {
@@ -1104,8 +1182,8 @@ pub(super) fn arm_loot_fx(
         units.iter().collect::<Vec<_>>()
     } else {
         use benilla_protocol::field::{
-            FIELD_CORPSE_DYNAMIC_FLAGS, FIELD_UNIT_DYNAMIC_FLAGS, FIELD_UNIT_HEALTH,
-            FIELD_UNIT_MAXHEALTH,
+            FIELD_CORPSE_DYNAMIC_FLAGS, FIELD_GAMEOBJECT_DYN_FLAGS, FIELD_UNIT_DYNAMIC_FLAGS,
+            FIELD_UNIT_HEALTH, FIELD_UNIT_MAXHEALTH,
         };
         let mut due: EntityHashSet = arrived.iter().collect();
         due.extend(
@@ -1117,18 +1195,17 @@ pub(super) fn arm_loot_fx(
                         || e.unit_field(FIELD_UNIT_MAXHEALTH)
                         || (e.kind == benilla_protocol::messages::ObjectType::Corpse
                             && e.index == FIELD_CORPSE_DYNAMIC_FLAGS)
+                        // The per-viewer activate bit: the server sets and strips it as the
+                        // object becomes usable, so the edge is the whole trigger.
+                        || (e.kind == benilla_protocol::messages::ObjectType::GameObject
+                            && e.index == FIELD_GAMEOBJECT_DYN_FLAGS)
                 })
                 .map(|e| e.entity),
         );
         due.into_iter().filter_map(|e| units.get(e).ok()).collect()
     };
     for (entity, store, net) in scan {
-        // A corpse object's sparkle: bit 0 rising calls `0x5d6e30`, the same row at the same tag.
-        let lootable = if net.kind == benilla_protocol::EntityKind::Corpse {
-            store.0.corpse_lootable()
-        } else {
-            store.0.unit_is_dead() && store.0.unit_lootable()
-        };
+        let lootable = shows_loot_sparkle(net.kind, store, sparkle.0);
         if lootable && armed.insert(entity) {
             // The Looting tutorial on the rise (`0x60049b`).
             if let Some(t) = tutorials.as_mut() {
@@ -1144,10 +1221,14 @@ pub(super) fn arm_loot_fx(
                 // A unit's loot art loops its first sequence (`0x600640`). A corpse's is a bare
                 // model with no sequence armed (`0x5d6e30`); this plumbing has no such instance, so
                 // it runs `OneShot` persistent.
-                stage: if net.kind == benilla_protocol::EntityKind::Corpse {
-                    FxStage::OneShot
-                } else {
+                stage: if net.kind == benilla_protocol::EntityKind::Unit
+                    || net.kind == benilla_protocol::EntityKind::Player
+                {
                     FxStage::Relive
+                } else {
+                    // A corpse's is a bare model with no sequence armed, and an object has no
+                    // sequence of ours to loop either.
+                    FxStage::OneShot
                 },
                 effects: vec![FxSlot {
                     tag: HARDCODED_FX_ATTACH,

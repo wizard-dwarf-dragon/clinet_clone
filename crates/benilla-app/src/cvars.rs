@@ -482,6 +482,17 @@ pub(crate) const REGISTERED: &[Registered] = &[
     // Registered at `0x603280`: `ChatBubbles` "1", `ChatBubblesParty` "0".
     same("ChatBubbles", "1"),
     same("ChatBubblesParty", "0"),
+    // SuperWoW's `LootSparkle` (`docs/ADDON_COMPAT.md`): the sparkle on a lootable **object**,
+    // which 1.12 gives only to a corpse. Defaulted ON rather than to 1.12's behaviour, because
+    // the mod publishes no default and this install's own play shows the sparkle present with
+    // SuperWoW loaded — "as if SuperWoW's default config loaded" is what always-on compat means
+    // here. `SetCVar("LootSparkle", "0")` is stock 1.12.
+    ours(
+        "LootSparkle",
+        "1",
+        "SuperWoW addon-compat, DEVIATION: 1.12 sparkles only a lootable corpse; see \
+         crate::creature_anim::spell_visual::LootSparkleMode",
+    ),
     // SuperWoW's `ChatBubbleRange` (`docs/ADDON_COMPAT.md`): the reference's own hardcoded 20 yd
     // (`chat_bubble.rs`'s `MAX_DIST_SQ`) made tunable; no shipped default is published, so this
     // keeps today's exact value rather than guess at a different one within the mod's documented

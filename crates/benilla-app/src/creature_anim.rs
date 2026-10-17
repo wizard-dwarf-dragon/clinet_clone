@@ -781,6 +781,9 @@ impl Plugin for CreatureAnimPlugin {
             .add_message::<HardLanding>()
             // The pending-morph latch, the reference's per-unit `[+0xd54]`.
             .init_resource::<MorphLatch>()
+            // SuperWoW's `LootSparkle` switch, seeded by the registry's boot-time fire.
+            .init_resource::<spell_visual::LootSparkleMode>()
+            .add_observer(spell_visual::on_loot_sparkle_cvar)
             .add_systems(
                 Startup,
                 (

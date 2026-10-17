@@ -11,8 +11,8 @@ use super::super::{
     CastEvent, CastEventKind, CastHold, EmoteAnim, RangedHold, SheathRequest, WoundAnim,
 };
 use super::{
-    route_cast_visuals, KitPush, MissileSpawn, SpellKitFx, SpellKitShake, SpellKitSound,
-    SpellVisuals,
+    route_cast_visuals, shows_loot_sparkle, KitPush, MissileSpawn, SpellKitFx, SpellKitShake,
+    SpellKitSound, SpellVisuals,
 };
 use crate::creature_anim::SpellGoTargets;
 
@@ -1651,4 +1651,71 @@ fn an_anim_only_state_kit_still_arms_on_the_aura_add_edge() {
         vec![(unit, STUN)],
         "an anim-only state kit is not nothing — its ADD edge owes a recompute"
     );
+}
+
+/// SuperWoW's `LootSparkle`: 1.12 sparkles a lootable corpse and nothing else, so the GameObject
+/// arm is a deviation that has to be switchable, and the switch off has to answer exactly 1.12.
+///
+/// The flag is the server's own per-viewer `GO_DYNFLAG_LO_ACTIVATE`, so this tests the three kinds
+/// against the three fields they actually read — and that a corpse never falls into the unit arm,
+/// which would read its `CORPSE_*` bytes as a live unit's.
+#[test]
+fn the_loot_sparkle_covers_a_corpse_always_and_an_object_only_behind_the_switch() {
+    use crate::net::ObjectStore;
+    use benilla_protocol::EntityKind;
+
+    /// `UNIT_FIELD_HEALTH` / `MAXHEALTH` / `DYNAMIC_FLAGS`, and `UNIT_DYNFLAG_LOOTABLE`.
+    const F_HEALTH: u16 = 22;
+    const F_MAXHEALTH: u16 = 28;
+    const F_UNIT_DYNFLAGS: u16 = 143; // UNIT_DYNAMIC_FLAGS
+    const F_CORPSE_DYNFLAGS: u16 = 36;
+    const F_GO_DYNFLAGS: u16 = 19;
+    const F_GO_FLAGS: u16 = 9;
+    const F_GO_TYPE_ID: u16 = 21;
+    /// `GAMEOBJECT_TYPE_CHEST`, which is also every herb and vein.
+    const CHEST: u32 = 3;
+    /// A type that is not treasure: `GAMEOBJECT_TYPE_DOOR`.
+    const DOOR: u32 = 0;
+
+    let store =
+        |pairs: &[(u16, u32)]| ObjectStore(benilla_protocol::ObjectFields::from_pairs(pairs));
+
+    // Arm one: the server says this viewer can activate it. Enough on its own, whatever the type
+    // — this is the quest-object case, and it is the bit named "the sparkle".
+    let quest_object = store(&[(F_GO_DYNFLAGS, 0x1), (F_GO_TYPE_ID, DOOR)]);
+    assert!(shows_loot_sparkle(
+        EntityKind::GameObject,
+        &quest_object,
+        true
+    ));
+    assert!(
+        !shows_loot_sparkle(EntityKind::GameObject, &quest_object, false),
+        "switch off is stock 1.12: an object never sparkles"
+    );
+
+    // Arm two: treasure by type, which is what an ordinary chest, herb or vein is. vmangos raises
+    // the activate bit through `ActivateToQuest`, so none of those need ever carry it.
+    let vein = store(&[(F_GO_TYPE_ID, CHEST)]);
+    assert!(shows_loot_sparkle(EntityKind::GameObject, &vein, true));
+    assert!(!shows_loot_sparkle(EntityKind::GameObject, &vein, false));
+
+    // …but not one already in use or marked no-interact: an emptied chest stops sparkling.
+    let spent = store(&[(F_GO_TYPE_ID, CHEST), (F_GO_FLAGS, 0x1)]);
+    assert!(!shows_loot_sparkle(EntityKind::GameObject, &spent, true));
+
+    // And a plain door, with neither arm, stays dark — the whole-zone-sparkles failure.
+    let door = store(&[(F_GO_TYPE_ID, DOOR)]);
+    assert!(!shows_loot_sparkle(EntityKind::GameObject, &door, true));
+
+    // A corpse's insignia bit, which the switch has nothing to do with.
+    let insignia = store(&[(F_CORPSE_DYNFLAGS, 0x1)]);
+    assert!(shows_loot_sparkle(EntityKind::Corpse, &insignia, false));
+    let empty_corpse = store(&[(F_CORPSE_DYNFLAGS, 0)]);
+    assert!(!shows_loot_sparkle(EntityKind::Corpse, &empty_corpse, true));
+
+    // A unit: dead *and* lootable, and alive never.
+    let dead_lootable = store(&[(F_HEALTH, 0), (F_MAXHEALTH, 100), (F_UNIT_DYNFLAGS, 0x1)]);
+    assert!(shows_loot_sparkle(EntityKind::Unit, &dead_lootable, false));
+    let alive = store(&[(F_HEALTH, 100), (F_MAXHEALTH, 100), (F_UNIT_DYNFLAGS, 0x1)]);
+    assert!(!shows_loot_sparkle(EntityKind::Unit, &alive, true));
 }
