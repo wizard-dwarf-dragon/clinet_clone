@@ -140,6 +140,15 @@ fn combat_with_me(store: &ObjectStore, me: Option<u64>) -> bool {
 #[derive(Resource)]
 pub(crate) struct CreatureTypes(CreatureTypeFlags);
 
+impl CreatureTypes {
+    /// Whether this type carries the no-TAB bit — Critter alone on the 1.12 data. Read by the
+    /// TAB scan and by the nameplate gate (`vplates::VPlateMode::critters`), which is why it is
+    /// a method rather than the field being poked.
+    pub(crate) fn no_tab_target(&self, creature_type: u32) -> bool {
+        self.0.no_tab_target(creature_type)
+    }
+}
+
 pub(super) fn load_creature_types(mut commands: Commands, world_assets: Option<Res<WorldAssets>>) {
     let Some(world_assets) = world_assets else {
         return;

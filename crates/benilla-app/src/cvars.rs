@@ -1217,6 +1217,19 @@ pub(crate) const REGISTERED: &[Registered] = &[
         "UnitXP_SP3 addon-compat, LIVE: hide a nameplate whose unit is out of the camera's line \
          of sight — see crate::vplates::VPlateMode::occlusion",
     ),
+    // Ours, and a deviation by existing: the reference plates a critter like any other
+    // attackable unit (`0x60f600`'s ladder has no creature-type test). It exists because our own
+    // compat woke a dormant pfUI feature — "Hide Healthbar On Critters" (default on) needs
+    // `UnitCreatureTypeID` on a plate GUID, which needs a nameplate-token chain stock 1.12 has
+    // not, so on a real client it never fires and here it does, leaving a bare name and level
+    // floating over every rabbit. Off by default because that floating name is the thing nobody
+    // wants; "1" restores the reference's own behaviour.
+    ours(
+        "nameplateShowCritters",
+        "0",
+        "ours, DEVIATION: plate creatures carrying CreatureType.dbc's no-TAB flag (Critter alone \
+         in 1.12 data) — see crate::vplates::VPlateMode::critters",
+    ),
     // ── nampower v2's event-class switches (upstream `EVENTS.md`, `brues-code/nampower`) ───────
     //
     // Five rows whose upstream meaning is one sentence: "make nampower emit this class of custom

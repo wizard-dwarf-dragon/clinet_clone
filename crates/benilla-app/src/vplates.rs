@@ -42,6 +42,18 @@ pub(crate) mod border;
 pub(crate) struct VPlateMode {
     pub(crate) enemies: bool,
     pub(crate) friends: bool,
+    /// `nameplateShowCritters`: whether a critter gets a plate at all.
+    ///
+    /// **A deviation, and off by default.** The reference plates a critter like any other
+    /// attackable unit — `0x60f600`'s ladder has no creature-type test — and pfUI's own
+    /// "Hide Healthbar On Critters" (default on) then hides the bar and *keeps* the level and
+    /// name, which is a name floating over every rabbit. Its branch needs `UnitCreatureTypeID`
+    /// on a plate GUID, which needs the `NAME_PLATE_UNIT_ADDED` → `C_NamePlate` → `UnitGUID`
+    /// chain this client has and a stock 1.12 one does not — so the feature is dormant on the
+    /// real client and awake here, and the result is a floating name nobody asked for. grom did
+    /// ask for them gone; `SetCVar("nameplateShowCritters", "1")` puts the reference's behaviour
+    /// back.
+    pub(crate) critters: bool,
     /// SuperWoW's `NameplateRange` (`docs/ADDON_COMPAT.md`), squared: the reference's own
     /// hardcoded 20 yd made tunable, the same CVar `nameplates.rs`'s overhead-name cull reads.
     /// Derived-default `0.0` until the boot-time `CvarChanged` observer seeds it, the same
@@ -67,6 +79,7 @@ impl Default for VPlateMode {
         Self {
             enemies: false,
             friends: false,
+            critters: false,
             range_sq: 0.0,
             // Must equal the `NameplateOcclusion` row's registered default; `the_occlusion_default_
             // agrees_with_its_registered_cvar` is that check.
@@ -353,6 +366,9 @@ struct PlateWorld<'w, 's> {
     window: Query<'w, 's, &'static Window, With<bevy::window::PrimaryWindow>>,
     // The pending ground-target cast, for the plate's hit-test veto (`0x7cba30`).
     targeting: Res<'w, crate::spell::SpellTargeting>,
+    /// `CreatureType.dbc`'s flags, for the critter gate; absent after a load failure, when
+    /// nothing is filtered.
+    creature_types: Option<Res<'w, crate::target::scan::CreatureTypes>>,
     // ── The `nameplate<N>` / `nameplate<N>target` token feed's own inputs ──
     //
     // Every one is read-only, which is why none of them moves the ambiguity ceiling: Bevy counts
@@ -529,6 +545,21 @@ fn drive_vplates(
         // selectability check (`0x7cb869`, unlike the world hover at `0x482982`), so this gate is
         // what keeps such a unit's tooltip away.
         if store.is_some_and(|s| s.0.unit_flags() & (1 << 25) != 0) {
+            continue;
+        }
+        // The critter gate ([`VPlateMode::critters`]), keyed on `CreatureType.dbc`'s own no-TAB
+        // flag rather than on the id 8: that bit is the client's own mark for "not a unit the
+        // player means to interact with", it is set on Critter alone in the 1.12 data, and the
+        // TAB scan already gates on it (`target::scan`). An unresolved type keeps its plate, as
+        // the scan treats an out-of-range index as targetable.
+        if !mode.critters
+            && benilla_protocol::guid::is_creature_or_pet(guid.0)
+            && world
+                .creature_types
+                .as_deref()
+                .zip(benilla_protocol::guid::entry(guid.0).and_then(|e| names.creature_type(e)))
+                .is_some_and(|(types, ty)| types.no_tab_target(ty))
+        {
             continue;
         }
         // `0x60f600`'s first test: health 0 or less (absent reads 0) has no plate. Feign death
@@ -800,6 +831,9 @@ fn drive_vplates(
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct VPlateSet;
 
+/// `nameplateShowCritters`, this client's own: see [`VPlateMode::critters`].
+pub(crate) const CVAR_CRITTERS: &str = "nameplateShowCritters";
+
 /// V-key nameplates: the toggles and the per-frame gate and draw.
 pub(crate) struct VPlatesPlugin;
 
@@ -813,6 +847,8 @@ pub(crate) fn on_cvar(ev: On<crate::cvars::CvarChanged>, mut mode: ResMut<VPlate
         mode.range_sq = ev.num().clamp(10.0, 80.0).powi(2);
     } else if ev.is("NameplateOcclusion") {
         mode.occlusion = ev.flag();
+    } else if ev.is(CVAR_CRITTERS) {
+        mode.critters = ev.flag();
     } else if ev.is("NP_NameplateDistance") {
         // nampower v2's own nameplate reach (`docs/ADDON_COMPAT.md`): the same knob SuperWoW's
         // `NameplateRange` drives, last writer wins, clamped to that addon's 5..200 slider.
