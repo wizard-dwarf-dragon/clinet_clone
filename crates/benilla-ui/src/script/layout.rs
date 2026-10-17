@@ -271,7 +271,8 @@ impl LayoutScope {
 
     /// Re-point node `id`'s outgoing edges after an anchor retarget. `old` and `new` are its full
     /// anchor-target lists, so duplicate anchors stay exact. `false` means a conservative touch:
-    /// `id` has no node, or a ScrollFrame override, not its anchors, supplies its edges.
+    /// `id` has no node, or it is a ScrollFrame child, whose edges are its anchors *plus* its
+    /// override's target and so are re-derived conservatively rather than patched here.
     pub(crate) fn retarget(&mut self, id: u32, old: &[u32], new: &[u32]) -> bool {
         let Some(&n) = self.node_of.get(id as usize) else {
             return false;
@@ -1010,10 +1011,12 @@ impl UiScript {
         }
         pre.ids = pre.lap();
 
-        // A live ScrollFrame's live child is anchored, for this solve only, TOPLEFT to its TOPLEFT
-        // at the raw, unnegated `(horizontal, vertical)` offsets, as the reference's re-anchor
-        // `0x787100` passes them to `SetPoint`: y up, so a positive vertical lifts the child. Its
-        // authored anchors and size are untouched, so `SetScrollChild(nil)` needs no restore.
+        // A live ScrollFrame's live child has its TOPLEFT re-pointed, for this solve only, to the
+        // ScrollFrame's TOPLEFT at the raw, unnegated `(horizontal, vertical)` offsets, as the
+        // reference's re-anchor `0x787100` passes them to `SetPoint`: y up, so a positive vertical
+        // lifts the child. One point, merged — the child's other authored points stand, which is
+        // what `SetPoint` does and what gives a `TOPLEFT`/`TOPRIGHT`-authored child its width. Its
+        // stored anchors and size are untouched, so `SetScrollChild(nil)` needs no restore.
         let mut scroll_child_anchor: HashMap<FrameHandle, Anchor> = HashMap::new();
         for &(h, id) in &ids {
             let Some(frame) = arena.frame(h) else {
@@ -1082,15 +1085,14 @@ impl UiScript {
                 scope.node_of[id as usize] = i;
             }
             scope.plan.push((h, id, over));
-            // A frame reads its anchor targets' rects, or only its ScrollFrame override's target,
-            // as the round loop's `set_frame_anchored` does.
-            match over {
-                Some(a) => scope.edge(id, a.relative_to),
-                None => {
-                    for a in &input.anchors {
-                        scope.edge(id, a.relative_to);
-                    }
-                }
+            // A frame reads its anchor targets' rects — and a ScrollFrame child reads its
+            // override's target as well, since `set_frame_anchored` merges the override into the
+            // authored anchors rather than replacing them.
+            for a in &input.anchors {
+                scope.edge(id, a.relative_to);
+            }
+            if let Some(a) = over {
+                scope.edge(id, a.relative_to);
             }
         }
         #[allow(clippy::cast_possible_truncation)]

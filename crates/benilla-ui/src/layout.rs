@@ -708,13 +708,28 @@ impl LayoutSolver {
         self.live.push(h);
     }
 
-    /// [`set_frame`](Self::set_frame) with `anchor` as the only anchor: a ScrollFrame child's.
+    /// [`set_frame`](Self::set_frame) with `anchor` **merged into** its anchors the way a
+    /// `SetPoint` call merges: the entry at that same point is replaced, every other point kept.
+    /// A ScrollFrame child's re-anchor is the one caller, and the reference does it by calling
+    /// `SetPoint` on the child (`0x787100`) — which in 1.12 adds a point rather than clearing the
+    /// list, so the child keeps whatever else it was anchored with.
+    ///
+    /// This replaced the list outright before, and the difference is not academic: AceGUI's
+    /// scroll child is authored `TOPLEFT`/`TOPRIGHT` to its parent with an explicit height, so
+    /// dropping `TOPRIGHT` left it with one corner and no width — **no rect at all**, and with it
+    /// no rect for anything inside. That is what drew AI_VoiceOver's options window as chrome and
+    /// tabs over an empty content area: the whole widget tree was built, sized and shown, and
+    /// unresolved from the scroll child down.
     pub fn set_frame_anchored(&mut self, h: Handle, src: &LayoutInput, anchor: Anchor) {
         self.ensure(h);
         self.touch(h);
         let dst = &mut self.input[h as usize];
         dst.anchors.clear();
-        dst.anchors.push(anchor);
+        dst.anchors.extend_from_slice(&src.anchors);
+        match dst.anchors.iter_mut().find(|a| a.point == anchor.point) {
+            Some(slot) => *slot = anchor,
+            None => dst.anchors.push(anchor),
+        }
         Self::copy_fields(dst, src);
         self.is_frame[h as usize] = true;
         self.live.push(h);
@@ -1285,10 +1300,11 @@ mod tests {
         assert!(s.unresolvable().is_empty());
     }
 
-    /// The override keeps the size and scale but replaces the anchors, and the reused anchors `Vec`
-    /// must not leak the last round's.
+    /// The override keeps the size and scale and **merges** into the anchors the way `SetPoint`
+    /// does — its own point replaced, every other kept — and the reused anchors `Vec` must not
+    /// leak the last round's.
     #[test]
-    fn set_frame_anchored_replaces_only_the_anchors() {
+    fn set_frame_anchored_merges_the_override_into_the_authored_points() {
         const A: Handle = 1;
         let mut s = LayoutSolver::new();
         let input = LayoutInput::sized(
@@ -1310,7 +1326,9 @@ mod tests {
             bits(Rect::new(0.0, 0.0, 600.0, 800.0))
         );
 
-        // Overridden: one TOPLEFT pin at (10, -5), so the 100x40 size decides the other edges.
+        // Overridden: TOPLEFT moves to (10, -5) and the authored BOTTOMRIGHT **stands**, so both
+        // corners are still pinned and the size decides nothing. This is what gives a scroll child
+        // authored as a corner pair its width; replacing the list left it with one corner.
         s.begin();
         s.set_external(SCREEN, screen_rect());
         s.set_frame_anchored(
@@ -1321,7 +1339,43 @@ mod tests {
         s.solve();
         assert_eq!(
             bits(s.rect(A).expect("resolved")),
-            bits(Rect::new(555.0, 10.0, 595.0, 110.0))
+            bits(Rect::new(0.0, 10.0, 595.0, 800.0))
+        );
+
+        // A point the frame does not author is added rather than substituted: with BOTTOMRIGHT
+        // alone the override still completes the pair, to the same rect.
+        let bottom_right_only = LayoutInput::sized(
+            vec![Anchor::new(
+                Point::BottomRight,
+                SCREEN,
+                Point::BottomRight,
+                0.0,
+                0.0,
+            )],
+            100.0,
+            40.0,
+        );
+        s.begin();
+        s.set_external(SCREEN, screen_rect());
+        s.set_frame_anchored(
+            A,
+            &bottom_right_only,
+            Anchor::new(Point::TopLeft, SCREEN, Point::TopLeft, 10.0, -5.0),
+        );
+        s.solve();
+        assert_eq!(
+            bits(s.rect(A).expect("resolved")),
+            bits(Rect::new(0.0, 10.0, 595.0, 800.0))
+        );
+
+        // And the next plain round carries none of it: the `Vec` is cleared, not appended to.
+        s.begin();
+        s.set_external(SCREEN, screen_rect());
+        s.set_frame(A, &input);
+        s.solve();
+        assert_eq!(
+            bits(s.rect(A).expect("resolved")),
+            bits(Rect::new(0.0, 0.0, 600.0, 800.0))
         );
     }
 }

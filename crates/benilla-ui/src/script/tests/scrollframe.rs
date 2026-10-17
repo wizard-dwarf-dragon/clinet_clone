@@ -21,6 +21,65 @@ fn marker_clip(quads: &[crate::script::ExtractedQuad], marker: &str) -> Option<O
     })
 }
 
+/// AceGUI's scroll child in its own shape: anchored `TOPLEFT` **and** `TOPRIGHT` to its parent
+/// with an explicit height and no width, so the corner pair is where its width comes from
+/// (`AceGUIContainer-ScrollFrame.lua:192-195`). The re-anchor re-points `TOPLEFT` only, so the
+/// pair survives and the child has a rect — and so does everything inside it.
+///
+/// Replacing the whole anchor list instead left the child with one corner and **no rect at all**,
+/// and with it no rect for any descendant: that is what drew AI_VoiceOver's options window as
+/// chrome and tabs over an empty content area, with the whole widget tree built, sized and shown
+/// but unresolved from the scroll child down.
+#[test]
+fn a_scroll_child_anchored_as_a_corner_pair_keeps_its_width() {
+    let mut s = script();
+    s.set_screen_size(800.0, 600.0);
+    s.run(
+        r#"
+        host = CreateFrame("Frame", "Host")
+        Host:SetPoint("TOPLEFT", 100, -100)   -- screen top 600 -> 500
+        Host:SetWidth(400) Host:SetHeight(300)
+
+        sf = CreateFrame("ScrollFrame", "AceSF", Host)
+        AceSF:SetPoint("TOPLEFT", 0, 0)
+        AceSF:SetPoint("BOTTOMRIGHT", 0, 0)
+
+        kid = CreateFrame("Frame", "AceKid", AceSF)
+        AceKid:SetPoint("TOPLEFT", 0, 0)
+        AceKid:SetPoint("TOPRIGHT", 0, 0)
+        AceKid:SetHeight(400)
+
+        inner = CreateFrame("Frame", "AceInner", AceKid)
+        AceInner:SetPoint("TOPLEFT", 0, 0)
+        AceInner:SetWidth(170) AceInner:SetHeight(24)
+
+        AceSF:SetScrollChild(AceKid)
+    "#,
+    )
+    .unwrap();
+    s.resolve();
+
+    assert_eq!(
+        s.eval::<String>(
+            r#"return string.format("%.0f %.0f %.0f %.0f",
+                 AceKid:GetLeft(), AceKid:GetRight(), AceKid:GetTop(), AceKid:GetBottom())"#
+        )
+        .unwrap(),
+        "100 500 500 100",
+        "the TOPRIGHT the re-anchor must not drop is the child's whole width"
+    );
+    assert_eq!(
+        s.eval::<String>(
+            r#"return string.format("%.0f %.0f",
+                 AceInner:GetLeft(), AceInner:GetTop())"#
+        )
+        .unwrap(),
+        "100 500",
+        "and the widgets inside resolve, which is the symptom this was found through"
+    );
+    assert!(s.errors().is_empty(), "{:?}", s.errors());
+}
+
 #[test]
 fn scrollframe_methods_exist_only_on_scrollframes() {
     let s = script();
