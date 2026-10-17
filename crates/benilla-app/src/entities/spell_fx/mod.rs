@@ -724,6 +724,8 @@ pub(super) fn attach_spell_fx(
         Option<&mut benilla_world::rig_anim::RigPose>,
         &GlobalTransform,
         Has<crate::entities::VisualAttached>,
+        // The host's own box, for a host whose model has no attachment points at all.
+        Option<&crate::entities::ModelBound>,
     )>,
     fx: Option<ResMut<SpellFx>>,
     asset_server: Res<AssetServer>,
@@ -741,7 +743,7 @@ pub(super) fn attach_spell_fx(
         return;
     };
     let now = time.elapsed_secs();
-    for (unit, mut att, bones, mut pose, unit_gt, body_built) in &mut units {
+    for (unit, mut att, bones, mut pose, unit_gt, body_built, bound) in &mut units {
         att.instances.retain_mut(|inst| {
             // Self-termination (the cast-release flash ran its span).
             if let Some(expires) = inst.expires {
@@ -838,7 +840,39 @@ pub(super) fn attach_spell_fx(
                         })
                 });
                 let ground_anchor = point.is_none_or(|(tag, ..)| tag == 0x13);
-                let (parent, offset) = point.map_or((unit, Vec3::ZERO), |(_, j, o)| (j, o));
+                // The cascade's last rung is the host's **origin**, and for a unit that is right:
+                // `0x13` is attachment 19, Base, which every creature model authors at the ground
+                // point under its feet, and the loot sparkle is a ground twinkle. A 1.12
+                // **GameObject** model authors no attachment points at all
+                // (`copper_Miningnode_01.m2`: 0), so the cascade falls through to an origin that
+                // is the ground point *under* the object — inside its own mesh. Measured: with
+                // the sparkle armed on a copper vein, the frame is byte-identical to one with it
+                // gated off, because `Particles\LootFX.m2` is a ~1 yd twinkle (four emitters,
+                // 0.06–0.14 yd particles, ~0.9 yd reach) and the rock swallows every quad; the
+                // same sparkle on a peacebloom, whose model is small, does show.
+                //
+                // So a host with no attachment points seats the effect at the **top centre of its
+                // own box**, where it marks the object rather than the dirt beneath it. Not the
+                // box's middle: a node is modelled around its pivot, not above it — the copper
+                // vein's box is y ∈ [-3.83, +2.73] (measured through this seat's own trace), so
+                // its centre is 0.55 yd *under* the ground, and the whole mesh above the pivot is
+                // solid rock that hides anything seated inside it. This is ours: SuperWoW's
+                // `LootSparkle` has no published source and the reference has no object arm to
+                // copy (`docs/ADDON_COMPAT.md`).
+                let rootward = bound.map_or(Vec3::ZERO, |b| {
+                    let (c, h) = (Vec3::from(b.0.center), Vec3::from(b.0.half_extents));
+                    Vec3::new(c.x, (c.y + h.y).max(0.0), c.z)
+                });
+                let (parent, offset) = point.map_or((unit, rootward), |(_, j, o)| (j, o));
+                if benilla_assets::trace::enabled() && point.is_none() {
+                    benilla_assets::trace::line(
+                        "fx",
+                        &format!(
+                            "kit seat unit={unit} offset={offset:?} bound={:?}",
+                            bound.map(|b| (Vec3::from(b.0.center), Vec3::from(b.0.half_extents)))
+                        ),
+                    );
+                }
                 let root = commands
                     .spawn((Transform::from_translation(offset), Visibility::default()))
                     // Chain-only, as above.
@@ -1064,6 +1098,49 @@ mod tests {
         assert!(
             matches!(instances_of(&app, unit)[..], [(true, Some(_))]),
             "the body is built: the instance spawns"
+        );
+    }
+
+    /// A host whose model offers no attachment point at all — every 1.12 GameObject model — seats
+    /// its instance at the top centre of its own box. Its pivot is the ground point under it, and
+    /// for a mining node that is inside the rock: the box here is `copper_Miningnode_01.m2`'s own,
+    /// measured off its 397 vertices, and its *centre* is 0.55 yd underground.
+    #[test]
+    fn a_boneless_host_seats_its_instance_at_the_top_of_its_own_box() {
+        let (mut app, unit, roots) = standing(&[true]);
+        app.world_mut().entity_mut(roots[0]).despawn();
+        app.world_mut().resource_mut::<SpellFx>().models.insert(
+            "Spells\\IceShield_State.mdx".into(),
+            DisplayModel {
+                parts: Some(Vec::new()),
+                ..crate::entities::display::empty_shell()
+            },
+        );
+        app.world_mut().entity_mut(unit).insert((
+            crate::entities::VisualAttached,
+            crate::entities::ModelBound(bevy::camera::primitives::Aabb::from_min_max(
+                Vec3::new(-2.246, -3.833, -2.504),
+                Vec3::new(1.292, 2.727, 2.059),
+            )),
+        ));
+        app.update();
+        app.update();
+        let [(_, Some(root))] = instances_of(&app, unit)[..] else {
+            panic!("the instance spawned: {:?}", instances_of(&app, unit));
+        };
+        let seat = app
+            .world()
+            .entity(root)
+            .get::<Transform>()
+            .expect("the instance root carries its seat")
+            .translation;
+        assert!(
+            (seat.y - 2.727).abs() < 1e-3,
+            "seated at the box top, not the pivot or the box centre, got {seat:?}"
+        );
+        assert!(
+            (seat.x - -0.477).abs() < 1e-3 && (seat.z - -0.2225).abs() < 1e-3,
+            "and over the box's middle, since a model need not straddle its own pivot, got {seat:?}"
         );
     }
 
