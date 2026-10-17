@@ -264,6 +264,21 @@ pub struct ModelState {
     pub path: Option<String>,
     /// `PlayerModel:SetUnit`'s unit (`0x505d70`); it and [`Self::path`] each clear the other.
     pub unit: Option<String>,
+    /// The guid [`Self::unit`] named **at the call**, the pane's subject from then on — not the
+    /// token's current meaning.
+    ///
+    /// `SetUnit` and `RefreshUnit` run one worker (`0x505b50`) that resolves the token and
+    /// rebuilds the pane's model instance there and then; nothing re-resolves it per paint. That
+    /// is why FrameXML re-issues `SetUnit` on `UNIT_MODEL_CHANGED` and from
+    /// `PaperDollFrame_OnShow`, and why pfUI can spot a portrait change with no event at all:
+    /// it pins a scratch pane to the current token and compares `GetModel` against the shown one
+    /// (`api/unitframes.lua:2069`), which only tells it anything if a pane holds what it was
+    /// given. unitscan is the live consumer — it `SetUnit`s the rare it found, and the target
+    /// restored one line later must not take the card.
+    ///
+    /// `None` while the token named nothing yet, and then the token is re-read per paint: our
+    /// subject streams in asynchronously, so a pane can be seated before it arrives.
+    pub unit_guid: Option<u64>,
     /// The creature skin variations for a pane showing a display id, by M2 skin slot; empty for
     /// an ordinary `SetModel` file, whose batches name their own textures. Cleared by
     /// [`Self::set_file`] and written after it, so a plain file never inherits the last
@@ -375,6 +390,7 @@ impl Default for ModelState {
         Self {
             path: None,
             unit: None,
+            unit_guid: None,
             skins: Default::default(),
             sequence: 0,
             clock_ms: 0,
@@ -494,6 +510,7 @@ impl ModelState {
     pub fn set_file(&mut self, path: String, facts: Option<&ModelFileFacts>) {
         self.path = Some(path);
         self.unit = None;
+        self.unit_guid = None;
         self.skins = Default::default();
         self.icon = None;
         self.armed = None;
@@ -507,6 +524,7 @@ impl ModelState {
     pub fn clear_file(&mut self) {
         self.path = None;
         self.unit = None;
+        self.unit_guid = None;
         self.skins = Default::default();
         self.icon = None;
         self.armed = None;

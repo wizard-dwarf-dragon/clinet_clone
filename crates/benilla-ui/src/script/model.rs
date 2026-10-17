@@ -1403,6 +1403,21 @@ impl Model {
         self.warnings.push(msg);
     }
 
+    /// A model pane's subject: the guid its `SetUnit` pinned ([`crate::widget::ModelState::unit_guid`]),
+    /// else its token re-read, for a pane seated before its unit streamed in.
+    ///
+    /// One reader for the paint gate and the extract, so the two cannot disagree about whether the
+    /// pane has anything to draw. `Some(0)` is a token naming a unit with no guid, which only a
+    /// harness feed produces; the app resolves it to no entity, as it always has.
+    pub(crate) fn unit_pane_subject(&self, m: &crate::widget::ModelState) -> Option<u64> {
+        m.unit_guid.or_else(|| {
+            m.unit
+                .as_deref()
+                .and_then(|token| self.unit(token))
+                .map(|u| u.guid)
+        })
+    }
+
     /// A unit token's state, folded as 1.12's resolver `0x515970` folds (`_strnicmp`: `A`..`Z`
     /// only, never a byte of 0x80 or more), so `to_ascii_lowercase`, never `to_lowercase`.
     pub(crate) fn unit(&self, token: &str) -> Option<&UnitState> {

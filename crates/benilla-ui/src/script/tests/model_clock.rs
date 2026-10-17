@@ -361,6 +361,84 @@ fn a_unit_panes_handler_fires_once_its_token_names_a_unit() {
     assert!(s.errors().is_empty(), "{:?}", s.errors());
 }
 
+/// A pane holds the unit it was **given**, not whatever its token means later.
+///
+/// unitscan is the whole reason: its alert reads `SetUnit'target'` on the rare it just targeted by
+/// name, and the line after that restores the player's own target. A pane that re-read `"target"`
+/// per paint therefore showed the card for one frame and then went empty — which is exactly what
+/// grom saw once the by-name targeting stopped leaving his target on the rare. The reference
+/// resolves the token in `SetUnit`'s own rebuild (`0x505b50`), so the card keeps the rare.
+#[test]
+fn a_unit_pane_keeps_the_unit_it_was_given_when_the_token_moves_on() {
+    let mut s = script();
+    s.set_screen_size(800.0, 600.0);
+    const RARE: u64 = 0xf130_0001_0000_0001;
+    const SELF: u64 = 0x2a;
+    s.set_unit(
+        "target",
+        Some(crate::script::UnitState {
+            name: Some("Ghostcrawler".into()),
+            guid: RARE,
+            ..Default::default()
+        }),
+    );
+    s.run(
+        r#"
+        seen = 0
+        m = CreateFrame("PlayerModel", "U", UIParent)
+        m:SetScript("OnUpdateModel", function() seen = seen + 1 end)
+        m:SetUnit("target")
+    "#,
+    )
+    .unwrap();
+    assert_eq!(s.model_pane("U").unwrap().unit_guid, Some(RARE));
+
+    // The restore, one Lua line later in the addon: the token now names someone else.
+    s.set_unit(
+        "target",
+        Some(crate::script::UnitState {
+            name: Some("Timmy".into()),
+            guid: SELF,
+            ..Default::default()
+        }),
+    );
+    s.tick(0.1);
+    s.tick(0.1);
+    assert_eq!(
+        s.model_pane("U").unwrap().unit_guid,
+        Some(RARE),
+        "the card still shows the rare"
+    );
+    assert_eq!(
+        s.eval::<i64>("return seen").unwrap(),
+        2,
+        "and it still paints, which is where unitscan makes it visible"
+    );
+
+    // `RefreshUnit` is the verb that re-reads the token, as the reference's rebuild does.
+    s.run("U:RefreshUnit()").unwrap();
+    assert_eq!(s.model_pane("U").unwrap().unit_guid, Some(SELF));
+
+    // A token the pane was seated on before its unit streamed in keeps being re-read, so nothing
+    // is lost when `SetUnit` runs too early.
+    s.run(r#"e = CreateFrame("PlayerModel", "E", UIParent) e:SetUnit("party1")"#)
+        .unwrap();
+    assert_eq!(s.model_pane("E").unwrap().unit_guid, None);
+    s.set_unit(
+        "party1",
+        Some(crate::script::UnitState {
+            name: Some("Later".into()),
+            guid: 0x99,
+            ..Default::default()
+        }),
+    );
+    assert_eq!(
+        s.model_ref().unit_pane_subject(&s.model_pane("E").unwrap()),
+        Some(0x99)
+    );
+    assert!(s.errors().is_empty(), "{:?}", s.errors());
+}
+
 /// `0x719370` enqueues the completion before it tests the loop flag, so a loop's first pass fires
 /// `OnAnimFinished`; a pane with no file fails `0x76d24c`'s gate and never paints.
 #[test]

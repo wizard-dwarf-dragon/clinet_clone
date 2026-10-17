@@ -516,12 +516,26 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     playermodel_install(lua)
 }
 
+/// The guid a `SetUnit`/`RefreshUnit` token names right now, which the pane then holds
+/// ([`crate::widget::ModelState::unit_guid`]).
+///
+/// A unit with no guid — only a harness feed has one — is left unpinned, so such a pane keeps
+/// re-reading its token and the paint gate behaves as it did before pinning.
+fn pinned_guid(lua: &Lua, token: Option<&str>) -> Option<u64> {
+    let token = token?;
+    let model = lua.app_data_ref::<Model>().expect("model app_data");
+    model.unit(token).map(|u| u.guid).filter(|&guid| guid != 0)
+}
+
 /// `PlayerModel`'s own three methods (table `0x84f1fc`); the rest are `Model`'s, reached on a miss.
 fn playermodel_install(lua: &Lua) -> mlua::Result<()> {
     let m = lua.create_table()?;
 
-    // `SetUnit(unit)` (`0x84f1fc[0]` → `0x505d70`) clears the `SetModel` path; the unit token is
-    // resolved at render.
+    // `SetUnit(unit)` (`0x84f1fc[0]` → `0x505d70`) clears the `SetModel` path and resolves the
+    // token **here**, pinning the guid it named: the reference's worker (`0x505b50`, the one
+    // `RefreshUnit` also runs) rebuilds the pane's model instance at the call, and nothing
+    // re-resolves the token per paint. See [`crate::widget::ModelState::unit_guid`] for the
+    // evidence and for the one case that keeps re-reading the token.
     //
     // **A number is a creature display id**, not a token. That is the realm's extension, not
     // 1.12's, and OctoWoW's shop is built on it: every mount, companion and illusion card calls
@@ -567,8 +581,10 @@ fn playermodel_install(lua: &Lua) -> mlua::Result<()> {
                 Value::String(s) => Some(s.to_str()?.to_string()),
                 _ => None,
             };
+            let guid = pinned_guid(lua, unit.as_deref());
             with_model(lua, &this, |m| {
                 m.unit = unit;
+                m.unit_guid = guid;
                 m.path = None;
                 // The duplicate's load installs the characterinfo camera (`0x505890`); an addon
                 // that wants the portrait bust asks for index 0 after this call, as pfUI does.
@@ -579,12 +595,18 @@ fn playermodel_install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // `RefreshUnit()` (`0x84f1fc[1]` → `0x505e40`) re-reads the pane's unit; the token already
-    // resolves at render, so only a dress-up pane has work to do.
+    // `RefreshUnit()` (`0x84f1fc[1]` → `0x505e40`) re-reads the pane's unit: the same worker as
+    // `SetUnit`'s (`0x505b50`), so the token is resolved again and the pane re-pinned to whatever
+    // it names now — a unit gone from under it leaves the pane with nothing, as the reference's
+    // rebuild does.
     m.set(
         "RefreshUnit",
         lua.create_function(|lua, this: Table| {
-            with_model(lua, &this, |_| ())?;
+            let token = with_model(lua, &this, |m| m.unit.clone())?;
+            if token.is_some() {
+                let guid = pinned_guid(lua, token.as_deref());
+                with_model(lua, &this, |m| m.unit_guid = guid)?;
+            }
             // The same worker as `SetUnit`'s (`0x505b50`).
             super::dressup::redress_if_dressup(lua, &this)
         })?,

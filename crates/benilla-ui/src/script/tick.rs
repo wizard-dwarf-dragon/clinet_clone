@@ -403,15 +403,15 @@ impl UiScript {
             // the handler (`0x76d1bc`) is gated on `[widget+0x318] ≠ 0` (`0x76d24c`), which is the
             // pane's **loaded model**, not the file string.
             //
-            // A `SetUnit` pane has one of those too, and keeps no path at all — its subject
-            // resolves per render, app-side (`modelframe.rs`'s `SetUnit` writes `unit` and nils
+            // A `SetUnit` pane has one of those too, and keeps no path at all — its subject is
+            // the unit it pinned (`modelframe.rs`'s `SetUnit` writes `unit`/`unit_guid` and nils
             // `path`) — so gating on `path` alone left every unit pane's handler permanently
             // inert. Not cosmetic: unitscan's alert model is made visible *only* from inside its
             // own `OnUpdateModel` (`unitscan.lua:273-284` counts ten paints as a settle delay
             // after `reset()` has set alpha 0), so the alert drew a correctly placed, correctly
-            // sized, fully transparent model and the horn played over an empty card. A unit token
-            // that names nothing still fires nothing, which is the `≠ 0` half of the gate. On any
-            // other kind the script is inert.
+            // sized, fully transparent model and the horn played over an empty card. A pane with
+            // no subject still fires nothing, which is the `≠ 0` half of the gate. On any other
+            // kind the script is inert.
             let frames: Vec<FrameHandle> = model
                 .on_update_model_frames
                 .iter()
@@ -421,10 +421,7 @@ impl UiScript {
                         f.effective_visible
                             && match &f.kind_state {
                                 crate::widget::KindState::Model(m) => {
-                                    m.path.is_some()
-                                        || m.unit
-                                            .as_deref()
-                                            .is_some_and(|t| model.unit(t).is_some())
+                                    m.path.is_some() || model.unit_pane_subject(m).is_some()
                                 }
                                 _ => false,
                             }

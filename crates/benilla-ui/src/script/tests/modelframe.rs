@@ -525,11 +525,14 @@ fn a_unit_panes_camera_is_set_cameras_index_over_set_units_default() {
     );
 }
 
-/// The extract resolves the pane's unit token to a GUID, because the host's booth looks a unit up
-/// by GUID and the token grammar belongs to this crate. A token naming nothing carries no
-/// subject, which is what empties the booth rather than leaving it on a stale body.
+/// The extract carries the pane's subject as a GUID, because the host's booth looks a unit up by
+/// GUID and the token grammar belongs to this crate. A pane with no subject carries none, which
+/// is what empties the booth rather than leaving it on a stale body.
+///
+/// Which guid: the one the pane **pinned** at its `SetUnit` ([`crate::widget::ModelState::unit_guid`]),
+/// or — only for a pane whose token named nothing at the call, as here — the token re-read.
 #[test]
-fn a_unit_pane_extracts_the_guid_its_token_names_now() {
+fn a_unit_pane_extracts_the_guid_it_pinned_or_rereads_a_token_that_named_nothing() {
     use crate::script::{QuadContent, UnitState};
 
     let subject = |s: &UiScript| {
@@ -571,11 +574,26 @@ fn a_unit_pane_extracts_the_guid_its_token_names_now() {
         "the installed camera travels with the subject"
     );
 
-    // A new target is a new subject with no second `SetUnit`: the token is re-read every paint.
+    // This pane never pinned — its `SetUnit` ran before the client had a target — so it is still
+    // re-reading the token, and a new target is a new subject with no second `SetUnit`.
     s.set_unit(
         "target",
         Some(UnitState {
             guid: 0xfeed_face,
+            exists: true,
+            ..Default::default()
+        }),
+    );
+    assert_eq!(subject(&s).map(|u| u.guid), Some(0xfeed_face));
+
+    // A `SetUnit` made while the token does name someone pins that someone, and the next target
+    // does not move it: see `model_clock.rs`'s
+    // `a_unit_pane_keeps_the_unit_it_was_given_when_the_token_moves_on` for why unitscan needs it.
+    s.run("MSubj:SetUnit(\"target\")").unwrap();
+    s.set_unit(
+        "target",
+        Some(UnitState {
+            guid: 0x0bad_c0de,
             exists: true,
             ..Default::default()
         }),

@@ -94,14 +94,14 @@ impl UiScript {
                             name: frame.and_then(|f| f.name.clone()),
                             model: m.path.clone(),
                             skins: m.skins.clone(),
-                            // Resolved here, where the token grammar lives
-                            // ([`super::types::UnitPaneSubject`]); a token naming nothing right
-                            // now leaves the pane with no subject, which empties its booth.
-                            unit: m.unit.as_deref().and_then(|token| {
-                                model.unit(token).map(|u| super::types::UnitPaneSubject {
-                                    guid: u.guid,
+                            // The guid `SetUnit` pinned, or — for a pane seated before its unit
+                            // existed — its token re-read here, where the token grammar lives
+                            // ([`super::types::UnitPaneSubject`]). No subject empties the booth.
+                            unit: model.unit_pane_subject(m).map(|guid| {
+                                super::types::UnitPaneSubject {
+                                    guid,
                                     camera: m.unit_camera,
-                                })
+                                }
                             }),
                             facing: m.facing,
                             model_scale: m.scale,
