@@ -3860,8 +3860,9 @@ mod stage_latch_tests {
     }
 
     /// The second half of the handover, and the reason [`super::sync_body_booth`] clears the
-    /// latch: a pane's bake lives only as long as its room, and every pane numbers its bakes from
-    /// 1. A window that closes and reopens brings the *same* pane back at revision 1, so a latch
+    /// latch: a pane's bake lives only as long as its room, and every pane numbers its bakes
+    /// from one. A window that closes and reopens brings the *same* pane back at revision 1, so a
+    /// latch
     /// still holding that pane's revision 1 from its previous life reads as "already current"
     /// while the booth actually holds whatever the mirror left in it. Cleared, it is fresh again.
     #[test]

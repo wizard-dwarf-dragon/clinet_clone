@@ -43,6 +43,7 @@ const GRAVITY_YD: f32 = 10.72;
 
 /// `6.2831853` exactly as the shader spells it (`enhanced_water.wgsl`). Identical to `f32::TAU` once
 /// rounded, spelled as the literal so the mirror reads against the line it copies.
+#[allow(clippy::approx_constant)] // the shader's spelling is the point, see above
 const TWO_PI: f32 = 6.2831853;
 
 /// The ADT **ocean**'s wave energy — `liquid/surface.rs` packs `water.mode.y = 1.0` for
@@ -215,10 +216,13 @@ mod tests {
             "enhanced_water.wgsl WATER_WAVES[0..2]"
         );
         assert_eq!(GRAVITY_YD, 10.72, "enhanced_water.wgsl gravity");
-        assert_eq!(
-            TWO_PI, 6.2831853,
-            "enhanced_water.wgsl k = 6.2831853/wavelength"
-        );
+        #[allow(clippy::approx_constant)] // likewise the mirror's own literal
+        {
+            assert_eq!(
+                TWO_PI, 6.2831853,
+                "enhanced_water.wgsl k = 6.2831853/wavelength"
+            );
+        }
         assert_eq!(WATER_WIND_DIR, 0.35, "enhanced_water.wgsl WATER_WIND_DIR");
         assert_eq!(
             GERSTNER_CHOP, 2.4,

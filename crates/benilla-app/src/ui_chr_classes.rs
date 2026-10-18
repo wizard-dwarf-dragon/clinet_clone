@@ -198,9 +198,11 @@ mod tests {
     #[test]
     fn a_vm_built_after_boot_still_fills_pfquests_file_scope_class_bitmask() {
         let mut app = App::new();
-        app.insert_resource(ChrClassTable(ChrClasses::from_name_rows(
-            [(1u32, "Warrior".to_owned(), "WARRIOR".to_owned())].into_iter(),
-        )));
+        app.insert_resource(ChrClassTable(ChrClasses::from_name_rows([(
+            1u32,
+            "Warrior".to_owned(),
+            "WARRIOR".to_owned(),
+        )])));
         // No VM yet — exactly the ordering a world-entry VM meets: the resource is long since
         // loaded, and `PostStartup` has already come and gone.
         app.add_systems(PostStartup, feed_class_info);

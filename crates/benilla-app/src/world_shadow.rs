@@ -156,6 +156,7 @@ impl WorldLane {
 }
 
 #[allow(clippy::too_many_arguments)]
+#[allow(clippy::type_complexity)] // one Bevy system's full input set
 fn update_world_shadows(
     video: Res<VideoConfig>,
     time: Res<Time>,
@@ -271,9 +272,9 @@ fn update_world_shadows(
         lane.static_mesh = Some(mesh);
         lane.static_rebuilt_at = None;
     }
-    let due = lane.static_rebuilt_at.map_or(true, |at| {
-        at.distance(frame.light_position) > STATIC_REBUILD_STEP
-    });
+    let due = lane
+        .static_rebuilt_at
+        .is_none_or(|at| at.distance(frame.light_position) > STATIC_REBUILD_STEP);
     if !due {
         return;
     }
@@ -400,9 +401,11 @@ mod streamed_refresh_tests {
     #[test]
     fn shadow_cache_refresh_runs_without_volumetric_fog_and_is_quiet_when_unchanged() {
         let mut app = App::new();
-        let mut video = VideoConfig::default();
-        video.volumetric_fog = 0;
-        video.world_shadows = false;
+        let video = VideoConfig {
+            volumetric_fog: 0,
+            world_shadows: false,
+            ..Default::default()
+        };
         app.insert_resource(video)
             .init_resource::<StaticGx>()
             .init_resource::<WorldLane>()

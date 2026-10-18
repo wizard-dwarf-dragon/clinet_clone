@@ -434,7 +434,7 @@ mod tests {
     fn the_endless_frame_count_is_a_day_at_the_streams_own_rate() {
         assert_eq!(ENDLESS_SECS * 44_100, 3_810_240_000);
         assert_eq!(ENDLESS_SECS * 48_000, 4_147_200_000);
-        assert!(
+        const _: () = assert!(
             ENDLESS_SECS * 48_000 < usize::MAX / 1024,
             "nowhere near the arithmetic's edge"
         );

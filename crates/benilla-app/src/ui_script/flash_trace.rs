@@ -120,7 +120,7 @@ pub(crate) fn trace_visibility_churn(
     // Worst first: the driver is usually the top one, and its children follow it.
     // Worst first. The tie-break is the resolved name, so the line is stable run to run; it
     // resolves only after the truncation, which is the whole point of carrying handles.
-    loud.sort_by(|a, b| b.1.cmp(&a.1));
+    loud.sort_by_key(|row| std::cmp::Reverse(row.1));
     loud.truncate(12);
     let mut named: Vec<(String, u32)> = loud
         .into_iter()

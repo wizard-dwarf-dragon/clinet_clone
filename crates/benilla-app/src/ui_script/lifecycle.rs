@@ -856,6 +856,30 @@ pub(crate) fn shutdown_on_exit(
 /// player's own create (`0x5deb60 call 0x4908c0`). This fires `PLAYER_LOGIN` at the end of the
 /// load on both, the `/reload` shape; `PLAYER_ENTERING_WORLD` fires from [`crate::ui_unit`] once
 /// the self descriptor lands.
+/// The player's UTC offset in seconds, for `date()` and `C_DateAndTime.GetServerTimeLocal`.
+///
+/// `std` has no local-time support, so this is `localtime_r` on the current instant: the offset
+/// *as it stands now*, DST included, rather than the zone's standard offset. Read once at VM setup
+/// — a session that crosses a DST boundary keeps the offset it booted with, which is one hour
+/// wrong for the rest of that session and is the same thing every client that caches it does.
+///
+/// 0 on failure, which is UTC — the behaviour this tree had everywhere before, so a broken or
+/// missing zone database leaves the clock exactly where it used to be rather than off by a
+/// garbage amount.
+fn local_utc_offset_secs() -> i32 {
+    // SAFETY: `localtime_r` writes a caller-owned `tm` and takes a pointer to a live `time_t`;
+    // both live for the call, and the `_r` form keeps no global state.
+    unsafe {
+        let now: libc::time_t = libc::time(std::ptr::null_mut());
+        let mut tm: libc::tm = std::mem::zeroed();
+        if libc::localtime_r(&now, &mut tm).is_null() {
+            return 0;
+        }
+        // `tm_gmtoff` is seconds EAST of UTC, which is the sign `date()` wants to add.
+        i32::try_from(tm.tm_gmtoff).unwrap_or(0)
+    }
+}
+
 #[cfg(test)]
 pub(crate) fn finish_ui_load(script: &mut UiScript) {
     finish_ui_load_with(script, |_| {}, |_| {});
@@ -1097,29 +1121,5 @@ mod tests {
              anything but `start > 0`",
             triple.0
         );
-    }
-}
-
-/// The player's UTC offset in seconds, for `date()` and `C_DateAndTime.GetServerTimeLocal`.
-///
-/// `std` has no local-time support, so this is `localtime_r` on the current instant: the offset
-/// *as it stands now*, DST included, rather than the zone's standard offset. Read once at VM setup
-/// — a session that crosses a DST boundary keeps the offset it booted with, which is one hour
-/// wrong for the rest of that session and is the same thing every client that caches it does.
-///
-/// 0 on failure, which is UTC — the behaviour this tree had everywhere before, so a broken or
-/// missing zone database leaves the clock exactly where it used to be rather than off by a
-/// garbage amount.
-fn local_utc_offset_secs() -> i32 {
-    // SAFETY: `localtime_r` writes a caller-owned `tm` and takes a pointer to a live `time_t`;
-    // both live for the call, and the `_r` form keeps no global state.
-    unsafe {
-        let now: libc::time_t = libc::time(std::ptr::null_mut());
-        let mut tm: libc::tm = std::mem::zeroed();
-        if libc::localtime_r(&now, &mut tm).is_null() {
-            return 0;
-        }
-        // `tm_gmtoff` is seconds EAST of UTC, which is the sign `date()` wants to add.
-        i32::try_from(tm.tm_gmtoff).unwrap_or(0)
     }
 }

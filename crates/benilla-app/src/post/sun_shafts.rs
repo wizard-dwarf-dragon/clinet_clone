@@ -82,6 +82,7 @@ impl Plugin for SunShaftsPlugin {
     }
 }
 
+#[allow(clippy::type_complexity)] // one Bevy system's full input set
 fn update_views(
     mut commands: Commands,
     video: Res<VideoConfig>,

@@ -968,9 +968,8 @@ mod tests {
     };
     use benilla_ui::script::EQUIPMENT_BAG;
 
-    /// Both ends of every rung of `GetKeyRingSize` (`ContainerFrame.lua:773`).
-
-    /// The wire's 16 positions (vmangos `KEYRING_SLOT_END` 97), not the level-gated count.
+    /// Both ends of every rung of `GetKeyRingSize` (`ContainerFrame.lua:773`), on the wire's 16
+    /// positions (vmangos `KEYRING_SLOT_END` 97) rather than the level-gated count.
     #[test]
     fn wire_pos_maps_the_keyring_onto_the_player_grid() {
         assert_eq!(wire_pos(KEYRING_CONTAINER, 1), Some((255, 81)));

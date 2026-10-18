@@ -9,6 +9,7 @@
 use super::*;
 use benilla_formats::{open_chain, parse_wmo_portals, parse_wmo_root, wmo_group_header};
 
+#[allow(clippy::type_complexity)] // the batch row is the tuple the loader hands back
 struct Loaded {
     groups: Vec<WmoGroupInfo>,
     names: Vec<String>,
@@ -41,7 +42,9 @@ fn group_names(bytes: &[u8]) -> Vec<String> {
     let (Some(mogn), Some(mogi)) = (mogn, mogi) else {
         return Vec::new();
     };
-    mogi.chunks_exact(32)
+    mogi.as_chunks::<32>()
+        .0
+        .iter()
         .map(|r| {
             let off = i32::from_le_bytes(r[28..32].try_into().unwrap());
             usize::try_from(off)

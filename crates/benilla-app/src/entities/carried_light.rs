@@ -453,6 +453,7 @@ impl CarriedLightMotion {
 /// carried light is a child of a moving parent, so its `GlobalTransform` is only this frame's once
 /// `Propagate` has run. `update_torch_shadows` reads the verdict in `Last`, i.e. later in the same
 /// frame — never one stale.
+#[allow(clippy::type_complexity)] // one Bevy system's full input set
 pub(crate) fn track_carried_light_motion(
     mut commands: Commands,
     time: Res<Time>,

@@ -109,7 +109,7 @@ fn inspect_slot_view(
                     .player_visible_item_enchant(slot0, u8::try_from(j).unwrap_or(0))
                     .unwrap_or(0) as i32
             }),
-            random_properties_id: u32::from(roll),
+            random_properties_id: roll,
             ..Default::default()
         },
         ..Default::default()

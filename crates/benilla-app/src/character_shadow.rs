@@ -51,6 +51,7 @@ struct CharacterLane {
 }
 
 #[allow(clippy::too_many_arguments)]
+#[allow(clippy::type_complexity)] // one Bevy system's full input set
 fn collect_character_shadows(
     video: Res<VideoConfig>,
     time: Res<Time>,

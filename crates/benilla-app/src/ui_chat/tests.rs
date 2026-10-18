@@ -200,7 +200,6 @@ fn an_emote_argument_targets_the_named_player_and_not_the_selection() {
     let sel = Selection {
         target: Some(Entity::from_raw_u32(11).unwrap()),
         guid: Some(0x5e1),
-        ..Default::default()
     };
     let find = |n: &str| (n == "Bob").then_some((bob, 0xb0b));
     assert_eq!(emote_target(Some("Bob"), &sel, find, Some(me)), 0xb0b);

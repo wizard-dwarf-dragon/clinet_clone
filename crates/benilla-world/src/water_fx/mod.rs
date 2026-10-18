@@ -353,13 +353,15 @@ fn drive_unit(
     // hanging in deep water is the state the reference's driver renders almost invisible, and it
     // is exactly the state the owner's murloc will be in. Classic touches nothing here — not the
     // timer, not the RNG stream.
-    if look.enhanced && look.swimming && !matches!(state, WadeState::Translating { .. }) {
-        if now >= foam_state.tread_ready {
-            foam_state.tread_ready = now + TREAD_INTERVAL;
-            if let Some(p) = tread_params(look, scale, &mut foam_state.rng) {
-                let heading = rand01(&mut foam_state.rng) * std::f32::consts::TAU;
-                emit_record(alloc, index, water, [wow[0], wow[1]], &p, heading, now);
-            }
+    if look.enhanced
+        && look.swimming
+        && !matches!(state, WadeState::Translating { .. })
+        && now >= foam_state.tread_ready
+    {
+        foam_state.tread_ready = now + TREAD_INTERVAL;
+        if let Some(p) = tread_params(look, scale, &mut foam_state.rng) {
+            let heading = rand01(&mut foam_state.rng) * std::f32::consts::TAU;
+            emit_record(alloc, index, water, [wow[0], wow[1]], &p, heading, now);
         }
     }
 

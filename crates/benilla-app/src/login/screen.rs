@@ -468,7 +468,7 @@ fn spawn_screen(
             LoginAction::ToggleSave,
             CheckMark::Save,
             form.save,
-            &strings.text("SAVE_ACCOUNT_NAME", "Remember Account Name"),
+            strings.text("SAVE_ACCOUNT_NAME", "Remember Account Name"),
         );
         // Remember Password, one row below. Not a reference control at all — 1.12 stores an
         // account name and never a secret — so the label is literal rather than a `GlueStrings`
