@@ -168,7 +168,7 @@ impl TextEngine {
                 }
             };
             let ascent_ratio = hhea_ascent_ratio(&bytes).unwrap_or(0.794);
-            match register_font(&mut font_system, bytes) {
+            match register_font(&mut font_system, path, bytes) {
                 Ok(r) => {
                     path_to_face.insert(path.to_ascii_lowercase(), faces.len());
                     faces.push(Face {
@@ -247,7 +247,7 @@ impl TextEngine {
         let source = self.source.as_ref()?;
         let bytes = read_font_bytes(source, path)?;
         let ascent_ratio = hhea_ascent_ratio(&bytes).unwrap_or(0.794);
-        let r = register_font(&mut self.font_system, bytes)
+        let r = register_font(&mut self.font_system, path, bytes)
             .inspect_err(|e| warn!("ui_text: failed to register {path}: {e:#}"))
             .ok()?;
         let index = self.faces.len();
@@ -261,7 +261,10 @@ impl TextEngine {
             ascent_ratio,
         });
         self.path_to_face.insert(key.to_string(), index);
-        info!("ui_text: loaded font face {path}");
+        info!(
+            "ui_text: loaded font face {path} — it declares family {:?}, registered as {:?}",
+            r.declared, self.faces[index].family
+        );
         Some(index)
     }
 
@@ -407,8 +410,10 @@ impl TextEngine {
                 }
             }
         }
-        // Naming a face to `cosmic-text` is a query that takes the first face able to draw the
-        // character, so an unmatched family draws and measures in another face: warned once.
+        // The family named here is this face's own ([`faces::register_font`]), so a collision with
+        // another file's name table can no longer put a sibling in front. What is left is the
+        // shaper's per-character fallback: it walks the rest of the database for a face that has
+        // the codepoint, and that face's metrics are what this character draws and measures at.
         if let Some(got) = shaped_by.filter(|&got| got != face_id) {
             if self.substituted.insert(face) {
                 let got_name = self
@@ -418,9 +423,9 @@ impl TextEngine {
                     .map_or_else(|| format!("{got:?}"), |i| i.post_script_name.clone());
                 let want = self.faces.get(face).map_or("?", |f| f.path.as_str());
                 warn!(
-                    "ui_text: '{want}' loaded as family {family:?} (weight {}, style {style:?}) \
-                     but {ch:?} shaped in {got_name} instead — text in this face draws and \
-                     measures in the wrong one",
+                    "ui_text: '{want}' (weight {}, style {style:?}) has no glyph for {ch:?} — the \
+                     shaper fell back to {got_name}, so this character draws and measures in \
+                     another face",
                     weight.0
                 );
             }
@@ -611,7 +616,7 @@ pub(super) fn test_engine(dpi: f32) -> Option<TextEngine> {
             continue;
         };
         let ascent_ratio = hhea_ascent_ratio(&bytes).unwrap_or(0.794);
-        let r = register_font(&mut font_system, bytes).ok()?;
+        let r = register_font(&mut font_system, path, bytes).ok()?;
         path_to_face.insert(path.to_ascii_lowercase(), faces.len());
         faces.push(Face {
             id: r.id,
