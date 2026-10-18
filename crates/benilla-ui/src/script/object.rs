@@ -331,6 +331,48 @@ pub(super) fn as_f64(lua: &Lua, v: &Value) -> f64 {
     }
 }
 
+/// `EnumerateFrames([frame])` (`0x705f60`): one step along the global frame list, newest first.
+///
+/// With a frame, the frame created before it; with nothing — or with any argument that is not a
+/// table, since the only type test is `lua_type(L, 1) == LUA_TTABLE` (`0x6f3400`, `cmp $0x5`) and
+/// anything else falls through to the head — the newest frame; nil past the oldest. Regions are
+/// not in the list: the walk is `CSimpleFrame`'s own, and the reference confirms the argument's
+/// type through the virtual `IsObjectType` before stepping. See
+/// [`crate::widget::WidgetArena::newest_frame`] for the list itself.
+///
+/// Both rejections raise, as `luaL_error` (`0x6f4940`) does, and with the reference's own wording:
+/// a table with no object behind it is "Couldn't find 'this' in current object" (`0x872f08`), a
+/// table that is some other kind of object "Wrong current object type, expected frame"
+/// (`0x872ecc`).
+fn enumerate_frames(lua: &Lua, arg: Value) -> mlua::Result<Value> {
+    let from = match arg {
+        // A table is resolved; every other type, nil included, starts the walk over.
+        Value::Table(t) => {
+            let id = decode_id(&t).map_err(|_| {
+                mlua::Error::runtime("EnumerateFrames: Couldn't find 'this' in current object")
+            })?;
+            let model = lua.app_data_ref::<Model>().expect("model app_data");
+            let h = model.id_to_frame.get(&id).copied().ok_or_else(|| {
+                mlua::Error::runtime("EnumerateFrames: Wrong current object type, expected frame")
+            })?;
+            Some(h)
+        }
+        _ => None,
+    };
+    let next = {
+        let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+        let handle = match from {
+            Some(h) => model.arena.frame_created_before(h),
+            None => model.arena.newest_frame(),
+        };
+        handle.map(|h| model.frame_id(h))
+    };
+    match next {
+        Some(id) => Ok(Value::Table(frame_wrapper(lua, id)?)),
+        None => Ok(Value::Nil),
+    }
+}
+
 // ─────────────────────────────────────────────────────────────────────────────────────────────
 // install
 // ─────────────────────────────────────────────────────────────────────────────────────────────
@@ -361,6 +403,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
 
     let create_frame = lua.create_function(create_frame)?;
     lua.globals().set("CreateFrame", create_frame)?;
+
+    let enumerate_frames = lua.create_function(enumerate_frames)?;
+    lua.globals().set("EnumerateFrames", enumerate_frames)?;
 
     // `GetScreenWidth`/`GetScreenHeight`: the screen root's size in UI units.
     lua.globals().set(

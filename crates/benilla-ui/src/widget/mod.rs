@@ -214,6 +214,10 @@ pub struct Frame {
     /// The link position in the `(strata, level)` bucket, re-stamped at the tail on each relink.
     /// Drawing puts the later-linked frame on top; the hit test probes the earlier-linked first.
     pub insertion_seq: u32,
+    /// This frame's index in the arena's creation list, which is **not** [`Self::insertion_seq`]:
+    /// that one is the draw-order stamp and a `Show` or a strata change restamps it
+    /// ([`WidgetArena::resequence_to_tail`]). Creation order never moves.
+    pub(crate) created_seq: u32,
     pub kind_state: KindState,
     next_decl: u32,
 }
@@ -243,6 +247,11 @@ pub struct WidgetArena {
     regions: Arena<Region>,
     names: HashMap<String, FrameHandle>,
     next_insertion: u32,
+    /// Every frame ever created, in creation order: the reference's own global frame list, which
+    /// `EnumerateFrames` walks ([`Self::newest_frame`]). A destroyed frame's handle stops
+    /// resolving and the walk skips it, so the slot is kept rather than compacted — the client
+    /// never destroys a frame either, and a shifted index would break every `created_seq`.
+    created: Vec<FrameHandle>,
     /// The draw list's fingerprint cache ([`crate::order::traversal`]).
     pub(crate) order_cache: crate::order::OrderCache,
     /// Minimap frames ever created, so the state feed notices a new one without a walk.
@@ -294,6 +303,7 @@ impl WidgetArena {
             regions: Arena::new(),
             names: HashMap::new(),
             next_insertion: 0,
+            created: Vec::new(),
             minimap_created: 0,
             order_cache: Default::default(),
             ticked_kinds: Vec::new(),
@@ -389,6 +399,36 @@ impl WidgetArena {
         }
     }
 
+    /// The newest live frame: where `EnumerateFrames()` with no frame starts.
+    ///
+    /// The reference's global frame list is a Storm `TSList` on the frame manager
+    /// (`[0xcf0bd8]+0xcc0`, link offset `0x304` written by its ctor at `0x7641b8`), and the
+    /// `CSimpleFrame` ctor links every new frame through `0x7646a0`, which writes the new frame
+    /// into the sentinel's own slot `[0xcc4]` and the frame it displaced into the newcomer's
+    /// `+0x308`. So `[0xcc4]` is the **newest** frame and `+0x308` is the one created before it:
+    /// `EnumerateFrames` (`0x705f60`) walks newest to oldest and stops on the tagged sentinel
+    /// (`&head|1`, the `test $0x1,%al` at `0x705ffb`), which is what the first frame's `+0x308`
+    /// holds.
+    pub fn newest_frame(&self) -> Option<FrameHandle> {
+        self.created
+            .iter()
+            .rev()
+            .copied()
+            .find(|&h| self.frame(h).is_some())
+    }
+
+    /// The live frame created just before `h`, or `None` at the oldest: one step of
+    /// `EnumerateFrames` ([`Self::newest_frame`] has the reference's list).
+    pub fn frame_created_before(&self, h: FrameHandle) -> Option<FrameHandle> {
+        let seq = self.frame(h)?.created_seq as usize;
+        self.created
+            .get(..seq)?
+            .iter()
+            .rev()
+            .copied()
+            .find(|&h| self.frame(h).is_some())
+    }
+
     /// The first frame created with `name`; a later duplicate never takes it over (`0x701bd0`).
     pub fn lookup(&self, name: &str) -> Option<FrameHandle> {
         self.names.get(name).copied()
@@ -459,6 +499,7 @@ impl WidgetArena {
             ignore_parent_scale: false,
             wow_id: 0,
             insertion_seq,
+            created_seq: self.created.len() as u32,
             kind_state: match kind {
                 FrameKind::StatusBar => KindState::StatusBar(StatusBarState::default()),
                 // `CLootButton` and `CSimpleCheckbox` extend `CSimpleButton` by one field each,
@@ -503,6 +544,7 @@ impl WidgetArena {
         );
         let (index, generation) = self.frames.insert(frame);
         let handle = FrameHandle { index, generation };
+        self.created.push(handle);
         if ticked {
             self.ticked_kinds.push(handle);
         }
