@@ -508,6 +508,58 @@ mod tests {
         assert_eq!(tiers.iter().sum::<usize>(), cat.display.len());
     }
 
+    /// A zero `CreatureDisplayInfo.CreatureModelScale` cannot mean "no model": the column does not
+    /// scale a spawned unit at all — the server folds it into `OBJECT_FIELD_SCALE_X`, and the only
+    /// reader on this side is the glue screens' pet — so rows carrying a `0.0` still name a real
+    /// model and must still be drawn.
+    ///
+    /// Stock 1.12 ships three of them (displays 16, 17 and 19: HumanThief, HUMLBlackSmith,
+    /// HUMLMerchant), and OctoWoW's chain adds a contiguous custom block, 20256-20356, every row a
+    /// character model. Gating a display on this column turned that whole block into red debug
+    /// cubes with empty portraits — a zone's worth of NPCs.
+    #[test]
+    fn a_zero_display_scale_still_names_a_real_model() {
+        let data = crate::wow_data_or_skip!();
+        let mut chain = crate::open_chain(&data).expect("open chain");
+        let cat = load_creature_catalog(&mut chain).expect("load creature catalog");
+
+        let zero: Vec<u32> = cat
+            .display
+            .iter()
+            .filter(|(_, row)| row.scale == 0.0)
+            .map(|(id, _)| *id)
+            .collect();
+        assert!(
+            !zero.is_empty(),
+            "every chain carries some: stock 1.12 alone has displays 16, 17 and 19"
+        );
+        // A row whose `ModelID` names no `CreatureModelData` row is a different shape, and the
+        // only one that earns the debug cube: the chain carries exactly one, display 185 with
+        // `ModelID = 0`.
+        let (no_model, named): (Vec<u32>, Vec<u32>) =
+            zero.iter().partition(|id| cat.model(**id).is_none());
+        for id in &no_model {
+            let row = &cat.display[id];
+            assert!(
+                !cat.models.contains_key(&row.model_id),
+                "display {id} answers None only for want of CreatureModelData row {}",
+                row.model_id
+            );
+        }
+        assert!(
+            !named.is_empty(),
+            "every chain carries some: stock 1.12 alone has displays 16, 17 and 19"
+        );
+        for id in &named {
+            let m = cat.model(*id).expect("partitioned as resolvable");
+            assert!(
+                !m.model_path.trim().is_empty(),
+                "display {id} carries a zero scale but still names {:?}",
+                m.model_path
+            );
+        }
+    }
+
     /// Tier 3 is ordinary fauna, so its records base cannot mean no blood.
     #[test]
     fn the_tier_three_fallback_bleeds_red_on_ordinary_creatures() {

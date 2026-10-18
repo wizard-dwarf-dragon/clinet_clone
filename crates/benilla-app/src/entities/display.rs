@@ -191,21 +191,30 @@ impl DisplayModel {
     }
 
     /// Whether the display names a model file. An empty `parts` from a named model is that model's
-    /// answer, draw nothing; [`empty_display`] (no catalog row, a zero-scale row, no model path) is
+    /// answer, draw nothing; [`empty_display`] (no catalog row, no model path) is
     /// an unresolved display, and earns the debug cube.
     pub(super) fn names_a_model(&self) -> bool {
         !matches!(self.handle, ModelHandle::None)
     }
 }
 
-/// A creature display's M2, its skins filled at build; a missing or zero-scale row is empty.
+/// A creature display's M2, its skins filled at build; only a display with no row is empty.
+///
+/// It does **not** gate on `CreatureDisplayInfo.CreatureModelScale`. That column does not scale a
+/// spawned unit here or in the reference — the server folds it into `OBJECT_FIELD_SCALE_X`
+/// (see [`super::Creatures::model_scale`], whose only reader is the glue screens' pet), so a unit
+/// is drawn at the size the server sent and the column is never consulted. Gating on it cost this
+/// chain a contiguous block of **100 custom display rows, 20256-20356**, every one a character
+/// model (27 HumanMale, 16 HumanFemale, 16 TrollMale, 12 GnomeMale…) authored with the column left
+/// at `0.0` — a whole zone's NPCs, each one a red debug cube with an empty portrait instead of a
+/// body. A row that names a model names a model.
 pub(super) fn new_creature_display(
     catalog: &CreatureCatalog,
     display_id: u32,
     asset_server: &AssetServer,
 ) -> DisplayModel {
     match catalog.model(display_id) {
-        Some(m) if m.scale > 0.0 => DisplayModel {
+        Some(m) => DisplayModel {
             handle: ModelHandle::M2(asset_server.load(m2_url(&m.model_path))),
             dir: model_dir(&m.model_path).to_string(),
             skins: m.textures,
@@ -216,7 +225,17 @@ pub(super) fn new_creature_display(
                 .is_some_and(|p| p.eq_ignore_ascii_case("character\\")),
             ..empty_shell()
         },
-        _ => empty_display(),
+        // The one way left for a unit to end up as the red debug cube, said once per display id
+        // (a display is built once and cached). The cube is a gap of ours — the reference draws
+        // the model, or nothing, but never a box — so this line is what names the display the
+        // server sent that this chain's DBCs cannot answer for.
+        None => {
+            info!(
+                "creature display {display_id} has no row in this chain's \
+                 CreatureDisplayInfo/CreatureModelData — nothing to draw but the debug cube"
+            );
+            empty_display()
+        }
     }
 }
 
