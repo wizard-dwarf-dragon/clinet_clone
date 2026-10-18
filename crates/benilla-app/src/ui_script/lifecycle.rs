@@ -710,6 +710,21 @@ pub(crate) fn shutdown_ui_state(
 /// character screen runs on a state of its own. Ours is a fresh boot VM, which also carries the
 /// font registry the shared glyph atlas needs.
 pub(crate) fn end_ui_session(world: &mut World) {
+    end_session(world, AfterSession::BootVm);
+}
+
+/// What [`end_session`] leaves in the world's VM slot.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum AfterSession {
+    /// A fresh boot VM, for the roots that stop here: the character screen runs on it.
+    BootVm,
+    /// The dying VM, for a caller that mints its own in the same call ([`run_pending_reload`]).
+    /// Nothing runs in between, so nothing sees the dead session.
+    CallerMints,
+}
+
+/// [`end_ui_session`], with what to leave behind spelled out.
+pub(super) fn end_session(world: &mut World, after: AfterSession) {
     // A VM still parked (the load never ran) goes back into the world first.
     unpark_boot_vm(world);
     // An entry load still armed means no in-game UI was built, and the tail would overwrite the
@@ -753,7 +768,9 @@ pub(crate) fn end_ui_session(world: &mut World) {
         minimap.0 = None;
     }
 
-    install_boot_vm(world);
+    if after == AfterSession::BootVm {
+        install_boot_vm(world);
+    }
 }
 
 /// A `ReloadUI()` waiting to run: set when [`crate::ui_logout`] drains
@@ -782,7 +799,24 @@ pub(crate) fn run_pending_reload(world: &mut World) {
         return;
     }
     info!("ui_script: ReloadUI — ending the UI session and building a new one");
-    end_ui_session(world);
+    // One VM for the reload, not two. The boot VM [`end_ui_session`] leaves is for the roots that
+    // stop there (leaving the world, quitting); here [`load_ingame_ui_on_world_entry`] mints its
+    // own at once in [`mint_entry_vm`], so building one in between only to drop it unused paid for
+    // a whole `GlobalStrings.lua` run, emote table and font registry — **310 ms** of the single
+    // blocked frame a reload is, measured in the player's 2026-10-18 log, where
+    // `ui_script: GlobalStrings loaded` appears twice per `/reload`, at +350 ms and +662 ms.
+    //
+    // Safe because nothing runs between the two calls: this is one exclusive system, the dying VM
+    // stays in the slot until the mint replaces it (so it is still dropped before any file loads),
+    // and [`crate::cvars::fold_dying_vm_cvars`] drains what it folds, so the mint's second fold of
+    // the same VM finds nothing. Only when the rebuild will certainly mint: with no UI wanted
+    // (a capture) the load returns early, and the world would be left with no VM at all.
+    let after = if ui_wanted(world) {
+        AfterSession::CallerMints
+    } else {
+        AfterSession::BootVm
+    };
+    end_session(world, after);
     load_ingame_ui_on_world_entry(world);
 }
 

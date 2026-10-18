@@ -683,7 +683,9 @@ pub(super) fn save_addon_variables(script: &mut UiScript, identity: Option<&(Str
             }
             let mut body = SAVED_HEADER.as_bytes().to_vec();
             body.extend(script.saved_variables_bytes_for(names));
-            match crate::local_state::write_atomic_bytes(&path, &body) {
+            // Bulk, so unflushed: one `fsync` per addon cost 305 ms of the reload's blocked
+            // frame ([`crate::local_state::write_atomic_bytes_bulk`]).
+            match crate::local_state::write_atomic_bytes_bulk(&path, &body) {
                 Ok(()) => info!("ui_script: wrote {}", path.display()),
                 Err(e) => warn!("ui_script: cannot write {}: {e}", path.display()),
             }

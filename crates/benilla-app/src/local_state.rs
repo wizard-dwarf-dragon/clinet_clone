@@ -263,6 +263,35 @@ pub(crate) fn write_atomic(path: &Path, contents: &str) -> std::io::Result<()> {
 
 /// [`write_atomic`] for bytes: the saved-variables files carry Lua byte strings as they are.
 pub(crate) fn write_atomic_bytes(path: &Path, contents: &[u8]) -> std::io::Result<()> {
+    write_one(path, contents, Durability::Flushed)
+}
+
+/// [`write_atomic_bytes`] without the flush to the platter, for the one write that happens in
+/// bulk: the rename still publishes the whole file or none of it, and what is given up is only a
+/// power loss or kernel crash in the seconds after, not a crash of ours.
+///
+/// It is here because the flush dominated a `/reload`. Each `fsync` costs a disk round trip, and
+/// the saved-variables write is one file per addon: **60 files, 327 ms flushed against 6 ms
+/// unflushed** on this project's own btrfs home, which is 305 ms of the single blocked frame the
+/// rebuild already is (the player's 2026-10-18 log: `ReloadUI — ending the UI session` at +0 ms,
+/// the last `wrote …/saved/*.lua` at +332 ms). The reference writes these files with plain
+/// buffered CRT writes and a `.bak` rotation it ignores the result of, so this is still the
+/// stronger guarantee of the two.
+pub(crate) fn write_atomic_bytes_bulk(path: &Path, contents: &[u8]) -> std::io::Result<()> {
+    write_one(path, contents, Durability::Renamed)
+}
+
+/// Whether [`write_one`] waits for the bytes to reach the disk before the rename.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Durability {
+    /// `fsync` before the rename: a power loss after it cannot lose the write.
+    Flushed,
+    /// Rename only: atomic against a crash of ours, not against a power loss.
+    Renamed,
+}
+
+/// The shared body of the atomic writes: temp file beside the target, then a rename over it.
+fn write_one(path: &Path, contents: &[u8], durability: Durability) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -270,7 +299,9 @@ pub(crate) fn write_atomic_bytes(path: &Path, contents: &[u8]) -> std::io::Resul
     {
         let mut f = std::fs::File::create(&tmp)?;
         f.write_all(contents)?;
-        f.sync_all()?;
+        if durability == Durability::Flushed {
+            f.sync_all()?;
+        }
     }
     std::fs::rename(&tmp, path)
 }
@@ -519,6 +550,32 @@ mod tests {
         write_atomic(&path, "a = \"2\"\n").unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "a = \"2\"\n");
         assert!(!path.with_extension("tmp").exists(), "tmp renamed away");
+        std::fs::remove_dir_all(&tmp).ok();
+    }
+
+    /// The bulk write gives up the flush, not the atomicity: the same bytes land, the temp file
+    /// is renamed away, and a replacement is still whole or absent.
+    #[test]
+    fn the_bulk_write_is_the_same_write_without_the_flush() {
+        let _l = ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let tmp = std::env::temp_dir().join(format!("benilla-wab-{}", std::process::id()));
+        std::fs::remove_dir_all(&tmp).ok();
+        let (bulk, flushed) = (tmp.join("saved/A.lua"), tmp.join("saved/B.lua"));
+        // A Lua byte string as the saved files carry it, embedded NUL and all.
+        let body: &[u8] = b"A = \"x\\0y\"\n";
+        write_atomic_bytes_bulk(&bulk, body).unwrap();
+        write_atomic_bytes(&flushed, body).unwrap();
+        assert_eq!(std::fs::read(&bulk).unwrap(), body);
+        assert_eq!(
+            std::fs::read(&bulk).unwrap(),
+            std::fs::read(&flushed).unwrap(),
+            "the flush changes durability, not content"
+        );
+        assert!(!bulk.with_extension("tmp").exists(), "tmp renamed away");
+        write_atomic_bytes_bulk(&bulk, b"A = nil\n").unwrap();
+        assert_eq!(std::fs::read(&bulk).unwrap(), b"A = nil\n");
         std::fs::remove_dir_all(&tmp).ok();
     }
 

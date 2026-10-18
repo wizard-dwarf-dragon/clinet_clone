@@ -112,6 +112,14 @@ fn probe_saw(world: &World) -> Option<String> {
         .flatten()
 }
 
+/// The live VM's session id, which changes with every VM ever built.
+fn vm_session(world: &World) -> u64 {
+    world
+        .get_non_send_resource::<benilla_ui::script::UiScript>()
+        .expect("a VM in the world")
+        .session()
+}
+
 /// Is the named frame present in the live VM?
 fn frame_exists(world: &World, name: &str) -> bool {
     world
@@ -414,6 +422,61 @@ fn reload_ui_is_a_fresh_login_in_place() {
     assert!(
         !world.resource::<super::ReloadUiPending>().0,
         "the request was consumed"
+    );
+
+    drop(world);
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+/// A reload builds **one** VM, not two. The boot VM [`super::end_ui_session`] leaves behind is for
+/// the roots that stop there (leaving the world, quitting); a reload mints its own at once, and the
+/// one in between was built and dropped without ever running a line — a whole `GlobalStrings.lua`,
+/// emote table and font registry, 310 ms of the blocked frame in the player's 2026-10-18 log,
+/// which logged `GlobalStrings loaded` twice per `/reload`.
+///
+/// Asserted on the session id without arithmetic on it: the counter is process-global and another
+/// test's VM may advance it between two of these lines, but "unchanged" cannot be faked.
+#[test]
+fn a_reload_ends_the_session_without_building_a_vm_to_throw_away() {
+    benilla_formats::wow_data_or_skip!();
+    let _l = ENV_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (tmp, _c, _h) = hermetic_probe("reload-one-vm");
+    let mut world = booted_world();
+    world.insert_resource(State::new(crate::char_select::ClientState::InWorld));
+
+    log_in_as(&mut world, "Onehunter", 1);
+    let live = vm_session(&world);
+
+    // The reload's own first half.
+    super::lifecycle::end_session(&mut world, super::lifecycle::AfterSession::CallerMints);
+    assert_eq!(
+        vm_session(&world),
+        live,
+        "the dying VM is still in the slot — nothing was built to replace it for one call"
+    );
+
+    // The second half mints the one VM the reload needs.
+    super::load_ingame_ui_on_world_entry(&mut world);
+    assert_ne!(vm_session(&world), live, "and the rebuild is a new session");
+    assert_eq!(
+        probe_loads(&world),
+        1,
+        "with the addon's file scope run once, in that fresh VM"
+    );
+    assert!(
+        frame_exists(&world, "PlayerFrame"),
+        "and the in-game UI is up on it"
+    );
+
+    // The other roots still get their boot VM: the character screen runs on one.
+    let in_world = vm_session(&world);
+    super::lifecycle::end_session(&mut world, super::lifecycle::AfterSession::BootVm);
+    assert_ne!(
+        vm_session(&world),
+        in_world,
+        "leaving the world replaces the VM, as the character screen needs it to"
     );
 
     drop(world);

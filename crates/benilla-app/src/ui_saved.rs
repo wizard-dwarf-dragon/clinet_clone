@@ -6,9 +6,11 @@
 //! any consumer reads it. It is written only at UI shutdown (`0x490bd0`, after `PLAYER_LOGOUT`):
 //! the reference has no autosave and no Lua call that forces a write.
 //!
-//! Deviation: the write is atomic ([`crate::local_state::write_atomic_bytes`]), because the
+//! Deviation: the write is atomic ([`crate::local_state::write_atomic_bytes_bulk`]), because the
 //! reference's `.bak` rotation (`MoveFileW` without `MOVEFILE_REPLACE_EXISTING`, its result
-//! discarded) protects only the first write, and nothing reads the `.bak`.
+//! discarded) protects only the first write, and nothing reads the `.bak`. Atomic but unflushed,
+//! as the per-addon files beside it are: the flush is a disk round trip inside the blocked frame
+//! a `/reload` already is, and that bought nothing the rename does not.
 
 use bevy::prelude::*;
 
@@ -82,7 +84,7 @@ pub(crate) fn save(script: &mut UiScript) {
     for w in script.take_warnings() {
         warn!("saved variables: {w}");
     }
-    match crate::local_state::write_atomic_bytes(&path, &body) {
+    match crate::local_state::write_atomic_bytes_bulk(&path, &body) {
         Ok(()) => info!(
             "saved variables: wrote {} ({} names)",
             path.display(),
