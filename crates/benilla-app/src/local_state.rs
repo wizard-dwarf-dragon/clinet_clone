@@ -214,6 +214,28 @@ pub(crate) fn logs_dir() -> Option<PathBuf> {
     home().map(|h| h.join("Logs"))
 }
 
+/// `benilla-config/Logs/benilla.log`: this session's own log, the lines that also went to stderr
+/// ([`benilla_world::log_ring`]). The previous session's file is kept beside it as
+/// `benilla-1.log`, and the one before that as `benilla-2.log`, so a player who notices something
+/// odd and quits still has the run it happened in.
+pub(crate) fn session_log_path() -> Option<PathBuf> {
+    logs_dir().map(|d| d.join("benilla.log"))
+}
+
+/// Shift the kept session logs down one and return where this session should write. `benilla-2`
+/// is dropped, `benilla-1` becomes `benilla-2`, `benilla.log` becomes `benilla-1`. Rename
+/// failures are ignored: a missing older file is the normal case, and a log that cannot rotate
+/// is still worth writing.
+pub(crate) fn rotate_session_logs() -> Option<PathBuf> {
+    let path = session_log_path()?;
+    let dir = path.parent()?;
+    let nth = |n: u32| dir.join(format!("benilla-{n}.log"));
+    let _ = std::fs::remove_file(nth(2));
+    let _ = std::fs::rename(nth(1), nth(2));
+    let _ = std::fs::rename(&path, nth(1));
+    Some(path)
+}
+
 /// `benilla-config/shots.txt`: the framing instrument's camera poses (`/shot`, dev builds).
 pub(crate) fn shots_path() -> Option<PathBuf> {
     home().map(|h| h.join("shots.txt"))
@@ -550,6 +572,44 @@ mod tests {
         write_atomic(&path, "a = \"2\"\n").unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "a = \"2\"\n");
         assert!(!path.with_extension("tmp").exists(), "tmp renamed away");
+        std::fs::remove_dir_all(&tmp).ok();
+    }
+
+    /// Each session's log steps down one slot, and the oldest falls off the end.
+    #[test]
+    fn the_session_log_keeps_the_two_runs_before_it() {
+        let _l = ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let tmp = std::env::temp_dir().join(format!("benilla-logrot-{}", std::process::id()));
+        std::fs::remove_dir_all(&tmp).ok();
+        let _home = test_env::EnvGuard::set("BENILLA_HOME", tmp.to_str().expect("utf-8"));
+        let _cap = test_env::EnvGuard::unset("WOW_CAPTURE");
+        let logs = logs_dir().expect("a state folder");
+        std::fs::create_dir_all(&logs).expect("the Logs folder");
+        for run in ["first", "second", "third"] {
+            let path = rotate_session_logs().expect("a log path");
+            std::fs::write(&path, run).expect("write the session's log");
+        }
+        assert_eq!(
+            std::fs::read_to_string(logs.join("benilla.log")).unwrap(),
+            "third"
+        );
+        assert_eq!(
+            std::fs::read_to_string(logs.join("benilla-1.log")).unwrap(),
+            "second"
+        );
+        assert_eq!(
+            std::fs::read_to_string(logs.join("benilla-2.log")).unwrap(),
+            "first"
+        );
+        // A fourth run drops the oldest.
+        let path = rotate_session_logs().expect("a log path");
+        std::fs::write(&path, "fourth").expect("write");
+        assert_eq!(
+            std::fs::read_to_string(logs.join("benilla-2.log")).unwrap(),
+            "second"
+        );
         std::fs::remove_dir_all(&tmp).ok();
     }
 

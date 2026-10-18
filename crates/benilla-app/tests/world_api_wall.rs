@@ -82,6 +82,13 @@ fn is_instrument_consumer(rel: &str) -> bool {
 /// (`wall`: published without one). Adding a row is a claim made in review, with its record.
 const PUBLISHED: &[(&str, &str)] = &[
     ("bgwin::BgWinPlugin", "wall"),
+    // The engine owns the log; the app owns where this player's state lives, so "attach the log
+    // to this path" is the seam between them. Published rather than filed as a leak because the
+    // composition root is the only caller there can be: `crash.rs` already reads the same ring,
+    // and a session log that only an instrument build wrote would be missing from every player
+    // build, which is the one place it is needed.
+    ("log_ring::FILE_CAP_BYTES", "wall"),
+    ("log_ring::attach_file", "wall"),
     ("bgwin::background_run", "record"),
     ("bgwin::no_pixel_run", "record"),
     ("billboard::BillboardCard", "record"),

@@ -567,6 +567,9 @@ struct FeedMemos {
     landmarks: Option<LandmarkKey>,
     /// The world-enter sync has run: the reference's `old == 0` gate.
     map_synced: bool,
+    /// The last `(map, leaf area, top zone, selection)` logged, so the zone line prints on change
+    /// rather than every frame.
+    zone_logged: Option<(u32, u32, u32, u32, u32)>,
 }
 
 /// The `AreaPOI.dbc` half of the landmark list (`0x4a6819`'s walk), in file order: every row the
@@ -648,6 +651,44 @@ fn feed_world_map(
     // CurrentArea is the MCNK leaf; its top zone is the zone-level area the reference matches.
     let top_zone = world.area().and_then(|aid| areas.0.top_zone(aid));
     let player_sel = resolve_player_selection(&data, map.0, top_zone);
+
+    // One line per change, because the whole chain is otherwise invisible: the leaf id comes off
+    // the terrain chunk under the player, the zone is its one-hop rollup, and the map selection is
+    // an index into the continent's zone list. A player reporting "the map said I was somewhere
+    // else" can only be answered from these four numbers at that moment — on a server with custom
+    // zones, any of them can be the one that is wrong.
+    {
+        let leaf = world.area().unwrap_or(0);
+        let (ci, zi) = player_sel.zone.unwrap_or((0, 0));
+        let key = (map.0, leaf, top_zone.unwrap_or(0), ci, zi);
+        let memo = memo.get(&script);
+        if memo.zone_logged != Some(key) {
+            memo.zone_logged = Some(key);
+            let name = |id: u32| areas.0.name(id).unwrap_or("?").to_string();
+            let picked = data
+                .continents
+                .get(ci.wrapping_sub(1) as usize)
+                .and_then(|c| {
+                    if zi == 0 {
+                        // The continent sheet itself, named by its map.
+                        Some(format!("the continent map of map {}", c.map_id))
+                    } else {
+                        c.zones
+                            .get(zi.wrapping_sub(1) as usize)
+                            .map(|z| name(z.area_id))
+                    }
+                })
+                .or_else(|| player_sel.direct.map(|id| format!("instance map row {id}")))
+                .unwrap_or_else(|| "the world view".to_string());
+            info!(
+                "zone: map {} · chunk area {leaf} \"{}\" · zone {} \"{}\" · world map shows \"{picked}\" (continent {ci}, zone {zi})",
+                map.0,
+                name(leaf),
+                top_zone.unwrap_or(0),
+                name(top_zone.unwrap_or(0)),
+            );
+        }
+    }
 
     // First world enter: the zone updater `0x494780` (`crate::area`), finding the cached zone id
     // 0, selects the player's zone itself through `0x4a6650` and the setter `0x4a67a0` before any

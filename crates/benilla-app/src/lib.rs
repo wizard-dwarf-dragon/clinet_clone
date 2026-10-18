@@ -408,6 +408,22 @@ pub fn run(build: BuildId) -> AppExit {
         start: run_mode::start_state(),
     });
 
+    // The session's own log file, opened once the subscriber exists so the backlog replays into
+    // it. A player who sees something wrong for two seconds and quits can only be answered from
+    // what the client said at the time, and until now that lived in the terminal it was launched
+    // from — which, for a player who double-clicks the binary, is nowhere. `WOW_CAPTURE` runs
+    // resolve no state folder and so write none.
+    if let Some(path) = local_state::rotate_session_logs() {
+        match benilla_world::log_ring::attach_file(&path) {
+            Ok(replayed) => info!(
+                "log: this session also writes {} ({replayed} boot lines replayed, cap {} MiB)",
+                path.display(),
+                benilla_world::log_ring::FILE_CAP_BYTES / (1024 * 1024)
+            ),
+            Err(e) => warn!("log: cannot write {}: {e}", path.display()),
+        }
+    }
+
     // benilla-assets' loaders go into the live `AssetServer`, so they register after `AssetPlugin`.
     benilla_assets::register_asset_loaders(&mut app);
 

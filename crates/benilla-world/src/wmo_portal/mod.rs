@@ -463,6 +463,23 @@ fn compute_wmo_pvs(
         camera_fog.0 = fog_target;
     }
     if camera_claim.0 != claim {
+        // One line per ROOM change, because this claim decides whether the open world is drawn at
+        // all: inside, the exterior is culled to what the portal flood reaches. A player reporting
+        // "everything went grey but I could see at some angles" is describing exactly a claim that
+        // should not be there, and from the outside the two states look identical — so the log has
+        // to say which one the camera was in, and in which building's group.
+        let room = |c: &Option<InteriorClaim>| c.map(|c| (c.room.instance, c.room.group));
+        if room(&camera_claim.0) != room(&claim) {
+            match claim {
+                Some(c) => bevy::log::info!(
+                    "interior: camera is INSIDE {:?} group {} — the exterior draws only through \
+                     the portal flood",
+                    c.room.instance,
+                    c.room.group
+                ),
+                None => bevy::log::info!("interior: camera is outside — the exterior draws whole"),
+            }
+        }
         camera_claim.0 = claim;
     }
     let want_windows = match windows {
