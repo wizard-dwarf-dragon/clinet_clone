@@ -1896,6 +1896,15 @@ mod tests {
             ),
             ("UNIT_PORTRAIT_UPDATE", "three files — the portrait refresh"),
             (
+                "UNLEARNED_SPELL",
+                "OctoWowWarModeConfirm.lua — and the only entry here that is not a 1.12 event at \
+                 all: `UNLEARNED_SPELL` is absent from 5875's own event-name pool (which carries \
+                 `LEARNED_SPELL_IN_TAB` and `SPELLS_CHANGED` right beside where it would sit), so \
+                 the reference ignores the registration exactly as we do. The addon re-scans the \
+                 spellbook for the \"War Mode\" spell on PLAYER_LOGIN and LEARNED_SPELL_IN_TAB \
+                 too, and both of those fire, so its /pvp guard is live either way",
+            ),
+            (
                 "ZONE_UNDER_ATTACK",
                 "ChatFrame.lua — the reference's `SMSG_ZONE_UNDER_ATTACK` line (\"%s is under \
                  attack!\"); the wire handler is not built",
