@@ -1,5 +1,6 @@
-//! The five camera views (`SetView`, `SaveView`, `ResetView`, `NextView`, `PrevView`) and
-//! `FlipCameraYaw`: the engine half of [`benilla_ui::script::CameraViewRequest`].
+//! The five camera views (`SetView`, `SaveView`, `ResetView`, `NextView`, `PrevView`),
+//! `FlipCameraYaw` and the two zoom verbs: the engine half of
+//! [`benilla_ui::script::CameraViewRequest`].
 //!
 //! The reference's rows are `FIRST_PERSON` and `THIRD_PERSON_A`..`D` (names at `0x84f848`); Lua
 //! `SetView(n)` takes row `n - 1`. Pitch is in degrees down-positive, the opposite of
@@ -25,7 +26,9 @@ use benilla_world::view::WorldCamera;
 
 use crate::creature_anim::wrap_pi;
 
-use super::camera::{CameraControl, FlyCam, CAM_DIST_MAX, CAM_DIST_MIN, CAM_PITCH_LIMIT};
+use super::camera::{
+    CameraControl, FlyCam, ZoomLimit, CAM_DIST_MAX, CAM_DIST_MIN, CAM_PITCH_LIMIT,
+};
 use super::camera_saved::{pitch_from_file, pitch_to_file};
 use super::Player;
 
@@ -187,6 +190,8 @@ struct ViewTargets<'w, 's> {
     rig: ResMut<'w, CameraControl>,
     cam: Query<'w, 's, &'static mut FlyCam, With<WorldCamera>>,
     player: Res<'w, Player>,
+    /// The live `cameraDistanceMaxFactor` ceiling, for the zoom verbs' clamp.
+    zoom_limit: Res<'w, ZoomLimit>,
 }
 
 /// Drain the Lua queue into the rig, before [`super::control`] seats this frame's camera.
@@ -258,6 +263,13 @@ fn drain_view_requests(
                         view,
                     );
                 }
+            }
+            CameraViewRequest::Zoom(yards) => {
+                // The same lane the wheel and the zoom keys move: the target distance, which
+                // `super::control` then glides toward this frame. Clamped to the live
+                // `cameraDistanceMaxFactor` ceiling, as `apply_zoom_scroll` clamps.
+                targets.rig.target_distance = (targets.rig.target_distance - yards)
+                    .clamp(CAM_DIST_MIN, targets.zoom_limit.max);
             }
             CameraViewRequest::FlipYaw(degrees) => {
                 // `cam[+0x100] += arg * pi/180` (`0x50b6a0`). The reference keeps the flip in its
