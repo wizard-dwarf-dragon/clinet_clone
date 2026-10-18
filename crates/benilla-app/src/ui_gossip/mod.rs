@@ -142,7 +142,12 @@ impl Plugin for UiGossipPlugin {
             (
                 // Range-close first so the clear fires `GOSSIP_CLOSED` the same frame.
                 close_npc_session_out_of_range::<GossipState>.before(feed_gossip),
-                feed_gossip.in_set(UiFeed),
+                // After the unit feed: `GossipFrame_OnEvent` reads `UnitName("npc")` and
+                // `UnitExists("npc")` for the title and portrait (`GossipFrame.lua:33-35`), and
+                // the chain's own windows gate on the same token — `Turtle_ArenaUI.lua:285`
+                // refuses to open unless `UnitName("npc")` answers, `Turtle_GuildBankUI.lua:378`
+                // on `UnitExists("npc")`.
+                feed_gossip.in_set(UiFeed).after(crate::ui_unit::UnitFeed),
                 drain_gossip.after(UiInput),
             ),
         );

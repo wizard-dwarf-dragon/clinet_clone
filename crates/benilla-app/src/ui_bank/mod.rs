@@ -72,7 +72,10 @@ impl Plugin for UiBankPlugin {
                 (
                     // Range-close first so the clear fires `BANKFRAME_CLOSED` the same frame.
                     close_npc_session_out_of_range::<BankOpen>.before(feed_bank),
-                    feed_bank.in_set(UiFeed),
+                    // After the unit feed: `BANKFRAME_OPENED` titles the frame from
+                    // `UnitName("npc")` and bakes the portrait off the same token
+                    // (`BankFrame.lua:127-128`).
+                    feed_bank.in_set(UiFeed).after(crate::ui_unit::UnitFeed),
                     drain_bank.after(UiInput),
                 ),
             );

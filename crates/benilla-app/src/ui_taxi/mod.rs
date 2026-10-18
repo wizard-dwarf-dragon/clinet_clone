@@ -298,7 +298,9 @@ impl Plugin for UiTaxiPlugin {
                     load_taxi_catalogs,
                     // Range-close first so the clear fires `TAXIMAP_CLOSED` the same frame.
                     close_npc_session_out_of_range::<TaxiState>.before(feed_taxi),
-                    feed_taxi.in_set(UiFeed),
+                    // After the unit feed: `TAXIMAP_OPENED` names the flight master from
+                    // `UnitName("npc")` and bakes its portrait (`TaxiFrame.lua:27-28`).
+                    feed_taxi.in_set(UiFeed).after(crate::ui_unit::UnitFeed),
                     feed_on_taxi.in_set(UiFeed),
                     drain_taxi.after(UiInput),
                 ),

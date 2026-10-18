@@ -224,7 +224,13 @@ impl Plugin for UiQuestPlugin {
                 // Range-close before the feed so the close fires the same frame; the feed before
                 // the input pass and the drain after it, so a click goes out the same frame.
                 close_npc_session_out_of_range::<QuestGiver>.before(feed_quest),
-                feed_quest.in_set(UiFeed),
+                // After the unit feed: `QUEST_DETAIL` reaches `QuestFrame_OnEvent`, whose
+                // `QuestFrame_SetPortrait` reads `UnitName("npc")` and `UnitExists("npc")`
+                // (`QuestFrame.lua:62-66`), and the `"npc"` token is pushed in `feed_units`. The
+                // reference has the pointer before the signal by construction:
+                // `CGGameUI::SetInteractNPC` writes `[0xb4e2d0]` on the interact, the window's
+                // event is signalled after.
+                feed_quest.in_set(UiFeed).after(crate::ui_unit::UnitFeed),
                 drain_quest.after(UiInput),
             ),
         );

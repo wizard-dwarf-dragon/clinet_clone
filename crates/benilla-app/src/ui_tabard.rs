@@ -306,7 +306,9 @@ impl Plugin for TabardUiPlugin {
                 (
                     reset_on_world_enter.before(feed_tabard),
                     close_npc_session_out_of_range::<TabardOpen>.before(feed_tabard),
-                    feed_tabard.in_set(UiFeed),
+                    // After the unit feed: `TABARDFRAME_OPENED` names the vendor from
+                    // `UnitName("npc")` and bakes its portrait (`TabardFrame.lua:27-28`).
+                    feed_tabard.in_set(UiFeed).after(crate::ui_unit::UnitFeed),
                     drain_tabard.after(UiInput),
                 ),
             );

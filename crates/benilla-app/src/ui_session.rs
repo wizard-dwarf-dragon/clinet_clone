@@ -456,4 +456,73 @@ mod tests {
             "drive_display_facing must run after feed_interact_npc"
         );
     }
+
+    /// Every window whose open event's stock handler reads the `"npc"` token runs **after** the
+    /// unit feed, which is what pushes that token ([`crate::ui_unit::feed_units`]'s `"npc"` block).
+    ///
+    /// [`feed_interact_npc`] above seats the resource before both, but the token only reaches the
+    /// VM in the unit feed, and two systems in one set with no edge between them are ordered by
+    /// nothing: the event can be signalled into a VM whose `"npc"` is still last window's, or
+    /// nil. The symptom is not a missing name alone — `UnitName("npc")` nil makes
+    /// `QuestFrameNpcNameText:SetText(nil)` leave the string empty, and HCQuest, which reads that
+    /// string back on `QUEST_DETAIL`, raises `bad argument #1 to 'strupper'` and loses its PvP
+    /// warning for the quest (`HCQuest.lua:16`, from the player's 2026-10-16 session).
+    ///
+    /// The reference needs no such edge: `CGGameUI::SetInteractNPC` writes `[0xb4e2d0]` on the
+    /// interact itself, so the pointer is live before any window's `SignalEvent`.
+    #[test]
+    fn every_window_that_reads_the_npc_token_is_fed_after_the_unit_feed() {
+        use crate::game_plugins::schedule_tests::{census, SyncPoints};
+
+        /// Each window's feed and the stock line that reads the token.
+        const READERS: &[(&str, &str)] = &[
+            ("ui_quest::feed_quest", "QuestFrame.lua:63"),
+            ("ui_gossip::feed_gossip", "GossipFrame.lua:33"),
+            ("ui_bank::feed_bank", "BankFrame.lua:127"),
+            ("ui_taxi::feed_taxi", "TaxiFrame.lua:27"),
+            ("ui_tabard::feed_tabard", "TabardFrame.lua:28"),
+            ("ui_auction::feed_auction", "AuctionFrame.lua:29"),
+            ("ui_trainer::feed_trainer", "ClassTrainerFrame.lua:59"),
+        ];
+        const PUSHER: &str = "ui_unit::feed_units";
+
+        let mut app = crate::game_plugins::schedule_tests::headless_client();
+        let c = census(&mut app, bevy::app::Update, SyncPoints::Declared);
+        if !crate::game_plugins::schedule_tests::type_names_available(&c) {
+            eprintln!("skipped: this build carries no type names");
+            return;
+        }
+        let one = |suffix: &str| {
+            let mut hits = c.systems.iter().filter(|(_, s)| s.name.ends_with(suffix));
+            match (hits.next(), hits.next()) {
+                (Some((k, _)), None) => *k,
+                _ => panic!("exactly one system named `…{suffix}` in Update"),
+            }
+        };
+        // Reachability over declared edges: a path means somebody declared the order.
+        let mut succ: std::collections::HashMap<_, Vec<_>> = std::collections::HashMap::new();
+        for (a, b) in &c.dependencies {
+            succ.entry(*a).or_default().push(*b);
+        }
+        let pusher = one(PUSHER);
+        let mut seen = std::collections::HashSet::new();
+        let mut work = vec![pusher];
+        while let Some(n) = work.pop() {
+            if !seen.insert(n) {
+                continue;
+            }
+            work.extend(succ.get(&n).into_iter().flatten().copied());
+        }
+        let missing: Vec<String> = READERS
+            .iter()
+            .filter(|(feed, _)| !seen.contains(&one(feed)))
+            .map(|(feed, site)| format!("{feed} (reads it at {site})"))
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "these window feeds fire an open event whose stock handler reads the `\"npc\"` token, \
+             but nothing orders them after `{PUSHER}`, which pushes it — \
+             `.after(crate::ui_unit::UnitFeed)` at the feed's own `add_systems`: {missing:?}"
+        );
+    }
 }
