@@ -565,13 +565,20 @@ fn worldmap_zone_level_hover_names_without_highlight() {
     assert!(tx > 0.0 && ty > 0.0);
 }
 
-/// `SetMapZoom` queues `WORLD_MAP_UPDATE` rather than firing it, since a binding cannot re-enter
-/// dispatch; the registered frame hears it on the next tick.
+/// `WORLD_MAP_UPDATE` fires **inside** the setter, as the reference's `SignalEvent` does — this
+/// test previously asserted the opposite, on the belief that "a binding cannot re-enter dispatch",
+/// which `UpdateSpells` had already disproved (`spellbook.rs`, same `fire_event_into`).
+///
+/// It is the world-map flash. `WorldMapFrame.xml`'s OnShow calls `SetMapToCurrentZone()`, and
+/// `WorldMapFrame_OnEvent` repaints only `if ( this:IsVisible() )` — so a queued event is always
+/// heard a tick *after* the panel is already on screen, carrying whatever tiles the last
+/// `WorldMapFrame_Update` left. That is the World sheet, because `WorldMapFrame_OnLoad` runs its
+/// own `WorldMapFrame_Update` before the player's zone is known and `GetMapInfo()`'s nil takes
+/// FrameXML's own `-- Temporary Hack` branch, `mapFileName = "World"`.
 #[test]
-fn worldmap_update_event_fires_on_next_tick() {
+fn worldmap_update_fires_inside_the_setter_as_signalevent_does() {
     let mut s = script();
     push_catalog(&mut s);
-    // Drain the catalog push's own queued event first.
     s.tick(0.01);
     s.run(
         r#"
@@ -585,16 +592,43 @@ fn worldmap_update_event_fires_on_next_tick() {
     .unwrap();
     assert_eq!(
         s.eval::<i64>("return heard").unwrap(),
-        0,
-        "nothing fires inside the SetMapZoom call itself"
+        1,
+        "the repaint must land inside SetMapZoom, before the frame is drawn again"
     );
-    s.tick(0.01);
-    assert_eq!(s.eval::<i64>("return heard").unwrap(), 1);
+    // And nothing rides the deferred lane behind it, so the tick does not fire a second one.
     s.tick(0.01);
     assert_eq!(
         s.eval::<i64>("return heard").unwrap(),
         1,
-        "the queue drains — no re-fire"
+        "signalled once, not once inline and once more on the tick"
+    );
+}
+
+/// `SetMapToCurrentZone` signals too, which is the one the OnShow depends on, and a click that
+/// lands on nothing does not — the setter is the only signal site.
+#[test]
+fn the_current_zone_setter_signals_and_a_click_on_nothing_does_not() {
+    let mut s = script();
+    push_catalog(&mut s);
+    s.tick(0.01);
+    s.run(
+        r#"
+        heard = 0
+        f = CreateFrame("Frame", "MapListener2")
+        f:RegisterEvent("WORLD_MAP_UPDATE")
+        f:SetScript("OnEvent", function() heard = heard + 1 end)
+        SetMapToCurrentZone()
+    "#,
+    )
+    .unwrap();
+    assert_eq!(s.eval::<i64>("return heard").unwrap(), 1);
+    // World level, and a point outside every continent rect: nothing moves, nothing signals.
+    s.run("SetMapZoom(0) heard = 0 ProcessMapClick(-1, -1)")
+        .unwrap();
+    assert_eq!(
+        s.eval::<i64>("return heard").unwrap(),
+        0,
+        "a click that selects nothing is silent"
     );
 }
 

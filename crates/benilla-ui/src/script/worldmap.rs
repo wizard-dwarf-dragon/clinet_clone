@@ -472,8 +472,13 @@ impl super::UiScript {
         zone: u32,
         direct_area: Option<u32>,
     ) {
-        let mut model = self.model_mut();
-        select_resolved(&mut model, continent, zone, direct_area);
+        {
+            let mut model = self.model_mut();
+            select_resolved(&mut model, continent, zone, direct_area);
+        }
+        // Inline, as the setter's own `SignalEvent` is. At world enter FrameXML has no listener
+        // yet, so this is a no-op then; it is the later engine-side moves that need it.
+        self.fire_event("WORLD_MAP_UPDATE", Vec::new());
     }
 
     /// The map UV at UI point `(x, y)`, or `None` off the art, normalized over `WorldMapButton`
@@ -497,12 +502,26 @@ impl super::UiScript {
 
 /// The one writer of the three selection cells, as the setter `0x4a67a0` is: every leg but
 /// `ecx == -2` clears the direct cell (`0x4a67ea`), and that one stores the id (`0x4a67c1`).
+///
+/// Signalling is the caller's, not this writer's, because the signal must be **inline** and only a
+/// caller holding the Lua state can do that: see [`signal_world_map_update`].
 fn store_selection(model: &mut Model, selection: (u32, u32), direct_area: Option<u32>) {
     model.worldmap.selection = selection;
     model.worldmap.direct_area = direct_area;
-    model
-        .pending_events
-        .push(("WORLD_MAP_UPDATE".to_string(), Vec::new()));
+}
+
+/// `WORLD_MAP_UPDATE`, dispatched **now**, as the setter `0x4a67a0`'s `SignalEvent` does.
+///
+/// This is the world-map flash. `WorldMapFrame.xml`'s OnShow runs `SetMapToCurrentZone()`, and
+/// `WorldMapFrame_Update` repaints the twelve detail tiles from `GetMapInfo()` — whose nil at
+/// world level FrameXML answers with Blizzard's own `-- Temporary Hack`, `mapFileName = "World"`
+/// (`WorldMapFrame.lua:47-55`). Queued on the deferred lane instead, the repaint landed a tick
+/// late, so the frame was shown for a frame or more still carrying whatever tiles the last
+/// `WorldMapFrame_Update` left — the World sheet, painted by the `WorldMapFrame_OnLoad` that ran
+/// before the player's zone was known. Fired inline, the repaint happens inside the OnShow, and
+/// the map is the player's zone the first time it is drawn.
+fn signal_world_map_update(lua: &Lua) {
+    super::tick::fire_event_into(lua, "WORLD_MAP_UPDATE", Vec::new());
 }
 
 /// Clamps and stores a continent and zone, clearing the direct area: the tail of `SetMapZoom`,
@@ -596,8 +615,11 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "SetMapZoom",
         lua.create_function(|lua, (c, z): (i64, Option<i64>)| {
-            let mut model = lua.app_data_mut::<Model>().expect("model app_data");
-            select(&mut model, c, z.unwrap_or(0));
+            {
+                let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+                select(&mut model, c, z.unwrap_or(0));
+            }
+            signal_world_map_update(lua);
             Ok(())
         })?,
     )?;
@@ -607,10 +629,13 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "SetMapToCurrentZone",
         lua.create_function(|lua, ()| {
-            let mut model = lua.app_data_mut::<Model>().expect("model app_data");
-            let (c, z) = model.worldmap.player_zone.unwrap_or((0, 0));
-            let direct = model.worldmap.player_direct_area;
-            select_resolved(&mut model, c, z, direct);
+            {
+                let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+                let (c, z) = model.worldmap.player_zone.unwrap_or((0, 0));
+                let direct = model.worldmap.player_direct_area;
+                select_resolved(&mut model, c, z, direct);
+            }
+            signal_world_map_update(lua);
             Ok(())
         })?,
     )?;
@@ -694,23 +719,37 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "ProcessMapClick",
         lua.create_function(|lua, (x, y): (f32, f32)| {
-            let mut model = lua.app_data_mut::<Model>().expect("model app_data");
-            // An instance map swallows the click (`0x4a7540` opens `cmp esi,-2; je 0x4a760d`),
-            // tested first as it shares the world sheet's `continent == 0`.
-            if model.worldmap.direct_area.is_some() {
-                return Ok(());
-            }
-            if model.worldmap.selection.0 == 0 {
-                let hit = model.worldmap.continents.iter().position(|cont| {
-                    let (u0, v0, u1, v1) = cont.world_rect;
-                    (u0..=u1).contains(&x) && (v0..=v1).contains(&y)
-                });
-                if let Some(i) = hit {
-                    select(&mut model, i as i64 + 1, 0);
+            // Only a click that actually moved the selection signals, as the setter is the only
+            // signal site: a click on nothing is silent in the reference too.
+            let moved = {
+                let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+                // An instance map swallows the click (`0x4a7540` opens `cmp esi,-2;
+                // je 0x4a760d`), tested first as it shares the world sheet's `continent == 0`.
+                if model.worldmap.direct_area.is_some() {
+                    return Ok(());
                 }
-            } else if let Some(zi) = grid_area(&model.worldmap, x, y) {
-                let c = i64::from(model.worldmap.selection.0);
-                select(&mut model, c, i64::from(zi));
+                if model.worldmap.selection.0 == 0 {
+                    let hit = model.worldmap.continents.iter().position(|cont| {
+                        let (u0, v0, u1, v1) = cont.world_rect;
+                        (u0..=u1).contains(&x) && (v0..=v1).contains(&y)
+                    });
+                    match hit {
+                        Some(i) => {
+                            select(&mut model, i as i64 + 1, 0);
+                            true
+                        }
+                        None => false,
+                    }
+                } else if let Some(zi) = grid_area(&model.worldmap, x, y) {
+                    let c = i64::from(model.worldmap.selection.0);
+                    select(&mut model, c, i64::from(zi));
+                    true
+                } else {
+                    false
+                }
+            };
+            if moved {
+                signal_world_map_update(lua);
             }
             Ok(())
         })?,
