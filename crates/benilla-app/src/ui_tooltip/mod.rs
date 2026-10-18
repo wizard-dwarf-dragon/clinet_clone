@@ -569,6 +569,8 @@ pub(crate) struct HoverMemo<'s> {
     /// The last `(corpse guid, reason)` the corpse plate gave up on, so a hover that cannot draw
     /// one says why **once** instead of every frame it is held.
     corpse_miss: Local<'s, Option<(u64, &'static str)>>,
+    /// The last GameObject guid whose plate waited on a template, same rule.
+    go_miss: Local<'s, Option<u64>>,
 }
 
 /// Report a corpse plate this hover could not build, once per corpse and reason.
@@ -803,7 +805,15 @@ fn drive_mouseover_tooltip(
             );
         }
         let Some(template) = go_inputs.templates.get(guid).cloned() else {
-            // Template in flight: ask once, and show it when it lands.
+            // Template in flight: ask once, and show it when it lands. Said out loud once per
+            // object, because this is the plate's only silent exit and the one place a server's
+            // own GameObject — a hardcore gravestone, say — can go nameless: no
+            // `SMSG_GAMEOBJECT_QUERY_RESPONSE`, no plate, however well the pick landed. A line
+            // that never gets a sequel means the query went unanswered.
+            if *memo.go_miss != Some(guid) {
+                *memo.go_miss = Some(guid);
+                info!("go plate: {guid:#x} has no template yet — asked, drawing nothing");
+            }
             go_inputs.templates.request(guid, &commands);
             return;
         };

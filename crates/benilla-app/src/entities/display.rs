@@ -227,6 +227,15 @@ pub(super) fn new_gameobject_display(
     asset_server: &AssetServer,
 ) -> DisplayModel {
     let Some(path) = catalog.model_path(display_id) else {
+        // One line per display id, since a display is built once and cached. A GameObject with no
+        // model draws nothing *and* cannot be hovered — the pick set is built from mesh parts
+        // (`GoPickPart`), so there is nothing for the ray to hit and no plate can follow. That is
+        // the shape "mousing over it gives no tooltip" takes for a server's own GameObject whose
+        // `GameObjectDisplayInfo` row this chain's DBC does not carry, a hardcore gravestone
+        // included.
+        info!(
+            "gameobject display {display_id} names no model — it draws nothing and cannot be picked"
+        );
         return empty_display();
     };
     let handle = if path.to_ascii_lowercase().ends_with(".wmo") {
