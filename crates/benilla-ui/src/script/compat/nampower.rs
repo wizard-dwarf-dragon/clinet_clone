@@ -8,7 +8,7 @@
 //! ClassicAPI this bundle uses — is its live continuation and the source of every documented
 //! default in the CVar block.
 
-use mlua::Lua;
+use mlua::{Lua, Value};
 
 /// What `GetNampowerVersion()` reports, as `(major, minor, patch)`.
 ///
@@ -96,6 +96,150 @@ fn spell_ident(model: &crate::script::Model, v: Option<&mlua::Value>) -> Option<
         }
         _ => None,
     }
+}
+
+/// The top of the equipment band nampower reads, its own `1 and 19`: 1 Head … 19 Tabard, which is
+/// also 1.12's `GetInventoryItemLink` numbering and this model's `inv_slot` index.
+const EQUIPPED_SLOT_MAX: usize = 19;
+
+/// The slot argument, raising nampower's own two messages: one for a non-number, one for a number
+/// outside the band. A raise, not a nil, because that is what the DLL does — and a caller passing
+/// 0 (the `slot - 1` bug in `NampowerAPI.lua`'s `IsItemInSlot`) should see it.
+fn equipped_slot_arg(slot: &Option<Value>) -> mlua::Result<usize> {
+    let n = match slot {
+        Some(Value::Integer(i)) => *i as f64,
+        Some(Value::Number(n)) => *n,
+        Some(Value::String(s)) => s
+            .to_str()
+            .ok()
+            .and_then(|s| s.trim().parse::<f64>().ok())
+            .ok_or_else(|| mlua::Error::runtime("Slot must be a number between 1 and 19"))?,
+        _ => {
+            return Err(mlua::Error::runtime(
+                "Slot must be a number between 1 and 19",
+            ))
+        }
+    };
+    let slot = n as i64;
+    if n.fract() != 0.0 || !(1..=EQUIPPED_SLOT_MAX as i64).contains(&slot) {
+        return Err(mlua::Error::runtime("Slot must be between 1 and 19"));
+    }
+    Ok(slot as usize)
+}
+
+/// Which inventory the unit argument names. Only our own items and the open inspect record are
+/// readable, which is nampower's own limit too ("Cannot inspect unit"); any token or GUID that
+/// resolves to our own unit reads our own items, so `GetEquippedItem(UnitGUID("player"), 1)` and
+/// `GetEquippedItem("target", 1)` while self-targeted both answer.
+fn inv_token(model: &crate::script::Model, unit: Option<String>) -> String {
+    let token = unit.unwrap_or_else(|| "player".to_string());
+    if token.eq_ignore_ascii_case("player") {
+        return token;
+    }
+    let guid_of = |t: &str| model.unit(t).map(|u| u.guid).filter(|&g| g != 0);
+    match (guid_of(&token), guid_of("player")) {
+        (Some(a), Some(b)) if a == b => "player".to_string(),
+        _ => token,
+    }
+}
+
+/// One equipped item as nampower reports it, its key names verbatim from the DLL's string pool.
+///
+/// `duration` is the one documented key left out: it is the descriptor's `ITEM_FIELD_DURATION` in
+/// seconds, where what this model carries is the display countdown in ms
+/// ([`crate::script::InvSlotView::duration_ms`]) — a different number under the same name, and
+/// nothing installed reads it.
+fn equipped_table(lua: &Lua, view: &crate::script::InvSlotView) -> mlua::Result<mlua::Table> {
+    let t = lua.create_table()?;
+    t.set("itemId", view.item_id)?;
+    t.set("permanentEnchantId", view.raw.enchant_ids[0])?;
+    t.set("tempEnchantId", view.raw.enchant_ids[1])?;
+    t.set("randomPropertiesId", view.raw.random_properties_id)?;
+    t.set("stackCount", view.count)?;
+    t.set("spellChargesRemaining", view.raw.spell_charges)?;
+    t.set("flags", view.flags)?;
+    let (cur, max) = view.durability.unwrap_or((0, 0));
+    t.set("durability", cur)?;
+    t.set("maxDurability", max)?;
+    t.set(
+        "tempEnchantmentTimeLeftMs",
+        view.raw.temp_enchant_remaining_ms.unwrap_or(0),
+    )?;
+    t.set("tempEnchantmentCharges", view.raw.temp_enchant_charges)?;
+    Ok(t)
+}
+
+/// The item cache row for an id, asking for it exactly as `GetItemInfo` does when it is a miss, so
+/// the call that follows the query's answer succeeds.
+///
+/// A miss **raises** `Item not found in DBCache`, the DLL's own message, rather than answering nil:
+/// that string sits in its pool beside the `Usage:` lines, and the callers show it is what they
+/// expect — BetterCharacterPanel wraps exactly these three getters in `pcall`
+/// (`BetterCharacterPanel-lib.lua:177`, `:198`, `:252`) while calling `GetEquippedItem` bare, which
+/// is only worth doing for a function that can raise.
+fn item_record(lua: &Lua, item_id: Option<u32>) -> mlua::Result<crate::script::ItemTemplateView> {
+    let found = item_id.filter(|&id| id != 0).and_then(|id| {
+        let mut model = lua
+            .app_data_mut::<crate::script::Model>()
+            .expect("model app_data");
+        let found = model.item_templates.get(&id).cloned();
+        if found.is_none() {
+            model.item_stat_asks.insert(id);
+        }
+        found
+    });
+    found.ok_or_else(|| mlua::Error::runtime("Item not found in DBCache"))
+}
+
+/// The cache row as nampower's `GetItemStats` table, its key names verbatim from the DLL's string
+/// pool.
+///
+/// Keys the DLL has that this client has no number for, left absent rather than guessed:
+/// `ammoType`, `rangedModRange`, `languageID`, `pageMaterial`, `material`, `sheatheType`, `area`,
+/// `duration`, `bagFamily`, `bonusStat`, `bonusAmount`, the `resistances` array (held here as six
+/// scalars whose index base in nampower's table is untraced) and the `spell*` block (five slots in
+/// the wire record, flattened to one name in the DLL's pool). Nothing installed reads any of them;
+/// a miss answers nil, which is what a caller's `pcall`/`and` guard already handles.
+fn item_stats_table(lua: &Lua, v: &crate::script::ItemTemplateView) -> mlua::Result<mlua::Table> {
+    let t = lua.create_table()?;
+    t.set("displayName", v.name.clone())?;
+    t.set("class", v.class)?;
+    t.set("subclass", v.subclass)?;
+    t.set("displayInfoID", v.display_info_id)?;
+    t.set("quality", v.quality)?;
+    t.set("flags", v.flags)?;
+    t.set("buyPrice", v.buy_price)?;
+    t.set("sellPrice", v.sell_price)?;
+    t.set("inventoryType", v.inventory_type)?;
+    t.set("allowableClass", v.allowable_class)?;
+    t.set("allowableRace", v.allowable_race)?;
+    t.set("itemLevel", v.item_level)?;
+    t.set("requiredLevel", v.required_level)?;
+    t.set("requiredSkill", v.required_skill)?;
+    t.set("requiredSkillRank", v.required_skill_rank)?;
+    t.set("requiredSpell", v.required_spell)?;
+    t.set("requiredHonorRank", v.required_honor_rank)?;
+    t.set("requiredCityRank", v.required_city_rank)?;
+    t.set("requiredRep", v.required_rep_faction)?;
+    t.set("requiredRepRank", v.required_rep_rank)?;
+    t.set("maxCount", v.max_count)?;
+    t.set("stackable", v.stackable)?;
+    t.set("containerSlots", v.container_slots)?;
+    t.set("delay", v.delay_ms)?;
+    t.set("bonding", v.bonding)?;
+    t.set("pageText", v.page_text)?;
+    t.set("startQuestID", v.start_quest)?;
+    t.set("lockID", v.lock_id)?;
+    t.set("randomProperty", v.random_property)?;
+    t.set("block", v.block)?;
+    t.set("itemSet", v.item_set)?;
+    t.set("maxDurability", v.max_durability)?;
+    // The first damage pair, the one a weapon's speed and DPS are read with.
+    let (min, max, kind) = v.damages.first().copied().unwrap_or((0.0, 0.0, 0));
+    t.set("minDamage", min)?;
+    t.set("maxDamage", max)?;
+    t.set("damageType", kind)?;
+    Ok(t)
 }
 
 pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
@@ -500,6 +644,81 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
+    // ── the item-cache and equipment getters (v2.14+/v2.18+) ────────────────────────────────
+    //
+    // Field names, slot numbering and messages here are read off the installed `nampower.dll`
+    // itself, not inferred: its own usage strings say `GetEquippedItem(unitStr, slot)` and
+    // **"Slot must be a number between 1 and 19"**, so the slot band is 1.12's own
+    // `GetInventoryItemLink` numbering (1 Head … 19 Tabard) and `NampowerAPI.lua`'s `slot - 1` in
+    // `IsItemInSlot` is that shim's bug, not the contract. The record's keys are the DLL's string
+    // pool in order. "Item not found in DBCache" is its miss, which is this model's
+    // `item_templates` — the same cache `GetItemInfo` reads, with the same ask-on-miss.
+    lua.globals().set(
+        "GetEquippedItem",
+        lua.create_function(|lua, (unit, slot): (Option<String>, Option<Value>)| {
+            let slot = equipped_slot_arg(&slot)?;
+            let model = lua
+                .app_data_ref::<crate::script::Model>()
+                .expect("model app_data");
+            let token = inv_token(&model, unit);
+            match model.inv_slot(&token, slot).filter(|v| v.item_id != 0) {
+                Some(view) => Ok(Value::Table(equipped_table(lua, &view)?)),
+                None => Ok(Value::Nil),
+            }
+        })?,
+    )?;
+
+    // `GetEquippedItems([unitStr])` -> a table keyed by the same 1..19 slots, empty slots absent.
+    lua.globals().set(
+        "GetEquippedItems",
+        lua.create_function(|lua, unit: Option<String>| {
+            let model = lua
+                .app_data_ref::<crate::script::Model>()
+                .expect("model app_data");
+            let token = inv_token(&model, unit);
+            let out = lua.create_table()?;
+            for slot in 1..=EQUIPPED_SLOT_MAX {
+                if let Some(view) = model.inv_slot(&token, slot).filter(|v| v.item_id != 0) {
+                    out.set(slot, equipped_table(lua, &view)?)?;
+                }
+            }
+            Ok(out)
+        })?,
+    )?;
+
+    // `GetItemLevel(itemId)` (v2.14+) -> the cache row's `ItemLevel`. No 1.12 binding answers it:
+    // `GetItemInfo`'s fourth value is the *required* level, and later clients are the ones that
+    // insert `itemLevel` there. BetterCharacterPanel's whole item-level column is this call.
+    lua.globals().set(
+        "GetItemLevel",
+        lua.create_function(|lua, item_id: Option<u32>| Ok(item_record(lua, item_id)?.item_level))?,
+    )?;
+
+    // `GetItemStats(itemId, [copy])` -> the cache row as a table. `copy` is accepted and ignored:
+    // it asks nampower not to hand back its reused table, and every call here builds a fresh one.
+    lua.globals().set(
+        "GetItemStats",
+        lua.create_function(|lua, (item_id, _copy): (Option<u32>, Option<Value>)| {
+            item_stats_table(lua, &item_record(lua, item_id)?)
+        })?,
+    )?;
+
+    // `GetItemStatsField(itemId, fieldName, [copy])` -> one field of that table: nil for a name
+    // this client has no number for (the omissions are listed on [`item_stats_table`]), and a
+    // raise for an item the cache has never seen, as [`item_record`] explains.
+    lua.globals().set(
+        "GetItemStatsField",
+        lua.create_function(
+            |lua, (item_id, field, _copy): (Option<u32>, Option<String>, Option<Value>)| {
+                let record = item_record(lua, item_id)?;
+                let Some(field) = field else {
+                    return Ok(Value::Nil);
+                };
+                item_stats_table(lua, &record)?.get::<Value>(field)
+            },
+        )?,
+    )?;
+
     // `GetSpellIconTexture(spellIconID)` -> the icon's MPQ path. The pair's other half: a caller
     // reads `GetSpellRecField(id, "spellIconID")` and resolves it here, which is how an addon
     // draws an icon for a spell the player does not know (and so has no spellbook slot to read a
@@ -534,6 +753,174 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
 #[cfg(test)]
 mod tests {
     use crate::script::UiScript;
+
+    /// BetterCharacterPanel's four reads, in its own shapes
+    /// (`BetterCharacterPanel-lib.lua:93`, `:177`, `:193`, `:252`): the enchant check, the item
+    /// level, the quality colour and the two-hand test. All four were dead — `GetEquippedItem` was
+    /// nil (8 raises in one session of his log) and the other two silently failed inside the
+    /// addon's own `pcall`s, so the panel showed no level, no colour and no missing-enchant
+    /// warning.
+    #[test]
+    fn the_character_panels_four_item_reads_all_answer() {
+        let mut s = UiScript::new().unwrap();
+        let mut inv: crate::script::InventorySlots = Default::default();
+        // Slot 16 is MainHand in the band nampower names 1..19, which is also `BS.MainHand`.
+        inv[16] = Some(crate::script::InvSlotView {
+            item_id: 12784,
+            name: Some("Arcanite Reaper".into()),
+            quality: 4,
+            durability: Some((105, 120)),
+            raw: crate::script::ItemRawFields {
+                // Crusader, in the permanent slot.
+                enchant_ids: [1900, 0, 0, 0, 0, 0, 0],
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        // Slot 1 is Head: equipped, and deliberately unenchanted.
+        inv[1] = Some(crate::script::InvSlotView {
+            item_id: 16966,
+            name: Some("Lionheart Helm".into()),
+            quality: 4,
+            ..Default::default()
+        });
+        s.set_inventory_slots(inv);
+        s.set_item_template(
+            12784,
+            crate::script::ItemTemplateView {
+                name: "Arcanite Reaper".into(),
+                quality: 4,
+                item_level: 63,
+                inventory_type: 17, // INVTYPE_2HWEAPON, the addon's own test
+                delay_ms: 3800,
+                ..Default::default()
+            },
+        );
+
+        // 1. the enchant check: the id, whatever `SpellItemEnchantment` calls it.
+        assert_eq!(
+            s.eval::<i64>(r#"return GetEquippedItem("player", 16).permanentEnchantId"#)
+                .unwrap(),
+            1900
+        );
+        assert_eq!(
+            s.eval::<i64>(r#"return GetEquippedItem("player", 1).permanentEnchantId"#)
+                .unwrap(),
+            0,
+            "an unenchanted slot answers 0, which is what the addon's `~= 0` tests"
+        );
+        // 2. the item level, which no 1.12 binding carries.
+        assert_eq!(
+            s.eval::<i64>(
+                r#"local i = GetEquippedItem("player", 16) return GetItemLevel(i.itemId)"#
+            )
+            .unwrap(),
+            63
+        );
+        // 3. the quality colour and 4. the two-hand test, both through `GetItemStatsField`.
+        assert_eq!(
+            s.eval::<i64>(r#"return GetItemStatsField(12784, "quality")"#)
+                .unwrap(),
+            4
+        );
+        assert!(s
+            .eval::<bool>(r#"return GetItemStatsField(12784, "inventoryType") == 17"#)
+            .unwrap());
+        // The durability pair the panel's own bar reads, and a field this client has no number
+        // for: absent, not invented.
+        assert_eq!(
+            s.eval::<String>(
+                r#"local i = GetEquippedItem("player", 16)
+                   return i.durability .. "/" .. i.maxDurability"#
+            )
+            .unwrap(),
+            "105/120"
+        );
+        assert!(s
+            .eval::<bool>(r#"return GetEquippedItem("player", 16).duration == nil"#)
+            .unwrap());
+        // An empty slot is nil, not an empty table: every caller tests `if not itemInfo then`.
+        assert!(s
+            .eval::<bool>(r#"return GetEquippedItem("player", 5) == nil"#)
+            .unwrap());
+        // And the plural, keyed by the same slots.
+        assert_eq!(
+            s.eval::<i64>(
+                r#"local n = 0
+                   for _ in pairs(GetEquippedItems("player")) do n = n + 1 end
+                   return n"#
+            )
+            .unwrap(),
+            2
+        );
+        assert!(s.take_errors().is_empty());
+    }
+
+    /// An id the cache has never seen raises the DLL's own `Item not found in DBCache`, which is
+    /// what BetterCharacterPanel's `pcall` around these three getters is for — and the ask the
+    /// miss records is what makes the next call answer.
+    #[test]
+    fn an_uncached_item_raises_the_dlls_own_miss_and_asks_for_the_row() {
+        let mut s = UiScript::new().unwrap();
+        for call in [
+            "GetItemLevel(99999)",
+            "GetItemStats(99999)",
+            r#"GetItemStatsField(99999, "quality")"#,
+        ] {
+            let err = s.run(&format!("return {call}")).unwrap_err().to_string();
+            assert!(err.contains("Item not found in DBCache"), "{call}: {err}");
+        }
+        // The addon's own guard shape: a raise reaches it as `false`, never as a broken panel.
+        assert!(s
+            .eval::<bool>("local ok = pcall(GetItemLevel, 99999) return ok == false")
+            .unwrap());
+        // Each miss asked for the row, so the answer makes the next call work.
+        assert!(
+            s.take_item_stat_asks().contains(&99999),
+            "a miss must ask the server for the template"
+        );
+        s.set_item_template(
+            99999,
+            crate::script::ItemTemplateView {
+                item_level: 42,
+                ..Default::default()
+            },
+        );
+        assert_eq!(s.eval::<i64>("return GetItemLevel(99999)").unwrap(), 42);
+    }
+
+    /// The DLL's own band and its own two messages. `NampowerAPI.lua`'s `IsItemInSlot` passes
+    /// `slot - 1`, so slot 1 arrives as 0 — that raise is the shim's bug surfacing, and hiding it
+    /// behind a nil would make the off-by-one invisible.
+    #[test]
+    fn the_slot_band_is_the_dlls_own_one_to_nineteen() {
+        let s = UiScript::new().unwrap();
+        for (call, want) in [
+            (
+                r#"GetEquippedItem("player", 0)"#,
+                "Slot must be between 1 and 19",
+            ),
+            (
+                r#"GetEquippedItem("player", 20)"#,
+                "Slot must be between 1 and 19",
+            ),
+            (
+                r#"GetEquippedItem("player", "head")"#,
+                "Slot must be a number between 1 and 19",
+            ),
+            (
+                r#"GetEquippedItem("player")"#,
+                "Slot must be a number between 1 and 19",
+            ),
+        ] {
+            let err = s.run(&format!("return {call}")).unwrap_err().to_string();
+            assert!(err.contains(want), "{call}: wanted {want:?}, got {err}");
+        }
+        // In the band, with nothing equipped: nil, no raise.
+        assert!(s
+            .eval::<bool>(r#"return GetEquippedItem("player", 19) == nil"#)
+            .unwrap());
+    }
 
     /// The length comes off the same reader `SPELL_START_*`'s `arg7` uses, and keeps upstream's
     /// three-way answer: nil for an id that is not a spell, 0 for a spell this client cannot

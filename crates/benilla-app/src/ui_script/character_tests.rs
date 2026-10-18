@@ -69,6 +69,7 @@ fn inventory_with_head_item() -> InventorySlots {
         equip_slots: vec![1],
         creator: None,
         enchants: Vec::new(),
+        raw: Default::default(),
     });
     slots
 }

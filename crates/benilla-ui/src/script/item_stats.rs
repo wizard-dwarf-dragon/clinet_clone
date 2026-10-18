@@ -20,6 +20,15 @@ pub struct ItemTemplateView {
     pub class: u32,
     pub subclass: u32,
     pub inventory_type: u32,
+    /// `ItemLevel`, which no 1.12 binding exposes — `GetItemInfo`'s fourth value is the *required*
+    /// level (`0x48e070` pushes nine values and later clients insert `itemLevel` at 4). Carried for
+    /// nampower's `GetItemLevel`/`GetItemStats`, which read the same cache row.
+    pub item_level: u32,
+    /// `BuyPrice` in copper, the merchant's side of the pair whose `sell_price` half the tooltip
+    /// already used; nampower's record reports both.
+    pub buy_price: u32,
+    /// `DisplayInfoID`, the `ItemDisplayInfo.dbc` row behind `icon` above.
+    pub display_info_id: u32,
     /// `GetItemInfo`'s `itemType`, the `ItemClass.dbc` name (`0x48e070`); `None` answers `""`.
     pub item_type: Option<String>,
     /// `GetItemInfo`'s `itemSubType`, "One-Handed Swords": `ItemSubClass.dbc`'s VerboseName

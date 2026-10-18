@@ -144,6 +144,19 @@ fn allowed_beyond_1_12() -> HashSet<&'static str> {
         // nampower's item->Use:-spell lookup. 1.12 can only reach it by building a tooltip and
         // reading its lines back, which is what every addon without this did.
         "GetItemSpell",
+        // nampower's equipment and item-cache getters (v2.14+/v2.18+), the five
+        // BetterCharacterPanel is built on: `GetEquippedItem` was 8 raises in one session of his
+        // log, and the item-level column, the quality colours and the missing-enchant warning were
+        // all dead behind the addon's own `pcall`s. 1.12 reaches none of this — its item cache has
+        // no binding at all, and `GetItemInfo`'s fourth value is the *required* level, not the item
+        // level (later clients are the ones that insert `itemLevel` there). Field names, the 1..19
+        // slot band and the `Item not found in DBCache` miss are read off the installed
+        // `nampower.dll`'s own string pool, not inferred.
+        "GetEquippedItem",
+        "GetEquippedItems",
+        "GetItemLevel",
+        "GetItemStats",
+        "GetItemStatsField",
         // nampower's `SpellIcon.dbc` reader, the resolver half of `GetSpellRecField(id,
         // "spellIconID")`. 1.12 reaches an icon only through a spellbook slot, so a spell the
         // player does not know has no texture an addon can draw.

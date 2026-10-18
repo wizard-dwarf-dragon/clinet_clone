@@ -621,6 +621,17 @@ fn slot_view(
         creator,
         enchants,
         duration_ms,
+        // The raw descriptor numbers, beside the resolved lines above: nampower's equipment
+        // getters report the ids whether or not `SpellItemEnchantment` names them.
+        raw: benilla_ui::script::ItemRawFields {
+            enchant_ids: std::array::from_fn(|s| {
+                obj.item_enchant(u8::try_from(s).unwrap_or(0)).unwrap_or(0)
+            }),
+            temp_enchant_charges: obj.item_enchant_charges(1),
+            temp_enchant_remaining_ms: enchant_ms[1],
+            random_properties_id: obj.item_random_properties_id(),
+            spell_charges: obj.item_spell_charges(0).unwrap_or(0),
+        },
     })
 }
 
@@ -708,9 +719,11 @@ fn inventory_slots(
             equip_slots: Vec::new(),
             bar_placeable: false,
             creator: None,
-            // No ammo instance streams, only its template id: no enchants, no countdown.
+            // No ammo instance streams, only its template id: no enchants, no countdown, and
+            // none of the raw descriptor numbers either.
             enchants: Vec::new(),
             duration_ms: None,
+            raw: benilla_ui::script::ItemRawFields::default(),
         });
     }
     // Equipment 1..=19, then `Bag0Slot`..`Bag3Slot` (20..=23 in `PaperDollItemFrame.dbc`), the

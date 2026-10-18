@@ -213,6 +213,32 @@ pub struct InvSlotView {
     pub enchants: Vec<super::EnchantView>,
     /// The instance's remaining lifetime in ms; `None` without a timer.
     pub duration_ms: Option<u64>,
+    /// The raw descriptor numbers nampower's equipment getters report ([`ItemRawFields`]).
+    pub raw: ItemRawFields,
+}
+
+/// The item-descriptor numbers nampower's `GetEquippedItem`/`GetEquippedItems` report, kept apart
+/// from the display fields above because they are **raw**: `enchants` is the tooltip's resolved and
+/// filtered view (a `SpellItemEnchantment` row with no name, or one flagged `0x2` to hide it, never
+/// reaches that list), where an addon asking "is this slot enchanted" wants the id either way.
+///
+/// Fields `nampower.dll` reports that are not here: `duration`, which is the descriptor's
+/// `ITEM_FIELD_DURATION` in seconds, where this struct's sibling [`InvSlotView::duration_ms`] is
+/// the display countdown — not the same number, and nothing installed reads it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ItemRawFields {
+    /// `ITEM_FIELD_ENCHANTMENT_*_1` by slot: 0 permanent, 1 temporary, 2..=6 the random suffix.
+    /// Negative ids are kept signed, as the descriptor carries them.
+    pub enchant_ids: [i32; 7],
+    /// The temporary slot's charges, `ITEM_FIELD_ENCHANTMENT_2_3`.
+    pub temp_enchant_charges: u32,
+    /// Ms left on the temporary enchant, from `SMSG_ITEM_ENCHANT_TIME_UPDATE` — the live countdown
+    /// nampower names `tempEnchantmentTimeLeftMs`, not the descriptor's duration word.
+    pub temp_enchant_remaining_ms: Option<u64>,
+    /// `ITEM_FIELD_RANDOM_PROPERTIES_ID`.
+    pub random_properties_id: u32,
+    /// `ITEM_FIELD_SPELL_CHARGES` slot 0, the charges a **Use:** item has left.
+    pub spell_charges: i32,
 }
 
 /// The doll snapshot: 0 ammo, 1..=19 equipment, 20..=23 the equipped bags, as

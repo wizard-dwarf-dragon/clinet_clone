@@ -100,6 +100,18 @@ fn inspect_slot_view(
             }),
             rolls.enchants,
         ),
+        // The same seven slots raw, for nampower's `GetEquippedItem` on an inspected unit. No
+        // charges and no countdown: those live on an item object this unit never sends us.
+        raw: benilla_ui::script::ItemRawFields {
+            enchant_ids: std::array::from_fn(|j| {
+                store
+                    .0
+                    .player_visible_item_enchant(slot0, u8::try_from(j).unwrap_or(0))
+                    .unwrap_or(0) as i32
+            }),
+            random_properties_id: u32::from(roll),
+            ..Default::default()
+        },
         ..Default::default()
     })
 }
