@@ -847,7 +847,12 @@ pub(crate) mod schedule_tests {
     /// unit it picks is then committed **by GUID**, so a stale yard or two cannot select something
     /// else. The pairs that would matter — its order against the script tick that reads what it
     /// publishes — are declared (`UnitFeed`, `.before(UnitFeedDispatch)`).
-    const UPDATE_ACTIONABLE_CEILING: usize = 4_972;
+    /// +1 for `entities::corpse::log_new_corpses`, which reads three components and writes
+    /// nothing: its one pair is against the collider finisher, an exclusive `&mut World` system
+    /// that pairs with everything it has no declared order against. The order can only decide
+    /// which frame the line prints in, and `Added<ObjectStore>` still fires exactly once either
+    /// way.
+    const UPDATE_ACTIONABLE_CEILING: usize = 4_973;
     const UPDATE_ACTIONABLE_SLACK: usize = 40;
 
     fn ratchet(what: &str, n: usize, ceiling: usize, slack: usize) {

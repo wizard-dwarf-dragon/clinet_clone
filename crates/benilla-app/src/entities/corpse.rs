@@ -102,6 +102,36 @@ pub(in crate::entities) fn ensure_bones_display(
     bones.0.insert(key, dm);
 }
 
+/// Say, once per corpse the server sends, what a plate over it would have to work with.
+///
+/// "Mousing over a grave gives no tooltip" has three shapes and only the last is a bug in the
+/// plate: no corpse object arrived at all, the mouse pick never landed on it, or the plate refused
+/// it. The plate's own misses already log (`ui_tooltip::note_corpse_miss`, which now covers the
+/// bone-pile refusal too), so one line per corpse object is what separates the first shape from
+/// the other two — and it tells us whether the grave he hovered was a body or a bone pile, which
+/// is the whole question (`0x5d76d0` shows no name over a bone pile with nothing to take).
+///
+/// On `Added<ObjectStore>`, so this touches only the frame's new arrivals; a later field delta
+/// re-inserts the store and may say it again, which is worth having when a flag flips.
+pub(super) fn log_new_corpses(
+    corpses: Query<(&NetEntity, &crate::net::Guid, &ObjectStore), Added<ObjectStore>>,
+) {
+    for (net, guid, store) in &corpses {
+        if net.kind != EntityKind::Corpse {
+            continue;
+        }
+        let s = &store.0;
+        info!(
+            "corpse: {:#x} arrives — bones={} lootable={} owner={:#x} model={:?}",
+            guid.0,
+            s.corpse_is_bones(),
+            s.corpse_lootable(),
+            s.corpse_owner().unwrap_or(0),
+            corpse_model(net, Some(store)),
+        );
+    }
+}
+
 /// The corpse's pose is armed, once: `0x5d6260` caches the verdict at `[corpse+0x2ac]` and nothing
 /// recomputes it.
 #[derive(Component)]

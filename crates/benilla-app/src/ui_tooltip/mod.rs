@@ -693,10 +693,24 @@ fn drive_mouseover_tooltip(
         .filter(|_| go.is_none())
     {
         let Some(store) = stores.get(entity).ok() else {
+            note_corpse_miss(
+                &mut memo.corpse_miss,
+                guid,
+                "the picked corpse carries no fields",
+            );
             return;
         };
         // A bone pile with nothing to take publishes no mouseover: no plate, no brighten.
         if !crate::target::corpse_mouseover_eligible(store) {
+            // Logged too, though it is the reference's own answer (`0x5d76d0`: bones, and
+            // `CORPSE_FIELD_DYNAMIC_FLAGS` bit 0 clear, so nothing to take). "No tooltip on a
+            // grave" looks identical to the two misses below from the player's chair, and this
+            // line is what tells them apart.
+            note_corpse_miss(
+                &mut memo.corpse_miss,
+                guid,
+                "a bone pile with no loot, which the reference refuses too (`0x5d76d0`)",
+            );
             if !matches!(*last, LastHover::None) {
                 script.world_tooltip_fade();
                 *last = LastHover::None;
