@@ -121,6 +121,15 @@ impl Addon {
             // Resolved once into the source's path space, for `read` and the loader alike.
             let path = benilla_ui::loader::join_ref(&self.prefix(), file);
             let Some(bytes) = self.read(&path) else {
+                // Prose, not a file: a `.toc` line that cannot name one ([`is_file_entry`]).
+                if !is_file_entry(file) {
+                    debug!(
+                        "ui_script: {}/{file}: not a file reference — a `.toc` line that is a \
+                         comment or a wrapped metadata paragraph, as the reference also reads it",
+                        self.name
+                    );
+                    continue;
+                }
                 let e = format!("{}/{file}: not found", self.name);
                 // Severity follows whose manifest is wrong. Ours (the builtin, or a `benilla.toc`
                 // line the player's chain lacks) is an ERROR. A player's addon is the package's
@@ -168,10 +177,34 @@ impl Addon {
             for t in &report.traces {
                 info!("ui_script({}/{file}): {t}", self.name);
             }
+            // One document's warnings collapse by shape in the LOG, because a single cause
+            // speaks many times: the stock inspect panel's sixteen slots each name a frame
+            // `Blizzard_InspectUI` has not been asked to build, and QuickHeal's one undefined
+            // template is inherited ten times. The shape is the message without its trailing
+            // identifier, the first two of each keep their detail, and the rest become a count —
+            // 78 lines of the player's session were four causes. `/errors` still gets every one:
+            // the panel is where the detail belongs.
+            const PER_SHAPE: usize = 2;
+            // Ordered, so the tail lines read the same run to run.
+            let mut per_shape: std::collections::BTreeMap<&str, usize> =
+                std::collections::BTreeMap::new();
             for w in &report.warnings {
-                warn!("ui_script({}/{file}): {w}", self.name);
+                let shape = warning_shape(w);
+                let seen = per_shape.entry(shape).or_default();
+                *seen += 1;
+                if *seen <= PER_SHAPE {
+                    warn!("ui_script({}/{file}): {w}", self.name);
+                }
                 // Retained for `/errors` too, here because only this caller knows the file.
                 script.report_warning(&format!("{}/{file}: {w}", self.name));
+            }
+            for (shape, n) in per_shape.iter().filter(|(_, n)| **n > PER_SHAPE) {
+                warn!(
+                    "ui_script({}/{file}): {} more like \"{shape}: …\" ({n} in all) — /errors \
+                     lists them",
+                    self.name,
+                    n - PER_SHAPE
+                );
             }
             // A file the document names and the provider lacks is a `.toc` line naming no file:
             // never a script error, as the reference logs `Couldn't open %s` and carries on, but a
@@ -199,6 +232,40 @@ impl Addon {
         }
         failures
     }
+}
+
+/// A document warning's shape: the message without its trailing identifier, which is what makes
+/// sixteen "Couldn't find relative frame: Inspect<Slot>Slot" lines one cause. A message with no
+/// `": "` is its own shape, which is how ten identical "unknown template" lines collapse too.
+fn warning_shape(warning: &str) -> &str {
+    warning.rsplit_once(": ").map_or(warning, |(head, _)| head)
+}
+
+/// Whether a `.toc` line is a file reference at all, asked only of a line that resolved to
+/// nothing. A `.toc` is read line by line — `#` opens a metadata line and everything else is a
+/// filename — so a wrapped `## Notes:` paragraph and the `--` comments many addons write become
+/// entries, and the reference tries to open them, fails, and says nothing. Two of the player's own
+/// addons do it: `ColorPickerPlus`'s Notes wrap onto two bare lines, `DifficultBulletinBoard`
+/// heads each section with `-- API files`.
+///
+/// Those are not missing files, so they are not load failures: counting them put phantom entries
+/// in `/errors` and inflated the "N addon load failures" line at every login. A line that *is*
+/// shaped like a file and absent stays a warning, because then the addon really is missing a
+/// piece (`BigWigs`'s `Raids\Other\Nerubian.lua`).
+pub(crate) fn is_file_entry(entry: &str) -> bool {
+    let name = entry.trim();
+    !name.starts_with("--")
+        && name
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or(name)
+            .rsplit_once('.')
+            .is_some_and(|(stem, ext)| {
+                !stem.is_empty()
+                    && ["lua", "xml", "toc"]
+                        .iter()
+                        .any(|k| ext.eq_ignore_ascii_case(k))
+            })
 }
 
 /// Whether a manifest entry is a Lua chunk: by extension, case-insensitively, with `\` a
@@ -916,6 +983,53 @@ impl Walk {
 
 #[cfg(test)]
 mod tests {
+    /// A `.toc` line that cannot name a file is prose, and prose is not a missing file. The cases
+    /// are the real ones: `ColorPickerPlus`'s wrapped `## Notes:` and
+    /// `DifficultBulletinBoard`'s `--` section headers against the files they sit between.
+    #[test]
+    fn a_toc_line_that_is_prose_is_not_a_file_reference() {
+        for file in [
+            "DifficultBulletinBoard.lua",
+            "env\\defaults.lua",
+            "libs\\AceOO-2.0\\AceOO-2.0.lua",
+            "FishingOutfitFrame.xml",
+            "Raids\\Other\\Nerubian.lua",
+            "Bindings.XML",
+        ] {
+            assert!(super::is_file_entry(file), "{file} names a file");
+        }
+        for prose in [
+            "-- API files",
+            "-- Environment files (static data, constants, exclusion rules)",
+            "standard Color Picker to provide text entry for colors (RGB and hex values),",
+            "copy and paste, and starting color and copied color swatches.",
+            "",
+            ".lua",
+        ] {
+            assert!(!super::is_file_entry(prose), "{prose:?} names no file");
+        }
+    }
+
+    /// The log's collapse key: one cause, however many frames it names.
+    #[test]
+    fn repeated_warnings_share_a_shape_and_distinct_causes_do_not() {
+        let shape = super::warning_shape;
+        let inspect = [
+            "BCP_Inspect: Couldn't find relative frame: InspectHeadSlot",
+            "BCP_Inspect: Couldn't find relative frame: InspectFeetSlot",
+        ];
+        assert_eq!(shape(inspect[0]), shape(inspect[1]));
+        assert_eq!(
+            shape(inspect[0]),
+            "BCP_Inspect: Couldn't find relative frame"
+        );
+        // No trailing identifier: the whole message is the shape, so ten of them still collapse.
+        let template = "unknown template 'QuickHealMeleeDPSListEntryTemplate' referenced by \
+                        inherits; skipping";
+        assert_eq!(shape(template), template);
+        assert_ne!(shape(template), shape(inspect[0]));
+    }
+
     /// NTFS `$I30` order, not byte order: case folds away and `_` (0x5F) sorts after `Z` (0x5A).
     #[test]
     fn the_walk_orders_names_the_way_ntfs_lists_a_directory() {

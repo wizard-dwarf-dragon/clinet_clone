@@ -2052,11 +2052,35 @@ mod loader_tests {
     }
 
     #[test]
-    fn key_shape_is_screaming_snake_of_two_or_more() {
-        for yes in ["DELETE", "EXIT_GAME", "CHARACTER_POINTS1_COLON", "AB", "A1"] {
+    fn key_shape_is_screaming_snake_with_an_underscore() {
+        for yes in [
+            "EXIT_GAME",
+            "CHARACTER_POINTS1_COLON",
+            "ATSW_ALLREAGENTLISTFRAME_CHN",
+            "A_1",
+        ] {
             assert!(is_global_string_key(yes), "{yes} is key-shaped");
         }
-        for no in ["X", "", "Send Mail", "No results found.", "Okay", "1", "12"] {
+        // The last nine are the real labels one session of the player's addons warned about:
+        // uppercase, keyless, and exactly what the author meant to show.
+        for no in [
+            "X",
+            "",
+            "Send Mail",
+            "No results found.",
+            "Okay",
+            "1",
+            "12",
+            "OK",
+            "UP",
+            "DOWN",
+            "MT",
+            "TPS",
+            "TOP",
+            "BOTTOM",
+            "WIM",
+            "TWA",
+        ] {
             assert!(!is_global_string_key(no), "{no} is not key-shaped");
         }
     }

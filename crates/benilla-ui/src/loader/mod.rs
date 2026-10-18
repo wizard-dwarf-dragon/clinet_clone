@@ -790,10 +790,21 @@ pub(super) fn children_named_any<'a>(
         .filter(move |c| tags.iter().any(|t| c.tag.eq_ignore_ascii_case(t)))
 }
 
-/// Whether a `text=` value is shaped like a GlobalStrings key: `SCREAMING_SNAKE` with a letter, two
-/// characters or more (a one-character `text="X"` is a glyph).
+/// Whether a `text=` value that resolved to nothing is shaped like a GlobalStrings key worth
+/// warning about: `SCREAMING_SNAKE` **with an underscore**, a letter, and two characters or more.
+///
+/// The underscore is the whole discrimination, and it is about the miss rather than the shape. A
+/// key that exists never reaches here ([`Loader::resolve_text`] returns its value first), so every
+/// candidate is already a string no `GlobalStrings.lua` defines — and a single all-caps word that
+/// no locale defines is a label the author typed, not a key they got wrong. One session of the
+/// player's own addons produced 42 such lines from `OK`, `UP`, `DOWN`, `MT`, `TPS`, `TOP`,
+/// `BOTTOM`, `WIM` and `TWA`, every one a literal the reference also shows as typed. With the
+/// underscore required, what is left is the shape that cannot be anything but a key:
+/// `ATSW_ALLREAGENTLISTFRAME_CHN`, an addon's own locale row missing from the locale it shipped,
+/// which does render as its own key name on screen.
 fn is_global_string_key(s: &str) -> bool {
     s.len() >= 2
+        && s.contains('_')
         && s.chars().any(|c| c.is_ascii_uppercase())
         && s.chars()
             .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')

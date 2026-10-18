@@ -1574,6 +1574,14 @@ fn load_addon_files(script: &UiScript, root: &Path, name: &str, toc: &Toc) -> Fi
     for file in &toc.files {
         let path = benilla_ui::loader::join_ref(&base, file);
         let Some(bytes) = read_under(root, &path) else {
+            // A `.toc` line that cannot name a file is prose, not an incomplete package: the
+            // comments addons write and the wrapped `## Notes:` paragraphs
+            // ([`crate::ui_script::addons::is_file_entry`]). Counting them told the reader that
+            // ColorPickerPlus ships two files it does not contain, when what it ships is a
+            // two-line sentence.
+            if !crate::ui_script::addons::is_file_entry(file) {
+                continue;
+            }
             errors.push(format!("{file}: not found"));
             // Whose package is incomplete: `join_ref` has collapsed the `..`s as the 1.12 client
             // does (`0x6ede10`), so a path still inside the addon's folder is its own manifest

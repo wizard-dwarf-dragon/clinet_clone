@@ -477,7 +477,8 @@ fn every_shipped_text_attribute_answers_against_the_real_global_strings() {
     let s = benilla_ui::script::UiScript::new().expect("VM");
     s.run(&String::from_utf8_lossy(&src)).expect("runs clean");
 
-    // The loader's key-shape predicate, restated because it is private.
+    // The key shape, deliberately broader than the loader's runtime predicate (which ignores a
+    // miss with no underscore, a label rather than a key): this sweep is over our own files.
     let key_shaped = |v: &str| {
         v.len() >= 2
             && v.chars().any(|c| c.is_ascii_uppercase())
@@ -524,7 +525,11 @@ fn every_shipped_text_attribute_answers_against_the_real_global_strings() {
 /// (`GlobalStrings.lua:898`). The `text=` half is the sweep above.
 #[test]
 fn no_shipped_script_sets_a_global_string_key_as_display_text() {
-    /// `loader::is_global_string_key`'s predicate, restated because it is private.
+    /// The key shape, deliberately **broader** than `loader::is_global_string_key`: that one gates
+    /// a runtime warning and so ignores a miss with no underscore (`text="OK"` is a label an addon
+    /// author typed). Here every all-caps word counts, because this sweep is over our OWN shipped
+    /// files, where `text="DELETE"` must resolve and a literal that collides with a real key is a
+    /// bug either way. Restated rather than shared, for that reason and because it is private.
     fn key_shaped(s: &str) -> bool {
         s.len() >= 2
             && s.chars().any(|c| c.is_ascii_uppercase())
