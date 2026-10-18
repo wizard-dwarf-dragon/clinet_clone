@@ -419,7 +419,7 @@ pub const SCREEN: crate::layout::Handle = 0;
 /// ScrollFrame's three scroll kinds are `+0x32c`/`+0x334`/`+0x33c` (script-name map `0x786c40`).
 /// The EditBox's vtable (`0x81c910`) replaces the key and char slots: an EditBox never fires
 /// `OnKeyDown`, and fires `OnChar` only from `Insert`, with the inserted text (`0x77c13c`).
-const SCRIPT_KINDS: [&str; 41] = [
+const SCRIPT_KINDS: [&str; 42] = [
     "OnLoad",
     "OnEvent",
     "OnUpdate",
@@ -463,6 +463,10 @@ const SCRIPT_KINDS: [&str; 41] = [
     // `pointer::update_hyperlink_hover` off the same rasterized spans the click path reads.
     "OnHyperlinkEnter",
     "OnHyperlinkLeave",
+    // The ScrollingMessageFrame's own scroll slot, fired by [`messageframe::scrolling`] when a
+    // scroll verb moves the view. WIM sets it on every window it builds, so refusing the name
+    // aborted the builder mid-function and left the window half-made.
+    "OnMessageScrollChanged",
     // The GameTooltip's engine-fired scripts: money render, money clear and world-hover default
     // placement, all three wired by the stock template (`GameTooltipTemplate.xml:617-625`).
     "OnTooltipAddMoney",

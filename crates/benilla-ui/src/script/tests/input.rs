@@ -570,8 +570,8 @@ fn the_unfired_script_kinds_still_raise_rather_than_silently_accepting() {
         "OnAttributeChanged",
         // Real 1.12 slots that benilla does not fire. `OnHyperlinkEnter`/`Leave` left this list
         // when `pointer::update_hyperlink_hover` started firing them off the rasterized link
-        // spans — which is the rule this test states, not an exception to it.
-        "OnMessageScrollChanged",
+        // spans, and `OnMessageScrollChanged` when the scroll verbs did — which is the rule this
+        // test states, not an exception to it.
         "OnInputLanguageChanged",
     ] {
         let err = s
