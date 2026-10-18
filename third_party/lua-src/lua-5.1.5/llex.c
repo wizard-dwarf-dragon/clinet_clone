@@ -196,10 +196,22 @@ static void read_numeral (LexState *ls, SemInfo *seminfo) {
   do {
     save_and_next(ls);
   } while (isdigit(ls->current) || ls->current == '.');
-  if (check_next(ls, "Ee"))  /* `E'? */
+  /* benilla: 5.1's trailing `while (isalnum(ls->current) || ls->current == '_')
+  ** save_and_next(ls);' is replaced by 5.0's own exponent-digit loop, which is what the client's
+  ** read_numeral (0x6ffee0) has: it saves the `E', takes an optional sign (the 0x2b/0x2d test at
+  ** 0x6fff04, which runs with the marker already in the buffer) and then runs its digit loop --
+  ** the ctype digit mask 0x4 at 0x6fff47, the only character-class test in the whole routine --
+  ** and stops. Nothing slurps the following word, so the client reads `1then' as the number 1 and
+  ** the name `then', which is why `if Item.ReplaceWords == 1then' compiles there; and nothing
+  ** slurps an `x' either, so 1.12 has no hex literals, reading `0xFF' as 0 and the name `xFF'.
+  ** 5.1 gave both runs to the numeral and then failed it. Its slurp also carried the exponent's
+  ** own digits, so deleting it alone would have cost us `1e2' -- hence the loop, not a deletion.
+  */
+  if (check_next(ls, "Ee")) {  /* `E'? */
     check_next(ls, "+-");  /* optional exponent sign */
-  while (isalnum(ls->current) || ls->current == '_')
-    save_and_next(ls);
+    while (isdigit(ls->current))
+      save_and_next(ls);
+  }
   save(ls, '\0');
   buffreplace(ls, '.', ls->decpoint);  /* follow locale for decimal point */
   if (!luaO_str2d(luaZ_buffer(ls->buff), &seminfo->r))  /* format error? */

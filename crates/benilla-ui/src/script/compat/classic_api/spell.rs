@@ -1065,7 +1065,8 @@ mod tests {
     fn school_string_covers_the_seven_schools_and_nothing_else() {
         let s = UiScript::new().unwrap();
         assert_eq!(
-            s.eval::<String>("return C_Spell.GetSchoolString(0x4)")
+            // 4, not `0x4`: 1.12's lexer has no hex literals, so a chunk of ours must not use one.
+            s.eval::<String>("return C_Spell.GetSchoolString(4)")
                 .unwrap(),
             "SCHOOL_MASK_FIRE"
         );

@@ -7,7 +7,7 @@ the version mlua 0.11 resolves to. Wired in through `[patch.crates-io]` in the w
 
 benilla's Lua has to accept exactly the grammar the 1.12.1 client's Lua accepts, no more and no
 less. Every hunk below is that one rule: three restore 5.0 constructs 5.1 deleted, three delete 5.1
-constructs 5.0 never had. A grammar difference in either direction is invisible to every instrument
+constructs 5.0 never had, and one puts a token boundary back where the client has it. A grammar difference in either direction is invisible to every instrument
 until an addon trips over it, and the addon corpus asks about the difference directly.
 
 The 1.12 addon corpus is Lua 5.0 code. It uses the iterator-less generic-for:
@@ -33,12 +33,12 @@ whole of mlua's surface, stay exactly as upstream.
 
 ## The delta, and the command that proves it
 
-Eight hunks in three files. `src/lib.rs` additionally differs by having Lua 5.2/5.3/5.4/5.5 stripped
+Nine hunks in four files. `src/lib.rs` additionally differs by having Lua 5.2/5.3/5.4/5.5 stripped
 from the `Version` enum (with their source trees deleted): benilla builds 5.1 and only 5.1, and a
 fork that still offered the other four would answer a request for one with a missing directory at
 build time instead of a compile error.
 
-Five hunks restore what 5.1 changed or removed:
+Six hunks restore what 5.1 changed or removed:
 
 | file | hunk | why |
 |---|---|---|
@@ -47,6 +47,7 @@ Five hunks restore what 5.1 changed or removed:
 | `luaconf.h` | `LUA_QL(x)` back to 5.0's `` `x' `` from 5.1's `'x'` | every Lua error message quotes a program element, and `WoW.exe`'s own `.rdata` carries all five formats in the 5.0 spelling |
 | `lparser.c` | 5.0's compat-semicolon skip restored at the top of `constructor()`'s field loop, 5.0's own line verbatim | one extra `;` after a field separator inside a table constructor (`Back_Title = AL["Factions"];;`, which AtlasLoot writes) is accepted by the client and was a parse error here |
 | `lparser.c` | `recfield`'s `cc->nh++` moved back inside its `TK_NAME` arm, 5.0's own placement | a `[expr] = value` constructor field credits neither `OP_NEWTABLE` size hint in 5.0, so the table is born on the dummy node |
+| `llex.c` | `read_numeral`'s trailing `while (isalnum(c) \|\| c == '_')` slurp replaced by 5.0's own exponent-digit loop | the client ends a numeral at its digits, so `if Item.ReplaceWords == 1then` (no space, `AdvancedTradeSkillWindow2.lua:3878`) compiles there and raised `malformed number` here, costing a 4000-line file and every global it defines |
 
 Three delete what 5.1 added, all in `lparser.c`, all byte-read out of the client's own parser
 (`simpleexp 0x6fd240`, `getunopr 0x6fe0a0`, `getbinopr 0x6fe0c0`), all landing on 5.0's own
@@ -71,7 +72,7 @@ diff -r third_party/lua-src/lua-5.1.5 \
   ~/.cargo/registry/src/*/lua-src-550.0.0/lua-5.1.5
 ```
 
-That must print exactly the eight hunks in the tables above and nothing else.
+That must print exactly the nine hunks in the tables above and nothing else.
 
 ## The generic-for, in detail
 
@@ -81,3 +82,35 @@ substitution test is a bare type-tag equality that never consults a metatable (a
 entry (an addon assigning `next = myfn` changes every later generic-for in the session); and userdata
 is not substituted. The substitution happens in `OP_TFORPREP`, an opcode 5.1 deleted, so the top of
 `OP_TFORLOOP` is where 5.1 can host it.
+
+## The numeral boundary, in detail
+
+`read_numeral` is one routine in each dialect, and they part at one line. The client's
+(`0x6ffee0`) is 5.0's: digits, at most one `.` and its digits, then — if an `e`/`E` is there — the
+marker, an optional sign (the `0x2b`/`0x2d` test at `0x6fff04`, reached with the marker already
+saved) and its own digit loop. Its only character-class test is the ctype digit mask `0x4` at
+`0x6fff47`; past the loop it NUL-terminates the buffer and calls `luaO_str2d` (`0x6f5900`), raising
+`malformed number` (`0x6fffa9`, string `0x8721c8`) when that fails. 5.1 instead ends with
+`while (isalnum(ls->current) || ls->current == '_') save_and_next(ls);`, which carries the exponent
+digits *and* swallows any word glued to the tail.
+
+Two consequences, and both are the client's:
+
+- `1then` is the number 1 and the name `then`. One corpus site —
+  `AdvancedTradeSkillWindow2.lua:3878` — and it cost the whole file: a syntax error leaves every
+  global it defines undefined, so its own XML then raised four more times calling them.
+- 1.12 has **no hex literals**. The digit loop stops at the `x`, so `0xFF` is `0` and the name
+  `xFF`, and the statement around it does not parse. A comment- and string-stripping scan of the
+  installed corpus finds hex in code in exactly two files, `pfQuest/toolbox/pngLua/deflate.lua`
+  and `numberlua.lua`, which no `.toc` row reaches (only `toolbox/extractor.lua` loads them, and it
+  is unlisted too) — so zero loaded sites, which is why this deletion is as safe as the other
+  three. Our own shipped Lua has none either.
+
+The slurp could not simply be deleted: 5.1 had no exponent-digit loop of its own, so `1e2` would
+have lexed as `1e`. The hunk is a replacement, and the test is
+`script::lua50::tests::a_numeral_ends_where_the_digits_do_so_a_glued_keyword_is_its_own_token`.
+
+One difference inside the routine is left alone: 5.1's opening `do ... while (isdigit(c) || c ==
+'.')` takes *repeated* dots where 5.0 takes at most one, so `1..2` is one malformed token here and
+`1.` followed by a `..` there. Both raise; only the message differs, and a comment- and
+string-stripping scan of the corpus finds no site, so there is nothing to tell apart.
