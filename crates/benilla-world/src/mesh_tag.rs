@@ -120,6 +120,54 @@ pub(crate) fn probe_bits(slot: u16) -> u32 {
     INTERIOR_FOG_BIT | (u32::from(slot) << PROBE_SHIFT) | alpha_bits(1.0)
 }
 
+/// **Where an M2 prop's interior light comes from**, which is also what its spawn tag encodes.
+///
+/// The probe table is 13 tag bits wide and nothing can widen it ([`PROBE_MASK`] is the last of the
+/// u32), so a dense interior can ask for more slots than exist. A prop that misses out is still
+/// *indoors*, and saying so costs no bits: [`Self::Matte`] is the room's day/night law in the
+/// exterior payload, the same fallback `interior::AppliedLaw::Matte` gives an entity whose
+/// classification finds the table full. The difference it buys is a dim room instead of one lit
+/// like the weather outside.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum PropSeat {
+    /// Not an interior prop: the sky lights it.
+    #[default]
+    Exterior,
+    /// The prop's folded SH probe, at this table slot.
+    Probe(u16),
+    /// An interior prop the probe table had no slot for.
+    Matte,
+}
+
+impl PropSeat {
+    /// The table slot, for the holders that own and free it (`PropProbeSlot`, the merge and
+    /// retained-pass sites).
+    pub fn slot(self) -> Option<u16> {
+        match self {
+            Self::Probe(slot) => Some(slot),
+            Self::Exterior | Self::Matte => None,
+        }
+    }
+
+    /// Whether the prop stands in a room at all, slot or no slot.
+    pub(crate) fn is_interior(self) -> bool {
+        !matches!(self, Self::Exterior)
+    }
+
+    /// The batch's spawn tag: the probe payload for a seated prop, the saturated matte-indoor lane
+    /// for an unseated one, else the plain opaque exterior payload.
+    pub(crate) fn spawn_tag(self) -> u32 {
+        match self {
+            Self::Probe(slot) => probe_bits(slot),
+            // The spawn-time twin of [`with_matte_indoor`]: indoors from its first frame, with no
+            // slot to name and no ramp to wait for. The fog bit is left to [`with_interior_fog`],
+            // as it is for every other matte part.
+            Self::Matte => with_matte_indoor(alpha_bits(1.0), LANE_MAX),
+            Self::Exterior => alpha_bits(1.0),
+        }
+    }
+}
+
 /// The alpha field a whole-payload rewrite carries, the untagged `0` (which [`alpha_bits`] never
 /// writes) made opaque: it lets the classifier re-lane a part mid-fade.
 fn carried_alpha(tag: u32) -> u32 {
@@ -350,6 +398,35 @@ mod tests {
         let t = with_shade(t, 10, ext());
         assert_eq!(t & ALPHA_MASK, alpha_bits(0.25));
         assert_eq!(shade_of(t, ext()), 10);
+    }
+
+    /// The three prop seats, and the one that matters: a prop the table had no slot for must still
+    /// read as indoors, or a room full of furniture is lit by the weather outside.
+    #[test]
+    fn an_unseated_interior_prop_spawns_on_the_room_lane_not_the_sky() {
+        let seated = PropSeat::Probe(4321).spawn_tag();
+        assert_eq!((seated & PROBE_MASK) >> PROBE_SHIFT, 4321);
+        assert_eq!(seated & INTERIOR_FOG_BIT, INTERIOR_FOG_BIT);
+
+        let unseated = PropSeat::Matte.spawn_tag();
+        assert_eq!(unseated & MATTE_INDOOR_BIT, MATTE_INDOOR_BIT, "indoors");
+        assert_eq!(
+            lane_of(unseated),
+            LANE_MAX,
+            "fully on the room lane, no ramp"
+        );
+        assert_eq!(unseated & ALPHA_MASK, ALPHA_MASK, "opaque");
+        assert_eq!(unseated & PROBE_MASK & !(MATTE_INDOOR_BIT | LANE_MASK), 0);
+
+        let sky = PropSeat::Exterior.spawn_tag();
+        assert_eq!(sky & MATTE_INDOOR_BIT, 0);
+        assert_eq!(lane_of(sky), 0);
+        assert_eq!(sky & ALPHA_MASK, ALPHA_MASK);
+
+        // The shade ramp is the busiest writer over a prop's tag; it must not eat the lane.
+        let shaded = with_shade(unseated, 200, ext());
+        assert_eq!(shaded & MATTE_INDOOR_BIT, MATTE_INDOOR_BIT);
+        assert_eq!(lane_of(shaded), LANE_MAX);
     }
 
     #[test]

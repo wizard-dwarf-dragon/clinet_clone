@@ -197,7 +197,7 @@ pub(super) fn spawn_loaded_placements(
                         p.transform,
                         &object,
                         shade,
-                        None, // map doodad: exterior sky lighting (no interior probe)
+                        crate::mesh_tag::PropSeat::Exterior, // a map doodad is sky-lit
                         Some(&fade),
                         radius,
                         center,
@@ -407,7 +407,8 @@ pub(super) fn spawn_loaded_placements(
                         p.transform,
                         &object,
                         ShadeSel::Matte, // unread: WMO lights on the FFP N·L path
-                        None, // WMO groups carry their own per-submesh interior flag + batch class
+                        // WMO groups carry their own per-submesh interior flag + batch class.
+                        crate::mesh_tag::PropSeat::Exterior,
                         Some(&fade),
                         f32::INFINITY,
                         Vec3::ZERO,
@@ -711,8 +712,8 @@ pub(super) fn spawn_loaded_placements(
             // An interior prop's light, folded once into its SH probe: the reference refolds at
             // each light commit, but every input here is static. The reference point is the placed
             // M2 box centre, the `[def+0x5c]` anchor of `0x6952a0`/`0x713680`.
-            let interior_slot = match &d.light {
-                PropLight::Exterior => None,
+            let seat = match &d.light {
+                PropLight::Exterior => crate::mesh_tag::PropSeat::Exterior,
                 PropLight::Interior {
                     ambient,
                     diffuse,
@@ -720,16 +721,21 @@ pub(super) fn spawn_loaded_placements(
                 } => {
                     let ref_point = d.transform.transform_point(center);
                     let coeffs = fold_interior_probe(*ambient, *diffuse, ref_point, lights);
-                    let slot = probes.alloc(coeffs);
-                    if slot.is_none() {
-                        // Once per burst, not per prop: a city WMO can flood thousands in a frame.
-                        let (live, peak) = probes.occupancy();
-                        warn_once!(
-                            "interior-prop probe table full (live {live}, peak {peak}); \
-                             overflowing props fall back to exterior light"
-                        );
+                    match probes.alloc(coeffs) {
+                        Some(slot) => crate::mesh_tag::PropSeat::Probe(slot),
+                        None => {
+                            // Once per burst, not per prop: a city WMO can flood thousands in a
+                            // frame. The prop keeps the room's day/night law — it is still
+                            // indoors, and only its *probe* is missing.
+                            let (live, peak) = probes.occupancy();
+                            warn_once!(
+                                "interior-prop probe table full (live {live}, peak {peak}); \
+                                 overflowing props take the room's day/night law instead of their \
+                                 own folded probe"
+                            );
+                            crate::mesh_tag::PropSeat::Matte
+                        }
                     }
-                    slot
                 }
             };
             let object = Arc::new(WorldObject {
@@ -760,7 +766,7 @@ pub(super) fn spawn_loaded_placements(
                 d.transform,
                 &object,
                 shade,
-                interior_slot, // interior props light off their folded probe, not the sky
+                seat, // interior props light off their folded probe, not the sky
                 Some(&fade),
                 radius,
                 center,
@@ -776,7 +782,7 @@ pub(super) fn spawn_loaded_placements(
                     MergeSite::Prop {
                         uid: unique_id,
                         groups: &d.groups,
-                        slot: interior_slot,
+                        slot: seat.slot(),
                     },
                 )),
                 // The retained-pass region is the building's instance, its PVS key and lifetime;
@@ -787,7 +793,7 @@ pub(super) fn spawn_loaded_placements(
                         crate::static_gx::GxSite::Prop {
                             instance,
                             groups: &d.groups,
-                            slot: interior_slot,
+                            slot: seat.slot(),
                         },
                     )),
                     (None, Some(gx)) => {
@@ -799,7 +805,7 @@ pub(super) fn spawn_loaded_placements(
             );
             // A despawn hook returns the slot to the table. A prop whose every batch merged spawns
             // a bare carrier for it, since a blob cannot own one prop's slot.
-            if let Some(slot) = interior_slot {
+            if let Some(slot) = seat.slot() {
                 let owner = match ents.first() {
                     Some(&first) => first,
                     None => {

@@ -12,7 +12,6 @@ use bevy::render::render_resource::Buffer;
 
 use crate::billboard::BillboardCard;
 use crate::doodad_anim::DoodadAnimHost;
-use crate::mesh_tag::alpha_bits;
 use crate::model_fade::DoodadFade;
 use crate::model_render::{model_material, MaterialCache, ShadeSel};
 use crate::model_render::{ModelKind, ModelPart};
@@ -69,8 +68,9 @@ pub fn spawn_model_entities(
     object: &Arc<crate::interact::WorldObject>,
     // The MCSH terrain shade at the base; WMO group geometry and interior props ignore it.
     shade: ShadeSel,
-    // An interior M2 prop's SH-probe slot, carried in `MeshTag` on every batch, cards included.
-    interior_slot: Option<u16>,
+    // Where an interior M2 prop's light comes from, carried in `MeshTag` on every batch, cards
+    // included: its SH-probe slot, or the room's day/night lane when the table had none.
+    seat: crate::mesh_tag::PropSeat,
     // The placement's draw-set gate, shared with its emitters, ribbons, lights and anim host: a
     // meshless prop's only verdict. `None` on the entity-hosted lane, as a mover has no baked
     // world point to measure from; the mesh lane then builds a bare sphere from `radius`.
@@ -153,13 +153,13 @@ pub fn spawn_model_entities(
         // a WMO batch also takes it into the clip-z nudge, as the reference draws MOBA batches in
         // strict file order (`0x6b4f10`/`0x6b5190`).
         let batch_order = u16::try_from(batch_idx + 1).unwrap_or(u16::MAX);
-        let interior = sub.interior || interior_slot.is_some();
+        let interior = sub.interior || seat.is_interior();
         // A billboard card culls by its `0x04` flag like any batch: the bone turns +X to the
         // viewer and the cull is GL_BACK/CCW (`0x70c2b3`), so a −X card is meant to go unseen.
         let two_sided = sub.two_sided;
         // An interior M2 prop's batches carry its SH-probe slot, cards included: the reference
         // shades every batch of an object through one light node.
-        let interior_probe = !is_wmo && interior_slot.is_some();
+        let interior_probe = !is_wmo && seat.slot().is_some();
         // Only a non-card interior batch is steady; a card still fades with its lamp.
         let steady_interior_prop = interior_probe && sub.billboard.is_none();
         // A batch whose UV or tint loop differs by sequence gets a material keyed by this
@@ -531,14 +531,18 @@ pub fn spawn_model_entities(
                 );
             }
         }
-        // `MeshTag`: an interior prop's probe slot through `mesh_tag::probe_bits`, else the fade
-        // alpha at 1.0. One predicate feeds both the tag and `InteriorProbePayload` below, so the
-        // payload's writer and readers cannot disagree.
-        let probe_slot = interior_slot.filter(|_| interior_probe);
-        let mesh_tag = match probe_slot {
-            Some(slot) => MeshTag(crate::mesh_tag::probe_bits(slot)),
-            None => MeshTag(alpha_bits(1.0)),
+        // `MeshTag`: the seat's own encoding ([`crate::mesh_tag::PropSeat::spawn_tag`]) — the
+        // probe payload for a seated interior prop, the matte-indoor room lane for one the table
+        // had no slot for, the plain opaque payload for anything else. WMO group geometry lights
+        // itself from its vertex colours and takes no seat. `probe_slot` feeds both the tag and
+        // `InteriorProbePayload` below, so the payload's writer and readers cannot disagree.
+        let seat = if is_wmo {
+            crate::mesh_tag::PropSeat::Exterior
+        } else {
+            seat
         };
+        let probe_slot = seat.slot();
+        let mesh_tag = MeshTag(seat.spawn_tag());
         // A billboard card's transform is the billboard system's; it still fades with its doodad,
         // from its pivot, where the mesh is centred (`ZERO`).
         let (entity, fade_center) = if let Some(info) = &sub.billboard {

@@ -216,33 +216,42 @@ pub(super) fn spawn_wmo_gameobject_props(
             let (radius, center) = m2_fade(&m.bounds, prop.local.scale.x);
             let anim_bound = m2_anim_bound(&m.bounds);
             // Fold an interior prop's light once, through the host's current pose (module docs).
-            let interior_slot = prop.interior.as_ref().and_then(|lane| {
-                let ref_point = host_world.mul_transform(prop.local).transform_point(center);
-                let world_lights: Vec<PropLobeLight> = lane
-                    .lights
-                    .iter()
-                    .map(|&(pos, color_i, atten_start, atten_end)| PropLobeLight {
-                        pos: host_world.transform_point(pos),
-                        color_i,
-                        atten_start,
-                        atten_end,
-                    })
-                    .collect();
-                let slot = probes.alloc(fold_interior_probe(
-                    lane.ambient,
-                    lane.diffuse,
-                    ref_point,
-                    &world_lights,
-                ));
-                if slot.is_none() {
-                    let (live, peak) = probes.occupancy();
-                    warn_once!(
-                        "interior-prop probe table full (live {live}, peak {peak}); \
-                         cabin props fall back to exterior light"
+            let seat = prop.interior.as_ref().map_or(
+                benilla_world::mesh_tag::PropSeat::Exterior,
+                |lane| {
+                    let ref_point = host_world.mul_transform(prop.local).transform_point(center);
+                    let world_lights: Vec<PropLobeLight> = lane
+                        .lights
+                        .iter()
+                        .map(|&(pos, color_i, atten_start, atten_end)| PropLobeLight {
+                            pos: host_world.transform_point(pos),
+                            color_i,
+                            atten_start,
+                            atten_end,
+                        })
+                        .collect();
+                    let coeffs = fold_interior_probe(
+                        lane.ambient,
+                        lane.diffuse,
+                        ref_point,
+                        &world_lights,
                     );
-                }
-                slot
-            });
+                    match probes.alloc(coeffs) {
+                        Some(slot) => benilla_world::mesh_tag::PropSeat::Probe(slot),
+                        None => {
+                            // Still indoors, just unseated: the room's day/night law beats the sky
+                            // inside a cabin.
+                            let (live, peak) = probes.occupancy();
+                            warn_once!(
+                                "interior-prop probe table full (live {live}, peak {peak}); \
+                                 cabin props take the room's day/night law instead of their own \
+                                 folded probe"
+                            );
+                            benilla_world::mesh_tag::PropSeat::Matte
+                        }
+                    }
+                },
+            );
             // The identity only names the kind and the parts: a pick on the ship answers with the
             // GameObject's own `WorldObject`.
             let object = std::sync::Arc::new(benilla_world::interact::WorldObject {
@@ -254,7 +263,7 @@ pub(super) fn spawn_wmo_gameobject_props(
                     .unwrap_or_default(),
                 id: 0,
                 // The prop's lane and probe, as a terrain prop's identity names them.
-                detail: match (&prop.interior, interior_slot) {
+                detail: match (&prop.interior, seat.slot()) {
                     (Some(lane), Some(slot)) => format!(
                         "WMO gameobject prop · interior amb {} dif {} · {} MOLR · probe slot {slot}",
                         hex_word(lane.ambient),
@@ -262,7 +271,8 @@ pub(super) fn spawn_wmo_gameobject_props(
                         lane.lights.len(),
                     ),
                     (Some(_), None) => {
-                        "WMO gameobject prop · interior, NO PROBE SLOT (table full — sky-lit)".into()
+                        "WMO gameobject prop · interior, NO PROBE SLOT (table full — matte indoor)"
+                            .into()
                     }
                     (None, _) => "WMO gameobject prop · sky-lit".into(),
                 },
@@ -282,7 +292,7 @@ pub(super) fn spawn_wmo_gameobject_props(
                 prop.local, // doodad-local; the parent composes the world pose
                 &object,
                 shade,
-                interior_slot,
+                seat,
                 // No draw-set gate, whose `EmitterFade` measures from a fixed world point; the
                 // assembler builds its sphere from `radius` and `center` instead.
                 None,
@@ -301,7 +311,7 @@ pub(super) fn spawn_wmo_gameobject_props(
             );
             commands.entity(entity).add_children(&ents);
             // The slot's component hook returns it to the table whoever despawns the prop.
-            if let (Some(slot), Some(&first)) = (interior_slot, ents.first()) {
+            if let (Some(slot), Some(&first)) = (seat.slot(), ents.first()) {
                 commands.entity(first).insert(PropProbeSlot(slot));
                 interior += 1;
             }
