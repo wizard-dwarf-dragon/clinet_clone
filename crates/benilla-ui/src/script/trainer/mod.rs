@@ -108,7 +108,12 @@ pub struct TrainerService {
     pub spell_id: u32,
     /// The wire spell's name; `None` (before `Spell.dbc` loads) answers nil, shown as `UNKNOWN`.
     pub name: Option<String>,
-    /// The wire spell's rank text, such as "Rank 2".
+    /// The wire spell's NameSubtext, such as "Rank 2", "" for a rankless spell.
+    ///
+    /// Deviation: `None` — no Spell record at all — answers `""` here, where the reference pushes
+    /// nil (`0x4d8b50` returns NULL at `0x4d8b58`, which `0x6f3890` pushes as nil). The getter's
+    /// own comment says why: the stock window formats this value unguarded, so a nil raises inside
+    /// `ClassTrainerFrame_Show` and the window then shows nothing and trains nothing.
     pub subtext: Option<String>,
     pub texture: Option<String>,
     pub description: String,
