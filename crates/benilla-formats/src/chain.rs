@@ -139,6 +139,48 @@ impl Chain {
     /// (most of `texture.MPQ`) is readable by name but not listed. Unions every archive's
     /// `(listfile)`, as each names only its own files; sizes come from the winning archive.
     pub fn list(&self) -> Result<Vec<ChainEntry>> {
+        self.list_filtered(None)
+    }
+
+    /// [`Self::list`] restricted to the names under `prefix`, compared the way MPQ hashing
+    /// compares names: any case, `/` and `\` alike.
+    ///
+    /// Worth having because the *filter* is what the walk costs. Per name a full list allocates a
+    /// normalized dedup key, hashes it, resolves the winning archive and asks it for a size; the
+    /// prefix test is a byte compare that runs before all of it. On this install's chain — 102,144
+    /// listfile entries — a full list is 471 ms where `Interface\Icons\` out of it is 51 ms, the
+    /// same 3,205 entries either way ([`crate::macro_icons`]'s catalog is the one caller that
+    /// wants a directory rather than the lot; the rest is `benilla-extract`, which wants the lot).
+    pub fn list_under(&self, prefix: &str) -> Result<Vec<ChainEntry>> {
+        let key: Vec<u8> = prefix
+            .bytes()
+            .map(|b| {
+                if b == b'/' {
+                    b'\\'
+                } else {
+                    b.to_ascii_lowercase()
+                }
+            })
+            .collect();
+        self.list_filtered(Some(&key))
+    }
+
+    /// The shared body: `prefix` is already lowercased with `\` separators.
+    fn list_filtered(&self, prefix: Option<&[u8]>) -> Result<Vec<ChainEntry>> {
+        let under = |name: &str| match prefix {
+            None => true,
+            Some(p) => {
+                let n = name.as_bytes();
+                n.len() >= p.len()
+                    && n[..p.len()].iter().zip(p).all(|(&a, &b)| {
+                        (if a == b'/' {
+                            b'\\'
+                        } else {
+                            a.to_ascii_lowercase()
+                        }) == b
+                    })
+            }
+        };
         let mut seen = HashSet::new();
         let mut out = Vec::new();
         for archive in &self.archives {
@@ -147,8 +189,11 @@ impl Chain {
             };
             for raw in String::from_utf8_lossy(&listfile).split([';', '\r', '\n']) {
                 let name = raw.trim();
+                if name.is_empty() || !under(name) {
+                    continue;
+                }
                 // Dedupe the way MPQ hashing compares names: any case, `/` and `\` alike.
-                if name.is_empty() || !seen.insert(name.replace('/', "\\").to_ascii_lowercase()) {
+                if !seen.insert(name.replace('/', "\\").to_ascii_lowercase()) {
                     continue;
                 }
                 if let Some(a) = self.resolve(name) {
@@ -233,5 +278,50 @@ mod tests {
             mount_order(&dir),
             owned(&["DBC.mpq", "Model.MPQ", "PATCH.mpq"])
         );
+    }
+
+    /// `list_under` answers exactly what filtering a full `list` answers, and far faster: the
+    /// numbers this prints are the ones quoted in [`Chain::list_under`]'s doc.
+    #[test]
+    fn a_prefix_list_is_the_full_list_filtered_and_pays_for_the_prefix_only() {
+        let data = crate::wow_data_or_skip!();
+        let chain = crate::open_chain(&data).expect("open chain");
+        const DIR: &str = "Interface\\Icons\\";
+
+        let t0 = std::time::Instant::now();
+        let all = chain.list().expect("list");
+        let full_ms = t0.elapsed().as_secs_f32() * 1000.0;
+        let t1 = std::time::Instant::now();
+        let under = chain.list_under(DIR).expect("list_under");
+        let under_ms = t1.elapsed().as_secs_f32() * 1000.0;
+
+        let norm = |n: &str| n.replace('/', "\\").to_ascii_lowercase();
+        let mut want: Vec<String> = all
+            .iter()
+            .map(|e| norm(&e.name))
+            .filter(|n| n.starts_with(&norm(DIR)))
+            .collect();
+        let mut got: Vec<String> = under.iter().map(|e| norm(&e.name)).collect();
+        want.sort();
+        got.sort();
+        eprintln!(
+            "chain listfile union {} entries in {full_ms:.0} ms; {DIR} is {} entries in \
+             {under_ms:.0} ms",
+            all.len(),
+            under.len()
+        );
+        assert_eq!(got, want, "the filtered list and the full list must agree");
+        assert!(
+            !got.is_empty(),
+            "this install has icons — otherwise nothing is proven"
+        );
+        // Sizes come from the same winning archive either way.
+        for e in &under {
+            let full = all
+                .iter()
+                .find(|f| norm(&f.name) == norm(&e.name))
+                .expect("in the full list too");
+            assert_eq!(e.size, full.size, "{}", e.name);
+        }
     }
 }

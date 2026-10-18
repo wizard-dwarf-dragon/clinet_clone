@@ -5,9 +5,14 @@
 //! [`load_macro_icon_catalog`] does that one walk and splits it three ways: 1.12's own chooser
 //! list, plus the spell and item buckets the modern four-function enumeration surface
 //! (`GetMacroIcons`/`GetMacroItemIcons`/`GetLooseMacroIcons`/`GetLooseMacroItemIcons`, behind
-//! `IconDataProviderMixin`) serves. One walk because the walk is the whole cost: the chain's
-//! `(listfile)` union is 102,144 entries and 471 ms on the measured install, where classifying all
-//! three buckets out of it is 1.4 ms.
+//! `IconDataProviderMixin`) serves. One walk because the walk is the whole cost: classifying all
+//! three buckets out of the names is 1.4 ms, where reaching the names is tens of milliseconds.
+//!
+//! And it is one walk of the **directory**, not of the chain: [`Chain::list_under`] tests the
+//! prefix before the per-name resolve and size lookup a full list pays for all 102,144 of this
+//! install's listfile entries. That is 471 ms listed whole against 51 ms for the 3,205 under
+//! `Interface\Icons\` — 420 ms off every login and every `/reload`, which rebuilds the catalog
+//! for the new VM.
 
 use anyhow::Result;
 
@@ -58,12 +63,13 @@ pub fn load_macro_icon_catalog(chain: &mut Chain) -> Result<MacroIconCatalog> {
     let mut chooser: Vec<String> = Vec::new();
     let mut spell: Vec<String> = Vec::new();
     let mut item: Vec<String> = Vec::new();
-    for entry in chain.list()? {
+    // `list_under`, not `list`: the chain's whole `(listfile)` union is the cost of this walk,
+    // and the prefix test runs before the per-name resolve that makes it expensive. Everything
+    // below is unchanged — the filter is the same case-insensitive, separator-blind compare the
+    // loop did for itself.
+    for entry in chain.list_under(ICON_DIR)? {
         let path = entry.name.replace('/', "\\");
-        // Case-insensitive (`SStrCmpI`), as listfiles are not consistently cased.
-        if path.len() <= ICON_DIR.len()
-            || !path.as_bytes()[..ICON_DIR.len()].eq_ignore_ascii_case(ICON_DIR.as_bytes())
-        {
+        if path.len() <= ICON_DIR.len() {
             continue;
         }
         let file = &path[ICON_DIR.len()..];
