@@ -121,8 +121,8 @@ pub enum QuadContent {
         /// The `SetModel` file; `None` for a unit pane or an empty one.
         model: Option<String>,
         /// The creature skin variations for a pane showing a display id
-        /// ([`crate::widget::kinds::ModelState::skins`]); all `None` for an ordinary file, whose
-        /// batches name their own textures.
+        /// ([`crate::script::CreatureModelView::skins`]); all `None` for an ordinary file,
+        /// whose batches name their own textures.
         skins: [Option<String>; 3],
         /// `PlayerModel:SetUnit`'s subject, resolved this frame; `None` for a file pane, an empty
         /// one, or a token that names nothing right now.
