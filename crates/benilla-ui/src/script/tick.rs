@@ -98,6 +98,10 @@ impl super::UiScript {
     /// `OnUpdate(self, elapsed)` on every visible frame that has one (`0x704f10`), then the
     /// engine's own fades, model panes and hover.
     pub fn tick(&mut self, elapsed: f32) {
+        // This frame's Lua starts here, for [`Self::set_runaway_limit`]: a frame is not charged
+        // the one before it, and a handler reached later in the frame (a click, a fired event)
+        // measures from this mark, which can only make the bound tighter, never looser.
+        self.mark_vm_entry();
         // `WOW_UI_TICK=<secs>`: the phase split ([`super::tick_prof`]). Inert when off, and every
         // phase below marks, so the row sums to the `[ui-cost] tick=` figure.
         let mut split = Split::open(&self.lua);

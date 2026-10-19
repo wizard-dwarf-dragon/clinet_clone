@@ -498,7 +498,19 @@ pub struct UiScript {
     lua: Lua,
     /// VM instructions counted while a budget is installed ([`UiScript::set_instruction_budget`]).
     instructions: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    /// When this frame's Lua began, for [`UiScript::set_runaway_limit`]; nanoseconds on
+    /// [`mono_nanos`]'s clock, shared with the hook closure.
+    vm_entry: std::sync::Arc<std::sync::atomic::AtomicU64>,
     session: u64,
+}
+
+/// Monotonic nanoseconds since the first call, which is a VM's birth: a plain `u64` an atomic can
+/// hold and a hook can read without allocating or locking.
+pub(crate) fn mono_nanos() -> u64 {
+    static BASE: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    let base = BASE.get_or_init(std::time::Instant::now);
+    // A u64 of nanoseconds runs for 584 years.
+    base.elapsed().as_nanos() as u64
 }
 
 /// Hands out [`UiScript::session`] ids: process-global and monotone, so an id is never reused.
@@ -636,6 +648,7 @@ impl UiScript {
         let s = UiScript {
             lua,
             instructions: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            vm_entry: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(mono_nanos())),
             session: NEXT_SESSION.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         };
         Ok(s)
@@ -688,6 +701,65 @@ impl UiScript {
     /// Remove the instruction budget; the counter keeps its value for [`Self::instructions_used`].
     pub fn clear_instruction_budget(&self) {
         self.lua.remove_hook();
+    }
+
+    /// Bound how long **one frame's** Lua may run in wall time: past `limit` the hook raises a Lua
+    /// error naming the line it was on, so a handler that never returns fails its own call and the
+    /// client keeps running instead of freezing until the player kills it.
+    ///
+    /// This is the play-time counterpart of [`Self::set_instruction_budget`], which covers only
+    /// the load. Wall time rather than instructions because the number has to be obviously beyond
+    /// anything legitimate and a count is not: a frame still inside Lua after seconds is not slow,
+    /// it is stuck. [`Self::tick`] restamps every frame, so no frame is charged the one before it.
+    ///
+    /// It shares the one count hook, which costs **5-13% of pure Lua execution time** (measured,
+    /// 30M instructions on the player's machine: 235-260 ms bare, 267-274 ms hooked) — a fraction
+    /// of a percent of a frame during play, where Lua is a fraction of the frame. The load already
+    /// paid it.
+    pub fn set_runaway_limit(&self, limit: std::time::Duration) {
+        let entry = self.vm_entry.clone();
+        entry.store(mono_nanos(), std::sync::atomic::Ordering::Relaxed);
+        let limit_ns = u64::try_from(limit.as_nanos()).unwrap_or(u64::MAX);
+        let _ = self.lua.set_hook(
+            mlua::HookTriggers {
+                every_nth_instruction: Some(INSTRUCTION_HOOK_STEP),
+                ..Default::default()
+            },
+            move |_, debug| {
+                let started = entry.load(std::sync::atomic::Ordering::Relaxed);
+                let now = mono_nanos();
+                let spent = now.saturating_sub(started);
+                if spent <= limit_ns {
+                    return Ok(mlua::VmState::Continue);
+                }
+                // Restamp before raising: the error unwinds to whatever pcall caught the call, and
+                // the rest of the frame — and every frame after it — deserves a whole budget.
+                entry.store(now, std::sync::atomic::Ordering::Relaxed);
+                let src = debug.source();
+                Err(mlua::Error::runtime(format!(
+                    "benilla: {:.1} s inside Lua in one frame, at {}:{} — treating it as a \
+                     non-terminating loop and failing the call, so the client keeps running",
+                    spent as f64 / 1e9,
+                    src.short_src.as_deref().unwrap_or("?"),
+                    debug.current_line().unwrap_or(0),
+                )))
+            },
+        );
+    }
+
+    /// Restamp this frame's Lua clock for [`Self::set_runaway_limit`]. [`Self::tick`] calls it, so
+    /// a host that drives the VM by hand (a test, the harness) can arm a limit and still get a
+    /// fresh budget per frame.
+    pub fn mark_vm_entry(&self) {
+        self.vm_entry
+            .store(mono_nanos(), std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// How long this frame has been inside Lua, for a watchdog that wants to say whether a stuck
+    /// frame is stuck in the VM. Meaningless unless a limit is armed.
+    pub fn frame_lua_secs(&self) -> f32 {
+        let started = self.vm_entry.load(std::sync::atomic::Ordering::Relaxed);
+        mono_nanos().saturating_sub(started) as f32 / 1e9
     }
 
     /// VM instructions since the last [`Self::set_instruction_budget`], to the resolution of

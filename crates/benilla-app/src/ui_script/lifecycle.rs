@@ -388,6 +388,32 @@ fn report_load(world: &World, start: std::time::Instant, covering: bool, root: &
     );
 }
 
+/// How long one frame may stay inside Lua before the call is failed as non-terminating.
+///
+/// A `/reload` is the longest legitimate stretch of Lua in a session and it runs under the load's
+/// own instruction bound, not this one; during play nothing comes close, and the player's own
+/// heaviest frames are milliseconds. At ~125M VM instructions a second (measured on his machine)
+/// this is some two billion instructions, so a loop reaches it in seconds and a handler never
+/// does. `WOW_LUA_RUNAWAY=<secs>` moves it, `0` disarms it.
+const RUNAWAY_FRAME_SECS: f32 = 15.0;
+
+/// Arm [`UiScript::set_runaway_limit`] for the session, unless the player turned it off. The
+/// client froze on his machine twice in one morning with nothing in the log — a frozen frame
+/// writes no line, so the only way to learn where it stopped is to make the VM refuse to stay
+/// there.
+fn arm_runaway_limit(script: &UiScript) {
+    let secs = std::env::var("WOW_LUA_RUNAWAY")
+        .ok()
+        .and_then(|v| v.parse::<f32>().ok())
+        .unwrap_or(RUNAWAY_FRAME_SECS);
+    if secs <= 0.0 {
+        script.clear_instruction_budget();
+        info!("ui_script: runaway-frame bound disarmed (WOW_LUA_RUNAWAY=0)");
+        return;
+    }
+    script.set_runaway_limit(std::time::Duration::from_secs_f32(secs));
+}
+
 /// Seat the VM's screen size and text measurer for the load, under the current window and
 /// `uiScale`: the load-edge half of [`super::extract::tick_script`]'s per-frame pair. A fresh VM
 /// answers 1024×768 until then, and a value computed once at load keeps it: stock
@@ -567,8 +593,9 @@ pub(crate) fn load_ingame_ui_on_world_entry(world: &mut World) {
     // and never again: `[0xce8820]` has one writer, and a `/reloadui` does not re-run it, where
     // this edge re-reads it on every reload.
     world.insert_resource(crate::combat_text::read_damage_text_font(&script));
-    // The load is over: disarm its instruction bound, so no handler is killed for being slow.
-    script.clear_instruction_budget();
+    // The load is over: its instruction bound goes, so no handler is killed for being slow, and
+    // a wall-clock bound takes over, so one that never returns at all is killed anyway.
+    arm_runaway_limit(&script);
     world.insert_non_send_resource(script);
     world.insert_resource(AddOnIdentity(identity));
     // Arm the world latch, the reference's `0x490168 call 0x4908c0`: a reload creates no entity
