@@ -359,23 +359,47 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "LoadAddOn",
         lua.create_function(|lua, key: Value| {
-            let index = {
+            let (index, asked) = {
                 let model = lua.app_data_ref::<Model>().expect("model");
                 let key = addon_key(lua, &model, &key, USAGE_LOAD)?;
-                row_of(&model, &key)
+                (row_of(&model, &key), key)
             };
             let Some(i) = index else {
+                // Only a name reaches here: an index key is bounds-checked into a real row by
+                // `addon_key`, and `row_of` answers every row.
+                let AddonKey::Name(asked) = asked else {
+                    unreachable!("an index key names a row")
+                };
+                note(
+                    lua,
+                    format!("LoadAddOn: no addon named {asked:?} (MISSING)"),
+                );
                 return Ok(MultiValue::from_vec(vec![
                     Value::Nil,
                     lua_str(lua, "MISSING")?,
                 ]));
             };
+            // Read before the load, so the notice below names only the loads that did something:
+            // the stock `*_LoadUI` glue calls this on every open, and a redundant load succeeds
+            // silently (`0x51f2d6`), which a log line per open would bury.
+            let (name, already) = {
+                let model = lua.app_data_ref::<Model>().expect("model");
+                (model.addons[i].name.clone(), model.addons[i].loaded)
+            };
             match load_addon(lua, i) {
-                Ok(()) => Ok(MultiValue::from_vec(vec![Value::Integer(1), Value::Nil])),
-                Err(reason) => Ok(MultiValue::from_vec(vec![
-                    Value::Nil,
-                    lua_str(lua, &reason)?,
-                ])),
+                Ok(()) => {
+                    if !already {
+                        note(lua, format!("LoadAddOn: {name} loaded on demand"));
+                    }
+                    Ok(MultiValue::from_vec(vec![Value::Integer(1), Value::Nil]))
+                }
+                Err(reason) => {
+                    note(lua, format!("LoadAddOn: {name} refused ({reason})"));
+                    Ok(MultiValue::from_vec(vec![
+                        Value::Nil,
+                        lua_str(lua, &reason)?,
+                    ]))
+                }
             }
         })?,
     )?;
@@ -597,6 +621,16 @@ fn load_failure(lua: &Lua, msg: &str) {
     lua.app_data_mut::<Model>()
         .expect("model")
         .warn_host_only(msg);
+}
+
+/// Put a line on the host's `info!` channel. An on-demand load is neither a fault nor noise:
+/// the startup walk logs every addon it loads and this path logged none, so a session log could
+/// not say whether, say, the trainer window was open when the client stalled.
+fn note(lua: &Lua, msg: String) {
+    lua.app_data_mut::<Model>()
+        .expect("model")
+        .notices
+        .push(msg);
 }
 
 /// Read `root/rel`, refusing a path that leaves `root`, lexically before any filesystem call;

@@ -1387,6 +1387,11 @@ impl UiScript {
         std::mem::take(&mut self.model_mut().warnings)
     }
 
+    /// Drain the host notices, for the host to log at `info!`.
+    pub fn take_notices(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.model_mut().notices)
+    }
+
     /// Report a script error the host caught outside the VM's dispatch (an addon file that failed
     /// to compile or raised at file scope): it joins the handler-dispatch queue and the retained
     /// log, not `errors`, since the caller has already logged it.

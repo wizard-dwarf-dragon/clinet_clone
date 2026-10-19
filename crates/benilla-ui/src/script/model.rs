@@ -488,6 +488,10 @@ pub(crate) struct Model {
     pub(crate) diagnostics: super::diagnostics::DiagnosticLog,
     /// Non-fatal warnings for the host, such as a dropped `inherits=` template.
     pub(crate) warnings: Vec<String>,
+    /// Things the host should log at `info!` because they are neither a fault nor noise — an
+    /// on-demand `LoadAddOn` is the first: the startup walk names every addon it loads, this path
+    /// named none, so a session log could not say which window was open when it stalled.
+    pub(crate) notices: Vec<String>,
     /// The screen-root rect (`[bottom, left, top, right]`), the anchor base for top-level frames.
     pub(crate) screen: Rect,
 
@@ -1649,6 +1653,7 @@ impl Model {
             pending_error_dispatch: Vec::new(),
             diagnostics: Default::default(),
             warnings: Vec::new(),
+            notices: Vec::new(),
             // 1024x768 until the host calls `set_screen_size`; y-up `[bottom, left, top, right]`.
             screen: Rect::new(0.0, 0.0, 768.0, 1024.0),
             units_by_lower: HashMap::new(),

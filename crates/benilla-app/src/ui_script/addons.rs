@@ -2366,6 +2366,72 @@ mod tests {
         let _ = std::fs::remove_dir_all(home.parent().unwrap());
     }
 
+    /// An on-demand load names itself on the host's notice channel, once. The startup walk logs
+    /// every addon it loads; this path logged none, so a session log could not say which window
+    /// was open when the client stalled — and the stock `*_LoadUI` glue calls `LoadAddOn` on every
+    /// open, so a line per call would have buried the one that did the work.
+    #[test]
+    fn an_on_demand_load_names_itself_once_and_a_refusal_names_its_reason() {
+        let _l = crate::local_state::test_env::ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _c = crate::local_state::test_env::EnvGuard::unset("WOW_CAPTURE");
+        let (home, _h) = hermetic_root("notices");
+        write_addon(
+            &home,
+            "Window",
+            "## Interface: 11200\n## LoadOnDemand: 1\nran.lua\n",
+            &[("ran.lua", "WindowRan = true")],
+        );
+        write_addon(
+            &home,
+            "Off",
+            "## Interface: 11200\n## LoadOnDemand: 1\n",
+            &[],
+        );
+        std::fs::create_dir_all(home.join("addons")).unwrap();
+        std::fs::write(home.join("addons/Realm-Char.txt"), "Off: disabled\n").unwrap();
+
+        let mut script = UiScript::new().unwrap();
+        let id = ("Realm".to_string(), "Char".to_string());
+        let _ = load_third_party(&mut script, Some(&id), &[], true);
+        // The startup walk's own notices, out of the way: what follows is the demand path alone.
+        let _ = script.take_notices();
+
+        script.run("LoadAddOn('Window')").unwrap();
+        assert_eq!(
+            script.take_notices(),
+            vec!["LoadAddOn: Window loaded on demand".to_string()],
+            "the load that ran the files names the addon"
+        );
+        assert_eq!(
+            script.eval::<bool>("return WindowRan == true").ok(),
+            Some(true),
+            "and it really loaded"
+        );
+
+        script.run("LoadAddOn('Window')").unwrap();
+        assert!(
+            script.take_notices().is_empty(),
+            "a redundant load is a no-op and says nothing"
+        );
+
+        script.run("LoadAddOn('Off')").unwrap();
+        assert_eq!(
+            script.take_notices(),
+            vec!["LoadAddOn: Off refused (DISABLED)".to_string()],
+            "a refusal carries the reference's own reason token"
+        );
+
+        script.run("LoadAddOn('NoSuchAddon')").unwrap();
+        assert_eq!(
+            script.take_notices(),
+            vec!["LoadAddOn: no addon named \"NoSuchAddon\" (MISSING)".to_string()],
+            "a name that is not installed says so"
+        );
+        let _ = std::fs::remove_dir_all(home.parent().unwrap());
+    }
+
     /// `AddOn_CanLoad` check 3 is `0x51e470(name, character, useDefault = 1)`. `Contested` is the
     /// control: the roster disagrees about it, so the newcomer gets its `## DefaultState`.
     #[test]
