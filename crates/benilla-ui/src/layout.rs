@@ -176,6 +176,42 @@ impl Default for LayoutInput {
 }
 
 impl LayoutInput {
+    /// The span this axis reports **without resolving anything**, or `None` when only the solver
+    /// can say.
+    ///
+    /// `GetWidth`/`GetHeight` answer against current layout, so they resolve first, and during a
+    /// UI load that is the dominant cost in the whole client: every frame an addon creates drops
+    /// the cached layout graph, so the next geometry read re-derives it over every frame and
+    /// region there is. The player's own interface measured **839 of those derives in one load,
+    /// 2.84 ms each — 2.4 s**, against 650 `GetWidth` calls.
+    ///
+    /// Most of those reads cannot learn anything from a resolve. An axis is authored (`width`
+    /// non-zero) and unclamped, so the solver would compute the same number back: an edge takes
+    /// its anchor scan first and only then `combineEdge(center, opposite, size · scale)`
+    /// ([`resolve_left`], [`resolve_right`]), so the authored size IS the span unless anchors pin
+    /// **both** of the axis's edges — the one case this refuses, along with a clamped frame, whose
+    /// rect the screen can squeeze.
+    ///
+    /// The value is in the frame's own units, as the getters report: the solver multiplies the
+    /// span by the scale and the getter divides it back out.
+    pub fn authored_span(&self, width: bool) -> Option<f32> {
+        let size = if width { self.width } else { self.height };
+        if size == 0.0 || self.clamp {
+            return None;
+        }
+        let (lo, hi) = if width {
+            (IDS_LEFT, IDS_RIGHT)
+        } else {
+            (IDS_BOTTOM, IDS_TOP)
+        };
+        let pinned = |ids: [usize; 3]| {
+            self.anchors
+                .iter()
+                .any(|a| ids.contains(&(a.point.id() as usize)))
+        };
+        (!(pinned(lo) && pinned(hi))).then_some(size)
+    }
+
     /// A frame with the given anchors and explicit size, scale `1.0`, no clamp.
     pub fn sized(anchors: Vec<Anchor>, width: f32, height: f32) -> LayoutInput {
         LayoutInput {
@@ -995,6 +1031,71 @@ mod tests {
         let got = resolve_rect(&f, |_| Some(screen_rect()));
         // left=0+10, top=600-10, right=800-20, bottom=0+30
         assert_rect(got, Rect::new(30.0, 10.0, 590.0, 780.0));
+    }
+
+    /// The getters' shortcut must refuse exactly what the solver would decide for itself: an edge
+    /// takes its anchor scan before the authored span, so a span is the author's only while the
+    /// anchors leave one of the axis's edges free.
+    #[test]
+    fn an_authored_span_is_the_answer_only_when_the_anchors_leave_an_edge_free() {
+        let at = |p: Point| Anchor {
+            point: p,
+            relative_to: 0,
+            relative_point: p,
+            x_off: 0.0,
+            y_off: 0.0,
+        };
+        let input = |anchors: Vec<Anchor>| LayoutInput {
+            anchors,
+            width: 120.0,
+            height: 40.0,
+            ..LayoutInput::default()
+        };
+        // One edge pinned: the other comes from the authored span.
+        assert_eq!(
+            input(vec![at(Point::Left)]).authored_span(true),
+            Some(120.0)
+        );
+        assert_eq!(
+            input(vec![at(Point::TopLeft)]).authored_span(true),
+            Some(120.0)
+        );
+        assert_eq!(
+            input(vec![at(Point::Center)]).authored_span(true),
+            Some(120.0)
+        );
+        assert_eq!(input(vec![at(Point::Top)]).authored_span(false), Some(40.0));
+        // Both edges pinned: the span is the anchors' distance, whatever was authored.
+        assert_eq!(
+            input(vec![at(Point::Left), at(Point::Right)]).authored_span(true),
+            None
+        );
+        assert_eq!(
+            input(vec![at(Point::TopLeft), at(Point::BottomRight)]).authored_span(true),
+            None,
+            "corner points pin an edge on both axes"
+        );
+        assert_eq!(
+            input(vec![at(Point::TopLeft), at(Point::BottomRight)]).authored_span(false),
+            None
+        );
+        // The other axis of the same pair is still free.
+        assert_eq!(
+            input(vec![at(Point::Left), at(Point::Right)]).authored_span(false),
+            Some(40.0)
+        );
+        // No authored size: the axis derives.
+        let derived = LayoutInput {
+            anchors: vec![at(Point::Left)],
+            ..LayoutInput::default()
+        };
+        assert_eq!(derived.authored_span(true), None);
+        // Clamped: the screen can squeeze the rect, so only the solver knows.
+        let clamped = LayoutInput {
+            clamp: true,
+            ..input(vec![at(Point::Left)])
+        };
+        assert_eq!(clamped.authored_span(true), None);
     }
 
     #[test]

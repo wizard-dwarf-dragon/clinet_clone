@@ -170,15 +170,11 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
     // No `SetSize`: neither 1.12 method table has it.
     set_shared(lua, m, Side::Frame, "GetWidth", |lua, this: Table| {
         let h = frame_handle_of(lua, &this)?;
-        settle(lua);
-        let model = lua.app_data_ref::<Model>().expect("model");
-        Ok(size_read(&model, h, true))
+        Ok(span_read(lua, h, true))
     })?;
     set_shared(lua, m, Side::Frame, "GetHeight", |lua, this: Table| {
         let h = frame_handle_of(lua, &this)?;
-        settle(lua);
-        let model = lua.app_data_ref::<Model>().expect("model");
-        Ok(size_read(&model, h, false))
+        Ok(span_read(lua, h, false))
     })?;
 
     // GetCenter(): the resolved rect's centre in the frame's own units (screen ÷ effective scale,
@@ -235,6 +231,30 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
         })?;
     }
     Ok(())
+}
+
+/// `GetWidth`/`GetHeight`: the authored span when the solver could only compute it back
+/// ([`LayoutInput::authored_span`]), else a resolve and the resolved span.
+///
+/// The shortcut is why it is worth a function: a read with no answer of its own forces a resolve,
+/// and during a load a resolve re-derives the whole layout graph, because every frame an addon
+/// created since the last one dropped the cached one. The player's interface pays 839 of those in
+/// one load against 650 `GetWidth` calls, and an authored, unclamped axis — which most of them
+/// are — can be answered from the write that set it.
+fn span_read(lua: &Lua, h: FrameHandle, width: bool) -> f32 {
+    {
+        let model = lua.app_data_ref::<Model>().expect("model");
+        if let Some(span) = model
+            .layout_inputs
+            .get(&h)
+            .and_then(|i| i.authored_span(width))
+        {
+            return span;
+        }
+    }
+    settle(lua);
+    let model = lua.app_data_ref::<Model>().expect("model");
+    size_read(&model, h, width)
 }
 
 /// Resolve the layout now if anything moved, as the reference answers a geometry query against

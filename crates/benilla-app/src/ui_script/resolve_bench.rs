@@ -167,6 +167,62 @@ fn a_tooltip_content_change_costs_exactly_one_layout_solve() {
     );
 }
 
+/// `GetWidth` on an authored, singly-anchored frame answers **without a resolve**, and the same
+/// read on a frame whose anchors pin both edges still pays for one.
+///
+/// This is the load's dominant cost in miniature. A geometry read resolves against current
+/// layout, and a resolve that follows any `CreateFrame` re-derives the whole graph — the player's
+/// interface paid 839 of those in one load, 2.84 ms each, against 650 `GetWidth` calls. Most of
+/// those reads were of a size the addon had just set, which the solver could only compute back
+/// ([`benilla_ui::layout::LayoutInput::authored_span`]). With the shortcut the same load derives
+/// 235 times, 2,414 ms of preamble down to 560 ms.
+#[test]
+fn an_authored_span_is_read_without_resolving_and_a_derived_one_is_not() {
+    benilla_formats::wow_data_or_skip!();
+    let mut s = settled_default_ui();
+    s.run(
+        r#"
+        Authored = CreateFrame("Frame", "ProbeAuthored", UIParent)
+        Authored:SetPoint("TOPLEFT", UIParent, "TOPLEFT", 10, -10)
+        Authored:SetWidth(123); Authored:SetHeight(45)
+        Derived = CreateFrame("Frame", "ProbeDerived", UIParent)
+        Derived:SetPoint("LEFT", UIParent, "LEFT", 0, 0)
+        Derived:SetPoint("RIGHT", UIParent, "LEFT", 200, 0)
+        Derived:SetWidth(123); Derived:SetHeight(20)
+        "#,
+    )
+    .unwrap();
+    app_frame(&mut s);
+
+    // A creation since the last resolve is what drops the cached graph, so this is the state a
+    // load is in at every read.
+    s.run(r#"Churn = CreateFrame("Frame", "ProbeChurn", UIParent)"#)
+        .unwrap();
+    let before = s.layout_gate_walks();
+    assert_eq!(
+        s.eval::<f32>("return Authored:GetWidth()").unwrap(),
+        123.0,
+        "the authored width is what the solver would compute back"
+    );
+    assert_eq!(
+        s.layout_gate_walks(),
+        before,
+        "reading an authored, unclamped, singly-anchored span must not walk the roster"
+    );
+
+    // The anchors pin both edges, so only the solver knows the span: this one pays.
+    let before = s.layout_gate_walks();
+    assert_eq!(
+        s.eval::<f32>("return Derived:GetWidth()").unwrap(),
+        200.0,
+        "both edges anchored: the span is the anchors' distance, not the authored 123"
+    );
+    assert!(
+        s.layout_gate_walks() > before,
+        "a span only the solver can give must still force the resolve"
+    );
+}
+
 /// With nothing happening, the settled shipped UI costs zero gate walks per frame: this catches a
 /// shipped handler writing a layout input every frame. `WOW_LAYOUT_TOUCH_TRACE=<secs>:<n>` names
 /// the writer on a live run (`docs/CONTRIBUTING.md`, "Running it unattended").
