@@ -1518,15 +1518,19 @@ fn chunk_stats() -> std::sync::MutexGuard<'static, ChunkStats> {
         .unwrap_or_else(|p| p.into_inner())
 }
 
-/// One line naming what the cache saved, for a harness or a load edge to print.
+/// One line naming what the cache saved **since this was last asked**, and the counters reset:
+/// a load edge asks once per load, so every line is that load's own work rather than a running
+/// total in which a warm `/reload` would hide behind the cold login before it.
 pub fn chunk_cache_line() -> String {
-    let s = chunk_stats();
-    format!(
+    let mut s = chunk_stats();
+    let line = format!(
         "lua chunks: {} compiled in {:.0} ms, {} loaded from cache in {:.0} ms, keys {:.0} ms",
         s.misses,
         s.miss_ns as f64 / 1e6,
         s.hits,
         s.hit_ns as f64 / 1e6,
         s.key_ns as f64 / 1e6,
-    )
+    );
+    *s = ChunkStats::default();
+    line
 }
