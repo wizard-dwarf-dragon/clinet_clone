@@ -154,6 +154,26 @@ impl Plugin for WorldFoundation {
             .init_resource::<crate::collision::ColliderEpoch>()
             .init_resource::<crate::collision::MoverTraceExclusions>()
             .add_systems(First, crate::collision::track_collider_removals);
+        // Disabling `MassPropertyPlugin` above does **not** retire every mass-property system:
+        // `ColliderBackendPlugin`, which we keep for `update_collider_scale`, registers
+        // `update_collider_mass_properties` itself (`collision/collider/backend.rs:232`) into this
+        // set. Its query filters `Without<Sensor>` and nothing else — not the body type — so every
+        // collider that *changes* pays `Collider::mass_properties`, a full parry volume integral
+        // over the trimesh, for a mass no dynamic body will ever read. Measured on a cold Elwynn
+        // vista with `WOW_SYSTEM_TIMING=1`: **one run of 181 ms**, which is also the whole of that
+        // second's `run_fixed_main_schedule` worst (183 ms). Terrain streams trimesh colliders by
+        // the tile, so the spike lands squarely in the world-load hitches.
+        //
+        // Retiring the set is safe for the same reason `MassPropertyPlugin` is off: the workspace
+        // has 23 `RigidBody::Static`, 4 `Kinematic` and **0 `Dynamic`**, and reads no mass
+        // component anywhere (`ColliderMassProperties`, `ComputedMass`, `ColliderDensity`,
+        // `CenterOfMass`, `AngularInertia`: no consumers). Re-enable with the plugin when a dynamic
+        // body enters the world — the comment on `.disable::<MassPropertyPlugin>()` says the same.
+        app.configure_sets(
+            FixedPostUpdate,
+            avian3d::dynamics::rigid_body::mass_properties::MassPropertySystems::UpdateColliderMassProperties
+                .run_if(|| false),
+        );
         // No pre-step transform propagation: movers write `Position`/`Rotation` directly, so a
         // second whole-world sweep buys nothing; an opening door's hull reaches physics a frame
         // late. `WOW_PHYS_PREPROP=1` restores avian's default.
