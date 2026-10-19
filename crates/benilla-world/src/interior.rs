@@ -1012,8 +1012,10 @@ fn resolve_anchor_law(
                         None => {
                             let (live, peak) = probes.occupancy();
                             warn_once!(
-                                "interior-prop probe table full (live {live}, peak {peak}); \
-                                 indoor entities fall back to the day/night law"
+                                "interior-prop probe table full (live {live}, peak {peak}, {} \
+                                 distinct probe(s) refused so far); indoor entities fall back to \
+                                 the day/night law",
+                                probes.overflow()
                             );
                             AppliedLaw::Matte
                         }

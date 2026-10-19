@@ -887,7 +887,7 @@ fn census_rig_palettes(
         "[rig-census] slots={s}/{} bones={b}/{MAX_PALETTE_BONES} peak={ps}/{pb} | \
          doodad={}({}) parked={}({}) unit={}({}) other={}({}) | \
          bones/slot ≤2:{} 3-4:{} 5-8:{} 9-16:{} 17-32:{} 33+:{} | \
-         denied +{denied} | probes {p_live}/{p_peak} of {}",
+         denied +{denied} | probes {p_live}/{p_peak} of {} overflow {}",
         MAX_RIG_SLOTS - 1,
         doodad.0,
         doodad.1,
@@ -904,6 +904,7 @@ fn census_rig_palettes(
         hist[4],
         hist[5],
         crate::lighting::MAX_PROP_PROBES,
+        probes.overflow(),
     );
 }
 

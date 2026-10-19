@@ -729,9 +729,10 @@ pub(super) fn spawn_loaded_placements(
                             // indoors, and only its *probe* is missing.
                             let (live, peak) = probes.occupancy();
                             warn_once!(
-                                "interior-prop probe table full (live {live}, peak {peak}); \
-                                 overflowing props take the room's day/night law instead of their \
-                                 own folded probe"
+                                "interior-prop probe table full (live {live}, peak {peak}, {} \
+                                 distinct probe(s) refused so far); overflowing props take the \
+                                 room's day/night law instead of their own folded probe",
+                                probes.overflow()
                             );
                             crate::mesh_tag::PropSeat::Matte
                         }

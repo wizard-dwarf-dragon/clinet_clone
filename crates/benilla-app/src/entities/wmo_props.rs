@@ -243,9 +243,10 @@ pub(super) fn spawn_wmo_gameobject_props(
                             // inside a cabin.
                             let (live, peak) = probes.occupancy();
                             warn_once!(
-                                "interior-prop probe table full (live {live}, peak {peak}); \
-                                 cabin props take the room's day/night law instead of their own \
-                                 folded probe"
+                                "interior-prop probe table full (live {live}, peak {peak}, {} \
+                                 distinct probe(s) refused so far); cabin props take the room's \
+                                 day/night law instead of their own folded probe",
+                                probes.overflow()
                             );
                             benilla_world::mesh_tag::PropSeat::Matte
                         }
