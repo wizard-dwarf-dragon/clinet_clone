@@ -11,7 +11,7 @@ use super::UiScript;
 
 /// The VM's named-registry method tables: every widget method benilla registers is a key in one,
 /// and the per-instance probe decides which a class answers.
-const METHOD_TABLES: &[&str] = &[
+pub(super) const METHOD_TABLES: &[&str] = &[
     "__benilla_frame_methods",
     "__benilla_region_methods",
     "__benilla_texture_methods",

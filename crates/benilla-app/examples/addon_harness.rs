@@ -241,6 +241,9 @@ fn main() {
     // bound; `--diff <a survey roster>` names the rows the bound costs.
     if rest.iter().any(|a| a == "--together") {
         let rows = addon_harness::together::survey_together(&root);
+        // `WOW_UI_VERBS=1` turns this run into the load's per-verb bill: the whole folder in one
+        // VM is the closest thing to a login burst that needs no server.
+        benilla_ui::script::verb_prof::log_report("the whole folder in one VM", 24);
         if rows.is_empty() {
             eprintln!(
                 "no addons under {} — is that an AddOns folder?",

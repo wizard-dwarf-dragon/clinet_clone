@@ -74,6 +74,7 @@ pub use raise_prof::RaiseRow;
 pub use tick_prof::{Phase as TickPhase, TickPhaseRow, TimerSiteRow};
 
 mod surface;
+pub mod verb_prof;
 pub use surface::widget_method_census;
 mod inspect;
 mod item_stats;
@@ -627,6 +628,10 @@ impl UiScript {
         // most of all — so `WOW_UI_RAISES`' wrappers are seen only by the addon code that loads
         // next, and the dispatch paths the host already logs stay on the stock pair.
         raise_prof::install(&lua)?;
+        // Last of all, and only when armed: it wraps every binding installed above, so anything
+        // installed after it would go unmeasured, and anything loaded after it (FrameXML, addons)
+        // is not ours to call a verb.
+        verb_prof::install(&lua)?;
 
         let s = UiScript {
             lua,
