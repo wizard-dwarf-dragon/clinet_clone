@@ -505,6 +505,7 @@ dependencies = [
 name = "benilla-app"
 version = "0.2.0"
 dependencies = [
+ "ahash",
  "anyhow",
  "arboard",
  "assert_no_alloc",

@@ -188,7 +188,7 @@ mod ui_quest_log;
 mod ui_quest_share;
 mod ui_reputation;
 mod ui_saved;
-mod ui_script;
+pub mod ui_script;
 mod ui_session;
 mod ui_shapeshift;
 mod ui_social;
@@ -407,6 +407,12 @@ pub fn run(build: BuildId) -> AppExit {
         connect: !capturing,
         start: run_mode::start_state(),
     });
+
+    // The compiled-chunk cache, before anything loads a chunk: a UI load's biggest removable cost
+    // is the Lua compile, and a compile is the same answer every time (`ui_script::chunk_cache`).
+    benilla_ui::script::install_chunk_cache(
+        Box::new(ui_script::chunk_cache::LuaChunkCache::open()),
+    );
 
     // The session's own log file, opened once the subscriber exists so the backlog replays into
     // it. A player who sees something wrong for two seconds and quits can only be answered from

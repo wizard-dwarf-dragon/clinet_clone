@@ -13,6 +13,7 @@ use benilla_world::schedule::WorldStage;
 
 /// The addon folder: discovery, manifests, the enable file and the load walk.
 pub(crate) mod addons;
+pub mod chunk_cache;
 mod content;
 pub(crate) mod extract;
 mod flash_trace;

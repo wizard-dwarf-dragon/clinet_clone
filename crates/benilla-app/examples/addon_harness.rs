@@ -197,6 +197,14 @@ fn main() {
     };
     let rest: Vec<String> = args.collect();
 
+    // The same compiled-chunk cache the client installs, so a harness run measures what a player's
+    // load costs; `WOW_LUA_CACHE=0` opts out, which is how the cache's own win is measured.
+    if std::env::var("WOW_LUA_CACHE").as_deref() != Ok("0") {
+        benilla_ui::script::install_chunk_cache(Box::new(
+            benilla_app::ui_script::chunk_cache::LuaChunkCache::open(),
+        ));
+    }
+
     // `--surface` needs no corpus, so it is handled before the root is used.
     if root == "--surface" || rest.iter().any(|a| a == "--surface") {
         let dump_path = rest
@@ -244,6 +252,7 @@ fn main() {
         // `WOW_UI_VERBS=1` turns this run into the load's per-verb bill: the whole folder in one
         // VM is the closest thing to a login burst that needs no server.
         benilla_ui::script::verb_prof::log_report("the whole folder in one VM", 24);
+        eprintln!("[{}]", benilla_ui::script::chunk_cache_line());
         if rows.is_empty() {
             eprintln!(
                 "no addons under {} — is that an AddOns folder?",

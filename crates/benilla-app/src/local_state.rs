@@ -209,6 +209,12 @@ pub(crate) fn legacy_item_cache_path(realm: &str) -> Option<PathBuf> {
     )
 }
 
+/// `benilla-config/cache/lua/`: compiled Lua chunks ([`crate::ui_script::chunk_cache`]).
+/// Disposable — deleting it costs one slow UI load.
+pub(crate) fn lua_cache_dir() -> Option<PathBuf> {
+    home().map(|h| h.join("cache").join("lua"))
+}
+
 /// `benilla-config/Logs/`: `WoWChatLog.txt` and `WoWCombatLog.txt`, the reference's names.
 pub(crate) fn logs_dir() -> Option<PathBuf> {
     home().map(|h| h.join("Logs"))

@@ -9,6 +9,7 @@ mod button;
 mod cast_info;
 mod caught_raise_cost;
 mod channel;
+mod chunk_cache;
 mod common;
 mod cooldown;
 mod create_frame_template;

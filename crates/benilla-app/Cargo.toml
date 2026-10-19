@@ -22,6 +22,8 @@ anyhow.workspace = true
 # The EditBox clipboard, on the main thread as NSPasteboard requires; bevy_egui's 3.x.
 arboard = "3"
 benilla-ui = { path = "../benilla-ui" }
+# The chunk cache's key: a load hashes 70 MiB of addon Lua, so the hash has to be the cheap part.
+ahash = "0.8.12"
 bevy.workspace = true
 wgpu.workspace = true
 bevy_egui = { version = "0.39", optional = true }

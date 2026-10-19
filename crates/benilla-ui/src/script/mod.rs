@@ -815,13 +815,10 @@ impl UiScript {
         self.run_chunk_named(chunk, "(chunk)")
     }
 
-    /// Run a chunk under the name the 1.12 client gives it ([`addon_chunk_name`] for addon files).
+    /// Run a chunk under the name the 1.12 client gives it ([`addon_chunk_name`] for addon files),
+    /// through the installed [`ChunkCache`] when there is one ([`run_source_cached`]).
     pub fn run_chunk_named(&self, chunk: &[u8], name: &str) -> mlua::Result<()> {
-        self.lua
-            .load(crate::source::chunk(chunk))
-            .set_name(name)
-            .set_mode(mlua::ChunkMode::Text)
-            .exec()
+        run_source_cached(&self.lua, crate::source::chunk(chunk), name)
     }
 
     /// Load and evaluate a Lua chunk, returning its result: for tests and one-shot queries.
@@ -1411,3 +1408,125 @@ impl UiScript {
 
 #[cfg(test)]
 mod tests;
+
+/// Where the compiled form of a chunk is kept between sessions. The VM crate has no business
+/// knowing where a player's files live, so the host implements this and installs it once
+/// ([`install_chunk_cache`]); with none installed every chunk is parsed, as before.
+///
+/// `key` is the cache's own business: it sees the source bytes and the chunk name (which is in the
+/// dump, so two files with the same text and different names are different entries) and returns
+/// whatever it wants to look up by. `get` returning stale or foreign bytes is not an error — the
+/// loader checks the dump's header and the source is parsed instead.
+pub trait ChunkCache: Send + Sync {
+    fn key(&self, source: &[u8], name: &str) -> String;
+    fn get(&self, key: &str) -> Option<Vec<u8>>;
+    fn put(&self, key: &str, bytecode: &[u8]);
+    /// Drop an entry the loader refused.
+    fn forget(&self, key: &str);
+}
+
+static CHUNK_CACHE: std::sync::OnceLock<Box<dyn ChunkCache>> = std::sync::OnceLock::new();
+
+/// Install the process's chunk cache. Once; a second call is ignored, so a test that installs one
+/// cannot change another's answers.
+pub fn install_chunk_cache(cache: Box<dyn ChunkCache>) {
+    let _ = CHUNK_CACHE.set(cache);
+}
+
+/// Compile and run `source` under `name`, through the installed cache when there is one.
+///
+/// The compile is the expensive half of a UI load and the only half that can be kept: measured
+/// over the player's enabled addons (1,471 files, 70 MiB of Lua), **parsing is 703 ms and loading
+/// the same chunks as 5.1 bytecode is 74 ms**. Running them is the other half — the tables they
+/// build are what an addon is — and is not cacheable.
+///
+/// Safe by construction rather than by bookkeeping: an entry that is stale, truncated or from
+/// another Lua build fails `lua_undump`'s header check and the source is parsed, so the worst a
+/// bad entry costs is the parse it was meant to save. The dump keeps its debug info, because
+/// `debugstack` is an addon-facing verb and a stripped chunk would lie about its own lines.
+pub(crate) fn run_source_cached(lua: &mlua::Lua, source: &[u8], name: &str) -> mlua::Result<()> {
+    let Some(cache) = CHUNK_CACHE.get() else {
+        let t = std::time::Instant::now();
+        let f = lua
+            .load(source)
+            .set_name(name)
+            .set_mode(mlua::ChunkMode::Text)
+            .into_function();
+        chunk_stats().miss(t.elapsed().as_nanos(), 0);
+        return f?.call::<()>(());
+    };
+    let t = std::time::Instant::now();
+    let key = cache.key(source, name);
+    let keyed = t.elapsed().as_nanos();
+    if let Some(code) = cache.get(&key) {
+        let t = std::time::Instant::now();
+        match lua
+            .load(&code[..])
+            .set_name(name)
+            .set_mode(mlua::ChunkMode::Binary)
+            .into_function()
+        {
+            Ok(f) => {
+                chunk_stats().hit(t.elapsed().as_nanos(), keyed);
+                return f.call::<()>(());
+            }
+            // Not the player's error: drop the entry and parse.
+            Err(_) => cache.forget(&key),
+        }
+    }
+    let t = std::time::Instant::now();
+    let f = lua
+        .load(source)
+        .set_name(name)
+        .set_mode(mlua::ChunkMode::Text)
+        .into_function()?;
+    let dump = f.dump(false);
+    chunk_stats().miss(t.elapsed().as_nanos(), keyed);
+    cache.put(&key, &dump);
+    f.call::<()>(())
+}
+
+/// What the chunk cache did this process: hits and misses, and the time each spent turning bytes
+/// into a function. `WOW_LUA_CACHE=0` and a run with the folder deleted are the two controls.
+#[derive(Default)]
+pub struct ChunkStats {
+    pub hits: u64,
+    pub misses: u64,
+    pub hit_ns: u128,
+    pub miss_ns: u128,
+    pub key_ns: u128,
+}
+
+impl ChunkStats {
+    fn hit(&mut self, ns: u128, key_ns: u128) {
+        self.hits += 1;
+        self.hit_ns += ns;
+        self.key_ns += key_ns;
+    }
+    fn miss(&mut self, ns: u128, key_ns: u128) {
+        self.misses += 1;
+        self.miss_ns += ns;
+        self.key_ns += key_ns;
+    }
+}
+
+fn chunk_stats() -> std::sync::MutexGuard<'static, ChunkStats> {
+    static STATS: std::sync::OnceLock<std::sync::Mutex<ChunkStats>> = std::sync::OnceLock::new();
+    STATS
+        .get_or_init(|| std::sync::Mutex::new(ChunkStats::default()))
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+}
+
+/// One line naming what the cache saved, for a harness or a load edge to print.
+pub fn chunk_cache_line() -> String {
+    let s = chunk_stats();
+    format!(
+        "lua chunks: {} compiled in {:.0} ms, {} loaded from cache in {:.0} ms, keys {:.0} ms",
+        s.misses,
+        s.miss_ns as f64 / 1e6,
+        s.hits,
+        s.hit_ns as f64 / 1e6,
+        s.key_ns as f64 / 1e6,
+    )
+}

@@ -49,10 +49,10 @@ fn main() -> mlua::Result<()> {
 
     // 1 · a VM per file.
     println!(
-        "{:>8} {:>9} {:>9} {:>9} {:>9}  file",
-        "MiB", "parse ms", "exec ms", "dump ms", "bc ms"
+        "{:>8} {:>9} {:>9} {:>9} {:>9} {:>9} {:>6}  file",
+        "MiB", "parse ms", "exec ms", "dump ms", "bc ms", "bc+dbg", "MiB"
     );
-    let mut tot = [0.0f64; 5]; // MiB, parse, exec, dump, bytecode-compile
+    let mut tot = [0.0f64; 6]; // MiB, parse, exec, dump, bytecode-compile, with debug info
     for (path, src) in &sources {
         let lua = vm();
         let t = Instant::now();
@@ -75,9 +75,19 @@ fn main() -> mlua::Result<()> {
         let t = Instant::now();
         let bc = f.dump(true);
         let dump = ms(t);
+        // The cache cannot strip: `debugstack` is an addon-facing verb, so the kept-debug-info
+        // dump is the one that matters. Both are timed, because the difference decides whether a
+        // cache can pay for itself at all.
+        let bc_full = f.dump(false);
         drop(lua);
 
         let lua = vm();
+        let t = Instant::now();
+        lua.load(&bc_full[..])
+            .set_name(path.as_str())
+            .set_mode(mlua::ChunkMode::Binary)
+            .into_function()?;
+        let bcfull_load = ms(t);
         let t = Instant::now();
         lua.load(&bc[..])
             .set_name(path.as_str())
@@ -88,22 +98,28 @@ fn main() -> mlua::Result<()> {
 
         let fmib = src.len() as f64 / (1024.0 * 1024.0);
         println!(
-            "{fmib:8.2} {parse:9.1} {exec:9.1} {dump:9.1} {bcload:9.1}  {path}{}",
+            "{fmib:8.2} {parse:9.1} {exec:9.1} {dump:9.1} {bcload:9.1} {bcfull_load:9.1} {:7.2}  {path}{}",
+            bc_full.len() as f64 / (1024.0 * 1024.0),
             if ran { "" } else { "  [did not run]" }
         );
-        for (slot, v) in tot.iter_mut().zip([fmib, parse, exec, dump, bcload]) {
+        for (slot, v) in tot
+            .iter_mut()
+            .zip([fmib, parse, exec, dump, bcload, bcfull_load])
+        {
             *slot += v;
         }
     }
-    let [mib_sum, parse, exec, dump, bcload] = tot;
+    let [mib_sum, parse, exec, dump, bcload, bcfull] = tot;
     println!(
-        "{mib_sum:8.2} {parse:9.1} {exec:9.1} {dump:9.1} {bcload:9.1}  — a VM per file, {} files",
+        "{mib_sum:8.2} {parse:9.1} {exec:9.1} {dump:9.1} {bcload:9.1} {bcfull:9.1}  — a VM per file, {} files",
         files.len()
     );
     println!(
-        "   parse+exec {:.0} ms; with the parse served from a bytecode cache {:.0} ms\n",
+        "   parse+exec {:.0} ms; from a STRIPPED cache {:.0} ms; from one that KEEPS debug info \
+         (what `debugstack` needs) {:.0} ms\n",
         parse + exec,
-        bcload + exec
+        bcload + exec,
+        bcfull + exec
     );
 
     // 2 and 3 · one VM for the whole set, as a load does it.
