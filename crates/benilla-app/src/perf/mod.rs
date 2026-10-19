@@ -10,7 +10,7 @@
 //! - [`hud`]: the cost pill,
 //! - [`trace`] / [`journal`]: the CSV instruments (`WOW_STREAM_TRACE`, `WOW_FPS_JOURNAL`); the
 //!   journal also answers the `fpsJournal` CVar, in every build,
-//! - [`stall`]: the stuck-main-thread self-sampler (macOS),
+//! - [`stall`]: the stuck-main-thread self-sampler (`sample` on macOS, `/proc` on Linux),
 //! - [`census`]: the env-gated premise counters.
 //!
 //! `clock` and `journal` compile in the player build; everything else is
@@ -38,7 +38,9 @@ mod main_split;
 mod phases;
 #[cfg(feature = "dev")]
 mod render_stage;
-#[cfg(all(feature = "dev", target_os = "macos"))]
+// Every platform: the Linux arm reads `/proc` where macOS runs `sample`, and the teardown
+// backstop is platform-independent.
+#[cfg(feature = "dev")]
 mod stall;
 #[cfg(feature = "dev")]
 mod stats;
@@ -142,9 +144,10 @@ impl Plugin for PerfPlugin {
             app.insert_resource(c);
             app.add_systems(Last, census::res_census::res_census);
         }
-        // `WOW_CRASH_INJECT=<at>`: armed here, on every platform, not in the macOS-only sampler.
+        // `WOW_CRASH_INJECT=<at>`: armed here, beside the stall injectors rather than inside the
+        // sampler, so a crash can be injected with the watchdog off.
         crash_inject::arm(app);
-        #[cfg(target_os = "macos")]
+        #[cfg(feature = "dev")]
         stall::plugin(app);
         phases::plugin(app);
         gpu::plugin(app);
