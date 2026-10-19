@@ -805,16 +805,20 @@ fn drive_mouseover_tooltip(
             );
         }
         let Some(template) = go_inputs.templates.get(guid).cloned() else {
-            // Template in flight: ask once, and show it when it lands. Said out loud once per
-            // object, because this is the plate's only silent exit and the one place a server's
-            // own GameObject — a hardcore gravestone, say — can go nameless: no
-            // `SMSG_GAMEOBJECT_QUERY_RESPONSE`, no plate, however well the pick landed. A line
-            // that never gets a sequel means the query went unanswered.
+            // Template in flight: ask once, and show it when it lands. The ask carries the
+            // object's own `OBJECT_FIELD_ENTRY`, because a server's custom GameObject — a
+            // hardcore gravestone, whose guid reads high `0xF112` — has no entry in its guid for
+            // the cache to key on. Said out loud once per object, because this is the plate's
+            // only silent exit: a line that never gets a sequel means the query went unanswered.
+            let entry = stores.get(entity).ok().and_then(|s| s.0.object_entry());
             if *memo.go_miss != Some(guid) {
                 *memo.go_miss = Some(guid);
-                info!("go plate: {guid:#x} has no template yet — asked, drawing nothing");
+                info!(
+                    "go plate: {guid:#x} (entry {entry:?}) has no template yet — asking, drawing \
+                     nothing"
+                );
             }
-            go_inputs.templates.request(guid, &commands);
+            go_inputs.templates.request(guid, entry, &commands);
             return;
         };
         // The builder's lock lines (`0x52aa20`): "Locked" iff `GO_FLAG_LOCKED` (`0x52aae5`), then

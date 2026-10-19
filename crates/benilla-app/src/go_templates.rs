@@ -2,6 +2,10 @@
 //! streams in. The template's lockId decides a right-click: a locked object is opened by an
 //! `OPEN_LOCK` cast, an unlocked one by `CMSG_GAMEOBJ_USE`.
 
+use std::collections::HashMap;
+use std::sync::Mutex;
+
+use benilla_assets::LockRecover;
 use benilla_formats::{LockCatalog, LockTypeCatalog};
 use benilla_protocol::guid;
 use bevy::prelude::*;
@@ -79,6 +83,15 @@ pub(crate) struct TextPage {
 #[derive(Resource, Default)]
 pub(crate) struct GameObjectTemplates {
     templates: QueryCache<u32, GoTemplate>,
+    /// The guids whose descriptor entry is not the one their guid's bits carry, so a lookup that
+    /// has only the guid still finds the template. Only those: a 1.12 guid costs nothing here.
+    ///
+    /// A hardcore gravestone on this realm reads high `0xF112`, which names no 1.12 object family
+    /// at all (`guid::entry` answers `None` for it), so every lookup by guid alone missed and the
+    /// query was never even sent. `OBJECT_FIELD_ENTRY` is the reference's own cache key — the
+    /// guid's entry slot is the shortcut, not the fact. Behind a lock, as `QueryCache`'s in-flight
+    /// set is, so the read that asks stays `&self`.
+    fixups: Mutex<HashMap<u64, u32>>,
 }
 
 impl crate::query_cache::AskOnce for GameObjectTemplates {
@@ -89,16 +102,45 @@ impl crate::query_cache::AskOnce for GameObjectTemplates {
 
 impl GameObjectTemplates {
     /// Asks for a template once per entry; every spawn of a template shares the one query.
-    pub(crate) fn request(&self, guid: u64, commands: &NetCommands) {
-        let Some(entry) = guid::entry(guid) else {
+    ///
+    /// `entry` is the object's `OBJECT_FIELD_ENTRY`, which a caller holding its descriptor passes
+    /// and a caller without one leaves `None` to fall back to the guid's entry slot. When the two
+    /// disagree the descriptor wins and the guid is remembered, so a later lookup by guid alone
+    /// resolves.
+    pub(crate) fn request(&self, guid: u64, entry: Option<u32>, commands: &NetCommands) {
+        let Some(entry) = entry.filter(|&e| e != 0).or_else(|| guid::entry(guid)) else {
             return;
         };
+        let from_guid = guid::entry(guid);
+        if from_guid != Some(entry) {
+            self.fixups.lock_recover().insert(guid, entry);
+        }
         self.templates.get_or_ask(entry, || {
-            debug!("go: asking template (entry {entry}, guid {guid:#x})");
+            if from_guid == Some(entry) {
+                debug!("go: asking template (entry {entry}, guid {guid:#x})");
+            } else {
+                // Once per entry, because a guid that carries no entry of its own is the shape
+                // behind a nameless object, and the next one should not need a bisect.
+                info!(
+                    "go: entry {entry} is the descriptor's, not guid {guid:#x}'s (high {:#06x}, \
+                     whose entry slot reads {from_guid:?}) — asking under the descriptor's",
+                    guid::high(guid),
+                );
+            }
             let _ = commands
                 .0
                 .send(ClientCommand::GameObjectQuery { entry, guid });
         });
+    }
+
+    /// A GameObject guid's template entry: the descriptor's where one disagreed with the guid,
+    /// else the guid's own entry slot.
+    fn entry_of(&self, guid: u64) -> Option<u32> {
+        self.fixups
+            .lock_recover()
+            .get(&guid)
+            .copied()
+            .or_else(|| guid::entry(guid))
     }
 
     /// Records a `SMSG_GAMEOBJECT_QUERY_RESPONSE`; a miss arrives zeroed, so no lock.
@@ -152,7 +194,7 @@ impl GameObjectTemplates {
 
     /// The cached template for a GameObject guid.
     pub(crate) fn get(&self, guid: u64) -> Option<&GoTemplate> {
-        guid::entry(guid).and_then(|e| self.templates.get(e))
+        self.entry_of(guid).and_then(|e| self.templates.get(e))
     }
 }
 
@@ -173,6 +215,65 @@ fn go_lock_slot(type_id: u32) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn commands() -> (NetCommands, crossbeam_channel::Receiver<ClientCommand>) {
+        let (tx, rx) = crossbeam_channel::unbounded();
+        (NetCommands(tx), rx)
+    }
+
+    /// A hardcore gravestone's guid: high `0xF112` names no 1.12 object family, so the guid's
+    /// entry slot is not its entry and the descriptor's is the only one there is.
+    const GRAVE_GUID: u64 = 0xf112_aea6_e34d_2828;
+
+    #[test]
+    fn an_object_whose_guid_carries_no_entry_is_asked_for_and_found_by_its_descriptor() {
+        let (cmds, rx) = commands();
+        let mut t = GameObjectTemplates::default();
+
+        // The guid alone answers nothing, so the guid alone asks nothing: the old shape, and the
+        // reason the plate drew nothing however well the pick landed.
+        assert_eq!(guid::entry(GRAVE_GUID), None);
+        t.request(GRAVE_GUID, None, &cmds);
+        assert!(rx.try_recv().is_err(), "no entry, no query");
+
+        // With the descriptor's entry the query goes out under that entry, carrying the guid.
+        t.request(GRAVE_GUID, Some(1_000_123), &cmds);
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(ClientCommand::GameObjectQuery {
+                entry: 1_000_123,
+                guid: GRAVE_GUID
+            })
+        ));
+        // Once per entry, however many gravestones share it.
+        t.request(GRAVE_GUID, Some(1_000_123), &cmds);
+        assert!(rx.try_recv().is_err(), "asked once per entry");
+
+        // ...and the answer is found again by guid alone, which is all a hover has.
+        t.insert(1_000_123, 5, "Grave of Gromgosh".into(), &[0i32; 24]);
+        assert_eq!(
+            t.get(GRAVE_GUID).map(|g| g.name.as_str()),
+            Some("Grave of Gromgosh")
+        );
+    }
+
+    #[test]
+    fn a_standard_guid_needs_no_fixup_and_a_zero_entry_falls_back_to_it() {
+        let (cmds, rx) = commands();
+        let t = GameObjectTemplates::default();
+        let g = u64::from(guid::HIGH_GAMEOBJECT) << 48 | 180_000 << 24 | 42;
+        assert_eq!(guid::entry(g), Some(180_000));
+
+        // A descriptor that agrees is not remembered: the guid's own slot answers.
+        t.request(g, Some(180_000), &cmds);
+        assert!(rx.try_recv().is_ok());
+        assert!(t.fixups.lock_recover().is_empty());
+
+        // A descriptor not yet received reads 0, which is not an entry; the guid's slot stands.
+        t.request(g, Some(0), &cmds);
+        assert!(t.fixups.lock_recover().is_empty());
+        assert_eq!(t.entry_of(g), Some(180_000));
+    }
 
     #[test]
     fn lock_slot_by_type_matches_getlockid() {

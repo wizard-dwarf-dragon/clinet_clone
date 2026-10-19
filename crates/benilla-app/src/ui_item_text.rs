@@ -11,6 +11,7 @@
 
 use bevy::prelude::*;
 
+use benilla_protocol::ObjectFields;
 use benilla_ui::script::{ItemTextState, UiScript};
 
 use crate::go_templates::GameObjectTemplates;
@@ -199,16 +200,24 @@ pub(crate) fn object_material(
     commands: &NetCommands,
 ) -> Option<String> {
     let name = |id: u32| materials.and_then(|m| m.0.name(id)).map(str::to_string);
-    if benilla_protocol::guid::is_gameobject(guid) {
+    // A GameObject by its own `OBJECT_FIELD_TYPE` bit, the reference's test, and only by the
+    // guid's family tag when no descriptor arrived: a realm's custom object can carry a guid
+    // family 1.12 never named, and reading one as an item asks the wrong query.
+    let fields = objects.object(guid);
+    let is_gameobject = fields.and_then(ObjectFields::object_type).map_or_else(
+        || benilla_protocol::guid::is_gameobject(guid),
+        |t| matches!(t, benilla_protocol::messages::ObjectType::GameObject),
+    );
+    if is_gameobject {
         return match go_templates.get(guid) {
             Some(go) => go.quest_material.and_then(name),
             None => {
-                go_templates.request(guid, commands);
+                go_templates.request(guid, fields.and_then(ObjectFields::object_entry), commands);
                 None
             }
         };
     }
-    let entry = objects.object(guid)?.object_entry()?;
+    let entry = fields?.object_entry()?;
     let t = items.template(entry, guid, commands)?;
     name(t.page_material)
 }
