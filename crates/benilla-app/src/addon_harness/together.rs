@@ -86,21 +86,44 @@ pub fn survey_together(root: &Path) -> Vec<TogetherRow> {
     merged
 }
 
-/// One walk in one VM.
-fn survey_together_once(root: &Path) -> Vec<(String, Vec<String>)> {
+/// One walk of the whole folder into a fresh VM, left standing: the client's load order with each
+/// `ADDON_LOADED` at its own position, then one session start and ten ticks. The survey reads its
+/// errors and throws it away; a probe asks it questions.
+pub(super) struct Walk {
+    pub script: UiScript,
+    /// The folders walked, in load order.
+    pub names: Vec<String>,
+    /// `(folder, its load failures)`, kept beside the walk: the VM's diagnostics log caps at 256
+    /// distinct rows and evicts.
+    pub load_errors: Vec<(String, Vec<String>)>,
+}
+
+/// `saved_account`/`saved_character` are the roots a player's saved variables are read from. The
+/// survey passes none, so its verdicts are about the packages rather than one player's config; a
+/// probe passes the real ones, because pfUI's module enables and panel sizes live there and a
+/// default-config VM draws an interface nobody runs.
+/// `screen` is the window the interface lays out against; pfUI's pixel-perfect scaling reads it,
+/// so a probe of a player's own interface passes the resolution they play at.
+pub(super) fn walk_folder(
+    root: &Path,
+    saved_account: Option<std::path::PathBuf>,
+    saved_character: Option<std::path::PathBuf>,
+    screen: (f32, f32),
+) -> Option<Walk> {
     let (names, installed, registry) = corpus(root);
-    let Ok(mut script) = UiScript::new() else {
-        return Vec::new();
-    };
-    script.set_screen_size(1024.0, 768.0);
-    script.register_addons(registry, Some(root.to_path_buf()), None, None);
+    let mut script = UiScript::new().ok()?;
+    script.set_screen_size(screen.0, screen.1);
+    script.register_addons(
+        registry,
+        Some(root.to_path_buf()),
+        saved_account,
+        saved_character,
+    );
     super::seat_a_session(&mut script);
     let _ = crate::ui_script::load_default_ui(&script);
 
     // `seen` spans the whole walk: a library declared by many dependents loads once.
     let mut seen: BTreeSet<String> = BTreeSet::new();
-    // `(folder, its load failures)`, kept beside the walk: the VM's diagnostics log caps at 256
-    // distinct rows and evicts.
     let mut load_errors: Vec<(String, Vec<String>)> = Vec::new();
     for name in &names {
         let Some(toc) = manifest_path(root, name)
@@ -117,12 +140,17 @@ fn survey_together_once(root: &Path) -> Vec<(String, Vec<String>)> {
         let mut pulled: Vec<LoadedDep> = Vec::new();
         load_dependencies(&mut script, root, &toc, &installed, &mut seen, &mut pulled);
         // A dependency's load failures are collected only here: it loads once, under the first
-        // dependent to reach it, and never gets a turn of its own.
+        // dependent to reach it, and never gets a turn of its own — which is also why its saved
+        // variables are loaded here, where the live walk gives every enabled addon its own turn.
         for dep in pulled {
+            script.load_addon_saved_variables(&dep.name);
             load_errors.push((dep.name, dep.files.errors));
         }
         let files = load_addon_files(&script, root, name, &toc);
         load_errors.push((name.clone(), files.errors));
+        // Before `ADDON_LOADED`, as the reference sets them (`0x51f6c0`): a handler that reads its
+        // config on that event is the usual shape, so after it is a default-config interface.
+        script.load_addon_saved_variables(name);
         script.mark_addon_loaded(name);
         script.fire_event(
             "ADDON_LOADED",
@@ -136,6 +164,23 @@ fn survey_together_once(root: &Path) -> Vec<(String, Vec<String>)> {
     for _ in 0..10 {
         script.tick(0.1);
     }
+    Some(Walk {
+        script,
+        names,
+        load_errors,
+    })
+}
+
+/// One walk in one VM, read for which addon raised.
+fn survey_together_once(root: &Path) -> Vec<(String, Vec<String>)> {
+    let Some(Walk {
+        script,
+        names,
+        load_errors,
+    }) = walk_folder(root, None, None, (1024.0, 768.0))
+    else {
+        return Vec::new();
+    };
 
     // Attribution by the raising chunk, matched as `\<Folder>\` rather than a prefix: Lua
     // truncates a long chunk name from the left (`...Ons\FuBar_DakSmak\Libs\…`).

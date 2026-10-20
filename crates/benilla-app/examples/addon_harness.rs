@@ -44,6 +44,40 @@ fn report_lines(label: &str, lines: &[String]) {
     }
 }
 
+/// `--eval`, `--tick` and `--mouse` are one ordered list, run in the order typed.
+fn probe_steps(rest: &[String]) -> Vec<addon_harness::probe::Step> {
+    rest.iter()
+        .enumerate()
+        .filter_map(|(i, a)| match a.as_str() {
+            "--eval" => Some(addon_harness::probe::Step::Eval(rest.get(i + 1)?.clone())),
+            "--tick" => Some(addon_harness::probe::Step::Tick(
+                rest.get(i + 1)?.parse().ok()?,
+            )),
+            "--mouse" => {
+                let (x, y) = rest.get(i + 1)?.split_once(',')?;
+                Some(addon_harness::probe::Step::Mouse(
+                    x.trim().parse().ok()?,
+                    y.trim().parse().ok()?,
+                ))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// What a probe found, however it loaded: its failures, then one block per step in order.
+fn report_probe(out: &addon_harness::probe::ProbeOutcome) {
+    report_lines("load errors", &out.load_errors);
+    report_lines("session errors", &out.session_errors);
+    if out.answers.is_empty() {
+        println!("  (no --eval/--mouse given — load and session errors only)");
+    }
+    for (chunk, answer) in &out.answers {
+        println!("\n  {chunk}");
+        println!("    {answer}");
+    }
+}
+
 /// The `--deep` override, set once in `main`: `Some(n)` shows `n` rows of every ranked list,
 /// a bare `--deep` all of them; absent, each list keeps its caller's `take`.
 static DEEP: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
@@ -334,6 +368,36 @@ fn main() {
         return;
     }
 
+    // `--probe-all [--saved <Realm>-<Character>] [--screen <W>x<H>] [--eval <lua> ...]`: the whole
+    // folder in one VM, then asked. What `--probe` cannot see is an interaction between two addons,
+    // which is most of what a real interface is.
+    if rest.iter().any(|a| a == "--probe-all") {
+        let steps = probe_steps(&rest);
+        let screen = rest
+            .iter()
+            .position(|a| a == "--screen")
+            .and_then(|i| rest.get(i + 1))
+            .and_then(|s| s.split_once('x'))
+            .and_then(|(w, h)| Some((w.trim().parse().ok()?, h.trim().parse().ok()?)))
+            .unwrap_or((1024.0, 768.0));
+        let saved = rest
+            .iter()
+            .position(|a| a == "--saved")
+            .and_then(|i| rest.get(i + 1))
+            .and_then(|s| s.split_once('-'));
+        let out = addon_harness::probe::probe_all(&root, saved, screen, &steps);
+        println!("\n{} — probed under {}", out.name, root.display());
+        match saved {
+            Some((realm, character)) => println!("  saved variables: {realm}-{character}"),
+            None => {
+                println!("  saved variables: none (--saved <Realm>-<Character> for a player's)")
+            }
+        }
+        println!("  screen: {}x{}", screen.0, screen.1);
+        report_probe(&out);
+        return;
+    }
+
     // `--probe <Name> [--eval <lua> ...]`: one addon, loaded as the survey loads it, then asked.
     // Not a measurement (an eval can mutate the VM), so it prints no column.
     if let Some(name) = rest
@@ -341,25 +405,7 @@ fn main() {
         .position(|a| a == "--probe")
         .and_then(|i| rest.get(i + 1))
     {
-        // `--eval`, `--tick` and `--mouse` are one ordered list, run in the order typed.
-        let steps: Vec<addon_harness::probe::Step> = rest
-            .iter()
-            .enumerate()
-            .filter_map(|(i, a)| match a.as_str() {
-                "--eval" => Some(addon_harness::probe::Step::Eval(rest.get(i + 1)?.clone())),
-                "--tick" => Some(addon_harness::probe::Step::Tick(
-                    rest.get(i + 1)?.parse().ok()?,
-                )),
-                "--mouse" => {
-                    let (x, y) = rest.get(i + 1)?.split_once(',')?;
-                    Some(addon_harness::probe::Step::Mouse(
-                        x.trim().parse().ok()?,
-                        y.trim().parse().ok()?,
-                    ))
-                }
-                _ => None,
-            })
-            .collect();
+        let steps = probe_steps(&rest);
         let Some(out) = addon_harness::probe::probe(&root, name, &steps) else {
             eprintln!(
                 "no manifest under {}/{name} — is that an addon folder?",
@@ -368,15 +414,7 @@ fn main() {
             std::process::exit(1);
         };
         println!("\n{} — probed under {}", out.name, root.display());
-        report_lines("load errors", &out.load_errors);
-        report_lines("session errors", &out.session_errors);
-        if out.answers.is_empty() {
-            println!("  (no --eval/--mouse given — load and session errors only)");
-        }
-        for (chunk, answer) in &out.answers {
-            println!("\n  {chunk}");
-            println!("    {answer}");
-        }
+        report_probe(&out);
         return;
     }
 

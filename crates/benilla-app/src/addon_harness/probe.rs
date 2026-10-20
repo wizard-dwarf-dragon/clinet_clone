@@ -91,7 +91,58 @@ pub fn probe(root: &Path, name: &str, steps: &[Step]) -> Option<ProbeOutcome> {
     script.mark_addon_loaded(name);
     let session_errors = super::drive_session_start(&mut script, name, &installed);
 
-    let answers = steps
+    let answers = run_steps(&mut script, steps);
+
+    Some(ProbeOutcome {
+        name: name.to_string(),
+        load_errors,
+        session_errors,
+        answers,
+    })
+}
+
+/// The whole folder in one VM, as a client loads it, then asked — with the named character's own
+/// saved variables, because an interaction between two addons is what a single-addon probe cannot
+/// see and a player's config is half of what decides it.
+pub fn probe_all(
+    root: &Path,
+    saved: Option<(&str, &str)>,
+    screen: (f32, f32),
+    steps: &[Step],
+) -> ProbeOutcome {
+    let (account, character) = match saved {
+        Some((realm, char_name)) => (
+            crate::local_state::addon_saved_account_dir(),
+            crate::local_state::addon_saved_character_dir(realm, char_name),
+        ),
+        None => (None, None),
+    };
+    let Some(mut walk) = super::together::walk_folder(root, account, character, screen) else {
+        return ProbeOutcome {
+            name: "the whole folder".into(),
+            load_errors: vec!["VM: could not be created".into()],
+            ..Default::default()
+        };
+    };
+    // One row per folder that failed to load, named, so a probe reports what the survey would.
+    let load_errors: Vec<String> = walk
+        .load_errors
+        .iter()
+        .flat_map(|(folder, errs)| errs.iter().map(move |e| format!("{folder}: {e}")))
+        .collect();
+    let answers = run_steps(&mut walk.script, steps);
+    ProbeOutcome {
+        name: format!("the whole folder ({} addons)", walk.names.len()),
+        load_errors,
+        // The walk fires the session start itself, so its raises are already in the VM's log.
+        session_errors: walk.script.errors(),
+        answers,
+    }
+}
+
+/// Run each [`Step`] against a VM that is already loaded and seated.
+fn run_steps(script: &mut UiScript, steps: &[Step]) -> Vec<(String, String)> {
+    steps
         .iter()
         .map(|step| match step {
             Step::Eval(chunk) => {
@@ -125,12 +176,5 @@ pub fn probe(root: &Path, name: &str, steps: &[Step]) -> Option<ProbeOutcome> {
                 (format!("--mouse {x},{y}"), format!("= over {focus}"))
             }
         })
-        .collect();
-
-    Some(ProbeOutcome {
-        name: name.to_string(),
-        load_errors,
-        session_errors,
-        answers,
-    })
+        .collect()
 }
