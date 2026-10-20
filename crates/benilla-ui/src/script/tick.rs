@@ -263,6 +263,9 @@ impl super::UiScript {
         self.report_handler_profile(elapsed);
         // `WOW_UI_RAISES=<secs>`: beside it, and for the same window.
         self.report_raise_profile(elapsed);
+        // `WOW_UI_VERBS=<secs>`: the same window one level down — which binding the handlers above
+        // spent their self time inside.
+        super::verb_prof::report_window(elapsed);
         // `WOW_UI_TICK=<secs>`: this tick's phases fold in before the report, so the row the
         // report prints includes the tick that triggered it.
         split.mark(Phase::Reports);
