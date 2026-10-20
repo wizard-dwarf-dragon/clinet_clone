@@ -197,3 +197,54 @@ fn disarming_clears_the_window() {
         "and a disarmed VM keeps recording nothing"
     );
 }
+
+/// The column the mean cannot show: a handler that stalls one frame in ten ranks below a steadier
+/// one by self time and still has the larger worst call. The two bodies differ by 3x in work per
+/// the ratio below, which is the margin the ordering rests on — not an absolute duration.
+#[test]
+fn the_worst_call_is_one_calls_cost_and_not_the_mean() {
+    let mut s = armed();
+    s.run(
+        r#"
+        local function burn(n) local x = 0 for i = 1, n do x = x + i end return x end
+        -- 10 calls of 50k: the larger self time, the smaller single call.
+        local steady = CreateFrame("Frame", "Steady")
+        steady:SetScript("OnUpdate", function() burn(50000) end)
+        -- One call of 150k, on the first tick only: the smaller self time, the larger single call.
+        local spiky = CreateFrame("Frame", "Spiky")
+        spiky:SetScript("OnUpdate", function()
+          if not this.done then this.done = true burn(150000) end
+        end)
+        "#,
+    )
+    .unwrap();
+    for _ in 0..10 {
+        s.tick(0.016);
+    }
+    assert!(s.errors().is_empty(), "{:?}", s.errors());
+
+    let rows = s.handler_profile();
+    let steady = row(&rows, "Steady", "OnUpdate").expect("the steady handler");
+    let spiky = row(&rows, "Spiky", "OnUpdate").expect("the spiky handler");
+    assert_eq!((steady.calls, spiky.calls), (10, 10));
+    assert!(
+        steady.self_us > spiky.self_us,
+        "the steady handler costs more over the window, so it ranks first: {rows:#?}"
+    );
+    assert!(
+        spiky.worst_us > steady.worst_us,
+        "and the spiky one's single call is the worse stall, which is the whole point of the \
+         column: {rows:#?}"
+    );
+    assert!(
+        spiky.worst_us <= spiky.self_us,
+        "one call cannot cost more than every call"
+    );
+    let spiky_mean = spiky.self_us / f64::from(spiky.calls);
+    assert!(
+        spiky.worst_us > spiky_mean * 2.0,
+        "nine of its ten calls do nothing, so the mean hides the stall by about tenfold: \
+         worst {:.1} us against a mean of {spiky_mean:.1} us",
+        spiky.worst_us
+    );
+}

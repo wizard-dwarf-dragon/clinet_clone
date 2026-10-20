@@ -536,15 +536,27 @@ fn tick_bench() {
             rows.len(),
             total / 1000.0 / per
         );
-        println!("[tick]   self/f(us)  total/f(us)  calls/f  handler");
+        println!("[tick]   self/f(us)  total/f(us)  calls/f   worst(us)  handler");
         for r in rows.iter().take(15) {
             println!(
-                "[tick] {:11.1} {:12.1} {:8.2}  {}:{}",
+                "[tick] {:11.1} {:12.1} {:8.2} {:11.1}  {}:{}",
                 r.self_us / per,
                 r.total_us / per,
                 f64::from(r.calls) / per,
+                r.worst_us,
                 r.frame,
                 r.script
+            );
+        }
+        // A handler that stalls one frame in five hundred has a mean near zero and never reaches
+        // the table above, so the worst single call is ranked on its own.
+        let mut by_worst: Vec<&benilla_ui::script::HandlerRow> = rows.iter().collect();
+        by_worst.sort_by(|a, b| b.worst_us.total_cmp(&a.worst_us));
+        println!("[tick] {label} worst single call:");
+        for r in by_worst.iter().take(8) {
+            println!(
+                "[tick] {:11.1} us once  (self {:.1} us over {} calls)  {}:{}",
+                r.worst_us, r.self_us, r.calls, r.frame, r.script
             );
         }
     }

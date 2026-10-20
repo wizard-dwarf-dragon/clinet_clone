@@ -35,12 +35,22 @@ fn env_period() -> Option<f32> {
     })
 }
 
+/// A single call this slow is a dropped frame at any framerate a player plays at, so it is worth
+/// naming on its own even when its mean is nothing.
+const STALL_US: f64 = 2000.0;
+
+/// How many stalling handlers the report names.
+const STALL_ROWS: usize = 8;
+
 /// One `(frame, script)` pair's accumulation over the current window.
 struct Slot {
     script: String,
     calls: u32,
     total_ns: u64,
     self_ns: u64,
+    /// The costliest single call's self time. A handler that stalls a frame once every few
+    /// seconds is invisible in a mean over 500 frames, and a stall is what a player feels.
+    worst_ns: u64,
 }
 
 /// The profiler's state, one per VM, keyed by frame id: names resolve at report time, and a frame
@@ -115,12 +125,14 @@ impl Drop for Fire<'_> {
                 slot.calls += 1;
                 slot.total_ns += total;
                 slot.self_ns += self_ns;
+                slot.worst_ns = slot.worst_ns.max(self_ns);
             }
             None => slots.push(Slot {
                 script: self.script.to_string(),
                 calls: 1,
                 total_ns: total,
                 self_ns,
+                worst_ns: self_ns,
             }),
         }
     }
@@ -137,6 +149,8 @@ pub struct HandlerRow {
     pub self_us: f64,
     /// Microseconds in this handler, including the handlers it fired.
     pub total_us: f64,
+    /// The costliest single call's self time, in microseconds.
+    pub worst_us: f64,
 }
 
 impl UiScript {
@@ -162,33 +176,38 @@ impl UiScript {
     /// This VM's handler costs over the current window as totals, heaviest self time first.
     pub fn handler_profile(&self) -> Vec<HandlerRow> {
         // Snapshot, then release the borrow: labelling reaches into the model and back into Lua.
-        let raw: Vec<(u32, String, u32, u64, u64)> = match self.lua.app_data_ref::<HandlerProf>() {
-            Some(prof) => prof
-                .rows
-                .iter()
-                .flat_map(|(&id, slots)| {
-                    slots.iter().map(move |slot| {
-                        (
-                            id,
-                            slot.script.clone(),
-                            slot.calls,
-                            slot.self_ns,
-                            slot.total_ns,
-                        )
+        let raw: Vec<(u32, String, u32, u64, u64, u64)> =
+            match self.lua.app_data_ref::<HandlerProf>() {
+                Some(prof) => prof
+                    .rows
+                    .iter()
+                    .flat_map(|(&id, slots)| {
+                        slots.iter().map(move |slot| {
+                            (
+                                id,
+                                slot.script.clone(),
+                                slot.calls,
+                                slot.self_ns,
+                                slot.total_ns,
+                                slot.worst_ns,
+                            )
+                        })
                     })
-                })
-                .collect(),
-            None => return Vec::new(),
-        };
+                    .collect(),
+                None => return Vec::new(),
+            };
         let mut rows: Vec<HandlerRow> = raw
             .into_iter()
-            .map(|(id, script, calls, self_ns, total_ns)| HandlerRow {
-                frame: self.handler_label(id, &script),
-                script,
-                calls,
-                self_us: self_ns as f64 / 1000.0,
-                total_us: total_ns as f64 / 1000.0,
-            })
+            .map(
+                |(id, script, calls, self_ns, total_ns, worst_ns)| HandlerRow {
+                    frame: self.handler_label(id, &script),
+                    script,
+                    calls,
+                    self_us: self_ns as f64 / 1000.0,
+                    total_us: total_ns as f64 / 1000.0,
+                    worst_us: worst_ns as f64 / 1000.0,
+                },
+            )
             .collect();
         rows.sort_by(|a, b| {
             b.self_us
@@ -287,13 +306,14 @@ fn print_report(rows: &[HandlerRow], window: f32, frames: u32, nested: u32) {
         total_self / per_frame,
     );
     eprintln!("[ui-handlers] by script: {}", rollup.join("  "));
-    eprintln!("[ui-handlers]   self/f  total/f  calls/f  handler");
+    eprintln!("[ui-handlers]   self/f  total/f  calls/f    worst  handler");
     for row in rows.iter().take(REPORT_ROWS) {
         eprintln!(
-            "[ui-handlers] {:8.1} {:8.1} {:8.2}  {}:{}",
+            "[ui-handlers] {:8.1} {:8.1} {:8.2} {:8.1}  {}:{}",
             row.self_us / per_frame,
             row.total_us / per_frame,
             f64::from(row.calls) / per_frame,
+            row.worst_us,
             row.frame,
             row.script,
         );
@@ -301,8 +321,34 @@ fn print_report(rows: &[HandlerRow], window: f32, frames: u32, nested: u32) {
     if let Some(rest) = rows.len().checked_sub(REPORT_ROWS).filter(|n| *n > 0) {
         let tail: f64 = rows.iter().skip(REPORT_ROWS).map(|r| r.self_us).sum();
         eprintln!(
-            "[ui-handlers] {:8.1}                    … {rest} more",
+            "[ui-handlers] {:8.1}                             … {rest} more",
             tail / per_frame
+        );
+    }
+    print_stalls(rows);
+}
+
+/// The handlers whose worst single call cost a frame, which the table above cannot show: it ranks
+/// by the mean, and a handler that stalls once in five hundred frames has a mean near zero. Only
+/// the ones the table left out, so the block says something new or nothing.
+fn print_stalls(rows: &[HandlerRow]) {
+    let mut worst: Vec<&HandlerRow> = rows
+        .iter()
+        .skip(REPORT_ROWS)
+        .filter(|r| r.worst_us >= STALL_US)
+        .collect();
+    if worst.is_empty() {
+        return;
+    }
+    worst.sort_by(|a, b| b.worst_us.total_cmp(&a.worst_us));
+    eprintln!(
+        "[ui-handlers] worst single call, among the {} not listed above:",
+        rows.len() - REPORT_ROWS
+    );
+    for row in worst.iter().take(STALL_ROWS) {
+        eprintln!(
+            "[ui-handlers] {:8.1} us once  (self {:.1} us over {} calls)  {}:{}",
+            row.worst_us, row.self_us, row.calls, row.frame, row.script,
         );
     }
 }
