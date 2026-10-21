@@ -19,6 +19,27 @@ fn opt_str(lua: &Lua, s: Option<&String>) -> mlua::Result<Value> {
     })
 }
 
+/// `TRADE_SKILL_UPDATE`, dispatched **now**, as the one helper all four list mutators tail-call
+/// does (`0x4fd710`, `0x4fd730`, `0x4fd750` -> `reference/1.12-verb-events.tsv`).
+///
+/// Inline is the whole point, not a detail. These four verbs are called *from* a
+/// `TRADE_SKILL_UPDATE` handler — a profession library reads the list by expanding every header,
+/// walking it and folding back what was folded — so the signal is re-entrant by construction, and
+/// every addon that does it carries its own guard against that: an in-progress flag, or a scan
+/// counter. Those guards are written against an inline signal, and only an inline signal lands
+/// inside the window they cover.
+///
+/// Queued for the next frame instead, the signal arrives after the guard has cleared, the library
+/// scans again, its scan calls these verbs again, and the two sides keep each other alive at one
+/// fire a frame for as long as the window is open. grom's 2026-10-21 session had exactly that:
+/// `[ui-events]` reporting `TRADE_SKILL_UPDATE · 1.01 fires/f` across 37 consecutive windows —
+/// three unbroken minutes — at 0.58-0.84 ms a frame in handlers over ~900 calls a window, four
+/// addons rebuilding their recipe lists every frame for nothing. It is the 118-second and
+/// 61-second stretches at 55-70 fps in a session whose median was 86.
+fn signal_trade_skill_update(lua: &Lua) {
+    crate::script::tick::fire_event_into(lua, "TRADE_SKILL_UPDATE", Vec::new());
+}
+
 /// Register the tradeskill globals.
 pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     let g = lua.globals();
@@ -177,18 +198,22 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "ExpandTradeSkillSubClass",
         lua.create_function(|lua, id: usize| {
-            let mut model = lua.app_data_mut::<Model>().expect("model app_data");
-            set_collapsed(&mut model, id, false);
-            model.trade_skill_touched = true;
+            {
+                let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+                set_collapsed(&mut model, id, false);
+            }
+            signal_trade_skill_update(lua);
             Ok(())
         })?,
     )?;
     g.set(
         "CollapseTradeSkillSubClass",
         lua.create_function(|lua, id: usize| {
-            let mut model = lua.app_data_mut::<Model>().expect("model app_data");
-            set_collapsed(&mut model, id, true);
-            model.trade_skill_touched = true;
+            {
+                let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+                set_collapsed(&mut model, id, true);
+            }
+            signal_trade_skill_update(lua);
             Ok(())
         })?,
     )?;
@@ -332,8 +357,8 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     // The subclass and inv-slot filters (Blizzard_TradeSkillUI.lua:314-414): index i is 1-based
     // into `GetTradeSkillSubClasses` (`0x4ffc70` bounds-checks it) or `GetTradeSkillInvSlots`, and
     // 0 is all. `Set*(i, 1, 1)` shows only i, as every menu click does; `Set*(i, 1)` shows i and
-    // `Set*(i, 0)` hides it. Each set fires TRADE_SKILL_UPDATE through the touched flag
-    // (`0x4fd710`), and `Get*(0)` asks whether everything is shown. The reference's per-header
+    // `Set*(i, 0)` hides it. Each set fires TRADE_SKILL_UPDATE inline (`0x4fd710`, see
+    // [`signal_trade_skill_update`]), and `Get*(0)` asks whether everything is shown. The reference's per-header
     // subclass flag (`+0xc`, mask `0x84dd60`) is kept here as hidden group keys.
     g.set(
         "GetTradeSkillSubClassFilter",
@@ -361,33 +386,35 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
         "SetTradeSkillSubClassFilter",
         lua.create_function(
             |lua, (index, on, exclusive): (usize, Option<i64>, Option<i64>)| {
-                let mut model = lua.app_data_mut::<Model>().expect("model app_data");
-                let Some(t) = model.trade_skill.as_ref() else {
-                    return Ok(());
-                };
-                let keys: Vec<(u32, u32)> = build_groups(&t.recipes)
-                    .into_iter()
-                    .map(|g| g.key)
-                    .collect();
-                let on = on.unwrap_or(1) != 0;
-                let exclusive = exclusive.unwrap_or(0) != 0;
-                match index.checked_sub(1) {
-                    None => model.trade_skill_subclass_hidden.clear(),
-                    Some(n) => {
-                        let Some(&key) = keys.get(n) else {
-                            return Ok(());
-                        };
-                        if on && exclusive {
-                            model.trade_skill_subclass_hidden =
-                                keys.iter().copied().filter(|&k| k != key).collect();
-                        } else if on {
-                            model.trade_skill_subclass_hidden.remove(&key);
-                        } else {
-                            model.trade_skill_subclass_hidden.insert(key);
+                {
+                    let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+                    let Some(t) = model.trade_skill.as_ref() else {
+                        return Ok(());
+                    };
+                    let keys: Vec<(u32, u32)> = build_groups(&t.recipes)
+                        .into_iter()
+                        .map(|g| g.key)
+                        .collect();
+                    let on = on.unwrap_or(1) != 0;
+                    let exclusive = exclusive.unwrap_or(0) != 0;
+                    match index.checked_sub(1) {
+                        None => model.trade_skill_subclass_hidden.clear(),
+                        Some(n) => {
+                            let Some(&key) = keys.get(n) else {
+                                return Ok(());
+                            };
+                            if on && exclusive {
+                                model.trade_skill_subclass_hidden =
+                                    keys.iter().copied().filter(|&k| k != key).collect();
+                            } else if on {
+                                model.trade_skill_subclass_hidden.remove(&key);
+                            } else {
+                                model.trade_skill_subclass_hidden.insert(key);
+                            }
                         }
                     }
                 }
-                model.trade_skill_touched = true;
+                signal_trade_skill_update(lua);
                 Ok(())
             },
         )?,
@@ -436,30 +463,32 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
         "SetTradeSkillInvSlotFilter",
         lua.create_function(
             |lua, (index, on, exclusive): (usize, Option<i64>, Option<i64>)| {
-                let mut model = lua.app_data_mut::<Model>().expect("model app_data");
-                if model.trade_skill.is_none() {
-                    return Ok(());
-                }
-                let bits = present_inv_slots(&model);
-                let on = on.unwrap_or(1) != 0;
-                let exclusive = exclusive.unwrap_or(0) != 0;
-                // The mask each path writes, as `0x4fd730` is called.
-                match index.checked_sub(1) {
-                    None => model.trade_skill_invslot_mask = u32::MAX,
-                    Some(n) => {
-                        let Some(&bit) = bits.get(n) else {
-                            return Ok(());
-                        };
-                        if on && exclusive {
-                            model.trade_skill_invslot_mask = 1 << bit;
-                        } else if on {
-                            model.trade_skill_invslot_mask |= 1 << bit;
-                        } else {
-                            model.trade_skill_invslot_mask &= !(1 << bit);
+                {
+                    let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+                    if model.trade_skill.is_none() {
+                        return Ok(());
+                    }
+                    let bits = present_inv_slots(&model);
+                    let on = on.unwrap_or(1) != 0;
+                    let exclusive = exclusive.unwrap_or(0) != 0;
+                    // The mask each path writes, as `0x4fd730` is called.
+                    match index.checked_sub(1) {
+                        None => model.trade_skill_invslot_mask = u32::MAX,
+                        Some(n) => {
+                            let Some(&bit) = bits.get(n) else {
+                                return Ok(());
+                            };
+                            if on && exclusive {
+                                model.trade_skill_invslot_mask = 1 << bit;
+                            } else if on {
+                                model.trade_skill_invslot_mask |= 1 << bit;
+                            } else {
+                                model.trade_skill_invslot_mask &= !(1 << bit);
+                            }
                         }
                     }
                 }
-                model.trade_skill_touched = true;
+                signal_trade_skill_update(lua);
                 Ok(())
             },
         )?,

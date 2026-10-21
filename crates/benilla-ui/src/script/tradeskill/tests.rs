@@ -721,25 +721,90 @@ fn one_hand_weapon_spans_both_hand_slots() {
     );
 }
 
-/// Each filter or fold raises the flag the app answers with TRADE_SKILL_UPDATE (`0x4fd710`,
-/// `0x4fd750`).
+/// Each filter or fold fires TRADE_SKILL_UPDATE **inside its own call** (`0x4fd710`, `0x4fd730`,
+/// `0x4fd750`), not on a flag for the next frame: `fired` is read with the verb's `run` still on
+/// the stack, so a deferred signal fails this.
 #[test]
-fn filter_and_fold_mutators_raise_the_touched_flag() {
+fn each_filter_and_fold_mutator_fires_trade_skill_update_inline() {
     let mut s = UiScript::new().unwrap();
     s.set_trade_skill(Some(state()));
-    assert!(!s.take_trade_skill_touched());
+    s.run(
+        r#"
+        fired = 0
+        local f = CreateFrame("Frame")
+        f:RegisterEvent("TRADE_SKILL_UPDATE")
+        f:SetScript("OnEvent", function() fired = fired + 1 end)
+        "#,
+    )
+    .unwrap();
+    assert_eq!(s.eval::<i64>("return fired").unwrap(), 0);
 
-    s.run("SetTradeSkillSubClassFilter(2, 1, 1)").unwrap();
-    assert!(s.take_trade_skill_touched());
-    assert!(!s.take_trade_skill_touched(), "drained");
+    for (n, verb) in [
+        "SetTradeSkillSubClassFilter(2, 1, 1)",
+        "SetTradeSkillInvSlotFilter(0, 1, 1)",
+        "CollapseTradeSkillSubClass(0)",
+        "ExpandTradeSkillSubClass(0)",
+    ]
+    .iter()
+    .enumerate()
+    {
+        s.run(verb).unwrap();
+        assert_eq!(
+            s.eval::<i64>("return fired").unwrap(),
+            n as i64 + 1,
+            "{verb} did not fire TRADE_SKILL_UPDATE in its own call"
+        );
+    }
+}
 
-    s.run("SetTradeSkillInvSlotFilter(0, 1, 1)").unwrap();
-    assert!(s.take_trade_skill_touched());
+/// The loop this inlining exists to prevent, in the shape the live one had.
+///
+/// A profession library reads the recipe list from its own `TRADE_SKILL_UPDATE` handler by
+/// unfolding every header and folding back what was folded, and guards the re-entrant signal that
+/// makes with an in-progress flag (`LibCraftingProfessions-1.0.lua:555`, `:829`). Fired inline the
+/// signal lands inside that flag's window and is swallowed, so one real update is one scan. Queued
+/// for the next frame it lands after the flag has cleared: the library scans again, the scan calls
+/// the verb again, and neither side ever stops — `1.01 fires/f` for as long as the window is open.
+#[test]
+fn a_librarys_own_reentrancy_guard_ends_the_cascade_in_one_frame() {
+    let mut s = UiScript::new().unwrap();
+    s.set_trade_skill(Some(state()));
+    s.run(
+        r#"
+        scans = 0
+        local scanning = false
+        local f = CreateFrame("Frame")
+        f:RegisterEvent("TRADE_SKILL_UPDATE")
+        f:SetScript("OnEvent", function()
+            if scanning then return end
+            scanning = true
+            scans = scans + 1
+            -- What the library's scan does: unfold everything, read, fold back.
+            ExpandTradeSkillSubClass(0)
+            CollapseTradeSkillSubClass(1)
+            SetTradeSkillSubClassFilter(0, 1, 1)
+            scanning = false
+        end)
+        "#,
+    )
+    .unwrap();
 
-    s.run("CollapseTradeSkillSubClass(0)").unwrap();
-    assert!(s.take_trade_skill_touched());
-    s.run("ExpandTradeSkillSubClass(0)").unwrap();
-    assert!(s.take_trade_skill_touched());
+    s.fire_event("TRADE_SKILL_UPDATE", vec![]);
+    assert_eq!(
+        s.eval::<i64>("return scans").unwrap(),
+        1,
+        "the re-entrant signals should be swallowed by the guard, not counted"
+    );
+
+    // And nothing is owed to a later frame: ticking does not start another scan.
+    for _ in 0..10 {
+        s.tick(1.0 / 60.0);
+    }
+    assert_eq!(
+        s.eval::<i64>("return scans").unwrap(),
+        1,
+        "one real update must be one scan, not one a frame for as long as the window is open"
+    );
 }
 
 /// ItemLevel (`record+0x14`) sorts between tier and name.

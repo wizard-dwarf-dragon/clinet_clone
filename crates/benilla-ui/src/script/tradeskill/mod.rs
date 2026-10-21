@@ -169,12 +169,4 @@ impl super::UiScript {
     pub fn take_trade_skill_close(&mut self) -> bool {
         std::mem::take(&mut self.model_mut().trade_skill_close)
     }
-
-    /// Whether a filter or fold changed since the last drain. The reference re-sorts and fires
-    /// `TRADE_SKILL_UPDATE` (event `0x13a`) inside the call (`0x4fd710`, `0x4fd730`, `0x4fd750`);
-    /// the app fires it the same frame, and the stock filter and collapse-all clicks repaint only
-    /// off that event.
-    pub fn take_trade_skill_touched(&mut self) -> bool {
-        std::mem::take(&mut self.model_mut().trade_skill_touched)
-    }
 }

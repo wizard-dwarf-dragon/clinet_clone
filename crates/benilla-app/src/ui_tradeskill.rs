@@ -478,12 +478,12 @@ fn drain_trade_skill(
         }
     }
 
-    // A filter or expand/collapse fires `TRADE_SKILL_UPDATE` from inside the reference's C call
-    // (`0x4fd710`, `0x4fd750`); ours is the touched flag, answered the same frame.
-    let touched = script.take_trade_skill_touched();
-    if touched && open.line.is_some() {
-        script.fire_event("TRADE_SKILL_UPDATE", vec![]);
-    }
+    // A filter or expand/collapse fires `TRADE_SKILL_UPDATE` from inside its own call, as the
+    // reference's C helper does (`benilla_ui::script::tradeskill::api::signal_trade_skill_update`).
+    // It used to be a flag drained here and answered the next frame, which is a different event:
+    // the addon guard that swallows the re-entrant signal had cleared by then, so the library
+    // rescanned, its rescan called the verb, and the two ran each other at one fire a frame for as
+    // long as the window was open.
 
     if script.take_trade_skill_close() {
         debug!("ui_tradeskill: client-side close (no packet)");

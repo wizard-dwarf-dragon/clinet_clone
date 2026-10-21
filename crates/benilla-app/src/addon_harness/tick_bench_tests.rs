@@ -798,6 +798,11 @@ fn tick_bench() {
         // Every event `ui_quest`, `ui_quest_log` and `ui_quest_share` fire, plus the two the
         // reference fires beside them on a turn-in, in the order a turn-in produces them.
         for event in [
+            "WORLD_MAP_UPDATE",
+            "GOSSIP_SHOW",
+            "GOSSIP_CLOSED",
+            "TRAINER_SHOW",
+            "TRADE_SKILL_SHOW",
             "QUEST_DETAIL",
             "QUEST_PROGRESS",
             "QUEST_COMPLETE",
@@ -849,17 +854,26 @@ fn tick_bench() {
         // Measured 2026-10-21 on grom's own 92-addon interface, three fires each:
         //
         //   us/fire    worst  event
-        //      5068    14759  QUEST_DETAIL      <- HCQuest.lua:139 took 14,097 us of ONE fire
-        //       764     1324  QUEST_LOG_UPDATE
-        //       662     1564  QUEST_FINISHED
+        //      7539    22094  QUEST_DETAIL        <- HCQuest.lua:139 took 16,498 us of ONE fire
+        //      1047     2759  QUEST_FINISHED
+        //       834     1284  QUEST_LOG_UPDATE
+        //       455      905  TRADE_SKILL_SHOW
+        //       228      545  GOSSIP_SHOW
+        //         -        -  WORLD_MAP_UPDATE, GOSSIP_CLOSED, TRAINER_SHOW: below the top rows
         //
-        // **Read `us/fire` against `worst` before believing either.** QUEST_DETAIL's 14.8 ms is
+        // **Read `us/fire` against `worst` before believing either.** QUEST_DETAIL's 22.1 ms is
         // one fire of three; the other two cost ~0.1 ms, so it is HCQuest building something once
-        // and keeping it, not a cost a player pays per quest. With that read correctly, **no quest
-        // event costs more than ~1.5 ms recurring here** — which means this bench does not
-        // reproduce the 57-73 ms `feed_quest` spikes of the live session, and says so rather than
-        // offering a number that looks like an answer. The bench's quest log is empty and pfQuest
-        // has no real route to recompute; the live `[ui-events]` row is what will attribute it.
+        // and keeping it, not a cost a player pays per quest. With that read correctly, **no event
+        // here costs more than ~1.5 ms recurring**.
+        //
+        // The five non-quest events are the ones grom's 2026-10-21 `[ui-events]` named live, at
+        // 45-72 ms a fire and 12-38 ms for `WORLD_MAP_UPDATE`. They cost ~0.2-0.5 ms here, and the
+        // gap is the point: this harness has no NPC in front of it, no gossip options, no trainer
+        // list, no open world map and an empty quest log, so the handlers that spend the live
+        // milliseconds find nothing to do and return. **This bench does not reproduce a
+        // panel-show or map-repaint cost**, and it says so rather than offering a number that
+        // looks like an answer. Fire these to catch a regression in what the dispatch itself
+        // costs; read the live `[ui-events]` row for what the fan-out costs a player.
     }
 
     // ── What one addon bug costs a frame ────────────────────────────────────────────────────

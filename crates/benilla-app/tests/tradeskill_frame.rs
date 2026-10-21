@@ -92,12 +92,9 @@ fn state() -> TradeSkillState {
     }
 }
 
-/// What the app does after a list mutator: drain the touched flag and fire `TRADE_SKILL_UPDATE`.
-fn pump(script: &mut UiScript) {
-    if script.take_trade_skill_touched() {
-        script.fire_event("TRADE_SKILL_UPDATE", vec![]);
-    }
-}
+/// Nothing: a list mutator fires `TRADE_SKILL_UPDATE` inside its own call now, as the reference's
+/// helper does. Kept at the call sites so each one still reads as "and then the window repaints".
+fn pump(_script: &mut UiScript) {}
 
 #[test]
 fn collapse_all_tab_and_filter_dropdowns_work_end_to_end() {

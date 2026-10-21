@@ -49,27 +49,6 @@ const ELSEWHERE: &[(&str, &str, &str)] = &[
         "QUEST_LOG_UPDATE",
         "benilla-app/src/ui_quest_log.rs",
     ),
-    // `trade_skill_touched`, set by all four verbs, drained by `take_trade_skill_touched`.
-    (
-        "CollapseTradeSkillSubClass",
-        "TRADE_SKILL_UPDATE",
-        "benilla-app/src/ui_tradeskill.rs",
-    ),
-    (
-        "ExpandTradeSkillSubClass",
-        "TRADE_SKILL_UPDATE",
-        "benilla-app/src/ui_tradeskill.rs",
-    ),
-    (
-        "SetTradeSkillInvSlotFilter",
-        "TRADE_SKILL_UPDATE",
-        "benilla-app/src/ui_tradeskill.rs",
-    ),
-    (
-        "SetTradeSkillSubClassFilter",
-        "TRADE_SKILL_UPDATE",
-        "benilla-app/src/ui_tradeskill.rs",
-    ),
     // `repeat_count` moved (`repeat_changed`).
     (
         "DoTradeSkill",
