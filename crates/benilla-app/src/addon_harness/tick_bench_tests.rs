@@ -670,6 +670,109 @@ fn tick_bench() {
         // `[ui-phases]` site tally is what names the real one.
     }
 
+    // ── What one `SetScale` a frame costs ───────────────────────────────────────────────────
+    //
+    // This is the one the live site tally named. `[ui-phases]`'s per-write-site breakdown put
+    // **232 of 463** whole-graph derivations in grom's 2026-10-20 session at
+    // `object/frame_state.rs:427` — the `touch_layout()` inside `SetScale` — and the four
+    // costliest windows of the run were 36 to 64 of them each, nothing else.
+    //
+    // The caller is pfUI's action-button press animation
+    // (`pfUI/modules/actionbar.lua:182`, `:207`, `:233`, `:259`): while a button's animation is
+    // live its `OnUpdate` runs `this:SetScale(this:GetScale() + fade)` **every frame** for the
+    // ~60 frames the alpha takes to reach zero. Every one of those calls changes the scale, so
+    // every one gives up naming, so every one makes the next resolve derive all ~44,000 regions.
+    // Pressing an ability is what starts it, which is why it is a combat problem.
+    //
+    // Two windows, identical but for the value written: `changing` moves the scale every frame,
+    // `same` writes the value it already holds, so `set_scale`'s `changed` guard is false and no
+    // layout write happens at all. The difference is the derivation and nothing else — same
+    // frame, same graph, same binding, same call count.
+    {
+        s.run(
+            "if not BenillaScaleProbe then \
+               BenillaScaleProbe = CreateFrame(\"Frame\", \"BenillaScaleProbe\", UIParent) \
+               BenillaScaleProbe:SetWidth(36) \
+               BenillaScaleProbe:SetHeight(36) \
+               BenillaScaleProbe:SetPoint(\"CENTER\", UIParent, \"CENTER\", 0, 0) \
+               local t = BenillaScaleProbe:CreateTexture(nil, \"OVERLAY\") \
+               t:SetAllPoints(BenillaScaleProbe) \
+             end",
+        )
+        .expect("probe frame");
+        let mut row = |label: &str, changing: bool| {
+            // Settle: the probe's own mint has to be spent before the window, or it pays for it.
+            for _ in 0..30 {
+                feed_units(&mut s, Company::Grouped);
+                s.sync_nameplates(GEOMETRY, &plates);
+                s.tick(1.0 / 60.0);
+                answer_measures(&mut s);
+                s.resolve();
+            }
+            let _ = s.take_errors();
+            let _ = s.take_layout_derive_sites();
+            let derives = s.layout_derivations();
+            let (mut resolve_ms, mut worst_ms) = (0.0, 0.0_f64);
+            let mut measures = 0usize;
+            for frame in 0..FRAMES {
+                feed_units(&mut s, Company::Grouped);
+                s.sync_nameplates(GEOMETRY, &plates);
+                // pfUI's own step is `30/GetFramerate()*0.05`; a twenty-frame ramp keeps the
+                // value in the range a button animation actually walks through.
+                let scale = if changing {
+                    1.0 + 0.01 * f64::from(frame % 20)
+                } else {
+                    1.0
+                };
+                s.run(&format!("BenillaScaleProbe:SetScale({scale})"))
+                    .expect("set scale");
+                s.tick(1.0 / 60.0);
+                let b = Instant::now();
+                measures += answer_measures(&mut s);
+                s.resolve();
+                let this = ms(b);
+                resolve_ms += this;
+                worst_ms = worst_ms.max(this);
+            }
+            let derives = s.layout_derivations() - derives;
+            println!(
+                "[scale] {label:<8} resolve {:.3} ms/f (worst frame {worst_ms:.1} ms) · \
+                 {:.3} derivations/f ({derives} in {FRAMES} frames) · {:.0} measures/f{}",
+                resolve_ms / per,
+                f64::from(u32::try_from(derives).unwrap_or(u32::MAX)) / per,
+                per_derive(u64::try_from(measures).unwrap_or(u64::MAX)) / per,
+                if derives > 0 {
+                    format!(" → {:.2} ms each", resolve_ms / per_derive(derives))
+                } else {
+                    String::new()
+                },
+            );
+            for (site, n) in s.take_layout_derive_sites().iter().take(4) {
+                println!("[scale] {label:<8}   {n:5} from {site}");
+            }
+        };
+        row("same", false);
+        row("changing", true);
+        // Measured 2026-10-20 on the player's own 92-addon interface, 43,195 regions:
+        //
+        //   before   changing  resolve 0.601 ms/f (worst 1.2 ms) · 0.996 derivations/f (239/240)
+        //   after    changing  resolve 0.005 ms/f (worst 0.0 ms) · 0.000 derivations/f (  0/240)
+        //   control  same      resolve 0.005 ms/f (worst 0.0 ms) · 0.000 derivations/f (  0/240)
+        //
+        // 239 of 240 frames derived the whole graph, and the site tally named
+        // `object/frame_state.rs:427` for every one of them. The fix was two narrowings at that
+        // one site, both of which already existed for `SetParent`'s sake: name the subtree on the
+        // layout ledger (`Model::touch_layout_subtree_scale`) instead of giving up, and name the
+        // subtree's regions on the measure ledger instead of dropping it. The second mattered
+        // more than the first here — a dropped measure ledger makes the next
+        // `fontstrings_needing_measure` walk all 43,195 regions to issue zero requests, which is
+        // why `measures/f` reads 0 in both rows while the cost was 120x apart.
+        //
+        // `changing` is now indistinguishable from `same`, which is the point: the window still
+        // does the same 240 `SetScale` calls and still moves the rects, it just no longer pays
+        // for the whole interface to do it.
+    }
+
     // ── What one addon bug costs a frame ────────────────────────────────────────────────────
     //
     // mlua's protected call installs a message handler that, for every stack level, searches the

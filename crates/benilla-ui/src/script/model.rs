@@ -2103,9 +2103,17 @@ impl Model {
         }
     }
 
-    /// A `SetParent` under `root`: only the subtree's scale moves, as anchor targets are ids fixed
-    /// at `SetPoint`. Addon pools reparent hundreds of frames a redraw, so this stays precise.
-    pub(crate) fn touch_layout_reparent(&mut self, root: FrameHandle) {
+    /// A write that moved the **effective scale** of `root`'s subtree and nothing else: a
+    /// `SetParent`, or a `SetScale` on `root` itself. Anchor targets are ids fixed at `SetPoint`,
+    /// so no edge moves and the roster is unchanged — only each node's scale input.
+    ///
+    /// Both callers are hot and for the same reason: addon pools reparent hundreds of frames a
+    /// redraw, and pfUI's action-button press animation walks a button overlay's scale a step
+    /// every frame for the ~60 frames its fade lasts. Giving up naming for either one costs a
+    /// whole-graph derivation per call — 232 of the 463 in one measured session, and the four
+    /// costliest five-second windows of that run were almost nothing else. See the `[scale]` row
+    /// in `benilla-app`'s `tick_bench`.
+    pub(crate) fn touch_layout_subtree_scale(&mut self, root: FrameHandle) {
         let mut subtree = vec![root];
         let mut at = 0;
         while at < subtree.len() {
@@ -2119,11 +2127,23 @@ impl Model {
         let Model {
             arena,
             layout_inputs,
+            measure_dirty,
             ..
         } = self;
         for &h in &subtree {
             if let Some(f) = arena.frame(h) {
                 layout_inputs.entry(h).or_default().scale = f.effective_scale;
+                // The owner's effective scale is in every one of its FontStrings' measure keys
+                // (`layout::stale_measure_key`), and it is the *only* thing outside a region's own
+                // data that key reads — so the subtree's regions are exactly the ones that can go
+                // stale, and the ledger does not have to be dropped for them. A `None` ledger
+                // makes the next `fontstrings_needing_measure` walk all 43,000 regions of a real
+                // interface to issue, typically, no requests at all. The walk is kept honest by
+                // the verify build, which runs it beside the drain and panics on any stale region
+                // the ledger missed.
+                if let Some(list) = measure_dirty.as_mut() {
+                    list.extend(f.regions.iter().copied());
+                }
             }
         }
         for h in subtree {

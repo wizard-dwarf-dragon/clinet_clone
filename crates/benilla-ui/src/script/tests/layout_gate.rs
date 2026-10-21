@@ -562,6 +562,129 @@ fn a_derivation_names_the_write_site_and_not_the_bookkeeper() {
         mixed.iter().map(|(site, _)| site.as_str()).collect();
     assert!(
         distinct.len() >= 2,
-        "two different writes should name two different sites, got {distinct:?} — every row on          one line means a `#[track_caller]` is missing from the naming chain and the tally is          reporting its own bookkeeper"
+        "two different writes should name two different sites, got {distinct:?} — every row on \
+         one line means a `#[track_caller]` is missing from the naming chain and the tally \
+         is reporting its own bookkeeper"
     );
+}
+
+/// How many times the graph has been derived from scratch.
+fn derives(s: &UiScript) -> u64 {
+    s.lua()
+        .app_data_ref::<Model>()
+        .expect("model app_data")
+        .layout_derives
+}
+
+/// A `SetScale` names its subtree instead of giving up on the whole graph.
+///
+/// It used to give up. `[ui-phases]`'s per-write-site tally put **232 of the 463** whole-graph
+/// derivations in grom's 2026-10-20 session on `SetScale`'s own `touch_layout()`, and the four
+/// costliest five-second windows of that run were 36 to 64 of them and almost nothing else. The
+/// caller is pfUI's action-button press animation, which walks a button overlay's scale one step
+/// per frame for the ~60 frames its fade lasts (`pfUI/modules/actionbar.lua:182`) — so pressing an
+/// ability bought a derivation of all ~44,000 regions every frame until it faded out.
+///
+/// A scale write is the same invalidation a `SetParent` makes: the subtree's `effective_scale`
+/// moves, no anchor edge moves and the roster is unchanged, so `touch_layout_subtree_scale` names
+/// it. The graph here is three frames deep with a FontString on the deepest, because the derive
+/// syncs *every* live frame's scale into `layout_inputs` and a region reads its owner frame's — a
+/// narrowing that stopped at the first child would resolve this correctly and prove nothing.
+///
+/// That the rects are still **right** is not asserted here: `WOW_LAYOUT_VERIFY` is forced on in
+/// this crate's tests and re-derives the whole graph after every `resolve()` below, panicking on
+/// any rect the incremental pass got wrong. This test owns the other half — that the cheap path
+/// was taken at all.
+#[test]
+fn scaling_a_frame_names_its_subtree_and_does_not_derive_the_graph() {
+    let mut s = script();
+    s.set_screen_size(800.0, 600.0);
+    setup(&s);
+    s.run(
+        r#"
+        grand = CreateFrame("Frame", "Grand", child)
+        grand:SetWidth(10); grand:SetHeight(10)
+        grand:SetPoint("TOPLEFT", child, "BOTTOMLEFT", 0, 0)
+        label = grand:CreateFontString("Label", "ARTWORK")
+        label:SetPoint("TOPLEFT", grand, "TOPLEFT", 2, -2)
+        "#,
+    )
+    .expect("deep setup");
+    s.resolve();
+    s.resolve(); // settle: a ledger is live, and the gate is closed
+    let _ = s.take_layout_derive_sites(); // the first take is what arms the tally
+    let (was_epoch, was_solves, was_derives) = (epoch(&s), solves(&s), derives(&s));
+
+    s.run("Parent:SetScale(1.5)").expect("scale the parent");
+    s.resolve();
+
+    assert_eq!(
+        derives(&s),
+        was_derives,
+        "a scale write should name its subtree, not derive the graph"
+    );
+    assert!(
+        s.take_layout_derive_sites().is_empty(),
+        "and the site tally should have nothing to report — a row here names the line that gave up"
+    );
+    // Not vacuous: the write has to have registered and a resolve has to have run, or a change
+    // gate that simply dropped the write would pass the two assertions above.
+    assert!(
+        epoch(&s) > was_epoch,
+        "the scale write must still open the gate"
+    );
+    assert!(
+        solves(&s) > was_solves,
+        "and the fixpoint must still run: nothing was skipped, only named"
+    );
+    assert!(
+        (s.eval::<f64>("return Grand:GetEffectiveScale()")
+            .expect("effective scale")
+            - 1.5)
+            .abs()
+            < 1e-6,
+        "the scale must have reached the subtree's leaves"
+    );
+
+    // A second step, the shape the animation actually has: one write per frame, each one changing
+    // the value, every one of them staying off the derive path.
+    for step in 1..=5 {
+        let was = derives(&s);
+        s.run(&format!(
+            "Parent:SetScale({})",
+            1.5 + f64::from(step) * 0.01
+        ))
+        .expect("step the scale");
+        s.resolve();
+        assert_eq!(
+            derives(&s),
+            was,
+            "step {step} of a scale animation derived the graph"
+        );
+    }
+}
+
+/// Writing the scale a frame already has is not a layout write at all.
+///
+/// `set_scale`'s `changed` guard is what makes the hot path cheap for the many addons that
+/// re-apply a configured scale on every `OnUpdate` without reading it first. The `[scale] same`
+/// row in `benilla-app`'s `tick_bench` is the same claim measured on the player's own interface.
+#[test]
+fn rewriting_the_same_scale_touches_nothing() {
+    let mut s = script();
+    s.set_screen_size(800.0, 600.0);
+    setup(&s);
+    s.run("Parent:SetScale(1.25)").expect("scale once");
+    s.resolve();
+    s.resolve(); // settle
+    let (was_epoch, was_solves, was_derives) = (epoch(&s), solves(&s), derives(&s));
+
+    for _ in 0..10 {
+        s.run("Parent:SetScale(1.25)").expect("rewrite the scale");
+        s.resolve();
+    }
+
+    assert_eq!(epoch(&s), was_epoch, "an unchanged scale is not a write");
+    assert_eq!(solves(&s), was_solves, "so no resolve should have run");
+    assert_eq!(derives(&s), was_derives, "and nothing should have derived");
 }

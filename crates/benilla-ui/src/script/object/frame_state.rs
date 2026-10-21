@@ -361,8 +361,7 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
                 let shown = model.arena.reparent_finish(h, new_parent, was_visible);
                 // A reparent moves the subtree's effective scale, a layout input and part of every
                 // descendant FontString's measure key.
-                model.touch_layout_reparent(h);
-                model.touch_measure_all();
+                model.touch_layout_subtree_scale(h);
                 shown
             };
             event::fire_visibility_changes(lua, shown);
@@ -424,9 +423,12 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
             let changed = model.arena.frame(h).is_some_and(|f| f.scale != scale);
             model.arena.set_scale(h, scale);
             if changed {
-                model.touch_layout();
-                // The owner's effective scale is in every descendant FontString's measure key.
-                model.touch_measure_all();
+                // Only the subtree's scale moved, which is the same invalidation a `SetParent`
+                // makes, so name the subtree rather than giving up on the graph. This used to be
+                // a bare `touch_layout()`, and an addon that walks a frame's scale every frame —
+                // pfUI's button press animation does, for ~60 frames a keypress — bought a
+                // whole-graph derivation per frame with it.
+                model.touch_layout_subtree_scale(h);
             }
             Ok(())
         })?,
