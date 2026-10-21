@@ -152,6 +152,26 @@ fn subtree_font_strings(model: &Model, f: FrameHandle) -> Vec<crate::widget::Reg
 ///
 /// One point, merged, because `SetPoint` merges: a child authored `TOPLEFT`/`TOPRIGHT` keeps the
 /// `TOPRIGHT` that gives it its width.
+/// Place the scroll child at the current offset (`0x787100`), and **name that write** — this is the
+/// only way a scroll offset reaches the layout, so it is the only invalidation either setter owes.
+///
+/// The point and the target are the same on every call (`TopLeft` to the ScrollFrame's `TopLeft`);
+/// only the two offsets move. [`write_anchor`](crate::script::object::layout_methods::write_anchor)
+/// reads that as a value-only change and names the child node, which is precisely true: anchor
+/// targets are ids fixed at `SetPoint`, so no edge of the graph moves and the roster is unchanged.
+/// The clip the child draws within is the ScrollFrame's *resolved rect*, not the offset, and
+/// [`super::clip::scroll_clip_sources`] rebuilds it per call — so a scroll invalidates nothing
+/// there either.
+///
+/// Both setters used to call `Model::touch_layout` on the line before this, which gave up naming
+/// for the whole graph and then **erased** the precise touch below: `touch_layout_node` will not
+/// un-say an imprecise touch, so the give-up won every time. The cost was a whole-graph derivation
+/// per scroll. In grom's 2026-10-21 17:08 session these two lines were **472 of the run's 806**
+/// derivations, the largest source by a factor of two, and they are why a scrolling panel is
+/// expensive: `[ui-verbs]` has `frame:GetLeft` at **94-376 us a call** in those windows against
+/// 0.6-1.5 us in the quiet ones, because every forced resolve past the clean epoch re-derives, and
+/// stock FrameXML reads a frame edge dozens of times a frame. Those windows ran at 53-68 fps where
+/// the rest of the session held 85.
 fn reanchor_child(lua: &Lua, this: &Table) -> mlua::Result<()> {
     let h = frame_handle_of(lua, this)?;
     let mut model = lua.app_data_mut::<Model>().expect("model app_data");
@@ -250,7 +270,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             if !changed {
                 return Ok(());
             }
-            lua.app_data_mut::<Model>().expect("model").touch_layout();
+            // No `touch_layout` here: see [`reanchor_child`], which names the one node that moved.
             reanchor_child(lua, &this)?;
             fire_scroll(lua, &this, "OnVerticalScroll", px)
         })?,
@@ -283,7 +303,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             if !changed {
                 return Ok(());
             }
-            lua.app_data_mut::<Model>().expect("model").touch_layout();
+            // No `touch_layout` here either: see [`reanchor_child`].
             reanchor_child(lua, &this)?;
             fire_scroll(lua, &this, "OnHorizontalScroll", px)
         })?,
