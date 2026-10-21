@@ -15,6 +15,7 @@ use benilla_world::schedule::WorldStage;
 pub(crate) mod addons;
 pub mod chunk_cache;
 mod content;
+mod cost_report;
 pub(crate) mod extract;
 mod flash_trace;
 mod input;
@@ -84,6 +85,10 @@ pub(crate) struct UiFrameCost {
     pub(crate) spliced: usize,
     /// Entries the splice dropped (drawn last frame, not now); `[ui-cost] dropped=` prints it.
     pub(crate) dropped: usize,
+    /// Whether the phases below belong to *this* frame: cleared by [`extract::tick_script`] and
+    /// set by whichever of [`extract::paint_script`]'s three arms wrote them. The paint can return
+    /// before any of them, and a reader that cannot tell counts the previous frame twice.
+    pub(crate) stamped: bool,
 }
 
 /// Whether [`UiFrameCost`] is wanted this run: `WOW_UI_COST=1` or the hover recorder.
@@ -277,6 +282,8 @@ impl Plugin for UiScriptPlugin {
         crate::shutdown::on_app_exit(app, shutdown_on_exit.into_configs());
         app.insert_resource(UiScaleCvar(default_ui_scale()))
             .init_resource::<UiFrameCost>()
+            // `WOW_UI_PHASES=<secs>`; nothing is registered unarmed.
+            .add_plugins(cost_report::plugin)
             .init_resource::<crate::bindings::WheelNotches>()
             .init_resource::<UiCostWanted>()
             .init_resource::<PointerOverUi>()

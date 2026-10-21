@@ -18,8 +18,14 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # Per-system milliseconds once a second, and the stall watchdog that names a system still running
 # after WOW_STALL_MS. This is the one that says whether a frame went to the UI or the world.
 export WOW_SYSTEM_TIMING=1
+# The UI *pass*, split into its phases: tick, the FontString measure round-trip and layout
+# resolve, extract, convert, the mesh rebuild. The one that distinguishes "the addons are slow"
+# from "the layout is resolving a dirty graph", which the tick split below cannot see — the first
+# session with this armed found 11.7 ms a frame outside the tick in a run whose handler profile was
+# clean.
+export WOW_UI_PHASES=5
 # The UI tick, split into its eleven engine phases, with `C_Timer` fires credited to the line that
-# armed them.
+# armed them. Inside WOW_UI_PHASES' `tick` row.
 export WOW_UI_TICK=5
 # Per handler: self and total time, calls, and the worst single call — the column that names a
 # handler stalling one frame in five hundred, which no mean can show.
@@ -37,5 +43,5 @@ if [ "${1:-}" = "--stalls" ]; then
 fi
 
 echo "measure: armed —"
-env | grep -E '^WOW_(SYSTEM_TIMING|UI_TICK|UI_HANDLERS|UI_VERBS|FLASH_TRACE|GPU_MS)=' | sort | sed 's/^/  /'
+env | grep -E '^WOW_(SYSTEM_TIMING|UI_PHASES|UI_TICK|UI_HANDLERS|UI_VERBS|FLASH_TRACE|GPU_MS)=' | sort | sed 's/^/  /'
 exec "$root/run.sh" "$@"

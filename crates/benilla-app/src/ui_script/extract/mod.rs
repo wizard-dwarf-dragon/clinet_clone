@@ -483,6 +483,8 @@ pub(super) fn tick_script(
     // Per frame: both halves' measure passes add to these, and only this zeroes them.
     ui_cost.measured = 0;
     ui_cost.measured_texts.clear();
+    // The phases below are last frame's until the paint writes them; see `UiFrameCost::stamped`.
+    ui_cost.stamped = false;
     let mut t_mark = cost_on.then(std::time::Instant::now);
     // μs since the previous mark, re-armed; nothing with the meter off.
     let mut lap = move || -> u128 {
@@ -735,6 +737,7 @@ pub(super) fn paint_script(
                 skipped: true,
                 spliced: 0,
                 dropped: 0,
+                stamped: true,
             };
         }
         if printing {
@@ -958,6 +961,7 @@ pub(super) fn paint_script(
                 skipped: false,
                 spliced: changed.len(),
                 dropped: align.dropped.len(),
+                stamped: true,
             };
         }
         if printing {
@@ -1090,6 +1094,7 @@ pub(super) fn paint_script(
             skipped: false,
             spliced: 0,
             dropped: 0,
+            stamped: true,
         };
         if printing {
             eprintln!(
