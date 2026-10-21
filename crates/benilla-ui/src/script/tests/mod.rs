@@ -15,6 +15,7 @@ mod cooldown;
 mod create_frame_template;
 mod dispatch_bench;
 mod end_to_end;
+mod event_prof;
 mod events;
 mod font_object;
 mod frame_api;

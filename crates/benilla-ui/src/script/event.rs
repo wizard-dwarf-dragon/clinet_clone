@@ -296,7 +296,22 @@ fn fire(
     // when the guard drops, unwinds included.
     let _fire =
         super::handler_prof::armed().then(|| super::handler_prof::Fire::open(lua, id, script));
-    invoke_with_globals(lua, wrapper, &func, event_name, extra)
+    // `WOW_UI_EVENTS`: the fan-out's own timer cannot see which of its handlers took the time, and
+    // this is the only place that holds both the event and the frame. Only for a fire that carries
+    // an event name, so `OnUpdate` keeps its unarmed cost of one atomic load.
+    if event_name.is_none() || !super::event_prof::armed() {
+        return invoke_with_globals(lua, wrapper, &func, event_name, extra);
+    }
+    let nested_before = super::event_prof::nested_ns(lua);
+    let started = std::time::Instant::now();
+    let out = invoke_with_globals(lua, wrapper, &func, event_name, extra);
+    // This handler's own time: what it spent, less any event it fired while spending it. Without
+    // the subtraction every event in a cascade reports the whole cascade and the row that names
+    // the real cost is the one that looks innocent.
+    let ns = (started.elapsed().as_nanos() as u64)
+        .saturating_sub(super::event_prof::nested_ns(lua).wrapping_sub(nested_before));
+    super::event_prof::note_handler(lua, id, ns);
+    out
 }
 
 /// The `argN` global names, spelled out so the common arities allocate nothing.

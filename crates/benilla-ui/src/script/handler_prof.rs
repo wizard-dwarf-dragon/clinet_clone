@@ -258,7 +258,7 @@ impl UiScript {
 impl UiScript {
     /// A row's label: the frame's name, else the handler's `<file>:<line>` (an unnamed frame is the
     /// common addon timer), else `#<id>`.
-    fn handler_label(&self, id: u32, script: &str) -> String {
+    pub(super) fn handler_label(&self, id: u32, script: &str) -> String {
         let named = {
             let model = self.model_ref();
             model

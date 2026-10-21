@@ -43,6 +43,10 @@ impl UiScript {
 /// [`UiScript::fire_event`] for a caller holding `&Lua`, such as a Lua binding.
 pub(crate) fn fire_event_into(lua: &Lua, event: &str, args: Vec<ScriptValue>) {
     let model_mut = || lua.app_data_mut::<Model>().expect("model app_data set");
+    // `WOW_UI_EVENTS=<secs>`: this whole fan-out is one fire of `event`, which is the unit a
+    // dropped frame is measured in. Inert and one atomic load unarmed.
+    let _dispatch =
+        super::event_prof::armed().then(|| super::event_prof::Dispatch::open(lua, event));
     {
         let mut at = {
             let model = model_mut();
@@ -266,6 +270,9 @@ impl super::UiScript {
         // `WOW_UI_VERBS=<secs>`: the same window one level down — which binding the handlers above
         // spent their self time inside.
         super::verb_prof::report_window(elapsed);
+        // `WOW_UI_EVENTS=<secs>`: the same window one level *up* — which event the `OnEvent` rows
+        // above were answering, since the libraries fan out from one frame.
+        self.report_event_profile(elapsed);
         // `WOW_UI_TICK=<secs>`: this tick's phases fold in before the report, so the row the
         // report prints includes the tick that triggered it.
         split.mark(Phase::Reports);

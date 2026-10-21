@@ -57,6 +57,7 @@ mod cvars;
 mod dressup;
 mod duel;
 pub(crate) mod event;
+mod event_prof;
 mod extract;
 mod follow;
 pub(crate) mod font;
@@ -69,6 +70,7 @@ mod raise_prof;
 mod screenshot;
 mod tabard;
 mod tick_prof;
+pub use event_prof::EventRow;
 pub use handler_prof::HandlerRow;
 pub use raise_prof::RaiseRow;
 pub use tick_prof::{Phase as TickPhase, TickPhaseRow, TimerSiteRow};
@@ -535,6 +537,7 @@ impl UiScript {
         // Before anything can fire a handler and while no app-data borrow is held, as the
         // profiler's slot requires.
         handler_prof::install(&lua);
+        event_prof::install(&lua);
         // Beside it, and for the same reason: the slot must exist before anything can tick.
         tick_prof::install(&lua);
 

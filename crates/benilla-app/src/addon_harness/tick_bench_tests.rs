@@ -773,6 +773,95 @@ fn tick_bench() {
         // for the whole interface to do it.
     }
 
+    // ── What one quest event costs the interface ────────────────────────────────────────────
+    //
+    // grom's 2026-10-21 session had `[sys-timing]` reporting `ui_quest::feed_quest` at **85.7 ms
+    // for one run in 76**, fourteen separate times, in bursts of two to six consecutive seconds
+    // while he turned quests in. Nothing in `feed_quest` is slow: it fires an event, and every
+    // handler runs synchronously inside the span, so the system holding the stack gets the bill.
+    // The same window's `[ui-handlers]` named `AceEvent30Frame:OnEvent · calls/f 0.00 · worst
+    // 72522 us` — a library's shared frame, which is a true row that names no addon and no event.
+    //
+    // `WOW_UI_EVENTS` exists for exactly that: the cost of one *fire*, and which frame of the
+    // fan-out took it. Here it is asked of the real interface, one event at a time from a settled
+    // start, so each row is that event alone and not a cascade.
+    {
+        s.profile_events(true, 0.0);
+        for _ in 0..30 {
+            feed_units(&mut s, Company::Grouped);
+            s.sync_nameplates(GEOMETRY, &plates);
+            s.tick(1.0 / 60.0);
+            answer_measures(&mut s);
+            s.resolve();
+        }
+        let _ = s.take_errors();
+        // Every event `ui_quest`, `ui_quest_log` and `ui_quest_share` fire, plus the two the
+        // reference fires beside them on a turn-in, in the order a turn-in produces them.
+        for event in [
+            "QUEST_DETAIL",
+            "QUEST_PROGRESS",
+            "QUEST_COMPLETE",
+            "QUEST_FINISHED",
+            "QUEST_ITEM_UPDATE",
+            "QUEST_LOG_UPDATE",
+            "QUEST_WATCH_UPDATE",
+            "UNIT_QUEST_LOG_CHANGED",
+            "QUEST_TURNED_IN",
+            "BAG_UPDATE",
+            "PLAYER_TARGET_CHANGED",
+            "UNIT_HEALTH",
+        ] {
+            // Three fires, because a first fire is not a representative one: an addon's handler
+            // may be building a table it then keeps, and a cost that never recurs is not what a
+            // player feels. `us/fire` against `worst` separates the two.
+            for _ in 0..3 {
+                s.fire_event(event, Vec::new());
+                // Settle: an event's handlers often defer their work to the next `OnUpdate`, and
+                // that work is the event's whether or not it was charged to the fire.
+                for _ in 0..3 {
+                    s.tick(1.0 / 60.0);
+                    answer_measures(&mut s);
+                    s.resolve();
+                }
+            }
+        }
+        let _ = s.take_errors();
+        let rows = s.event_profile();
+        println!(
+            "[events] one fire each, on the settled interface, costliest first ({} rows)",
+            rows.len()
+        );
+        println!("[events]  us/fire    worst  calls  event / worst handler of the worst fire");
+        for r in rows.iter().take(12) {
+            println!(
+                "[events] {:>8.0} {:>8.0} {:>6}  {:<24} {}",
+                r.self_us / f64::from(r.fires.max(1)),
+                r.worst_us,
+                r.calls,
+                r.event,
+                r.worst_frame
+                    .as_deref()
+                    .map(|f| format!("{f} ({:.0} us)", r.worst_frame_us))
+                    .unwrap_or_else(|| "-".into()),
+            );
+        }
+        s.profile_events(false, 0.0);
+        // Measured 2026-10-21 on grom's own 92-addon interface, three fires each:
+        //
+        //   us/fire    worst  event
+        //      5068    14759  QUEST_DETAIL      <- HCQuest.lua:139 took 14,097 us of ONE fire
+        //       764     1324  QUEST_LOG_UPDATE
+        //       662     1564  QUEST_FINISHED
+        //
+        // **Read `us/fire` against `worst` before believing either.** QUEST_DETAIL's 14.8 ms is
+        // one fire of three; the other two cost ~0.1 ms, so it is HCQuest building something once
+        // and keeping it, not a cost a player pays per quest. With that read correctly, **no quest
+        // event costs more than ~1.5 ms recurring here** — which means this bench does not
+        // reproduce the 57-73 ms `feed_quest` spikes of the live session, and says so rather than
+        // offering a number that looks like an answer. The bench's quest log is empty and pfQuest
+        // has no real route to recompute; the live `[ui-events]` row is what will attribute it.
+    }
+
     // ── What one addon bug costs a frame ────────────────────────────────────────────────────
     //
     // mlua's protected call installs a message handler that, for every stack level, searches the
