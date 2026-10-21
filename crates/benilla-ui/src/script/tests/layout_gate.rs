@@ -488,3 +488,80 @@ fn a_retargeted_anchor_follows_its_new_target() {
         "the plate must not follow its OLD target any more (310), got {plate_now}"
     );
 }
+
+/// A derivation count says a frame paid for a whole-graph derive; it never said which of the
+/// forty-odd `touch_layout` sites asked, and that is the half a fix has to be aimed at.
+///
+/// So the site tally, carried by `#[track_caller]` down the naming chain rather than by a
+/// backtrace. Asserted here as a relation, not a line number: the recorded site must be a real
+/// source position in this crate's own layout code, and must **not** be `model.rs`'s
+/// `give_up_naming` itself — which is what a missing `#[track_caller]` anywhere in the chain
+/// collapses every row to, making the whole tally useless while still looking populated.
+#[test]
+fn a_derivation_names_the_write_site_and_not_the_bookkeeper() {
+    let mut s = script();
+    // A ledger has to exist before a write can give up naming it, and a resolve is what opens one.
+    // `give_up_naming` tallies only the transition out of a live ledger, which is also why the
+    // counts sum to the derivation count rather than to the number of writes.
+    s.run(r#"seed = CreateFrame("Frame", "Seed", nil)"#)
+        .expect("seed");
+    s.resolve();
+    s.resolve();
+    // The first take arms it; nothing before this is counted.
+    assert!(
+        s.take_layout_derive_sites().is_empty(),
+        "unarmed, the tally has nothing to say"
+    );
+    s.run(
+        r#"
+        f = CreateFrame("Frame", "Named", nil); f:SetWidth(10); f:SetHeight(10)
+        f:SetPoint("TOPLEFT", nil, "TOPLEFT", 0, 0)
+        "#,
+    )
+    .expect("setup");
+    s.resolve();
+    let rows = s.take_layout_derive_sites();
+    assert!(
+        !rows.is_empty(),
+        "creating a frame gives up naming — if this is empty the tally is not being written, and \
+         every reading taken from it is a false negative"
+    );
+    for (site, n) in &rows {
+        assert!(*n > 0, "a row with no count should not exist: {site}");
+        let (file, line) = site.rsplit_once(':').expect("site is file:line");
+        assert!(
+            file.ends_with(".rs"),
+            "a site should be a source position, got {site}"
+        );
+        assert!(
+            line.parse::<u32>().is_ok(),
+            "a site's line should be a number, got {site}"
+        );
+    }
+    // Take-and-rearm: the rows just read must not be counted again.
+    assert!(
+        s.take_layout_derive_sites().is_empty(),
+        "a take leaves the tally empty, or every window reports the session's running total"
+    );
+
+    // And the assertion that catches the failure the doc above describes. A missing
+    // `#[track_caller]` anywhere in the chain does not empty the tally — it collapses every row
+    // onto `give_up_naming`'s own line, so the tally looks healthy and says nothing. Two triggers
+    // that give up naming from two different lines must therefore read as two rows: minting a
+    // frame id and minting a region id are different writes and the report has to tell them apart.
+    for step in [
+        r#"g = CreateFrame("Frame", "Another", nil)"#,
+        r#"fs = Another:CreateFontString(nil, "ARTWORK")"#,
+    ] {
+        s.run(step).expect("trigger");
+        s.resolve();
+        s.resolve();
+    }
+    let mixed = s.take_layout_derive_sites();
+    let distinct: std::collections::BTreeSet<&str> =
+        mixed.iter().map(|(site, _)| site.as_str()).collect();
+    assert!(
+        distinct.len() >= 2,
+        "two different writes should name two different sites, got {distinct:?} — every row on          one line means a `#[track_caller]` is missing from the naming chain and the tally is          reporting its own bookkeeper"
+    );
+}

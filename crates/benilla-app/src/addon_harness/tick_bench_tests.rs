@@ -29,6 +29,12 @@ const PLATES: u32 = 40;
 /// Frames per timed window.
 const FRAMES: u32 = 240;
 
+/// How many of the forty plates turn over at a time, and how often. Four every ten frames is a
+/// sixth of a second between arrivals — brisk for a pull, and deliberately so: the question is
+/// what one arrival costs, and a rate that makes them countable answers it.
+const CHURN_WIDTH: u32 = 4;
+const CHURN_EVERY: u32 = 10;
+
 fn ms(t: Instant) -> f64 {
     t.elapsed().as_secs_f64() * 1000.0
 }
@@ -88,6 +94,37 @@ fn plate_feeds() -> Vec<PlateFeed> {
             unit_target: Some(live(0x1000, "Probefour")),
         })
         .collect()
+}
+
+/// A derivation count as a divisor.
+#[allow(clippy::cast_precision_loss)]
+fn per_derive(derives: u64) -> f64 {
+    derives as f64
+}
+
+/// The same pull with the roster turning over, which is what a fight is: a mob dies, another
+/// walks into range, the camera turns and four plates the engine had never seen appear at once.
+///
+/// This is the shape a fixed plate set cannot measure, and the one grom's combat sessions are made
+/// of. A plate with a key the model has not minted before creates frames and regions, and
+/// `Model::frame_id`/`region_id` call `touch_layout()` on every mint — "a new frame always opens
+/// the layout gate" — which gives up naming and makes the next resolve derive the **whole** graph.
+/// On his 80-addon interface that graph is ~42,000 regions.
+///
+/// `cohort` rotates the key space, so every `CHURN_EVERY` frames `CHURN_WIDTH` of the forty plates
+/// are strangers. Everything else is held still: same geometry, same count, same screen positions,
+/// so a difference against the static window is the churn and nothing else.
+fn plate_feeds_churning(cohort: u32) -> Vec<PlateFeed> {
+    let mut feeds = plate_feeds();
+    for i in 0..CHURN_WIDTH.min(PLATES) {
+        // A key no previous cohort used, so the model has to mint for it.
+        let key = 0x4000 + u64::from(cohort) * u64::from(CHURN_WIDTH) + u64::from(i);
+        let f = &mut feeds[i as usize];
+        f.state.key = key;
+        f.state.name = format!("Defias Recruit {key:x}");
+        f.unit = live(key, "Defias Recruit");
+    }
+    feeds
 }
 
 /// Which of the app's unit tokens this frame's feed fills. `Grouped` is the crowded pull every
@@ -559,6 +596,78 @@ fn tick_bench() {
                 r.worst_us, r.self_us, r.calls, r.frame, r.script
             );
         }
+    }
+
+    // ── What a turning-over plate roster costs ──────────────────────────────────────────────
+    //
+    // The three windows above hold forty plates still, which is a settled interface — and that is
+    // why they never reproduced the thing the player reports. A combat session's plates arrive and
+    // leave, every arrival mints frame and region ids, every mint calls `Model::touch_layout()`,
+    // and that gives up naming so the next resolve derives the whole graph instead of a named
+    // subtree. The measured cost of one such derivation on the shipped UI alone is 2.84 ms
+    // (`ui_script::resolve_bench`); this is the same question asked of the player's real graph,
+    // which is an order of magnitude bigger.
+    //
+    // Static first and churning second, back to back, everything but the keys held equal: same
+    // plate count, same geometry, same positions, same feed.
+    {
+        let mut row = |label: &str, churn: bool| {
+            for _ in 0..30 {
+                feed_units(&mut s, Company::Grouped);
+                s.sync_nameplates(GEOMETRY, &plates);
+                s.tick(1.0 / 60.0);
+                answer_measures(&mut s);
+                s.resolve();
+            }
+            let _ = s.take_errors();
+            let (solves, derives) = (s.layout_solves(), s.layout_derivations());
+            let (mut resolve_ms, mut tick_ms, mut worst_ms) = (0.0, 0.0, 0.0_f64);
+            for frame in 0..FRAMES {
+                feed_units(&mut s, Company::Grouped);
+                if churn {
+                    s.sync_nameplates(GEOMETRY, &plate_feeds_churning(frame / CHURN_EVERY));
+                } else {
+                    s.sync_nameplates(GEOMETRY, &plates);
+                }
+                let a = Instant::now();
+                s.tick(1.0 / 60.0);
+                tick_ms += ms(a);
+                let b = Instant::now();
+                answer_measures(&mut s);
+                s.resolve();
+                let this = ms(b);
+                resolve_ms += this;
+                worst_ms = worst_ms.max(this);
+            }
+            let derives = s.layout_derivations() - derives;
+            println!(
+                "[churn] {label:<8} resolve {:.3} ms/f (worst frame {worst_ms:.1} ms) · \
+                 vm-tick {:.3} ms/f · {:.2} solves/f · {:.3} derivations/f \
+                 ({derives} in {FRAMES} frames){}",
+                resolve_ms / per,
+                tick_ms / per,
+                (s.layout_solves() - solves) as f64 / per,
+                f64::from(u32::try_from(derives).unwrap_or(u32::MAX)) / per,
+                if derives > 0 {
+                    format!(" → {:.2} ms each", resolve_ms / per_derive(derives))
+                } else {
+                    String::new()
+                },
+            );
+            for (site, n) in s.take_layout_derive_sites().iter().take(4) {
+                println!("[churn] {label:<8}   {n:5} from {site}");
+            }
+        };
+        row("static", false);
+        row("churning", true);
+        // Measured 2026-10-20 on the player's own 92-addon interface: **zero** derivations in both
+        // windows, resolve 0.005 ms/f. So a plate roster that turns over is not what makes his
+        // combat sessions derive the graph 1.8-61 times every five seconds — `sync_nameplates`
+        // pools the plate frames, a new key rewrites an existing plate, and nothing is minted.
+        // Kept because that negative is worth holding on to: with `a_hover_sweep_across_owners`,
+        // `a_tooltip_content_change` and `a_region_moving_every_frame` in `resolve_bench` all
+        // asserting zero, four of the obvious triggers are now ruled out offline, and the live
+        // `[ui-phases]` site tally is what names the real one.
     }
 
     // ── What one addon bug costs a frame ────────────────────────────────────────────────────

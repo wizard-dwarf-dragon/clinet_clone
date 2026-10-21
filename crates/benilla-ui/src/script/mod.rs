@@ -1301,6 +1301,29 @@ impl UiScript {
         self.model_ref().layout_derives
     }
 
+    /// **Where** those derivations were asked for: `(file:line, count)` since the last take,
+    /// costliest first. The site is the write's own line, carried by `#[track_caller]` down the
+    /// naming chain rather than a backtrace, so this is cheap enough to leave on.
+    ///
+    /// Take-and-rearm, and the first take is what arms it — a caller that asks every window gets
+    /// that window's rows, a VM nobody asks pays one branch per derivation, and a VM replaced by
+    /// `/rl` re-arms on the next ask without anybody having to notice it was replaced.
+    pub fn take_layout_derive_sites(&self) -> Vec<(String, u64)> {
+        let mut model = self.model_mut();
+        let taken = model
+            .layout_derive_sites
+            .replace(std::collections::HashMap::new());
+        let Some(sites) = taken else {
+            return Vec::new();
+        };
+        let mut rows: Vec<(String, u64)> = sites
+            .into_iter()
+            .map(|((file, line), n)| (format!("{file}:{line}"), n))
+            .collect();
+        rows.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        rows
+    }
+
     /// Fixpoint rounds across every solve; over [`Self::layout_solves`], the per-pass depth.
     pub fn layout_rounds(&self) -> u64 {
         self.model_ref().layout_rounds

@@ -389,6 +389,12 @@ pub(crate) struct Model {
     /// Full layout-graph derivations: 0 on a steady UI, so a rise means a write fell back to
     /// `touch_layout`. The `WOW_LAYOUT_VERIFY` re-run's derivation is not counted.
     pub(crate) layout_derives: u64,
+    /// Where the writes that force a whole-graph derivation came from: `file:line` of the Lua
+    /// binding or engine site, to a count. The derivation count on its own says a frame paid for
+    /// one and not which of the forty-odd `touch_layout` sites asked; this is that half, and it is
+    /// what a fix has to be aimed at. Populated only while [`Self::layout_derive_sites`] has been
+    /// asked for, so a session that does not look pays one branch.
+    pub(crate) layout_derive_sites: Option<std::collections::HashMap<(&'static str, u32), u64>>,
     /// The last solve's width, `(frames solved, regions swept)`.
     pub(crate) layout_last_scope: (usize, usize),
     /// Fixpoint rounds run across all solves.
@@ -1610,6 +1616,7 @@ impl Model {
             msg_lines_hashed: 0,
             layout_verify_recheck: false,
             layout_derives: 0,
+            layout_derive_sites: None,
             layout_scope: super::layout::LayoutScope::default(),
             layout_last_scope: (0, 0),
             layout_epoch_resolved: None,
@@ -2072,6 +2079,7 @@ impl Model {
 
     /// A layout write that names no node. The resolve's tooltip pre-pass must not call this, or
     /// the gate never closes; a missed call is caught by `WOW_LAYOUT_VERIFY`.
+    #[track_caller]
     pub(crate) fn touch_layout(&mut self) {
         // Naming nothing, the next resolve derives the graph in full: slow, never wrong.
         self.give_up_naming();
@@ -2168,6 +2176,7 @@ impl Model {
 
     /// Names a frame without bumping the epoch, for the resolve's own tooltip pre-pass: a bump
     /// inside a resolve would hold the gate open for good, yet an unnamed write could go stale.
+    #[track_caller]
     pub(crate) fn note_layout_frame_write(&mut self, h: FrameHandle) {
         if self.layout_touched.is_some() {
             match self.frame_to_id.get(&h) {
@@ -2183,6 +2192,7 @@ impl Model {
     }
 
     /// `note_layout_frame_write` for a region.
+    #[track_caller]
     pub(crate) fn note_layout_region_write(&mut self, rh: RegionHandle) {
         if self.layout_touched.is_some() {
             match self.region_to_id.get(&rh) {
@@ -2198,6 +2208,7 @@ impl Model {
     }
 
     /// Names `id` as what this write moved, if the cached graph has it and naming is still on.
+    #[track_caller]
     fn touch_layout_node(&mut self, id: u32) {
         let in_graph = self.layout_scope.has_node(id);
         match &mut self.layout_touched {
@@ -2211,12 +2222,27 @@ impl Model {
 
     /// Every write that gives up naming comes through here, so the next resolve derives in full.
     /// `WOW_LAYOUT_DERIVE_TRACE=<secs>:<n>` backtraces the first `n` of these after `secs`.
+    #[track_caller]
     fn give_up_naming(&mut self) {
-        if self.layout_touched.is_some() && derive_trace_armed() {
-            eprintln!(
-                "[layout-derive] the ledger gave up naming, at:\n{}",
-                std::backtrace::Backtrace::force_capture()
-            );
+        if self.layout_touched.is_some() {
+            if derive_trace_armed() {
+                eprintln!(
+                    "[layout-derive] the ledger gave up naming, at:\n{}",
+                    std::backtrace::Backtrace::force_capture()
+                );
+            }
+            // `#[track_caller]` all the way down this chain, so the location is the write site —
+            // one of the forty-odd `touch_layout` callers — and not this function. A backtrace
+            // says the same thing and costs a thousand times as much, which is why the trace above
+            // has to be rationed to `n` prints and this does not.
+            if let Some(sites) = self.layout_derive_sites.as_mut() {
+                // `(&'static str, u32)`, not a formatted `String`: `Location::caller()` hands back
+                // a `&'static Location`, so the file is already static and the key costs nothing.
+                // This path runs thousands of times a session; formatting it would be the
+                // instrument's own cost showing up in the measurement.
+                let at = std::panic::Location::caller();
+                *sites.entry((at.file(), at.line())).or_insert(0) += 1;
+            }
         }
         self.layout_touched = None;
     }

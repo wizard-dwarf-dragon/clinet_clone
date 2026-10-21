@@ -199,7 +199,12 @@ fn summarize(win: &Window) -> Summary {
 /// `Option<Res<_>>` for the mesh cost: it belongs to `ui_pass`, and an instrument must not be the
 /// reason a configuration that builds one plugin without the other fails to start. Absent, the
 /// mesh row reads zero, which is also what it reads on a frame that rebuilt nothing.
-fn report(cost: Res<UiFrameCost>, mesh: Option<Res<UiMeshCost>>, mut win: ResMut<Window>) {
+fn report(
+    cost: Res<UiFrameCost>,
+    mesh: Option<Res<UiMeshCost>>,
+    script: Option<NonSendMut<benilla_ui::script::UiScript>>,
+    mut win: ResMut<Window>,
+) {
     let mesh = mesh.map(|m| (m.rebuilt, m.total, m.runs, m.rewrites));
     let (mesh_rebuilt, mesh_total, mesh_runs, mesh_rewrites) = mesh.unwrap_or((false, 0, 0, 0));
     // `stamped` and not `pass.live`: the pass can be live and still return before the paint wrote
@@ -270,6 +275,19 @@ fn report(cost: Res<UiFrameCost>, mesh: Option<Res<UiMeshCost>>, mut win: ResMut
         rate(win.mesh_runs, per),
         rate(win.mesh_rewrites, per),
     );
+    // Where those derivations came from: a `derives` figure with no site list is a number nobody
+    // can act on. The first take arms the tally, so the first window reports no sites and every
+    // later one reports its own; `derives` itself is right from frame one.
+    if let Some(script) = script {
+        let sites = script.take_layout_derive_sites();
+        if !sites.is_empty() {
+            let total: u64 = sites.iter().map(|(_, n)| n).sum();
+            eprintln!("[ui-phases] {total} whole-graph derivations asked for, by write site:");
+            for (site, n) in sites.iter().take(6) {
+                eprintln!("[ui-phases]   {n:6}  {site}");
+            }
+        }
+    }
     win.clear();
 }
 
