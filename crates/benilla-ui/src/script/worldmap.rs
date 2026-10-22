@@ -174,6 +174,12 @@ pub struct WorldMapState {
     pub direct_area: Option<u32>,
     /// The player's `(continent, zone)`, where `SetMapToCurrentZone` lands.
     pub player_zone: Option<(u32, u32)>,
+    /// How many times Lua has called `SetMapToCurrentZone` this session. Nothing in the window
+    /// reads it; it exists so the app can tell *why* a selection is not on the player's zone —
+    /// whether the UI never asked to follow (the event never reached the addon) or asked and
+    /// landed wrong anyway (the verb read a player zone the feed had not published yet). The two
+    /// have the same symptom and different fixes, and only the engine can see both halves.
+    pub resolver_calls: u32,
     /// The resolver's orphan leg, the `WorldMapArea` row id on the player's map. `0x4a6650`
     /// reaches it only when its continent loop misses (`0x4a66c3`), so at most one is set.
     pub player_direct_area: Option<u32>,
@@ -454,6 +460,12 @@ impl super::UiScript {
         model.worldmap.raid_uv = raid_uv;
     }
 
+    /// How many times Lua has called `SetMapToCurrentZone`, for the reason
+    /// [`WorldMapState::resolver_calls`] gives.
+    pub fn world_map_resolver_calls(&self) -> u32 {
+        self.model_ref().worldmap.resolver_calls
+    }
+
     /// The selection's three cells, which the app reads each frame to project the feed: continent,
     /// zone, and the direct-area id that overrides them when `Some`. The pair alone reads an
     /// instance map as the world sheet.
@@ -633,6 +645,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 let mut model = lua.app_data_mut::<Model>().expect("model app_data");
                 let (c, z) = model.worldmap.player_zone.unwrap_or((0, 0));
                 let direct = model.worldmap.player_direct_area;
+                // Counted here and not in `select_resolved`, which the engine's own world-enter
+                // sync also reaches: the number is "times the UI asked to follow the player".
+                model.worldmap.resolver_calls = model.worldmap.resolver_calls.saturating_add(1);
                 select_resolved(&mut model, c, z, direct);
             }
             signal_world_map_update(lua);
