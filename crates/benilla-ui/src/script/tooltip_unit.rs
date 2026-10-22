@@ -16,8 +16,16 @@ use crate::widget::FrameHandle;
 const WHITE: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
 const GREEN: [f32; 4] = [0.0, 1.0, 0.0, 1.0];
 const RED: [f32; 4] = [1.0, 32.0 / 255.0, 32.0 / 255.0, 1.0];
-/// `0xc0d420` = `0xff40c040`, the satisfiable-lock green.
+/// `0xc0d420` = `0xff40c040`, the satisfiable-lock green, and the ramp's green rung.
 const LOCK_OPEN: [f32; 4] = [64.0 / 255.0, 192.0 / 255.0, 64.0 / 255.0, 1.0];
+/// The other three rungs of the skill-difficulty ramp `0x529fa0`, whose green rung is
+/// [`LOCK_OPEN`] and whose bottom rung is [`RED`]. Deviation: these three RGBs are the standard
+/// trade-skill palette, not values read out of the binary's table — only the ramp's *shape*
+/// (five rungs, bands at +0/25/50/100 over the requirement) is traced. The rung a line lands on
+/// is what matters to the player and that is faithful; a channel or two may not be.
+const SKILL_GREY: [f32; 4] = [128.0 / 255.0, 128.0 / 255.0, 128.0 / 255.0, 1.0];
+const SKILL_YELLOW: [f32; 4] = [1.0, 1.0, 0.0, 1.0];
+const SKILL_ORANGE: [f32; 4] = [1.0, 128.0 / 255.0, 64.0 / 255.0, 1.0];
 /// `0xffffd200`, the unit name's colour until FrameXML recolours it by reaction.
 const GOLD: [f32; 4] = [1.0, 210.0 / 255.0, 0.0, 1.0];
 
@@ -34,6 +42,26 @@ pub enum TooltipTint {
     /// The satisfiable "Locked" line: `0xc0d420` = `0xff40c040`, the green rung of the
     /// skill-difficulty ramp `0x529fa0`, not the ordinary green `0xc0d3ac` = `0xff00ff00`.
     LockOpen,
+    /// The three rungs of the ramp `0x529fa0` that are neither its green ([`TooltipTint::LockOpen`])
+    /// nor its red ([`TooltipTint::Red`]), for the "Requires %s (%d)" line of a skill lock whose
+    /// opener the player knows: trivial at +100 over the requirement, then +50 and +25.
+    SkillGrey,
+    SkillYellow,
+    SkillOrange,
+}
+
+/// The rung of `0x529fa0` for a skill lock the player can open: `have` is what the opener provides,
+/// `required` the slot's requirement. Bands at +0/25/50/100, as the reference's table is indexed.
+///
+/// The unmet case is the caller's: it takes the *unknown-opener* arm's red and a different
+/// GlobalString, so it never reaches here.
+pub fn skill_margin_tint(have: u32, required: u32) -> TooltipTint {
+    match have.saturating_sub(required) {
+        m if m >= 100 => TooltipTint::SkillGrey,
+        m if m >= 50 => TooltipTint::LockOpen,
+        m if m >= 25 => TooltipTint::SkillYellow,
+        _ => TooltipTint::SkillOrange,
+    }
 }
 
 /// The rank word's GlobalString key, from the builder's table `0x854158` (indexed at `0x52a5bd`
@@ -415,6 +443,9 @@ impl super::UiScript {
                     TooltipTint::White => WHITE,
                     TooltipTint::Red => RED,
                     TooltipTint::LockOpen => LOCK_OPEN,
+                    TooltipTint::SkillGrey => SKILL_GREY,
+                    TooltipTint::SkillYellow => SKILL_YELLOW,
+                    TooltipTint::SkillOrange => SKILL_ORANGE,
                 };
                 append_line(&self.lua, &wrapper, (text.clone(), colour), None, false)?;
             }

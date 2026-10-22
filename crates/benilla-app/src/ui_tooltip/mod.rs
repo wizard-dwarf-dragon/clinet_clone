@@ -839,23 +839,24 @@ fn drive_mouseover_tooltip(
         let mut lines: Vec<(String, TooltipTint)> = Vec::new();
         // The lock lines' keys all read "Requires %s" in enUS; only the binary tells them apart.
         let go_get = |key: &str| benilla_ui::strings::global(script.lua(), key);
+        // Resolved once for both lines: the "Locked" line's colour and the skill line's known arm
+        // are two readings of the same answer, and the builder asks the resolver the click uses
+        // (`0x52ab14` → `0x5f83d0`), so neither may differ from the click.
+        let facts = crate::target::lock::go_facts(go_store.map(|s| (s, state)));
+        let mut matched = None;
+        let outcome = slots.map(|slots| {
+            crate::target::lock::resolve_lock(
+                slots,
+                &player_actions.spells,
+                go_inputs.spells.as_deref(),
+                go_inputs.skill_lines.as_ref().map(|s| &s.catalog),
+                self_store,
+                &go_inputs.objects,
+                facts,
+                &mut matched,
+            )
+        });
         if flag_locked {
-            // Coloured by whether the player can open it: the builder asks the resolver the click
-            // uses (`0x52ab14` → `0x5f83d0`), and `locked_line_tint` maps the answer.
-            let facts = crate::target::lock::go_facts(go_store.map(|s| (s, state)));
-            let mut matched = None;
-            let outcome = slots.map(|slots| {
-                crate::target::lock::resolve_lock(
-                    slots,
-                    &player_actions.spells,
-                    go_inputs.spells.as_deref(),
-                    go_inputs.skill_lines.as_ref().map(|s| &s.catalog),
-                    self_store,
-                    &go_inputs.objects,
-                    facts,
-                    &mut matched,
-                )
-            });
             if let Some(text) = keyed(&go_get, "LOCKED", &[]) {
                 lines.push((text, locked_line_tint(outcome)));
             }
@@ -873,20 +874,43 @@ fn drive_mouseover_tooltip(
                         }
                     }
                 }
-                // Every skill lock takes the opener-unknown arm, silent on a flag-locked object;
-                // the known arm, `LOCKED_WITH_SPELL_KNOWN` in the margin ramp's colour
-                // (`0x529fa0`), is not built.
+                // Silent on a flag-locked object, so a locked door names its key, never its
+                // lockpicking. Otherwise the reference forks on whether any known spell opens the
+                // slot's LockType (`0x52abcb`): the known arm is `LOCKED_WITH_SPELL_KNOWN`, which
+                // takes the requirement as a `%d` and the ramp's colour (`0x529fa0`); the unknown
+                // arm is `LOCKED_WITH_SPELL`, always red.
                 benilla_formats::LOCK_KEY_SKILL if !flag_locked => {
-                    // `LOCKED_WITH_SPELL` (`0x52ac04`), named by `LockType.dbc` ("Pick Lock"); the
-                    // reference takes the known arm iff any known spell opens it (`0x52abcb`).
+                    // `LOCKED_WITH_SPELL` (`0x52ac04`), named by `LockType.dbc` ("Mining").
                     let word = go_inputs
                         .lock_types
                         .as_deref()
                         .and_then(|c| c.0.name(slot0.index));
-                    if let Some(text) =
-                        word.and_then(|w| keyed(&go_get, "LOCKED_WITH_SPELL", &[Arg::S(w)]))
-                    {
-                        lines.push((text, TooltipTint::Red));
+                    // `matched` is set by the resolver on a LockType match, before its value test
+                    // (`0x5f84f8`) — so it says "an opener is known", not "the skill suffices",
+                    // which is the fork the reference takes here.
+                    let known = matched.and_then(|opener| {
+                        crate::target::lock::skill_margin(
+                            &slot0,
+                            opener,
+                            go_inputs.spells.as_deref(),
+                            go_inputs.skill_lines.as_ref().map(|s| &s.catalog),
+                            self_store,
+                            facts.level,
+                        )
+                    });
+                    let line = match (word, known) {
+                        (Some(w), Some((provides, required))) => keyed(
+                            &go_get,
+                            "LOCKED_WITH_SPELL_KNOWN",
+                            &[Arg::S(w), Arg::D(required.into())],
+                        )
+                        .map(|t| (t, benilla_ui::script::skill_margin_tint(provides, required))),
+                        (Some(w), None) => keyed(&go_get, "LOCKED_WITH_SPELL", &[Arg::S(w)])
+                            .map(|t| (t, TooltipTint::Red)),
+                        (None, _) => None,
+                    };
+                    if let Some(line) = line {
+                        lines.push(line);
                     }
                 }
                 _ => {}

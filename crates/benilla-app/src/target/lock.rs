@@ -223,6 +223,27 @@ pub(crate) fn spell_opens_lock(
     })
 }
 
+/// `(provides, required)` for a skill slot whose opener the player knows — what the tooltip's
+/// known arm colours its line by (`0x529fa0`'s ramp over the margin).
+///
+/// `opener` is the spell [`resolve_lock`] matched, so hover and click cannot disagree about *which*
+/// opener is in play; this only recomputes the two numbers, with the same two functions the
+/// resolver's own value test uses (`0x5f850f`). `None` when the spell is not in the catalog or has
+/// no `OPEN_LOCK` effect, which is the resolver's `continue` and so shows the unknown arm.
+pub(crate) fn skill_margin(
+    slot: &LockSlot,
+    opener: u32,
+    spells: Option<&crate::ui_action::Spells>,
+    skill_lines: Option<&benilla_formats::SkillLineCatalog>,
+    me: Option<&ObjectStore>,
+    go_level: u32,
+) -> Option<(u32, u32)> {
+    let spell = spells?.catalog.get(opener)?;
+    let skill = spell_skill_value(me, skill_lines, opener);
+    let provides = spell.open_lock_skill(skill)?.max(0) as u32;
+    Some((provides, required_skill(slot, go_level).max(0) as u32))
+}
+
 /// The slot's requirement: `Skill[i]`, or `GAMEOBJECT_LEVEL × 5` when that is zero
 /// (`0x5f84be`..`0x5f84ca`; `0x5f3490`..`0x5f349f` recomputes it for the `0xe0` toast's `%d`).
 pub(crate) fn required_skill(slot: &LockSlot, go_level: u32) -> i32 {

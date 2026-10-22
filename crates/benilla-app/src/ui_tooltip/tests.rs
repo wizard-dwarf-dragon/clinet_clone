@@ -506,6 +506,47 @@ fn the_locked_line_greens_when_the_lock_can_be_opened() {
     assert_eq!(locked_line_tint(None), TooltipTint::LockOpen);
 }
 
+/// The skill line's own ramp (`0x529fa0`), which is a different question from the "Locked" line's
+/// two-way green/red above: a skill lock whose opener the player knows is coloured by how far past
+/// the requirement they are, and only an *unknown* opener is flatly red.
+///
+/// grom's copper vein is the first row: Mining 70 against a requirement of 1 is +69, which is the
+/// ramp's **green** rung — grey only starts at +100, so a copper vein greys at Mining 101. Either
+/// way it is not red, and red is what every skill lock showed, whatever the player's skill,
+/// because the known arm was simply not built.
+#[test]
+fn a_known_skill_openers_line_ramps_by_margin_instead_of_reading_red() {
+    use benilla_ui::script::skill_margin_tint;
+
+    // Mining 70 at a copper vein (`Lock.dbc` Skill = 1).
+    assert_eq!(
+        skill_margin_tint(70, 1),
+        TooltipTint::LockOpen,
+        "+69 over the requirement is the green rung, and must never be the unknown arm's red"
+    );
+    assert_eq!(
+        skill_margin_tint(101, 1),
+        TooltipTint::SkillGrey,
+        "the same vein greys at Mining 101, which is +100"
+    );
+    // The rungs, at their boundaries: +100 trivial, then +50, +25, +0.
+    assert_eq!(skill_margin_tint(101, 1), TooltipTint::SkillGrey);
+    assert_eq!(skill_margin_tint(100, 1), TooltipTint::LockOpen, "+99");
+    assert_eq!(skill_margin_tint(51, 1), TooltipTint::LockOpen, "+50");
+    assert_eq!(skill_margin_tint(50, 1), TooltipTint::SkillYellow, "+49");
+    assert_eq!(skill_margin_tint(26, 1), TooltipTint::SkillYellow, "+25");
+    assert_eq!(skill_margin_tint(25, 1), TooltipTint::SkillOrange, "+24");
+    // Exactly enough is the bottom rung, not red: red is the unknown-opener arm's, and a player
+    // who knows the opener and meets the requirement can gather.
+    assert_eq!(
+        skill_margin_tint(1, 1),
+        TooltipTint::SkillOrange,
+        "meeting it exactly is the orange rung"
+    );
+    // Short of it saturates rather than wrapping, and still is not this arm's business.
+    assert_eq!(skill_margin_tint(0, 100), TooltipTint::SkillOrange);
+}
+
 /// A trainer list that lands this frame is hoverable in this frame's tick: the trainer feed derives
 /// the subjects the spell feed pushes.
 #[test]

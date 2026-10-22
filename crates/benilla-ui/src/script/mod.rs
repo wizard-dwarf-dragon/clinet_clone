@@ -151,7 +151,7 @@ mod tooltip_item;
 mod tooltip_spell;
 mod tooltip_unit;
 mod ui_errors;
-pub use tooltip_unit::TooltipTint;
+pub use tooltip_unit::{skill_margin_tint, TooltipTint};
 mod trade;
 mod tradeskill;
 mod trainer;
