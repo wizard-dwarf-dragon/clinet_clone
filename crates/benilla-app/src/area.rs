@@ -261,7 +261,14 @@ impl Plugin for AreaPlugin {
                 // spurious splash.
                 feed_zone_events
                     .after(crate::ui_script::UiInput)
-                    .after(benilla_world::terrain_stream::AreaAuthoritySet),
+                    .after(benilla_world::terrain_stream::AreaAuthoritySet)
+                    // `ZONE_CHANGED*` is the signal pfQuest answers with `SetMapToCurrentZone()`
+                    // (`pfQuest/map.lua:1466`), and that verb reads the zone
+                    // `ui_world_map::feed_world_map` publishes. Unordered, the two could run
+                    // either way round, and the wrong way reselects the zone the player just
+                    // left — leaving every map-derived overlay a zone behind until something
+                    // else reselects. See `WorldMapFeedSet`.
+                    .after(crate::ui_world_map::WorldMapFeedSet),
             );
     }
 }

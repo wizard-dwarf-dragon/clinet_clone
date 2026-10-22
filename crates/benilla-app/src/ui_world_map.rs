@@ -878,6 +878,16 @@ fn dev_map_jump(
     });
 }
 
+/// The set of [`feed_world_map`], which publishes the player's `(continent, zone)` into the VM.
+///
+/// Anything that fires a Lua event an addon answers by calling `SetMapToCurrentZone()` must order
+/// **after** this set, because that verb reads the zone this feed publishes
+/// (`benilla_ui::script::worldmap`'s `player_zone`) and a stale read reselects the zone the player
+/// just left. In the reference there is nothing to order: `SetMapToCurrentZone` calls the resolver
+/// `0x4a6650`, which reads the player's current area live, where ours reads a per-frame feed.
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct WorldMapFeedSet;
+
 /// The world-map data feed.
 pub(crate) struct WorldMapUiPlugin;
 
@@ -887,7 +897,7 @@ impl Plugin for WorldMapUiPlugin {
             Update,
             (
                 // After the script tick: a selection changed this tick projects on the next.
-                feed_world_map.after(UiInput),
+                feed_world_map.after(UiInput).in_set(WorldMapFeedSet),
                 // After the script tick, so the jump hit-tests this tick's frame rects.
                 dev_map_jump.after(UiInput),
             ),
