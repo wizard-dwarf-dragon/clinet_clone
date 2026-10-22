@@ -13,6 +13,8 @@ use crate::player::UNIT_FLAG_TAXI_FLIGHT;
 use crate::ui_script::{UiFeed, UiInput};
 use crate::ui_session::{close_npc_session_out_of_range, NpcSession};
 
+mod map_nodes;
+pub(crate) use map_nodes::{seed_taxi_map_catalog, taxi_map_catalog};
 mod routing;
 use routing::{build_nodes, load_taxi_catalogs, taxi_error_key, TaxiCatalogs, TaxiRouteCache};
 

@@ -516,6 +516,13 @@ fn allowed_beyond_1_12() -> HashSet<&'static str> {
         // all. This install's pfQuest has deleted its own zone-size and subzone tables in favour
         // of these.
         "C_Map",
+        // ClassicAPI's C_TaxiMap (script/compat/classic_api/taxi_map.rs), its one installed
+        // member: `GetTaxiNodesForMap`, the whole `TaxiNodes.dbc` table resolved to zones and map
+        // percentages. 1.12 has no spelling for it even in principle — its taxi verbs
+        // (`NumTaxiNodes` and friends) answer only about the window a flight master has open, from
+        // the player's known mask, so "where are the flight masters" is unaskable. This install's
+        // pfQuest has deleted its shipped flight table in favour of this call.
+        "C_TaxiMap",
         // ClassicAPI's C_PlayerInfo (script/compat/classic_api/player_info.rs), its one installed
         // member: `CanUseItem`, the same requirement gate `C_Item.IsUsableItem` and the tooltip's
         // red lines read (`item_stats::item_usable_by_id`). 1.12 answers the fact only as the

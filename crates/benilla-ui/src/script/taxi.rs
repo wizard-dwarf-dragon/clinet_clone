@@ -57,7 +57,41 @@ pub struct TaxiUiState {
     pub nodes: Vec<TaxiUiNode>,
 }
 
+/// One `TaxiNodes.dbc` row as ClassicAPI's `C_TaxiMap.GetTaxiNodesForMap` hands it to Lua.
+///
+/// Every row in the file, not the player's known mask and not the open window's list: the callers
+/// draw flight masters on a map, so a node the player has never visited still has to be in the
+/// answer.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TaxiMapNode {
+    /// `TaxiNodes.dbc`'s own id, the `nodeID` field, which both consumers key their own tables by.
+    pub node_id: u32,
+    /// The localized name, "Ironforge, Dun Morogh".
+    pub name: String,
+    /// `ClassicAPI`'s `Enum.FlightPathFaction`: 0 neutral, 1 Horde, 2 Alliance. Read off the two
+    /// `MountCreatureID` columns, which is how the reference decides whom a node serves
+    /// (`0x4a2650` reads the player's faction half): both filled is neutral.
+    pub faction: u8,
+    /// The `AreaTable` zone whose `WorldMapArea` rect contains the node, the `areaID` field;
+    /// `None` for a node on no zone map, which the callers skip.
+    pub area_id: Option<u32>,
+    /// The node's place inside that zone's rect, `(mapX, mapY)` in **percent** from its top-left —
+    /// the units pfQuest's `AddNode` stores and divides by 100 again when it places a pin.
+    pub map_percent: Option<(f32, f32)>,
+}
+
 impl super::UiScript {
+    /// Push the static `TaxiNodes.dbc` catalog for `C_TaxiMap`.
+    ///
+    /// No event: no stock frame reads it, and the one consumer replays its saved tracking
+    /// selections on `PLAYER_ENTERING_WORLD` and then unregisters every event
+    /// (`pfQuest/database.lua:131-151`), so this must be seated *before* the interface loads or
+    /// the flight-master layer stays empty for the whole session. Seeded beside the world-map
+    /// catalog for that reason.
+    pub fn set_taxi_map_catalog(&mut self, nodes: Vec<TaxiMapNode>) {
+        self.model_mut().taxi_catalog = nodes;
+    }
+
     /// Push (or clear, with `None`) the open taxi map's snapshot.
     pub fn set_taxi(&mut self, state: Option<TaxiUiState>) {
         self.model_mut().taxi = state;

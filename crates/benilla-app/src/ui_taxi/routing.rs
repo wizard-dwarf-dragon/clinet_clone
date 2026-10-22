@@ -21,7 +21,9 @@ use super::TaxiOpen;
 /// (each continent's taxi-map rect, its `taxi_min`/`taxi_max`).
 #[derive(Resource)]
 pub(crate) struct TaxiCatalogs {
-    nodes: TaxiNodes,
+    /// Read by [`super::map_nodes`] too, which pushes the same file to the VM for `C_TaxiMap`:
+    /// one load, so the window and the addon catalog can never disagree about the table.
+    pub(super) nodes: TaxiNodes,
     pub(super) paths: TaxiPaths,
     continents: WorldMapContinentCatalog,
 }

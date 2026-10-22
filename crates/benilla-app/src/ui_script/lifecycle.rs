@@ -558,6 +558,11 @@ pub(crate) fn load_ingame_ui_on_world_entry(world: &mut World) {
     // The whole `AreaTable` name column, beside it and for the same reason: pfQuest reads it at
     // file scope for `C_Map.GetAreas` and caches the answer for the session.
     crate::ui_world_map::seed_area_names(world, &mut script);
+    // The flight-master catalog, which reads the rects the map catalog above just built — so it
+    // has to follow that call, not just share the edge. Its own deadline is tighter than file
+    // scope: pfQuest replays its saved map-tracking selections on `PLAYER_ENTERING_WORLD` and
+    // unregisters every event, so a push after that is a push nothing reads.
+    crate::ui_taxi::seed_taxi_map_catalog(world, &mut script);
     // Screen size and measurer before the first `<OnLoad>`: this VM is loaded before `tick_script`
     // seats either, and the load measures text (the stock tab template's `OnLoad` sizes from its
     // text width, `UIPanelTemplates.xml:370-373`), which answers 0 with no measurer.

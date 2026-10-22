@@ -952,6 +952,11 @@ pub(crate) struct Model {
     pub(crate) taxi_takes: Vec<usize>,
     pub(crate) taxi_close: bool,
     pub(crate) taxi_riding: bool,
+    /// The whole `TaxiNodes.dbc` table for ClassicAPI's `C_TaxiMap.GetTaxiNodesForMap`, resolved
+    /// to zones and map percentages app-side. Nothing to do with [`Self::taxi`]: that is the open
+    /// window's *known* nodes and is cleared when it closes, this is static file data that stands
+    /// for the session (`compat::classic_api::taxi_map`).
+    pub(crate) taxi_catalog: Vec<taxi::TaxiMapNode>,
 
     /// The open tradeskill window's recipes.
     pub(crate) trade_skill: Option<tradeskill::TradeSkillState>,
@@ -1866,6 +1871,7 @@ impl Model {
             taxi_takes: Vec::new(),
             taxi_close: false,
             taxi_riding: false,
+            taxi_catalog: Vec::new(),
             trade_skill: None,
             trade_skill_dos: Vec::new(),
             trade_skill_selection: 0,

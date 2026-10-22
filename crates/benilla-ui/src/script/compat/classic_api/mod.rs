@@ -68,6 +68,7 @@ mod state;
 mod stdlib_backport;
 mod string_methods;
 mod table_util;
+mod taxi_map;
 mod timer;
 mod tooltip;
 mod totem;
@@ -131,6 +132,7 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set("C_GossipInfo", gossip::install(lua)?)?;
     g.set("C_MerchantFrame", merchant_frame::install(lua)?)?;
     g.set("C_Map", map::install(lua)?)?;
+    taxi_map::install(lua)?;
     g.set("C_PlayerCache", player_cache::install(lua)?)?;
     g.set("C_PlayerInfo", player_info::install(lua)?)?;
     g.set("PlayerUtil", player_util::install(lua)?)?;

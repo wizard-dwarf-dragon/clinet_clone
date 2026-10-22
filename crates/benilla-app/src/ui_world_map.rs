@@ -524,6 +524,60 @@ fn world_enter_selection(
     (!synced && top_zone.is_some()).then_some(player)
 }
 
+impl WorldMapUiData {
+    /// Every zone whose `WorldMapArea` rect contains a world point on `map_id`, and the point's
+    /// UV inside each — the candidates for "which zone map would draw this, and where on it",
+    /// most central first.
+    ///
+    /// Containment is [`map_proj::zone_uv`]'s own verdict rather than a fresh rect compare, so a
+    /// point this says is in a zone is a point the map window would place inside that zone's art:
+    /// that function zeroes both axes for anything off the rect, which is the same `(0, 0)` the
+    /// reference's `GetPlayerMapPosition` reports as "not on this map". Its edge cases come along
+    /// too — a point exactly on the rect's east or south edge projects to 0 and so reads as
+    /// off-map — and those are the right ones to inherit, because the alternative is calling a
+    /// point part of a zone the map itself would not draw it in.
+    ///
+    /// **Ordered by how far inside its rect the point sits**, `min(u, 1-u, v, 1-v)` descending,
+    /// because these are axis-aligned boxes around irregular zones and neighbours overlap heavily
+    /// at their corners: the *smallest* containing box is routinely the wrong answer (measured on
+    /// `TaxiNodes.dbc`, it filed Crossroads under Mulgore, at 90%/5% of Mulgore's box). Centrality
+    /// also gets the nesting case right, where a city sits wholly inside its parent zone's box but
+    /// is central in its own.
+    ///
+    /// It is a *list* because centrality is good and not perfect — two of this install's ~70 taxi
+    /// nodes lose to a neighbour by about one percent of inset — so a caller holding another
+    /// source for the same question can take the candidate that source names instead of the head.
+    /// `ui_taxi::map_nodes` does exactly that with the zone name `TaxiNodes.dbc` carries. 1.12 has
+    /// no verb that asks this question, so none of this is reference behaviour; it is ours.
+    pub(crate) fn zones_at(&self, map_id: u32, wx: f32, wy: f32) -> Vec<(u32, (f32, f32))> {
+        // How far inside the rect the point is, 0 at an edge and 0.5 dead centre.
+        let inset = |(u, v): (f32, f32)| (u.min(1.0 - u)).min(v.min(1.0 - v));
+        // The instance maps as well as the continents' zone lists, because a point can be on one
+        // and on no continent at all: the three battlegrounds are their own maps, and a caller
+        // asking "which zone map draws this" wants Alterac Valley for a point inside it — the
+        // reference's own projector takes the same two legs (`0x4a73e0` beside `0x4a7360`).
+        let mut hits: Vec<(u32, (f32, f32))> = self
+            .continents
+            .iter()
+            .filter(|cont| cont.map_id == map_id)
+            .flat_map(|cont| cont.zones.iter())
+            .map(|zone| (zone.area_id, zone.rect))
+            .chain(
+                self.direct
+                    .iter()
+                    .filter(|d| d.map_id == map_id)
+                    .map(|d| (d.view.area_id, d.rect)),
+            )
+            .filter_map(|(area_id, rect)| {
+                let uv = map_proj::zone_uv(rect, wx, wy);
+                (uv != (0.0, 0.0)).then_some((area_id, uv))
+            })
+            .collect();
+        hits.sort_by(|a, b| inset(b.1).total_cmp(&inset(a.1)));
+        hits
+    }
+}
+
 /// A position's UV on the displayed map (`0x4a7360`), `None` off it, which Lua sees as the
 /// `(0, 0)` hide: the world sheet projects through the position's own continent constants, a
 /// continent or zone through its rect, an instance map through its row's rect (`0x4a73e0`). The
@@ -567,9 +621,10 @@ struct FeedMemos {
     landmarks: Option<LandmarkKey>,
     /// The world-enter sync has run: the reference's `old == 0` gate.
     map_synced: bool,
-    /// The last `(map, leaf area, top zone, selection)` logged, so the zone line prints on change
-    /// rather than every frame.
-    zone_logged: Option<(u32, u32, u32, u32, u32)>,
+    /// The last `(map, leaf area, top zone, resolved pair, selected pair)` logged, so the zone
+    /// line prints on change rather than every frame — the selection is in the key because a
+    /// selection that stops following the player is the thing the line exists to show.
+    zone_logged: Option<(u32, u32, u32, u32, u32, u32, u32)>,
 }
 
 /// The `AreaPOI.dbc` half of the landmark list (`0x4a6819`'s walk), in file order: every row the
@@ -653,35 +708,51 @@ fn feed_world_map(
     let player_sel = resolve_player_selection(&data, map.0, top_zone);
 
     // One line per change, because the whole chain is otherwise invisible: the leaf id comes off
-    // the terrain chunk under the player, the zone is its one-hop rollup, and the map selection is
-    // an index into the continent's zone list. A player reporting "the map said I was somewhere
-    // else" can only be answered from these four numbers at that moment — on a server with custom
-    // zones, any of them can be the one that is wrong.
+    // the terrain chunk under the player, the zone is its one-hop rollup, the *resolved* pair is
+    // where `SetMapToCurrentZone` would land, and the *selected* pair is where the map actually
+    // is. A player reporting "the map said I was somewhere else" can only be answered from those
+    // numbers at that moment — on a server with custom zones, any of them can be the wrong one.
+    //
+    // The last two are printed separately because they are not the same fact, and conflating them
+    // cost a whole diagnosis: this line used to read "world map shows" while printing the
+    // *resolved* pair, so a selection sitting a zone behind — which is what leaves every
+    // map-derived overlay stale, `GetPlayerMapPosition` included, since that projects onto the
+    // **displayed** map — looked from the log exactly like a selection that had followed.
     {
         let leaf = world.area().unwrap_or(0);
         let (ci, zi) = player_sel.zone.unwrap_or((0, 0));
-        let key = (map.0, leaf, top_zone.unwrap_or(0), ci, zi);
+        let (sc, sz, sdirect) = script.world_map_selection();
+        let key = (map.0, leaf, top_zone.unwrap_or(0), ci, zi, sc, sz);
         let memo = memo.get(&script);
         if memo.zone_logged != Some(key) {
             memo.zone_logged = Some(key);
             let name = |id: u32| areas.0.name(id).unwrap_or("?").to_string();
-            let picked = data
-                .continents
-                .get(ci.wrapping_sub(1) as usize)
-                .and_then(|c| {
-                    if zi == 0 {
-                        // The continent sheet itself, named by its map.
-                        Some(format!("the continent map of map {}", c.map_id))
-                    } else {
-                        c.zones
-                            .get(zi.wrapping_sub(1) as usize)
-                            .map(|z| name(z.area_id))
-                    }
-                })
-                .or_else(|| player_sel.direct.map(|id| format!("instance map row {id}")))
-                .unwrap_or_else(|| "the world view".to_string());
+            // What a `(continent, zone)` pair names, for either of the two pairs.
+            let label = |c: u32, z: u32, direct: Option<u32>| {
+                data.continents
+                    .get(c.wrapping_sub(1) as usize)
+                    .and_then(|cont| {
+                        if z == 0 {
+                            // The continent sheet itself, named by its map.
+                            Some(format!("the continent map of map {}", cont.map_id))
+                        } else {
+                            cont.zones
+                                .get(z.wrapping_sub(1) as usize)
+                                .map(|zone| name(zone.area_id))
+                        }
+                    })
+                    .or_else(|| direct.map(|id| format!("instance map row {id}")))
+                    .unwrap_or_else(|| "the world view".to_string())
+            };
+            let resolved = label(ci, zi, player_sel.direct);
+            let selected = label(sc, sz, sdirect);
+            let follows = if (ci, zi, player_sel.direct) == (sc, sz, sdirect) {
+                ""
+            } else {
+                " ← STALE: the map is not on the player's zone"
+            };
             info!(
-                "zone: map {} · chunk area {leaf} \"{}\" · zone {} \"{}\" · world map shows \"{picked}\" (continent {ci}, zone {zi})",
+                "zone: map {} · chunk area {leaf} \"{}\" · zone {} \"{}\" · resolves to \"{resolved}\" (continent {ci}, zone {zi}) · map shows \"{selected}\" (continent {sc}, zone {sz}){follows}",
                 map.0,
                 name(leaf),
                 top_zone.unwrap_or(0),
