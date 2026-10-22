@@ -125,10 +125,15 @@ impl RigPose {
                 },
                 Visibility::default(),
                 RigAnchor { rig, bone },
+                // Related at spawn, not by `commands.entity(joints_root).add_child(anchor)`:
+                // `add_child` queues its command on the *parent*, and the parent here is a net
+                // entity root that a destroy may already have queued a despawn for — the
+                // relationship hook tolerates a missing target, the command on it does not.
+                // See `entities::attach::attach_entity_visuals`.
+                ChildOf(self.joints_root),
             ))
             .vis_chain_only()
             .id();
-        commands.entity(self.joints_root).add_child(anchor);
         self.anchors.push((bone, anchor));
         Some(anchor)
     }
