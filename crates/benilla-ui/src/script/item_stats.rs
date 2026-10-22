@@ -122,6 +122,11 @@ pub struct PlayerReqState {
     pub can_dual_wield: bool,
     /// The highest lifetime honor rank (`PLAYER_FIELD_BYTES` byte 3).
     pub honor_rank: u8,
+    /// **Every** spell the player knows, which is not the spellbook: `SpellBook::in_spellbook`
+    /// drops `SPELL_ATTR_IS_TRADESKILL`, so every crafting recipe in the game is absent from it.
+    /// Reading the spellbook for "do I know this?" therefore answered no for all of them — a
+    /// recipe item never showed its `ITEM_SPELL_KNOWN` red and could be consumed twice.
+    pub known_spells: std::collections::HashSet<u32>,
 }
 
 /// [`item_usable`] by item entry: entry 0 and a template not yet answered are usable, as the
@@ -129,8 +134,9 @@ pub struct PlayerReqState {
 pub(in crate::script) fn item_usable_by_id(model: &super::Model, item_id: u32) -> bool {
     item_id == 0
         || model.item_templates.get(&item_id).is_none_or(|v| {
+            // The known set, not the spellbook: see `PlayerReqState::known_spells`.
             item_usable(v, &model.player_req, |id| {
-                model.spellbook.slots.iter().any(|s| s.spell_id == id)
+                model.player_req.known_spells.contains(&id)
             })
         })
 }

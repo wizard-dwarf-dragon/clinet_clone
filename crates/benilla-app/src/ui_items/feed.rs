@@ -517,6 +517,10 @@ pub(super) fn feed_player_req(
         rep_ranks,
         can_dual_wield,
         honor_rank: store.0.player_honor_rank().unwrap_or(0),
+        // `SMSG_INITIAL_SPELLS` plus every learn, which is the set the reference's own
+        // "do I know this spell?" reads (`0xb700b0`) — not the spellbook, whose add gate drops
+        // trade-skill spells and so hides every crafting recipe from the question.
+        known_spells: actions.spells.iter().copied().collect(),
     };
     if last.as_ref() != Some(&state) {
         gate.audit("feed_player_req", "the player-requirement state");

@@ -111,6 +111,74 @@ fn red_lines_track_player_state() {
     assert!(s.take_errors().is_empty());
 }
 
+/// A crafting recipe you already know must say so, and knowing it is a question about the known
+/// spell set, never about the spellbook.
+///
+/// grom learned Plans: Copper Chain Vest (item 3609) twice: no "Already known" line, and nothing
+/// stopped the second use. The recipe's taught spell carries `SPELL_ATTR_IS_TRADESKILL`, which
+/// `SpellDisplay::in_spellbook` filters out — correctly, since recipes live in the trade-skill
+/// window and not the spellbook — so a check that read `spellbook.slots` answered "unknown" for
+/// every recipe in the game. The spellbook is left deliberately **empty** here: that is the real
+/// shape, and it is what makes this test fail if the check goes back to reading it.
+#[test]
+fn a_known_recipe_reds_already_known_with_an_empty_spellbook() {
+    let mut s = script();
+    s.set_screen_size(800.0, 600.0);
+    s.set_item_template(
+        3609,
+        ItemTemplateView {
+            name: "Plans: Copper Chain Vest".into(),
+            quality: 1,
+            // Trigger 6 is "use: teaches you"; 3330 is the recipe's trade-skill spell.
+            spell_triggers: vec![(6, 3330, "Copper Chain Vest".into())],
+            ..Default::default()
+        },
+    );
+    let show = |s: &mut crate::script::UiScript| {
+        s.run(
+            r#"
+            if not Slot3609 then
+                local a = CreateFrame("Button", "Slot3609"); a:SetPoint("CENTER", 0, 0)
+                a:SetWidth(10); a:SetHeight(10)
+                -- Named `TT` because `lines_of` reads that name's TextLeft children.
+                CreateFrame("GameTooltip", "TT")
+            end
+            TT:SetOwner(Slot3609, "ANCHOR_RIGHT")
+            TT:BenillaSetItemById(3609)
+        "#,
+        )
+        .unwrap();
+    };
+
+    // Not yet learned: no line.
+    show(&mut s);
+    assert!(
+        !lines_of(&mut s)
+            .iter()
+            .any(|(t, _)| t == "[ITEM_SPELL_KNOWN]"),
+        "a recipe you have not learned must not claim you know it"
+    );
+
+    // Learned. The spellbook stays empty, as it does in a real session.
+    s.set_player_req_state(PlayerReqState {
+        known_spells: std::collections::HashSet::from([3330]),
+        ..Default::default()
+    });
+    show(&mut s);
+    let lines = lines_of(&mut s);
+    let known = lines.iter().find(|(t, _)| t == "[ITEM_SPELL_KNOWN]");
+    assert!(
+        known.is_some(),
+        "a learned recipe must show ITEM_SPELL_KNOWN; got {:?}",
+        lines.iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>()
+    );
+    assert_eq!(
+        known.unwrap().1,
+        [1.0, 32.0 / 255.0, 32.0 / 255.0, 1.0],
+        "and in the unconditional red"
+    );
+}
+
 /// The gated families (`0x52b650`): SIGNABLE green, UNIQUE before STARTS_QUEST, LOCKED red, six
 /// equal resistances as one ALL line (Holy never prints alone), a known taught spell's red
 /// "Already known", the gold description, and no openable line: the openable, readable and creator
@@ -134,12 +202,13 @@ fn verified_families_signable_locked_resists_known() {
             ..Default::default()
         },
     );
-    s.set_spellbook(SpellBookState {
-        tabs: Vec::new(),
-        slots: vec![SpellSlotView {
-            spell_id: 2020,
-            ..Default::default()
-        }],
+    // Known the way the client knows a recipe: in the known-spell set, and **not** in the
+    // spellbook, whose add gate drops every `SPELL_ATTR_IS_TRADESKILL` spell. This test used to
+    // make it known by putting it in the spellbook, which no real session would do — and the
+    // tooltip read the spellbook, so every recipe in the game failed to show this line.
+    s.set_player_req_state(PlayerReqState {
+        known_spells: std::collections::HashSet::from([2020]),
+        ..Default::default()
     });
     s.run(
         r#"
