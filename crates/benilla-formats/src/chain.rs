@@ -161,6 +161,31 @@ impl Chain {
         out
     }
 
+    /// Every archive holding `name` with that copy's uncompressed size, **ascending priority**, as
+    /// [`Self::read_all`] orders its bytes — but from the hash and block tables alone, so it costs
+    /// a lookup per archive and decompresses nothing.
+    ///
+    /// For asking *which* copies of a file exist and whether they differ, over a list of names,
+    /// where reading each one would mean megabytes to answer a question about bytes nobody wants.
+    /// Equal sizes are not proof of equal content; differing sizes are proof of differing content,
+    /// which is the direction a staleness check needs.
+    pub fn copies(&self, name: &str) -> Vec<(&Path, u32)> {
+        let mut out = Vec::new();
+        for archive in self.archives.iter().rev() {
+            if !archive.contains(name) {
+                continue;
+            }
+            if archive.is_delete_marker(name) {
+                break;
+            }
+            if let Some(size) = archive.file_size(name) {
+                out.push((archive.path(), size));
+            }
+        }
+        out.reverse();
+        out
+    }
+
     /// The chain's named files with sizes, for development and extraction; a file in no listfile
     /// (most of `texture.MPQ`) is readable by name but not listed. Unions every archive's
     /// `(listfile)`, as each names only its own files; sizes come from the winning archive.
