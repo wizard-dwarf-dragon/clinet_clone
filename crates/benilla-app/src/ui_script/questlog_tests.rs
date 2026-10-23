@@ -772,10 +772,20 @@ fn empty_quest_log_hides_rows_and_disables_abandon() {
             .unwrap(),
         "no selection: the detail pane is hidden, header and all"
     );
+    // Against the realm's own cap, not 1.12's 20: OctoWoW's `QuestLogFrame.lua` sets
+    // `MAX_QUESTLOG_QUESTS = 25` and drives slots 21-25 from its own poller, since those ride
+    // update-fields the client's descriptor table calls combat ratings and so never raise the
+    // quest-log event. Read from the global rather than pinned, so the next bump is data and not a
+    // failure; this read 20 while an August copy of that file outranked the realm's own
+    // (`chain::demote_stale_snapshots`).
+    let cap = s
+        .eval::<i64>("return MAX_QUESTLOG_QUESTS")
+        .expect("the realm's quest-log cap");
+    assert!(cap >= 20, "the cap cannot be below 1.12's own: {cap}");
     assert_eq!(
         s.eval::<String>("return QuestLogQuestCount:GetText()")
             .unwrap(),
-        "Quests: |cffffffff0/20|r"
+        format!("Quests: |cffffffff0/{cap}|r")
     );
 }
 

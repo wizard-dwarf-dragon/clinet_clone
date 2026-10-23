@@ -207,12 +207,28 @@ fn the_list_window_opens_on_battlefields_show_and_joins_the_selection() {
     s.run("BattlefieldFrameJoinButton:Click()").unwrap();
     assert_eq!(s.take_battlefield_join_requests(), vec![(9, false)]);
 
+    // `BATTLEFIELDS_CLOSED` does **not** close this list on OctoWoW, and that is the realm's own
+    // decision rather than a gap here. Its `BattlefieldFrame.lua` returns out of that handler for
+    // the raw-shown list (bug tracker #330 and its follow-up): the server stamps
+    // `SMSG_BATTLEFIELD_LIST`'s battlemaster guid with the *player's own*, so the client treats the
+    // window as an NPC conversation anchored where it opened and fires the close as soon as you
+    // step off that spot — on foot, on a taxi, or on a boat that carries you off it. The realm
+    // queues from anywhere by design, so there is no proximity rule left to honour.
+    //
+    // This assertion used to read the other way, against an August copy of that file in an archive
+    // that outranked the realm's own (`chain::demote_stale_snapshots`). It is pinned in the
+    // realm's direction now, and the close button below is what proves the list still closes.
     s.fire_event("BATTLEFIELDS_SHOW", vec![]);
     assert!(visible(&s, "BattlefieldFrame"));
     s.fire_event("BATTLEFIELDS_CLOSED", vec![]);
     assert!(
+        visible(&s, "BattlefieldFrame"),
+        "the realm swallows the leash's event: stepping off the anchor must not shut the list"
+    );
+    s.run("BattlefieldFrameCloseButton:Click()").unwrap();
+    assert!(
         !visible(&s, "BattlefieldFrame"),
-        "the leash's event hides it"
+        "…and its own close button still does close it (`BattlefieldFrame_OctoHide`)"
     );
 }
 

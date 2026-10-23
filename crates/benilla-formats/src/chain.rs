@@ -59,6 +59,78 @@ fn mount_order(dir_names: &[String]) -> Vec<String> {
     order
 }
 
+/// The realm's interface manifest, the file whose copies say which archives hold a stale snapshot
+/// of the realm's own data ([`demote_stale_snapshots`]).
+const REALM_TOC: &str = "Interface\\FrameXML\\FrameXML.toc";
+
+/// The rows of a `FrameXML.toc`, lowercased with separators normalised, for comparing two copies as
+/// sets. Deliberately not the real toc parser (that lives in `benilla-ui`, which this crate does not
+/// depend on): membership is all this needs, and a row is a line that is neither blank nor a
+/// comment.
+fn toc_row_keys(bytes: &[u8]) -> std::collections::HashSet<String> {
+    String::from_utf8_lossy(bytes)
+        .lines()
+        .map(|l| l.trim().trim_start_matches('\u{feff}'))
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(|l| l.replace('/', "\\").to_ascii_lowercase())
+        .collect()
+}
+
+/// Deviation from the reference's mount law, and the only one here: an archive carrying a **strict
+/// subset** of another archive's `FrameXML.toc` is a stale snapshot of the realm's own data, and is
+/// mounted below every `patch-?.MPQ` instead of wherever its name sorted it.
+///
+/// `mount_order` is the reference's and stays so: `patch-?.MPQ` by case-folded name, last wins, so
+/// a letter patch outranks a digit patch. A realm that ships its interface in `patch-5.mpq` is
+/// therefore shadowed by any `patch-A.mpq` beside it — which on grom's install is exactly what
+/// happened. `patch-A.mpq` holds an August snapshot of the realm's data: an older `FrameXML.toc`,
+/// `GlobalStrings.lua`, the `OctoLocale` files, `AIO.lua`, the calendar, and a `Spell.dbc` 20 KB
+/// behind. Every one of them won, so the client ran August's interface and August's spells with no
+/// way to tell.
+///
+/// A toc that is a strict subset is what makes this decidable rather than a guess: it lists *fewer*
+/// files than another copy and removes none, so it is an earlier edition of the same manifest, and
+/// an archive holding an earlier edition of the realm's manifest holds earlier editions of the
+/// realm's files. The demotion is to just below the patch set and no further, so anything only that
+/// archive carries still resolves over `patch.MPQ` and the base archives — the point is to stop it
+/// beating the realm's current patches, not to switch it off. An archive whose toc differs by
+/// *removal* is a different manifest, not an older one, and is left exactly where its name puts it.
+///
+/// `WOW_CHAIN_DEMOTE=0` keeps the reference's order unchanged, for comparing against it.
+fn demote_stale_snapshots(order: &mut Vec<String>, toc_of: impl Fn(&str) -> Option<Vec<u8>>) {
+    if std::env::var("WOW_CHAIN_DEMOTE").is_ok_and(|v| v == "0") {
+        return;
+    }
+    let tocs: Vec<(String, std::collections::HashSet<String>)> = order
+        .iter()
+        .filter(|n| is_patch_glob_match(n))
+        .filter_map(|n| toc_of(n).map(|b| (n.clone(), toc_row_keys(&b))))
+        .filter(|(_, rows)| !rows.is_empty())
+        .collect();
+    // The richest copy among the patches is the realm's current manifest; anything strictly inside
+    // it is an earlier edition of it.
+    let Some((_, richest)) = tocs.iter().max_by_key(|(_, rows)| rows.len()) else {
+        return;
+    };
+    let stale: Vec<String> = tocs
+        .iter()
+        .filter(|(_, rows)| rows.len() < richest.len() && rows.is_subset(richest))
+        .map(|(name, _)| name.clone())
+        .collect();
+    if stale.is_empty() {
+        return;
+    }
+    // Just below the patch set: above `patch.MPQ` and the base archives, below every `patch-?`.
+    let first_patch = order
+        .iter()
+        .position(|n| is_patch_glob_match(n))
+        .unwrap_or(order.len());
+    order.retain(|n| !stale.iter().any(|s| s == n));
+    for (i, name) in stale.into_iter().enumerate() {
+        order.insert(first_patch + i, name);
+    }
+}
+
 impl Chain {
     /// Open a `Data` directory's archives in [`mount_order`], or a single `.MPQ` file.
     ///
@@ -79,14 +151,33 @@ impl Chain {
                 .collect();
             // read_dir order is arbitrary; sort so case-variant ties resolve deterministically.
             names.sort();
-            for name in mount_order(&names) {
-                let mpq = path.join(&name);
-                archives.push(
-                    Archive::open(&mpq).with_context(|| format!("opening {}", mpq.display()))?,
-                );
-            }
-            if archives.is_empty() {
+            let mut order = mount_order(&names);
+            if order.is_empty() {
                 bail!("no known vanilla MPQs found in {}", path.display());
+            }
+            // Opened before the order is final, because the order depends on what they hold:
+            // `demote_stale_snapshots` reads one file out of each patch archive to decide.
+            let mut opened: Vec<(String, Option<Archive>)> = Vec::with_capacity(order.len());
+            for name in &order {
+                let mpq = path.join(name);
+                let archive =
+                    Archive::open(&mpq).with_context(|| format!("opening {}", mpq.display()))?;
+                opened.push((name.clone(), Some(archive)));
+            }
+            demote_stale_snapshots(&mut order, |want| {
+                opened
+                    .iter()
+                    .find(|(name, _)| name == want)
+                    .and_then(|(_, a)| a.as_ref())
+                    .filter(|a| a.contains(REALM_TOC) && !a.is_delete_marker(REALM_TOC))
+                    .and_then(|a| a.read_file(REALM_TOC).ok())
+            });
+            for name in &order {
+                let slot = opened
+                    .iter_mut()
+                    .find(|(n, a)| n == name && a.is_some())
+                    .expect("every ordered name was opened above");
+                archives.push(slot.1.take().expect("checked by the find"));
             }
         } else {
             archives.push(
@@ -284,6 +375,67 @@ mod tests {
         assert!(!is_patch_glob_match("mypatch-2.MPQ"));
     }
 
+    /// The demotion: an archive whose `FrameXML.toc` is a strict subset of another's is an earlier
+    /// edition of the realm's manifest, so it drops below the whole patch set — above `patch.MPQ`
+    /// and the base archives, so anything only it carries still resolves.
+    #[test]
+    fn a_stale_snapshot_drops_below_the_patch_set() {
+        let toc = |rows: &[&str]| rows.join("\n").into_bytes();
+        let mut order = owned(&[
+            "dbc.MPQ",
+            "patch.MPQ",
+            "patch-1.mpq",
+            "patch-5.mpq",
+            "patch-A.mpq",
+            "Patch-B.mpq",
+            "speech2.MPQ",
+        ]);
+        demote_stale_snapshots(&mut order, |name| match name {
+            // The realm's current manifest, and an August copy of it with three rows missing.
+            "patch-5.mpq" => Some(toc(&["A.lua", "B.lua", "C.lua", "D.lua"])),
+            "patch-A.mpq" => Some(toc(&["A.lua"])),
+            _ => None,
+        });
+        assert_eq!(
+            order,
+            owned(&[
+                "dbc.MPQ",
+                "patch.MPQ",
+                "patch-A.mpq",
+                "patch-1.mpq",
+                "patch-5.mpq",
+                "Patch-B.mpq",
+                "speech2.MPQ",
+            ]),
+            "below every patch-?, above patch.MPQ and the base archives"
+        );
+    }
+
+    /// A toc that *differs* rather than lags is a different manifest, not an earlier edition of
+    /// one, and nothing here can arbitrate between them — so the reference's order stands.
+    #[test]
+    fn a_toc_that_drops_a_row_is_left_where_its_name_puts_it() {
+        let toc = |rows: &[&str]| rows.join("\n").into_bytes();
+        let before = owned(&["patch.MPQ", "patch-5.mpq", "patch-A.mpq"]);
+        let mut order = before.clone();
+        demote_stale_snapshots(&mut order, |name| match name {
+            "patch-5.mpq" => Some(toc(&["A.lua", "B.lua", "C.lua"])),
+            // Fewer rows, but one the richest copy does not have: not a subset.
+            "patch-A.mpq" => Some(toc(&["A.lua", "Gone.lua"])),
+            _ => None,
+        });
+        assert_eq!(order, before);
+
+        // And the richest copy is never demoted against itself.
+        let mut order = before.clone();
+        demote_stale_snapshots(&mut order, |name| match name {
+            "patch-5.mpq" => Some(toc(&["A.lua"])),
+            "patch-A.mpq" => Some(toc(&["A.lua"])),
+            _ => None,
+        });
+        assert_eq!(order, before, "equal manifests are not stale ones");
+    }
+
     /// A letter patch mounts **above** a digit patch, because the reference sorts the glob's hits
     /// by case-folded name and walks them so the last wins. Pinned on its own because it is not a
     /// detail: a realm that ships its interface in `patch-5.mpq` has it shadowed by any
@@ -296,6 +448,52 @@ mod tests {
             mount_order(&dir),
             owned(&["patch-1.mpq", "patch-5.mpq", "patch-A.mpq", "Patch-Q.mpq"]),
             "ascending priority: the later entry's copy of a file wins"
+        );
+    }
+
+    /// The invariant the demotion exists for, on whatever chain this machine has: the archive that
+    /// wins the realm's `FrameXML.toc` is the one holding the richest copy of it. Vacuous on an
+    /// install with a single copy, and the whole point on one with a stale snapshot mounted high.
+    /// Prints where the realm's most update-sensitive files resolve, so `--nocapture` after a
+    /// client update shows whether its archives are the ones being read.
+    #[test]
+    fn the_realms_current_data_wins_over_a_stale_snapshot() {
+        let Some(data) = crate::wow_data() else {
+            eprintln!("skipped: no client data");
+            return;
+        };
+        let chain = Chain::open(&data).expect("open the patch chain");
+        let copies = chain.read_all(REALM_TOC);
+        if copies.is_empty() {
+            eprintln!("skipped: this chain carries no FrameXML.toc");
+            return;
+        }
+        let rows = |bytes: &[u8]| toc_row_keys(bytes).len();
+        let (winner_at, winner_bytes) = copies.last().expect("a copy");
+        let richest = copies
+            .iter()
+            .max_by_key(|(_, bytes)| rows(bytes))
+            .expect("a copy");
+        for name in [
+            REALM_TOC,
+            "Interface\\FrameXML\\GlobalStrings.lua",
+            "DBFilesClient\\Spell.dbc",
+        ] {
+            let at = chain.find_file_archive(name);
+            eprintln!(
+                "{name} resolves to {}",
+                at.map_or("nowhere".into(), |p| p.display().to_string())
+            );
+        }
+        assert_eq!(
+            rows(winner_bytes),
+            rows(&richest.1),
+            "the realm's toc is won by {} with {} rows while {} holds {} \u{2014} a stale snapshot \
+             is still outranking the realm's own data",
+            winner_at.display(),
+            rows(winner_bytes),
+            richest.0.display(),
+            rows(&richest.1)
         );
     }
 

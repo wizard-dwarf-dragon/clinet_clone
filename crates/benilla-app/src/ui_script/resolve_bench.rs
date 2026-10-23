@@ -223,6 +223,18 @@ fn an_authored_span_is_read_without_resolving_and_a_derived_one_is_not() {
     );
 }
 
+/// Frames in the player's own interface that redraw on a timer rather than on an event, which this
+/// bench stands down before measuring. Each row says why the redraw is legitimate, so a row that
+/// stops being true is a row to delete.
+const POLLS_ON_A_TIMER: &[(&str, &str)] = &[(
+    "OctoQuestLogPoller",
+    "OctoWoW's own, in its `QuestLogFrame.lua`: every 0.2 s it calls `GetNumQuestLogEntries()` and \
+     on a change redraws the log and the watch. Load-bearing on the reference client rather than a \
+     convenience — quest slots 21-25 ride update-fields the descriptor table calls combat ratings, \
+     so nothing raises the quest-log event for them and the poll is the only thing that notices an \
+     accepted quest",
+)];
+
 /// With nothing happening, the settled shipped UI costs zero gate walks per frame: this catches a
 /// shipped handler writing a layout input every frame. `WOW_LAYOUT_TOUCH_TRACE=<secs>:<n>` names
 /// the writer on a live run (`docs/CONTRIBUTING.md`, "Running it unattended").
@@ -245,6 +257,31 @@ fn the_settled_shipped_ui_costs_no_gate_walk_on_a_quiet_frame() {
          error('the VM tick ran no shipped OnUpdate — this test proves nothing') end",
     )
     .expect("the shipped UI's OnUpdate handlers must run under app_frame_ticked");
+
+    // The realm's own periodic handlers are stood down for the measurement, by name and with the
+    // reason, because the question here is whether *our* shipped UI writes a layout input on a
+    // quiet frame. A handler that redraws on a timer is not that, and tolerating it by raising the
+    // threshold instead would blunt the only instrument that catches an every-frame writer: one of
+    // those costs a walk per frame where a 0.2 s poller costs one per twelve.
+    //
+    // Keeping the list explicit is the point. A realm handler that appears here and is not listed
+    // fails this test, which is how the next one gets read rather than absorbed.
+    for (frame, why) in POLLS_ON_A_TIMER {
+        let armed = s
+            .eval::<bool>(&format!(
+                "local f = getglobal(\"{frame}\") return f ~= nil and f:GetScript(\"OnUpdate\") ~= nil"
+            ))
+            .unwrap_or(false);
+        assert!(
+            armed,
+            "`{frame}` is listed as a timed redraw this test stands down, but the loaded \
+             interface has no such frame with an OnUpdate — drop the row ({why})"
+        );
+        s.run(&format!(
+            "getglobal(\"{frame}\"):SetScript(\"OnUpdate\", nil)"
+        ))
+        .expect("stand down a timed redraw");
+    }
 
     let before = s.layout_gate_walks();
     for _ in 0..20 {

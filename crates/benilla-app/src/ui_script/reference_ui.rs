@@ -484,6 +484,62 @@ mod tests {
         }
     }
 
+    /// Our AIO shim claims a block name against every later registration, the realm's own
+    /// included, because `AIO.RegisterEvent` asserts on a duplicate and AIO cannot unregister. So
+    /// a name in `IGNORED` must be one the realm's own interface does *not* register, or the row
+    /// has gone stale and the shim is standing in front of a feature that now exists.
+    ///
+    /// Exactly what happened on 2026-10-23: the row claimed `OctoRadio` on the evidence that the
+    /// radio file carried no AIO call, and the update built it out into one that registers that
+    /// name at `VARIABLES_LOADED`. The shim yields through `pcall` now rather than raising, so this
+    /// is about the row being wrong rather than fatal — but a wrong row still means a dead feature,
+    /// and this is where it gets noticed.
+    #[test]
+    fn no_aio_block_we_shim_is_one_the_realm_now_handles() {
+        let _data = benilla_formats::wow_data_or_skip!();
+        let shim = super::super::content::read("AIOHandlers.lua").expect("our AIO shim");
+        let names: Vec<String> = shim
+            .lines()
+            .find(|l| l.trim_start().starts_with("local IGNORED"))
+            .map(|l| {
+                l.split('"')
+                    .skip(1)
+                    .step_by(2)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .expect("the IGNORED list, as one line of string literals");
+        if names.is_empty() {
+            return;
+        }
+        let Some(rows) = super::realm_toc_rows() else {
+            return;
+        };
+        let mut taken = Vec::new();
+        for row in &rows {
+            let path = format!("{}{}", super::FRAMEXML_PREFIX, row.replace('/', "\\"));
+            let Some(bytes) = super::read(&path) else {
+                continue;
+            };
+            let src = benilla_ui::source::decode(&bytes);
+            for name in &names {
+                // `AIO.AddHandlers("X", …)` and `AIO.RegisterEvent("X", …)` both claim the name.
+                if src.contains(&format!("AddHandlers(\"{name}\""))
+                    || src.contains(&format!("RegisterEvent(\"{name}\""))
+                {
+                    taken.push(format!("{name} (registered in {row})"));
+                }
+            }
+        }
+        assert!(
+            taken.is_empty(),
+            "AIOHandlers.lua stands in for AIO blocks the realm now handles itself \u{2014} drop \
+             them from IGNORED, or the shim claims the name first and the real handler never \
+             runs: {}",
+            taken.join(", ")
+        );
+    }
+
     /// A [`super::DECLINED`] row must still be a row the realm ships, or it is a note about a file
     /// nobody has any more — and the next reader would take it for a live decision.
     #[test]
