@@ -44,12 +44,13 @@ fn report_lines(label: &str, lines: &[String]) {
     }
 }
 
-/// `--eval`, `--tick` and `--mouse` are one ordered list, run in the order typed.
+/// `--eval`, `--tick`, `--mouse` and `--fire` are one ordered list, run in the order typed.
 fn probe_steps(rest: &[String]) -> Vec<addon_harness::probe::Step> {
     rest.iter()
         .enumerate()
         .filter_map(|(i, a)| match a.as_str() {
             "--eval" => Some(addon_harness::probe::Step::Eval(rest.get(i + 1)?.clone())),
+            "--fire" => Some(addon_harness::probe::Step::Fire(rest.get(i + 1)?.clone())),
             "--tick" => Some(addon_harness::probe::Step::Tick(
                 rest.get(i + 1)?.parse().ok()?,
             )),

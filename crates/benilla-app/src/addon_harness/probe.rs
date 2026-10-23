@@ -44,6 +44,11 @@ pub enum Step {
     Mouse(f32, f32),
     /// Advance one `OnUpdate` frame of `secs`; the answer is what the tick raised, or `no errors`.
     Tick(f32),
+    /// Fire a global event into the VM, as the app's own feeds do. The answer is what the
+    /// handlers raised, plus how many of them answered by reselecting the world map — which
+    /// turns "did this event reach the addon that acts on it" into something a probe can see
+    /// without the app, the server or a player walking across a border.
+    Fire(String),
 }
 
 /// Load `name` out of `root` the way the survey does, drive the session start, then run each
@@ -163,6 +168,22 @@ fn run_steps(script: &mut UiScript, steps: &[Step]) -> Vec<(String, String)> {
                     } else {
                         format!("= RAISED: {}", raised.join(" | "))
                     },
+                )
+            }
+            Step::Fire(event) => {
+                let before = script.errors().len();
+                let asked = script.world_map_resolver_calls();
+                script.fire_event(event, vec![]);
+                let raised: Vec<String> = script.errors().into_iter().skip(before).collect();
+                let asks = script.world_map_resolver_calls() - asked;
+                let what = if raised.is_empty() {
+                    "no errors".to_string()
+                } else {
+                    format!("RAISED: {}", raised.join(" | "))
+                };
+                (
+                    format!("--fire {event}"),
+                    format!("= {what} \u{b7} SetMapToCurrentZone called {asks}\u{d7}"),
                 )
             }
             Step::Mouse(x, y) => {
