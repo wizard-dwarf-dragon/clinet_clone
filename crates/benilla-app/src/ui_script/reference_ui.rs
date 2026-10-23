@@ -5,6 +5,14 @@
 //! `assets/ui/benilla.toc` is the one load order. An entry with a path separator comes off the
 //! chain, a bare filename is a file we ship ([`is_chain_entry`]), and a name defined by both goes
 //! to the later line. Without client data the chain files are absent, and the log says so once.
+//!
+//! That manifest is not the whole list, though, because it cannot be: the realm adds rows to its
+//! own `FrameXML.toc` whenever it ships a feature, and a curated enumeration drops each one
+//! *silently* — no "not found", no warning, just a global nobody defined, surfacing days later as
+//! an addon error or a slash command that does nothing ([`unnamed_chain_rows`] says what that cost
+//! once). So the manifest decides order and substitution, and the chain's own toc decides
+//! membership: every row the realm carries that the manifest does not name loads after it
+//! ([`tail`]), in the chain's order, except the few [`DECLINED`] names this client must not run.
 
 use std::sync::OnceLock;
 
@@ -23,6 +31,169 @@ pub(super) const NAME: &str = "FrameXML";
 /// because `assets/ui` is flat, which `manifest::tests` pins.
 pub(super) fn is_chain_entry(entry: &str) -> bool {
     entry.contains('\\') || entry.contains('/')
+}
+
+/// The realm's own interface manifest, and the prefix its rows are relative to.
+const CHAIN_TOC: &str = "Interface\\FrameXML\\FrameXML.toc";
+const FRAMEXML_PREFIX: &str = "Interface\\FrameXML\\";
+
+/// Chain rows this client declines to load, each with the reason, because [`tail`] would
+/// otherwise pick them up. A row belongs here only where loading it is *worse* than leaving the
+/// feature out; a row we merely have no verb for still loads, raises where it is used, and says so
+/// in the log, which is the outcome we want over silence.
+const DECLINED: &[(&str, &str)] = &[(
+    "StatsFrame.xml",
+    "the debug-build frame-stat overlay, whose OnUpdate is the only reader of `GetDebugStats()` — \
+     a binding 5875 has and this client does not. Loading it publishes a `ToggleStats` that raises \
+     twice a second once pressed, where leaving it out leaves `ToggleStats` nil, which is what an \
+     unbound key already does. Build `GetDebugStats` and the row costs nothing",
+)];
+
+/// The rows of `chain_toc` that `manifest` does not name and [`DECLINED`] does not refuse, in the
+/// chain's own order: what a client update added to the realm's interface.
+///
+/// Split out from [`tail`] and taking both lists so the merge is testable without client data,
+/// which matters because the machine this is usually run on has none and would skip the test that
+/// covers it. Comparison is case-insensitive and separator-insensitive: the realm writes
+/// `OctoXpBoost\OctoXpBoost.lua` where the manifest writes a full `Interface\FrameXML\…` path,
+/// and neither spelling is stable across rows.
+fn unnamed_chain_rows(chain_toc: &[String], manifest: &[String]) -> Vec<String> {
+    let key = |s: &str| s.replace('/', "\\").to_ascii_lowercase();
+    let named: std::collections::HashSet<String> = manifest.iter().map(|m| key(m)).collect();
+    let declined: std::collections::HashSet<String> =
+        DECLINED.iter().map(|(n, _)| key(n)).collect();
+    chain_toc
+        .iter()
+        .filter(|row| {
+            let row = key(row);
+            let full = key(&format!("{FRAMEXML_PREFIX}{row}"));
+            !declined.contains(&row) && !named.contains(&row) && !named.contains(&full)
+        })
+        .map(|row| format!("{FRAMEXML_PREFIX}{}", row.replace('/', "\\")))
+        .collect()
+}
+
+/// The realm's interface manifest as its rows, or `None` without client data.
+///
+/// Deviation, and the only interesting thing in this file: where a **shadowed** copy of
+/// `FrameXML.toc` strictly extends the winning one, the shadowed copy is read instead.
+///
+/// The chain's mount order is the reference's (`Chain::open`), and it sorts `patch-?.MPQ` by
+/// case-folded name, so `patch-A.mpq` mounts *above* `patch-5.mpq` and its copy of any file wins.
+/// On grom's install that is exactly what happened: the realm ships its interface in `patch-5`, a
+/// client update on 2026-10-23 added six rows to that toc, and the 140-row copy inside an older
+/// `patch-A.mpq` kept winning — so the interface loaded August's list of files and `/xpboost`
+/// simply did not exist, with nothing in any log to say why.
+///
+/// Honouring the winner there is faithful to a packaging accident and to nothing else: nobody
+/// chose for an old copy of the realm's own manifest to mount high, and the cost is a feature
+/// missing in silence. So a copy that contains *every* row the winner has, plus more, is taken as
+/// the later edition of the same list, which it is — nothing was removed, so nothing can be lost
+/// by reading it. A copy that disagrees by **removal** is a real change of mind we cannot
+/// arbitrate, and then the winner stands and the log says what was passed over.
+fn realm_toc_rows() -> Option<Vec<String>> {
+    let copies = chain()?.read_all(CHAIN_TOC);
+    let rows = |bytes: &[u8]| Toc::parse(&benilla_ui::source::decode(bytes)).files;
+    // Ascending priority, so the last copy is the one a read answers with.
+    let (winner_at, winner_bytes) = copies.last()?;
+    let winner = rows(winner_bytes);
+    let key = |s: &str| s.replace('/', "\\").to_ascii_lowercase();
+    let held: std::collections::HashSet<String> = winner.iter().map(|r| key(r)).collect();
+    let mut best: Option<(&std::path::Path, Vec<String>)> = None;
+    for (at, bytes) in copies.iter().rev().skip(1) {
+        let theirs = rows(bytes);
+        let keys: std::collections::HashSet<String> = theirs.iter().map(|r| key(r)).collect();
+        if !held.is_subset(&keys) {
+            // Not an extension of the winner: it drops rows the winner has.
+            if theirs.len() > winner.len() {
+                warn!(
+                    "framexml: {} carries a {}-row FrameXML.toc against the {} rows of {}, which \
+                     mounts above it \u{2014} passed over, because it also drops rows the winning \
+                     copy has, so it is a different list and not a later edition of it",
+                    at.display(),
+                    theirs.len(),
+                    winner.len(),
+                    winner_at.display()
+                );
+            }
+            continue;
+        }
+        if theirs.len() > best.as_ref().map_or(winner.len(), |(_, b)| b.len()) {
+            best = Some((at, theirs));
+        }
+    }
+    match best {
+        Some((at, rows)) => {
+            warn!(
+                "framexml: reading the {}-row FrameXML.toc in {} rather than the {} rows of {}, \
+                 which mounts above it: the shadowed copy holds every row the winner does and {} \
+                 more, so it is the realm's later manifest with an older copy on top of it. The \
+                 clean fix is on disk \u{2014} that archive should not carry the realm's interface",
+                rows.len(),
+                at.display(),
+                winner.len(),
+                winner_at.display(),
+                rows.len() - winner.len()
+            );
+            Some(rows)
+        }
+        None => Some(winner),
+    }
+}
+
+/// Every row the realm's `FrameXML.toc` carries that the manifest does not name, prefixed into
+/// chain paths and in the chain's order — loaded after the manifest, which is where the chain's own
+/// toc puts the realm's additions. Computed once per process, and the log line is the whole point
+/// of it: after a client update it names what arrived without anyone having to diff two archives.
+///
+/// `WOW_FRAMEXML_TAIL=0` turns it off, for the one case this cannot be right — a realm row that
+/// breaks the UI outright. Then the log says what is being left out, rather than nothing.
+pub(super) fn tail() -> &'static [String] {
+    static TAIL: OnceLock<Vec<String>> = OnceLock::new();
+    TAIL.get_or_init(|| {
+        let Some(rows) = realm_toc_rows() else {
+            // No client data, or a chain without the row: `chain()` has already said so.
+            return Vec::new();
+        };
+        let manifest = Addon::builtin().toc.files;
+        let unnamed = unnamed_chain_rows(&rows, &manifest);
+        let off = std::env::var("WOW_FRAMEXML_TAIL").is_ok_and(|v| v == "0");
+        let declined: Vec<&str> = DECLINED
+            .iter()
+            .map(|(n, _)| *n)
+            .filter(|n| {
+                rows.iter().any(|r| {
+                    r.eq_ignore_ascii_case(n) || r.replace('/', "\\").eq_ignore_ascii_case(n)
+                })
+            })
+            .collect();
+        match (unnamed.is_empty(), off) {
+            (true, _) => info!(
+                "framexml: the realm's toc has {} rows, all named by benilla.toc ({} declined: {})",
+                rows.len(),
+                declined.len(),
+                declined.join(", ")
+            ),
+            (false, false) => info!(
+                "framexml: the realm's toc has {} rows and benilla.toc names all but {} \u{2014} \
+                 loading them after it, in the chain's order (WOW_FRAMEXML_TAIL=0 opts out): {}",
+                rows.len(),
+                unnamed.len(),
+                unnamed.join(", ")
+            ),
+            (false, true) => warn!(
+                "framexml: WOW_FRAMEXML_TAIL=0 \u{2014} NOT loading the {} row(s) the realm's toc \
+                 carries that benilla.toc does not name, so whatever they build does not exist: {}",
+                unnamed.len(),
+                unnamed.join(", ")
+            ),
+        }
+        if off {
+            Vec::new()
+        } else {
+            unnamed
+        }
+    })
 }
 
 /// The stock interface as an [`Addon`] over the chain; `files` are full chain paths.
@@ -84,6 +255,103 @@ fn is_word(c: char) -> bool {
 #[cfg(test)]
 mod tests {
     use benilla_ui::script::UiScript;
+
+    fn rows(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    /// The merge that keeps a client update from going unnoticed: a row the realm's toc carries and
+    /// `benilla.toc` does not name is picked up, in the chain's order, whichever way either side
+    /// spells it.
+    ///
+    /// This one deliberately takes both lists as arguments rather than reading the chain, so it
+    /// runs on a machine with no client data — where the ~1600 data-gated tests skip, and where a
+    /// regression in exactly this logic would therefore pass unseen.
+    #[test]
+    fn a_row_the_realms_toc_adds_is_picked_up_and_a_declined_one_is_not() {
+        let chain = rows(&[
+            "Fonts.xml",
+            "ChatFrame.xml",
+            "StatsFrame.xml",
+            "Turtle_GroupUI\\Turtle_GroupUI.xml",
+            "OctoGroupUIFix\\OctoGroupUIFix.lua",
+            "OctoBrandNew\\OctoBrandNew.lua",
+        ]);
+        let manifest = rows(&[
+            "Fonts.xml",
+            "Interface\\FrameXML\\ChatFrame.xml",
+            // The realm writes a backslash, the manifest a forward slash: the same row.
+            "Interface/FrameXML/Turtle_GroupUI/Turtle_GroupUI.xml",
+            // Case is not stable across the realm's own rows either.
+            "Interface\\FrameXML\\octogroupuifix\\OctoGroupUIFix.lua",
+            "GameMenuFrame.xml",
+        ]);
+        assert_eq!(
+            super::unnamed_chain_rows(&chain, &manifest),
+            rows(&["Interface\\FrameXML\\OctoBrandNew\\OctoBrandNew.lua"]),
+            "only the row nobody named, and never the declined one"
+        );
+    }
+
+    /// Order is the chain's, not the manifest's and not alphabetical, because a pair like
+    /// `Turtle_GroupUI.xml` and the fix that patches it only works one way round.
+    #[test]
+    fn the_new_rows_keep_the_realms_own_order() {
+        let chain = rows(&["Zeta\\Zeta.lua", "Alpha\\Alpha.lua", "Mid\\Mid.lua"]);
+        assert_eq!(
+            super::unnamed_chain_rows(&chain, &[]),
+            rows(&[
+                "Interface\\FrameXML\\Zeta\\Zeta.lua",
+                "Interface\\FrameXML\\Alpha\\Alpha.lua",
+                "Interface\\FrameXML\\Mid\\Mid.lua",
+            ])
+        );
+    }
+
+    /// Every row [`super::tail`] hands the loader is one the chain can actually read back. The
+    /// tail builds those paths by prefixing the realm's toc rows, and a prefixing or separator
+    /// slip would not fail anything — the row would simply not load, which is the silence this
+    /// whole mechanism exists to end. Prints the tail, so `--nocapture` after a client update
+    /// says what arrived.
+    #[test]
+    fn every_row_the_tail_adds_is_readable_from_the_chain() {
+        let _data = benilla_formats::wow_data_or_skip!();
+        let tail = super::tail();
+        eprintln!(
+            "the realm's toc carries {} row(s) benilla.toc does not name: {}",
+            tail.len(),
+            if tail.is_empty() {
+                "none".to_string()
+            } else {
+                tail.join(", ")
+            }
+        );
+        let unreadable: Vec<&String> = tail.iter().filter(|r| super::read(r).is_none()).collect();
+        assert!(
+            unreadable.is_empty(),
+            "the tail named rows the chain cannot read back, so they would not load and nothing \
+             would say so: {unreadable:?}"
+        );
+    }
+
+    /// A [`super::DECLINED`] row must still be a row the realm ships, or it is a note about a file
+    /// nobody has any more — and the next reader would take it for a live decision.
+    #[test]
+    fn every_declined_row_is_one_the_realm_still_carries() {
+        let _data = benilla_formats::wow_data_or_skip!();
+        let bytes = super::read(super::CHAIN_TOC).expect("the realm's own FrameXML.toc");
+        let carried = benilla_ui::toc::Toc::parse(&benilla_ui::source::decode(&bytes)).files;
+        let stale: Vec<&str> = super::DECLINED
+            .iter()
+            .map(|(n, _)| *n)
+            .filter(|n| !carried.iter().any(|r| r.eq_ignore_ascii_case(n)))
+            .collect();
+        assert!(
+            stale.is_empty(),
+            "these are declined but the realm's toc no longer lists them \u{2014} drop the rows: {}",
+            stale.join(", ")
+        );
+    }
 
     /// Every `RegisterForSave`'d UI global defaults to the value the reference's own
     /// `UIOptionsFrame_Init` assigns, the FrameXML half of the rule `cvars::REGISTERED` holds for

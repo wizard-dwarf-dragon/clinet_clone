@@ -1,6 +1,10 @@
 //! The in-game interface: its manifest, [`MANIFEST`], and the boot split that loads it in two
 //! phases. An entry with a path is the reference's own file off the player's patch chain, a bare
 //! filename is one we ship, and the manifest's order is the load order across both.
+//!
+//! [`interface_files`], not the manifest alone, is that list: the realm's own `FrameXML.toc` has
+//! the last word on *membership*, so a row it gains in a client update loads without anyone
+//! editing this crate (`reference_ui::tail`).
 
 use bevy::prelude::*;
 
@@ -16,6 +20,19 @@ pub(super) const MANIFEST: &str = "benilla.toc";
 #[cfg(test)]
 pub(super) fn manifest_files() -> Vec<String> {
     Addon::builtin().toc.files
+}
+
+/// The whole interface in load order: [`MANIFEST`], then every row the realm's own `FrameXML.toc`
+/// carries that the manifest does not name (`reference_ui::tail`).
+///
+/// The tail goes last for two reasons: the manifest's order deviates from the chain's deliberately
+/// in places, so there is no unambiguous position to interleave an unknown row into; and the
+/// chain's toc puts the realm's own additions late itself. Their order *relative to each other* is
+/// the chain's, which is what a pair like `Turtle_GroupUI.xml` and the fix that patches it needs.
+fn interface_files() -> Vec<String> {
+    let mut files = Addon::builtin().toc.files;
+    files.extend(reference_ui::tail().iter().cloned());
+    files
 }
 
 /// The manifest's entries that name a file we ship rather than one off the player's install.
@@ -255,7 +272,7 @@ pub(crate) fn load_default_ui(script: &UiScript) -> Vec<String> {
         sex: 2,
     });
     let mut failures = silenced_ui_load(&mut &*script, |script| {
-        let mut failures = load_manifest(script, &Addon::builtin().toc.files);
+        let mut failures = load_manifest(script, &interface_files());
         failures.extend(bootstrap_positions(script));
         failures
     });
@@ -298,10 +315,7 @@ fn load_manifest(script: &UiScript, files: &[String]) -> Vec<String> {
 /// atlas; the reference's glue has its own `GlueFonts.xml`. The font objects declared outside it
 /// (FRIZQT 13, 14 and 20, un-outlined) repeat combinations it has, so the atlas plan loses nothing.
 pub(crate) fn load_font_registry(script: &UiScript) -> Vec<String> {
-    load_manifest(
-        script,
-        Addon::builtin().toc.files.get(..1).unwrap_or_default(),
-    )
+    load_manifest(script, interface_files().get(..1).unwrap_or_default())
 }
 
 /// The in-game UI, every entry after `Fonts.xml`, then every third-party addon, on entering the
@@ -321,10 +335,7 @@ pub(crate) fn load_ingame_ui(
     // Bounded, addons included: a chunk that never returns fails as a load error instead of
     // freezing the loading screen. The caller disarms the budget once the edge is done.
     script.set_instruction_budget(super::addons::LOAD_INSTRUCTION_BUDGET);
-    let mut failures = load_manifest(
-        script,
-        Addon::builtin().toc.files.get(1..).unwrap_or_default(),
-    );
+    let mut failures = load_manifest(script, interface_files().get(1..).unwrap_or_default());
     failures.extend(bootstrap_positions(script));
     // Each addon's `ADDON_LOADED` fires as that addon finishes, as the reference does (`0x51f5ad`).
     failures.extend(super::addons::load_third_party(

@@ -135,6 +135,32 @@ impl Chain {
         self.read(name)
     }
 
+    /// Every archive's copy of `name` with the archive it came from, **ascending priority**, so the
+    /// last is the one [`Self::read`] answers with and the others are shadowed.
+    ///
+    /// A read never wants this: one name is one file, and the winner is the answer. A *diagnosis*
+    /// does, because a shadowed copy is invisible by construction and some of them matter — an
+    /// archive mounting above the realm's own can carry a stale `FrameXML.toc`, and then the
+    /// interface silently loads an older list of files than the realm ships, which is a missing
+    /// feature with nothing anywhere to say why. Stops at the first tombstone from the top, as a
+    /// read does: a copy under a delete marker is not shadowed, it is deleted.
+    pub fn read_all(&self, name: &str) -> Vec<(&Path, Vec<u8>)> {
+        let mut out = Vec::new();
+        for archive in self.archives.iter().rev() {
+            if !archive.contains(name) {
+                continue;
+            }
+            if archive.is_delete_marker(name) {
+                break;
+            }
+            if let Ok(bytes) = archive.read_file(name) {
+                out.push((archive.path(), bytes));
+            }
+        }
+        out.reverse();
+        out
+    }
+
     /// The chain's named files with sizes, for development and extraction; a file in no listfile
     /// (most of `texture.MPQ`) is readable by name but not listed. Unions every archive's
     /// `(listfile)`, as each names only its own files; sizes come from the winning archive.
@@ -231,6 +257,52 @@ mod tests {
         assert!(!is_patch_glob_match("patch.MPQ"));
         assert!(!is_patch_glob_match("patch-2.MPQ.bak"));
         assert!(!is_patch_glob_match("mypatch-2.MPQ"));
+    }
+
+    /// A letter patch mounts **above** a digit patch, because the reference sorts the glob's hits
+    /// by case-folded name and walks them so the last wins. Pinned on its own because it is not a
+    /// detail: a realm that ships its interface in `patch-5.mpq` has it shadowed by any
+    /// `patch-A.mpq` on the same disk, which on grom's install silently cost six FrameXML rows and
+    /// the `/xpboost` command (`ui_script::reference_ui::realm_toc_rows`).
+    #[test]
+    fn a_letter_patch_mounts_above_a_digit_patch() {
+        let dir = owned(&["patch-A.mpq", "patch-5.mpq", "patch-1.mpq", "Patch-Q.mpq"]);
+        assert_eq!(
+            mount_order(&dir),
+            owned(&["patch-1.mpq", "patch-5.mpq", "patch-A.mpq", "Patch-Q.mpq"]),
+            "ascending priority: the later entry's copy of a file wins"
+        );
+    }
+
+    /// [`Chain::read_all`]'s contract, on a real chain: the copies come back in ascending priority
+    /// and the last of them is the one [`Chain::read`] answers with.
+    #[test]
+    fn read_all_ends_with_the_copy_a_read_answers_with() {
+        let Some(data) = crate::wow_data() else {
+            eprintln!("skipped: no client data");
+            return;
+        };
+        let chain = Chain::open(&data).expect("open the patch chain");
+        // A name every vanilla chain carries in more than one archive.
+        let name = "Interface\\FrameXML\\FrameXML.toc";
+        let copies = chain.read_all(name);
+        assert!(
+            copies.len() > 1,
+            "this chain holds {} copy of {name}, so the ordering is untested here",
+            copies.len()
+        );
+        let (at, bytes) = copies.last().expect("a copy");
+        assert_eq!(
+            *bytes,
+            chain.read(name).expect("the winning copy"),
+            "the last copy must be the one a read returns; it came from {}",
+            at.display()
+        );
+        assert_eq!(
+            Some(*at),
+            chain.find_file_archive(name),
+            "and the archive it names must be the one the resolver picks"
+        );
     }
 
     #[test]
