@@ -1001,10 +1001,16 @@ fn feed_world_map(
             Some(LagReport::Stuck { age, asks }) => {
                 // The two halves have the same symptom and different fixes, so the line names
                 // which one this is rather than leaving it to be guessed from a later session.
+                // The count is taken from the frame this feed first published the new zone, not
+                // from the crossing, and saying "since the player crossed" cost a diagnosis: the
+                // feed used to run before the area authority, so an addon's reselection landed a
+                // frame *earlier* than the baseline and read as never having happened. The feed
+                // now orders after it (`WorldMapFeedSet`), which is what makes the two windows
+                // the same one; the wording stays exact anyway.
                 let why = if asks == 0 {
-                    "nothing has called `SetMapToCurrentZone()` since the player crossed, so the \
-                     `ZONE_CHANGED*` an addon answers with it never reached one (pfQuest answers \
-                     all three while the map is closed, `pfQuest/map.lua:1466`)"
+                    "nothing has called `SetMapToCurrentZone()` since this feed published the new \
+                     zone, so the `ZONE_CHANGED*` an addon answers with it never reached one \
+                     (pfQuest answers all three while the map is closed, `pfQuest/map.lua:1466`)"
                         .to_string()
                 } else {
                     format!(
@@ -1209,6 +1215,14 @@ fn dev_map_jump(
 /// (`benilla_ui::script::worldmap`'s `player_zone`) and a stale read reselects the zone the player
 /// just left. In the reference there is nothing to order: `SetMapToCurrentZone` calls the resolver
 /// `0x4a6650`, which reads the player's current area live, where ours reads a per-frame feed.
+///
+/// The same reason gives the set its own upstream edge, on
+/// [`benilla_world::terrain_stream::AreaAuthoritySet`], which is where the area under the player
+/// is written. Ordering only the downstream half is worth nothing: this feed read the *previous*
+/// frame's leaf, `crate::area` fired `ZONE_CHANGED_NEW_AREA` on the new one, and the addons
+/// answered against a `player_zone` still naming the zone behind them — the verb called, the
+/// selection reselected where it already was, and nothing in any log said a thing but the
+/// watchdog below. That is what grom's three stale-minimap reports were.
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct WorldMapFeedSet;
 
@@ -1221,7 +1235,12 @@ impl Plugin for WorldMapUiPlugin {
             Update,
             (
                 // After the script tick: a selection changed this tick projects on the next.
-                feed_world_map.after(UiInput).in_set(WorldMapFeedSet),
+                // After the area authority: the verb this feed backs must answer for the frame
+                // it is called in, not the one before (see `WorldMapFeedSet`).
+                feed_world_map
+                    .after(UiInput)
+                    .after(benilla_world::terrain_stream::AreaAuthoritySet)
+                    .in_set(WorldMapFeedSet),
                 // After the script tick, so the jump hit-tests this tick's frame rects.
                 dev_map_jump.after(UiInput),
             ),

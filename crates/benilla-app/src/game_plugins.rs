@@ -1265,6 +1265,81 @@ pub(crate) mod schedule_tests {
         assert!(stale.is_empty(), "stale rows:\n  {}", stale.join("\n  "));
     }
 
+    /// `SetMapToCurrentZone()` answers out of a per-frame feed, where the reference's resolver
+    /// `0x4a6650` reads the player's area live. That one deviation makes the schedule part of the
+    /// verb's contract, in a chain of three: `update_current_area` writes the area under the
+    /// player, `feed_world_map` publishes the `(continent, zone)` the verb returns, and
+    /// `crate::area::feed_zone_events` fires the `ZONE_CHANGED*` an addon answers by calling it.
+    /// Any two of those in the wrong order and the verb answers for the frame before.
+    ///
+    /// Asserted rather than commented because the hole cost three play sessions and two wrong
+    /// diagnoses: only the downstream edge was declared, so the feed published the *previous*
+    /// frame's leaf, the event fired on the new one, and both addons that answer it reselected
+    /// the zone the player had just left. Nothing raised, nothing skipped, the verb provably
+    /// called — and every map-derived overlay a zone behind, `GetPlayerMapPosition` and so
+    /// pfQuest's minimap pins included, until the player opened the world map by hand.
+    #[test]
+    fn the_world_map_feed_sits_between_the_area_authority_and_the_zone_events() {
+        let mut app = headless_client();
+        let c = census(&mut app, Update, SyncPoints::Declared);
+        if !type_names_available(&c) {
+            eprintln!(
+                "skipped: this build carries no type names (bevy/debug rides with the dev feature)"
+            );
+            return;
+        }
+        let one = |suffix: &str| -> SystemKey {
+            let mut hits = c.systems.iter().filter(|(_, s)| s.name.ends_with(suffix));
+            match (hits.next(), hits.next()) {
+                (Some((k, _)), None) => *k,
+                _ => panic!("exactly one system named `…{suffix}` in Update"),
+            }
+        };
+        let area = one("::queries::update_current_area");
+        let feed = one("::ui_world_map::feed_world_map");
+        let events = one("::area::feed_zone_events");
+        let mut pred: HashMap<SystemKey, Vec<SystemKey>> = HashMap::new();
+        for (a, b) in &c.dependencies {
+            pred.entry(*b).or_default().push(*a);
+        }
+        let runs_before = |a: SystemKey, b: SystemKey| {
+            let mut seen = HashSet::new();
+            let mut stack = vec![b];
+            while let Some(n) = stack.pop() {
+                for m in pred.get(&n).into_iter().flatten() {
+                    if *m == a {
+                        return true;
+                    }
+                    if seen.insert(*m) {
+                        stack.push(*m);
+                    }
+                }
+            }
+            false
+        };
+        for (a, b, why) in [
+            (
+                area,
+                feed,
+                "the feed would publish the previous frame's zone, so the verb answers for the \
+                 zone the player just left",
+            ),
+            (
+                feed,
+                events,
+                "the event would fire before the zone it reports reaches the verb an addon \
+                 answers it with",
+            ),
+        ] {
+            assert!(
+                runs_before(a, b),
+                "`{}` must be declared before `{}` — otherwise {why}",
+                c.name(a),
+                c.name(b)
+            );
+        }
+    }
+
     /// The consumer markers: a VM holder that does one of these to host state has spent
     /// something this frame that nothing can re-spend.
     const CONSUMES: &[&str] = &["fire_event(", "mem::take(", ".drain("];

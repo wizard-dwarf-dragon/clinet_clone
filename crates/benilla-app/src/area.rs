@@ -34,12 +34,15 @@
 //! unbroken group. The reference cannot be doing that: it splashes "Dun Morogh" on the way out,
 //! and `GetZoneText` is how it does so. Chosen on that evidence rather than traced.
 //!
-//! It is **not** what grom's 2026-10-22 stale-minimap report was: the run after it reproduced the
-//! report with the zone-text interior claim reading `outdoors` at the gate, so the skip was never
-//! consulted there. What that run did establish is narrower and stranger — the election fires and
-//! not one of the handlers registered for it asks to follow the player, with nothing raised. The
-//! fire site logs the whole handshake for that reason; `fire_event_reach` and `frame_shown` exist
-//! to make its three readings tell apart.
+//! It is **not** what grom's 2026-10-22 stale-minimap report was, and nothing on this side was:
+//! that run reproduced the report with the zone-text interior claim reading `outdoors` at the
+//! gate, so the skip was never consulted. The handshake the fire site logs
+//! (`fire_event_reach`, `frame_shown`) is what finally named the cause, in one run: the election
+//! fired, every registered handler ran — 10/10 and 8/8 — and the UI asked to follow the player
+//! 3× on the spot. The verb was answering out of a feed a frame behind, because
+//! `ui_world_map::feed_world_map` was not ordered after the area authority. Fixed there, and
+//! pinned by `game_plugins::schedule_tests`; the instrument stays, since it is the only thing
+//! that can tell a dropped event from an answered one.
 //!
 //! The reference's PvP display gate `[0x88272c]` (a cached boolean, not the realm type) is
 //! untraced; ours is always open.
