@@ -14,6 +14,27 @@ use crate::widget::FrameHandle;
 use super::tick_prof::{Phase, Split, Tally};
 use super::{editbox, event, tooltip, Model, ScriptValue, UiScript};
 
+/// What one [`UiScript::fire_event`] reached: how many frames were on the event's list when the
+/// dispatch began, and how many of their handlers ran. The two differ only where the walk ended
+/// early, which is a handler having unregistered the frame the walk saved as its next (see
+/// [`UiScript::fire_event`]).
+///
+/// It exists because "the event never arrived", "the list was cut short before the frame that acts
+/// on it" and "every handler ran and none of them acted" have one symptom — a UI verb nobody
+/// called — and three different fixes. Only the engine can see which, and only at the fire.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EventReach {
+    /// Frames registered for the event when the dispatch began.
+    pub registered: usize,
+    /// Frames whose handler actually ran. Less than `registered` is a cut-short walk; a handler
+    /// that raised still counts, because it ran.
+    pub reached: usize,
+    /// The frame the walk stopped on, named if it has a name: the registration a handler had just
+    /// removed. `None` when the walk ran to the end. It names the addon to look at, which the two
+    /// counts alone cannot.
+    pub cut_at: Option<String>,
+}
+
 impl UiScript {
     /// Queue an event for the start of the next tick, behind everything queued earlier and before
     /// that tick's `OnUpdate` pass. A drain runs a step behind its input, so firing at once would
@@ -38,22 +59,29 @@ impl UiScript {
     pub fn fire_event(&mut self, event: &str, args: Vec<ScriptValue>) {
         fire_event_into(&self.lua, event, args);
     }
+
+    /// [`Self::fire_event`], answering what the dispatch reached ([`EventReach`]). Nothing about
+    /// the fire changes; the number is simply kept rather than dropped, for the one caller that
+    /// has to explain a silent event afterwards (`benilla-app`'s `area::feed_zone_events`).
+    pub fn fire_event_reach(&mut self, event: &str, args: Vec<ScriptValue>) -> EventReach {
+        fire_event_into(&self.lua, event, args)
+    }
 }
 
 /// [`UiScript::fire_event`] for a caller holding `&Lua`, such as a Lua binding.
-pub(crate) fn fire_event_into(lua: &Lua, event: &str, args: Vec<ScriptValue>) {
+pub(crate) fn fire_event_into(lua: &Lua, event: &str, args: Vec<ScriptValue>) -> EventReach {
     let model_mut = || lua.app_data_mut::<Model>().expect("model app_data set");
     // `WOW_UI_EVENTS=<secs>`: this whole fan-out is one fire of `event`, which is the unit a
     // dropped frame is measured in. Inert and one atomic load unarmed.
     let _dispatch =
         super::event_prof::armed().then(|| super::event_prof::Dispatch::open(lua, event));
+    let mut reach = EventReach::default();
     {
         let mut at = {
             let model = model_mut();
-            model
-                .event_to_frames
-                .get(event)
-                .and_then(|l| l.first().copied())
+            let list = model.event_to_frames.get(event);
+            reach.registered = list.map_or(0, Vec::len);
+            list.and_then(|l| l.first().copied())
         };
         while let Some(h) = at {
             let mut model = model_mut();
@@ -63,6 +91,13 @@ pub(crate) fn fire_event_into(lua: &Lua, event: &str, args: Vec<ScriptValue>) {
                 .get(event)
                 .and_then(|l| l.iter().position(|&x| x == h))
             else {
+                reach.cut_at = Some(
+                    model
+                        .arena
+                        .frame(h)
+                        .and_then(|f| f.name.clone())
+                        .unwrap_or_else(|| "an unnamed frame".to_string()),
+                );
                 break;
             };
             let next = model
@@ -71,6 +106,7 @@ pub(crate) fn fire_event_into(lua: &Lua, event: &str, args: Vec<ScriptValue>) {
                 .and_then(|l| l.get(pos + 1).copied());
             let id = model.frame_id(h);
             drop(model);
+            reach.reached += 1;
             if let Err(e) = event::fire_event_handler(lua, id, event, &args) {
                 model_mut().record_script_error(e.to_string());
             }
@@ -78,6 +114,7 @@ pub(crate) fn fire_event_into(lua: &Lua, event: &str, args: Vec<ScriptValue>) {
         }
     }
     event::fire_all_event_listeners(lua, event, &args);
+    reach
 }
 
 impl super::UiScript {

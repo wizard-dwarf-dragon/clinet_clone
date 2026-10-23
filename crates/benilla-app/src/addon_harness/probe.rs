@@ -173,7 +173,7 @@ fn run_steps(script: &mut UiScript, steps: &[Step]) -> Vec<(String, String)> {
             Step::Fire(event) => {
                 let before = script.errors().len();
                 let asked = script.world_map_resolver_calls();
-                script.fire_event(event, vec![]);
+                let reach = script.fire_event_reach(event, vec![]);
                 let raised: Vec<String> = script.errors().into_iter().skip(before).collect();
                 let asks = script.world_map_resolver_calls() - asked;
                 let what = if raised.is_empty() {
@@ -183,7 +183,16 @@ fn run_steps(script: &mut UiScript, steps: &[Step]) -> Vec<(String, String)> {
                 };
                 (
                     format!("--fire {event}"),
-                    format!("= {what} \u{b7} SetMapToCurrentZone called {asks}\u{d7}"),
+                    format!(
+                        "= {what} \u{b7} reached {}/{} registered handler(s){} \u{b7} \
+                         SetMapToCurrentZone called {asks}\u{d7}",
+                        reach.reached,
+                        reach.registered,
+                        match &reach.cut_at {
+                            Some(name) => format!(" \u{2014} cut short at {name}"),
+                            None => String::new(),
+                        }
+                    ),
                 )
             }
             Step::Mouse(x, y) => {

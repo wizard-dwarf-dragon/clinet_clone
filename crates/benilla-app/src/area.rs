@@ -32,10 +32,14 @@
 //! happens while the player stays inside one group — walking out through Ironforge's gate
 //! tunnel, where the leaf goes 1537 → 809 "Gates of Ironforge" (zone Dun Morogh) under one
 //! unbroken group. The reference cannot be doing that: it splashes "Dun Morogh" on the way out,
-//! and `GetZoneText` is how it does so. Chosen on that evidence rather than traced, and it is the
-//! whole of grom's 2026-10-22 report — `ZONE_CHANGED_NEW_AREA` never fired, so nothing told
-//! pfQuest to reselect the map and every minimap pin kept projecting onto the zone behind
-//! (`crate::ui_world_map`'s selection watchdog is what named it).
+//! and `GetZoneText` is how it does so. Chosen on that evidence rather than traced.
+//!
+//! It is **not** what grom's 2026-10-22 stale-minimap report was: the run after it reproduced the
+//! report with the zone-text interior claim reading `outdoors` at the gate, so the skip was never
+//! consulted there. What that run did establish is narrower and stranger — the election fires and
+//! not one of the handlers registered for it asks to follow the player, with nothing raised. The
+//! fire site logs the whole handshake for that reason; `fire_event_reach` and `frame_shown` exist
+//! to make its three readings tell apart.
 //!
 //! The reference's PvP display gate `[0x88272c]` (a cached boolean, not the realm type) is
 //! untraced; ours is always open.
@@ -275,24 +279,56 @@ fn feed_zone_events(
         return;
     }
 
-    if let Some(event) = event {
-        script.fire_event(event, vec![]);
-        if reused_names {
-            // Rare, and worth a line at INFO: the terrain leaf changed zone while the player
-            // stayed inside one interior group, which is the case the skip used to swallow.
-            info!(
-                "area: {event} inside one interior group — the terrain zone changed under it, now {:?}",
-                signal.zone_text
-            );
-        }
-        debug!(
-            "area: {event} → zone {:?} / sub {:?} ({pvp_type})",
-            signal.zone_text, signal.subzone_text
+    // The whole handshake on one line, because a crossing is rare and this is the only place both
+    // halves of it are visible: what the engine elected, how many registered handlers each fire
+    // actually reached, and whether any of them answered by asking to follow the player
+    // (`SetMapToCurrentZone`, which seats every map-derived overlay — see `ui_world_map`'s
+    // watchdog, whose warning this line is the other half of). A crossing where the verb is never
+    // called leaves pfQuest's minimap pins a zone behind, and the three reasons it can go uncalled
+    // read apart here and nowhere else: `0/0` is nothing registered, `reached` below `registered`
+    // is a walk cut short, and every handler run with `0×` asked is the guard both answerers
+    // share — `shown=Some(true)` on a map the player cannot see is that guard shut
+    // (`pfQuest/map.lua:1466`, `pfUI/modules/minimap.lua:183`).
+    let asks_before = script.world_map_resolver_calls();
+    let zone_reach = event.map(|e| script.fire_event_reach(e, vec![]));
+    let minimap_reach =
+        minimap_changed.then(|| script.fire_event_reach("MINIMAP_ZONE_CHANGED", vec![]));
+    if let (true, Some(event)) = (reused_names, event) {
+        // Rare, and worth a line at INFO: the terrain leaf changed zone while the player stayed
+        // inside one interior group, which is the case the skip used to swallow.
+        info!(
+            "area: {event} inside one interior group \u{2014} the terrain zone changed under it, now {:?}",
+            signal.zone_text
         );
     }
-    if minimap_changed {
-        script.fire_event("MINIMAP_ZONE_CHANGED", vec![]);
-        debug!("area: minimap zone text → {minimap_text:?}");
+    {
+        let reach = |r: Option<benilla_ui::script::EventReach>| match r {
+            Some(r) => format!(
+                "{}/{} handler(s){}",
+                r.reached,
+                r.registered,
+                match r.cut_at {
+                    // The walk stopped here: every frame after this one in the registration order
+                    // never heard the event, and this names the addon that took it out.
+                    Some(name) => format!(" \u{2014} cut short at {name}"),
+                    None => String::new(),
+                }
+            ),
+            None => "not fired".to_string(),
+        };
+        info!(
+            "area: {} \u{b7} MINIMAP_ZONE_CHANGED {} \u{b7} zone {:?} / sub {:?} ({pvp_type}) \u{b7} \
+             the UI asked to follow the player {}\u{d7} \u{b7} WorldMapFrame shown={:?}",
+            match event {
+                Some(e) => format!("{e} {}", reach(zone_reach)),
+                None => "no zone event elected".to_string(),
+            },
+            reach(minimap_reach),
+            signal.zone_text,
+            signal.subzone_text,
+            script.world_map_resolver_calls().saturating_sub(asks_before),
+            script.frame_shown("WorldMapFrame"),
+        );
     }
     cache.zone_id = Some(signal.zone_id);
     cache.zone_text = signal.zone_text;

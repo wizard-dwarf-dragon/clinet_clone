@@ -73,6 +73,7 @@ mod tick_prof;
 pub use event_prof::EventRow;
 pub use handler_prof::HandlerRow;
 pub use raise_prof::RaiseRow;
+pub use tick::EventReach;
 pub use tick_prof::{Phase as TickPhase, TickPhaseRow, TimerSiteRow};
 
 mod surface;
@@ -1416,6 +1417,20 @@ impl UiScript {
     /// Drain the host notices, for the host to log at `info!`.
     pub fn take_notices(&mut self) -> Vec<String> {
         std::mem::take(&mut self.model_mut().notices)
+    }
+
+    /// The named frame's own shown bit, as `frame:IsShown()` reads it (`None`: no frame owns that
+    /// name). Visibility is not the same question — a shown frame under a hidden parent draws
+    /// nothing — and this is the shown bit, because that is the one addons branch on.
+    ///
+    /// The engine needs it to read its own log: both addons that answer `ZONE_CHANGED*` by
+    /// reselecting the world map do it only `if not WorldMapFrame:IsShown()`
+    /// (`pfQuest/map.lua:1466`, `pfUI/modules/minimap.lua:183`), so one shown bit left set
+    /// silences both — with no error, no call, and nothing in the VM that says so.
+    pub fn frame_shown(&self, name: &str) -> Option<bool> {
+        let model = self.model_ref();
+        let h = model.arena.lookup(name)?;
+        Some(model.arena.frame(h)?.shown)
     }
 
     /// Report a script error the host caught outside the VM's dispatch (an addon file that failed

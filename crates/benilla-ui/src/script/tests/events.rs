@@ -441,3 +441,95 @@ fn a_raising_handlers_message_carries_its_line_and_a_stack_traceback() {
         "the trampoline must hand the error object back, not `tostring` it and wrap it again:          {host}"
     );
 }
+
+/// The reach the fire answers with ([`EventReach`]), which is how the engine tells an event
+/// nothing is registered for from one whose handlers all ran and did nothing.
+#[test]
+fn the_reach_counts_the_registered_frames_and_the_handlers_that_ran() {
+    let mut s = script();
+    s.run(
+        r#"
+        for _, n in ipairs({"RchA", "RchB", "RchC"}) do
+            local f = CreateFrame("Frame", n)
+            f:RegisterEvent("E_REACH")
+            f:SetScript("OnEvent", function() end)
+        end
+    "#,
+    )
+    .unwrap();
+    assert_eq!(
+        s.fire_event_reach("E_REACH", vec![]),
+        EventReach {
+            registered: 3,
+            reached: 3,
+            cut_at: None
+        }
+    );
+    // Nothing registered reads as 0/0, not as a dispatch that reached nobody for another reason.
+    assert_eq!(
+        s.fire_event_reach("E_NOBODY_WANTS", vec![]),
+        EventReach {
+            registered: 0,
+            reached: 0,
+            cut_at: None
+        }
+    );
+}
+
+/// A walk cut short by a handler unregistering the saved next, which
+/// `mid_dispatch_removal_of_the_next_stops_and_append_is_visited` above pins as the behaviour,
+/// reads as `reached` below `registered` — the symptom being a frame late in the list that never
+/// hears an event it is registered for, with nothing raised anywhere.
+#[test]
+fn a_walk_cut_short_reaches_fewer_handlers_than_are_registered() {
+    let mut s = script();
+    s.run(
+        r#"
+        local function reg(n, body)
+            local f = CreateFrame("Frame", n)
+            f:RegisterEvent("E_CUT")
+            f:SetScript("OnEvent", function() if body then body() end end)
+        end
+        reg("CutA", function() CutB:UnregisterEvent("E_CUT") end)
+        reg("CutB")
+        reg("CutC")
+    "#,
+    )
+    .unwrap();
+    // `cut_at` names the registration that was taken out from under the walk, which is the whole
+    // point: the two counts say a dispatch was cut short, the name says by whom.
+    assert_eq!(
+        s.fire_event_reach("E_CUT", vec![]),
+        EventReach {
+            registered: 3,
+            reached: 1,
+            cut_at: Some("CutB".to_string())
+        }
+    );
+    assert!(s.errors().is_empty(), "{:?}", s.errors());
+}
+
+/// [`UiScript::frame_shown`] is the shown bit addons branch on, by name, including for a frame
+/// whose parent is hidden — `IsShown` and `IsVisible` are different questions and this is the
+/// first. An unknown name is `None`, which is not the same answer as a hidden frame.
+#[test]
+fn frame_shown_reads_the_named_frames_own_shown_bit() {
+    let s = script();
+    s.run(
+        r#"
+        local parent = CreateFrame("Frame", "ShownParent")
+        local child = CreateFrame("Frame", "ShownChild", parent)
+        CreateFrame("Frame", "ShownHidden"):Hide()
+        parent:Hide()
+    "#,
+    )
+    .unwrap();
+    assert_eq!(s.frame_shown("ShownParent"), Some(false));
+    // Shown under a hidden parent: not visible, still shown.
+    assert_eq!(s.frame_shown("ShownChild"), Some(true));
+    assert!(!s
+        .eval::<bool>("return ShownChild:IsVisible() and true or false")
+        .unwrap());
+    assert_eq!(s.frame_shown("ShownHidden"), Some(false));
+    assert_eq!(s.frame_shown("NoSuchFrameAnywhere"), None);
+}
