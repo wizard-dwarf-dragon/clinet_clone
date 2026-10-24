@@ -39,6 +39,9 @@ fn install_boot_vm(world: &mut World) {
     install_spell_catalog_probe(world, &mut script);
     install_item_icon_probe(world, &mut script);
     install_spell_modifier_probe(world, &mut script);
+    install_custom_files(&mut script);
+    // nampower's `EncryptPassword`: a pure function over the machine-local key file.
+    script.set_password_encrypt_probe(Box::new(crate::credential::encrypt));
     seed_creature_info(world, &mut script);
     load_global_strings(world, &script);
     load_emote_tokens(world, &script);
@@ -202,6 +205,73 @@ fn install_item_icon_probe(world: &World, script: &mut UiScript) {
         .filter_map(|(id, d)| d.icon.clone().map(|icon| (id, icon)))
         .collect();
     script.set_item_icon_probe(Box::new(move |display_id| icons.get(&display_id).cloned()));
+}
+
+/// nampower's custom-file family, fenced to `benilla-config/CustomFiles/`.
+///
+/// **The fence is here, not in the VM.** Every one of the seven verbs goes through
+/// [`crate::local_state::custom_file_path`], which admits a single relative name of ordinary
+/// components and refuses a leaf that is already a symlink — so no spelling of a `filename`
+/// argument reaches outside that directory. The VM side holds three closures and no paths.
+///
+/// Installed unconditionally, including on a VM with no config home at all: `custom_file_path`
+/// answers `None` there (a hermetic capture), so every verb answers nil and nothing is created.
+fn install_custom_files(script: &mut UiScript) {
+    use benilla_ui::script::{CustomFileAccess, CustomFileMode};
+
+    /// Open a fenced name for writing, creating the directory it sits in.
+    ///
+    /// The parent is created rather than required, because a nested name
+    /// (`MyAddon/profile.txt`) is allowed and an addon should not have to make its own folder
+    /// first. `create_dir_all` on the *parent* only — never on the full path, which would make a
+    /// directory where a file was asked for.
+    fn write_fenced(name: &str, bytes: &[u8], mode: CustomFileMode) -> bool {
+        use std::io::Write as _;
+
+        let Some(path) = crate::local_state::custom_file_path(name) else {
+            warn!("custom-file: refusing the name {name:?} — outside benilla-config/CustomFiles");
+            return false;
+        };
+        let made = path
+            .parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| {
+                std::fs::OpenOptions::new()
+                    .create(true)
+                    .write(true)
+                    .append(mode == CustomFileMode::Append)
+                    .truncate(mode == CustomFileMode::Truncate)
+                    .open(&path)
+            })
+            .and_then(|mut f| f.write_all(bytes));
+        match made {
+            Ok(()) => true,
+            Err(e) => {
+                warn!("custom-file: writing {} failed: {e}", path.display());
+                false
+            }
+        }
+    }
+
+    script.set_custom_files(CustomFileAccess {
+        read: Box::new(|name| {
+            let path = crate::local_state::custom_file_path(name)?;
+            match std::fs::read(&path) {
+                Ok(bytes) => Some(bytes),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                Err(e) => {
+                    warn!("custom-file: reading {} failed: {e}", path.display());
+                    None
+                }
+            }
+        }),
+        write: Box::new(write_fenced),
+        // `is_file`, not `exists`: a directory of that name is not a file this family can read,
+        // and answering true for one would make `ReadCustomFile` the thing that reports it.
+        exists: Box::new(|name| {
+            crate::local_state::custom_file_path(name).is_some_and(|p| p.is_file())
+        }),
+    });
 }
 
 /// nampower's `GetSpellModifiers(spellId, modifierType)`: the `(flat, percent)` pair
@@ -1320,6 +1390,96 @@ mod tests {
              anything but `start > 0`",
             triple.0
         );
+    }
+}
+
+#[cfg(test)]
+mod custom_file_access_tests {
+    use super::*;
+
+    /// The installed access really writes, reads back and refuses — through the verbs, against a
+    /// real directory. `local_state::custom_file_tests` pins the fence's own rules; what this
+    /// pins is that the three closures are wired to it at all, which no unit test on either side
+    /// can see.
+    #[test]
+    fn a_write_through_the_verb_lands_in_the_fenced_directory_and_reads_back() {
+        let _lock = crate::local_state::test_env::ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let tmp = std::env::temp_dir().join(format!("benilla-cf-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let _guard = crate::local_state::test_env::EnvGuard::set(
+            "BENILLA_HOME",
+            tmp.to_str().expect("utf-8 temp dir"),
+        );
+        let _capture = crate::local_state::test_env::EnvGuard::unset("WOW_CAPTURE");
+
+        let mut script = UiScript::new().expect("a VM");
+        install_custom_files(&mut script);
+
+        // A nested name, so the directory creation is exercised too.
+        assert_eq!(
+            script
+                .eval::<i64>(r#"return WriteCustomFile("MyAddon/profile.txt", "kept")"#)
+                .unwrap(),
+            1
+        );
+        let on_disk = tmp.join("CustomFiles").join("MyAddon").join("profile.txt");
+        assert_eq!(
+            std::fs::read_to_string(&on_disk).ok().as_deref(),
+            Some("kept"),
+            "the bytes are at {}",
+            on_disk.display()
+        );
+        assert_eq!(
+            script
+                .eval::<String>(r#"return ReadCustomFile("MyAddon/profile.txt")"#)
+                .unwrap(),
+            "kept"
+        );
+        assert_eq!(
+            script
+                .eval::<i64>(r#"return CustomFileExists("MyAddon/profile.txt")"#)
+                .unwrap(),
+            1
+        );
+        // Append, then the truncating default, both through the real file.
+        script
+            .eval::<i64>(r#"return WriteCustomFile("MyAddon/profile.txt", "-more", "a")"#)
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&on_disk).ok().as_deref(),
+            Some("kept-more")
+        );
+        script
+            .eval::<i64>(r#"return ExportFile("MyAddon/profile.txt", "fresh")"#)
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&on_disk).ok().as_deref(),
+            Some("fresh")
+        );
+
+        // And the fence holds through the verb: nothing is written, and the name the escape aimed
+        // at is still absent.
+        assert!(
+            script
+                .eval::<Option<i64>>(r#"return WriteCustomFile("../escaped.txt", "no")"#)
+                .unwrap()
+                .is_none(),
+            "a refused write answers nil"
+        );
+        assert!(
+            !tmp.join("escaped.txt").exists(),
+            "and nothing was created outside CustomFiles"
+        );
+
+        // A directory is not a readable file, which is what `is_file` rather than `exists` is for.
+        assert!(script
+            .eval::<Option<i64>>(r#"return CustomFileExists("MyAddon")"#)
+            .unwrap()
+            .is_none());
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }
 

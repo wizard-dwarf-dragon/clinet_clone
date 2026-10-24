@@ -116,6 +116,7 @@ mod modelframe;
 mod net_stats;
 pub(crate) mod object;
 pub use object::frame_kind_from_tag;
+pub mod encoding;
 mod party;
 mod pet;
 mod petition;
@@ -242,14 +243,15 @@ pub use model::{
     RaceInfo,
 };
 pub use model::{
+    CustomFileAccess, CustomFileMode, PasswordEncryptProbe, PlayerCacheEntry, SelfCast,
+    SelfMovement, ServerClock, SpellModifierProbe, SpellRangeProbe, SpellRecFieldProbe,
+    SpellRecValue, SpellRecordProbe,
+};
+pub use model::{
     FontProbe, ItemIconProbe, SpellDbcExtras, SpellIconProbe, SpellLookup, SpellMechanicProbe,
     SpellProbe, SpellUsable, TextureProbe, TextureSizeProbe,
 };
 pub(crate) use model::{Model, PendingTimer};
-pub use model::{
-    PlayerCacheEntry, SelfCast, SelfMovement, ServerClock, SpellModifierProbe, SpellRangeProbe,
-    SpellRecFieldProbe, SpellRecValue, SpellRecordProbe,
-};
 pub use party::{PartyMemberInfo, PartyRequest, PartyState, RaidMemberInfo, SavedInstanceInfo};
 pub use pet::{PetActionView, PetStats};
 pub use pvp::{HonorState, InspectHonorData};

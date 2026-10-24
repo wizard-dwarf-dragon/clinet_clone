@@ -195,6 +195,46 @@ pub(crate) struct UiClock {
     pub(crate) ui_now: f64,
 }
 
+/// Drain nampower's `EncryptedServerLogin` calls into the auto-login store.
+///
+/// **The blob is decrypted here, and that is the validation.** A blob made on another machine,
+/// one made before the key file was replaced, or one tampered with does not decrypt — and is
+/// refused with a line in the log rather than stored, because a stored credential that cannot be
+/// read back is a login box that silently refills empty. The VM side queues without the key, so
+/// this is the only place that holds it.
+///
+/// The decrypted password is **not** kept: the blob is what goes on disk, and the plaintext field
+/// is cleared ([`crate::autologin::AutoLogin::store_encrypted`]). Decrypting here only proves it
+/// can be done.
+pub(crate) fn drain_credential_logins(
+    script: Option<NonSendMut<benilla_ui::script::UiScript>>,
+    auto: Option<ResMut<crate::autologin::AutoLogin>>,
+) {
+    let Some(mut script) = script else {
+        return;
+    };
+    let calls = script.take_credential_logins();
+    if calls.is_empty() {
+        return;
+    }
+    let Some(mut auto) = auto else {
+        // No store (a capture): the calls are dropped rather than queued, so nothing accumulates.
+        warn!("credential: EncryptedServerLogin with no auto-login store — dropped");
+        return;
+    };
+    for (user, blob) in calls {
+        if crate::credential::decrypt(&blob).is_none() {
+            warn!(
+                "credential: refusing EncryptedServerLogin for {user:?} — the blob does not \
+                 decrypt with this machine's key (made elsewhere, or after the key was replaced)"
+            );
+            continue;
+        }
+        info!("credential: storing the encrypted credential for {user:?}");
+        auto.store_encrypted(&user, &blob);
+    }
+}
+
 /// [`crate::spell::CooldownLegs`] on the VM's `GetTime()` clock, the one conversion both feeds
 /// that carry it use — the spellbook's and the bags'.
 ///
@@ -368,6 +408,10 @@ impl Plugin for UiScriptPlugin {
                 Update,
                 lifecycle::refresh_spell_modifier_probe.in_set(UiFeed),
             )
+            // nampower's `EncryptedServerLogin`: a queued credential, written to the auto-login
+            // store. In the feed phase with every other drain; it writes a file, so it must not
+            // run twice for one call, which taking the queue guarantees.
+            .add_systems(Update, drain_credential_logins.in_set(UiFeed))
             // `WOW_FLASH_CHURN=1` only; a no-op otherwise. After the tick, because what it
             // watches is the visibility the frame's handlers just produced — a reading taken
             // before them would miss the very edges it exists to count.

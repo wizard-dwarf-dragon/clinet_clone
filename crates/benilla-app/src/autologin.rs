@@ -55,6 +55,15 @@ pub(crate) struct AutoLogin {
     pub(crate) account: String,
     /// **Plaintext.** Empty means no auto-login, whatever `enabled` says — see [`Self::armed`].
     pub(crate) password: String,
+    /// The same credential as a blob, written by nampower's `EncryptedServerLogin`
+    /// (`crate::credential`). When present it **wins** over [`Self::password`], and the login
+    /// screen's refill is the only reader — [`Self::effective_password`] is that one read.
+    ///
+    /// Additive on purpose: the plaintext field stays exactly as it was, because storing the
+    /// password in plaintext was the player's own explicit choice and swapping it out from under
+    /// them is not what "implement these verbs" asked for. An addon (or a future tick-box) opts
+    /// in by writing this one; nothing migrates by itself.
+    pub(crate) password_encrypted: Option<String>,
     /// Per-realm memory, keyed by the realm's name as the realm list gives it.
     pub(crate) realms: BTreeMap<String, RealmMemory>,
 }
@@ -87,6 +96,30 @@ impl Default for RealmMemory {
 }
 
 impl AutoLogin {
+    /// The password to refill the login box with: the blob decrypted when there is one, else the
+    /// plaintext field.
+    ///
+    /// A blob that does not decrypt — made on another machine, made before the key file was
+    /// replaced, or tampered with — answers **empty**, not the plaintext field: falling back
+    /// would refill a stale password the player has since replaced with the blob, and the box
+    /// being empty is the signal that something needs retyping.
+    pub(crate) fn effective_password(&self) -> String {
+        match self.password_encrypted.as_deref() {
+            Some(blob) => crate::credential::decrypt(blob).unwrap_or_default(),
+            None => self.password.clone(),
+        }
+    }
+
+    /// Store a credential as a blob, nampower's `EncryptedServerLogin`. The plaintext field is
+    /// cleared, so the two never both hold a secret.
+    pub(crate) fn store_encrypted(&mut self, account: &str, blob: &str) {
+        self.enabled = true;
+        self.account = account.to_string();
+        self.password.clear();
+        self.password_encrypted = Some(blob.to_string());
+        self.save();
+    }
+
     /// The store at [`local_state::autologin_path`]; defaults when absent, unreadable or
     /// malformed. A parse failure is warned about once rather than swallowed, because the file
     /// is hand-editable and a typo would otherwise look like the feature silently turning off.

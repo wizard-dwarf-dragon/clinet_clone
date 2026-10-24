@@ -44,6 +44,7 @@ mod combat_text;
 mod console;
 mod crash;
 mod creature_anim;
+mod credential;
 mod cursor;
 mod cvars;
 mod death;

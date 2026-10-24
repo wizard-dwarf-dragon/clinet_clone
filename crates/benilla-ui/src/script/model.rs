@@ -71,6 +71,40 @@ pub type SpellProbe = Box<dyn Fn(u32) -> Option<SpellLookup>>;
 /// through (`benilla-app`'s `cursor.rs`). `None` where the row or its icon is absent.
 pub type ItemIconProbe = Box<dyn Fn(u32) -> Option<String>>;
 
+/// nampower's `EncryptPassword(password)`: the blob, or `None` with no config home to keep a key
+/// file in (a hermetic capture). The scheme is `benilla-app`'s `credential.rs`.
+pub type PasswordEncryptProbe = Box<dyn Fn(&str) -> Option<String>>;
+
+/// What `WriteCustomFile`'s optional third argument asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CustomFileMode {
+    /// The default: the file is replaced.
+    Truncate,
+    /// `"a"`/`"append"`: the content is added to whatever is there.
+    Append,
+}
+
+/// nampower's custom-file family, **fenced by the app to one directory**
+/// (`benilla-app`'s `local_state::custom_file_path`).
+///
+/// A handle rather than direct `std::fs` calls, for the reason every other engine fact here is a
+/// feed: `benilla-ui` is engine-free and touches no filesystem. It also puts the fence where it
+/// belongs — the app owns the one directory these verbs may reach, and the VM side cannot widen
+/// it however a `filename` is spelled. `None` on every closure's return is "refused or failed",
+/// which the verbs report as nil; the app logs which it was.
+pub struct CustomFileAccess {
+    pub read: CustomFileReader,
+    pub write: CustomFileWriter,
+    pub exists: CustomFileProbe,
+}
+
+/// A fenced name's bytes, or `None` for a refused or absent file.
+pub type CustomFileReader = Box<dyn Fn(&str) -> Option<Vec<u8>>>;
+/// Write (or append) to a fenced name; `false` is refused or failed.
+pub type CustomFileWriter = Box<dyn Fn(&str, &[u8], CustomFileMode) -> bool>;
+/// Whether a fenced name is a readable file.
+pub type CustomFileProbe = Box<dyn Fn(&str) -> bool>;
+
 /// One `SpellRange.dbc` row by its index: `(min, max, flags)`, for nampower's
 /// `GetSpellRangeData(rangeIndex)`. `None` for an index no row occupies.
 ///
@@ -838,6 +872,11 @@ pub(crate) struct Model {
     pub(crate) spell_rec_field_probe: Option<SpellRecFieldProbe>,
     pub(crate) spell_record_probe: Option<SpellRecordProbe>,
     pub(crate) spell_range_probe: Option<SpellRangeProbe>,
+    pub(crate) custom_files: Option<CustomFileAccess>,
+    pub(crate) password_encrypt_probe: Option<PasswordEncryptProbe>,
+    /// `EncryptedServerLogin(username, blob)` calls, drained by `benilla-app`'s
+    /// `ui_script::drain_credential_logins`.
+    pub(crate) credential_logins: Vec<(String, String)>,
     /// Creature display id to model path ([`CreatureModelProbe`]).
     pub(crate) creature_model_probe: Option<CreatureModelProbe>,
     /// The pet's spellbook, a second array as in the reference (`0xb700f0`, `0xb6f098`).
@@ -1743,6 +1782,9 @@ impl Model {
             spell_rec_field_probe: None,
             spell_record_probe: None,
             spell_range_probe: None,
+            custom_files: None,
+            password_encrypt_probe: None,
+            credential_logins: Vec::new(),
             spell_mechanic_probe: None,
             player_cache: HashMap::new(),
             player_cache_enabled: [true, true],

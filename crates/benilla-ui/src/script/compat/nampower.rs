@@ -808,6 +808,274 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     lua.globals()
         .set("CombatLogFlush", lua.create_function(|_, ()| Ok(()))?)?;
 
+    // ── nampower's credential pair ────────────────────────────────────────────────────────────
+    //
+    // `EncryptPassword(password)` and `EncryptedServerLogin(username, encryptedPasswordBase64String)`.
+    // Built on grom's explicit say-so; the scheme, and exactly what it does and does not protect,
+    // is `benilla-app`'s `credential.rs`.
+    //
+    // **Both are registered by nampower under "Registering *Glue* Lua functions"** — the login
+    // screen's VM — and this client has no glue Lua VM at all: login, character-select and
+    // character-create are Rust, and the only glue files read are read as *data*
+    // (`benilla-app`'s `autologin.rs` header sets that out at length). So there is no VM upstream
+    // would have defined these in, and they are defined here, in the only one there is. That
+    // changes what the second one can mean, and the deviation is stated at it rather than left to
+    // be discovered.
+
+    // `EncryptPassword(password)` -> the base64 blob, or nil.
+    //
+    // A pure function: it works the same wherever it is defined, so there is nothing to deviate
+    // about. Two calls with one password answer **different** blobs (the nonce is fresh), which is
+    // a property worth having — a stored blob does not leak "this is the same password as that
+    // one" — and worth knowing, because a caller comparing two blobs for equality will be wrong.
+    //
+    // nil with no config home: there is nowhere to keep the key file, which is a hermetic capture
+    // and not a state a player reaches.
+    lua.globals().set(
+        "EncryptPassword",
+        lua.create_function(|lua, password: Option<String>| {
+            let model = lua
+                .app_data_ref::<crate::script::Model>()
+                .expect("model app_data");
+            Ok(password.and_then(|p| {
+                model
+                    .password_encrypt_probe
+                    .as_ref()
+                    .and_then(|probe| probe(&p))
+            }))
+        })?,
+    )?;
+
+    // `EncryptedServerLogin(username, blob)`.
+    //
+    // **Upstream logs in; this remembers.** That is the deviation, and it is forced rather than
+    // chosen: upstream's is a glue-screen verb that submits the login form, and in the only VM
+    // this client has you are already in the world — there is no form, and "log in" is not a
+    // thing that can happen. What the pair is *for* is a password kept on disk as a blob instead
+    // of as itself, and the nearest thing this client can do with that is store the credential
+    // for the next login, which is what `autologin.rs` drives.
+    //
+    // So: the username and the blob are queued, and `benilla-app`'s drain writes them into the
+    // auto-login store — `enabled` on, the plaintext field **cleared**, the blob kept. The next
+    // login screen refills from the blob through `AutoLogin::effective_password`.
+    //
+    // The blob is not validated here. It is validated at the drain, by decrypting it: a blob from
+    // another machine or a tampered one is refused there with a line in the log, because that is
+    // where the key is. Queueing it unconditionally keeps this side free of the key entirely.
+    //
+    // No return value, as upstream's has none: a login verb's answer is the screen's, and here
+    // the answer is the next launch.
+    lua.globals().set(
+        "EncryptedServerLogin",
+        lua.create_function(|lua, (user, blob): (Option<String>, Option<String>)| {
+            let (Some(user), Some(blob)) = (user, blob) else {
+                return Ok(());
+            };
+            let mut model = lua
+                .app_data_mut::<crate::script::Model>()
+                .expect("model app_data");
+            model.credential_logins.push((user, blob));
+            Ok(())
+        })?,
+    )?;
+
+    // ── nampower's custom-file family ─────────────────────────────────────────────────────────
+    //
+    // Seven verbs that read, write and **execute** files: `WriteCustomFile`, `ReadCustomFile`,
+    // `CustomFileExists`, `ImportFile`, `ExportFile`, `ExecuteCustomLuaFile`, `StartItemExport`.
+    // Built on grom's explicit say-so, after a round where they were withheld and the reason
+    // recorded — `docs/ADDON_COMPAT.md` carries both halves of that decision.
+    //
+    // **Every one of them goes through one fence, and the fence is app-side.**
+    // `benilla-app`'s `local_state::custom_file_path` admits a single relative name whose every
+    // component is an ordinary name, inside `benilla-config/CustomFiles/`, and refuses a leaf that
+    // is already a symlink. nampower writes relative to the client's working directory — the
+    // install root, which is read-only here — so a directory under the config folder is the
+    // analogue, and a *subdirectory* rather than the config root because a verb that could create
+    // `config.toml` or `autologin.toml` by name would let an addon rewrite the client's own
+    // settings. That is a different power from "keep a file of your own", and it is not the one
+    // being granted.
+    //
+    // A refused name is **nil**, not an error: the caller cannot tell a refused name from an
+    // absent file, which is the right amount of information to hand back — the app logs which it
+    // was.
+
+    // `ReadCustomFile(filename)` and SuperWoW's own spelling `ImportFile(filename)`, which is the
+    // same operation (upstream registers both; the usage strings differ only in the name). The
+    // file's bytes as a Lua string, nil for a missing or refused one.
+    //
+    // Bytes, not validated UTF-8: a Lua string is a byte string, an addon may have written
+    // anything, and `mlua`'s `create_string` takes bytes — so a file round-trips through
+    // `ExportFile`/`ImportFile` whatever is in it.
+    for name in ["ReadCustomFile", "ImportFile"] {
+        lua.globals().set(
+            name,
+            lua.create_function(|lua, file: Option<String>| {
+                let bytes = {
+                    let model = lua
+                        .app_data_ref::<crate::script::Model>()
+                        .expect("model app_data");
+                    file.and_then(|f| model.custom_files.as_ref().and_then(|a| (a.read)(&f)))
+                };
+                Ok(match bytes {
+                    Some(b) => Value::String(lua.create_string(&b)?),
+                    None => Value::Nil,
+                })
+            })?,
+        )?;
+    }
+
+    // `WriteCustomFile(filename, content, [mode])` and `ExportFile(filename, text)`.
+    //
+    // `mode` is the one difference: `"a"` or `"append"` adds to the file, anything else (and
+    // absent) replaces it. `ExportFile` has no mode argument in its own usage string, so it always
+    // replaces — which is also what an export means.
+    //
+    // Both answer `1` on success and nil on failure, so a caller can tell a refused name from a
+    // written file. Upstream's own return is undocumented; a verb that can fail and says nothing
+    // is a verb whose caller cannot report the failure, and these can fail for a reason the
+    // player can fix (a full disk, a name the fence refuses).
+    for (name, forced) in [
+        ("WriteCustomFile", None),
+        ("ExportFile", Some(crate::script::CustomFileMode::Truncate)),
+    ] {
+        lua.globals().set(
+            name,
+            lua.create_function(
+                move |lua,
+                      (file, content, mode): (
+                    Option<String>,
+                    Option<mlua::String>,
+                    Option<String>,
+                )| {
+                    let (Some(file), Some(content)) = (file, content) else {
+                        return Ok(None::<i64>);
+                    };
+                    let mode = forced.unwrap_or_else(|| {
+                        match mode.as_deref().map(str::to_ascii_lowercase).as_deref() {
+                            Some("a" | "append") => crate::script::CustomFileMode::Append,
+                            _ => crate::script::CustomFileMode::Truncate,
+                        }
+                    });
+                    let model = lua
+                        .app_data_ref::<crate::script::Model>()
+                        .expect("model app_data");
+                    let ok = model
+                        .custom_files
+                        .as_ref()
+                        .is_some_and(|a| (a.write)(&file, &content.as_bytes(), mode));
+                    Ok(ok.then_some(1i64))
+                },
+            )?,
+        )?;
+    }
+
+    // `CustomFileExists(filename)` -> `1` or nil.
+    //
+    // `1`-or-nil rather than a Lua boolean, which is the shape every nampower predicate with a
+    // documented return takes (`PlayerIsMoving`, `IsAuraHidden`) — upstream is not consistent
+    // about this and both test truthy, so the house style here is the tie-breaker. A refused name
+    // answers nil, same as an absent file: the caller is told "you cannot read this", which is
+    // true either way.
+    lua.globals().set(
+        "CustomFileExists",
+        lua.create_function(|lua, file: Option<String>| {
+            let model = lua
+                .app_data_ref::<crate::script::Model>()
+                .expect("model app_data");
+            Ok(file
+                .and_then(|f| model.custom_files.as_ref().map(|a| (a.exists)(&f)))
+                .unwrap_or(false)
+                .then_some(1i64))
+        })?,
+    )?;
+
+    // `ExecuteCustomLuaFile(filename)`: load the file and run it as a chunk, in this VM, at global
+    // scope — the same thing loading an addon file does.
+    //
+    // **The one verb in this family that is not just storage**, which is why its failure mode is
+    // the loudest one available: a syntax error or a raise inside the chunk comes back as a Lua
+    // error, so the caller's `pcall` sees it and an unguarded call reports it through the usual
+    // error path. Returning nil instead would make a broken file indistinguishable from a missing
+    // one, and this is the file where that distinction is worth the most.
+    //
+    // The chunk name is `@<filename>`, so a traceback points at the file the player wrote rather
+    // than at a nameless chunk — the `@` prefix is Lua's own "this is a file name" marker.
+    lua.globals().set(
+        "ExecuteCustomLuaFile",
+        lua.create_function(|lua, file: Option<String>| {
+            let Some(file) = file else {
+                return Ok(None::<i64>);
+            };
+            let bytes = {
+                let model = lua
+                    .app_data_ref::<crate::script::Model>()
+                    .expect("model app_data");
+                model.custom_files.as_ref().and_then(|a| (a.read)(&file))
+            };
+            let Some(bytes) = bytes else {
+                return Ok(None);
+            };
+            lua.load(&bytes[..]).set_name(format!("@{file}")).exec()?;
+            Ok(Some(1i64))
+        })?,
+    )?;
+
+    // `StartItemExport()`: write what the item cache holds to `ItemExport.txt`, tab-separated,
+    // one item per line with a header row.
+    //
+    // **A deviation worth stating.** Upstream's name says "start", and on the evidence of that
+    // word it sweeps item ids off the server — this exports the rows the cache has already seen.
+    // A sweep is a few thousand `CMSG_ITEM_QUERY_SINGLE`s at the realm, which is not something
+    // this client should do because a Lua call asked it to; and the rows a player's own cache
+    // holds are the ones their session actually touched, which is what an export is usually for.
+    // So: no packets, no "start", and the file is written before the call returns. `1` on
+    // success, nil if the file could not be written.
+    lua.globals().set(
+        "StartItemExport",
+        lua.create_function(|lua, ()| {
+            let mut out = String::from("itemId\tname\tquality\tclass\tsubclass\titemLevel\n");
+            let model = lua
+                .app_data_ref::<crate::script::Model>()
+                .expect("model app_data");
+            let mut ids: Vec<u32> = model.item_templates.keys().copied().collect();
+            ids.sort_unstable();
+            for id in ids {
+                let Some(t) = model.item_templates.get(&id) else {
+                    continue;
+                };
+                // Tabs and newlines in a name would break the row shape; no 1.12 item has one,
+                // and a realm that invents one gets a space rather than a broken file.
+                let name: String = t
+                    .name
+                    .chars()
+                    .map(|c| {
+                        if c == '\t' || c == '\n' || c == '\r' {
+                            ' '
+                        } else {
+                            c
+                        }
+                    })
+                    .collect();
+                out.push_str(&format!(
+                    "{id}\t{name}\t{}\t{}\t{}\t{}\n",
+                    t.quality, t.class, t.subclass, t.item_level
+                ));
+            }
+            Ok(model
+                .custom_files
+                .as_ref()
+                .is_some_and(|a| {
+                    (a.write)(
+                        "ItemExport.txt",
+                        out.as_bytes(),
+                        crate::script::CustomFileMode::Truncate,
+                    )
+                })
+                .then_some(1i64))
+        })?,
+    )?;
+
     // `GetSpellNameAndRankForId(spellID)` -> name, rank. DoiteAuras' hardest-leaned-on nampower
     // call (18 sites): every aura it tracks by id resolves its label through this before falling
     // back to a 200-slot spellbook scan. Both values come off the same `Spell.dbc` display row
@@ -2959,6 +3227,303 @@ mod tests {
 
     /// `GetSpellRecField`: the columns this client has, and **nil for the ones it does not** —
     /// asserted, because a plausible zero is worse than nothing here (DoiteAuras' Clearcasting
+    /// The custom-file family, through a handle that stands in for the app's fenced directory.
+    ///
+    /// The harness records every `(name, mode)` the verbs ask for, so what is asserted is **what
+    /// reaches the fence** — the VM side's whole job is to pass a name through unchanged and
+    /// report nil when the answer is nil. A test that wrote real files would be testing
+    /// `std::fs`; the fence itself is pinned in `benilla-app`'s `local_state::custom_file_tests`,
+    /// which is where the escapes live.
+    #[test]
+    fn the_custom_file_family_passes_names_through_and_reports_refusals_as_nil() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        let mut s = UiScript::new().unwrap();
+
+        // No handle at all — a hermetic capture, or a VM with no config home. Every verb is nil
+        // and nothing raises.
+        for call in [
+            r#"ReadCustomFile("x")"#,
+            r#"ImportFile("x")"#,
+            r#"WriteCustomFile("x", "y")"#,
+            r#"ExportFile("x", "y")"#,
+            r#"CustomFileExists("x")"#,
+            r#"ExecuteCustomLuaFile("x")"#,
+            "StartItemExport()",
+        ] {
+            assert!(
+                s.eval::<Option<mlua::Value>>(&format!("return {call}"))
+                    .unwrap()
+                    .is_none_or(|v| v.is_nil()),
+                "{call} with no handle"
+            );
+        }
+
+        // A handle holding one file, recording every ask.
+        type Log = Rc<RefCell<Vec<String>>>;
+        let log: Log = Rc::new(RefCell::new(Vec::new()));
+        let files: Rc<RefCell<std::collections::HashMap<String, Vec<u8>>>> = Rc::new(RefCell::new(
+            std::collections::HashMap::from([("have.txt".to_string(), b"hello".to_vec())]),
+        ));
+        {
+            let (rl, rf) = (log.clone(), files.clone());
+            let (wl, wf) = (log.clone(), files.clone());
+            let (el, ef) = (log.clone(), files.clone());
+            s.set_custom_files(crate::script::CustomFileAccess {
+                read: Box::new(move |name| {
+                    rl.borrow_mut().push(format!("read {name}"));
+                    // `refused` stands in for a name the fence rejects.
+                    (name != "refused")
+                        .then(|| rf.borrow().get(name).cloned())
+                        .flatten()
+                }),
+                write: Box::new(move |name, bytes, mode| {
+                    wl.borrow_mut().push(format!("write {name} {mode:?}"));
+                    if name == "refused" {
+                        return false;
+                    }
+                    let mut map = wf.borrow_mut();
+                    let slot = map.entry(name.to_string()).or_default();
+                    if mode == crate::script::CustomFileMode::Truncate {
+                        slot.clear();
+                    }
+                    slot.extend_from_slice(bytes);
+                    true
+                }),
+                exists: Box::new(move |name| {
+                    el.borrow_mut().push(format!("exists {name}"));
+                    name != "refused" && ef.borrow().contains_key(name)
+                }),
+            });
+        }
+
+        // Read, both spellings, one operation.
+        assert_eq!(
+            s.eval::<String>(r#"return ReadCustomFile("have.txt")"#)
+                .unwrap(),
+            "hello"
+        );
+        assert_eq!(
+            s.eval::<String>(r#"return ImportFile("have.txt")"#)
+                .unwrap(),
+            "hello",
+            "SuperWoW's own name for the same read"
+        );
+        assert!(s
+            .eval::<Option<String>>(r#"return ReadCustomFile("missing.txt")"#)
+            .unwrap()
+            .is_none());
+        assert!(
+            s.eval::<Option<String>>(r#"return ReadCustomFile("refused")"#)
+                .unwrap()
+                .is_none(),
+            "a refused name is nil, indistinguishable from an absent file — which is the right \
+             amount to tell the caller"
+        );
+
+        // Write: the default replaces, `"a"` appends, and `ExportFile` always replaces.
+        assert_eq!(
+            s.eval::<i64>(r#"return WriteCustomFile("note.txt", "one")"#)
+                .unwrap(),
+            1
+        );
+        s.eval::<i64>(r#"return WriteCustomFile("note.txt", "two", "a")"#)
+            .unwrap();
+        assert_eq!(
+            s.eval::<String>(r#"return ReadCustomFile("note.txt")"#)
+                .unwrap(),
+            "onetwo",
+            "append added rather than replaced"
+        );
+        s.eval::<i64>(r#"return ExportFile("note.txt", "three")"#)
+            .unwrap();
+        assert_eq!(
+            s.eval::<String>(r#"return ReadCustomFile("note.txt")"#)
+                .unwrap(),
+            "three",
+            "an export replaces — it has no mode argument"
+        );
+        assert!(
+            s.eval::<Option<i64>>(r#"return WriteCustomFile("refused", "x")"#)
+                .unwrap()
+                .is_none(),
+            "a refused write is nil, so the caller can report the failure"
+        );
+
+        // The modes that reached the fence, which is what this side is responsible for.
+        assert_eq!(
+            log.borrow()
+                .iter()
+                .filter(|l| l.starts_with("write note.txt"))
+                .cloned()
+                .collect::<Vec<_>>(),
+            vec![
+                "write note.txt Truncate".to_string(),
+                "write note.txt Append".to_string(),
+                "write note.txt Truncate".to_string(),
+            ]
+        );
+
+        // Exists: 1 or nil, never a boolean, and never true for a refused name.
+        assert_eq!(
+            s.eval::<i64>(r#"return CustomFileExists("have.txt")"#)
+                .unwrap(),
+            1
+        );
+        assert!(s
+            .eval::<bool>(r#"return CustomFileExists("have.txt") == 1"#)
+            .unwrap());
+        assert!(!s
+            .eval::<bool>(r#"return CustomFileExists("have.txt") == true"#)
+            .unwrap());
+        for absent in ["missing.txt", "refused"] {
+            assert!(
+                s.eval::<Option<i64>>(&format!(r#"return CustomFileExists("{absent}")"#))
+                    .unwrap()
+                    .is_none(),
+                "{absent}"
+            );
+        }
+
+        // Binary round-trips: a Lua string is a byte string, and the read is bytes not UTF-8.
+        s.eval::<i64>(r#"return ExportFile("bin", "\000\255\001")"#)
+            .unwrap();
+        assert_eq!(
+            s.eval::<i64>(r#"return string.len(ReadCustomFile("bin"))"#)
+                .unwrap(),
+            3,
+            "an embedded NUL survives, which a C-string round trip would cut at one byte"
+        );
+    }
+
+    /// `ExecuteCustomLuaFile` is the one verb in the family that is not storage. A missing file is
+    /// nil; a **broken** file raises, so the caller can tell the two apart — which is the
+    /// distinction worth the most on the file a player edits by hand.
+    #[test]
+    fn executing_a_custom_lua_file_runs_it_and_a_broken_one_raises() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        let mut s = UiScript::new().unwrap();
+        let files: Rc<RefCell<std::collections::HashMap<String, Vec<u8>>>> =
+            Rc::new(RefCell::new(std::collections::HashMap::from([
+                ("good.lua".to_string(), b"RAN = (RAN or 0) + 1".to_vec()),
+                ("broken.lua".to_string(), b"this is not lua".to_vec()),
+                ("raises.lua".to_string(), b"error('boom')".to_vec()),
+            ])));
+        let rf = files.clone();
+        s.set_custom_files(crate::script::CustomFileAccess {
+            read: Box::new(move |name| rf.borrow().get(name).cloned()),
+            write: Box::new(|_, _, _| true),
+            exists: Box::new(|_| true),
+        });
+
+        assert_eq!(
+            s.eval::<i64>(r#"return ExecuteCustomLuaFile("good.lua")"#)
+                .unwrap(),
+            1
+        );
+        assert_eq!(s.eval::<i64>("return RAN").unwrap(), 1, "at global scope");
+        // Twice, because an addon re-running its own config file is the normal case.
+        s.eval::<i64>(r#"return ExecuteCustomLuaFile("good.lua")"#)
+            .unwrap();
+        assert_eq!(s.eval::<i64>("return RAN").unwrap(), 2);
+
+        assert!(
+            s.eval::<Option<i64>>(r#"return ExecuteCustomLuaFile("absent.lua")"#)
+                .unwrap()
+                .is_none(),
+            "a missing file is nil, not an error"
+        );
+        for broken in ["broken.lua", "raises.lua"] {
+            assert!(
+                s.eval::<Option<i64>>(&format!(r#"return ExecuteCustomLuaFile("{broken}")"#))
+                    .is_err(),
+                "{broken} must raise so a pcall sees it"
+            );
+        }
+        // And the caller's own guard works, which is how an addon would really call it.
+        assert_eq!(
+            s.eval::<String>(
+                r#"local ok = pcall(ExecuteCustomLuaFile, "raises.lua")
+                   if ok then return "ran" else return "caught" end"#
+            )
+            .unwrap(),
+            "caught"
+        );
+    }
+
+    /// `StartItemExport` writes the cache it has, tab-separated with a header — and the deviation
+    /// is in the name: upstream's "start" implies a server sweep, this exports what the session
+    /// already saw. Asserted on the file's own text, because the shape is the contract.
+    #[test]
+    fn the_item_export_writes_the_cache_it_has_and_nothing_else() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        let mut s = UiScript::new().unwrap();
+        let written: Rc<RefCell<Vec<(String, String)>>> = Rc::new(RefCell::new(Vec::new()));
+        let w = written.clone();
+        s.set_custom_files(crate::script::CustomFileAccess {
+            read: Box::new(|_| None),
+            write: Box::new(move |name, bytes, _| {
+                w.borrow_mut().push((
+                    name.to_string(),
+                    String::from_utf8_lossy(bytes).into_owned(),
+                ));
+                true
+            }),
+            exists: Box::new(|_| false),
+        });
+
+        // An empty cache still writes: a header and nothing else, which is a file a reader can
+        // parse rather than an absent one they have to guess about.
+        assert_eq!(s.eval::<i64>("return StartItemExport()").unwrap(), 1);
+        assert_eq!(
+            written.borrow()[0],
+            (
+                "ItemExport.txt".to_string(),
+                "itemId\tname\tquality\tclass\tsubclass\titemLevel\n".to_string()
+            )
+        );
+
+        // Two items, ascending by id whatever order they were cached in, and a name carrying a
+        // tab is flattened rather than breaking the row.
+        for (id, name, quality, level) in [
+            (13_444u32, "Major Fire Protection Potion", 1u32, 55u32),
+            (2_488, "Sword\tOf Tabs", 2, 20),
+        ] {
+            s.set_item_template(
+                id,
+                crate::script::ItemTemplateView {
+                    name: name.into(),
+                    quality,
+                    item_level: level,
+                    class: 4,
+                    subclass: 1,
+                    ..Default::default()
+                },
+            );
+        }
+        s.eval::<i64>("return StartItemExport()").unwrap();
+        let text = written.borrow().last().unwrap().1.clone();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(
+            lines,
+            vec![
+                "itemId\tname\tquality\tclass\tsubclass\titemLevel",
+                "2488\tSword Of Tabs\t2\t4\t1\t20",
+                "13444\tMajor Fire Protection Potion\t1\t4\t1\t55",
+            ],
+            "ascending id, and the tab in a name became a space"
+        );
+        assert!(
+            lines.iter().all(|l| l.split('\t').count() == 6),
+            "every row has exactly the header's column count"
+        );
+    }
+
     /// The five small registered verbs: the range row, the local mark, the two quest readers and
     /// the flush. Grouped in one test because each is a handful of lines and none has a consumer
     /// to transcribe — what is pinned is the shape, the unit and the "nothing to say" answer.

@@ -115,6 +115,15 @@ fn allowed_beyond_1_12() -> HashSet<&'static str> {
         "GetQuestLogQuestIds",
         "GetQuestDialogQuestId",
         "CombatLogFlush",
+        "ReadCustomFile",
+        "ImportFile",
+        "WriteCustomFile",
+        "ExportFile",
+        "CustomFileExists",
+        "ExecuteCustomLuaFile",
+        "StartItemExport",
+        "EncryptPassword",
+        "EncryptedServerLogin",
         // nampower v4's spellbook index helpers (script/compat/nampower.rs), all four of them the
         // fast paths DoiteAuras takes before falling back to a 200-slot `GetSpellName` scan per
         // lookup — it does one of those per tracked aura per condition evaluation.

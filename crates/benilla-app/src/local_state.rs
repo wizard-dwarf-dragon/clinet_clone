@@ -215,6 +215,65 @@ pub(crate) fn lua_cache_dir() -> Option<PathBuf> {
     home().map(|h| h.join("cache").join("lua"))
 }
 
+/// `benilla-config/CustomFiles/`: the one directory nampower's file family may read, write and
+/// execute in ([`custom_file_path`] is the only way to name something inside it).
+///
+/// **Why a directory of its own, and why this one.** nampower writes relative to the client's
+/// working directory — the install root — which is read-only here, so `benilla-config` is the
+/// analogue (the same reasoning `logs_dir` carries). A *subdirectory* rather than the config root
+/// because these files are written by addon Lua: a verb that could create `config.toml` or
+/// `autologin.toml` by name would let an addon rewrite the client's own settings, which is a
+/// different power from "keep a file of your own".
+pub(crate) fn custom_files_dir() -> Option<PathBuf> {
+    home().map(|h| h.join("CustomFiles"))
+}
+
+/// One name inside [`custom_files_dir`], or `None` for a name that would escape it.
+///
+/// The fence is **not** "reject `..`" — that is the check that keeps being almost right. It is:
+/// the name must be a single relative path whose every component is an ordinary name, and the
+/// resolved parent must still be the custom-files directory. Rejected, each for its own reason a
+/// `..` scan would miss:
+///
+/// - **Absolute paths** (`/etc/passwd`, and on Windows `C:\…` or `\\server\share`), which join
+///   *replaces* the base with rather than appending to.
+/// - **Any `..` or `.` component**, including inside a nested path (`a/../../b`).
+/// - **A root or prefix component anywhere**, which is the Windows `C:` case again.
+/// - **An empty name**, which would resolve to the directory itself.
+/// - **A name already holding a symlink**, checked with `symlink_metadata` on the final component:
+///   a link planted in that directory is the one way a legal-looking name reaches outside it, and
+///   it is the hole every "sanitise the string" fence leaves open. Only the final component is
+///   checked, because every earlier one has to be a real directory this client created.
+///
+/// Nested names are allowed (`MyAddon/profile.txt`): an addon keeping several files wants a folder,
+/// and the component rules already make a nested name no more dangerous than a flat one.
+pub(crate) fn custom_file_path(name: &str) -> Option<PathBuf> {
+    use std::path::Component;
+
+    if name.is_empty() {
+        return None;
+    }
+    let rel = Path::new(name);
+    for c in rel.components() {
+        match c {
+            Component::Normal(_) => {}
+            // RootDir, Prefix, CurDir and ParentDir are all escapes or no-ops; none is a name.
+            _ => return None,
+        }
+    }
+    let dir = custom_files_dir()?;
+    let full = dir.join(rel);
+    // A symlink at the leaf is the one escape the component rules cannot see. `symlink_metadata`
+    // does not follow it, so this is a test of the entry itself and not of its target.
+    if full
+        .symlink_metadata()
+        .is_ok_and(|m| m.file_type().is_symlink())
+    {
+        return None;
+    }
+    Some(full)
+}
+
 /// `benilla-config/Logs/`: `WoWChatLog.txt` and `WoWCombatLog.txt`, the reference's names.
 pub(crate) fn logs_dir() -> Option<PathBuf> {
     home().map(|h| h.join("Logs"))
@@ -676,5 +735,73 @@ mod tests {
             "password = \"hunter3\"\n"
         );
         std::fs::remove_dir_all(&tmp).ok();
+    }
+}
+
+#[cfg(test)]
+mod custom_file_tests {
+    use super::*;
+
+    /// Every escape the fence has to refuse, and the nested name it has to allow.
+    ///
+    /// The list is the point: a `..` scan alone passes `/etc/passwd` and `C:\x` (which `join`
+    /// replaces the base with rather than appending to), and a string check of any kind passes a
+    /// planted symlink. Each row names which rule catches it.
+    #[test]
+    fn the_fence_refuses_every_escape_and_allows_a_nested_name() {
+        let _lock = test_env::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = std::env::temp_dir().join(format!("benilla-fence-{}", std::process::id()));
+        let _guard = test_env::EnvGuard::set("BENILLA_HOME", tmp.to_str().unwrap());
+        // `home()` short-circuits to `None` under a capture, which would make every assertion
+        // below vacuously pass.
+        let _capture = test_env::EnvGuard::unset("WOW_CAPTURE");
+
+        let dir = custom_files_dir().expect("a config home");
+        for (name, why) in [
+            ("", "empty: resolves to the directory itself"),
+            ("..", "the parent"),
+            ("../config.toml", "the parent, then a file we own"),
+            ("a/../../config.toml", "a `..` inside a nested path"),
+            ("./x", "a `.` component is not a name"),
+            ("/etc/passwd", "absolute: `join` replaces the base"),
+            ("/", "the root alone"),
+        ] {
+            assert!(
+                custom_file_path(name).is_none(),
+                "{name:?} must be refused — {why}"
+            );
+        }
+        // Windows' own two shapes. `Path` parses these as Prefix/RootDir only on Windows, so the
+        // assertion is that they are refused *wherever* this runs: on Unix they are refused as
+        // ordinary names that simply do not escape, and on Windows by the prefix rule.
+        for name in ["C:\\Windows\\system.ini", "\\\\server\\share\\x"] {
+            let got = custom_file_path(name);
+            assert!(
+                got.is_none() || got.as_ref().is_some_and(|p| p.starts_with(&dir)),
+                "{name:?} resolved outside the fence: {got:?}"
+            );
+        }
+
+        // A flat name and a nested one both land inside, which is the whole point of the fence
+        // existing rather than the family being refused.
+        for name in ["profile.txt", "MyAddon/profile.txt"] {
+            let p = custom_file_path(name).expect(name);
+            assert!(p.starts_with(&dir), "{name:?} -> {p:?}");
+        }
+
+        // A symlink at the leaf is the one escape the component rules cannot see.
+        #[cfg(unix)]
+        {
+            std::fs::create_dir_all(&dir).unwrap();
+            let link = dir.join("escape.txt");
+            let _ = std::fs::remove_file(&link);
+            std::os::unix::fs::symlink("/etc/passwd", &link).unwrap();
+            assert!(
+                custom_file_path("escape.txt").is_none(),
+                "a planted symlink must be refused by the entry's own type, not by its target"
+            );
+            let _ = std::fs::remove_file(&link);
+        }
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

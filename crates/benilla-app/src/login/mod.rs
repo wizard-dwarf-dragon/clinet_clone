@@ -675,11 +675,11 @@ fn enter_login(
     // player still presses Login. Gated on the tick as well as on the text, so unticking stops
     // the fill in the same frame rather than waiting on the stored secret being cleared.
     let fill = if auto.enabled {
-        auto.password.as_str()
+        auto.effective_password()
     } else {
-        ""
+        String::new()
     };
-    form.password.set_text(fill);
+    form.password.set_text(&fill);
     // Focus starts the caret solid (`set_text` no-ops on an unchanged name) and selects, so a
     // remembered name is typed over.
     let focus = form.focus;
@@ -788,6 +788,9 @@ fn login_input(
                 // has said they do not want the credential kept.
                 if !auto.enabled {
                     auto.password.clear();
+                    // Both forms, or unticking would leave the blob behind — and a blob is a
+                    // credential however it is spelled.
+                    auto.password_encrypted = None;
                 }
                 auto.save();
             }

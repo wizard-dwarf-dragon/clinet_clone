@@ -133,6 +133,22 @@ impl super::UiScript {
 
     /// Install nampower's `Spell.dbc` row readers, both built from the one name-to-column mapping
     /// in `benilla-app` (see [`super::SpellRecFieldProbe`]).
+    /// Install nampower's `EncryptPassword`. Absent, that verb answers nil.
+    pub fn set_password_encrypt_probe(&mut self, probe: super::PasswordEncryptProbe) {
+        self.model_mut().password_encrypt_probe = Some(probe);
+    }
+
+    /// Take the `EncryptedServerLogin` calls this tick.
+    pub fn take_credential_logins(&mut self) -> Vec<(String, String)> {
+        std::mem::take(&mut self.model_mut().credential_logins)
+    }
+
+    /// Install nampower's custom-file family, fenced by the caller
+    /// ([`super::CustomFileAccess`]). Absent, every one of those verbs answers nil.
+    pub fn set_custom_files(&mut self, access: super::CustomFileAccess) {
+        self.model_mut().custom_files = Some(access);
+    }
+
     /// Install nampower's `SpellRange.dbc` reader.
     pub fn set_spell_range_probe(&mut self, probe: super::SpellRangeProbe) {
         self.model_mut().spell_range_probe = Some(probe);

@@ -79,6 +79,9 @@ rtrb = "0.3"
 mint = "0.5"
 # The gossip greeting's weighted draw, re-rolled per open as in the reference.
 rand = "0.8"
+# HMAC-SHA1 for `credential.rs`, the one place a password is kept as a blob rather than as
+# itself. Was a dev-dependency only (the fake realmd's SRP6 half); now a real one.
+sha1.workspace = true
 
 # Wayland clipboard over the standard `wl_data_device`; arboard's speaks `wlr-data-control`,
 # which GNOME does not implement.
@@ -118,4 +121,3 @@ windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_
 [dev-dependencies]
 benilla-srp = { path = "../benilla-srp" }
 num-bigint = "0.4.6"
-sha1.workspace = true
