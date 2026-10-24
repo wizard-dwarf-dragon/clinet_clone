@@ -67,6 +67,7 @@ use crate::ui_mail::UiMailPlugin;
 use crate::ui_merchant::UiMerchantPlugin;
 use crate::ui_mirror::UiMirrorPlugin;
 use crate::ui_net::UiNetPlugin;
+use crate::ui_np_events::NpEventsPlugin;
 use crate::ui_party::UiPartyPlugin;
 use crate::ui_pass::PlayerUiPlugin;
 use crate::ui_pet::UiPetPlugin;
@@ -261,6 +262,7 @@ impl PluginGroup for GamePlugins {
             .add(UiCastPlugin)
             .add(UiMirrorPlugin)
             .add(SuperWowEventsPlugin)
+            .add(NpEventsPlugin)
             .add(UiSelfCastPlugin)
             .add(crate::combat_text::CombatTextPlugin)
             .add(crate::nameplates::NameplatesPlugin)

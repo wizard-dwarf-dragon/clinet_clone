@@ -31,6 +31,10 @@ pub struct AttackerState {
     /// `meleeSpellId` (`rec+0xac`), nonzero for an on-next-swing ability such as Heroic Strike; the
     /// reference only ever compares it to zero (`0x625e40`, `0x6246ca`).
     pub melee_spell_id: u32,
+    /// How many sub-damage blocks the packet carried. vmangos writes one, but the field is the
+    /// `subDamageCount` nampower's `AUTO_ATTACK_*` events report (`arg6`), so it is kept rather
+    /// than inferred: a server that splits a swing across schools sends more than one.
+    pub sub_damage_count: u8,
     /// The first sub-damage block's school (0 physical to 6 arcane, `GetFirstSchoolInMask`), 0
     /// with no blocks; a non-physical swing takes the combat log's `…SCHOOL` wording.
     pub school: u8,
@@ -87,6 +91,7 @@ pub(super) fn read_attacker_state(r: &mut impl Read) -> io::Result<AttackerState
         victim,
         hit_info,
         damage,
+        sub_damage_count: subs,
         victim_state,
         absorb,
         resist,

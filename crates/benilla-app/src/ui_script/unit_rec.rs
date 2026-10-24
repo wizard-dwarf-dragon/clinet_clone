@@ -22,6 +22,18 @@
 use benilla_protocol::ObjectFields;
 use benilla_ui::script::RecValue;
 
+/// The descriptor index [`FIELDS`] gives for one name, for a reader that needs the index and
+/// not the kind — `ui_np_events.rs`'s own index table checks itself against this, which is the
+/// point of exposing it: two hand-written tables of the same numbers, each able to catch the
+/// other, rather than one table nothing disagrees with.
+#[cfg(test)]
+pub(crate) fn index_of(name: &str) -> Option<u16> {
+    FIELDS
+        .iter()
+        .find(|(n, _, _)| *n == name)
+        .map(|(_, i, _)| *i)
+}
+
 /// `OBJECT_END`: every `UnitFields` index is relative to this.
 const OBJECT_END: u16 = 6;
 

@@ -60,6 +60,22 @@ impl UiScript {
         fire_event_into(&self.lua, event, args);
     }
 
+    /// Whether any frame is registered for `event`.
+    ///
+    /// For a producer whose work is only worth doing if somebody is listening — nampower's
+    /// combat-log family, whose own CVar switches upstream now calls *deprecated* in favour of
+    /// exactly this test ("registering the event is preferred"). The same lookup
+    /// `GetFramesRegisteredForEvent` reads, so the two can never disagree about who is listening.
+    #[must_use]
+    pub fn has_listener(&self, event: &str) -> bool {
+        self.lua
+            .app_data_ref::<Model>()
+            .expect("model app_data set")
+            .event_to_frames
+            .get(event)
+            .is_some_and(|f| !f.is_empty())
+    }
+
     /// [`Self::fire_event`], answering what the dispatch reached ([`EventReach`]). Nothing about
     /// the fire changes; the number is simply kept rather than dropped, for the one caller that
     /// has to explain a silent event afterwards (`benilla-app`'s `area::feed_zone_events`).

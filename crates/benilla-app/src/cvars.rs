@@ -1289,44 +1289,42 @@ pub(crate) const REGISTERED: &[Registered] = &[
     // GUID-keyed unit events, so an addon can cut the stream to the units it watches.
     // `SuperCleveRoidMacros`'s `NampowerAPI.lua` writes all six at setup.
     //
-    // STORED ONLY, and the reason is one step further back than the other `NP_Enable*` rows:
-    // benilla fires no GUID-keyed unit event at all — no `UNIT_HEALTH_GUID`, `UNIT_MANA_GUID`,
-    // `UNIT_RAGE_GUID`, `UNIT_ENERGY_GUID` or `UNIT_COMBAT_GUID` — so there is no stream for a
-    // filter to narrow. Registering them is what stops the engine's unknown-CVar warning and lets
-    // the addon's writes persist; it is not a claim that the events arrive. Defaults are
-    // upstream's own documented `0`.
+    // **All six are LIVE**, which reverses the reason written here for one round: it said there
+    // was no stream for a filter to narrow, which was true until `ui_np_events.rs` built one.
+    // The thirteen `UNIT_*_GUID` names and `UNIT_COMBAT_GUID` now fire off the descriptor-edge
+    // stream `net::FieldChanged` already carries, so the switches select rather than pretend.
+    // Defaults stay upstream's own documented `0`.
     ours(
         "NP_EnableUnitEventsGuid",
         "0",
-        "nampower v2 addon-compat, STORED ONLY: benilla fires no GUID-keyed unit event, so there \
-         is no stream for this switch to open",
+        "nampower v2 addon-compat, LIVE: the gate on the thirteen `UNIT_*_GUID` names and \
+         `UNIT_COMBAT_GUID` — see crate::ui_np_events::NpEventGates",
     ),
     ours(
         "NP_EnableUnitEventsGuidFiltering",
         "0",
-        "nampower v2 addon-compat, STORED ONLY: the filter half of `NP_EnableUnitEventsGuid`, and \
-         there is nothing to filter",
+        "nampower v2 addon-compat, LIVE: whether the four token switches below narrow the family \
+         at all; off, every unit passes — see crate::ui_np_events::UnitContext::passes",
     ),
     ours(
         "NP_EnableUnitEventsMouseover",
         "0",
-        "nampower v2 addon-compat, STORED ONLY: which tokens fire the GUID-keyed unit events, \
-         none of which this client raises",
+        "nampower v2 addon-compat, LIVE: lets the mouseover through the filter above",
     ),
     ours(
         "NP_EnableUnitEventsParty",
         "0",
-        "nampower v2 addon-compat, STORED ONLY: see `NP_EnableUnitEventsMouseover`",
+        "nampower v2 addon-compat, LIVE: lets a party member through the filter",
     ),
     ours(
         "NP_EnableUnitEventsPet",
         "0",
-        "nampower v2 addon-compat, STORED ONLY: see `NP_EnableUnitEventsMouseover`",
+        "nampower v2 addon-compat, LIVE: lets the player's pet through the filter",
     ),
     ours(
         "NP_EnableUnitEventsRaid",
         "0",
-        "nampower v2 addon-compat, STORED ONLY: see `NP_EnableUnitEventsMouseover`",
+        "nampower v2 addon-compat, LIVE: lets a raid member through the filter",
     ),
     ours(
         "NP_EnableSpellGoEvents",
@@ -1334,17 +1332,31 @@ pub(crate) const REGISTERED: &[Registered] = &[
         "nampower v2 addon-compat, LIVE: the gate on `SPELL_GO_SELF`/`_OTHER`, whose two target \
          counts come off the same `SMSG_SPELL_GO` hit and miss lists",
     ),
+    // Both were STORED ONLY for the reason written at each: no melee swing edge, and nothing
+    // reading `SMSG_SPELLHEALLOG`. Both reasons were about the *cast* path, and both turned out
+    // to be answered from the combat-log decode that was already there — the swing is
+    // `SMSG_ATTACKERSTATEUPDATE`, which `combat_log/` has parsed all along to write its chat
+    // line. `ui_np_events.rs` is the second consumer of that same decode.
     ours(
         "NP_EnableAutoAttackEvents",
         "0",
-        "nampower v2 addon-compat, STORED ONLY: benilla fires no `AUTO_ATTACK_SELF`/`_OTHER` — \
-         the melee swing raises no cast edge here to hang one on",
+        "nampower v2 addon-compat, LIVE: the gate on `AUTO_ATTACK_SELF`/`_OTHER`, off \
+         `SMSG_ATTACKERSTATEUPDATE` — see crate::ui_np_events::NpEventGates",
     ),
     ours(
         "NP_EnableSpellHealEvents",
         "0",
-        "nampower v2 addon-compat, STORED ONLY: benilla fires no `SPELL_HEAL_BY_SELF`/`_OTHER`/\
-         `_ON_SELF` — nothing reads `SMSG_SPELLHEALLOG`'s amount",
+        "nampower v2 addon-compat, LIVE: the gate on `SPELL_HEAL_BY_SELF`/`_BY_OTHER`/`_ON_SELF`, \
+         off `SMSG_SPELLHEALLOG` and a `PERIODIC_HEAL` tick",
+    ),
+    // The seventh `NP_Enable*` row, registered a round after the other six: upstream has it and
+    // nothing installed here writes it, which is why it was missed — the first pass took the
+    // names off `NampowerSettings`' own writes rather than off the DLL's CVar table.
+    ours(
+        "NP_EnableSpellEnergizeEvents",
+        "0",
+        "nampower v2 addon-compat, LIVE: the gate on `SPELL_ENERGIZE_BY_SELF`/`_BY_OTHER`/\
+         `_ON_SELF`, off `SMSG_SPELLENERGIZELOG` and a `PERIODIC_ENERGIZE` tick",
     ),
     // ── SuperWoW-era `ShowVKeyCastbar` ────────────────────────────────────────────────────────
     //
@@ -4925,48 +4937,10 @@ mod tests {
                 "NP_RetryServerRejectedSpells",
                 "NampowerSettings' behaviour toggles",
             ),
-            // nampower v2's event-class switches. Three are deliberately NOT in this list —
-            // `NP_EnableAuraCastEvents`, `NP_EnableSpellStartEvents` and
-            // `NP_EnableSpellGoEvents` — because `ui_cast_events.rs` reads each as a real event
-            // gate and must keep proving so. The two below name event classes benilla emits none
-            // of (each row in `REGISTERED` says what it would take), so pfUI's libdebuff — which
-            // writes all five at `PLAYER_LOGIN` — is their only reader.
-            (
-                "NP_EnableAutoAttackEvents",
-                "pfUI libs/libdebuff.lua writes it at PLAYER_LOGIN; no AUTO_ATTACK_* here",
-            ),
-            (
-                "NP_EnableSpellHealEvents",
-                "pfUI libs/libdebuff.lua writes it at PLAYER_LOGIN; no SPELL_HEAL_* here",
-            ),
-            // The six unit-event switches: `SuperCleveRoidMacros`'s `NampowerAPI.lua` writes all
-            // six at setup. One step further back than the four above — there is no GUID-keyed
-            // unit event here for a token filter to narrow, so nothing could read them even in
-            // principle until that family exists.
-            (
-                "NP_EnableUnitEventsGuid",
-                "SuperCleveRoidMacros NampowerAPI.lua writes it; no GUID-keyed unit events here",
-            ),
-            (
-                "NP_EnableUnitEventsGuidFiltering",
-                "SuperCleveRoidMacros NampowerAPI.lua writes it; no GUID-keyed unit events here",
-            ),
-            (
-                "NP_EnableUnitEventsMouseover",
-                "SuperCleveRoidMacros NampowerAPI.lua writes it; no GUID-keyed unit events here",
-            ),
-            (
-                "NP_EnableUnitEventsParty",
-                "SuperCleveRoidMacros NampowerAPI.lua writes it; no GUID-keyed unit events here",
-            ),
-            (
-                "NP_EnableUnitEventsPet",
-                "SuperCleveRoidMacros NampowerAPI.lua writes it; no GUID-keyed unit events here",
-            ),
-            (
-                "NP_EnableUnitEventsRaid",
-                "SuperCleveRoidMacros NampowerAPI.lua writes it; no GUID-keyed unit events here",
-            ),
+            // **Every `NP_Enable*` row has left this list.** All seven are read by
+            // `ui_cast_events.rs` or `ui_np_events.rs` as a real event gate and must keep
+            // proving so — which is the whole point of the orphan test: the day one of them
+            // stops being read, it belongs back here with a reason, not silently.
             // SuperWoW-era plate cast bar: pfUI's nameplates module writes 0 at load. benilla's
             // V-key plates draw no cast bar, so nothing here reads it — see the row's own note.
             (
