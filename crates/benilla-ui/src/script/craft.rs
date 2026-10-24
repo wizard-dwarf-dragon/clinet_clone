@@ -161,7 +161,7 @@ impl super::UiScript {
 }
 
 /// The recipe at a 1-based index.
-fn recipe(model: &Model, index: usize) -> Option<&CraftRecipe> {
+pub(in crate::script) fn recipe(model: &Model, index: usize) -> Option<&CraftRecipe> {
     let n = index.checked_sub(1)?;
     model.craft.as_ref()?.recipes.get(n)
 }

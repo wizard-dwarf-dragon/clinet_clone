@@ -323,6 +323,10 @@ fn allowed_beyond_1_12() -> HashSet<&'static str> {
         // (script/compat/classic_api/unit.rs). 1.12 has no verb that takes a GUID at all, and no
         // cast path that skips its own toggle — benilla's queue does not toggle, so the second is
         // the plain cast by id, the same reasoning nampower's `CastSpellNoQueue` carries.
+        // ClassicAPI's `GetCraftReagentItemID(craftIndex, reagentIndex)` (same file): the one
+        // column 1.12's `GetCraftReagentInfo` does not answer — it gives the name, icon and the
+        // two counts and no id at all, so nothing keying a table on an item can use it.
+        "GetCraftReagentItemID",
         "CastSpellNoToggle",
         "GetPlayerInfoByGUID",
         "GetQuestIDForLogIndex",
