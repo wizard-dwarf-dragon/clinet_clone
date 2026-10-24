@@ -182,12 +182,10 @@ impl ObjectFields {
         self.get_u32(FIELD_PLAYER_FIELD_BYTES).unwrap_or(0) & 0x2 != 0
     }
     /// `PLAYER_QUEST_LOG_<slot+1>_*`: one quest-log slot, `quest_id == 0` when the server cleared
-    /// it; the count-state and timer are written with the id (`Player.h:1094-1099`).
+    /// it; the count-state and timer are written with the id (`Player.h:1094-1099`). Slots 21-25
+    /// are the realm's and live elsewhere ([`super::player_quest_log_field`]).
     pub fn player_quest_log(&self, slot: u8) -> Option<QuestLogSlot> {
-        if slot >= PLAYER_QUEST_LOG_SLOTS {
-            return None;
-        }
-        let base = FIELD_PLAYER_QUEST_LOG_1_1 + 3 * u16::from(slot);
+        let base = super::player_quest_log_field(slot)?;
         let quest_id = self.get_u32(base)?;
         let count_state = self.get_u32(base + 1).unwrap_or(0);
         let timer = self.get_u32(base + 2).unwrap_or(0);

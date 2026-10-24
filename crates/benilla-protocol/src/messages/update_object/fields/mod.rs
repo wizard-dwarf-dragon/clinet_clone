@@ -195,8 +195,69 @@ pub mod field {
     };
 }
 
-/// `MAX_QUEST_LOG_SIZE` (`QuestDef.h:34`).
-pub const PLAYER_QUEST_LOG_SLOTS: u8 = 20;
+/// `MAX_QUEST_LOG_SIZE` (`QuestDef.h:34`) is 20; OctoWoW carries 25, and the extra five do not
+/// follow the first twenty — see [`FIELD_PLAYER_QUEST_LOG_21_1`].
+pub const PLAYER_QUEST_LOG_SLOTS: u8 = 25;
+
+/// Where OctoWoW's quest-log slots 21-25 live: `PLAYER_FIELD_COMBAT_RATING_1`, 1.12's unused
+/// twenty-field block, three fields per slot as the first twenty are.
+///
+/// Read out of the realm's own patched `WoW.exe`, which carries the patch in a PE section it names
+/// `.octoql` (VA `0xd26000`, 488 bytes of the 20 KB used). `GetNumQuestLogEntries` (`0x4df8b0` in
+/// `reference/1.12-shapes.tsv`) begins `jmp 0xd26145`, and the routine the detour calls at
+/// `0xd26000` is the whole contract, in eight instructions:
+///
+/// ```text
+/// cmp  $0x14,%ecx           ; slot index against 20
+/// jae  …
+///   imul $0xc,%ecx,%eax     ; 12 bytes = 3 dwords per slot
+///   add  %edx,%eax
+///   add  $0x28,%eax         ; slots 0-19 at base + 0x28
+///   ret
+/// sub  $0x14,%ecx           ; slot -= 20
+/// cmp  $0x5,%ecx            ; …against 5, so 25 in all
+/// jae  …                    ; out of range: a zeroed dummy at 0xd29010
+///   imul $0xc,%ecx,%eax
+///   add  %edx,%eax
+///   add  $0x10c8,%eax       ; slots 20-24 at base + 0x10C8
+///   ret
+/// ```
+///
+/// Both arms index the same dword array off the same `%edx`, so the field-index step between the
+/// two blocks is `(0x10C8 - 0x28) / 4` = 1064, and slot 0 is [`FIELD_PLAYER_QUEST_LOG_1_1`] = 198:
+/// slot 20 is field 1262. That cross-checks twice over — 198 × 4 = 0x318, so `%edx` is the field
+/// array plus `0x318 - 0x28` = 188 dwords, which is exactly `UNIT_END`, i.e. the pointer is the
+/// player block's own base and `0x28` is slot 0 within it; and 1262 is
+/// `PLAYER_FIELD_COMBAT_RATING_1`, which is what the realm's `QuestLogFrame.lua` says in prose
+/// ("update-fields the client's descriptor table calls combat ratings"). Five slots take 15 of
+/// that block's 20 fields, 1262..=1276.
+///
+/// The detour exists because those fields raise nothing: it walks exactly those 15 dwords against
+/// a shadow copy each call and, on a change, calls the client's quest-log-changed path at
+/// `0x4de510` itself. That is also why the realm's FrameXML polls `GetNumQuestLogEntries` every
+/// 0.2 s — the call is what drives the refresh.
+///
+/// Read unconditionally, which is a bet this crate should state: against a server that wrote real
+/// combat ratings into that block, slot 21 would read one as a quest id. No vanilla-family server
+/// does — the block is dead space in 1.12 and vmangos never touches it — and the symptom would be
+/// a phantom quest whose id resolves to nothing rather than a corrupted real one. Gating this on
+/// the realm would mean asking the interface (`MAX_QUESTLOG_QUESTS`) what the protocol should
+/// parse, which is the wrong direction for a dependency.
+pub const FIELD_PLAYER_QUEST_LOG_21_1: u16 = 1262;
+
+/// The first slot that lives in [`FIELD_PLAYER_QUEST_LOG_21_1`] rather than after slot 1.
+pub const PLAYER_QUEST_LOG_VANILLA_SLOTS: u8 = 20;
+
+/// The field a quest-log slot's three dwords start at, across both blocks; `None` past the cap.
+pub fn player_quest_log_field(slot: u8) -> Option<u16> {
+    match slot {
+        s if s >= PLAYER_QUEST_LOG_SLOTS => None,
+        s if s < PLAYER_QUEST_LOG_VANILLA_SLOTS => {
+            Some(FIELD_PLAYER_QUEST_LOG_1_1 + 3 * u16::from(s))
+        }
+        s => Some(FIELD_PLAYER_QUEST_LOG_21_1 + 3 * u16::from(s - PLAYER_QUEST_LOG_VANILLA_SLOTS)),
+    }
+}
 
 /// One `PLAYER_QUEST_LOG` slot, the durable quest state; `SMSG_QUESTUPDATE_*` are only toasts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -889,3 +889,55 @@ fn rage_and_happiness_divide_for_display_but_not_for_the_raw_readers() {
     assert_eq!(feigning_warrior.unit_shown_power(RAGE), Some(0));
     assert_eq!(feigning_warrior.unit_shown_max_power(RAGE), Some(100));
 }
+
+/// The quest log's two blocks, pinned to the arithmetic in the realm's own `.octoql` patch
+/// (`FIELD_PLAYER_QUEST_LOG_21_1` carries the disassembly): slots 0-19 three fields apart from
+/// 198, slots 20-24 three fields apart from 1262, nothing past 25.
+///
+/// Worth pinning rather than trusting the formula to read right, because every number in it came
+/// off a disassembly and a one-field slip reads a neighbouring quest's counters as this one's.
+#[test]
+fn the_quest_log_runs_in_two_blocks_as_the_realms_patch_indexes_them() {
+    use super::{
+        player_quest_log_field, FIELD_PLAYER_QUEST_LOG_1_1, FIELD_PLAYER_QUEST_LOG_21_1,
+        PLAYER_QUEST_LOG_SLOTS,
+    };
+
+    assert_eq!(PLAYER_QUEST_LOG_SLOTS, 25);
+    assert_eq!(player_quest_log_field(0), Some(FIELD_PLAYER_QUEST_LOG_1_1));
+    assert_eq!(player_quest_log_field(19), Some(198 + 57));
+    assert_eq!(
+        player_quest_log_field(20),
+        Some(FIELD_PLAYER_QUEST_LOG_21_1)
+    );
+    assert_eq!(player_quest_log_field(24), Some(1262 + 12));
+    assert_eq!(player_quest_log_field(25), None, "the patch's `cmp $0x5`");
+
+    // `(0x10C8 - 0x28) / 4`, the step between the two blocks, straight off the two `add`s.
+    assert_eq!(
+        u32::from(FIELD_PLAYER_QUEST_LOG_21_1 - FIELD_PLAYER_QUEST_LOG_1_1),
+        (0x10C8 - 0x28) / 4
+    );
+    // Fifteen fields, the count the detour's own change-poll walks (`cmp $0xf`), and all of them
+    // inside the player descriptor so the parser hands them over.
+    let last = player_quest_log_field(24).expect("slot 24") + 2;
+    assert_eq!(last - FIELD_PLAYER_QUEST_LOG_21_1 + 1, 15);
+    assert!(last < 1282, "PLAYER_END");
+
+    // A quest in the last extended slot reads back as its own, not as a neighbour's.
+    let base = player_quest_log_field(24).expect("slot 24");
+    let fields = ObjectFields::from_pairs(&[
+        (base, 8942),
+        (base + 1, 0x0100_0041),
+        (base + 2, 1_700_000_000),
+    ]);
+    let slot = fields.player_quest_log(24).expect("the extended slot");
+    assert_eq!(slot.quest_id, 8942);
+    assert_eq!(slot.counters, [1, 1, 0, 0]);
+    assert_eq!(slot.state, 1);
+    assert_eq!(slot.timer, 1_700_000_000);
+    // The slot below it must not see any of this one's three dwords. (`from_pairs` sets no
+    // descriptor end, so an untouched field reads `None` here rather than the live `Some(0)`.)
+    assert_eq!(fields.player_quest_log(23).map(|s| s.quest_id), None);
+    assert_eq!(fields.player_quest_log(20).map(|s| s.quest_id), None);
+}
