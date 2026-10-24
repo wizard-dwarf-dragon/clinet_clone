@@ -234,7 +234,7 @@ fn get_name_true_answers_the_plates_guid() {
     assert_eq!(
         s.eval::<String>("return WorldFrame:GetChildren():GetName(1)")
             .unwrap(),
-        format!("{key:016x}"),
+        crate::script::guid_token(key),
         "GetName(1) is the SuperWoW GUID token"
     );
     assert!(s

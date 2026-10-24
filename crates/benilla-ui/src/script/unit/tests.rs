@@ -1923,9 +1923,10 @@ fn superwow_guid_owner_and_mark_tokens_resolve() {
         .eval::<String>(r#"local _, guid = UnitExists("target") return guid"#)
         .unwrap();
     assert_eq!(
-        guid.len(),
-        16,
-        "a 16-hex-digit opaque id, guid_token's shape"
+        guid,
+        super::guid_token(42),
+        "`0x` + 16 uppercase digits, guid_token's shape — the form the realm's own client writes \
+         and addons test for with `sub(guid, 1, 2) == \"0x\"`"
     );
     assert_eq!(
         s.eval::<String>(&format!(r#"return UnitName("{guid}")"#))
@@ -2205,4 +2206,39 @@ fn pfuis_aggro_scan_walks_past_the_nameplate_tokens_to_reach_the_raid_ones() {
         seen, 1,
         "only the seated `player` exists; the point is that the walk reached `raid1` at all"
     );
+}
+
+/// The GUID token's exact spelling, against the three independent sources that fix it — the
+/// realm's own formatter, and two of grom's addons reading the other end.
+///
+/// Literal rather than round-tripped through [`super::guid_token`], which would assert nothing: a
+/// round trip held while this client wrote sixteen lowercase digits and no prefix, and every addon
+/// that tests `sub(guid, 1, 2) == "0x"` read those as unit *names*.
+#[test]
+fn a_guid_token_is_0x_and_sixteen_upper_case_digits() {
+    assert_eq!(
+        super::guid_token(0xF130_0000_04D2_0007),
+        "0xF130000004D20007"
+    );
+    assert_eq!(super::guid_token(42), "0x000000000000002A");
+    assert_eq!(super::guid_token(0).len(), 18);
+
+    // Accepted back with the prefix, without it, and in either case: nothing is gained by
+    // refusing a spelling, and the realm's own parser (`0xd06650`) takes upper case only.
+    for token in [
+        "0xF130000004D20007",
+        "0XF130000004D20007",
+        "F130000004D20007",
+        "f130000004d20007",
+    ] {
+        assert_eq!(
+            super::token_guid(token),
+            Some(0xF130_0000_04D2_0007),
+            "{token}"
+        );
+    }
+    // And a real token name is still never a GUID.
+    for name in ["player", "target", "party1", "nameplate1", "", "0x", "0xZZ"] {
+        assert_eq!(super::token_guid(name), None, "{name}");
+    }
 }

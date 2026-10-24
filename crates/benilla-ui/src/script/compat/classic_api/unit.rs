@@ -99,7 +99,9 @@ mod tests {
         );
 
         let guid = s.eval::<String>(r#"return UnitGUID("target")"#).unwrap();
-        assert_eq!(guid.len(), 16);
+        // "0x" + 16 digits: the realm writes `0x` + 16 uppercase digits (`unit::guid_token`).
+        assert_eq!(guid.len(), 18);
+        assert!(guid.starts_with("0x"));
         assert_eq!(
             s.eval::<String>(&format!(r#"return UnitTokenFromGUID("{guid}")"#))
                 .unwrap(),

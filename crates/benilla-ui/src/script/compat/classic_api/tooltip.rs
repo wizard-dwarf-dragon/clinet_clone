@@ -875,7 +875,7 @@ mod tests {
         assert_eq!(
             s.eval::<(String, String)>("return tip:GetUnitGUID()")
                 .unwrap(),
-            ("Hogger".to_string(), "00000000deadbeef".to_string()),
+            ("Hogger".to_string(), "0x00000000DEADBEEF".to_string()),
             "the name and the 16-hex-digit guid token, in GetUnit()'s two-value shape"
         );
         // The second value is what pfUI feeds `UnitTokenFromGUID`, so it has to round-trip.
@@ -890,7 +890,7 @@ mod tests {
         assert_eq!(
             s.eval::<String>("local _, g = tip:GetUnitGUID() return g")
                 .unwrap(),
-            "00000000deadbeef",
+            "0x00000000DEADBEEF",
             "still Hogger's guid: the tooltip is still showing Hogger"
         );
         assert_eq!(

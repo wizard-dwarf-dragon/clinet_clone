@@ -790,10 +790,10 @@ mod tests {
         assert_eq!(
             seen,
             vec![
-                "000000000000002a/0000000000000063/START/133/1500".to_string(),
-                "000000000000002a/0000000000000000/FAIL/133/0".to_string(),
+                "0x000000000000002A/0x0000000000000063/START/133/1500".to_string(),
+                "0x000000000000002A/0x0000000000000000/FAIL/133/0".to_string(),
             ],
-            "packet order, 16-hex-digit GUIDs matching every other compat/ GUID surface"
+            "packet order, and `0x` + 16 uppercase digits as `guid_token` writes them"
         );
         assert!(
             app.world().resource::<CastEventFeed>().0.is_empty(),

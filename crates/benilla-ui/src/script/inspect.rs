@@ -17,9 +17,16 @@ use mlua::{Lua, Value};
 use super::char_stats::InventorySlots;
 use super::Model;
 
-/// `CheckInteractDistance`'s squared thresholds for types 1..=4, `{10², 11.1111², 10², 30²}`
-/// (`0x48ba00`, from the `.rdata` at `0x804498`, `0x804490`, `0x80448c`, `0x8044a4`).
-pub const INTERACT_DIST_SQ: [f64; 4] = [100.0, 123.45678, 100.0, 900.0];
+/// `CheckInteractDistance`'s squared thresholds for types 1..=4. Stock 1.12 is
+/// `{10², 11.1111², 10², 30²}` (`0x48ba00`, from the `.rdata` at `0x804498`, `0x804490`,
+/// `0x80448c`, `0x8044a4`).
+///
+/// Deviation from stock, and faithful to what grom runs: type 4 is **40 yards**, not 30. His
+/// client's `WoW.exe` patches it, in the `.tdata` section — `CheckInteractDistance+0xfd`
+/// (`0x48bafd`) jumps to `0xd0686c`, which is `cmp $0x4,%esi` on the distance type and, on a
+/// match, `fcomps 0xd06868`, a float the section carries as **1600.0**. Squared thresholds, so
+/// 40 yards. The other three types fall through to the stock compare untouched.
+pub const INTERACT_DIST_SQ: [f64; 4] = [100.0, 123.45678, 100.0, 1600.0];
 
 /// `CanInspect`'s threshold squared (`0xb4d918`, the `.rdata` 10.0 at `0x804498` squared by
 /// `0x48a1b0`); vmangos checks the same 10 yards (`INSPECT_DISTANCE`, `ObjectDefines.h:26`).

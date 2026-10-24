@@ -308,14 +308,33 @@ pub struct UnitCastState {
 /// existing `String`-typed unit-token parameter here, which a raw 8-byte binary string would not
 /// reliably do.
 pub fn guid_token(guid: u64) -> String {
-    format!("{guid:016x}")
+    format!("0x{guid:016X}")
 }
 
-/// The inverse of [`guid_token`]: `None` for anything that isn't exactly 16 hex digits, so a real
-/// token name (`"player"`, `"party1"`, …) never misparses as a GUID.
+/// The inverse of [`guid_token`]: `None` for anything that isn't 16 hex digits, with the `0x`
+/// optional, so a real token name (`"player"`, `"party1"`, …) never misparses as a GUID.
+///
+/// The prefix is optional on the way **in** and always written on the way **out**, because the
+/// realm's own client writes it and addons test for it. Its formatter — `0xd06500` in the `.tdata`
+/// section of the patched `WoW.exe`, which `UnitExists`'s second return goes through — lays down
+/// `0x30 0x78` ("0x"), then sixteen nibbles each `+0x37` above `9`, so uppercase. Its parser
+/// (`0xd06650`, reached from the unit-token resolver at `0x515c14`) demands the `0x` and accepts
+/// `0`-`9` and `A`-`F` only. grom's own addons agree from the other side: BigWigs decides a string
+/// is a GUID with `string.sub(guidOrName, 1, 2) == "0x"` (`MageTools.lua:963`), and AI_VoiceOver
+/// both reads fields from position 3 and mints its own with `format("0x%04X%06X%06X", …)`.
+///
+/// This client used to write sixteen lowercase digits and no prefix, which is the same number and
+/// the wrong string: every such test read our GUIDs as unit *names*, and every `sub(3, …)` field
+/// read came out shifted by two. `UNIT_CASTEVENT` and the aura events carry these
+/// (`benilla-app`'s `ui_cast_events`, `ui_aura`), so it was wrong wherever it mattered most.
+/// Lower case is still accepted in, since nothing is gained by refusing it.
 pub(crate) fn token_guid(token: &str) -> Option<u64> {
-    (token.len() == 16 && token.bytes().all(|b| b.is_ascii_hexdigit()))
-        .then(|| u64::from_str_radix(token, 16).ok())
+    let body = token
+        .strip_prefix("0x")
+        .or_else(|| token.strip_prefix("0X"))
+        .unwrap_or(token);
+    (body.len() == 16 && body.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then(|| u64::from_str_radix(body, 16).ok())
         .flatten()
 }
 

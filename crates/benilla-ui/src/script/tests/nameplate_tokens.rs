@@ -143,10 +143,11 @@ fn a_unit_keeps_its_nameplate_token_for_the_whole_life_of_its_plate() {
     let token_of = |s: &mut UiScript, guid: u64, name: &str| -> Option<String> {
         // Which token names this unit, asked the way an addon would: by its name, over the 1..40
         // the token space can reach.
+        let token = crate::script::guid_token(guid);
         s.eval::<Option<String>>(&format!(
             r#"for i = 1, 40 do
                    local t = "nameplate" .. i
-                   if UnitExists(t) and UnitGUID(t) == "{guid:016x}" then
+                   if UnitExists(t) and UnitGUID(t) == "{token}" then
                        if UnitName(t) ~= "{name}" then return "WRONG-NAME:" .. t end
                        return t
                    end
@@ -233,7 +234,7 @@ fn the_three_plate_events_fire_once_each_on_their_own_edge() {
             // Created first: pfUI's added-handler is a no-op until `plate.nameplate` exists, and
             // that field is what its created-handler installs (`nameplates.lua:589`).
             "CREATED Button".to_string(),
-            "NAME_PLATE_UNIT_ADDED nameplate1 plate=yes name=Wolf guid=1111000000000001"
+            "NAME_PLATE_UNIT_ADDED nameplate1 plate=yes name=Wolf guid=0x1111000000000001"
                 .to_string(),
         ],
         "arg1 is the plate frame on created and the token on added, and the token already \
@@ -254,7 +255,7 @@ fn the_three_plate_events_fire_once_each_on_their_own_edge() {
         log(&mut s),
         vec![
             "CREATED Button".to_string(),
-            "NAME_PLATE_UNIT_ADDED nameplate2 plate=yes name=Bear guid=1111000000000002"
+            "NAME_PLATE_UNIT_ADDED nameplate2 plate=yes name=Bear guid=0x1111000000000002"
                 .to_string(),
         ]
     );
@@ -266,9 +267,9 @@ fn the_three_plate_events_fire_once_each_on_their_own_edge() {
     assert_eq!(
         log(&mut s),
         vec![
-            "NAME_PLATE_UNIT_REMOVED nameplate2 plate=yes name=Bear guid=1111000000000002"
+            "NAME_PLATE_UNIT_REMOVED nameplate2 plate=yes name=Bear guid=0x1111000000000002"
                 .to_string(),
-            "NAME_PLATE_UNIT_ADDED nameplate2 plate=yes name=Boar guid=1111000000000003"
+            "NAME_PLATE_UNIT_ADDED nameplate2 plate=yes name=Boar guid=0x1111000000000003"
                 .to_string(),
         ],
         "the departure is dispatched before the arrival that reuses its slot, and no plate frame \
@@ -290,7 +291,7 @@ fn the_removal_event_still_finds_both_the_departing_unit_and_its_plate() {
     assert_eq!(
         log(&mut s),
         vec![
-            "NAME_PLATE_UNIT_REMOVED nameplate1 plate=yes name=Wolf guid=1111000000000001"
+            "NAME_PLATE_UNIT_REMOVED nameplate1 plate=yes name=Wolf guid=0x1111000000000001"
                 .to_string()
         ]
     );
@@ -365,7 +366,7 @@ fn a_plate_tokens_target_names_the_unit_that_plate_unit_is_targeting() {
         )
         .unwrap());
     assert!(
-        s.eval::<bool>(r#"return UnitGUID("nameplate1target") == "1111000000000004""#)
+        s.eval::<bool>(r#"return UnitGUID("nameplate1target") == "0x1111000000000004""#)
             .unwrap(),
         "it names the targeted unit, not the plate unit"
     );
@@ -384,7 +385,7 @@ fn a_plate_tokens_target_names_the_unit_that_plate_unit_is_targeting() {
 /// Prefer absent over wrong, the rule the whole token space is built under: a plate whose unit the
 /// app could not snapshot names *nothing*. `UnitExists` answering true for a token with no GUID, no
 /// name and no health is a wrong answer no caller can detect, and a zero GUID would additionally
-/// make `Model::unit`'s raw-GUID fallback resolve `"0000000000000000"` to it.
+/// make `Model::unit`'s raw-GUID fallback resolve `"0x0000000000000000"` to it.
 #[test]
 fn a_plate_with_no_unit_snapshot_names_nothing_rather_than_a_blank_unit() {
     let mut s = vm();
@@ -396,7 +397,7 @@ fn a_plate_with_no_unit_snapshot_names_nothing_rather_than_a_blank_unit() {
         "the plate is up, but its token names no unit"
     );
     assert!(
-        s.eval::<bool>(r#"return UnitGUID("0000000000000000") == nil"#)
+        s.eval::<bool>(r#"return UnitGUID("0x0000000000000000") == nil"#)
             .unwrap(),
         "and the zero GUID resolves to nothing, so the raw-GUID grammar cannot reach it"
     );
@@ -417,14 +418,14 @@ fn a_rebuilt_vm_re_announces_every_plate_from_slot_one() {
     drive(&mut s, &[feed(WOLF, "Wolf"), feed(BEAR, "Bear")]);
     drive(&mut s, &[feed(BEAR, "Bear")]);
     assert!(s
-        .eval::<bool>(r#"return UnitGUID("nameplate2") == "1111000000000002""#)
+        .eval::<bool>(r#"return UnitGUID("nameplate2") == "0x1111000000000002""#)
         .unwrap());
 
     let mut fresh = vm();
     drive(&mut fresh, &[feed(BEAR, "Bear")]);
     assert!(
         fresh
-            .eval::<bool>(r#"return UnitGUID("nameplate1") == "1111000000000002""#)
+            .eval::<bool>(r#"return UnitGUID("nameplate1") == "0x1111000000000002""#)
             .unwrap(),
         "the surviving unit is slot 1 in the new VM: slot identity does not outlive the VM that \
          announced it"
@@ -433,7 +434,7 @@ fn a_rebuilt_vm_re_announces_every_plate_from_slot_one() {
         log(&mut fresh),
         vec![
             "CREATED Button".to_string(),
-            "NAME_PLATE_UNIT_ADDED nameplate1 plate=yes name=Bear guid=1111000000000002"
+            "NAME_PLATE_UNIT_ADDED nameplate1 plate=yes name=Bear guid=0x1111000000000002"
                 .to_string(),
         ]
     );
@@ -609,7 +610,7 @@ fn pfuis_own_oncreate_body_runs_on_the_frame_the_created_event_hands_it() {
                -- property worth pinning is that the engine art is gone, not which falsy it is.
                local border = np.original.border:GetTexture()
                return np.unit == "nameplate1"
-                  and np.cachedGuid == "1111000000000001"
+                  and np.cachedGuid == "0x1111000000000001"
                   and (border == nil or border == "")
                   and np.raidicon:GetParent() == np.raidiconframe"#
         )
@@ -644,7 +645,7 @@ fn pfuis_own_oncreate_body_runs_on_the_frame_the_created_event_hands_it() {
         s.eval::<Option<String>>("return cleared")
             .unwrap()
             .as_deref(),
-        Some("1111000000000001"),
+        Some("0x1111000000000001"),
         "pfUI's removal handler reached the departing plate's own cached GUID and dropped it — \
          with a nil plate there, that cache would leak for the session"
     );

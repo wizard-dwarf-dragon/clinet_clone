@@ -214,7 +214,7 @@ mod tests {
             .unwrap();
         assert_eq!(guids.len(), 2);
         assert!(
-            guids.iter().all(|g| g.len() == 16),
+            guids.iter().all(|g| g.len() == 18 && g.starts_with("0x")),
             "16-hex-digit tokens, the same shape UnitGUID hands out: {guids:?}"
         );
 

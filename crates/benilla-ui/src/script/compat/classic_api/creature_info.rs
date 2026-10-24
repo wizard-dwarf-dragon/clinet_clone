@@ -405,9 +405,10 @@ mod tests {
         let s = seeded();
         // HIGH_UNIT (0xF130) in the top 16 bits, entry 1234 at bits 24-47.
         let creature: u64 = (0xF130u64 << 48) | (1234u64 << 24) | 7;
+        let token = crate::script::guid_token(creature);
         assert_eq!(
             s.eval::<i64>(&format!(
-                r#"return C_CreatureInfo.GetCreatureID("{creature:016x}")"#
+                r#"return C_CreatureInfo.GetCreatureID("{token}")"#
             ))
             .unwrap(),
             1234
