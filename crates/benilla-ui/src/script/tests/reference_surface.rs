@@ -319,6 +319,12 @@ fn allowed_beyond_1_12() -> HashSet<&'static str> {
         // `GetQuestLogTitle` answers the title and never the id, so neither the id nor a chat
         // link for a log row is derivable from the stock API. The id agrees with
         // `C_QuestLog.GetQuestIDForLogIndex`, which ClassicAPI publishes over the same rows.
+        // ClassicAPI's `GetPlayerInfoByGUID(guid)` and `CastSpellNoToggle(spellId)`
+        // (script/compat/classic_api/unit.rs). 1.12 has no verb that takes a GUID at all, and no
+        // cast path that skips its own toggle — benilla's queue does not toggle, so the second is
+        // the plain cast by id, the same reasoning nampower's `CastSpellNoQueue` carries.
+        "CastSpellNoToggle",
+        "GetPlayerInfoByGUID",
         "GetQuestIDForLogIndex",
         "GetQuestLinkForLogIndex",
         "CancelPlayerAuraSlot",

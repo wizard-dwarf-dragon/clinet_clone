@@ -9,6 +9,55 @@ use crate::script::Model;
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     let g = lua.globals();
 
+    // `GetPlayerInfoByGUID(guid)` -> `localizedClass, englishClass, localizedRace, englishRace,
+    // sex, name, realm`, the modern client's seven; 1.12 has no verb that takes a GUID at all, so
+    // nothing here is derivable from the stock API. pfUI calls it bare.
+    //
+    // Answered for a unit this client holds a snapshot of, through the same `Model::unit` the
+    // whole unit surface uses — so a raw GUID string, a `0x`-prefixed one, or any other token
+    // spelling resolves identically, and an unknown GUID is seven nils rather than a raise.
+    //
+    // `realm` is **nil**, not the player's own realm name: the field means the realm the *named*
+    // character is from, which only a cross-realm client can know and which 1.12 has no concept
+    // of. The modern API returns an empty string for same-realm, and the consumers treat nil and
+    // "" alike; claiming our realm for an arbitrary GUID would be a guess that reads as data.
+    g.set(
+        "GetPlayerInfoByGUID",
+        lua.create_function(|lua, guid: Option<String>| {
+            let model = lua.app_data_ref::<Model>().expect("model app_data");
+            let found = guid.as_deref().and_then(|g| model.unit(g));
+            let Some(u) = found.filter(|u| u.exists) else {
+                return Ok((None, None, None, None, None, None, None::<String>));
+            };
+            Ok((
+                u.class.clone(),
+                u.class_file.clone(),
+                u.race.clone(),
+                u.race_file.clone(),
+                Some(i64::from(u.sex)),
+                u.name.clone(),
+                None,
+            ))
+        })?,
+    )?;
+
+    // `CastSpellNoToggle(spellId)`: cast without the stock toggle-off, for a spell whose aura is
+    // already up. The toggle lives in the client's cast path (`0x6e5100`'s autorepeat and aura
+    // tests), and benilla's cast queue does not toggle anything — a press is a send — so this is
+    // the plain cast by id, which is exactly what the caller asked for. Same reasoning as
+    // nampower's `CastSpellNoQueue` pair (`compat/nampower.rs`), and the same queue, so a cast
+    // from here and one from a bar are one send.
+    g.set(
+        "CastSpellNoToggle",
+        lua.create_function(|lua, spell_id: Option<u32>| {
+            if let Some(spell_id) = spell_id.filter(|&id| id != 0) {
+                let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+                model.spell_casts.push(spell_id);
+            }
+            Ok(())
+        })?,
+    )?;
+
     // UnitGUID(unit): reuses SuperWoW's own `guid_token`/`Model::unit` plumbing, so a GUID from
     // either round-trips through both.
     g.set(
@@ -85,6 +134,74 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
 #[cfg(test)]
 mod tests {
     use crate::script::{UiScript, UnitState};
+
+    /// `GetPlayerInfoByGUID`'s seven, for a unit this client holds. 1.12 has no verb that takes a
+    /// GUID at all, so every column here comes from the snapshot the unit surface already carries
+    /// — and the GUID resolves through the same `Model::unit` as every other token spelling, so a
+    /// raw GUID and a `0x`-prefixed one answer alike.
+    #[test]
+    fn get_player_info_by_guid_answers_from_the_unit_snapshot() {
+        let mut s = UiScript::new().unwrap();
+        s.set_unit(
+            "target",
+            Some(UnitState {
+                exists: true,
+                guid: 0x4242,
+                name: Some("Gromgosh".into()),
+                class: Some("Warrior".into()),
+                class_file: Some("WARRIOR".into()),
+                race: Some("Orc".into()),
+                race_file: Some("Orc".into()),
+                sex: 2,
+                is_player: true,
+                ..Default::default()
+            }),
+        );
+
+        type Info = (
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<i64>,
+            Option<String>,
+            Option<String>,
+        );
+        let token = crate::script::guid_token(0x4242);
+        let got = s
+            .eval::<Info>(&format!(r#"return GetPlayerInfoByGUID("{token}")"#))
+            .unwrap();
+        assert_eq!(
+            got,
+            (
+                Some("Warrior".into()),
+                Some("WARRIOR".into()),
+                Some("Orc".into()),
+                Some("Orc".into()),
+                Some(2),
+                Some("Gromgosh".into()),
+                // `realm` is the *named* character's realm, which 1.12 has no concept of; our own
+                // realm name here would be a guess that reads as data.
+                None,
+            )
+        );
+        // The same answer without the `0x`, since the token resolver takes both spellings.
+        assert_eq!(
+            s.eval::<Info>(r#"return GetPlayerInfoByGUID("0000000000004242")"#)
+                .unwrap(),
+            got
+        );
+        // A GUID nothing holds: seven nils, not a raise.
+        assert_eq!(
+            s.eval::<Info>(r#"return GetPlayerInfoByGUID("0x00000000DEADBEEF")"#)
+                .unwrap(),
+            (None, None, None, None, None, None, None)
+        );
+        assert_eq!(
+            s.eval::<Info>("return GetPlayerInfoByGUID()").unwrap(),
+            (None, None, None, None, None, None, None)
+        );
+    }
 
     #[test]
     fn unit_guid_and_unit_token_from_guid_round_trip() {

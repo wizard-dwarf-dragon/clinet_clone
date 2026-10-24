@@ -246,7 +246,7 @@ fn selected_index(model: &Model) -> u32 {
 /// ```
 ///
 /// Saturating at 0 keeps a negative permanent bonus from wrapping.
-fn displayed_ranks(e: &SkillEntry) -> (i64, i64) {
+pub(in crate::script) fn displayed_ranks(e: &SkillEntry) -> (i64, i64) {
     let fold = |v: u32| {
         if v > 0 {
             (i64::from(v) + i64::from(e.perm_bonus)).max(0)

@@ -39,6 +39,31 @@ fn tab_index_of(book: &SpellBookState, slot_0: usize) -> Option<usize> {
 pub(super) fn install(lua: &Lua) -> mlua::Result<Table> {
     let t = lua.create_table()?;
 
+    // `C_SpellBook.GetSkillLineRank(skillLineID)` -> `rank, maxRank`, the modern client's pair.
+    // 1.12 reaches a skill only by its **index into the skills window** (`GetSkillLineInfo`),
+    // which moves as lines are learnt and as categories collapse; a `SkillLine.dbc` id is stable,
+    // which is why pfQuest asks by one.
+    //
+    // The two numbers are the same ones `GetSkillLineInfo` reports for that line, bonuses folded
+    // the way the reference folds them (`script/skills.rs` carries that arithmetic) — so the
+    // stable-id getter and the index getter cannot disagree. A line the player does not have is
+    // `nil, nil`, not `0, 0`: untrained and unknown are different answers, and the modern API
+    // returns nothing for an id the character has no row for.
+    t.set(
+        "GetSkillLineRank",
+        lua.create_function(|lua, skill_id: Option<u32>| {
+            let model = lua.app_data_ref::<Model>().expect("model app_data");
+            let Some(entry) = skill_id
+                .filter(|&id| id != 0)
+                .and_then(|id| model.skills.entries.iter().find(|e| e.skill_id == id))
+            else {
+                return Ok((None, None));
+            };
+            let (rank, max) = crate::script::skills::displayed_ranks(entry);
+            Ok((Some(rank), Some(max)))
+        })?,
+    )?;
+
     // FindSpellBookSlotByID(spellID) -> slotIndex, spellBank ("spell"/"pet"), or nil. The id→slot
     // direction every other function in this namespace needs.
     t.set(
@@ -137,6 +162,75 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<Table> {
 #[cfg(test)]
 mod tests {
     use crate::script::{SpellBookState, SpellSlotView, SpellTabView, UiScript};
+
+    /// `C_SpellBook.GetSkillLineRank(skillLineID)`: the stable-id way into a skill, where 1.12
+    /// has only an index into the skills window that moves as lines are learnt and categories
+    /// collapse — which is why pfQuest asks by id. Must agree with `GetSkillLineInfo` for the
+    /// same line, bonuses and the mono override included.
+    #[test]
+    fn get_skill_line_rank_agrees_with_the_index_getter() {
+        // `SkillEntry` has no `Default` on purpose — every column is server data — so the test
+        // names all of them once here.
+        let skill =
+            |skill_id: u32, name: &str, value: u32, max: u32, perm_bonus: i32, mono: bool| {
+                crate::script::SkillEntry {
+                    skill_id,
+                    name: name.to_string(),
+                    value,
+                    max,
+                    mono,
+                    temp_bonus: 0,
+                    perm_bonus,
+                    min_level: 0,
+                    cost_index: 0,
+                    category_id: 6,
+                    category_name: String::new(),
+                    category_order: 0,
+                    description: String::new(),
+                    abandonable: false,
+                }
+            };
+        let mut s = UiScript::new().unwrap();
+        assert_eq!(
+            s.eval::<(Option<i64>, Option<i64>)>("return C_SpellBook.GetSkillLineRank(164)")
+                .unwrap(),
+            (None, None),
+            "no skills fed yet"
+        );
+
+        s.set_skills(crate::script::SkillsState {
+            entries: vec![
+                skill(164, "Blacksmithing", 210, 300, 5, false),
+                skill(5, "Beast Mastery", 300, 300, 0, true),
+            ],
+        });
+
+        // The permanent bonus folds into both ranks, as the index getter folds it.
+        assert_eq!(
+            s.eval::<(Option<i64>, Option<i64>)>("return C_SpellBook.GetSkillLineRank(164)")
+                .unwrap(),
+            (Some(215), Some(305))
+        );
+        // A mono line reports max 1 whatever the server said — the same override.
+        assert_eq!(
+            s.eval::<(Option<i64>, Option<i64>)>("return C_SpellBook.GetSkillLineRank(5)")
+                .unwrap(),
+            (Some(1), Some(1))
+        );
+        // A line the character has no row for is nil, not 0: untrained and unknown differ.
+        for call in [
+            "C_SpellBook.GetSkillLineRank(999)",
+            "C_SpellBook.GetSkillLineRank(0)",
+            "C_SpellBook.GetSkillLineRank()",
+        ] {
+            assert_eq!(
+                s.eval::<(Option<i64>, Option<i64>)>(&format!("return {call}"))
+                    .unwrap(),
+                (None, None),
+                "{call}"
+            );
+        }
+    }
 
     fn book() -> SpellBookState {
         SpellBookState {
