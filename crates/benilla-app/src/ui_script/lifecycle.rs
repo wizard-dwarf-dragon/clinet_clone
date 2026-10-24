@@ -333,6 +333,27 @@ pub(crate) fn install_spell_extras_probes(
             })
         }));
     }
+    // nampower's `Spell.dbc` row readers, both off the one mapping in `ui_script/spell_rec.rs`.
+    // Static DBC data, so a copy at VM build is right — unlike the modifier probe next door,
+    // nothing moves these.
+    {
+        let for_field = catalog.displays_shared();
+        let for_record = catalog.displays_shared();
+        script.set_spell_rec_probes(
+            Box::new(move |spell_id, name| {
+                super::spell_rec::field(for_field.get(&spell_id)?, name)
+            }),
+            Box::new(move |spell_id| {
+                let d = for_record.get(&spell_id)?;
+                Some(
+                    super::spell_rec::FIELDS
+                        .iter()
+                        .filter_map(|&name| super::spell_rec::field(d, name).map(|v| (name, v)))
+                        .collect(),
+                )
+            }),
+        );
+    }
     // `GetSpellIconTexture`: `SpellIcon.dbc` by row id, the other half of
     // `GetSpellRecField(id, "spellIconID")`. Shared by refcount like the display table.
     let icons = catalog.icons_shared();

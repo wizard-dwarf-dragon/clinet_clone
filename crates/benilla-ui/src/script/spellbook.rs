@@ -131,6 +131,18 @@ impl super::UiScript {
         self.model_mut().spell_modifier_probe = Some(probe);
     }
 
+    /// Install nampower's `Spell.dbc` row readers, both built from the one name-to-column mapping
+    /// in `benilla-app` (see [`super::SpellRecFieldProbe`]).
+    pub fn set_spell_rec_probes(
+        &mut self,
+        field: super::SpellRecFieldProbe,
+        record: super::SpellRecordProbe,
+    ) {
+        let mut m = self.model_mut();
+        m.spell_rec_field_probe = Some(field);
+        m.spell_record_probe = Some(record);
+    }
+
     /// Replace the live per-spell usability map ([`super::SpellUsable`]), nampower's
     /// `IsSpellUsable`/`IsSpellInRange` source. Pushed by the action feed, which already holds
     /// every input the reference's own usable walk reads.

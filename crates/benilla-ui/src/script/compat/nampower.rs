@@ -169,6 +169,31 @@ fn equipped_table(lua: &Lua, view: &crate::script::InvSlotView) -> mlua::Result<
     Ok(t)
 }
 
+/// One [`crate::script::SpellRecValue`] as Lua sees it: a number or a string, or a 1-based table
+/// for an array column.
+fn spell_rec_value(lua: &Lua, value: crate::script::SpellRecValue) -> mlua::Result<Value> {
+    use crate::script::SpellRecValue as V;
+    Ok(match value {
+        V::Int(n) => Value::Integer(n),
+        V::Num(n) => Value::Number(n),
+        V::Str(s) => Value::String(lua.create_string(&s)?),
+        V::Ints(v) => {
+            let t = lua.create_table()?;
+            for (i, n) in v.into_iter().enumerate() {
+                t.set(i as i64 + 1, n)?;
+            }
+            Value::Table(t)
+        }
+        V::Nums(v) => {
+            let t = lua.create_table()?;
+            for (i, n) in v.into_iter().enumerate() {
+                t.set(i as i64 + 1, n)?;
+            }
+            Value::Table(t)
+        }
+    })
+}
+
 /// nampower's cooldown table: twenty keys, read off the DLL's own string pool in table order
 /// (`0xa88d4`), shared by `GetSpellIdCooldown` and `GetItemIdCooldown` because upstream's addon
 /// layer says so in as many words — `API.GetItemCooldownInfo` "returns same table structure as
@@ -518,40 +543,103 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     // 0 reads as "free", and its Clearcasting rule turns on exactly that test.
     //
     // `spellIconID` is answered: `SpellDisplay::icon_id` carries the raw column beside the path
-    // it resolves to, and `GetSpellIconTexture` below resolves it back.
+    // `GetSpellRec(spellId, [copy])` -> the whole `Spell.dbc` row as a table, and
+    // `GetSpellRecField(spellId, fieldName, [copy])` -> one column of it.
+    //
+    // The key names are the DLL's own, read off its string pool in column order and mapped to
+    // `SpellDisplay`'s fields in `benilla-app`'s `ui_script/spell_rec.rs` — which is also where
+    // the fifteen columns this client does not parse are listed with the reason. `GetSpellRec` is
+    // that same field list walked through that same per-field reader, so the two verbs cannot
+    // answer differently for one name.
+    //
+    // **The array columns are a 1-based table of three**, which is measured rather than guessed:
+    // `SuperCleveRoidMacros` walks `GetSpellRecField(spellID, "effectMechanic")` as
+    // `for i = 1, 3 do local em = effectMechanics[i]` (`Utility.lua:7776-7794`) and does the same
+    // with `effectApplyAuraName`. `totem`, `reagent` and `reagentCount` take the same shape, two
+    // and eight long.
+    //
+    // What the corpus actually asks `GetSpellRecField` for, counted: `name` (4 sites), `school`
+    // (3), `stackAmount` (2), `spellIconID` (2), then one each of `rank`, `rangeIndex`,
+    // `mechanic`, `manaCost`, `effectMechanic`, `effectApplyAuraName`. Seven of those ten
+    // answered **nil** before this — DoiteAuras caps its stack display on `stackAmount`
+    // (`Modules/DoitePlayerAuras.lua:539`) and `SuperCleveRoidMacros` classifies a crowd-control
+    // effect off the two arrays, so each nil was a feature quietly off rather than an error.
+    //
+    // `copy` is accepted and ignored: upstream's flag asks for a copy rather than a reference
+    // into its own cache, and every table built here is already a fresh one.
+    lua.globals().set(
+        "GetSpellRec",
+        lua.create_function(|lua, (spell_id, _copy): (Option<u32>, Option<Value>)| {
+            let rows = {
+                let model = lua
+                    .app_data_ref::<crate::script::Model>()
+                    .expect("model app_data");
+                spell_id.filter(|&id| id != 0).and_then(|id| {
+                    model
+                        .spell_record_probe
+                        .as_ref()
+                        .and_then(|probe| probe(id))
+                })
+            };
+            let Some(rows) = rows else {
+                return Ok(Value::Nil);
+            };
+            let t = lua.create_table()?;
+            for (name, value) in rows {
+                t.set(name, spell_rec_value(lua, value)?)?;
+            }
+            Ok(Value::Table(t))
+        })?,
+    )?;
     lua.globals().set(
         "GetSpellRecField",
-        lua.create_function(|lua, (spell_id, field): (Option<u32>, Option<String>)| {
-            let (Some(spell_id), Some(field)) = (spell_id, field) else {
-                return Ok(mlua::Value::Nil);
-            };
-            let model = lua
-                .app_data_ref::<crate::script::Model>()
-                .expect("model app_data");
-            let Some(d) = crate::script::spellbook::spell_display(&model, spell_id) else {
-                return Ok(mlua::Value::Nil);
-            };
-            let text = |v: Option<String>| -> mlua::Result<mlua::Value> {
-                Ok(v.and_then(|t| lua.create_string(&t).ok())
-                    .map_or(mlua::Value::Nil, mlua::Value::String))
-            };
-            match field.as_str() {
-                "name" => text(Some(d.name)),
-                // The rank subtext, under both spellings upstream uses for it.
-                "rank" | "nameSubtext" => text(Some(d.rank.unwrap_or_default())),
-                // The `SpellIcon.dbc` row id, which the caller hands straight to
-                // `GetSpellIconTexture`. 0 means the spell has no icon row, and the caller's own
-                // `iconId > 0` gate reads that correctly, so it is answered rather than withheld.
-                "spellIconID" => Ok(model
-                    .spell_mechanic_probe
-                    .as_ref()
-                    .and_then(|probe| probe(spell_id))
-                    .map_or(mlua::Value::Nil, |e| {
-                        mlua::Value::Integer(i64::from(e.icon_id))
-                    })),
-                _ => Ok(mlua::Value::Nil),
-            }
-        })?,
+        lua.create_function(
+            |lua, (spell_id, field, _copy): (Option<u32>, Option<String>, Option<Value>)| {
+                let asked = field;
+                let found = {
+                    let model = lua
+                        .app_data_ref::<crate::script::Model>()
+                        .expect("model app_data");
+                    spell_id
+                        .filter(|&id| id != 0)
+                        .zip(asked.as_deref())
+                        .and_then(|(id, field)| {
+                            model
+                                .spell_rec_field_probe
+                                .as_ref()
+                                .and_then(|probe| probe(id, field))
+                        })
+                };
+                if let Some(value) = found {
+                    return spell_rec_value(lua, value);
+                }
+                // The three string columns keep the book fallback this verb had before the
+                // `Spell.dbc` probe existed: a VM with a spellbook and no catalog (a capture, an
+                // early boot) still answers a learnt spell's name and rank, which is what
+                // `GetSpellNameAndRankForId` beside it does from the same `spell_display`. Every
+                // other column is a DBC row and has nowhere else to come from.
+                let Some(field) =
+                    asked.filter(|f| matches!(f.as_str(), "name" | "nameSubtext" | "rank"))
+                else {
+                    return Ok(Value::Nil);
+                };
+                let model = lua
+                    .app_data_ref::<crate::script::Model>()
+                    .expect("model app_data");
+                let Some(d) = spell_id
+                    .filter(|&id| id != 0)
+                    .and_then(|id| crate::script::spellbook::spell_display(&model, id))
+                else {
+                    return Ok(Value::Nil);
+                };
+                let text = if field == "name" {
+                    d.name
+                } else {
+                    d.rank.unwrap_or_default()
+                };
+                Ok(Value::String(lua.create_string(&text)?))
+            },
+        )?,
     )?;
 
     // `GetSpellNameAndRankForId(spellID)` -> name, rank. DoiteAuras' hardest-leaned-on nampower
@@ -2646,9 +2734,142 @@ mod tests {
 
     /// `GetSpellRecField`: the columns this client has, and **nil for the ones it does not** —
     /// asserted, because a plausible zero is worse than nothing here (DoiteAuras' Clearcasting
-    /// rule turns on `manaCost > 0`, so a fabricated 0 would silently disable it).
+    /// `GetSpellRec` and `GetSpellRecField` over the `Spell.dbc` probe, including the seven
+    /// names the corpus asks for that answered nil before it existed.
+    ///
+    /// Both verbs are asserted on the **same row** so they cannot be seen to disagree, and the
+    /// array columns are read the way their one consumer reads them: `for i = 1, 3`.
     #[test]
-    fn get_spell_rec_field_answers_what_it_has_and_nil_for_what_it_does_not() {
+    fn the_spell_record_verbs_answer_every_column_the_corpus_asks_for() {
+        use crate::script::SpellRecValue as V;
+        let mut s = UiScript::new().unwrap();
+        let row: Vec<(&'static str, V)> = vec![
+            ("name", V::Str("Fireball".into())),
+            ("rank", V::Str("Rank 1".into())),
+            ("nameSubtext", V::Str("Rank 1".into())),
+            ("school", V::Int(2)),
+            ("mechanic", V::Int(0)),
+            ("manaCost", V::Int(30)),
+            ("rangeIndex", V::Int(4)),
+            ("spellIconID", V::Int(135_812)),
+            ("stackAmount", V::Int(0)),
+            ("speed", V::Num(24.0)),
+            ("effectMechanic", V::Ints(vec![0, 12, 0])),
+            ("effectApplyAuraName", V::Ints(vec![3, 0, 0])),
+            ("effectRealPointsPerLevel", V::Nums(vec![0.0, 1.5, 0.0])),
+        ];
+        let field_rows = row.clone();
+        s.set_spell_rec_probes(
+            Box::new(move |id, name| {
+                (id == 133)
+                    .then(|| {
+                        field_rows
+                            .iter()
+                            .find(|(n, _)| *n == name)
+                            .map(|(_, v)| v.clone())
+                    })
+                    .flatten()
+            }),
+            Box::new(move |id| (id == 133).then(|| row.clone())),
+        );
+
+        // The three names this verb already answered.
+        assert_eq!(
+            s.eval::<(String, String, i64)>(
+                r#"return GetSpellRecField(133, "name"), GetSpellRecField(133, "rank"),
+                   GetSpellRecField(133, "spellIconID")"#
+            )
+            .unwrap(),
+            ("Fireball".to_string(), "Rank 1".to_string(), 135_812)
+        );
+        // And the seven that did not. `stackAmount` is 0 for a non-stacking spell, which is a
+        // real answer the consumer normalises to 1 itself — nil would make it skip that step.
+        assert_eq!(
+            s.eval::<(i64, i64, i64, i64, f64)>(
+                r#"return GetSpellRecField(133, "school"), GetSpellRecField(133, "manaCost"),
+                   GetSpellRecField(133, "rangeIndex"), GetSpellRecField(133, "stackAmount"),
+                   GetSpellRecField(133, "speed")"#
+            )
+            .unwrap(),
+            (2, 30, 4, 0, 24.0)
+        );
+        // `SuperCleveRoidMacros/Utility.lua:7776-7794`, transcribed: the crowd-control classifier
+        // that walks both arrays. It is the only reader of either, and it reads them 1-based.
+        assert_eq!(
+            s.eval::<i64>(
+                r#"
+                local effectMechanics = GetSpellRecField(133, "effectMechanic")
+                if effectMechanics then
+                  for i = 1, 3 do
+                    local em = effectMechanics[i]
+                    if em and em > 0 then return em end
+                  end
+                end
+                return -1
+                "#
+            )
+            .unwrap(),
+            12,
+            "effect 2's mechanic, found by walking the 1-based table"
+        );
+        assert_eq!(
+            s.eval::<i64>(r#"return GetSpellRecField(133, "effectApplyAuraName")[1]"#)
+                .unwrap(),
+            3
+        );
+        assert_eq!(
+            s.eval::<f64>(r#"return GetSpellRecField(133, "effectRealPointsPerLevel")[2]"#)
+                .unwrap(),
+            1.5,
+            "a float column stays a float"
+        );
+
+        // `GetSpellRec` is the same row in one table, and the two verbs agree key by key.
+        assert_eq!(
+            s.eval::<(String, i64, i64, f64)>(
+                r#"local r = GetSpellRec(133)
+                   return r.name, r.school, r.effectMechanic[2], r.speed"#
+            )
+            .unwrap(),
+            ("Fireball".to_string(), 2, 12, 24.0)
+        );
+        assert!(
+            s.eval::<bool>(
+                r#"local r = GetSpellRec(133)
+                   for k, v in pairs(r) do
+                     if type(v) ~= "table" and v ~= GetSpellRecField(133, k) then return false end
+                   end
+                   return true"#
+            )
+            .unwrap(),
+            "every scalar key of GetSpellRec is what GetSpellRecField answers for that name"
+        );
+
+        // A name the mapping has no column for, and an id no spell owns, are both nil — never a
+        // fabricated zero, which is what the consumer's `if m and m > 0` guard is written for.
+        for call in [
+            r#"GetSpellRecField(133, "notAColumn")"#,
+            r#"GetSpellRecField(999999, "name")"#,
+            r#"GetSpellRecField(133)"#,
+            r#"GetSpellRecField()"#,
+            "GetSpellRec(999999)",
+            "GetSpellRec()",
+        ] {
+            assert!(
+                s.eval::<Option<mlua::Value>>(&format!("return {call}"))
+                    .unwrap()
+                    .is_none_or(|v| v.is_nil()),
+                "{call}"
+            );
+        }
+        assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
+    }
+
+    /// With no `Spell.dbc` probe at all — a capture, or the boot VM before the catalog loads —
+    /// the three string columns still answer off the spellbook, which is where this verb read
+    /// before the probe existed. Every other column has nowhere else to come from.
+    #[test]
+    fn the_string_columns_keep_their_spellbook_fallback() {
         let mut s = UiScript::new().unwrap();
         s.set_spellbook(crate::script::SpellBookState {
             slots: vec![crate::script::SpellSlotView {
@@ -2660,14 +2881,16 @@ mod tests {
             ..Default::default()
         });
         assert_eq!(
-            s.eval::<String>(r#"return GetSpellRecField(133, "name")"#)
-                .unwrap(),
-            "Fireball"
-        );
-        assert_eq!(
-            s.eval::<String>(r#"return GetSpellRecField(133, "rank")"#)
-                .unwrap(),
-            "Rank 1"
+            s.eval::<(String, String, String)>(
+                r#"return GetSpellRecField(133, "name"), GetSpellRecField(133, "rank"),
+                   GetSpellRecField(133, "nameSubtext")"#
+            )
+            .unwrap(),
+            (
+                "Fireball".to_string(),
+                "Rank 1".to_string(),
+                "Rank 1".to_string()
+            )
         );
         for absent in ["stackAmount", "manaCost", "spellIconID", "whatever"] {
             assert!(
@@ -2677,7 +2900,7 @@ mod tests {
                 "{absent} must be nil, not a fabricated number"
             );
         }
-        // DoiteAuras' own guards, run against the verb: both must survive the nil.
+        // DoiteAuras' own guard, run against the verb: it must survive the nil.
         assert_eq!(
             s.eval::<String>(
                 r#"local m = GetSpellRecField(133, "manaCost")
@@ -2686,10 +2909,6 @@ mod tests {
             .unwrap(),
             "guarded"
         );
-        assert!(s
-            .eval::<Option<i64>>(r#"return GetSpellRecField(999999, "name")"#)
-            .unwrap()
-            .is_none());
         assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
     }
 

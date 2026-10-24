@@ -71,6 +71,34 @@ pub type SpellProbe = Box<dyn Fn(u32) -> Option<SpellLookup>>;
 /// through (`benilla-app`'s `cursor.rs`). `None` where the row or its icon is absent.
 pub type ItemIconProbe = Box<dyn Fn(u32) -> Option<String>>;
 
+/// One `Spell.dbc` column as nampower's `GetSpellRec`/`GetSpellRecField` hands it to Lua.
+///
+/// The array variants are a **1-based Lua table of three**, which is not a guess:
+/// `SuperCleveRoidMacros` walks `GetSpellRecField(spellID, "effectMechanic")` as
+/// `for i = 1, 3 do local em = effectMechanics[i]` (`Utility.lua:7776-7794`), and does the same
+/// with `effectApplyAuraName`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SpellRecValue {
+    Int(i64),
+    Num(f64),
+    Str(String),
+    Ints(Vec<i64>),
+    Nums(Vec<f64>),
+}
+
+/// One field of a spell's `Spell.dbc` row by nampower's own name for it, or `None` for a name this
+/// client does not parse (and for an id no spell owns).
+///
+/// **The name-to-column mapping lives in `benilla-app`,** beside the `SpellDisplay` it reads: this
+/// is a mapping from upstream's spelling to that struct's fields, so it belongs where that struct
+/// is, and a copy here would be free to drift from it.
+pub type SpellRecFieldProbe = Box<dyn Fn(u32, &str) -> Option<SpellRecValue>>;
+
+/// The whole row as `(name, value)` pairs in `Spell.dbc` column order, for `GetSpellRec`. Built
+/// by walking the same field list through the same per-field function the probe above uses, so
+/// the two verbs cannot answer differently for one name.
+pub type SpellRecordProbe = Box<dyn Fn(u32) -> Option<Vec<(&'static str, SpellRecValue)>>>;
+
 /// nampower's `GetSpellModifiers(spellId, modifierType)`: the `(flat, percent)` pair the client's
 /// own `GetSpellModifiers 0x6e6b30` folds out of its two talent-modifier tables, or `None` for
 /// any of that reader's four false exits (the spell has no family, it is not the player's class
@@ -799,6 +827,8 @@ pub(crate) struct Model {
     pub(crate) spell_icon_probe: Option<SpellIconProbe>,
     pub(crate) item_icon_probe: Option<ItemIconProbe>,
     pub(crate) spell_modifier_probe: Option<SpellModifierProbe>,
+    pub(crate) spell_rec_field_probe: Option<SpellRecFieldProbe>,
+    pub(crate) spell_record_probe: Option<SpellRecordProbe>,
     /// Creature display id to model path ([`CreatureModelProbe`]).
     pub(crate) creature_model_probe: Option<CreatureModelProbe>,
     /// The pet's spellbook, a second array as in the reference (`0xb700f0`, `0xb6f098`).
@@ -1701,6 +1731,8 @@ impl Model {
             spell_probe: None,
             item_icon_probe: None,
             spell_modifier_probe: None,
+            spell_rec_field_probe: None,
+            spell_record_probe: None,
             spell_mechanic_probe: None,
             player_cache: HashMap::new(),
             player_cache_enabled: [true, true],

@@ -53,6 +53,10 @@ pub struct SpellDisplay {
     /// it is the running auto-repeat, that is only re-armed (`0x6e745d`). Every hunter shot
     /// names 75, Auto Shot: that is how shooting starts.
     pub modal_next_spell: u32,
+    /// `StackAmount`: an aura's maximum stacks, `0` for one that does not stack. Nothing in the
+    /// reference's own Lua reaches it — the client applies the cap internally — which is why
+    /// nampower publishes it as `GetSpellRecField(id, "stackAmount")`.
+    pub stack_amount: u32,
     /// `Attributes & 0x40`, `SPELL_ATTR_PASSIVE`: the spellbook grays it.
     pub passive: bool,
     /// `castUI` (column 3): nonzero keeps the spell out of the spellbook; 0 on ordinary spells.
@@ -202,6 +206,7 @@ impl Default for SpellDisplay {
             attributes_ex: 0,
             attributes_ex2: 0,
             modal_next_spell: 0,
+            stack_amount: 0,
             attributes_ex3: 0,
             spell_family: 0,
             spell_family_flags: 0,

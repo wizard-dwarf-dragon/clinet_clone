@@ -69,6 +69,12 @@ const COL_MANA_PER_SECOND: usize = 34;
 const COL_RANGE_INDEX: usize = 36;
 /// `modalNextSpell` (`+0x98`): 52 of its 57 nonzero rows are hunter shots naming Auto Shot.
 const COL_MODAL_NEXT_SPELL: usize = 38;
+/// `StackAmount` (`+0x9c`): an aura's maximum stacks, 0 for one that does not stack. Read by
+/// nampower's `GetSpellRecField(id, "stackAmount")` — DoiteAuras caps its stack display on it
+/// (`Modules/DoitePlayerAuras.lua:539`, where `0` is normalised to 1) and
+/// `SuperCleveRoidMacros` predicts a stack increment against it (`Conditionals.lua:1087`).
+/// Bracketed by two constants here: 38 is `ModalNextSpell` and 40 is `Totem[0]`.
+const COL_STACK_AMOUNT: usize = 39;
 /// `StartRecoveryCategory` (`+0x274`) and `StartRecoveryTime` (`+0x278`): the global cooldown
 /// `StartGlobalCooldown` (`0x6e2de0`) starts at the cast send (`0x6e58fb`).
 const COL_START_RECOVERY_CATEGORY: usize = 157;
@@ -545,6 +551,7 @@ pub fn load_spell_catalog(chain: &mut Chain) -> Result<SpellCatalog> {
                 mana_per_second: u32_at(r, COL_MANA_PER_SECOND).unwrap_or(0),
                 range_index: u32_at(r, COL_RANGE_INDEX).unwrap_or(0),
                 modal_next_spell: u32_at(r, COL_MODAL_NEXT_SPELL).unwrap_or(0),
+                stack_amount: u32_at(r, COL_STACK_AMOUNT).unwrap_or(0),
                 targets: u32_at(r, COL_TARGETS).unwrap_or(0),
                 implicit_target_a1: u32_at(r, COL_IMPLICIT_TARGET_A1).unwrap_or(0),
                 effect_implicit_target_a: std::array::from_fn(|i| {
