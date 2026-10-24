@@ -148,6 +148,7 @@ mod tests {
         world.init_resource::<crate::ui_action::UiErrorKeys>();
         world.init_resource::<crate::spell::AutoRepeatActive>();
         world.init_resource::<crate::ui_tradeskill::TradeSkillOpens>();
+        world.init_resource::<crate::ui_self_cast::SelfCastSends>();
         world.init_resource::<super::super::SpellTargeting>();
         world.init_resource::<Messages<crate::creature_anim::SheathRequest>>();
         world.init_resource::<Messages<WorldClick>>();

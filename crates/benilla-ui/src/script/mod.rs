@@ -129,6 +129,7 @@ mod region_map;
 mod reputation;
 mod saved;
 mod scrollframe;
+mod self_cast;
 mod self_movement;
 mod server_clock;
 mod session;
@@ -245,7 +246,7 @@ pub use model::{
     SpellProbe, SpellUsable, TextureProbe, TextureSizeProbe,
 };
 pub(crate) use model::{Model, PendingTimer};
-pub use model::{PlayerCacheEntry, SelfMovement, ServerClock};
+pub use model::{PlayerCacheEntry, SelfCast, SelfMovement, ServerClock};
 pub use party::{PartyMemberInfo, PartyRequest, PartyState, RaidMemberInfo, SavedInstanceInfo};
 pub use pet::{PetActionView, PetStats};
 pub use pvp::{HonorState, InspectHonorData};

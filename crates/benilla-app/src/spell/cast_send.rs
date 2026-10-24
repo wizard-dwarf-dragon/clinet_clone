@@ -86,6 +86,10 @@ pub(crate) struct CastLadder<'w, 's> {
     pub(crate) auto_repeat: ResMut<'w, AutoRepeatActive>,
     pub(crate) trade_skill_opens: ResMut<'w, crate::ui_tradeskill::TradeSkillOpens>,
     pub(crate) ground: ResMut<'w, super::targeting::SpellTargeting>,
+    /// nampower's `SPELL_CAST_EVENT` rows and the live cast's own columns
+    /// (`crate::ui_self_cast`): every commit below records one, which is also where
+    /// `GetCastInfo` learns a cast's type and target.
+    pub(crate) self_casts: ResMut<'w, crate::ui_self_cast::SelfCastSends>,
 }
 
 /// What a targeting-cursor click bound: what `BindLocation 0x6e60f0` or `BindTarget 0x6e5b40`
@@ -179,9 +183,32 @@ impl CastLadder<'_, '_> {
                 .unwrap_or(0);
             self.pending.arm(spell_id, now, cast_time_ms, guards);
         }
-        if let Some(d) = self.spells.as_ref().and_then(|s| s.catalog.get(spell_id)) {
+        let def = self.spells.as_ref().and_then(|s| s.catalog.get(spell_id));
+        if let Some(d) = def {
             self.cooldowns.start_gcd(spell_id, d, now);
         }
+        // nampower's `SPELL_CAST_EVENT`: this is the targeting arm, so the type is `TARGETING`
+        // (or its non-GCD sibling), the one pair of its six values the plain send path never
+        // produces. The target is whatever the click bound, which for a ground or source click is
+        // a point and so no unit at all.
+        self.self_casts.push(crate::ui_self_cast::SelfCastSend {
+            spell_id,
+            cast_type: if def.is_some_and(|d| d.start_recovery_ms == 0) {
+                crate::ui_self_cast::cast_type::TARGETING_NON_GCD
+            } else {
+                crate::ui_self_cast::cast_type::TARGETING
+            },
+            target: match bound {
+                TargetedBind::Unit(guid) => guid,
+                TargetedBind::Item(guid) | TargetedBind::Object(guid) => guid,
+                TargetedBind::Corpse(guid, _) => guid,
+                TargetedBind::Dest(_) | TargetedBind::Source(_) => 0,
+            },
+            item_id: match commit {
+                CastCommit::Item { entry, .. } => entry,
+                CastCommit::Spell => 0,
+            },
+        });
         self.ground.clear();
     }
 
@@ -245,6 +272,7 @@ impl CastLadder<'_, '_> {
             &mut self.auto_repeat,
             &mut self.trade_skill_opens,
             &mut self.ground,
+            &mut self.self_casts,
         );
     }
 }
@@ -297,6 +325,7 @@ fn send_spell_cast(
     auto_repeat: &mut AutoRepeatActive,
     trade_skill_opens: &mut crate::ui_tradeskill::TradeSkillOpens,
     ground: &mut super::targeting::SpellTargeting,
+    self_casts: &mut crate::ui_self_cast::SelfCastSends,
 ) {
     let now = Instant::now();
     let def = spells.and_then(|s| s.catalog.get(spell_id));
@@ -662,6 +691,33 @@ fn send_spell_cast(
     // recorded, so the `modalNextSpell` test (`0x6e7408`) can match a ranged shot; only
     // `normal_cast` and the item arm guard. The item arm's deadline is shorter because vmangos
     // answers some `CMSG_USE_ITEM` legs with `SMSG_INVENTORY_CHANGE_FAILURE` and no cast result.
+    // nampower's `SPELL_CAST_EVENT`, which upstream fires at the send and pfUI's libdebuff
+    // relies on arriving *before* `SPELLCAST_START` (`libdebuff.lua:197`): this is the send, and
+    // the stock bar's START is pushed by the packet's echo a round trip later, so that order
+    // holds here for the same reason it does there.
+    //
+    // The type is decided here and reported for the cast's life, as upstream decides it at its
+    // own send. A channel is not one of the cases: whether a cast channels is something
+    // `MSG_CHANNEL_START` tells us a round trip later, and the feed applies `CHANNEL` from the
+    // live window instead.
+    self_casts.push(crate::ui_self_cast::SelfCastSend {
+        spell_id,
+        cast_type: if on_next_swing {
+            crate::ui_self_cast::cast_type::ON_SWING
+        } else if def.is_some_and(|d| d.start_recovery_ms == 0) {
+            crate::ui_self_cast::cast_type::NON_GCD
+        } else {
+            crate::ui_self_cast::cast_type::NORMAL
+        },
+        // The bound wire target, else the selection — upstream's own default since the
+        // `SpellCastEventDefaultTarget` change, which this client's reported version is past.
+        target: target
+            .or(item_target)
+            .or(explicit_object)
+            .or(ctx.selection_guid)
+            .unwrap_or(0),
+        item_id: queried_item,
+    });
     if commit.is_item() {
         pending.arm_item(spell_id, now);
     } else {
@@ -768,6 +824,7 @@ mod tests {
         world.init_resource::<CastErrors>();
         world.init_resource::<AutoRepeatActive>();
         world.init_resource::<crate::ui_tradeskill::TradeSkillOpens>();
+        world.init_resource::<crate::ui_self_cast::SelfCastSends>();
         world.init_resource::<crate::spell::SpellTargeting>();
         // A bare World has no message storage until it is asked for.
         world.init_resource::<Messages<crate::creature_anim::SheathRequest>>();

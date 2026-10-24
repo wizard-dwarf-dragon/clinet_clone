@@ -189,6 +189,7 @@ mod ui_quest_share;
 mod ui_reputation;
 mod ui_saved;
 pub mod ui_script;
+mod ui_self_cast;
 mod ui_session;
 mod ui_shapeshift;
 mod ui_social;

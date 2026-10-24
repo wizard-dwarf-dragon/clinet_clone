@@ -76,11 +76,7 @@ impl CooldownInfo {
     /// derives the same start every frame; a fresh `Instant::now()` here would jitter it.
     pub(crate) fn ui_triple(&self, anchor: Instant, ui_now: f64) -> Option<(i64, u32, bool)> {
         (self.remaining_ms > 0).then(|| {
-            // Signed both ways: a timer armed after the anchor sample projects forward.
-            let start = match self.start.checked_duration_since(anchor) {
-                Some(ahead) => ui_now + ahead.as_secs_f64(),
-                None => ui_now - anchor.duration_since(self.start).as_secs_f64(),
-            };
+            let start = ui_stamp(self.start, anchor, ui_now);
             #[allow(clippy::cast_possible_truncation)] // session-clock ms fit i64
             (
                 (start * 1000.0).round() as i64,
@@ -88,6 +84,20 @@ impl CooldownInfo {
                 self.enabled,
             )
         })
+    }
+}
+
+/// One `Instant` on the VM's `GetTime()` clock, given the frame's one clock pair
+/// ([`crate::ui_script::UiClock`]). Signed both ways: a timer armed *after* the anchor sample
+/// projects forward rather than clamping to it, which is what keeps a cooldown stamped mid-frame
+/// from reading as if it started at the frame's beginning.
+///
+/// The one place this arithmetic lives, so every cooldown and GCD a feed publishes derives the
+/// same start from the same pair. A fresh `Instant::now()` in any of them would jitter it.
+pub(crate) fn ui_stamp(at: Instant, anchor: Instant, ui_now: f64) -> f64 {
+    match at.checked_duration_since(anchor) {
+        Some(ahead) => ui_now + ahead.as_secs_f64(),
+        None => ui_now - anchor.duration_since(at).as_secs_f64(),
     }
 }
 
@@ -503,6 +513,32 @@ impl Cooldowns {
         self.info(spell_id, item_entry, spell, now).remaining_ms > 0
     }
 
+    /// The running global cooldown as one timer — the record whose GCD leg has the most left,
+    /// with its start and duration. `None` when nothing is on the GCD.
+    ///
+    /// **One number for what the reference keys per `startRecoveryCategory`,** and that is a
+    /// deliberate narrowing rather than an oversight. [`Self::info`] answers the GCD *for a
+    /// spell*, matching the node's category against that spell's, which is the question every
+    /// cooldown swirl asks. nampower's `GetCastInfo().gcdEndS` asks a different one — "when does
+    /// the global cooldown end" — and its consumers divide the answer
+    /// (`NampowerAPI.lua`'s `API.GetGCDRemainingMs`) or compare it against a number of seconds
+    /// (`SuperCleveRoidMacros`' `[gcd:<1]` conditional). Neither has a spell to key on. The
+    /// longest running leg is the one a player is actually waiting on, and in 1.12 practice it is
+    /// category 133's: every GCD-bearing spell in the game shares it bar a handful.
+    ///
+    /// On-hold records are included, as [`Self::info`]'s GCD leg includes them — that leg ignores
+    /// `on_hold` on purpose (`0x6e15cc` has no such test), and the GCD of a parked record is
+    /// still running.
+    pub(crate) fn gcd(&self, now: Instant) -> Option<(Instant, Duration)> {
+        self.records
+            .iter()
+            .filter(|r| !r.gcd.duration.is_zero())
+            .map(|r| (r.gcd, r.gcd.remaining(now)))
+            .filter(|(_, left)| !left.is_zero())
+            .max_by_key(|(_, left)| *left)
+            .map(|(t, _)| (t.start, t.duration))
+    }
+
     /// `GetCooldownInfo 0x6e13e0`: the longest remainder over every record's three legs.
     ///
     /// - `Effect[0]` of ATTACK or TRADE_SKILL always reads cold (`0x6e1439`).
@@ -597,6 +633,44 @@ mod tests {
     /// Charge-shaped: category 44, 15 s category cooldown, NO GCD pair.
     fn charge() -> SpellDisplay {
         spell(44, 0, 15_000, (0, 0), 0)
+    }
+
+    /// [`Cooldowns::gcd`]: the running global cooldown as one timer, for nampower's
+    /// `GetCastInfo().gcdEndS`. The longest leg wins, a lapsed one is gone, and a record with no
+    /// GCD pair never contributes — Charge's 15 s category cooldown must not read as a GCD.
+    #[test]
+    fn the_gcd_reader_answers_the_longest_running_leg() {
+        let t0 = Instant::now();
+        let mut cds = Cooldowns::default();
+        assert_eq!(cds.gcd(t0), None, "nothing armed");
+
+        // Charge: a 15 s category cooldown and NO GCD pair. Not a GCD, however long it runs.
+        cds.start_spell(100, &charge(), 0, t0);
+        assert_eq!(
+            cds.gcd(t0),
+            None,
+            "a category cooldown is not the global cooldown"
+        );
+
+        cds.start_gcd(133, &fireball(), t0);
+        assert_eq!(cds.gcd(t0), Some((t0, Duration::from_millis(1_500))));
+        // Half way through it is still the answer; past its end there is none, with no sweep
+        // needed — the reader filters on the remainder, as every other read here does.
+        assert_eq!(
+            cds.gcd(t0 + Duration::from_millis(700)),
+            Some((t0, Duration::from_millis(1_500)))
+        );
+        assert_eq!(cds.gcd(t0 + Duration::from_millis(1_600)), None);
+
+        // A second, later GCD: the one with the most left wins, which is the one a player is
+        // waiting on.
+        let t1 = t0 + Duration::from_millis(800);
+        cds.start_gcd(772, &fireball(), t1);
+        assert_eq!(
+            cds.gcd(t1),
+            Some((t1, Duration::from_millis(1_500))),
+            "the fresher leg has 1500 ms left against the older one's 700"
+        );
     }
 
     #[test]

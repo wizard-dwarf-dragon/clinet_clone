@@ -41,6 +41,7 @@ mod regions;
 mod resize_bounds;
 mod runaway_frame;
 mod scrollframe;
+mod self_cast;
 mod setparent;
 mod simplehtml;
 mod size_changed;

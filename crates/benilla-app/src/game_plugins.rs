@@ -79,6 +79,7 @@ use crate::ui_quest_log::UiQuestLogPlugin;
 use crate::ui_quest_share::QuestSharePlugin;
 use crate::ui_saved::UiSavedPlugin;
 use crate::ui_script::UiScriptPlugin;
+use crate::ui_self_cast::UiSelfCastPlugin;
 use crate::ui_shapeshift::UiShapeshiftPlugin;
 use crate::ui_social::UiSocialPlugin;
 use crate::ui_spellbook::UiSpellbookPlugin;
@@ -260,6 +261,7 @@ impl PluginGroup for GamePlugins {
             .add(UiCastPlugin)
             .add(UiMirrorPlugin)
             .add(SuperWowEventsPlugin)
+            .add(UiSelfCastPlugin)
             .add(crate::combat_text::CombatTextPlugin)
             .add(crate::nameplates::NameplatesPlugin)
             .add(crate::raid_marks::RaidMarksPlugin)

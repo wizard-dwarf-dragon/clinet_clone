@@ -350,6 +350,19 @@ fn allowed_beyond_1_12() -> HashSet<&'static str> {
         // from the same predicate `benilla-app`'s `ui_aura::shown_in_aura_ui` applies to the
         // lists, so it cannot contradict the aura list an addon reads beside it.
         "IsAuraHidden",
+        // nampower's own cast state (same file), the pair every other cast question in grom's
+        // corpus goes through — 25 and 20 call sites outside the API wrapper, which makes them
+        // the most-called nampower functions installed here.
+        //
+        // 1.12 has no spelling for either and cannot grow one: what they report is the client's
+        // own cast globals (the inflight slot, the cast that owns the bar, the auto-repeat key,
+        // the queued strike, the melee attack lock, the global cooldown's end), and that client
+        // publishes *events* about its cast — `SPELLCAST_START`, `SPELLCAST_STOP` — and not one
+        // getter that answers what is in flight. `GetCastInfo` folds the same timing a stock
+        // cast bar draws from `SPELLCAST_START`'s own arguments, which is why its table cannot
+        // disagree with the bar: both come off this frame's one cast window.
+        "GetCurrentCastingInfo",
+        "GetCastInfo",
         // ClassicAPI's Enum (script/compat/classic_api/enums.rs): the modern client's named
         // constants, so an addon can write `Enum.PowerType.Mana` for 0. Pure data, no 1.12
         // counterpart — 1.12 spells the same numbers as bare literals or `LE_*`/`ITEM_QUALITY_*`

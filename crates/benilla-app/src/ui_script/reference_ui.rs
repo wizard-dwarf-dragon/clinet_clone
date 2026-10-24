@@ -2664,6 +2664,18 @@ mod tests {
                 "nampower: the removal half of the pair above",
             ),
             (
+                "SPELL_CAST_EVENT",
+                "nampower: the player's own cast as the client committed it, carrying the spell \
+                 id, the cast type, the target and the item — fired at the send, which is \
+                 before the server's echo raises SPELLCAST_START, and that order is what \
+                 pfUI's libdebuff relies on (libdebuff.lua:197). 1.12's own SPELLCAST_START is \
+                 argless but for a label and a duration: it names no spell id and no target, so \
+                 nothing on that surface can correlate a cast with what it was cast at. \
+                 SuperCleveRoidMacros registers this one gated on GetCurrentCastingInfo \
+                 existing (Core.lua:4899), so the function and the event have to arrive \
+                 together or the addon waits for an event that never comes",
+            ),
+            (
                 "BAG_NEW_ITEMS_UPDATED",
                 "ClassicAPI's new-item marker, fired from its own callback registry",
             ),

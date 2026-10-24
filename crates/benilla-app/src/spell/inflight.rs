@@ -32,7 +32,19 @@ const CAST_SLACK: Duration = Duration::from_secs(2);
 /// `SMSG_SPELL_FAILED_OTHER`), keyed on the spell id, or by [`local_self_cancel`]; `deadline`
 /// covers a lost resolution.
 #[derive(Resource, Default)]
-pub(crate) struct PendingCast(Option<PendingCastState>);
+pub(crate) struct PendingCast {
+    state: Option<PendingCastState>,
+    /// nampower's `GetCastInfo().castId`: a monotonic count of committed casts, which that table
+    /// carries **beside** `spellId` and so is not one. The reference has no such number — it is
+    /// nampower's own, minted per cast it starts — so the honest stand-in is the one counter every
+    /// commit already passes through: both arms below bump it, and nothing else writes it.
+    ///
+    /// Counts ranged shots and item uses too, because [`Self::arm`] and [`Self::arm_item`] are
+    /// where every class of commit lands and nampower likewise counts every cast it starts. Wraps
+    /// rather than saturating: a consumer compares two of these for equality ("is this the same
+    /// cast I saw"), never their difference, and a saturated counter would answer *equal* forever.
+    cast_seq: u32,
+}
 
 struct PendingCastState {
     spell_id: u32,
@@ -47,7 +59,7 @@ struct PendingCastState {
 impl PendingCast {
     /// A guarding cast is outstanding, inside its deadline.
     pub(crate) fn in_flight(&self, now: Instant) -> bool {
-        self.0
+        self.state
             .as_ref()
             .is_some_and(|p| p.guards && now < p.deadline)
     }
@@ -55,7 +67,7 @@ impl PendingCast {
     /// The reference's `0xceca88`: the last committed, unresolved cast of any class, which
     /// `HandleCastResult 0x6e7330` tests at `0x6e7408` before reading `modalNextSpell`.
     pub(crate) fn committed(&self, now: Instant) -> Option<u32> {
-        self.0
+        self.state
             .as_ref()
             .filter(|p| now < p.deadline)
             .map(|p| p.spell_id)
@@ -63,7 +75,7 @@ impl PendingCast {
 
     /// The guarding cast's spell id, which `IsCurrentAction`'s checked state keys on.
     pub(crate) fn current(&self, now: Instant) -> Option<u32> {
-        self.0
+        self.state
             .as_ref()
             .filter(|p| p.guards && now < p.deadline)
             .map(|p| p.spell_id)
@@ -80,7 +92,8 @@ impl PendingCast {
     /// `delay` (pushback) still extends past this, exactly as nampower's own delayed-cast hook
     /// does.
     pub(crate) fn arm(&mut self, spell_id: u32, now: Instant, cast_time_ms: u32, guards: bool) {
-        self.0 = Some(PendingCastState {
+        self.cast_seq = self.cast_seq.wrapping_add(1);
+        self.state = Some(PendingCastState {
             spell_id,
             deadline: now + Duration::from_millis(u64::from(cast_time_ms)) + CAST_SLACK,
             guards,
@@ -91,7 +104,8 @@ impl PendingCast {
     /// via `0x6e5a90`, so it writes the same inflight id and meets the same gate. Only the
     /// deadline differs.
     pub(crate) fn arm_item(&mut self, spell_id: u32, now: Instant) {
-        self.0 = Some(PendingCastState {
+        self.cast_seq = self.cast_seq.wrapping_add(1);
+        self.state = Some(PendingCastState {
             spell_id,
             deadline: now + ITEM_SEND_PROVISIONAL,
             guards: true,
@@ -101,15 +115,20 @@ impl PendingCast {
     /// `SMSG_SPELL_DELAYED`: extend from the later of the deadline and now, so a lapsed deadline
     /// re-arms.
     pub(crate) fn delay(&mut self, delay_ms: u32, now: Instant) {
-        if let Some(p) = &mut self.0 {
+        if let Some(p) = &mut self.state {
             p.deadline = p.deadline.max(now) + Duration::from_millis(u64::from(delay_ms));
         }
     }
 
+    /// [`Self::cast_seq`]'s reader, for the self-cast feed.
+    pub(crate) fn cast_seq(&self) -> u32 {
+        self.cast_seq
+    }
+
     /// Clear on a resolution for our spell only: a proc's `SMSG_SPELL_GO` mid-cast must not.
     pub(crate) fn clear_if(&mut self, spell_id: u32) {
-        if self.0.as_ref().is_some_and(|p| p.spell_id == spell_id) {
-            self.0 = None;
+        if self.state.as_ref().is_some_and(|p| p.spell_id == spell_id) {
+            self.state = None;
         }
     }
 }

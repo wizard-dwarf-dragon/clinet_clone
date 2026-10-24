@@ -581,7 +581,7 @@ impl CastWindows {
 /// `OnEvent` reads `GetTime()` when `SPELLCAST_START` reaches it, and that event is fired by
 /// `ui_cast.rs`'s drain in this same set, off the same frame's clock. The two bars therefore start
 /// on the same millisecond instead of one packet-time apart.
-fn drain_cast_edges(
+pub(crate) fn drain_cast_edges(
     script: Option<NonSendMut<UiScript>>,
     mut feed: ResMut<CastEventFeed>,
     mut windows: ResMut<CastWindows>,

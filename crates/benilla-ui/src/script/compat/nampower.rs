@@ -1035,6 +1035,117 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
+    // ── nampower's own cast state: `GetCurrentCastingInfo` and `GetCastInfo` ──────────────────
+    //
+    // The two most-called nampower functions in grom's corpus, and the pair every other cast
+    // question there goes through: `SuperCleveRoidMacros`' `UpdateCastingState()` reads both and
+    // nothing else (`Init.lua:80-118`), and its `[casting]`, `[channeling]`, `[onswing]`,
+    // `[gcd]`/`[nogcd]` macro conditionals read what that function wrote.
+    //
+    // Both answer out of `model.self_cast`, pushed once per tick by `benilla-app`'s
+    // `ui_self_cast.rs` from the reference's own cast globals — none of which is descriptor data,
+    // and none of which 1.12's Lua can reach by any other route.
+
+    // `GetCurrentCastingInfo()` -> `castId, visId, autoId, casting, channeling, onswing,
+    // autoattack`. Seven returns, every one a **number**: the three ids are 0 when nothing is in
+    // that slot and the four flags are 1 or 0, which is the shape every call site destructures
+    // (`local castId, visId, autoId, casting, channeling, onswing, autoattack =
+    // GetCurrentCastingInfo()`, `Init.lua:82`).
+    //
+    // Flags as 0 and not nil, which is the one place this family departs from the `1`-or-nil
+    // house style of `PlayerIsMoving` above: the consumer tests `casting == 1` and
+    // `onswing == 1`, so either spelling works for it — but it also *prints* and compares these,
+    // and upstream returns a number per column because it is pushing the client's own words. Nil
+    // would also make the trailing columns ambiguous, since a trailing nil in Lua is
+    // indistinguishable from an absent return.
+    //
+    // `castId` is a **spell id** despite its name: the inflight slot `0xceca88`. Two independent
+    // call sites read it as one (`Init.lua:89` assigns it to `CurrentSpell.castingSpellId`;
+    // `Core.lua:5427-5433` hands it to `C_Spell.GetSpellName`). `GetCastInfo`'s table below
+    // carries `castId` *and* `spellId` as separate columns, and there that first one really is a
+    // counter — the same upstream name for two different numbers, which is why both are spelled
+    // out here.
+    lua.globals().set(
+        "GetCurrentCastingInfo",
+        lua.create_function(|lua, ()| {
+            let model = lua
+                .app_data_ref::<crate::script::Model>()
+                .expect("model app_data");
+            let c = model.self_cast;
+            Ok((
+                i64::from(c.inflight_spell),
+                i64::from(c.visual_spell),
+                i64::from(c.auto_repeat_spell),
+                i64::from(c.casting),
+                i64::from(c.channeling),
+                i64::from(c.on_swing),
+                i64::from(c.auto_attack),
+            ))
+        })?,
+    )?;
+
+    // `GetCastInfo()` -> one table, or **nil** when no cast or channel is running. Its ten keys
+    // are the DLL's own, read off the string pool in table order (`0xa8854`, see
+    // `docs/ADDON_COMPAT.md`): `castId`, `spellId`, `guid`, `castType`, `castStartS`,
+    // `castEndS`, `castRemainingMs`, `castDurationMs`, `gcdEndS`, `gcdRemainingMs`.
+    //
+    // **nil is the contract, not a shortfall.** `API.IsCasting()` is `GetCastInfo() ~= nil`
+    // (`NampowerAPI.lua:1888`) and `API.GetGCDRemainingMs` falls through to
+    // `GetSpellIdCooldown` when this answers nil, with its own comment saying why ("works after
+    // instant casts"). So an instant's GCD is deliberately *not* reported here: there is no cast,
+    // and inventing a cast-shaped table around a bare GCD would make `IsCasting()` true for a
+    // second and a half after every instant.
+    //
+    // The timing columns come from the player's own cast window — the one
+    // `C_Spell.UnitCastingInfo("player")` reads, folded by `ui_cast_events.rs` off the same
+    // packets — and the identity and GCD columns from this tick's `self_cast`. The feed that
+    // pushes the snapshot declares itself after the drain that folds the window, so the two
+    // halves of this table always describe the same cast.
+    //
+    // `castType` is `3` while the window is a channel and the commit's own type otherwise;
+    // `guid` is the cast's effective target as a GUID token, the zero token when it had none.
+    lua.globals().set(
+        "GetCastInfo",
+        lua.create_function(|lua, ()| {
+            let now: f64 = lua.globals().get("__benilla_now").unwrap_or(0.0);
+            let model = lua
+                .app_data_ref::<crate::script::Model>()
+                .expect("model app_data");
+            // The cast first, then the channel: the two verbs behind these windows are disjoint,
+            // so at most one of them answers.
+            let Some(w) = model
+                .unit_cast("player", false)
+                .or_else(|| model.unit_cast("player", true))
+            else {
+                return Ok(Value::Nil);
+            };
+            let c = model.self_cast;
+            let ms = |secs: f64| (secs * 1000.0).max(0.0).round();
+            let t = lua.create_table()?;
+            t.set("castId", i64::from(c.cast_id))?;
+            t.set("spellId", i64::from(w.spell_id))?;
+            t.set("guid", crate::script::guid_token(c.target_guid))?;
+            t.set("castType", i64::from(c.cast_type))?;
+            t.set("castStartS", w.start)?;
+            t.set("castEndS", w.end)?;
+            t.set("castRemainingMs", ms(w.end - now))?;
+            // The window's own span, pushback included: upstream's `castDurationMs` is the cast's
+            // length as it now stands, and `UnitCastingInfo`'s 11th return reports the pushback
+            // separately for a caller that wants the undisturbed one.
+            t.set("castDurationMs", ms(w.end - w.start))?;
+            t.set("gcdEndS", c.gcd_end)?;
+            t.set(
+                "gcdRemainingMs",
+                if c.gcd_end > 0.0 {
+                    ms(c.gcd_end - now)
+                } else {
+                    0.0
+                },
+            )?;
+            Ok(Value::Table(t))
+        })?,
+    )?;
+
     // `PlayerIsMoving()` / `PlayerIsRooted()` / `PlayerIsSwimming()` (v2.36+): `1` or **nil**, as
     // upstream's own doc lines say ("Returns 1 if player is moving, nil if stationary"), not a
     // boolean — `SuperCleveRoidMacros` branches on truthiness, but an addon printing the value

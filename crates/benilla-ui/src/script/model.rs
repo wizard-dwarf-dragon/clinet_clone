@@ -286,6 +286,73 @@ pub struct SelfMovement {
     pub mouselooking: bool,
 }
 
+/// The player's own cast state, pushed once per tick (`benilla-app`'s `ui_self_cast.rs`) for
+/// nampower's [`GetCurrentCastingInfo`](crate::script::compat) and `GetCastInfo` — the two
+/// most-called nampower functions in grom's corpus.
+///
+/// **Why a snapshot and not a read of `unit_casts`.** The cast *window* (`UnitCastState`) is what
+/// a bar draws: one row per caster, start and end, nothing about the caster's own machinery. These
+/// five ids and four flags are the reference's own cast globals — the inflight slot `0xceca88`,
+/// the cast with the bar `0xceac48`, the auto-repeat key `0xceac30`, the queued strike, the
+/// melee toggle — which live in `benilla-app`'s resources and have no descriptor field at all.
+/// `GetCastInfo` then folds the two: its timing columns come from the player's own window, its
+/// identity and GCD columns from here, pushed in the same frame by a system ordered after the
+/// window drain so the pair can never describe different casts.
+///
+/// `Default` (everything zero) is what a frame before the feed's first run reads, and it is also
+/// exactly "not casting", which is the honest answer then.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct SelfCast {
+    /// `GetCurrentCastingInfo`'s first return, which upstream spells `castId` and every consumer
+    /// reads as a **spell id**: `SuperCleveRoidMacros` assigns it to `CurrentSpell.castingSpellId`
+    /// (`Init.lua:89`) and hands it to `C_Spell.GetSpellName` (`Core.lua:5427-5433`). It is the
+    /// reference's inflight slot `0xceca88` — the last committed, unresolved cast of any class.
+    pub inflight_spell: u32,
+    /// `visId`: the cast that owns the bar, the reference's `0xceac48`. Read as a spell id too
+    /// (`Core.lua:5347`, the `GetCastInfo` fallback), and `Init.lua:99` stores it as
+    /// `visualSpellId`.
+    pub visual_spell: u32,
+    /// `autoId`: the live auto-repeat spell, the reference's `0xceac30`.
+    pub auto_repeat_spell: u32,
+    /// `casting`: a cast or auto-repeat is in flight. Deliberately **not** the same bool as
+    /// [`Model::casting`](crate::script) — that one answers `SpellStopCasting`'s question (what
+    /// Esc can stop, which includes an auto-repeat and excludes a channel), and upstream's pair
+    /// here is `casting` *and* `channeling` as two independent columns, which is why the consumer
+    /// tests `casting == 1 or channeling == 1`.
+    pub casting: bool,
+    /// `channeling`: a channel is running (`0xceac58`).
+    pub channeling: bool,
+    /// `onswing`: an on-next-swing strike is queued (Heroic Strike, Cleave). Three macro
+    /// conditionals read this column alone (`Conditionals.lua:7587`, `:7594`, `:9120`).
+    pub on_swing: bool,
+    /// `autoattack`: melee auto-attack is running. `Core.lua:94` reads this one with no existence
+    /// guard at all — `local _,_,_,_,_,_,autoattack = GetCurrentCastingInfo()` — so on a client
+    /// without the function that line raises.
+    pub auto_attack: bool,
+    /// `GetCastInfo`'s `castId`, which is a **different** number from
+    /// [`Self::inflight_spell`](Self) despite the shared upstream name: that table carries
+    /// `castId` and `spellId` as separate columns, so this one is the monotonic count of
+    /// committed casts (`PendingCast::arm`'s own counter), not a spell id.
+    pub cast_id: u32,
+    /// `GetCastInfo`'s `castType`, decided at the commit: `0` normal, `1` non-GCD, `2` on-swing,
+    /// `3` channel, `4` targeting, `5` targeting non-GCD. The channel value is applied by the
+    /// binding from the live window rather than stored here, because a cast's type is fixed at
+    /// send and whether it is *currently* channelling is not.
+    pub cast_type: u8,
+    /// `GetCastInfo`'s `guid`: the committed cast's target. Written as a GUID token by the
+    /// binding, `0` meaning no explicit target.
+    pub target_guid: u64,
+    /// The running global cooldown on the `GetTime()` clock — `GetCastInfo`'s `gcdEndS`, with
+    /// `gcdRemainingMs` derived from it. `0.0` for both when no GCD is running.
+    ///
+    /// One number for what 1.12 keys per `startRecoveryCategory`, because that is the shape the
+    /// consumer wants: `API.GetGCDRemainingMs` divides it and the `[gcd]`/`[nogcd]` macro
+    /// conditionals compare it against a number of seconds. The app publishes the **longest**
+    /// running GCD leg, which is the one a player is actually waiting on.
+    pub gcd_start: f64,
+    pub gcd_end: f64,
+}
+
 /// Minted id to handle, indexed directly: ids are dense and every scripted call looks one up.
 #[derive(Debug, Clone)]
 pub(crate) struct IdMap<T>(Vec<Option<T>>);
@@ -1331,6 +1398,8 @@ pub(crate) struct Model {
     /// lowercase-initial siblings pending): not 1.12 verbs, so fed only for `"player"`, not the
     /// generic per-token reach the rest of `UnitState` has.
     pub(crate) self_movement: SelfMovement,
+    /// The player's own cast machinery, pushed once per tick beside it.
+    pub(crate) self_cast: SelfCast,
 
     /// A `Minimap:PingLocation(x, y)`, drained the same frame: centre-relative offsets in UI units,
     /// `GetCursorPosition`'s space, not the window pixels of the app's minimap geometry.
@@ -1998,6 +2067,7 @@ impl Model {
             timers_cancelled: Vec::new(),
             next_timer_id: 0,
             self_movement: SelfMovement::default(),
+            self_cast: SelfCast::default(),
             minimap_ping_request: None,
             minimap_ping: (0.0, 0.0),
             chat_sends: Vec::new(),
