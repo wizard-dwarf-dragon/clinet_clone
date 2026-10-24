@@ -1349,6 +1349,125 @@ pub(crate) const REGISTERED: &[Registered] = &[
         "nampower v2 addon-compat, LIVE: the gate on `SPELL_HEAL_BY_SELF`/`_BY_OTHER`/`_ON_SELF`, \
          off `SMSG_SPELLHEALLOG` and a `PERIODIC_HEAL` tick",
     ),
+    // ── The rest of the shipped DLL's CVar table ──────────────────────────────────────────────
+    //
+    // Fifteen names the first pass missed, and the reason it missed them is worth keeping: it
+    // took the list off `NampowerSettings`' own writes rather than off the DLL. `strings
+    // nampower.dll | grep -oE '\bNP_[A-Za-z]+\b'` is the whole table, and `comm -23` against
+    // this file's own rows is the check. Defaults below are upstream's README, which is also the
+    // one source that disagrees with `EVENTS.md`: the README gives the six `NP_EnableUnitEvents*`
+    // rows a default of **1** where `EVENTS.md` says 0. Those rows keep 0, because a default is
+    // not a behaviour here — `ui_np_events.rs` fires a family when its CVar is set OR something
+    // registered the event, and every addon that wants the stream does one or the other.
+    ours(
+        "NP_ChatBubbleDistance",
+        "20",
+        "nampower addon-compat, LIVE: the chat-bubble cull in yards, writing the same \
+         `BubbleConfig::range_sq` SuperWoW's `ChatBubbleRange` writes. Upstream's own default is \
+         **60**; this row ships **20**, the reference's own hardcoded cull, because a default is \
+         what a player who has never touched the setting gets, and tripling the distance bubbles \
+         appear at is a visible change to the game nobody asked for. Writing 60 gets 60",
+    ),
+    ours(
+        "NP_ChatBubblesWhisper",
+        "0",
+        "nampower addon-compat, LIVE: bubbles for whisper and whisper-inform, which the \
+         reference bubbles never — see crate::chat_bubble::bubble_cvar",
+    ),
+    ours(
+        "NP_ChatBubblesRaid",
+        "0",
+        "nampower addon-compat, LIVE: bubbles for the raid-leader and raid-warning kinds, which \
+         is what upstream's own wording names rather than plain raid chat",
+    ),
+    ours(
+        "NP_ChatBubblesBattleground",
+        "0",
+        "nampower addon-compat, LIVE: bubbles for the battleground and battleground-leader kinds",
+    ),
+    ours(
+        "NP_EnableLocalSetRaidTarget",
+        "1",
+        "nampower addon-compat, LIVE: `SetRaidTarget` falls back to the local-only marker table \
+         when the player is in no group, instead of sending a packet the server drops. The local \
+         path itself is SuperWoW's `\"local\"` argument, already built \
+         (`PartyRequest::SetRaidTarget.local`); this switch is what makes it the solo default, as \
+         upstream's own default of 1 does — see crate::ui_party::feed::LocalRaidTarget",
+    ),
+    // ── Stored only, each with what it would take ─────────────────────────────────────────────
+    ours(
+        "NP_SpamProtectionEnabled",
+        "1",
+        "nampower addon-compat, STORED ONLY: blocks repeat presses while the server has not yet \
+         answered the first cast. That is the press-interception half of the queue, which is not \
+         built — see `NP_QueueCastTimeSpells` and the queue section of docs/ADDON_COMPAT.md",
+    ),
+    ours(
+        "NP_QuickcastOnDoubleCast",
+        "0",
+        "nampower addon-compat, STORED ONLY: a second press casts a terrain-targeting spell at \
+         the cursor. Same press-interception half; `NP_QuickcastTargetingSpells` beside it is \
+         the one-press form of the same idea and is stored for the same reason",
+    ),
+    ours(
+        "NP_PreventRightClickPvPAttack",
+        "0",
+        "nampower addon-compat, STORED ONLY: right-click on a PvP-flagged player does not start \
+         an attack. The sibling `NP_PreventRightClickTargetChange` is stored for the same reason \
+         — both need a hook in the right-click interact path, which here decides target, \
+         interact and attack in one pass (`target::cursor_mode`)",
+    ),
+    ours(
+        "NP_PreventMountingWhenBuffCapped",
+        "1",
+        "nampower addon-compat, STORED ONLY, and this one is a real gap rather than a shrug: \
+         upstream defaults it ON, so a real install refuses a mount cast at 32 buffs instead of \
+         letting the server eat it. Everything it needs is here — `SPELL_AURA_MOUNTED` in the \
+         spell's `effect_apply_aura`, all 32 positive aura slots occupied, \
+         `unit_mount_display_id() == 0` — but the test belongs inside \
+         `spell::cast_send::send_spell_cast`, which already takes 22 parameters and none of them \
+         is the player's own descriptor. It also refuses a press, so it wants a live test rather \
+         than being bolted on",
+    ),
+    ours(
+        "NP_EnableEnhancedTooltips",
+        "1",
+        "nampower addon-compat, STORED ONLY: upstream's own tooltip additions — a proc's chance, \
+         an internal cooldown, an item's cooldown as text. Authored content rather than a \
+         binding: the numbers come from `Spell.dbc` columns this client reads, but what the \
+         lines say and where they sit in the tooltip is upstream's design, and guessing it would \
+         produce a tooltip that is neither ours nor theirs",
+    ),
+    ours(
+        "NP_PreserveGreaterDemonAutocast",
+        "1",
+        "nampower addon-compat, STORED ONLY: remembers a Felguard's or Doomguard's autocast \
+         toggles across a resummon. Needs pet-autocast state keyed by demon rather than by the \
+         live pet guid, and the three `*AutocastData` rows below are where upstream keeps it",
+    ),
+    // The three data rows are not settings at all: upstream's own README calls them "managed
+    // automatically". They are registered so a write round-trips and persists — the same reason
+    // every stored-only row exists — and nothing here will ever read one, because the blob's
+    // shape is the DLL's private business.
+    ours(
+        "NP_FelguardAutocastData",
+        "",
+        "nampower addon-compat, STORED ONLY: upstream's own saved-state blob for \
+         `NP_PreserveGreaterDemonAutocast`, not a setting a player or an addon sets",
+    ),
+    ours(
+        "NP_DoomguardAutocastData",
+        "",
+        "nampower addon-compat, STORED ONLY: see `NP_FelguardAutocastData`",
+    ),
+    ours(
+        "NP_InfernalAutocastData",
+        "",
+        "nampower addon-compat, STORED ONLY: see `NP_FelguardAutocastData`. The one name in the \
+         DLL's CVar table that upstream's README does not document at all — it is in the binary, \
+         so it is registered; its default is this client's guess at nothing rather than a \
+         documented value",
+    ),
     // The seventh `NP_Enable*` row, registered a round after the other six: upstream has it and
     // nothing installed here writes it, which is why it was missed — the first pass took the
     // names off `NampowerSettings`' own writes rather than off the DLL's CVar table.
@@ -4568,6 +4687,11 @@ mod tests {
         assert_eq!(
             strings,
             vec![
+                // nampower's three saved-state blobs. Not settings: upstream's README calls them
+                // "managed automatically", and they hold a pet's autocast toggles as text.
+                "NP_DoomguardAutocastData",
+                "NP_FelguardAutocastData",
+                "NP_InfernalAutocastData",
                 "graphicsQuality",
                 "gxApi",
                 "gxResolution",
@@ -4941,6 +5065,46 @@ mod tests {
             // `ui_cast_events.rs` or `ui_np_events.rs` as a real event gate and must keep
             // proving so — which is the whole point of the orphan test: the day one of them
             // stops being read, it belongs back here with a reason, not silently.
+            // The nine `NP_*` rows registered for the DLL's own table rather than for a reader
+            // here. Each row in `REGISTERED` says what building it would take; the reader named
+            // below is whoever actually writes it today, which for most of these is the settings
+            // panel and nothing else.
+            (
+                "NP_SpamProtectionEnabled",
+                "NampowerSettings panel writes it; the press-interception queue is not built",
+            ),
+            (
+                "NP_QuickcastOnDoubleCast",
+                "NampowerSettings panel writes it; same press-interception half",
+            ),
+            (
+                "NP_PreventRightClickPvPAttack",
+                "NampowerSettings panel writes it; no hook in the right-click interact path",
+            ),
+            (
+                "NP_PreventMountingWhenBuffCapped",
+                "NampowerSettings panel writes it; the cast path has no refusal for it yet",
+            ),
+            (
+                "NP_EnableEnhancedTooltips",
+                "NampowerSettings panel writes it; upstream's tooltip lines are not authored here",
+            ),
+            (
+                "NP_PreserveGreaterDemonAutocast",
+                "NampowerSettings panel writes it; no per-demon autocast memory here",
+            ),
+            (
+                "NP_FelguardAutocastData",
+                "upstream's own saved-state blob, managed automatically; nothing here reads it",
+            ),
+            (
+                "NP_DoomguardAutocastData",
+                "upstream's own saved-state blob; see NP_FelguardAutocastData",
+            ),
+            (
+                "NP_InfernalAutocastData",
+                "upstream's own saved-state blob; see NP_FelguardAutocastData",
+            ),
             // SuperWoW-era plate cast bar: pfUI's nameplates module writes 0 at load. benilla's
             // V-key plates draw no cast bar, so nothing here reads it — see the row's own note.
             (

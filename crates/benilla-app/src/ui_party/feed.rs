@@ -704,6 +704,36 @@ fn member_for_token<'a>(group: &'a GroupState, token: &str) -> Option<&'a GroupM
 }
 
 /// Drain the Lua party intents into their `CMSG_*` sends.
+/// nampower's `NP_EnableLocalSetRaidTarget`, upstream's own default **on**: with no group,
+/// `SetRaidTarget` marks this client's own board instead of sending a packet the server has
+/// nobody to echo it to.
+///
+/// Worth one resource rather than a bool on [`GroupState`]: that resource is the roster the
+/// server sends, and a client setting does not belong in it.
+#[derive(Resource)]
+pub(crate) struct LocalRaidTarget(pub(crate) bool);
+
+impl Default for LocalRaidTarget {
+    fn default() -> Self {
+        Self(true)
+    }
+}
+
+pub(crate) fn on_cvar(ev: On<crate::cvars::CvarChanged>, mut local: ResMut<LocalRaidTarget>) {
+    if ev.is("NP_EnableLocalSetRaidTarget") {
+        local.0 = ev.flag();
+    }
+}
+
+/// Whether a `SetRaidTarget` marks this client's own board instead of sending.
+///
+/// `explicit` is SuperWoW's `"local"` argument, which always wins; the other two are nampower's
+/// solo fallback. Split out as a function because it is the whole of the rule and the drain it
+/// sits in needs a VM and seven resources to stand up — the rule is worth a test either way.
+fn marks_locally(explicit: bool, solo_fallback: bool, in_group: bool) -> bool {
+    explicit || (solo_fallback && !in_group)
+}
+
 pub(super) fn drain_party(
     script: Option<NonSendMut<UiScript>>,
     mut group: ResMut<GroupState>,
@@ -711,6 +741,7 @@ pub(super) fn drain_party(
     names: Res<NameCache>,
     self_q: Query<&Guid, With<SelfPlayer>>,
     commands: Res<NetCommands>,
+    solo_marks: Res<LocalRaidTarget>,
     mut tutorials: Option<MessageWriter<crate::tutorial::TutorialEvent>>,
 ) {
     let Some(mut script) = script else {
@@ -823,6 +854,11 @@ pub(super) fn drain_party(
                     t => member_for_token(&group, t).map(|m| m.guid),
                 };
                 let Some(guid) = guid else { continue };
+                // Solo, the wire leg marks nothing: the server answers `MSG_RAID_TARGET_UPDATE`
+                // by echoing to the group, and there is no group to echo to — so the mark simply
+                // never appears. nampower's switch turns that into the local path, which is the
+                // one this client already had for SuperWoW's `"local"` argument.
+                let local = marks_locally(local, solo_marks.0, group.in_group);
                 if local {
                     // SuperWoW's `"local"`: this client's own board only, nothing on the wire —
                     // the same mark the server's own echo would otherwise apply.
@@ -1350,6 +1386,27 @@ pub(crate) fn synthetic_raid(
 
 #[cfg(test)]
 mod tests {
+    use super::marks_locally;
+
+    /// nampower's `NP_EnableLocalSetRaidTarget`, which upstream defaults on: solo, the wire leg
+    /// marks nothing at all, because the server answers by echoing to a group that is not there.
+    #[test]
+    fn a_solo_raid_target_marks_the_local_board_and_a_grouped_one_still_sends() {
+        // Solo, switch on: local.
+        assert!(marks_locally(false, true, false));
+        // Solo, switch off: sent, and the mark never appears — upstream's pre-switch behaviour.
+        assert!(!marks_locally(false, false, false));
+        // In a group: sent, whatever the switch says, because the echo is what marks everyone.
+        assert!(!marks_locally(false, true, true));
+        assert!(!marks_locally(false, false, true));
+        // SuperWoW's explicit `"local"` wins in every combination; it is a different request.
+        for group in [false, true] {
+            for switch in [false, true] {
+                assert!(marks_locally(true, switch, group));
+            }
+        }
+    }
+
     use super::*;
 
     #[test]

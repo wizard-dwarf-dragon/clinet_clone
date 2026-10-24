@@ -26,7 +26,9 @@ impl Plugin for UiPartyPlugin {
     fn build(&self, app: &mut App) {
         net::register(app);
         // A UI-only harness has no sound stack; the list handler queues the join chime.
+        app.add_observer(feed::on_cvar);
         app.init_resource::<GroupState>()
+            .init_resource::<feed::LocalRaidTarget>()
             .init_resource::<crate::sound::MessageSounds>()
             .add_systems(
                 Update,

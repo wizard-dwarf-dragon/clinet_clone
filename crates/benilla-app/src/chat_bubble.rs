@@ -49,7 +49,20 @@ pub(crate) struct BubbleConfig {
     /// hardcoded 20 yd (see [`MAX_DIST_SQ`]'s comment) made tunable. No shipped default is
     /// published for this one either (only the mod's documented 10-200 yd valid range), so this
     /// keeps today's exact 20 yd rather than guess at a different one.
+    ///
+    /// **nampower's `NP_ChatBubbleDistance` writes the same field**, and that is not a conflict
+    /// to resolve: both DLLs hook this one cull, so with both injected the last write wins, which
+    /// is what happens here too. Its own documented default is 60 yd, deliberately *not* applied
+    /// — see the row in `cvars.rs`.
     pub(crate) range_sq: f32,
+    /// nampower's `NP_ChatBubblesWhisper`: whispers and whisper-informs, which the reference
+    /// bubbles never.
+    pub(crate) whisper: bool,
+    /// nampower's `NP_ChatBubblesRaid` — the raid *leader* and *warning* kinds, which is what
+    /// upstream's own wording names, not plain raid chat.
+    pub(crate) raid: bool,
+    /// nampower's `NP_ChatBubblesBattleground`: the battleground and battleground-leader kinds.
+    pub(crate) battleground: bool,
 }
 
 impl Default for BubbleConfig {
@@ -58,6 +71,10 @@ impl Default for BubbleConfig {
             all: true,
             party: false,
             range_sq: MAX_DIST_SQ,
+            // nampower's own defaults for the three: off.
+            whisper: false,
+            raid: false,
+            battleground: false,
         }
     }
 }
@@ -102,6 +119,13 @@ fn bubble_cvar(kind: ChatEventKind, cfg: &BubbleConfig) -> Option<bool> {
     match kind {
         K::Party => Some(cfg.party),
         K::Say | K::Yell | K::MonsterSay | K::MonsterYell => Some(cfg.all),
+        // nampower's three extra kinds. Each stays `Some(false)` rather than `None` when its
+        // switch is off, because the two answers differ where it matters: `None` is "this kind
+        // never bubbles", which is what the trace prints and what a future reader would take as
+        // settled, and these kinds now can.
+        K::Whisper | K::WhisperInform => Some(cfg.whisper),
+        K::RaidLeader | K::RaidWarning => Some(cfg.raid),
+        K::Battleground | K::BattlegroundLeader => Some(cfg.battleground),
         _ => None,
     }
 }
@@ -672,6 +696,12 @@ pub(crate) fn on_cvar(ev: On<crate::cvars::CvarChanged>, mut bubbles: ResMut<Bub
         "chatbubbles" => bubbles.all = ev.flag(),
         "chatbubblesparty" => bubbles.party = ev.flag(),
         "chatbubblerange" => bubbles.range_sq = ev.num().clamp(10.0, 200.0).powi(2),
+        // nampower's four. The distance shares `range_sq` with SuperWoW's name above and takes
+        // the same clamp: a bubble cull of 0 or of a mile is not a setting either mod offers.
+        "np_chatbubbledistance" => bubbles.range_sq = ev.num().clamp(10.0, 200.0).powi(2),
+        "np_chatbubbleswhisper" => bubbles.whisper = ev.flag(),
+        "np_chatbubblesraid" => bubbles.raid = ev.flag(),
+        "np_chatbubblesbattleground" => bubbles.battleground = ev.flag(),
         _ => {}
     }
 }
@@ -739,6 +769,7 @@ mod tests {
             all: true,
             party: true,
             range_sq: MAX_DIST_SQ,
+            ..Default::default()
         };
         for k in [K::Say, K::Yell, K::MonsterSay, K::MonsterYell] {
             assert_eq!(bubble_cvar(k, &on), Some(true));
@@ -751,7 +782,6 @@ mod tests {
         for k in [
             K::Guild,
             K::Officer,
-            K::Whisper,
             K::Emote,
             K::TextEmote,
             K::System,
@@ -760,6 +790,33 @@ mod tests {
         ] {
             assert_eq!(bubble_cvar(k, &on), None, "{k:?} must not bubble in v1");
         }
+        // nampower's three extra kinds: off by its own default, and `Some(false)` rather than
+        // `None` — the distinction matters, since `None` is the answer for a kind that can never
+        // bubble. `K::Whisper` was in the list above until this family was built.
+        let np = BubbleConfig {
+            whisper: true,
+            raid: true,
+            battleground: true,
+            ..Default::default()
+        };
+        for k in [
+            K::Whisper,
+            K::WhisperInform,
+            K::RaidLeader,
+            K::RaidWarning,
+            K::Battleground,
+            K::BattlegroundLeader,
+        ] {
+            assert_eq!(bubble_cvar(k, &on), Some(false), "{k:?} is off by default");
+            assert_eq!(bubble_cvar(k, &np), Some(true), "{k:?} with its switch on");
+        }
+        // Plain raid chat is *not* one of them: upstream's `NP_ChatBubblesRaid` names the leader
+        // and warning kinds, and reading it as "raid chat" would bubble every /raid line.
+        assert_eq!(
+            bubble_cvar(K::Raid, &np),
+            None,
+            "plain /raid still never bubbles"
+        );
 
         // Party off with say on is the default pair, so this also pins the boot state.
         let no_party = BubbleConfig::default();
@@ -778,6 +835,7 @@ mod tests {
             all: false,
             party: true,
             range_sq: MAX_DIST_SQ,
+            ..Default::default()
         };
         assert_eq!(bubble_cvar(K::Say, &no_say), Some(false));
         assert_eq!(
