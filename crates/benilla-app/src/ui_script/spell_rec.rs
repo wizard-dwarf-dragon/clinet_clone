@@ -13,20 +13,20 @@
 //! differently for one name — `GetSpellRec` is [`FIELDS`] walked through [`field`], nothing more.
 
 use benilla_formats::SpellDisplay;
-use benilla_ui::script::SpellRecValue;
+use benilla_ui::script::RecValue;
 
 /// A three-element array as the 1-based Lua table every consumer walks:
 /// `for i = 1, 3 do local em = effectMechanics[i]` (`SuperCleveRoidMacros/Utility.lua:7778`).
-fn ints<T: Copy + Into<i64>>(a: &[T; 3]) -> SpellRecValue {
-    SpellRecValue::Ints(a.iter().map(|&v| v.into()).collect())
+fn ints<T: Copy + Into<i64>>(a: &[T; 3]) -> RecValue {
+    RecValue::Ints(a.iter().map(|&v| v.into()).collect())
 }
 
-fn nums(a: &[f32; 3]) -> SpellRecValue {
-    SpellRecValue::Nums(a.iter().map(|&v| f64::from(v)).collect())
+fn nums(a: &[f32; 3]) -> RecValue {
+    RecValue::Nums(a.iter().map(|&v| f64::from(v)).collect())
 }
 
-fn int(v: impl Into<i64>) -> Option<SpellRecValue> {
-    Some(SpellRecValue::Int(v.into()))
+fn int(v: impl Into<i64>) -> Option<RecValue> {
+    Some(RecValue::Int(v.into()))
 }
 
 /// Every name this mapping answers, in `Spell.dbc` column order — which is also the key order
@@ -119,10 +119,10 @@ pub(crate) const FIELDS: &[&str] = &[
 /// because `SuperCleveRoidMacros` asks by it (`GetSpellRecField(spellId, "rank")`); both answer
 /// the same string. A spell with no rank line answers the empty string rather than nothing, as
 /// the reference's own `GetSpellName` second return does.
-pub(crate) fn field(d: &SpellDisplay, name: &str) -> Option<SpellRecValue> {
+pub(crate) fn field(d: &SpellDisplay, name: &str) -> Option<RecValue> {
     Some(match name {
-        "name" => SpellRecValue::Str(d.name.clone()),
-        "nameSubtext" | "rank" => SpellRecValue::Str(d.rank.clone().unwrap_or_default()),
+        "name" => RecValue::Str(d.name.clone()),
+        "nameSubtext" | "rank" => RecValue::Str(d.rank.clone().unwrap_or_default()),
         "school" => return int(d.school),
         "category" => return int(d.category),
         "castUI" => return int(d.cast_ui),
@@ -154,17 +154,15 @@ pub(crate) fn field(d: &SpellDisplay, name: &str) -> Option<SpellRecValue> {
         "manaCostPerlevel" => return int(d.mana_cost_per_level),
         "manaPerSecond" => return int(d.mana_per_second),
         "rangeIndex" => return int(d.range_index),
-        "speed" => SpellRecValue::Num(f64::from(d.speed)),
+        "speed" => RecValue::Num(f64::from(d.speed)),
         "modalNextSpell" => return int(d.modal_next_spell),
         "stackAmount" => return int(d.stack_amount),
         // The two totem slots and the eight reagent pairs, as their own 1-based tables — the
         // same shape the effect arrays take, since upstream's record holds all of them as C
         // arrays and Lua has one way to spell an array.
-        "totem" => SpellRecValue::Ints(d.totems.iter().map(|&v| i64::from(v)).collect()),
-        "reagent" => SpellRecValue::Ints(d.reagents.iter().map(|&(id, _)| i64::from(id)).collect()),
-        "reagentCount" => {
-            SpellRecValue::Ints(d.reagents.iter().map(|&(_, n)| i64::from(n)).collect())
-        }
+        "totem" => RecValue::Ints(d.totems.iter().map(|&v| i64::from(v)).collect()),
+        "reagent" => RecValue::Ints(d.reagents.iter().map(|&(id, _)| i64::from(id)).collect()),
+        "reagentCount" => RecValue::Ints(d.reagents.iter().map(|&(_, n)| i64::from(n)).collect()),
         "equippedItemClass" => return int(d.equipped_item_class),
         "equippedItemSubClassMask" => return int(d.equipped_item_subclass_mask),
         "equippedItemInventoryTypeMask" => return int(d.equipped_item_inventory_type_mask),
@@ -180,7 +178,7 @@ pub(crate) fn field(d: &SpellDisplay, name: &str) -> Option<SpellRecValue> {
         // truncated so a hypothetical high bit would be visible as a wrong number rather than
         // silently dropped.
         #[allow(clippy::cast_possible_wrap)]
-        "spellFamilyFlags" => SpellRecValue::Int(d.spell_family_flags as i64),
+        "spellFamilyFlags" => RecValue::Int(d.spell_family_flags as i64),
         "preventionType" => return int(d.prevention_type),
         "stanceBarOrder" => return int(d.stance_bar_order),
         "effect" => ints(&d.effects.map(|v| v as i64)),
@@ -251,20 +249,20 @@ mod tests {
         };
         assert_eq!(
             field(&d, "effectMechanic"),
-            Some(SpellRecValue::Ints(vec![0, 12, 0]))
+            Some(RecValue::Ints(vec![0, 12, 0]))
         );
         assert_eq!(
             field(&d, "effectApplyAuraName"),
-            Some(SpellRecValue::Ints(vec![3, 0, 0]))
+            Some(RecValue::Ints(vec![3, 0, 0]))
         );
         assert_eq!(
             field(&d, "effectMiscValue"),
-            Some(SpellRecValue::Ints(vec![-1, 7, 0])),
+            Some(RecValue::Ints(vec![-1, 7, 0])),
             "signed, and the sign survives"
         );
         assert_eq!(
             field(&d, "effectRealPointsPerLevel"),
-            Some(SpellRecValue::Nums(vec![0.0, 1.5, 0.0]))
+            Some(RecValue::Nums(vec![0.0, 1.5, 0.0]))
         );
         // The reagent pair splits into two arrays of eight, ids and counts in slot order.
         let d = SpellDisplay {
@@ -282,11 +280,11 @@ mod tests {
         };
         assert_eq!(
             field(&d, "reagent"),
-            Some(SpellRecValue::Ints(vec![17_030, 0, 0, 0, 0, 0, 0, 0]))
+            Some(RecValue::Ints(vec![17_030, 0, 0, 0, 0, 0, 0, 0]))
         );
         assert_eq!(
             field(&d, "reagentCount"),
-            Some(SpellRecValue::Ints(vec![1, 0, 0, 0, 0, 0, 0, 0]))
+            Some(RecValue::Ints(vec![1, 0, 0, 0, 0, 0, 0, 0]))
         );
     }
 
@@ -294,7 +292,7 @@ mod tests {
     #[test]
     fn a_rankless_spell_answers_an_empty_rank() {
         let d = SpellDisplay::default();
-        assert_eq!(field(&d, "rank"), Some(SpellRecValue::Str(String::new())));
+        assert_eq!(field(&d, "rank"), Some(RecValue::Str(String::new())));
         assert_eq!(
             field(&d, "nameSubtext"),
             field(&d, "rank"),

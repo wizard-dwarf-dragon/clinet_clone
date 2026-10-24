@@ -249,6 +249,10 @@ pub(super) fn feed_party(
         leader_guid: group.leader,
         own_guid: self_guid.unwrap_or(0),
         raid,
+        // The board itself, for nampower's `GetRaidTargets`. Copied rather than derived from the
+        // members: a mark can sit on a mob nobody is grouped with, which is most of what marks
+        // are for.
+        raid_targets: group.raid_targets,
         loot_method,
         master_looter,
         loot_threshold,

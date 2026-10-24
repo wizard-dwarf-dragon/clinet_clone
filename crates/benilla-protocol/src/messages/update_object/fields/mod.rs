@@ -586,6 +586,18 @@ impl ObjectFields {
             .is_some_and(|w| w & (1u32 << (index % 32)) != 0)
     }
 
+    /// One field's raw dword by index, `None` for a field the wire has not sent.
+    ///
+    /// The generic reader behind nampower's by-name descriptor verbs (`benilla-app`'s
+    /// `ui_script/unit_rec.rs`): a mapping from a field *name* to an index needs this, where
+    /// every other reader here is a named accessor for one column. **`get_raw`'s strictness, not
+    /// `get_u32`'s**: absent and zero are different facts to a caller asking by name, and
+    /// `get_u32`'s absent-is-zero-on-a-created-store convenience would report a health of 0 for a
+    /// unit whose health has not arrived.
+    pub fn at(&self, index: u16) -> Option<u32> {
+        self.get_raw(index)
+    }
+
     fn get_raw(&self, index: u16) -> Option<u32> {
         self.contains(index)
             .then(|| self.values[usize::from(index)])

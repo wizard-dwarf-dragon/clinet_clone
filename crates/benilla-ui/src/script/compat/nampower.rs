@@ -169,10 +169,10 @@ fn equipped_table(lua: &Lua, view: &crate::script::InvSlotView) -> mlua::Result<
     Ok(t)
 }
 
-/// One [`crate::script::SpellRecValue`] as Lua sees it: a number or a string, or a 1-based table
+/// One [`crate::script::RecValue`] as Lua sees it: a number or a string, or a 1-based table
 /// for an array column.
-fn spell_rec_value(lua: &Lua, value: crate::script::SpellRecValue) -> mlua::Result<Value> {
-    use crate::script::SpellRecValue as V;
+fn spell_rec_value(lua: &Lua, value: crate::script::RecValue) -> mlua::Result<Value> {
+    use crate::script::RecValue as V;
     Ok(match value {
         V::Int(n) => Value::Integer(n),
         V::Num(n) => Value::Number(n),
@@ -497,6 +497,78 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     // (`Utility.lua:78-83`) comments it "via Nampower GetUnitGUID (v3.0+)" and documents
     // "Returns: normalized GUID string, or nil". Its absence was 11 raises in one session — that
     // helper is on the macro-resolution path, so every affected macro press raised.
+    // `GetUnitData(unitToken, [copy])` -> the unit's whole descriptor as a table, or nil for a
+    // unit this client holds no snapshot for.
+    //
+    // The scalar columns are the raw block `benilla-app`'s `ui_script/unit_rec.rs` fills, under
+    // nampower's own names, read off its string pool in `UnitFields` order — and the indices are
+    // *derived* from 1.12's block sizes, checked against the thirteen `FIELD_UNIT_*` constants
+    // this tree already had (that module's own test).
+    //
+    // **`aura` and `auraApplications` come from the same place `GetUnitField` answers them
+    // from**, which is the filtered per-unit aura list and not the raw slots. That is deliberate
+    // in both directions: the two verbs must not disagree about which auras a unit has, and the
+    // filter drops exactly the auras a tracker does not want (hidden-from-the-aura-bar and
+    // tracking auras — see `GetUnitField`'s own fidelity note). An unfiltered second answer here
+    // would be a different unit, by the same name.
+    //
+    // A column the wire has not sent is **absent**, which in a Lua table is nil: unstreamed and
+    // zero are different facts, and `health = 0` for a unit whose health has not arrived is a
+    // number a caller divides by. `copy` is accepted and ignored, as `GetSpellRec`'s is — every
+    // table built here is already fresh.
+    lua.globals().set(
+        "GetUnitData",
+        lua.create_function(|lua, (token, _copy): (Option<String>, Option<Value>)| {
+            let (rows, auras) = {
+                let model = lua
+                    .app_data_ref::<crate::script::Model>()
+                    .expect("model app_data");
+                let Some(token) = token else {
+                    return Ok(Value::Nil);
+                };
+                let Some(unit) = model.unit(&token) else {
+                    return Ok(Value::Nil);
+                };
+                // The same token-then-GUID fold `GetUnitField` makes, so one call that works
+                // there works here.
+                let auras = model
+                    .auras
+                    .get(&token)
+                    .or_else(|| {
+                        (unit.guid != 0)
+                            .then(|| model.token_for_guid(unit.guid))
+                            .flatten()
+                            .and_then(|t| model.auras.get(t))
+                    })
+                    .map(|list| {
+                        list.iter()
+                            .map(|a| (i64::from(a.slot) + 1, a.spell_id, a.count))
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default();
+                (unit.fields.clone(), auras)
+            };
+            let t = lua.create_table()?;
+            for (name, value) in rows {
+                t.set(name, spell_rec_value(lua, value)?)?;
+            }
+            // Both aura tables are always present, empty for a unit carrying none: the reference
+            // reads a descriptor block that exists for every streamed unit and is simply full of
+            // zeros, so "no auras" is an empty answer and not a missing one — the same reasoning
+            // `GetUnitField` carries, and the same raise it was fixed for.
+            let (ids, apps) = (lua.create_table()?, lua.create_table()?);
+            for (slot, spell_id, count) in auras {
+                ids.set(slot, spell_id)?;
+                // The wire's own encoding: the byte is `stacks - 1`, which pfUI reads back as
+                // `+ 1`. Reporting `stacks` would show every debuff one stack too many.
+                apps.set(slot, i64::from(count.saturating_sub(1)))?;
+            }
+            t.set("aura", ids)?;
+            t.set("auraApplications", apps)?;
+            Ok(Value::Table(t))
+        })?,
+    )?;
+
     // GetUnitField(unit, field) → a table keyed by **1-based aura slot**. nampower v3+'s window
     // onto the raw `UNIT_FIELD_AURA` block, and the reason it exists is that those slots are
     // STABLE: a 1.12 getter walks the compacted, filtered list, so every index shifts the moment
@@ -535,9 +607,27 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
             let applications = match field.as_str() {
                 "aura" => false,
                 "auraApplications" => true,
-                // Any other field: nothing, rather than an empty table that would read as
-                // "this unit has no auras" to a caller that checked the wrong name.
-                _ => return Ok(mlua::Value::Nil),
+                // Every other name is a scalar descriptor column, answered from the raw block
+                // `benilla-app`'s `ui_script/unit_rec.rs` fills — the same block `GetUnitData`
+                // builds its whole table from, so the two cannot answer differently for one
+                // name. A name that block does not carry is nil, which is both an unstreamed
+                // column and a name upstream has that this client does not (that module's own
+                // doc lists them).
+                other => {
+                    let model = lua
+                        .app_data_ref::<crate::script::Model>()
+                        .expect("model app_data");
+                    let found = token.as_deref().and_then(|t| model.unit(t)).and_then(|u| {
+                        u.fields
+                            .iter()
+                            .find(|(n, _)| *n == other)
+                            .map(|(_, v)| v.clone())
+                    });
+                    return match found {
+                        Some(value) => spell_rec_value(lua, value),
+                        None => Ok(mlua::Value::Nil),
+                    };
+                }
             };
             let model = lua
                 .app_data_ref::<crate::script::Model>()
@@ -807,6 +897,98 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     // when it is not.
     lua.globals()
         .set("CombatLogFlush", lua.create_function(|_, ()| Ok(()))?)?;
+
+    // `GetSpellPower(school)` -> that school's flat spell-damage bonus, 1-based (1 physical,
+    // 2 holy, 3 fire, 4 nature, 5 frost, 6 shadow, 7 arcane).
+    //
+    // **Delegated to `GetSpellBonusDamage`, which this client already answers**, rather than
+    // reading the same descriptor pair a second time. They are one number under two mods' names —
+    // `SuperCleveRoidMacros` says so itself ("Reads the same client field nampower's
+    // `GetSpellPower` does", `ClassicAPI.lua:272`) — and delegating is the only way to guarantee
+    // they cannot drift. Off-range answers 0 rather than raising, which is that verb's documented
+    // shape and what pfUI's `GetSpellBonusDamage(i) or 0` already assumes.
+    lua.globals().set(
+        "GetSpellPower",
+        lua.create_function(|lua, school: Option<i64>| {
+            let bonus: mlua::Function = lua.globals().get("GetSpellBonusDamage")?;
+            bonus.call::<i64>(school)
+        })?,
+    )?;
+
+    // `GetRaidTargets()` -> the 8-slot raid-target board as `{ [mark] = guidToken }`, a mark with
+    // nothing on it absent.
+    //
+    // **The board, not a scan of named units.** `GetRaidTargetIndex(unit)` answers the other
+    // direction and can only report a mark on a unit some token already names; this is the
+    // reference's own table, so a skull on a mob nobody has targeted is in it — which is most of
+    // what marks are for.
+    //
+    // Absent rather than a zero GUID for an empty mark: a caller walks this with `pairs` or tests
+    // `t[8]`, and `"0x0000000000000000"` is a string that passes both. The GUID spelling is the
+    // one every other `compat/` verb writes, so a mark can be compared against a `UnitGUID`
+    // return without converting.
+    lua.globals().set(
+        "GetRaidTargets",
+        lua.create_function(|lua, ()| {
+            let board = {
+                let model = lua
+                    .app_data_ref::<crate::script::Model>()
+                    .expect("model app_data");
+                model.party.raid_targets
+            };
+            let t = lua.create_table()?;
+            for (i, guid) in board.into_iter().enumerate() {
+                if guid != 0 {
+                    t.set(i as i64 + 1, crate::script::guid_token(guid))?;
+                }
+            }
+            Ok(t)
+        })?,
+    )?;
+
+    // `LearnTalentRank(talentPage, talentIndex, rank)`: learn that talent up to `rank`.
+    //
+    // 1.12 has only `LearnTalent(tab, index)`, which learns the **next** rank — the server reads
+    // the current one and adds one — so reaching a named rank means pressing it once per missing
+    // rank. That is exactly what a player clicking the button does, and the server's own rules
+    // (points available, prerequisites, the tier gate) apply to each press the same way.
+    //
+    // **The earlier reason for leaving this out was that the burst cannot be checked before it is
+    // sent**, which is true and is not a reason to withhold it: the check that matters is the
+    // server's, the client has never had another, and a refused press costs a red line. What this
+    // *can* check locally is cheaper and worth doing — the talent's own current and maximum rank
+    // are in the fed snapshot, so a call that asks for a rank already held queues nothing, and one
+    // that asks past the maximum is clamped to it rather than sending presses the server will
+    // refuse.
+    //
+    // No return value, as `LearnTalent` has none.
+    lua.globals().set(
+        "LearnTalentRank",
+        lua.create_function(
+            |lua, (page, index, rank): (Option<u32>, Option<u32>, Option<u32>)| {
+                let (Some(page), Some(index), Some(rank)) = (page, index, rank) else {
+                    return Ok(());
+                };
+                let mut model = lua
+                    .app_data_mut::<crate::script::Model>()
+                    .expect("model app_data");
+                // The talent's own row, which is 1-based on both axes as `GetTalentInfo` is.
+                let found = page
+                    .checked_sub(1)
+                    .and_then(|t| model.talents.talents.get(t as usize))
+                    .and_then(|rows| index.checked_sub(1).and_then(|i| rows.get(i as usize)))
+                    .map(|t| (t.rank, t.max_rank));
+                let Some((have, max)) = found else {
+                    return Ok(());
+                };
+                let want = rank.min(max);
+                for _ in have..want {
+                    model.talent_learns.push((page, index));
+                }
+                Ok(())
+            },
+        )?,
+    )?;
 
     // ── nampower's credential pair ────────────────────────────────────────────────────────────
     //
@@ -3227,6 +3409,263 @@ mod tests {
 
     /// `GetSpellRecField`: the columns this client has, and **nil for the ones it does not** —
     /// asserted, because a plausible zero is worse than nothing here (DoiteAuras' Clearcasting
+    /// `GetUnitData` and `GetUnitField`'s scalar half, over one fed block — asserted together,
+    /// because the point of building them off one block is that they cannot disagree.
+    #[test]
+    fn the_unit_record_verbs_read_one_block_and_agree_name_by_name() {
+        use crate::script::RecValue as V;
+
+        let mut s = UiScript::new().unwrap();
+        // No unit: both verbs are nil, and neither raises.
+        assert!(s
+            .eval::<Option<mlua::Value>>(r#"return GetUnitData("target")"#)
+            .unwrap()
+            .is_none_or(|v| v.is_nil()));
+        assert!(s
+            .eval::<Option<mlua::Value>>(r#"return GetUnitField("target", "health")"#)
+            .unwrap()
+            .is_none_or(|v| v.is_nil()));
+
+        s.set_unit(
+            "target",
+            Some(crate::script::UnitState {
+                exists: true,
+                has_object: true,
+                guid: 0xf130_0000_4500_002a,
+                name: Some("Kobold Geomancer".into()),
+                fields: vec![
+                    ("health", V::Int(410)),
+                    ("maxHealth", V::Int(410)),
+                    ("level", V::Int(10)),
+                    ("flags", V::Int(0x0000_0008)),
+                    ("boundingRadius", V::Num(0.3)),
+                    ("target", V::Str(crate::script::guid_token(0x2a))),
+                    ("resistances", V::Ints(vec![30, 0, 0, 0, 0, 0, 0])),
+                    ("powerCostMultiplier", V::Nums(vec![1.0; 7])),
+                ],
+                ..Default::default()
+            }),
+        );
+
+        // Every shape, by name: an integer, a float, a GUID token, and two 1-based arrays.
+        assert_eq!(
+            s.eval::<(i64, i64, f64, String)>(
+                r#"local d = GetUnitData("target")
+                   return d.health, d.level, d.boundingRadius, d.target"#
+            )
+            .unwrap(),
+            (410, 10, 0.3, crate::script::guid_token(0x2a))
+        );
+        assert_eq!(
+            s.eval::<(i64, f64, i64)>(
+                r#"local d = GetUnitData("target")
+                   return d.resistances[1], d.powerCostMultiplier[3],
+                   table.getn(d.resistances)"#
+            )
+            .unwrap(),
+            (30, 1.0, 7),
+            "an array column is a 1-based table of its own length"
+        );
+
+        // The two verbs agree for every scalar name the block carries. This is the property.
+        assert!(
+            s.eval::<bool>(
+                r#"local d = GetUnitData("target")
+                   for k, v in pairs(d) do
+                     if type(v) ~= "table" and v ~= GetUnitField("target", k) then return false end
+                   end
+                   return true"#
+            )
+            .unwrap(),
+            "GetUnitField must answer what GetUnitData's table holds, name by name"
+        );
+
+        // A name the block does not carry is nil from both — an unstreamed column and a name
+        // upstream has that this client does not read the same way, which is the honest answer to
+        // "I cannot tell you".
+        for name in ["npcFlags", "status", "zoneId", "notAColumn"] {
+            assert!(
+                s.eval::<Option<mlua::Value>>(&format!(
+                    r#"return GetUnitField("target", "{name}")"#
+                ))
+                .unwrap()
+                .is_none_or(|v| v.is_nil()),
+                "{name}"
+            );
+            assert!(
+                s.eval::<Option<mlua::Value>>(&format!(r#"return GetUnitData("target").{name}"#))
+                    .unwrap()
+                    .is_none_or(|v| v.is_nil()),
+                "{name} through the table"
+            );
+        }
+
+        // The two aura tables are always present and empty for a unit carrying none — the
+        // distinction DoiteAuras raised on, which it indexes straight into.
+        assert_eq!(
+            s.eval::<(i64, i64)>(
+                r#"local d = GetUnitData("target")
+                   local n, m = 0, 0
+                   for _ in pairs(d.aura) do n = n + 1 end
+                   for _ in pairs(d.auraApplications) do m = m + 1 end
+                   return n, m"#
+            )
+            .unwrap(),
+            (0, 0),
+            "empty tables, not nil"
+        );
+
+        // With auras, both tables are keyed by 1-based slot and the stack count is the wire's
+        // own `stacks - 1`, the same encoding `GetUnitField` reports.
+        s.set_auras(
+            "target",
+            Some(vec![crate::script::AuraState {
+                slot: 32,
+                spell_id: 589,
+                count: 3,
+                ..Default::default()
+            }]),
+        );
+        assert_eq!(
+            s.eval::<(i64, i64)>(
+                r#"local d = GetUnitData("target")
+                   return d.aura[33], d.auraApplications[33]"#
+            )
+            .unwrap(),
+            (589, 2),
+            "slot 32 is Lua slot 33, and three stacks ride the wire as two"
+        );
+        assert_eq!(
+            s.eval::<(i64, i64)>(
+                r#"return GetUnitField("target", "aura")[33],
+                   GetUnitField("target", "auraApplications")[33]"#
+            )
+            .unwrap(),
+            (589, 2),
+            "and the per-name verb answers the same two numbers"
+        );
+        assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
+    }
+
+    /// `GetSpellPower`, `GetRaidTargets` and `LearnTalentRank` — one delegation, one board read
+    /// and one action that has to count.
+    #[test]
+    fn the_spell_power_alias_the_mark_board_and_the_talent_rank() {
+        let mut s = UiScript::new().unwrap();
+
+        // `GetSpellPower` IS `GetSpellBonusDamage`, which is the point: asserted as equality
+        // across all seven schools and the off-range values, so the two cannot drift.
+        s.set_player_combat_stats(Some(crate::script::UnitCombatStats {
+            // [0] physical, then holy, fire, nature, frost, shadow, arcane.
+            damage_bonus_pos: [12, 0, 90, 0, 45, 90, 90],
+            damage_bonus_neg: [0, 0, -10, 0, 0, 0, 0],
+            ..Default::default()
+        }));
+        for school in [0i64, 1, 2, 3, 4, 5, 6, 7, 8, -1] {
+            assert_eq!(
+                s.eval::<i64>(&format!("return GetSpellPower({school})"))
+                    .unwrap(),
+                s.eval::<i64>(&format!("return GetSpellBonusDamage({school})"))
+                    .unwrap(),
+                "school {school}: the two names must be one number"
+            );
+        }
+        assert_eq!(
+            s.eval::<i64>("return GetSpellPower(3)").unwrap(),
+            80,
+            "fire: the pos and neg fields summed, as `UnitDamage` sums them for physical"
+        );
+        assert_eq!(
+            s.eval::<i64>("return GetSpellPower(8)").unwrap(),
+            0,
+            "off-range is 0, not a raise — pfUI's `or 0` never has to catch one"
+        );
+
+        // `GetRaidTargets`: the board, with an empty mark **absent** rather than a zero GUID.
+        assert_eq!(
+            s.eval::<i64>("local n = 0 for _ in pairs(GetRaidTargets()) do n = n + 1 end return n")
+                .unwrap(),
+            0,
+            "no marks is an empty table, never nil"
+        );
+        let mut party = crate::script::PartyState::default();
+        party.raid_targets[7] = 0xdead; // skull
+        party.raid_targets[0] = 0xbeef; // star
+        s.set_party(party);
+        assert_eq!(
+            s.eval::<(String, String)>("local t = GetRaidTargets() return t[8], t[1]")
+                .unwrap(),
+            (
+                crate::script::guid_token(0xdead),
+                crate::script::guid_token(0xbeef)
+            ),
+            "skull is mark 8 and star is mark 1, in the GUID spelling every compat verb writes"
+        );
+        assert!(
+            s.eval::<Option<String>>("return GetRaidTargets()[4]")
+                .unwrap()
+                .is_none(),
+            "an unmarked slot is absent — a zero GUID would be a string that passes `if t[4]`"
+        );
+        // And the board really is the board: a mark on a unit no token names is still in it,
+        // which is what `GetRaidTargetIndex` cannot do.
+        assert!(
+            s.eval::<Option<i64>>(r#"return GetRaidTargetIndex("target")"#)
+                .unwrap()
+                .is_none(),
+            "nothing is targeted, so the per-unit verb has nothing to say about 0xdead — which \
+             is exactly why the board verb exists"
+        );
+
+        // `LearnTalentRank`: one press per missing rank, clamped to the maximum, nothing at all
+        // for a rank already held.
+        s.set_talents(crate::script::TalentUiState {
+            tabs: vec![crate::script::TalentTabView::default()],
+            talents: vec![vec![
+                crate::script::TalentView {
+                    rank: 2,
+                    max_rank: 5,
+                    ..Default::default()
+                },
+                crate::script::TalentView {
+                    rank: 3,
+                    max_rank: 3,
+                    ..Default::default()
+                },
+            ]],
+            points: (10, 0),
+        });
+        s.eval::<()>("LearnTalentRank(1, 1, 4)").unwrap();
+        assert_eq!(
+            s.take_talent_learns(),
+            vec![(1, 1), (1, 1)],
+            "rank 2 to rank 4 is two presses, because `LearnTalent` learns the NEXT rank"
+        );
+        s.eval::<()>("LearnTalentRank(1, 1, 99)").unwrap();
+        assert_eq!(
+            s.take_talent_learns().len(),
+            3,
+            "clamped to max_rank 5: three presses from rank 2, not ninety-seven"
+        );
+        for call in [
+            "LearnTalentRank(1, 1, 2)", // already at rank 2
+            "LearnTalentRank(1, 2, 3)", // already maxed
+            "LearnTalentRank(1, 2, 1)", // asking for less than it has
+            "LearnTalentRank(9, 1, 5)", // no such page
+            "LearnTalentRank(1, 9, 5)", // no such talent
+            "LearnTalentRank(0, 0, 5)", // 1-based on both axes
+            "LearnTalentRank(1, 1)",    // no rank
+            "LearnTalentRank()",
+        ] {
+            s.eval::<()>(call).unwrap();
+            assert!(
+                s.take_talent_learns().is_empty(),
+                "{call} must queue nothing"
+            );
+        }
+        assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
+    }
+
     /// The custom-file family, through a handle that stands in for the app's fenced directory.
     ///
     /// The harness records every `(name, mode)` the verbs ask for, so what is asserted is **what
@@ -3771,7 +4210,7 @@ mod tests {
     /// array columns are read the way their one consumer reads them: `for i = 1, 3`.
     #[test]
     fn the_spell_record_verbs_answer_every_column_the_corpus_asks_for() {
-        use crate::script::SpellRecValue as V;
+        use crate::script::RecValue as V;
         let mut s = UiScript::new().unwrap();
         let row: Vec<(&'static str, V)> = vec![
             ("name", V::Str("Fireball".into())),

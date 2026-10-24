@@ -88,6 +88,14 @@ pub struct PartyState {
     /// the player, as the reference's array does, so `UnitInRaid("player")` answers `1`;
     /// `GetNumRaidMembers()` is its length.
     pub raid: Vec<RaidMemberInfo>,
+    /// The 8-slot raid-target board by mark index, `0` for an unmarked slot: nampower's
+    /// `GetRaidTargets()`.
+    ///
+    /// The **board**, not a per-unit mark. `UnitState::raid_target` answers
+    /// `GetRaidTargetIndex(unit)` and is fed per unit, which can only report a mark on a unit
+    /// some token already names — this is the reference's own table
+    /// (`GroupState::raid_targets`), so a skull on a mob nothing has targeted is in it.
+    pub raid_targets: [u64; 8],
     /// `GetLootMethod`'s method: `"freeforall"`, `"roundrobin"`, `"master"`, `"group"` or
     /// `"needbeforegreed"`. Empty, the default, reads as `"freeforall"`, the reference's answer
     /// before any group.
@@ -802,6 +810,7 @@ mod tests {
             leader_guid: 0xA11CE,
             own_guid: 0x5E1F,
             raid: Vec::new(),
+            raid_targets: [0; 8],
             loot_method: "group".into(),
             master_looter: None,
             loot_threshold: 2,
@@ -1471,6 +1480,7 @@ mod tests {
             ..Default::default()
         };
         PartyState {
+            raid_targets: [0; 8],
             members: vec![
                 PartyMemberInfo {
                     name: "Alice".into(),

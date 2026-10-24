@@ -62,6 +62,7 @@ fn push_raid(s: &mut UiScript, raid: Vec<RaidMemberInfo>) {
         })
         .collect();
     s.set_party(PartyState {
+        raid_targets: [0; 8],
         members,
         leader_index: 0,
         leader_guid: 0, // the player leads; their guid is unset in this fixture

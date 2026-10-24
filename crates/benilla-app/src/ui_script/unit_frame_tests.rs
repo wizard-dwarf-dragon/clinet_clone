@@ -389,6 +389,7 @@ fn left_clicking_the_player_frame_targets_self() {
     );
 
     s.set_party(benilla_ui::script::PartyState {
+        raid_targets: [0; 8],
         members: vec![benilla_ui::script::PartyMemberInfo {
             name: "Alice".into(),
             guid: 0xA11CE,
@@ -463,6 +464,7 @@ fn raid_mark_clicks_through_the_nested_level() {
     );
     s.fire_event("UNIT_HEALTH", vec![ScriptValue::Str("player".into())]);
     s.set_party(benilla_ui::script::PartyState {
+        raid_targets: [0; 8],
         members: vec![benilla_ui::script::PartyMemberInfo {
             name: "Alice".into(),
             guid: 0xA11CE,
@@ -1184,6 +1186,7 @@ fn the_party_art_paints_over_the_bars() {
     // The roster shows a party row, not the unit: `PartyMemberFrame_UpdateMember` gates on
     // `GetPartyMember(id)` and hides the row otherwise (`PartyMemberFrame.lua:42-57`).
     s.set_party(benilla_ui::script::PartyState {
+        raid_targets: [0; 8],
         members: vec![benilla_ui::script::PartyMemberInfo {
             name: "Onepriest".into(),
             guid: 0x0_0B12,
@@ -1813,6 +1816,7 @@ fn the_player_frame_wears_the_leader_and_master_looter_icons() {
     assert!(!shown(&s, master), "solo: no master-looter icon");
 
     let party = |leader_index: u32, master_looter: Option<u32>, method: &str| PartyState {
+        raid_targets: [0; 8],
         members: vec![PartyMemberInfo {
             name: "Brisca".into(),
             guid: 0x7A17,

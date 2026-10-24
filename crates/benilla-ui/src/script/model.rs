@@ -113,14 +113,17 @@ pub type CustomFileProbe = Box<dyn Fn(&str) -> bool>;
 /// the yards themselves have no other path out of this client.
 pub type SpellRangeProbe = Box<dyn Fn(u32) -> Option<(f32, f32, u32)>>;
 
-/// One `Spell.dbc` column as nampower's `GetSpellRec`/`GetSpellRecField` hands it to Lua.
+/// One column of a record as nampower's by-name readers hand it to Lua — `GetSpellRec` /
+/// `GetSpellRecField` over `Spell.dbc`, and `GetUnitData` / `GetUnitField` over the unit
+/// descriptor. One type for both, because the two families answer the same shapes and a second
+/// copy would drift.
 ///
-/// The array variants are a **1-based Lua table of three**, which is not a guess:
+/// The array variants are a **1-based Lua table**, which for the spell record is not a guess:
 /// `SuperCleveRoidMacros` walks `GetSpellRecField(spellID, "effectMechanic")` as
 /// `for i = 1, 3 do local em = effectMechanics[i]` (`Utility.lua:7776-7794`), and does the same
 /// with `effectApplyAuraName`.
 #[derive(Clone, Debug, PartialEq)]
-pub enum SpellRecValue {
+pub enum RecValue {
     Int(i64),
     Num(f64),
     Str(String),
@@ -134,12 +137,12 @@ pub enum SpellRecValue {
 /// **The name-to-column mapping lives in `benilla-app`,** beside the `SpellDisplay` it reads: this
 /// is a mapping from upstream's spelling to that struct's fields, so it belongs where that struct
 /// is, and a copy here would be free to drift from it.
-pub type SpellRecFieldProbe = Box<dyn Fn(u32, &str) -> Option<SpellRecValue>>;
+pub type SpellRecFieldProbe = Box<dyn Fn(u32, &str) -> Option<RecValue>>;
 
 /// The whole row as `(name, value)` pairs in `Spell.dbc` column order, for `GetSpellRec`. Built
 /// by walking the same field list through the same per-field function the probe above uses, so
 /// the two verbs cannot answer differently for one name.
-pub type SpellRecordProbe = Box<dyn Fn(u32) -> Option<Vec<(&'static str, SpellRecValue)>>>;
+pub type SpellRecordProbe = Box<dyn Fn(u32) -> Option<Vec<(&'static str, RecValue)>>>;
 
 /// nampower's `GetSpellModifiers(spellId, modifierType)`: the `(flat, percent)` pair the client's
 /// own `GetSpellModifiers 0x6e6b30` folds out of its two talent-modifier tables, or `None` for

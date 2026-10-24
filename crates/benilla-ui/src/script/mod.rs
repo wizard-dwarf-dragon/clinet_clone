@@ -243,9 +243,9 @@ pub use model::{
     RaceInfo,
 };
 pub use model::{
-    CustomFileAccess, CustomFileMode, PasswordEncryptProbe, PlayerCacheEntry, SelfCast,
+    CustomFileAccess, CustomFileMode, PasswordEncryptProbe, PlayerCacheEntry, RecValue, SelfCast,
     SelfMovement, ServerClock, SpellModifierProbe, SpellRangeProbe, SpellRecFieldProbe,
-    SpellRecValue, SpellRecordProbe,
+    SpellRecordProbe,
 };
 pub use model::{
     FontProbe, ItemIconProbe, SpellDbcExtras, SpellIconProbe, SpellLookup, SpellMechanicProbe,

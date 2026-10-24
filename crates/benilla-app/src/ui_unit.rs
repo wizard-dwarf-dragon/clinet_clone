@@ -876,6 +876,52 @@ pub(crate) fn unit_reaction(
 
 /// Build a unit snapshot from a streamed descriptor, its cached name and its `UnitReaction`
 /// (`1..=7`, or `0` where none is resolved, as for `"player"`); `classes` feeds the relic column.
+/// The descriptor columns [`UnitState::fields`] carries: the unit block
+/// (`ui_script/unit_rec.rs`) plus the four this client knows and that block does not.
+///
+/// The four: `guid` (`OBJECT_FIELD_GUID`, an object column rather than a unit one), `posX`/`posY`
+/// (movement, which the descriptor never carries) and `power`/`maxPower` — the **active** power
+/// type's own slot, which upstream lists among its computed columns and which saves a caller
+/// reading `bytes0` to learn which of `power1..5` to look at.
+///
+/// `status` and `zoneId`, upstream's other two computed columns, are deliberately absent:
+/// nothing in the string pool or the corpus says what `status` is a status *of*, and a zone is
+/// only knowable for the player (`GetZoneText` is that answer). `unit_rec.rs`'s own doc carries
+/// the same list.
+fn raw_unit_fields(
+    store: &ObjectStore,
+    position: Option<(f32, f32, f32)>,
+) -> Vec<(&'static str, benilla_ui::script::RecValue)> {
+    use benilla_ui::script::RecValue;
+
+    let mut out = crate::ui_script::unit_rec::unit_fields(&store.0);
+    // `OBJECT_FIELD_GUID` is index 0/1, the one column every object type carries. Both halves
+    // or neither, as `unit_rec`'s own GUID columns are read.
+    if let (Some(lo), Some(hi)) = (store.0.at(0), store.0.at(1)) {
+        out.push((
+            crate::ui_script::unit_rec::GUID_KEY,
+            RecValue::Str(benilla_ui::script::guid_token(
+                u64::from(lo) | u64::from(hi) << 32,
+            )),
+        ));
+    }
+    // The active power type's slot, 0..=4 as `UNIT_FIELD_BYTES_0`'s power byte numbers them.
+    let slot = u16::from(store.0.unit_power_type());
+    if slot < 5 {
+        if let Some(v) = store.0.at(23 + slot) {
+            out.push(("power", RecValue::Int(i64::from(v))));
+        }
+        if let Some(v) = store.0.at(29 + slot) {
+            out.push(("maxPower", RecValue::Int(i64::from(v))));
+        }
+    }
+    if let Some((x, y, _)) = position {
+        out.push(("posX", RecValue::Num(f64::from(x))));
+        out.push(("posY", RecValue::Num(f64::from(y))));
+    }
+    out
+}
+
 pub(crate) fn snapshot(
     store: &ObjectStore,
     name: Option<String>,
@@ -888,6 +934,11 @@ pub(crate) fn snapshot(
     let class_id = store.0.unit_class();
     let class = class_id.and_then(class_names);
     UnitState {
+        // nampower's raw descriptor columns under its own names, for `GetUnitData` and
+        // `GetUnitField` (`ui_script/unit_rec.rs`). Built here because this is the one place a
+        // token's `ObjectStore` and its resolved snapshot are both in hand, and because a column
+        // being *absent* has to mean "the wire has not sent it" — which only the store knows.
+        fields: raw_unit_fields(store, position),
         exists: true,
         // A live descriptor is `0x468460` having succeeded, all of `UnitIsVisible` (`0x516030`).
         has_object: true,

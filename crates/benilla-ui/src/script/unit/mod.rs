@@ -83,6 +83,21 @@ pub struct PlayerRecord {
 /// plain data, with no mlua handles or ECS types.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct UnitState {
+    /// The unit's raw descriptor columns under nampower's own names, for `GetUnitData(unitToken)`
+    /// and `GetUnitField(unitToken, fieldName)`.
+    ///
+    /// **Raw, where every other field here is resolved.** The rest of this struct is what a 1.12
+    /// verb answers — a localized class string, a folded reaction, a filtered aura list — and
+    /// those are the right answers for the verbs that read them. These are the descriptor's own
+    /// dwords, which is what an addon asking by `UNIT_FIELD` name wants, and the two are not
+    /// interchangeable: `unitFlags` is a bitfield no stock verb exposes, and `health` here is the
+    /// field rather than `UnitHealth`'s own clamping.
+    ///
+    /// The name-to-index mapping is `benilla-app`'s `ui_script/unit_rec.rs`, beside the
+    /// `ObjectFields` it reads — the same place and the same reason as the spell record's.
+    /// Scalars only: the four aura blocks are answered from the filtered per-unit aura list
+    /// `GetUnitField` has always used, so the two cannot disagree about which auras a unit has.
+    pub fields: Vec<(&'static str, super::RecValue)>,
     /// `UnitExists`, true for an out-of-range party member through the roster fallback. The
     /// reference (`0x515fb0`) also requires a held object to be selectable before that fallback
     /// (`0x60be60`: `UNIT_FIELD_FLAGS & 0x02000000` clear, or created by us); that is not built.
