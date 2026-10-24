@@ -54,6 +54,7 @@ fn harness() -> UiScript {
             icon: Some("Interface\\Icons\\Spell_Shadow_SiphonMana".into()),
             reagents: Vec::new(),
             dispel: 0,
+            hidden_aura: false,
         })
     }));
     for (token, guid, name) in [

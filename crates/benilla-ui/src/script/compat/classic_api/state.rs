@@ -110,6 +110,8 @@ mod tests {
             mounted: true,
             indoors: true,
             falling: false,
+            rooted: false,
+            moving: false,
             shapeshift_form: 3,
         });
 

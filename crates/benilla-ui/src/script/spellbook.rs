@@ -89,6 +89,12 @@ impl super::UiScript {
     }
 
     /// Install the `SpellIcon.dbc` lookup behind `GetSpellIconTexture`.
+    /// Install [`super::ItemIconProbe`], the `ItemDisplayInfo` icon lookup behind nampower's
+    /// `GetItemIconTexture` and ClassicAPI's `GetItemIcon`.
+    pub fn set_item_icon_probe(&mut self, probe: super::ItemIconProbe) {
+        self.model_mut().item_icon_probe = Some(probe);
+    }
+
     pub fn set_spell_icon_probe(&mut self, probe: super::SpellIconProbe) {
         self.model_mut().spell_icon_probe = Some(probe);
     }
@@ -278,6 +284,10 @@ pub(super) fn spell_display(model: &Model, spell_id: u32) -> Option<super::Spell
                 .map(|d| d.reagents.clone())
                 .unwrap_or_default(),
             dispel: probed.as_ref().map_or(0, |d| d.dispel),
+            // Also the probe's: a spellbook slot carries no attribute columns, and `false` here
+            // would claim every known spell's aura is shown. A probe miss keeps `false`, which is
+            // what the aura lists do with a catalog miss too.
+            hidden_aura: probed.as_ref().is_some_and(|d| d.hidden_aura),
         });
     }
     model.spell_probe.as_ref().and_then(|probe| probe(spell_id))

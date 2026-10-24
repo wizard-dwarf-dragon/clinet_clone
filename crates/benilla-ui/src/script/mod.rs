@@ -241,8 +241,8 @@ pub use model::{
     RaceInfo,
 };
 pub use model::{
-    FontProbe, SpellDbcExtras, SpellIconProbe, SpellLookup, SpellMechanicProbe, SpellProbe,
-    SpellUsable, TextureProbe, TextureSizeProbe,
+    FontProbe, ItemIconProbe, SpellDbcExtras, SpellIconProbe, SpellLookup, SpellMechanicProbe,
+    SpellProbe, SpellUsable, TextureProbe, TextureSizeProbe,
 };
 pub(crate) use model::{Model, PendingTimer};
 pub use model::{PlayerCacheEntry, SelfMovement, ServerClock};

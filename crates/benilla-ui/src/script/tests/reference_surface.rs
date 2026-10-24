@@ -295,6 +295,28 @@ fn allowed_beyond_1_12() -> HashSet<&'static str> {
         // addon branches on to decide which of its rows to show. Not a 1.12 verb, and not
         // namreeb/nampower's either — that fork has no Lua surface at all.
         "GetNampowerVersion",
+        // nampower v2's three posture reads (script/compat/nampower.rs). 1.12 publishes no
+        // movement getter of any kind — the client reads its own movement word and tells Lua
+        // nothing — so there is no 1.12 spelling to prefer. `1`-or-nil, as upstream's own doc
+        // lines state. `SuperCleveRoidMacros`'s `NampowerAPI.lua` registers each in its
+        // `VERSION_REQUIREMENTS` table and reaches them through `HasFeature`, which tests the
+        // version *and* `_G[name] ~= nil`, so the honest way to make that feature live is to
+        // define the global rather than to raise the version claim.
+        // nampower v2's `GetItemIconTexture(itemId)` and `GetTrinkets()` (same file). 1.12 has
+        // neither: its only icon path for an item is `GetContainerItemInfo` on a bag slot you
+        // already hold, and it has no way at all to ask about an arbitrary item id or to read the
+        // two trinket slots as a pair. Both are in `SuperCleveRoidMacros`'s `HasFeature` table.
+        "GetItemIconTexture",
+        "GetTrinkets",
+        "PlayerIsMoving",
+        "PlayerIsRooted",
+        "PlayerIsSwimming",
+        // nampower v2's `IsAuraHidden(spellId)` (same file): whether an aura is kept out of the
+        // Lua aura functions. 1.12 has no way to ask — the client applies the attribute test
+        // inside `UnitBuff`/`UnitDebuff` and exposes neither the test nor the attributes. Answers
+        // from the same predicate `benilla-app`'s `ui_aura::shown_in_aura_ui` applies to the
+        // lists, so it cannot contradict the aura list an addon reads beside it.
+        "IsAuraHidden",
         // ClassicAPI's Enum (script/compat/classic_api/enums.rs): the modern client's named
         // constants, so an addon can write `Enum.PowerType.Mana` for 0. Pure data, no 1.12
         // counterpart — 1.12 spells the same numbers as bare literals or `LE_*`/`ITEM_QUALITY_*`

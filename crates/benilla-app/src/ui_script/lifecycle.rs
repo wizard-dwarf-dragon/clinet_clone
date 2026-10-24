@@ -37,6 +37,7 @@ fn install_boot_vm(world: &mut World) {
     seed_vm_clock(world, &mut script);
     install_addon_asset_resolvers(world, &mut script);
     install_spell_catalog_probe(world, &mut script);
+    install_item_icon_probe(world, &mut script);
     seed_creature_info(world, &mut script);
     load_global_strings(world, &script);
     load_emote_tokens(world, &script);
@@ -174,8 +175,32 @@ pub(crate) fn install_spell_probe(script: &mut UiScript, catalog: &benilla_forma
                     .filter(|&(item, count)| item != 0 && count != 0)
                     .collect(),
                 dispel: d.dispel,
+                // The same predicate `ui_aura::shown_in_aura_ui` applies to the lists, inverted:
+                // a catalog hit that is hidden there must read hidden here, or `IsAuraHidden`
+                // would disagree with the aura list an addon reads beside it.
+                hidden_aura: d.hidden_from_aura_bar() || d.tracking_aura(),
             })
     }));
+}
+
+/// `ItemDisplayInfo`'s inventory icons, behind nampower's `GetItemIconTexture` and ClassicAPI's
+/// `GetItemIcon`. An item template carries a display id, not an icon, so both verbs need this
+/// second hop and neither can be answered from the item cache alone.
+///
+/// The `(displayId, icon)` pairs are copied into the closure rather than sharing the catalog: the
+/// icon is the only column either verb wants, the rest of an `ItemDisplay` is model and texture
+/// paths for the renderer, and a VM build is rare (boot, world entry, `/reload`). Rows without an
+/// icon are left out, so a hit is always a path.
+fn install_item_icon_probe(world: &World, script: &mut UiScript) {
+    let Some(displays) = world.get_resource::<crate::entities::ItemDisplays>() else {
+        return;
+    };
+    let icons: std::collections::HashMap<u32, String> = displays
+        .catalog
+        .iter()
+        .filter_map(|(id, d)| d.icon.clone().map(|icon| (id, icon)))
+        .collect();
+    script.set_item_icon_probe(Box::new(move |display_id| icons.get(&display_id).cloned()));
 }
 
 /// Install [`install_spell_probe`] from the world's catalog, if it has one. The boot VM built at

@@ -775,6 +775,15 @@ fn feed_self_movement(
         mounted: store.is_some_and(|s| s.0.unit_mount_display_id() > 0),
         indoors: world.is_some_and(|w| w.area_interior().is_some()),
         falling: flags & move_flags::FALLING != 0,
+        rooted: flags & move_flags::ROOT != 0,
+        moving: flags
+            & (move_flags::FORWARD
+                | move_flags::BACKWARD
+                | move_flags::STRAFE_LEFT
+                | move_flags::STRAFE_RIGHT
+                | move_flags::TURN_LEFT
+                | move_flags::TURN_RIGHT)
+            != 0,
         shapeshift_form: store.map_or(0, |s| s.0.unit_shapeshift_form()),
         mouselooking: rig.is_some_and(|r| r.mouselooking()),
     });

@@ -177,6 +177,9 @@ fn equipped_table(lua: &Lua, view: &crate::script::InvSlotView) -> mlua::Result<
 /// expect — BetterCharacterPanel wraps exactly these three getters in `pcall`
 /// (`BetterCharacterPanel-lib.lua:177`, `:198`, `:252`) while calling `GetEquippedItem` bare, which
 /// is only worth doing for a function that can raise.
+/// `INVSLOT_TRINKET1`/`INVSLOT_TRINKET2`, the two slots `GetTrinkets` reports.
+const TRINKET_SLOTS: [usize; 2] = [13, 14];
+
 fn item_record(lua: &Lua, item_id: Option<u32>) -> mlua::Result<crate::script::ItemTemplateView> {
     let found = item_id.filter(|&id| id != 0).and_then(|id| {
         let mut model = lua
@@ -735,6 +738,108 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
+    // `GetItemIconTexture(itemId)` (v2.14+): the item's inventory icon as an extensionless
+    // `Interface\Icons\…` path, the sibling of `GetSpellIconTexture` above. Two hops, because an
+    // item template carries a *display* id and not an icon: the cache row's `displayInfoID`, then
+    // `ItemDisplayInfo`'s own `Icon` column through `Model::item_icon_probe`.
+    //
+    // An item the cache has never seen raises "Item not found in DBCache", exactly as the other
+    // `item_record` verbs here do — the caller's `pcall`-or-nil-check is the same either way, and
+    // the ask is recorded so the next call can answer. A known item whose display row is missing
+    // is **nil**: that is a gap in the data, not an error in the call.
+    lua.globals().set(
+        "GetItemIconTexture",
+        lua.create_function(|lua, item_id: Option<u32>| {
+            let display_id = item_record(lua, item_id)?.display_info_id;
+            let model = lua
+                .app_data_ref::<crate::script::Model>()
+                .expect("model app_data");
+            Ok(model
+                .item_icon_probe
+                .as_ref()
+                .filter(|_| display_id != 0)
+                .and_then(|probe| probe(display_id)))
+        })?,
+    )?;
+
+    // `GetTrinkets()` (v2.14+) -> the two trinket slots as a table keyed `1` and `2`, the same
+    // row shape `GetEquippedItem` hands back, with an empty slot absent rather than nil-valued
+    // (a nil value in a Lua table *is* absence, and `SuperCleveRoidMacros` walks it with `for i =
+    // 1, 2 do if t[i] then`). Slots 13 and 14, the reference's `INVSLOT_TRINKET1`/`2`.
+    lua.globals().set(
+        "GetTrinkets",
+        lua.create_function(|lua, ()| {
+            let t = lua.create_table()?;
+            {
+                let model = lua
+                    .app_data_ref::<crate::script::Model>()
+                    .expect("model app_data");
+                let token = inv_token(&model, None);
+                for (i, slot) in [TRINKET_SLOTS[0], TRINKET_SLOTS[1]].into_iter().enumerate() {
+                    if let Some(view) = model.inv_slot(&token, slot).filter(|v| v.item_id != 0) {
+                        t.set(i as i64 + 1, equipped_table(lua, &view)?)?;
+                    }
+                }
+            }
+            Ok(t)
+        })?,
+    )?;
+
+    // `PlayerIsMoving()` / `PlayerIsRooted()` / `PlayerIsSwimming()` (v2.36+): `1` or **nil**, as
+    // upstream's own doc lines say ("Returns 1 if player is moving, nil if stationary"), not a
+    // boolean — `SuperCleveRoidMacros` branches on truthiness, but an addon printing the value
+    // would see `1` on the reference and `true` here.
+    //
+    // All three read the one per-tick posture snapshot `model.self_movement` already carries
+    // (`compat/classic_api/state.rs` feeds the same struct), so none of them costs a new feed.
+    // `PlayerIsSwimming` is `IsSwimming`'s bit under nampower's name and return shape; both exist
+    // because both mods publish their own, and an addon feature-detects whichever it was written
+    // against.
+    for (name, read) in [
+        ("PlayerIsMoving", 0usize),
+        ("PlayerIsRooted", 1),
+        ("PlayerIsSwimming", 2),
+    ] {
+        lua.globals().set(
+            name,
+            lua.create_function(move |lua, ()| {
+                let model = lua
+                    .app_data_ref::<crate::script::Model>()
+                    .expect("model app_data");
+                let m = model.self_movement;
+                let set = match read {
+                    0 => m.moving,
+                    1 => m.rooted,
+                    _ => m.swimming,
+                };
+                Ok(set.then_some(1i64))
+            })?,
+        )?;
+    }
+
+    // `IsAuraHidden(spellId)` (v3.3+): `1` when that spell's aura is kept out of the Lua aura
+    // functions, nil otherwise — upstream's own wording, and the same wording as the `luaSlot` of
+    // `0` the buff/debuff events report for such an aura.
+    //
+    // Answered from `SpellLookup::hidden_aura`, which is `benilla-app`'s own
+    // `ui_aura::shown_in_aura_ui` predicate inverted, so this cannot disagree with the aura lists
+    // an addon reads beside it. An unknown spell id is **nil**, not `1`: "not hidden" is the
+    // honest answer about an aura this client knows nothing about, and the aura lists treat a
+    // catalog miss the same way — they show it.
+    lua.globals().set(
+        "IsAuraHidden",
+        lua.create_function(|lua, spell_id: Option<u32>| {
+            let model = lua
+                .app_data_ref::<crate::script::Model>()
+                .expect("model app_data");
+            Ok(spell_id
+                .filter(|&id| id != 0)
+                .and_then(|id| model.spell_probe.as_ref().and_then(|probe| probe(id)))
+                .is_some_and(|d| d.hidden_aura)
+                .then_some(1i64))
+        })?,
+    )?;
+
     lua.globals().set(
         "GetUnitGUID",
         lua.create_function(|lua, token: Option<String>| {
@@ -753,6 +858,142 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
 #[cfg(test)]
 mod tests {
     use crate::script::UiScript;
+
+    /// `GetItemIconTexture` takes the two hops an item icon needs — the cache row's display id,
+    /// then `ItemDisplayInfo` — and tells a data gap apart from an unknown item: a known item
+    /// whose display row is missing answers nil, an item the cache has never seen raises, as the
+    /// other `item_record` verbs here do.
+    #[test]
+    fn get_item_icon_texture_resolves_through_the_display_id() {
+        let mut s = UiScript::new().unwrap();
+        s.set_item_icon_probe(Box::new(|display_id| {
+            (display_id == 7777).then(|| "Interface\\Icons\\INV_Sword_04".to_string())
+        }));
+        // Nothing cached: the same raise every item verb here makes.
+        assert!(s
+            .eval::<Option<String>>("return GetItemIconTexture(123)")
+            .is_err());
+
+        for (id, display) in [(123u32, 7777u32), (124, 4242), (125, 0)] {
+            s.set_item_template(
+                id,
+                crate::script::ItemTemplateView {
+                    display_info_id: display,
+                    ..Default::default()
+                },
+            );
+        }
+        assert_eq!(
+            s.eval::<Option<String>>("return GetItemIconTexture(123)")
+                .unwrap(),
+            Some("Interface\\Icons\\INV_Sword_04".to_string())
+        );
+        assert_eq!(
+            s.eval::<Option<String>>("return GetItemIconTexture(124)")
+                .unwrap(),
+            None,
+            "known item, missing display row: a data gap, not an error"
+        );
+        assert_eq!(
+            s.eval::<Option<String>>("return GetItemIconTexture(125)")
+                .unwrap(),
+            None,
+            "display id 0 is not a row"
+        );
+    }
+
+    /// nampower's three posture reads and `IsAuraHidden`, in the shapes its own doc lines give:
+    /// `1` or **nil**, never a boolean. `SuperCleveRoidMacros`'s `NampowerAPI.lua` gates each on
+    /// `HasFeature`, which checks the version *and* `_G[name] ~= nil`, so a wrong return shape
+    /// would not stop it calling — it would just make the value print as `true`.
+    #[test]
+    fn the_posture_reads_answer_one_or_nil_and_follow_the_feed() {
+        let mut s = UiScript::new().unwrap();
+        // Nothing fed yet: the one frame before the posture feed's first run.
+        for call in ["PlayerIsMoving()", "PlayerIsRooted()", "PlayerIsSwimming()"] {
+            assert_eq!(
+                s.eval::<Option<i64>>(&format!("return {call}")).unwrap(),
+                None,
+                "{call} before the first feed"
+            );
+        }
+
+        s.set_self_movement(crate::script::SelfMovement {
+            swimming: true,
+            rooted: true,
+            moving: false,
+            ..Default::default()
+        });
+        assert_eq!(
+            s.eval::<Option<i64>>("return PlayerIsSwimming()").unwrap(),
+            Some(1)
+        );
+        assert_eq!(
+            s.eval::<Option<i64>>("return PlayerIsRooted()").unwrap(),
+            Some(1)
+        );
+        assert_eq!(
+            s.eval::<Option<i64>>("return PlayerIsMoving()").unwrap(),
+            None
+        );
+
+        // `IsSwimming` is ClassicAPI's name for the same bit; both mods publish one, and an addon
+        // feature-detects whichever it was written against, so they must agree.
+        assert!(s.eval::<bool>("return IsSwimming()").unwrap());
+
+        s.set_self_movement(crate::script::SelfMovement {
+            moving: true,
+            ..Default::default()
+        });
+        assert_eq!(
+            s.eval::<Option<i64>>("return PlayerIsMoving()").unwrap(),
+            Some(1)
+        );
+        assert_eq!(
+            s.eval::<Option<i64>>("return PlayerIsRooted()").unwrap(),
+            None
+        );
+    }
+
+    /// `IsAuraHidden` answers for the same auras the buff and debuff lists omit, and **nil** for a
+    /// spell this client knows nothing about — "not hidden" is the honest answer there, and it is
+    /// what the aura lists do with a catalog miss as well.
+    #[test]
+    fn is_aura_hidden_follows_the_aura_lists_own_predicate() {
+        let mut s = UiScript::new().unwrap();
+        assert_eq!(
+            s.eval::<Option<i64>>("return IsAuraHidden(123)").unwrap(),
+            None,
+            "no probe at all"
+        );
+        s.set_spell_probe(Box::new(|id| {
+            Some(crate::script::SpellLookup {
+                name: format!("Spell {id}"),
+                rank: None,
+                icon: None,
+                reagents: Vec::new(),
+                dispel: 0,
+                hidden_aura: id == 999,
+            })
+        }));
+        assert_eq!(
+            s.eval::<Option<i64>>("return IsAuraHidden(999)").unwrap(),
+            Some(1)
+        );
+        assert_eq!(
+            s.eval::<Option<i64>>("return IsAuraHidden(123)").unwrap(),
+            None
+        );
+        assert_eq!(
+            s.eval::<Option<i64>>("return IsAuraHidden(0)").unwrap(),
+            None,
+            "id 0 is not a spell"
+        );
+        assert_eq!(
+            s.eval::<Option<i64>>("return IsAuraHidden()").unwrap(),
+            None
+        );
+    }
 
     /// BetterCharacterPanel's four reads, in its own shapes
     /// (`BetterCharacterPanel-lib.lua:93`, `:177`, `:193`, `:252`): the enchant check, the item

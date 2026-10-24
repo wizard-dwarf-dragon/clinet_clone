@@ -51,6 +51,11 @@ pub struct SpellLookup {
     /// (pfUI keys a `dispelTypeMap` on the number, `libs/libdebuff.lua:379`), and a name would
     /// make a localized realm answer something its table cannot match.
     pub dispel: u32,
+    /// Whether this spell's aura is kept out of the aura UI: `ATTR_DO_NOT_DISPLAY`,
+    /// `ATTR_EX_NO_AURA_ICON`, or a tracking aura. Exactly the predicate `benilla-app`'s
+    /// `ui_aura::shown_in_aura_ui` applies to the buff and debuff lists, so this answers for the
+    /// same auras those omit. Backs nampower's `IsAuraHidden`.
+    pub hidden_aura: bool,
 }
 
 /// The host's answer for *any* spell id, learned or not: `Spell.dbc`'s whole display table, which
@@ -59,6 +64,12 @@ pub struct SpellLookup {
 /// `api/unitframes.lua:42` keys a table on `GetSpellTexture(774)` on every class). `None` falls
 /// back to the spellbook.
 pub type SpellProbe = Box<dyn Fn(u32) -> Option<SpellLookup>>;
+
+/// The host's answer for an `ItemDisplayInfo` row id: its inventory icon as an extensionless
+/// `Interface\Icons\…` path. Keyed on the **display** id, not the item id, because that is the
+/// column an item template carries and the one the reference's own vendor-cursor path resolves
+/// through (`benilla-app`'s `cursor.rs`). `None` where the row or its icon is absent.
+pub type ItemIconProbe = Box<dyn Fn(u32) -> Option<String>>;
 
 /// A spell id to its `Spell.dbc` `Mechanic` column and that mechanic's enUS name from
 /// `SpellMechanic.dbc`, for ClassicAPI's `C_Spell.GetSpellMechanicByID`.
@@ -258,6 +269,13 @@ pub struct SelfMovement {
     pub indoors: bool,
     /// `MOVEFLAG_FALLING`, set for the whole airborne arc.
     pub falling: bool,
+    /// `MOVEFLAG_ROOT`, for nampower's `PlayerIsRooted()`. Not 1.12 data either: the client reads
+    /// its own movement word, and no stock binding exposes it.
+    pub rooted: bool,
+    /// Any of the six movement bits set — forward, backward, the two strafes, the two keyboard
+    /// turns — for nampower's `PlayerIsMoving()`. The turn keys count because they are movement
+    /// input to the same word the client tests, and a turn-in-place does interrupt a cast.
+    pub moving: bool,
     /// `UNIT_FIELD_BYTES_2` byte 3, `0` not shapeshifted (`ShapeshiftForm.dbc` row otherwise).
     pub shapeshift_form: u8,
     /// `IsMouselooking()`: the camera rig's own mouse-look flag, the reference's `[cam+0x90] & 1`
@@ -699,6 +717,7 @@ pub(crate) struct Model {
     pub(crate) spell_usable: std::collections::HashMap<u32, SpellUsable>,
     /// `SpellIcon.dbc` lookup ([`SpellIconProbe`]).
     pub(crate) spell_icon_probe: Option<SpellIconProbe>,
+    pub(crate) item_icon_probe: Option<ItemIconProbe>,
     /// Creature display id to model path ([`CreatureModelProbe`]).
     pub(crate) creature_model_probe: Option<CreatureModelProbe>,
     /// The pet's spellbook, a second array as in the reference (`0xb700f0`, `0xb6f098`).
@@ -1597,6 +1616,7 @@ impl Model {
             measurer: None,
             texture_probe: None,
             spell_probe: None,
+            item_icon_probe: None,
             spell_mechanic_probe: None,
             player_cache: HashMap::new(),
             player_cache_enabled: [true, true],

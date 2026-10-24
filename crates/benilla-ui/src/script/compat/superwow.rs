@@ -291,6 +291,7 @@ mod option_verbs {
                 icon: Some("Interface\\Icons\\Spell_Nature_Rejuvenation".into()),
                 reagents: Vec::new(),
                 dispel: 0,
+                hidden_aura: false,
             })
         }));
 

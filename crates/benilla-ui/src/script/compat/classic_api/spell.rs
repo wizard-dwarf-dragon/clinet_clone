@@ -902,6 +902,7 @@ mod tests {
                 icon: None,
                 reagents: Vec::new(),
                 dispel,
+                hidden_aura: false,
             })
         }));
 
@@ -944,6 +945,7 @@ mod tests {
                 icon: Some("Interface\\Icons\\Spell_Nature_Rejuvenation".into()),
                 reagents: Vec::new(),
                 dispel: 0,
+                hidden_aura: false,
             })
         }));
 
@@ -998,6 +1000,7 @@ mod tests {
                 icon: Some("Interface\\Icons\\WRONG".into()),
                 reagents: Vec::new(),
                 dispel: 0,
+                hidden_aura: false,
             })
         }));
         assert_eq!(
@@ -1091,6 +1094,7 @@ mod tests {
                 icon: None,
                 reagents: vec![(17056, 1)],
                 dispel: 0,
+                hidden_aura: false,
             }),
             // A real spell that costs nothing.
             133 => Some(crate::script::SpellLookup {
@@ -1099,6 +1103,7 @@ mod tests {
                 icon: None,
                 reagents: Vec::new(),
                 dispel: 0,
+                hidden_aura: false,
             }),
             _ => None,
         }));
@@ -1141,6 +1146,7 @@ mod tests {
                 icon: None,
                 reagents: vec![(17056, 1)],
                 dispel: 0,
+                hidden_aura: false,
             })
         }));
         s.set_spellbook(crate::script::SpellBookState {
