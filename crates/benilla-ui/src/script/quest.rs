@@ -83,12 +83,21 @@ pub struct QuestState {
     /// `GetQuestBackgroundMaterial`, which the app fills from an item or GameObject source, never
     /// from the wire; nil reads as "Parchment" (`QuestFrame.lua:598-604`).
     pub background_material: Option<String>,
+    /// The quest id of whichever panel is live, `0` on the greeting panel and when no quest giver
+    /// is open: nampower's `GetQuestDialogQuestId()`.
+    ///
+    /// The wire carries it on all three quest panels — `SMSG_QUESTGIVER_QUEST_DETAILS`,
+    /// `_REQUEST_ITEMS` and `_OFFER_REWARD` each name the quest — and 1.12's own Lua carries it
+    /// nowhere: `GetTitleText` answers the title, and a title is not a key. The greeting panel is
+    /// a *list* of quests and names none of them, so `0` is the honest answer there.
+    pub quest_id: u32,
 }
 
 impl Default for QuestState {
     fn default() -> Self {
         QuestState {
             panel: QuestPanel::Detail,
+            quest_id: 0,
             greeting: String::new(),
             active_titles: Vec::new(),
             active_levels: Vec::new(),

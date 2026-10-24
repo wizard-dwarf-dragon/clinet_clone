@@ -52,6 +52,9 @@ fn combat_stats() -> UnitCombatStats {
 fn inventory_with_head_item() -> InventorySlots {
     let mut slots: InventorySlots = Default::default();
     slots[1] = Some(InvSlotView {
+        cooldown: None,
+        cooldown_legs: Default::default(),
+        use_spell_id: 0,
         duration_ms: None,
         already_bound: false,
         bar_placeable: true,

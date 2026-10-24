@@ -372,6 +372,7 @@ fn snapshot(
             }
         }
         QuestView::Detail(d) => QuestState {
+            quest_id: d.quest_id,
             panel: QuestPanel::Detail,
             title: sub(&d.title),
             body: sub(&d.details),
@@ -383,6 +384,7 @@ fn snapshot(
             ..Default::default()
         },
         QuestView::Progress(p) => QuestState {
+            quest_id: p.quest_id,
             panel: QuestPanel::Progress,
             title: sub(&p.title),
             body: sub(&p.request_text),
@@ -392,6 +394,7 @@ fn snapshot(
             ..Default::default()
         },
         QuestView::Reward(o) => QuestState {
+            quest_id: o.quest_id,
             panel: QuestPanel::Reward,
             title: sub(&o.title),
             body: sub(&o.offer_text),

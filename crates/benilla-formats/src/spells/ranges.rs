@@ -82,7 +82,7 @@ pub fn min_max_range(
 }
 
 /// `SpellRange.dbc`, by row id ([`crate::spells::SpellDisplay::range_index`]).
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct SpellRangeCatalog {
     ranges: HashMap<u32, SpellRange>,
 }

@@ -133,6 +133,11 @@ impl super::UiScript {
 
     /// Install nampower's `Spell.dbc` row readers, both built from the one name-to-column mapping
     /// in `benilla-app` (see [`super::SpellRecFieldProbe`]).
+    /// Install nampower's `SpellRange.dbc` reader.
+    pub fn set_spell_range_probe(&mut self, probe: super::SpellRangeProbe) {
+        self.model_mut().spell_range_probe = Some(probe);
+    }
+
     pub fn set_spell_rec_probes(
         &mut self,
         field: super::SpellRecFieldProbe,

@@ -67,6 +67,61 @@ struct CharFeedMemo {
     /// flight, this catches the frame a lock clears with no object moving
     /// (`SMSG_INVENTORY_CHANGE_FAILURE`).
     pending_epoch: gate::Watch,
+    /// `Cooldowns::feed_epoch`: an equipped slot's use cooldown is in these views now, and no
+    /// descriptor moves when one is armed or expires. The epoch is the right input rather than a
+    /// per-frame hold-open, because the triple itself is absolute — a running cooldown changes
+    /// nothing until it is armed, re-armed or pruned.
+    cooldowns_epoch: gate::Watch,
+}
+
+/// The three inputs an equipped slot's **use cooldown** needs, as one [`SystemParam`]: the record
+/// list, the spell catalog its query keys on, and the frame's one clock pair.
+///
+/// A group rather than three parameters because Bevy's `IntoSystem` stops at sixteen, and
+/// [`feed_char`] was already at that ceiling — which is a fair signal that its parameters wanted
+/// grouping by what they are *for* rather than listing one by one.
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct ItemCooldownInputs<'w> {
+    cooldowns: Option<Res<'w, crate::spell::Cooldowns>>,
+    spells: Option<Res<'w, crate::ui_action::Spells>>,
+    clock: Res<'w, crate::ui_script::UiClock>,
+}
+
+impl ItemCooldownInputs<'_> {
+    /// The tuple `slot_view` takes, in one place so the doll and the bank bags pass the same
+    /// thing.
+    fn parts(
+        &self,
+    ) -> (
+        Option<&crate::spell::Cooldowns>,
+        Option<&crate::ui_action::Spells>,
+        std::time::Instant,
+        f64,
+    ) {
+        (
+            self.cooldowns.as_deref(),
+            self.spells.as_deref(),
+            self.clock.anchor,
+            self.clock.ui_now,
+        )
+    }
+
+    /// `Cooldowns::feed_epoch`, or 0 with no list: the gate input that opens this feed on the
+    /// frame a trinket's cooldown is armed or pruned.
+    fn epoch(&self) -> u64 {
+        self.cooldowns.as_ref().map_or(0, |c| c.feed_epoch())
+    }
+}
+
+/// The three inputs a slot's **repair cost** needs beyond the item itself, as one [`SystemParam`]
+/// for the same reason: the price tables, the open vendor (whose guid is the only thing that turns
+/// the discount on) and the reaction catalogs the discount reads. The merchant window's own feeds
+/// take exactly the same three.
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct RepairInputs<'w> {
+    tables: Option<Res<'w, crate::ui_merchant::RepairTables>>,
+    merchant: Res<'w, crate::ui_merchant::MerchantOpen>,
+    reactions: crate::target::ReactionInputs<'w>,
 }
 
 /// The character-window feed; its bindings are `benilla-ui`'s `char_stats`.
@@ -512,6 +567,15 @@ fn slot_view(
     // `DurabilityCosts.dbc`/`DurabilityQuality.dbc` and the open merchant's price discount, the
     // two inputs to `0x4faf30`. Absent tables answer 0, as the merchant window's rows do.
     repair: (Option<&crate::ui_merchant::RepairTables>, f64),
+    // The three inputs an equipped slot's use cooldown needs, grouped as `repair` is: the record
+    // list, the spell catalog its query keys on, and the frame's one clock pair. Absent, every
+    // slot reads cold — which is what this verb answered unconditionally before it was fed.
+    cooldowns: (
+        Option<&crate::spell::Cooldowns>,
+        Option<&crate::ui_action::Spells>,
+        std::time::Instant,
+        f64,
+    ),
     guid: u64,
     live_id: u32,
 ) -> Option<InvSlotView> {
@@ -568,6 +632,9 @@ fn slot_view(
     // already in the slots above.
     let roll = obj.item_random_properties_id();
     let t = items.template(entry, guid, commands);
+    // The template's **on-use** spell block, the one a cooldown is queried against; the others
+    // are equip and proc triggers (`ui_items/feed.rs`'s bag cooldown reads the same field).
+    let use_spell = t.and_then(|t| t.use_spell);
     let (name, quality, display, link, equip_slots, kind, bar_placeable) = match t {
         Some(t) => {
             let name = rolls.name(&t.name, roll);
@@ -632,6 +699,29 @@ fn slot_view(
             random_properties_id: obj.item_random_properties_id(),
             spell_charges: obj.item_spell_charges(0).unwrap_or(0),
         },
+        // The use cooldown, keyed on the (use spell, item entry) pair exactly as the bag feed's
+        // is — `Cooldowns::info` matches an item record on both, so a trinket's record is found
+        // whether it was armed from a bag slot or from the doll.
+        use_spell_id: use_spell.map_or(0, |u| u.spell_id),
+        cooldown: use_spell.and_then(|u| {
+            let (Some(cds), anchor, ui_now) = (cooldowns.0, cooldowns.2, cooldowns.3) else {
+                return None;
+            };
+            let sd = cooldowns.1.and_then(|s| s.catalog.get(u.spell_id));
+            cds.info(u.spell_id, entry, sd, anchor)
+                .ui_triple(anchor, ui_now)
+        }),
+        cooldown_legs: match (use_spell, cooldowns.0) {
+            (Some(u), Some(cds)) => {
+                let sd = cooldowns.1.and_then(|s| s.catalog.get(u.spell_id));
+                crate::ui_script::cooldown_legs_view(
+                    &cds.legs(u.spell_id, entry, sd, cooldowns.2),
+                    cooldowns.2,
+                    cooldowns.3,
+                )
+            }
+            _ => Default::default(),
+        },
     })
 }
 
@@ -678,6 +768,12 @@ fn inventory_slots(
     sub_classes: Option<&crate::ui_items::ItemSubClasses>,
     classes: Option<&benilla_formats::ChrClasses>,
     repair: (Option<&crate::ui_merchant::RepairTables>, f64),
+    cooldowns: (
+        Option<&crate::spell::Cooldowns>,
+        Option<&crate::ui_action::Spells>,
+        std::time::Instant,
+        f64,
+    ),
 ) -> InventorySlots {
     let has_relic_slot = store
         .0
@@ -724,6 +820,10 @@ fn inventory_slots(
             enchants: Vec::new(),
             duration_ms: None,
             raw: benilla_ui::script::ItemRawFields::default(),
+            // Ammo has no on-use spell and so no cooldown of its own.
+            cooldown: None,
+            cooldown_legs: Default::default(),
+            use_spell_id: 0,
         });
     }
     // Equipment 1..=19, then `Bag0Slot`..`Bag3Slot` (20..=23 in `PaperDollItemFrame.dbc`), the
@@ -743,6 +843,7 @@ fn inventory_slots(
             sub_classes,
             has_relic_slot,
             repair,
+            cooldowns,
             guid,
             live,
         );
@@ -764,6 +865,12 @@ fn bank_bag_slots(
     names: &crate::names::NameCache,
     sub_classes: Option<&crate::ui_items::ItemSubClasses>,
     repair: (Option<&crate::ui_merchant::RepairTables>, f64),
+    cooldowns: (
+        Option<&crate::spell::Cooldowns>,
+        Option<&crate::ui_action::Spells>,
+        std::time::Instant,
+        f64,
+    ),
 ) -> BankBagSlots {
     let mut bags: BankBagSlots = Default::default();
     for (i, bag) in bags.iter_mut().enumerate() {
@@ -784,6 +891,9 @@ fn bank_bag_slots(
             // A bag is item class 1, which `DurabilityCosts` has no column for, so every bank bag
             // answers 0 through the same arithmetic rather than by a special case here.
             repair,
+            // A bank bag has no use spell, so this is the cold path either way; passed rather
+            // than stubbed so there is one shape of call into `slot_view`.
+            cooldowns,
             guid,
             BANK_BAG_LIVE_FIRST + i as u32,
         );
@@ -906,12 +1016,11 @@ pub(crate) fn feed_char(
     names: Res<crate::names::NameCache>,
     // `ItemSubClass.dbc`, for `GetInventoryItemCount`'s container count bit.
     sub_classes: Option<Res<crate::ui_items::ItemSubClasses>>,
-    // The three inputs to a slot's repair cost beyond the item itself: the price tables, the open
-    // vendor (whose guid is the only thing that turns the discount on) and the reaction catalogs
-    // the discount reads. The merchant window's own feeds take exactly the same four.
-    tables: Option<Res<crate::ui_merchant::RepairTables>>,
-    merchant: Res<crate::ui_merchant::MerchantOpen>,
-    reactions: crate::target::ReactionInputs,
+    repair_in: RepairInputs,
+    // An equipped slot's use cooldown. `GetInventoryItemCooldown` is a **stock** verb and read
+    // `(0, 0, 1)` unconditionally before this was taken, so no trinket ever drew its swirl on the
+    // paper doll.
+    cooldowns: ItemCooldownInputs,
 ) {
     let Some(mut script) = script else {
         return;
@@ -958,13 +1067,14 @@ pub(crate) fn feed_char(
     //
     // No `UNIT_NPC_FLAG_REPAIR` test, matching `RepairPurse::refuses`: the discount is a property
     // of the open merchant, not of its ability to repair.
-    let discount = merchant
+    let discount = repair_in
+        .merchant
         .vendor
         .and_then(|g| objects.store(g))
         .map_or(0.0, |vendor| {
             crate::target::vendor_price_discount(
-                reactions.factions.as_deref(),
-                &reactions.reputations,
+                repair_in.reactions.factions.as_deref(),
+                &repair_in.reactions.reputations,
                 vendor,
                 store,
             )
@@ -984,6 +1094,7 @@ pub(crate) fn feed_char(
     // Both catalogs load once at startup; one input covers the pair.
     let enchants_changed = enchants.as_ref().is_some_and(|r| r.is_changed())
         || props.as_ref().is_some_and(|r| r.is_changed());
+    let cooldowns_moved = memo.cooldowns_epoch.moved(cooldowns.epoch());
     let pending_held = !pending.is_empty();
     let pending_moved = memo.pending_epoch.moved(pending.epoch());
     // The f64 bits, not the value: a discount is one of five exact constants (0, .05, .10, .15,
@@ -991,7 +1102,7 @@ pub(crate) fn feed_char(
     let discount_moved = memo.repair_discount.moved(discount.to_bits());
     // The tables load once at startup; a frame before they land every cost reads 0, and this is
     // what re-runs the build on the frame they arrive.
-    let tables_added = tables.as_ref().is_some_and(|r| r.is_added());
+    let tables_added = repair_in.tables.as_ref().is_some_and(|r| r.is_added());
     gate::trace(
         "feed_char",
         &[
@@ -1007,6 +1118,7 @@ pub(crate) fn feed_char(
             ("pending-epoch", pending_moved),
             ("repair-discount", discount_moved),
             ("repair-tables", tables_added),
+            ("cooldowns", cooldowns_moved),
         ],
     );
     let gate = gate::Gate::new(
@@ -1021,7 +1133,8 @@ pub(crate) fn feed_char(
             || pending_held
             || pending_moved
             || discount_moved
-            || tables_added,
+            || tables_added
+            || cooldowns_moved,
     );
     if gate.skip() {
         return;
@@ -1051,7 +1164,8 @@ pub(crate) fn feed_char(
         &names,
         sub_classes.as_deref(),
         classes.as_deref().map(|t| &t.0),
-        (tables.as_deref(), discount),
+        (repair_in.tables.as_deref(), discount),
+        cooldowns.parts(),
     );
     let bank_bags = bank_bag_slots(
         store,
@@ -1066,7 +1180,8 @@ pub(crate) fn feed_char(
         &pending,
         &names,
         sub_classes.as_deref(),
-        (tables.as_deref(), discount),
+        (repair_in.tables.as_deref(), discount),
+        cooldowns.parts(),
     );
     // Both bands push under one `UNIT_INVENTORY_CHANGED`: one wire update, one event.
     // `PLAYERBANKSLOTS_CHANGED`'s two producers, planned off the old memo: `false` is the
@@ -1261,6 +1376,7 @@ mod tests {
             // The repair-cost inputs: with no vendor open and no tables loaded every slot's cost
             // is 0, which is what these bank-bag tests want.
             .init_resource::<crate::ui_merchant::MerchantOpen>()
+            .init_resource::<crate::ui_script::UiClock>()
             .init_resource::<crate::net::Reputations>()
             .insert_resource(NetCommands(tx));
         let fields = match bag {
@@ -1342,6 +1458,7 @@ mod tests {
             .init_resource::<crate::net::GuidIndex>()
             .init_resource::<crate::names::NameCache>()
             .init_resource::<crate::ui_merchant::MerchantOpen>()
+            .init_resource::<crate::ui_script::UiClock>()
             .init_resource::<crate::net::Reputations>()
             .insert_resource(crate::ui_merchant::RepairTables(repair_tables()))
             .insert_resource(NetCommands(tx));
@@ -1397,6 +1514,95 @@ mod tests {
                 .eval::<i64>(r#"local _, _, cost = TT:SetInventoryItem("player", 16) return cost"#)
                 .unwrap(),
         )
+    }
+
+    /// A worn trinket's use cooldown reaches the doll feed, and arming one **opens the gate** —
+    /// which is the whole risk in this change. No descriptor moves when a cooldown starts, so
+    /// without `Cooldowns::feed_epoch` as a gate input the swirl would appear only on the next
+    /// frame some unrelated thing changed.
+    ///
+    /// `GetInventoryItemCooldown` is a stock verb and answered `(0, 0, 1)` unconditionally before
+    /// this feed, so the character pane never drew a trinket's cooldown at all.
+    #[test]
+    fn arming_a_worn_trinkets_cooldown_opens_the_gate_and_reaches_the_stock_verb() {
+        use std::time::Instant;
+
+        const F_TRINKET_1: u16 = benilla_protocol::field::FIELD_PLAYER_INV_SLOT_HEAD + 2 * 12;
+        const TRINKET: u64 = 0x4000_0000_0000_0d0d;
+        const TRINKET_ENTRY: u32 = 11_815;
+        const USE_SPELL: u32 = 11_392;
+
+        let (tx, _rx) = crossbeam_channel::unbounded();
+        let mut app = App::new();
+        let anchor = Instant::now();
+        app.init_resource::<CharFeedState>()
+            .init_resource::<PaperDollBooth>()
+            .init_resource::<PendingItemOps>()
+            .init_resource::<Items>()
+            .init_resource::<crate::net::GuidIndex>()
+            .init_resource::<crate::names::NameCache>()
+            .init_resource::<crate::ui_merchant::MerchantOpen>()
+            .init_resource::<crate::net::Reputations>()
+            .init_resource::<crate::spell::Cooldowns>()
+            .insert_resource(crate::ui_script::UiClock {
+                anchor,
+                ui_now: 100.0,
+            })
+            .insert_resource(NetCommands(tx));
+        app.world_mut().spawn((
+            SelfPlayer,
+            ObjectStore(ObjectFields::from_pairs(&[
+                (F_TRINKET_1, TRINKET as u32),
+                (F_TRINKET_1 + 1, (TRINKET >> 32) as u32),
+            ])),
+        ));
+        let mut t = crate::items::test_template("Hand of Justice");
+        t.use_spell = Some(benilla_protocol::messages::ItemUseSpell {
+            spell_id: USE_SPELL,
+            cooldown_ms: 120_000,
+            category: 0,
+            category_cooldown_ms: 0,
+        });
+        app.world_mut()
+            .resource_mut::<Items>()
+            .insert_template(TRINKET_ENTRY, Some(t));
+        crate::items::test_spawn_item(
+            app.world_mut(),
+            TRINKET,
+            ObjectFields::from_pairs(&[(F_OBJECT_ENTRY, TRINKET_ENTRY)]),
+            false,
+        );
+        let mut script = UiScript::new().unwrap();
+        script.set_now(100.0);
+        app.insert_non_send_resource(script);
+
+        let ask = |app: &mut App| {
+            app.world_mut()
+                .non_send_resource_mut::<UiScript>()
+                .eval::<(f64, f64, i64)>(r#"return GetInventoryItemCooldown("player", 13)"#)
+                .unwrap()
+        };
+        // `add_systems` + `update`, not `run_system_once`: the gate's memo is a `Local`, and a
+        // one-shot run gets a fresh one every time — which makes `vm_reset` true on every call
+        // and opens the gate whatever its other inputs say. A test for a gate input has to run
+        // the system the way the schedule does, or it passes with that input deleted. (It did.)
+        app.add_systems(Update, feed_char);
+        app.update();
+        assert_eq!(ask(&mut app), (0.0, 0.0, 1), "nothing armed yet");
+        // A second frame with nothing moving, so the gate is genuinely shut before the arm.
+        app.update();
+
+        // The wire arms the item's use cooldown. Nothing about the item object changes.
+        app.world_mut()
+            .resource_mut::<crate::spell::Cooldowns>()
+            .apply_wire_item_cooldown(TRINKET_ENTRY, USE_SPELL, anchor);
+        app.update();
+        let (start, duration, enable) = ask(&mut app);
+        assert!(
+            (start - 100.0).abs() < 0.05 && duration > 0.0 && enable == 1,
+            "the armed cooldown reaches the stock verb on the frame it is armed, got \
+             {start} / {duration} / {enable}"
+        );
     }
 
     /// The equipped band's repair quote is `0x4faf30`'s own number, not 0 — which is what the

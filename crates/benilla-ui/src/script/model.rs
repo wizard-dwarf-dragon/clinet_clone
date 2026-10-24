@@ -71,6 +71,14 @@ pub type SpellProbe = Box<dyn Fn(u32) -> Option<SpellLookup>>;
 /// through (`benilla-app`'s `cursor.rs`). `None` where the row or its icon is absent.
 pub type ItemIconProbe = Box<dyn Fn(u32) -> Option<String>>;
 
+/// One `SpellRange.dbc` row by its index: `(min, max, flags)`, for nampower's
+/// `GetSpellRangeData(rangeIndex)`. `None` for an index no row occupies.
+///
+/// 1.12's Lua reaches a range only through `SpellRangeFunc`-formatted tooltip text, never the two
+/// yard numbers, and `C_Spell.IsSpellInRange` answers the *verdict* from the live usable map — so
+/// the yards themselves have no other path out of this client.
+pub type SpellRangeProbe = Box<dyn Fn(u32) -> Option<(f32, f32, u32)>>;
+
 /// One `Spell.dbc` column as nampower's `GetSpellRec`/`GetSpellRecField` hands it to Lua.
 ///
 /// The array variants are a **1-based Lua table of three**, which is not a guess:
@@ -829,6 +837,7 @@ pub(crate) struct Model {
     pub(crate) spell_modifier_probe: Option<SpellModifierProbe>,
     pub(crate) spell_rec_field_probe: Option<SpellRecFieldProbe>,
     pub(crate) spell_record_probe: Option<SpellRecordProbe>,
+    pub(crate) spell_range_probe: Option<SpellRangeProbe>,
     /// Creature display id to model path ([`CreatureModelProbe`]).
     pub(crate) creature_model_probe: Option<CreatureModelProbe>,
     /// The pet's spellbook, a second array as in the reference (`0xb700f0`, `0xb6f098`).
@@ -1733,6 +1742,7 @@ impl Model {
             spell_modifier_probe: None,
             spell_rec_field_probe: None,
             spell_record_probe: None,
+            spell_range_probe: None,
             spell_mechanic_probe: None,
             player_cache: HashMap::new(),
             player_cache_enabled: [true, true],

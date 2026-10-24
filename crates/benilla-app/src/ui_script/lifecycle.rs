@@ -288,6 +288,14 @@ fn install_spell_catalog_probe(world: &World, script: &mut UiScript) {
         // mechanic *name* needs it, so a missing or unreadable one costs exactly that name — not
         // the duration, the cost and the icon id beside it, which was the case while this whole
         // block sat inside `if let Some(mechanics)`.
+        // nampower's `GetSpellRangeData(rangeIndex)`: `SpellRange.dbc` by row index, which no
+        // other verb here reaches — `IsSpellInRange` answers the verdict, never the yards.
+        {
+            let ranges = spells.ranges.clone();
+            script.set_spell_range_probe(Box::new(move |index| {
+                ranges.get(index).map(|r| (r.min, r.max, r.flags))
+            }));
+        }
         install_spell_extras_probes(
             script,
             &spells.catalog,

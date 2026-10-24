@@ -247,8 +247,8 @@ pub use model::{
 };
 pub(crate) use model::{Model, PendingTimer};
 pub use model::{
-    PlayerCacheEntry, SelfCast, SelfMovement, ServerClock, SpellModifierProbe, SpellRecFieldProbe,
-    SpellRecValue, SpellRecordProbe,
+    PlayerCacheEntry, SelfCast, SelfMovement, ServerClock, SpellModifierProbe, SpellRangeProbe,
+    SpellRecFieldProbe, SpellRecValue, SpellRecordProbe,
 };
 pub use party::{PartyMemberInfo, PartyRequest, PartyState, RaidMemberInfo, SavedInstanceInfo};
 pub use pet::{PetActionView, PetStats};

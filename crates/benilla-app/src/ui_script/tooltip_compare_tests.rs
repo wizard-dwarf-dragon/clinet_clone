@@ -73,6 +73,9 @@ fn harness_with_bags() -> UiScript {
 fn seed_items(s: &mut UiScript) {
     let mut inv: InventorySlots = Default::default();
     inv[1] = Some(InvSlotView {
+        cooldown: None,
+        cooldown_legs: Default::default(),
+        use_spell_id: 0,
         duration_ms: None,
         already_bound: false,
         bar_placeable: true,
@@ -194,6 +197,9 @@ fn doll_hover_renders_the_live_instance() {
     // A broken helm: instance pair (0, 40), the template at full.
     let mut inv: InventorySlots = Default::default();
     inv[1] = Some(InvSlotView {
+        cooldown: None,
+        cooldown_legs: Default::default(),
+        use_spell_id: 0,
         duration_ms: None,
         already_bound: false,
         bar_placeable: true,

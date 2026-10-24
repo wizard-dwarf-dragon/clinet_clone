@@ -1375,6 +1375,9 @@ fn the_bar_bag_buttons_name_themselves_on_hover() {
     // inventory slot 20.
     let mut inv: benilla_ui::script::InventorySlots = Default::default();
     inv[20] = Some(benilla_ui::script::InvSlotView {
+        cooldown: None,
+        cooldown_legs: Default::default(),
+        use_spell_id: 0,
         duration_ms: None,
         already_bound: false,
         bar_placeable: true,

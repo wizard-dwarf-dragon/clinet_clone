@@ -215,6 +215,15 @@ pub struct InvSlotView {
     pub duration_ms: Option<u64>,
     /// The raw descriptor numbers nampower's equipment getters report ([`ItemRawFields`]).
     pub raw: ItemRawFields,
+    /// The slot's use cooldown, `(start_ms on the GetTime clock, duration_ms, enabled)`; `None`
+    /// is cold. Backs `GetInventoryItemCooldown` — a **stock 1.12 verb** that answered `(0, 0, 1)`
+    /// unconditionally until this was fed, so the paper doll never drew a trinket's swirl.
+    pub cooldown: Option<(i64, u32, bool)>,
+    /// The same query's three legs, for nampower's `GetTrinketCooldown`.
+    pub cooldown_legs: super::CooldownLegsView,
+    /// The template's on-use spell id, 0 for none: `GetTrinketCooldown`'s `itemActiveSpellId`,
+    /// and the spell the legs above were keyed on.
+    pub use_spell_id: u32,
 }
 
 /// The item-descriptor numbers nampower's `GetEquippedItem`/`GetEquippedItems` report, kept apart
@@ -876,13 +885,30 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // GetInventoryItemCooldown(unit, slot) → (start, duration, enable). Not fed: with no
-    // equipped-item cooldown source it answers `(0, 0, 1)`, no cooldown, as the container verb
-    // does; stock calls it on every slot update (`PaperDollFrame.lua:691`).
+    // GetInventoryItemCooldown(unit, slot) → (start, duration, enable), the triple stock calls on
+    // every slot update (`PaperDollFrame.lua:691`) to drive a worn item's cooldown swirl.
+    //
+    // **This answered `(0, 0, 1)` unconditionally until the doll feed carried a cooldown.** The
+    // shape was right and the number was always "cold", so nothing errored and no trinket ever
+    // swirled on the character pane — the quietest kind of wrong. The feed is
+    // `benilla-app`'s `ui_char::slot_view`, keyed on the (use spell, item entry) pair exactly as
+    // the bag feed's is, so one trinket reads the same cooldown from the doll and from a bag.
+    //
+    // A cold or absent slot is still `(0, 0, 1)`: the caller does arithmetic on these and stock
+    // `CooldownFrame_SetTimer` reads a 0 duration as "hide", so nil would be the wrong shape.
+    // Another unit's slot is cold too — an inspected player's cooldowns are not on the wire.
     g.set(
         "GetInventoryItemCooldown",
-        lua.create_function(|_, (_token, _slot): (Option<String>, i64)| {
-            Ok((0.0f64, 0.0f64, 1i64))
+        lua.create_function(|lua, (token, slot): (Option<String>, i64)| {
+            let cooldown = player_inv_slot(lua, &token, slot).and_then(|v| v.cooldown);
+            Ok(match cooldown {
+                Some((start_ms, duration_ms, enabled)) => (
+                    start_ms as f64 / 1000.0,
+                    f64::from(duration_ms) / 1000.0,
+                    i64::from(enabled),
+                ),
+                None => (0.0, 0.0, 1),
+            })
         })?,
     )?;
 

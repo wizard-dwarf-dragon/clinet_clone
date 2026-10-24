@@ -246,6 +246,9 @@ mod tests {
     fn doll_slots() -> crate::script::InventorySlots {
         let mut slots: crate::script::InventorySlots = Default::default();
         slots[1] = Some(InvSlotView {
+            cooldown: None,
+            cooldown_legs: Default::default(),
+            use_spell_id: 0,
             duration_ms: None,
             already_bound: false,
             bar_placeable: true,
@@ -266,6 +269,9 @@ mod tests {
             raw: Default::default(),
         });
         slots[11] = Some(InvSlotView {
+            cooldown: None,
+            cooldown_legs: Default::default(),
+            use_spell_id: 0,
             duration_ms: None,
             already_bound: false,
             bar_placeable: true,
@@ -286,6 +292,9 @@ mod tests {
             raw: Default::default(),
         });
         slots[19] = Some(InvSlotView {
+            cooldown: None,
+            cooldown_legs: Default::default(),
+            use_spell_id: 0,
             duration_ms: None,
             already_bound: false,
             bar_placeable: true,
@@ -460,6 +469,9 @@ mod tests {
         });
         // An equipped bag in Bag0Slot (id 20): its equip_slots is the four bag slots.
         slots[20] = Some(InvSlotView {
+            cooldown: None,
+            cooldown_legs: Default::default(),
+            use_spell_id: 0,
             duration_ms: None,
             already_bound: false,
             bar_placeable: true,
