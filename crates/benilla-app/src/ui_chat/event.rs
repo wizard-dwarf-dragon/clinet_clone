@@ -41,6 +41,12 @@ pub(crate) enum ChatEventKind {
     RaidLeader,
     RaidWarning,
     RaidBossEmote,
+    /// `CHAT_MSG_HARDCORE` (`0x5E`), the realm's hardcore-death broadcast channel — beyond 1.12,
+    /// which has no type past `0x5D` ([`benilla_protocol::messages::CHAT_MSG_HARDCORE`] carries
+    /// where the id was read). The chain's own `ChatFrame.xml` registers the event and its
+    /// `GlobalStrings.lua` has the `[Hardcore] %s: ` format, so the window needs nothing from us
+    /// but the fire.
+    Hardcore,
     /// `CHAT_MSG_FILTERED` (`0x5B`), the server's "your message was filtered" notice; `arg2` is the
     /// addressee the stock frame formats `CHAT_FILTERED` over (`ChatFrame.lua:1406`).
     Filtered,
@@ -225,6 +231,7 @@ impl ChatEventKind {
             K::RaidWarning,
             K::RaidBossEmote,
             K::Filtered,
+            K::Hardcore,
             K::Battleground,
             K::BattlegroundLeader,
             K::BgSystemNeutral,
@@ -409,6 +416,7 @@ pub(crate) fn event_name(kind: ChatEventKind) -> &'static str {
         K::RaidWarning => "CHAT_MSG_RAID_WARNING",
         K::RaidBossEmote => "CHAT_MSG_RAID_BOSS_EMOTE",
         K::Filtered => "CHAT_MSG_FILTERED",
+        K::Hardcore => "CHAT_MSG_HARDCORE",
         K::Battleground => "CHAT_MSG_BATTLEGROUND",
         K::BattlegroundLeader => "CHAT_MSG_BATTLEGROUND_LEADER",
         K::BgSystemNeutral => "CHAT_MSG_BG_SYSTEM_NEUTRAL",
@@ -546,6 +554,9 @@ pub(crate) fn default_color(kind: ChatEventKind) -> [u8; 3] {
         // `ChatTypeInfo["FILTERED"]` has no colour (`ChatFrame.lua:112`), so the line takes the
         // window's default, white; no bubble or edit box header shows this kind.
         K::Filtered => [255, 255, 255],
+        // The realm adds no `ChatTypeInfo["HARDCORE"]` colour of its own, so the line takes the
+        // window's default the way `FILTERED` does.
+        K::Hardcore => [255, 255, 255],
         K::Skill => [85, 85, 255],
         K::Loot => [0, 170, 0],
         K::Money => [255, 255, 0],
@@ -643,6 +654,7 @@ pub(crate) fn kind_of_wire(chat_type: u8) -> Option<ChatEventKind> {
         m::CHAT_MSG_RAID_WARNING => K::RaidWarning,
         m::CHAT_MSG_RAID_BOSS_EMOTE => K::RaidBossEmote,
         m::CHAT_MSG_FILTERED => K::Filtered,
+        m::CHAT_MSG_HARDCORE => K::Hardcore,
         m::CHAT_MSG_BATTLEGROUND => K::Battleground,
         m::CHAT_MSG_BATTLEGROUND_LEADER => K::BattlegroundLeader,
         m::CHAT_MSG_BG_SYSTEM_NEUTRAL => K::BgSystemNeutral,
@@ -683,5 +695,34 @@ pub(crate) fn language_name(id: u32) -> &'static str {
         14 => "Troll",
         33 => "Gutterspeak",
         _ => "", // 0, Universal, and unknown ids: no header
+    }
+}
+
+#[cfg(test)]
+mod hardcore_tests {
+    use super::{event_name, kind_of_wire, ChatEventKind as K};
+
+    /// The realm's hardcore channel, end to end through the decode: wire type `0x5E` is a kind,
+    /// that kind names the event the chain's `ChatFrame.xml` registers, and nothing in 1.12's own
+    /// range moved to make room for it.
+    ///
+    /// Pinned because the id came off two detours in the realm's patched `WoW.exe` and nothing
+    /// else states it: `reference/1.12-globals.tsv` has no `CHAT_MSG_HARDCORE`, so a wrong id
+    /// would simply mean a channel that never arrives, which is what it looked like before.
+    #[test]
+    fn the_realms_hardcore_chat_type_decodes_to_its_event() {
+        assert_eq!(
+            kind_of_wire(benilla_protocol::messages::CHAT_MSG_HARDCORE),
+            Some(K::Hardcore)
+        );
+        assert_eq!(event_name(K::Hardcore), "CHAT_MSG_HARDCORE");
+        assert_eq!(benilla_protocol::messages::CHAT_MSG_HARDCORE, 0x5E);
+        // 1.12's own types stop at BATTLEGROUND_LEADER, and its BG_SYSTEM block is far below, so
+        // `0x5E` was free; a decode for `0x5F` is still nobody's.
+        assert_eq!(
+            benilla_protocol::messages::CHAT_MSG_BATTLEGROUND_LEADER + 1,
+            benilla_protocol::messages::CHAT_MSG_HARDCORE
+        );
+        assert_eq!(kind_of_wire(0x5F), None);
     }
 }

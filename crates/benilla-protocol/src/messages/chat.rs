@@ -40,6 +40,18 @@ pub const CHAT_MSG_FILTERED: u8 = 0x5B;
 pub const CHAT_MSG_BATTLEGROUND: u8 = 0x5C;
 pub const CHAT_MSG_BATTLEGROUND_LEADER: u8 = 0x5D;
 
+/// Beyond 1.12, whose last type is `0x5D`: the realm's own hardcore-death broadcast channel,
+/// `[Hardcore] %s: ` (`CHAT_HARDCORE_GET` in its `GlobalStrings.lua`).
+///
+/// The id is read off the realm's patched `WoW.exe`, which carries this in a PE section it names
+/// `.tdata` alongside the string `"HARDCORE"` at `0xd06000`. Two detours do it: `0x49f7aa`, in the
+/// type-name lookup, jumps to `0xd06020`, which sets the name pointer to that string and the type
+/// to `$0x5e` before returning; and `0x49b193`, inside the `CHAT_MSG_*` fire helper `0x49b0b0`,
+/// jumps to `0xd06040`, which tests the type against `$0x5e` and swaps in the event-name index
+/// `0x21f`. Nothing in 1.12 claims `0x5E` — its `CHAT_MSG_BG_SYSTEM_*` sit at `0x52`-`0x54` — so
+/// there is no collision to arbitrate.
+pub const CHAT_MSG_HARDCORE: u8 = 0x5E;
+
 /// The only chat types the 1.12 client runs its `$`-macro expander over; the rest reach the frame
 /// verbatim. This is the wire gate (`0x49d5e4-0x49d606`); the re-expansion after a name query
 /// (`0x49cf36`) omits `0x5A`.

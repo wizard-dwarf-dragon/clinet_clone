@@ -2251,12 +2251,6 @@ mod tests {
         // Registered by a chain file we load and fired by nothing here; each says why.
         const UNPRODUCED: &[(&str, &str)] = &[
             (
-                "CHAT_MSG_HARDCORE",
-                "ChatFrame.xml — the realm's own hardcore-death broadcast channel. Its chat type \
-                 has no producer here: benilla routes no such server message, so the window \
-                 simply never receives one. Costs the death announcements, nothing functional",
-            ),
-            (
                 "MODIFIER_STATE_CHANGED",
                 "AIO's Dep_LibWindow-1.1 — a 2.x event for live modifier-key tracking, used to \
                  decide whether a window drag snaps. benilla tracks modifiers by polling \
