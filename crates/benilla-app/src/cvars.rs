@@ -1281,6 +1281,49 @@ pub(crate) const REGISTERED: &[Registered] = &[
         "nampower v2 addon-compat, STORED ONLY: benilla fires no `SPELL_START_SELF`/`_OTHER` — \
          their shape wants itemId/spellType/corpseOwnerGuid columns this client does not carry",
     ),
+    // The six `NP_EnableUnitEventsX` switches (nampower v2.33+): which unit tokens fire the
+    // GUID-keyed unit events, so an addon can cut the stream to the units it watches.
+    // `SuperCleveRoidMacros`'s `NampowerAPI.lua` writes all six at setup.
+    //
+    // STORED ONLY, and the reason is one step further back than the other `NP_Enable*` rows:
+    // benilla fires no GUID-keyed unit event at all — no `UNIT_HEALTH_GUID`, `UNIT_MANA_GUID`,
+    // `UNIT_RAGE_GUID`, `UNIT_ENERGY_GUID` or `UNIT_COMBAT_GUID` — so there is no stream for a
+    // filter to narrow. Registering them is what stops the engine's unknown-CVar warning and lets
+    // the addon's writes persist; it is not a claim that the events arrive. Defaults are
+    // upstream's own documented `0`.
+    ours(
+        "NP_EnableUnitEventsGuid",
+        "0",
+        "nampower v2 addon-compat, STORED ONLY: benilla fires no GUID-keyed unit event, so there \
+         is no stream for this switch to open",
+    ),
+    ours(
+        "NP_EnableUnitEventsGuidFiltering",
+        "0",
+        "nampower v2 addon-compat, STORED ONLY: the filter half of `NP_EnableUnitEventsGuid`, and \
+         there is nothing to filter",
+    ),
+    ours(
+        "NP_EnableUnitEventsMouseover",
+        "0",
+        "nampower v2 addon-compat, STORED ONLY: which tokens fire the GUID-keyed unit events, \
+         none of which this client raises",
+    ),
+    ours(
+        "NP_EnableUnitEventsParty",
+        "0",
+        "nampower v2 addon-compat, STORED ONLY: see `NP_EnableUnitEventsMouseover`",
+    ),
+    ours(
+        "NP_EnableUnitEventsPet",
+        "0",
+        "nampower v2 addon-compat, STORED ONLY: see `NP_EnableUnitEventsMouseover`",
+    ),
+    ours(
+        "NP_EnableUnitEventsRaid",
+        "0",
+        "nampower v2 addon-compat, STORED ONLY: see `NP_EnableUnitEventsMouseover`",
+    ),
     ours(
         "NP_EnableSpellGoEvents",
         "0",
@@ -4897,6 +4940,34 @@ mod tests {
             (
                 "NP_EnableSpellHealEvents",
                 "pfUI libs/libdebuff.lua writes it at PLAYER_LOGIN; no SPELL_HEAL_* here",
+            ),
+            // The six unit-event switches: `SuperCleveRoidMacros`'s `NampowerAPI.lua` writes all
+            // six at setup. One step further back than the four above — there is no GUID-keyed
+            // unit event here for a token filter to narrow, so nothing could read them even in
+            // principle until that family exists.
+            (
+                "NP_EnableUnitEventsGuid",
+                "SuperCleveRoidMacros NampowerAPI.lua writes it; no GUID-keyed unit events here",
+            ),
+            (
+                "NP_EnableUnitEventsGuidFiltering",
+                "SuperCleveRoidMacros NampowerAPI.lua writes it; no GUID-keyed unit events here",
+            ),
+            (
+                "NP_EnableUnitEventsMouseover",
+                "SuperCleveRoidMacros NampowerAPI.lua writes it; no GUID-keyed unit events here",
+            ),
+            (
+                "NP_EnableUnitEventsParty",
+                "SuperCleveRoidMacros NampowerAPI.lua writes it; no GUID-keyed unit events here",
+            ),
+            (
+                "NP_EnableUnitEventsPet",
+                "SuperCleveRoidMacros NampowerAPI.lua writes it; no GUID-keyed unit events here",
+            ),
+            (
+                "NP_EnableUnitEventsRaid",
+                "SuperCleveRoidMacros NampowerAPI.lua writes it; no GUID-keyed unit events here",
             ),
             // SuperWoW-era plate cast bar: pfUI's nameplates module writes 0 at load. benilla's
             // V-key plates draw no cast bar, so nothing here reads it — see the row's own note.

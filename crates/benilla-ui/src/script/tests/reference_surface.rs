@@ -306,6 +306,23 @@ fn allowed_beyond_1_12() -> HashSet<&'static str> {
         // neither: its only icon path for an item is `GetContainerItemInfo` on a bag slot you
         // already hold, and it has no way at all to ask about an arbitrary item id or to read the
         // two trinket slots as a pair. Both are in `SuperCleveRoidMacros`'s `HasFeature` table.
+        // nampower v2's bag group (same file), all three sharing one lookup so they cannot
+        // disagree about which of two identical stacks they mean. 1.12 can ask about a bag slot
+        // it names (`GetContainerItemInfo`) but has no search by item id or name, and no
+        // cooldown read that is not already slot-addressed.
+        // nampower v2's outbound group (same file). 1.12 cancels an aura only by its 1-based
+        // buff *index* (`CancelPlayerBuff`), casts only by book slot (`CastSpell`), and uses an
+        // item only by a bag slot it already names — so each of these is a different key into a
+        // send that exists, not a new send. The `*NoQueue` pair is the plain cast here: there is
+        // no spell queue to bypass (`docs/ADDON_COMPAT.md`).
+        "CancelPlayerAuraSlot",
+        "CancelPlayerAuraSpellId",
+        "CastSpellByNameNoQueue",
+        "CastSpellNoQueue",
+        "UseItemIdOrName",
+        "FindPlayerItemSlot",
+        "GetBagItem",
+        "GetItemIdCooldown",
         "GetItemIconTexture",
         "GetTrinkets",
         "PlayerIsMoving",
