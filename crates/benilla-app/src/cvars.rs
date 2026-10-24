@@ -1254,8 +1254,8 @@ pub(crate) const REGISTERED: &[Registered] = &[
     //
     // Unregistered, these were the six `unknown CVar '…' (not host-registered) — ignored` warnings
     // in the session log; registering them is only half the story, because **what an addon is
-    // asking for here is an event stream, not a stored number**. So exactly one of the five is
-    // live, and it is the one whose events this client can actually back:
+    // asking for here is an event stream, not a stored number**. So a row goes live only when
+    // this client can actually back its events — three of the five now can:
     ours(
         "NP_EnableAuraCastEvents",
         "0",
@@ -1271,7 +1271,7 @@ pub(crate) const REGISTERED: &[Registered] = &[
     //
     // The remaining two name event classes nothing here emits. They are stored so the write
     // round-trips and `GetCVar` answers, and consumed by nothing — the same deliberate,
-    // documented shape as the 22 stored-only queue rows above, and for the same reason: the
+    // documented shape as the 20 stored-only queue rows above, and for the same reason: the
     // alternative is not "they work", it is the engine warning this task started from.
     //
     // What each would need, stated so the gap is a gap and not a mystery:
