@@ -313,6 +313,8 @@ mod tests {
         slots.insert(
             1,
             ContainerSlot {
+                cooldown_legs: Default::default(),
+                use_spell_id: 0,
                 duration_ms: None,
                 charges: 0,
                 petition: None,
@@ -497,6 +499,8 @@ mod tests {
         slots.insert(
             3,
             ContainerSlot {
+                cooldown_legs: Default::default(),
+                use_spell_id: 0,
                 duration_ms: None,
                 charges: 0,
                 petition: None,

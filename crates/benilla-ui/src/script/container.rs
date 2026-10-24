@@ -43,6 +43,14 @@ pub struct ContainerSlot {
     pub durability: Option<(u32, u32)>,
     /// The use cooldown, `(start_ms on the GetTime clock, duration_ms, enabled)`; `None` if cold.
     pub cooldown: Option<(i64, u32, bool)>,
+    /// The same query's three legs kept apart, for nampower's `GetItemIdCooldown`. Fed beside
+    /// [`Self::cooldown`] from the one walk.
+    pub cooldown_legs: super::CooldownLegsView,
+    /// The template's on-use spell id, 0 for an item with none: `GetItemIdCooldown`'s
+    /// `itemActiveSpellId`, and the spell the cooldown legs above were keyed on — which is why it
+    /// rides here rather than being looked up again. Not the whole spell block: the other two or
+    /// three are equip and proc triggers, which no cooldown is queried against.
+    pub use_spell_id: u32,
     /// The instance carries `ITEM_FIELD_ITEM_TEXT_ID` (a mail copy): `GetContainerItemInfo`'s
     /// `readable`, which shows the Inspect cursor (`ContainerFrame.lua:638`).
     pub readable: bool,
@@ -736,6 +744,8 @@ mod tests {
         slots.insert(
             1,
             ContainerSlot {
+                cooldown_legs: Default::default(),
+                use_spell_id: 0,
                 duration_ms: None,
                 charges: 0,
                 petition: None,
@@ -979,6 +989,8 @@ mod tests {
         state.slots.insert(
             5,
             ContainerSlot {
+                cooldown_legs: Default::default(),
+                use_spell_id: 0,
                 duration_ms: None,
                 charges: 0,
                 petition: None,

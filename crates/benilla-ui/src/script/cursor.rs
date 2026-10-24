@@ -572,6 +572,8 @@ mod tests {
         slots.insert(
             1,
             crate::script::container::ContainerSlot {
+                cooldown_legs: Default::default(),
+                use_spell_id: 0,
                 duration_ms: None,
                 charges: 0,
                 petition: None,

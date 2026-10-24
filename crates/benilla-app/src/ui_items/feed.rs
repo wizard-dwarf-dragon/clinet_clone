@@ -662,6 +662,16 @@ fn resolve_slot(
                 .info(u.spell_id, entry, sd, now)
                 .ui_triple(now, ui_now)
         }),
+        use_spell_id: t.use_spell.map_or(0, |u| u.spell_id),
+        // The same query's three legs, for nampower's `GetItemIdCooldown`, off the same `now`.
+        cooldown_legs: t.use_spell.map_or_else(Default::default, |u| {
+            let sd = spells.and_then(|s| s.get(u.spell_id));
+            crate::ui_script::cooldown_legs_view(
+                &cooldowns.legs(u.spell_id, entry, sd, now),
+                now,
+                ui_now,
+            )
+        }),
         // Uses left, from the instance's own countdown of the pool block [`charge_pool`] names;
         // `ITEM_FIELD_SPELL_CHARGES` is signed the same way the template is (negative consumes
         // the item), so the magnitude is the count. Absent from the descriptor — which our own

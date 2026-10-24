@@ -12,6 +12,8 @@ fn one_item_backpack() -> ContainerState {
     slots.insert(
         1,
         ContainerSlot {
+            cooldown_legs: Default::default(),
+            use_spell_id: 0,
             charges: 0,
             duration_ms: None,
             petition: None,
@@ -244,6 +246,8 @@ fn escape_closes_an_open_stack_split_frame() {
     slots.insert(
         1,
         ContainerSlot {
+            cooldown_legs: Default::default(),
+            use_spell_id: 0,
             charges: 0,
             duration_ms: None,
             petition: None,

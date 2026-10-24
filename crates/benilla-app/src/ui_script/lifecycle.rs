@@ -38,6 +38,7 @@ fn install_boot_vm(world: &mut World) {
     install_addon_asset_resolvers(world, &mut script);
     install_spell_catalog_probe(world, &mut script);
     install_item_icon_probe(world, &mut script);
+    install_spell_modifier_probe(world, &mut script);
     seed_creature_info(world, &mut script);
     load_global_strings(world, &script);
     load_emote_tokens(world, &script);
@@ -201,6 +202,75 @@ fn install_item_icon_probe(world: &World, script: &mut UiScript) {
         .filter_map(|(id, d)| d.icon.clone().map(|icon| (id, icon)))
         .collect();
     script.set_item_icon_probe(Box::new(move |display_id| icons.get(&display_id).cloned()));
+}
+
+/// nampower's `GetSpellModifiers(spellId, modifierType)`: the `(flat, percent)` pair
+/// `spell/mods.rs`'s own reader folds out of the two `i32[64][29]` talent-modifier tables the
+/// wire fills.
+///
+/// The closure captures a **copy** of those tables and calls the real reader on it, rather than
+/// pushing the cells to Lua for a second fold. The arithmetic has four gates and a 64-bit sum,
+/// and `SpellModifiers::modifiers` is already its one implementation — the one the power cost is
+/// computed with — so a VM-side reimplementation would be free to drift from the number a player
+/// sees on their own action bar.
+///
+/// A copy means it goes stale, which is what [`refresh_spell_modifier_probe`] is for: the tables
+/// are live state (every `SMSG_SET_*_SPELL_MODIFIER`, and the class family as the avatar
+/// resolves), and they arrive **after** world entry has built this VM. Without the refresh this
+/// probe would answer `None` for the whole session, which is exactly the answer a client with no
+/// talents gives — a silent wrong one.
+fn install_spell_modifier_probe(world: &World, script: &mut UiScript) {
+    let Some(mods) = world.get_resource::<crate::spell::SpellModifiers>() else {
+        return;
+    };
+    let Some(spells) = world.get_resource::<crate::ui_action::Spells>() else {
+        return;
+    };
+    let displays = spells.catalog.displays_shared();
+    let snapshot = mods.clone();
+    script.set_spell_modifier_probe(Box::new(move |spell_id, op| {
+        snapshot.modifier_pair(displays.get(&spell_id)?, op)
+    }));
+}
+
+/// Reinstall [`install_spell_modifier_probe`]'s closure when the tables behind it move.
+///
+/// Gated on the resource's own generation rather than Bevy change detection, so a write that
+/// stores the value a cell already held does not rebuild the closure — and so the gate reads the
+/// same way as `Cooldowns::feed_epoch`, which is the precedent here. The rebuild copies ~15 KB
+/// and happens at login and on a respec, not per frame.
+///
+/// **Not an exclusive system**, although swapping a closure on the VM would be the obvious reason
+/// to make it one: an exclusive system in `Update` is ambiguous against every system it is not
+/// explicitly ordered against, and this one cost 274 pairs against
+/// `the_schedules_have_no_more_undeclared_orders_than_the_ceilings_say`'s ceiling. `NonSendMut`
+/// is all it needs.
+///
+/// The memo is a [`VmMemo`], not a bare `Local`, which
+/// `session.rs`'s own gate insists on and is right to: a memo about what this VM has been told
+/// must die with the VM. Here it means a fresh VM reinstalls the probe on its first frame even at
+/// an unchanged generation, which is exactly what a `/reload` needs — the new VM has no closure at
+/// all until something installs one.
+pub(crate) fn refresh_spell_modifier_probe(
+    script: Option<NonSendMut<UiScript>>,
+    mods: Option<Res<crate::spell::SpellModifiers>>,
+    spells: Option<Res<crate::ui_action::Spells>>,
+    mut seen: Local<crate::ui_script::VmMemo<Option<u64>>>,
+) {
+    let (Some(mut script), Some(mods), Some(spells)) = (script, mods, spells) else {
+        return;
+    };
+    let generation = mods.generation();
+    let seen = seen.get(&script);
+    if *seen == Some(generation) {
+        return;
+    }
+    *seen = Some(generation);
+    let displays = spells.catalog.displays_shared();
+    let snapshot = mods.clone();
+    script.set_spell_modifier_probe(Box::new(move |spell_id, op| {
+        snapshot.modifier_pair(displays.get(&spell_id)?, op)
+    }));
 }
 
 /// Install [`install_spell_probe`] from the world's catalog, if it has one. The boot VM built at
@@ -1220,6 +1290,100 @@ mod tests {
             "a cooldown armed before the rebuild derived start {} ms; stock Cooldown.lua hides \
              anything but `start > 0`",
             triple.0
+        );
+    }
+}
+
+#[cfg(test)]
+mod spell_modifier_probe_tests {
+    use super::*;
+    use benilla_formats::{SpellCatalog, SpellDisplay};
+    use bevy::ecs::system::RunSystemOnce;
+    use std::collections::HashMap;
+
+    /// Improved Fireball-shaped: a mage spell (family 3) with family bit 0 set.
+    const FIREBALL: u32 = 133;
+
+    fn app() -> App {
+        let mut app = App::new();
+        let mut spells = crate::ui_action::Spells::empty_for_tests();
+        spells.catalog = SpellCatalog::from_displays(HashMap::from([(
+            FIREBALL,
+            SpellDisplay {
+                spell_family: 3,
+                spell_family_flags: 1,
+                ..Default::default()
+            },
+        )]));
+        app.insert_resource(spells);
+        let mut mods = crate::spell::SpellModifiers::default();
+        mods.set_class_family(3);
+        app.insert_resource(mods);
+        app.insert_non_send_resource(UiScript::new().unwrap());
+        app
+    }
+
+    fn ask(app: &App) -> (i64, i64, i64) {
+        app.world()
+            .non_send_resource::<UiScript>()
+            .eval("return GetSpellModifiers(133, 14)")
+            .unwrap()
+    }
+
+    /// The whole chain, which no unit test on either side can see: a wire write moves the tables,
+    /// the generation moves with it, the refresher reinstalls the closure, and Lua's
+    /// `GetSpellModifiers` answers the pair `spell/mods.rs`' own reader folded.
+    ///
+    /// Worth a test of its own because every link fails quietly. A probe never installed, a
+    /// generation never bumped, or a closure holding a copy from before the talents arrived all
+    /// read as "this spell has no modifier" — which is also the correct answer for most spells,
+    /// so nothing would look wrong.
+    #[test]
+    fn a_wire_write_reaches_lua_through_a_reinstalled_probe() {
+        let mut app = app();
+        // No probe yet: the honest nothing.
+        assert_eq!(ask(&app), (0, 0, 0), "no probe installed yet");
+
+        app.world_mut()
+            .run_system_once(refresh_spell_modifier_probe)
+            .unwrap();
+        assert_eq!(
+            ask(&app),
+            (0, 0, 0),
+            "installed, and the tables really are empty"
+        );
+
+        // The wire writes a cell. Until the refresher runs again the closure holds the old copy —
+        // which is exactly the staleness the generation exists to catch, so it is asserted.
+        app.world_mut()
+            .resource_mut::<crate::spell::SpellModifiers>()
+            .set(true, 0, crate::spell::OP_COST, -30);
+        assert_eq!(
+            ask(&app),
+            (0, 0, 0),
+            "the installed copy predates the write"
+        );
+
+        app.world_mut()
+            .run_system_once(refresh_spell_modifier_probe)
+            .unwrap();
+        assert_eq!(
+            ask(&app),
+            (-30, 100, 1),
+            "the reinstalled closure folds the new cell, and 100 is the identity multiplier"
+        );
+
+        // A fresh VM gets its own closure, although the generation has not moved: the memo is a
+        // `VmMemo`, so it died with the old VM.
+        app.insert_non_send_resource(UiScript::new().unwrap());
+        assert_eq!(ask(&app), (0, 0, 0), "a new VM has no closure at all");
+        app.world_mut()
+            .run_system_once(refresh_spell_modifier_probe)
+            .unwrap();
+        assert_eq!(
+            ask(&app),
+            (-30, 100, 1),
+            "and the first frame after a /reload installs one"
         );
     }
 }

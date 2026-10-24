@@ -73,10 +73,17 @@ impl SpellMod {
 
 /// The two tables and the class family the gate compares against (`0xcead60`, `0xcecb30`,
 /// `0xcecaac`). Written only by the wire, cleared only at world-enter, read live.
-#[derive(Resource)]
+#[derive(Resource, Clone)]
 pub(crate) struct SpellModifiers {
     flat: [i32; CELLS],
     pct: [i32; CELLS],
+    /// Bumped on every write and on the world-enter clear: what
+    /// `ui_script::lifecycle::refresh_spell_modifier_probe` watches, so nampower's
+    /// `GetSpellModifiers` probe is reinstalled exactly when the tables it folds have moved.
+    ///
+    /// The class family counts as a write: the gate compares against it, so a spell that read
+    /// `None` before the avatar resolved reads a real pair after.
+    generation: u64,
     /// The local player's class spell-family (`ChrClasses.dbc` field 15); 0 until the avatar
     /// resolves, which the reader's `SpellFamilyName != 0` gate covers.
     class_family: u32,
@@ -88,6 +95,7 @@ impl Default for SpellModifiers {
             flat: [0; CELLS],
             pct: [0; CELLS],
             class_family: 0,
+            generation: 0,
         }
     }
 }
@@ -111,10 +119,19 @@ impl SpellModifiers {
         } else {
             self.pct[cell] = value;
         }
+        self.generation = self.generation.wrapping_add(1);
+    }
+
+    /// The counter a VM-side probe watches; see [`Self::generation`].
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation
     }
 
     /// Set the gate's class family (`0x6e6ca0`).
     pub(crate) fn set_class_family(&mut self, family: u32) {
+        if self.class_family != family {
+            self.generation = self.generation.wrapping_add(1);
+        }
         self.class_family = family;
     }
 
@@ -123,6 +140,7 @@ impl SpellModifiers {
         self.flat = [0; CELLS];
         self.pct = [0; CELLS];
         self.class_family = 0;
+        self.generation = self.generation.wrapping_add(1);
     }
 
     /// `GetSpellModifiers 0x6e6b30` for one spell and op. `None` covers all four of its false
@@ -160,6 +178,24 @@ impl SpellModifiers {
     /// Apply a spell's modifier for `op` to `value`: the applier with its `test al,al` gate.
     pub(crate) fn apply(&self, d: &SpellDisplay, op: u8, value: i32) -> i32 {
         self.modifiers(d, op).map_or(value, |m| m.apply(value))
+    }
+
+    /// [`Self::modifiers`] as the pair nampower's `GetSpellModifiers(spellId, modifierType)`
+    /// hands to Lua: `(flat, percent)`, where `percent` is the **final multiplier** the reader
+    /// already added 100 to — `SuperCleveRoidMacros` states that in its own words ("Nampower
+    /// returns percent as final multiplier (90 = 90% of original, not -10% change)",
+    /// `Utility.lua:6932`) and multiplies by `percent / 100`.
+    ///
+    /// `None` passes through unchanged, and it has to: the consumer's third return is a
+    /// has-modifier flag it tests before using either number
+    /// (`if not hasModifier or (flat == 0 and percent == 0) then return nil end`), and a `(0, 0)`
+    /// pair would make every unmodified spell look like one whose duration is multiplied by zero.
+    /// That is the same trap [`Self::modifiers`]' own doc names for the reference's callers.
+    ///
+    /// The one reader of the tables stays the one reader: the Lua probe calls this rather than
+    /// folding a pushed copy, so nampower's answer and the power cost cannot disagree.
+    pub(crate) fn modifier_pair(&self, d: &SpellDisplay, op: u8) -> Option<(i32, i32)> {
+        self.modifiers(d, op).map(|m| (m.flat, m.pct))
     }
 }
 
@@ -207,6 +243,74 @@ mod tests {
         let mut mods = SpellModifiers::default();
         mods.set_class_family(3);
         mods
+    }
+
+    /// [`SpellModifiers::modifier_pair`], nampower's `GetSpellModifiers` return, and the
+    /// generation that makes the Lua probe follow it.
+    ///
+    /// The `None` is the contract: the consumer's third return is a has-modifier flag it tests
+    /// before touching either number, and the duration path multiplies by `percent / 100`. A
+    /// `(0, 0)` pair for an unmodified spell would zero every debuff timer that asks.
+    #[test]
+    fn the_modifier_pair_is_none_until_a_cell_applies_and_the_generation_follows() {
+        let mut mods = mage_tables();
+        let seen = mods.generation();
+
+        let fireball = mage(&[0]);
+        assert_eq!(
+            mods.modifier_pair(&fireball, OP_COST),
+            None,
+            "an empty table is no modifier, not a zeroing one"
+        );
+
+        // −30 mana flat on bit 0's spells, which is Improved Fireball-shaped.
+        mods.set(true, 0, OP_COST, -30);
+        assert_eq!(
+            mods.modifier_pair(&fireball, OP_COST),
+            Some((-30, 100)),
+            "100 is the identity multiplier the reader adds once, not a doubling"
+        );
+        assert_ne!(
+            mods.generation(),
+            seen,
+            "the write moved the generation, which is what makes the Lua probe reinstall"
+        );
+
+        // A percentage on the same cell: the pair carries both, the percent already +100.
+        mods.set(false, 0, OP_COST, -40);
+        assert_eq!(mods.modifier_pair(&fireball, OP_COST), Some((-30, 60)));
+        // And the gates still shut it out: a different op, a spell with no family bits, and a
+        // spell of another class all read None.
+        assert_eq!(mods.modifier_pair(&fireball, 1), None);
+        assert_eq!(mods.modifier_pair(&mage(&[]), OP_COST), None);
+        assert_eq!(
+            mods.modifier_pair(
+                &SpellDisplay {
+                    spell_family: 7,
+                    spell_family_flags: 1,
+                    ..Default::default()
+                },
+                OP_COST
+            ),
+            None,
+            "a warlock spell against a mage's tables"
+        );
+
+        // The class family counts as a write, because the gate compares against it.
+        let before = mods.generation();
+        mods.set_class_family(3);
+        assert_eq!(
+            mods.generation(),
+            before,
+            "an unchanged family is not a write"
+        );
+        mods.set_class_family(7);
+        assert_ne!(mods.generation(), before);
+        assert_eq!(
+            mods.modifier_pair(&fireball, OP_COST),
+            None,
+            "and the gate really moved with it"
+        );
     }
 
     /// Uses the asymmetric pair (5, 14): a transposed index would serve bit 14's spell instead.

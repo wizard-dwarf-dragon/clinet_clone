@@ -25,7 +25,7 @@ pub(crate) mod validator;
 // `send_spell_cast` is private to `cast_send`, so no second send path can exist.
 pub(crate) use cast_send::{CastCommit, CastLadder, TargetedBind};
 pub(crate) use cast_target::AutoSelfCast;
-pub(crate) use cooldowns::Cooldowns;
+pub(crate) use cooldowns::{CooldownInfo, CooldownLegs, Cooldowns};
 pub(crate) use inflight::{
     inflight, ActiveChannel, AutoRepeatActive, LocalMoveStart, PendingCast, QueuedMeleeSpell,
     SPELL_INTERRUPT_MOVEMENT,

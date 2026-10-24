@@ -64,6 +64,8 @@ fn merchant_compare_renders_the_compare_shape_and_no_hover_seats_a_plate() {
     slots.insert(
         1,
         ContainerSlot {
+            cooldown_legs: Default::default(),
+            use_spell_id: 0,
             duration_ms: None,
             charges: 0,
             petition: None,

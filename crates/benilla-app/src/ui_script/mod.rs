@@ -195,6 +195,29 @@ pub(crate) struct UiClock {
     pub(crate) ui_now: f64,
 }
 
+/// [`crate::spell::CooldownLegs`] on the VM's `GetTime()` clock, the one conversion both feeds
+/// that carry it use — the spellbook's and the bags'.
+///
+/// Here rather than in either feed because both must spell it the same way: a leg's remainder is
+/// derived in the Lua binding from `GetTime()`, so if the two feeds disagreed about the start, the
+/// same item's cooldown would read differently through `GetSpellIdCooldown` and
+/// `GetItemIdCooldown`.
+pub(crate) fn cooldown_legs_view(
+    legs: &crate::spell::CooldownLegs,
+    anchor: std::time::Instant,
+    ui_now: f64,
+) -> benilla_ui::script::CooldownLegsView {
+    let leg =
+        |info: Option<crate::spell::CooldownInfo>| info.and_then(|i| i.ui_triple(anchor, ui_now));
+    benilla_ui::script::CooldownLegsView {
+        individual: leg(legs.individual),
+        category_id: legs.category_id,
+        category: leg(legs.category),
+        gcd_category_id: legs.gcd_category_id,
+        gcd: leg(legs.gcd),
+    }
+}
+
 /// The pre-boot pair, replaced by [`lifecycle::seed_vm_clock`] at the first VM.
 impl Default for UiClock {
     fn default() -> Self {
@@ -337,6 +360,14 @@ impl Plugin for UiScriptPlugin {
             )
             // In the feed phase, so an `OnUpdate` reads this frame's `GetFramerate()`.
             .add_systems(Update, feed_framerate.in_set(UiFeed))
+            // nampower's `GetSpellModifiers` probe, reinstalled when the wire moves the talent
+            // tables behind it (login, a respec). In the feed phase for the ordinary reason —
+            // the VM must answer out of this frame's state — and exclusive because it swaps a
+            // closure on the VM.
+            .add_systems(
+                Update,
+                lifecycle::refresh_spell_modifier_probe.in_set(UiFeed),
+            )
             // `WOW_FLASH_CHURN=1` only; a no-op otherwise. After the tick, because what it
             // watches is the visibility the frame's handlers just produced — a reading taken
             // before them would miss the very edges it exists to count.

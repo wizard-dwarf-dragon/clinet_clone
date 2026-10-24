@@ -756,6 +756,8 @@ fn backpack() -> ContainerState {
     slots.insert(
         1,
         ContainerSlot {
+            cooldown_legs: Default::default(),
+            use_spell_id: 0,
             charges: 0,
             duration_ms: None,
             petition: None,

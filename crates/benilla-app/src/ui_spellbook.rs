@@ -218,9 +218,17 @@ fn feed_spellbook(
     // `GetTime` clock, frame-stable per arm, so a running cooldown never churns the diff.
     let (anchor, ui_now) = (clock.anchor, clock.ui_now);
     for slot in &mut fresh.slots {
+        let d = spells.catalog.get(slot.spell_id);
         slot.cooldown = cooldowns
-            .info(slot.spell_id, 0, spells.catalog.get(slot.spell_id), anchor)
+            .info(slot.spell_id, 0, d, anchor)
             .ui_triple(anchor, ui_now);
+        // The same query's three legs, for nampower's `GetSpellIdCooldown`. Off the same `anchor`
+        // as the folded triple above, so the two cannot describe different timers.
+        slot.cooldown_legs = crate::ui_script::cooldown_legs_view(
+            &cooldowns.legs(slot.spell_id, 0, d, anchor),
+            anchor,
+            ui_now,
+        );
     }
     if fresh != memory.pushed {
         gate.audit("feed_spellbook", "the spellbook snapshot");
@@ -374,6 +382,9 @@ fn build_book(
             };
             slots.push(SpellSlotView {
                 spell_id,
+                // Both cooldown fields are filled by the one walk below, which is where the
+                // `anchor` lives; this is the slot's identity only.
+                cooldown_legs: benilla_ui::script::CooldownLegsView::default(),
                 name: d.map(|d| d.name.clone()).unwrap_or_default(),
                 rank: d.and_then(|d| d.rank.clone()),
                 texture,

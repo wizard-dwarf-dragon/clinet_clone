@@ -71,6 +71,19 @@ pub type SpellProbe = Box<dyn Fn(u32) -> Option<SpellLookup>>;
 /// through (`benilla-app`'s `cursor.rs`). `None` where the row or its icon is absent.
 pub type ItemIconProbe = Box<dyn Fn(u32) -> Option<String>>;
 
+/// nampower's `GetSpellModifiers(spellId, modifierType)`: the `(flat, percent)` pair the client's
+/// own `GetSpellModifiers 0x6e6b30` folds out of its two talent-modifier tables, or `None` for
+/// any of that reader's four false exits (the spell has no family, it is not the player's class
+/// family, it carries `AttributesEx3` bit 29, or both sums came out zero).
+///
+/// **A probe, not a pushed snapshot, and reinstalled when the tables change.** The arithmetic has
+/// four gates and a 64-bit fold, and it is already written once in `benilla-app`'s
+/// `spell/mods.rs` — the only reader of the two `i32[64][29]` tables the wire fills. Pushing the
+/// tables here and folding them again would be a second implementation of that reader, free to
+/// drift from the one the power cost is computed with. So the closure calls the real one, and
+/// `ui_script/lifecycle.rs` reinstalls it whenever the wire writes a cell.
+pub type SpellModifierProbe = Box<dyn Fn(u32, u8) -> Option<(i32, i32)>>;
+
 /// A spell id to its `Spell.dbc` `Mechanic` column and that mechanic's enUS name from
 /// `SpellMechanic.dbc`, for ClassicAPI's `C_Spell.GetSpellMechanicByID`.
 ///
@@ -785,6 +798,7 @@ pub(crate) struct Model {
     /// `SpellIcon.dbc` lookup ([`SpellIconProbe`]).
     pub(crate) spell_icon_probe: Option<SpellIconProbe>,
     pub(crate) item_icon_probe: Option<ItemIconProbe>,
+    pub(crate) spell_modifier_probe: Option<SpellModifierProbe>,
     /// Creature display id to model path ([`CreatureModelProbe`]).
     pub(crate) creature_model_probe: Option<CreatureModelProbe>,
     /// The pet's spellbook, a second array as in the reference (`0xb700f0`, `0xb6f098`).
@@ -1686,6 +1700,7 @@ impl Model {
             texture_probe: None,
             spell_probe: None,
             item_icon_probe: None,
+            spell_modifier_probe: None,
             spell_mechanic_probe: None,
             player_cache: HashMap::new(),
             player_cache_enabled: [true, true],

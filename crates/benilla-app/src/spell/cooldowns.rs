@@ -101,6 +101,22 @@ pub(crate) fn ui_stamp(at: Instant, anchor: Instant, ui_now: f64) -> f64 {
     }
 }
 
+/// [`Cooldowns::legs`]' answer: the three legs of one cooldown query, each with the category id
+/// it was keyed on. A `None` leg is cold — never a zeroed [`CooldownInfo`], because nampower's
+/// table reports an `isOn…` flag per leg and "no record" and "a record with nothing left" are
+/// different answers to it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct CooldownLegs {
+    /// The spell's own recovery, keyed on the (spell, item) pair.
+    pub(crate) individual: Option<CooldownInfo>,
+    /// `Spell.dbc` `Category`, the id the category leg was keyed on; 0 for a spell with none.
+    pub(crate) category_id: u32,
+    pub(crate) category: Option<CooldownInfo>,
+    /// `StartRecoveryCategory`, the id the GCD leg was keyed on.
+    pub(crate) gcd_category_id: u32,
+    pub(crate) gcd: Option<CooldownInfo>,
+}
+
 /// The player's cooldown list (the client's `SpellHistory` at `0xcecaec`); the pet list has no
 /// consumer.
 #[derive(Resource, Default)]
@@ -511,6 +527,84 @@ impl Cooldowns {
         now: Instant,
     ) -> bool {
         self.info(spell_id, item_entry, spell, now).remaining_ms > 0
+    }
+
+    /// [`Self::info`]'s three legs kept apart, for nampower's `GetSpellIdCooldown` /
+    /// `GetItemIdCooldown`, which report each separately with its own start, duration, remainder
+    /// and `isOn…` flag (the twenty key names are in the DLL's string pool at `0xa88d4`).
+    ///
+    /// Exactly the same walk and exactly the same arms as [`Self::info`] — including its
+    /// `cooldown_query_excluded` early-out, the parked record's "full duration, disabled" arm and
+    /// the GCD leg's indifference to `on_hold` — so the folded answer a cooldown swirl draws and
+    /// the three legs an addon reads can never describe different timers. A second walk with its
+    /// own copy of those arms is how they would come to.
+    pub(crate) fn legs(
+        &self,
+        spell_id: u32,
+        item_entry: u32,
+        spell: Option<&SpellDisplay>,
+        now: Instant,
+    ) -> CooldownLegs {
+        let category = spell.map_or(0, |s| s.category);
+        let gcd_category = spell.map_or(0, |s| s.start_recovery_category);
+        let mut out = CooldownLegs {
+            individual: None,
+            category_id: category,
+            category: None,
+            gcd_category_id: gcd_category,
+            gcd: None,
+        };
+        if spell.is_some_and(|s| s.cooldown_query_excluded()) {
+            return out;
+        }
+        // Longest-wins per leg, as `info` picks longest-wins across all three.
+        let consider =
+            |best: &mut Option<CooldownInfo>, timer: &Timer, remaining: Duration, enabled: bool| {
+                let remaining_ms = remaining.as_millis().min(u128::from(u32::MAX)) as u32;
+                if best.is_none_or(|b| remaining_ms > b.remaining_ms) {
+                    *best = Some(CooldownInfo {
+                        start: timer.start,
+                        remaining_ms,
+                        duration_ms: timer.duration.as_millis().min(u128::from(u32::MAX)) as u32,
+                        enabled,
+                    });
+                }
+            };
+        for r in &self.records {
+            if r.spell_id == spell_id && r.item_id == item_entry {
+                if r.on_hold {
+                    consider(&mut out.individual, &r.recovery, r.recovery.duration, false);
+                } else {
+                    consider(
+                        &mut out.individual,
+                        &r.recovery,
+                        r.recovery.remaining(now),
+                        true,
+                    );
+                }
+            }
+            if (r.category != 0 && r.category == category) || r.category_wildcard {
+                if r.on_hold {
+                    consider(
+                        &mut out.category,
+                        &r.category_recovery,
+                        r.category_recovery.duration,
+                        false,
+                    );
+                } else {
+                    consider(
+                        &mut out.category,
+                        &r.category_recovery,
+                        r.category_recovery.remaining(now),
+                        true,
+                    );
+                }
+            }
+            if r.gcd_category == gcd_category && !r.gcd.duration.is_zero() {
+                consider(&mut out.gcd, &r.gcd, r.gcd.remaining(now), true);
+            }
+        }
+        out
     }
 
     /// The running global cooldown as one timer — the record whose GCD leg has the most left,

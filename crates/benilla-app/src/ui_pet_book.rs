@@ -161,6 +161,13 @@ fn slot_view(
             .cooldowns
             .info(spell_id, 0, Some(d), now)
             .ui_triple(anchor, ui_now),
+        // The same query's legs, so nampower's `GetSpellIdCooldown` answers for a pet spell as
+        // it does for a player one — the slot shape is shared and so is the arithmetic.
+        cooldown_legs: crate::ui_script::cooldown_legs_view(
+            &bar.cooldowns.legs(spell_id, 0, Some(d), now),
+            anchor,
+            ui_now,
+        ),
         // Off the raw word; `0x4bdd65` also requires a `Spell.dbc` record, which every slot has.
         autocast: Some((entry.autocast_allowed(), entry.autocast_on())),
         packed: entry.packed,

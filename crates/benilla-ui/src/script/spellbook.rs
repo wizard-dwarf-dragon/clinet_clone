@@ -33,6 +33,27 @@ pub struct SpellTabView {
     pub num_spells: u32,
 }
 
+/// One cooldown query's three legs, each on the `GetTime()` clock as
+/// `(start_ms, duration_ms, enabled)` and `None` when that leg holds no record — nampower's
+/// `GetSpellIdCooldown`/`GetItemIdCooldown` report an `isOn…` flag per leg, and "no record" and
+/// "a record with nothing left" are different answers to it.
+///
+/// The arithmetic is `benilla-app`'s `spell/cooldowns.rs`, which folds the same three into the one
+/// number a cooldown swirl draws; this carries them apart. Starts and durations are absolute, so
+/// a running cooldown never churns the diff of whatever snapshot holds this, and a remainder is
+/// derived in the binding from `GetTime()` rather than pushed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CooldownLegsView {
+    /// The spell's (or item's) own recovery.
+    pub individual: Option<(i64, u32, bool)>,
+    /// `Spell.dbc` `Category`, the id the category leg was keyed on; 0 for none.
+    pub category_id: u32,
+    pub category: Option<(i64, u32, bool)>,
+    /// `StartRecoveryCategory`, the id the GCD leg was keyed on.
+    pub gcd_category_id: u32,
+    pub gcd: Option<(i64, u32, bool)>,
+}
+
 /// One spell in the flat book, every field resolved by the app.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SpellSlotView {
@@ -51,6 +72,10 @@ pub struct SpellSlotView {
     /// `(start_ms on the GetTime clock, duration_ms, enabled)`, the triple the action bar carries;
     /// `None` is cold. The start is absolute, so a running cooldown never churns the book diff.
     pub cooldown: Option<(i64, u32, bool)>,
+    /// The same query's three legs kept apart, for nampower's `GetSpellIdCooldown`. Fed beside
+    /// [`Self::cooldown`] from the one walk, so the folded number a swirl draws and the legs an
+    /// addon reads cannot describe different timers.
+    pub cooldown_legs: CooldownLegsView,
     /// `GetSpellAutocast`'s `(allowed, enabled)`, pet book only, read off the pet's raw word
     /// (`0x4bd160`, bits 31 and 30).
     pub autocast: Option<(bool, bool)>,
@@ -97,6 +122,13 @@ impl super::UiScript {
 
     pub fn set_spell_icon_probe(&mut self, probe: super::SpellIconProbe) {
         self.model_mut().spell_icon_probe = Some(probe);
+    }
+
+    /// Install (or replace) nampower's `GetSpellModifiers` fold. Replaced rather than set once:
+    /// the tables behind it are live wire state, so `ui_script/lifecycle.rs` calls this again
+    /// whenever a `SMSG_SET_*_SPELL_MODIFIER` lands.
+    pub fn set_spell_modifier_probe(&mut self, probe: super::SpellModifierProbe) {
+        self.model_mut().spell_modifier_probe = Some(probe);
     }
 
     /// Replace the live per-spell usability map ([`super::SpellUsable`]), nampower's
