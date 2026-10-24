@@ -21,16 +21,25 @@
 //!
 //! **Not built**: the multi-account manager (the account button column, labels,
 //! autocomplete-by-letter, add/remove/reorder of accounts) — one account is what this store
-//! holds, and the UI for the rest would be a second screen's worth of work. The mod's own
-//! `ImportFile`/`ExportFile` persistence is SuperWoW's and also unbuilt; this writes its own
-//! file.
+//! holds, and the UI for the rest would be a second screen's worth of work. The mod persists
+//! through SuperWoW's `ImportFile`/`ExportFile`, which this client now has
+//! (`script/compat/nampower.rs`, fenced to `benilla-config/CustomFiles/`); this store still
+//! writes its own file, because the fence deliberately cannot name it.
 //!
-//! **The password is stored in plaintext**, which is the mod's behaviour and its own README's
-//! warning. [`local_state::write_atomic_private`] keeps the file `0600`, so it is protected from
-//! other users on the machine and from nothing else: anything running as this user can read it,
-//! and it lands in any backup of the folder. Nothing is stored until the Remember Password box
-//! is ticked, and unticking it clears what was stored, so a player who never opts in never has
-//! a secret on disk.
+//! **The password is stored encrypted** ([`crate::credential`]): an authenticated blob keyed on
+//! 32 random bytes in a separate `0600` file, made by the same code nampower's `EncryptPassword`
+//! and `EncryptedServerLogin` use. A plaintext password from an older build, or from a
+//! hand-edited file, is upgraded in place the first time this store loads
+//! ([`AutoLogin::migrate_plaintext`]).
+//!
+//! What that protects, stated so it is not mistaken for more: it answers the file being read by
+//! another account on the machine, copied into a backup, or pasted into a bug report — the blob
+//! is useless without the key file beside it. It does **not** protect against anything running
+//! as this user, which reads the key as easily as the blob, and it cannot: the point of the
+//! feature is logging in without typing a secret, so no secret of the player's is in the chain
+//! to key it on. [`local_state::write_atomic_private`] keeps both files `0600` from their first
+//! byte. Nothing is stored until the Remember Password box is ticked, and unticking it clears
+//! both forms, so a player who never opts in never has a credential on disk.
 
 use std::collections::BTreeMap;
 
@@ -53,16 +62,14 @@ pub(crate) struct AutoLogin {
     /// Account Name box) but kept separately: that file is the reference's `accountName` and is
     /// written by the stock checkbox, and tying the two would make unticking one clear the other.
     pub(crate) account: String,
-    /// **Plaintext.** Empty means no auto-login, whatever `enabled` says — see [`Self::armed`].
+    /// **The older plaintext form**, kept only so a file written by a build before
+    /// [`Self::password_encrypted`] still logs in once. [`Self::migrate_plaintext`] empties it at
+    /// startup, so a current build leaves it empty and nothing new is ever written here.
     pub(crate) password: String,
-    /// The same credential as a blob, written by nampower's `EncryptedServerLogin`
-    /// (`crate::credential`). When present it **wins** over [`Self::password`], and the login
-    /// screen's refill is the only reader — [`Self::effective_password`] is that one read.
-    ///
-    /// Additive on purpose: the plaintext field stays exactly as it was, because storing the
-    /// password in plaintext was the player's own explicit choice and swapping it out from under
-    /// them is not what "implement these verbs" asked for. An addon (or a future tick-box) opts
-    /// in by writing this one; nothing migrates by itself.
+    /// The credential as an authenticated blob ([`crate::credential`]) — **what the Remember
+    /// Password box writes**, and what nampower's `EncryptedServerLogin` writes. When present it
+    /// wins over [`Self::password`], and the login screen's refill is the only reader:
+    /// [`Self::effective_password`] is that one read.
     pub(crate) password_encrypted: Option<String>,
     /// Per-realm memory, keyed by the realm's name as the realm list gives it.
     pub(crate) realms: BTreeMap<String, RealmMemory>,
@@ -107,6 +114,79 @@ impl AutoLogin {
         match self.password_encrypted.as_deref() {
             Some(blob) => crate::credential::decrypt(blob).unwrap_or_default(),
             None => self.password.clone(),
+        }
+    }
+
+    /// Remember `account` and `password` as the Remember Password box's store — the password
+    /// **encrypted**. The one write path the login screen uses.
+    ///
+    /// A no-op when the stored credential already matches, so an ordinary login neither rewrites
+    /// the file nor re-rolls the blob's nonce; without that guard every login would look like a
+    /// change to anything watching the folder, and the file's mtime would stop meaning anything.
+    ///
+    /// When encryption is unavailable — no config home, or a key file that cannot be written —
+    /// **nothing is stored** and the warning says so. The alternative is falling back to the
+    /// plaintext field, which is the one outcome this box is no longer allowed to produce: a
+    /// silent downgrade is worse than a box that visibly did not take, because the player cannot
+    /// see the difference.
+    pub(crate) fn remember(&mut self, account: &str, password: &str) {
+        if self.account == account
+            && self.password.is_empty()
+            && self.password_encrypted.is_some()
+            && self.effective_password() == password
+        {
+            return;
+        }
+        let Some(blob) = crate::credential::encrypt(password) else {
+            warn!("autologin: no credential key could be made — the password was not stored");
+            // The account is still worth keeping; any older secret is not. A password that
+            // cannot be encrypted must not be left behind in the plaintext field either.
+            self.account = account.to_string();
+            self.password.clear();
+            self.password_encrypted = None;
+            self.save();
+            return;
+        };
+        self.store_encrypted(account, &blob);
+    }
+
+    /// Upgrade a plaintext password from a build before [`Self::password_encrypted`] existed, or
+    /// from a hand-edited file. Called once at startup; answers whether the file changed, which
+    /// is what the tests read.
+    ///
+    /// A blob already present **wins**, which makes a non-empty plaintext field stale rather
+    /// than a second credential: it is cleared, not encrypted, because
+    /// [`Self::effective_password`] would never have read it and leaving it would be a secret on
+    /// disk that nothing uses.
+    ///
+    /// If encryption fails the plaintext is **put back**. Losing the password the player asked
+    /// this client to remember, because a key file could not be made, is a worse outcome than
+    /// leaving the file exactly as it was found.
+    pub(crate) fn migrate_plaintext(&mut self) -> bool {
+        if self.password.is_empty() {
+            return false;
+        }
+        if self.password_encrypted.is_some() {
+            self.password.clear();
+            self.save();
+            return true;
+        }
+        let pass = std::mem::take(&mut self.password);
+        match crate::credential::encrypt(&pass) {
+            Some(blob) => {
+                self.password_encrypted = Some(blob);
+                self.save();
+                info!("autologin: the stored password was upgraded to the encrypted form");
+                true
+            }
+            None => {
+                self.password = pass;
+                warn!(
+                    "autologin: no credential key could be made — the stored password is still \
+                     in the older plaintext form"
+                );
+                false
+            }
         }
     }
 
@@ -251,6 +331,111 @@ mod tests {
             sorted.sort_unstable();
             assert_eq!(sorted, vec![0, 1, 2, 3], "order {order:?} gave {got:?}");
         }
+    }
+
+    /// A scoped config home, so a test's key file and store are its own. The lock is the env
+    /// guard's: `BENILLA_HOME` is process-wide, so two of these running at once would each see
+    /// the other's home.
+    type Guards = (
+        std::sync::MutexGuard<'static, ()>,
+        local_state::test_env::EnvGuard,
+        local_state::test_env::EnvGuard,
+    );
+
+    fn scoped_home(tag: &str) -> (std::path::PathBuf, Guards) {
+        let lock = local_state::test_env::ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let tmp = std::env::temp_dir().join(format!("benilla-auto-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).expect("temp dir");
+        let g = local_state::test_env::EnvGuard::set("BENILLA_HOME", tmp.to_str().unwrap());
+        let c = local_state::test_env::EnvGuard::unset("WOW_CAPTURE");
+        (tmp.clone(), (lock, g, c))
+    }
+
+    /// What the Remember Password box now writes. Asserted against the file's own bytes, because
+    /// the struct being right while the file holds the password would be the bug.
+    #[test]
+    fn remembering_a_password_writes_a_blob_and_not_the_password() {
+        let (tmp, _guards) = scoped_home("remember");
+
+        let mut auto = AutoLogin {
+            enabled: true,
+            ..Default::default()
+        };
+        auto.remember("MYACCOUNT", "hunter2");
+
+        assert_eq!(auto.account, "MYACCOUNT");
+        assert!(auto.password.is_empty(), "nothing is written in the clear");
+        assert_eq!(auto.effective_password(), "hunter2", "and it reads back");
+
+        let text = std::fs::read_to_string(tmp.join("autologin.toml")).expect("the store");
+        assert!(
+            !text.contains("hunter2"),
+            "autologin.toml must not contain the password:\n{text}"
+        );
+
+        // The same credential again must not re-roll the blob: an unchanged login is not a write.
+        let before = auto.password_encrypted.clone();
+        auto.remember("MYACCOUNT", "hunter2");
+        assert_eq!(
+            auto.password_encrypted, before,
+            "an unchanged credential leaves the blob alone"
+        );
+
+        // A changed password does replace it, and still decrypts to the new one.
+        auto.remember("MYACCOUNT", "hunter3");
+        assert_ne!(auto.password_encrypted, before);
+        assert_eq!(auto.effective_password(), "hunter3");
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// A store written by a build before the blob existed: it logs in once, and the next launch
+    /// upgrades it in place. This is the path grom's own file takes.
+    #[test]
+    fn a_plaintext_password_is_upgraded_in_place() {
+        let (tmp, _guards) = scoped_home("migrate");
+
+        let mut auto = AutoLogin {
+            enabled: true,
+            account: "MYACCOUNT".into(),
+            password: "hunter2".into(),
+            ..Default::default()
+        };
+        // Before the upgrade the old field is what refills — an older file still works.
+        assert_eq!(auto.effective_password(), "hunter2");
+
+        assert!(auto.migrate_plaintext(), "the file changed");
+        assert!(auto.password.is_empty(), "the plaintext field is emptied");
+        assert_eq!(
+            auto.effective_password(),
+            "hunter2",
+            "and the credential survives the upgrade"
+        );
+        let text = std::fs::read_to_string(tmp.join("autologin.toml")).expect("the store");
+        assert!(
+            !text.contains("hunter2"),
+            "the upgraded file must not contain the password:\n{text}"
+        );
+
+        // Idempotent: a second launch has nothing to do.
+        assert!(!auto.migrate_plaintext(), "nothing left to upgrade");
+
+        // A stale plaintext field beside a blob is cleared, not encrypted: `effective_password`
+        // never read it, so keeping it would be a secret on disk that nothing uses.
+        let mut both = AutoLogin {
+            enabled: true,
+            password: "stale".into(),
+            password_encrypted: auto.password_encrypted.clone(),
+            ..Default::default()
+        };
+        assert!(both.migrate_plaintext());
+        assert!(both.password.is_empty());
+        assert_eq!(both.effective_password(), "hunter2", "the blob still wins");
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     /// The file is hand-editable, so it has to survive a round trip unchanged.

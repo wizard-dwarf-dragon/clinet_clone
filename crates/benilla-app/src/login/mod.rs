@@ -53,7 +53,14 @@ impl Plugin for LoginPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<LoginIntent>()
             .init_resource::<LoginForm>()
-            .insert_resource(crate::autologin::AutoLogin::load())
+            .insert_resource({
+                // The upgrade of a plaintext password from an older build runs here rather than
+                // inside `load`, so loading the store stays a read and the rewrite happens
+                // exactly once per launch.
+                let mut auto = crate::autologin::AutoLogin::load();
+                auto.migrate_plaintext();
+                auto
+            })
             .add_systems(OnEnter(ClientState::Login), enter_login)
             .add_systems(OnExit(ClientState::Login), screen::exit_login)
             .add_systems(
@@ -556,11 +563,7 @@ fn to_select_on_roster(
     // at submit time, which would persist a typo and then auto-submit it on every later launch.
     if auto.enabled {
         if let Some((user, pass)) = intent.creds.clone() {
-            if auto.account != user || auto.password != pass {
-                auto.account = user;
-                auto.password = pass;
-                auto.save();
-            }
+            auto.remember(&user, &pass);
         }
     }
     intent.in_flight = false;
