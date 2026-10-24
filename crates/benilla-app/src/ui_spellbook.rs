@@ -447,6 +447,14 @@ fn drain_spell_casts(
     targeting: cast_target::CastTargeting,
     hovered: Option<Res<crate::target::Hovered>>,
     mut ladder: CastLadder,
+    // nampower's explicit queue (`spell/queue.rs`). Folded into this system for the reason its
+    // own header gives: only one system may hold `CastLadder`, and the queue's pop is a cast
+    // send like any other.
+    mut queue: ResMut<crate::spell::queue::SpellQueue>,
+    channel: Res<crate::spell::ActiveChannel>,
+    // nampower's `DisenchantAll` run, driven from here for the same reason: it sends casts.
+    mut disenchant: ResMut<crate::spell::disenchant::DisenchantRun>,
+    items: Res<crate::items::Items>,
 ) {
     let Some(mut script) = script else {
         return;
@@ -498,6 +506,240 @@ fn drain_spell_casts(
             targeting.selection.guid
         );
         ladder.send(spell_id, &targeting.context(), CastCommit::Spell);
+    }
+    drain_spell_queue(&mut script, &targeting, &mut ladder, &mut queue, &channel);
+    drive_disenchant(
+        &mut script,
+        &targeting,
+        &mut ladder,
+        &mut disenchant,
+        &items,
+    );
+}
+
+/// Take nampower's queue requests, pop whatever is sendable, and run the scripts behind it.
+///
+/// **The pop's gate is the same question the send path would ask**, checked here rather than let
+/// the ladder refuse: a refusal pushes a red error line, and a queued spell that is merely *not
+/// yet* sendable has nothing to report. So this tests the two conditions the ladder would refuse
+/// on — a guarding cast in flight, and the spell's own cooldown — and leaves the entry alone
+/// otherwise. Everything else (reagents, range, power, form) is left to the ladder, because those
+/// are real refusals a player should see.
+///
+/// The three slots pop in the order upstream's own event codes list them, and each on its own
+/// condition:
+///
+/// - **non-GCD** as soon as no cast guards. It costs no global cooldown, so waiting for one would
+///   be waiting for something it does not use.
+/// - **normal** when no cast guards *and* the global cooldown has run out. This is the slot the
+///   queue exists for.
+/// - **on-swing** when no cast guards. Such a spell never occupies the cast slot itself (the
+///   server holds it on `CURRENT_MELEE_SPELL`), so the GCD is not its gate either.
+///
+/// Scripts run **after** the slots, and only once every slot is empty — "after queued spells",
+/// which is `SuperCleveRoidMacros`' own words for what it uses `QueueScript` for.
+fn drain_spell_queue(
+    script: &mut UiScript,
+    targeting: &cast_target::CastTargeting,
+    ladder: &mut CastLadder,
+    queue: &mut crate::spell::queue::SpellQueue,
+    channel: &crate::spell::ActiveChannel,
+) {
+    use crate::spell::queue::Kind;
+
+    let now = std::time::Instant::now();
+
+    // `ChannelStopCastingNextTick`: armed on the frame it was called, sent on the next. The delay
+    // is the point — see the binding.
+    if script.take_channel_stops() > 0 {
+        queue.request_channel_stop();
+    } else if queue.take_channel_stop() {
+        if let Some(spell_id) = channel.current(now) {
+            debug!("spell-queue: stopping the channel of {spell_id} (next tick)");
+            let _ = ladder
+                .commands
+                .0
+                .send(crate::net::ClientCommand::CancelChannelling { spell_id });
+        }
+    }
+
+    // The requests, resolved once here: a name becomes a spell id through the player's own book,
+    // which is the same walk `CastSpellByName` makes, so one rank cannot be queued and another
+    // cast.
+    let in_flight_until = ladder.pending.deadline();
+    for request in script.take_queue_requests() {
+        match request {
+            benilla_ui::script::QueueRequest::Spell { name, priority } => {
+                let book = script.spellbook();
+                let Some(spell_id) =
+                    benilla_ui::script::resolve_spell_by_name(&book, &name).map(|s| s.spell_id)
+                else {
+                    debug!("spell-queue: {name:?} is not a spell in the book — not queued");
+                    continue;
+                };
+                let kind = Kind::of(ladder.spells.as_ref().and_then(|s| s.catalog.get(spell_id)));
+                debug!(
+                    "spell-queue: queueing {spell_id} ({name:?}) as {kind:?}, priority {priority}"
+                );
+                queue.queue(spell_id, kind, now, in_flight_until);
+            }
+            benilla_ui::script::QueueRequest::Script { chunk, priority } => {
+                queue.queue_script(chunk, priority, now);
+            }
+        }
+    }
+
+    queue.expire(now);
+
+    // The pop. `in_flight` is the ladder's own guard test, so a queued spell waits exactly as
+    // long as a press would have been refused for.
+    let guarded = ladder.pending.in_flight(now);
+    let gcd_running = ladder.cooldowns.gcd(now).is_some();
+    for (kind, ready) in [
+        (Kind::NonGcd, !guarded),
+        (Kind::Normal, !guarded && !gcd_running),
+        (Kind::OnSwing, !guarded),
+    ] {
+        if !ready {
+            continue;
+        }
+        let Some(spell_id) = queue.peek(kind) else {
+            continue;
+        };
+        // The spell's own cooldown, which `NP_QueueSpellsOnCooldown` governs: off, an entry whose
+        // spell is cold is dropped rather than held, because holding it means firing the moment
+        // the cooldown ends — which is a cast the player asked for a long time ago.
+        let def = ladder.spells.as_ref().and_then(|s| s.catalog.get(spell_id));
+        if ladder.cooldowns.not_ready(spell_id, 0, def, now) {
+            if queue.allows_on_cooldown() {
+                continue;
+            }
+            debug!("spell-queue: dropping {spell_id} — on cooldown, and NP_QueueSpellsOnCooldown is off");
+            queue.pop(kind);
+            continue;
+        }
+        let Some(spell_id) = queue.pop(kind) else {
+            continue;
+        };
+        debug!("spell-queue: popping {kind:?} spell {spell_id}");
+        ladder.send(spell_id, &targeting.context(), CastCommit::Spell);
+    }
+
+    // The scripts, once every **spell** slot is empty — "after queued spells", which is
+    // `SuperCleveRoidMacros`' own words for what it uses `QueueScript` for.
+    if queue.no_spells_waiting() {
+        for chunk in queue.take_ready_scripts() {
+            debug!(
+                "spell-queue: running a queued script ({} bytes)",
+                chunk.len()
+            );
+            crate::ui_script::run_or_warn(script, &chunk);
+        }
+    }
+
+    for (code, spell_id) in queue.take_events() {
+        script.fire_event(
+            "SPELL_QUEUE_EVENT",
+            vec![
+                benilla_ui::script::ScriptValue::Int(code),
+                benilla_ui::script::ScriptValue::Int(i64::from(spell_id)),
+            ],
+        );
+    }
+}
+
+/// Drive nampower's `DisenchantAll` run: start what Lua asked for, then take one step.
+///
+/// The step machine is `spell/disenchant.rs`; this supplies the two things it cannot have — the
+/// bag walk and the cast send — and prints upstream's own chat lines.
+///
+/// **The precondition is checked once, at the start**: Disenchant has to be in the player's book,
+/// which is upstream's `You do not have the Disenchant spell`. Checked here rather than left to
+/// the ladder because the ladder's refusal is a red error line per attempt, and the honest answer
+/// to "disenchant everything" from someone who cannot disenchant is one line, now.
+fn drive_disenchant(
+    script: &mut UiScript,
+    targeting: &cast_target::CastTargeting,
+    ladder: &mut CastLadder,
+    run: &mut crate::spell::disenchant::DisenchantRun,
+    items: &crate::items::Items,
+) {
+    use crate::spell::disenchant::{Filter, Step, DISENCHANT};
+
+    for ask in script.take_disenchant_asks() {
+        if !script
+            .spellbook()
+            .slots
+            .iter()
+            .any(|s| s.spell_id == DISENCHANT)
+        {
+            // Upstream's own line, through the chat frame rather than the error line: it is an
+            // answer to a command, not a failed cast.
+            crate::ui_script::run_or_warn(
+                script,
+                r#"DEFAULT_CHAT_FRAME:AddMessage("You do not have the Disenchant spell")"#,
+            );
+            continue;
+        }
+        match Filter::parse(&ask.filter) {
+            Some(filter) => run.start(filter, ask.include_soulbound),
+            None => debug!("disenchant: {:?} names nothing — not started", ask.filter),
+        }
+    }
+    if !run.running() {
+        return;
+    }
+
+    let now = std::time::Instant::now();
+    let Some(store) = targeting.self_store.iter().next() else {
+        // Upstream's `No player unit, stopping disenchant`.
+        run.stop("no player unit, stopping disenchant");
+        return;
+    };
+    // Is this guid still in a bag? The run's success test — a disenchanted item leaves.
+    let still_there = |guid: u64| {
+        (0i64..=4).any(|bag| {
+            (0u8..=35).any(|slot| {
+                crate::ui_items::slot_guid(&store.0, bag, slot, &ladder.objects) == Some(guid)
+            })
+        })
+    };
+    // The next matching item, ascending bag then ascending slot — the order the reference's own
+    // inventory walk takes, and so the order a player reads their bags in.
+    let next = |filter: &Filter, include_soulbound: bool| {
+        (0i64..=4).find_map(|bag| {
+            (0u8..=35).find_map(|slot| {
+                let guid = crate::ui_items::slot_guid(&store.0, bag, slot, &ladder.objects)?;
+                let fields = ladder.objects.object(guid)?;
+                let entry = fields.object_entry()?;
+                // `ITEM_FIELD_FLAGS & 1` is bound-at-runtime, the same bit the tooltip's
+                // Soulbound line reads.
+                if !include_soulbound && fields.item_flags().unwrap_or(0) & 1 != 0 {
+                    return None;
+                }
+                // An unresolved template is skipped rather than cast at: upstream's `Invalid
+                // item, stopping disenchant` is about a bad slot, and a template still in flight
+                // is not bad — it is not here yet, and the next frame will have it.
+                let t = items.template_cached(entry)?;
+                filter
+                    .takes(entry, t.quality, &t.name)
+                    .then_some((guid, bag, u32::from(slot) + 1))
+            })
+        })
+    };
+
+    match run.advance(now, ladder.pending.in_flight(now), still_there, next) {
+        Step::Idle | Step::Waiting => {}
+        Step::Stop(chat) => crate::ui_script::run_or_warn(script, chat),
+        Step::Cast { guid, bag, slot } => {
+            crate::ui_script::run_or_warn(
+                script,
+                &crate::spell::disenchant::chat_disenchanting(bag, slot),
+            );
+            debug!("disenchant: casting at item {guid:#x} (bag {bag}, slot {slot})");
+            ladder.commit_targeted(DISENCHANT, CastCommit::Spell, TargetedBind::Item(guid));
+            run.armed(guid, now);
+        }
     }
 }
 

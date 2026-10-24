@@ -138,6 +138,21 @@ impl super::UiScript {
         self.model_mut().password_encrypt_probe = Some(probe);
     }
 
+    /// Take the `DisenchantAll` calls this tick.
+    pub fn take_disenchant_asks(&mut self) -> Vec<super::DisenchantAsk> {
+        std::mem::take(&mut self.model_mut().disenchant_asks)
+    }
+
+    /// Take nampower's queue requests this tick.
+    pub fn take_queue_requests(&mut self) -> Vec<super::QueueRequest> {
+        std::mem::take(&mut self.model_mut().queue_requests)
+    }
+
+    /// Take the `ChannelStopCastingNextTick()` calls this tick.
+    pub fn take_channel_stops(&mut self) -> u32 {
+        std::mem::take(&mut self.model_mut().channel_stop_next_tick)
+    }
+
     /// Take the `EncryptedServerLogin` calls this tick.
     pub fn take_credential_logins(&mut self) -> Vec<(String, String)> {
         std::mem::take(&mut self.model_mut().credential_logins)

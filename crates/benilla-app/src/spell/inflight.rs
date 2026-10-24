@@ -120,6 +120,13 @@ impl PendingCast {
         }
     }
 
+    /// The outstanding cast's deadline, for nampower's queue: an entry queued during a cast is
+    /// held until that cast's own end plus the window, so a player who queues early is not
+    /// punished for it. `None` with nothing in flight.
+    pub(crate) fn deadline(&self) -> Option<Instant> {
+        self.state.as_ref().map(|p| p.deadline)
+    }
+
     /// [`Self::cast_seq`]'s reader, for the self-cast feed.
     pub(crate) fn cast_seq(&self) -> u32 {
         self.cast_seq

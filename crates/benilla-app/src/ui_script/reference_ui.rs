@@ -2737,6 +2737,14 @@ mod tests {
                  carries nothing but the duration",
             ),
             (
+                "SPELL_QUEUE_EVENT",
+                "nampower: a spell entering or leaving its queue, as `code, spellId` — code 0/1 \
+                 on-swing queued/popped, 2/3 normal, 4/5 non-GCD. 1.12 has no queue and so no \
+                 event for one; this client has the explicit half (`QueueSpellByName`, \
+                 `QueueScript`), and the codes are what tells a consumer which slot moved. \
+                 `SuperCleveRoidMacros` registers it from `Core.lua:4887`",
+            ),
+            (
                 "SPELL_CAST_EVENT",
                 "nampower: the player's own cast as the client committed it, carrying the spell \
                  id, the cast type, the target and the item — fired at the send, which is \

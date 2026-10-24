@@ -71,6 +71,32 @@ pub type SpellProbe = Box<dyn Fn(u32) -> Option<SpellLookup>>;
 /// through (`benilla-app`'s `cursor.rs`). `None` where the row or its icon is absent.
 pub type ItemIconProbe = Box<dyn Fn(u32) -> Option<String>>;
 
+/// A `DisenchantAll(itemIdOrName | quality, [includeSoulbound])` call, as the verb received it.
+///
+/// The argument is carried through as **text**, unparsed: upstream's grammar (a number is an item
+/// id, `greens|blues|purples` are qualities, anything else is a name) is parsed app-side in
+/// `spell/disenchant.rs`, where the bag walk that uses it lives. Parsing it twice would be two
+/// readings of `"greens|Linen Cloth"`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DisenchantAsk {
+    pub filter: String,
+    pub include_soulbound: bool,
+}
+
+/// One nampower queue request: `QueueSpellByName(name, [priority])` or
+/// `QueueScript(script, [priority])`.
+///
+/// The name is not resolved here. `QueueSpellByName` takes a *name*, and resolving one to a spell
+/// id means the player's book then the host's `Spell.dbc` — which is the same walk
+/// `CastSpellByName` makes app-side, so the request carries the name and the app does the walk
+/// once. The alternative would be two resolvers that can disagree about which rank "Fireball"
+/// means.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum QueueRequest {
+    Spell { name: String, priority: i64 },
+    Script { chunk: String, priority: i64 },
+}
+
 /// nampower's `EncryptPassword(password)`: the blob, or `None` with no config home to keep a key
 /// file in (a hermetic capture). The scheme is `benilla-app`'s `credential.rs`.
 pub type PasswordEncryptProbe = Box<dyn Fn(&str) -> Option<String>>;
@@ -877,6 +903,12 @@ pub(crate) struct Model {
     pub(crate) spell_range_probe: Option<SpellRangeProbe>,
     pub(crate) custom_files: Option<CustomFileAccess>,
     pub(crate) password_encrypt_probe: Option<PasswordEncryptProbe>,
+    /// `DisenchantAll` calls, drained by `benilla-app`'s `drain_spell_casts`.
+    pub(crate) disenchant_asks: Vec<DisenchantAsk>,
+    /// nampower's queue requests, drained by `benilla-app`'s `drain_spell_casts`.
+    pub(crate) queue_requests: Vec<QueueRequest>,
+    /// `ChannelStopCastingNextTick()` calls; the app cancels the channel on the next frame.
+    pub(crate) channel_stop_next_tick: u32,
     /// `EncryptedServerLogin(username, blob)` calls, drained by `benilla-app`'s
     /// `ui_script::drain_credential_logins`.
     pub(crate) credential_logins: Vec<(String, String)>,
@@ -1788,6 +1820,9 @@ impl Model {
             custom_files: None,
             password_encrypt_probe: None,
             credential_logins: Vec::new(),
+            disenchant_asks: Vec::new(),
+            queue_requests: Vec::new(),
+            channel_stop_next_tick: 0,
             spell_mechanic_probe: None,
             player_cache: HashMap::new(),
             player_cache_enabled: [true, true],

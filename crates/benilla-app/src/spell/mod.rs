@@ -14,9 +14,11 @@ use benilla_world::schedule::WorldStage;
 mod cast_send;
 pub(crate) mod cast_target;
 pub(crate) mod cooldowns;
+pub(crate) mod disenchant;
 mod inflight;
 mod mods;
 pub(crate) mod net;
+pub(crate) mod queue;
 pub(crate) mod targeting;
 pub(crate) mod usable;
 pub(crate) mod validator;
@@ -54,6 +56,10 @@ impl Plugin for SpellPlugin {
             .init_resource::<SpellModifiers>()
             .init_resource::<AutoSelfCast>()
             .init_resource::<SpellTargeting>()
+            // nampower's explicit queue, and the two CVar rows that govern it.
+            .init_resource::<queue::SpellQueue>()
+            .init_resource::<disenchant::DisenchantRun>()
+            .add_observer(queue::on_cvar)
             .init_resource::<targeting::EnchantConfirmItem>()
             .init_resource::<targeting::PicksSelf>()
             .init_resource::<targeting::CorpsePick>()

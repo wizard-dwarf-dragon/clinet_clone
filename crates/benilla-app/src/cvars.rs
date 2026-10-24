@@ -1114,13 +1114,16 @@ pub(crate) const REGISTERED: &[Registered] = &[
     ours(
         "NP_QueueSpellsOnCooldown",
         "1",
-        "nampower v2 addon-compat, STORED ONLY: no spell queue here",
+        "nampower v2 addon-compat, LIVE: whether an entry in `QueueSpellByName`'s queue may wait \
+         out the spell's own cooldown, or is dropped — see crate::spell::queue::SpellQueue",
     ),
     // The queue windows, in ms (README defaults 500 / 1500 / 250 / 500).
     ours(
         "NP_SpellQueueWindowMs",
         "500",
-        "nampower v2 addon-compat, STORED ONLY: no spell queue to size",
+        "nampower v2 addon-compat, LIVE: how long past the in-flight cast's end an entry in \
+         `QueueSpellByName`'s queue is held before it gives up — see \
+         crate::spell::queue::SpellQueue",
     ),
     ours(
         "NP_ChannelQueueWindowMs",
@@ -4870,11 +4873,10 @@ mod tests {
             ),
             ("NP_QueueTargetingSpells", "NampowerSettings' queue toggles"),
             ("NP_QueueOnSwingSpells", "NampowerSettings' queue toggles"),
-            (
-                "NP_QueueSpellsOnCooldown",
-                "NampowerSettings' queue toggles",
-            ),
-            ("NP_SpellQueueWindowMs", "NampowerSettings' queue windows"),
+            // `NP_QueueSpellsOnCooldown` and `NP_SpellQueueWindowMs` are deliberately NOT in
+            // this list: `spell/queue.rs` reads both as the explicit queue's own two knobs and
+            // must keep proving so. Every other row here tunes the press-interception half of
+            // upstream's queue, which is not built (that module's header says why).
             ("NP_ChannelQueueWindowMs", "NampowerSettings' queue windows"),
             (
                 "NP_CooldownQueueWindowMs",

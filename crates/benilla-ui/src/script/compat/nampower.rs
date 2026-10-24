@@ -990,6 +990,133 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
         )?,
     )?;
 
+    // `DisenchantAll(itemIdOrName | quality, [includeSoulbound])`: cast Disenchant on every
+    // matching bag item, one after another.
+    //
+    // **The sequencer is `benilla-app`'s `spell/disenchant.rs`**, and the DLL specifies it
+    // completely in its own strings — the quality keywords, every stop reason, and the three chat
+    // lines, one of them as a Lua chunk. That module's header carries the lot.
+    //
+    // The argument is passed through as **text**, unparsed. Upstream's grammar is "a number is an
+    // item id, `greens`/`blues`/`purples` are qualities and pipe-combine, anything else is a
+    // name", and it is parsed once, app-side, where the bag walk that uses it lives.
+    //
+    // `includeSoulbound` is the second argument's own doc line, verbatim from the pool:
+    // "optional number - pass 1 to include soulbound items (defaults to 0)". So `1` includes
+    // them and anything else — including `true`, which a Lua caller might reach for — does not,
+    // because the doc says *number*.
+    //
+    // No return value: upstream's is a slash command's worth of work, reported in chat.
+    lua.globals().set(
+        "DisenchantAll",
+        lua.create_function(|lua, (filter, soulbound): (Option<Value>, Option<Value>)| {
+            let filter = match filter {
+                Some(Value::Integer(n)) => n.to_string(),
+                Some(Value::Number(n)) => (n as i64).to_string(),
+                Some(Value::String(s)) => s.to_str()?.to_string(),
+                _ => return Ok(()),
+            };
+            let mut model = lua
+                .app_data_mut::<crate::script::Model>()
+                .expect("model app_data");
+            model.disenchant_asks.push(crate::script::DisenchantAsk {
+                filter,
+                include_soulbound: matches!(soulbound, Some(Value::Integer(1)))
+                    || matches!(soulbound, Some(Value::Number(n)) if n == 1.0),
+            });
+            Ok(())
+        })?,
+    )?;
+
+    // ── nampower's explicit spell queue ───────────────────────────────────────────────────────
+    //
+    // `QueueSpellByName`, `QueueScript` and `ChannelStopCastingNextTick`. The slots, the window
+    // and the pops are `benilla-app`'s `spell/queue.rs`, which also sets out the half of
+    // upstream's queue that is **not** built: the one that intercepts every ordinary press. That
+    // half changes how every key in the game feels and is governed by its own CVars, which stay
+    // stored-only; this is the Lua surface, and a spell reaches a slot only because Lua asked.
+
+    // `QueueSpellByName(name, [priority])`: remember a spell and send it when the client would
+    // accept the press anyway.
+    //
+    // The **name** is carried through rather than resolved here: resolving one means the player's
+    // book then the host's `Spell.dbc`, which is the same walk `CastSpellByName` already makes
+    // app-side. Two resolvers could disagree about which rank "Fireball" means.
+    //
+    // `priority` is accepted and recorded. It orders *scripts* against each other; for a spell it
+    // has nothing to order — the slot a spell lands in is decided by its own kind (on-swing,
+    // non-GCD, normal), and there is one slot per kind, so there is never a choice to make between
+    // two spells of the same kind. A second queue of one kind replaces the first, which is
+    // upstream's own behaviour (its log line is `Replacing queued nonGcd spell X with Y`).
+    lua.globals().set(
+        "QueueSpellByName",
+        lua.create_function(|lua, (name, priority): (Option<String>, Option<i64>)| {
+            let Some(name) = name.filter(|n| !n.is_empty()) else {
+                return Ok(());
+            };
+            let mut model = lua
+                .app_data_mut::<crate::script::Model>()
+                .expect("model app_data");
+            model
+                .queue_requests
+                .push(crate::script::QueueRequest::Spell {
+                    name,
+                    priority: priority.unwrap_or(0),
+                });
+            Ok(())
+        })?,
+    )?;
+
+    // `QueueScript("script", [priority])`: run a chunk once the queue has drained.
+    //
+    // `SuperCleveRoidMacros` uses it for exactly one thing — swapping a weapon after the cast in
+    // flight finishes (`Core.lua:310-314`, `QueueScript('EquipItemByName("%s",%d)', 3)` with the
+    // comment "Priority 3 = after queued spells") — so "after the queue" is the contract, and
+    // ascending priority orders scripts among themselves.
+    //
+    // The chunk is a string of Lua, run at global scope by the app's drain, which is where the
+    // queue's state lives. A syntax error is reported there, through the usual error path: this
+    // verb cannot report it, because the chunk does not run until a later frame.
+    lua.globals().set(
+        "QueueScript",
+        lua.create_function(|lua, (chunk, priority): (Option<String>, Option<i64>)| {
+            let Some(chunk) = chunk.filter(|c| !c.is_empty()) else {
+                return Ok(());
+            };
+            let mut model = lua
+                .app_data_mut::<crate::script::Model>()
+                .expect("model app_data");
+            model
+                .queue_requests
+                .push(crate::script::QueueRequest::Script {
+                    chunk,
+                    priority: priority.unwrap_or(0),
+                });
+            Ok(())
+        })?,
+    )?;
+
+    // `ChannelStopCastingNextTick()`: end the running channel on the **next** frame.
+    //
+    // Why a frame later matters, and why upstream spells the delay into the name: a macro that
+    // stops its own channel and then casts something would, if the stop were immediate, send
+    // `CMSG_CANCEL_CHANNELLING` and the next cast in one breath — and the server has not yet seen
+    // the cancel when the cast arrives. One frame is enough ordering for the pair to land in
+    // order, which is the whole trick.
+    //
+    // Counted rather than flagged so a double call is visible to the app as one request; it
+    // cancels one channel either way.
+    lua.globals().set(
+        "ChannelStopCastingNextTick",
+        lua.create_function(|lua, ()| {
+            let mut model = lua
+                .app_data_mut::<crate::script::Model>()
+                .expect("model app_data");
+            model.channel_stop_next_tick = model.channel_stop_next_tick.saturating_add(1);
+            Ok(())
+        })?,
+    )?;
+
     // ── nampower's credential pair ────────────────────────────────────────────────────────────
     //
     // `EncryptPassword(password)` and `EncryptedServerLogin(username, encryptedPasswordBase64String)`.
@@ -3409,6 +3536,89 @@ mod tests {
 
     /// `GetSpellRecField`: the columns this client has, and **nil for the ones it does not** —
     /// asserted, because a plausible zero is worse than nothing here (DoiteAuras' Clearcasting
+    /// The three queue verbs and `DisenchantAll`: what reaches the app, which is this side's whole
+    /// job. The slots, the window and the sequencer are pinned in `benilla-app`'s
+    /// `spell/queue.rs` and `spell/disenchant.rs`.
+    #[test]
+    fn the_queue_verbs_and_disenchant_all_pass_their_asks_through() {
+        use crate::script::QueueRequest as Q;
+
+        let mut s = UiScript::new().unwrap();
+
+        // `QueueSpellByName` carries the **name**, unresolved: resolving it means the player's
+        // book, which is the app's walk, and two resolvers could disagree about which rank
+        // "Fireball" means.
+        s.eval::<()>(r#"QueueSpellByName("Fireball")"#).unwrap();
+        s.eval::<()>(r#"QueueSpellByName("Fireball(Rank 3)", 7)"#)
+            .unwrap();
+        s.eval::<()>(r#"QueueScript('EquipItemByName("Thunderfury", 16)', 3)"#)
+            .unwrap();
+        // Empty and absent arguments queue nothing rather than an empty request.
+        for call in [
+            "QueueSpellByName()",
+            r#"QueueSpellByName("")"#,
+            "QueueScript()",
+            r#"QueueScript("")"#,
+        ] {
+            s.eval::<()>(call).unwrap();
+        }
+        assert_eq!(
+            s.take_queue_requests(),
+            vec![
+                Q::Spell {
+                    name: "Fireball".into(),
+                    priority: 0
+                },
+                Q::Spell {
+                    name: "Fireball(Rank 3)".into(),
+                    priority: 7
+                },
+                Q::Script {
+                    chunk: r#"EquipItemByName("Thunderfury", 16)"#.into(),
+                    priority: 3
+                },
+            ],
+            "the rank suffix rides along untouched, and an absent priority is 0"
+        );
+        assert!(
+            s.take_queue_requests().is_empty(),
+            "taking empties the queue, so one call cannot be drained twice"
+        );
+
+        // `ChannelStopCastingNextTick` counts, so a double call is one request to the app.
+        assert_eq!(s.take_channel_stops(), 0);
+        s.eval::<()>("ChannelStopCastingNextTick()").unwrap();
+        s.eval::<()>("ChannelStopCastingNextTick()").unwrap();
+        assert_eq!(s.take_channel_stops(), 2);
+        assert_eq!(s.take_channel_stops(), 0);
+
+        // `DisenchantAll`: the filter as text, and `includeSoulbound` as upstream's own doc line
+        // says — "pass **1**", a number.
+        s.eval::<()>(r#"DisenchantAll("greens")"#).unwrap();
+        s.eval::<()>("DisenchantAll(12345)").unwrap();
+        s.eval::<()>(r#"DisenchantAll("blues|purples", 1)"#)
+            .unwrap();
+        s.eval::<()>(r#"DisenchantAll("greens", true)"#).unwrap();
+        s.eval::<()>("DisenchantAll()").unwrap();
+        let asks: Vec<(String, bool)> = s
+            .take_disenchant_asks()
+            .into_iter()
+            .map(|a| (a.filter, a.include_soulbound))
+            .collect();
+        assert_eq!(
+            asks,
+            vec![
+                ("greens".to_string(), false),
+                ("12345".to_string(), false),
+                ("blues|purples".to_string(), true),
+                ("greens".to_string(), false),
+            ],
+            "a number argument becomes its own digits (the app parses the grammar once), and \
+             `true` does NOT include soulbound — the doc line says pass 1, a number"
+        );
+        assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
+    }
+
     /// `GetUnitData` and `GetUnitField`'s scalar half, over one fed block — asserted together,
     /// because the point of building them off one block is that they cannot disagree.
     #[test]
