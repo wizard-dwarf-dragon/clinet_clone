@@ -486,3 +486,63 @@ rather than guessed at — `CancelPlayerAuraSlot`, `CancelPlayerAuraSpellId`,
 the events `SPELL_FAILED_SELF`, `SPELL_QUEUE_EVENT`, `UNIT_DIED`, `UNIT_HEALTH_GUID`. A name being
 called is not proof an addon needs it — most sit behind an `if GetTrinkets then` — so the next step
 is reading each call site, not implementing the list.
+
+## The DLL work list, name by name — `scripts/dll-surface.py`'s output, worked
+
+The script above enumerates what the DLLs publish; this is what came of reading each name's call
+sites in grom's own corpus. **The single most useful thing found was not a missing function.**
+`SuperCleveRoidMacros/NampowerAPI.lua` is a capability registry: a `VERSION_REQUIREMENTS` table
+naming every nampower function with its minimum version, reached through `API.HasFeature`, which
+checks the version **and** `_G[name] ~= nil` (`:448-465`). So nothing on this list was *broken*, and
+raising `GetNampowerVersion` would not have helped — the only honest way to make one of these live
+is to define the global. Read a call site before implementing: the first pass of the script flagged
+25 names as "unguarded" that were doc comments and table keys inside that registry, and pfUI's
+`GetCastInfo` is its own file-local function (`modules/nameplates.lua:105`), not nampower's.
+
+**Done (16).** `PlayerIsMoving`, `PlayerIsRooted`, `PlayerIsSwimming`, `IsAuraHidden`,
+`GetItemIconTexture`, `GetTrinkets`, `FindPlayerItemSlot`, `GetBagItem`, `GetItemIdCooldown`,
+`UseItemIdOrName`, `CancelPlayerAuraSpellId`, `CancelPlayerAuraSlot`, `CastSpellNoQueue`,
+`CastSpellByNameNoQueue` (nampower), `GetQuestIDForLogIndex`, `GetQuestLinkForLogIndex` (SuperWoW).
+Plus the six `NP_EnableUnitEventsX` CVars, registered stored-only. Each has its row in
+`reference_surface.rs`'s `allowed_beyond_1_12` saying why 1.12 has no spelling to prefer.
+
+**Already present, counted as missing by the script.** `IsSwimming`, `IsMounted`, `IsIndoors`,
+`SpellInfo`, `SetAutoloot`, `GetPlayerBuffID`, `SetMouseoverUnit`, `UnitExists`'s GUID return,
+`UnitBuff`/`UnitDebuff`'s aura ids, `GetLootMethod`'s master looter, `UNIT_CASTEVENT`,
+`RAW_COMBATLOG`. The script compares against `dump_globals` on a **bare** VM, so a verb installed
+later and an *event* (never a global at all) both read as absent. Subtract those before counting.
+
+**Withheld, pending a decision that is not mine (7).** `ExportFile`, `ImportFile`,
+`WriteCustomFile`, `ReadCustomFile`, `CustomFileExists`, `ExecuteCustomLuaFile`, `EncryptPassword`
+(with `EncryptedServerLogin`). The first six give addon Lua read, write and **execute** on files
+under the client folder; the last takes a password. Every one is real in nampower and used for
+config export, but they are a different kind of surface from a getter, and the right default for a
+client that did not have them yesterday is not to grow them silently. `CombatLogFlush` is here only
+because it is in the same family — it would flush our own `WoWCombatLog.txt`, which is benign.
+
+**Needs a feed this client does not have, with what it would take (6).**
+
+| Name | What is missing |
+|---|---|
+| `GetCastInfo()` | Its table is `castId, spellId, guid, castType, castStartS, castEndS, castRemainingMs, castDurationMs, gcdEndS, gcdRemainingMs` (`NampowerAPI.lua:1859`). `PendingCast` (`spell/inflight.rs`) carries a spell id, a deadline and a guard bit — no start instant, no channel state, no GCD end. The consumer **divides by these** (`API.GetGCDRemainingMs`), so a table of three real fields and seven zeros is worse than the nil its own fallback already handles correctly. Needs `SMSG_SPELL_START`'s cast time kept as a start/end pair, a channel flag, and the GCD end the action bar already computes but does not publish |
+| `GetCurrentCastingInfo()` | `castId, visId, autoId, casting, channeling, onswing, autoattack`. Same gap: `model.casting` is one bool that explicitly excludes channels, and `visId`/`autoId`/`onswing` are queue state this client has none of |
+| `GetSpellRangeData(spellId)` | `SpellRange.dbc` is not on the spell probe — `IsSpellInRange` answers the *verdict* from the live usable map, not the yards. One more probe beside `install_spell_extras_probes` |
+| `GetSpellModifiers(spellId)` | `spell/mods.rs` stores the server's `SPELLMOD_*` cells but publishes no reader |
+| `GetUnitData(unit)` | The whole descriptor as a table, where `GetUnitField` answers one field. Needs a decision about which fields: the real one returns GUID-typed columns (charm, summon, charmedBy) this client's field reader does not type |
+| `GetTrinketCooldown()` | Equipped-slot cooldowns. `container_cooldowns` is keyed `(bag, slot)`; the equipped slots are not in it |
+
+**Not ours to add (3).** `QueueSpellByName`, `QueueScript` and `ChannelStopCastingNextTick` are the
+spell queue itself, which this client deliberately does not have (see the nampower rows above:
+namreeb's always-on cast rule is ported, pepo's queue machinery is not). `LearnTalentRank(page,
+index, rank)` is left out for a narrower reason: `LearnTalent` here learns the *next* rank, so
+reaching a named rank means queueing the pair once per missing rank, and whether the server accepts
+that burst is not something this client can check before sending.
+
+**Events (7), all already tracked in the nampower section above**: `SPELL_CAST_EVENT`,
+`SPELL_QUEUE_EVENT`, `SPELL_START_SELF`, `SPELL_GO_SELF`, `SPELL_FAILED_SELF`, `UNIT_DIED`,
+`UNIT_HEALTH_GUID`. The first two are queue events; the rest want columns the start/go rows above
+already name as the blocker.
+
+**ClassicAPI's 70** are the remaining bulk and are tracked in `docs/classic-api-functions.md`
+rather than here. The same caution applies twice over: its 999 pointed-at names include a great deal
+that is not Lua surface at all, and the corpus intersection is the only part worth reading.

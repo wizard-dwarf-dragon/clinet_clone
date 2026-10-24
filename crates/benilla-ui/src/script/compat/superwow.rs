@@ -34,6 +34,41 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set("SUPERWOW_VERSION", SUPERWOW_VERSION)?;
     g.set("SUPERWOW_STRING", SUPERWOW_STRING)?;
 
+    // `GetQuestIDForLogIndex(index)` and `GetQuestLinkForLogIndex(index)`: the quest log's row
+    // `index` as its quest id and as a chat link. 1.12's own `GetQuestLogTitle` answers the title
+    // and never the id, so neither can be derived from the stock API — which is why SuperWoW adds
+    // both and why `SuperAPI` reaches for the link one.
+    //
+    // ClassicAPI publishes the id getter too, as `C_QuestLog.GetQuestIDForLogIndex`
+    // (`compat/classic_api/quest_log.rs`); both read `model.quest_log.entries`, so the namespaced
+    // and the bare name cannot disagree. A header row's id is `0`, as that one documents, and an
+    // index past the end is nil.
+    //
+    // The link is `|Hquest:<id>:<level>|h[<title>]|h`, the shape the stock quest-log shift-click
+    // builds and `item_mixin`'s own fixture pins. A header row has no link — nil, not a link to
+    // quest 0 — and the level is the row's, which is what a receiver's tooltip shows.
+    g.set(
+        "GetQuestIDForLogIndex",
+        lua.create_function(|lua, index: Option<usize>| {
+            let model = lua.app_data_ref::<Model>().expect("model app_data");
+            Ok(index
+                .and_then(|i| i.checked_sub(1))
+                .and_then(|i| model.quest_log.entries.get(i))
+                .map(|e| e.quest_id))
+        })?,
+    )?;
+    g.set(
+        "GetQuestLinkForLogIndex",
+        lua.create_function(|lua, index: Option<usize>| {
+            let model = lua.app_data_ref::<Model>().expect("model app_data");
+            Ok(index
+                .and_then(|i| i.checked_sub(1))
+                .and_then(|i| model.quest_log.entries.get(i))
+                .filter(|e| !e.is_header && e.quest_id != 0)
+                .map(|e| format!("|Hquest:{}:{}|h[{}]|h", e.quest_id, e.level, e.title)))
+        })?,
+    )?;
+
     // UnitPosition(unitid): world XYZ, fed only for tokens a `ui_unit.rs`/`ui_tooltip.rs` feed
     // site has a `Transform` beside (player/target/targettarget/npc/mouseover so far, per
     // `docs/ADDON_COMPAT.md` — party/raid/pet aren't wired yet, so read as absent, not an error).
@@ -341,6 +376,81 @@ impl crate::script::UiScript {
 #[cfg(test)]
 mod tests {
     use crate::script::{SpellBookState, SpellSlotView, UiScript, UnitState};
+
+    /// SuperWoW's two quest-log getters: the id and the chat link for a log row. 1.12 answers the
+    /// title and never the id, so neither is derivable from the stock API.
+    ///
+    /// The id must agree with `C_QuestLog.GetQuestIDForLogIndex`, which ClassicAPI publishes over
+    /// the same rows — an addon that feature-detects one and falls back to the other has to get
+    /// the same answer.
+    #[test]
+    fn the_quest_log_getters_answer_the_id_and_the_link_for_a_row() {
+        let mut s = UiScript::new().unwrap();
+        assert_eq!(
+            s.eval::<Option<u32>>("return GetQuestIDForLogIndex(1)")
+                .unwrap(),
+            None,
+            "an empty log"
+        );
+        s.set_quest_log(crate::script::QuestLogState {
+            entries: vec![
+                crate::script::QuestLogEntryView {
+                    title: "Elwynn Forest".into(),
+                    is_header: true,
+                    ..Default::default()
+                },
+                crate::script::QuestLogEntryView {
+                    quest_id: 1234,
+                    title: "Kobold Camp Cleanup".into(),
+                    level: 5,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        });
+
+        // A header row: id 0 and no link — not a link to quest 0.
+        assert_eq!(
+            s.eval::<Option<u32>>("return GetQuestIDForLogIndex(1)")
+                .unwrap(),
+            Some(0)
+        );
+        assert_eq!(
+            s.eval::<Option<String>>("return GetQuestLinkForLogIndex(1)")
+                .unwrap(),
+            None
+        );
+
+        assert_eq!(
+            s.eval::<Option<u32>>("return GetQuestIDForLogIndex(2)")
+                .unwrap(),
+            Some(1234)
+        );
+        assert_eq!(
+            s.eval::<Option<String>>("return GetQuestLinkForLogIndex(2)")
+                .unwrap(),
+            Some("|Hquest:1234:5|h[Kobold Camp Cleanup]|h".to_string())
+        );
+        assert_eq!(
+            s.eval::<Option<u32>>("return C_QuestLog.GetQuestIDForLogIndex(2)")
+                .unwrap(),
+            Some(1234),
+            "the namespaced getter reads the same rows"
+        );
+
+        // Out of range, and index 0, are nil rather than a wrapped read.
+        for call in [
+            "GetQuestIDForLogIndex(3)",
+            "GetQuestIDForLogIndex(0)",
+            "GetQuestIDForLogIndex()",
+        ] {
+            assert_eq!(
+                s.eval::<Option<u32>>(&format!("return {call}")).unwrap(),
+                None,
+                "{call}"
+            );
+        }
+    }
 
     /// The override is a WRITE to the mouseover, not a permanent shadow over it. It must win while
     /// it stands — that is the feature, a `mouseover` macro driven off a unit frame — and it must

@@ -315,6 +315,12 @@ fn allowed_beyond_1_12() -> HashSet<&'static str> {
         // item only by a bag slot it already names — so each of these is a different key into a
         // send that exists, not a new send. The `*NoQueue` pair is the plain cast here: there is
         // no spell queue to bypass (`docs/ADDON_COMPAT.md`).
+        // SuperWoW's two quest-log getters (script/compat/superwow.rs). 1.12's
+        // `GetQuestLogTitle` answers the title and never the id, so neither the id nor a chat
+        // link for a log row is derivable from the stock API. The id agrees with
+        // `C_QuestLog.GetQuestIDForLogIndex`, which ClassicAPI publishes over the same rows.
+        "GetQuestIDForLogIndex",
+        "GetQuestLinkForLogIndex",
         "CancelPlayerAuraSlot",
         "CancelPlayerAuraSpellId",
         "CastSpellByNameNoQueue",
