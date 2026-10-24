@@ -2664,6 +2664,79 @@ mod tests {
                 "nampower: the removal half of the pair above",
             ),
             (
+                "AURA_CAST_ON_SELF",
+                "nampower: an aura landing on the player, with the applying effect's own \
+                 Spell.dbc columns. Fired here since this family was built; it reached this list \
+                 only when its two fire sites were changed from one `&str` variable to two \
+                 literals, because this gate's walker reads the string at the call. The same \
+                 blindness, in the same shape, as the one `ui_aura.rs` carries a warning about",
+            ),
+            (
+                "AURA_CAST_ON_OTHER",
+                "nampower: the other half of the pair above, split by TARGET rather than caster — \
+                 upstream's own wording is \"casts that land on the active player\"",
+            ),
+            (
+                "SPELL_START_SELF",
+                "nampower: the player's own cast beginning, with the spell id, both GUIDs, the \
+                 wire's cast flags, the cast time, a channel's length and the spell's kind. \
+                 1.12's SPELLCAST_START carries a label and a duration and names neither spell \
+                 nor target, so nothing on that surface can correlate a cast with what it was \
+                 cast at. pfUI's libdebuff and its swingtimer both register this one \
+                 (libdebuff.lua:863, swingtimer.lua:727), and libpredict hangs its heal and \
+                 resurrection prediction off a hook it fires",
+            ),
+            (
+                "SPELL_START_OTHER",
+                "nampower: another unit's cast beginning, the `_OTHER` half of the pair above. \
+                 The split is by caster, which is how pfUI reads it — it handles both names in \
+                 one arm and then reads arg3 for the caster, which only makes sense if the name \
+                 already settled it",
+            ),
+            (
+                "SPELL_GO_SELF",
+                "nampower: the player's own cast launching, carrying how many targets it hit and \
+                 missed. Those two counts are the gate on pfUI's whole debuff bookkeeping \
+                 (`if numMissed > 0 or numHit == 0 then return end`, libdebuff.lua:947), which \
+                 1.12 cannot express at all: SPELLCAST_STOP is argless",
+            ),
+            (
+                "SPELL_GO_OTHER",
+                "nampower: another unit's cast launching, the `_OTHER` half of the pair above",
+            ),
+            (
+                "SPELL_FAILED_SELF",
+                "nampower: the player's own cast refused, with the server's SpellCastResult byte \
+                 — the number 1.12 turns into a red line and then discards, so no addon can see \
+                 WHY a cast failed. SuperCleveRoidMacros registers it beside SPELL_START_SELF \
+                 (Core.lua:4904)",
+            ),
+            (
+                "SPELL_FAILED_OTHER",
+                "nampower: a cast interrupted, named by caster. Same packet SuperWoW reports as \
+                 UNIT_CASTEVENT's FAIL word, under nampower's own name and shape, because an \
+                 addon registers whichever mod it was written against",
+            ),
+            (
+                "SPELL_DELAYED_SELF",
+                "nampower: pushback on the player's own cast, in ms. 1.12's SPELLCAST_DELAYED \
+                 carries the same number but no caster, and upstream's own note is that \
+                 SPELL_DELAYED_OTHER never fires at all because the server sends the packet only \
+                 to the affected player",
+            ),
+            (
+                "SPELL_CHANNEL_START",
+                "nampower: the player's own channel beginning, with the spell id 1.12's \
+                 SPELLCAST_CHANNEL_START does not carry (it gets a label and a duration). \
+                 Self-only, as MSG_CHANNEL_START is on the wire",
+            ),
+            (
+                "SPELL_CHANNEL_UPDATE",
+                "nampower: the channel's remaining time re-quoted, 0 ending it. Self-only for the \
+                 same reason, and the spell id comes from the live window because the packet \
+                 carries nothing but the duration",
+            ),
+            (
                 "SPELL_CAST_EVENT",
                 "nampower: the player's own cast as the client committed it, carrying the spell \
                  id, the cast type, the target and the item — fired at the send, which is \

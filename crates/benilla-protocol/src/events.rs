@@ -552,6 +552,10 @@ pub enum SessionEvent {
         target: Option<u64>,
         /// The `CAST_FLAG_AMMO` tail: nocked ammo for any caster (`0x60ba30` from `0x6e78b6`).
         ammo_display_id: Option<u32>,
+        /// The cast item when the first guid is not the caster, as [`Self::SpellGo`] carries it —
+        /// nampower's `SPELL_START_*` reports the item as `arg1`, so the START needs the same
+        /// column the GO already had.
+        item_caster: Option<u64>,
     },
     /// The cast launched (`SMSG_SPELL_GO`); the server times impact off `Spell.dbc` Speed itself.
     SpellGo {

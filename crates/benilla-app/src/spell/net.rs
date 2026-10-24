@@ -239,6 +239,7 @@ fn on_spell_start(In(ev): In<SessionEvent>, mut l: Lifecycle, mut sc: Scene) {
         cast_time_ms,
         target,
         ammo_display_id,
+        item_caster,
     } = ev
     {
         spell_start(
@@ -264,8 +265,51 @@ fn on_spell_start(In(ev): In<SessionEvent>, mut l: Lifecycle, mut sc: Scene) {
         // `spell_start` just used for the stock bar, read from the one body so the two bars cannot
         // disagree about which spells have one. The event itself is ungated by it — `arg5` is
         // documented as the wire's cast time, not as "the bar's length".
-        if cast_time_ms > 0 {
-            l.cast_events_lua.push(
+        //
+        // nampower's `SPELL_START_SELF`/`_OTHER` ride the same row, with the columns that event
+        // carries and `UNIT_CASTEVENT` has no place for: the cast item's entry, the wire's own
+        // cast flags, the spell's kind, and a channel's length. The kind and the length come off
+        // `Spell.dbc` because the wire says nothing about either — a channeled spell's START
+        // carries `cast_time_ms` 0 and its duration arrives a round trip later in
+        // `MSG_CHANNEL_START`, which is exactly the case pfUI's reader falls back to `arg7` for.
+        //
+        // **A channel's START is queued although its cast time is 0.** vmangos sends
+        // `SMSG_SPELL_START` for a channeled spell with `cast_time_ms` 0 — the channel's own
+        // length arrives a round trip later in `MSG_CHANNEL_START` — so the `cast_time_ms > 0`
+        // test alone would drop it, and nampower's `SPELL_START_*` would never fire for Mind
+        // Flay or Blizzard. pfUI's reader expects exactly that row: it falls back to `arg7`
+        // "only for true channels like Blizzard where arg6 is 0/nil"
+        // (`libdebuff.lua:913-916`). `UNIT_CASTEVENT`'s own START is still suppressed for it, at
+        // the fire — see `drain_cast_edges` — so SuperWoW's word behaves exactly as it did
+        // before this row existed.
+        let channeled = l
+            .spells
+            .as_ref()
+            .and_then(|s| s.catalog.get(spell_id))
+            .is_some_and(|d| d.tooltip_channeled());
+        if cast_time_ms > 0 || channeled {
+            let def = l.spells.as_ref().and_then(|s| s.catalog.get(spell_id));
+            let np = crate::ui_cast_events::NpCastColumns {
+                item_id: item_caster
+                    .and_then(|guid| item_entry(guid, &l.index, &sc.stores))
+                    .unwrap_or(0),
+                cast_flags,
+                spell_type: match def {
+                    Some(d) if d.tooltip_channeled() => 1,
+                    Some(d) if d.auto_repeat() => 2,
+                    _ => 0,
+                },
+                channel_ms: match def {
+                    Some(d) if d.tooltip_channeled() => crate::ui_cast_events::aura_duration_ms(
+                        l.spells
+                            .as_ref()
+                            .and_then(|s| s.durations.get(d.duration_index)),
+                    ),
+                    _ => 0,
+                },
+                ..Default::default()
+            };
+            l.cast_events_lua.push_detailed(
                 caster,
                 target,
                 crate::ui_cast_events::CastEdge::Start {
@@ -273,6 +317,7 @@ fn on_spell_start(In(ev): In<SessionEvent>, mut l: Lifecycle, mut sc: Scene) {
                 },
                 spell_id,
                 cast_time_ms,
+                np,
             );
         }
     }
@@ -298,6 +343,13 @@ fn on_spell_go(
     } = ev
     {
         let engaged = !sc.engaged_self.is_empty();
+        // nampower's two `SPELL_GO_*` counts, taken before `spell_go` consumes the lists. Capped
+        // at 255 because that is the wire's own width: the server writes both counts as `u8`s
+        // (vmangos `Spell.cpp:4657`), so a longer list cannot have arrived.
+        let (num_hit, num_missed) = (
+            u8::try_from(hits.len()).unwrap_or(u8::MAX),
+            u8::try_from(misses.len()).unwrap_or(u8::MAX),
+        );
         // nampower v2's `AURA_CAST_ON_SELF`/`_OTHER`, queued before `spell_go` consumes the hit
         // list. Pushed, not fired: these handlers hold no `UiScript`. Nothing below writes this
         // queue, so the position is about borrowing `hits`, not about ordering.
@@ -368,12 +420,27 @@ fn on_spell_go(
         );
         // SuperWoW's `UNIT_CASTEVENT` CAST: the cast completed. No duration on this edge — the
         // length was START's, and an instant never had one.
-        l.cast_events_lua.push(
+        //
+        // nampower's `SPELL_GO_SELF`/`_OTHER` ride the same row. Their two counts come off the
+        // packet's own hit and miss lists, and they matter: pfUI gates its whole debuff
+        // bookkeeping on `numMissed > 0 or numHit == 0` (`libdebuff.lua:947`), so this is the one
+        // column in that family where a wrong number changes what a player sees.
+        let np = crate::ui_cast_events::NpCastColumns {
+            item_id: item_caster
+                .and_then(|guid| item_entry(guid, &l.index, &sc.stores))
+                .unwrap_or(0),
+            cast_flags,
+            num_hit,
+            num_missed,
+            ..Default::default()
+        };
+        l.cast_events_lua.push_detailed(
             caster,
             target,
             crate::ui_cast_events::CastEdge::Cast,
             spell_id,
             0,
+            np,
         );
     }
 }
@@ -805,13 +872,21 @@ fn cast_result(
         // Before this edge existed the window outlived its cast: vmangos answers a mid-cast
         // deselect with `SendCastResult(INTERRUPTED)` and nothing else, so `UnitCastingInfo` kept
         // reporting a cast that had stopped, right up to its original end.
+        //
+        // nampower's `SPELL_FAILED_SELF` rides the same row, carrying the `SpellCastResult` byte
+        // as `arg2`. `failedByServer` is 1 at the fire because this packet *is* the server's
+        // reply; a client-side refusal of ours reaches no cast edge at all (see `fire_np_cast`).
         if let Some(me) = self_guid.0 {
-            cast_windows.push(
+            cast_windows.push_detailed(
                 me,
                 None,
                 crate::ui_cast_events::CastEdge::ResultFail,
                 spell_id,
                 0,
+                crate::ui_cast_events::NpCastColumns {
+                    spell_result: reason.unwrap_or(0),
+                    ..Default::default()
+                },
             );
         }
         // Our cast died (vmangos never sends `SMSG_SPELL_FAILURE`): end the self avatar's cast
@@ -1391,6 +1466,17 @@ fn spell_cooldowns(
 
 /// `SMSG_ITEM_COOLDOWN` (`0x6e95d0`): the fixed 30 s use cooldown, keyed on the item instance's
 /// template entry, as the reference resolves it.
+/// An item instance guid to its template entry, the two hops every item-keyed read here makes
+/// (the guid index, then the object's own `OBJECT_FIELD_ENTRY`). `None` for an item this client
+/// holds no object for, which is what a cast item belonging to someone else looks like.
+fn item_entry(item_guid: u64, index: &GuidIndex, stores: &Query<&mut ObjectStore>) -> Option<u32> {
+    index
+        .0
+        .get(&item_guid)
+        .and_then(|&e| stores.get(e).ok())
+        .and_then(|s| s.0.object_entry())
+}
+
 fn item_cooldown(
     item_guid: u64,
     spell_id: u32,
@@ -1399,12 +1485,7 @@ fn item_cooldown(
     cooldowns: &mut Cooldowns,
 ) {
     debug!("net: item cooldown — item {item_guid:#x} spell {spell_id}");
-    let entry = index
-        .0
-        .get(&item_guid)
-        .and_then(|&e| stores.get(e).ok())
-        .and_then(|s| s.0.object_entry());
-    if let Some(entry) = entry {
+    if let Some(entry) = item_entry(item_guid, index, stores) {
         cooldowns.apply_wire_item_cooldown(entry, spell_id, Instant::now());
     }
 }

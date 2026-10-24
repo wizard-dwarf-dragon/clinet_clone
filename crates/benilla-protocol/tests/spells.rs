@@ -388,6 +388,11 @@ fn spell_visual_wire_golden() {
             cast_time_ms,
             target,
             ammo_display_id,
+            // This body writes a distinct guid in slot 1, as an item-cast START does, so the
+            // event surfaces it — the same `Some(1)` the GO arm below asserts off the same
+            // shape. nampower's `SPELL_START_*` reports the cast item as `arg1`, which is why
+            // the event carries it at all.
+            item_caster,
         } => assert_eq!(
             (
                 caster,
@@ -396,8 +401,9 @@ fn spell_visual_wire_golden() {
                 cast_time_ms,
                 target,
                 ammo_display_id,
+                item_caster,
             ),
-            (creature, 133, 0x2, 3000, Some(0x55), None)
+            (creature, 133, 0x2, 3000, Some(0x55), None, Some(1))
         ),
         other => panic!("spell start event, got {other:?}"),
     }

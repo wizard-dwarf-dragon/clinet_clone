@@ -1260,26 +1260,27 @@ pub(crate) const REGISTERED: &[Registered] = &[
          which benilla folds out of `SMSG_SPELL_GO` plus `Spell.dbc`'s aura effects — see \
          crate::ui_cast_events::AuraCastFeed",
     ),
-    // The other four name event classes nothing here emits. They are stored so the write
+    // `SPELL_START_*` and `SPELL_GO_*` are LIVE too, as of the round that read nampower's own
+    // registration table: the columns their rows were said to be missing turned out to be one
+    // `Spell.dbc` lookup (`spellType`, a channel's length) and one guid hop the item-cooldown
+    // path already made (`itemId`) — see `ui_cast_events.rs`'s `NpCastColumns`, which names the
+    // one column that really is absent (`corpseOwnerGuid`) and what it would take.
+    //
+    // The remaining two name event classes nothing here emits. They are stored so the write
     // round-trips and `GetCVar` answers, and consumed by nothing — the same deliberate,
     // documented shape as the 22 stored-only queue rows above, and for the same reason: the
     // alternative is not "they work", it is the engine warning this task started from.
     //
     // What each would need, stated so the gap is a gap and not a mystery:
-    // - `SPELL_START_*`/`SPELL_GO_*` carry nampower's own 9- and 8-argument shapes (itemId,
-    //   spellId, caster, target, castFlags, …, corpseOwnerGuid). The packets are already folded
-    //   into `CastEdge::Start`/`Cast` (`ui_cast_events.rs`), so the data is largely there, but the
-    //   `itemId`/`spellType`/`corpseOwnerGuid` columns are not, and pfUI's consumers of those two
-    //   (libpredict's HoT sender, swingtimer, actionbar's prowl hook) key on arguments this
-    //   client would have to guess at.
     // - `AUTO_ATTACK_*` needs a melee-swing edge no path here raises (`CastEdge`'s own note: the
     //   swing path produces no cast edge at all).
     // - `SPELL_HEAL_*` needs the heal amount off `SMSG_SPELLHEALLOG`, which nothing reads yet.
     ours(
         "NP_EnableSpellStartEvents",
         "0",
-        "nampower v2 addon-compat, STORED ONLY: benilla fires no `SPELL_START_SELF`/`_OTHER` — \
-         their shape wants itemId/spellType/corpseOwnerGuid columns this client does not carry",
+        "nampower v2 addon-compat, LIVE: the gate on `SPELL_START_SELF`/`_OTHER`, fired off the \
+         same `SMSG_SPELL_START` row `UNIT_CASTEVENT` reads — see \
+         crate::ui_cast_events::NpCastGates",
     ),
     // The six `NP_EnableUnitEventsX` switches (nampower v2.33+): which unit tokens fire the
     // GUID-keyed unit events, so an addon can cut the stream to the units it watches.
@@ -1327,8 +1328,8 @@ pub(crate) const REGISTERED: &[Registered] = &[
     ours(
         "NP_EnableSpellGoEvents",
         "0",
-        "nampower v2 addon-compat, STORED ONLY: benilla fires no `SPELL_GO_SELF`/`_OTHER` — same \
-         missing columns as the start pair",
+        "nampower v2 addon-compat, LIVE: the gate on `SPELL_GO_SELF`/`_OTHER`, whose two target \
+         counts come off the same `SMSG_SPELL_GO` hit and miss lists",
     ),
     ours(
         "NP_EnableAutoAttackEvents",
@@ -4287,9 +4288,11 @@ mod tests {
         |app| {
             app.add_observer(crate::world_backdrop::on_cvar);
         },
-        // nampower v2's `AURA_CAST_ON_*` switch (`docs/ADDON_COMPAT.md`).
+        // nampower v2's three live event switches: `AURA_CAST_ON_*` and the START/GO pair
+        // (`docs/ADDON_COMPAT.md`).
         |app| {
             app.init_resource::<crate::ui_cast_events::AuraCastFeed>();
+            app.init_resource::<crate::ui_cast_events::NpCastGates>();
             app.add_observer(crate::ui_cast_events::on_cvar);
         },
     ];
@@ -4920,19 +4923,12 @@ mod tests {
                 "NP_RetryServerRejectedSpells",
                 "NampowerSettings' behaviour toggles",
             ),
-            // nampower v2's event-class switches. `NP_EnableAuraCastEvents` is deliberately NOT
-            // in this list: `ui_cast_events.rs` reads it as the `AURA_CAST_ON_*` gate and must
-            // keep proving so. These four name event classes benilla emits none of (each row in
-            // `REGISTERED` says what it would take), so pfUI's libdebuff — which writes all five
-            // at `PLAYER_LOGIN` — is their only reader.
-            (
-                "NP_EnableSpellStartEvents",
-                "pfUI libs/libdebuff.lua writes it at PLAYER_LOGIN; no SPELL_START_* here",
-            ),
-            (
-                "NP_EnableSpellGoEvents",
-                "pfUI libs/libdebuff.lua writes it at PLAYER_LOGIN; no SPELL_GO_* here",
-            ),
+            // nampower v2's event-class switches. Three are deliberately NOT in this list —
+            // `NP_EnableAuraCastEvents`, `NP_EnableSpellStartEvents` and
+            // `NP_EnableSpellGoEvents` — because `ui_cast_events.rs` reads each as a real event
+            // gate and must keep proving so. The two below name event classes benilla emits none
+            // of (each row in `REGISTERED` says what it would take), so pfUI's libdebuff — which
+            // writes all five at `PLAYER_LOGIN` — is their only reader.
             (
                 "NP_EnableAutoAttackEvents",
                 "pfUI libs/libdebuff.lua writes it at PLAYER_LOGIN; no AUTO_ATTACK_* here",

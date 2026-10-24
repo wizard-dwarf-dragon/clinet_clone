@@ -177,6 +177,46 @@ impl CastEdge {
     }
 }
 
+/// nampower's own cast columns: the packet fields its `SPELL_START_*`/`SPELL_GO_*`/
+/// `SPELL_FAILED_SELF` family reports and `UNIT_CASTEVENT` has no place for.
+///
+/// **On the same row, not a second queue.** This file's header gives the rule: an addon that hears
+/// an event and then asks a getter must not be able to get an answer that contradicts it, and the
+/// only guarantee of that is one row per packet, folded once. A parallel queue for nampower's
+/// family would be a second reader of the same packets that can drift — the exact failure the one
+/// queue exists to prevent. `Default` is "nothing extra", which is what the edges with no nampower
+/// event of their own carry.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct NpCastColumns {
+    /// `arg1` of `SPELL_START_*` and `SPELL_GO_*`: the entry of the item whose use cast this, 0
+    /// for a spell. Read nowhere in grom's corpus — pfUI's libdebuff names it `itemId` and passes
+    /// it straight to its hooks, none of which touch it (`libdebuff.lua:931,941`) — but it is
+    /// `arg1`, so every later column's position depends on it being present.
+    pub(crate) item_id: u32,
+    /// `arg5`, the wire's own `castFlags`: always `0x2` on START and `0x100` on GO, plus
+    /// `CAST_FLAG_AMMO` `0x20` for a ranged spell (vmangos `Spell.h:53`).
+    pub(crate) cast_flags: u16,
+    /// `arg8` of `SPELL_START_*`: `0` normal, `1` channel, `2` autorepeat — the spell's own kind,
+    /// off `Spell.dbc`, since the wire says nothing about it.
+    pub(crate) spell_type: u8,
+    /// `arg7` of `SPELL_START_*`: a channel's length in ms, 0 otherwise.
+    ///
+    /// Not on the wire — `SMSG_SPELL_START` for a channeled spell carries `cast_time_ms` 0 and
+    /// the duration arrives a round trip later in `MSG_CHANNEL_START`. The consumer knows: pfUI
+    /// reads `arg6` first and falls back to this "only for true channels like Blizzard where
+    /// arg6 is 0/nil" (`libdebuff.lua:913-916`), so this is the `SpellDuration.dbc` length, under
+    /// exactly the conditions [`aura_duration_ms`] will answer one at all.
+    pub(crate) channel_ms: u32,
+    /// `arg6`/`arg7` of `SPELL_GO_*`: how many targets the launch hit and missed, off the
+    /// packet's own two lists. pfUI gates its whole debuff bookkeeping on these
+    /// (`if numMissed > 0 or numHit == 0 then return end`, `libdebuff.lua:947`), which is the one
+    /// place in this family where a wrong number changes what a player sees.
+    pub(crate) num_hit: u8,
+    pub(crate) num_missed: u8,
+    /// `arg2` of `SPELL_FAILED_SELF`: the `SpellCastResult` byte the server replied with.
+    pub(crate) spell_result: u8,
+}
+
 /// One queued cast edge, in `UNIT_CASTEVENT`'s argument order where it has one.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct CastEventRow {
@@ -192,6 +232,8 @@ pub(crate) struct CastEventRow {
     /// `arg5`, ms: the cast or channel length, 0 for an edge that has none. On [`CastEdge::Delay`]
     /// the pushback, on [`CastEdge::ChannelUpdate`] the time left.
     pub(crate) duration_ms: u32,
+    /// What nampower's own family reports beyond this.
+    pub(crate) np: NpCastColumns,
 }
 
 /// The producers' queue, drained once per tick by [`drain_cast_edges`].
@@ -227,6 +269,29 @@ impl CastEventFeed {
         spell_id: u32,
         duration_ms: u32,
     ) {
+        self.push_detailed(
+            caster,
+            target,
+            edge,
+            spell_id,
+            duration_ms,
+            NpCastColumns::default(),
+        );
+    }
+
+    /// [`Self::push`] for the three edges that carry nampower's extra columns — `SMSG_SPELL_START`,
+    /// `SMSG_SPELL_GO` and the failing `SMSG_CAST_RESULT`. Same queue, same row, same caster gate:
+    /// the two entry points differ only in whether the caller has anything to put in
+    /// [`NpCastColumns`].
+    pub(crate) fn push_detailed(
+        &mut self,
+        caster: u64,
+        target: Option<u64>,
+        edge: CastEdge,
+        spell_id: u32,
+        duration_ms: u32,
+        np: NpCastColumns,
+    ) {
         if caster == 0 {
             return;
         }
@@ -236,6 +301,7 @@ impl CastEventFeed {
             edge,
             spell_id,
             duration_ms,
+            np,
         });
     }
 }
@@ -352,9 +418,19 @@ pub(crate) struct AuraCastFeed {
 
 /// Apply a change of the event switch. The registry fires this at boot with the registered
 /// default, so `enabled` is never read before it has been seeded.
-pub(crate) fn on_cvar(ev: On<crate::cvars::CvarChanged>, mut feed: ResMut<AuraCastFeed>) {
+pub(crate) fn on_cvar(
+    ev: On<crate::cvars::CvarChanged>,
+    mut feed: ResMut<AuraCastFeed>,
+    mut gates: ResMut<NpCastGates>,
+) {
     if ev.is(CVAR_AURA_CAST_EVENTS) {
         feed.enabled = ev.flag();
+    }
+    if ev.is(CVAR_SPELL_START_EVENTS) {
+        gates.start = ev.flag();
+    }
+    if ev.is(CVAR_SPELL_GO_EVENTS) {
+        gates.go = ev.flag();
     }
 }
 
@@ -566,6 +642,154 @@ impl CastWindows {
     }
 }
 
+// ─── nampower's own cast-edge family ──────────────────────────────────────────────────────────
+
+/// The two switches nampower's START and GO classes ride behind, its own spellings, both
+/// documented `default 0` (upstream `EVENTS.md`) and registered in `cvars.rs`.
+///
+/// Both are written to `"1"` at login by the addons that want them — `NampowerAPI.lua:2894-2902`
+/// and pfUI's `libs/libdebuff.lua:56-88` — so in a real session they are on, and the default
+/// matters only for a client with neither addon.
+pub(crate) const CVAR_SPELL_START_EVENTS: &str = "NP_EnableSpellStartEvents";
+pub(crate) const CVAR_SPELL_GO_EVENTS: &str = "NP_EnableSpellGoEvents";
+
+/// The applied values of the two switches above.
+///
+/// A resource of its own, not a field on [`CastEventFeed`]: the gate here can only sit at the
+/// *fire*, because the START and GO rows are queued regardless — `UNIT_CASTEVENT` reads them and
+/// the cast windows are folded from them. That is the difference from [`AuraCastFeed::enabled`],
+/// which gates the *push* and so saves a whole catalogue walk when it is off.
+///
+/// The other five events in this family — `SPELL_FAILED_SELF`/`_OTHER`, `SPELL_DELAYED_SELF` and
+/// the channel pair — have no switch at all in the DLL's own CVar table, so they fire
+/// unconditionally, as they do upstream.
+#[derive(Resource, Default)]
+pub(crate) struct NpCastGates {
+    /// `pub(crate)` for `cvars.rs`'s end-to-end test, which drives the real registry.
+    pub(crate) start: bool,
+    pub(crate) go: bool,
+}
+
+/// nampower's cast-edge events for one row, in upstream's own argument order (`EVENTS.md`, and
+/// corroborated column by column from the consumer side by pfUI's `libs/libdebuff.lua:909-945`,
+/// which destructures `arg2` as the spell id, `arg3` as the caster, `arg4` as the target, `arg6`
+/// as the cast time and `arg7` as the channel duration).
+///
+/// **The `_SELF`/`_OTHER` split is by caster**, which is where this family differs from the aura
+/// one next door — that one splits by *target* (see [`AuraCastRow::on_self`]) — and the two are
+/// not a guess either way: upstream's own wording for the aura events is "casts that land on the
+/// active player", while here pfUI handles `SPELL_START_SELF` and `SPELL_START_OTHER` in one arm
+/// and then reads `arg3` to learn the caster, which only makes sense if the name already settled
+/// it.
+///
+/// Four edges raise nothing here:
+/// - [`CastEdge::Abort`], the client's own cancel: the server answers it with
+///   `SMSG_SPELL_FAILED_OTHER` a round trip later, and that is what raises the FAIL — firing one
+///   now would double an event an addon counts. Same reasoning as its `UNIT_CASTEVENT` row.
+/// - An instant's START, which is never queued at all (`spell::net` skips `cast_time_ms == 0`).
+/// - `SPELL_DELAYED_OTHER`, which upstream states never fires either, because the server sends
+///   `SMSG_SPELL_DELAYED` only to the affected player.
+/// - A client-side cast failure as `SPELL_FAILED_SELF` with `failedByServer == 0`. This client's
+///   local refusals funnel through `CastErrors` (`ui_action/errors.rs`), which carries a spell id
+///   and a reason byte and reaches no cast edge at all — the same absent half `SelfCastSend`
+///   writes down for `SPELL_CAST_EVENT`'s `success == 0`, and for the same reason.
+///
+/// `corpseOwnerGuid`, the last argument of both START and GO, is never sent: a trailing nil in
+/// Lua is indistinguishable from an absent return, and upstream sends nil for every cast without
+/// a corpse target, which is all but a handful (resurrections and corpse-targeted hunter pets).
+/// For those, the gap is real and bounded — `read_spell_cast_targets` reads the corpse guid and
+/// drops it, and the *owner* is a further hop through that corpse object's own
+/// `CORPSE_FIELD_OWNER`. Nothing in grom's corpus reads the column.
+fn fire_np_cast(
+    script: &mut UiScript,
+    row: &CastEventRow,
+    named: u32,
+    me: u64,
+    gates: &NpCastGates,
+) {
+    let caster = || ScriptValue::Str(benilla_ui::script::guid_token(row.caster));
+    let target = || ScriptValue::Str(benilla_ui::script::guid_token(row.target));
+    let int = |n: u32| ScriptValue::Int(i64::from(n));
+    let is_self = row.caster != 0 && row.caster == me;
+    match row.edge {
+        CastEdge::Start { .. } if gates.start => {
+            let args = vec![
+                int(row.np.item_id),
+                int(row.spell_id),
+                caster(),
+                target(),
+                int(u32::from(row.np.cast_flags)),
+                int(row.duration_ms),
+                int(row.np.channel_ms),
+                int(u32::from(row.np.spell_type)),
+            ];
+            // The names are LITERALS at each call so `reference_ui.rs`'s beyond-1.12 event gate
+            // can see them: its walker reads the string argument here and cannot follow a name
+            // through a variable. `ui_aura.rs`'s own fire sites carry the same note, which is the
+            // house rule this file had previously broken for the aura pair below.
+            if is_self {
+                script.fire_event("SPELL_START_SELF", args);
+            } else {
+                script.fire_event("SPELL_START_OTHER", args);
+            }
+        }
+        CastEdge::Cast if gates.go => {
+            let args = vec![
+                int(row.np.item_id),
+                int(row.spell_id),
+                caster(),
+                target(),
+                int(u32::from(row.np.cast_flags)),
+                int(u32::from(row.np.num_hit)),
+                int(u32::from(row.np.num_missed)),
+            ];
+            if is_self {
+                script.fire_event("SPELL_GO_SELF", args);
+            } else {
+                script.fire_event("SPELL_GO_OTHER", args);
+            }
+        }
+        // `SMSG_SPELL_FAILED_OTHER` is the "other" packet whatever it names, and it names us too
+        // when the server kills our own cast — upstream hooks that one packet and this is the
+        // event it raises, so the caster rides as `arg1` rather than the name deciding it.
+        CastEdge::Fail => {
+            script.fire_event("SPELL_FAILED_OTHER", vec![caster(), int(row.spell_id)]);
+        }
+        // A failing `SMSG_CAST_RESULT`, which is only ever our own cast's reply: `failedByServer`
+        // is 1 because that is where this row comes from.
+        CastEdge::ResultFail => {
+            script.fire_event(
+                "SPELL_FAILED_SELF",
+                vec![
+                    int(row.spell_id),
+                    int(u32::from(row.np.spell_result)),
+                    ScriptValue::Int(1),
+                ],
+            );
+        }
+        CastEdge::Delay => {
+            script.fire_event("SPELL_DELAYED_SELF", vec![caster(), int(row.duration_ms)]);
+        }
+        // The channel pair is self-only on the wire (`MSG_CHANNEL_*` is sent to the caster alone),
+        // which is why upstream marks both "self only" and neither has an `_OTHER` sibling.
+        // `named` rather than `row.spell_id`: `MSG_CHANNEL_UPDATE` carries no spell id, so the
+        // live window names it — the same substitution the token events make.
+        CastEdge::Channel => {
+            script.fire_event(
+                "SPELL_CHANNEL_START",
+                vec![int(named), target(), int(row.duration_ms)],
+            );
+        }
+        CastEdge::ChannelUpdate => {
+            script.fire_event(
+                "SPELL_CHANNEL_UPDATE",
+                vec![int(named), target(), int(row.duration_ms)],
+            );
+        }
+        CastEdge::Start { .. } | CastEdge::Cast | CastEdge::Abort => {}
+    }
+}
+
 /// Fold every queued edge into the cast windows and fire its events — SuperWoW's
 /// `UNIT_CASTEVENT`, then ClassicAPI's `UNIT_SPELLCAST_*` family — in packet order, each row's
 /// state reaching the VM before any of its own events do.
@@ -586,6 +810,8 @@ pub(crate) fn drain_cast_edges(
     mut feed: ResMut<CastEventFeed>,
     mut windows: ResMut<CastWindows>,
     mut auras: ResMut<AuraCastFeed>,
+    gates: Res<NpCastGates>,
+    self_guid: Res<crate::net::SelfGuid>,
 ) {
     let Some(mut script) = script else {
         // No VM (a capture or headless run): drop the rows so the queue stays bounded, as
@@ -621,7 +847,14 @@ pub(crate) fn drain_cast_edges(
         if folded {
             script.set_unit_casts(windows.snapshot());
         }
-        if let Some(word) = row.edge.word() {
+        // A START whose wire cast time is 0 raises no `UNIT_CASTEVENT` word. That is this
+        // client's existing behaviour preserved rather than a new rule: such a row used not to be
+        // queued at all (`spell::net` tested `cast_time_ms > 0`), and it is queued now only so
+        // nampower's `SPELL_START_*` can fire for a **channel**, whose START really does carry 0.
+        // An instant is the other case, and the wiki's own START/CAST split says its only edge is
+        // the CAST.
+        let np_only_start = matches!(row.edge, CastEdge::Start { .. }) && row.duration_ms == 0;
+        if let (Some(word), false) = (row.edge.word(), np_only_start) {
             script.fire_event(
                 "UNIT_CASTEVENT",
                 vec![
@@ -633,6 +866,10 @@ pub(crate) fn drain_cast_edges(
                 ],
             );
         }
+        // nampower's own cast family, behind SuperWoW's one word and ahead of ClassicAPI's
+        // tokens. The three are independent hooks in a real install, so no addon can observe an
+        // order between them; this one is placed second because it is the second that existed.
+        fire_np_cast(&mut script, &row, named, self_guid.0.unwrap_or(0), &gates);
         // ClassicAPI's token events, once per live token per event — the fan-out and the
         // `(arg1..arg5)` shape are `benilla-ui`'s `script/cast_events.rs`, which is where the
         // token set and `spell_display` both live. Event-major rather than token-major: when one
@@ -648,25 +885,28 @@ pub(crate) fn drain_cast_edges(
     // in a real install, so no addon can observe an order between them; what *is* observable is
     // that the cast edges fire exactly where they did before this queue existed.
     for row in auras.rows.drain(..) {
-        let name = if row.on_self {
-            "AURA_CAST_ON_SELF"
+        let args = vec![
+            ScriptValue::Int(i64::from(row.spell_id)),
+            ScriptValue::Str(benilla_ui::script::guid_token(row.caster)),
+            ScriptValue::Str(benilla_ui::script::guid_token(row.target)),
+            ScriptValue::Int(i64::from(row.effect)),
+            ScriptValue::Int(i64::from(row.aura_name)),
+            ScriptValue::Int(i64::from(row.amplitude)),
+            ScriptValue::Int(i64::from(row.misc_value)),
+            ScriptValue::Int(i64::from(row.duration_ms)),
+            ScriptValue::Int(row.aura_cap),
+        ];
+        // Both names written out as LITERALS, for the reason `ui_aura.rs`'s own fire sites give:
+        // `reference_ui.rs`'s beyond-1.12 event gate reads the string argument at the call and
+        // cannot follow a name through a variable. Routing these two through one `&str` compiled
+        // fine and left that gate blind to the pair for as long as they have existed — the same
+        // mistake, in the same shape, that the aura-edge fire in `ui_aura.rs` already carries a
+        // warning about.
+        if row.on_self {
+            script.fire_event("AURA_CAST_ON_SELF", args);
         } else {
-            "AURA_CAST_ON_OTHER"
-        };
-        script.fire_event(
-            name,
-            vec![
-                ScriptValue::Int(i64::from(row.spell_id)),
-                ScriptValue::Str(benilla_ui::script::guid_token(row.caster)),
-                ScriptValue::Str(benilla_ui::script::guid_token(row.target)),
-                ScriptValue::Int(i64::from(row.effect)),
-                ScriptValue::Int(i64::from(row.aura_name)),
-                ScriptValue::Int(i64::from(row.amplitude)),
-                ScriptValue::Int(i64::from(row.misc_value)),
-                ScriptValue::Int(i64::from(row.duration_ms)),
-                ScriptValue::Int(row.aura_cap),
-            ],
-        );
+            script.fire_event("AURA_CAST_ON_OTHER", args);
+        }
     }
 }
 
@@ -678,6 +918,7 @@ impl Plugin for SuperWowEventsPlugin {
         app.init_resource::<CastEventFeed>()
             .init_resource::<CastWindows>()
             .init_resource::<AuraCastFeed>()
+            .init_resource::<NpCastGates>()
             // In `UnitFeed`, like the mirror-timer drain: the edges are produced by the net
             // handlers earlier in the frame and must reach Lua before this tick's `OnUpdate`.
             // After the local cancel, whose `Abort` edge this drains the same frame — the same
@@ -752,6 +993,8 @@ mod tests {
         app.init_resource::<CastEventFeed>();
         app.init_resource::<CastWindows>();
         app.init_resource::<AuraCastFeed>();
+        app.init_resource::<NpCastGates>();
+        app.init_resource::<crate::net::SelfGuid>();
         app.insert_non_send_resource(UiScript::new().unwrap());
         // A frame that records every UNIT_CASTEVENT it hears, so the assertion reads the real
         // dispatch path rather than the queue.
@@ -807,6 +1050,8 @@ mod tests {
         app.init_resource::<CastEventFeed>();
         app.init_resource::<CastWindows>();
         app.init_resource::<AuraCastFeed>();
+        app.init_resource::<NpCastGates>();
+        app.init_resource::<crate::net::SelfGuid>();
         app.world_mut()
             .resource_mut::<CastEventFeed>()
             .push(0x2a, None, CastEdge::Cast, 133, 0);
@@ -1004,6 +1249,8 @@ mod tests {
         app.init_resource::<CastEventFeed>();
         app.init_resource::<CastWindows>();
         app.init_resource::<AuraCastFeed>();
+        app.init_resource::<NpCastGates>();
+        app.init_resource::<crate::net::SelfGuid>();
         let mut script = UiScript::new().unwrap();
         script.set_now(100.0);
         script.set_spellbook(SpellBookState {
@@ -1063,6 +1310,8 @@ mod tests {
         app.init_resource::<CastEventFeed>();
         app.init_resource::<CastWindows>();
         app.init_resource::<AuraCastFeed>();
+        app.init_resource::<NpCastGates>();
+        app.init_resource::<crate::net::SelfGuid>();
         let mut script = UiScript::new().unwrap();
         script.set_now(100.0);
         script.set_spellbook(SpellBookState {
@@ -1138,6 +1387,7 @@ mod tests {
             edge,
             spell_id,
             duration_ms,
+            np: NpCastColumns::default(),
         }
     }
 
@@ -1159,6 +1409,12 @@ mod tests {
 
     /// The player's and the mob's GUIDs, as the feeds name them.
     const ME: u64 = 0x2a;
+
+    /// A GUID as every `compat/` event writes it, so a test asserts the spelling once rather than
+    /// repeating sixteen digits.
+    fn tok(guid: u64) -> String {
+        benilla_ui::script::guid_token(guid)
+    }
     const MOB: u64 = 0x63;
     /// A second mob, for the multi-hit fan-out of nampower's aura events.
     const MOB2: u64 = 0x64;
@@ -1362,6 +1618,7 @@ end)
         app.init_resource::<CastEventFeed>()
             .init_resource::<CastWindows>()
             .init_resource::<AuraCastFeed>()
+            .init_resource::<NpCastGates>()
             .init_resource::<crate::ui_cast::CastBarFeed>()
             .init_resource::<crate::spell::PendingCast>()
             .init_resource::<crate::spell::QueuedMeleeSpell>()
@@ -2433,7 +2690,9 @@ end)
         let mut app = App::new();
         app.init_resource::<CastEventFeed>()
             .init_resource::<CastWindows>()
-            .init_resource::<AuraCastFeed>();
+            .init_resource::<AuraCastFeed>()
+            .init_resource::<NpCastGates>()
+            .init_resource::<crate::net::SelfGuid>();
         app.world_mut().resource_mut::<AuraCastFeed>().enabled = enabled;
         let mut script = UiScript::new().unwrap();
         script.set_unit(
@@ -2636,11 +2895,349 @@ end)
             .is_empty());
     }
 
+    // ── nampower's own cast-edge family ───────────────────────────────────────────────────────
+    //
+    // Same discipline as the aura-cast block above: the assertion reads **pfUI's own `local`
+    // bindings** back out, not a list of values in the order this file happens to push them. A
+    // positional shape got backwards here fails in silence — the handler binds `arg3` to
+    // `casterGuid` whatever `arg3` happens to be — and the START/GO pair is where that would be
+    // most expensive, because pfUI's swing timer resets off one and its debuff bookkeeping gates
+    // on the other's two counts.
+
+    /// `pfUI/libs/libdebuff.lua:909-945`, the START and GO arms transcribed, with its own comment
+    /// about `arg6`/`arg7` kept because it states the rule the `channel_ms` column exists for.
+    const PFUI_NP_CAST: &str = r#"
+seen = {}
+local f = CreateFrame("Frame")
+for _, e in ipairs({"SPELL_START_SELF", "SPELL_START_OTHER", "SPELL_GO_SELF", "SPELL_GO_OTHER",
+                    "SPELL_FAILED_SELF", "SPELL_FAILED_OTHER", "SPELL_DELAYED_SELF",
+                    "SPELL_CHANNEL_START", "SPELL_CHANNEL_UPDATE"}) do
+  f:RegisterEvent(e)
+end
+f:SetScript("OnEvent", function()
+  if event == "SPELL_START_SELF" or event == "SPELL_START_OTHER" then
+    local spellId = arg2
+    local casterGuid = arg3
+    -- arg6=castTime (ms), arg7=channel duration (ms). Prefer arg6 when set.
+    local castTime = (arg6 and arg6 > 0) and arg6 or arg7
+    if not casterGuid or not spellId then return end
+    table.insert(seen, event .. "|item=" .. arg1 .. "|spell=" .. spellId
+      .. "|caster=" .. casterGuid .. "|target=" .. arg4 .. "|flags=" .. arg5
+      .. "|cast=" .. castTime .. "|type=" .. arg8)
+  elseif event == "SPELL_GO_SELF" or event == "SPELL_GO_OTHER" then
+    local itemId = arg1
+    local spellId = arg2
+    local casterGuid = arg3
+    local targetGuid = arg4
+    local numHit = arg6 or 0
+    local numMissed = arg7 or 0
+    table.insert(seen, event .. "|item=" .. itemId .. "|spell=" .. spellId
+      .. "|caster=" .. casterGuid .. "|target=" .. targetGuid
+      .. "|hit=" .. numHit .. "|missed=" .. numMissed)
+  elseif event == "SPELL_FAILED_SELF" then
+    table.insert(seen, event .. "|spell=" .. arg1 .. "|result=" .. arg2 .. "|byServer=" .. arg3)
+  elseif event == "SPELL_FAILED_OTHER" then
+    table.insert(seen, event .. "|caster=" .. arg1 .. "|spell=" .. arg2)
+  elseif event == "SPELL_DELAYED_SELF" then
+    table.insert(seen, event .. "|caster=" .. arg1 .. "|delay=" .. arg2)
+  else
+    table.insert(seen, event .. "|spell=" .. arg1 .. "|target=" .. arg2 .. "|ms=" .. arg3)
+  end
+end)
+"#;
+
+    /// An app with the drain, the spy, and both switches on as every addon that wants them leaves
+    /// them at login.
+    fn np_cast_app(start: bool, go: bool) -> App {
+        let mut app = App::new();
+        app.init_resource::<CastEventFeed>()
+            .init_resource::<CastWindows>()
+            .init_resource::<AuraCastFeed>()
+            .init_resource::<NpCastGates>()
+            .init_resource::<crate::net::SelfGuid>();
+        app.world_mut().resource_mut::<NpCastGates>().start = start;
+        app.world_mut().resource_mut::<NpCastGates>().go = go;
+        app.world_mut().resource_mut::<crate::net::SelfGuid>().0 = Some(ME);
+        let script = UiScript::new().unwrap();
+        script.run(PFUI_NP_CAST).unwrap();
+        app.insert_non_send_resource(script);
+        app
+    }
+
+    fn np_seen(app: &App) -> Vec<String> {
+        app.world()
+            .non_send_resource::<UiScript>()
+            .eval("return seen")
+            .unwrap()
+    }
+
+    /// The START pair: every column in its documented place, the `_SELF`/`_OTHER` split by
+    /// **caster**, and a channel's length in `arg7` where `arg6` is the cast time — which is the
+    /// one pair pfUI's own reader picks between.
+    #[test]
+    fn the_start_pair_carries_every_column_and_splits_by_caster() {
+        let mut app = np_cast_app(true, true);
+        {
+            let mut feed = app.world_mut().resource_mut::<CastEventFeed>();
+            feed.push_detailed(
+                ME,
+                Some(0x63),
+                CastEdge::Start { window: true },
+                133,
+                3_000,
+                NpCastColumns {
+                    item_id: 13_444,
+                    cast_flags: 0x2,
+                    spell_type: 0,
+                    channel_ms: 0,
+                    ..Default::default()
+                },
+            );
+            // A channel: the wire's cast time is 0, which is why the row is queued at all and
+            // why `arg7` is what the consumer falls back to.
+            feed.push_detailed(
+                0x63,
+                Some(ME),
+                CastEdge::Start { window: true },
+                5_143,
+                0,
+                NpCastColumns {
+                    spell_type: 1,
+                    channel_ms: 8_000,
+                    ..Default::default()
+                },
+            );
+        }
+        app.world_mut().run_system_once(drain_cast_edges).unwrap();
+        assert_eq!(
+            np_seen(&app),
+            vec![
+                format!(
+                    "SPELL_START_SELF|item=13444|spell=133|caster={}|target={}|flags=2|cast=3000\
+                     |type=0",
+                    tok(ME),
+                    tok(0x63)
+                ),
+                format!(
+                    "SPELL_START_OTHER|item=0|spell=5143|caster={}|target={}|flags=0|cast=8000\
+                     |type=1",
+                    tok(0x63),
+                    tok(ME)
+                ),
+            ],
+            "the player's cast is SELF and the mob's is OTHER, and the channel's length reaches \
+             the consumer through arg7 because arg6 is not a real cast time"
+        );
+    }
+
+    /// The GO pair's two counts, which gate pfUI's whole debuff bookkeeping
+    /// (`if numMissed > 0 or numHit == 0 then return end`).
+    #[test]
+    fn the_go_pair_reports_the_hit_and_miss_counts() {
+        let mut app = np_cast_app(true, true);
+        app.world_mut()
+            .resource_mut::<CastEventFeed>()
+            .push_detailed(
+                ME,
+                Some(0x63),
+                CastEdge::Cast,
+                133,
+                0,
+                NpCastColumns {
+                    cast_flags: 0x100,
+                    num_hit: 3,
+                    num_missed: 1,
+                    ..Default::default()
+                },
+            );
+        app.world_mut().run_system_once(drain_cast_edges).unwrap();
+        assert_eq!(
+            np_seen(&app),
+            vec![format!(
+                "SPELL_GO_SELF|item=0|spell=133|caster={}|target={}|hit=3|missed=1",
+                tok(ME),
+                tok(0x63)
+            )]
+        );
+    }
+
+    /// The five ungated events: both failure shapes, pushback, and the channel pair whose spell
+    /// id comes from the live window because `MSG_CHANNEL_UPDATE` carries nothing but a duration.
+    #[test]
+    fn the_failure_pushback_and_channel_events_carry_their_own_shapes() {
+        let mut app = np_cast_app(false, false);
+        {
+            let mut feed = app.world_mut().resource_mut::<CastEventFeed>();
+            feed.push(ME, None, CastEdge::Channel, 5_143, 8_000);
+            feed.push(0x63, None, CastEdge::Fail, 116, 0);
+            feed.push(ME, None, CastEdge::Delay, 0, 500);
+            feed.push_detailed(
+                ME,
+                None,
+                CastEdge::ResultFail,
+                133,
+                0,
+                NpCastColumns {
+                    spell_result: 0x23,
+                    ..Default::default()
+                },
+            );
+        }
+        app.world_mut().run_system_once(drain_cast_edges).unwrap();
+        assert_eq!(
+            np_seen(&app),
+            vec![
+                format!("SPELL_CHANNEL_START|spell=5143|target={}|ms=8000", tok(0)),
+                format!("SPELL_FAILED_OTHER|caster={}|spell=116", tok(0x63)),
+                format!("SPELL_DELAYED_SELF|caster={}|delay=500", tok(ME)),
+                "SPELL_FAILED_SELF|spell=133|result=35|byServer=1".to_string(),
+            ],
+            "packet order; the result byte is the server's own SpellCastResult (0x23 = 35), and \
+             failedByServer is 1 because this row is the server's reply"
+        );
+
+        // The channel's own stop, which names its spell from the window it is about.
+        app.world_mut().resource_mut::<CastEventFeed>().push(
+            ME,
+            None,
+            CastEdge::ChannelUpdate,
+            0,
+            0,
+        );
+        app.world_mut().run_system_once(drain_cast_edges).unwrap();
+        assert_eq!(
+            np_seen(&app).last().map(String::as_str),
+            Some(format!("SPELL_CHANNEL_UPDATE|spell=5143|target={}|ms=0", tok(0)).as_str()),
+            "the packet names no spell, so the live window does"
+        );
+    }
+
+    /// The two switches. Off, the START and GO pair is silent and the rest is not — which is the
+    /// whole shape of upstream's own gating, where only those two classes have a CVar.
+    #[test]
+    fn the_two_switches_gate_only_the_start_and_go_pair() {
+        let mut app = np_cast_app(false, false);
+        {
+            let mut feed = app.world_mut().resource_mut::<CastEventFeed>();
+            feed.push(ME, Some(0x63), CastEdge::Start { window: true }, 133, 3_000);
+            feed.push(ME, Some(0x63), CastEdge::Cast, 133, 0);
+            feed.push(0x63, None, CastEdge::Fail, 116, 0);
+        }
+        app.world_mut().run_system_once(drain_cast_edges).unwrap();
+        assert_eq!(
+            np_seen(&app),
+            vec![format!("SPELL_FAILED_OTHER|caster={}|spell=116", tok(0x63))],
+            "both switches off: only the ungated event fires"
+        );
+
+        // One switch at a time, so neither is standing in for the other.
+        app.world_mut().resource_mut::<NpCastGates>().go = true;
+        app.world_mut().resource_mut::<CastEventFeed>().push(
+            ME,
+            Some(0x63),
+            CastEdge::Cast,
+            133,
+            0,
+        );
+        app.world_mut().resource_mut::<CastEventFeed>().push(
+            ME,
+            Some(0x63),
+            CastEdge::Start { window: true },
+            133,
+            3_000,
+        );
+        app.world_mut().run_system_once(drain_cast_edges).unwrap();
+        assert_eq!(
+            np_seen(&app).len(),
+            2,
+            "the GO fires, the START still does not"
+        );
+        assert!(np_seen(&app)[1].starts_with("SPELL_GO_SELF"));
+    }
+
+    /// A channel's START is queued although its wire cast time is 0, so nampower's
+    /// `SPELL_START_*` can fire for Mind Flay and Blizzard — and `UNIT_CASTEVENT`'s own START is
+    /// still suppressed for it, which is this client's behaviour before that row existed.
+    ///
+    /// The two halves are asserted together because the whole point is that adding one did not
+    /// change the other: SuperWoW's word is what every cast-tracking addon on this realm already
+    /// registers, and a START with `arg5 = 0` reaching one of those is a cast bar told to run for
+    /// no time at all.
+    #[test]
+    fn a_channels_start_reaches_nampower_but_not_unit_castevent() {
+        let mut app = np_cast_app(true, true);
+        app.world_mut()
+            .non_send_resource_mut::<UiScript>()
+            .run(
+                r#"
+                words = {}
+                local g = CreateFrame("Frame")
+                g:RegisterEvent("UNIT_CASTEVENT")
+                g:SetScript("OnEvent", function() table.insert(words, arg3 .. "/" .. arg5) end)
+                "#,
+            )
+            .unwrap();
+        {
+            let mut feed = app.world_mut().resource_mut::<CastEventFeed>();
+            // The channel's START (cast time 0), then a real 3 s cast's.
+            feed.push_detailed(
+                ME,
+                None,
+                CastEdge::Start { window: true },
+                5_143,
+                0,
+                NpCastColumns {
+                    spell_type: 1,
+                    channel_ms: 8_000,
+                    ..Default::default()
+                },
+            );
+            feed.push(ME, None, CastEdge::Start { window: true }, 133, 3_000);
+        }
+        app.world_mut().run_system_once(drain_cast_edges).unwrap();
+
+        assert_eq!(
+            np_seen(&app).len(),
+            2,
+            "nampower hears both — the channel through arg7, the cast through arg6"
+        );
+        assert_eq!(
+            app.world()
+                .non_send_resource::<UiScript>()
+                .eval::<Vec<String>>("return words")
+                .unwrap(),
+            vec!["START/3000".to_string()],
+            "SuperWoW hears only the cast: a START with arg5 = 0 is not an edge this client has \
+             ever raised"
+        );
+        // And the channel opened no window either, which is `MSG_CHANNEL_START`'s job.
+        assert_eq!(
+            app.world().resource::<CastWindows>().0.len(),
+            1,
+            "one window, the 3 s cast's"
+        );
+    }
+
+    /// An abort raises nothing in this family, for the same reason it raises no `UNIT_CASTEVENT`:
+    /// the server answers the cancel with `SMSG_SPELL_FAILED_OTHER` a round trip later, and
+    /// firing one now would double an event an addon counts.
+    #[test]
+    fn a_local_abort_raises_no_nampower_event() {
+        let mut app = np_cast_app(true, true);
+        app.world_mut()
+            .resource_mut::<CastEventFeed>()
+            .push(ME, None, CastEdge::Abort, 133, 0);
+        app.world_mut().run_system_once(drain_cast_edges).unwrap();
+        assert!(np_seen(&app).is_empty());
+    }
+
     /// The switch is a real `CvarChanged` observer, so pfUI's `SetCVar` reaches it.
     #[test]
     fn the_cvar_observer_moves_the_switch_both_ways() {
         let mut app = App::new();
-        app.init_resource::<AuraCastFeed>().add_observer(on_cvar);
+        app.init_resource::<AuraCastFeed>()
+            .init_resource::<NpCastGates>()
+            .add_observer(on_cvar);
         let fire = |app: &mut App, new: &str| {
             app.world_mut().trigger(crate::cvars::CvarChanged {
                 name: CVAR_AURA_CAST_EVENTS.to_string(),

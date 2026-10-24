@@ -203,14 +203,20 @@ pub fn decode(packet: ServerPacket) -> Vec<SessionEvent> {
         ServerPacket::AiReaction { unit, reaction } => {
             vec![SessionEvent::AiReaction { unit, reaction }]
         }
-        ServerPacket::SpellStart(s) => vec![SessionEvent::SpellStart {
-            caster: spell_caster(s.item_or_caster, s.caster),
-            spell_id: s.spell_id,
-            cast_flags: s.cast_flags,
-            cast_time_ms: s.cast_time_ms,
-            target: s.targets.unit_target,
-            ammo_display_id: s.ammo_display_id,
-        }],
+        ServerPacket::SpellStart(s) => {
+            let caster = spell_caster(s.item_or_caster, s.caster);
+            vec![SessionEvent::SpellStart {
+                caster,
+                spell_id: s.spell_id,
+                cast_flags: s.cast_flags,
+                cast_time_ms: s.cast_time_ms,
+                target: s.targets.unit_target,
+                ammo_display_id: s.ammo_display_id,
+                // Same test the GO arm below makes: a GameObject's own guid in slot 1 is not an
+                // item.
+                item_caster: (s.item_or_caster != caster).then_some(s.item_or_caster),
+            }]
+        }
         ServerPacket::SpellGo(s) => {
             let caster = spell_caster(s.item_or_caster, s.caster);
             vec![SessionEvent::SpellGo {
