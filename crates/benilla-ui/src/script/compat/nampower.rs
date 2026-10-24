@@ -984,27 +984,31 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // `GetItemIconTexture(itemId)` (v2.14+): the item's inventory icon as an extensionless
-    // `Interface\Icons\…` path, the sibling of `GetSpellIconTexture` above. Two hops, because an
-    // item template carries a *display* id and not an icon: the cache row's `displayInfoID`, then
-    // `ItemDisplayInfo`'s own `Icon` column through `Model::item_icon_probe`.
+    // `GetItemIconTexture(displayInfoId)`: the icon of an `ItemDisplayInfo` row, as an
+    // extensionless `Interface\Icons\…` path. The exact sibling of `GetSpellIconTexture` above —
+    // **both take a raw DBC row id, not the id of the thing that points at the row.**
     //
-    // An item the cache has never seen raises "Item not found in DBCache", exactly as the other
-    // `item_record` verbs here do — the caller's `pcall`-or-nil-check is the same either way, and
-    // the ask is recorded so the next call can answer. A known item whose display row is missing
-    // is **nil**: that is a gap in the data, not an error in the call.
+    // The argument is the `displayInfoID` an item's cache row carries, which a caller reaches with
+    // `GetItemStatsField(itemId, "displayInfoID")`; the DLL's own usage string says so
+    // (`Usage: GetItemIconTexture(displayInfoId)`), and `SuperCleveRoidMacros` keeps the two hops
+    // apart in exactly that shape: `API.GetItemIconTexture(displayInfoId)` is a pass-through, and
+    // the item-keyed convenience is a *different* wrapper above it,
+    // `API.GetItemIconTextureByItemId(itemId)`, which looks the display id up first
+    // (`NampowerAPI.lua:2648` and `:2665`).
+    //
+    // An id with no row is nil — a gap in the data, not an error in the call. Nothing is asked of
+    // the item cache here at all, so there is no "Item not found in DBCache" raise and no stat ask
+    // recorded: a display id is not an item id, and treating one as the other is how this verb
+    // read until the DLL's usage strings were compared against it.
     lua.globals().set(
         "GetItemIconTexture",
-        lua.create_function(|lua, item_id: Option<u32>| {
-            let display_id = item_record(lua, item_id)?.display_info_id;
+        lua.create_function(|lua, display_id: Option<u32>| {
             let model = lua
                 .app_data_ref::<crate::script::Model>()
                 .expect("model app_data");
-            Ok(model
-                .item_icon_probe
-                .as_ref()
-                .filter(|_| display_id != 0)
-                .and_then(|probe| probe(display_id)))
+            Ok(display_id
+                .filter(|&id| id != 0)
+                .and_then(|id| model.item_icon_probe.as_ref().and_then(|probe| probe(id))))
         })?,
     )?;
 
@@ -1272,47 +1276,48 @@ mod tests {
         );
     }
 
-    /// `GetItemIconTexture` takes the two hops an item icon needs — the cache row's display id,
-    /// then `ItemDisplayInfo` — and tells a data gap apart from an unknown item: a known item
-    /// whose display row is missing answers nil, an item the cache has never seen raises, as the
-    /// other `item_record` verbs here do.
+    /// `GetItemIconTexture(displayInfoId)` reads an `ItemDisplayInfo` row id, **not** an item id:
+    /// the DLL's own usage string says so, and the addon layer keeps the item-keyed hop in a
+    /// separate wrapper of its own (`API.GetItemIconTextureByItemId`). An id with no row is nil.
+    ///
+    /// The literals matter: `7777` is a display id the probe answers for, and `123` is an item id
+    /// whose display id is `7777`. Passing the *item* id must answer nothing — that is the whole
+    /// bug this test pins, and it is why the item cache is populated here at all.
     #[test]
-    fn get_item_icon_texture_resolves_through_the_display_id() {
+    fn get_item_icon_texture_reads_a_display_row_not_an_item() {
         let mut s = UiScript::new().unwrap();
         s.set_item_icon_probe(Box::new(|display_id| {
             (display_id == 7777).then(|| "Interface\\Icons\\INV_Sword_04".to_string())
         }));
-        // Nothing cached: the same raise every item verb here makes.
-        assert!(s
-            .eval::<Option<String>>("return GetItemIconTexture(123)")
-            .is_err());
+        s.set_item_template(
+            123,
+            crate::script::ItemTemplateView {
+                display_info_id: 7777,
+                ..Default::default()
+            },
+        );
 
-        for (id, display) in [(123u32, 7777u32), (124, 4242), (125, 0)] {
-            s.set_item_template(
-                id,
-                crate::script::ItemTemplateView {
-                    display_info_id: display,
-                    ..Default::default()
-                },
+        assert_eq!(
+            s.eval::<Option<String>>("return GetItemIconTexture(7777)")
+                .unwrap(),
+            Some("Interface\\Icons\\INV_Sword_04".to_string()),
+            "the display row id is the argument"
+        );
+        // The item id that points *at* that row is not the argument, and asking with one answers
+        // nothing rather than quietly resolving it: `GetItemIconTextureByItemId` is the caller's
+        // own hop, and an item cache is not consulted here at all.
+        for call in [
+            "GetItemIconTexture(123)",
+            "GetItemIconTexture(4242)",
+            "GetItemIconTexture(0)",
+            "GetItemIconTexture()",
+        ] {
+            assert_eq!(
+                s.eval::<Option<String>>(&format!("return {call}")).unwrap(),
+                None,
+                "{call}"
             );
         }
-        assert_eq!(
-            s.eval::<Option<String>>("return GetItemIconTexture(123)")
-                .unwrap(),
-            Some("Interface\\Icons\\INV_Sword_04".to_string())
-        );
-        assert_eq!(
-            s.eval::<Option<String>>("return GetItemIconTexture(124)")
-                .unwrap(),
-            None,
-            "known item, missing display row: a data gap, not an error"
-        );
-        assert_eq!(
-            s.eval::<Option<String>>("return GetItemIconTexture(125)")
-                .unwrap(),
-            None,
-            "display id 0 is not a row"
-        );
     }
 
     /// nampower's three posture reads and `IsAuraHidden`, in the shapes its own doc lines give:

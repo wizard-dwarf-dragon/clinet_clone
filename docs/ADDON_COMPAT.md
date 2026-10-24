@@ -487,6 +487,59 @@ the events `SPELL_FAILED_SELF`, `SPELL_QUEUE_EVENT`, `UNIT_DIED`, `UNIT_HEALTH_G
 called is not proof an addon needs it — most sit behind an `if GetTrinkets then` — so the next step
 is reading each call site, not implementing the list.
 
+## The registration table — a complete list, where the pointer filter gives a candidate list
+
+`scripts/dll-surface.py` above answers "what might this DLL publish". For `nampower.dll` there is a
+**better** question available, and it has an exact answer: the names it registers sit **contiguously
+in the string pool, in registration order, bracketed by the DLL's own log lines**.
+
+```
+$ strings -a -t x nampower.dll | awk '{a=strtonum("0x" $1); if (a>=0x7c6a8 && a<=0x7cb50) print}'
+  7c6a8 Registering Custom Lua functions
+  7c6cc QueueSpellByName
+  7c6e0 CastSpellByNameNoQueue
+  ...
+  7cad0 ExecuteCustomLuaFile
+  7cae8 GetQuestLogQuestIds
+  7cafc GetQuestDialogQuestId
+  7cb14 Registering Glue Lua functions
+  7cb34 EncryptPassword
+  7cb44 EncryptedServerLogin
+```
+
+That is the whole Lua surface: **60 functions plus 2 glue-screen ones**, no inference. Immediately
+before it, the same way, is the **event** table (`0x7c198`–`0x7c658`, after the `Added custom event
+code:` line): 59 names, from `SPELL_QUEUE_EVENT` to `SPELL_DISPEL_BY_OTHER`. Immediately before
+*that*, after `Registering/Loading CVars`, the CVar names.
+
+Why this works where the pointer filter only narrows: a compiler emits one string literal per
+`lua_register(L, "<name>", fn)` call and pools them in source order, so a single registration
+function's worth of names lands in one contiguous run. The log line that opens the run is the
+giveaway — it is the literal immediately before the first name, because it is printed immediately
+before the first call. **Look for the log line, then read forward until the strings stop looking
+like identifiers.** Nothing else was needed, and it is strictly better evidence than "the image
+points at this string": a statically linked library's `BlueValues` cannot land inside the run.
+
+Two other things fall out of the same pool, and both corrected code that was already written:
+
+- **Usage strings are the argument contract.** `strings -a nampower.dll | grep '^Usage:'` returns 44
+  of them, each the exact spelling the DLL prints when a call's arguments are wrong — e.g. `Usage:
+  GetSpellModifiers(spellId, modifierType) - modifierType: 0=DAMAGE, 1=DURATION, …` enumerates all
+  26 modifier constants, and `Usage: GetSpellRangeData(rangeIndex)` says that verb takes a
+  `SpellRange.dbc` **row index** and not a spell id, which this file previously had wrong.
+- **`GetItemIconTexture` took the wrong argument here, and the usage string is how that was found.**
+  `Usage: GetItemIconTexture(displayInfoId)` — an `ItemDisplayInfo` row id, the exact sibling of
+  `GetSpellIconTexture(spellIconId)`. Ours resolved an *item* id through the cache to its display id
+  first, which is a different function: upstream's addon layer keeps that hop in a wrapper of its
+  own (`NampowerAPI.lua:2648` is the pass-through, `:2665` is `GetItemIconTextureByItemId`). Fixed,
+  with the test now pinning that an item id answers **nothing**.
+
+Three of the four field-name blocks are in the pool too, in table order, which is how
+`GetCastInfo`'s ten fields and the cooldown table's twenty were read without guessing: `castId`,
+`spellId`, `guid`, `castType`, `castStartS`, `castEndS`, `castRemainingMs`, `castDurationMs`,
+`gcdEndS`, `gcdRemainingMs` at `0xa8854`, then `isOnCooldown` … `isOnGcdCategoryCooldown` at
+`0xa88d4`.
+
 ## The DLL work list, name by name — `scripts/dll-surface.py`'s output, worked
 
 The script above enumerates what the DLLs publish; this is what came of reading each name's call
@@ -499,7 +552,7 @@ is to define the global. Read a call site before implementing: the first pass of
 25 names as "unguarded" that were doc comments and table keys inside that registry, and pfUI's
 `GetCastInfo` is its own file-local function (`modules/nameplates.lua:105`), not nampower's.
 
-**Done (16).** `PlayerIsMoving`, `PlayerIsRooted`, `PlayerIsSwimming`, `IsAuraHidden`,
+**Done (22 as of the round that wrote this, and the Built row below is the live count).** `PlayerIsMoving`, `PlayerIsRooted`, `PlayerIsSwimming`, `IsAuraHidden`,
 `GetItemIconTexture`, `GetTrinkets`, `FindPlayerItemSlot`, `GetBagItem`, `GetItemIdCooldown`,
 `UseItemIdOrName`, `CancelPlayerAuraSpellId`, `CancelPlayerAuraSlot`, `CastSpellNoQueue`,
 `CastSpellByNameNoQueue` (nampower), `GetQuestIDForLogIndex`, `GetQuestLinkForLogIndex` (SuperWoW).
@@ -526,7 +579,7 @@ because it is in the same family — it would flush our own `WoWCombatLog.txt`, 
 |---|---|
 | `GetCastInfo()` | Its table is `castId, spellId, guid, castType, castStartS, castEndS, castRemainingMs, castDurationMs, gcdEndS, gcdRemainingMs` (`NampowerAPI.lua:1859`). `PendingCast` (`spell/inflight.rs`) carries a spell id, a deadline and a guard bit — no start instant, no channel state, no GCD end. The consumer **divides by these** (`API.GetGCDRemainingMs`), so a table of three real fields and seven zeros is worse than the nil its own fallback already handles correctly. Needs `SMSG_SPELL_START`'s cast time kept as a start/end pair, a channel flag, and the GCD end the action bar already computes but does not publish |
 | `GetCurrentCastingInfo()` | `castId, visId, autoId, casting, channeling, onswing, autoattack`. Same gap: `model.casting` is one bool that explicitly excludes channels, and `visId`/`autoId`/`onswing` are queue state this client has none of |
-| `GetSpellRangeData(spellId)` | `SpellRange.dbc` is not on the spell probe — `IsSpellInRange` answers the *verdict* from the live usable map, not the yards. One more probe beside `install_spell_extras_probes` |
+| `GetSpellRangeData(rangeIndex)` | A `SpellRange.dbc` **row index**, per the DLL's own usage string — not a spell id, which is how this row read until the usage strings were compared against it. `IsSpellInRange` answers the *verdict* from the live usable map, never the yards, so the table is genuinely absent. One more probe beside `install_spell_extras_probes` |
 | `GetSpellModifiers(spellId)` | `spell/mods.rs` stores the server's `SPELLMOD_*` cells but publishes no reader |
 | `GetUnitData(unit)` | The whole descriptor as a table, where `GetUnitField` answers one field. Needs a decision about which fields: the real one returns GUID-typed columns (charm, summon, charmedBy) this client's field reader does not type |
 | `GetTrinketCooldown()` | Equipped-slot cooldowns. `container_cooldowns` is keyed `(bag, slot)`; the equipped slots are not in it |
@@ -538,10 +591,49 @@ index, rank)` is left out for a narrower reason: `LearnTalent` here learns the *
 reaching a named rank means queueing the pair once per missing rank, and whether the server accepts
 that burst is not something this client can check before sending.
 
-**Events (7), all already tracked in the nampower section above**: `SPELL_CAST_EVENT`,
-`SPELL_QUEUE_EVENT`, `SPELL_START_SELF`, `SPELL_GO_SELF`, `SPELL_FAILED_SELF`, `UNIT_DIED`,
-`UNIT_HEALTH_GUID`. The first two are queue events; the rest want columns the start/go rows above
-already name as the blocker.
+### The whole registered list, accounted for
+
+With the registration table read (the section above), the surface is no longer a count of what a
+heuristic flagged. It is **62 names**, every one of which is now in exactly one of these buckets.
+`comm -23` against `dump_globals` is the check, and it is reproducible:
+
+```
+strings -a -t x nampower.dll \
+  | awk '{a=strtonum("0x" $1); if (a>=0x7c6cc && a<=0x7cb50) {$1=""; print substr($0,2)}}' \
+  | grep -E '^[A-Za-z_][A-Za-z0-9_]*$' | sort -u > /tmp/np
+cargo run -q -p benilla-ui --example dump_globals | cut -f1 | sort -u > /tmp/ours
+comm -23 /tmp/np /tmp/ours
+```
+
+| Bucket | Count | Names |
+|---|---|---|
+| **Built** | 32 | `CancelPlayerAuraSlot`, `CancelPlayerAuraSpellId`, `CastSpellByName`, `CastSpellByNameNoQueue`, `CastSpellNoQueue`, `FindPlayerItemSlot`, `GetBagItem`, `GetEquippedItem`, `GetEquippedItems`, `GetItemIconTexture`, `GetItemIdCooldown`, `GetItemLevel`, `GetItemStats`, `GetItemStatsField`, `GetNampowerVersion`, `GetPlayerAuraDuration`, `GetSpellDuration`, `GetSpellIconTexture`, `GetSpellIdForName`, `GetSpellNameAndRankForId`, `GetSpellRecField`, `GetSpellSlotTypeIdForName`, `GetTrinkets`, `GetUnitField`, `GetUnitGUID`, `IsAuraHidden`, `IsSpellInRange`, `IsSpellUsable`, `PlayerIsMoving`, `PlayerIsRooted`, `PlayerIsSwimming`, `SetMouseoverUnit`, `UseItemIdOrName` |
+| **Withheld pending grom's say-so** | 8 | `WriteCustomFile`, `ReadCustomFile`, `CustomFileExists`, `ImportFile`, `ExportFile`, `ExecuteCustomLuaFile`, `StartItemExport` (writes a file of its own), `EncryptPassword` + `EncryptedServerLogin` |
+| **Not ours to add** | 4 | `QueueSpellByName`, `QueueScript`, `ChannelStopCastingNextTick`, `LearnTalentRank` |
+| **To build, in corpus-call order** | 18 | `GetCurrentCastingInfo` (25 call sites outside the API layer), `GetCastInfo` (20), `GetSpellPower` (7), `GetBagItems` (7), `GetSpellModifiers` (6), `DisenchantAll` (5), `GetSpellIdCooldown` (3), then `GetSpellRec`, `GetTrinketCooldown`, `UseTrinket`, `GetUnitData`, `GetSpellRangeData`, `CombatLogFlush`, `GetRaidTargets`, `SetLocalRaidTargetIndex`, `GetQuestLogQuestIds`, `GetQuestDialogQuestId` (0 each — present for completeness, not need) |
+
+The two at the top of that last bucket are worth the ordering note: `GetCurrentCastingInfo` and
+`GetCastInfo` are the **most-called nampower functions in the whole corpus**, and one of
+`GetCurrentCastingInfo`'s sites (`SuperCleveRoidMacros/Core.lua:94`) calls it with no existence
+guard at all, so on this client that path raises today. They are also coupled: `Core.lua:4899`
+registers `SPELL_CAST_EVENT` **gated on `GetCurrentCastingInfo` existing**, so defining the function
+without firing the event would move that addon from "never registered" to "registered and silent",
+which is worse. Implement the pair with the event.
+
+### The event table, accounted for
+
+The same read gives **59 event names** (`0x7c198`–`0x7c658`). Their argument lists are upstream's
+`EVENTS.md`, and for the cast family pfUI's `libs/libdebuff.lua:909-945` corroborates every column
+from the consumer side — it destructures `arg2`=spellId, `arg3`=casterGuid, `arg4`=targetGuid,
+`arg6`=castTime, `arg7`=channel duration, which is exactly the documented order.
+
+| Bucket | Names |
+|---|---|
+| **Fired** | `BUFF_ADDED_SELF`, `BUFF_REMOVED_SELF`, `DEBUFF_ADDED_SELF`, `DEBUFF_REMOVED_SELF`, `DEBUFF_ADDED_OTHER`, `DEBUFF_REMOVED_OTHER`, `AURA_CAST_ON_SELF`, `AURA_CAST_ON_OTHER` (`ui_aura.rs`, `ui_cast_events.rs`) |
+| **Deliberately absent** | `BUFF_ADDED_OTHER`/`BUFF_REMOVED_OTHER` — diffing the helpful half of every streamed unit, which nothing registers (the `AuraEdge` doc says so at the enum); `SPELL_QUEUE_EVENT` — the queue; `SPELL_DELAYED_OTHER` — upstream's own note is that the server only sends the packet to the affected player, so it never fires there either |
+| **To fire, off packets already parsed** | `SPELL_START_SELF`/`_OTHER`, `SPELL_GO_SELF`/`_OTHER`, `SPELL_FAILED_SELF`/`_OTHER`, `SPELL_DELAYED_SELF`, `SPELL_CHANNEL_START`, `SPELL_CHANNEL_UPDATE`, `SPELL_CAST_EVENT` — all of these are edges `ui_cast_events.rs`'s one queue already carries for `UNIT_CASTEVENT`; what each needs beyond today's row is named in that file |
+| **To fire, needs its own producer** | `UNIT_DIED`, the thirteen `UNIT_*_GUID`/`PLAYER_GUILD_UPDATE_GUID` rows (one shape: `guid, isPlayer, isTarget, isMouseover, isPet, partyIndex, raidIndex`, gated by the `NP_EnableUnitEvents*` CVars already registered), `UNIT_COMBAT_GUID`, `SPELL_DAMAGE_EVENT_SELF`/`_OTHER`, `SPELL_HEAL_BY_SELF`/`_BY_OTHER`/`_ON_SELF`, `SPELL_ENERGIZE_*`, `SPELL_MISS_SELF`/`_OTHER`, `SPELL_DISPEL_BY_*`, `DAMAGE_SHIELD_*`, `ENVIRONMENTAL_DMG_*`, `AUTO_ATTACK_SELF`/`_OTHER`, `BUFF_UPDATE_DURATION_SELF`, `DEBUFF_UPDATE_DURATION_SELF`, `KEY_DOWN`/`KEY_UP` |
+
 
 **ClassicAPI's 70** are the remaining bulk and are tracked in `docs/classic-api-functions.md`
 rather than here. The same caution applies twice over: its 999 pointed-at names include a great deal
