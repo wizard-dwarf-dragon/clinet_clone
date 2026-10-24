@@ -102,6 +102,27 @@ impl Default for RealmMemory {
     }
 }
 
+/// Encrypt `password` **and read it back**, answering `None` unless the round trip holds.
+///
+/// The check is the point. `credential::encrypt` writes a blob against the key file it finds, and
+/// a caller that then clears the plaintext has destroyed the only readable copy — so if the blob
+/// and the key ever disagree, the password is simply gone, and the first anyone learns of it is a
+/// login box that refills empty.
+///
+/// That is not hypothetical: it happened to the player's own store during this feature's own
+/// development. Two unit tests ran concurrently, one of them redirecting the config directory
+/// through a process-wide environment variable, and a blob written against one key landed in a
+/// file beside another. A round trip checked here would have refused to clear the plaintext and
+/// the password would have survived.
+fn sealed(password: &str) -> Option<String> {
+    let blob = crate::credential::encrypt(password)?;
+    if crate::credential::decrypt(&blob).as_deref() != Some(password) {
+        warn!("autologin: the sealed password did not read back — keeping what was there");
+        return None;
+    }
+    Some(blob)
+}
+
 impl AutoLogin {
     /// The password to refill the login box with: the blob decrypted when there is one, else the
     /// plaintext field.
@@ -137,8 +158,8 @@ impl AutoLogin {
         {
             return;
         }
-        let Some(blob) = crate::credential::encrypt(password) else {
-            warn!("autologin: no credential key could be made — the password was not stored");
+        let Some(blob) = sealed(password) else {
+            warn!("autologin: the password could not be sealed — it was not stored");
             // The account is still worth keeping; any older secret is not. A password that
             // cannot be encrypted must not be left behind in the plaintext field either.
             self.account = account.to_string();
@@ -172,7 +193,7 @@ impl AutoLogin {
             return true;
         }
         let pass = std::mem::take(&mut self.password);
-        match crate::credential::encrypt(&pass) {
+        match sealed(&pass) {
             Some(blob) => {
                 self.password_encrypted = Some(blob);
                 self.save();
@@ -182,8 +203,8 @@ impl AutoLogin {
             None => {
                 self.password = pass;
                 warn!(
-                    "autologin: no credential key could be made — the stored password is still \
-                     in the older plaintext form"
+                    "autologin: the password could not be sealed — the stored one is still in \
+                     the older plaintext form"
                 );
                 false
             }
@@ -438,6 +459,38 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
+    /// The branch that cost the player their stored password once: when the credential cannot be
+    /// sealed, the plaintext must be **put back**, not dropped. Driven here by the hermetic
+    /// capture flag, which is the one state in which `encrypt` honestly cannot work.
+    #[test]
+    fn a_password_that_cannot_be_sealed_is_kept_rather_than_lost() {
+        let _lock = local_state::test_env::ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let _c = local_state::test_env::EnvGuard::set("WOW_CAPTURE", "1");
+
+        assert!(
+            sealed("hunter2").is_none(),
+            "no config home, so there is no key to seal against"
+        );
+        let mut auto = AutoLogin {
+            enabled: true,
+            account: "MYACCOUNT".into(),
+            password: "hunter2".into(),
+            ..Default::default()
+        };
+        assert!(!auto.migrate_plaintext(), "nothing changed");
+        assert_eq!(
+            auto.password, "hunter2",
+            "the only readable copy must still be there"
+        );
+        assert_eq!(auto.effective_password(), "hunter2");
+
+        // And `remember` does not leave a blob nothing can read.
+        auto.remember("MYACCOUNT", "hunter3");
+        assert!(auto.password_encrypted.is_none());
+    }
+
     /// The file is hand-editable, so it has to survive a round trip unchanged.
     #[test]
     fn the_store_round_trips_through_toml() {
@@ -469,6 +522,35 @@ mod tests {
             toml::from_str::<AutoLogin>("").unwrap(),
             AutoLogin::default(),
             "an empty file is the same as no file"
+        );
+    }
+}
+
+/// A one-off check of the player's *real* store, run by hand: `cargo test -p benilla-app --lib
+/// the_live_store_still_decrypts -- --ignored --nocapture`. Ignored because it reads the real
+/// config directory, which no ordinary test may do.
+#[cfg(test)]
+mod live_check {
+    /// Does the blob in the real `autologin.toml` still decrypt? Prints the length only — never
+    /// the password, which is the whole point of the file.
+    #[test]
+    #[ignore = "reads the real benilla-config"]
+    fn the_live_store_still_decrypts() {
+        let auto = super::AutoLogin::load();
+        println!(
+            "enabled={} account_len={} plaintext_len={} blob={}",
+            auto.enabled,
+            auto.account.len(),
+            auto.password.len(),
+            auto.password_encrypted
+                .as_deref()
+                .map_or("none".to_string(), |b| format!("{} chars", b.len()))
+        );
+        let pw = auto.effective_password();
+        println!("effective_password length = {}", pw.len());
+        assert!(
+            !pw.is_empty() || auto.password_encrypted.is_none(),
+            "a stored blob that answers empty means the login box will refill empty"
         );
     }
 }

@@ -57,7 +57,17 @@ impl Plugin for LoginPlugin {
                 // The upgrade of a plaintext password from an older build runs here rather than
                 // inside `load`, so loading the store stays a read and the rewrite happens
                 // exactly once per launch.
+                //
+                // **Never under a test.** This is the one line in the plugin's build that writes
+                // to the player's own config directory, and a unit test that stands the plugin
+                // up would rewrite their credential file — which is exactly what happened while
+                // this was being built: a concurrent test had redirected `BENILLA_HOME`, so the
+                // blob and the key file came from different places and the password was lost.
+                // `autologin::sealed` now refuses that write; this keeps the test out of the
+                // file at all, which is the better of the two fixes and not a substitute for it.
+                #[cfg_attr(test, allow(unused_mut))]
                 let mut auto = crate::autologin::AutoLogin::load();
+                #[cfg(not(test))]
                 auto.migrate_plaintext();
                 auto
             })

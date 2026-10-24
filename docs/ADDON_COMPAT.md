@@ -621,6 +621,22 @@ it would cost; this is the switch, not a side effect of the port. `AutoLogin::re
 write path, `migrate_plaintext` upgrades a file written by an older build, and the plaintext field
 stays *readable* so that upgrade cannot lock anyone out of their own store.
 
+**It cost grom his stored password once, and that is worth writing down.** While this was being
+built, two unit tests ran concurrently: one redirected the config directory through
+`BENILLA_HOME`, which is process-wide, and the other stood up `LoginPlugin`, whose `build` now
+called `migrate_plaintext`. So his real `autologin.toml` was upgraded against a key file that was
+not the one beside it — the plaintext was cleared and the blob it was replaced with does not
+decrypt. He has to type the password once more; `remember` then stores it correctly, because a
+blob that answers empty does not match and is re-sealed.
+
+Two fixes, and the second is the one that matters: the migration is now `#[cfg(not(test))]`, so a
+test cannot write to the player's own config at all; and **`sealed` encrypts and then reads the
+blob back, refusing to clear the plaintext unless the round trip holds**. The second would have
+prevented it on its own. The general shape of the mistake is the one `credential.rs` already
+carries a note about — a scheme that round-trips with *itself* while being wrong — one level up:
+here the cipher was right and the *key* was the thing that disagreed, and the only copy of the
+password was thrown away before anyone checked.
+
 Two decisions inside it worth naming, because both are places a convenient answer is the wrong
 one. **A password that cannot be encrypted is not stored at all** — no fallback to the clear
 field: the player cannot see the difference between a box that stored a blob and one that quietly
