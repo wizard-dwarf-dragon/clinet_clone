@@ -8,6 +8,15 @@
 //!
 //! The ratio is applied, not the degrees: `[camera+0x40]` defaults to 90°, while our [`CAM_FOVY`]
 //! is the effective vertical field of view, 45° against the reference's measured 44.1°.
+//!
+//! **SuperWoW's `FoV` CVar rides the same ratio** ([`CameraFov`]), because it is the same field:
+//! the mod's documented default is `1.57`, which is π/2 — the reference's own `[camera+0x40]`
+//! default of 90° in radians. That identity is what this file's `REFERENCE_DEFAULT_DEGREES`
+//! denominator already encodes, and it settles the question `docs/ADDON_COMPAT.md` held the row
+//! back over: `FoV` is not a vertical field of view to be reconciled with 45°, it is the
+//! reference's camera field, and shipping upstream's own default changes this client's lens by
+//! exactly nothing. The two compose by multiplication, which is what the spyglass already means —
+//! "a 6× zoom off whatever our normal FOV is", not a literal 15°.
 
 use bevy::camera::{PerspectiveProjection, Projection};
 use bevy::prelude::*;
@@ -22,6 +31,34 @@ const SPELL_AURA_FAR_SIGHT: u32 = 76;
 /// The reference's unzoomed `[camera+0x40]` in degrees (`π/2`, its constructor's value at
 /// `0x50a706`), used only as a denominator.
 const REFERENCE_DEFAULT_DEGREES: f32 = 90.0;
+
+/// SuperWoW's `FoV`, as a fraction of the reference's own `[camera+0x40]` default: the CVar's
+/// radians over π/2, so upstream's documented `1.57` is 1.0 and the lens does not move.
+///
+/// Clamped to SuperAPI's own slider bounds (0.1 to 3.14, `SuperAPIOptions.lua:103-105`), which is
+/// also the widest range the mod's UI can produce. Upstream's panel says "Requires UI Reload";
+/// this one is live, which is a strict improvement and the only deviation in the row.
+#[derive(Resource)]
+pub(crate) struct CameraFov(pub(crate) f32);
+
+impl Default for CameraFov {
+    fn default() -> Self {
+        Self(1.0)
+    }
+}
+
+/// `FoV`'s own observer: the CVar's radians over the reference's π/2.
+pub(crate) fn on_cvar(ev: On<crate::cvars::CvarChanged>, mut fov: ResMut<CameraFov>) {
+    if ev.key() == "fov" {
+        fov.0 = ev.num().clamp(FOV_MIN, FOV_MAX) / std::f32::consts::FRAC_PI_2;
+    }
+}
+
+/// SuperAPI's slider bounds for `FoV`, in radians. Its own top is the literal `3.14`, which is
+/// π to two places — written as the constant because clippy refuses the literal, and the
+/// difference (0.0016 rad, a thousandth of the range) is below the slider's own 0.05 step.
+const FOV_MIN: f32 = 0.1;
+const FOV_MAX: f32 = std::f32::consts::PI;
 
 /// The held scope as a fraction of the normal field of view. `None` is no override;
 /// `Some(1.0)` would still lock first person.
@@ -43,6 +80,7 @@ pub(super) fn apply_scoped_view(
     self_q: Query<&ObjectStore, With<SelfPlayer>>,
     spells: Option<Res<Spells>>,
     mut scoped: ResMut<ScopedView>,
+    fov: Res<CameraFov>,
     mut projections: Query<&mut Projection, With<WorldCamera>>,
 ) {
     let catalog = spells.as_ref().map(|s| &s.catalog);
@@ -67,7 +105,9 @@ pub(super) fn apply_scoped_view(
     let Ok(mut projection) = projections.single_mut() else {
         return;
     };
-    let want = CAM_FOVY * scoped.zoom.unwrap_or(1.0);
+    // The base lens times the scope, in that order: `FoV` moves what "normal" means and the
+    // spyglass is a ratio off normal, so they multiply.
+    let want = CAM_FOVY * fov.0 * scoped.zoom.unwrap_or(1.0);
     if let Projection::Perspective(PerspectiveProjection { fov, .. }) = &mut *projection {
         if (*fov - want).abs() > f32::EPSILON {
             *fov = want;
@@ -78,6 +118,46 @@ pub(super) fn apply_scoped_view(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// SuperWoW's `FoV` is the reference's own `[camera+0x40]` as a ratio, so **upstream's own
+    /// documented default leaves the lens exactly where it is** — the fact that un-blocked the
+    /// row — and the spyglass still zooms by its 6× off whatever the base became.
+    #[test]
+    fn the_fov_cvar_is_a_ratio_whose_upstream_default_is_a_no_op() {
+        use std::f32::consts::FRAC_PI_2;
+
+        // The mod's documented default, through the observer's own arithmetic.
+        let ratio = |radians: f32| radians.clamp(FOV_MIN, FOV_MAX) / FRAC_PI_2;
+        assert!(
+            (ratio(1.57) - 1.0).abs() < 0.005,
+            "1.57 is the reference's 90 degrees in radians: a ratio of one"
+        );
+        assert_eq!(CameraFov::default().0, 1.0, "and the resource agrees");
+        assert!(
+            (CAM_FOVY * ratio(1.57) - CAM_FOVY).abs() < 1e-3,
+            "so an untouched client renders through exactly the lens it did before"
+        );
+
+        // A player who widens it gets a wider lens, clamped to SuperAPI's own slider bounds.
+        assert!(
+            ratio(FOV_MAX) > 1.99 && ratio(FOV_MAX) < 2.01,
+            "the slider's top is very nearly a doubling, since its own max is very nearly pi"
+        );
+        assert_eq!(ratio(99.0), ratio(FOV_MAX), "clamped, not unbounded");
+        assert_eq!(
+            ratio(0.0),
+            ratio(FOV_MIN),
+            "and a zero is not a zero-width view"
+        );
+
+        // The two compose: the spyglass is a ratio off whatever `FoV` made normal.
+        let scoped = 15.0 / REFERENCE_DEFAULT_DEGREES;
+        let wide = CAM_FOVY * ratio(FOV_MAX) * scoped;
+        assert!(
+            (wide - CAM_FOVY * ratio(FOV_MAX) / 6.0).abs() < 1e-6,
+            "a 6x zoom off the WIDENED base, not off 45 degrees"
+        );
+    }
 
     #[test]
     fn the_spyglass_narrows_our_own_field_of_view_six_fold() {

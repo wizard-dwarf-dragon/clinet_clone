@@ -452,15 +452,12 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
 
     // The second argument is the DLL's own: its usage string reads `CombatLogAdd("text" [,
     // addToRawLog])`, printed beside the `Logs\WoWCombatLog.txt` literal it writes to. Truthy,
-    // the line is ALSO fired as `RAW_COMBATLOG`, so an addon listening there sees it beside the
-    // engine's own lines. That reading is an inference from the name and the two destinations
-    // SuperWoW has (the file, and the event) — the DLL publishes no prose. It is off by default,
-    // which is the half that matters: nothing starts feeding addon text into a combat-log parser
-    // unless its caller asks for it by name.
-    //
-    // Fired from here rather than queued, because upstream's is synchronous: the DLL fires the
-    // event inside the call. `arg2` is the same text — an addon's line has no unit name in it to
-    // spell as a guid, which is exactly the case `ui_chat/frames.rs`'s `route` sends `arg1` for.
+    // the line also goes to `Logs\WoWRawCombatLog.txt` — **SuperWoW's second log file**, which
+    // is its own literal a few strings further on in the same pool, and which `ui_chat/logging.rs`
+    // now keeps: the same combat lines with each unit named by its GUID, the `arg2` form
+    // `RAW_COMBATLOG` carries. That is what "the raw log" names, and it is a correction: this
+    // argument was first read as "fire the event", an inference from the name alone that the
+    // second literal settles.
     //
     // Deviation, deliberate: upstream also accepts no argument (and writes nothing). Anything
     // that is not a string or a number is ignored rather than raising, because the one real
@@ -484,17 +481,7 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
             lua.app_data_mut::<Model>()
                 .expect("model app_data")
                 .combat_log_adds
-                .push(text.clone());
-            if also_raw {
-                crate::script::tick::fire_event_into(
-                    lua,
-                    "RAW_COMBATLOG",
-                    vec![
-                        crate::script::ScriptValue::Str(text.clone()),
-                        crate::script::ScriptValue::Str(text),
-                    ],
-                );
-            }
+                .push((text, also_raw));
             Ok(())
         })?,
     )?;
@@ -673,8 +660,9 @@ impl crate::script::UiScript {
         self.model_mut().mouseover_override = None;
     }
 
-    /// `CombatLogAdd` lines since the last drain, for the app to append to the combat log.
-    pub fn take_combat_log_adds(&mut self) -> Vec<String> {
+    /// `CombatLogAdd` lines since the last drain, each with its `addToRawLog` flag: the combat
+    /// log takes every line, SuperWoW's raw log the flagged ones.
+    pub fn take_combat_log_adds(&mut self) -> Vec<(String, bool)> {
         std::mem::take(&mut self.model_mut().combat_log_adds)
     }
 
@@ -1212,7 +1200,10 @@ mod tests {
         );
         assert_eq!(
             s.take_combat_log_adds(),
-            vec!["MageTools: Scorch 3 on Boss".to_string(), "42".to_string()],
+            vec![
+                ("MageTools: Scorch 3 on Boss".to_string(), false),
+                ("42".to_string(), false)
+            ],
             "a number stringifies; an empty line, no argument and a table each add nothing — and \
              none of them raises, because the one real caller is a debug-trace helper"
         );
@@ -1221,20 +1212,24 @@ mod tests {
             "the drain takes the queue rather than copying it"
         );
 
-        // `addToRawLog`, the DLL's own second argument: the line is written AND fired. A `0` is
-        // false, as every 1.12 flag argument is.
+        // `addToRawLog`, the DLL's own second argument: the line goes to the combat log either
+        // way, and to `WoWRawCombatLog.txt` as well when it is set. A `0` is false, as every 1.12
+        // flag argument is. It fires no event — that was a first reading of the name, and the
+        // DLL's own second log-file literal settles it.
         s.run(r#"CombatLogAdd("BigWigs: pull in 5", 1) CombatLogAdd("quiet", 0)"#)
             .unwrap();
-        assert_eq!(s.eval::<i64>("return RawN").unwrap(), 1);
         assert_eq!(
-            s.eval::<(String, String)>("return RawA1, RawA2").unwrap(),
-            ("BigWigs: pull in 5".into(), "BigWigs: pull in 5".into()),
-            "both args are the text: an addon's line has no unit name in it to spell as a guid"
+            s.eval::<i64>("return RawN").unwrap(),
+            0,
+            "the flag names a FILE, not the event"
         );
         assert_eq!(
             s.take_combat_log_adds(),
-            vec!["BigWigs: pull in 5".to_string(), "quiet".to_string()],
-            "the file gets both lines either way — the flag adds the event, it does not divert"
+            vec![
+                ("BigWigs: pull in 5".to_string(), true),
+                ("quiet".to_string(), false)
+            ],
+            "the combat log gets both lines; only the flagged one also goes to the raw log"
         );
         assert!(s.errors().is_empty(), "handler errors: {:?}", s.errors());
     }

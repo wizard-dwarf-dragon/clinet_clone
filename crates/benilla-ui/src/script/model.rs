@@ -801,9 +801,10 @@ pub(crate) struct Model {
     /// (`benilla-app`'s `minimap::blips`). Sorted, so the app can binary-search it per candidate
     /// without building an index of its own.
     pub(crate) tracked_units: std::collections::BTreeSet<u64>,
-    /// SuperWoW's `CombatLogAdd` lines, queued for the app to append to `WoWCombatLog.txt`
+    /// SuperWoW's `CombatLogAdd` lines, queued for the app to append to `WoWCombatLog.txt`, each
+    /// with its `addToRawLog` flag — which names `WoWRawCombatLog.txt`, the second log file
     /// (`compat/superwow.rs`). Not chat: nothing is printed to a window.
-    pub(crate) combat_log_adds: Vec<String>,
+    pub(crate) combat_log_adds: Vec<(String, bool)>,
     /// `LoggingChat` and `LoggingCombat`'s flags, and their change cue.
     pub(crate) logging_chat: bool,
     pub(crate) logging_combat: bool,
@@ -959,6 +960,11 @@ pub(crate) struct Model {
     /// the current selection (`CastSpellByName`'s doc, `script/spellbook.rs`); a separate queue
     /// so the stock `spell_casts` path (current-selection target) is untouched.
     pub(crate) mouseover_spell_casts: Vec<u32>,
+    /// SuperWoW's `CastSpellByName(name, "<unit>")`: `(spell id, target guid)` per call, cast at
+    /// that unit rather than at the player's own selection. Resolved to a **guid** in the VM,
+    /// where the unit grammar lives, so the app needs no token resolver of its own and a token
+    /// that stops naming anything between the call and the drain cannot retarget the cast.
+    pub(crate) unit_spell_casts: Vec<(u32, u64)>,
     /// nampower's `CastSpellNoQueue` / `CastSpellByNameNoQueue` ids: the same send as
     /// [`Self::spell_casts`] with the press queue bypassed, which is upstream's whole reason for
     /// the pair. A separate queue rather than a flag per id, because the app's drain reaches the
@@ -2012,6 +2018,7 @@ impl Model {
             spell_casts: Vec::new(),
             no_queue_spell_casts: Vec::new(),
             mouseover_spell_casts: Vec::new(),
+            unit_spell_casts: Vec::new(),
             pet_spell_casts: Vec::new(),
             pet_spell_autocasts: Vec::new(),
             casting: false,

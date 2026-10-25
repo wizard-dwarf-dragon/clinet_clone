@@ -41,6 +41,13 @@ fn signal_trade_skill_update(lua: &Lua) {
 }
 
 /// Register the tradeskill globals.
+/// A spell chat link, the shape this client mints for a spell everywhere else: the 1.12 quality
+/// colour for a spell is `71d5ff`, as `item_mixin`'s own fixture pins. For SuperWoW's
+/// `GetTradeSkillItemLink(index, spellLink)`.
+fn spell_link_text(spell_id: u32, name: &str) -> String {
+    format!("|cff71d5ff|Hspell:{spell_id}|h[{name}]|h|r")
+}
+
 pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     let g = lua.globals();
 
@@ -72,10 +79,23 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
 
     // GetTradeSkillItemLink(index) (`0x4ff410`): zero values on any miss (a header, no product, an
     // uncached template, which is never queried here), else the product's item link.
+    //
+    // SuperWoW adds a second argument — its own usage string is
+    // `GetTradeSkillItemLink(index[, spellLink])` — and truthy it answers the **recipe's** spell
+    // link instead of the product's item link. That is the only way to link a recipe that makes
+    // no item: an **enchant**, whose `product_item` is 0 and which therefore answers nothing at
+    // all on the stock surface. pfUI knows that corner from the other side, hooking
+    // `GetCraftItemLink` to turn `spell:` links back into `enchant:` ones for players on an old
+    // SuperWoW (`modules/superwow.lua:48-73`, skipped once `SUPERWOW_VERSION` is set).
     g.set(
         "GetTradeSkillItemLink",
-        lua.create_function(|lua, index: Value| {
+        lua.create_function(|lua, (index, spell_link): (Value, Option<Value>)| {
             let index = number_arg(lua, index, "Usage: GetTradeSkillItemLink(index)")?;
+            let want_spell = !matches!(
+                spell_link,
+                None | Some(Value::Nil) | Some(Value::Boolean(false))
+            ) && !matches!(&spell_link, Some(Value::Integer(0)))
+                && !matches!(&spell_link, Some(Value::Number(n)) if *n == 0.0);
             let model = lua.app_data_ref::<Model>().expect("model app_data");
             let link = usize::try_from(index)
                 .ok()
@@ -85,8 +105,14 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
                     Row::Header { .. } => None,
                     Row::Entry(ei) => model.trade_skill.as_ref().map(|t| &t.recipes[ei]),
                 })
-                .filter(|r| r.product_item != 0)
                 .and_then(|r| {
+                    if want_spell {
+                        // The recipe's own spell, in the link shape this client already mints
+                        // for a spell everywhere else. A recipe always has one — it is what
+                        // `DoTradeSkill` casts — so this arm never misses where the item arm does.
+                        return (r.spell_id != 0).then(|| spell_link_text(r.spell_id, &r.name));
+                    }
+                    (r.product_item != 0).then_some(())?;
                     model
                         .item_templates
                         .get(&r.product_item)

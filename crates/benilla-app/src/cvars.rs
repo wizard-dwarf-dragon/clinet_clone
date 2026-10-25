@@ -502,6 +502,94 @@ pub(crate) const REGISTERED: &[Registered] = &[
         "20",
         "SuperWoW addon-compat: see crate::chat_bubble::BubbleConfig::range_sq",
     ),
+    // SuperWoW's last four rows: registered, stored only, each with its own reason. SuperAPI's
+    // options panel reads and writes all of them (`SuperAPIOptions.lua`), so registering is what
+    // makes that panel round-trip and stops the engine's `unknown CVar` warning; it is NOT a
+    // claim that the behaviour arrived, which is the bargain `ShowVKeyCastbar`'s row states at
+    // length. Each `ours`, since the reference has none of these names.
+    //
+    // `SelectionCircleStyle`'s four values are SuperAPI's own (`SuperAPIOptions.lua:13-18`): 1
+    // "Default - incomplete circle", 2 "Full circle (must download texture)", 3 "Full circle with
+    // arrow for facing direction (must download texture)", 4 "Classic incomplete circle oriented
+    // in facing direction". Ships `1`, which is the art this client draws (`target/ring.rs`).
+    // Two of the other three say in their own labels that they need a texture the player
+    // downloads and we do not ship, and the fourth needs the ring rotated to the unit's facing —
+    // a real change to the ring pass, not a binding.
+    ours(
+        "SelectionCircleStyle",
+        "1",
+        "SuperWoW addon-compat, stored only: 1 is the incomplete circle this client draws; 2 and \
+         3 need a texture the player downloads and we do not ship, and 4 needs the ring rotated \
+         to the unit's facing — see crate::target::ring",
+    ),
+    // `UncapSounds` raises the reference's simultaneous-channel cap. **benilla has no such cap**:
+    // its mixer plays every kit and the only headroom mechanism is `SoundOutputLimiter`, so `1`
+    // IS this client's behaviour and there is nothing to wire. Shipping `1` rather than `0` is
+    // the same reasoning `ShowVKeyCastbar` ships `0` for: the value that matches what the player
+    // actually gets, so the panel does not lie about it.
+    ours(
+        "UncapSounds",
+        "1",
+        "SuperWoW addon-compat, stored only: the reference caps simultaneous sounds and this \
+         client never did, so 1 is already its behaviour — see crate::sound",
+    ),
+    // `HealingText` is in-world healing feedback — floating green numbers over a healed unit —
+    // which 1.12 does not have at all (`combat_text`'s own header: "Heals and energize never
+    // float in 1.12"). Ships `0`, the reference's behaviour, because no upstream default is
+    // published and numbers nobody asked for are the more intrusive of the two mistakes.
+    //
+    // The path is short and written down so it is a sitting's work rather than a question:
+    // `SMSG_SPELLHEALLOG` IS parsed (`combat_log/chat.rs`'s `spell_heal_log`, which already reads
+    // the amount for the chat line), and `combat_text` takes a `CombatTextSpawn` message with an
+    // anchor, a body and a colour. What is missing is only the *look* — the later client's green
+    // `+N` is the thing being backported, and inventing it is authored content rather than a
+    // binding, the same call `NP_EnableEnhancedTooltips` is held on.
+    ours(
+        "HealingText",
+        "0",
+        "SuperWoW addon-compat, stored only: floating heal numbers, which 1.12 has no concept of \
+         — see crate::combat_text, whose header states that heals never float",
+    ),
+    // `InterfaceVolume` is a separate bus level for UI sounds. Nothing reads it: it is the one
+    // SuperWoW CVar of the thirteen that **no addon here writes either** — not even SuperAPI's
+    // panel — so there is no truthfulness to buy, and benilla mixes UI sounds on the master bus
+    // with no second fader to move. Registered anyway, because it costs one row and an addon that
+    // does write it then persists instead of being warned about.
+    ours(
+        "InterfaceVolume",
+        "1",
+        "SuperWoW addon-compat, stored only: a UI-sound bus level; benilla mixes UI sounds on the \
+         master bus and has no second fader — see crate::sound::SoundConfig",
+    ),
+    // SuperWoW's `NameplateMotion`: 0 Overlap, 1 Default spread, 2 Smart spread, 3 Compact
+    // spread — the four SuperAPI's own panel offers (`SuperAPIOptions.lua:20-25`), which is where
+    // the meanings come from, the DLL publishing only the name. Default `1`: the reference spreads
+    // overlapping plates with its own SmartScreenRect solver, so that is what an untouched client
+    // must keep doing. `2` and `3` fall back to it — see `crate::vplates::VPlateMode::spread`.
+    ours(
+        "NameplateMotion",
+        "1",
+        "SuperWoW addon-compat, LIVE: whether overlapping nameplates are pushed apart; 0 is \
+         overlap, and 2/3's own algorithms are not knowable from here — see \
+         crate::vplates::VPlateMode::spread",
+    ),
+    // SuperWoW's `FoV`, and the measurement that un-blocked it. This row was held back for a
+    // round because the mod's documented default of `1.57` looked like it could not be reconciled
+    // with `benilla-world`'s `CAM_FOVY` of 0.785 — double, and no obvious reason why. It is the
+    // same number: `1.57` is **π/2**, which is the reference's own `[camera+0x40]` default of 90°
+    // in radians, and that field is not a vertical field of view at all —
+    // `player::scoped_view`'s spyglass already divides by it as a denominator, because what the
+    // reference's camera field expresses is a ratio. So upstream's own default is this client's
+    // existing lens by construction, and shipping it changes nothing. The slider bounds are
+    // SuperAPI's (`SuperAPIOptions.lua:103-105`), the only UI that writes it.
+    ours(
+        "FoV",
+        // The DLL's own registered literal, which sits two strings above `NameplateRange` in its
+        // registrar block: `1.57079`, i.e. π/2 to five places. SuperAPI's slider steps by 0.05 and
+        // so writes `1.57`; this row ships what the mod registers, not what its panel rounds to.
+        "1.57079",
+        "SuperWoW addon-compat, LIVE: the camera field as a ratio off the reference's own 90-degree default, so this value IS today's lens - see crate::player::scoped_view::CameraFov",
+    ),
     // SuperWoW's other four bubble rows, read off the DLL's own string pool beside that one.
     // Three are nampower's `NP_ChatBubbles*` under their unprefixed names and write the SAME
     // `BubbleConfig` fields — two mods, one knob, last writer wins, as the nameplate reach
@@ -510,17 +598,17 @@ pub(crate) const REGISTERED: &[Registered] = &[
     ours(
         "ChatBubblesWhisper",
         "0",
-        "SuperWoW addon-compat, LIVE: nampower's `NP_ChatBubblesWhisper` under SuperWoW's own          name, on the same field — see crate::chat_bubble::BubbleConfig::whisper",
+        "SuperWoW addon-compat, LIVE: nampower's `NP_ChatBubblesWhisper` under SuperWoW's own name, on the same field — see crate::chat_bubble::BubbleConfig::whisper",
     ),
     ours(
         "ChatBubblesRaid",
         "0",
-        "SuperWoW addon-compat, LIVE: nampower's `NP_ChatBubblesRaid` under SuperWoW's own name,          on the same field — see crate::chat_bubble::BubbleConfig::raid",
+        "SuperWoW addon-compat, LIVE: nampower's `NP_ChatBubblesRaid` under SuperWoW's own name, on the same field — see crate::chat_bubble::BubbleConfig::raid",
     ),
     ours(
         "ChatBubblesBattleground",
         "0",
-        "SuperWoW addon-compat, LIVE: nampower's `NP_ChatBubblesBattleground` under SuperWoW's          own name, on the same field — see crate::chat_bubble::BubbleConfig::battleground",
+        "SuperWoW addon-compat, LIVE: nampower's `NP_ChatBubblesBattleground` under SuperWoW's own name, on the same field — see crate::chat_bubble::BubbleConfig::battleground",
     ),
     // This one is SuperWoW's alone and is the only behaviour of the four: it splits the monster
     // say and yell kinds out of `ChatBubbles`, which the reference gates them under. Ships `1`,
@@ -528,7 +616,7 @@ pub(crate) const REGISTERED: &[Registered] = &[
     ours(
         "ChatBubblesCreatures",
         "1",
-        "SuperWoW addon-compat, LIVE: the monster say and yell kinds, which 1.12 gates under          `ChatBubbles` with everything else — see crate::chat_bubble::BubbleConfig::creatures",
+        "SuperWoW addon-compat, LIVE: the monster say and yell kinds, which 1.12 gates under `ChatBubbles` with everything else — see crate::chat_bubble::BubbleConfig::creatures",
     ),
     // Registered "1" (`0x82e748`), category 4. `profanityFilter` (`0x402e68`, name `0x82e7f4`,
     // callback `0x403570`) masks `ChatProfanity.dbc` spans inside the shared masker `0x4a1a66`,
@@ -3108,6 +3196,24 @@ mod tests {
             d["frillDensity"],
             (d["WorldDetail"] + 1.0) * benilla_formats::FRILL_DENSITY as f32
         );
+        // `FoV`'s whole point is that upstream's own documented default is a no-op here: π/2 over
+        // π/2 is 1.0, and the lens does not move for a player who never touched it.
+        assert!(
+            (d["FoV"] - std::f32::consts::FRAC_PI_2).abs() < 0.005,
+            "upstream's 1.57 is the reference's 90° in radians"
+        );
+        assert!(
+            (d["FoV"] / std::f32::consts::FRAC_PI_2
+                - crate::player::scoped_view::CameraFov::default().0)
+                .abs()
+                < 0.005,
+            "and the ratio the camera multiplies by is 1.0"
+        );
+        assert_eq!(
+            d["NameplateMotion"] != 0.0,
+            VPlateMode::default().spread,
+            "1 is the reference's own spread, which an untouched client keeps"
+        );
         let bubbles = BubbleConfig::default();
         assert_eq!(d["ChatBubbles"] != 0.0, bubbles.all);
         assert_eq!(d["ChatBubblesParty"] != 0.0, bubbles.party);
@@ -5044,6 +5150,28 @@ mod tests {
     fn every_registered_row_has_a_reader_in_the_source() {
         /// Rows whose only reader is the stock interface.
         const LUA_ONLY: &[(&str, &str)] = &[
+            // SuperWoW's four stored-only rows (`docs/ADDON_COMPAT.md`): SuperAPI's own options
+            // panel is the reader for three of them, and nothing reads the fourth. Each row's
+            // registration comment says what wiring it would cost; none is a claim of behaviour.
+            (
+                "SelectionCircleStyle",
+                "SuperAPI's options panel; 2 and 3 need an unshipped texture, 4 needs the ring \
+                 rotated to the unit's facing",
+            ),
+            (
+                "UncapSounds",
+                "SuperAPI's options panel; this client has no simultaneous-sound cap to raise, \
+                 so the registered 1 is already its behaviour",
+            ),
+            (
+                "HealingText",
+                "SuperAPI's options panel; floating heal numbers are authored content 1.12 has \
+                 no concept of",
+            ),
+            (
+                "InterfaceVolume",
+                "nothing reads it, here or in any installed addon; benilla has no UI-sound bus",
+            ),
             (
                 "statusBarText",
                 "TextStatusBar.lua reads it on each CVAR_UPDATE",

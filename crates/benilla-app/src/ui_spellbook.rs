@@ -436,10 +436,11 @@ fn leading_number(s: &str) -> u32 {
         .unwrap_or(0)
 }
 
-/// Drain `take_spell_casts` through the cast tail the action bar uses, and SuperWoW's
-/// `take_mouseover_spell_casts` (`CastSpellByName(name, "CLICK")`) straight at the `"mouseover"`
-/// unit, bypassing `targeting.selection` entirely so the player's own target is untouched — the
-/// same commit a world click on a unit takes. Folded into this one system, not a sibling: a
+/// Drain `take_spell_casts` through the cast tail the action bar uses, and SuperWoW's two
+/// targeted forms — `take_mouseover_spell_casts` (`CastSpellByName(name, "CLICK")`) at the
+/// `"mouseover"` unit, and `take_unit_spell_casts` (`CastSpellByName(name, "<unit>")`) at a guid
+/// the VM resolved — bypassing `targeting.selection` entirely so the player's own target is
+/// untouched: the same commit a world click on a unit takes. Folded into this one system, not a sibling: a
 /// second system over `CastLadder` would share its resources with every other cast-send system
 /// in an order the ambiguity gate has no way to know is safe.
 fn drain_spell_casts(
@@ -462,6 +463,12 @@ fn drain_spell_casts(
             debug!("ui_spellbook: CLICK cast {spell_id} — no mouseover unit");
             continue;
         };
+        ladder.commit_targeted(spell_id, CastCommit::Spell, TargetedBind::Unit(guid));
+    }
+    // SuperWoW's `CastSpellByName(name, "<unit>")`: the same commit, at a guid the VM already
+    // resolved — pfUI's `/castfocus` and `/castmouseover`, Decursive's cure-at-guid, BigWigs'
+    // spell requests. The player's own selection is untouched, as with `"CLICK"` above.
+    for (spell_id, guid) in script.take_unit_spell_casts() {
         ladder.commit_targeted(spell_id, CastCommit::Spell, TargetedBind::Unit(guid));
     }
     for spell_id in script.take_spell_casts() {

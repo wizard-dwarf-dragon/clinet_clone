@@ -16,6 +16,11 @@ use benilla_ui::script::UiScript;
 pub(crate) struct ChatLogFiles {
     chat: Option<std::fs::File>,
     combat: Option<std::fs::File>,
+    /// SuperWoW's second combat log, `Logs\WoWRawCombatLog.txt` (its own literal, beside
+    /// `WoWCombatLog.txt` in the DLL's string pool): the same lines with each unit named by its
+    /// **GUID** instead — the `arg2` form `RAW_COMBATLOG` carries. Opened and closed by
+    /// `LoggingCombat` with the ordinary one, because it is that log in the other spelling.
+    raw: Option<std::fs::File>,
 }
 
 impl ChatLogFiles {
@@ -26,20 +31,45 @@ impl ChatLogFiles {
         } else {
             &mut self.chat
         };
-        if let Some(file) = slot.as_mut() {
-            if writeln!(file, "{}  {line}", stamp()).is_err() {
-                *slot = None;
-            }
-        }
+        write_line(slot, line);
     }
 
+    /// Append to SuperWoW's raw combat log alone — the GUID form of a line whose name form
+    /// [`Self::record`] just took, or a `CombatLogAdd` line whose caller asked for it.
+    pub(super) fn record_raw(&mut self, line: &str) {
+        write_line(&mut self.raw, line);
+    }
+
+    /// Whether the raw log is open, so a caller knows whether composing the GUID form is work
+    /// anyone will read. One stamp per line is cheap; a second `compose_line` per combat line is
+    /// not, in a raid.
+    pub(super) fn raw_open(&self) -> bool {
+        self.raw.is_some()
+    }
+
+    /// `LoggingCombat` also opens and closes the raw log, which is the same log in the other
+    /// spelling; `LoggingChat` has no second file.
     fn set(&mut self, combat: bool, on: bool) {
-        let name = if combat {
-            "WoWCombatLog.txt"
-        } else {
-            "WoWChatLog.txt"
-        };
-        let slot = if combat {
+        if combat {
+            self.open_one(on, "WoWRawCombatLog.txt", true);
+        }
+        self.open_one(
+            on,
+            if combat {
+                "WoWCombatLog.txt"
+            } else {
+                "WoWChatLog.txt"
+            },
+            false,
+        );
+    }
+
+    /// Open or close one of the three files. `raw` picks SuperWoW's second combat log; otherwise
+    /// the name picks the chat or the combat one.
+    fn open_one(&mut self, on: bool, name: &str, raw: bool) {
+        let slot = if raw {
+            &mut self.raw
+        } else if name.starts_with("WoWCombat") {
             &mut self.combat
         } else {
             &mut self.chat
@@ -67,6 +97,16 @@ impl ChatLogFiles {
                 *slot = Some(file);
             }
             Err(e) => warn!("chat: cannot open {}: {e}", path.display()),
+        }
+    }
+}
+
+/// Append one stamped line to an open file; a failed write closes it rather than retrying every
+/// line for the rest of the session.
+fn write_line(slot: &mut Option<std::fs::File>, line: &str) {
+    if let Some(file) = slot.as_mut() {
+        if writeln!(file, "{}  {line}", stamp()).is_err() {
+            *slot = None;
         }
     }
 }
@@ -118,11 +158,14 @@ pub(super) fn sync_chat_logging(
         windows.logs.set(false, chat);
         windows.logs.set(true, combat);
     }
-    // SuperWoW's `CombatLogAdd(text)`: the addon's own line, stamped and appended exactly as a
-    // routed combat line is. Dropped while the log is closed, by the same rule every routed line
-    // follows — `record` writes only to an open file.
-    for line in script.take_combat_log_adds() {
+    // SuperWoW's `CombatLogAdd(text [, addToRawLog])`: the addon's own line, stamped and
+    // appended exactly as a routed combat line is, and — with the flag — to the raw log beside
+    // it. Dropped while a log is closed, by the same rule every routed line follows.
+    for (line, also_raw) in script.take_combat_log_adds() {
         windows.logs.record(true, &line);
+        if also_raw {
+            windows.logs.record_raw(&line);
+        }
     }
 }
 

@@ -889,6 +889,29 @@ fn the_link_verbs_answer_the_clients_shapes() {
             r.product_item
         )
     );
+    // SuperWoW's second argument: the RECIPE's spell link instead of the product's item link,
+    // which is the only way to link a recipe that makes no item — an enchant, whose
+    // `product_item` is 0 and which therefore answers nothing at all on the stock surface.
+    assert_eq!(
+        s.eval::<String>("return (GetTradeSkillItemLink(2, 1))")
+            .unwrap(),
+        format!("|cff71d5ff|Hspell:{}|h[{}]|h|r", r.spell_id, r.name),
+        "the recipe's own spell, in the link shape this client mints for a spell everywhere else"
+    );
+    assert_eq!(
+        s.arity("GetTradeSkillItemLink(1, 1)").unwrap(),
+        0,
+        "a header row still answers zero values: it names no recipe to link"
+    );
+    assert_eq!(
+        s.eval::<String>("return (GetTradeSkillItemLink(2, 0))")
+            .unwrap(),
+        format!(
+            "|cff1eff00|Hitem:{}:0:0:0|h[Copper Chain Belt]|h|r",
+            r.product_item
+        ),
+        "a `0` is false, as every 1.12 flag argument is"
+    );
     assert!(
         s.eval::<bool>("return GetTradeSkillReagentItemLink(2, 1) == nil")
             .unwrap(),

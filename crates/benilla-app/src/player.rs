@@ -52,7 +52,8 @@ mod posture;
 // `pub(crate)`: a remote mover's dead-reckon (`crate::net::motion::remote`) steps through the same
 // walk resolve, as the reference runs every mover through one controller.
 pub(crate) mod mover;
-mod scoped_view;
+// `pub(crate)` for `CameraFov`, which `cvars.rs`'s defaults-mirror test reads.
+pub(crate) mod scoped_view;
 // Riding a transport: the deck carry and attach.
 mod ride;
 mod server_ride;
@@ -235,6 +236,9 @@ impl Plugin for PlayerPlugin {
         // separate system, as `control` holds our `Transform` mutably and cannot read another's.
         app.init_resource::<view_subject::ViewSubject>()
             .init_resource::<scoped_view::ScopedView>()
+            // SuperWoW's `FoV`, the same `[camera+0x40]` ratio the spyglass is expressed in.
+            .init_resource::<scoped_view::CameraFov>()
+            .add_observer(scoped_view::on_cvar)
             .add_systems(
                 Update,
                 (

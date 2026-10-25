@@ -35,7 +35,16 @@ pub(crate) fn route(
     if let Some(line) = compose(event, kind, &default_language, &|key| {
         script.lua().globals().get::<String>(key).ok()
     }) {
-        windows.logs.record(kind.is_combat_log(), &line);
+        let combat = kind.is_combat_log();
+        windows.logs.record(combat, &line);
+        // SuperWoW's second log (`Logs\WoWRawCombatLog.txt`): the same line with its units named
+        // by GUID. `event.raw` is that form; a line with no unit name in it is its own raw form,
+        // which is why the fallback is the line itself rather than a skip.
+        if combat {
+            windows
+                .logs
+                .record_raw(event.raw.as_deref().unwrap_or(&line));
+        }
     }
     // SuperWoW's `RAW_COMBATLOG`, fired for every combat-log line and nothing else — the
     // `COMBAT_`/`SPELL_` prefix set [`ChatEventKind::is_combat_log`] already names, which is the
@@ -49,7 +58,8 @@ pub(crate) fn route(
     //
     // Gated on a listener, the gate nampower's combat-log family already uses: a raid's combat log
     // is tens of lines a second and this is a Lua fan-out per line. Nothing registered, nothing
-    // composed (the `arg2` form is built under the same test in [`super::feed`]).
+    // composed — [`wants_raw_form`] is the same test [`super::feed`] makes before paying for the
+    // `arg2` form, and SuperWoW's raw log counts as a reader of it too.
     if kind.is_combat_log() && script.has_listener(RAW_COMBATLOG) {
         // The literal, not the const: `reference_ui.rs`'s event gate reads the string AT the
         // `fire_event` call, so a name reaching it through a variable is invisible to the one
@@ -73,6 +83,13 @@ pub(crate) fn route(
 /// [`super::feed`]'s, which skips composing `arg2` when nothing is registered. The fire itself
 /// spells the name out; see the comment there.
 pub(crate) const RAW_COMBATLOG: &str = "RAW_COMBATLOG";
+
+/// Whether anything will read a combat line's GUID form this frame: an addon registered for
+/// `RAW_COMBATLOG`, or SuperWoW's raw log being open. Composing it costs a second `compose_line`
+/// per combat line, so both readers ask the same question in the same place.
+pub(crate) fn wants_raw_form(script: &benilla_ui::script::UiScript, windows: &ChatWindows) -> bool {
+    script.has_listener(RAW_COMBATLOG) || windows.logs.raw_open()
+}
 
 /// `ChatFrame_OnEvent`'s composition (`ChatFrame.lua:1369-1468`); `None` for a notice the 1.12 UI
 /// does not print (MODE_CHANGE).

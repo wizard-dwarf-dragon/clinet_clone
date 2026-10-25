@@ -59,6 +59,20 @@ pub(crate) struct VPlateMode {
     /// Derived-default `0.0` until the boot-time `CvarChanged` observer seeds it, the same
     /// bootstrap `enemies`/`friends` already rely on.
     pub(crate) range_sq: f32,
+    /// SuperWoW's `NameplateMotion`: whether overlapping plates are pushed apart.
+    ///
+    /// **Two of its four options are built, and which two is the honest part.** SuperAPI's panel
+    /// offers Overlap (0), Default spread (1), Smart spread (2) and Compact spread (3)
+    /// (`SuperAPIOptions.lua:20-25`). `0` is this flag clear — the plate sits on its own
+    /// projected point and plates draw through each other — and `1` is it set, which is the
+    /// reference's own SmartScreenRect solver ([`crate::smart_rect`]) and so today's behaviour.
+    /// `2` and `3` are the mod's own alternative algorithms, which nothing here can know, and
+    /// they **fall back to 1**: the deviation is written down in `docs/ADDON_COMPAT.md`, and it
+    /// is the benign direction (plates still do not overlap) rather than refusing the row and
+    /// leaving a player no way to turn the spread off at all.
+    ///
+    /// Defaults **on**, so an untouched client keeps the reference's spread.
+    pub(crate) spread: bool,
     /// UnitXP_SP3's "Proper Nameplates Occlusion" (`NameplateOcclusion`): hide a plate whose unit
     /// the camera cannot see. 1.12 has no such test — a plate is drawn for anything in range,
     /// wall or no wall. Seeded by the boot-time `CvarChanged` observer like the rest of this
@@ -84,6 +98,8 @@ impl Default for VPlateMode {
             // Must equal the `NameplateOcclusion` row's registered default; `the_occlusion_default_
             // agrees_with_its_registered_cvar` is that check.
             occlusion: true,
+            // Likewise `NameplateMotion`, whose registered default is `1`: the reference spreads.
+            spread: true,
         }
     }
 }
@@ -666,7 +682,14 @@ fn drive_vplates(
             screen.x + pw * 0.5,
             screen.y + ph,
         );
-        let solved = bucket.resolve(desired, viewport);
+        // SuperWoW's `NameplateMotion` 0 ("Overlap") skips the solver: the plate sits on its own
+        // projected point and plates draw through each other. 1 ("Default spread") is this
+        // solver, which is the reference's own (`VPlateMode::spread`).
+        let solved = if mode.spread {
+            bucket.resolve(desired, viewport)
+        } else {
+            desired
+        };
         // Snap the left edge, not the centre, which an odd width would put between texels; the
         // claim takes the snapped rect, so later plates dodge what is drawn.
         let top = device_snap(solved.min.y, scale);
@@ -702,7 +725,11 @@ fn drive_vplates(
                 ),
             );
         }
-        bucket.claim(plate);
+        // Nothing is claimed in Overlap mode either: a claim with no solve would still push the
+        // *next* plate off this one, which is half a spread and the worst of both.
+        if mode.spread {
+            bucket.claim(plate);
+        }
         let hover = hovered_key == Some(guid.0);
         // The mouseover or the target lights the bar; `hover` joins directly so the brighten does
         // not lag the yellow name by the frame the mouseover takes to publish.
@@ -850,6 +877,10 @@ pub(crate) fn on_cvar(ev: On<crate::cvars::CvarChanged>, mut mode: ResMut<VPlate
         mode.occlusion = ev.flag();
     } else if ev.is(CVAR_CRITTERS) {
         mode.critters = ev.flag();
+    } else if ev.is("NameplateMotion") {
+        // 0 is Overlap; 1, 2 and 3 all spread, since the mod's own two alternative algorithms are
+        // unknowable from here and the fallback is the reference's solver (see `VPlateMode::spread`).
+        mode.spread = ev.num() != 0.0;
     } else if ev.is("NP_NameplateDistance") {
         // nampower v2's own nameplate reach (`docs/ADDON_COMPAT.md`): the same knob SuperWoW's
         // `NameplateRange` drives, last writer wins, clamped to that addon's 5..200 slider.

@@ -1077,8 +1077,7 @@ pub(super) fn feed_chat(
                     //
                     // Paid for only while something is listening: a second `compose_line` per
                     // combat line is real work in a raid, and the fire is gated the same way.
-                    let raw = script
-                        .has_listener(super::frames::RAW_COMBATLOG)
+                    let raw = super::frames::wants_raw_form(&script, &windows)
                         .then(|| {
                             super::combat::compose_line(
                                 &script,

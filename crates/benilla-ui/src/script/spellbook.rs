@@ -244,6 +244,12 @@ impl super::UiScript {
         std::mem::take(&mut self.model_mut().mouseover_spell_casts)
     }
 
+    /// SuperWoW's `CastSpellByName(name, "<unit>")` casts since the last drain, each already
+    /// resolved to `(spell id, target guid)`.
+    pub fn take_unit_spell_casts(&mut self) -> Vec<(u32, u64)> {
+        std::mem::take(&mut self.model_mut().unit_spell_casts)
+    }
+
     /// Whether `SpellStopCasting()` has something to stop: an auto-repeat or an in-flight cast,
     /// never a channel (`0x6e6e80` reads only the auto-repeat key `0xceac30` and the in-flight
     /// id `0xceca88`, which is 0 mid-channel). Pushed each frame before the ESC chain runs.
@@ -717,20 +723,39 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     //
     // SuperWoW: `arg2` also takes the literal string `"CLICK"` — an instant cast at the
     // `"mouseover"` unit, skipping the targeting cursor a reticle/ground spell would otherwise
-    // raise (`take_mouseover_spell_casts`). `arg2` as some other unit *name* (SuperWoW's other
-    // documented form) is not built: there is no name-to-unit index here, only tokens, and
-    // guessing one would be wrong as often as right.
+    // raise (`take_mouseover_spell_casts`).
+    //
+    // **And `arg2` as a unit.** The DLL's own usage string is
+    // `CastSpellByName(name [, "unit"])` — a unit *id*, not a name, which is what every real
+    // call site passes and what `Model::unit` already resolves (a token, a GUID, `markN`, an
+    // `owner`). This used to fall through to the ordinary queue, which casts at the player's own
+    // selection: a **silent wrong target** at six sites in grom's corpus, among them pfUI's
+    // `/castfocus` and `/castmouseover` (`modules/focus.lua:78`, `modules/mouseover.lua:22`),
+    // Decursive's cure-at-guid (`Decursive.lua:2735`) and BigWigs' spell requests, each of which
+    // asks for a unit and got whatever was targeted.
+    //
+    // The stock meaning of `arg2` is `onSelf`, truthy, and it keeps it: only a **string that
+    // resolves to a live unit** takes the new path, so `CastSpellByName(spell, 1)` is unchanged
+    // (and still ignored — self-cast is not built), while `CastSpellByName(spell, "player")` now
+    // genuinely casts at the player. A string naming nothing live also falls through rather than
+    // dropping the cast, which is the direction a typo should fail in.
     g.set(
         "CastSpellByName",
         lua.create_function(|lua, (name, arg2): (String, Option<Value>)| {
             let mut model = lua.app_data_mut::<Model>().expect("model app_data");
             if let Some(slot) = resolve_spell_by_name(&model.spellbook, &name) {
                 let spell_id = slot.spell_id;
-                let click = matches!(&arg2, Some(Value::String(s)) if s.to_str().ok().as_deref() == Some("CLICK"));
-                if click {
-                    model.mouseover_spell_casts.push(spell_id);
-                } else {
-                    model.spell_casts.push(spell_id);
+                let token = match &arg2 {
+                    Some(Value::String(s)) => s.to_str().ok().map(|s| s.to_string()),
+                    _ => None,
+                };
+                match token.as_deref() {
+                    Some("CLICK") => model.mouseover_spell_casts.push(spell_id),
+                    Some(t) => match model.unit(t).map(|u| u.guid).filter(|g| *g != 0) {
+                        Some(guid) => model.unit_spell_casts.push((spell_id, guid)),
+                        None => model.spell_casts.push(spell_id),
+                    },
+                    None => model.spell_casts.push(spell_id),
                 }
             }
             Ok(())
@@ -1173,6 +1198,45 @@ mod tests {
             "a non-CLICK onSelf still takes the stock (ignored) path"
         );
         assert!(s.take_mouseover_spell_casts().is_empty());
+        assert!(s.take_unit_spell_casts().is_empty());
+
+        // SuperWoW's unit form, which is what every real call site passes: a token, and a GUID.
+        // Both resolve in the VM and come out as the same guid, so pfUI's `/castfocus` (a GUID)
+        // and `/castmouseover` (a token) land on the same commit.
+        s.set_unit(
+            "party1",
+            Some(crate::script::UnitState {
+                exists: true,
+                has_object: true,
+                guid: 0xF130_0000_0000_0042,
+                ..Default::default()
+            }),
+        );
+        s.run(r#"CastSpellByName("Fireball", "party1")"#).unwrap();
+        assert_eq!(
+            s.take_unit_spell_casts(),
+            vec![(133, 0xF130_0000_0000_0042)],
+            "the token resolved to a guid in the VM, where the unit grammar lives"
+        );
+        assert!(
+            s.take_spell_casts().is_empty(),
+            "and it did NOT also cast at the player's own selection, which is what this used to do"
+        );
+        s.run(r#"CastSpellByName("Fireball", "0xF130000000000042")"#)
+            .unwrap();
+        assert_eq!(
+            s.take_unit_spell_casts(),
+            vec![(133, 0xF130_0000_0000_0042)],
+            "a raw GUID is a unit id too (Decursive and BigWigs pass one)"
+        );
+
+        s.run(r#"CastSpellByName("Fireball", "party4")"#).unwrap();
+        assert_eq!(
+            s.take_spell_casts(),
+            vec![133],
+            "a string naming nothing live falls through rather than dropping the cast"
+        );
+        assert!(s.take_unit_spell_casts().is_empty());
     }
 
     /// With no pet book, as when the reference's count `[0xb71174]` is 0, every pet arm answers

@@ -1430,6 +1430,7 @@ fn a_world_entry_leaves_the_saved_nameplate_setting_alone() {
         range_sq: 0.0,
         occlusion: false,
         critters: false,
+        spread: true,
     };
     let saved = |s: &mut UiScript| {
         s.set_cvar_host(crate::vplates::CVAR_ENEMIES, "1");
