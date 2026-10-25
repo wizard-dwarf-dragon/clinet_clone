@@ -593,8 +593,6 @@ fn drain_spell_queue(
         }
     }
 
-    ladder.queue.expire(now);
-
     // The pop. `in_flight` is the ladder's own guard test, so a queued spell waits exactly as
     // long as a press would have been refused for.
     //
@@ -603,20 +601,32 @@ fn drain_spell_queue(
     // channel by a macro that asked for it, where a held *press* made mid-channel is the ordinary
     // case, and sending it before the channel ends would cancel the channel server-side — the
     // player's own press interrupting their own cast, which is not what holding it meant.
+    //
     // The channel's trimmed end, not `current(now)`: that one carries two seconds of slack for a
     // lost `MSG_CHANNEL_UPDATE(0)`, so popping on it would fire a held press a round trip — and
     // then some — after the channel really finished. `NP_ChannelLatencyReductionPercentage` is
     // read here for the same reason the admission reads it, and from the same place.
-    let channel_guards = ladder
-        .np
-        .channel_guard_until(
-            &ladder.channel,
-            crate::net::measured_latency_ms(&ladder.ping),
-            now,
-        )
-        .is_some();
-    let guarded = ladder.pending.in_flight(now) || channel_guards;
-    let gcd_running = ladder.cooldowns.gcd(now).is_some();
+    let channel_until = ladder.np.channel_guard_until(
+        &ladder.channel,
+        crate::net::measured_latency_ms(&ladder.ping),
+        now,
+    );
+    let gcd_until = ladder.cooldowns.gcd(now).map(|(start, dur)| start + dur);
+    let guarded = ladder.pending.in_flight(now) || channel_until.is_some();
+    let gcd_running = gcd_until.is_some();
+
+    // The expiry, with the guard end the entries' windows are measured from. Every guard, not
+    // just the cast: a press held through a cast whose global cooldown then outlasts the window
+    // must not be dropped a moment before the cooldown lets it fire.
+    let guard_until = [
+        ladder.pending.guard_ends().filter(|_| guarded),
+        channel_until,
+        gcd_until,
+    ]
+    .into_iter()
+    .flatten()
+    .max();
+    ladder.queue.expire(now, guard_until);
     // Decided first and sent after, because a send borrows the whole ladder where a slot read
     // borrows one field of it.
     let mut popped: Vec<u32> = Vec::new();
