@@ -101,6 +101,9 @@ pub(crate) struct PressRules {
     /// `NP_RetryServerRejectedSpells`: a cast the server refuses for a timing reason is sent
     /// again instead of lost. The mitigation for the early guard — see [`Self::retry_reason`].
     retry_server_rejected: bool,
+    /// `NP_ChannelLatencyReductionPercentage`: what fraction of the measured round trip comes off
+    /// a channel's named end before the queue stops treating it as a guard.
+    channel_latency_reduction_pct: u32,
 }
 
 /// `NP_PreventMountingWhenBuffCapped`.
@@ -124,6 +127,7 @@ pub(crate) const CVAR_SPAM_PROTECTION: &str = "NP_SpamProtectionEnabled";
 pub(crate) const CVAR_INTERRUPT_OUTSIDE_WINDOW: &str = "NP_InterruptChannelsOutsideQueueWindow";
 pub(crate) const CVAR_REPLACE_MATCHING_NON_GCD: &str = "NP_ReplaceMatchingNonGcdCategory";
 pub(crate) const CVAR_RETRY_REJECTED: &str = "NP_RetryServerRejectedSpells";
+pub(crate) const CVAR_CHANNEL_LATENCY_REDUCTION: &str = "NP_ChannelLatencyReductionPercentage";
 
 /// A window or buffer's ceiling. The windows hold a press, so a huge one would fire a cast
 /// minutes after it was asked for; the buffers delay every cast, so a huge one would feel like
@@ -182,6 +186,12 @@ pub(crate) fn on_cvar(ev: On<crate::cvars::CvarChanged>, mut rules: ResMut<Press
     }
     if ev.is(CVAR_RETRY_REJECTED) {
         rules.retry_server_rejected = ev.flag();
+    }
+    if ev.is(CVAR_CHANNEL_LATENCY_REDUCTION) {
+        #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)] // clamped 0..=100
+        {
+            rules.channel_latency_reduction_pct = ev.num().clamp(0.0, 100.0) as u32;
+        }
     }
 }
 
@@ -277,6 +287,7 @@ impl PressRules {
             interrupt_channels_outside_window: false,
             replace_matching_non_gcd_category: false,
             retry_server_rejected: true,
+            channel_latency_reduction_pct: 75,
         }
     }
 
@@ -421,6 +432,36 @@ impl PressRules {
     /// safe direction to be wrong in, and it is written down here rather than discovered later.
     pub(crate) fn retry_reason(&self, reason: u8) -> bool {
         self.retry_server_rejected && matches!(reason, 0x3c | 0x61)
+    }
+
+    /// When the queue stops treating a running channel as a guard:
+    /// `NP_ChannelLatencyReductionPercentage` of the measured round trip, off the end the server
+    /// named. `None` with no channel running, or when the trimmed end has already passed.
+    ///
+    /// **The arithmetic works out the same way the cast buffer's does, and it is worth writing
+    /// down because "send early" sounds reckless.** The server starts the channel at `T` and ends
+    /// it at `T + duration`; we learn of it half a trip later, so our own `ends_at` is
+    /// `T + L/2 + duration` — half a trip *after* the server is already free. Trimming 75 % of `L`
+    /// puts our end at `T + duration - L/4`, and a packet sent then reaches the server at
+    /// `T + duration + L/4`: still after its own end, by a quarter of a trip. So the default is
+    /// conservative rather than optimistic, and the round trip it removes was never real work.
+    ///
+    /// The named end and not the slack-inflated one ([`super::ActiveChannel::ends_at`]): two
+    /// seconds of belt-and-braces for a lost `MSG_CHANNEL_UPDATE(0)` would make every channel look
+    /// longer than it is, and a press held through one would fire a round trip late — the exact
+    /// cost this row exists to remove.
+    pub(crate) fn channel_guard_until(
+        &self,
+        channel: &super::ActiveChannel,
+        latency_ms: Option<u32>,
+        now: Instant,
+    ) -> Option<Instant> {
+        let ends_at = channel.ends_at(now)?;
+        let trim = u64::from(latency_ms.unwrap_or(0))
+            * u64::from(self.channel_latency_reduction_pct)
+            / 100;
+        let until = ends_at.checked_sub(Duration::from_millis(trim))?;
+        (now < until).then_some(until)
     }
 
     /// How long a retried cast is held before it gives up: `NP_SpellQueueWindowMs`, the general
@@ -876,6 +917,45 @@ mod tests {
         assert!(
             !held(&cold_for(200), false),
             "`NP_QueueSpellsOnCooldown` off switches the whole arm off"
+        );
+    }
+
+    /// `NP_ChannelLatencyReductionPercentage`: the trim comes off the channel's **named** end,
+    /// and a channel whose trimmed end has passed stops guarding at all.
+    #[test]
+    fn the_channel_guard_is_its_named_end_less_a_share_of_the_round_trip() {
+        let t0 = Instant::now();
+        let r = PressRules::defaults_for_tests();
+        let mut channel = super::super::ActiveChannel::default();
+        channel.start(FROSTBOLT, 2_000, t0);
+
+        assert_eq!(
+            r.channel_guard_until(&channel, Some(100), t0),
+            Some(t0 + Duration::from_millis(1_925)),
+            "75 % of a 100 ms round trip is 75 ms off a 2 s channel"
+        );
+        assert_eq!(
+            r.channel_guard_until(&channel, None, t0),
+            Some(t0 + Duration::from_secs(2)),
+            "no measurement yet: nothing is trimmed, which is the safe direction"
+        );
+        assert_eq!(
+            r.channel_guard_until(&channel, Some(100), t0 + Duration::from_millis(1_950)),
+            None,
+            "past the trimmed end the channel no longer guards, so a held press pops"
+        );
+        assert_eq!(
+            r.channel_guard_until(&super::super::ActiveChannel::default(), Some(100), t0),
+            None,
+            "and with no channel there is nothing to trim"
+        );
+
+        let mut off = PressRules::defaults_for_tests();
+        off.channel_latency_reduction_pct = 0;
+        assert_eq!(
+            off.channel_guard_until(&channel, Some(100), t0),
+            Some(t0 + Duration::from_secs(2)),
+            "0 % is the channel's own end, untouched"
         );
     }
 

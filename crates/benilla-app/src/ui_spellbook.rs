@@ -603,7 +603,19 @@ fn drain_spell_queue(
     // channel by a macro that asked for it, where a held *press* made mid-channel is the ordinary
     // case, and sending it before the channel ends would cancel the channel server-side — the
     // player's own press interrupting their own cast, which is not what holding it meant.
-    let guarded = ladder.pending.in_flight(now) || ladder.channel.current(now).is_some();
+    // The channel's trimmed end, not `current(now)`: that one carries two seconds of slack for a
+    // lost `MSG_CHANNEL_UPDATE(0)`, so popping on it would fire a held press a round trip — and
+    // then some — after the channel really finished. `NP_ChannelLatencyReductionPercentage` is
+    // read here for the same reason the admission reads it, and from the same place.
+    let channel_guards = ladder
+        .np
+        .channel_guard_until(
+            &ladder.channel,
+            crate::net::measured_latency_ms(&ladder.ping),
+            now,
+        )
+        .is_some();
+    let guarded = ladder.pending.in_flight(now) || channel_guards;
     let gcd_running = ladder.cooldowns.gcd(now).is_some();
     // Decided first and sent after, because a send borrows the whole ladder where a slot read
     // borrows one field of it.
@@ -811,6 +823,7 @@ mod tests {
             .init_resource::<crate::spell::disenchant::DisenchantRun>()
             .init_resource::<crate::items::Items>()
             .init_resource::<crate::spell::ActiveChannel>()
+            .init_resource::<crate::net::PingShared>()
             .insert_resource(crate::spell::np_press::PressRules::defaults_for_tests())
             .insert_resource(SpellQueue::defaults_for_tests())
             .add_message::<crate::creature_anim::SheathRequest>();

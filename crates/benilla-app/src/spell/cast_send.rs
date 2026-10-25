@@ -89,6 +89,8 @@ pub(crate) struct NpPress<'a> {
     pub(crate) rules: &'a super::np_press::PressRules,
     pub(crate) queue: &'a mut super::queue::SpellQueue,
     pub(crate) channel: &'a super::ActiveChannel,
+    /// The measured round trip, `None` before the first pong.
+    pub(crate) latency_ms: Option<u32>,
     pub(crate) queueing: Queueing,
 }
 
@@ -123,6 +125,9 @@ pub(crate) struct CastLadder<'w, 's> {
     pub(crate) queue: ResMut<'w, super::queue::SpellQueue>,
     /// The running channel, which the press queue reads as a guard like any other.
     pub(crate) channel: Res<'w, super::ActiveChannel>,
+    /// The measured round trip, for `NP_ChannelLatencyReductionPercentage`. Behind a mutex the
+    /// net read thread writes; locked once per press and once per drain, which is nothing.
+    pub(crate) ping: Res<'w, crate::net::PingShared>,
     /// nampower's `SPELL_CAST_EVENT` rows and the live cast's own columns
     /// (`crate::ui_self_cast`): every commit below records one, which is also where
     /// `GetCastInfo` learns a cast's type and target.
@@ -336,6 +341,7 @@ impl CastLadder<'_, '_> {
                 rules: &self.np,
                 queue: &mut self.queue,
                 channel: &self.channel,
+                latency_ms: crate::net::measured_latency_ms(&self.ping),
                 queueing,
             },
         );
@@ -474,7 +480,9 @@ fn send_spell_cast(
         let legs = cooldowns.legs(spell_id, queried_item_for_cooldown(commit), def, now);
         let guard = super::np_press::PressGuard {
             cast: pending.guarding(now),
-            channel: np.channel.ends_at(now),
+            // The named end less `NP_ChannelLatencyReductionPercentage` of the round trip, not
+            // the slack-inflated one — `PressRules::channel_guard_until` has the arithmetic.
+            channel: np.rules.channel_guard_until(np.channel, np.latency_ms, now),
             gcd: legs
                 .gcd
                 .as_ref()
@@ -1039,6 +1047,7 @@ mod tests {
         world.init_resource::<crate::spell::SpellTargeting>();
         world.insert_resource(np);
         world.insert_resource(crate::spell::queue::SpellQueue::defaults_for_tests());
+        world.init_resource::<crate::net::PingShared>();
         world.init_resource::<crate::spell::ActiveChannel>();
         // A bare World has no message storage until it is asked for.
         world.init_resource::<Messages<crate::creature_anim::SheathRequest>>();

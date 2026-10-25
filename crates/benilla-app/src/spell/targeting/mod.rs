@@ -509,6 +509,7 @@ mod tests {
         world.init_resource::<crate::spell::np_press::PressRules>();
         world.init_resource::<crate::spell::queue::SpellQueue>();
         world.init_resource::<crate::spell::ActiveChannel>();
+        world.init_resource::<crate::net::PingShared>();
         world.init_resource::<crate::spell::QueuedMeleeSpell>();
         world.init_resource::<crate::spell::Cooldowns>();
         world.init_resource::<crate::spell::SpellModifiers>();

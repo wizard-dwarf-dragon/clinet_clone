@@ -458,8 +458,18 @@ pub(crate) struct NetStatus {
 /// The ping clock and RTT history, shared with both net threads: the write thread stamps each
 /// `CMSG_PING`, the read thread times `SMSG_PONG` on arrival. The app only reads and clears it,
 /// never times a pong from the drain.
-#[derive(Resource)]
+#[derive(Resource, Default)]
 pub(crate) struct PingShared(pub(crate) std::sync::Arc<std::sync::Mutex<io::PingClock>>);
+
+/// The average `SMSG_PONG` round trip in ms, `None` before the first one.
+///
+/// Recovered rather than unwrapped, as every reader of this lock is: a panic on a net thread
+/// holding it ends the connection, not the app. Here that matters more than at the latency meter,
+/// because the cast path reads it — a poisoned lock must not take the ability to cast with it.
+pub(crate) fn measured_latency_ms(ping: &PingShared) -> Option<u32> {
+    use benilla_assets::LockRecover;
+    ping.0.lock_recover().avg_latency_ms()
+}
 
 /// Server packets the codec dropped, by opcode: `unknown` has no parse arm, `unparseable` failed
 /// its parser. Never cleared on reconnect.

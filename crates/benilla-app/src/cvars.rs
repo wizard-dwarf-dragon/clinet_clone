@@ -1176,7 +1176,11 @@ pub(crate) const REGISTERED: &[Registered] = &[
     ours(
         "NP_ChannelLatencyReductionPercentage",
         "75",
-        "nampower v2 addon-compat, STORED ONLY: no channel-latency trimming here",
+        "nampower v2 addon-compat, LIVE: how much of the measured round trip comes off a \
+         channel's named end before the queue stops treating it as a guard, so a press held \
+         through a channel is not sent a round trip late — see \
+         crate::spell::np_press::PressRules::channel_guard_until, which sets out why sending \
+         early here is conservative and not reckless",
     ),
     // The remaining behaviour toggles (README "Default is 0" / "Default is 1" per row).
     ours(
@@ -5031,10 +5035,6 @@ mod tests {
                 "NP_OnSwingBufferCooldownMs",
                 "NampowerSettings' buffer knobs; a re-press of the queued strike already takes \
                  the reference's silent bail, so there is nothing for it to rate-limit",
-            ),
-            (
-                "NP_ChannelLatencyReductionPercentage",
-                "NampowerSettings' channel-latency slider",
             ),
             (
                 "NP_DoubleCastToEndChannelEarly",
