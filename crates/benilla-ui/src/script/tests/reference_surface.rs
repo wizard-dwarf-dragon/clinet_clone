@@ -284,6 +284,12 @@ fn allowed_beyond_1_12() -> HashSet<&'static str> {
         "CanLootUnit",
         "GetSpeed",
         "UnitNameplate",
+        // SuperWoW's `TrackUnit`/`UntrackUnit` (script/compat/superwow.rs): a minimap tracking dot
+        // on a named unit. 1.12 draws party members and raid members nowhere, and has no verb for
+        // tracking anything by hand — the dots it draws come from a tracking spell alone. pfUI
+        // puts the whole raid on the minimap with these.
+        "TrackUnit",
+        "UntrackUnit",
         // SuperWoW's `CombatLogAdd(text)` (script/compat/superwow.rs): one line appended to
         // `WoWCombatLog.txt`, which 1.12 writes C-side off its own chat router and gives Lua no
         // way into. It is also a detection name in its own right — BigWigs' Spell Requests gates

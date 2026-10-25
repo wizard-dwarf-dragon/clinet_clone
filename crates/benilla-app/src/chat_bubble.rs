@@ -63,6 +63,16 @@ pub(crate) struct BubbleConfig {
     pub(crate) raid: bool,
     /// nampower's `NP_ChatBubblesBattleground`: the battleground and battleground-leader kinds.
     pub(crate) battleground: bool,
+    /// SuperWoW's `ChatBubblesCreatures`: the monster say and yell kinds, which the reference
+    /// bubbles under `ChatBubbles` with everything else. Defaults **on**, so a player who never
+    /// touched it keeps the reference's behaviour; see [`bubble_cvar`] for why it narrows
+    /// `ChatBubbles` rather than replacing it.
+    ///
+    /// The three kinds above take SuperWoW's unprefixed spellings too — `ChatBubblesWhisper`,
+    /// `ChatBubblesRaid`, `ChatBubblesBattleground` — on these same fields. Two mods, one knob,
+    /// last writer wins, which is what both mods injected does and what a player moving either
+    /// slider expects (the nameplate reach already works this way).
+    pub(crate) creatures: bool,
 }
 
 impl Default for BubbleConfig {
@@ -75,6 +85,7 @@ impl Default for BubbleConfig {
             whisper: false,
             raid: false,
             battleground: false,
+            creatures: true,
         }
     }
 }
@@ -118,7 +129,13 @@ fn bubble_cvar(kind: ChatEventKind, cfg: &BubbleConfig) -> Option<bool> {
     use ChatEventKind as K;
     match kind {
         K::Party => Some(cfg.party),
-        K::Say | K::Yell | K::MonsterSay | K::MonsterYell => Some(cfg.all),
+        K::Say | K::Yell => Some(cfg.all),
+        // SuperWoW's `ChatBubblesCreatures` **narrows** `ChatBubbles` rather than standing beside
+        // it: the mod hooks this same gate, and the gate the reference has here is `ChatBubbles`
+        // (`0x608b0d`), so a switch added at the site can only subtract. The alternative reading —
+        // `Some(cfg.creatures)` alone — would bubble creatures with the master switch off, which
+        // is a surprise no setting advertises.
+        K::MonsterSay | K::MonsterYell => Some(cfg.all && cfg.creatures),
         // nampower's three extra kinds. Each stays `Some(false)` rather than `None` when its
         // switch is off, because the two answers differ where it matters: `None` is "this kind
         // never bubbles", which is what the trace prints and what a future reader would take as
@@ -699,9 +716,13 @@ pub(crate) fn on_cvar(ev: On<crate::cvars::CvarChanged>, mut bubbles: ResMut<Bub
         // nampower's four. The distance shares `range_sq` with SuperWoW's name above and takes
         // the same clamp: a bubble cull of 0 or of a mile is not a setting either mod offers.
         "np_chatbubbledistance" => bubbles.range_sq = ev.num().clamp(10.0, 200.0).powi(2),
-        "np_chatbubbleswhisper" => bubbles.whisper = ev.flag(),
-        "np_chatbubblesraid" => bubbles.raid = ev.flag(),
-        "np_chatbubblesbattleground" => bubbles.battleground = ev.flag(),
+        "np_chatbubbleswhisper" | "chatbubbleswhisper" => bubbles.whisper = ev.flag(),
+        "np_chatbubblesraid" | "chatbubblesraid" => bubbles.raid = ev.flag(),
+        "np_chatbubblesbattleground" | "chatbubblesbattleground" => {
+            bubbles.battleground = ev.flag();
+        }
+        // SuperWoW's own, with no nampower twin.
+        "chatbubblescreatures" => bubbles.creatures = ev.flag(),
         _ => {}
     }
 }
@@ -816,6 +837,32 @@ mod tests {
             bubble_cvar(K::Raid, &np),
             None,
             "plain /raid still never bubbles"
+        );
+        // SuperWoW's `ChatBubblesCreatures` narrows `ChatBubbles`: off, the monster kinds stop
+        // and the player kinds do not; and with the master switch off it cannot turn them back on.
+        let no_creatures = BubbleConfig {
+            creatures: false,
+            ..on
+        };
+        for k in [K::MonsterSay, K::MonsterYell] {
+            assert_eq!(bubble_cvar(k, &no_creatures), Some(false), "{k:?} silenced");
+        }
+        for k in [K::Say, K::Yell] {
+            assert_eq!(
+                bubble_cvar(k, &no_creatures),
+                Some(true),
+                "{k:?} is a player kind and keeps bubbling"
+            );
+        }
+        let creatures_only = BubbleConfig {
+            all: false,
+            creatures: true,
+            ..on
+        };
+        assert_eq!(
+            bubble_cvar(K::MonsterSay, &creatures_only),
+            Some(false),
+            "the master switch wins: a new switch at the reference's own gate can only subtract"
         );
 
         // Party off with say on is the default pair, so this also pins the boot state.

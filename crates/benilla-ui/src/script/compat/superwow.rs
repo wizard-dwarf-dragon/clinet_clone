@@ -218,6 +218,45 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     // is dropped by the same rule every routed line follows, which is upstream's behaviour too —
     // the function appends to an open file.
     //
+    // TrackUnit("unit") / UntrackUnit("unit"): put a minimap tracking dot on a named unit, and
+    // take it off. The set is by **guid**, not by token, so a tracked raid member keeps its dot
+    // while the roster shuffles its token out from under it.
+    //
+    // Why this is a real feature rather than a cosmetic one: 1.12 draws party members on the
+    // minimap and **raid members nowhere** (`minimap::blips::emit_party_dots` walks
+    // `party_slots()`, which is what the reference's own placement does). pfUI calls `TrackUnit`
+    // for all four party and all forty raid tokens on every `PARTY_MEMBERS_CHANGED`,
+    // `RAID_ROSTER_UPDATE` and `PLAYER_ENTERING_WORLD` under `C.unitframes.track_group`
+    // (`modules/superwow.lua:96-127`), each inside a `pcall` — so on a client without the
+    // function the whole feature is simply absent, which is what it has been here.
+    //
+    // The dot is drawn by the same always-show clause the reference's own creature tracking uses
+    // (`UNIT_DYNFLAG_TRACK_UNIT`, `0x5ed210`), so a tracked unit gets the ordinary tracked-unit
+    // cell, hover name and distance cull, and nothing new had to be drawn. A token naming
+    // nothing live is ignored rather than raising: pfUI calls these on units that may have just
+    // left the group, which is exactly the case its `pcall` is defending against.
+    for (name, track) in [("TrackUnit", true), ("UntrackUnit", false)] {
+        g.set(
+            name,
+            lua.create_function(move |lua, token: Option<String>| {
+                let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+                let guid = token
+                    .as_deref()
+                    .and_then(|t| model.unit(t))
+                    .map(|u| u.guid)
+                    .filter(|g| *g != 0);
+                if let Some(guid) = guid {
+                    if track {
+                        model.tracked_units.insert(guid);
+                    } else {
+                        model.tracked_units.remove(&guid);
+                    }
+                }
+                Ok(())
+            })?,
+        )?;
+    }
+
     // CanLootUnit("unit"): whether that unit's corpse holds loot for us. Needs no new feed —
     // [`UnitState`] already carries `dynamic_flags` raw and `dead`, so this is the same two-part
     // test the loot sparkle makes on the engine side (`creature_anim/spell_visual.rs`'s
@@ -516,6 +555,16 @@ impl crate::script::UiScript {
     pub fn take_combat_log_adds(&mut self) -> Vec<String> {
         std::mem::take(&mut self.model_mut().combat_log_adds)
     }
+
+    /// The `TrackUnit` set as a sorted slice of guids, for the minimap's blip pass; empty when
+    /// nothing is tracked, which is the usual case and allocates nothing.
+    ///
+    /// A copy rather than a borrow because the caller holds the VM through a `NonSendMut` it then
+    /// spends elsewhere, and because the set is at most the player's own raid — forty-odd `u64`s.
+    /// Sorted, so the blip pass binary-searches it instead of keeping an index of its own.
+    pub fn tracked_units(&self) -> Vec<u64> {
+        self.model_mut().tracked_units.iter().copied().collect()
+    }
 }
 
 #[cfg(test)]
@@ -762,6 +811,48 @@ mod tests {
             "pfUI's own gate (`modules/superwow.lua:80`), which enables its GUID-to-name hook \
              over the combat text"
         );
+    }
+
+    /// `TrackUnit`/`UntrackUnit` keep a set of **guids**, so a tracked raid member keeps its dot
+    /// while the roster shuffles its token; and a token naming nothing is ignored, not raised,
+    /// because pfUI calls these on units that may have just left the group.
+    #[test]
+    fn track_unit_keeps_a_sorted_guid_set_and_untrack_removes_from_it() {
+        let mut s = UiScript::new().unwrap();
+        let unit = |guid: u64| {
+            Some(UnitState {
+                exists: true,
+                has_object: true,
+                guid,
+                ..Default::default()
+            })
+        };
+        s.set_unit("raid1", unit(0x30));
+        s.set_unit("raid2", unit(0x10));
+        s.set_unit("raid3", unit(0x20));
+        assert!(s.tracked_units().is_empty());
+
+        s.run(
+            r#"TrackUnit("raid1") TrackUnit("raid2") TrackUnit("raid3")
+               TrackUnit("raid2")
+               TrackUnit("raid9") TrackUnit()"#,
+        )
+        .unwrap();
+        assert_eq!(
+            s.tracked_units(),
+            vec![0x10, 0x20, 0x30],
+            "sorted, deduplicated, and a token naming nothing added nothing"
+        );
+        assert!(s.errors().is_empty(), "handler errors: {:?}", s.errors());
+
+        s.run(r#"UntrackUnit("raid3") UntrackUnit("raid9") UntrackUnit()"#)
+            .unwrap();
+        assert_eq!(s.tracked_units(), vec![0x10, 0x30]);
+        assert!(
+            s.tracked_units().windows(2).all(|w| w[0] < w[1]),
+            "the blip pass binary-searches this, so the order is load-bearing"
+        );
+        assert!(s.errors().is_empty(), "handler errors: {:?}", s.errors());
     }
 
     /// `CanLootUnit("unit")` is the loot sparkle's own two-part test read through the token map:

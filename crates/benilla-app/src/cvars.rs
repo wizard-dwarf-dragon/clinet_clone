@@ -502,6 +502,34 @@ pub(crate) const REGISTERED: &[Registered] = &[
         "20",
         "SuperWoW addon-compat: see crate::chat_bubble::BubbleConfig::range_sq",
     ),
+    // SuperWoW's other four bubble rows, read off the DLL's own string pool beside that one.
+    // Three are nampower's `NP_ChatBubbles*` under their unprefixed names and write the SAME
+    // `BubbleConfig` fields — two mods, one knob, last writer wins, as the nameplate reach
+    // already is. Each keeps `0`: the reference bubbles none of those three kinds, and a default
+    // is what a player who never touched the setting gets.
+    ours(
+        "ChatBubblesWhisper",
+        "0",
+        "SuperWoW addon-compat, LIVE: nampower's `NP_ChatBubblesWhisper` under SuperWoW's own          name, on the same field — see crate::chat_bubble::BubbleConfig::whisper",
+    ),
+    ours(
+        "ChatBubblesRaid",
+        "0",
+        "SuperWoW addon-compat, LIVE: nampower's `NP_ChatBubblesRaid` under SuperWoW's own name,          on the same field — see crate::chat_bubble::BubbleConfig::raid",
+    ),
+    ours(
+        "ChatBubblesBattleground",
+        "0",
+        "SuperWoW addon-compat, LIVE: nampower's `NP_ChatBubblesBattleground` under SuperWoW's          own name, on the same field — see crate::chat_bubble::BubbleConfig::battleground",
+    ),
+    // This one is SuperWoW's alone and is the only behaviour of the four: it splits the monster
+    // say and yell kinds out of `ChatBubbles`, which the reference gates them under. Ships `1`,
+    // so an untouched client still bubbles them exactly as 1.12 does.
+    ours(
+        "ChatBubblesCreatures",
+        "1",
+        "SuperWoW addon-compat, LIVE: the monster say and yell kinds, which 1.12 gates under          `ChatBubbles` with everything else — see crate::chat_bubble::BubbleConfig::creatures",
+    ),
     // Registered "1" (`0x82e748`), category 4. `profanityFilter` (`0x402e68`, name `0x82e7f4`,
     // callback `0x403570`) masks `ChatProfanity.dbc` spans inside the shared masker `0x4a1a66`,
     // covering all thirteen call sites; `spamFilter` (`0x402e8e`, name `0x82e7d4`, callback
@@ -3084,6 +3112,24 @@ mod tests {
         assert_eq!(d["ChatBubbles"] != 0.0, bubbles.all);
         assert_eq!(d["ChatBubblesParty"] != 0.0, bubbles.party);
         assert!(bubbles.all && !bubbles.party, "the binary's own pair");
+        // The four SuperWoW rows and the three nampower twins that share their fields: every one
+        // of these IS the live configuration for a player who never wrote it, so a registered
+        // default that drifts from the struct literal is a setting that reads one way in
+        // `config.toml` and behaves another (see `benilla-cvar-default-trap`).
+        assert_eq!(d["ChatBubblesWhisper"] != 0.0, bubbles.whisper);
+        assert_eq!(d["ChatBubblesRaid"] != 0.0, bubbles.raid);
+        assert_eq!(d["ChatBubblesBattleground"] != 0.0, bubbles.battleground);
+        assert_eq!(d["ChatBubblesCreatures"] != 0.0, bubbles.creatures);
+        assert_eq!(d["NP_ChatBubblesWhisper"], d["ChatBubblesWhisper"]);
+        assert_eq!(d["NP_ChatBubblesRaid"], d["ChatBubblesRaid"]);
+        assert_eq!(
+            d["NP_ChatBubblesBattleground"], d["ChatBubblesBattleground"],
+            "one field cannot have two different defaults, whichever mod's name wrote it"
+        );
+        assert!(
+            bubbles.creatures,
+            "1.12 bubbles monster say and yell; an untouched client must keep doing it"
+        );
         let zoom = MinimapZoom::default();
         assert_eq!(d["minimapZoom"], f32::from(zoom.outdoor));
         assert_eq!(d["minimapInsideZoom"], f32::from(zoom.inside));

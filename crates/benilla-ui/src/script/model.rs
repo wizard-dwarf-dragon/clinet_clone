@@ -796,6 +796,11 @@ pub(crate) struct Model {
     pub(crate) uninvite_requests: Vec<String>,
     /// `ConsoleExec` lines that were not CVar writes.
     pub(crate) console_lines: Vec<String>,
+    /// SuperWoW's `TrackUnit`/`UntrackUnit` set, by guid: the units the minimap draws a tracking
+    /// dot for on top of whatever the player's own tracking spell finds
+    /// (`benilla-app`'s `minimap::blips`). Sorted, so the app can binary-search it per candidate
+    /// without building an index of its own.
+    pub(crate) tracked_units: std::collections::BTreeSet<u64>,
     /// SuperWoW's `CombatLogAdd` lines, queued for the app to append to `WoWCombatLog.txt`
     /// (`compat/superwow.rs`). Not chat: nothing is printed to a window.
     pub(crate) combat_log_adds: Vec<String>,
@@ -1950,6 +1955,7 @@ impl Model {
             roll_requests: Vec::new(),
             uninvite_requests: Vec::new(),
             console_lines: Vec::new(),
+            tracked_units: std::collections::BTreeSet::new(),
             combat_log_adds: Vec::new(),
             logging_chat: false,
             logging_combat: false,

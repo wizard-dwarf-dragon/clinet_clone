@@ -162,6 +162,24 @@ fn tracked_creature(
             .is_some_and(|t| (1..=32).contains(&t) && tracking.creatures & (1u32 << (t - 1)) != 0)
 }
 
+/// Whether a unit draws a tracking dot: the reference's own predicate, or SuperWoW's
+/// `TrackUnit` set (`benilla-ui`'s `compat/superwow.rs`), which is a fourth always-show clause
+/// the mod adds rather than a change to the three [`tracked_creature`] documents.
+///
+/// `addon_tracked` is sorted by guid, so this is a binary search per candidate and not a set
+/// build per frame.
+fn shows_tracking_dot(
+    addon_tracked: &[u64],
+    guid: u64,
+    tracking: SelfTracking,
+    creature_type: Option<u32>,
+    dynamic_flags: u32,
+    unit_creeping: bool,
+) -> bool {
+    addon_tracked.binary_search(&guid).is_ok()
+        || tracked_creature(tracking, creature_type, dynamic_flags, unit_creeping)
+}
+
 /// The creature-type resolver `0x605570`: a shapeshift form's `SpellShapeshiftForm.dbc` type
 /// first (`<= 0` reads Humanoid), else an NPC's cached template, else Humanoid for a player.
 fn creature_type_of(
@@ -196,6 +214,9 @@ pub(in crate::minimap) fn emit_tracking_dots(
     ctx: &BlipCtx,
     tracking: SelfTracking,
     candidates: &TrackedCandidates,
+    // SuperWoW's `TrackUnit` set, sorted by guid (`benilla-ui`'s `compat/superwow.rs`): each of
+    // these draws the ordinary tracked-unit dot whatever the player's own tracking spell is.
+    addon_tracked: &[u64],
     statuses: &HashMap<u64, u32>,
     self_guid: Option<u64>,
     names: &NameCache,
@@ -283,7 +304,14 @@ pub(in crate::minimap) fn emit_tracking_dots(
             names,
             forms,
         );
-        if tracked_creature(tracking, creature_type, dyn_flags, creeping) {
+        if shows_tracking_dot(
+            addon_tracked,
+            guid.0,
+            tracking,
+            creature_type,
+            dyn_flags,
+            creeping,
+        ) {
             dot(guid.0, tf, TRACKED_UNIT_CELL, DotName::Guid);
         }
     }
@@ -461,6 +489,45 @@ mod tests {
             "a key-ITEM slot's index is an item entry, not a LockType"
         );
         assert!(!tracked_resource(1 << 2, 99, &locks), "unknown lock id");
+    }
+
+    /// SuperWoW's `TrackUnit` set is a fourth always-show clause: a tracked guid draws its dot
+    /// with **no** tracking spell up and no dyn-flag help, which is the whole point — 1.12 draws
+    /// raid members on the minimap nowhere at all. An untracked guid is unaffected.
+    #[test]
+    fn the_addon_tracked_set_lights_a_dot_the_reference_would_not() {
+        let none = SelfTracking {
+            creatures: 0,
+            resources: 0,
+            stealthed: false,
+        };
+        let tracked = [0x10u64, 0x20, 0x30];
+
+        assert!(
+            shows_tracking_dot(&tracked, 0x20, none, Some(7), 0, false),
+            "in the set, nothing else on: the dot the mod exists to draw"
+        );
+        assert!(
+            !shows_tracking_dot(&tracked, 0x21, none, Some(7), 0, false),
+            "not in the set and nothing else on: no dot"
+        );
+        assert!(
+            !shows_tracking_dot(&[], 0x20, none, Some(7), 0, false),
+            "an empty set changes nothing — the usual case"
+        );
+        // The reference's own three clauses still stand on their own.
+        assert!(
+            shows_tracking_dot(&[], 0x20, none, Some(7), UNIT_DYNFLAG_TRACK_UNIT, false),
+            "the server's own track bit"
+        );
+        let beasts = SelfTracking {
+            creatures: 1 << 0,
+            ..none
+        };
+        assert!(
+            shows_tracking_dot(&[], 0x20, beasts, Some(1), 0, false),
+            "and the tracking spell's type mask"
+        );
 
         // Track Beasts sets bit 0 (Beast is creature type 1).
         let beasts = SelfTracking {

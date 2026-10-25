@@ -406,7 +406,15 @@ fn emit_minimap(
     *blip_hover = blips::MinimapBlipHover::None;
     // Drain the `Minimap:PingLocation` click before any early return: it is spent in the frame it
     // was made, and a click on a frame the map does not draw is not a ping.
-    let click = script.and_then(|mut s| s.take_minimap_ping_request());
+    // SuperWoW's `TrackUnit` set, read off the VM handle this system already holds rather than
+    // behind a resource of its own: `BlipInputs` is at the 16-param ceiling (its last element is
+    // already a nested pair for exactly that reason), and the set is at most a raid of guids.
+    // Empty — the usual case — allocates nothing.
+    let mut tracked_units: Vec<u64> = Vec::new();
+    let click = script.and_then(|mut s| {
+        tracked_units = s.tracked_units();
+        s.take_minimap_ping_request()
+    });
     let (Some(slot), Some(assets), Some(map), Some(catalog)) =
         (widget.0.as_ref(), assets, map, catalog)
     else {
@@ -744,6 +752,7 @@ fn emit_minimap(
                 ctx,
                 tracking,
                 &tracked,
+                &tracked_units,
                 quest.statuses(),
                 self_guid,
                 &names,
