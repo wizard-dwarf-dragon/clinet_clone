@@ -232,6 +232,12 @@ impl super::UiScript {
         std::mem::take(&mut self.model_mut().spell_casts)
     }
 
+    /// Drain nampower's `CastSpellNoQueue` / `CastSpellByNameNoQueue` ids: the ordinary send with
+    /// the press queue bypassed.
+    pub fn take_no_queue_spell_casts(&mut self) -> Vec<u32> {
+        std::mem::take(&mut self.model_mut().no_queue_spell_casts)
+    }
+
     /// Drain SuperWoW's `CastSpellByName(name, "CLICK")` ids: cast at `"mouseover"`, not the
     /// current selection.
     pub fn take_mouseover_spell_casts(&mut self) -> Vec<u32> {

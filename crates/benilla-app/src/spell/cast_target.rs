@@ -348,6 +348,23 @@ pub(super) fn unit_word_binds(word: u16, is_self: bool, rel: &TargetRelations) -
 
 /// The wire target for casting `def`. An unknown spell sends the selection as is, or no target
 /// without one, and the server validates.
+/// Whether this spell's press raises the **terrain** cursor: nampower's "targeting spell", the
+/// class `NP_QueueTargetingSpells` and `NP_TargetingQueueWindowMs` are about.
+///
+/// The two arms of [`resolve_cast_target`] that answer `Targeting` without reading a candidate —
+/// implicit target 16, and a location word with no unit bit beside it. Deliberately *not* the
+/// item, locked or GameObject arms, which also raise a cursor: those want a click on a thing, not
+/// a patch of ground, and upstream's own examples for the row are Blizzard and Rain of Fire.
+///
+/// A cheap read of the spell's own row, because the press queue has to know the class **before**
+/// the ladder runs and the full resolve needs candidates the decision has no business gathering.
+pub(crate) fn wants_terrain_click(def: Option<&SpellDisplay>) -> bool {
+    let Some(def) = def else { return false };
+    let word = cast_target_mask(def);
+    word != 0
+        && (def.implicit_target_a1 == 16 || (word & LOCATION_BITS != 0 && word & UNIT_BITS == 0))
+}
+
 pub(crate) fn resolve_cast_target(
     def: Option<&SpellDisplay>,
     cand: &CastCandidates,

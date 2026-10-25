@@ -1074,93 +1074,103 @@ pub(crate) const REGISTERED: &[Registered] = &[
     // quoted from the upstream README (`brues-code/nampower`, pepo's live continuation —
     // `pepopo978/nampower` itself 404s now), never invented here.
     //
-    // **Exactly one of these is live**: `NP_NameplateDistance`, wired to the same two readers
-    // SuperWoW's `NameplateRange` already drives. Every other row is STORED ONLY — benilla has no
-    // spell-queueing system for them to tune (we carry namreeb's simpler always-on cast rule,
-    // `spell/inflight.rs`'s `PendingCast::arm`), so they round-trip through the settings panel and
-    // change nothing. That is a deliberate, documented gap, not an oversight: a stored row keeps
-    // the addon's UI honest about what the player chose, while claiming these alter casting would
-    // be a lie the player would feel. They are listed in this file's `LUA_ONLY` test table with
-    // that reason, since their only reader is the addon's own Lua.
+    // **Most of these are live now.** The press-interception half of upstream's queue is built
+    // (`spell/np_press.rs`), so the admission toggles, three of the four windows, both buffers and
+    // the behaviour rows all do what their names say. What is left STORED ONLY is named row by
+    // row below with what building it would take — chiefly the dynamic latency buffer, which is
+    // off in upstream's own defaults, and the quickcast family, which is too.
     //
     // The queue toggles (README "Default is 1" / "Default is 0" per row).
     ours(
         "NP_QueueCastTimeSpells",
         "1",
-        "nampower v2 addon-compat, STORED ONLY: benilla has no spell queue to enable; it also \
-         doubles as the addon's own presence probe (`pcall(GetCVar, ...)` in settings.lua)",
+        "nampower v2 addon-compat, LIVE: a press of a spell with a cast bar is held while \
+         something guards it instead of being refused — see crate::spell::np_press::PressRules. \
+         It also doubles as the addon's own presence probe (`pcall(GetCVar, ...)` in settings.lua)",
     ),
     ours(
         "NP_QueueInstantSpells",
         "1",
-        "nampower v2 addon-compat, STORED ONLY: no spell queue here",
+        "nampower v2 addon-compat, LIVE: the same for a press of an instant",
     ),
     ours(
         "NP_QueueChannelingSpells",
         "1",
-        "nampower v2 addon-compat, STORED ONLY: no spell queue here",
+        "nampower v2 addon-compat, LIVE: whether a press made while a channel runs is held",
     ),
     ours(
         "NP_QueueTargetingSpells",
         "1",
-        "nampower v2 addon-compat, STORED ONLY: no spell queue here",
+        "nampower v2 addon-compat, LIVE: the same for a spell whose cast raises the terrain \
+         cursor — crate::spell::cast_target::wants_terrain_click names that class",
     ),
     // README: "Default is 0 (changed with 1.17.2 due to changes to on swing spells)".
     ours(
         "NP_QueueOnSwingSpells",
         "0",
-        "nampower v2 addon-compat, STORED ONLY: no spell queue here",
+        "nampower v2 addon-compat, LIVE: whether an on-next-swing strike may be held. Upstream's \
+         own default is 0 and so is this one",
     ),
     ours(
         "NP_QueueSpellsOnCooldown",
         "1",
-        "nampower v2 addon-compat, LIVE: whether an entry in `QueueSpellByName`'s queue may wait \
-         out the spell's own cooldown, or is dropped — see crate::spell::queue::SpellQueue",
+        "nampower v2 addon-compat, LIVE: whether an entry may wait out the spell's own cooldown \
+         or is dropped, for both halves of the queue — the explicit `QueueSpellByName` and a held \
+         press. One row, one answer: see crate::spell::queue::SpellQueue",
     ),
     // The queue windows, in ms (README defaults 500 / 1500 / 250 / 500).
     ours(
         "NP_SpellQueueWindowMs",
         "500",
-        "nampower v2 addon-compat, LIVE: how long past the in-flight cast's end an entry in \
-         `QueueSpellByName`'s queue is held before it gives up — see \
-         crate::spell::queue::SpellQueue",
+        "nampower v2 addon-compat, LIVE: how long past the guard's end a queued entry is held \
+         before it gives up — the general window, for a cast in flight or a global cooldown. \
+         crate::spell::np_press's header sets out what a window measures and why",
     ),
     ours(
         "NP_ChannelQueueWindowMs",
         "1500",
-        "nampower v2 addon-compat, STORED ONLY: no spell queue to size",
+        "nampower v2 addon-compat, LIVE: the same for a running channel, and the threshold \
+         `NP_InterruptChannelsOutsideQueueWindow` compares a channel's remaining time against",
     ),
     ours(
         "NP_CooldownQueueWindowMs",
         "250",
-        "nampower v2 addon-compat, STORED ONLY: no spell queue to size",
+        "nampower v2 addon-compat, LIVE: the same for a press whose own spell is still cold",
     ),
     ours(
         "NP_TargetingQueueWindowMs",
         "500",
-        "nampower v2 addon-compat, STORED ONLY: no spell queue to size",
+        "nampower v2 addon-compat, LIVE: the same for a terrain-targeting spell, whatever guards \
+         it",
     ),
-    // The buffer knobs, in ms (README defaults 55 / 30 / 100 / 500). These tune pepo's dynamic
-    // latency buffer; benilla's cast guard has no such buffer to adjust.
+    // The buffer knobs, in ms (README defaults 55 / 30 / 100 / 500).
     ours(
         "NP_MinBufferTimeMs",
         "55",
-        "nampower v2 addon-compat, STORED ONLY: no dynamic cast buffer here",
-    ),
-    ours(
-        "NP_MaxBufferIncreaseMs",
-        "30",
-        "nampower v2 addon-compat, STORED ONLY: no dynamic cast buffer here",
+        "nampower v2 addon-compat, LIVE: the margin added to a cast's own length before the \
+         send guard reopens, which is what lets two casts chain without a round trip between \
+         them — see crate::spell::PendingCast::arm for why this is a jitter margin and not a ping",
     ),
     ours(
         "NP_NonGcdBufferTimeMs",
         "100",
-        "nampower v2 addon-compat, STORED ONLY: no dynamic cast buffer here",
+        "nampower v2 addon-compat, LIVE: the same margin for a spell that costs no global \
+         cooldown, where the guard is the only gap between two presses",
+    ),
+    ours(
+        "NP_MaxBufferIncreaseMs",
+        "30",
+        "nampower v2 addon-compat, STORED ONLY: the ceiling on upstream's *dynamic* widening of \
+         the buffer, which is governed by `NP_OptimizeBufferUsingPacketTimings` and off in its \
+         own defaults. The static buffer beside it is live",
     ),
     ours(
         "NP_OnSwingBufferCooldownMs",
         "500",
-        "nampower v2 addon-compat, STORED ONLY: no on-swing queue here",
+        "nampower v2 addon-compat, STORED ONLY: a rate limit on re-queueing an on-swing strike. \
+         The on-swing slot itself is live; what is missing is a reason to refuse a second press \
+         into it, since this client already answers a re-press of the queued strike with the \
+         reference's own silent bail (`6e4d43`) and so cannot queue one twice",
     ),
     // README: "Default is 75" (percent of latency trimmed off a channel's end).
     ours(
@@ -1177,12 +1187,17 @@ pub(crate) const REGISTERED: &[Registered] = &[
     ours(
         "NP_InterruptChannelsOutsideQueueWindow",
         "0",
-        "nampower v2 addon-compat, STORED ONLY: no queue window to be outside of",
+        "nampower v2 addon-compat, LIVE: a press made while a channel has more than \
+         `NP_ChannelQueueWindowMs` left ends the channel instead of being held. Off in upstream's \
+         defaults and in these",
     ),
     ours(
         "NP_OptimizeBufferUsingPacketTimings",
         "0",
-        "nampower v2 addon-compat, STORED ONLY: no dynamic cast buffer here",
+        "nampower v2 addon-compat, STORED ONLY: upstream's dynamic tuning of the cast buffer from \
+         observed packet timings. Off in its own defaults, so nothing changes by not having it; \
+         building it means a model of this realm's jitter, which is measurement rather than a \
+         binding. The static buffer it tunes is live (`NP_MinBufferTimeMs`)",
     ),
     ours(
         "NP_PreventRightClickTargetChange",
@@ -1197,12 +1212,17 @@ pub(crate) const REGISTERED: &[Registered] = &[
     ours(
         "NP_ReplaceMatchingNonGcdCategory",
         "0",
-        "nampower v2 addon-compat, STORED ONLY: no queue slot to replace",
+        "nampower v2 addon-compat, LIVE: on, a non-GCD press takes the held slot only when the \
+         two share a `Spell.dbc` category; off (upstream's default, and this one) every press \
+         replaces, which is its own `Replacing queued nonGcd spell X with Y`",
     ),
     ours(
         "NP_RetryServerRejectedSpells",
         "1",
-        "nampower v2 addon-compat, STORED ONLY: no cast-retry path here",
+        "nampower v2 addon-compat, LIVE: a cast the server refuses for a *timing* reason is \
+         queued again once, held a buffer's worth — the mitigation for the early send guard. \
+         Only 0x3c not-ready and 0x61 another-action, never a refusal the server means; \
+         crate::spell::np_press::PressRules::retry_reason says why the set is narrow",
     ),
     // The one LIVE row. The README publishes NO fixed default for it — "Defaults to whatever was
     // set by the game or vanilla tweaks" — so this keeps benilla's own existing nameplate reach
@@ -1398,16 +1418,19 @@ pub(crate) const REGISTERED: &[Registered] = &[
     ours(
         "NP_SpamProtectionEnabled",
         "1",
-        "nampower addon-compat, STORED ONLY: blocks repeat presses while the server has not yet \
-         answered the first cast. That is the press-interception half of the queue, which is not \
-         built — see `NP_QueueCastTimeSpells` and the queue section of docs/ADDON_COMPAT.md",
+        "nampower addon-compat, LIVE: a repeat press of the cast already in flight is swallowed \
+         rather than held, which is also the reference's own silent bail (`6e4d43`). Off, such a \
+         press may replace itself in its slot",
     ),
     ours(
         "NP_QuickcastOnDoubleCast",
         "0",
         "nampower addon-compat, STORED ONLY: a second press casts a terrain-targeting spell at \
-         the cursor. Same press-interception half; `NP_QuickcastTargetingSpells` beside it is \
-         the one-press form of the same idea and is stored for the same reason",
+         the cursor instead of waiting for a click. Off in upstream's defaults. It needs the \
+         world point under the mouse at press time, which this client resolves in the click path \
+         (`spell::targeting::world`) and not in the cast path, so wiring it means giving the \
+         ladder a camera ray — a real change, and one whose feel wants its own test. \
+         `NP_QuickcastTargetingSpells` beside it is the one-press form of the same idea",
     ),
     ours(
         "NP_PreventRightClickPvPAttack",
@@ -4994,36 +5017,20 @@ mod tests {
             // so each is stored so the panel round-trips and nothing here consumes it. The one
             // nampower row with a real engine reader, `NP_NameplateDistance`, is deliberately NOT
             // in this list: it is read by `nameplates.rs`/`vplates.rs` and must keep proving so.
+            // **Every queue row has left this list.** The admission toggles, all four windows,
+            // both buffers and the behaviour rows are read by `spell/np_press.rs` and
+            // `spell/queue.rs` as the press queue's own knobs and must keep proving so — which
+            // is the whole point of the orphan test: the day one of them stops being read it
+            // belongs back here with a reason, not silently.
             (
-                "NP_QueueCastTimeSpells",
-                "NampowerSettings reads it; also its presence probe",
+                "NP_MaxBufferIncreaseMs",
+                "NampowerSettings' buffer knobs; it caps a *dynamic* buffer widening that is off \
+                 in upstream's own defaults and not built",
             ),
-            ("NP_QueueInstantSpells", "NampowerSettings' queue toggles"),
-            (
-                "NP_QueueChannelingSpells",
-                "NampowerSettings' queue toggles",
-            ),
-            ("NP_QueueTargetingSpells", "NampowerSettings' queue toggles"),
-            ("NP_QueueOnSwingSpells", "NampowerSettings' queue toggles"),
-            // `NP_QueueSpellsOnCooldown` and `NP_SpellQueueWindowMs` are deliberately NOT in
-            // this list: `spell/queue.rs` reads both as the explicit queue's own two knobs and
-            // must keep proving so. Every other row here tunes the press-interception half of
-            // upstream's queue, which is not built (that module's header says why).
-            ("NP_ChannelQueueWindowMs", "NampowerSettings' queue windows"),
-            (
-                "NP_CooldownQueueWindowMs",
-                "NampowerSettings' queue windows",
-            ),
-            (
-                "NP_TargetingQueueWindowMs",
-                "NampowerSettings' queue windows",
-            ),
-            ("NP_MinBufferTimeMs", "NampowerSettings' buffer knobs"),
-            ("NP_MaxBufferIncreaseMs", "NampowerSettings' buffer knobs"),
-            ("NP_NonGcdBufferTimeMs", "NampowerSettings' buffer knobs"),
             (
                 "NP_OnSwingBufferCooldownMs",
-                "NampowerSettings' buffer knobs",
+                "NampowerSettings' buffer knobs; a re-press of the queued strike already takes \
+                 the reference's silent bail, so there is nothing for it to rate-limit",
             ),
             (
                 "NP_ChannelLatencyReductionPercentage",
@@ -5031,15 +5038,11 @@ mod tests {
             ),
             (
                 "NP_DoubleCastToEndChannelEarly",
-                "NampowerSettings' behaviour toggles",
-            ),
-            (
-                "NP_InterruptChannelsOutsideQueueWindow",
-                "NampowerSettings' behaviour toggles",
+                "NampowerSettings' behaviour toggles; the double-press family, off by default",
             ),
             (
                 "NP_OptimizeBufferUsingPacketTimings",
-                "NampowerSettings' behaviour toggles",
+                "NampowerSettings' behaviour toggles; upstream's dynamic buffer, off by default",
             ),
             (
                 "NP_PreventRightClickTargetChange",
@@ -5047,15 +5050,7 @@ mod tests {
             ),
             (
                 "NP_QuickcastTargetingSpells",
-                "NampowerSettings' behaviour toggles",
-            ),
-            (
-                "NP_ReplaceMatchingNonGcdCategory",
-                "NampowerSettings' behaviour toggles",
-            ),
-            (
-                "NP_RetryServerRejectedSpells",
-                "NampowerSettings' behaviour toggles",
+                "NampowerSettings' behaviour toggles; the double-press family, off by default",
             ),
             // **Every `NP_Enable*` row has left this list.** All seven are read by
             // `ui_cast_events.rs` or `ui_np_events.rs` as a real event gate and must keep
@@ -5066,12 +5061,9 @@ mod tests {
             // below is whoever actually writes it today, which for most of these is the settings
             // panel and nothing else.
             (
-                "NP_SpamProtectionEnabled",
-                "NampowerSettings panel writes it; the press-interception queue is not built",
-            ),
-            (
                 "NP_QuickcastOnDoubleCast",
-                "NampowerSettings panel writes it; same press-interception half",
+                "NampowerSettings panel writes it; the double-press family needs the world point \
+                 under the mouse in the cast path, which resolves it only in the click path",
             ),
             (
                 "NP_PreventRightClickPvPAttack",

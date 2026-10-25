@@ -446,12 +446,10 @@ fn drain_spell_casts(
     script: Option<NonSendMut<UiScript>>,
     targeting: cast_target::CastTargeting,
     hovered: Option<Res<crate::target::Hovered>>,
+    // nampower's queue slots and the running channel ride `CastLadder` now that **every** press
+    // can land in a slot (`np_press.rs`): a system holding either beside the ladder would reach
+    // the same resource twice, which Bevy answers with a run-time panic.
     mut ladder: CastLadder,
-    // nampower's explicit queue (`spell/queue.rs`). Folded into this system for the reason its
-    // own header gives: only one system may hold `CastLadder`, and the queue's pop is a cast
-    // send like any other.
-    mut queue: ResMut<crate::spell::queue::SpellQueue>,
-    channel: Res<crate::spell::ActiveChannel>,
     // nampower's `DisenchantAll` run, driven from here for the same reason: it sends casts.
     mut disenchant: ResMut<crate::spell::disenchant::DisenchantRun>,
     items: Res<crate::items::Items>,
@@ -507,7 +505,15 @@ fn drain_spell_casts(
         );
         ladder.send(spell_id, &targeting.context(), CastCommit::Spell);
     }
-    drain_spell_queue(&mut script, &targeting, &mut ladder, &mut queue, &channel);
+    // nampower's `CastSpellNoQueue` / `CastSpellByNameNoQueue`: the same tail as the ordinary
+    // cast above, through the ladder entry that skips the press queue. The toggle forks are not
+    // repeated — those read the press as a *toggle*, and a macro saying "cast this, do not queue
+    // it" has asked for a cast.
+    for spell_id in script.take_no_queue_spell_casts() {
+        debug!("ui_spellbook: no-queue cast {spell_id}");
+        ladder.send_now(spell_id, &targeting.context(), CastCommit::Spell);
+    }
+    drain_spell_queue(&mut script, &targeting, &mut ladder);
     drive_disenchant(
         &mut script,
         &targeting,
@@ -542,8 +548,6 @@ fn drain_spell_queue(
     script: &mut UiScript,
     targeting: &cast_target::CastTargeting,
     ladder: &mut CastLadder,
-    queue: &mut crate::spell::queue::SpellQueue,
-    channel: &crate::spell::ActiveChannel,
 ) {
     use crate::spell::queue::Kind;
 
@@ -552,9 +556,9 @@ fn drain_spell_queue(
     // `ChannelStopCastingNextTick`: armed on the frame it was called, sent on the next. The delay
     // is the point — see the binding.
     if script.take_channel_stops() > 0 {
-        queue.request_channel_stop();
-    } else if queue.take_channel_stop() {
-        if let Some(spell_id) = channel.current(now) {
+        ladder.queue.request_channel_stop();
+    } else if ladder.queue.take_channel_stop() {
+        if let Some(spell_id) = ladder.channel.current(now) {
             debug!("spell-queue: stopping the channel of {spell_id} (next tick)");
             let _ = ladder
                 .commands
@@ -566,7 +570,7 @@ fn drain_spell_queue(
     // The requests, resolved once here: a name becomes a spell id through the player's own book,
     // which is the same walk `CastSpellByName` makes, so one rank cannot be queued and another
     // cast.
-    let in_flight_until = ladder.pending.deadline();
+    let in_flight_until = ladder.pending.guard_ends();
     for request in script.take_queue_requests() {
         match request {
             benilla_ui::script::QueueRequest::Spell { name, priority } => {
@@ -581,20 +585,29 @@ fn drain_spell_queue(
                 debug!(
                     "spell-queue: queueing {spell_id} ({name:?}) as {kind:?}, priority {priority}"
                 );
-                queue.queue(spell_id, kind, now, in_flight_until);
+                ladder.queue.queue(spell_id, kind, now, in_flight_until);
             }
             benilla_ui::script::QueueRequest::Script { chunk, priority } => {
-                queue.queue_script(chunk, priority, now);
+                ladder.queue.queue_script(chunk, priority, now);
             }
         }
     }
 
-    queue.expire(now);
+    ladder.queue.expire(now);
 
     // The pop. `in_flight` is the ladder's own guard test, so a queued spell waits exactly as
     // long as a press would have been refused for.
-    let guarded = ladder.pending.in_flight(now);
+    //
+    // A running **channel** holds every slot back too. That gate is new with the
+    // press-interception half: an explicit `QueueSpellByName` could only ever be popped into a
+    // channel by a macro that asked for it, where a held *press* made mid-channel is the ordinary
+    // case, and sending it before the channel ends would cancel the channel server-side — the
+    // player's own press interrupting their own cast, which is not what holding it meant.
+    let guarded = ladder.pending.in_flight(now) || ladder.channel.current(now).is_some();
     let gcd_running = ladder.cooldowns.gcd(now).is_some();
+    // Decided first and sent after, because a send borrows the whole ladder where a slot read
+    // borrows one field of it.
+    let mut popped: Vec<u32> = Vec::new();
     for (kind, ready) in [
         (Kind::NonGcd, !guarded),
         (Kind::Normal, !guarded && !gcd_running),
@@ -603,7 +616,13 @@ fn drain_spell_queue(
         if !ready {
             continue;
         }
-        let Some(spell_id) = queue.peek(kind) else {
+        // `ready` and not `peek`: a retry's hold (`NP_RetryServerRejectedSpells`) must keep the
+        // cooldown test below from reading it as "cold now, drop it" a millisecond after the
+        // server refused it.
+        if !ladder.queue.ready(kind, now) {
+            continue;
+        }
+        let Some(spell_id) = ladder.queue.peek(kind) else {
             continue;
         };
         // The spell's own cooldown, which `NP_QueueSpellsOnCooldown` governs: off, an entry whose
@@ -611,24 +630,30 @@ fn drain_spell_queue(
         // the cooldown ends — which is a cast the player asked for a long time ago.
         let def = ladder.spells.as_ref().and_then(|s| s.catalog.get(spell_id));
         if ladder.cooldowns.not_ready(spell_id, 0, def, now) {
-            if queue.allows_on_cooldown() {
+            if ladder.queue.allows_on_cooldown() {
                 continue;
             }
             debug!("spell-queue: dropping {spell_id} — on cooldown, and NP_QueueSpellsOnCooldown is off");
-            queue.pop(kind);
+            ladder.queue.pop(kind, now);
             continue;
         }
-        let Some(spell_id) = queue.pop(kind) else {
+        let Some(spell_id) = ladder.queue.pop(kind, now) else {
             continue;
         };
         debug!("spell-queue: popping {kind:?} spell {spell_id}");
-        ladder.send(spell_id, &targeting.context(), CastCommit::Spell);
+        popped.push(spell_id);
+    }
+    for spell_id in popped {
+        // `send_now`, not `send`: a pop that could be held again is a loop that never casts
+        // anything. Nothing guards at this point, so the press rules would answer "send" anyway —
+        // this says so at the call rather than relying on that staying true.
+        ladder.send_now(spell_id, &targeting.context(), CastCommit::Spell);
     }
 
     // The scripts, once every **spell** slot is empty — "after queued spells", which is
     // `SuperCleveRoidMacros`' own words for what it uses `QueueScript` for.
-    if queue.no_spells_waiting() {
-        for chunk in queue.take_ready_scripts() {
+    if ladder.queue.no_spells_waiting() {
+        for chunk in ladder.queue.take_ready_scripts() {
             debug!(
                 "spell-queue: running a queued script ({} bytes)",
                 chunk.len()
@@ -637,7 +662,7 @@ fn drain_spell_queue(
         }
     }
 
-    for (code, spell_id) in queue.take_events() {
+    for (code, spell_id) in ladder.queue.take_events() {
         script.fire_event(
             "SPELL_QUEUE_EVENT",
             vec![
@@ -748,6 +773,142 @@ mod tests {
     use super::*;
     use benilla_formats::SpellDisplay;
     use std::collections::HashMap;
+
+    /// The whole press-queue cycle through the real drain: a press held by nampower's queue is
+    /// **sent** once the guard clears, and sent exactly once.
+    ///
+    /// Worth the setup, because the failure this guards against is the one a player would hit and
+    /// not be able to describe — a keypress that produced no packet, no error line and no cast.
+    /// Every other test of the queue proves a decision; this proves the press comes back out.
+    #[test]
+    fn a_press_the_queue_held_is_sent_when_the_guard_clears_and_sent_once() {
+        use crate::spell::queue::{Kind, SpellQueue};
+        use benilla_protocol::messages::ObjectType;
+        use benilla_protocol::ObjectFields;
+        use bevy::ecs::system::RunSystemOnce;
+        use std::time::Instant;
+
+        const FROSTBOLT: u32 = 116;
+        const FIREBALL: u32 = 133;
+
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let mut app = App::new();
+        app.insert_resource(crate::net::NetCommands(tx))
+            .init_resource::<crate::target::Selection>()
+            .init_resource::<crate::net::GuidIndex>()
+            .init_resource::<crate::net::SelfGuid>()
+            .init_resource::<crate::spell::AutoSelfCast>()
+            .init_resource::<crate::net::Reputations>()
+            .init_resource::<crate::spell::PendingCast>()
+            .init_resource::<crate::spell::QueuedMeleeSpell>()
+            .init_resource::<crate::spell::Cooldowns>()
+            .init_resource::<crate::spell::SpellModifiers>()
+            .init_resource::<crate::ui_action::CastErrors>()
+            .init_resource::<crate::spell::AutoRepeatActive>()
+            .init_resource::<crate::ui_tradeskill::TradeSkillOpens>()
+            .init_resource::<crate::spell::SpellTargeting>()
+            .init_resource::<crate::ui_self_cast::SelfCastSends>()
+            .init_resource::<crate::spell::disenchant::DisenchantRun>()
+            .init_resource::<crate::items::Items>()
+            .init_resource::<crate::spell::ActiveChannel>()
+            .insert_resource(crate::spell::np_press::PressRules::defaults_for_tests())
+            .insert_resource(SpellQueue::defaults_for_tests())
+            .add_message::<crate::creature_anim::SheathRequest>();
+        // Two ordinary cast-time spells, so the press lands in the Normal slot.
+        let mut spells = crate::ui_action::Spells::empty_for_tests();
+        spells.catalog = benilla_formats::SpellCatalog::from_displays(HashMap::from([
+            (
+                FROSTBOLT,
+                SpellDisplay {
+                    start_recovery_ms: 1_500,
+                    start_recovery_category: 133,
+                    ..Default::default()
+                },
+            ),
+            (
+                FIREBALL,
+                SpellDisplay {
+                    start_recovery_ms: 1_500,
+                    start_recovery_category: 133,
+                    ..Default::default()
+                },
+            ),
+        ]));
+        app.insert_resource(spells);
+        app.world_mut().spawn((
+            crate::net::SelfPlayer,
+            crate::net::ObjectStore(
+                ObjectFields::from_pairs(&[(22, 100), (28, 100)]).into_created(ObjectType::Player),
+            ),
+            Transform::default(),
+        ));
+
+        // A Fireball in flight, and a Frostbolt pressed into it: `send` is the ladder a bar press
+        // takes, so this is the player's own keypress and not a back door into the slot.
+        let t0 = Instant::now();
+        app.world_mut()
+            .resource_mut::<crate::spell::PendingCast>()
+            .arm(FIREBALL, t0, 3_000, true, 55);
+        app.world_mut()
+            .run_system_once(
+                move |mut ladder: crate::spell::CastLadder, t: cast_target::CastTargeting| {
+                    ladder.send(FROSTBOLT, &t.context(), CastCommit::Spell);
+                },
+            )
+            .expect("the ladder runs as a one-shot system");
+        assert!(rx.try_recv().is_err(), "nothing on the wire: it was held");
+        assert_eq!(
+            app.world().resource::<SpellQueue>().peek(Kind::Normal),
+            Some(FROSTBOLT)
+        );
+        assert!(app
+            .world()
+            .resource::<crate::ui_action::CastErrors>()
+            .0
+            .is_empty());
+
+        // The drain with the guard still up sends nothing — a held press must not leak out early.
+        let script = benilla_ui::script::UiScript::new().expect("a VM");
+        app.insert_non_send_resource(script);
+        app.world_mut()
+            .run_system_once(drain_spell_casts)
+            .expect("the drain runs as a one-shot system");
+        assert!(
+            rx.try_recv().is_err(),
+            "the Fireball still guards, so the slot stays full"
+        );
+        assert_eq!(
+            app.world().resource::<SpellQueue>().peek(Kind::Normal),
+            Some(FROSTBOLT)
+        );
+
+        // The server answers the Fireball; now the drain pops.
+        app.world_mut()
+            .resource_mut::<crate::spell::PendingCast>()
+            .clear_if(FIREBALL);
+        app.world_mut()
+            .run_system_once(drain_spell_casts)
+            .expect("the drain runs as a one-shot system");
+        assert!(
+            matches!(
+                rx.try_recv(),
+                Ok(crate::net::ClientCommand::CastSpell { spell_id, .. }) if spell_id == FROSTBOLT
+            ),
+            "the held press reached the wire by itself — no second keypress needed"
+        );
+        assert_eq!(
+            app.world().resource::<SpellQueue>().peek(Kind::Normal),
+            None,
+            "and the slot is empty"
+        );
+
+        // Once. The pop re-armed the guard for the Frostbolt, and a second drain must not find
+        // anything to send — a pop that could be re-queued is a loop that casts forever.
+        app.world_mut()
+            .run_system_once(drain_spell_casts)
+            .expect("the drain runs as a one-shot system");
+        assert!(rx.try_recv().is_err(), "exactly one packet for one press");
+    }
 
     #[test]
     fn leading_number_scans_the_first_digit_run() {

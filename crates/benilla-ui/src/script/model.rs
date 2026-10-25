@@ -945,6 +945,12 @@ pub(crate) struct Model {
     /// the current selection (`CastSpellByName`'s doc, `script/spellbook.rs`); a separate queue
     /// so the stock `spell_casts` path (current-selection target) is untouched.
     pub(crate) mouseover_spell_casts: Vec<u32>,
+    /// nampower's `CastSpellNoQueue` / `CastSpellByNameNoQueue` ids: the same send as
+    /// [`Self::spell_casts`] with the press queue bypassed, which is upstream's whole reason for
+    /// the pair. A separate queue rather than a flag per id, because the app's drain reaches the
+    /// two through different ladder entries (`send` and `send_now`) and a list it has to re-sort
+    /// is a list it can get wrong.
+    pub(crate) no_queue_spell_casts: Vec<u32>,
     /// `CastSpell(id, "pet")` ids, sent as `CMSG_PET_ACTION` with a type-1 word (`0x4b34ce`).
     pub(crate) pet_spell_casts: Vec<u32>,
     /// `ToggleSpellAutocast` ids for `CMSG_PET_SPELL_AUTOCAST` (`0x2F3`), which names a spell.
@@ -1988,6 +1994,7 @@ impl Model {
             macro_icon_buckets: (Vec::new(), Vec::new()),
             macro_bound_spells: std::collections::HashMap::new(),
             spell_casts: Vec::new(),
+            no_queue_spell_casts: Vec::new(),
             mouseover_spell_casts: Vec::new(),
             pet_spell_casts: Vec::new(),
             pet_spell_autocasts: Vec::new(),

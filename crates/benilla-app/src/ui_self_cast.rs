@@ -265,7 +265,7 @@ mod tests {
         let now = Instant::now();
         app.world_mut()
             .resource_mut::<PendingCast>()
-            .arm(133, now, 3_000, true);
+            .arm(133, now, 3_000, true, 55);
         app.world_mut().resource_mut::<QueuedMeleeSpell>().arm(78);
         app.world_mut().resource_mut::<AutoRepeatActive>().0 = Some(75);
         app.world_mut().run_system_once(feed_self_cast).unwrap();
@@ -379,7 +379,7 @@ mod tests {
             .unwrap();
         app.world_mut()
             .resource_mut::<PendingCast>()
-            .arm(133, Instant::now(), 3_000, true);
+            .arm(133, Instant::now(), 3_000, true, 55);
         app.world_mut()
             .resource_mut::<SelfCastSends>()
             .push(SelfCastSend {

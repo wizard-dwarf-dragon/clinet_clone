@@ -48,7 +48,18 @@ pub(crate) struct PendingCast {
 
 struct PendingCastState {
     spell_id: u32,
+    /// How long the **record** lives: how late a `SMSG_SPELL_GO` or `SMSG_CAST_RESULT` naming
+    /// this spell is still recognised as the answer to it ([`PendingCast::committed`]), and when
+    /// a lost answer finally drops it. Generous on purpose — the `modalNextSpell` chain that
+    /// starts a hunter's Auto Shot matches on it, and that reply arrives a round trip after the
+    /// cast ends.
     deadline: Instant,
+    /// When the next press stops being refused ([`PendingCast::in_flight`]): the cast's own
+    /// already-known length plus nampower's buffer, and **not** a round trip later. Kept apart
+    /// from `deadline` because the two answer different questions — the guard asks "may I cast
+    /// now", the record asks "is this packet about the cast I started" — and nampower's whole
+    /// point is that the first reopens early while the second must not.
+    guard_until: Instant,
     /// This record refuses the next press, lights the in-flight ring and gates the by-name walk:
     /// ordinary casts and item uses. The reference writes `0xceca88` for every committed cast
     /// (`0x6e5026`) and discriminates at the gate instead; a ranged shot is recorded here without
@@ -57,11 +68,11 @@ struct PendingCastState {
 }
 
 impl PendingCast {
-    /// A guarding cast is outstanding, inside its deadline.
+    /// A guarding cast is outstanding and its own length has not run out yet.
     pub(crate) fn in_flight(&self, now: Instant) -> bool {
         self.state
             .as_ref()
-            .is_some_and(|p| p.guards && now < p.deadline)
+            .is_some_and(|p| p.guards && now < p.guard_until)
     }
 
     /// The reference's `0xceca88`: the last committed, unresolved cast of any class, which
@@ -77,25 +88,42 @@ impl PendingCast {
     pub(crate) fn current(&self, now: Instant) -> Option<u32> {
         self.state
             .as_ref()
-            .filter(|p| p.guards && now < p.deadline)
+            .filter(|p| p.guards && now < p.guard_until)
             .map(|p| p.spell_id)
     }
 
     /// Arm at send, the client's `0xceca88` write; a ranged shot passes `guards = false`.
     ///
     /// `nampower` (<https://github.com/namreeb/nampower>): the reference's own gate reopens only
-    /// once `SMSG_SPELL_START` round-trips the server's cast time back (see the removed
-    /// `refine`), so the effective time between casts is the cast time plus a full network
-    /// round trip. nampower patches around this by trusting the caster's own already-known
-    /// `cast_time_ms` immediately at send, never waiting on the server to confirm it; we do the
-    /// same here, always, rather than reproducing the round-trip wait as a "faithful" bug.
-    /// `delay` (pushback) still extends past this, exactly as nampower's own delayed-cast hook
-    /// does.
-    pub(crate) fn arm(&mut self, spell_id: u32, now: Instant, cast_time_ms: u32, guards: bool) {
+    /// once the server's resolution round-trips back, so the effective time between casts is the
+    /// cast time plus a full network round trip. nampower patches around this by trusting the
+    /// caster's own already-known `cast_time_ms` immediately at send, never waiting on the server
+    /// to confirm it; we do the same here, always, rather than reproducing the round-trip wait as
+    /// a "faithful" bug. `delay` (pushback) still extends past this, exactly as nampower's own
+    /// delayed-cast hook does.
+    ///
+    /// **Why the buffer, and why it is not a latency figure.** Our packet reaches the server
+    /// about half a trip after the send; the server starts its own cast then and finishes it half
+    /// a trip after *our* cast time elapses. So a next cast sent at exactly `cast_time` arrives
+    /// just as the server frees up, and the latency cancels out of the arithmetic entirely —
+    /// which is why `NP_MinBufferTimeMs` is 55 ms and not a ping. The buffer is jitter margin: it
+    /// buys the packet a little slack so it does not land a millisecond early and be refused.
+    /// Upstream's dynamic tuning of it (`NP_OptimizeBufferUsingPacketTimings`) is off by default
+    /// and not built — `spell/np_press.rs` says so at the row.
+    pub(crate) fn arm(
+        &mut self,
+        spell_id: u32,
+        now: Instant,
+        cast_time_ms: u32,
+        guards: bool,
+        buffer_ms: u32,
+    ) {
         self.cast_seq = self.cast_seq.wrapping_add(1);
+        let cast = Duration::from_millis(u64::from(cast_time_ms));
         self.state = Some(PendingCastState {
             spell_id,
-            deadline: now + Duration::from_millis(u64::from(cast_time_ms)) + CAST_SLACK,
+            deadline: now + cast + CAST_SLACK,
+            guard_until: now + cast + Duration::from_millis(u64::from(buffer_ms)),
             guards,
         });
     }
@@ -108,6 +136,10 @@ impl PendingCast {
         self.state = Some(PendingCastState {
             spell_id,
             deadline: now + ITEM_SEND_PROVISIONAL,
+            // An item use has no cast time to reopen the guard from — the length of whatever it
+            // casts is not on the item — so the guard and the record end together here, as they
+            // did before the two were told apart.
+            guard_until: now + ITEM_SEND_PROVISIONAL,
             guards: true,
         });
     }
@@ -116,15 +148,36 @@ impl PendingCast {
     /// re-arms.
     pub(crate) fn delay(&mut self, delay_ms: u32, now: Instant) {
         if let Some(p) = &mut self.state {
-            p.deadline = p.deadline.max(now) + Duration::from_millis(u64::from(delay_ms));
+            let by = Duration::from_millis(u64::from(delay_ms));
+            p.deadline = p.deadline.max(now) + by;
+            // The guard moves with it: a pushed-back cast really does end later, so a press that
+            // the pushback made early must still be refused — or queued, which is the same
+            // question asked of the same timestamp.
+            p.guard_until = p.guard_until.max(now) + by;
         }
     }
 
-    /// The outstanding cast's deadline, for nampower's queue: an entry queued during a cast is
-    /// held until that cast's own end plus the window, so a player who queues early is not
-    /// punished for it. `None` with nothing in flight.
-    pub(crate) fn deadline(&self) -> Option<Instant> {
-        self.state.as_ref().map(|p| p.deadline)
+    /// When the guard reopens, for nampower's queue: an entry queued during a cast is held until
+    /// that cast's own end plus the window, so a player who queues early is not punished for it.
+    /// `None` with nothing in flight.
+    ///
+    /// The **guard's** end and not the record's, which is the whole reason the two are apart: the
+    /// record outlives the cast by a round trip so a late resolution still matches, and holding a
+    /// queued press that long would fire it well after the player stopped expecting it.
+    pub(crate) fn guard_ends(&self) -> Option<Instant> {
+        self.state.as_ref().map(|p| p.guard_until)
+    }
+
+    /// The guarding cast as nampower's press queue reads it: `(spell_id, when the guard reopens)`,
+    /// or `None` when nothing is holding a press back.
+    ///
+    /// One accessor rather than three calls at the site, so "is something in flight", "what is it"
+    /// and "until when" can never be answered about different instants.
+    pub(crate) fn guarding(&self, now: Instant) -> Option<(u32, Instant)> {
+        self.state
+            .as_ref()
+            .filter(|p| p.guards && now < p.guard_until)
+            .map(|p| (p.spell_id, p.guard_until))
     }
 
     /// [`Self::cast_seq`]'s reader, for the self-cast feed.
@@ -219,29 +272,48 @@ const CHANNEL_SLACK: Duration = Duration::from_secs(2);
 /// Our running channel, the client's `0xceac58`: `IsCurrentAction 0x4e53a0` keeps a channeled
 /// spell's button checked while it runs. `MSG_CHANNEL_UPDATE(0)` ends it, finished or interrupted.
 #[derive(Resource, Default)]
-pub(crate) struct ActiveChannel(Option<(u32, Instant)>);
+pub(crate) struct ActiveChannel(Option<ChannelState>);
+
+#[derive(Clone, Copy)]
+struct ChannelState {
+    spell_id: u32,
+    /// The named end plus [`CHANNEL_SLACK`]: how long the channel is believed to be running when
+    /// its own `MSG_CHANNEL_UPDATE(0)` never arrives.
+    until: Instant,
+    /// The end the server actually named, with no slack on it. nampower's
+    /// `NP_InterruptChannelsOutsideQueueWindow` compares a channel's **remaining** time against a
+    /// window, and two seconds of belt-and-braces would make every channel look longer than it
+    /// is — a press near a channel's real end would read as "outside the window" and break it.
+    ends_at: Instant,
+}
 
 impl ActiveChannel {
     pub(crate) fn current(&self, now: Instant) -> Option<u32> {
-        self.0
-            .filter(|&(_, until)| now < until)
-            .map(|(spell, _)| spell)
+        self.0.filter(|c| now < c.until).map(|c| c.spell_id)
+    }
+
+    /// When the running channel is due to end, as the server named it. `None` with none running.
+    pub(crate) fn ends_at(&self, now: Instant) -> Option<Instant> {
+        self.0.filter(|c| now < c.until).map(|c| c.ends_at)
     }
 
     /// `MSG_CHANNEL_START`.
     pub(crate) fn start(&mut self, spell_id: u32, duration_ms: u32, now: Instant) {
-        self.0 = Some((
+        let ends_at = now + Duration::from_millis(u64::from(duration_ms));
+        self.0 = Some(ChannelState {
             spell_id,
-            now + Duration::from_millis(u64::from(duration_ms)) + CHANNEL_SLACK,
-        ));
+            until: ends_at + CHANNEL_SLACK,
+            ends_at,
+        });
     }
 
     /// `MSG_CHANNEL_UPDATE`: 0 ends the channel, anything else re-times it (pushback shortens).
     pub(crate) fn update(&mut self, remaining_ms: u32, now: Instant) {
         if remaining_ms == 0 {
             self.0 = None;
-        } else if let Some((_, until)) = &mut self.0 {
-            *until = now + Duration::from_millis(u64::from(remaining_ms)) + CHANNEL_SLACK;
+        } else if let Some(c) = &mut self.0 {
+            c.ends_at = now + Duration::from_millis(u64::from(remaining_ms));
+            c.until = c.ends_at + CHANNEL_SLACK;
         }
     }
 }
@@ -433,6 +505,9 @@ mod tests {
         );
     }
 
+    /// `NP_MinBufferTimeMs`' registered default, so these read what a player gets.
+    const BUFFER: u32 = 55;
+
     #[test]
     fn a_fresh_guard_is_open() {
         let g = PendingCast::default();
@@ -446,7 +521,7 @@ mod tests {
     fn arming_closes_the_guard_and_a_matching_resolution_opens_it() {
         let t0 = Instant::now();
         let mut g = PendingCast::default();
-        g.arm(FIREBALL, t0, 1_500, true);
+        g.arm(FIREBALL, t0, 1_500, true, BUFFER);
         assert!(
             g.in_flight(t0),
             "a cast is in flight — a second one is refused"
@@ -462,7 +537,7 @@ mod tests {
     fn a_different_spells_resolution_leaves_the_guard_closed() {
         let t0 = Instant::now();
         let mut g = PendingCast::default();
-        g.arm(FIREBALL, t0, 1_500, true);
+        g.arm(FIREBALL, t0, 1_500, true, BUFFER);
         g.clear_if(FIREBALL + 1); // a triggered proc's GO for some other spell mid-cast
         assert!(
             g.in_flight(t0),
@@ -470,26 +545,58 @@ mod tests {
         );
     }
 
-    /// nampower: the guard reopens from the cast's own known length at send, not a provisional
-    /// window held open until the server's round trip — see `PendingCast::arm`.
+    /// nampower's headline: the guard reopens from the cast's own known length plus the buffer,
+    /// not when the server's answer arrives — see `PendingCast::arm`.
+    ///
+    /// And the half that makes it safe: the **record** outlives the guard by [`CAST_SLACK`], so a
+    /// `SMSG_CAST_RESULT` arriving a round trip after the cast ended is still recognised as the
+    /// answer to it. That is what the `modalNextSpell` chain reads, and it is why these two
+    /// timestamps are not one.
     #[test]
-    fn the_guard_opens_from_the_cast_s_own_length_at_send_not_a_round_trip() {
+    fn the_guard_opens_from_the_casts_own_length_while_the_record_outlives_it() {
         let t0 = Instant::now();
         let mut g = PendingCast::default();
-        g.arm(FIREBALL, t0, 1_500, true); // 1.5 s cast + 2 s slack, known at send
-        assert!(g.in_flight(t0 + Duration::from_millis(3_200)));
-        assert!(!g.in_flight(t0 + Duration::from_millis(3_600)));
+        g.arm(FIREBALL, t0, 1_500, true, BUFFER);
+        assert!(
+            g.in_flight(t0 + Duration::from_millis(1_500)),
+            "still the cast's own 1.5 s"
+        );
+        assert!(
+            !g.in_flight(t0 + Duration::from_millis(1_600)),
+            "1.5 s plus the 55 ms buffer and no round trip: the next press goes through"
+        );
+        assert_eq!(
+            g.guarding(t0 + Duration::from_millis(1_600)),
+            None,
+            "and nothing is reported as guarding, so nampower's queue pops rather than holds"
+        );
+        assert_eq!(
+            g.committed(t0 + Duration::from_millis(1_600)),
+            Some(FIREBALL),
+            "the record is still ours: a resolution arriving after the guard reopened is not a              reply to some other cast"
+        );
+        assert_eq!(
+            g.committed(t0 + Duration::from_millis(3_600)),
+            None,
+            "past the cast plus the slack, a reply is too late to be about it"
+        );
     }
 
+    /// A pushback stretches **both** timestamps: the cast really does end later, so a press that
+    /// the pushback made early must still be held or refused.
     #[test]
     fn a_pushback_extends_the_guard_so_it_holds_past_the_stretched_cast() {
         let t0 = Instant::now();
         let mut g = PendingCast::default();
-        g.arm(FIREBALL, t0, 1_000, true); // deadline t0 + 1 s + 2 s slack
-        g.delay(500, t0); // pushed to t0 + 3.5 s
+        g.arm(FIREBALL, t0, 1_000, true, BUFFER); // the guard would open at t0 + 1.055 s
+        g.delay(500, t0); // SMSG_SPELL_DELAYED: + 500 ms
         assert!(
-            g.in_flight(t0 + Duration::from_millis(3_200)),
-            "the pushback kept the guard shut past the original deadline"
+            g.in_flight(t0 + Duration::from_millis(1_400)),
+            "the pushback kept the guard shut past where it would have opened"
+        );
+        assert!(
+            !g.in_flight(t0 + Duration::from_millis(1_600)),
+            "and it opens 500 ms later, not two seconds later"
         );
     }
 
@@ -594,6 +701,7 @@ mod tests {
                 Instant::now(),
                 1_500,
                 true,
+                BUFFER,
             );
             mark_casting(&mut app, FIREBALL);
 
@@ -631,6 +739,7 @@ mod tests {
                 Instant::now(),
                 1_500,
                 true,
+                BUFFER,
             );
             mark_casting(&mut app, FIREBALL);
 
@@ -687,6 +796,7 @@ mod tests {
                 Instant::now(),
                 1_500,
                 true,
+                BUFFER,
             );
 
             run(&mut app, true);
@@ -709,6 +819,7 @@ mod tests {
                 Instant::now(),
                 1_500,
                 true,
+                BUFFER,
             );
 
             run(&mut app, true);
@@ -761,6 +872,7 @@ mod tests {
                 Instant::now(),
                 1_500,
                 true,
+                BUFFER,
             );
 
             run(&mut app, false);
@@ -815,6 +927,7 @@ mod tests {
                 Instant::now(),
                 1_500,
                 true,
+                BUFFER,
             );
             mark_casting(&mut app, FIREBALL);
 
@@ -956,6 +1069,7 @@ mod tests {
                 Instant::now(),
                 1_500,
                 true,
+                BUFFER,
             );
             mark_casting(&mut app, FIREBALL);
 

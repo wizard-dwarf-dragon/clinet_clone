@@ -15,7 +15,7 @@
 //! and 0x28, else `0x6e2ea0` and 0x3c), the power gate `0x60962c` (items skip it), and the opcode
 //! (`0x6e57d8`: `0xab` vs `0x12e`).
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use benilla_protocol::messages::UseItemTarget;
 use bevy::ecs::system::SystemParam;
@@ -64,6 +64,34 @@ impl CastCommit {
     }
 }
 
+/// Whether nampower's press-interception half may hold this send back.
+///
+/// A first-class choice rather than a flag, because upstream makes it one: `CastSpellNoQueue` and
+/// `CastSpellByNameNoQueue` exist for exactly this, and the queue's own pop needs it too — a pop
+/// that could be re-queued is a loop that never sends anything.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Queueing {
+    /// An ordinary press, from a bar, a key, a macro or `CastSpell`.
+    Allowed,
+    /// `CastSpellNoQueue`, `CastSpellByNameNoQueue`, and the queue popping an entry: send it now
+    /// or refuse it now, never hold it.
+    Bypassed,
+}
+
+/// nampower's press-side inputs, which the reference's ladder has no equivalent of: the player's
+/// rules, the slots a held press lands in, the running channel, and whether this send may be held
+/// at all.
+///
+/// Bundled rather than four more positional arguments on a function that already has twenty —
+/// they arrive together, they are read at one rung, and naming them at the call site is the only
+/// way the rung stays legible.
+pub(crate) struct NpPress<'a> {
+    pub(crate) rules: &'a super::np_press::PressRules,
+    pub(crate) queue: &'a mut super::queue::SpellQueue,
+    pub(crate) channel: &'a super::ActiveChannel,
+    pub(crate) queueing: Queueing,
+}
+
 /// Everything the cast-send path reads, as one [`SystemParam`]: [`CastLadder::send`] is the only
 /// way into [`send_spell_cast`], for every caster surface.
 #[derive(SystemParam)]
@@ -89,6 +117,12 @@ pub(crate) struct CastLadder<'w, 's> {
     /// nampower's press-side rules (`np_press.rs`): read-only, so every caster surface can
     /// carry it without two of them ever reaching it at once.
     pub(crate) np: Res<'w, super::np_press::PressRules>,
+    /// nampower's queue slots. Carried here, rather than taken beside `CastLadder` by whichever
+    /// system wants them, because **every** press can now land in one: a system holding both
+    /// would reach the same resource twice and Bevy panics at run time, not in a unit test.
+    pub(crate) queue: ResMut<'w, super::queue::SpellQueue>,
+    /// The running channel, which the press queue reads as a guard like any other.
+    pub(crate) channel: Res<'w, super::ActiveChannel>,
     /// nampower's `SPELL_CAST_EVENT` rows and the live cast's own columns
     /// (`crate::ui_self_cast`): every commit below records one, which is also where
     /// `GetCastInfo` learns a cast's type and target.
@@ -184,7 +218,8 @@ impl CastLadder<'_, '_> {
                         .map(|s| s.cast_time_ms(d, d.base_level))
                 })
                 .unwrap_or(0);
-            self.pending.arm(spell_id, now, cast_time_ms, guards);
+            self.pending
+                .arm(spell_id, now, cast_time_ms, guards, self.np.buffer_for(def));
         }
         let def = self.spells.as_ref().and_then(|s| s.catalog.get(spell_id));
         if let Some(d) = def {
@@ -227,13 +262,27 @@ impl CastLadder<'_, '_> {
     }
 
     /// Run the ladder for `spell_id` and commit as `commit` says.
+    ///
+    /// An ordinary press: nampower's press-interception half may hold it rather than let the
+    /// ladder refuse it. [`Self::send_now`] is the same ladder with that half switched off.
     pub(crate) fn send(
         &mut self,
         spell_id: u32,
         ctx: &cast_target::CastContext,
         commit: CastCommit,
     ) {
-        self.send_bound(spell_id, ctx, commit, None);
+        self.send_bound(spell_id, ctx, commit, None, Queueing::Allowed);
+    }
+
+    /// The ladder with nampower's press queue bypassed: `CastSpellNoQueue`,
+    /// `CastSpellByNameNoQueue`, and the queue's own pop.
+    pub(crate) fn send_now(
+        &mut self,
+        spell_id: u32,
+        ctx: &cast_target::CastContext,
+        commit: CastCommit,
+    ) {
+        self.send_bound(spell_id, ctx, commit, None, Queueing::Bypassed);
     }
 
     /// The ladder for a cast the caller already bound to a GameObject (a lock opener): TryCast
@@ -245,7 +294,13 @@ impl CastLadder<'_, '_> {
         ctx: &cast_target::CastContext,
         go_guid: u64,
     ) {
-        self.send_bound(spell_id, ctx, CastCommit::Spell, Some(go_guid));
+        self.send_bound(
+            spell_id,
+            ctx,
+            CastCommit::Spell,
+            Some(go_guid),
+            Queueing::Allowed,
+        );
     }
 
     fn send_bound(
@@ -254,6 +309,7 @@ impl CastLadder<'_, '_> {
         ctx: &cast_target::CastContext,
         commit: CastCommit,
         on_object: Option<u64>,
+        queueing: Queueing,
     ) {
         send_spell_cast(
             spell_id,
@@ -276,9 +332,38 @@ impl CastLadder<'_, '_> {
             &mut self.trade_skill_opens,
             &mut self.ground,
             &mut self.self_casts,
-            &self.np,
+            &mut NpPress {
+                rules: &self.np,
+                queue: &mut self.queue,
+                channel: &self.channel,
+                queueing,
+            },
         );
     }
+}
+
+/// The item entry a cooldown query is keyed on: the item's for an item use, 0 for a spell
+/// (`0x60952b`'s fork).
+fn queried_item_for_cooldown(commit: CastCommit) -> u32 {
+    match commit {
+        CastCommit::Item { entry, .. } => entry,
+        CastCommit::Spell => 0,
+    }
+}
+
+/// When the last of a press's guards lets go: what a held entry's window is measured from, so a
+/// press made during a long cast is held until that cast's own end and not merely for a window
+/// from now.
+fn guard_end(guard: &super::np_press::PressGuard) -> Option<std::time::Instant> {
+    [
+        guard.cast.map(|(_, until)| until),
+        guard.channel,
+        guard.gcd,
+        guard.cooldown,
+    ]
+    .into_iter()
+    .flatten()
+    .max()
 }
 
 /// TryCast's dead rung (`0x6e4c49`), after the profession intercept and ahead of the Attack
@@ -330,7 +415,7 @@ fn send_spell_cast(
     trade_skill_opens: &mut crate::ui_tradeskill::TradeSkillOpens,
     ground: &mut super::targeting::SpellTargeting,
     self_casts: &mut crate::ui_self_cast::SelfCastSends,
-    np: &super::np_press::PressRules,
+    np: &mut NpPress,
 ) {
     let now = Instant::now();
     let def = spells.and_then(|s| s.catalog.get(spell_id));
@@ -368,6 +453,90 @@ fn send_spell_cast(
     if on_next_swing && queued_melee.current() == Some(spell_id) {
         debug!("ui_action: cast {spell_id} suppressed — already queued on next swing");
         return;
+    }
+    // ── nampower's press-interception half (`np_press.rs`) ──
+    //
+    // The one rung the reference has no equivalent of, and the one the whole queue is for: before
+    // the client's own timing refusals get a chance, ask whether this press should be **held**
+    // instead. If it is, no packet goes out, no global cooldown starts, no error line appears, and
+    // the drain in `ui_spellbook.rs` sends it the moment the guard clears.
+    //
+    // **Here, and not at the top of the ladder.** Above this sit five rungs that are not about
+    // timing at all — the profession opener (which opens a window rather than casting), the
+    // auto-repeat re-press (which toggles it off), the dead caster, the targeting cursor's clear,
+    // and the on-swing re-press. Each is what the press *means*, whatever is in flight, and
+    // queueing them would change the meaning. Everything below is a real refusal a player should
+    // read: no reagent, no weapon, out of range, no power, stunned, moving, wrong form. Upstream
+    // hooks the client's cast entry and so holds presses that would fail for those reasons too —
+    // its error then arrives when the entry pops, a second later, about something the player has
+    // stopped doing. Refusing them now is the deviation, and it is the better half of the trade.
+    if np.queueing == Queueing::Allowed {
+        let legs = cooldowns.legs(spell_id, queried_item_for_cooldown(commit), def, now);
+        let guard = super::np_press::PressGuard {
+            cast: pending.guarding(now),
+            channel: np.channel.ends_at(now),
+            gcd: legs
+                .gcd
+                .as_ref()
+                .map(|c| now + Duration::from_millis(u64::from(c.remaining_ms))),
+            // The spell's **own** wait: its individual recovery and its shared category, never
+            // the global cooldown beside them, which is its own guard with its own window.
+            cooldown: [legs.individual.as_ref(), legs.category.as_ref()]
+                .into_iter()
+                .flatten()
+                .map(|c| now + Duration::from_millis(u64::from(c.remaining_ms)))
+                .max(),
+        };
+        let caster_level = ctx
+            .rel
+            .self_store
+            .and_then(|s| s.0.unit_level())
+            .unwrap_or(0);
+        let press_cast_time =
+            def.map_or(0, |d| spells.map_or(0, |s| s.cast_time_ms(d, caster_level)));
+        match np.rules.admit(
+            spell_id,
+            def,
+            press_cast_time,
+            cast_target::wants_terrain_click(def),
+            &guard,
+            np.queue.allows_on_cooldown(),
+            now,
+        ) {
+            Some(super::np_press::Press::Queue { kind, window_ms }) => {
+                // `NP_ReplaceMatchingNonGcdCategory`: off, a press takes the slot whatever is in
+                // it ("Replacing queued nonGcd spell X with Y"); on, a non-GCD press only
+                // displaces one sharing its `Spell.dbc` category.
+                let held = np.queue.peek(kind);
+                if kind == super::queue::Kind::NonGcd
+                    && held.is_some_and(|h| {
+                        !np.rules
+                            .non_gcd_may_replace(def, spells.and_then(|s| s.catalog.get(h)))
+                    })
+                {
+                    debug!(
+                        "np-press: press of {spell_id} left the non-GCD slot alone — {held:?}                          holds it and the categories differ"
+                    );
+                    return;
+                }
+                debug!("np-press: holding {spell_id} as {kind:?}, giving up in {window_ms} ms");
+                np.queue
+                    .queue_with_window(spell_id, kind, now, guard_end(&guard), window_ms);
+                return;
+            }
+            Some(super::np_press::Press::InterruptChannel) => {
+                if let Some(channelled) = np.channel.current(now) {
+                    debug!(
+                        "np-press: press of {spell_id} ends the channel of {channelled} —                          NP_InterruptChannelsOutsideQueueWindow"
+                    );
+                    let _ = commands.0.send(ClientCommand::CancelChannelling {
+                        spell_id: channelled,
+                    });
+                }
+                return;
+            }
+            None => {}
+        }
     }
     if pending.in_flight(now) {
         // The already-casting refusal: the same spell bails silently (`6e4d43`), another errors
@@ -581,7 +750,7 @@ fn send_spell_cast(
     // error line available would be a sentence about something else. What the player gets instead
     // is the global cooldown and the packet both unspent — which is the whole point, since the
     // alternative is a press that looks like it worked and did nothing.
-    if np.mount_refusal(def, ctx.rel.self_store) {
+    if np.rules.mount_refusal(def, ctx.rel.self_store) {
         debug!(
             "ui_action: mount cast {spell_id} refused locally — every buff slot is taken              (NP_PreventMountingWhenBuffCapped)"
         );
@@ -750,7 +919,13 @@ fn send_spell_cast(
             .and_then(|s| s.0.unit_level())
             .unwrap_or(0);
         let cast_time_ms = def.map_or(0, |d| spells.map_or(0, |s| s.cast_time_ms(d, caster_level)));
-        pending.arm(spell_id, now, cast_time_ms, normal_cast);
+        pending.arm(
+            spell_id,
+            now,
+            cast_time_ms,
+            normal_cast,
+            np.rules.buffer_for(def),
+        );
     }
     if on_next_swing {
         queued_melee.arm(spell_id);
@@ -832,7 +1007,22 @@ mod tests {
 
     /// A World with exactly the resources [`CastLadder`] gathers and no `Spells`, so every rung
     /// that needs the spell's row is inert.
+    ///
+    /// nampower's press queue is **on**, as `cvars.rs` registers it: a press that the reference
+    /// would refuse for a timing reason is held here. [`reference_timing_world`] is the same
+    /// ladder with it off, for the tests whose subject is that refusal.
     fn world() -> (World, Receiver<ClientCommand>) {
+        world_with(crate::spell::np_press::PressRules::defaults_for_tests())
+    }
+
+    /// [`world`] with nampower's press queue switched off, which is what a player who unticks the
+    /// queue in `NampowerSettings` runs — and the only configuration in which the reference's own
+    /// timing refusals (`6e4d97`'s 0x61, the validator's not-ready rung) are still reachable.
+    fn reference_timing_world() -> (World, Receiver<ClientCommand>) {
+        world_with(crate::spell::np_press::PressRules::queue_off_for_tests())
+    }
+
+    fn world_with(np: crate::spell::np_press::PressRules) -> (World, Receiver<ClientCommand>) {
         let (tx, rx) = crossbeam_channel::unbounded();
         let mut world = World::new();
         world.insert_resource(NetCommands(tx));
@@ -847,7 +1037,9 @@ mod tests {
         world.init_resource::<crate::ui_tradeskill::TradeSkillOpens>();
         world.init_resource::<crate::ui_self_cast::SelfCastSends>();
         world.init_resource::<crate::spell::SpellTargeting>();
-        world.init_resource::<crate::spell::np_press::PressRules>();
+        world.insert_resource(np);
+        world.insert_resource(crate::spell::queue::SpellQueue::defaults_for_tests());
+        world.init_resource::<crate::spell::ActiveChannel>();
         // A bare World has no message storage until it is asked for.
         world.init_resource::<Messages<crate::creature_anim::SheathRequest>>();
         world.init_resource::<Messages<crate::player::StandStateRequest>>();
@@ -868,6 +1060,64 @@ mod tests {
                 ladder.send_at_object(spell_id, &ctx(), go_guid);
             })
             .expect("the ladder runs as a one-shot system");
+    }
+
+    /// `CastSpellNoQueue` / `CastSpellByNameNoQueue` and the queue's own pop take
+    /// [`CastLadder::send_now`], which skips the press-interception rung entirely: the press is
+    /// sent or refused on the spot, never held.
+    ///
+    /// The second half of this is why `send_now` exists at all — a pop that could be held again
+    /// is a loop that never casts anything.
+    #[test]
+    fn send_now_is_refused_where_send_would_be_held() {
+        let (mut now_world, now_rx) = world();
+        now_world.resource_mut::<crate::spell::PendingCast>().arm(
+            HEARTHSTONE,
+            Instant::now(),
+            3_000,
+            true,
+            55,
+        );
+
+        now_world
+            .run_system_once(move |mut ladder: CastLadder| {
+                ladder.send_now(MOUNT, &ctx(), CastCommit::Spell);
+            })
+            .expect("the ladder runs as a one-shot system");
+
+        assert!(now_rx.try_recv().is_err(), "nothing on the wire");
+        assert_eq!(
+            now_world.resource::<CastErrors>().0,
+            vec![CastFail::local(MOUNT, 0x61)],
+            "the reference's own refusal: a caller that said \"do not queue this\" is told it \
+             cannot cast, not quietly held"
+        );
+        assert_eq!(
+            now_world
+                .resource::<crate::spell::queue::SpellQueue>()
+                .peek(crate::spell::queue::Kind::Normal),
+            None,
+            "and no slot was touched"
+        );
+
+        // The same press through `send` is held, which is what makes the pair meaningful.
+        let (mut held_world, held_rx) = world();
+        held_world.resource_mut::<crate::spell::PendingCast>().arm(
+            HEARTHSTONE,
+            Instant::now(),
+            3_000,
+            true,
+            55,
+        );
+        send(&mut held_world, MOUNT, CastCommit::Spell);
+        assert!(held_rx.try_recv().is_err());
+        assert!(held_world.resource::<CastErrors>().0.is_empty());
+        assert_eq!(
+            held_world
+                .resource::<crate::spell::queue::SpellQueue>()
+                .peek(crate::spell::queue::Kind::Normal),
+            Some(MOUNT)
+        );
     }
 
     /// nampower's `NP_PreventMountingWhenBuffCapped` through the whole ladder: a mount press with
@@ -1099,7 +1349,15 @@ mod tests {
              action is in progress\""
         );
 
-        // A different cast mid-opener is the loud refusal (6e4d97).
+        // A different cast mid-opener is the loud refusal (6e4d97) only with nampower's queue
+        // off; on, it is held like any other press.
+        send(&mut world, MOUNT, CastCommit::Spell);
+        assert!(rx.try_recv().is_err());
+        assert!(world.resource::<CastErrors>().0.is_empty());
+
+        let (mut world, rx) = reference_timing_world();
+        send_at_go(&mut world, OPENING, CHEST);
+        let _ = rx.try_recv();
         send(&mut world, MOUNT, CastCommit::Spell);
         assert!(rx.try_recv().is_err());
         assert_eq!(
@@ -1214,7 +1472,7 @@ mod tests {
     /// A shot pressed mid-cast meets `6e4d97`'s `0x61` like any press (the gate reads the in-flight
     /// record's attributes), and the cast keeps its guard.
     #[test]
-    fn a_shot_pressed_mid_cast_is_refused_and_the_cast_keeps_its_guard() {
+    fn a_shot_pressed_mid_cast_is_held_by_the_queue_and_the_cast_keeps_its_guard() {
         const FROSTBOLT: u32 = 116;
         let (mut world, rx) = combat_world(false);
         world.resource_mut::<crate::spell::PendingCast>().arm(
@@ -1222,15 +1480,23 @@ mod tests {
             Instant::now(),
             1_500,
             true,
+            55,
         );
 
         send_at(&mut world, AUTO_SHOT, MOB);
 
         assert!(rx.try_recv().is_err(), "nothing goes out on the wire");
+        assert!(
+            world.resource::<CastErrors>().0.is_empty(),
+            "and no red line either: nampower's queue holds the press, where the reference \
+             answered 0x61 \"Another action is in progress\""
+        );
         assert_eq!(
-            world.resource::<CastErrors>().0,
-            vec![CastFail::local(AUTO_SHOT, 0x61)],
-            "a different spell mid-cast is \"Another action is in progress\", whatever its class"
+            world
+                .resource::<crate::spell::queue::SpellQueue>()
+                .peek(crate::spell::queue::Kind::NonGcd),
+            Some(AUTO_SHOT),
+            "Auto Shot costs no global cooldown, so it waits in the non-GCD slot"
         );
         assert_eq!(
             world
@@ -1242,7 +1508,26 @@ mod tests {
         assert_eq!(
             world.resource::<AutoRepeatActive>().0,
             None,
-            "and the refused shot armed no repeat"
+            "and a held shot armed no repeat — nothing about it has happened yet"
+        );
+
+        // The same press with the queue off is the reference's own refusal, unchanged.
+        let (mut world, rx) = world_with(crate::spell::np_press::PressRules::queue_off_for_tests());
+        world.insert_resource(combat_catalog());
+        world.spawn(SelfPlayer);
+        world.resource_mut::<crate::spell::PendingCast>().arm(
+            FROSTBOLT,
+            Instant::now(),
+            1_500,
+            true,
+            55,
+        );
+        send_at(&mut world, AUTO_SHOT, MOB);
+        assert!(rx.try_recv().is_err());
+        assert_eq!(
+            world.resource::<CastErrors>().0,
+            vec![CastFail::local(AUTO_SHOT, 0x61)],
+            "a different spell mid-cast is \"Another action is in progress\", whatever its class"
         );
     }
 
@@ -1398,12 +1683,30 @@ mod tests {
             "the same spell's re-press is the reference's SILENT bail (6e4d43), not a red line"
         );
 
+        // A *different* spell mid-use is where the two halves part: the reference answers
+        // 6e4d97's 0x61, and nampower's queue holds the press instead.
+        send(&mut world, MOUNT, HEARTH_COMMIT);
+        assert!(rx.try_recv().is_err());
+        assert!(world.resource::<CastErrors>().0.is_empty());
+        assert_eq!(
+            world
+                .resource::<crate::spell::queue::SpellQueue>()
+                .peek(crate::spell::queue::Kind::Normal),
+            Some(MOUNT),
+            "held, not refused — the Normal slot, since this world has no catalogue and an \
+             uncatalogued spell waits for the most"
+        );
+
+        let (mut world, rx) = reference_timing_world();
+        send(&mut world, HEARTHSTONE, HEARTH_COMMIT);
+        let _ = rx.try_recv();
         send(&mut world, MOUNT, HEARTH_COMMIT);
         assert!(rx.try_recv().is_err());
         assert_eq!(
             world.resource::<CastErrors>().0,
             vec![CastFail::local(MOUNT, 0x61)],
-            "a different spell mid-cast is 6e4d97's \"Another action is in progress\""
+            "with the queue off, a different spell mid-cast is 6e4d97's \"Another action is in \
+             progress\""
         );
     }
 
@@ -1411,7 +1714,11 @@ mod tests {
     /// (`609549`), a spell 0x3c (`609616`).
     #[test]
     fn the_not_ready_reason_forks_on_item_present() {
-        let (mut world, rx) = world();
+        // The queue off: a press made inside `NP_CooldownQueueWindowMs` of a cooldown's end is
+        // held rather than refused, and these cooldowns are half an hour long, so with the queue
+        // on the press reaches this rung anyway — but the rung's own fork is the reference's and
+        // reads clearest without a second mechanism in the frame.
+        let (mut world, rx) = reference_timing_world();
         let use_spell = benilla_protocol::messages::ItemUseSpell {
             spell_id: HEARTHSTONE,
             cooldown_ms: 1_800_000,
@@ -1565,7 +1872,10 @@ mod tests {
     /// TryCast's IsCasting refusal (`0x61`) precedes the not-ready rung.
     #[test]
     fn in_flight_outranks_not_ready() {
-        let (mut world, rx) = world();
+        // The queue off: with it on neither rung is reached, because the press is held above
+        // both. That ordering is still the reference's and still worth pinning — it is what a
+        // player who unticks the queue gets.
+        let (mut world, rx) = reference_timing_world();
         // A long cooldown on MOUNT...
         let use_spell = benilla_protocol::messages::ItemUseSpell {
             spell_id: MOUNT,

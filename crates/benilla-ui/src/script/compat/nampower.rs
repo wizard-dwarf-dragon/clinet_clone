@@ -1790,11 +1790,10 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     // `CastSpellNoQueue(spellId, spellBook [, unit])` (v3.1+) and `CastSpellByNameNoQueue(name
     // [, unit])` (v2.0+): cast without entering nampower's spell queue.
     //
-    // **benilla has no spell queue to bypass**, so these are the plain cast — and that is the
-    // honest mapping rather than a stub, because what the caller asked for ("cast this now, do not
-    // queue it") is exactly what happens here. `spell/inflight.rs` carries namreeb's always-on
-    // cast-ready rule, not pepo's queue windows; `docs/ADDON_COMPAT.md` records why the queue is
-    // unbuilt.
+    // There is a queue to bypass now (`benilla-app`'s `spell/np_press.rs`), and these take the
+    // ladder entry that skips it: a press from here is sent or refused on the spot, never held.
+    // That is the whole reason upstream publishes the pair — a macro that has already decided
+    // *when* to cast does not want the client deciding to cast later instead.
     //
     // Unlike stock `CastSpell`, the first argument is a **spell id**, not a book slot — upstream's
     // whole reason for the function. The id goes on the same queue `CastSpell` fills, so a cast
@@ -1821,9 +1820,11 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
                 let spell_id = spell_ident(&model, Some(&first));
                 if let Some(spell_id) = spell_id.filter(|&id| id != 0) {
                     if mouseover {
+                        // The mouseover path commits straight at the hovered unit without
+                        // running the ladder at all, so there is no queue there to bypass.
                         model.mouseover_spell_casts.push(spell_id);
                     } else {
-                        model.spell_casts.push(spell_id);
+                        model.no_queue_spell_casts.push(spell_id);
                     }
                 }
                 Ok(())
@@ -2408,10 +2409,12 @@ mod tests {
     }
 
     /// The `*NoQueue` pair takes a **spell id** where stock `CastSpell` takes a book slot — the
-    /// whole reason upstream has them — and reaches the same queue a bar press does, since there
-    /// is no spell queue here to bypass. `"mouseover"` routes to the mouseover queue.
+    /// whole reason upstream has them — and reaches the **no-queue** drain, so the app sends it
+    /// through the ladder entry that skips nampower's press queue (`benilla-app`'s
+    /// `spell/np_press.rs`). `"mouseover"` routes to the mouseover queue, which commits straight
+    /// at the hovered unit and so has no queue to bypass in the first place.
     #[test]
-    fn the_no_queue_casts_push_a_spell_id_onto_the_ordinary_queue() {
+    fn the_no_queue_casts_push_a_spell_id_onto_the_no_queue_drain() {
         let mut s = UiScript::new().unwrap();
         s.set_spellbook(crate::script::SpellBookState {
             tabs: Vec::new(),
@@ -2424,30 +2427,35 @@ mod tests {
         });
 
         s.run("CastSpellNoQueue(133, 1)").unwrap();
-        assert_eq!(s.take_spell_casts(), vec![133]);
+        assert_eq!(s.take_no_queue_spell_casts(), vec![133]);
+        assert!(
+            s.take_spell_casts().is_empty(),
+            "and NOT the ordinary queue: a press the app would be free to hold is exactly what \
+             this verb exists to avoid"
+        );
 
         // An id the book does not carry: `spell_ident` answers for ids directly, as upstream's
         // "cast by spell ID" says, so this is a send and not a refusal.
         s.run("CastSpellNoQueue(4242, 1)").unwrap();
-        assert_eq!(s.take_spell_casts(), vec![4242]);
+        assert_eq!(s.take_no_queue_spell_casts(), vec![4242]);
 
         s.run(r#"CastSpellByNameNoQueue("Fireball")"#).unwrap();
-        assert_eq!(s.take_spell_casts(), vec![133]);
+        assert_eq!(s.take_no_queue_spell_casts(), vec![133]);
 
         // The unit is third for the id form and second for the name form.
         s.run(r#"CastSpellNoQueue(133, 1, "mouseover")"#).unwrap();
-        assert!(s.take_spell_casts().is_empty());
+        assert!(s.take_no_queue_spell_casts().is_empty());
         assert_eq!(s.take_mouseover_spell_casts(), vec![133]);
         s.run(r#"CastSpellByNameNoQueue("Fireball", "mouseover")"#)
             .unwrap();
-        assert!(s.take_spell_casts().is_empty());
+        assert!(s.take_no_queue_spell_casts().is_empty());
         assert_eq!(s.take_mouseover_spell_casts(), vec![133]);
 
         // A name nothing answers for, and no argument at all, are silent.
         s.run(r#"CastSpellByNameNoQueue("Nothing At All")"#)
             .unwrap();
         s.run("CastSpellNoQueue()").unwrap();
-        assert!(s.take_spell_casts().is_empty());
+        assert!(s.take_no_queue_spell_casts().is_empty());
     }
 
     /// The bag group — `FindPlayerItemSlot`, `GetBagItem`, `GetItemIdCooldown` — shares one

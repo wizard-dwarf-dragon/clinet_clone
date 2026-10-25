@@ -507,6 +507,8 @@ mod tests {
         world.insert_resource(crate::net::Reputations(Vec::new()));
         world.init_resource::<crate::spell::PendingCast>();
         world.init_resource::<crate::spell::np_press::PressRules>();
+        world.init_resource::<crate::spell::queue::SpellQueue>();
+        world.init_resource::<crate::spell::ActiveChannel>();
         world.init_resource::<crate::spell::QueuedMeleeSpell>();
         world.init_resource::<crate::spell::Cooldowns>();
         world.init_resource::<crate::spell::SpellModifiers>();

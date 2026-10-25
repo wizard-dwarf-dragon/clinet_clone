@@ -83,6 +83,10 @@ struct Slot {
     spell_id: u32,
     /// When this entry gives up. See [`SpellQueue::queue`] for where it comes from.
     expires: Instant,
+    /// The earliest [`SpellQueue::pop`] will take it. `now` for an ordinary entry, which is to
+    /// say no constraint at all; later only for a retry (`NP_RetryServerRejectedSpells`), where
+    /// the point is to not re-send inside the same millisecond the server just refused.
+    not_before: Instant,
 }
 
 /// One queued script, with the priority that orders it.
@@ -118,9 +122,24 @@ pub(crate) struct SpellQueue {
     allow_on_cooldown: bool,
     /// `ChannelStopCastingNextTick`: the channel is cancelled on the next frame, not this one.
     stop_channel: bool,
+    /// The spell a server refusal has already been retried for. See [`Self::queue_retry`].
+    retried: Option<u32>,
 }
 
 impl SpellQueue {
+    /// The resource as `cvars.rs` seeds it: `NP_SpellQueueWindowMs` 500 and
+    /// `NP_QueueSpellsOnCooldown` 1. Test-only, so a test world reads the behaviour a player who
+    /// touched nothing gets rather than `Default`'s all-zeroes, which is a configuration nobody
+    /// runs.
+    #[cfg(test)]
+    pub(crate) fn defaults_for_tests() -> Self {
+        Self {
+            window_ms: 500,
+            allow_on_cooldown: true,
+            ..Default::default()
+        }
+    }
+
     /// Put `spell_id` in the slot its `kind` implies, replacing whatever was there.
     ///
     /// **Replacing, not refusing**, which is upstream's own behaviour — its log line is
@@ -138,13 +157,67 @@ impl SpellQueue {
         now: Instant,
         in_flight_until: Option<Instant>,
     ) {
+        self.queue_with_window(spell_id, kind, now, in_flight_until, self.window_ms);
+    }
+
+    /// [`Self::queue`] with the window named by the caller, for the press-interception half: a
+    /// held **press** gives up on one of four windows picked by what guarded it
+    /// (`np_press.rs`'s `window_for`), where an explicit `QueueSpellByName` has only ever had the
+    /// one. Both land in the same slot and raise the same event, because upstream has one queue.
+    pub(crate) fn queue_with_window(
+        &mut self,
+        spell_id: u32,
+        kind: Kind,
+        now: Instant,
+        in_flight_until: Option<Instant>,
+        window_ms: u32,
+    ) {
         let until = in_flight_until.unwrap_or(now).max(now);
         let slot = Slot {
             spell_id,
-            expires: until + Duration::from_millis(u64::from(self.window_ms)),
+            expires: until + Duration::from_millis(u64::from(window_ms)),
+            not_before: now,
         };
         *self.slot_mut(kind) = Some(slot);
         self.events.push((kind.queued_code(), spell_id));
+    }
+
+    /// Put `spell_id` back after the **server** refused it for a timing reason
+    /// (`NP_RetryServerRejectedSpells`), held `delay_ms` before it may be sent again.
+    ///
+    /// **Once per spell, and that bound is the whole design.** An unbounded retry of a refusal
+    /// that keeps arriving is a packet a second forever, which is worse than the dropped cast it
+    /// was meant to save — upstream's own `Retry cast after cancel still failed` says it gives up
+    /// too. [`Self::clear_retry`] forgets the memo on any cast the server accepts, so a second
+    /// rejection later in the fight is retried again; what cannot happen is two retries of one
+    /// press.
+    ///
+    /// Returns whether it was queued, for the caller's log line.
+    pub(crate) fn queue_retry(
+        &mut self,
+        spell_id: u32,
+        kind: Kind,
+        now: Instant,
+        delay_ms: u32,
+        window_ms: u32,
+    ) -> bool {
+        if self.retried == Some(spell_id) {
+            return false;
+        }
+        self.retried = Some(spell_id);
+        let not_before = now + Duration::from_millis(u64::from(delay_ms));
+        *self.slot_mut(kind) = Some(Slot {
+            spell_id,
+            expires: not_before + Duration::from_millis(u64::from(window_ms)),
+            not_before,
+        });
+        self.events.push((kind.queued_code(), spell_id));
+        true
+    }
+
+    /// Forget the retry memo: a cast the server accepted means the next refusal is a new one.
+    pub(crate) fn clear_retry(&mut self) {
+        self.retried = None;
     }
 
     /// Queue a chunk for [`Self::take_ready_scripts`].
@@ -165,7 +238,13 @@ impl SpellQueue {
     }
 
     /// Take the spell in `kind`'s slot if it is still live, raising its popped event.
-    pub(crate) fn pop(&mut self, kind: Kind) -> Option<u32> {
+    ///
+    /// `now` is read only to honour a retry's hold ([`Self::queue_retry`]); an ordinary entry is
+    /// never held, so this is the same unconditional take it always was for one.
+    pub(crate) fn pop(&mut self, kind: Kind, now: Instant) -> Option<u32> {
+        if !self.ready(kind, now) {
+            return None;
+        }
         let spell_id = self.slot_mut(kind).take()?.spell_id;
         self.events.push((kind.popped_code(), spell_id));
         Some(spell_id)
@@ -173,12 +252,20 @@ impl SpellQueue {
 
     /// What is in `kind`'s slot, without taking it.
     pub(crate) fn peek(&self, kind: Kind) -> Option<u32> {
+        self.slot(kind).map(|s| s.spell_id)
+    }
+
+    /// Whether `kind`'s slot holds something [`Self::pop`] would take now.
+    pub(crate) fn ready(&self, kind: Kind, now: Instant) -> bool {
+        self.slot(kind).is_some_and(|s| now >= s.not_before)
+    }
+
+    fn slot(&self, kind: Kind) -> Option<Slot> {
         match kind {
             Kind::OnSwing => self.on_swing,
             Kind::NonGcd => self.non_gcd,
             Kind::Normal => self.normal,
         }
-        .map(|s| s.spell_id)
     }
 
     /// Drop every entry whose window has passed.
@@ -324,10 +411,10 @@ mod tests {
              counting pops against queues would see one too many"
         );
 
-        assert_eq!(q.pop(Kind::Normal), Some(116));
+        assert_eq!(q.pop(Kind::Normal, t0), Some(116));
         assert_eq!(q.peek(Kind::Normal), None);
         assert_eq!(q.take_events(), vec![(queue_event::NORMAL_POPPED, 116)]);
-        assert_eq!(q.pop(Kind::Normal), None, "an empty slot pops nothing");
+        assert_eq!(q.pop(Kind::Normal, t0), None, "an empty slot pops nothing");
         assert!(q.take_events().is_empty());
 
         // The three slots are independent: a normal spell does not displace a strike.
@@ -391,6 +478,50 @@ mod tests {
         q.queue(133, Kind::Normal, t0, Some(t0 - Duration::from_secs(10)));
         q.expire(t0 + Duration::from_millis(499));
         assert_eq!(q.peek(Kind::Normal), Some(133));
+    }
+
+    /// `NP_RetryServerRejectedSpells`: a refused cast goes back in its slot, held for the delay,
+    /// and **once** — a retry that could itself be retried is a packet a second forever.
+    #[test]
+    fn a_retry_is_held_for_its_delay_and_happens_once() {
+        let t0 = Instant::now();
+        let mut q = SpellQueue {
+            window_ms: 500,
+            ..Default::default()
+        };
+
+        assert!(q.queue_retry(133, Kind::Normal, t0, 55, 500));
+        assert_eq!(q.peek(Kind::Normal), Some(133));
+        assert!(
+            !q.ready(Kind::Normal, t0 + Duration::from_millis(40)),
+            "inside the delay the entry is there but not sendable — re-sending inside the \
+             millisecond the server refused it is the one thing a retry must not do"
+        );
+        assert_eq!(q.pop(Kind::Normal, t0 + Duration::from_millis(40)), None);
+        assert!(q.ready(Kind::Normal, t0 + Duration::from_millis(55)));
+        assert_eq!(
+            q.pop(Kind::Normal, t0 + Duration::from_millis(55)),
+            Some(133)
+        );
+
+        // The same spell refused again is not retried a second time.
+        assert!(
+            !q.queue_retry(133, Kind::Normal, t0, 55, 500),
+            "once per rejection chain"
+        );
+        assert_eq!(q.peek(Kind::Normal), None, "and nothing was put back");
+
+        // A cast the server accepted forgets the memo, so a later rejection is its own.
+        q.clear_retry();
+        assert!(q.queue_retry(133, Kind::Normal, t0, 55, 500));
+
+        // An ordinary queue is never held: `ready` is about retries alone.
+        let mut plain = SpellQueue {
+            window_ms: 500,
+            ..Default::default()
+        };
+        plain.queue(133, Kind::Normal, t0, None);
+        assert!(plain.ready(Kind::Normal, t0));
     }
 
     /// Scripts come back in ascending priority, and two at one priority keep their order —

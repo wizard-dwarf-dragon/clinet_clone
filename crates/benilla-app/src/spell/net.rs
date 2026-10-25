@@ -228,6 +228,40 @@ fn on_cast_result(
             let ctx = targeting.context();
             ladder.send(next, &ctx, CastCommit::Spell);
         }
+        // nampower's `NP_RetryServerRejectedSpells`, and the reason it defaults on: this client
+        // reopens the cast guard from the spell's own length plus a small buffer rather than
+        // waiting for the server's answer (`PendingCast::arm`), so a next cast can occasionally
+        // reach a server whose own timer has not quite run out. The server refuses it, and
+        // without this the press is simply gone — the "dropped cast" the early guard buys its
+        // speed with. Putting it back in its slot, once, held a buffer's worth, costs one packet
+        // and makes that trade safe to take.
+        //
+        // The narrow reason set (`np_press.rs`'s `retry_reason`) is what keeps this from becoming
+        // a retry of refusals the server means: only "not ready" and "another action is in
+        // progress" are what an early guard can cause.
+        if success {
+            // The memo is per rejection chain, not per session: a cast the server accepted means
+            // the next refusal is a fresh one and may be retried in its turn.
+            ladder.queue.clear_retry();
+        } else if let Some(reason) = reason.filter(|&r| ladder.np.retry_reason(r)) {
+            let now = Instant::now();
+            let def = ladder.spells.as_ref().and_then(|s| s.catalog.get(spell_id));
+            let kind = crate::spell::queue::Kind::of(def);
+            let delay_ms = ladder.np.buffer_for(def);
+            let window_ms = ladder.np.retry_window_ms();
+            if ladder
+                .queue
+                .queue_retry(spell_id, kind, now, delay_ms, window_ms)
+            {
+                debug!(
+                    "np-press: the server refused {spell_id} ({reason:#x}) — queuing retry as                      {kind:?} in {delay_ms} ms"
+                );
+            } else {
+                debug!(
+                    "np-press: the server refused {spell_id} ({reason:#x}) again — not retried                      twice"
+                );
+            }
+        }
     }
 }
 
@@ -2986,7 +3020,7 @@ mod tests {
                 app.world_mut()
                     .resource_mut::<PendingCast>()
                     // `guards: false`: a ranged hunter shot is recorded but does not guard.
-                    .arm(id, Instant::now(), 0, false);
+                    .arm(id, Instant::now(), 0, false, 55);
             }
             let (tx, _rx) = crossbeam_channel::unbounded();
             let cat = spells();
