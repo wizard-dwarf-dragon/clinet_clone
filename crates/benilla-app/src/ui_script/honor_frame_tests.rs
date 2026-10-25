@@ -307,6 +307,9 @@ use std::collections::HashMap;
 /// A live, inspectable unit at squared distance `d2`.
 fn reach(d2: f64) -> benilla_ui::script::UnitReach {
     benilla_ui::script::UnitReach {
+        in_sight: true,
+        player_at_its_back: false,
+        at_player_back: false,
         dist_sq: d2,
         inspectable: true,
     }

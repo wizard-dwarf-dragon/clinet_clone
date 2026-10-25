@@ -13,6 +13,9 @@ use benilla_ui::script::{
 /// non-distance refusals and only `CanInspect` reads it; these tests are about distance.
 fn reach(dist_sq: f64) -> UnitReach {
     UnitReach {
+        in_sight: true,
+        player_at_its_back: false,
+        at_player_back: false,
         dist_sq,
         inspectable: true,
     }

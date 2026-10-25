@@ -70,6 +70,37 @@ fn distance_between(lua: &Lua, args: &[Value]) -> Option<f64> {
 /// tab-target history is keyed to its own two sides, and threading a third cycle through it is its
 /// own piece of work), `worldBoss` (no classification data reaches here) and `rangeCone` (it tunes
 /// the scan's own cone constant, which is not a Lua-settable knob today).
+/// A player-anchored two-unit predicate: `read` is handed the other unit's [`UnitReach`] record
+/// and whether `"player"` was the **first** of the two arguments, which is what tells the two
+/// `behind` directions apart.
+///
+/// `Value::Nil` when neither side is `"player"`, when both are, or when the other side has no
+/// record this frame — a unit out of range, or a token naming nothing. Nil rather than `false`:
+/// both readers test `== true` and `~= true` separately, so "cannot say" has to be distinguishable
+/// from "no", and a fabricated `false` would make `[noinsight]` fire on a unit we simply have no
+/// trace for.
+fn player_anchored(
+    lua: &Lua,
+    pair: &[Value],
+    read: impl FnOnce(&crate::script::UnitReach, bool) -> bool,
+) -> Value {
+    let (Some(a), Some(b)) = (pair.first().and_then(as_str), pair.get(1).and_then(as_str)) else {
+        return Value::Nil;
+    };
+    let is_player = |t: &str| t.eq_ignore_ascii_case("player");
+    let (other, player_first) = match (is_player(&a), is_player(&b)) {
+        (true, false) => (b, true),
+        (false, true) => (a, false),
+        // Both sides the player, or neither: nothing to measure against.
+        _ => return Value::Nil,
+    };
+    let model = lua.app_data_ref::<Model>().expect("model app_data");
+    match model.unit_reach.get(&other.to_ascii_lowercase()) {
+        Some(r) => Value::Boolean(read(r, player_first)),
+        None => Value::Nil,
+    }
+}
+
 fn target_command(lua: &Lua, sub: Option<&str>) -> Value {
     use crate::script::SelectionRequest as R;
     let request = match sub {
@@ -146,6 +177,46 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
                 "distanceBetween" => {
                     distance_between(lua, &args[1..]).map_or(Value::Nil, Value::Number)
                 }
+                // `inSight(a, b)` and `behind(a, b)`, both **player-anchored**: one side has to
+                // be `"player"`, because what the app feeds is a per-token record measured
+                // against the player ([`UnitReach`]) and neither a ray between two mobs nor a
+                // mob's arc around another mob is computed anywhere. Every call site in grom's
+                // corpus is player-anchored — `SuperCleveRoidMacros/Conditionals.lua` passes
+                // `("player", unit)` or `(unit, "player")` at all eighteen of them — and a pair
+                // this cannot answer is **nil**, which both of its readers test for by name
+                // (`== true` / `~= true`), rather than a fabricated `false`.
+                //
+                // **Booleans, not the 1.12 `1`/nil flag shape.** The conditionals compare against
+                // `true` literally (`UnitXP("inSight", "player", unit) == true`), so a `1` here
+                // would read as "not in sight" at every site — the exact silent wrong answer the
+                // fall-through was already giving them, since an unrecognised command answers the
+                // stock XP getter's `0` and `0 == true` is false. That is what made `[insight]`
+                // and `[behind]` never fire and `[noinsight]`/`[nobehind]` always fire: the addon
+                // decides the whole family is present with `pcall(UnitXP, "nop", "nop")`
+                // (`Init.lua:274`), which succeeds here because the fall-through does not raise.
+                // Matched on the **name alone**, not on the argument count: these two are
+                // recognised commands, so a call that cannot be answered has to say so rather
+                // than fall through to the stock XP getter. That fall-through is right for an
+                // unrecognised *command* — the mod's detour reaches the original — and wrong here,
+                // because neither name is a unit token, so the getter can only answer a
+                // meaningless `0`, which is **truthy in Lua**: a two-argument `inSight` would have
+                // claimed line of sight. (`"target"` below keeps its arity guard, where the
+                // collision with the stock one-argument getter is real and deliberate.)
+                "inSight" => player_anchored(lua, args.get(1..3).unwrap_or(&[]), |r, _| r.in_sight),
+                // `behind(A, B)` asks whether **A stands in B's rear arc** — the order its own
+                // readers document: `[behind]` is "Player is behind target" and passes
+                // `("behind", "player", unit)` (`Conditionals.lua:7381`).
+                "behind" => {
+                    player_anchored(lua, args.get(1..3).unwrap_or(&[]), |r, player_first| {
+                        if player_first {
+                            // ("behind", "player", unit): the player is at the unit's back.
+                            r.player_at_its_back
+                        } else {
+                            // ("behind", unit, "player"): the unit is at the player's back.
+                            r.at_player_back
+                        }
+                    })
+                }
                 // `"target"` is ambiguous: stock 1.12's `UnitXP("target")` is the target unit's
                 // XP, while UnitXP_SP3's is `UnitXP("target", <sub>)`. Disambiguated on the second
                 // argument, so the stock one-argument getter keeps answering — the same way the
@@ -199,6 +270,93 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
 mod tests {
     use crate::script::{UiScript, UnitReach};
 
+    /// `inSight` and `behind`, **in the shapes `SuperCleveRoidMacros/Conditionals.lua` reads
+    /// them** — which is the whole point of this pair, because that file is grom's macro
+    /// conditional evaluator and four conditionals hang off these two commands: `[insight]`,
+    /// `[noinsight]`, `[behind]`, `[nobehind]`, each with a count mode as well.
+    ///
+    /// Every one of them compares against `true` **literally** (`== true`, `~= true`), so the
+    /// answer has to be a boolean and not 1.12's `1`/nil flag: a `1` reads as "no" at every site.
+    /// Before this, the two commands fell through to the stock `UnitXP(unit)` getter and answered
+    /// the integer 0, so `[insight]` and `[behind]` could never fire while `[noinsight]` and
+    /// `[nobehind]` always did — and the addon had no way to tell, because it decides the family
+    /// is present with `pcall(UnitXP, "nop", "nop")` (`Init.lua:274`), which succeeds.
+    #[test]
+    fn insight_and_behind_answer_the_booleans_the_macro_conditionals_compare_against() {
+        let mut s = UiScript::new().unwrap();
+        s.set_unit_reach(std::collections::HashMap::from([
+            (
+                "target".to_string(),
+                UnitReach {
+                    dist_sq: 25.0,
+                    inspectable: false,
+                    in_sight: true,
+                    player_at_its_back: true,
+                    at_player_back: false,
+                },
+            ),
+            (
+                "mouseover".to_string(),
+                UnitReach {
+                    dist_sq: 400.0,
+                    inspectable: false,
+                    in_sight: false,
+                    player_at_its_back: false,
+                    at_player_back: true,
+                },
+            ),
+        ]));
+
+        // `[insight]` / `[noinsight]`, transcribed (`Conditionals.lua:7482`, `:7503`).
+        assert!(s
+            .eval::<bool>(r#"return UnitXP("inSight", "player", "target") == true"#)
+            .unwrap());
+        assert!(s
+            .eval::<bool>(r#"return UnitXP("inSight", "player", "mouseover") ~= true"#)
+            .unwrap());
+        assert_eq!(
+            s.eval::<Option<bool>>(r#"return UnitXP("inSight", "player", "mouseover")"#)
+                .unwrap(),
+            Some(false),
+            "a boolean, not the 1.12 flag shape: `== true` is what reads it"
+        );
+
+        // `[behind]`, "Player is behind target" (`:7381`), and its mirror (`:5326`), which is the
+        // other argument order and the other unit's arc.
+        assert!(s
+            .eval::<bool>(r#"return UnitXP("behind", "player", "target") == true"#)
+            .unwrap());
+        assert_eq!(
+            s.eval::<Option<bool>>(r#"return UnitXP("behind", "target", "player")"#)
+                .unwrap(),
+            Some(false),
+            "the order is `A is behind B`: the player is at the target's back, not the other way"
+        );
+        assert_eq!(
+            s.eval::<Option<bool>>(r#"return UnitXP("behind", "mouseover", "player")"#)
+                .unwrap(),
+            Some(true),
+            "and the mouseover is at the player's back, which is the mirrored field"
+        );
+
+        // A pair this cannot measure is nil, not a fabricated `false`: both readers test the two
+        // directions separately, so `[noinsight]` must not fire on a unit we have no record for.
+        for call in [
+            r#"UnitXP("inSight", "player", "party3")"#,
+            r#"UnitXP("behind", "player", "party3")"#,
+            r#"UnitXP("inSight", "target", "mouseover")"#,
+            r#"UnitXP("behind", "player", "player")"#,
+            r#"UnitXP("inSight", "player")"#,
+        ] {
+            assert_eq!(
+                s.eval::<Option<bool>>(&format!("return {call}")).unwrap(),
+                None,
+                "{call} is nil"
+            );
+        }
+        assert!(s.errors().is_empty(), "handler errors: {:?}", s.errors());
+    }
+
     /// The occlusion toggle, as `UnitXP_SP3_Addon.lua:107-115` drives it. The **truthy return** is
     /// half the contract: that function warns "UnitXP_SP3.dll failed to execute" whenever the
     /// result is falsy, and the dispatcher's fall-through answers the integer 0 — truthy in Lua —
@@ -251,6 +409,9 @@ mod tests {
         s.set_unit_reach(HashMap::from([(
             "target".to_string(),
             UnitReach {
+                in_sight: true,
+                player_at_its_back: false,
+                at_player_back: false,
                 dist_sq: 25.0,
                 inspectable: false,
             },

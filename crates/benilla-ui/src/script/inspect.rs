@@ -44,6 +44,15 @@ pub struct UnitReach {
     /// (`MiscHandler.cpp:945-956`). Only `CanInspect` reads it: `CheckInteractDistance` is a pure
     /// distance test, so a creature or an enemy player still answers it.
     pub inspectable: bool,
+    /// UnitXP_SP3's `UnitXP("inSight", "player", unit)`: nothing solid between the player and this
+    /// unit. The same body-layer ray the nameplate occlusion casts (`vplates::camera_can_see`),
+    /// from the player's chest instead of the camera's eye.
+    pub in_sight: bool,
+    /// `UnitXP("behind", "player", unit)`: the **player** stands in this unit's rear arc — the
+    /// backstab condition, and the one `[behind]` asks for.
+    pub player_at_its_back: bool,
+    /// `UnitXP("behind", unit, "player")`: this unit stands in the **player's** rear arc.
+    pub at_player_back: bool,
 }
 
 /// What the app has resolved for the unit currently being inspected.

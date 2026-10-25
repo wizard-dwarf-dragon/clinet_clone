@@ -801,6 +801,14 @@ fn feed_self_movement(
 
 fn feed_unit_reach(
     script: Option<NonSendMut<UiScript>>,
+    // UnitXP_SP3's `inSight`: the same body-layer ray the nameplate occlusion casts, from the
+    // player's chest rather than the camera's eye. Here rather than in the binding because only
+    // the app can trace the world — the whole reason that command sat blocked.
+    //
+    // `Option`, like `feed_self_movement`'s world point: a UI-only harness builds no physics world
+    // at all, and without one nothing can be in the way, which is also `camera_can_see`'s own
+    // answer for a ray it declines to cast.
+    collide: Option<benilla_world::collision::WorldCollision>,
     tokens: UnitTokens,
     selection: Res<Selection>,
     self_q: Query<(&Transform, &ObjectStore), With<SelfPlayer>>,
@@ -848,11 +856,44 @@ fn feed_unit_reach(
                 benilla_ui::script::UnitReach {
                     dist_sq: dist_sq(tf.translation, self_tf.translation),
                     inspectable,
+                    // Chest to chest: `camera_can_see` lifts and backs off the *target* end
+                    // itself, so lifting the eye here puts both ends at body height and neither
+                    // unit's own floor can count as the thing in the way.
+                    in_sight: collide.as_ref().is_none_or(|c| {
+                        crate::vplates::camera_can_see(
+                            c,
+                            self_tf.translation + Vec3::Y * crate::vplates::OCCLUSION_AIM_LIFT,
+                            tf.translation,
+                        )
+                    }),
+                    player_at_its_back: in_rear_arc(tf, self_tf.translation),
+                    at_player_back: in_rear_arc(self_tf, tf.translation),
                 },
             );
         }
     }
     script.set_unit_reach(reach);
+}
+
+/// Whether `other` stands in `subject`'s **rear arc**: UnitXP_SP3's `behind`.
+///
+/// The rear **hemisphere**, which is what this realm's own server means by behind: vmangos tests
+/// it as `!target->HasInArc(M_PI, attacker)` — a π arc centred on the facing, so anything outside
+/// it is behind — and that is the rule the server already enforces for the abilities that care
+/// (Backstab's "You must be behind your target"). The mod publishes no arc of its own, so matching
+/// the authority that will accept or refuse the cast is the one choice that cannot disagree with
+/// the game.
+///
+/// Flat: the dot is taken in the horizontal plane, so standing on a ledge above a mob is not
+/// "behind" it. A unit exactly beside the subject (dot 0) is **not** behind, as the strict
+/// inequality in the server's own test is not.
+fn in_rear_arc(subject: &Transform, other: Vec3) -> bool {
+    let facing = subject.forward().as_vec3();
+    let to_other = other - subject.translation;
+    let flat = |v: Vec3| Vec3::new(v.x, 0.0, v.z);
+    let (facing, to_other) = (flat(facing), flat(to_other));
+    // A zero-length separation (the subject and the other at one point) is not behind.
+    to_other.length_squared() > 0.0 && facing.dot(to_other) < 0.0
 }
 
 /// [`feed_units`]' stores and change tracking, grouped to stay under Bevy's 16-parameter limit.
@@ -2513,6 +2554,20 @@ mod tests {
                 .unwrap()
         }
 
+        // UnitXP_SP3's two player-anchored predicates ride the same record, so one assertion
+        // through this harness proves the feed carries them and the binding reads them; the arc
+        // law itself is `the_rear_arc_is_the_servers_own_half_circle` below.
+        assert!(
+            ask(
+                BOAR,
+                0,
+                15.0,
+                r#"return type(UnitXP("behind", "player", "target")) == "boolean"
+                      and type(UnitXP("inSight", "player", "target")) == "boolean""#
+            ),
+            "both answer a boolean for a live token — nil would mean the record never arrived, \
+             and the macro conditionals compare against `true` literally"
+        );
         assert!(
             ask(
                 BOAR,
@@ -3346,5 +3401,56 @@ mod tests {
         app.world_mut().write_message(port(true));
         app.update();
         assert_eq!(left(&mut app), 2, "the next world's departure fires again");
+    }
+
+    /// The rear **hemisphere**, which is what this realm's server means by behind
+    /// (`!HasInArc(M_PI, ...)`), taken flat and strictly: beside is not behind, and above is not
+    /// behind either.
+    #[test]
+    fn the_rear_arc_is_the_servers_own_half_circle() {
+        // A unit at the origin facing north. Bevy's identity rotation looks down −Z, and WoW's
+        // north is −Z here too, so "in front" is −Z and "behind" is +Z.
+        let facing_north = Transform::from_xyz(0.0, 0.0, 0.0);
+        let at = |x: f32, y: f32, z: f32| Vec3::new(x, y, z);
+
+        assert!(
+            in_rear_arc(&facing_north, at(0.0, 0.0, 5.0)),
+            "directly behind"
+        );
+        assert!(
+            !in_rear_arc(&facing_north, at(0.0, 0.0, -5.0)),
+            "directly in front"
+        );
+        assert!(
+            !in_rear_arc(&facing_north, at(5.0, 0.0, 0.0)),
+            "exactly beside is NOT behind: the server's own test is a strict one, and a rogue \
+             standing on the flank gets \"You must be behind your target\""
+        );
+        assert!(
+            in_rear_arc(&facing_north, at(5.0, 0.0, 0.1)),
+            "a hair past the flank is behind — the hemisphere, not a narrow cone"
+        );
+        assert!(
+            in_rear_arc(&facing_north, at(0.0, 30.0, 5.0)),
+            "the test is flat: standing on a ledge above a mob's back is still behind it"
+        );
+        assert!(
+            !in_rear_arc(&facing_north, at(0.0, 30.0, 0.0)),
+            "…and directly overhead is not, which a 3-D dot would have called behind or in front \
+             by whichever way the model happened to tilt"
+        );
+        assert!(
+            !in_rear_arc(&facing_north, at(0.0, 0.0, 0.0)),
+            "the same point is not behind itself"
+        );
+
+        // Turning the subject turns the arc with it.
+        let facing_east = Transform::from_xyz(0.0, 0.0, 0.0)
+            .with_rotation(Quat::from_rotation_y(-std::f32::consts::FRAC_PI_2));
+        assert!(
+            in_rear_arc(&facing_east, at(-5.0, 0.0, 0.0)),
+            "facing east (+X), behind is −X"
+        );
+        assert!(!in_rear_arc(&facing_east, at(5.0, 0.0, 0.0)));
     }
 }

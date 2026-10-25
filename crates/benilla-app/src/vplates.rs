@@ -410,7 +410,7 @@ struct PlateWorld<'w, 's> {
 /// ray aimed there grazes the ground it stands on and reports every unit on a slope as hidden;
 /// this lifts the target to roughly chest height on a humanoid, which is also about where the
 /// plate itself floats.
-const OCCLUSION_AIM_LIFT: f32 = 1.5;
+pub(crate) const OCCLUSION_AIM_LIFT: f32 = 1.5;
 
 /// The ray stops short of the unit by this much, so geometry the unit is standing against — the
 /// floor under its feet, the wall at its back — cannot count as the thing hiding it.
