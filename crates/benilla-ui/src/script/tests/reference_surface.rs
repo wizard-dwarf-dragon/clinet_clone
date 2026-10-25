@@ -313,6 +313,15 @@ fn allowed_beyond_1_12() -> HashSet<&'static str> {
         // the loss-of-control count — so an absent namespace is a raise, not a missing feature.
         "C_ChatInfo",
         "C_LossOfControl",
+        // ClassicAPI's `C_EncodingUtil` (base64, zlib, JSON, CBOR), `C_EquipmentSet` and
+        // `C_LootHistory`. The first is pure algorithm and fully built — pfUI's profile sharing
+        // rides it, and a blob is pasted between players, so it is real zlib and real CBOR rather
+        // than formats invented here. The other two are subsystems 1.12 does not have at all, and
+        // each answers an honest nothing (no sets, an empty log) rather than being absent: pfUI
+        // builds both windows and reaches one member of each outside its own gate.
+        "C_EncodingUtil",
+        "C_EquipmentSet",
+        "C_LootHistory",
         // ClassicAPI's detection pair (script/compat/classic_api/mod.rs): pfUI gates its whole
         // load on `CLASSIC_API_VERSION`, so this one is load-bearing, not cosmetic.
         "CLASSIC_API_VERSION",
