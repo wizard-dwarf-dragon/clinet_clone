@@ -656,7 +656,7 @@ fn drain_spell_queue(
                 continue;
             }
             debug!("spell-queue: dropping {spell_id} — on cooldown, and NP_QueueSpellsOnCooldown is off");
-            ladder.queue.pop(kind, now);
+            ladder.queue.discard(kind, now);
             continue;
         }
         let Some(spell_id) = ladder.queue.pop(kind, now) else {
@@ -670,6 +670,30 @@ fn drain_spell_queue(
         // anything. Nothing guards at this point, so the press rules would answer "send" anyway —
         // this says so at the call rather than relying on that staying true.
         ladder.send_now(spell_id, &targeting.context(), CastCommit::Spell);
+    }
+
+    // The period line, at `info` — the only one this half of the client writes above `debug`, and
+    // the reason is [`crate::spell::queue::Tally`]: without it a whole session cannot say whether
+    // a press was ever held. The knobs ride along because a line of zeroes is its own diagnosis:
+    // that is what a resource whose `Default` was derived looks like in play, which is exactly how
+    // the queue came to do nothing on the day it was committed.
+    if let Some(t) = ladder.queue.take_report(now) {
+        info!(
+            "np-press: {} held, {} sent, {} dropped, {} retried, {} fell through, {} channels cut \
+             — windows {}/{}/{}/{} ms, buffers {}/{} ms",
+            t.held,
+            t.sent,
+            t.dropped,
+            t.retried,
+            t.fell_through,
+            t.interrupted,
+            ladder.np.window_spell_ms(),
+            ladder.np.window_channel_ms(),
+            ladder.np.window_cooldown_ms(),
+            ladder.np.window_targeting_ms(),
+            ladder.np.buffer_ms(),
+            ladder.np.buffer_non_gcd_ms(),
+        );
     }
 
     // The scripts, once every **spell** slot is empty — "after queued spells", which is
@@ -834,8 +858,8 @@ mod tests {
             .init_resource::<crate::items::Items>()
             .init_resource::<crate::spell::ActiveChannel>()
             .init_resource::<crate::net::PingShared>()
-            .insert_resource(crate::spell::np_press::PressRules::defaults_for_tests())
-            .insert_resource(SpellQueue::defaults_for_tests())
+            .insert_resource(crate::spell::np_press::PressRules::default())
+            .insert_resource(SpellQueue::default())
             .add_message::<crate::creature_anim::SheathRequest>();
         // Two ordinary cast-time spells, so the press lands in the Normal slot.
         let mut spells = crate::ui_action::Spells::empty_for_tests();
@@ -927,6 +951,152 @@ mod tests {
 
         // Once. The pop re-armed the guard for the Frostbolt, and a second drain must not find
         // anything to send — a pop that could be re-queued is a loop that casts forever.
+        app.world_mut()
+            .run_system_once(drain_spell_casts)
+            .expect("the drain runs as a one-shot system");
+        assert!(rx.try_recv().is_err(), "exactly one packet for one press");
+    }
+
+    /// The same cycle with the **global cooldown** as the only guard, which is what a class with
+    /// no cast bar presses into all day — and the half the test above cannot see, because it arms
+    /// `PendingCast` by hand and so never starts a GCD at all.
+    ///
+    /// Two presses of one instant, 1.5 s apart in play: the second is held while the global
+    /// cooldown runs and sent when it ends. A `send` that fell through here would reach the
+    /// server during its own global cooldown and come back "Not yet recovered" — an error line
+    /// for a press the queue exists to absorb.
+    #[test]
+    fn a_press_made_during_the_global_cooldown_is_held_and_sent_when_it_ends() {
+        use crate::spell::queue::{Kind, SpellQueue};
+        use benilla_protocol::messages::ObjectType;
+        use benilla_protocol::ObjectFields;
+        use bevy::ecs::system::RunSystemOnce;
+        use std::time::{Duration, Instant};
+
+        /// Sunder Armor rank 1, whose row on this realm is a global cooldown and nothing else
+        /// (`rec=0 cat=0 catrec=0 gcdcat=133 gcd=1500`, measured off its own `Spell.dbc`). The
+        /// GCD here is 120 ms so the test can wait it out.
+        const SUNDER: u32 = 7386;
+        const GCD_MS: u32 = 120;
+
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let mut app = App::new();
+        app.insert_resource(crate::net::NetCommands(tx))
+            .init_resource::<crate::target::Selection>()
+            .init_resource::<crate::net::GuidIndex>()
+            .init_resource::<crate::net::SelfGuid>()
+            .init_resource::<crate::spell::AutoSelfCast>()
+            .init_resource::<crate::net::Reputations>()
+            .init_resource::<crate::spell::PendingCast>()
+            .init_resource::<crate::spell::QueuedMeleeSpell>()
+            .init_resource::<crate::spell::Cooldowns>()
+            .init_resource::<crate::spell::SpellModifiers>()
+            .init_resource::<crate::ui_action::CastErrors>()
+            .init_resource::<crate::spell::AutoRepeatActive>()
+            .init_resource::<crate::ui_tradeskill::TradeSkillOpens>()
+            .init_resource::<crate::spell::SpellTargeting>()
+            .init_resource::<crate::ui_self_cast::SelfCastSends>()
+            .init_resource::<crate::spell::disenchant::DisenchantRun>()
+            .init_resource::<crate::items::Items>()
+            .init_resource::<crate::spell::ActiveChannel>()
+            .init_resource::<crate::net::PingShared>()
+            .insert_resource(crate::spell::np_press::PressRules::default())
+            .insert_resource(SpellQueue::default())
+            .add_message::<crate::creature_anim::SheathRequest>();
+        let mut spells = crate::ui_action::Spells::empty_for_tests();
+        spells.catalog = benilla_formats::SpellCatalog::from_displays(HashMap::from([(
+            SUNDER,
+            SpellDisplay {
+                start_recovery_ms: GCD_MS,
+                start_recovery_category: 133,
+                ..Default::default()
+            },
+        )]));
+        app.insert_resource(spells);
+        app.world_mut().spawn((
+            crate::net::SelfPlayer,
+            crate::net::ObjectStore(
+                ObjectFields::from_pairs(&[(22, 100), (28, 100)]).into_created(ObjectType::Player),
+            ),
+            Transform::default(),
+        ));
+        let script = benilla_ui::script::UiScript::new().expect("a VM");
+        app.insert_non_send_resource(script);
+
+        let press = |app: &mut App| {
+            app.world_mut()
+                .run_system_once(
+                    move |mut ladder: crate::spell::CastLadder, t: cast_target::CastTargeting| {
+                        ladder.send(SUNDER, &t.context(), CastCommit::Spell);
+                    },
+                )
+                .expect("the ladder runs as a one-shot system");
+        };
+
+        // The first press: nothing guards, so it goes out — and the commit starts the GCD, the
+        // way a real cast does (`start_gcd` at the foot of the send).
+        let t0 = Instant::now();
+        press(&mut app);
+        assert!(
+            matches!(
+                rx.try_recv(),
+                Ok(crate::net::ClientCommand::CastSpell { spell_id, .. }) if spell_id == SUNDER
+            ),
+            "the first press is an ordinary cast"
+        );
+        assert!(
+            app.world()
+                .resource::<crate::spell::Cooldowns>()
+                .gcd(t0)
+                .is_some(),
+            "the commit armed the global cooldown — without this the test proves nothing"
+        );
+
+        // The second press, with the GCD running and the cast's own 55 ms guard long gone. The
+        // reference refuses this with 0x3c; nampower holds it.
+        std::thread::sleep(Duration::from_millis(60));
+        press(&mut app);
+        assert!(rx.try_recv().is_err(), "nothing on the wire: it was held");
+        assert_eq!(
+            app.world().resource::<SpellQueue>().peek(Kind::Normal),
+            Some(SUNDER),
+            "a press made during the global cooldown belongs in the slot, not on the wire"
+        );
+        assert!(
+            app.world()
+                .resource::<crate::ui_action::CastErrors>()
+                .0
+                .is_empty(),
+            "and it raises no error line"
+        );
+
+        // A drain while the GCD still runs leaves it there.
+        app.world_mut()
+            .run_system_once(drain_spell_casts)
+            .expect("the drain runs as a one-shot system");
+        assert!(rx.try_recv().is_err(), "the GCD still guards");
+        assert_eq!(
+            app.world().resource::<SpellQueue>().peek(Kind::Normal),
+            Some(SUNDER),
+            "and the entry is neither sent nor dropped while it waits"
+        );
+
+        // The GCD ends; the next drain sends it, once.
+        std::thread::sleep(Duration::from_millis(GCD_MS as u64));
+        app.world_mut()
+            .run_system_once(drain_spell_casts)
+            .expect("the drain runs as a one-shot system");
+        assert!(
+            matches!(
+                rx.try_recv(),
+                Ok(crate::net::ClientCommand::CastSpell { spell_id, .. }) if spell_id == SUNDER
+            ),
+            "the held press reached the wire when the global cooldown ended"
+        );
+        assert_eq!(
+            app.world().resource::<SpellQueue>().peek(Kind::Normal),
+            None
+        );
         app.world_mut()
             .run_system_once(drain_spell_casts)
             .expect("the drain runs as a one-shot system");

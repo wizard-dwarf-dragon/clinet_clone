@@ -976,6 +976,21 @@ were the plain cast, which was the honest mapping at the time and is no longer t
 same slot an explicit `QueueSpellByName` would use, and the drain sends it the moment the guard
 clears. No packet, no global cooldown, no error line while it waits.
 
+**It shipped doing nothing, and the reason is worth writing down here rather than only in the
+code.** `cvars.rs` announces a `CvarChanged` only when a value *moves*, and `config.toml` holds only
+the rows that left their defaults — so a row the player never touched never reaches an `on_cvar`
+observer, and the resource's own `Default` is the live configuration for the whole session. Both
+`PressRules` and `SpellQueue` derived `Default`, which meant every toggle false, every window 0 and
+every buffer 0 on the day this landed: the queue held nothing, and `SpellQueue`'s zero window
+expired each explicit entry on the frame it was queued. Fourteen of the sixteen rows have a
+non-zero registered default. Both now hand-write `Default` with the registered values, welded by
+`np_press.rs::the_default_is_the_registry`, and a sweep of the other nine CVar-cached resources
+found no further victims. What caught it was the player's own `WoWCombatLog.txt` — 147
+`Sunder Armor: Not yet recovered` against 163 landed Sunders, in bursts a fifth of a second apart —
+because every line this module writes is `debug!` and the default filter is INFO. So the drain now
+prints one `info!` a minute when something moved, carrying held/sent/dropped/retried/fell-through
+**and the live windows and buffers**: a line of zeroes diagnoses this class of fault by itself.
+
 **Where the rung sits, and the one deviation that comes of it.** Five rungs stay above it — the
 profession opener, the auto-repeat re-press, the dead caster, the targeting cursor's clear and the
 on-swing re-press — because each is what the press *means* whatever is in flight, and holding them

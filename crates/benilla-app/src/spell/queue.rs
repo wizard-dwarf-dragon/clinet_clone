@@ -115,12 +115,45 @@ struct Script {
     expires: Instant,
 }
 
+/// What the press queue did in the reporting period, for the one line it prints at `info`.
+///
+/// **Every other line this half of the client writes is `debug!`, which the default filter drops**
+/// — so without this a whole session says nothing about whether a press was held, popped, dropped
+/// or refused, and the only evidence left is the player's own combat log. The period is long and
+/// the line is skipped when nothing moved, so an idle session stays quiet.
+#[derive(Default)]
+pub(crate) struct Tally {
+    /// Presses held by [`super::np_press::PressRules::admit`].
+    pub(crate) held: u32,
+    /// Held presses that reached the wire.
+    pub(crate) sent: u32,
+    /// Held presses that gave up: the window ran out, or the spell was cold with
+    /// `NP_QueueSpellsOnCooldown` off. The failure mode a player cannot describe.
+    pub(crate) dropped: u32,
+    /// Casts re-sent after a server refusal (`NP_RetryServerRejectedSpells`).
+    pub(crate) retried: u32,
+    /// Presses the rules declined to hold while something still guarded — each one is an error
+    /// line the player read. A high count beside a low `held` is the queue not doing its job.
+    pub(crate) fell_through: u32,
+    /// Presses that ended a channel instead (`NP_InterruptChannelsOutsideQueueWindow`).
+    pub(crate) interrupted: u32,
+    /// When the period began; `None` until the first event.
+    since: Option<Instant>,
+}
+
+impl Tally {
+    fn moved(&self) -> bool {
+        self.held | self.sent | self.dropped | self.retried | self.fell_through | self.interrupted
+            != 0
+    }
+}
+
 /// The queue: one slot per [`Kind`], plus the scripts.
 ///
 /// `pub(crate)` fields are avoided on purpose — every mutation goes through [`Self::queue`] or
 /// [`Self::pop`], so the `SPELL_QUEUE_EVENT` rows cannot be forgotten by a caller that writes a
 /// slot directly.
-#[derive(Resource, Default)]
+#[derive(Resource)]
 pub(crate) struct SpellQueue {
     on_swing: Option<Slot>,
     non_gcd: Option<Slot>,
@@ -133,7 +166,8 @@ pub(crate) struct SpellQueue {
     /// gate working as intended: this module really is gameplay state and not a feed.)
     events: Vec<(i64, u32)>,
     /// `NP_SpellQueueWindowMs`, the one window this half of the queue has a use for: how long an
-    /// entry is held before it gives up. Seeded by the `CvarChanged` observer.
+    /// entry is held before it gives up. [`Default`] carries the registered 500, because a row
+    /// the player never moved never reaches [`on_cvar`] — see [`super::np_press::PressRules`].
     window_ms: u32,
     /// `NP_QueueSpellsOnCooldown`: whether an entry may sit in the queue while the spell itself is
     /// on cooldown, or is dropped on the spot.
@@ -142,22 +176,31 @@ pub(crate) struct SpellQueue {
     stop_channel: bool,
     /// The spell a server refusal has already been retried for. See [`Self::queue_retry`].
     retried: Option<u32>,
+    /// The period's counters, reported by [`Self::take_report`].
+    tally: Tally,
+}
+
+/// `NP_SpellQueueWindowMs` 500 and `NP_QueueSpellsOnCooldown` 1 — the values `cvars.rs` registers,
+/// which is what a player who touched neither row runs. A derived `Default` gave a window of 0,
+/// and an entry whose window is 0 expires on the frame it was queued.
+impl Default for SpellQueue {
+    fn default() -> Self {
+        Self {
+            on_swing: None,
+            non_gcd: None,
+            normal: None,
+            scripts: Vec::new(),
+            events: Vec::new(),
+            window_ms: 500,
+            allow_on_cooldown: true,
+            stop_channel: false,
+            retried: None,
+            tally: Tally::default(),
+        }
+    }
 }
 
 impl SpellQueue {
-    /// The resource as `cvars.rs` seeds it: `NP_SpellQueueWindowMs` 500 and
-    /// `NP_QueueSpellsOnCooldown` 1. Test-only, so a test world reads the behaviour a player who
-    /// touched nothing gets rather than `Default`'s all-zeroes, which is a configuration nobody
-    /// runs.
-    #[cfg(test)]
-    pub(crate) fn defaults_for_tests() -> Self {
-        Self {
-            window_ms: 500,
-            allow_on_cooldown: true,
-            ..Default::default()
-        }
-    }
-
     /// Put `spell_id` in the slot its `kind` implies, replacing whatever was there.
     ///
     /// **Replacing, not refusing**, which is upstream's own behaviour — its log line is
@@ -223,6 +266,8 @@ impl SpellQueue {
             return false;
         }
         self.retried = Some(spell_id);
+        self.tally.since.get_or_insert(now);
+        self.tally.retried += 1;
         let not_before = now + Duration::from_millis(u64::from(delay_ms));
         *self.slot_mut(kind) = Some(Slot {
             spell_id,
@@ -232,6 +277,35 @@ impl SpellQueue {
         });
         self.events.push((kind.queued_code(), spell_id));
         true
+    }
+
+    /// The counter pokes. Each is one line at its site, so a new path that holds or drops a press
+    /// cannot forget to be countable — see [`Tally`] for why counting matters at all.
+    pub(crate) fn note_held(&mut self, now: Instant) {
+        self.tally.since.get_or_insert(now);
+        self.tally.held += 1;
+    }
+
+    pub(crate) fn note_fell_through(&mut self, now: Instant) {
+        self.tally.since.get_or_insert(now);
+        self.tally.fell_through += 1;
+    }
+
+    pub(crate) fn note_interrupted(&mut self, now: Instant) {
+        self.tally.since.get_or_insert(now);
+        self.tally.interrupted += 1;
+    }
+
+    /// The period's line, or `None` while it is too young or empty. Resets on the way out.
+    ///
+    /// 60 s, because the question it answers ("is the queue working at all") does not need a
+    /// finer grain, and a line a minute is a size a session log can carry.
+    pub(crate) fn take_report(&mut self, now: Instant) -> Option<Tally> {
+        let since = self.tally.since?;
+        if !self.tally.moved() || now.duration_since(since) < Duration::from_secs(60) {
+            return None;
+        }
+        Some(std::mem::take(&mut self.tally))
     }
 
     /// Forget the retry memo: a cast the server accepted means the next refusal is a new one.
@@ -265,6 +339,19 @@ impl SpellQueue {
             return None;
         }
         let spell_id = self.slot_mut(kind).take()?.spell_id;
+        self.tally.since.get_or_insert(now);
+        self.tally.sent += 1;
+        self.events.push((kind.popped_code(), spell_id));
+        Some(spell_id)
+    }
+
+    /// Take `kind`'s slot and count it as given up rather than sent — the queue's own decision to
+    /// abandon an entry, as against [`Self::expire`]'s window running out. The `*_POPPED` row still
+    /// goes out, because an addon tracking the slot has to see it empty either way.
+    pub(crate) fn discard(&mut self, kind: Kind, now: Instant) -> Option<u32> {
+        let spell_id = self.slot_mut(kind).take()?.spell_id;
+        self.tally.since.get_or_insert(now);
+        self.tally.dropped += 1;
         self.events.push((kind.popped_code(), spell_id));
         Some(spell_id)
     }
@@ -306,6 +393,8 @@ impl SpellQueue {
             if slot.expired(now) {
                 let dropped = self.slot_mut(kind).take();
                 if let Some(s) = dropped {
+                    self.tally.since.get_or_insert(now);
+                    self.tally.dropped += 1;
                     debug!(
                         "spell-queue: dropping {:?} spell {} — nothing popped it inside the window",
                         kind, s.spell_id
@@ -394,6 +483,34 @@ mod tests {
             start_recovery_ms,
             ..Default::default()
         }
+    }
+
+    /// The period line counts what happened and holds its tongue until the period is up — and
+    /// `Default` is the registry, which is the bug this file shipped with.
+    #[test]
+    fn the_tally_reports_once_a_period_and_only_when_something_moved() {
+        let mut q = SpellQueue::default();
+        assert_eq!(q.window_ms, 500, "the registered NP_SpellQueueWindowMs");
+        assert!(
+            q.allow_on_cooldown,
+            "the registered NP_QueueSpellsOnCooldown"
+        );
+
+        let t0 = Instant::now();
+        assert!(q.take_report(t0).is_none(), "nothing has happened yet");
+        q.note_held(t0);
+        q.note_fell_through(t0);
+        assert!(
+            q.take_report(t0).is_none(),
+            "the period is a minute long: two events in the first millisecond print nothing"
+        );
+        let later = t0 + Duration::from_secs(61);
+        let r = q.take_report(later).expect("the period is up and it moved");
+        assert_eq!((r.held, r.fell_through), (1, 1));
+        assert!(
+            q.take_report(later + Duration::from_secs(61)).is_none(),
+            "the counters reset, so a quiet minute stays out of the log"
+        );
     }
 
     /// The three kinds, off the same tests the send path makes. `0x404` is the on-next-swing pair.

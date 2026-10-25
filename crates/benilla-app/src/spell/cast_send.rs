@@ -528,6 +528,7 @@ fn send_spell_cast(
                     return;
                 }
                 debug!("np-press: holding {spell_id} as {kind:?}, giving up in {window_ms} ms");
+                np.queue.note_held(now);
                 np.queue
                     .queue_with_window(spell_id, kind, now, guard_end(&guard), window_ms);
                 return;
@@ -541,9 +542,18 @@ fn send_spell_cast(
                         spell_id: channelled,
                     });
                 }
+                np.queue.note_interrupted(now);
                 return;
             }
-            None => {}
+            // Declined: the press carries on down the ladder to the refusal it has earned. Worth
+            // counting, because a session full of these beside few holds is the queue failing to
+            // do the one thing it is for — and the error line the player reads says nothing about
+            // the queue at all.
+            None => {
+                if guard.any() {
+                    np.queue.note_fell_through(now);
+                }
+            }
         }
     }
     if pending.in_flight(now) {
@@ -1020,7 +1030,7 @@ mod tests {
     /// would refuse for a timing reason is held here. [`reference_timing_world`] is the same
     /// ladder with it off, for the tests whose subject is that refusal.
     fn world() -> (World, Receiver<ClientCommand>) {
-        world_with(crate::spell::np_press::PressRules::defaults_for_tests())
+        world_with(crate::spell::np_press::PressRules::default())
     }
 
     /// [`world`] with nampower's press queue switched off, which is what a player who unticks the
@@ -1046,7 +1056,7 @@ mod tests {
         world.init_resource::<crate::ui_self_cast::SelfCastSends>();
         world.init_resource::<crate::spell::SpellTargeting>();
         world.insert_resource(np);
-        world.insert_resource(crate::spell::queue::SpellQueue::defaults_for_tests());
+        world.insert_resource(crate::spell::queue::SpellQueue::default());
         world.init_resource::<crate::net::PingShared>();
         world.init_resource::<crate::spell::ActiveChannel>();
         // A bare World has no message storage until it is asked for.

@@ -55,9 +55,15 @@ pub(crate) const SPELL_AURA_MOUNTED: u32 = 78;
 
 /// nampower's press-side CVar rows, applied by [`on_cvar`].
 ///
-/// The registry fires that observer at boot with each registered default, so no field is read
-/// before it has been seeded.
-#[derive(Resource, Default)]
+/// **[`Default`] carries the value `cvars.rs` registers for every row, and it has to.** The
+/// registry announces a `CvarChanged` only when a value *moves* — at boot that means the rows
+/// `benilla-config/config.toml` overrides and nothing else, because the file holds only what left
+/// its default. So a row the player never touched never reaches [`on_cvar`], and whatever
+/// `Default` says is what the client runs with forever. A derived `Default` here read every
+/// toggle as false and every window as 0, which is the whole queue switched off in play while
+/// every test that built the resource by hand passed.
+/// `tests::the_default_is_the_registry` welds the two.
+#[derive(Resource)]
 pub(crate) struct PressRules {
     /// `NP_PreventMountingWhenBuffCapped`.
     prevent_mounting_buff_capped: bool,
@@ -220,7 +226,7 @@ pub(crate) struct PressGuard {
 
 impl PressGuard {
     /// Whether anything at all is holding the press back.
-    fn any(&self) -> bool {
+    pub(crate) fn any(&self) -> bool {
         self.cast.is_some()
             || self.channel.is_some()
             || self.gcd.is_some()
@@ -238,38 +244,10 @@ pub(crate) enum Press {
     InterruptChannel,
 }
 
-impl PressRules {
-    /// The resource as the registry would have seeded it, for a test that runs the whole ladder
-    /// rather than one rule. Test-only so [`on_cvar`] stays the only writer in the app.
-    #[cfg(test)]
-    pub(crate) fn for_tests(prevent_mounting_buff_capped: bool) -> Self {
-        Self {
-            prevent_mounting_buff_capped,
-            ..Self::defaults_for_tests()
-        }
-    }
-
-    /// [`Self::defaults_for_tests`] with the five admission toggles off: what a player who
-    /// unticks nampower's queue in its settings panel runs, and the only configuration in which
-    /// the reference's own timing refusals are still reachable. The buffers stay at their
-    /// defaults, because those rows are not the queue and a player turning the queue off does not
-    /// turn them off.
-    #[cfg(test)]
-    pub(crate) fn queue_off_for_tests() -> Self {
-        Self {
-            queue_cast_time: false,
-            queue_instant: false,
-            queue_channeling: false,
-            queue_targeting: false,
-            queue_on_swing: false,
-            ..Self::defaults_for_tests()
-        }
-    }
-
-    /// Every row at the default `cvars.rs` registers, so a test reads the behaviour a player who
-    /// touched nothing gets.
-    #[cfg(test)]
-    pub(crate) fn defaults_for_tests() -> Self {
+/// Every row at the value `cvars.rs` registers for it — see [`PressRules`] for why this is the
+/// only place those numbers can live.
+impl Default for PressRules {
+    fn default() -> Self {
         Self {
             prevent_mounting_buff_capped: true,
             queue_cast_time: true,
@@ -289,6 +267,62 @@ impl PressRules {
             retry_server_rejected: true,
             channel_latency_reduction_pct: 75,
         }
+    }
+}
+
+impl PressRules {
+    /// The resource as the registry would have seeded it, for a test that runs the whole ladder
+    /// rather than one rule. Test-only so [`on_cvar`] stays the only writer in the app.
+    #[cfg(test)]
+    pub(crate) fn for_tests(prevent_mounting_buff_capped: bool) -> Self {
+        Self {
+            prevent_mounting_buff_capped,
+            ..Self::default()
+        }
+    }
+
+    /// [`Default`] with the five admission toggles off: what a player who
+    /// unticks nampower's queue in its settings panel runs, and the only configuration in which
+    /// the reference's own timing refusals are still reachable. The buffers stay at their
+    /// defaults, because those rows are not the queue and a player turning the queue off does not
+    /// turn them off.
+    #[cfg(test)]
+    pub(crate) fn queue_off_for_tests() -> Self {
+        Self {
+            queue_cast_time: false,
+            queue_instant: false,
+            queue_channeling: false,
+            queue_targeting: false,
+            queue_on_swing: false,
+            ..Self::default()
+        }
+    }
+
+    /// The four windows and the two buffers, for the period line in `ui_spellbook.rs` — the one
+    /// place the live values are printed, so a wrongly-seeded row reads as zeroes in the log
+    /// instead of as a feel nobody can pin down.
+    pub(crate) fn window_spell_ms(&self) -> u32 {
+        self.window_spell_ms
+    }
+
+    pub(crate) fn window_channel_ms(&self) -> u32 {
+        self.window_channel_ms
+    }
+
+    pub(crate) fn window_cooldown_ms(&self) -> u32 {
+        self.window_cooldown_ms
+    }
+
+    pub(crate) fn window_targeting_ms(&self) -> u32 {
+        self.window_targeting_ms
+    }
+
+    pub(crate) fn buffer_ms(&self) -> u32 {
+        self.buffer_ms
+    }
+
+    pub(crate) fn buffer_non_gcd_ms(&self) -> u32 {
+        self.buffer_non_gcd_ms
     }
 
     /// The guard buffer for a spell: `NP_NonGcdBufferTimeMs` when it costs no global cooldown,
@@ -590,8 +624,11 @@ mod tests {
     /// The rule's four inputs, each on its own.
     #[test]
     fn a_mount_press_is_refused_only_at_the_cap_and_only_on_the_ground() {
-        let on = PressRules::defaults_for_tests();
-        let off = PressRules::default();
+        let on = PressRules::default();
+        // Explicitly, not `Default`: this row ships **on**, so "off" is a player's own
+        // `/console NP_PreventMountingWhenBuffCapped 0` and has to be written down as one. Reading
+        // it off `Default` is how this test used to pass while the registered value said otherwise.
+        let off = PressRules::for_tests(false);
 
         let capped = store(UNIT_AURA_POSITIVE_SLOTS, 0);
         assert!(
@@ -627,7 +664,7 @@ mod tests {
     /// slots a mount aura can never use must not be mistaken for a full one.
     #[test]
     fn the_cap_counts_the_positive_half_alone() {
-        let on = PressRules::defaults_for_tests();
+        let on = PressRules::default();
         let s = store_with(UNIT_AURA_POSITIVE_SLOTS..UNIT_AURA_SLOTS, 0);
         assert_eq!(free_buff_slots(&s), usize::from(UNIT_AURA_POSITIVE_SLOTS));
         assert!(
@@ -660,7 +697,7 @@ mod tests {
     /// of every key, and the one that has to cost nothing and change nothing.
     #[test]
     fn a_press_with_nothing_guarding_it_is_never_held() {
-        let r = PressRules::defaults_for_tests();
+        let r = PressRules::default();
         assert_eq!(
             r.admit(
                 FROSTBOLT,
@@ -684,7 +721,7 @@ mod tests {
             r.admit(FROSTBOLT, Some(spell), cast_time, terrain, &guard, true, t0)
                 .is_some()
         };
-        let all_on = PressRules::defaults_for_tests();
+        let all_on = PressRules::default();
 
         // The defaults hold a cast-time press, an instant and a terrain spell, and not a strike.
         assert!(held(&all_on, 1_500, false, &instant()), "a cast-time press");
@@ -701,7 +738,7 @@ mod tests {
 
         // And each row, alone, takes its own class out.
         let without = |f: fn(&mut PressRules)| {
-            let mut r = PressRules::defaults_for_tests();
+            let mut r = PressRules::default();
             f(&mut r);
             r
         };
@@ -754,7 +791,7 @@ mod tests {
     fn spam_protection_swallows_a_repeat_of_the_cast_in_flight() {
         let t0 = Instant::now();
         let guard = casting(t0, FROSTBOLT, 1_500);
-        let r = PressRules::defaults_for_tests();
+        let r = PressRules::default();
         assert_eq!(
             r.admit(FROSTBOLT, Some(&instant()), 1_500, false, &guard, true, t0),
             None,
@@ -765,8 +802,10 @@ mod tests {
                 .is_some(),
             "a different spell is the press the queue exists for"
         );
-        let mut off = PressRules::defaults_for_tests();
-        off.spam_protection = false;
+        let off = PressRules {
+            spam_protection: false,
+            ..Default::default()
+        };
         assert!(
             off.admit(FROSTBOLT, Some(&instant()), 1_500, false, &guard, true, t0)
                 .is_some(),
@@ -779,7 +818,7 @@ mod tests {
     #[test]
     fn the_window_is_the_longest_guards_own() {
         let t0 = Instant::now();
-        let r = PressRules::defaults_for_tests();
+        let r = PressRules::default();
         let at = |ms: u64| Some(t0 + Duration::from_millis(ms));
 
         assert_eq!(
@@ -859,14 +898,16 @@ mod tests {
             r.admit(FROSTBOLT, Some(&instant()), 0, false, g, true, t0)
         };
 
-        let r = PressRules::defaults_for_tests();
+        let r = PressRules::default();
         assert!(
             matches!(press(&r, &long), Some(Press::Queue { .. })),
             "the defaults hold the press and leave the channel running"
         );
 
-        let mut interrupt = PressRules::defaults_for_tests();
-        interrupt.interrupt_channels_outside_window = true;
+        let interrupt = PressRules {
+            interrupt_channels_outside_window: true,
+            ..Default::default()
+        };
         assert_eq!(
             press(&interrupt, &long),
             Some(Press::InterruptChannel),
@@ -877,8 +918,10 @@ mod tests {
             "900 ms left is inside the window — nearly finished channels are worth finishing"
         );
 
-        let mut no_channel_queue = PressRules::defaults_for_tests();
-        no_channel_queue.queue_channeling = false;
+        let no_channel_queue = PressRules {
+            queue_channeling: false,
+            ..Default::default()
+        };
         assert_eq!(
             press(&no_channel_queue, &long),
             None,
@@ -899,7 +942,7 @@ mod tests {
             cooldown: Some(t0 + Duration::from_millis(ms)),
             ..Default::default()
         };
-        let r = PressRules::defaults_for_tests();
+        let r = PressRules::default();
         let held = |g: &PressGuard, allowed: bool| {
             r.admit(FROSTBOLT, Some(&instant()), 0, false, g, allowed, t0)
                 .is_some()
@@ -925,7 +968,7 @@ mod tests {
     #[test]
     fn the_channel_guard_is_its_named_end_less_a_share_of_the_round_trip() {
         let t0 = Instant::now();
-        let r = PressRules::defaults_for_tests();
+        let r = PressRules::default();
         let mut channel = super::super::ActiveChannel::default();
         channel.start(FROSTBOLT, 2_000, t0);
 
@@ -950,8 +993,10 @@ mod tests {
             "and with no channel there is nothing to trim"
         );
 
-        let mut off = PressRules::defaults_for_tests();
-        off.channel_latency_reduction_pct = 0;
+        let off = PressRules {
+            channel_latency_reduction_pct: 0,
+            ..Default::default()
+        };
         assert_eq!(
             off.channel_guard_until(&channel, Some(100), t0),
             Some(t0 + Duration::from_secs(2)),
@@ -962,7 +1007,7 @@ mod tests {
     /// The retry set: two timing codes and nothing else, whatever the row says.
     #[test]
     fn the_retry_set_is_the_two_codes_an_early_guard_can_cause() {
-        let r = PressRules::defaults_for_tests();
+        let r = PressRules::default();
         assert!(r.retry_reason(0x3c), "not ready");
         assert!(r.retry_reason(0x61), "another action is in progress");
         for refusal in [0x4d, 0x0a, 0x13, 0x2e, 0x39, 0x78, 0x17, 0x00] {
@@ -972,8 +1017,10 @@ mod tests {
                  is a packet a second that never succeeds"
             );
         }
-        let mut off = PressRules::defaults_for_tests();
-        off.retry_server_rejected = false;
+        let off = PressRules {
+            retry_server_rejected: false,
+            ..Default::default()
+        };
         assert!(!off.retry_reason(0x3c));
     }
 
@@ -985,12 +1032,14 @@ mod tests {
             category,
             ..Default::default()
         };
-        let off = PressRules::defaults_for_tests();
+        let off = PressRules::default();
         assert!(off.non_gcd_may_replace(Some(&cat(1)), Some(&cat(2))));
         assert!(off.non_gcd_may_replace(None, None));
 
-        let mut on = PressRules::defaults_for_tests();
-        on.replace_matching_non_gcd_category = true;
+        let on = PressRules {
+            replace_matching_non_gcd_category: true,
+            ..Default::default()
+        };
         assert!(on.non_gcd_may_replace(Some(&cat(7)), Some(&cat(7))));
         assert!(!on.non_gcd_may_replace(Some(&cat(7)), Some(&cat(8))));
         assert!(
@@ -1007,7 +1056,7 @@ mod tests {
     /// two presses.
     #[test]
     fn the_buffer_forks_on_whether_the_spell_costs_a_global_cooldown() {
-        let r = PressRules::defaults_for_tests();
+        let r = PressRules::default();
         assert_eq!(r.buffer_for(Some(&instant())), 55);
         assert_eq!(
             r.buffer_for(Some(&SpellDisplay::default())),
@@ -1042,6 +1091,64 @@ mod tests {
         assert_eq!(
             r.buffer_ms, 0,
             "a negative buffer is no buffer, not a panic"
+        );
+    }
+
+    /// Every field of [`PressRules::default`] is the value `cvars.rs` registers for its row.
+    ///
+    /// This is the gate on the defect that made the whole press queue inert in play: the registry
+    /// announces a `CvarChanged` only when a value **moves**, and at boot only the rows
+    /// `config.toml` overrides move — the file holds nothing else, by design ("CVar values that
+    /// moved off their defaults"). So an untouched row never reaches [`on_cvar`] and `Default` is
+    /// the live configuration. A `#[derive(Default)]` therefore shipped every toggle false and
+    /// every window 0, and no test saw it, because each test world built the resource by hand.
+    #[test]
+    fn the_default_is_the_registry() {
+        let d = PressRules::default();
+        let registered = |name: &str| -> &'static str {
+            crate::cvars::REGISTERED
+                .iter()
+                .find(|r| r.name.eq_ignore_ascii_case(name))
+                .unwrap_or_else(|| panic!("{name} is not a registered CVar"))
+                .default
+        };
+        let flag = |name: &str| registered(name) != "0";
+        let num = |name: &str| {
+            registered(name)
+                .parse::<u32>()
+                .unwrap_or_else(|e| panic!("{name}'s default is not a number: {e}"))
+        };
+        assert_eq!(d.prevent_mounting_buff_capped, flag(CVAR_PREVENT_MOUNTING));
+        assert_eq!(d.queue_cast_time, flag(CVAR_QUEUE_CAST_TIME));
+        assert_eq!(d.queue_instant, flag(CVAR_QUEUE_INSTANT));
+        assert_eq!(d.queue_channeling, flag(CVAR_QUEUE_CHANNELING));
+        assert_eq!(d.queue_targeting, flag(CVAR_QUEUE_TARGETING));
+        assert_eq!(d.queue_on_swing, flag(CVAR_QUEUE_ON_SWING));
+        assert_eq!(d.window_spell_ms, num(CVAR_WINDOW_SPELL));
+        assert_eq!(d.window_channel_ms, num(CVAR_WINDOW_CHANNEL));
+        assert_eq!(d.window_cooldown_ms, num(CVAR_WINDOW_COOLDOWN));
+        assert_eq!(d.window_targeting_ms, num(CVAR_WINDOW_TARGETING));
+        assert_eq!(d.buffer_ms, num(CVAR_BUFFER));
+        assert_eq!(d.buffer_non_gcd_ms, num(CVAR_BUFFER_NON_GCD));
+        assert_eq!(d.spam_protection, flag(CVAR_SPAM_PROTECTION));
+        assert_eq!(
+            d.interrupt_channels_outside_window,
+            flag(CVAR_INTERRUPT_OUTSIDE_WINDOW)
+        );
+        assert_eq!(
+            d.replace_matching_non_gcd_category,
+            flag(CVAR_REPLACE_MATCHING_NON_GCD)
+        );
+        assert_eq!(d.retry_server_rejected, flag(CVAR_RETRY_REJECTED));
+        assert_eq!(
+            d.channel_latency_reduction_pct,
+            num(CVAR_CHANNEL_LATENCY_REDUCTION)
+        );
+        // And the half a per-field list cannot state: the queue is **on** out of the box, which is
+        // what upstream ships and what makes the rows above worth having.
+        assert!(
+            d.queue_instant && d.queue_cast_time && d.buffer_ms > 0 && d.window_spell_ms > 0,
+            "a player who touched no CVar must get nampower's own queue, not an inert one"
         );
     }
 
