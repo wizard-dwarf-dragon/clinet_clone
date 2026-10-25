@@ -249,9 +249,40 @@ pub(crate) fn on_cvar(
 /// Targeting: click-to-select + the ground selection ring.
 pub(crate) struct TargetPlugin;
 
+/// SuperWoW's `Clickthrough()`: whether the world pick looks **through** a dead unit that holds
+/// no loot for us, so a click lands on whatever is under it. SuperAPI's own description is
+/// "Allows you to click through corpses to loot corpses underneath them" — the pile after an AoE
+/// pull, where the one body you want is behind four empty ones.
+///
+/// Mirrored out of the VM once a frame by [`read_clickthrough`] rather than read there, because
+/// the pick is a `SystemParam` with no reach into the script. A one-frame lag on a preference a
+/// player sets once is immaterial, and the alternative is a VM handle in the pick.
+#[derive(Resource, Default)]
+pub(crate) struct ClickthroughCorpses(pub(crate) bool);
+
+/// Mirror `Clickthrough()`'s flag into [`ClickthroughCorpses`]. `.after(UiInput)`, with the other
+/// VM drains, so a value Lua set this frame is here the same frame.
+fn read_clickthrough(
+    script: Option<NonSendMut<benilla_ui::script::UiScript>>,
+    mut through: ResMut<ClickthroughCorpses>,
+) {
+    if let Some(script) = script {
+        let want = script.clickthrough_corpses();
+        if through.0 != want {
+            through.0 = want;
+        }
+    }
+}
+
 impl Plugin for TargetPlugin {
     fn build(&self, app: &mut App) {
         app.add_observer(on_cvar);
+        app.init_resource::<ClickthroughCorpses>().add_systems(
+            Update,
+            read_clickthrough
+                .after(crate::ui_script::UiInput)
+                .in_set(crate::char_select::InWorldGated),
+        );
         app.init_resource::<Selection>()
             .init_resource::<ClickConfig>()
             .init_resource::<AssistAttack>()

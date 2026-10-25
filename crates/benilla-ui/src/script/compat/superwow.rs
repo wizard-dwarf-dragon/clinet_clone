@@ -169,10 +169,11 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // Clickthrough([0|1]): click-through on lootless corpses. Stored and reported faithfully so an
-    // options panel round-trips, but NOTHING READS IT YET — the world-click corpse path is not
-    // wired to it (`Model::clickthrough_corpses`, `docs/ADDON_COMPAT.md`). Answering honestly
-    // beats raising: an addon that sets it keeps working, and the gap is one place, written down.
+    // Clickthrough([0|1]): click-through on lootless corpses — the pile after an AoE pull, where
+    // the one body you want is behind four empty ones. **Live**: the world pick skips a dead unit
+    // with no loot for us while this is set (`benilla-app`'s `target::ClickthroughCorpses`, read
+    // once a frame beside the other VM drains). The test it applies is `CanLootUnit`'s own, so
+    // "lootless" means the same thing to both verbs and to the loot sparkle.
     g.set(
         "Clickthrough",
         lua.create_function(|lua, on: Option<i64>| {
@@ -658,6 +659,12 @@ impl crate::script::UiScript {
     /// from a frame's `OnEnter` survives for as long as the cursor stays on that frame.
     pub fn clear_mouseover_override(&mut self) {
         self.model_mut().mouseover_override = None;
+    }
+
+    /// `Clickthrough()`'s flag, for the world pick (`benilla-app`'s `target::ClickthroughCorpses`).
+    #[must_use]
+    pub fn clickthrough_corpses(&self) -> bool {
+        self.model_mut().clickthrough_corpses
     }
 
     /// `CombatLogAdd` lines since the last drain, each with its `addToRawLog` flag: the combat

@@ -96,6 +96,13 @@ pub(super) struct TargetHoverState<'w, 's> {
     /// The corpse reaction gate's inputs (`0x6067d0`).
     factions: Option<Res<'w, super::Factions>>,
     self_store: Query<'w, 's, &'static ObjectStore, With<SelfPlayer>>,
+    /// SuperWoW's `Clickthrough()` (`super::ClickthroughCorpses`): set, a dead unit holding no
+    /// loot for us is not a candidate at all, so the click lands on whatever is behind it.
+    ///
+    /// `Option`, like `factions` above: a harness that drives this pick directly builds the world
+    /// it needs and nothing more, and an absent resource means the feature is off — which is also
+    /// its default.
+    clickthrough: Option<Res<'w, super::ClickthroughCorpses>>,
 }
 
 impl TargetHoverState<'_, '_> {
@@ -105,7 +112,17 @@ impl TargetHoverState<'_, '_> {
     /// whose store has not streamed is refused then.
     fn is_candidate(&self, kind: EntityKind, store: Option<&ObjectStore>) -> bool {
         match kind {
-            EntityKind::Unit | EntityKind::Player => true,
+            EntityKind::Unit | EntityKind::Player => {
+                // SuperWoW's `Clickthrough`: a body with nothing in it for us is looked through.
+                // The test is `CanLootUnit`'s own (dead, and `UNIT_DYNFLAG_LOOTABLE`), so
+                // "lootless" means one thing to the verb, to this pick and to the loot sparkle —
+                // and because that bit is per-viewer on the server, a corpse somebody else may
+                // loot is lootless *to us*, which is exactly the pile this feature is for.
+                //
+                // A LIVE unit is never skipped, whatever its flags: the feature is about corpses,
+                // and skipping a living mob would make it unclickable.
+                !clickthrough_skips(self.clickthrough.as_deref().is_some_and(|c| c.0), store)
+            }
             EntityKind::Corpse => {
                 let Some(word) = self.corpse_pick.0 else {
                     return true;
@@ -122,6 +139,15 @@ impl TargetHoverState<'_, '_> {
             _ => false,
         }
     }
+}
+
+/// Whether SuperWoW's `Clickthrough` looks through this body: the flag is set, and the unit is
+/// dead and holds no loot for us. `CanLootUnit`'s own test, negated — so "lootless" means one
+/// thing to that verb, to this pick and to the loot sparkle, and because the bit is per-viewer on
+/// the server a corpse somebody else may loot is lootless *to us*, which is the pile the feature
+/// is for.
+fn clickthrough_skips(on: bool, store: Option<&ObjectStore>) -> bool {
+    on && store.is_some_and(|s| s.0.unit_is_dead() && !s.0.unit_lootable())
 }
 
 /// The posed pick's geometry under one model root: its skinned parts. Ours are dropped while
@@ -1079,6 +1105,49 @@ mod tests {
         assert!(
             trigger.contains(&main_hand),
             "a body with no geometry of its own still offers what it holds"
+        );
+    }
+
+    /// SuperWoW's `Clickthrough`: a dead body with no loot for us is looked through, and nothing
+    /// else is — not a living mob whatever its flags, and nothing at all while the flag is clear.
+    #[test]
+    fn clickthrough_looks_through_an_empty_body_and_nothing_else() {
+        /// The three fields the test reads. `unit_is_dead` is `max > 0 && health == 0`, so the
+        /// maximum is load-bearing: without it a corpse reads as a unit whose health has not
+        /// streamed, which is why this fixture carries all three.
+        const F_HEALTH: u16 = 22;
+        const F_MAX_HEALTH: u16 = 28;
+        const F_DYNAMIC_FLAGS: u16 = 143;
+        let store = |health: u32, flags: u32| {
+            ObjectStore(benilla_protocol::messages::ObjectFields::from_pairs(&[
+                (F_HEALTH, health),
+                (F_MAX_HEALTH, 100),
+                (F_DYNAMIC_FLAGS, flags),
+            ]))
+        };
+        let dead_empty = store(0, 0);
+        let dead_lootable = store(0, 0x1);
+        let alive = store(100, 0);
+
+        assert!(
+            clickthrough_skips(true, Some(&dead_empty)),
+            "the body this feature exists for: dead, and nothing in it for us"
+        );
+        assert!(
+            !clickthrough_skips(true, Some(&dead_lootable)),
+            "a body we CAN loot stays clickable — looking through it would break looting"
+        );
+        assert!(
+            !clickthrough_skips(true, Some(&alive)),
+            "a living unit is never skipped, whatever its flags: that would make mobs unclickable"
+        );
+        assert!(
+            !clickthrough_skips(false, Some(&dead_empty)),
+            "and nothing is skipped while the flag is clear, which is the default"
+        );
+        assert!(
+            !clickthrough_skips(true, None),
+            "a unit whose descriptor has not streamed is not known to be empty"
         );
     }
 }
