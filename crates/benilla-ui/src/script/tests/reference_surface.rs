@@ -274,6 +274,16 @@ fn allowed_beyond_1_12() -> HashSet<&'static str> {
         "Clickthrough",
         "SetMouseoverUnit",
         "SpellInfo",
+        // SuperWoW's `CanLootUnit`, `GetSpeed` and `UnitNameplate` (script/compat/superwow.rs),
+        // three facts 1.12's Lua cannot reach: whether a corpse holds loot for us (the dyn-flag
+        // bit the loot sparkle reads, which is per-viewer on the server so it means *may* loot),
+        // the player's own speed in yd/s (the reference computes it C-side for the movement code
+        // and publishes it nowhere), and a unit's nameplate frame (1.12's only route is scanning
+        // `WorldFrame:GetChildren()` and reading regions positionally). `UnitNameplate` is the
+        // same lookup as `C_NamePlate.GetNamePlateForUnit` through one shared wrapper.
+        "CanLootUnit",
+        "GetSpeed",
+        "UnitNameplate",
         // SuperWoW's `CombatLogAdd(text)` (script/compat/superwow.rs): one line appended to
         // `WoWCombatLog.txt`, which 1.12 writes C-side off its own chat router and gives Lua no
         // way into. It is also a detection name in its own right — BigWigs' Spell Requests gates

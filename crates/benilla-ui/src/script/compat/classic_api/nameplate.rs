@@ -28,8 +28,13 @@ use crate::script::object::frame_wrapper;
 use crate::script::unit::{guid_token, token_guid};
 use crate::script::Model;
 
-/// A plate's Lua frame value, by the arena id its handle maps to.
-fn plate_frame(lua: &Lua, frame: crate::widget::FrameHandle) -> mlua::Result<Table> {
+/// A plate's Lua frame value, by the arena id its handle maps to. Shared with SuperWoW's
+/// `UnitNameplate` (`compat/superwow.rs`), which is the same lookup under the older name — one
+/// wrapper, so the two cannot hand back different objects for one plate.
+pub(in crate::script::compat) fn plate_frame(
+    lua: &Lua,
+    frame: crate::widget::FrameHandle,
+) -> mlua::Result<Table> {
     let id = lua
         .app_data_mut::<Model>()
         .expect("model app_data")
@@ -269,6 +274,26 @@ mod tests {
                 .unwrap(),
             "a string that is not one of our tokens is nil, not a raise"
         );
+    }
+
+    /// SuperWoW's `UnitNameplate("unit")` is this same lookup under the older name, and hands
+    /// back the **same object** — an addon that feature-detects one and falls back to the other
+    /// must not get two different frames for one plate.
+    #[test]
+    fn unit_nameplate_is_the_same_frame_as_the_namespaced_getter() {
+        let s = script();
+        assert!(s
+            .eval::<bool>(
+                r#"return UnitNameplate("target") ~= nil
+                   and UnitNameplate("target") == C_NamePlate.GetNamePlateForUnit("target")"#
+            )
+            .unwrap());
+        assert!(
+            s.eval::<bool>(r#"return UnitNameplate("pet") == nil"#)
+                .unwrap(),
+            "a unit with no plate up is nil, not a raise"
+        );
+        assert!(s.eval::<bool>("return UnitNameplate() == nil").unwrap());
     }
 
     #[test]

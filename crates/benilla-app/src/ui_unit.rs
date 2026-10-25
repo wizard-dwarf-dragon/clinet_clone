@@ -759,7 +759,10 @@ fn feed_self_movement(
     // `Option`, like `player` and the queries: a UI-only harness has no world at all, and the
     // indoor bit is the one field that needs one. Everything else still feeds without it.
     world: Option<benilla_world::world_point::WorldPoint>,
-    self_q: Query<&ObjectStore, With<SelfPlayer>>,
+    // The speed block is `Option` on its own account, not just for a harness: it arrives with the
+    // create block's LIVING half, so there is a window at world entry where the player exists and
+    // its speeds do not.
+    self_q: Query<(&ObjectStore, Option<&crate::net::UnitSpeeds>), With<SelfPlayer>>,
     // The camera rig, for `IsMouselooking()`. `Option` for the same reason `world` is: a UI-only
     // harness builds no camera, and every other field still feeds without one.
     rig: Option<Res<crate::player::CameraControl>>,
@@ -769,7 +772,10 @@ fn feed_self_movement(
     };
     use crate::creature_anim::move_flags;
     let flags = player.as_deref().map_or(0, |p| p.move_flags());
-    let store = self_q.iter().next();
+    let (store, speeds) = match self_q.iter().next() {
+        Some((store, speeds)) => (Some(store), speeds),
+        None => (None, None),
+    };
     script.set_self_movement(benilla_ui::script::SelfMovement {
         swimming: flags & move_flags::SWIMMING != 0,
         mounted: store.is_some_and(|s| s.0.unit_mount_display_id() > 0),
@@ -785,6 +791,10 @@ fn feed_self_movement(
                 | move_flags::TURN_RIGHT)
             != 0,
         shapeshift_form: store.map_or(0, |s| s.0.unit_shapeshift_form()),
+        // SuperWoW's `GetSpeed()`: the reference's own `CMovement::GetCurrentSpeed` walk over our
+        // speed block and the same move flags every field above reads, so the number cannot
+        // disagree with `swimming` or `moving` about what the player is doing this tick.
+        speed: speeds.map_or(0.0, |s| crate::net::current_speed(&s.0, flags)),
         mouselooking: rig.is_some_and(|r| r.mouselooking()),
     });
 }

@@ -113,6 +113,7 @@ mod tests {
             rooted: false,
             moving: false,
             shapeshift_form: 3,
+            speed: 0.0,
         });
 
         assert_eq!(s.eval::<i64>("return IsSwimming()").unwrap(), 1);

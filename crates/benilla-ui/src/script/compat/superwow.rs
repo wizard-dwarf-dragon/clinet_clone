@@ -218,6 +218,77 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     // is dropped by the same rule every routed line follows, which is upstream's behaviour too —
     // the function appends to an open file.
     //
+    // CanLootUnit("unit"): whether that unit's corpse holds loot for us. Needs no new feed —
+    // [`UnitState`] already carries `dynamic_flags` raw and `dead`, so this is the same two-part
+    // test the loot sparkle makes on the engine side (`creature_anim/spell_visual.rs`'s
+    // `shows_loot_sparkle`: `unit_is_dead() && unit_lootable()`), read through the token map
+    // instead of the ECS. One source of truth: a corpse that sparkles answers 1 here.
+    //
+    // `UNIT_DYNFLAG_LOOTABLE` (bit `0x1` of `UNIT_DYNAMIC_FLAGS`) is **per viewer** on the server
+    // — vmangos raises it only for players who may actually loot — so permission is already in
+    // the bit, and "can" means can, not merely "has loot". A unit with no descriptor (an
+    // out-of-range party member, a token naming nothing) answers nil rather than 0.
+    //
+    // 1 or nil, the shape every 1.12 predicate answers in, which an addon tests with `== 1`.
+    g.set(
+        "CanLootUnit",
+        lua.create_function(|lua, token: Option<String>| {
+            let model = lua.app_data_ref::<Model>().expect("model app_data");
+            let u = token.as_deref().and_then(|t| model.unit(t));
+            Ok(crate::script::binding_abi::flag(
+                u.is_some_and(|u| u.dead && u.dynamic_flags & 0x1 != 0),
+            ))
+        })?,
+    )?;
+
+    // UnitNameplate("unit"): that unit's nameplate frame, nil when it has none up. The same
+    // lookup ClassicAPI's `C_NamePlate.GetNamePlateForUnit` makes, through the same
+    // `plate_frame` wrapper, so the two names cannot hand back different objects for one plate —
+    // which matters here, since an addon may well feature-detect one and fall back to the other.
+    //
+    // benilla's plates are engine frames with no FrameXML container, so this is the plate itself
+    // (see `compat/classic_api/nameplate.rs`'s header for the same note about modern's wrapper).
+    g.set(
+        "UnitNameplate",
+        lua.create_function(|lua, token: Option<String>| {
+            let frame = {
+                let model = lua.app_data_ref::<Model>().expect("model app_data");
+                token
+                    .as_deref()
+                    .and_then(|t| model.unit(t))
+                    .map(|u| u.guid)
+                    .filter(|g| *g != 0)
+                    .and_then(|g| model.nameplates.frame_for_guid(g))
+            };
+            match frame {
+                Some(frame) => Ok(Some(super::classic_api::nameplate::plate_frame(
+                    lua, frame,
+                )?)),
+                None => Ok(None),
+            }
+        })?,
+    )?;
+
+    // GetSpeed(): the player's own current movement speed in yards a second, from the per-tick
+    // posture snapshot — the engine side computes it with `net.rs`'s `current_speed`, which is
+    // the reference's own `CMovement::GetCurrentSpeed 0x7c4c90` walk (swimming first, then walk
+    // mode as `min(walk, run)`, then run, each backward leg a `min` with its forward field).
+    //
+    // **What could not be settled**: upstream publishes no usage string for this one (it takes no
+    // argument) and no addon in grom's corpus calls it, so whether its number is the *current*
+    // speed or the unit's *run* speed is not knowable from here. Current is the reading taken,
+    // because it is the one function in the client named after speed that a hook would return,
+    // and because it is the strictly more informative of the two — a snare or a mount shows in
+    // it. The consequence to know: standing still, this is 0, exactly as the reference's own
+    // getter is (`flags & ANY_MOVE == 0`).
+    g.set(
+        "GetSpeed",
+        lua.create_function(|lua, ()| {
+            let model = lua.app_data_ref::<Model>().expect("model app_data");
+            Ok(f64::from(model.self_movement.speed))
+        })?,
+    )?;
+
     // The second argument is the DLL's own: its usage string reads `CombatLogAdd("text" [,
     // addToRawLog])`, printed beside the `Logs\WoWCombatLog.txt` literal it writes to. Truthy,
     // the line is ALSO fired as `RAW_COMBATLOG`, so an addon listening there sees it beside the
@@ -691,6 +762,62 @@ mod tests {
             "pfUI's own gate (`modules/superwow.lua:80`), which enables its GUID-to-name hook \
              over the combat text"
         );
+    }
+
+    /// `CanLootUnit("unit")` is the loot sparkle's own two-part test read through the token map:
+    /// dead, and `UNIT_DYNAMIC_FLAGS` bit `0x1`. A unit with no descriptor answers nil, not 0.
+    #[test]
+    fn can_loot_unit_is_dead_plus_the_lootable_bit() {
+        let mut s = UiScript::new().unwrap();
+        let unit = |dead: bool, flags: u32| {
+            Some(UnitState {
+                exists: true,
+                has_object: true,
+                dead,
+                dynamic_flags: flags,
+                ..Default::default()
+            })
+        };
+        s.set_unit("target", unit(true, 0x1));
+        s.set_unit("mouseover", unit(true, 0x4)); // tapped by someone else, no loot for us
+        s.set_unit("focus", unit(false, 0x1)); // alive and flagged: not a corpse yet
+
+        assert_eq!(s.eval::<i64>(r#"return CanLootUnit("target")"#).unwrap(), 1);
+        assert_eq!(
+            s.eval::<Option<i64>>(r#"return CanLootUnit("mouseover")"#)
+                .unwrap(),
+            None,
+            "nil, not 0 — the 1.12 predicate shape"
+        );
+        assert_eq!(
+            s.eval::<Option<i64>>(r#"return CanLootUnit("focus")"#)
+                .unwrap(),
+            None,
+            "the bit alone is not enough: the sparkle tests dead as well"
+        );
+        assert_eq!(
+            s.eval::<Option<i64>>(r#"return CanLootUnit("party1")"#)
+                .unwrap(),
+            None,
+            "no snapshot at all"
+        );
+        assert_eq!(s.eval::<Option<i64>>("return CanLootUnit()").unwrap(), None);
+    }
+
+    /// `GetSpeed()` reads the posture snapshot's own number, and is 0 before anything feeds one.
+    #[test]
+    fn get_speed_reads_the_fed_snapshot() {
+        let mut s = UiScript::new().unwrap();
+        assert_eq!(
+            s.eval::<f64>("return GetSpeed()").unwrap(),
+            0.0,
+            "standing still — and before the first feed, which read the same"
+        );
+        s.set_self_movement(crate::script::SelfMovement {
+            speed: 14.0, // epic mount
+            ..Default::default()
+        });
+        assert_eq!(s.eval::<f64>("return GetSpeed()").unwrap(), 14.0);
     }
 
     /// `CombatLogAdd(text)` queues one line per call, in order, for the app to append to

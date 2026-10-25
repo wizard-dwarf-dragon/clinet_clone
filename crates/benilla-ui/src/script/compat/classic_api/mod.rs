@@ -55,7 +55,8 @@ mod map;
 mod math_ext;
 mod merchant_frame;
 mod misc;
-mod nameplate;
+// `pub(in …compat)` for its `plate_frame`, which SuperWoW's `UnitNameplate` shares.
+pub(in crate::script::compat) mod nameplate;
 mod new_items;
 mod player_cache;
 mod player_info;

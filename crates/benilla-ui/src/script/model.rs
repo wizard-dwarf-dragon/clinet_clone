@@ -370,7 +370,9 @@ pub struct PlayerCacheEntry {
 /// Lua has no path to any of these at all (no mounted/swim/indoor getter exists on the client),
 /// so there is no reference default to match — `Default` (everything `false`/`0`) is only ever
 /// observed for the one frame before the feed system's first run.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+// No `Eq`: [`SelfMovement::speed`] is an `f32`. Nothing compares two snapshots for equality —
+// the feed assigns a fresh one each tick — so the bound was never load-bearing.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct SelfMovement {
     /// `MOVEFLAG_SWIMMING`.
     pub swimming: bool,
@@ -390,6 +392,10 @@ pub struct SelfMovement {
     pub moving: bool,
     /// `UNIT_FIELD_BYTES_2` byte 3, `0` not shapeshifted (`ShapeshiftForm.dbc` row otherwise).
     pub shapeshift_form: u8,
+    /// SuperWoW's `GetSpeed()`: the player's current speed in yd/s, `benilla-app`'s
+    /// `net::current_speed` over this unit's own speed block and move flags — the reference's
+    /// `CMovement::GetCurrentSpeed 0x7c4c90`. 0 standing still, as that getter is.
+    pub speed: f32,
     /// `IsMouselooking()`: the camera rig's own mouse-look flag, the reference's `[cam+0x90] & 1`
     /// (`CameraControl::mouselooking`) — a right-held turn or a both-button run, not a
     /// left-button orbit. This one *is* 1.12 data; it is here rather than behind its own feed
