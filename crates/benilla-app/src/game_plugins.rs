@@ -554,6 +554,15 @@ pub(crate) mod schedule_tests {
         c.systems.values().any(|s| s.name.contains("benilla_app::"))
     }
 
+    /// A test client opens no audio device: one stream per test process, one process per test,
+    /// floods the system audio server and crackles every sound on the machine.
+    #[test]
+    fn a_test_client_opens_no_audio_device() {
+        let app = headless_client();
+        let output = app.world().non_send_resource::<crate::sound::SoundOutput>();
+        assert!(output.mixer.is_none());
+    }
+
     /// One row of the class table: the type's name for the message, and its `TypeId`.
     type ClassRow = (&'static str, fn() -> TypeId);
 
