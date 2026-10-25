@@ -305,6 +305,14 @@ fn allowed_beyond_1_12() -> HashSet<&'static str> {
         // way into. It is also a detection name in its own right — BigWigs' Spell Requests gates
         // its whole SuperWoW path on `if CombatLogAdd then` (`SpellRequests.lua:6`).
         "CombatLogAdd",
+        // ClassicAPI's `C_ChatInfo` and `C_LossOfControl` (script/compat/classic_api/): the
+        // modern homes of the chat sends, and the modern list of what is stopping the player
+        // acting. Both exist because an installed addon indexes them **unguarded** —
+        // AceComm-3.0's throttler reads `_G.C_ChatInfo.SendAddonMessage` with no test at all
+        // (`ChatThrottleLib.lua:638`) and `SuperCleveRoidMacros/ClassicAPI.lua:237` the same for
+        // the loss-of-control count — so an absent namespace is a raise, not a missing feature.
+        "C_ChatInfo",
+        "C_LossOfControl",
         // ClassicAPI's detection pair (script/compat/classic_api/mod.rs): pfUI gates its whole
         // load on `CLASSIC_API_VERSION`, so this one is load-bearing, not cosmetic.
         "CLASSIC_API_VERSION",

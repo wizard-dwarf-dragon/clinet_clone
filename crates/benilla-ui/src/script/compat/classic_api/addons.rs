@@ -105,6 +105,60 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<Table> {
         })?,
     )?;
 
+    // The pass-throughs that take no argument at all, and the two-argument metadata read: same
+    // name, same contract, same owner (`script/addon.rs`). `GetAddOnInfo` is here whole as well
+    // as field by field above, because `AI_VoiceOver/Compatibility.lua:7` aliases the namespaced
+    // form straight onto the global name and then reads the tuple positionally.
+    t.set(
+        "GetNumAddOns",
+        lua.create_function(|lua, ()| {
+            let f: Function = lua.globals().get("GetNumAddOns")?;
+            f.call::<MultiValue>(())
+        })?,
+    )?;
+    for name in [
+        "GetAddOnInfo",
+        "IsAddOnLoadOnDemand",
+        "EnableAddOn",
+        "DisableAddOn",
+    ] {
+        t.set(
+            name,
+            lua.create_function(move |lua, key: Value| stock(lua, name, key))?,
+        )?;
+    }
+    t.set(
+        "GetAddOnMetadata",
+        lua.create_function(|lua, (key, field): (Value, Value)| {
+            let f: Function = lua.globals().get("GetAddOnMetadata")?;
+            f.call::<MultiValue>((key, field))
+        })?,
+    )?;
+
+    // `GetAddOnEnableState(addonIndexOrName, character)` → `Enum.AddOnEnableState`: 0 none, 1 some
+    // (enabled for *some* characters), 2 all. **The argument order is the namespaced one**, which
+    // is the opposite of the old global's — measured, not assumed: `AI_VoiceOver` aliases the two
+    // and writes the swap out at the call site ("`C_AddOns.GetAddOnEnableState(index, character)`
+    // -- Note the swapped order", `Compatibility.lua:14-16`).
+    //
+    // 1 is unreachable here and that is a fact about 1.12, not a gap: its enable flag is one bit
+    // per addon in one `AddOns.txt`, with no per-character dimension for an addon to be enabled
+    // for *some* characters of. So the answer is 2 or 0, and the `character` argument is accepted
+    // and ignored — an addon passing a name gets the same answer it would get for any other, which
+    // is the truth about this client rather than a guess at a per-character state it does not keep.
+    t.set(
+        "GetAddOnEnableState",
+        lua.create_function(|lua, (key, _character): (Value, Value)| {
+            let enabled = match info_field(lua, key, 3)? {
+                // `GetAddOnInfo`'s 4th return is 1.12's `enabled` flag, 1 or nil.
+                Value::Nil | Value::Boolean(false) => false,
+                Value::Integer(0) => false,
+                _ => true,
+            };
+            Ok(if enabled { 2i64 } else { 0 })
+        })?,
+    )?;
+
     // `GetAddOnOptionalDependencies`: 1.12's `.toc` has only `## Dependencies`/`## RequiredDeps`,
     // both *required*, and `script/addon.rs` folds them into the one `dependencies` list that the
     // stock `GetAddOnDependencies` answers. There is no optional-dependency directive in the
@@ -226,6 +280,69 @@ mod tests {
                 .unwrap(),
             3,
             "absent is NotAvailable (3), not a default of insecure"
+        );
+    }
+
+    /// The seven members `AI_VoiceOver/Compatibility.lua` aliases straight onto the stock global
+    /// names, so each has to answer exactly what the global does — and the enable state has to
+    /// take its arguments in the **namespaced** order, which that file documents at its call site.
+    #[test]
+    fn the_stock_passthroughs_and_the_enable_state_answer_as_the_globals_do() {
+        let s = two_addons();
+        assert_eq!(
+            s.eval::<i64>("return C_AddOns.GetNumAddOns()").unwrap(),
+            s.eval::<i64>("return GetNumAddOns()").unwrap(),
+            "the same count, from the same owner"
+        );
+        // The whole tuple, read positionally as that shim reads it.
+        assert_eq!(
+            s.eval::<(String, String, String)>(
+                "local n, ti, no = C_AddOns.GetAddOnInfo(1) return n, ti, no"
+            )
+            .unwrap(),
+            (
+                "Alpha".to_string(),
+                "Alpha Title".to_string(),
+                "Alpha notes".to_string()
+            )
+        );
+        assert_eq!(
+            s.eval::<Option<i64>>(r#"return C_AddOns.IsAddOnLoadOnDemand("Alpha")"#)
+                .unwrap(),
+            s.eval::<Option<i64>>(r#"return IsAddOnLoadOnDemand("Alpha")"#)
+                .unwrap()
+        );
+
+        // The enable state: 2 for an enabled addon, 0 for a disabled one, never 1 — 1.12 keeps
+        // one enable bit per addon and has no per-character dimension to be partial over.
+        assert_eq!(
+            s.eval::<i64>(r#"return C_AddOns.GetAddOnEnableState("Alpha", "Grom")"#)
+                .unwrap(),
+            2,
+            "enabled for every character, because there is only one list"
+        );
+        assert_eq!(
+            s.eval::<i64>(r#"return C_AddOns.GetAddOnEnableState("Beta", "Grom")"#)
+                .unwrap(),
+            0
+        );
+        // The shim's own swap (`Compatibility.lua:14-16`): the character comes second here.
+        assert_eq!(
+            s.eval::<i64>(
+                r#"local f = function(character, index)
+                       return C_AddOns.GetAddOnEnableState(index, character)
+                   end
+                   return f("Grom", "Alpha")"#
+            )
+            .unwrap(),
+            2
+        );
+        // And the character argument is accepted but changes nothing, which is the honest report
+        // for a client that keeps no per-character state.
+        assert_eq!(
+            s.eval::<i64>(r#"return C_AddOns.GetAddOnEnableState("Alpha", "SomeoneElse")"#)
+                .unwrap(),
+            2
         );
     }
 
