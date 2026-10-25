@@ -37,8 +37,42 @@ pub(crate) fn route(
     }) {
         windows.logs.record(kind.is_combat_log(), &line);
     }
+    // SuperWoW's `RAW_COMBATLOG`, fired for every combat-log line and nothing else — the
+    // `COMBAT_`/`SPELL_` prefix set [`ChatEventKind::is_combat_log`] already names, which is the
+    // same set this function tees to `WoWCombatLog.txt`. Two arguments, as its one consumer in
+    // grom's corpus destructures them (`SuperCleveRoidMacros/Utility.lua:8195`, "arg1=formatted,
+    // arg2=raw"): the printed sentence, and the same sentence with GUIDs where the names are.
+    //
+    // **Before** the `CHAT_MSG_*` fire, which is what "raw" means — upstream hooks the combat-log
+    // parse, ahead of the client's own formatting and printing. An addon that keys state off this
+    // and also handles the `CHAT_MSG_*` therefore sees its own state already moved.
+    //
+    // Gated on a listener, the gate nampower's combat-log family already uses: a raid's combat log
+    // is tens of lines a second and this is a Lua fan-out per line. Nothing registered, nothing
+    // composed (the `arg2` form is built under the same test in [`super::feed`]).
+    if kind.is_combat_log() && script.has_listener(RAW_COMBATLOG) {
+        // The literal, not the const: `reference_ui.rs`'s event gate reads the string AT the
+        // `fire_event` call, so a name reaching it through a variable is invisible to the one
+        // test that asks whether this client fires an event 1.12 never had.
+        script.fire_event(
+            "RAW_COMBATLOG",
+            vec![
+                benilla_ui::script::ScriptValue::Str(event.text.clone()),
+                // No GUID form means no unit name was substituted into this line, so the printed
+                // text *is* its raw form. See [`ChatEvent::raw`].
+                benilla_ui::script::ScriptValue::Str(
+                    event.raw.clone().unwrap_or_else(|| event.text.clone()),
+                ),
+            ],
+        );
+    }
     script.fire_event(event_name(kind), event.script_args());
 }
+
+/// SuperWoW's combat-log event, named once for the two *listener tests* — [`route`]'s and
+/// [`super::feed`]'s, which skips composing `arg2` when nothing is registered. The fire itself
+/// spells the name out; see the comment there.
+pub(crate) const RAW_COMBATLOG: &str = "RAW_COMBATLOG";
 
 /// `ChatFrame_OnEvent`'s composition (`ChatFrame.lua:1369-1468`); `None` for a notice the 1.12 UI
 /// does not print (MODE_CHANGE).

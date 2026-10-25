@@ -274,6 +274,11 @@ fn allowed_beyond_1_12() -> HashSet<&'static str> {
         "Clickthrough",
         "SetMouseoverUnit",
         "SpellInfo",
+        // SuperWoW's `CombatLogAdd(text)` (script/compat/superwow.rs): one line appended to
+        // `WoWCombatLog.txt`, which 1.12 writes C-side off its own chat router and gives Lua no
+        // way into. It is also a detection name in its own right — BigWigs' Spell Requests gates
+        // its whole SuperWoW path on `if CombatLogAdd then` (`SpellRequests.lua:6`).
+        "CombatLogAdd",
         // ClassicAPI's detection pair (script/compat/classic_api/mod.rs): pfUI gates its whole
         // load on `CLASSIC_API_VERSION`, so this one is load-bearing, not cosmetic.
         "CLASSIC_API_VERSION",

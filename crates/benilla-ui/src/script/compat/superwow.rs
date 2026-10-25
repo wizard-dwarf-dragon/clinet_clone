@@ -21,13 +21,20 @@ fn position_values(position: Option<(f32, f32, f32)>) -> (Value, Value, Value) {
     }
 }
 
-/// The wiki's documented detection convention (`Changelog.md`, 1.2): two globals, version info
-/// for an addon to feature-detect. Neither's exact value format is published; a released SuperWoW
-/// version number and a matching free-text string, in the spirit other version pairs use, is
-/// this client's best-effort stand-in — an addon is only ever shown to compare or display these,
-/// never to parse a specific layout.
-const SUPERWOW_VERSION: f64 = 2.2;
-const SUPERWOW_STRING: &str = "SuperWoW 2.2";
+/// The detection pair, **measured off the shipped `SuperWoWhook.dll` rather than guessed**: it
+/// carries `superwowInfo.lua` and the two assignments that file makes, verbatim —
+/// `SUPERWOW_STRING="SuperWoW 2.2 by Balake"` and `SUPERWOW_VERSION="2.2"`.
+///
+/// Two things that correction fixed. The string had been `"SuperWoW 2.2"`, missing the author
+/// clause. And the version had been the Lua **number** `2.2` where upstream assigns a quoted
+/// **string**: every reader in grom's corpus goes through `tonumber(SUPERWOW_VERSION)` or plain
+/// truthiness (pfUI `api/api.lua:13`, `modules/superwow.lua:80`, SuperAPI `:2`, Atlas-CFM
+/// `Interactions.lua:342`), and one of them defaults with `tonumber(SUPERWOW_VERSION or "0.0")`
+/// (`Gromissingcrafts/src/Compatibility.lua:10`) — a string default, which is the author telling
+/// us what they expect. A number works for all of those; it differs under `type()`, and the point
+/// of a detection value is that it is indistinguishable from the real one.
+const SUPERWOW_VERSION: &str = "2.2";
+const SUPERWOW_STRING: &str = "SuperWoW 2.2 by Balake";
 
 pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     let g = lua.globals();
@@ -195,6 +202,68 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
                 Value::Nil,
                 Value::Nil,
             ]))
+        })?,
+    )?;
+
+    // CombatLogAdd(text): append one line to `WoWCombatLog.txt`, the file `/combatlog` opens —
+    // not a chat window, and not an event. BigWigs is both of its readers in grom's corpus and
+    // they use it for the two things it is for: `MageTools.lua:761` writes its own debug trace
+    // into the combat log under a `fileDebug` profile flag, and `SpellRequests.lua:6` tests the
+    // name's mere existence as its SuperWoW detection (`if CombatLogAdd then hasSuperWow = true`),
+    // which is the whole module's gate.
+    //
+    // Queued rather than written here: the file lives on the app's `ChatWindows`
+    // (`ui_chat/logging.rs`), where every routed line already goes, so one writer owns it and a
+    // `CombatLogAdd` line is stamped exactly as a combat line is. A line while the log is closed
+    // is dropped by the same rule every routed line follows, which is upstream's behaviour too —
+    // the function appends to an open file.
+    //
+    // The second argument is the DLL's own: its usage string reads `CombatLogAdd("text" [,
+    // addToRawLog])`, printed beside the `Logs\WoWCombatLog.txt` literal it writes to. Truthy,
+    // the line is ALSO fired as `RAW_COMBATLOG`, so an addon listening there sees it beside the
+    // engine's own lines. That reading is an inference from the name and the two destinations
+    // SuperWoW has (the file, and the event) — the DLL publishes no prose. It is off by default,
+    // which is the half that matters: nothing starts feeding addon text into a combat-log parser
+    // unless its caller asks for it by name.
+    //
+    // Fired from here rather than queued, because upstream's is synchronous: the DLL fires the
+    // event inside the call. `arg2` is the same text — an addon's line has no unit name in it to
+    // spell as a guid, which is exactly the case `ui_chat/frames.rs`'s `route` sends `arg1` for.
+    //
+    // Deviation, deliberate: upstream also accepts no argument (and writes nothing). Anything
+    // that is not a string or a number is ignored rather than raising, because the one real
+    // caller builds its argument by concatenation and a raise inside a debug-trace helper would
+    // take the addon down for a reason the player cannot act on.
+    g.set(
+        "CombatLogAdd",
+        lua.create_function(|lua, (line, raw): (Option<Value>, Option<Value>)| {
+            let text = match line {
+                Some(Value::String(s)) => s.to_str().map(|s| s.to_string()).ok(),
+                Some(Value::Integer(n)) => Some(n.to_string()),
+                Some(Value::Number(n)) => Some(n.to_string()),
+                _ => None,
+            };
+            let Some(text) = text.filter(|t| !t.is_empty()) else {
+                return Ok(());
+            };
+            let also_raw = !matches!(raw, None | Some(Value::Nil) | Some(Value::Boolean(false)))
+                && !matches!(&raw, Some(Value::Integer(0)))
+                && !matches!(&raw, Some(Value::Number(n)) if *n == 0.0);
+            lua.app_data_mut::<Model>()
+                .expect("model app_data")
+                .combat_log_adds
+                .push(text.clone());
+            if also_raw {
+                crate::script::tick::fire_event_into(
+                    lua,
+                    "RAW_COMBATLOG",
+                    vec![
+                        crate::script::ScriptValue::Str(text.clone()),
+                        crate::script::ScriptValue::Str(text),
+                    ],
+                );
+            }
+            Ok(())
         })?,
     )?;
 
@@ -370,6 +439,11 @@ impl crate::script::UiScript {
     /// from a frame's `OnEnter` survives for as long as the cursor stays on that frame.
     pub fn clear_mouseover_override(&mut self) {
         self.model_mut().mouseover_override = None;
+    }
+
+    /// `CombatLogAdd` lines since the last drain, for the app to append to the combat log.
+    pub fn take_combat_log_adds(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.model_mut().combat_log_adds)
     }
 }
 
@@ -588,5 +662,98 @@ mod tests {
             None,
             "no pet snapshot pushed at all"
         );
+    }
+
+    /// The detection pair, exactly as the shipped `SuperWoWhook.dll`'s own `superwowInfo.lua`
+    /// assigns it — read off the binary, not inferred from the wiki.
+    ///
+    /// Both are **strings**. The version had been a Lua number here, which every reader in grom's
+    /// corpus survives (they all `tonumber` it or test truthiness) and `type()` does not — and a
+    /// detection value whose type differs from the real one is a detection value that can be
+    /// caught out. pfUI's own gate is the numeric one, so it is asserted here too.
+    #[test]
+    fn the_detection_pair_is_the_dlls_own_two_assignments() {
+        let s = UiScript::new().unwrap();
+        assert_eq!(
+            s.eval::<(String, String)>("return SUPERWOW_VERSION, SUPERWOW_STRING")
+                .unwrap(),
+            ("2.2".into(), "SuperWoW 2.2 by Balake".into())
+        );
+        assert_eq!(
+            s.eval::<(String, String)>("return type(SUPERWOW_VERSION), type(SUPERWOW_STRING)")
+                .unwrap(),
+            ("string".into(), "string".into()),
+            "quoted in `superwowInfo.lua`, so quoted here"
+        );
+        assert!(
+            s.eval::<bool>("return tonumber(SUPERWOW_VERSION) >= 1.5")
+                .unwrap(),
+            "pfUI's own gate (`modules/superwow.lua:80`), which enables its GUID-to-name hook \
+             over the combat text"
+        );
+    }
+
+    /// `CombatLogAdd(text)` queues one line per call, in order, for the app to append to
+    /// `WoWCombatLog.txt`; the drain empties it.
+    ///
+    /// The shapes are its two real callers': BigWigs builds its argument by concatenation
+    /// (`MageTools.lua:762`, `"MageTools: " .. msg`), and `SpellRequests.lua:6` only ever tests
+    /// that the name exists.
+    #[test]
+    fn combat_log_add_queues_each_line_and_the_drain_empties_it() {
+        let mut s = UiScript::new().unwrap();
+        assert!(
+            s.eval::<bool>("return CombatLogAdd ~= nil").unwrap(),
+            "the name's mere existence is BigWigs' SuperWoW detection"
+        );
+        assert!(s.take_combat_log_adds().is_empty());
+
+        s.run(
+            r#"RawN, RawA1, RawA2 = 0, "", ""
+               Spy = CreateFrame("Frame", "BenillaRawSpy")
+               Spy:SetScript("OnEvent", function()
+                   RawN, RawA1, RawA2 = RawN + 1, arg1, arg2
+               end)
+               Spy:RegisterEvent("RAW_COMBATLOG")
+               CombatLogAdd("MageTools: " .. "Scorch 3 on Boss")
+               CombatLogAdd(42)
+               CombatLogAdd("")
+               CombatLogAdd()
+               CombatLogAdd({})"#,
+        )
+        .unwrap();
+        assert_eq!(
+            s.eval::<i64>("return RawN").unwrap(),
+            0,
+            "no second argument fires nothing: addon text does not reach a combat-log parser \
+             unless its caller asks for that by name"
+        );
+        assert_eq!(
+            s.take_combat_log_adds(),
+            vec!["MageTools: Scorch 3 on Boss".to_string(), "42".to_string()],
+            "a number stringifies; an empty line, no argument and a table each add nothing — and \
+             none of them raises, because the one real caller is a debug-trace helper"
+        );
+        assert!(
+            s.take_combat_log_adds().is_empty(),
+            "the drain takes the queue rather than copying it"
+        );
+
+        // `addToRawLog`, the DLL's own second argument: the line is written AND fired. A `0` is
+        // false, as every 1.12 flag argument is.
+        s.run(r#"CombatLogAdd("BigWigs: pull in 5", 1) CombatLogAdd("quiet", 0)"#)
+            .unwrap();
+        assert_eq!(s.eval::<i64>("return RawN").unwrap(), 1);
+        assert_eq!(
+            s.eval::<(String, String)>("return RawA1, RawA2").unwrap(),
+            ("BigWigs: pull in 5".into(), "BigWigs: pull in 5".into()),
+            "both args are the text: an addon's line has no unit name in it to spell as a guid"
+        );
+        assert_eq!(
+            s.take_combat_log_adds(),
+            vec!["BigWigs: pull in 5".to_string(), "quiet".to_string()],
+            "the file gets both lines either way — the flag adds the event, it does not divert"
+        );
+        assert!(s.errors().is_empty(), "handler errors: {:?}", s.errors());
     }
 }

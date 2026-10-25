@@ -103,18 +103,27 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
     (if m <= 2 { y + 1 } else { y }, m, d)
 }
 
-/// The VM's two flags → the two files, on the frame either flag moves.
+/// The VM's two flags → the two files, on the frame either flag moves; and SuperWoW's
+/// `CombatLogAdd` lines into the combat log.
+///
+/// The flags are read first, so a line added on the same frame the log opened still lands — the
+/// order a player sees in `/combatlog` followed by a macro that writes one.
 pub(super) fn sync_chat_logging(
     script: Option<NonSendMut<UiScript>>,
     mut windows: ResMut<super::frames::ChatWindows>,
 ) {
     let Some(mut script) = script else { return };
-    if !script.take_logging_changes() {
-        return;
+    if script.take_logging_changes() {
+        let (chat, combat) = script.logging_flags();
+        windows.logs.set(false, chat);
+        windows.logs.set(true, combat);
     }
-    let (chat, combat) = script.logging_flags();
-    windows.logs.set(false, chat);
-    windows.logs.set(true, combat);
+    // SuperWoW's `CombatLogAdd(text)`: the addon's own line, stamped and appended exactly as a
+    // routed combat line is. Dropped while the log is closed, by the same rule every routed line
+    // follows — `record` writes only to an open file.
+    for line in script.take_combat_log_adds() {
+        windows.logs.record(true, &line);
+    }
 }
 
 pub(super) fn plugin(app: &mut App) {

@@ -1067,10 +1067,34 @@ pub(super) fn feed_chat(
                 let composed =
                     super::combat::compose_line(&script, line.family, line.variant, &line.fills);
                 if let Some(text) = composed {
+                    // SuperWoW's `RAW_COMBATLOG` `arg2`: the same sentence with every unit name
+                    // spelled as its GUID. This is the only site that holds both — the names were
+                    // just resolved from the very guids the line queued — so it composes a second
+                    // time with the guid in each name slot and hands the result to `route`.
+                    //
+                    // Which slots move, and why "you" stays "you":
+                    // [`super::combat::PendingCombat::guid_fills`].
+                    //
+                    // Paid for only while something is listening: a second `compose_line` per
+                    // combat line is real work in a raid, and the fire is gated the same way.
+                    let raw = script
+                        .has_listener(super::frames::RAW_COMBATLOG)
+                        .then(|| {
+                            super::combat::compose_line(
+                                &script,
+                                line.family,
+                                line.variant,
+                                &line.guid_fills(),
+                            )
+                        })
+                        .flatten();
                     route(
                         &mut script,
                         &mut windows,
-                        &ChatEvent::text_only(line.kind, text),
+                        &ChatEvent {
+                            raw,
+                            ..ChatEvent::text_only(line.kind, text)
+                        },
                     );
                 }
             }

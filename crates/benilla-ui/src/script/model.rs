@@ -790,6 +790,9 @@ pub(crate) struct Model {
     pub(crate) uninvite_requests: Vec<String>,
     /// `ConsoleExec` lines that were not CVar writes.
     pub(crate) console_lines: Vec<String>,
+    /// SuperWoW's `CombatLogAdd` lines, queued for the app to append to `WoWCombatLog.txt`
+    /// (`compat/superwow.rs`). Not chat: nothing is printed to a window.
+    pub(crate) combat_log_adds: Vec<String>,
     /// `LoggingChat` and `LoggingCombat`'s flags, and their change cue.
     pub(crate) logging_chat: bool,
     pub(crate) logging_combat: bool,
@@ -1941,6 +1944,7 @@ impl Model {
             roll_requests: Vec::new(),
             uninvite_requests: Vec::new(),
             console_lines: Vec::new(),
+            combat_log_adds: Vec::new(),
             logging_chat: false,
             logging_combat: false,
             logging_changed: false,

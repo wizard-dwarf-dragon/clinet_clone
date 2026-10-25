@@ -334,6 +334,14 @@ pub(crate) struct ChatEvent {
     /// [`super::feed::deliver`] changes it: the reference's notice arms read `slot+0x9c` for the
     /// token (`0x49c0c2`) before they write it (`0x49bb20`).
     pub slot_state: Option<super::edit::SlotState>,
+    /// SuperWoW's `RAW_COMBATLOG` `arg2`: this same sentence with each named endpoint spelled as
+    /// its **GUID** instead of its name. Set only where the composing site knows both (the
+    /// combat-log drain in [`super::feed`]); `None` elsewhere, and [`super::frames::route`] then
+    /// sends the printed text, which is what a line with no unit name in it says anyway.
+    ///
+    /// Outside `arg1..arg10`: the `CHAT_MSG_*` surface is the reference's and does not grow a
+    /// field. This rides along because `route` is the one funnel every combat line passes.
+    pub raw: Option<String>,
 }
 
 impl ChatEvent {

@@ -485,6 +485,156 @@ fn an_addon_registering_our_own_chat_frame_does_not_double_print() {
     assert!(s.errors().is_empty(), "handler errors: {:?}", s.errors());
 }
 
+/// SuperWoW's `RAW_COMBATLOG`, fired for a combat-log line and nothing else: `arg1` the sentence
+/// as the window prints it, `arg2` the same sentence with its units named by GUID.
+///
+/// The assertions are the one real consumer's own reads, not a shape of my choosing.
+/// `SuperCleveRoidMacros/Utility.lua:10206` registers one frame for this event and triages five
+/// subsystems off it; the two patterns below are `HandleDebuffFade`'s verbatim (`:10095-10096`),
+/// which is what learns a debuff's real duration, and the dispatcher's keyword find on `arg1` is
+/// what lights Overpower's and Revenge's proc window (`:10243`).
+#[test]
+fn a_combat_line_fires_raw_combatlog_with_its_units_named_by_guid() {
+    let _data = benilla_formats::wow_data_or_skip!();
+    let mut s = chat_vm();
+    let mut windows = super::frames::ChatWindows::default();
+    s.run(
+        r#"
+        RawN, RawA1, RawA2, Order = 0, "", "", ""
+        Spy = CreateFrame("Frame", "BenillaRawSpy")
+        Spy:SetScript("OnEvent", function()
+            Order = Order..event..";"
+            if event == "RAW_COMBATLOG" then
+                RawN, RawA1, RawA2 = RawN + 1, arg1, arg2
+            end
+        end)
+        Spy:RegisterEvent("RAW_COMBATLOG")
+        Spy:RegisterEvent("CHAT_MSG_SPELL_AURA_GONE_OTHER")
+    "#,
+    )
+    .unwrap();
+
+    // The fade line, as `AURAREMOVEDOTHER` composes it ("%s fades from %s.") and as its GUID form.
+    let guid = benilla_ui::script::guid_token(0xF130_0000_0000_1234);
+    let mut e = ChatEvent::text_only(K::SpellAuraGoneOther, "Rend fades from Ragged Wolf.".into());
+    e.raw = Some(format!("Rend fades from {guid}."));
+    super::frames::route(&mut s, &mut windows, &e);
+
+    assert_eq!(s.eval::<i64>("return RawN").unwrap(), 1, "fired once");
+    assert_eq!(
+        s.eval::<String>("return RawA1").unwrap(),
+        "Rend fades from Ragged Wolf.",
+        "arg1 is the printed sentence"
+    );
+    assert_eq!(
+        s.eval::<String>("return RawA2").unwrap(),
+        format!("Rend fades from {guid}."),
+        "arg2 names the unit by GUID — the whole point of the event"
+    );
+    assert_eq!(
+        s.eval::<String>("return Order").unwrap(),
+        "RAW_COMBATLOG;CHAT_MSG_SPELL_AURA_GONE_OTHER;",
+        "RAW first: upstream hooks the combat-log parse, ahead of the client's own formatting, so \
+         a handler of the CHAT_MSG sees state this event already moved"
+    );
+
+    // `HandleDebuffFade`'s own two patterns, run against our `arg2`.
+    assert_eq!(
+        s.eval::<String>(r#"local _,_,n = string.find(RawA2, "^(.-) fades from ") return n"#)
+            .unwrap(),
+        "Rend",
+        "the spell name stays a NAME in the raw form; only units are spelled as guids"
+    );
+    assert_eq!(
+        s.eval::<String>(
+            r#"local _,_,g = string.find(RawA2, "from (.-).$")
+               return string.gsub(g, "^0x", "")"#
+        )
+        .unwrap(),
+        format!("{:016X}", 0xF130_0000_0000_1234_u64),
+        "and the guid survives the addon's own capture-and-strip, which it then compares against \
+         UnitExists(\"player\")'s second return"
+    );
+
+    // A line that is not combat raises nothing: the gate is `is_combat_log`, the same set this
+    // router tees to `WoWCombatLog.txt`.
+    super::frames::route(&mut s, &mut windows, &ev(K::Say, "hi there", "Bob"));
+    assert_eq!(
+        s.eval::<i64>("return RawN").unwrap(),
+        1,
+        "a SAY line is not a combat-log line"
+    );
+
+    // No GUID form (a synthetic line, `/chattest`): `arg2` is the printed text rather than nil,
+    // which is what a line with no unit name in it says anyway.
+    super::frames::route(
+        &mut s,
+        &mut windows,
+        &ChatEvent::text_only(K::SpellAuraGoneOther, "Rend fades from you.".into()),
+    );
+    assert_eq!(
+        s.eval::<String>("return RawA2").unwrap(),
+        "Rend fades from you."
+    );
+    assert!(s.errors().is_empty(), "handler errors: {:?}", s.errors());
+}
+
+/// The GUID form itself: [`super::combat::PendingCombat::guid_fills`] over the shipped
+/// `AURAREMOVED` templates, which is where the sentence `arg2` carries is actually built.
+#[test]
+fn the_guid_form_substitutes_the_endpoints_and_leaves_you_alone() {
+    let _data = benilla_formats::wow_data_or_skip!();
+    use super::combat::{Fills, Named, PendingCombat, Variant, AURAREMOVED};
+
+    let bearer = 0xF130_0000_0000_1234_u64;
+    let line = PendingCombat {
+        kind: K::SpellAuraGoneOther,
+        family: AURAREMOVED,
+        variant: Variant::OtherOther,
+        // `AURAREMOVED`'s slots are [Spell, Attacker]: the subject is the aura's BEARER.
+        subject: bearer,
+        object: 0,
+        fills: Fills {
+            attacker: "Ragged Wolf".into(),
+            spell: "Rend".into(),
+            ..Default::default()
+        },
+        named: Named::Ready,
+        tries: 0,
+    };
+
+    GLOBAL_STRINGS.with(|s| {
+        let named = super::combat::compose_line(s, line.family, line.variant, &line.fills);
+        let raw = super::combat::compose_line(s, line.family, line.variant, &line.guid_fills());
+        assert_eq!(named.as_deref(), Some("Rend fades from Ragged Wolf."));
+        assert_eq!(
+            raw,
+            Some(format!(
+                "Rend fades from {}.",
+                benilla_ui::script::guid_token(bearer)
+            )),
+            "one substitution, in the slot whose guid the line recorded"
+        );
+
+        // The SELF variant's "you" is in the template, not in a fill, so it cannot be replaced —
+        // and its consumer depends on that, reading the word and asking for the player's own guid.
+        let me = PendingCombat {
+            variant: Variant::SelfOther,
+            subject: 0,
+            fills: Fills {
+                attacker: String::new(),
+                spell: "Rend".into(),
+                ..Default::default()
+            },
+            ..line
+        };
+        assert_eq!(
+            super::combat::compose_line(s, me.family, me.variant, &me.guid_fills()).as_deref(),
+            Some("Rend fades from you."),
+        );
+    });
+}
+
 /// Listeners run in registration order, as the reference's do, and `ChatFrame1` registered first.
 #[test]
 fn an_addons_handler_sees_the_line_already_in_the_window() {

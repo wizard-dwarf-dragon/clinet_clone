@@ -2635,6 +2635,17 @@ mod tests {
                  1.12 reports another unit's casts nowhere at all",
             ),
             (
+                "RAW_COMBATLOG",
+                "SuperWoW: every combat-log line twice over — as the player reads it, and with \
+                 each unit name spelled as its GUID. 1.12 publishes the combat log only as \
+                 localized sentences naming units by name, so an addon cannot tell two mobs of \
+                 one name apart. SuperCleveRoidMacros funnels FIVE subsystems through this one \
+                 event (`Utility.lua:10206`): immunity and resist learning, hidden-CC detection, \
+                 debuff-duration learning off the GUID half, and the reactive-proc window \
+                 Overpower and Revenge are lit from — which its own comment says ALWAYS comes \
+                 from this text, because SPELL_GO carries hit COUNTS and not miss TYPES",
+            ),
+            (
                 "DEBUFF_ADDED_OTHER",
                 "SuperWoW: another unit's debuff gained, which 1.12's aura surface cannot express",
             ),

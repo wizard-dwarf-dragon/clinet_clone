@@ -1571,6 +1571,37 @@ pub(crate) struct PendingCombat {
     pub tries: u16,
 }
 
+impl PendingCombat {
+    /// This line's [`Fills`] with every unit name spelled as its **GUID** instead: SuperWoW's
+    /// `RAW_COMBATLOG` `arg2`, which is the same sentence in the same grammar with the one
+    /// substitution that makes two mobs of one name distinguishable.
+    ///
+    /// Only slots whose guid the line actually recorded move. A variant that says "you" keeps
+    /// saying it — that word is in the *template*, not in a fill, and its one consumer branches
+    /// on exactly that (`SuperCleveRoidMacros/Utility.lua:10096`: `lower(targetGUID) == "you"`
+    /// then `UnitExists("player")`). [`guid_token`](benilla_ui::script::guid_token) is the
+    /// realm's own `0x%016X` spelling, the one `UnitExists`'s second return answers in, so an
+    /// addon can compare the two without normalising either.
+    ///
+    /// Call it only when something is listening: it costs a `Fills` clone and a second
+    /// [`compose_line`], per combat line.
+    pub(crate) fn guid_fills(&self) -> Fills {
+        let mut fills = self.fills.clone();
+        if self.subject != 0 {
+            fills.attacker = benilla_ui::script::guid_token(self.subject);
+        }
+        if self.object != 0 {
+            fills.victim = benilla_ui::script::guid_token(self.object);
+        }
+        // The `Named` slot is a name too where it is a unit's (a pet, a summoned object); an
+        // item's or a faction's is not a unit and has no guid to spell.
+        if let Named::Unit(guid) = self.named {
+            fills.named = benilla_ui::script::guid_token(guid);
+        }
+        fills
+    }
+}
+
 /// What still has to be looked up before a line's [`Slot::Named`] can be filled: an item through
 /// the item cache (`0x55ba30`), a unit through `GetObjectName` (`0x6264e0`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
