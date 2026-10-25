@@ -86,6 +86,9 @@ pub(crate) struct CastLadder<'w, 's> {
     pub(crate) auto_repeat: ResMut<'w, AutoRepeatActive>,
     pub(crate) trade_skill_opens: ResMut<'w, crate::ui_tradeskill::TradeSkillOpens>,
     pub(crate) ground: ResMut<'w, super::targeting::SpellTargeting>,
+    /// nampower's press-side rules (`np_press.rs`): read-only, so every caster surface can
+    /// carry it without two of them ever reaching it at once.
+    pub(crate) np: Res<'w, super::np_press::PressRules>,
     /// nampower's `SPELL_CAST_EVENT` rows and the live cast's own columns
     /// (`crate::ui_self_cast`): every commit below records one, which is also where
     /// `GetCastInfo` learns a cast's type and target.
@@ -273,6 +276,7 @@ impl CastLadder<'_, '_> {
             &mut self.trade_skill_opens,
             &mut self.ground,
             &mut self.self_casts,
+            &self.np,
         );
     }
 }
@@ -326,6 +330,7 @@ fn send_spell_cast(
     trade_skill_opens: &mut crate::ui_tradeskill::TradeSkillOpens,
     ground: &mut super::targeting::SpellTargeting,
     self_casts: &mut crate::ui_self_cast::SelfCastSends,
+    np: &super::np_press::PressRules,
 ) {
     let now = Instant::now();
     let def = spells.and_then(|s| s.catalog.get(spell_id));
@@ -564,6 +569,22 @@ fn send_spell_cast(
     ) {
         debug!("ui_action: cast {spell_id} refused locally — mounted (0x39)");
         cast_errors.push_local(spell_id, 0x39);
+        return;
+    }
+    // nampower's `NP_PreventMountingWhenBuffCapped`, which its own log line calls "Blocking mount
+    // spell <id> due to buff cap": a mount cast with all 32 positive aura slots taken is refused
+    // here rather than sent for the server to accept and then drop. `np_press.rs` carries the
+    // whole rule, including why the dismount case is exempt where upstream's is not.
+    //
+    // **Silently**, which is upstream's own behaviour and not a shortcut: its report is a line in
+    // its debug log, and 1.12's `SpellCastResult` has no code for "too many auras", so the only
+    // error line available would be a sentence about something else. What the player gets instead
+    // is the global cooldown and the packet both unspent — which is the whole point, since the
+    // alternative is a press that looks like it worked and did nothing.
+    if np.mount_refusal(def, ctx.rel.self_store) {
+        debug!(
+            "ui_action: mount cast {spell_id} refused locally — every buff slot is taken              (NP_PreventMountingWhenBuffCapped)"
+        );
         return;
     }
     // The water leg (`0x609d39–0x609d7b`): 0x50 "Cannot use while swimming" for mounts, Travel
@@ -826,6 +847,7 @@ mod tests {
         world.init_resource::<crate::ui_tradeskill::TradeSkillOpens>();
         world.init_resource::<crate::ui_self_cast::SelfCastSends>();
         world.init_resource::<crate::spell::SpellTargeting>();
+        world.init_resource::<crate::spell::np_press::PressRules>();
         // A bare World has no message storage until it is asked for.
         world.init_resource::<Messages<crate::creature_anim::SheathRequest>>();
         world.init_resource::<Messages<crate::player::StandStateRequest>>();
@@ -846,6 +868,103 @@ mod tests {
                 ladder.send_at_object(spell_id, &ctx(), go_guid);
             })
             .expect("the ladder runs as a one-shot system");
+    }
+
+    /// nampower's `NP_PreventMountingWhenBuffCapped` through the whole ladder: a mount press with
+    /// all 32 buff slots taken spends neither the packet nor the global cooldown, and the row off
+    /// or one slot free sends it as before.
+    ///
+    /// The rule itself is tested in `np_press.rs`; what this adds is that the rung is reached and
+    /// that it sits **above** the commit, which is the only thing that makes it worth having — a
+    /// refusal below `start_gcd` would save nothing.
+    #[test]
+    fn a_mount_press_at_the_buff_cap_spends_neither_the_packet_nor_the_gcd() {
+        use crate::net::ObjectStore;
+        use benilla_formats::SpellDisplay;
+        use benilla_protocol::ObjectFields;
+        const MOUNT: u32 = 458;
+
+        // `buffs` occupied positive slots: the id a dword from field 47, the AURAFLAGS liveness
+        // nibble eight to a dword from 95. Without the nibble every slot reads empty, so a
+        // fixture that wrote ids alone would leave the cap unreached and pass vacuously.
+        let occupied = |buffs: u16| {
+            let mut pairs: Vec<(u16, u32)> = Vec::new();
+            let mut flags = [0u32; 4];
+            for slot in 0..buffs {
+                pairs.push((47 + slot, 5916 + u32::from(slot)));
+                flags[usize::from(slot / 8)] |= 0xb << ((slot % 8) * 4);
+            }
+            for (i, f) in flags.iter().enumerate() {
+                #[allow(clippy::cast_possible_truncation)] // four dwords
+                pairs.push((95 + i as u16, *f));
+            }
+            pairs
+        };
+
+        let press = |enabled: bool, buffs: u16| -> (bool, bool) {
+            let (mut world, rx) = world();
+            world.insert_resource(crate::spell::np_press::PressRules::for_tests(enabled));
+            let mut spells = crate::ui_action::Spells::empty_for_tests();
+            spells.catalog = benilla_formats::SpellCatalog::from_displays(
+                [(
+                    MOUNT,
+                    SpellDisplay {
+                        effect_apply_aura: [crate::spell::np_press::SPELL_AURA_MOUNTED, 0, 0],
+                        // A real mount carries a GCD, which is the thing a refusal saves.
+                        start_recovery_ms: 1_500,
+                        start_recovery_category: 133,
+                        ..Default::default()
+                    },
+                )]
+                .into_iter()
+                .collect(),
+            );
+            world.insert_resource(spells);
+            let pairs = occupied(buffs);
+            let store: &'static ObjectStore =
+                Box::leak(Box::new(ObjectStore(ObjectFields::from_pairs(&pairs))));
+            // The fixture is only worth anything if it really reaches the cap.
+            assert_eq!(
+                store.0.unit_auras().filter(|a| a.is_helpful()).count(),
+                usize::from(buffs),
+                "the descriptor fixture did not plant the buffs it claims"
+            );
+            world
+                .run_system_once(move |mut ladder: CastLadder| {
+                    let base = ctx();
+                    let with_store = cast_target::CastContext {
+                        rel: cast_target::TargetRelations {
+                            self_store: Some(store),
+                            ..base.rel
+                        },
+                        ..base
+                    };
+                    ladder.send(MOUNT, &with_store, CastCommit::Spell);
+                })
+                .expect("the ladder runs as a one-shot system");
+            let sent = rx.try_recv().is_ok();
+            let gcd = world
+                .resource::<crate::spell::Cooldowns>()
+                .gcd(Instant::now())
+                .is_some();
+            (sent, gcd)
+        };
+
+        assert_eq!(
+            press(true, 32),
+            (false, false),
+            "capped and the row on: no packet, and no global cooldown either"
+        );
+        assert_eq!(
+            press(true, 31),
+            (true, true),
+            "one free slot and the aura lands — the press is ordinary"
+        );
+        assert_eq!(
+            press(false, 32),
+            (true, true),
+            "the row off refuses nothing, which is what a player who unticked it asked for"
+        );
     }
 
     /// TryCast's dead rung (`0x6e4c49`): a corpse and a ghost (health 1, the `PLAYER_FLAGS` bit)

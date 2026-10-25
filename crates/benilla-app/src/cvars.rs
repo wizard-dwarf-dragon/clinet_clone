@@ -1420,14 +1420,10 @@ pub(crate) const REGISTERED: &[Registered] = &[
     ours(
         "NP_PreventMountingWhenBuffCapped",
         "1",
-        "nampower addon-compat, STORED ONLY, and this one is a real gap rather than a shrug: \
-         upstream defaults it ON, so a real install refuses a mount cast at 32 buffs instead of \
-         letting the server eat it. Everything it needs is here — `SPELL_AURA_MOUNTED` in the \
-         spell's `effect_apply_aura`, all 32 positive aura slots occupied, \
-         `unit_mount_display_id() == 0` — but the test belongs inside \
-         `spell::cast_send::send_spell_cast`, which already takes 22 parameters and none of them \
-         is the player's own descriptor. It also refuses a press, so it wants a live test rather \
-         than being bolted on",
+        "nampower addon-compat, LIVE: a mount cast with all 32 positive aura slots taken is \
+         refused before the commit instead of being sent for the server to accept and apply \
+         nothing — see crate::spell::np_press::PressRules::mount_refusal, which also exempts a \
+         dismount, the case upstream's own settings label calls \"(breaks dismount)\"",
     ),
     ours(
         "NP_EnableEnhancedTooltips",
@@ -5080,10 +5076,6 @@ mod tests {
             (
                 "NP_PreventRightClickPvPAttack",
                 "NampowerSettings panel writes it; no hook in the right-click interact path",
-            ),
-            (
-                "NP_PreventMountingWhenBuffCapped",
-                "NampowerSettings panel writes it; the cast path has no refusal for it yet",
             ),
             (
                 "NP_EnableEnhancedTooltips",

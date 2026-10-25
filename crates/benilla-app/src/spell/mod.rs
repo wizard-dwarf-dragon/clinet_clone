@@ -18,6 +18,7 @@ pub(crate) mod disenchant;
 mod inflight;
 mod mods;
 pub(crate) mod net;
+pub(crate) mod np_press;
 pub(crate) mod queue;
 pub(crate) mod targeting;
 pub(crate) mod usable;
@@ -60,6 +61,10 @@ impl Plugin for SpellPlugin {
             .init_resource::<queue::SpellQueue>()
             .init_resource::<disenchant::DisenchantRun>()
             .add_observer(queue::on_cvar)
+            // nampower's press side: the rules that decide what a press does when the client
+            // would refuse it (`np_press.rs`).
+            .init_resource::<np_press::PressRules>()
+            .add_observer(np_press::on_cvar)
             .init_resource::<targeting::EnchantConfirmItem>()
             .init_resource::<targeting::PicksSelf>()
             .init_resource::<targeting::CorpsePick>()
