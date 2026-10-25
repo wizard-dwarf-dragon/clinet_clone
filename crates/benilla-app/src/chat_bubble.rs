@@ -25,17 +25,13 @@ use std::collections::HashMap;
 use bevy::ecs::entity::EntityHashSet;
 use bevy::prelude::*;
 
-use benilla_ui::layout::Rect as GxRect;
-use benilla_ui::script::{inset_atlas_bleed, pieces, Backdrop, Insets};
-use benilla_ui::script::{JustifyH, JustifyV, Outline};
+use benilla_ui::script::{BubbleState, Outline, UiScript};
 
 use crate::entities::StandBoxHeight;
 use crate::net::{Embodied, Guid, NetEntity, SelfGuid};
 use crate::ui_chat::{default_color, ChatEventKind};
-use crate::ui_pass::{overlay_z, UiQuad, UiQuadAppend, UiQuads, UvRect};
-use crate::ui_text::{layout_text_quads, measure_text, FontSpec, Justify, TextSeat, UiFontAtlas};
+use crate::ui_text::{measure_text, FontSpec, UiFontAtlas};
 use crate::vplates::{device_snap, gx_px, plate_basis, text_px, VPlateSet, VPlates};
-use benilla_assets::{AssetSet, WorldAssets};
 use benilla_world::view::WorldCamera;
 
 /// The two bubble CVars (registrar `0x603280`), booting at the reference's defaults.
@@ -90,10 +86,9 @@ impl Default for BubbleConfig {
     }
 }
 
-/// The bubble art (`0x4b0940`).
-const BG_TEXTURE: &str = "Interface\\Tooltips\\ChatBubble-Background";
-const EDGE_TEXTURE: &str = "Interface\\Tooltips\\ChatBubble-Backdrop";
-const TAIL_TEXTURE: &str = "Interface\\Tooltips\\ChatBubble-Tail";
+// The bubble art (`0x4b0940`) moved with the drawing: it now lives on the widgets
+// (`benilla_ui::script::chat_bubble`), where the UI pass resolves and tiles it like any other
+// frame's, half-texel bleed inset included.
 
 /// The 0.7 yd lift over the anchor height (`[0x7ffd7c]`).
 const LIFT: f32 = 0.7;
@@ -109,20 +104,6 @@ const MARGIN: f32 = 0.01;
 const WRAP_W: f32 = 0.2;
 /// The border unit (edge size, insets, tail side): 16/1024 of the screen width.
 const BORDER_FRAC: f32 = 16.0 / 1024.0;
-
-/// Paint order inside one bubble's level: the tail covers the bottom edge piece and the text draws
-/// last, as the reference's batch drains textures before font strings (`0x76fb00`).
-const Z_BG: u64 = 0;
-const Z_EDGE: u64 = 1;
-const Z_TAIL: u64 = 2;
-const Z_TEXT: u64 = 3;
-
-/// The z base for the bubble at `rank`, farthest first: the reference's per-frame
-/// `SetFrameLevel(2 + i)` walk (`0x4b12d5`-`0x4b1312`), one level per bubble, under the V-plates.
-fn level_z(rank: usize) -> u64 {
-    let level = (rank as u64).min(overlay_z::BUBBLE_MAX_LEVEL);
-    overlay_z::BUBBLE + level * overlay_z::BUBBLE_STRIDE
-}
 
 /// The CVar gating this kind's bubble (`0x608b0d`); `None` for a kind that does not bubble.
 fn bubble_cvar(kind: ChatEventKind, cfg: &BubbleConfig) -> Option<bool> {
@@ -213,14 +194,6 @@ fn sanitize(text: &str) -> String {
     out
 }
 
-/// The bleed inset for one border piece; zero texels (no patch chain) leaves the UVs alone.
-fn pieces_inset(uvs: [[f32; 2]; 4], texels: Vec2) -> [[f32; 2]; 4] {
-    if texels.x <= 0.0 || texels.y <= 0.0 {
-        return uvs;
-    }
-    inset_atlas_bleed(uvs, texels.x, texels.y)
-}
-
 /// The frame's bottom-left origin, bottom-center on the seat. Deviation: snapped onto the device
 /// pixel grid ([`device_snap`]) so the border art blits 1:1; the reference seats it fractionally.
 fn seat_origin(seat: Vec2, w: f32, scale: f32) -> Vec2 {
@@ -292,43 +265,6 @@ struct Bubbles(HashMap<u64, Bubble>);
 #[derive(Resource, Default)]
 pub(crate) struct BubblesActive(pub(crate) EntityHashSet);
 
-/// The bubble art, loaded at boot. The edge strip tiles UVs past 1 (repeat); bg and tail clamp.
-#[derive(Resource)]
-struct BubbleArt {
-    bg: Handle<Image>,
-    edge: Handle<Image>,
-    tail: Handle<Image>,
-    /// The edge atlas's size in texels, for the half-texel bleed inset.
-    edge_texels: Vec2,
-}
-
-fn load_bubble_art(
-    mut commands: Commands,
-    assets: Option<ResMut<WorldAssets>>,
-    mut images: ResMut<Assets<Image>>,
-) {
-    let Some(mut assets) = assets else {
-        return; // no game data (a bare test app); `drive_bubbles` tolerates the missing art
-    };
-    let bg = assets.sprite_texture(BG_TEXTURE, &mut images);
-    let edge = assets.sprite_texture_tiled(EDGE_TEXTURE, &mut images);
-    let tail = assets.sprite_texture(TAIL_TEXTURE, &mut images);
-    let (Some(bg), Some(edge), Some(tail)) = (bg, edge, tail) else {
-        warn!("chat_bubble: bubble art missing from the patch chain — bubbles will not draw");
-        return;
-    };
-    let edge_texels = images.get(&edge).map_or(Vec2::ZERO, |i| {
-        let s = i.texture_descriptor.size;
-        Vec2::new(s.width as f32, s.height as f32)
-    });
-    commands.insert_resource(BubbleArt {
-        bg,
-        edge,
-        tail,
-        edge_texels,
-    });
-}
-
 /// Every frame: drain the queue through the spawn gate (`0x608ac0`), ramp each bubble's fade
 /// against its lifetime and the 20 yd re-test (`0x4b0c30`), publish [`BubblesActive`], and draw.
 #[allow(clippy::type_complexity)] // one Bevy system's full input set
@@ -342,8 +278,6 @@ fn drive_bubbles(
     self_q: Query<&Transform, With<Embodied>>,
     camera: Query<(&Camera, &Transform), With<WorldCamera>>,
     mut atlas: Option<ResMut<UiFontAtlas>>,
-    mut quads: ResMut<UiQuads>,
-    art: Option<Res<BubbleArt>>,
     heights: Query<&StandBoxHeight>,
     time: Res<Time>,
     // The device scale, for the seat's pixel snap.
@@ -351,6 +285,12 @@ fn drive_bubbles(
     // SuperWoW's `ChatBubbleRange` (`docs/ADDON_COMPAT.md`): `range_sq` replaces `MAX_DIST_SQ` at
     // both range gates below.
     cfg: Res<BubbleConfig>,
+    // The widgets (`benilla_ui::script::chat_bubble`): this system decides what is on screen and
+    // hands the result over, exactly as `vplates.rs` does for the plates.
+    script: Option<NonSendMut<UiScript>>,
+    // The seam, to divide out: everything below is window px and the widget layer takes FrameXML
+    // units. The same conversion the plate geometry makes.
+    ui_scale: Res<crate::ui_script::UiScaleCvar>,
 ) {
     active.0.clear();
     let now = time.elapsed_secs();
@@ -413,13 +353,11 @@ fn drive_bubbles(
             },
         );
     }
-    if bubbles.0.is_empty() {
-        return;
-    }
+    // No early return on an empty set: the widget layer still has to hear it, or last frame's
+    // bubbles stay on screen. Everything below runs over an empty map for nothing.
 
-    // ── Tick + draw ─────────────────────────────────────────────────────────────────────────
+    // ── Tick + hand over ─────────────────────────────────────────────────────────────────────────
     let cam = camera.single().ok();
-    let art = art.as_deref();
     let scale = window.single().map_or(1.0, Window::scale_factor);
     let trace = std::env::var("WOW_BUBBLE_TRACE").as_deref() == Ok("1");
     let mut dead = Vec::new();
@@ -451,8 +389,8 @@ fn drive_bubbles(
         if b.alpha <= 0.0 {
             continue;
         }
-        // No camera, atlas or art: lifetimes tick, nothing draws.
-        let (Some((cam, cam_pose)), true) = (cam, atlas.is_some() && art.is_some()) else {
+        // No camera or atlas: lifetimes tick, nothing is laid out.
+        let (Some((cam, cam_pose)), true) = (cam, atlas.is_some()) else {
             continue;
         };
         // The anchor (`0x4b0c30`), from this frame's `Transform` and constants only. A seat behind
@@ -487,29 +425,22 @@ fn drive_bubbles(
     // Sorted farthest first (`0x4b1360`), levels stamped head to tail (`0x4b1309`). The reference
     // re-sorts only on a change; sorting every frame gives the same list.
     stack_sort(&mut pending);
-    let (Some((_, cam_pose)), Some(atlas), Some(art)) = (cam, atlas.as_deref_mut(), art) else {
-        return; // the tick's same gate kept `pending` empty
-    };
-    for (rank, p) in pending.iter().enumerate() {
-        let Some(b) = bubbles.0.get(&p.guid) else {
-            continue; // despawned between the tick and the draw
-        };
-        draw_bubble(
-            atlas,
-            &mut quads,
-            art,
-            b,
-            p.seat,
-            p.viewport,
-            scale,
-            trace,
-            p.entity,
-            p.anchor,
-            p.unit_pos,
-            cam_pose,
-            level_z(rank),
-        );
+    // The widget layer hears about every frame, bubbles or none: an empty feed is what retires
+    // the last of them. A VM-less harness still ticks the lifetimes above.
+    let Some(mut script) = script else { return };
+    let mut states: Vec<BubbleState> = Vec::with_capacity(pending.len());
+    if let (Some((_, cam_pose)), Some(atlas)) = (cam, atlas.as_deref_mut()) {
+        let seam = window.single().map_or(1.0, |w| {
+            crate::ui_script::seam_scale(w.height(), ui_scale.0)
+        });
+        for p in &pending {
+            let Some(b) = bubbles.0.get(&p.guid) else {
+                continue; // despawned between the tick and the hand-over
+            };
+            states.push(bubble_state(atlas, b, p, scale, seam, trace, cam_pose));
+        }
     }
+    script.sync_chat_bubbles(&states);
 }
 
 /// Farthest camera distance first, so the index is the frame level. Ties break on guid, as the
@@ -535,33 +466,27 @@ struct Pending {
     unit_pos: Vec3,
 }
 
-/// Append one bubble's draw list: the backdrop pieces, the tail and the wrapped, centered text.
-fn draw_bubble(
+/// One bubble's widget state: the text measurement that decides its size, the seat it hangs from,
+/// and the border unit — in FrameXML units, which is what `benilla_ui::script::chat_bubble` takes.
+///
+/// Every number here was computed for the quad lane before the widgets existed, in the same order
+/// and from the same law; what changed is where it lands. The measurement stays here because the
+/// *frame* has to be sized to the text, and the widget layer has no measurer of its own.
+fn bubble_state(
     atlas: &mut UiFontAtlas,
-    quads: &mut UiQuads,
-    art: &BubbleArt,
     b: &Bubble,
-    seat: Vec2,
-    viewport: Vec2,
+    p: &Pending,
     scale: f32,
+    seam: f32,
     trace: bool,
-    // The `bub` trace's inputs.
-    entity: Entity,
-    anchor: Vec3,
-    unit_pos: Vec3,
     cam_pose: &Transform,
-    // This bubble's frame level as a z base.
-    z: u64,
-) {
-    let basis = plate_basis(viewport);
-    let border = border_px(viewport, basis);
+) -> BubbleState {
+    let basis = plate_basis(p.viewport);
+    let border = border_px(p.viewport, basis);
     let margin = gx_px(MARGIN, basis);
 
     // Shaped at the exact window-derived em, so the glyphs are never a rescaled bitmap.
     let px = text_px(TEXT_H, basis);
-    if px <= 0.0 {
-        return;
-    }
     let mut e = atlas.lock();
     let spec = FontSpec {
         path: None, // `NAMEPLATE_FONT`: Friz Quadrata, the engine's default face
@@ -575,94 +500,21 @@ fn draw_bubble(
     let (line_w, _) = measure_text(&mut e, &b.text, None, spec);
     let box_w = if line_w > cap { cap } else { line_w.max(floor) };
     let (_, box_h) = measure_text(&mut e, &b.text, Some(box_w), spec);
+    drop(e);
     let (text_w, text_h) = (box_w.ceil(), box_h.ceil());
 
     // The frame hugs the text layout plus the margin, bottom-center on the seat, growing upward.
     let w = text_w + 2.0 * margin;
     let h = text_h + 2.0 * margin;
-    let origin = seat_origin(seat, w, scale);
-    let (left, bottom) = (origin.x, origin.y);
-    let frame = Rect::new(left, bottom - h, left + w, bottom);
-    let alpha = b.alpha;
+    // The seat is snapped in window px, before the seam divides out, so the border art still blits
+    // 1:1 — the deviation [`seat_origin`] documents, kept now that the layout resolves the rect.
+    let origin = seat_origin(p.seat, w, scale);
 
-    // The backdrop (`0x4b0a35` into `0x76a5d0`): one value feeds the four insets and both
-    // edge-size fields. `pieces` is y-up, so y negates across the seam.
-    let bd = Backdrop {
-        bg_file: Some(BG_TEXTURE.to_string()),
-        edge_file: Some(EDGE_TEXTURE.to_string()),
-        tile: false,
-        tile_size: 0.0,
-        edge_size: border,
-        insets: Insets {
-            left: border,
-            right: border,
-            top: border,
-            bottom: border,
-        },
-        bg_color: [1.0; 4],
-        border_color: [1.0; 4],
-    };
-    let up = GxRect::new(-frame.max.y, frame.min.x, -frame.min.y, frame.max.x);
-    for p in pieces(up, &bd) {
-        // Equal insets keep every piece axis-aligned: a y-down rect from its TL and BR corners.
-        let rect = Rect::new(
-            p.corners[0][0],
-            -p.corners[0][1],
-            p.corners[2][0],
-            -p.corners[2][1],
-        );
-        // The border pieces share one 256×32 atlas: without the half-texel inset, bilinear blends
-        // in the neighbour's column, white at alpha 0 beside the top slice, a pale line.
-        let uvs = if p.is_bg {
-            p.uvs
-        } else {
-            pieces_inset(p.uvs, art.edge_texels)
-        };
-        quads.overlays.push(UiQuad {
-            rect,
-            z_key: z + if p.is_bg { Z_BG } else { Z_EDGE },
-            texture: Some(if p.is_bg {
-                art.bg.clone()
-            } else {
-                art.edge.clone()
-            }),
-            uv: UvRect::from_corners(uvs),
-            color: [1.0, 1.0, 1.0, alpha],
-            ..default()
-        });
-    }
-    // The tail (`0x4b0af1`): a border-unit square, TOPRIGHT on the bottom lifted border/4.
-    let tail_top = frame.max.y - border * 0.25;
-    let cx = (frame.min.x + frame.max.x) * 0.5;
-    quads.overlays.push(UiQuad {
-        rect: Rect::new(cx - border, tail_top, cx, tail_top + border),
-        z_key: z + Z_TAIL,
-        texture: Some(art.tail.clone()),
-        uv: UvRect::FULL,
-        color: [1.0, 1.0, 1.0, alpha],
-        ..default()
-    });
-    // The text, centered in the margin box and wrapped at the cap.
-    let center = Vec2::new(cx, (frame.min.y + frame.max.y) * 0.5);
-    let mut text_quads = layout_text_quads(
-        &mut e,
-        &b.text,
-        Rect::from_center_size(center, Vec2::new(box_w, box_h)),
-        [b.color[0], b.color[1], b.color[2], alpha],
-        Justify {
-            h: JustifyH::Center,
-            v: JustifyV::Middle,
-        },
-        z + Z_TEXT,
-        spec,
-        // Exact, so the text stays rigid against the device-snapped frame.
-        TextSeat::Exact,
-    );
-    drop(e);
     if trace {
         eprintln!(
-            "bubble-trace: viewport={viewport:?} frame=({:.1},{:.1})..({:.1},{:.1}) border={border:.1} alpha={alpha:.2} text={:?}",
-            frame.min.x, frame.min.y, frame.max.x, frame.max.y, b.text
+            "bubble-trace: viewport={:?} seat=({:.1},{:.1}) size=({w:.1}x{h:.1}) \
+             border={border:.1} alpha={:.2} text={:?}",
+            p.viewport, origin.x, origin.y, b.alpha, b.text
         );
     }
     // The jitter decomposition (`WOW_MOVE_TRACE` tag `bub`): `anchor=` and `pos=` differ by a
@@ -675,30 +527,47 @@ fn draw_bubble(
             &format!(
                 "e={} vp=({:.0},{:.0}) anchor=[{:.4},{:.4},{:.4}] cam=[{:.4},{:.4},{:.4}] \
                  fwd=[{:.4},{:.4},{:.4}] pos=[{:.4},{:.4},{:.4}] scr=({:.3},{:.3}) \
-                 frame=({:.2},{:.2}) scale={scale:.2}",
-                entity.index(),
-                viewport.x,
-                viewport.y,
-                anchor.x,
-                anchor.y,
-                anchor.z,
+                 seat=({:.2},{:.2}) scale={scale:.2}",
+                p.entity.index(),
+                p.viewport.x,
+                p.viewport.y,
+                p.anchor.x,
+                p.anchor.y,
+                p.anchor.z,
                 cp.x,
                 cp.y,
                 cp.z,
                 cf.x,
                 cf.y,
                 cf.z,
-                unit_pos.x,
-                unit_pos.y,
-                unit_pos.z,
-                seat.x,
-                seat.y,
-                frame.min.x,
-                frame.max.y,
+                p.unit_pos.x,
+                p.unit_pos.y,
+                p.unit_pos.z,
+                p.seat.x,
+                p.seat.y,
+                origin.x,
+                origin.y,
             ),
         );
     }
-    quads.overlays.append(&mut text_quads);
+
+    BubbleState {
+        key: p.guid,
+        // The bubble's own bottom centre, y flipped into FrameXML's bottom-up space: the same
+        // conversion `vplates.rs` makes for a plate's top centre.
+        seat: (
+            (origin.x + w * 0.5) / seam,
+            (p.viewport.y - origin.y) / seam,
+        ),
+        width: w / seam,
+        height: h / seam,
+        text: b.text.clone(),
+        color: b.color,
+        alpha: b.alpha,
+        border: border / seam,
+        font_height: px / seam,
+        wrap_width: box_w / seam,
+    }
 }
 
 /// The bubble stage; [`crate::nameplates`] orders after it to read [`BubblesActive`].
@@ -734,13 +603,16 @@ impl Plugin for ChatBubblePlugin {
             .init_resource::<BubbleConfig>()
             .init_resource::<Bubbles>()
             .init_resource::<BubblesActive>()
-            .add_systems(Startup, load_bubble_art.after(AssetSet::Open))
-            // After the V-plate drive, whose verdict the spawn gate reads.
+            // After the V-plate drive, whose verdict the spawn gate reads, and **before the
+            // paint**: this system now writes widgets instead of quads, and
+            // `ui_script::extract::paint_script` has to see this frame's bubbles to draw them this
+            // frame. It used to sit inside `UiQuadAppend`, which is the window *after* the paint —
+            // right for an appender, a frame late for a feed.
             .add_systems(
                 Update,
                 drive_bubbles
                     .after(VPlateSet)
-                    .in_set(UiQuadAppend)
+                    .before(crate::ui_script::UiPaint)
                     .in_set(BubbleSet),
             );
     }
@@ -941,28 +813,11 @@ mod tests {
         );
     }
 
-    /// One contiguous band per bubble, ascending with rank, so no two bubbles interleave.
-    #[test]
-    fn each_bubble_gets_its_own_level_band() {
-        // The four pieces of one bubble, in paint order, all inside one level.
-        const { assert!(Z_BG < Z_EDGE && Z_EDGE < Z_TAIL && Z_TAIL < Z_TEXT) };
-        const { assert!(Z_TEXT < overlay_z::BUBBLE_STRIDE) };
-        for rank in 0..8usize {
-            // ...and every piece strictly below the next bubble's background.
-            assert!(level_z(rank) + Z_TEXT < level_z(rank + 1) + Z_BG);
-        }
-        assert!(level_z(1) > level_z(0), "later rank draws later");
-    }
-
-    /// However many bubbles are live, none reaches the V-plates above or the combat text below.
-    #[test]
-    fn the_bubble_band_stays_between_its_neighbours() {
-        for rank in [0, 1, 1_000, usize::MAX] {
-            let z = level_z(rank);
-            assert!(z >= overlay_z::BUBBLE, "over the floating numbers");
-            assert!(z + Z_TEXT < overlay_z::VPLATE, "under the V-plates");
-        }
-    }
+    // The two z-band tests that used to live here are gone with the band: a bubble's paint order
+    // inside itself is now the widget layer's (the backdrop under the regions, the text in the
+    // Overlay layer over the tail in Artwork), and its order against the other bubbles and the
+    // V-plates is frame levels — `benilla_ui::script::chat_bubble` owns both, and the sort test
+    // below still pins the rank this file hands over.
 
     /// Farthest camera distance first, guid breaking an exact tie.
     #[test]
@@ -983,8 +838,8 @@ mod tests {
             vec![2, 3, 7, 9],
             "farthest first; the 400-yd² pair ordered by guid"
         );
-        // The rank the draw uses is the frame level: the nearest speaker draws last.
-        assert!(level_z(0) < level_z(p.len() - 1));
+        // The index in this order IS the frame level the widget layer stamps (`2 + rank`), so the
+        // nearest speaker's bubble draws over the rest.
     }
 
     /// 16 px at 1024-wide 4:3 (width/64), damped past the plate knee.

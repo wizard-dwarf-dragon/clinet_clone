@@ -34,6 +34,7 @@ mod camera_view;
 mod cast_events;
 mod channel;
 mod char_stats;
+pub mod chat_bubble;
 mod chat_misc;
 mod chat_send;
 mod chat_types;
@@ -186,6 +187,7 @@ pub use char_stats::{
     weapon_subclass_skill, BankBagSlots, InvSlotView, InventorySlots, ItemRawFields,
     UnitCombatStats, BANK_BAG_SLOT_COUNT, INVENTORY_SLOT_COUNT, SKILL_DEFENSE, SKILL_UNARMED,
 };
+pub use chat_bubble::BubbleState;
 pub use chat_misc::EmoteRequest;
 pub use chat_send::ChatSend;
 pub use chat_types::ChatTypeColor;

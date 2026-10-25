@@ -54,7 +54,14 @@ fn family(rel: &str) -> Family {
 /// - `debug_panel/mod.rs` and `debug_panel/lighting_controls.rs` drive CVars through
 ///   `UiScript::set_cvar_engine`, the same queue Lua's `SetCVar` feeds, so the dev panel and the
 ///   interface cannot hold different values for one CVar.
-const CEILING: usize = 43;
+/// - `chat_bubble.rs` holds it because the chat bubbles **are widgets**, for the same reason
+///   `vplates.rs` — already in this census, and this file's exact twin — holds it for the
+///   V-plates: a bubble's *existence* is world state (the projection, the lifetime, the 20 yd
+///   re-test, the stacking sort) and its *presentation* is a frame pool, and one file knowing both
+///   is what keeps the two from disagreeing about a bubble. Moving it under `ui_` would satisfy
+///   the census and split a single-sourced feed in half; the alternative the wall offers — "feed a
+///   model value instead" — is precisely what it does, [`benilla_ui::script::BubbleState`].
+const CEILING: usize = 44;
 
 /// How far under [`CEILING`] the count may sit before the test asks for the ceiling to follow it.
 const SLACK: usize = 4;

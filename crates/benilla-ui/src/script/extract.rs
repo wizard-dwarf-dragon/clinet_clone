@@ -349,9 +349,13 @@ impl UiScript {
                             shadow: data.font_shadow,
                             outline: data.outline,
                             alpha_gradient: data.alpha_gradient,
-                            // The owner's property: an addon's strings on a plate slide with it.
-                            world_seat: owner
-                                .is_some_and(|o| super::nameplate::is_world_seated(&model, o)),
+                            // The owner's property: an addon's strings on a plate or a chat
+                            // bubble slide with it. Both are world-seated — the app projects a
+                            // world anchor for each every frame — so both want the one snap.
+                            world_seat: owner.is_some_and(|o| {
+                                super::nameplate::is_world_seated(&model, o)
+                                    || model.chat_bubbles.holds(o)
+                            }),
                         }
                     } else {
                         // The draw gate is the texture slot, never the colour (`0x7706e0`: empty

@@ -161,16 +161,15 @@ pub(crate) struct UiQuads {
 /// region sets `1 << 20`), so the whole lane paints under the player UI.
 pub(crate) mod overlay_z {
     /// Floating combat, XP and honor numbers, drawn by the client in the world scene under all UI.
+    ///
+    /// **The lane's only remaining tenant.** The chat bubbles used to hold a band above this one
+    /// (and the V-plates a band above that, as a ceiling for it): all three are widgets now —
+    /// plates in `vplates.rs`, bubbles in `chat_bubble.rs` — so their order comes from frame
+    /// strata and levels, where the reference's does. A band for one tenant is just 0, and the
+    /// bubbles' own ordering against the plates improved by the move: as frames they take levels
+    /// 2, 3, 4… over the plates' 1, which is the reference's own order, where the band layout had
+    /// them underneath.
     pub(crate) const WORLD_TEXT: u64 = 0;
-    /// The chat bubbles: one frame level per live bubble, farthest from the camera first.
-    pub(crate) const BUBBLE: u64 = 1 << 8;
-    /// Keys per bubble level: its bg, edge, tail and text.
-    pub(crate) const BUBBLE_STRIDE: u64 = 4;
-    /// The V-plates, over every bubble; a unit never shows both, so this orders only across units.
-    pub(crate) const VPLATE: u64 = 1 << 16;
-    /// The highest bubble level below [`VPLATE`], a guard rail far past any real count (a bubble
-    /// needs a speaker within 20 yd).
-    pub(crate) const BUBBLE_MAX_LEVEL: u64 = (VPLATE - BUBBLE) / BUBBLE_STRIDE - 1;
 }
 
 /// Clear the append lane at the top of the [`UiQuadAppend`] window, before every appender.

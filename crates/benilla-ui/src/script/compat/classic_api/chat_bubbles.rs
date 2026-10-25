@@ -1,24 +1,20 @@
 //! ClassicAPI's `C_ChatBubbles`: the speech bubbles an addon wants to restyle.
 //!
-//! **Answers an empty list, and that is the truthful answer here, not a stub.** The function's
-//! contract is "hand me the bubble *frames*", so an addon can walk their regions and repaint
-//! them — pfUI's does exactly that, replacing each bubble's textures with its own backdrop and
-//! re-fonting the `FontString` it finds inside (`modules/bubbles.lua:30-48`). This client has no
-//! such frames to hand over: bubbles are drawn natively by `benilla-app`'s `chat_bubble.rs` as a
-//! 2-D world overlay, the same way the reference's own `CGChatBubbleFrame` is drawn — they are
-//! not Lua frames and have no regions a script can reach.
+//! **Answers the live bubbles.** The function's contract is "hand me the bubble *frames*", so an
+//! addon can walk their regions and repaint them — pfUI's does exactly that, blanking each
+//! bubble's textures and re-fonting the `FontString` it finds inside
+//! (`modules/bubbles.lua:30-48`). This file used to answer an empty list, truthfully, because the
+//! bubbles were drawn straight into the overlay quad lane and were not Lua frames at all; they
+//! are now a widget pool (`script/chat_bubble.rs`), which is also what the reference has.
 //!
-//! So the honest report is zero, and the consequence is that bubbles render in this client's own
-//! style rather than pfUI's. The alternative was leaving the namespace absent, which is strictly
-//! worse: `ipairs(nil)` raises, and the call sits in `ScanBubbles`, which pfUI runs the frame
-//! after **every** `CHAT_MSG_SAY`/`YELL`/`MONSTER_SAY`/`MONSTER_YELL` — so the absence raised on
-//! any NPC or player speaking within earshot, repeatedly, for a cosmetic feature.
-//!
-//! Making the native bubbles addressable from Lua is the real fix and is not built: it would mean
-//! giving each live bubble a frame with a texture and a `FontString`, kept in step with the
-//! native overlay's own spawn, stacking and expiry rules. `docs/ADDON_COMPAT.md` carries the row.
+//! Pool order, live bubbles only, a fresh table per call. The order is stable for a bubble's whole
+//! life, which is what an addon keying a cache on the frame needs; it is **not** the stacking
+//! order, which changes every frame with the camera (`chat_bubble::BubbleState`).
 
 use mlua::{Lua, Table};
+
+use crate::script::object::frame_wrapper;
+use crate::script::Model;
 
 pub(super) fn install(lua: &Lua) -> mlua::Result<Table> {
     let t = lua.create_table()?;
@@ -27,7 +23,21 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<Table> {
     // let a caller's own writes into it survive into the next caller's loop.
     t.set(
         "GetAllChatBubbles",
-        lua.create_function(|lua, ()| lua.create_table())?,
+        lua.create_function(|lua, ()| {
+            let live = {
+                let model = lua.app_data_ref::<Model>().expect("model app_data");
+                model.chat_bubbles.live()
+            };
+            let out = lua.create_table()?;
+            for (i, frame) in (1..).zip(live) {
+                let id = lua
+                    .app_data_mut::<Model>()
+                    .expect("model app_data")
+                    .frame_id(frame);
+                out.set(i, frame_wrapper(lua, id)?)?;
+            }
+            Ok(out)
+        })?,
     )?;
 
     Ok(t)
@@ -37,9 +47,13 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<Table> {
 mod tests {
     use crate::script::UiScript;
 
-    /// The shape the call site needs: `ipairs` over it must run zero times and not raise.
+    /// Nobody talking is an **empty list, not nothing**: `ipairs(nil)` raises, and the call sits
+    /// in pfUI's `ScanBubbles`, which it runs the frame after *every*
+    /// `CHAT_MSG_SAY`/`YELL`/`MONSTER_SAY`/`MONSTER_YELL` — so an absent namespace raised on any
+    /// NPC or player speaking within earshot, repeatedly, for a cosmetic feature. The live case,
+    /// and pfUI's own loop over it, are in `script/chat_bubble.rs`'s tests.
     #[test]
-    fn it_answers_an_empty_list_rather_than_nothing() {
+    fn a_silent_world_answers_an_empty_list_rather_than_nothing() {
         let s = UiScript::new().unwrap();
         assert_eq!(
             s.eval::<i64>("return table.getn(C_ChatBubbles.GetAllChatBubbles())")

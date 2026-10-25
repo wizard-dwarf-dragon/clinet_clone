@@ -2635,6 +2635,14 @@ mod tests {
                  1.12 reports another unit's casts nowhere at all",
             ),
             (
+                "CREATE_CHATBUBBLE",
+                "SuperWoW: a chat bubble appeared, `arg1` its frame — the third and last of its \
+                 events, and the one that could not honestly be fired until the bubbles were \
+                 widgets (`benilla-ui`'s `script/chat_bubble.rs`) rather than overlay quads. 1.12 \
+                 publishes no bubble edge at all: pfUI's own workaround is to re-scan the whole \
+                 bubble list the frame after every say, yell and monster line",
+            ),
+            (
                 "RAW_COMBATLOG",
                 "SuperWoW: every combat-log line twice over — as the player reads it, and with \
                  each unit name spelled as its GUID. 1.12 publishes the combat log only as \
