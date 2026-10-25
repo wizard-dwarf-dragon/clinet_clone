@@ -1267,10 +1267,13 @@ fn weapon_enchant(
         .countdowns(guid)
         .and_then(|c| c.enchant_deadline_ms(u32::from(TEMP_ENCHANTMENT_SLOT)));
     let obj = objects.object(guid)?;
-    obj.item_enchant(TEMP_ENCHANTMENT_SLOT)?;
+    // The id is the reference's own gate (`0x4c97f8`, a nonzero dword with no DBC lookup) and is
+    // now kept rather than discarded: SuperWoW's `GetWeaponEnchantID` is exactly this number.
+    let enchant_id = obj.item_enchant(TEMP_ENCHANTMENT_SLOT)?;
     Some(benilla_ui::script::WeaponEnchant {
         remaining_ms,
         charges: obj.item_enchant_charges(TEMP_ENCHANTMENT_SLOT),
+        enchant_id,
     })
 }
 

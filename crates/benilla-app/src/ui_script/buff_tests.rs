@@ -645,6 +645,7 @@ fn the_temporary_enchant_row_shows_a_weapon_enchant_and_moves_the_top_row_aside(
 
     s.set_weapon_enchants(
         Some(benilla_ui::script::WeaponEnchant {
+            enchant_id: 1,
             remaining_ms: Some(480_000),
             charges: 0,
         }),
@@ -724,10 +725,12 @@ fn an_idle_enchant_row_rewrites_the_bar_as_the_reference_does() {
     // Both hands: off hand in slot 1, main hand in slot 2 to its left (`BuffFrame.lua:179-223`).
     s.set_weapon_enchants(
         Some(benilla_ui::script::WeaponEnchant {
+            enchant_id: 1,
             remaining_ms: Some(480_000),
             charges: 0,
         }),
         Some(benilla_ui::script::WeaponEnchant {
+            enchant_id: 1,
             remaining_ms: Some(120_000),
             charges: 0,
         }),

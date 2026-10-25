@@ -8,6 +8,13 @@ use mlua::{Lua, Value};
 
 use super::super::Model;
 
+/// A quest chat link, the DLL's own `|cffffff00|Hquest:%d:%d|h[%s]|h|r` (its format string, read
+/// off `SuperWoWhook.dll`). Shared by `GetQuestLinkForLogIndex` and `GetQuestLinkForID`, which
+/// upstream builds with the one formatter.
+fn quest_link(quest_id: u32, level: u32, title: &str) -> String {
+    format!("|cffffff00|Hquest:{quest_id}:{level}|h[{title}]|h|r")
+}
+
 /// `(x, y, z)` as three Lua values, nil three times for an unresolved position — never a table,
 /// as the wiki's `UnitPosition`/`CursorPosition` are read as `local x, y, z = UnitPosition(...)`.
 fn position_values(position: Option<(f32, f32, f32)>) -> (Value, Value, Value) {
@@ -51,9 +58,12 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     // and the bare name cannot disagree. A header row's id is `0`, as that one documents, and an
     // index past the end is nil.
     //
-    // The link is `|Hquest:<id>:<level>|h[<title>]|h`, the shape the stock quest-log shift-click
-    // builds and `item_mixin`'s own fixture pins. A header row has no link — nil, not a link to
-    // quest 0 — and the level is the row's, which is what a receiver's tooltip shows.
+    // The link is `|cffffff00|Hquest:%d:%d|h[%s]|h|r`, **the DLL's own format string**, read off
+    // its string pool beside these two names. It had been built here without the colour wrapper,
+    // on the reasoning that it matched the stock quest-log shift-click — but 1.12 has no quest
+    // links at all, so there was no stock shape to match and the measured one is the only
+    // authority. A header row has no link — nil, not a link to quest 0 — and the level is the
+    // row's, which is what a receiver's tooltip shows.
     g.set(
         "GetQuestIDForLogIndex",
         lua.create_function(|lua, index: Option<usize>| {
@@ -72,7 +82,34 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
                 .and_then(|i| i.checked_sub(1))
                 .and_then(|i| model.quest_log.entries.get(i))
                 .filter(|e| !e.is_header && e.quest_id != 0)
-                .map(|e| format!("|Hquest:{}:{}|h[{}]|h", e.quest_id, e.level, e.title)))
+                .map(|e| quest_link(e.quest_id, e.level, &e.title)))
+        })?,
+    )?;
+
+    // GetQuestLinkForID(questID): the same link for a quest named by **id** rather than by log
+    // row — `GetQuestLinkForLogIndex`'s sibling, and the one of the pair that does not need the
+    // quest to be in the log at all.
+    //
+    // **Partial, and the gap is one feed.** This answers from the quest log, which is the only
+    // id-to-title source the VM holds. Upstream reaches further: its next string after this one's
+    // usage line is `Requesting quest ID %d from server`, so a quest the log does not hold is a
+    // `CMSG_QUEST_QUERY` and a nil until the answer lands. This client already has that exact
+    // machinery app-side — `ui_quest_log.rs`'s ask-once `QuestLog::template` cache, over the same
+    // opcode — so finishing the row means a request queue out of here and a (id → title, level)
+    // feed back, not new protocol work. Until then a quest outside the log is nil, which is also
+    // what upstream answers on the first call for one.
+    g.set(
+        "GetQuestLinkForID",
+        lua.create_function(|lua, quest_id: Option<u32>| {
+            let model = lua.app_data_ref::<Model>().expect("model app_data");
+            Ok(quest_id.filter(|id| *id != 0).and_then(|id| {
+                model
+                    .quest_log
+                    .entries
+                    .iter()
+                    .find(|e| !e.is_header && e.quest_id == id)
+                    .map(|e| quest_link(e.quest_id, e.level, &e.title))
+            }))
         })?,
     )?;
 
@@ -218,6 +255,91 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     // is dropped by the same rule every routed line follows, which is upstream's behaviour too —
     // the function appends to an open file.
     //
+    // GetWeaponEnchantID(): the two temporary weapon enchantments' own ids, main hand then off
+    // hand, nil for a weapon with none — the one thing `GetWeaponEnchantInfo` cannot say. The
+    // reference reads that very dword as its gate (`0x4c97f8`, nonzero, no DBC lookup) and then
+    // reports only that there *was* one, so on the stock surface no addon can tell Windfury from
+    // Rockbiter, or a shaman's imbue from a rogue's poison.
+    //
+    // **The shape is a reading, not a measurement**: upstream publishes no usage string (the
+    // function takes no argument) and nothing in grom's corpus calls it. Two returns in main-then-
+    // off-hand order is the shape its sibling already answers in — `GetWeaponEnchantInfo` is six
+    // values as two triples in that order — and a caller reading only the first gets the hand that
+    // matters either way.
+    g.set(
+        "GetWeaponEnchantID",
+        lua.create_function(|lua, ()| {
+            let model = lua.app_data_ref::<Model>().expect("model app_data");
+            let id = |hand: usize| -> Value {
+                match model.weapon_enchants[hand] {
+                    Some(e) => Value::Integer(i64::from(e.enchant_id)),
+                    None => Value::Nil,
+                }
+            };
+            Ok(mlua::MultiValue::from_vec(vec![id(0), id(1)]))
+        })?,
+    )?;
+
+    // GetMapBoundaries(continentIndex, zoneIndex) and
+    // GetMapPositionWorldLoc(continentIndex, zoneIndex, mapX, mapY): the world rect a map covers,
+    // and the inverse of `GetPlayerMapPosition` — a point on the map back to world coordinates.
+    // Both indices are the pair `SetMapZoom` takes, 1-based, with zone `0` meaning the whole
+    // continent; they resolve through `worldmap::loc_rect_at`, the same windowing the hover grid
+    // does, so no two readers of a selection can disagree about which rect it means.
+    //
+    // **The position maths is this client's own forward projection, inverted.**
+    // `benilla-world`'s `map_proj::zone_world` is the reference's `0x4a7100`, whose own note is
+    // that used one axis per call it inverts `zone_uv` — the function `GetPlayerMapPosition`
+    // answers from. Transcribed here rather than called because `benilla-ui` does not depend on
+    // `benilla-world`; the round trip is asserted in a test, which is the thing that actually
+    // keeps the two in step.
+    //
+    // `mapX` is the horizontal fraction and so the world **Y** axis, `mapY` the vertical and so
+    // world **X** — `WorldMapArea`'s own convention (its left/right are world Y, its top/bottom
+    // world X), and the reason the returns are named world *loc* rather than x and y.
+    //
+    // **What could not be settled**: upstream publishes the argument list and not the returns, and
+    // nothing in grom's corpus calls either. `GetMapBoundaries` answers the four in
+    // `WorldMapArea.dbc`'s own field order — LocLeft, LocRight, LocTop, LocBottom — which is the
+    // order the row is laid out in and the only order with any evidence behind it.
+    g.set(
+        "GetMapBoundaries",
+        lua.create_function(|lua, (c, z): (Option<u32>, Option<u32>)| {
+            let model = lua.app_data_ref::<Model>().expect("model app_data");
+            let Some((l, r, t, b)) = c.and_then(|c| {
+                crate::script::worldmap::loc_rect_at(&model.worldmap, c, z.unwrap_or(0))
+            }) else {
+                return Ok(mlua::MultiValue::new());
+            };
+            Ok(mlua::MultiValue::from_vec(vec![
+                Value::Number(f64::from(l)),
+                Value::Number(f64::from(r)),
+                Value::Number(f64::from(t)),
+                Value::Number(f64::from(b)),
+            ]))
+        })?,
+    )?;
+    g.set(
+        "GetMapPositionWorldLoc",
+        lua.create_function(
+            |lua, (c, z, map_x, map_y): (Option<u32>, Option<u32>, Option<f64>, Option<f64>)| {
+                let model = lua.app_data_ref::<Model>().expect("model app_data");
+                let rect = c.and_then(|c| {
+                    crate::script::worldmap::loc_rect_at(&model.worldmap, c, z.unwrap_or(0))
+                });
+                let (Some((l, r, t, b)), Some(u), Some(v)) = (rect, map_x, map_y) else {
+                    return Ok(mlua::MultiValue::new());
+                };
+                let wy = f64::from(l) - (f64::from(l) - f64::from(r)) * u;
+                let wx = f64::from(t) - (f64::from(t) - f64::from(b)) * v;
+                Ok(mlua::MultiValue::from_vec(vec![
+                    Value::Number(wx),
+                    Value::Number(wy),
+                ]))
+            },
+        )?,
+    )?;
+
     // TrackUnit("unit") / UntrackUnit("unit"): put a minimap tracking dot on a named unit, and
     // take it off. The set is by **guid**, not by token, so a tracked raid member keeps its dot
     // while the roster shuffles its token out from under it.
@@ -623,7 +745,7 @@ mod tests {
         assert_eq!(
             s.eval::<Option<String>>("return GetQuestLinkForLogIndex(2)")
                 .unwrap(),
-            Some("|Hquest:1234:5|h[Kobold Camp Cleanup]|h".to_string())
+            Some("|cffffff00|Hquest:1234:5|h[Kobold Camp Cleanup]|h|r".to_string())
         );
         assert_eq!(
             s.eval::<Option<u32>>("return C_QuestLog.GetQuestIDForLogIndex(2)")
@@ -810,6 +932,148 @@ mod tests {
                 .unwrap(),
             "pfUI's own gate (`modules/superwow.lua:80`), which enables its GUID-to-name hook \
              over the combat text"
+        );
+    }
+
+    /// `GetQuestLinkForID` answers the same link as the log-index form for a quest the log holds,
+    /// and nil for one it does not — see its own comment for the feed that would close that.
+    #[test]
+    fn the_link_by_id_agrees_with_the_link_by_row() {
+        let mut s = UiScript::new().unwrap();
+        s.set_quest_log(crate::script::QuestLogState {
+            entries: vec![
+                crate::script::QuestLogEntryView {
+                    title: "Durotar".into(),
+                    is_header: true,
+                    ..Default::default()
+                },
+                crate::script::QuestLogEntryView {
+                    title: "Kobold Camp Cleanup".into(),
+                    quest_id: 1234,
+                    level: 5,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        });
+        assert!(s
+            .eval::<bool>(
+                "return GetQuestLinkForID(1234) == GetQuestLinkForLogIndex(2)
+                    and GetQuestLinkForID(1234) ~= nil"
+            )
+            .unwrap());
+        assert_eq!(
+            s.eval::<Option<String>>("return GetQuestLinkForID(9999)")
+                .unwrap(),
+            None,
+            "a quest the log does not hold: the server round trip is not built"
+        );
+        assert_eq!(
+            s.eval::<Option<String>>("return GetQuestLinkForID(0)")
+                .unwrap(),
+            None,
+            "quest 0 is a header's id, never a quest"
+        );
+        assert_eq!(
+            s.eval::<Option<String>>("return GetQuestLinkForID()")
+                .unwrap(),
+            None
+        );
+    }
+
+    /// The map pair: `GetMapBoundaries` hands back the `WorldMapArea` rect, and
+    /// `GetMapPositionWorldLoc` is the **inverse of `GetPlayerMapPosition`** — which is the
+    /// assertion that matters, because the maths is transcribed from `benilla-world`'s own
+    /// forward projection rather than shared with it.
+    #[test]
+    fn the_map_pair_round_trips_against_the_forward_projection() {
+        use crate::script::{WorldMapContinentView, WorldMapZoneView};
+
+        // Durotar-shaped numbers: left/right are world Y, top/bottom world X, and both axes run
+        // DOWNWARD with the map (the reference's `1 − t` law), which is why left > right.
+        const ZONE: (f32, f32, f32, f32) = (-500.0, -5000.0, 1000.0, -2000.0);
+        let mut s = UiScript::new().unwrap();
+        s.set_world_map_catalog(vec![WorldMapContinentView {
+            name: "Kalimdor".into(),
+            map_file: "Kalimdor".into(),
+            world_rect: (0.0, 0.0, 1.0, 1.0),
+            loc_rect: (0.0, -10000.0, 5000.0, -5000.0),
+            zone_grid: Vec::new(),
+            zones: vec![WorldMapZoneView {
+                name: "Durotar".into(),
+                loc_rect: ZONE,
+                ..Default::default()
+            }],
+        }]);
+
+        assert_eq!(
+            s.eval::<(f64, f64, f64, f64)>("return GetMapBoundaries(1, 1)")
+                .unwrap(),
+            (-500.0, -5000.0, 1000.0, -2000.0),
+            "WorldMapArea.dbc's own field order: LocLeft, LocRight, LocTop, LocBottom"
+        );
+        assert_eq!(
+            s.eval::<(f64, f64, f64, f64)>("return GetMapBoundaries(1, 0)")
+                .unwrap(),
+            (0.0, -10000.0, 5000.0, -5000.0),
+            "zone 0 is the whole continent, as SetMapZoom means it"
+        );
+
+        // The three fixed points of the lerp, each a corner a caller can check by hand.
+        assert_eq!(
+            s.eval::<(f64, f64)>("return GetMapPositionWorldLoc(1, 1, 0, 0)")
+                .unwrap(),
+            (1000.0, -500.0),
+            "(0,0) is the map's top-left, which is (LocTop, LocLeft) in world terms"
+        );
+        assert_eq!(
+            s.eval::<(f64, f64)>("return GetMapPositionWorldLoc(1, 1, 1, 1)")
+                .unwrap(),
+            (-2000.0, -5000.0),
+            "and (1,1) the bottom-right"
+        );
+        assert_eq!(
+            s.eval::<(f64, f64)>("return GetMapPositionWorldLoc(1, 1, 0.5, 0.5)")
+                .unwrap(),
+            (-500.0, -2750.0),
+            "the centre"
+        );
+
+        // The round trip, against `map_proj::zone_uv`'s own law transcribed as the forward
+        // direction: a world point projected to a map fraction comes back as itself.
+        for (wx, wy) in [(0.0f32, -1000.0f32), (-1500.0, -4000.0), (900.0, -600.0)] {
+            let (l, r, t, b) = ZONE;
+            let u = 1.0 - (wy - r) / (l - r);
+            let v = 1.0 - (wx - b) / (t - b);
+            let (bx, by) = s
+                .eval::<(f64, f64)>(&format!("return GetMapPositionWorldLoc(1, 1, {u}, {v})"))
+                .unwrap();
+            assert!(
+                (bx - f64::from(wx)).abs() < 0.5 && (by - f64::from(wy)).abs() < 0.5,
+                "round trip from ({wx}, {wy}) through ({u}, {v}) came back ({bx}, {by})"
+            );
+        }
+
+        // A continent or zone index nothing holds answers nothing, not a zero.
+        assert_eq!(
+            s.eval::<Option<f64>>("return GetMapBoundaries(9, 1)")
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            s.eval::<Option<f64>>("return GetMapBoundaries(1, 9)")
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            s.eval::<Option<f64>>("return GetMapPositionWorldLoc(1, 1, 0.5)")
+                .unwrap(),
+            None,
+            "a missing coordinate is not a zero"
+        );
+        assert_eq!(
+            s.eval::<Option<f64>>("return GetMapBoundaries()").unwrap(),
+            None
         );
     }
 

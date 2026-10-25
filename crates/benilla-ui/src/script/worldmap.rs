@@ -327,6 +327,23 @@ fn hover(wm: &WorldMapState, x: f32, y: f32) -> Hover {
         .unwrap_or(Hover::Miss)
 }
 
+/// The `WorldMapArea` loc rect for a 1-based continent and zone, zone `0` meaning the whole
+/// continent — the same `(continentIndex, zoneIndex)` pair `SetMapZoom` takes and the same
+/// windowing [`grid_area`] does, so the three cannot disagree about which rect a selection means.
+///
+/// For SuperWoW's `GetMapBoundaries`/`GetMapPositionWorldLoc` (`compat/superwow.rs`).
+pub(in crate::script) fn loc_rect_at(
+    state: &WorldMapState,
+    c: u32,
+    z: u32,
+) -> Option<(f32, f32, f32, f32)> {
+    let cont = state.continents.get(c.checked_sub(1)? as usize)?;
+    match z {
+        0 => Some(cont.loc_rect),
+        z => Some(cont.zones.get(z as usize - 1)?.loc_rect),
+    }
+}
+
 /// The direct area's row by id, bound-checked as the reference's `[0xc0d5bc]` lookup is
 /// (`0x4a6d24`); an id no row carries is `None`, its NULL.
 fn direct_row(state: &WorldMapState) -> Option<&WorldMapZoneView> {

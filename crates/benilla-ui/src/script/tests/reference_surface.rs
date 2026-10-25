@@ -290,6 +290,16 @@ fn allowed_beyond_1_12() -> HashSet<&'static str> {
         // puts the whole raid on the minimap with these.
         "TrackUnit",
         "UntrackUnit",
+        // SuperWoW's `GetMapBoundaries`/`GetMapPositionWorldLoc` (script/compat/superwow.rs): the
+        // world rect a map covers, and the inverse of `GetPlayerMapPosition`. 1.12 publishes the
+        // forward direction only — a map fraction for a unit — and `WorldMapArea.dbc`'s rects
+        // nowhere at all, so nothing on that surface can turn a point on the map into a place.
+        "GetMapBoundaries",
+        "GetMapPositionWorldLoc",
+        // SuperWoW's `GetWeaponEnchantID` (script/compat/superwow.rs): the temporary weapon
+        // enchant's own id, which 1.12 reads as its gate and then never reports — so nothing on
+        // that surface can tell Windfury from Rockbiter.
+        "GetWeaponEnchantID",
         // SuperWoW's `CombatLogAdd(text)` (script/compat/superwow.rs): one line appended to
         // `WoWCombatLog.txt`, which 1.12 writes C-side off its own chat router and gives Lua no
         // way into. It is also a detection name in its own right — BigWigs' Spell Requests gates
@@ -375,6 +385,10 @@ fn allowed_beyond_1_12() -> HashSet<&'static str> {
         "GetPlayerInfoByGUID",
         "GetQuestIDForLogIndex",
         "GetQuestLinkForLogIndex",
+        // SuperWoW's `GetQuestLinkForID(questID)` (script/compat/superwow.rs): the same link for a
+        // quest named by id rather than by log row. 1.12 has no quest links at all, so neither
+        // form is derivable from the stock API.
+        "GetQuestLinkForID",
         "CancelPlayerAuraSlot",
         "CancelPlayerAuraSpellId",
         "CastSpellByNameNoQueue",

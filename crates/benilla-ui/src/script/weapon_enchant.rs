@@ -32,6 +32,11 @@ pub struct WeaponEnchant {
     pub remaining_ms: Option<u64>,
     /// The charges dword, 0 for none.
     pub charges: u32,
+    /// `ITEM_FIELD_ENCHANTMENT` slot 1's own id — the nonzero dword that is this struct's whole
+    /// gate. Carried for SuperWoW's `GetWeaponEnchantID` (`compat/superwow.rs`), which is the
+    /// one thing `GetWeaponEnchantInfo` cannot say: the reference reads the id and reports only
+    /// that there *was* one, so no addon can tell Windfury from Rockbiter.
+    pub enchant_id: i32,
 }
 
 impl super::UiScript {
@@ -77,6 +82,44 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
 mod tests {
     use crate::script::{UiScript, WeaponEnchant};
 
+    /// SuperWoW's `GetWeaponEnchantID`: the ids behind the same two enchants, in the same
+    /// main-then-off-hand order the six-value sibling uses, nil for a hand with none.
+    #[test]
+    fn get_weapon_enchant_id_answers_the_two_ids_in_hand_order() {
+        let mut s = UiScript::new().unwrap();
+        assert_eq!(s.arity("GetWeaponEnchantID()").unwrap(), 2);
+        assert_eq!(
+            s.eval::<(Option<i64>, Option<i64>)>("return GetWeaponEnchantID()")
+                .unwrap(),
+            (None, None),
+            "nothing enchanted is two nils, not two zeroes"
+        );
+
+        s.set_weapon_enchants(
+            Some(WeaponEnchant {
+                remaining_ms: Some(1_800_000),
+                charges: 0,
+                enchant_id: 283, // Windfury Weapon rank 1
+            }),
+            None,
+        );
+        assert_eq!(
+            s.eval::<(Option<i64>, Option<i64>)>("return GetWeaponEnchantID()")
+                .unwrap(),
+            (Some(283), None),
+            "a one-handed imbue names its hand and leaves the other nil"
+        );
+        // The pair agrees with its sibling about WHICH hands are enchanted, which is the only
+        // thing the two can contradict each other about.
+        assert!(s
+            .eval::<bool>(
+                "local m, _, _, o = GetWeaponEnchantInfo()
+                 local mi, oi = GetWeaponEnchantID()
+                 return (m ~= nil) == (mi ~= nil) and (o ~= nil) == (oi ~= nil)"
+            )
+            .unwrap());
+    }
+
     /// `BuffFrame.lua:163` destructures all six at once.
     #[test]
     fn get_weapon_enchant_info_returns_six_values_on_every_path() {
@@ -97,6 +140,7 @@ mod tests {
         // Main hand only: an 8-minute Windfury with no charges.
         s.set_weapon_enchants(
             Some(WeaponEnchant {
+                enchant_id: 0,
                 remaining_ms: Some(480_000),
                 charges: 0,
             }),
@@ -129,10 +173,12 @@ mod tests {
         // Both hands: a charged poison off hand, no countdown known on it.
         s.set_weapon_enchants(
             Some(WeaponEnchant {
+                enchant_id: 0,
                 remaining_ms: Some(1_500),
                 charges: 0,
             }),
             Some(WeaponEnchant {
+                enchant_id: 0,
                 remaining_ms: None,
                 charges: 42,
             }),
@@ -150,6 +196,7 @@ mod tests {
         // An elapsed timer is the number 0, which the row's `if ( expiration )` takes as true.
         s.set_weapon_enchants(
             Some(WeaponEnchant {
+                enchant_id: 0,
                 remaining_ms: Some(0),
                 charges: 0,
             }),
@@ -179,6 +226,7 @@ mod tests {
         let mut s = UiScript::new().unwrap();
         s.set_weapon_enchants(
             Some(WeaponEnchant {
+                enchant_id: 0,
                 remaining_ms: Some(480_000),
                 charges: 0,
             }),
