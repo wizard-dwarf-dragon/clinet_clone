@@ -393,6 +393,13 @@ fn revealed_overlays(state: &WorldMapState) -> Vec<&WorldMapOverlayView> {
 
 impl super::UiScript {
     /// Pushes the catalog at startup, queueing `WORLD_MAP_UPDATE` so an open map repaints.
+    /// The host's `AreaTrigger.dbc`, zone-resolved, for `C_Map.GetAreaTriggerInfo`. Installed on
+    /// every VM build like the spell and item-set probes; a VM without one answers nothing, which
+    /// is what an unknown trigger id answers anyway.
+    pub fn set_area_trigger_probe(&mut self, probe: crate::script::AreaTriggerProbe) {
+        self.model_mut().area_trigger_probe = Some(probe);
+    }
+
     pub fn set_world_map_catalog(&mut self, continents: Vec<WorldMapContinentView>) {
         let n = continents.len();
         {

@@ -79,6 +79,48 @@ pub struct SpellLookup {
 /// back to the spellbook.
 pub type SpellProbe = Box<dyn Fn(u32) -> Option<SpellLookup>>;
 
+/// One `ItemSet.dbc` row, for `C_Item.GetItemSetInfo`: the host's catalog answers by set id, since
+/// `ItemSet.dbc` is the app's (`benilla-app`'s `ui_items::ItemSets`) and 400-odd rows of ten items
+/// each is not something to push across the seam for a verb nothing calls at boot.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ItemSetLookup {
+    /// `ItemSet.dbc`'s localized `Name`.
+    pub name: String,
+    /// The member item ids, empty rows dropped — so `items[1]` is a real item and a set with
+    /// three pieces has three entries, not seventeen with holes.
+    pub items: Vec<u32>,
+    /// `(spell id, required equipped count)` per bonus, in stored slot order. **That order is the
+    /// caller's**: `SuperCleveRoidMacros/ClassicAPI.lua:171` documents the pair as
+    /// `{ spellID, threshold }`, where the DBC's own layout is the other way round.
+    pub bonuses: Vec<(u32, u32)>,
+    pub required_skill: u32,
+    pub required_skill_rank: u32,
+}
+
+/// `ItemSet.dbc` by set id.
+pub type ItemSetProbe = Box<dyn Fn(u32) -> Option<ItemSetLookup>>;
+
+/// One `AreaTrigger.dbc` row with its position already resolved to a zone, for
+/// `C_Map.GetAreaTriggerInfo`. The resolution is the host's: it needs the `WorldMapArea` rects
+/// and the same `zone_uv` law the map window's hover uses, neither of which crosses the seam.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AreaTriggerLookup {
+    /// `Map.dbc` id the volume lives on.
+    pub map_id: u32,
+    /// Centre, WoW world space.
+    pub position: [f32; 3],
+    /// Sphere radius in yards; `0` makes the row an oriented box.
+    pub radius: f32,
+    /// The `AreaTable` id of the zone the centre falls in, and the point as **percent** across
+    /// that zone's map. `None` when the centre resolves to no zone rect — an instance interior,
+    /// or a trigger outside every `WorldMapArea` — which is exactly the case pfQuest tests for
+    /// (`if not trigger.areaID or not trigger.mapX`).
+    pub zone: Option<(u32, f32, f32)>,
+}
+
+/// `AreaTrigger.dbc` by trigger id, zone-resolved.
+pub type AreaTriggerProbe = Box<dyn Fn(u32) -> Option<AreaTriggerLookup>>;
+
 /// The host's answer for an `ItemDisplayInfo` row id: its inventory icon as an extensionless
 /// `Interface\Icons\…` path. Keyed on the **display** id, not the item id, because that is the
 /// column an item template carries and the one the reference's own vendor-cursor path resolves
@@ -552,6 +594,10 @@ pub(crate) struct Model {
     /// `Spell.dbc` by id for `C_Spell`'s getters, past the player's own book; `None` restricts
     /// them to the book, which is all a VM with no host can see.
     pub(crate) spell_probe: Option<SpellProbe>,
+    /// `ItemSet.dbc`, for `C_Item.GetItemSetInfo`.
+    pub(crate) item_set_probe: Option<ItemSetProbe>,
+    /// `AreaTrigger.dbc`, for `C_Map.GetAreaTriggerInfo`.
+    pub(crate) area_trigger_probe: Option<AreaTriggerProbe>,
     pub(crate) spell_mechanic_probe: Option<SpellMechanicProbe>,
     /// Saved-variables folders, one `<Addon>.lua` each: the account's, then this character's.
     pub(crate) addons_saved_account: Option<std::path::PathBuf>,
@@ -1855,6 +1901,8 @@ impl Model {
             measurer: None,
             texture_probe: None,
             spell_probe: None,
+            item_set_probe: None,
+            area_trigger_probe: None,
             item_icon_probe: None,
             spell_modifier_probe: None,
             spell_rec_field_probe: None,

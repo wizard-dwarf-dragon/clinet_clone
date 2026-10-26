@@ -466,6 +466,51 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<Table> {
         })?,
     )?;
 
+    // `GetAreaTriggerInfo(triggerID)` -> the trigger's geometry and where it is on the map, or
+    // nil for an id `AreaTrigger.dbc` does not carry.
+    //
+    // **pfQuest is the reader, and it replaces a shipped coordinate table with this**: its own
+    // comment says it "reads the trigger's geometry live from the client's AreaTrigger.dbc via
+    // ClassicAPI instead of a shipped coordinate table" (`database.lua:781-782`), and the three
+    // fields it takes — `areaID`, `mapX`, `mapY` — go straight into `pfMap:AddNode`, whose
+    // coordinates are 0-100. So the percentages are the measured shape, from the consumer.
+    //
+    // `areaID`/`mapX`/`mapY` are **absent together** when the centre resolves to no zone rect (an
+    // instance interior, or a trigger outside every `WorldMapArea`), which is exactly the case
+    // pfQuest tests for before using them. The geometry fields are always there, since they are
+    // the DBC row itself.
+    //
+    // Resolution is the host's, through the same `zone_uv` law the map window's own hover uses
+    // (`ui_world_map.rs`'s `WorldMapUiData::zone_at`), so a trigger lands in the zone the map
+    // would name for that point rather than in one this file decided on.
+    t.set(
+        "GetAreaTriggerInfo",
+        lua.create_function(|lua, trigger_id: Option<u32>| {
+            let found = {
+                let model = lua.app_data_ref::<Model>().expect("model app_data");
+                let probe = model.area_trigger_probe.as_ref();
+                trigger_id
+                    .filter(|id| *id != 0)
+                    .and_then(|id| probe.and_then(|p| p(id)))
+            };
+            let Some(row) = found else {
+                return Ok(Value::Nil);
+            };
+            let out = lua.create_table()?;
+            out.set("mapID", row.map_id)?;
+            out.set("x", f64::from(row.position[0]))?;
+            out.set("y", f64::from(row.position[1]))?;
+            out.set("z", f64::from(row.position[2]))?;
+            out.set("radius", f64::from(row.radius))?;
+            if let Some((area_id, map_x, map_y)) = row.zone {
+                out.set("areaID", area_id)?;
+                out.set("mapX", f64::from(map_x))?;
+                out.set("mapY", f64::from(map_y))?;
+            }
+            Ok(Value::Table(out))
+        })?,
+    )?;
+
     Ok(t)
 }
 
@@ -1047,5 +1092,59 @@ mod tests {
             2,
             "the second read of the same row re-measures nothing"
         );
+    }
+    /// `GetAreaTriggerInfo` in the shape pfQuest reads (`database.lua:789-806`): the three fields
+    /// it tests for, in percent, and absent **together** when the centre resolves to no zone.
+    #[test]
+    fn the_area_trigger_table_carries_what_pfquest_tests_for() {
+        let mut s = UiScript::new().unwrap();
+        s.set_area_trigger_probe(Box::new(|id| match id {
+            // A trigger on a mapped zone: resolved.
+            4128 => Some(crate::script::AreaTriggerLookup {
+                map_id: 0,
+                position: [-8900.0, -130.0, 80.0],
+                radius: 7.0,
+                zone: Some((1519, 48.5, 62.25)),
+            }),
+            // One inside an instance, where no `WorldMapArea` rect holds it.
+            100 => Some(crate::script::AreaTriggerLookup {
+                map_id: 33,
+                position: [0.0, 0.0, 0.0],
+                radius: 0.0,
+                zone: None,
+            }),
+            _ => None,
+        }));
+
+        // pfQuest's own guard and reads, transcribed.
+        assert!(s
+            .eval::<bool>(
+                r#"local t = C_Map.GetAreaTriggerInfo(4128)
+                   if not t or not t.areaID or not t.mapX or not t.mapY then return false end
+                   return t.areaID == 1519 and t.mapX == 48.5 and t.mapY == 62.25"#
+            )
+            .unwrap());
+        // The geometry is there either way, since it is the DBC row itself.
+        assert!(s
+            .eval::<bool>(
+                r#"local t = C_Map.GetAreaTriggerInfo(4128)
+                   return t.mapID == 0 and t.radius == 7 and t.x == -8900"#
+            )
+            .unwrap());
+        // An unresolvable centre drops the three together — which is what that guard is for.
+        assert!(s
+            .eval::<bool>(
+                r#"local t = C_Map.GetAreaTriggerInfo(100)
+                   return t ~= nil and t.areaID == nil and t.mapX == nil and t.mapY == nil
+                      and t.mapID == 33"#
+            )
+            .unwrap());
+        // An id the DBC does not carry is nil, not an empty table.
+        assert!(s
+            .eval::<bool>("return C_Map.GetAreaTriggerInfo(999999) == nil")
+            .unwrap());
+        assert!(s
+            .eval::<bool>("return C_Map.GetAreaTriggerInfo() == nil")
+            .unwrap());
     }
 }

@@ -241,6 +241,11 @@ pub use measure::TextMeasure;
 pub use merchant::{ItemStatsHead, MerchantItem, MerchantState};
 pub(crate) use minimap::apply_model_attrs as apply_minimap_model_attrs;
 pub use model::{
+    AreaTriggerLookup, AreaTriggerProbe, FontProbe, ItemIconProbe, ItemSetLookup, ItemSetProbe,
+    SpellDbcExtras, SpellIconProbe, SpellLookup, SpellMechanicProbe, SpellProbe, SpellUsable,
+    TextureProbe, TextureSizeProbe,
+};
+pub use model::{
     BlipOverrideKey, BlipOverrideRequest, ClassInfo, CreatureModelProbe, CreatureModelView,
     RaceInfo,
 };
@@ -248,10 +253,6 @@ pub use model::{
     CustomFileAccess, CustomFileMode, DisenchantAsk, PasswordEncryptProbe, PlayerCacheEntry,
     QueueRequest, RecValue, SelfCast, SelfMovement, ServerClock, SpellModifierProbe,
     SpellRangeProbe, SpellRecFieldProbe, SpellRecordProbe,
-};
-pub use model::{
-    FontProbe, ItemIconProbe, SpellDbcExtras, SpellIconProbe, SpellLookup, SpellMechanicProbe,
-    SpellProbe, SpellUsable, TextureProbe, TextureSizeProbe,
 };
 pub(crate) use model::{Model, PendingTimer};
 pub use party::{PartyMemberInfo, PartyRequest, PartyState, RaidMemberInfo, SavedInstanceInfo};

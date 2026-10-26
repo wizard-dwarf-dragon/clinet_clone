@@ -85,6 +85,13 @@ impl AreaTriggerCatalog {
         self.by_map.values().flatten().find(|t| t.id == id)
     }
 
+    /// Every row, in no particular order. For the host probe behind ClassicAPI's
+    /// `C_Map.GetAreaTriggerInfo`, which resolves the whole table once per VM build rather than
+    /// walking the buckets per call the way [`Self::get`] does.
+    pub fn iter(&self) -> impl Iterator<Item = &AreaTriggerRow> {
+        self.by_map.values().flatten()
+    }
+
     pub fn len(&self) -> usize {
         self.len
     }

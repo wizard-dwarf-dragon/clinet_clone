@@ -34,6 +34,12 @@ impl ItemSetCatalog {
         self.sets.get(&id)
     }
 
+    /// Every set as `(id, row)`. For the host probe behind ClassicAPI's `C_Item.GetItemSetInfo`,
+    /// which needs the whole table once rather than one row at a time.
+    pub fn iter(&self) -> impl Iterator<Item = (u32, &ItemSetInfo)> {
+        self.sets.iter().map(|(id, set)| (*id, set))
+    }
+
     pub fn len(&self) -> usize {
         self.sets.len()
     }

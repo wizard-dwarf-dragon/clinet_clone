@@ -279,6 +279,27 @@ pub(crate) struct WorldMapCatalog(pub(crate) Vec<WorldMapContinentView>);
 /// [`crate::ui_script::load_ingame_ui_on_world_entry`]: addons read `GetMapContinents` and
 /// `GetMapZones` at file scope (Astrolabe builds its zone table there), and the reference holds
 /// this DBC data from load.
+impl WorldMapUiData {
+    /// The zone a world point falls in on `map_id`, as `(AreaTable id, mapX, mapY)` with the two
+    /// fractions in **percent** — the shape ClassicAPI's `C_Map.GetAreaTriggerInfo` answers and
+    /// pfQuest feeds straight into `pfMap:AddNode` (`database.lua:805-806`), whose coordinates are
+    /// 0-100.
+    ///
+    /// Containment is [`map_proj::zone_uv`]'s own verdict rather than a fresh rect compare, so a
+    /// point lands in the same zone the map window's hover would name it in — including its one
+    /// quirk, that a point exactly on the east or south edge reads as outside (the law's `1 − …`
+    /// hits 0 there, and the function reports `(0, 0)` for anything off the rect). The first
+    /// matching zone wins; 1.12's zone rects do not overlap within a continent.
+    pub(crate) fn zone_at(&self, map_id: u32, wx: f32, wy: f32) -> Option<(u32, f32, f32)> {
+        let cont = self.continents.iter().find(|c| c.map_id == map_id)?;
+        cont.zones.iter().find_map(|z| {
+            let (u, v) = map_proj::zone_uv(z.rect, wx, wy);
+            // `(0, 0)` is this law's "not on this map", which is why it cannot be a hit.
+            ((u, v) != (0.0, 0.0)).then_some((z.area_id, u * 100.0, v * 100.0))
+        })
+    }
+}
+
 pub(crate) fn seed_world_map_catalog(world: &mut World, script: &mut UiScript) {
     if !world.contains_resource::<WorldMapCatalog>() {
         let Some((views, data)) = build_catalog_from_world(world) else {

@@ -330,6 +330,10 @@ fn allowed_beyond_1_12() -> HashSet<&'static str> {
         // 1.12 prints in a tooltip and returns from nothing, so no addon can compare two pieces
         // of gear; `C_Item.RequestLoadItemDataByID` is the modern async item load over the
         // ask-once queue the item mixin already drives.
+        // `C_Item.GetItemSetInfo` and `C_Map.GetAreaTriggerInfo` ride host probes over two DBCs
+        // 1.12 reads C-side and publishes nowhere: the tooltip prints a set block and
+        // `GetItemInfo` reports no set at all, and `AreaTrigger.dbc` reaches Lua through nothing —
+        // which is why pfQuest shipped a coordinate table instead and now reads the file.
         // ClassicAPI's detection pair (script/compat/classic_api/mod.rs): pfUI gates its whole
         // load on `CLASSIC_API_VERSION`, so this one is load-bearing, not cosmetic.
         "CLASSIC_API_VERSION",

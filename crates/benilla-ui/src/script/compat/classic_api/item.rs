@@ -761,6 +761,52 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<Table> {
         })?,
     )?;
 
+    // `GetItemSetInfo(setID)` -> the `ItemSet.dbc` row as a table, nil for a set id nothing
+    // carries. The shape is the caller's own documentation (`SuperCleveRoidMacros/
+    // ClassicAPI.lua:171-174`): `{ setID, name, requiredSkill, requiredSkillRank, items = {...},
+    // bonuses = { { spellID, threshold }, ... } }` — note that the bonus pair is spell-then-count
+    // where the DBC stores count-then-spell, so the order here is the reader's and not the file's.
+    //
+    // Through a host probe, like `C_Spell`'s: `ItemSet.dbc` is the app's catalog
+    // (`ui_items::ItemSets`, which the item tooltip's set block already reads), and four hundred
+    // rows of seventeen item columns is not a table to push across the seam for a verb nothing
+    // calls at boot. 1.12 answers none of this in Lua — the tooltip prints the set block C-side
+    // and `GetItemInfo` reports no set at all, so an addon cannot tell which pieces complete one.
+    t.set(
+        "GetItemSetInfo",
+        lua.create_function(|lua, set_id: Option<u32>| {
+            let found = {
+                let model = lua.app_data_ref::<Model>().expect("model app_data");
+                let probe = model.item_set_probe.as_ref();
+                set_id
+                    .filter(|id| *id != 0)
+                    .and_then(|id| probe.and_then(|p| p(id)).map(|set| (id, set)))
+            };
+            let Some((id, set)) = found else {
+                return Ok(Value::Nil);
+            };
+            let out = lua.create_table()?;
+            out.set("setID", id)?;
+            out.set("name", set.name)?;
+            out.set("requiredSkill", set.required_skill)?;
+            out.set("requiredSkillRank", set.required_skill_rank)?;
+            let items = lua.create_table()?;
+            for (i, item) in (1..).zip(set.items) {
+                items.set(i, item)?;
+            }
+            out.set("items", items)?;
+            let bonuses = lua.create_table()?;
+            for (i, (spell, threshold)) in (1..).zip(set.bonuses) {
+                let pair = lua.create_table()?;
+                pair.set(1, spell)?;
+                pair.set(2, threshold)?;
+                bonuses.set(i, pair)?;
+            }
+            out.set("bonuses", bonuses)?;
+            Ok(Value::Table(out))
+        })?,
+    )?;
+
     // `GetWeaponEnchantInfo()`: the namespaced spelling of 1.12's own global
     // (`script/weapon_enchant.rs`), delegated whole — six values, two triples, main hand then
     // off hand.
@@ -1487,5 +1533,42 @@ mod tests {
             .unwrap(),
             (1, 3, 0)
         );
+    }
+    /// `GetItemSetInfo` over a probe, in the shape its one caller documents
+    /// (`SuperCleveRoidMacros/ClassicAPI.lua:171-174`) — including the bonus pair being
+    /// `{ spellID, threshold }`, which is the reverse of the DBC's own column order.
+    #[test]
+    fn the_item_set_table_is_the_shape_its_caller_documents() {
+        let mut s = UiScript::new().unwrap();
+        s.set_item_set_probe(Box::new(|id| {
+            (id == 181).then(|| crate::script::ItemSetLookup {
+                name: "Lightforge Armor".into(),
+                items: vec![16729, 16730, 16731],
+                // Already swapped by the host: spell then count.
+                bonuses: vec![(13664, 3), (13665, 5)],
+                required_skill: 0,
+                required_skill_rank: 0,
+            })
+        }));
+        assert!(s
+            .eval::<bool>(
+                r#"local set = C_Item.GetItemSetInfo(181)
+                   return set.setID == 181
+                      and set.name == "Lightforge Armor"
+                      and table.getn(set.items) == 3 and set.items[1] == 16729
+                      and table.getn(set.bonuses) == 2
+                      and set.bonuses[1][1] == 13664 and set.bonuses[1][2] == 3
+                      and set.bonuses[2][2] == 5
+                      and set.requiredSkill == 0"#
+            )
+            .unwrap());
+        assert!(
+            s.eval::<bool>("return C_Item.GetItemSetInfo(999) == nil")
+                .unwrap(),
+            "a set id nothing carries is nil, not an empty set"
+        );
+        assert!(s
+            .eval::<bool>("return C_Item.GetItemSetInfo() == nil")
+            .unwrap());
     }
 }

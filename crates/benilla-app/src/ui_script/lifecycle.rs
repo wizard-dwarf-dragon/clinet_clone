@@ -38,6 +38,8 @@ fn install_boot_vm(world: &mut World) {
     install_addon_asset_resolvers(world, &mut script);
     install_spell_catalog_probe(world, &mut script);
     install_item_icon_probe(world, &mut script);
+    install_item_set_probe(world, &mut script);
+    install_area_trigger_probe(world, &mut script);
     install_spell_modifier_probe(world, &mut script);
     install_custom_files(&mut script);
     // nampower's `EncryptPassword`: a pure function over the machine-local key file.
@@ -203,6 +205,77 @@ pub(crate) fn install_spell_probe(script: &mut UiScript, catalog: &benilla_forma
 /// icon is the only column either verb wants, the rest of an `ItemDisplay` is model and texture
 /// paths for the renderer, and a VM build is rare (boot, world entry, `/reload`). Rows without an
 /// icon are left out, so a hit is always a path.
+/// `ItemSet.dbc` behind ClassicAPI's `C_Item.GetItemSetInfo`. The same catalog the item
+/// tooltip's set block reads (`ui_items::ItemSets`), handed over by id rather than pushed: four
+/// hundred rows of seventeen item columns is not a per-VM copy for a verb nothing calls at boot.
+fn install_item_set_probe(world: &World, script: &mut UiScript) {
+    let Some(sets) = world.get_resource::<crate::ui_items::ItemSets>() else {
+        return;
+    };
+    // Copied rather than shared by refcount: the catalog is small, the closure outlives the
+    // system run, and `ItemSetCatalog` has no shared-handle accessor the way `SpellCatalog` does.
+    let rows: std::collections::HashMap<u32, benilla_ui::script::ItemSetLookup> = sets
+        .0
+        .iter()
+        .map(|(id, set)| {
+            (
+                id,
+                benilla_ui::script::ItemSetLookup {
+                    name: set.name.clone(),
+                    // The empty item columns are dropped here, so `items[1]` is a real piece — the
+                    // same rule the spell probe applies to the reagent columns.
+                    items: set.items.iter().copied().filter(|i| *i != 0).collect(),
+                    // The DBC stores `(required count, spell id)`; the reader's documented pair is
+                    // `{ spellID, threshold }`, so the swap happens once, here.
+                    bonuses: set
+                        .bonuses
+                        .iter()
+                        .filter(|(count, spell)| *spell != 0 && *count != 0)
+                        .map(|(count, spell)| (*spell, *count))
+                        .collect(),
+                    required_skill: set.required_skill,
+                    required_skill_rank: set.required_skill_rank,
+                },
+            )
+        })
+        .collect();
+    script.set_item_set_probe(Box::new(move |id| rows.get(&id).cloned()));
+}
+
+/// `AreaTrigger.dbc` behind ClassicAPI's `C_Map.GetAreaTriggerInfo`, each row's centre resolved to
+/// a zone and a map percentage by [`crate::ui_world_map::WorldMapUiData::zone_at`] — the same law
+/// the map window's hover uses, so a trigger lands where the map would put it.
+///
+/// Resolved **here**, once per VM build, rather than per call: the resolution needs the
+/// `WorldMapArea` rects, which do not cross the seam, and the whole table is a few thousand rows.
+/// A world with no map data (or no trigger DBC) installs no probe, and the verb answers nothing.
+fn install_area_trigger_probe(world: &World, script: &mut UiScript) {
+    let Some(triggers) = world.get_resource::<crate::area_trigger::AreaTriggers>() else {
+        return;
+    };
+    let maps = world.get_resource::<crate::ui_world_map::WorldMapUiData>();
+    let rows: std::collections::HashMap<u32, benilla_ui::script::AreaTriggerLookup> = triggers
+        .0
+        .iter()
+        .map(|row| {
+            (
+                row.id,
+                benilla_ui::script::AreaTriggerLookup {
+                    map_id: row.map_id,
+                    position: row.position,
+                    radius: row.radius,
+                    // `None` for a trigger on no mapped zone — an instance interior, or a point
+                    // outside every `WorldMapArea` rect. pfQuest tests for exactly that before
+                    // using the pair.
+                    zone: maps
+                        .and_then(|m| m.zone_at(row.map_id, row.position[0], row.position[1])),
+                },
+            )
+        })
+        .collect();
+    script.set_area_trigger_probe(Box::new(move |id| rows.get(&id).copied()));
+}
+
 fn install_item_icon_probe(world: &World, script: &mut UiScript) {
     let Some(displays) = world.get_resource::<crate::entities::ItemDisplays>() else {
         return;

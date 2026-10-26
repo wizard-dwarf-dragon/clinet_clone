@@ -204,6 +204,13 @@ impl super::UiScript {
         self.model_mut().spell_probe = Some(probe);
     }
 
+    /// The host's `ItemSet.dbc`, for `C_Item.GetItemSetInfo`. Installed on every VM build like the
+    /// spell probe above; a VM without one answers nothing, which is what an unknown set id
+    /// answers anyway.
+    pub fn set_item_set_probe(&mut self, probe: crate::script::ItemSetProbe) {
+        self.model_mut().item_set_probe = Some(probe);
+    }
+
     /// Install the `Spell.dbc` mechanic lookup; see [`crate::script::SpellMechanicProbe`].
     pub fn set_spell_mechanic_probe(&mut self, probe: crate::script::SpellMechanicProbe) {
         self.model_mut().spell_mechanic_probe = Some(probe);
