@@ -432,6 +432,24 @@
             .. "the processor, so it is close to free on any modern card.\n\n"
             .. "Applies when you click Apply."
 
+        -- 1.12's OPTION_TOOLTIP_TRILINEAR is about a setting that needed a restart, and says
+        -- nothing about the one above it outranking it — which is the only thing a player seeing
+        -- the row greyed out needs told.
+        BENILLA_TOOLTIP_TRILINEAR =
+            "Blends between the two nearest levels of detail on a texture instead of snapping "
+            .. "between them, which removes the visible band where one takes over from the next.\n\n"
+            .. "Anisotropic Filtering already does this, so this setting does nothing while that "
+            .. "one is on. Costs almost nothing either way. Applies when you click Apply."
+
+        -- 1.12's OPTION_TOOLTIP_MULTISAMPLING describes the colour/depth/sample triple its own
+        -- dropdown showed. Ours names only the sample count, and has its own caveat to give.
+        BENILLA_TOOLTIP_MULTISAMPLING =
+            "Smooths the jagged edges of world geometry by sampling each pixel several times.\n\n"
+            .. "It does not smooth the edges inside a texture, which is where most of this game's "
+            .. "foliage and fencing lives, so it does less here than in a modern game and costs "
+            .. "more. Render Scale above 100% is usually the better trade.\n\n"
+            .. "Takes effect the next time you start the game."
+
         -- 1.12 has no such checkbox.
         BENILLA_TOOLTIP_BACKGROUND_SOUND =
             "Keeps the game's sound playing while you are working in another window.\n\n"
@@ -518,6 +536,15 @@
                 shadowDistance = "Shadow Distance",
                 shadowResolution = "Shadow Resolution",
                 moonShadows = "Moon Shadows",
+                -- GFX (shadow rig): the four shadow rows a player could not reach, and the torch
+                -- darkness dial beside the softness one.
+                shadowFilter = "Soft Shadow Edges",
+                shadowCasterReach = "Shadow Caster Range",
+                characterShadowRate = "Character Shadow Updates",
+                worldShadowRate = "World Shadow Updates",
+                torchShadowStrength = "Torch Shadow Darkness",
+                everyFrame = "Every frame",
+                hz = "%d per second",
                 interiorLight = "Dynamic Interior Lighting",
                 interiorShadows = "Indoor Torch Shadows",
                 exteriorShadows = "Outdoor Torch Shadows",
@@ -652,6 +679,36 @@
                         .. "bank between a fire and the slope behind it blocks the fire's light.\n\n"
                         .. "Adds the nearby terrain to each outdoor fire's shadow map when it is "
                         .. "rebuilt; the per-frame cost is small. Needs Outdoor Torch Shadows.",
+                    SHADOW_FILTER =
+                        "Softens the edge of every sun and moon shadow by taking nine samples of "
+                        .. "the shadow map instead of the graphics card's own four.\n\n"
+                        .. "Off is cheaper and leaves a harder, more stair-stepped edge, which is "
+                        .. "most visible on a large shadow close to you.",
+                    SHADOW_CASTER_RANGE =
+                        "How far out objects are still collected to cast sun and moon shadows. "
+                        .. "100% is the normal range.\n\n"
+                        .. "Lower drops distant casters first, which costs frame time rather than "
+                        .. "picture over most of the screen; higher keeps shadows further away at "
+                        .. "the cost of collecting and drawing more of them every update.",
+                    CHARACTER_SHADOW_UPDATES =
+                        "How often a character's shadow is rebuilt from its current pose, in times "
+                        .. "per second.\n\n"
+                        .. "The shadow still moves with the character at any setting - this is how "
+                        .. "often its SHAPE catches up with the animation. Lower is cheaper and "
+                        .. "slightly behind in fast movement; Every frame is exact and costs the "
+                        .. "most.",
+                    WORLD_SHADOW_UPDATES =
+                        "How often the world's own shadow casters - trees, buildings, props - are "
+                        .. "re-collected, in times per second.\n\n"
+                        .. "The world does not move, so this mostly matters while you do: lower "
+                        .. "means newly visible scenery takes a moment to start casting. Every "
+                        .. "frame is exact and costs the most.",
+                    TORCH_SHADOW_DARKNESS =
+                        "How much light a torch shadow takes away. At 100% the shadow is fully "
+                        .. "black.\n\n"
+                        .. "The default leaves some light standing, because this renderer has no "
+                        .. "bounce light to fill a shadow back in - at full strength the shadows "
+                        .. "read as scars cut into the floor rather than as shadows.",
                     TORCH_SOFT =
                         "How soft the edge of a torch shadow is where the object meets the "
                         .. "ground. Low is hard and crisp; high spreads the edge the way a real "
@@ -786,6 +843,14 @@
                 shadowDistance = "Дальность теней",
                 shadowResolution = "Разрешение теней",
                 moonShadows = "Лунные тени",
+                -- GFX (shadow rig)
+                shadowFilter = "Мягкие края теней",
+                shadowCasterReach = "Дальность источников теней",
+                characterShadowRate = "Обновление теней персонажей",
+                worldShadowRate = "Обновление теней мира",
+                torchShadowStrength = "Темнота теней от огня",
+                everyFrame = "Каждый кадр",
+                hz = "%d в секунду",
                 interiorLight = "Динамическое освещение помещений",
                 interiorShadows = "Тени факелов в помещениях",
                 exteriorShadows = "Тени огней под открытым небом",
@@ -929,6 +994,34 @@
                         .. "Добавляет ближний рельеф в карту теней каждого уличного огня при её "
                         .. "перестройке; затраты на кадр невелики. Требует теней огней под "
                         .. "открытым небом.",
+                    SHADOW_FILTER =
+                        "Смягчает край каждой тени от солнца и луны: девять выборок карты теней "
+                        .. "вместо четырёх, которые делает сама видеокарта.\n\n"
+                        .. "«Выкл.» дешевле и оставляет более резкий, ступенчатый край — заметнее "
+                        .. "всего на большой тени вблизи.",
+                    SHADOW_CASTER_RANGE =
+                        "Насколько далеко ещё собираются объекты, отбрасывающие тени от солнца и "
+                        .. "луны. 100% — обычная дальность.\n\n"
+                        .. "Меньше — первыми отсекаются далёкие источники теней: это экономит "
+                        .. "время кадра, почти не меняя картинку. Больше — тени видны дальше, но "
+                        .. "каждое обновление собирает и рисует их больше.",
+                    CHARACTER_SHADOW_UPDATES =
+                        "Сколько раз в секунду тень персонажа перестраивается по его текущей позе."
+                        .. "\n\nПри любом значении тень движется вместе с персонажем — речь о "
+                        .. "том, как часто её ФОРМА догоняет анимацию. Реже — дешевле и немного "
+                        .. "отстаёт при быстром движении; «Каждый кадр» точнее всего и дороже "
+                        .. "всего.",
+                    WORLD_SHADOW_UPDATES =
+                        "Сколько раз в секунду заново собираются источники теней самого мира — "
+                        .. "деревья, здания, предметы.\n\n"
+                        .. "Мир неподвижен, поэтому это важно в основном при вашем движении: реже "
+                        .. "— и появившееся в поле зрения начинает отбрасывать тень не сразу. "
+                        .. "«Каждый кадр» точнее всего и дороже всего.",
+                    TORCH_SHADOW_DARKNESS =
+                        "Сколько света убирает тень от огня. При 100% тень полностью чёрная.\n\n"
+                        .. "По умолчанию часть света остаётся: этому движку нечем подсветить тень "
+                        .. "отражённым светом, и на полной силе тени выглядят как шрамы на полу, "
+                        .. "а не как тени.",
                     TORCH_SOFT =
                         "Насколько мягок край тени от огня там, где предмет касается пола. "
                         .. "Низкое значение — резкий край, высокое — размытый, как от "
@@ -1063,9 +1156,11 @@
             },
             Graphics = {
                 "RowUiScale", "RowFarclip", "RowWorldDetail", "RowBrightness",
-                -- GFX (anisotropic): index 7 of OptionsFrameSliders, in that table's own order.
-                "RowAnisotropic", "RowWeatherDensity",
-                "RowDisplayMode", "RowResolution", "RowVerticalSync",
+                -- GFX (anisotropic): index 7 of OptionsFrameSliders, in that table's own order,
+                -- with the other half of the same filter policy under it.
+                "RowAnisotropic", "RowTrilinear", "RowWeatherDensity",
+                -- GFX (multisampling): with the other latched `gx*` rows it is committed beside.
+                "RowDisplayMode", "RowResolution", "RowVerticalSync", "RowMultisampling",
                 "RowRenderScale",
             },
             -- MONKEY (advanced graphics): the dynamic light + shadow system's own page. Order is
@@ -1113,6 +1208,14 @@
                 "RowZoneSkyboxes",
                 -- GFX (volumetric light) / (moonlight): appended so the other rows keep their indices.
                 "RowVolumetricLight", "RowVolumetricLightStrength", "RowMoonLight",
+                -- GFX (shadow rig): the five shadow rows a player could not reach — the sun/moon
+                -- filter, the caster reach, the two update-rate caps and the torch darkness.
+                -- Appended, as the two lanes above were, so the other rows keep their indices;
+                -- this list drives refresh, search and Restore Defaults, while the page's visible
+                -- order is the frames' own anchors, which seat each row beside what it belongs to.
+                "RowShadowFilter", "RowShadowCasterReach",
+                "RowCharacterShadowRate", "RowWorldShadowRate",
+                "RowTorchShadowDarkness",
             },
             -- Guild Names is a child of Player Names (UIOptionsFrame.lua:703-709).
             Nameplates = {
@@ -1331,6 +1434,24 @@
             row.entries = entries
         end
 
+        -- The same shape as the resolution rebuild above, over the reference's own triple list:
+        -- `GetMultisampleFormats()` returns {colorBits, depthBits, samples} flat, three at a time
+        -- (`0x48c360`), and the row stores the 1-based index `SetMultisampleFormat` takes. Only the
+        -- sample count is named: the colour and depth halves of each triple describe OUR swapchain
+        -- and steer nothing (`cvars.rs`, the `gxColorBits`/`gxDepthBits` rows), so showing them
+        -- would offer a player a choice they do not have.
+        function OptionsMultisampleRow_Rebuild(row)
+            local v = { GetMultisampleFormats() }
+            local entries = {}
+            for i = 1, table.getn(v), 3 do
+                local samples = v[i + 2]
+                local text = BENILLA_ADVGFX.qOff
+                if samples and samples > 1 then text = samples .. "x" end
+                table.insert(entries, { text = text, value = tostring((i - 1) / 3 + 1) })
+            end
+            row.entries = entries
+        end
+
         function OptionsDropdownRow_InitMenu()
             local dd = getglobal(UIDROPDOWNMENU_INIT_MENU)
             local row = dd:GetParent()
@@ -1450,6 +1571,14 @@
             -- one.
             if row.fmt == "yd" then
                 return string.format(BENILLA_ADVGFX.yards, math.floor(value + 0.5))
+            end
+            -- GFX (shadow rig): an update RATE, where 0 is not "none" but the opposite — no cap
+            -- at all, every frame (`shadow_core::MAX_SHADOW_RATE`'s doc). "0 per second" would
+            -- read as the shadows being switched off, which is what the two toggles above are for.
+            if row.fmt == "hz" then
+                local n = math.floor(value + 0.5)
+                if n <= 0 then return BENILLA_ADVGFX.everyFrame end
+                return string.format(BENILLA_ADVGFX.hz, n)
             end
             -- The anisotropy groove. 1 is not "1x", it is the feature OFF (`tex_filter.rs`:
             -- the reference writes filter mode 5 only at 2 and above), and a player reading "1x"
@@ -1719,17 +1848,46 @@
                     or GetCVar("worldShadows") ~= "0"
                 OptionsRow_SetEnabled(getglobal(base .. "RowShadowDistance"), sun)
                 OptionsRow_SetEnabled(getglobal(base .. "RowShadowResolution"), sun)
+                -- GFX (shadow rig): the filter and the caster reach size and sample the same
+                -- cascade the two rows above do, so they ride the same master.
+                OptionsRow_SetEnabled(getglobal(base .. "RowShadowFilter"), sun)
+                OptionsRow_SetEnabled(getglobal(base .. "RowShadowCasterReach"), sun)
+                -- The two rate caps are per-LANE, not per-cascade: each is dead only while its
+                -- own lane is, which is a tighter rule than `sun` and the honest one.
+                OptionsRow_SetEnabled(getglobal(base .. "RowCharacterShadowRate"),
+                    GetCVar("characterShadows") ~= "0")
+                OptionsRow_SetEnabled(getglobal(base .. "RowWorldShadowRate"),
+                    GetCVar("worldShadows") ~= "0")
                 local interior = GetCVar("interiorLight") ~= "0"
                 OptionsRow_SetEnabled(getglobal(base .. "RowInteriorShadows"), interior)
                 local torch = (interior and GetCVar("interiorShadows") ~= "0")
                     or GetCVar("exteriorShadows") ~= "0"
                 OptionsRow_SetEnabled(getglobal(base .. "RowTorchSoft"), torch)
+                -- GFX (shadow rig): the darkness dial is the softness dial's twin — same shadow,
+                -- same master.
+                OptionsRow_SetEnabled(getglobal(base .. "RowTorchShadowDarkness"), torch)
                 -- MONKEY (daylight: terrain torch casters): the ground only casts for outdoor fires.
                 OptionsRow_SetEnabled(getglobal(base .. "RowTorchTerrainShadows"),
                     GetCVar("exteriorShadows") ~= "0")
                 -- MONKEY (fix-wind): the strength only matters while some foliage sways.
                 OptionsRow_SetEnabled(getglobal(base .. "RowFoliageWindStrength"),
                     GetCVar("foliageWind") ~= "0")
+                return
+            end
+            if key == "Graphics" then
+                -- GFX (anisotropic): the filter policy's own rule, not an invented one. Aniso at 2
+                -- or more writes mode 5 and trilinear writes mode 4 only while that bit is clear
+                -- (`0x688d0d`, `tex_filter.rs`), so with anisotropy on the trilinear row changes
+                -- nothing. Greyed rather than hidden, and the CVar keeps its value throughout:
+                -- turning anisotropy back off finds it exactly where it was left.
+                --
+                -- Read off the STAGED value where there is one, since both rows are deferred — a
+                -- player who sets anisotropy and has not pressed Apply yet should see the row it
+                -- is about to gate go grey, not on the following visit.
+                local row = BenillaOptionsFrameContainerBodyGraphicsRowAnisotropic
+                local aniso = tonumber(row.pending or OptionsRow_Get(row) or "1") or 1
+                OptionsRow_SetEnabled(BenillaOptionsFrameContainerBodyGraphicsRowTrilinear,
+                    aniso < 2)
                 return
             end
             if key == "Controls" then
@@ -2860,12 +3018,35 @@
                                                 self.deferred = 1
                                             </OnLoad></Scripts>
                                         </Frame>
+                                        <Frame name="$parentRowTrilinear" inherits="OptionsCheckboxRowTemplate">
+                                            <Anchors>
+                                                <Anchor point="TOPLEFT" relativeTo="$parentRowAnisotropic" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowAnisotropic" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                            </Anchors>
+                                            <Scripts><OnLoad>
+                                                -- The other half of the filter policy
+                                                -- (`tex_filter.rs`), under the row that outranks
+                                                -- it: `anisotropic` at 2 or more writes mode 5 and
+                                                -- this writes mode 4 only while that bit is clear
+                                                -- (`0x688d0d`). So the row is greyed, not hidden,
+                                                -- when anisotropy is on — it still holds the value
+                                                -- a player set, and turning anisotropy off hands
+                                                -- it back.
+                                                OptionsRow_OnLoad(self, "trilinear", "Trilinear Filtering",
+                                                    "BENILLA_TOOLTIP_TRILINEAR")
+                                                -- Deferred for the same reason its neighbour is:
+                                                -- the commit re-samples every resident texture,
+                                                -- and a player changing both rows should pay that
+                                                -- once rather than twice.
+                                                self.deferred = 1
+                                            </OnLoad></Scripts>
+                                        </Frame>
                                         <!-- On the CVar, as 1.12's lands: there is no
                                              SetweatherDensity global. -->
                                         <Frame name="$parentRowWeatherDensity" inherits="OptionsSliderRowTemplate">
                                             <Anchors>
-                                                <Anchor point="TOPLEFT" relativeTo="$parentRowAnisotropic" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
-                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowAnisotropic" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                                <Anchor point="TOPLEFT" relativeTo="$parentRowTrilinear" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowTrilinear" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
                                             </Anchors>
                                             <Scripts><OnLoad>
                                                 OptionsRow_OnLoad(self, "weatherDensity", "Weather Intensity",
@@ -2952,10 +3133,44 @@
                                              labels, same descriptions, same deferred commit on the
                                              slider — because they are three rows of one rig whose
                                              other fifteen a player could not reach at all. -->
-                                        <Frame name="$parentRowRenderScale" inherits="OptionsSliderRowTemplate">
+                                        <Frame name="$parentRowMultisampling" inherits="OptionsDropdownRowTemplate">
                                             <Anchors>
                                                 <Anchor point="TOPLEFT" relativeTo="$parentRowVerticalSync" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
                                                 <Anchor point="TOPRIGHT" relativeTo="$parentRowVerticalSync" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                            </Anchors>
+                                            <Scripts><OnLoad>
+                                                -- 1.12 had this row and benilla did not, so the
+                                                -- only way to multisampling was `/console
+                                                -- gxMultisample 4`. Backed by the index verbs the
+                                                -- reference's own dropdown uses — `0x48c580` /
+                                                -- `0x48c640` — not by `gxMultisample` directly,
+                                                -- because picking a format writes the colour and
+                                                -- depth rows with it, as one record.
+                                                --
+                                                -- `rebuild` for the same reason the resolution row
+                                                -- has one: at OnLoad the engine has published no
+                                                -- formats yet, so a list baked now is empty for
+                                                -- the whole session.
+                                                self.rebuild = OptionsMultisampleRow_Rebuild
+                                                -- Latched (`cvars.rs`, flags 3), so a write only
+                                                -- stages host-side until `RestartGx` — which is
+                                                -- what Apply calls. Without this the row would
+                                                -- write through, no Apply button would appear, and
+                                                -- the setting would look like it did not persist:
+                                                -- exactly the bug Vertical Sync had.
+                                                self.deferred = 1
+                                                OptionsNumFuncRow_OnLoad(self,
+                                                    GetCurrentMultisampleFormat, SetMultisampleFormat,
+                                                    "1", "Multisampling",
+                                                    "BENILLA_TOOLTIP_MULTISAMPLING")
+                                                OptionsMultisampleRow_Rebuild(self)
+                                                OptionsDropdownRow_Setup(self, self.entries)
+                                            </OnLoad></Scripts>
+                                        </Frame>
+                                        <Frame name="$parentRowRenderScale" inherits="OptionsSliderRowTemplate">
+                                            <Anchors>
+                                                <Anchor point="TOPLEFT" relativeTo="$parentRowMultisampling" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowMultisampling" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
                                             </Anchors>
                                             <Scripts><OnLoad>
                                                 -- Deviation: our own row (the reference draws to
@@ -3239,10 +3454,80 @@
                                                 })
                                             </OnLoad></Scripts>
                                         </Frame>
-                                        <Frame name="$parentRowMoonShadows" inherits="OptionsSliderRowTemplate">
+                                        <Frame name="$parentRowShadowFilter" inherits="OptionsCheckboxRowTemplate">
                                             <Anchors>
                                                 <Anchor point="TOPLEFT" relativeTo="$parentRowShadowResolution" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
                                                 <Anchor point="TOPRIGHT" relativeTo="$parentRowShadowResolution" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                            </Anchors>
+                                            <Scripts><OnLoad>
+                                                -- 0 is the card's own 2x2 comparison (one
+                                                -- sample), 1 the 9-tap gaussian — the whole
+                                                -- `shadowFilter` ladder (`MAX_SHADOW_FILTER` is 1),
+                                                -- which is why this is a checkbox and not the
+                                                -- dropdown Shadow Resolution gets. Bevy's third
+                                                -- mode, Temporal, is deliberately not offered: it
+                                                -- only resolves under TAA, which this camera does
+                                                -- not run, so it would read as noise.
+                                                OptionsRow_OnLoad(self, "shadowFilter",
+                                                    BENILLA_ADVGFX.shadowFilter,
+                                                    "BENILLA_TOOLTIP_SHADOW_FILTER")
+                                            </OnLoad></Scripts>
+                                        </Frame>
+                                        <Frame name="$parentRowShadowCasterReach" inherits="OptionsSliderRowTemplate">
+                                            <Anchors>
+                                                <Anchor point="TOPLEFT" relativeTo="$parentRowShadowFilter" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowShadowFilter" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                            </Anchors>
+                                            <Scripts><OnLoad>
+                                                -- `CASTER_REACH_RANGE`, 0.25..2. The floor is not
+                                                -- 0 on purpose: a 0 reach admits no caster at all
+                                                -- and would read as "shadows broke", which is what
+                                                -- the two toggles above are for. No `fmt`, so the
+                                                -- default percent formatting applies and the
+                                                -- untouched reach law reads as 100%.
+                                                OptionsRow_OnLoad(self, "shadowCasterReach",
+                                                    BENILLA_ADVGFX.shadowCasterReach,
+                                                    "BENILLA_TOOLTIP_SHADOW_CASTER_RANGE")
+                                                OptionsSliderRow_Setup(self, 0.25, 2.0, 0.05)
+                                                -- DEFERRED: a drag re-collects the whole caster
+                                                -- set on every step.
+                                                self.deferred = 1
+                                            </OnLoad></Scripts>
+                                        </Frame>
+                                        <Frame name="$parentRowCharacterShadowRate" inherits="OptionsSliderRowTemplate">
+                                            <Anchors>
+                                                <Anchor point="TOPLEFT" relativeTo="$parentRowShadowCasterReach" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowShadowCasterReach" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                            </Anchors>
+                                            <Scripts><OnLoad>
+                                                -- `MAX_SHADOW_RATE`, 0..120, where 0 is "every
+                                                -- frame" and not "never" — see the `hz` format.
+                                                -- Step 10: the knob is a coarse budget dial, and
+                                                -- 121 stops of a 1 Hz grid is not a choice anyone
+                                                -- makes.
+                                                OptionsRow_OnLoad(self, "characterShadowRate",
+                                                    BENILLA_ADVGFX.characterShadowRate,
+                                                    "BENILLA_TOOLTIP_CHARACTER_SHADOW_UPDATES")
+                                                OptionsSliderRow_Setup(self, 0, 120, 10, "hz")
+                                            </OnLoad></Scripts>
+                                        </Frame>
+                                        <Frame name="$parentRowWorldShadowRate" inherits="OptionsSliderRowTemplate">
+                                            <Anchors>
+                                                <Anchor point="TOPLEFT" relativeTo="$parentRowCharacterShadowRate" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowCharacterShadowRate" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                            </Anchors>
+                                            <Scripts><OnLoad>
+                                                -- The world lane's twin of the row above.
+                                                OptionsRow_OnLoad(self, "worldShadowRate",
+                                                    BENILLA_ADVGFX.worldShadowRate,
+                                                    "BENILLA_TOOLTIP_WORLD_SHADOW_UPDATES")
+                                                OptionsSliderRow_Setup(self, 0, 120, 10, "hz")
+                                            </OnLoad></Scripts>
+                                        </Frame>
+                                        <Frame name="$parentRowMoonShadows" inherits="OptionsSliderRowTemplate">
+                                            <Anchors>
+                                                <Anchor point="TOPLEFT" relativeTo="$parentRowWorldShadowRate" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowWorldShadowRate" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
                                             </Anchors>
                                             <Scripts><OnLoad>
                                                 -- 0..1, the CVar's own clamp, and 0 is the FAITHFUL
@@ -3317,10 +3602,28 @@
                                                 OptionsSliderRow_Setup(self, 0.5, 3, 0.1)
                                             </OnLoad></Scripts>
                                         </Frame>
-                                        <Frame name="$parentRowFireLight" inherits="OptionsSliderRowTemplate">
+                                        <Frame name="$parentRowTorchShadowDarkness" inherits="OptionsSliderRowTemplate">
                                             <Anchors>
                                                 <Anchor point="TOPLEFT" relativeTo="$parentRowTorchSoft" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
                                                 <Anchor point="TOPRIGHT" relativeTo="$parentRowTorchSoft" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                            </Anchors>
+                                            <Scripts><OnLoad>
+                                                -- Beside the softness dial, since the two shape
+                                                -- the same shadow: how wide its edge is, and how
+                                                -- much light it removes. 0..1, the CVar's own
+                                                -- clamp; the shipped 0.7 leaves 30% of the direct
+                                                -- term standing in place of the bounce light this
+                                                -- renderer does not have.
+                                                OptionsRow_OnLoad(self, "torchShadowStrength",
+                                                    BENILLA_ADVGFX.torchShadowStrength,
+                                                    "BENILLA_TOOLTIP_TORCH_SHADOW_DARKNESS")
+                                                OptionsSliderRow_Setup(self, 0, 1, 0.05)
+                                            </OnLoad></Scripts>
+                                        </Frame>
+                                        <Frame name="$parentRowFireLight" inherits="OptionsSliderRowTemplate">
+                                            <Anchors>
+                                                <Anchor point="TOPLEFT" relativeTo="$parentRowTorchShadowDarkness" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowTorchShadowDarkness" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
                                             </Anchors>
                                             <Scripts><OnLoad>
                                                 -- Full 0..4 registry range, in five-percent steps.

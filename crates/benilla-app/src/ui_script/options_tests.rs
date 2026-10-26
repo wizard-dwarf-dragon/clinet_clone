@@ -1769,6 +1769,217 @@ fn the_anisotropic_row_reaches_sixteen_reads_off_at_one_and_defers_to_apply() {
     assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
 }
 
+/// GFX: the two video rows seated beside anisotropy. Trilinear is the policy's other half and is
+/// *outranked* by it (`0x688d0d`), so the row has to go grey while anisotropy is on and come back
+/// holding its value — a hidden row, or one that wrote 0, would both be wrong. Multisampling is
+/// backed by the reference's own index verbs, so it lists whatever formats the device published.
+#[test]
+fn trilinear_greys_under_anisotropy_and_multisampling_lists_the_devices_formats() {
+    benilla_formats::wow_data_or_skip!();
+    let base = "BenillaOptionsFrameContainerBodyGraphics";
+    let fmt = |samples| benilla_ui::script::MultisampleFormat {
+        color_bits: 32,
+        depth_bits: 32,
+        samples,
+    };
+    let mut s = audio_harness();
+    s.set_cvar_host("anisotropic", "1");
+    s.set_cvar_host("trilinear", "1");
+    let mut s = harness_on(s);
+    s.run("ShowUIPanel(BenillaOptionsFrame) BenillaOptionsFrameCategoryListRowGraphics:Click()")
+        .unwrap();
+
+    // ── Trilinear ──
+    assert_eq!(
+        s.eval::<String>(&format!("return {base}RowTrilinearLabel:GetText()"))
+            .unwrap(),
+        "Trilinear Filtering"
+    );
+    // `IsEnabled()` answers 1 or 0 here, never nil, so a `~= nil` test would pass both ways.
+    let live = |s: &mut UiScript| {
+        s.eval::<String>(&format!(
+            "return tostring({base}RowTrilinearCheck:IsEnabled())"
+        ))
+        .unwrap()
+    };
+    assert_eq!(live(&mut s), "1", "with anisotropy off the row is live");
+    // A STAGED anisotropy greys it at once: both rows defer, so waiting for Apply would show the
+    // row it is about to gate as live for the rest of the visit.
+    s.run(&format!("{base}RowAnisotropicControlSlider:SetValue(16)"))
+        .unwrap();
+    s.run("OptionsPage_Refresh(\"Graphics\")").unwrap();
+    assert_eq!(
+        live(&mut s),
+        "0",
+        "anisotropy outranks trilinear, so the row it gates must read as dead"
+    );
+    // Greyed, not rewritten: the CVar is untouched and comes back when anisotropy goes.
+    assert_eq!(
+        s.eval::<String>("return GetCVar('trilinear')").unwrap(),
+        "1"
+    );
+    s.run(&format!("{base}RowAnisotropicControlSlider:SetValue(1)"))
+        .unwrap();
+    s.run("OptionsPage_Refresh(\"Graphics\")").unwrap();
+    assert_eq!(live(&mut s), "1", "and anisotropy off hands the row back");
+
+    // ── Multisampling ──
+    let row = format!("{base}RowMultisampling");
+    assert_eq!(
+        s.eval::<String>(&format!("return {row}Label:GetText()"))
+            .unwrap(),
+        "Multisampling"
+    );
+    // Published after the UI is already up, as the engine really does it.
+    s.set_multisample_formats(vec![fmt(1), fmt(2), fmt(4)]);
+    s.run(&format!("{row}DropdownButton:Click()")).unwrap();
+    assert_eq!(
+        s.eval::<usize>("return DropDownList1.numButtons").unwrap(),
+        3,
+        "one entry per format the device published"
+    );
+    // 1 is none, and reads as the localised Off rather than as "1x".
+    assert_eq!(
+        s.eval::<String>("return DropDownList1Button1:GetText()")
+            .unwrap(),
+        "Off"
+    );
+    assert_eq!(
+        s.eval::<String>("return DropDownList1Button3:GetText()")
+            .unwrap(),
+        "4x"
+    );
+    let _ = s.take_cvar_changes();
+    s.run("DropDownList1Button3:Click()").unwrap();
+    assert!(
+        s.take_cvar_changes().is_empty(),
+        "latched row: nothing may reach the host before Apply"
+    );
+    assert!(s
+        .eval::<bool>("return BenillaOptionsFrameApplyButton:IsVisible()")
+        .unwrap());
+    s.run("BenillaOptionsFrameApplyButton:Click()").unwrap();
+    // The whole record, as `SetMultisampleFormat` writes it (`0x48c640`) — not the sample count
+    // alone.
+    let wrote = s.take_cvar_changes();
+    assert!(
+        wrote.contains(&("gxMultisample".to_string(), "4".to_string())),
+        "Apply has to reach the sample count, got {wrote:?}"
+    );
+    assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
+}
+
+/// GFX (shadow rig): the five shadow rows that had no seat. The two that need watching are the
+/// update-rate caps, where `0` is **every frame** and not "off" — the opposite reading, and the one
+/// a "0 per second" readout would invite — and the gating, which is per-lane for the rates and
+/// per-cascade for the filter and the reach.
+#[test]
+fn the_shadow_rate_rows_name_every_frame_at_zero_and_gate_on_their_own_lane() {
+    benilla_formats::wow_data_or_skip!();
+    let base = "BenillaOptionsFrameContainerBodyAdvancedGraphics";
+    let mut s = audio_harness();
+    s.set_cvar_host("characterShadows", "1");
+    s.set_cvar_host("worldShadows", "1");
+    s.set_cvar_host("characterShadowRate", "30");
+    let mut s = harness_on(s);
+    s.run("ShowUIPanel(BenillaOptionsFrame) BenillaOptionsFrameCategoryListRowAdvancedGraphics:Click()")
+        .unwrap();
+
+    let readout = |s: &mut UiScript, row: &str| {
+        s.eval::<String>(&format!("return {base}Row{row}ControlValue:GetText()"))
+            .unwrap()
+    };
+    assert_eq!(readout(&mut s, "CharacterShadowRate"), "30 per second");
+    s.run(&format!(
+        "{base}RowCharacterShadowRateControlSlider:SetValue(0)"
+    ))
+    .unwrap();
+    assert_eq!(
+        readout(&mut s, "CharacterShadowRate"),
+        "Every frame",
+        "0 is the cap removed, not the shadows switched off — the two toggles above do that"
+    );
+    // A live row: the cap costs nothing to move, so it writes on the drag.
+    assert_eq!(
+        s.eval::<String>("return GetCVar('characterShadowRate')")
+            .unwrap(),
+        "0"
+    );
+    // The reach reads as a share of the untouched law, so the shipped value is 100%, not 43% of
+    // a 0.25..2 groove.
+    assert_eq!(readout(&mut s, "ShadowCasterReach"), "100%");
+
+    // ── Gating: per-lane for the rates ──
+    // A disabled slider row hides its thumb and greys its readout (`OptionsRow_SetEnabled`);
+    // the slider itself has no `IsEnabled`.
+    let live = |s: &mut UiScript, row: &str| {
+        s.eval::<bool>(&format!(
+            "return {base}Row{row}ControlSliderThumb:IsShown() and true or false"
+        ))
+        .unwrap()
+    };
+    s.run("SetCVar('characterShadows', '0') OptionsPage_Refresh(\"AdvancedGraphics\")")
+        .unwrap();
+    assert!(!live(&mut s, "CharacterShadowRate"));
+    assert!(
+        live(&mut s, "WorldShadowRate"),
+        "the world lane is still on, so its own cap stays live"
+    );
+    // ...and per-cascade for the filter and the reach: one lane left is enough to keep them.
+    assert!(live(&mut s, "ShadowCasterReach"));
+    s.run("SetCVar('worldShadows', '0') OptionsPage_Refresh(\"AdvancedGraphics\")")
+        .unwrap();
+    assert!(
+        !live(&mut s, "ShadowCasterReach"),
+        "with both sun lanes off there is no cascade to size"
+    );
+    assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
+}
+
+/// The five rows' labels in both locales, as every Advanced Graphics row carries them.
+#[test]
+fn the_shadow_rig_rows_are_localised() {
+    benilla_formats::wow_data_or_skip!();
+    let base = "BenillaOptionsFrameContainerBodyAdvancedGraphics";
+    for (locale, filter, darkness) in [
+        ("enUS", "Soft Shadow Edges", "Torch Shadow Darkness"),
+        ("ruRU", "Мягкие края теней", "Темнота теней от огня"),
+    ] {
+        let s = audio_harness();
+        s.run(&format!("function GetLocale() return '{locale}' end"))
+            .unwrap();
+        let s = harness_on(s);
+        s.run("ShowUIPanel(BenillaOptionsFrame) BenillaOptionsFrameCategoryListRowAdvancedGraphics:Click()")
+            .unwrap();
+        assert_eq!(
+            s.eval::<String>(&format!("return {base}RowShadowFilterLabel:GetText()"))
+                .unwrap(),
+            filter,
+            "{locale}"
+        );
+        assert_eq!(
+            s.eval::<String>(&format!(
+                "return {base}RowTorchShadowDarknessLabel:GetText()"
+            ))
+            .unwrap(),
+            darkness,
+            "{locale}"
+        );
+        // The readout is localised too, which is the half a label-only check would miss.
+        s.run(&format!(
+            "{base}RowWorldShadowRateControlSlider:SetValue(0)"
+        ))
+        .unwrap();
+        assert!(!s
+            .eval::<String>(&format!(
+                "return {base}RowWorldShadowRateControlValue:GetText()"
+            ))
+            .unwrap()
+            .is_empty());
+        assert!(s.errors().is_empty(), "{locale}: {:?}", s.errors());
+    }
+}
+
 /// Pending edits are panel-wide, as the era's modified table: a category switch keeps them, and
 /// hiding the window discards them.
 #[test]
@@ -2170,10 +2381,12 @@ fn water_quality_writes_numeric_tiers_with_localised_labels() {
         // MONKEY (integration): Graphics Preset + Render Distance lead the page, then every programme row (sky, post, dither, fog, wet, wind, ao, lamp fog, window split, zone skyboxes): 33.
         // MONKEY (fix-wind / volumetric light / moonlight): sway strength and the three light
         // rows append after those: 33 -> 37.
+        // GFX (shadow rig): the five shadow rows a player could not reach — the filter, the
+        // caster reach, the two update-rate caps and the torch darkness: 37 -> 42.
         assert_eq!(
             s.eval::<usize>("return table.getn(OPTIONS_PAGE_ROWS.AdvancedGraphics)")
                 .unwrap(),
-            37
+            42
         );
         assert_eq!(
             s.eval::<String>("return OPTIONS_PAGE_ROWS.AdvancedGraphics[4]")
@@ -3189,10 +3402,37 @@ fn every_row_tooltip_key_resolves_in_the_real_global_strings() {
                 "AdvancedGraphicsRowWaterQuality",
             ),
             ("BENILLA_TOOLTIP_LAVA_GLOW", "AdvancedGraphicsRowLavaGlow"),
+            // GFX (shadow rig): the five shadow rows a player could not reach. 1.12 has no text
+            // for any of them — it had none of the settings.
+            (
+                "BENILLA_TOOLTIP_SHADOW_FILTER",
+                "AdvancedGraphicsRowShadowFilter",
+            ),
+            (
+                "BENILLA_TOOLTIP_SHADOW_CASTER_RANGE",
+                "AdvancedGraphicsRowShadowCasterReach",
+            ),
+            (
+                "BENILLA_TOOLTIP_CHARACTER_SHADOW_UPDATES",
+                "AdvancedGraphicsRowCharacterShadowRate",
+            ),
+            (
+                "BENILLA_TOOLTIP_WORLD_SHADOW_UPDATES",
+                "AdvancedGraphicsRowWorldShadowRate",
+            ),
+            (
+                "BENILLA_TOOLTIP_TORCH_SHADOW_DARKNESS",
+                "AdvancedGraphicsRowTorchShadowDarkness",
+            ),
             ("BENILLA_TOOLTIP_RENDER_SCALE", "GraphicsRowRenderScale"),
             // GFX (anisotropic): ours, because 1.12's own text describes a four-stop slider
             // that needs a restart and this row is neither.
             ("BENILLA_TOOLTIP_ANISOTROPIC", "GraphicsRowAnisotropic"),
+            // GFX (anisotropic): the other half of the same policy, and the row it outranks.
+            ("BENILLA_TOOLTIP_TRILINEAR", "GraphicsRowTrilinear"),
+            // GFX (multisampling): 1.12's own text describes the colour/depth/sample triple its
+            // dropdown showed; ours names only the sample count.
+            ("BENILLA_TOOLTIP_MULTISAMPLING", "GraphicsRowMultisampling"),
             ("BENILLA_TOOLTIP_DISPLAY_MODE", "GraphicsRowDisplayMode"),
             // 1.12 shipped the resolution dropdown with no tooltip at all, so there is no
             // `OPTION_TOOLTIP_*` for it to borrow; benilla's own text explains the restart.
@@ -3330,7 +3570,10 @@ fn every_row_tooltip_key_resolves_in_the_real_global_strings() {
     // Graphics page's resolution dropdown one more. 98 -> 116.
     // GFX (anisotropic): the Graphics page's own anisotropy slider, seated where the reference's
     // slider table already declared it. 116 -> 117.
-    assert_eq!(checked, 117, "every tipped row carries a live key");
+    // GFX: Trilinear Filtering and Multisampling, the two other video rows a player could not
+    // reach. 117 -> 119.
+    // GFX (shadow rig): the five Advanced Graphics shadow rows. 119 -> 124.
+    assert_eq!(checked, 124, "every tipped row carries a live key");
     assert_eq!(
         untipped,
         vec![
@@ -3435,7 +3678,9 @@ fn every_flavor_of_row_raises_its_plate_from_the_page_it_lives_on() {
     // MONKEY (graphics programme): the Advanced Graphics page's described rows add 19. 78 -> 97.
     // MONKEY (post / dither / fog / wet / wind / volumetric light / resolution): 97 -> 116.
     // GFX (anisotropic): the Graphics page's anisotropy slider. 116 -> 117.
-    assert_eq!(raised, 117, "every row but Auto Loot raises a description");
+    // GFX: Trilinear Filtering and Multisampling. 117 -> 119.
+    // GFX (shadow rig): the five Advanced Graphics shadow rows. 119 -> 124.
+    assert_eq!(raised, 124, "every row but Auto Loot raises a description");
 }
 
 /// 1.12's AdvancedOptionsCombatText box as saved-global rows: a click writes the global, never a
