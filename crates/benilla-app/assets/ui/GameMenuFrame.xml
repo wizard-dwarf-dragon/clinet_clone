@@ -138,7 +138,17 @@
                 <Anchors>
                     <Anchor point="TOPLEFT" relativeTo="GameMenuButtonEditMode" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="0"/></Offset></Anchor>
                 </Anchors>
-                <Scripts><OnLoad>GameMenuButton_Pending(self, GAMEMENU_SUPPORT)</OnLoad></Scripts>
+                <!-- The era's Support opens the help window, which 1.12 opens from its "?"
+                     micro button (`MainMenuBarMicroButtons.xml:217`); the menu closes first, as
+                     the Macros rung below does. -->
+                <Scripts>
+                    <OnLoad>self:SetText(GAMEMENU_SUPPORT)</OnLoad>
+                    <OnClick>
+                        PlaySound("igMainMenuOption")
+                        HideUIPanel(getglobal("GameMenuFrame"))
+                        ToggleHelpFrame()
+                    </OnClick>
+                </Scripts>
             </Button>
             <Button name="GameMenuButtonMacros" inherits="GameMenuButtonTemplate" text="MACROS">
                 <Anchors>
