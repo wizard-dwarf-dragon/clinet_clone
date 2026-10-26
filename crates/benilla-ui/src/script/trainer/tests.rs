@@ -143,9 +143,6 @@ fn a_rankless_service_answers_an_empty_string_for_its_subtext() {
     );
 }
 
-
-
-
 #[test]
 fn service_getters_read_the_row_at_a_visible_index() {
     let mut s = UiScript::new().unwrap();
