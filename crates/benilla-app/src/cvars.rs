@@ -2481,12 +2481,21 @@ pub(crate) const GRAPHICS_DEFAULT: &str = "High";
 /// `seeded_column_deviates_only_where_declared` walks the whole column against the reference
 /// rows, both ways.
 #[cfg_attr(not(test), allow(dead_code))]
-pub(crate) const SEEDED_DEVIATIONS: &[(&str, &str, &str)] = &[(
-    "farclip",
-    "350",
-    "owner decision: the High preset is the first-boot default, and High's view distance is the \
-     reference's own slider maximum, 777 yd; Classic keeps 350",
-)];
+pub(crate) const SEEDED_DEVIATIONS: &[(&str, &str, &str)] = &[
+    (
+        "farclip",
+        "350",
+        "owner decision: the High preset is the first-boot default, and High's view distance is \
+         the reference's own slider maximum, 777 yd; Classic keeps 350",
+    ),
+    (
+        "anisotropic",
+        "1",
+        "owner decision: the reference ships anisotropic filtering off, which smears ground \
+         texture at a grazing angle a few yards out — 34.1% of an outdoor frame, measured. High \
+         takes 16 for +1.0 ms of GPU and no main thread; Classic and Low keep the reference's 1",
+    ),
+];
 
 /// **The one place the Graphics Preset is written down**: one line per governed row, one column
 /// per rung of [`GRAPHICS_PRESET_NAMES`]. `lightingQuality` is itself a row — writing its rung
@@ -2521,6 +2530,16 @@ pub(crate) const GRAPHICS_PRESETS: &[(&str, [&str; 5])] = &[
     // moonlight is a few ALU per fragment, so every rung past Classic takes it.
     ("volumetricLight",      ["0",    "0",   "1",      "2",    "2"]),
     ("moonLight",            ["0",    "1",   "1",      "1",    "1"]),
+    // GFX (anisotropic): the registered "1" is the reference's, and it is *off* — ground texture
+    // at a grazing angle smears to mush a few yards out, which is most of the screen in an
+    // outdoor scene. Measured on an Elwynn vista (`WOW_CAPTURE=vista`, the harness
+    // `docs/GRAPHICS.md` describes): 1 -> 16 moves **34.1% of the frame**, peaking at 66.5% of the
+    // band where the ground recedes, for **+1.0 ms of GPU and no main thread at all** (gpu 0.8 ->
+    // 1.8 ms, main unchanged). This client is main-thread bound with the GPU about two thirds idle
+    // (`docs/GRAPHICS.md`, "The budget"), so that ms is one we are not spending. Classic and
+    // Low keep the reference's value; the sampler is baked at load, so a rung change lands on the
+    // next launch, as the reference's own UI says ("enabled upon restart").
+    ("anisotropic",          ["1",    "1",   "4",      "16",   "16"]),
 ];
 
 /// The column of a rung, matched case-insensitively; `None` for `Custom` or anything else.
@@ -3605,7 +3624,7 @@ mod tests {
     /// disjointness that lets both labels be right at once.
     #[test]
     fn graphics_rows_are_registered_and_disjoint_from_the_lighting_ladder() {
-        assert_eq!(GRAPHICS_PRESETS.len(), 13, "add the row count with the row");
+        assert_eq!(GRAPHICS_PRESETS.len(), 14, "add the row count with the row");
         let cvars = fresh_registry();
         for (k, values) in GRAPHICS_PRESETS {
             assert!(cvars.get(k).is_some(), "{k}: not registered");
@@ -3672,8 +3691,11 @@ mod tests {
         assert!(apply_graphics_preset(&mut cvars, "Classic"));
         assert_eq!(cvars.get("lightingQuality"), Some("Off"));
         assert_eq!(cvars.get("farclip"), cvars.default_of("farclip"));
+        // `anisotropic` is not a 0/1 lane: its "off" is the reference's registered 1, so Classic
+        // is judged the way `farclip` is — against the registered default, not against zero.
+        assert_eq!(cvars.get("anisotropic"), cvars.default_of("anisotropic"));
         for (k, values) in GRAPHICS_PRESETS {
-            if !matches!(*k, "lightingQuality" | "farclip") {
+            if !matches!(*k, "lightingQuality" | "farclip" | "anisotropic") {
                 assert!(same_value(values[0], "0"), "{k}: Classic leaves it on");
             }
         }
@@ -3917,6 +3939,8 @@ mod tests {
                     // GFX (volumetric light) / (moonlight)
                     "volumetricLight" => video.volumetric_light as f32,
                     "moonLight" => video.moon_light,
+                    // GFX (anisotropic): the sampler policy, not a `VideoConfig` lane.
+                    "anisotropic" => res::<benilla_assets::TexFilterSetting>(&app).aniso as f32,
                     _ => panic!("add the observer readback for {k}"),
                 };
                 assert_eq!(applied, value.parse::<f32>().unwrap(), "{name}/{k}");
