@@ -420,6 +420,19 @@
             .. "Below 100% trades sharpness for frame rate; above 100% is supersampling, which "
             .. "smooths edges at the cost of frame rate. Applies when you click Apply."
 
+        -- 1.12's own OPTION_TOOLTIP_ANISOTROPIC describes a four-stop slider that takes
+        -- effect on restart. Ours is neither: the groove runs the CVar's own 1-16 (the
+        -- reference's callback parses that range, `0x689110`; only its *slider* stopped at 4),
+        -- and it commits in place on Apply. So the text is ours.
+        BENILLA_TOOLTIP_ANISOTROPIC =
+            "Sharpens ground and wall texture seen at a grazing angle - the road running away "
+            .. "from you, a floor stretching into a room.\n\n"
+            .. "Off is what the original client shipped, which smears that texture to mush a few "
+            .. "yards out. 16x costs about a millisecond of graphics time and nothing at all on "
+            .. "the processor, so it is close to free on any modern card.\n\n"
+            .. "Each texture is sampled the way it was when it loaded, so this takes effect the "
+            .. "next time you start the game."
+
         -- 1.12 has no such checkbox.
         BENILLA_TOOLTIP_BACKGROUND_SOUND =
             "Keeps the game's sound playing while you are working in another window.\n\n"
@@ -1051,7 +1064,8 @@
             },
             Graphics = {
                 "RowUiScale", "RowFarclip", "RowWorldDetail", "RowBrightness",
-                "RowWeatherDensity",
+                -- GFX (anisotropic): index 7 of OptionsFrameSliders, in that table's own order.
+                "RowAnisotropic", "RowWeatherDensity",
                 "RowDisplayMode", "RowResolution", "RowVerticalSync",
                 "RowRenderScale",
             },
@@ -1257,7 +1271,15 @@
             { text = WEATHER_DETAIL, func = "weatherDensity", minValue = 0, maxValue = 3, valueStep = 1, tooltipText = OPTION_TOOLTIP_WEATHER_DETAIL },
         }
 
-        -- Holes at 4, 5, 7 and 8, so the OnShow loop uses the pairs form: ipairs would stop at 3.
+        -- The rows whose bounds ARE the stock table's, re-applied on show so an addon's write to
+        -- OptionsFrameSliders lands. Holes at 4, 5, 7 and 8, so the OnShow loop uses the pairs
+        -- form: ipairs would stop at 3.
+        --
+        -- 7 (ANISOTROPIC) is a seated row but deliberately not listed: the stock entry caps at 4,
+        -- which was the reference *slider's* limit and not the CVar's (its callback parses 1-16,
+        -- `0x689110`), and High and Ultra both ask for 16. So that row carries its own literal
+        -- bounds, as `RowRenderScale` does for a CVar the table never had — and the table above
+        -- stays verbatim for any addon that reads it.
         BENILLA_GRAPHICS_SLIDER_ROWS = {
             "RowUiScale", "RowFarclip", "RowWorldDetail",
             [6] = "RowBrightness", [9] = "RowWeatherDensity",
@@ -1429,6 +1451,14 @@
             -- one.
             if row.fmt == "yd" then
                 return string.format(BENILLA_ADVGFX.yards, math.floor(value + 0.5))
+            end
+            -- The anisotropy groove. 1 is not "1x", it is the feature OFF (`tex_filter.rs`:
+            -- the reference writes filter mode 5 only at 2 and above), and a player reading "1x"
+            -- next to "2x" would take it for the weakest setting rather than for none.
+            if row.fmt == "aniso" then
+                local n = math.floor(value + 0.5)
+                if n <= 1 then return "Off" end
+                return string.format("%dx", n)
             end
             return string.format("%d%%", math.floor(value * 100 + 0.5))
         end
@@ -2792,12 +2822,48 @@
                                                     OptionsFrameSliders[6].valueStep, "travel")
                                             </OnLoad></Scripts>
                                         </Frame>
+                                        <Frame name="$parentRowAnisotropic" inherits="OptionsSliderRowTemplate">
+                                            <Anchors>
+                                                <Anchor point="TOPLEFT" relativeTo="$parentRowBrightness" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowBrightness" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                            </Anchors>
+                                            <Scripts><OnLoad>
+                                                -- Index 7 of OptionsFrameSliders, seated where the
+                                                -- reference's own slider order puts it: after
+                                                -- Brightness, before Weather Intensity. Before this
+                                                -- the row was a hole, so the only way to anisotropy
+                                                -- was `/console anisotropic 16` — and a player on a
+                                                -- Custom graphics preset never met it at all, since
+                                                -- the preset ladder is what seeds the value.
+                                                OptionsRow_OnLoad(self, "anisotropic", "Anisotropic Filtering",
+                                                    "BENILLA_TOOLTIP_ANISOTROPIC")
+                                                -- 1 to 16, the CVar's own range (`ANISO_RANGE`),
+                                                -- not the stock table's 1-4 — see
+                                                -- BENILLA_GRAPHICS_SLIDER_ROWS. Step 1 rather than
+                                                -- a power-of-two ladder because the value is a
+                                                -- MAXIMUM the driver is free to round down: an
+                                                -- off-ladder stop is a weaker setting, never a
+                                                -- wrong one, which is the test `RowShadowResolution`
+                                                -- fails and so takes a dropdown instead.
+                                                OptionsSliderRow_Setup(self, 1, 16, 1, "aniso")
+                                                -- DEFERRED, as the two rows below it are, because
+                                                -- the write does not reach a texture that is
+                                                -- already resident: a sampler is baked into each
+                                                -- `Image` at load (`tex_filter.rs`), which is why
+                                                -- the reference's own UI says "enabled upon
+                                                -- restart". Apply is therefore the honest commit
+                                                -- point, and a drag does not write a CVar on every
+                                                -- step of the groove that only the next launch
+                                                -- reads.
+                                                self.deferred = 1
+                                            </OnLoad></Scripts>
+                                        </Frame>
                                         <!-- On the CVar, as 1.12's lands: there is no
                                              SetweatherDensity global. -->
                                         <Frame name="$parentRowWeatherDensity" inherits="OptionsSliderRowTemplate">
                                             <Anchors>
-                                                <Anchor point="TOPLEFT" relativeTo="$parentRowBrightness" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
-                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowBrightness" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                                <Anchor point="TOPLEFT" relativeTo="$parentRowAnisotropic" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowAnisotropic" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
                                             </Anchors>
                                             <Scripts><OnLoad>
                                                 OptionsRow_OnLoad(self, "weatherDensity", "Weather Intensity",

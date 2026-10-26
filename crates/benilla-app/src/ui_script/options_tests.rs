@@ -1704,6 +1704,71 @@ fn the_render_scale_row_shows_a_percentage_and_defers_to_apply() {
     assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
 }
 
+/// GFX (anisotropic): the row that was a hole. Three things it has to get right — the groove
+/// reaches the CVar's own 16 and not the stock table's 4, `1` reads as "Off" and not as "1x", and
+/// the write waits for Apply (committing re-samples every resident texture, which a drag would
+/// pay on every step).
+#[test]
+fn the_anisotropic_row_reaches_sixteen_reads_off_at_one_and_defers_to_apply() {
+    benilla_formats::wow_data_or_skip!();
+    let mut s = audio_harness();
+    s.set_cvar_host("anisotropic", "1");
+    let mut s = harness_on(s);
+    s.run("ShowUIPanel(BenillaOptionsFrame)").unwrap();
+    s.run("BenillaOptionsFrameCategoryListRowGraphics:Click()")
+        .unwrap();
+    let row = "BenillaOptionsFrameContainerBodyGraphicsRowAnisotropic";
+
+    assert_eq!(
+        s.eval::<String>(&format!("return {row}Label:GetText()"))
+            .unwrap(),
+        "Anisotropic Filtering"
+    );
+    assert_eq!(
+        s.eval::<String>(&format!("return {row}ControlValue:GetText()"))
+            .unwrap(),
+        "Off",
+        "1 is the feature off, not its weakest stop"
+    );
+    // The CVar's own `ANISO_RANGE`, not `OptionsFrameSliders[7]`'s 1-4, which was the reference
+    // slider's ceiling and is below both the High and the Ultra rung.
+    assert!(s
+        .eval::<bool>(&format!(
+            "local lo, hi = {row}ControlSlider:GetMinMaxValues() \
+             return lo == 1 and hi == 16"
+        ))
+        .unwrap());
+    assert!(s
+        .eval::<bool>("return BENILLA_TOOLTIP_ANISOTROPIC ~= nil")
+        .unwrap());
+    // The stock table stays verbatim for any addon that reads it.
+    assert!(s
+        .eval::<bool>("return OptionsFrameSliders[7].maxValue == 4")
+        .unwrap());
+    let _ = s.take_cvar_changes();
+
+    s.run(&format!("{row}ControlSlider:SetValue(16)")).unwrap();
+    assert_eq!(
+        s.eval::<String>(&format!("return {row}ControlValue:GetText()"))
+            .unwrap(),
+        "16x"
+    );
+    assert!(
+        s.take_cvar_changes().is_empty(),
+        "a deferred row must not write the CVar on the move"
+    );
+    assert!(s
+        .eval::<bool>("return BenillaOptionsFrameApplyButton:IsVisible()")
+        .unwrap());
+
+    s.run("BenillaOptionsFrameApplyButton:Click()").unwrap();
+    assert_eq!(
+        s.take_cvar_changes(),
+        vec![("anisotropic".to_string(), "16".to_string())]
+    );
+    assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
+}
+
 /// Pending edits are panel-wide, as the era's modified table: a category switch keeps them, and
 /// hiding the window discards them.
 #[test]
@@ -3125,6 +3190,9 @@ fn every_row_tooltip_key_resolves_in_the_real_global_strings() {
             ),
             ("BENILLA_TOOLTIP_LAVA_GLOW", "AdvancedGraphicsRowLavaGlow"),
             ("BENILLA_TOOLTIP_RENDER_SCALE", "GraphicsRowRenderScale"),
+            // GFX (anisotropic): ours, because 1.12's own text describes a four-stop slider
+            // that needs a restart and this row is neither.
+            ("BENILLA_TOOLTIP_ANISOTROPIC", "GraphicsRowAnisotropic"),
             ("BENILLA_TOOLTIP_DISPLAY_MODE", "GraphicsRowDisplayMode"),
             // 1.12 shipped the resolution dropdown with no tooltip at all, so there is no
             // `OPTION_TOOLTIP_*` for it to borrow; benilla's own text explains the restart.
@@ -3260,7 +3328,9 @@ fn every_row_tooltip_key_resolves_in_the_real_global_strings() {
     // lava, fog, daylight, Graphics Preset, Render Distance, ...) add 20. 78 -> 98.
     // MONKEY (post / dither / fog / wet / wind / volumetric light): their rows add 17, and the
     // Graphics page's resolution dropdown one more. 98 -> 116.
-    assert_eq!(checked, 116, "every tipped row carries a live key");
+    // GFX (anisotropic): the Graphics page's own anisotropy slider, seated where the reference's
+    // slider table already declared it. 116 -> 117.
+    assert_eq!(checked, 117, "every tipped row carries a live key");
     assert_eq!(
         untipped,
         vec![
@@ -3364,7 +3434,8 @@ fn every_flavor_of_row_raises_its_plate_from_the_page_it_lives_on() {
     // per-row; the total is here so a row losing its key is a failure rather than a smaller pass.
     // MONKEY (graphics programme): the Advanced Graphics page's described rows add 19. 78 -> 97.
     // MONKEY (post / dither / fog / wet / wind / volumetric light / resolution): 97 -> 116.
-    assert_eq!(raised, 116, "every row but Auto Loot raises a description");
+    // GFX (anisotropic): the Graphics page's anisotropy slider. 116 -> 117.
+    assert_eq!(raised, 117, "every row but Auto Loot raises a description");
 }
 
 /// 1.12's AdvancedOptionsCombatText box as saved-global rows: a click writes the global, never a
