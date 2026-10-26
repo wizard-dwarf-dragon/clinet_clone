@@ -27,8 +27,21 @@ fn parent_dir(path: &str) -> &str {
     }
 }
 
+/// A creature-skin record's own filename, where it is one. The slot is meant to be filled from
+/// `CreatureDisplayInfo`, and the stock models leave whatever the exporter left in it, so the test
+/// is whether it reads as a texture path at all: printable, and a `.blp`. The 26 custom models in
+/// this realm's chain that use the slot as a path all end `.blp`; not one of the stock models'
+/// leftovers is even printable.
+fn monster_skin_name(embedded: &str) -> Option<String> {
+    let ok = embedded.is_ascii()
+        && !embedded.chars().any(|c| c.is_ascii_control())
+        && embedded.len() > 4
+        && embedded.to_ascii_lowercase().ends_with(".blp");
+    ok.then(|| embedded.to_owned())
+}
+
 /// A batch's `.blp`: `Monster1/2/3` come from the creature's skin variations
-/// (`<model-dir>\<name>.blp`), else the embedded filename.
+/// (`<model-dir>\<name>.blp`), else the record's own filename where it is a path.
 fn resolve_texture(
     tex: &benilla_m2::M2Texture,
     dir: &str,
@@ -40,6 +53,7 @@ fn resolve_texture(
         let f = tex.filename.string.to_string_lossy();
         (!f.is_empty()).then(|| f.into_owned())
     };
+    let monster = embedded.as_deref().and_then(monster_skin_name);
     let variation = |i: usize| {
         skins
             .get(i)
@@ -55,11 +69,21 @@ fn resolve_texture(
         M2TextureType::Other(8) => Some(CharSkinSlot::SkinExtra),
         _ => None,
     };
-    // The skin slot is reported so a skin-less load can fill it at spawn.
+    // The skin slot is reported so a skin-less load can fill it at spawn, and the record's own
+    // name is the fallback where the display has no variation for that index — 26 of this realm's
+    // custom creatures and mounts bake a real path there (the Crab, Scorpion, Crocodile, Thunder
+    // Lizard and RavenLord mounts, the WC2 Death Knight, the Wizard Frog, the Worgen Demon Mage
+    // reaching for the Felhound's skin), and they have nothing else to draw with.
+    //
+    // But the slot is not always a name. The stock models leave junk bytes there — Banshee, every
+    // DragonSpawn, DruidCat, FrostSabre, Lobstrok and 55 more in the shadowed copies of
+    // `model.MPQ` and `patch.MPQ` — and a junk fallback is worse than none, because a filled
+    // `texture` wins over the slot (`benilla_app::entities::display::skin_for`), so the display's
+    // real variation would never go on. [`monster_skin_name`] keeps only what reads as a path.
     match tex.texture_type {
-        M2TextureType::Monster1 => (variation(0).or(embedded), Some(0), None, false),
-        M2TextureType::Monster2 => (variation(1).or(embedded), Some(1), None, false),
-        M2TextureType::Monster3 => (variation(2).or(embedded), Some(2), None, false),
+        M2TextureType::Monster1 => (variation(0).or(monster), Some(0), None, false),
+        M2TextureType::Monster2 => (variation(1).or(monster), Some(1), None, false),
+        M2TextureType::Monster3 => (variation(2).or(monster), Some(2), None, false),
         _ => (embedded, None, char_slot, icon_slot),
     }
 }
@@ -787,6 +811,41 @@ pub fn m2_sequence_visible_textures(bytes: &[u8], anim_id: u16) -> Option<Vec<St
 
 #[cfg(test)]
 mod tests {
+    /// The creature-skin slot keeps a path and drops a leftover. A filled `texture` wins over the
+    /// slot downstream (`benilla_app::entities::display::skin_for`), so junk there would mask the
+    /// display's real variation for good.
+    #[test]
+    fn a_monster_slot_keeps_a_path_and_drops_a_leftover() {
+        assert_eq!(
+            monster_skin_name("creature\\crab\\crabskinvermillian.blp").as_deref(),
+            Some("creature\\crab\\crabskinvermillian.blp"),
+            "a real path is the model's only skin where the display has no variation"
+        );
+        assert_eq!(
+            monster_skin_name("CREATURE\\TURKEY\\TURKEYSKIN05.BLP").as_deref(),
+            Some("CREATURE\\TURKEY\\TURKEYSKIN05.BLP"),
+            "the extension test is case-insensitive"
+        );
+        // What the stock models leave there: Banshee's record starts 0xff 0xff.
+        assert_eq!(monster_skin_name("\u{ff}\u{ff}"), None);
+        assert_eq!(
+            monster_skin_name("\u{1}\u{2}\u{3}.blp"),
+            None,
+            "control bytes"
+        );
+        assert_eq!(monster_skin_name(""), None);
+        assert_eq!(
+            monster_skin_name(".blp"),
+            None,
+            "an extension is not a path"
+        );
+        assert_eq!(
+            monster_skin_name("Creature\\Kobold\\Kobold.m2"),
+            None,
+            "a model is not a texture"
+        );
+    }
+
     use super::*;
 
     /// A bucket never sorts under the exact rung, which its sibling quad cloud keeps.
