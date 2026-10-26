@@ -183,6 +183,14 @@ pub(crate) fn install_spell_probe(script: &mut UiScript, catalog: &benilla_forma
                 // a catalog hit that is hidden there must read hidden here, or `IsAuraHidden`
                 // would disagree with the aura list an addon reads beside it.
                 hidden_aura: d.hidden_from_aura_bar() || d.tracking_aura(),
+                // The three melee-timing answers, each from the formats crate's own named
+                // predicate or named bit, so the VM never sees an attribute word to test itself.
+                on_next_swing: d.on_next_swing(),
+                auto_repeat: d.auto_repeat(),
+                // "Casting this resets the swing timer": the DO_NOT_RESET_COMBAT_TIMERS bit
+                // clear, and not an on-next-swing ability — one of those rides the swing rather
+                // than restarting it, so it does not reset the timer either.
+                resets_melee_swing: !d.do_not_reset_combat_timers() && !d.on_next_swing(),
             })
     }));
 }

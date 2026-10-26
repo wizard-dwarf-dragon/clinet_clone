@@ -610,6 +610,9 @@ mod option_verbs {
         let mut s = UiScript::new().unwrap();
         s.set_spell_probe(Box::new(|id| {
             (id == 774).then(|| crate::script::SpellLookup {
+                on_next_swing: false,
+                auto_repeat: false,
+                resets_melee_swing: false,
                 name: "Rejuvenation".into(),
                 rank: Some("Rank 1".into()),
                 icon: Some("Interface\\Icons\\Spell_Nature_Rejuvenation".into()),

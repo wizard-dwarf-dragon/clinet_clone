@@ -395,6 +395,14 @@ impl SpellDisplay {
             && self.attributes_ex2 & ATTR_EX2_DO_NOT_RESET_COMBAT_TIMERS == 0
     }
 
+    /// `AttributesEx2 & 0x20000`: casting this leaves the melee and ranged swing timers alone.
+    /// Named for ClassicAPI's `C_Spell.ResetsMeleeSwing`, which is its complement for a spell
+    /// that is cast at all; [`Self::ranged_speed_cooldown`] already tests the same bit for the
+    /// shot-timer cooldown.
+    pub fn do_not_reset_combat_timers(&self) -> bool {
+        self.attributes_ex2 & ATTR_EX2_DO_NOT_RESET_COMBAT_TIMERS != 0
+    }
+
     /// The spellbook's add gate (`AddSpell` `0x5e9c20`, `0x4b25b0`): a spell stays out for
     /// `Attributes` `0x80` or `0x20`, or a nonzero `castUI`; passive alone does not hide it.
     pub fn in_spellbook(&self) -> bool {

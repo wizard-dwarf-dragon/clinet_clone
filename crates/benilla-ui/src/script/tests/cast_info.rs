@@ -49,6 +49,9 @@ fn harness() -> UiScript {
     });
     s.set_spell_probe(Box::new(|id| {
         (id == MIND_FLAY).then(|| crate::script::SpellLookup {
+            on_next_swing: false,
+            auto_repeat: false,
+            resets_melee_swing: false,
             name: "Mind Flay".into(),
             rank: Some("Rank 1".into()),
             icon: Some("Interface\\Icons\\Spell_Shadow_SiphonMana".into()),

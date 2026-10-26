@@ -2951,6 +2951,9 @@ mod tests {
         );
         s.set_spell_probe(Box::new(|id| {
             Some(crate::script::SpellLookup {
+                on_next_swing: false,
+                auto_repeat: false,
+                resets_melee_swing: false,
                 name: format!("Spell {id}"),
                 rank: None,
                 icon: None,

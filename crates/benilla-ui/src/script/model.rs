@@ -56,6 +56,20 @@ pub struct SpellLookup {
     /// `ui_aura::shown_in_aura_ui` applies to the buff and debuff lists, so this answers for the
     /// same auras those omit. Backs nampower's `IsAuraHidden`.
     pub hidden_aura: bool,
+    /// `Attributes & 0x404`: queued on the server's melee slot for the next swing rather than
+    /// cast (`SpellDisplay::on_next_swing`). Backs `C_Spell.IsNextMeleeSpell`.
+    ///
+    /// **A named answer, not the raw attribute word.** Every bit behind these three is a fact
+    /// `benilla-formats` already names against its own reference citation; handing Lua the dword
+    /// would move that knowledge to the one place it cannot be checked.
+    pub on_next_swing: bool,
+    /// `AttributesEx2 & 0x20`, the auto-repeat flag: Auto Shot and wand Shoot. Backs
+    /// `C_Spell.IsRangedAutoAttackSpell`.
+    pub auto_repeat: bool,
+    /// Whether casting this restarts the melee swing timer: `AttributesEx2 & 0x20000`
+    /// (DO_NOT_RESET_COMBAT_TIMERS) clear **and** not on-next-swing — one of those rides the
+    /// swing rather than restarting it. Backs `C_Spell.ResetsMeleeSwing`.
+    pub resets_melee_swing: bool,
 }
 
 /// The host's answer for *any* spell id, learned or not: `Spell.dbc`'s whole display table, which

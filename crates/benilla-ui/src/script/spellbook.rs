@@ -380,6 +380,12 @@ pub(super) fn spell_display(model: &Model, spell_id: u32) -> Option<super::Spell
             // would claim every known spell's aura is shown. A probe miss keeps `false`, which is
             // what the aura lists do with a catalog miss too.
             hidden_aura: probed.as_ref().is_some_and(|d| d.hidden_aura),
+            // The melee-timing trio is the probe's for the same reason: a book slot carries no
+            // attribute columns at all. A probe miss leaves every one false, which reads as "an
+            // ordinary cast" — the same direction the aura flag above fails in.
+            on_next_swing: probed.as_ref().is_some_and(|d| d.on_next_swing),
+            auto_repeat: probed.as_ref().is_some_and(|d| d.auto_repeat),
+            resets_melee_swing: probed.as_ref().is_some_and(|d| d.resets_melee_swing),
         });
     }
     model.spell_probe.as_ref().and_then(|probe| probe(spell_id))

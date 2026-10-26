@@ -322,6 +322,14 @@ fn allowed_beyond_1_12() -> HashSet<&'static str> {
         "C_EncodingUtil",
         "C_EquipmentSet",
         "C_LootHistory",
+        // ClassicAPI's `C_Spell.IsNextMeleeSpell`/`IsRangedAutoAttackSpell`/`IsAutoAttackSpell`/
+        // `ResetsMeleeSwing` and `C_SpellBook.IsAutoAttackSpellBookItem`: 1.12 answers all five
+        // only about an **action bar slot** (`IsAttackAction`, `IsAutoRepeatAction`), so a spell
+        // the player knows but has not placed on a bar cannot be asked at all — the same gap
+        // `IsSpellUsable` and `IsSpellInRange` fill. `C_Item.GetCurrentItemLevel` is a number
+        // 1.12 prints in a tooltip and returns from nothing, so no addon can compare two pieces
+        // of gear; `C_Item.RequestLoadItemDataByID` is the modern async item load over the
+        // ask-once queue the item mixin already drives.
         // ClassicAPI's detection pair (script/compat/classic_api/mod.rs): pfUI gates its whole
         // load on `CLASSIC_API_VERSION`, so this one is load-bearing, not cosmetic.
         "CLASSIC_API_VERSION",

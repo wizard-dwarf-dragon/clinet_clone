@@ -156,6 +156,52 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<Table> {
     // these (`SpellDisplay::attributes`) isn't in `SpellSlotView` at all — `benilla-ui` has no
     // `Spell.dbc` access, only what the app already resolved into the book. Not backed.
 
+    // `GetSkillLineName(index)`: the spellbook tab's own name, which 1.12 answers as
+    // `GetSpellTabInfo(index)`'s first return. Nine call sites in grom's corpus — the most-read
+    // missing member of this whole namespace family — and a pure delegation, so the tab order and
+    // the "past the end" answer keep one owner.
+    t.set(
+        "GetSkillLineName",
+        lua.create_function(|lua, index: mlua::Value| {
+            let f: mlua::Function = lua.globals().get("GetSpellTabInfo")?;
+            let vals = f.call::<mlua::MultiValue>(index)?;
+            Ok(vals.into_iter().next().unwrap_or(mlua::Value::Nil))
+        })?,
+    )?;
+
+    // `IsAutoAttackSpellBookItem(slot, bookType)`: whether a book slot holds the melee
+    // auto-attack. 1.12's own `IsAttackAction` asks it of an **action bar slot**, so a book slot
+    // has no stock test at all. Resolved through the slot's spell id against the same id
+    // `C_Spell.IsAutoAttackSpell` tests, so the two cannot disagree about what auto-attack is.
+    t.set(
+        "IsAutoAttackSpellBookItem",
+        lua.create_function(|lua, (slot, book): (mlua::Value, mlua::Value)| {
+            const ATTACK: u32 = 6603;
+            // By **id**, out of the model's own slot list: the slot's *name* is not enough, since
+            // two spells can share one, and `GetSpellName` would answer the display text rather
+            // than what the slot holds.
+            let model = lua
+                .app_data_ref::<crate::script::Model>()
+                .expect("model app_data");
+            let is_pet =
+                matches!(&book, mlua::Value::String(s) if s.to_str().is_ok_and(|b| &*b == "pet"));
+            let idx = match &slot {
+                mlua::Value::Integer(i) => usize::try_from(*i).ok(),
+                mlua::Value::Number(n) if n.fract() == 0.0 => usize::try_from(*n as i64).ok(),
+                _ => None,
+            };
+            let slots = if is_pet {
+                &model.pet_book.slots
+            } else {
+                &model.spellbook.slots
+            };
+            Ok(idx
+                .and_then(|i| i.checked_sub(1))
+                .and_then(|i| slots.get(i))
+                .is_some_and(|s| s.spell_id == ATTACK))
+        })?,
+    )?;
+
     Ok(t)
 }
 

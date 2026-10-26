@@ -726,6 +726,52 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<Table> {
         })?,
     )?;
 
+    // `GetCurrentItemLevel(ItemLocation)` -> the item's level. 1.12 keeps it on the template
+    // (`ItemTemplateView::item_level`) and answers it nowhere in Lua at all: the tooltip prints
+    // it and `GetItemInfo` does not return it, so an addon comparing two pieces of gear has no
+    // number to compare. `nil` for an empty location or an uncached template, which is the same
+    // answer `IsItemDataCached` reports for it — never 0, which reads as a real item level.
+    t.set(
+        "GetCurrentItemLevel",
+        lua.create_function(|lua, v: Value| {
+            let model = lua.app_data_ref::<Model>().expect("model app_data");
+            Ok(item_loc(&v)
+                .and_then(|loc| id_at_loc(&model, &loc))
+                .and_then(|id| model.item_templates.get(&id))
+                .map(|t| i64::from(t.item_level)))
+        })?,
+    )?;
+
+    // `RequestLoadItemDataByID(id)`: start the server round trip for an item nothing has read
+    // yet. The ask-once queue `ItemMixin:ContinueOnItemLoad` already drives
+    // (`Model::item_stat_asks`, drained by `ui_items/feed.rs`), so a caller that asks and then
+    // polls `IsItemDataCachedByID` gets the modern contract out of the machinery that exists.
+    // Nothing is queued for an id already cached, which is what makes it safe to call per frame.
+    t.set(
+        "RequestLoadItemDataByID",
+        lua.create_function(|lua, v: Value| {
+            let Some(id) = item_ref(&v).filter(|id| *id != 0) else {
+                return Ok(());
+            };
+            let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+            if !model.item_templates.contains_key(&id) {
+                model.item_stat_asks.insert(id);
+            }
+            Ok(())
+        })?,
+    )?;
+
+    // `GetWeaponEnchantInfo()`: the namespaced spelling of 1.12's own global
+    // (`script/weapon_enchant.rs`), delegated whole — six values, two triples, main hand then
+    // off hand.
+    t.set(
+        "GetWeaponEnchantInfo",
+        lua.create_function(|lua, ()| {
+            let f: mlua::Function = lua.globals().get("GetWeaponEnchantInfo")?;
+            f.call::<mlua::MultiValue>(())
+        })?,
+    )?;
+
     Ok(t)
 }
 

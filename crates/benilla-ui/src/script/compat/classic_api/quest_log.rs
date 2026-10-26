@@ -289,6 +289,27 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<Table> {
         })?,
     )?;
 
+    // The abandon pair, delegated to the stock two-step. 1.12's own flow is mark-then-confirm
+    // (`SetAbandonQuest` → `GetAbandonQuestName` → `AbandonQuest`), and the modern namespace keeps
+    // the same two halves under different names: `GetAbandonQuest` reads what is marked and
+    // `AbandonQuest` confirms it. Delegating means the mark, the "is it still in the log" search
+    // and the send keep one owner, so a namespaced abandon cannot drop a quest the stock path
+    // would have refused.
+    t.set(
+        "GetAbandonQuest",
+        lua.create_function(|lua, ()| {
+            let f: mlua::Function = lua.globals().get("GetAbandonQuestName")?;
+            f.call::<mlua::MultiValue>(())
+        })?,
+    )?;
+    t.set(
+        "AbandonQuest",
+        lua.create_function(|lua, ()| {
+            let f: mlua::Function = lua.globals().get("AbandonQuest")?;
+            f.call::<mlua::MultiValue>(())
+        })?,
+    )?;
+
     Ok(t)
 }
 

@@ -541,6 +541,59 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<Table> {
         )?;
     }
 
+    // The three melee-timing predicates and the melee auto-attack test. Every one reads a named
+    // boolean off the spell lookup rather than an attribute word (see `SpellLookup`), so the bits
+    // and their citations stay in `benilla-formats`.
+    //
+    // 1.12 answers none of these about a *spell*: `IsAttackAction`/`IsAutoRepeatAction` exist for
+    // an **action bar slot** only, so a spell the player has not placed on a bar cannot be asked
+    // at all — the same gap `IsSpellUsable` and `IsSpellInRange` fill, and the reason a condition
+    // engine wants them keyed by id.
+    for (name, read) in [
+        // `IsNextMeleeSpell(id)`: queued on the server's melee slot instead of cast — Heroic
+        // Strike, Raptor Strike, Maul.
+        ("IsNextMeleeSpell", 0u8),
+        // `IsRangedAutoAttackSpell(id)`: the auto-repeat flag, which is Auto Shot and wand Shoot.
+        ("IsRangedAutoAttackSpell", 1),
+        // `ResetsMeleeSwing(id)`: casting it restarts the swing timer.
+        ("ResetsMeleeSwing", 2),
+    ] {
+        t.set(
+            name,
+            lua.create_function(move |lua, spell_id: Option<u32>| {
+                let model = lua.app_data_ref::<Model>().expect("model app_data");
+                let d = spell_id.and_then(|id| crate::script::spellbook::spell_display(&model, id));
+                Ok(d.is_some_and(|d| match read {
+                    0 => d.on_next_swing,
+                    1 => d.auto_repeat,
+                    _ => d.resets_melee_swing,
+                }))
+            })?,
+        )?;
+    }
+
+    // `IsAutoAttackSpell(id)`: the **melee** auto-attack, which in 1.12 is one specific spell
+    // rather than an attribute — id 6603, "Attack", the same constant `ui_spellbook.rs` uses for
+    // the auto-attack action slot. Not an attribute test, because no bit marks it: the ranged
+    // half above has the auto-repeat flag, and the melee half is this id.
+    t.set(
+        "IsAutoAttackSpell",
+        lua.create_function(|_, spell_id: Option<u32>| {
+            const ATTACK: u32 = 6603;
+            Ok(spell_id == Some(ATTACK))
+        })?,
+    )?;
+
+    // `IsSpellInRange(id [, unit])`: the namespaced spelling of the global nampower publishes
+    // (`compat/nampower.rs`), delegated so the range law has one owner.
+    t.set(
+        "IsSpellInRange",
+        lua.create_function(|lua, args: mlua::MultiValue| {
+            let f: mlua::Function = lua.globals().get("IsSpellInRange")?;
+            f.call::<mlua::MultiValue>(args)
+        })?,
+    )?;
+
     Ok(t)
 }
 
@@ -897,6 +950,9 @@ mod tests {
                 _ => return None,
             };
             Some(crate::script::SpellLookup {
+                on_next_swing: false,
+                auto_repeat: false,
+                resets_melee_swing: false,
                 name: format!("Spell {id}"),
                 rank: None,
                 icon: None,
@@ -940,6 +996,9 @@ mod tests {
         s.set_spellbook(book()); // a mage's book: 133 only, no 774
         s.set_spell_probe(Box::new(|id| {
             (id == 774).then(|| crate::script::SpellLookup {
+                on_next_swing: false,
+                auto_repeat: false,
+                resets_melee_swing: false,
                 name: "Rejuvenation".into(),
                 rank: Some("Rank 1".into()),
                 icon: Some("Interface\\Icons\\Spell_Nature_Rejuvenation".into()),
@@ -995,6 +1054,9 @@ mod tests {
         // which carries the live icon substitutions the probe's raw DBC icon does not.
         s.set_spell_probe(Box::new(|_| {
             Some(crate::script::SpellLookup {
+                on_next_swing: false,
+                auto_repeat: false,
+                resets_melee_swing: false,
                 name: "WRONG".into(),
                 rank: None,
                 icon: Some("Interface\\Icons\\WRONG".into()),
@@ -1089,6 +1151,9 @@ mod tests {
             // Slow Fall, whose real `Spell.dbc` row is (17056, 1) — the pair
             // `benilla-formats`'s own `catalog_tests.rs` pins.
             130 => Some(crate::script::SpellLookup {
+                on_next_swing: false,
+                auto_repeat: false,
+                resets_melee_swing: false,
                 name: "Slow Fall".into(),
                 rank: None,
                 icon: None,
@@ -1098,6 +1163,9 @@ mod tests {
             }),
             // A real spell that costs nothing.
             133 => Some(crate::script::SpellLookup {
+                on_next_swing: false,
+                auto_repeat: false,
+                resets_melee_swing: false,
                 name: "Fireball".into(),
                 rank: Some("Rank 1".into()),
                 icon: None,
@@ -1141,6 +1209,9 @@ mod tests {
         let mut s = UiScript::new().unwrap();
         s.set_spell_probe(Box::new(|id| {
             (id == 130).then(|| crate::script::SpellLookup {
+                on_next_swing: false,
+                auto_repeat: false,
+                resets_melee_swing: false,
                 name: "Slow Fall".into(),
                 rank: None,
                 icon: None,
@@ -1173,5 +1244,86 @@ mod tests {
             17056,
             "the book arm must not shadow the probe's reagent list"
         );
+    }
+    /// The melee-timing trio and the two auto-attack tests. 1.12 answers none of these about a
+    /// *spell* — `IsAttackAction`/`IsAutoRepeatAction` exist for an action-bar slot only — so a
+    /// spell the player has not placed on a bar cannot be asked at all on the stock surface.
+    #[test]
+    fn the_melee_timing_predicates_read_the_named_attribute_answers() {
+        use crate::script::SpellBookState;
+
+        let mut s = UiScript::new().unwrap();
+        // Heroic Strike: on next swing. Auto Shot: auto-repeat. Fireball: an ordinary cast that
+        // resets the swing. The probe is what carries the attributes, so it answers all three.
+        s.set_spell_probe(Box::new(|id| {
+            let mut d = crate::script::SpellLookup {
+                name: "x".into(),
+                rank: None,
+                icon: None,
+                reagents: Vec::new(),
+                dispel: 0,
+                hidden_aura: false,
+                on_next_swing: false,
+                auto_repeat: false,
+                resets_melee_swing: false,
+            };
+            match id {
+                78 => {
+                    d.name = "Heroic Strike".into();
+                    d.on_next_swing = true;
+                }
+                75 => {
+                    d.name = "Auto Shot".into();
+                    d.auto_repeat = true;
+                }
+                133 => {
+                    d.name = "Fireball".into();
+                    d.resets_melee_swing = true;
+                }
+                6603 => d.name = "Attack".into(),
+                _ => return None,
+            }
+            Some(d)
+        }));
+        s.set_spellbook(SpellBookState::default());
+
+        assert!(s
+            .eval::<bool>("return C_Spell.IsNextMeleeSpell(78) == true")
+            .unwrap());
+        assert!(s
+            .eval::<bool>("return C_Spell.IsNextMeleeSpell(133) == false")
+            .unwrap());
+        assert!(s
+            .eval::<bool>("return C_Spell.IsRangedAutoAttackSpell(75) == true")
+            .unwrap());
+        assert!(s
+            .eval::<bool>("return C_Spell.IsRangedAutoAttackSpell(78) == false")
+            .unwrap());
+        assert!(
+            s.eval::<bool>("return C_Spell.ResetsMeleeSwing(133) == true")
+                .unwrap(),
+            "a cast restarts the swing timer"
+        );
+        assert!(
+            s.eval::<bool>("return C_Spell.ResetsMeleeSwing(78) == false")
+                .unwrap(),
+            "an on-next-swing ability rides the swing rather than restarting it"
+        );
+        // The melee auto-attack is an id, not an attribute: 6603, the same constant the
+        // auto-attack action slot uses.
+        assert!(s
+            .eval::<bool>("return C_Spell.IsAutoAttackSpell(6603) == true")
+            .unwrap());
+        assert!(s
+            .eval::<bool>("return C_Spell.IsAutoAttackSpell(75) == false")
+            .unwrap());
+        // An id no catalog holds answers false rather than nil: every reader treats these as
+        // booleans, and `nil == false` is not true in Lua.
+        assert!(s
+            .eval::<bool>("return C_Spell.IsNextMeleeSpell(999999) == false")
+            .unwrap());
+        assert!(s
+            .eval::<bool>("return C_Spell.IsNextMeleeSpell() == false")
+            .unwrap());
     }
 }
