@@ -1,6 +1,6 @@
 //! The Storm (MPQ) crypto, byte-exact with the client: the string hash and the block decryptor,
-//! both over one 0x500-entry table. 1.12.1 archives carry no encrypted files, so only the hash and
-//! block tables are ever decrypted.
+//! both over one 0x500-entry table. 1.12.1 archives encrypt only their hash and block tables; this
+//! realm's patch archives also encrypt a few files, their `(listfile)` among them.
 
 /// The 0x500-entry encryption table, built at compile time by the seed walk the client runs.
 const fn encryption_table() -> [u32; 0x500] {
@@ -75,6 +75,28 @@ pub fn decrypt_block(data: &mut [u32], mut key: u32) {
     }
 }
 
+/// [`decrypt_block`] over a byte buffer: every whole little-endian `u32` is decrypted, and a tail
+/// shorter than four bytes is left as stored, as Storm's `DecryptMpqBlock` leaves it.
+pub fn decrypt_bytes(data: &mut [u8], key: u32) {
+    let (words, _) = data.as_chunks_mut::<4>();
+    let mut buf: Vec<u32> = words.iter().map(|c| u32::from_le_bytes(*c)).collect();
+    decrypt_block(&mut buf, key);
+    for (dst, w) in words.iter_mut().zip(buf) {
+        *dst = w.to_le_bytes();
+    }
+}
+
+/// The inverse of [`decrypt_bytes`], for tests that build encrypted files.
+#[cfg(test)]
+pub(crate) fn encrypt_bytes(data: &mut [u8], key: u32) {
+    let (words, _) = data.as_chunks_mut::<4>();
+    let mut buf: Vec<u32> = words.iter().map(|c| u32::from_le_bytes(*c)).collect();
+    encrypt_block(&mut buf, key);
+    for (dst, w) in words.iter_mut().zip(buf) {
+        *dst = w.to_le_bytes();
+    }
+}
+
 /// The inverse of [`decrypt_block`], for tests that build the encrypted tables an archive stores.
 #[cfg(test)]
 pub(crate) fn encrypt_block(data: &mut [u32], mut key: u32) {
@@ -116,6 +138,18 @@ mod tests {
         let a = hash_string("path\\to\\FILE.blp", hash_type::TABLE_OFFSET);
         let b = hash_string("path/to/file.blp", hash_type::TABLE_OFFSET);
         assert_eq!(a, b);
+    }
+
+    #[test]
+    fn decrypt_bytes_inverts_encrypt_and_keeps_the_short_tail() {
+        let key = hash_string("(listfile)", hash_type::FILE_KEY);
+        let original = *b"Interface\\a.txt";
+        let mut buf = original;
+        encrypt_bytes(&mut buf, key);
+        assert_ne!(buf[..12], original[..12], "the whole words are encrypted");
+        assert_eq!(buf[12..], original[12..], "the 3-byte tail is stored plain");
+        decrypt_bytes(&mut buf, key);
+        assert_eq!(buf, original);
     }
 
     #[test]
