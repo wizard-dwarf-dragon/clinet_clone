@@ -252,7 +252,7 @@ impl Plugin for UiActionPlugin {
                 ),
             )
             .add_systems(
-                OnExit(crate::client_state::ClientState::InWorld),
+                OnExit(crate::char_select::ClientState::InWorld),
                 drop_held_lines,
             );
     }
