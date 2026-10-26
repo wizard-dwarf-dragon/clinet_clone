@@ -19,19 +19,38 @@
 //! one of the sixteen (`0xc7f2e4` is absent from `[0x639a60, 0x639b80)`), so anisotropy stays off.
 //!
 //! A process global because a sampler is baked into the [`Image`] at load, by an async loader
-//! ([`crate::blp`]) and by systems ([`crate::world_assets`]) that share no resource. Latched at
-//! boot like `gxMultisample`: a baked sampler cannot change without a rebuild, which is why the
-//! reference's UI says "enabled upon restart".
+//! ([`crate::blp`]) and by systems ([`crate::world_assets`]) that share no resource.
+//!
+//! It is NOT latched. The reference's UI says "enabled upon restart" because its sampler state
+//! lived inside each `TextureCreate` call and nothing kept a list of live textures; ours can be
+//! re-stamped in place, so [`crate::tex_filter_live`] re-samples every resident governed texture
+//! when the policy moves and the setting applies in the session. The one thing that makes that
+//! possible is [`POLICY_SAMPLER_LABEL`]: a governed sampler wears it, so the refresh can tell a
+//! texture that takes the policy from one of the six `applyGlobal = 0` subsystems that keeps its
+//! own mode.
 
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::OnceLock;
 
-use bevy::image::ImageFilterMode;
+use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
 use bevy::prelude::*;
 use bevy::render::render_resource::FilterMode;
 
 /// The reference's `anisotropic` range: its callback parses 1-16, then clamps to the device cap
 /// (`0x689110`).
 pub const ANISO_RANGE: std::ops::RangeInclusive<u32> = 1..=16;
+
+/// The label every policy-governed sampler wears, and the whole basis on which the live refresh
+/// decides what to re-sample.
+///
+/// The reference splits textures the same way, by the `applyGlobal` flag `TextureCreate`
+/// (`0x449d90`) hands `0x449ae0`: terrain, WMO, M2 and the liquid sheets pass 1 and take the two
+/// globals, and six subsystems pass 0 and keep a mode of their own (weather sprites, the minimap,
+/// glue and loading screens, Lua texture widgets, the sky, footprint decals). A `1` here is this
+/// label, written by [`TexFilterSetting::descriptor`]; a `0` is any other sampler, which the
+/// refresh leaves alone. It reaches the GPU as the `wgpu` sampler's own label too, so a capture
+/// names them.
+pub const POLICY_SAMPLER_LABEL: &str = "wow_tex_policy";
 
 /// `trilinear` and `anisotropic` resolved into the policy every sampler takes. Aniso outranks
 /// trilinear in either callback order: `anisotropic >= 2` writes mode 5 (`0x68919f`), and
@@ -92,6 +111,55 @@ impl TexFilterSetting {
         }
     }
 
+    /// The sampler an `applyGlobal = 1` subsystem takes: the texture's own authored address mode,
+    /// linear magnification and minification, and this policy's mip filter and anisotropy. The one
+    /// constructor for a governed sampler, so [`POLICY_SAMPLER_LABEL`] cannot be forgotten on a
+    /// lane and silently opt that lane out of every later change.
+    pub fn descriptor(self, repeat_u: bool, repeat_v: bool) -> ImageSamplerDescriptor {
+        // The M2 texture record's own bits (`flags & 0x1/0x2`): a cutout card authors UVs past
+        // `0..1` to clamp onto its transparent border, where repeat folds its opaque middle in.
+        let mode = |repeat: bool| {
+            if repeat {
+                ImageAddressMode::Repeat
+            } else {
+                ImageAddressMode::ClampToEdge
+            }
+        };
+        ImageSamplerDescriptor {
+            label: Some(POLICY_SAMPLER_LABEL.to_owned()),
+            address_mode_u: mode(repeat_u),
+            address_mode_v: mode(repeat_v),
+            mag_filter: ImageFilterMode::Linear,
+            min_filter: ImageFilterMode::Linear,
+            mipmap_filter: self.mipmap_filter(),
+            anisotropy_clamp: self.anisotropy_clamp(),
+            ..Default::default()
+        }
+    }
+
+    /// Re-stamp the two fields a policy owns onto a descriptor that already exists, leaving every
+    /// other field — the address mode above all — exactly as its lane authored it. The live
+    /// refresh's one edit: it re-reads each resident texture's own descriptor and changes only
+    /// this much, so a lane that wants a different wrap or lod clamp keeps it.
+    pub fn restamp(self, desc: &mut ImageSamplerDescriptor) {
+        desc.mipmap_filter = self.mipmap_filter();
+        desc.anisotropy_clamp = self.anisotropy_clamp();
+    }
+
+    /// The policy as one non-zero word; bit 0 marks it published, so `0` can mean "nobody has".
+    fn packed(self) -> u32 {
+        let aniso = self.aniso.clamp(*ANISO_RANGE.start(), *ANISO_RANGE.end());
+        1 | u32::from(self.trilinear) << 1 | aniso << 2
+    }
+
+    /// [`Self::packed`] read back; `None` for the unpublished `0`.
+    fn unpack(word: u32) -> Option<Self> {
+        (word & 1 != 0).then_some(Self {
+            trilinear: word & 2 != 0,
+            aniso: word >> 2,
+        })
+    }
+
     /// The max anisotropy, `(mode == 5 ? [0x835254] : 1)` (`0x449afc`). wgpu takes a clamp above 1
     /// only with every filter `Linear`, which mode 5 always has.
     pub fn anisotropy_clamp(self) -> u16 {
@@ -103,18 +171,58 @@ impl TexFilterSetting {
     }
 }
 
-static POLICY: OnceLock<TexFilterSetting> = OnceLock::new();
+/// The live policy as one word, so every loader lane reads it per texture without a lock. `0` is
+/// "nothing published yet", which is why [`TexFilterSetting::packed`] always sets bit 0.
+static POLICY: AtomicU32 = AtomicU32::new(0);
 
-/// Publish the resolved policy once, from the CVar load (`benilla_app::cvars::load_config`, the
+/// Bumped by [`publish_tex_filter`] whenever the published value actually moves. The live refresh
+/// keys off this rather than off change detection, so it does not matter which world, which
+/// schedule or which observer did the publishing.
+static REVISION: AtomicU32 = AtomicU32::new(0);
+
+/// The unpublished fallback, resolved once: [`TexFilterSetting::default`] reads the environment,
+/// and this is on the path of every texture load.
+static UNPUBLISHED: OnceLock<TexFilterSetting> = OnceLock::new();
+
+/// Publish the resolved policy, from the CVar load (`benilla_app::cvars::load_config`, the
 /// `CvarLoad` set): after `config.toml` is folded in, before any system can request a texture.
+///
+/// Called again on every `trilinear` / `anisotropic` write (`benilla_app::video::on_cvar`), which
+/// is what makes the setting live — see [`crate::tex_filter_live`].
 pub fn publish_tex_filter(setting: TexFilterSetting) {
-    let _ = POLICY.set(setting);
+    let word = setting.packed();
+    // `swap`, not a load-then-store: two writers would otherwise agree on the value and disagree
+    // on whether it moved, and a lost bump is a refresh that never runs.
+    if POLICY.swap(word, Ordering::Relaxed) != word {
+        REVISION.fetch_add(1, Ordering::Relaxed);
+    }
 }
 
 /// The policy every sampler takes; unpublished (the world viewer, a headless test), it is
 /// [`TexFilterSetting::default`], a fresh install's value.
 pub fn tex_filter() -> TexFilterSetting {
-    *POLICY.get_or_init(TexFilterSetting::default)
+    TexFilterSetting::unpack(POLICY.load(Ordering::Relaxed))
+        .unwrap_or_else(|| *UNPUBLISHED.get_or_init(TexFilterSetting::default))
+}
+
+/// This image's governed sampler descriptor, or `None` when it keeps a mode of its own.
+///
+/// The one place the `applyGlobal` split is decided at runtime, read by the live refresh
+/// (`benilla_world::tex_filter_live`) over every resident `Image`. A descriptor built anywhere but
+/// [`TexFilterSetting::descriptor`] is not governed, by construction: it has no label to match.
+pub fn governed_sampler(image: &Image) -> Option<&ImageSamplerDescriptor> {
+    match &image.sampler {
+        ImageSampler::Descriptor(desc) if desc.label.as_deref() == Some(POLICY_SAMPLER_LABEL) => {
+            Some(desc)
+        }
+        _ => None,
+    }
+}
+
+/// How many times the published policy has moved. Compared against a remembered copy; never
+/// interpreted, so the wrap at `u32::MAX` is only a missed refresh after four billion writes.
+pub fn tex_filter_revision() -> u32 {
+    REVISION.load(Ordering::Relaxed)
 }
 
 #[cfg(test)]
@@ -186,6 +294,188 @@ mod tests {
             aniso: 1,
         };
         assert_eq!(s.mode(), 3);
+    }
+
+    /// The word every lane reads, both ways, over the whole declared range — and `0` reserved,
+    /// since that is the only thing standing between an unpublished process and a policy that
+    /// claims trilinear is off.
+    #[test]
+    fn the_packed_word_round_trips_and_zero_stays_unpublished() {
+        assert_eq!(TexFilterSetting::unpack(0), None);
+        for trilinear in [false, true] {
+            for aniso in ANISO_RANGE {
+                let s = TexFilterSetting { trilinear, aniso };
+                let word = s.packed();
+                assert_ne!(word, 0, "{s:?} packed to the unpublished sentinel");
+                assert_eq!(TexFilterSetting::unpack(word), Some(s));
+            }
+        }
+    }
+
+    /// An out-of-range `aniso` cannot pack into a word that reads back as a different setting;
+    /// the clamp is the reference's own (`0x689110`).
+    #[test]
+    fn packing_clamps_anisotropy_into_the_references_range() {
+        for (asked, want) in [(0, 1), (17, 16), (u32::MAX, 16)] {
+            let s = TexFilterSetting {
+                trilinear: true,
+                aniso: asked,
+            };
+            assert_eq!(
+                TexFilterSetting::unpack(s.packed()).map(|p| p.aniso),
+                Some(want),
+                "aniso {asked}"
+            );
+        }
+    }
+
+    /// The governed sampler: the label is what the live refresh selects on, and the two policy
+    /// fields are the only thing [`TexFilterSetting::restamp`] may move.
+    #[test]
+    fn a_governed_descriptor_wears_the_label_and_restamps_only_the_policy() {
+        let off = TexFilterSetting {
+            trilinear: true,
+            aniso: 1,
+        };
+        let mut desc = off.descriptor(true, false);
+        assert_eq!(desc.label.as_deref(), Some(POLICY_SAMPLER_LABEL));
+        assert_eq!(desc.address_mode_u, ImageAddressMode::Repeat);
+        assert_eq!(desc.address_mode_v, ImageAddressMode::ClampToEdge);
+        assert_eq!(desc.anisotropy_clamp, 1);
+
+        let on = TexFilterSetting {
+            trilinear: true,
+            aniso: 16,
+        };
+        on.restamp(&mut desc);
+        assert_eq!(desc.anisotropy_clamp, 16);
+        assert_eq!(desc.mipmap_filter, ImageFilterMode::Linear);
+        // Everything else is the lane's, above all the wrap: a re-stamp that reset the address
+        // mode would fold a cutout card's transparent border into its opaque middle.
+        assert_eq!(desc.label.as_deref(), Some(POLICY_SAMPLER_LABEL));
+        assert_eq!(desc.address_mode_u, ImageAddressMode::Repeat);
+        assert_eq!(desc.address_mode_v, ImageAddressMode::ClampToEdge);
+        // And a re-stamp is exactly what the constructor would have built.
+        assert_eq!(desc, on.descriptor(true, false));
+    }
+
+    /// Publishing is live and idempotent — the two properties the refresh rests on. It moves
+    /// process state, so it is one test rather than several, and it does not restore: no other
+    /// test in this crate reads the published policy (the image lanes do, but no test asserts on
+    /// what they produce).
+    #[test]
+    fn publishing_is_live_and_bumps_the_revision_only_on_a_real_move() {
+        let a = TexFilterSetting {
+            trilinear: true,
+            aniso: 4,
+        };
+        publish_tex_filter(a);
+        assert_eq!(tex_filter(), a, "a publish is readable at once");
+        let after_first = tex_filter_revision();
+
+        publish_tex_filter(a);
+        assert_eq!(
+            tex_filter_revision(),
+            after_first,
+            "re-publishing the same value must not ask for a refresh"
+        );
+
+        let b = TexFilterSetting {
+            trilinear: false,
+            aniso: 16,
+        };
+        publish_tex_filter(b);
+        assert_eq!(
+            tex_filter(),
+            b,
+            "a second publish wins — this is not a latch"
+        );
+        assert_ne!(
+            tex_filter_revision(),
+            after_first,
+            "a move has to bump the revision, or nothing re-samples"
+        );
+    }
+
+    /// The `applyGlobal` split, over the real lanes rather than over a claim about them: every
+    /// image this crate builds, sorted by whether the live refresh will re-sample it.
+    ///
+    /// This is the test that catches the failure that would otherwise be silent — a lane that
+    /// builds its sampler by hand and so wears no label, leaving the ground or every model holding
+    /// a stale sampler with nothing to say so. It is also the statement of which textures the
+    /// reference's own `0x449ae0` governs: terrain, WMO/M2, and the liquid sheets take the two
+    /// globals; weather sprites, the minimap, glue, Lua widgets, the sky and decals do not.
+    #[test]
+    fn exactly_the_reference_s_apply_global_lanes_are_governed() {
+        use crate::gpu_blp::{for_upload, UploadChain};
+        use benilla_formats::{BlpMipChain, BlpTexels};
+        use bevy::render::render_resource::TextureFormat;
+
+        let chain = |w: u32, h: u32| BlpMipChain {
+            width: w,
+            height: h,
+            texels: BlpTexels::Rgba8Unorm,
+            mips: vec![vec![0u8; (w * h * 4) as usize]],
+        };
+        let upload = |w: u32, h: u32| -> UploadChain { for_upload(chain(w, h)) };
+        let rgba = |w: u32, h: u32| vec![0u8; (w * h * 4) as usize];
+
+        // Governed: the four lanes that pass `applyGlobal = 1`.
+        let governed: Vec<(&str, Image)> = vec![
+            (
+                "blp loader world art",
+                crate::blp::world_art_image(upload(8, 8), (true, false)),
+            ),
+            (
+                "WorldAssets model texture",
+                crate::repeat_texture_authored(upload(8, 8), (true, true)),
+            ),
+            (
+                "terrain layer array",
+                crate::terrain::layer_array_image(
+                    4,
+                    1,
+                    crate::terrain::PackedLayers {
+                        data: rgba(4, 4),
+                        format: TextureFormat::Rgba8Unorm,
+                        mip_count: 1,
+                    },
+                ),
+            ),
+            (
+                "liquid frame array",
+                crate::liquid_frame_array(vec![chain(4, 4)], false),
+            ),
+        ];
+        for (what, image) in &governed {
+            let desc = governed_sampler(image).unwrap_or_else(|| {
+                panic!(
+                    "{what}: builds its sampler outside `descriptor()`, so \
+                                           the live refresh will never re-sample it"
+                )
+            });
+            assert_eq!(desc.mag_filter, ImageFilterMode::Linear, "{what}");
+        }
+
+        // Its own mode: the `applyGlobal = 0` subsystems, which a filter change must not touch.
+        let ungoverned: Vec<(&str, Image)> = vec![
+            ("minimap tile", crate::blp::map_tile_image(4, 4, rgba(4, 4))),
+            ("glue sprite", crate::blp::sprite_image(4, 4, rgba(4, 4))),
+            ("effect sprite", crate::blp::effect_image(4, 4, rgba(4, 4))),
+            (
+                "weather point sprite",
+                crate::blp::point_sprite_image(upload(4, 4)),
+            ),
+            ("Lua texture widget", crate::sprite_image(4, 4, rgba(4, 4))),
+            ("unit portrait", crate::portrait_image(4, 4, rgba(4, 4))),
+        ];
+        for (what, image) in &ungoverned {
+            assert!(
+                governed_sampler(image).is_none(),
+                "{what}: wears the policy label, so a filter change would re-sample a texture \
+                 the reference leaves alone"
+            );
+        }
     }
 
     #[test]

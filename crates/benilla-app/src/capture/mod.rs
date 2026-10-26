@@ -237,6 +237,21 @@ pub(crate) fn print_scenario_names() {
     }
 }
 
+/// `WOW_CVAR_LATE=<name>=<value>[;…]`: CVars written **after** the scene has settled, then the
+/// image re-settled around them.
+///
+/// `$WOW_CVAR` is the boot form, folded in before the first texture loads. This is the other half,
+/// and the only way to measure a setting that claims to apply *in the session*: a lever that is
+/// live and one that is latched produce the same boot image, so a boot-time A/B cannot tell them
+/// apart. Written here, the world is already built and its textures already resident, so the shot
+/// shows what a player dragging the slider would get — and `late == boot` is the whole proof that
+/// the live path reaches every texture the loader does.
+fn late_cvar_script() -> Option<String> {
+    std::env::var("WOW_CVAR_LATE")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+}
+
 /// Consecutive byte-identical framebuffer readbacks that mean the scene is built: anything still
 /// arriving changes the image or does not affect the shot. `$WOW_CAPTURE_STABLE` overrides it.
 const STABLE_FRAMES: u32 = 30;
@@ -357,6 +372,8 @@ struct CaptureCtx {
     frozen_clock: bool,
     /// `$WOW_RESIZE` is applied (once, at first settle).
     resized: bool,
+    /// `$WOW_CVAR_LATE` is applied (once, at first settle).
+    late_cvars: bool,
     probe_samples: Vec<f32>,
     /// Process CPU seconds at the first sample, the baseline for the probe line's `cpu_ms`.
     probe_cpu_start: Option<f64>,
@@ -671,6 +688,7 @@ impl Plugin for CapturePlugin {
                 probe_frames,
                 frozen_clock: true,
                 resized: false,
+                late_cvars: false,
                 probe_samples: Vec::new(),
                 probe_cpu_start: None,
                 started: Instant::now(),
@@ -791,6 +809,8 @@ fn drive_capture(
     mut time_strategy: ResMut<TimeUpdateStrategy>,
     // `None` on a glue-screen capture, which builds no composite lane.
     backdrop: Option<Res<crate::world_backdrop::WorldBackdrop>>,
+    // `$WOW_CVAR_LATE`, written at first settle: see [`late_cvar_script`].
+    mut cvars: ResMut<crate::cvars::Cvars>,
 ) {
     // The wall-clock ceiling covers every phase: a fixture may never attach, a readback may never
     // land ([`capture_deadline`]).
@@ -866,6 +886,21 @@ fn drive_capture(
                 }
                 watch.stable = 0;
                 info!("capture: resized to {rw}x{rh}, re-settling");
+                Phase::Building(0)
+            } else if let (false, Some(script)) = (ctx.late_cvars, late_cvar_script()) {
+                ctx.late_cvars = true;
+                for step in script.split(';').map(str::trim).filter(|s| !s.is_empty()) {
+                    match step.split_once('=') {
+                        Some((name, value)) => {
+                            let (name, value) = (name.trim(), value.trim());
+                            let outcome = cvars.set(name, value);
+                            info!("capture: WOW_CVAR_LATE set {name} = {value} ({outcome:?})");
+                        }
+                        None => warn!("capture: WOW_CVAR_LATE step {step:?} is not <name>=<value>"),
+                    }
+                }
+                watch.stable = 0;
+                info!("capture: late CVars written, re-settling");
                 Phase::Building(0)
             } else if fixture_age.is_some() {
                 if let Some(state) = fx_state.as_deref_mut() {

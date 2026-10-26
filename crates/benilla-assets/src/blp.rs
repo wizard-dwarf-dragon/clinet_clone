@@ -94,7 +94,7 @@ impl AssetLoader for BlpImageLoader {
 /// The gamma lanes' uncompressed format: non-sRGB, so the GPU does not linearize on sample.
 const GAMMA_BYTES: TextureFormat = TextureFormat::Rgba8Unorm;
 
-fn world_art_image(upload: UploadChain, wrap: (bool, bool)) -> Image {
+pub(crate) fn world_art_image(upload: UploadChain, wrap: (bool, bool)) -> Image {
     let UploadChain { chain, format } = upload;
     let levels = chain.mips.len() as u32;
     let mut data = Vec::with_capacity(chain.mips.iter().map(Vec::len).sum());
@@ -117,30 +117,15 @@ fn world_art_image(upload: UploadChain, wrap: (bool, bool)) -> Image {
     );
     image.data = Some(data);
     image.texture_descriptor.mip_level_count = levels;
-    let mode = |repeat: bool| {
-        if repeat {
-            ImageAddressMode::Repeat
-        } else {
-            ImageAddressMode::ClampToEdge
-        }
-    };
     // The reference's terrain, WMO and M2 textures take the mip filter and anisotropy from the
-    // process policy (`0x449ae0`, `crate::tex_filter`).
-    let filter = crate::tex_filter::tex_filter();
-    image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
-        address_mode_u: mode(wrap.0),
-        address_mode_v: mode(wrap.1),
-        mag_filter: ImageFilterMode::Linear,
-        min_filter: ImageFilterMode::Linear,
-        mipmap_filter: filter.mipmap_filter(),
-        anisotropy_clamp: filter.anisotropy_clamp(),
-        ..Default::default()
-    });
+    // process policy (`0x449ae0`, `crate::tex_filter`), which can move in the session.
+    image.sampler =
+        ImageSampler::Descriptor(crate::tex_filter::tex_filter().descriptor(wrap.0, wrap.1));
     image
 }
 
 /// Emissive billboard: sRGB, so an unlit pass returns the authored gamma bytes to screen.
-fn sprite_image(width: u32, height: u32, rgba: Vec<u8>) -> Image {
+pub(crate) fn sprite_image(width: u32, height: u32, rgba: Vec<u8>) -> Image {
     let mut image = Image::new(
         Extent3d {
             width,
@@ -166,11 +151,11 @@ fn sprite_image(width: u32, height: u32, rgba: Vec<u8>) -> Image {
 /// `GL_LINEAR` with no mips, anisotropy 1 and `GL_SKIP_DECODE_EXT`, so the hardware filters the
 /// gamma bytes. An sRGB upload would darken every alpha edge against black, so the tile uploads as
 /// [`GAMMA_BYTES`] and the shader converts after the filter.
-fn map_tile_image(width: u32, height: u32, rgba: Vec<u8>) -> Image {
+pub(crate) fn map_tile_image(width: u32, height: u32, rgba: Vec<u8>) -> Image {
     effect_image(width, height, rgba)
 }
 
-fn effect_image(width: u32, height: u32, rgba: Vec<u8>) -> Image {
+pub(crate) fn effect_image(width: u32, height: u32, rgba: Vec<u8>) -> Image {
     let mut image = Image::new(
         Extent3d {
             width,
@@ -193,7 +178,7 @@ fn effect_image(width: u32, height: u32, rgba: Vec<u8>) -> Image {
 }
 
 /// No anisotropy: a point sprite is square and screen-aligned, with no anisotropic footprint.
-fn point_sprite_image(upload: UploadChain) -> Image {
+pub(crate) fn point_sprite_image(upload: UploadChain) -> Image {
     let UploadChain { chain, format } = upload;
     let levels = chain.mips.len() as u32;
     let mut data = Vec::with_capacity(chain.mips.iter().map(Vec::len).sum());

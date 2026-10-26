@@ -139,9 +139,11 @@ impl Plugin for WorldFoundation {
             // `gxMultisample`, read once at the camera's spawn, as the reference latches it.
             .init_resource::<crate::view::MsaaSetting>()
             .init_resource::<crate::view::MsaaFormats>()
-            // The texture filter (`trilinear`, `anisotropic`), read once at the CVar load: the
-            // reference applies it on restart.
+            // The texture filter (`trilinear`, `anisotropic`), published at the CVar load and on
+            // every later write. Unlike the reference, which applies it on restart, a write
+            // re-samples the textures that are already resident — the plugin below.
             .init_resource::<benilla_assets::TexFilterSetting>()
+            .add_plugins(crate::tex_filter_live::TexFilterLivePlugin)
             // Its clamp to what this GPU accepts, in `finish()`, between the adapter and `Startup`.
             .add_plugins(crate::view::MsaaSupportPlugin)
             // The viewer's body, empty in a program with no avatar.

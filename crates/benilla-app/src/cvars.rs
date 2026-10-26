@@ -1122,8 +1122,12 @@ pub(crate) const REGISTERED: &[Registered] = &[
     )
     .latched(),
     // `trilinear` and `anisotropic`, over `benilla_assets::TexFilterSetting` (`tex_filter.rs`
-    // carries the derivation). A change applies at the next launch, since a sampler is baked into
-    // each texture at load; the reference's UI says "enabled upon restart".
+    // carries the derivation). Both apply IN THE SESSION, as the reference's own `flags = 1`
+    // registration says they should: a write re-publishes the process policy, and
+    // `benilla_world::tex_filter_live` re-stamps the sampler of every resident governed texture
+    // and rebuilds the bind groups that name one. The reference's UI says "enabled upon restart"
+    // because its sampler state was baked into each `TextureCreate` and it kept no list of live
+    // textures; that was a limit of its renderer, not of the setting.
     // `$WOW_TRILINEAR`/`$WOW_ANISO` override for the session.
     //
     // `trilinear` registers "0", but `hwDetect` runs `DetectHardware 0x641260` and sets it from the
@@ -2493,7 +2497,8 @@ pub(crate) const SEEDED_DEVIATIONS: &[(&str, &str, &str)] = &[
         "1",
         "owner decision: the reference ships anisotropic filtering off, which smears ground \
          texture at a grazing angle a few yards out — 34.1% of an outdoor frame, measured. High \
-         takes 16 for +1.0 ms of GPU and no main thread; Classic and Low keep the reference's 1",
+         takes 16 for +1.0 ms of GPU and no main thread; Classic and Low keep the reference's 1. \
+         The Graphics page carries a slider over it, 1 to 16, which applies in the session",
     ),
 ];
 
@@ -2537,8 +2542,9 @@ pub(crate) const GRAPHICS_PRESETS: &[(&str, [&str; 5])] = &[
     // band where the ground recedes, for **+1.0 ms of GPU and no main thread at all** (gpu 0.8 ->
     // 1.8 ms, main unchanged). This client is main-thread bound with the GPU about two thirds idle
     // (`docs/GRAPHICS.md`, "The budget"), so that ms is one we are not spending. Classic and
-    // Low keep the reference's value; the sampler is baked at load, so a rung change lands on the
-    // next launch, as the reference's own UI says ("enabled upon restart").
+    // Low keep the reference's value. A rung change lands at once, like every other row here:
+    // `benilla_world::tex_filter_live` re-samples the resident textures rather than waiting for
+    // a relaunch, which is what the reference's "enabled upon restart" was about.
     ("anisotropic",          ["1",    "1",   "4",      "16",   "16"]),
 ];
 
@@ -4139,6 +4145,23 @@ mod tests {
         assert!(!res::<benilla_assets::TexFilterSetting>(&app).trilinear);
         apply(&mut app, "trilinear", "1");
         assert!(res::<benilla_assets::TexFilterSetting>(&app).trilinear);
+        // GFX (anisotropic): the arm writes the resource AND republishes the process policy, which
+        // is the only thing `benilla_world::tex_filter_live` can see — the async BLP loader has no
+        // world access, so the resource alone would reach nothing. Checked here because an arm
+        // that stopped publishing would leave both halves of the live refresh idle and every test
+        // above still green.
+        let before = benilla_assets::tex_filter_revision();
+        apply(&mut app, "anisotropic", "8");
+        assert_eq!(
+            benilla_assets::tex_filter().aniso,
+            8,
+            "the write is published"
+        );
+        assert_ne!(
+            benilla_assets::tex_filter_revision(),
+            before,
+            "a published move has to bump the revision, or nothing re-samples"
+        );
         // Clamped to the device's ceiling too: this GPU offers 4, and wgpu refuses a count it
         // lacks.
         apply(&mut app, "gxmultisample", "99");

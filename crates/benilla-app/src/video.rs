@@ -643,15 +643,28 @@ pub(crate) fn on_cvar(
             }
             msaa.samples = granted;
         }
-        // Not applied until the next launch (the filter policy is published once at the end of
-        // `CvarLoad`); the reference registers both with `flags = 1` and applies them live.
+        // Applied in the session. The reference registers both with `flags = 1` — live — and its
+        // "enabled upon restart" is about its TEXTURES, not its CVars: its sampler state was baked
+        // into each `TextureCreate` and it kept no list of live ones. Ours re-stamps every
+        // resident governed texture off the publish below (`benilla_world::tex_filter_live`), so
+        // the row in Video Options means what it says.
+        //
+        // The publish is what carries it: the resource is this observer's, and the policy every
+        // texture loader reads is a process global (`benilla_assets::tex_filter`) because the
+        // async BLP loader has no world access. It is idempotent — a publish that does not move
+        // the value bumps no revision and costs a refresh nothing — so each arm can just publish.
+        //
         // `anisotropic` takes the reference's clamp to `[1, 16]` (`0x689110`).
-        "trilinear" => tex_filter.trilinear = ev.flag(),
+        "trilinear" => {
+            tex_filter.trilinear = ev.flag();
+            benilla_assets::publish_tex_filter(*tex_filter);
+        }
         "anisotropic" => {
             tex_filter.aniso = (v as u32).clamp(
                 *benilla_assets::ANISO_RANGE.start(),
                 *benilla_assets::ANISO_RANGE.end(),
-            )
+            );
+            benilla_assets::publish_tex_filter(*tex_filter);
         }
         // The panel's 0/1/2 is the density multiplier x1/x2/x3, clamped to the 1.12 slider's
         // range. `frillDensity` is the same knob, mirrored so `GetCVar` never answers two levels.

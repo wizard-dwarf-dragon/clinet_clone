@@ -198,7 +198,8 @@ struct GxCellGpu {
     /// One bind group per pool class the region's items touch: (pool class, bind group).
     bind_groups: Vec<(u16, BindGroup)>,
     record_table: Buffer,
-    #[allow(dead_code)] // held alive for the bind groups that reference it
+    /// Held alive for the bind groups that reference it, and re-bound by
+    /// [`refresh_gx_samplers`] when the texture filter moves.
     cell_uniform: Buffer,
     /// Per item, its index into `bind_groups`, kept for kill-driven run rebuilds.
     item_slot: Vec<u16>,
@@ -316,19 +317,7 @@ fn init_pipelines(
             ),
         ),
     );
-    let filter = benilla_assets::tex_filter();
-    let make = |label: &'static str, mode: AddressMode| {
-        render_device.create_sampler(&SamplerDescriptor {
-            label: Some(label),
-            min_filter: FilterMode::Linear,
-            mag_filter: FilterMode::Linear,
-            mipmap_filter: filter.gpu_mipmap_filter(),
-            address_mode_u: mode,
-            address_mode_v: mode,
-            anisotropy_clamp: filter.anisotropy_clamp(),
-            ..Default::default()
-        })
-    };
+    let make = |label: &'static str, mode: AddressMode| gx_sampler(&render_device, label, mode);
     // MONKEY (room gate): the claim table's persistent GPU buffer, written every frame by
     // `prepare_room_claims`. Created here (RenderStartup) rather than beside the shared light
     // buffer so the whole binding — layout, buffer, upload — lives with its one reader.
@@ -345,8 +334,8 @@ fn init_pipelines(
         cell_layout,
         light_layout,
         torch_layout,
-        sampler: make("static_gx_repeat", AddressMode::Repeat),
-        sampler_clamp: make("static_gx_clamp", AddressMode::ClampToEdge),
+        sampler: make(GX_SAMPLER_REPEAT, AddressMode::Repeat),
+        sampler_clamp: make(GX_SAMPLER_CLAMP, AddressMode::ClampToEdge),
         pipelines: HashMap::default(),
         specialized_for: None,
     });
@@ -402,6 +391,75 @@ fn vertex_layout() -> VertexBufferLayout {
     }
 }
 
+const GX_SAMPLER_REPEAT: &str = "static_gx_repeat";
+const GX_SAMPLER_CLAMP: &str = "static_gx_clamp";
+
+/// One of static_gx's two samplers at the live texture-filter policy. static_gx does not sample
+/// a `GpuImage` — it copies art into its own pool arrays — so it carries its own pair rather than
+/// wearing [`benilla_assets::POLICY_SAMPLER_LABEL`], and refreshes them itself below.
+fn gx_sampler(render_device: &RenderDevice, label: &'static str, mode: AddressMode) -> Sampler {
+    let filter = benilla_assets::tex_filter();
+    render_device.create_sampler(&SamplerDescriptor {
+        label: Some(label),
+        min_filter: FilterMode::Linear,
+        mag_filter: FilterMode::Linear,
+        mipmap_filter: filter.gpu_mipmap_filter(),
+        address_mode_u: mode,
+        address_mode_v: mode,
+        anisotropy_clamp: filter.anisotropy_clamp(),
+        ..Default::default()
+    })
+}
+
+/// Re-sample static_gx when `trilinear` or `anisotropic` moves: a fresh pair of samplers, and
+/// every cached region's bind groups built again around them.
+///
+/// Rebuilt, not dropped. Clearing [`GxGpuCache`] would be one line, but a region with no GPU state
+/// does not draw — every building in view would blink out and then trickle back under the bake
+/// budget. Everything a cell bind group needs is already on the cached region (its uniform, its
+/// record table) or in the pool (the class view), so this is five bindings per group and no bake,
+/// no upload and no re-assembly of anything.
+fn refresh_gx_samplers(
+    pipes: &mut GxPipelines,
+    cache: &mut GxGpuCache,
+    pool: &GxTexturePool,
+    pipeline_cache: &PipelineCache,
+    render_device: &RenderDevice,
+) {
+    pipes.sampler = gx_sampler(render_device, GX_SAMPLER_REPEAT, AddressMode::Repeat);
+    pipes.sampler_clamp = gx_sampler(render_device, GX_SAMPLER_CLAMP, AddressMode::ClampToEdge);
+    let cell_layout = pipeline_cache.get_bind_group_layout(&pipes.cell_layout);
+    let mut rebuilt = 0usize;
+    for gpu in cache
+        .cells
+        .values_mut()
+        .chain(cache.wmos.values_mut())
+        .chain(cache.props.values_mut())
+    {
+        let GxCellGpu {
+            bind_groups,
+            record_table,
+            cell_uniform,
+            ..
+        } = gpu;
+        for (class, bind_group) in bind_groups.iter_mut() {
+            *bind_group = render_device.create_bind_group(
+                "static_gx_cell",
+                &cell_layout,
+                &BindGroupEntries::sequential((
+                    cell_uniform.as_entire_binding(),
+                    record_table.as_entire_binding(),
+                    pool.view(*class),
+                    &pipes.sampler,
+                    &pipes.sampler_clamp,
+                )),
+            );
+            rebuilt += 1;
+        }
+    }
+    info!("static_gx: {rebuilt} cell bind groups re-sampled at the new texture filter");
+}
+
 /// Specialize the four pipelines for the world view, and assemble visible regions' GPU state.
 fn prepare_static_gx(
     gx: Res<GxWorld>,
@@ -419,9 +477,23 @@ fn prepare_static_gx(
     // because `ExtractResourcePlugin` only publishes it while the lighting plugin is in the app
     // (a bare static_gx harness has no lighting) — absent reads as the shipped Gaussian.
     shadow_filter: Option<Res<crate::lighting::ShadowFilterGaussian>>,
+    // The texture-filter revision this system last saw; `Local` for the same reason
+    // `specialized_for` is a field — once per CHANGE, not per frame.
+    mut filter_seen: Local<Option<u32>>,
 ) {
     let shadow_gaussian = shadow_filter.is_none_or(|f| f.0);
     let _t = super::gx_perf_guard(3);
+    // Ahead of the no-view return: a policy change while nothing is drawn still has to land, or
+    // it would be dropped and the next change would be the only one that counted.
+    if crate::tex_filter_live::revision_moved(&mut filter_seen) {
+        refresh_gx_samplers(
+            &mut pipes,
+            &mut cache,
+            &pool,
+            &pipeline_cache,
+            &render_device,
+        );
+    }
     let Some((view, msaa, _, _)) = views.iter().next() else {
         return;
     };

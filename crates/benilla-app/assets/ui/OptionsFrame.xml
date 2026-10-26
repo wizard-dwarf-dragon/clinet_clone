@@ -430,8 +430,7 @@
             .. "Off is what the original client shipped, which smears that texture to mush a few "
             .. "yards out. 16x costs about a millisecond of graphics time and nothing at all on "
             .. "the processor, so it is close to free on any modern card.\n\n"
-            .. "Each texture is sampled the way it was when it loaded, so this takes effect the "
-            .. "next time you start the game."
+            .. "Applies when you click Apply."
 
         -- 1.12 has no such checkbox.
         BENILLA_TOOLTIP_BACKGROUND_SOUND =
@@ -2846,15 +2845,18 @@
                                                 -- wrong one, which is the test `RowShadowResolution`
                                                 -- fails and so takes a dropdown instead.
                                                 OptionsSliderRow_Setup(self, 1, 16, 1, "aniso")
-                                                -- DEFERRED, as the two rows below it are, because
-                                                -- the write does not reach a texture that is
-                                                -- already resident: a sampler is baked into each
-                                                -- `Image` at load (`tex_filter.rs`), which is why
-                                                -- the reference's own UI says "enabled upon
-                                                -- restart". Apply is therefore the honest commit
-                                                -- point, and a drag does not write a CVar on every
-                                                -- step of the groove that only the next launch
-                                                -- reads.
+                                                -- DEFERRED to Apply, as Render Scale below it is,
+                                                -- and for the same kind of reason: the commit
+                                                -- re-samples every resident texture and rebuilds
+                                                -- the bind group of every material that names one
+                                                -- (`benilla_world::tex_filter_live`). That is
+                                                -- cheap once and silly sixteen times, which is
+                                                -- what a drag across this groove would ask for.
+                                                --
+                                                -- It does NOT need a restart, though the reference
+                                                -- says so of its own row: its sampler state lived
+                                                -- inside each TextureCreate and it kept no list of
+                                                -- live textures. Ours re-stamps them in place.
                                                 self.deferred = 1
                                             </OnLoad></Scripts>
                                         </Frame>

@@ -39,6 +39,13 @@ absolute difference, and the count of pixels that moved by more than 2. `WOW_CVA
 registered row for the session; `WOW_ANISO`, `WOW_FARCLIP`, `WOW_RENDER_SCALE`, `WOW_MSAA` are
 direct levers. Validated eye positions live in `benilla-app/src/capture/scenarios.rs`.
 
+`WOW_CVAR_LATE=<name>=<value>` is the other half, and the only way to measure a setting that
+claims to apply **in the session**: it writes the CVar *after* the scene has settled, then re-settles
+the image around it. A latched lever and a live one produce the same boot picture, so a boot-time
+A/B cannot tell them apart; `WOW_CVAR_LATE` can. Anisotropy's live path is verified exactly this way
+— `WOW_CVAR=anisotropic=16` against `WOW_CVAR_LATE=anisotropic=16` is **byte-identical over all
+1,440,000 pixels**, which says the refresh reaches every texture the loader does and misses nothing.
+
 **Always run a starved control.** A knob that forces the bad path, or an identical pair of renders,
 proves the harness is actually reaching the thing being measured. Five such pairs once matched byte
 for byte before anyone checked whether the view read the table at all.
@@ -49,18 +56,37 @@ These need no code. They are the cheapest picture available today.
 
 | Knob | Shipped | Worth | Measured cost | Measured change |
 |---|---|---|---|---|
-| `anisotropic` | 1 (off) at Classic/Low, **16 from High** | 16 | **+1.0 ms GPU, 0 main** | **34.1% of the frame**, peaking at 66.5% across the band where the ground recedes |
+| `anisotropic` | 1 (off) at Classic/Low, **16 from High**; Anisotropic Filtering on the Graphics page | 16 | **+1.0 ms GPU, 0 main** | **34.1% of the frame**, peaking at 66.5% across the band where the ground recedes |
 | `renderScale` | 1.0 (Render Scale slider in Options) | 1.25–1.5 | +1.5 ms GPU, 0 main | 19.4% of the frame |
 | `farclip` | 777 at High, 1497 at Ultra | taste | streaming and draws, i.e. **main thread** — measure before raising | — |
 
 The anisotropic row is the one to take first: the reference ships it *off*, so ground texture at a
 grazing angle smears to mush a few yards out, which is most of an outdoor screen. It is a sampler
-state, so it is free on the CPU and costs a milligram of the GPU time we are not using. The sampler
-is baked into each texture at load, so a change lands on the **next launch** — the reference's own
-options window says the same ("enabled upon restart").
+state, so it is free on the CPU and costs a milligram of the GPU time we are not using.
+
+It applies **in the session**, which the reference's own options window could not do ("enabled upon
+restart"). A sampler is still baked into each texture at load, but `benilla_world::tex_filter_live`
+re-stamps the resident ones when the policy moves: the selection is the
+`benilla_assets::POLICY_SAMPLER_LABEL` every governed sampler wears, and the two halves are one
+fresh sampler per resident texture (render world, `ExtractSchedule`) plus an `AssetEvent::Modified`
+on every material that binds one, because a bind group captured the old sampler and nothing in Bevy
+invalidates one for an image that changed. `static_gx` carries its own pair and refreshes itself off
+the same revision.
+
+On the Elwynn vista above that is **873 samplers, 75 material bind groups and 264 static_gx cell
+bind groups**, once. Nothing is re-uploaded — the pixels never move — so it is descriptor work, not
+bandwidth. That is why the Options row commits on **Apply** rather than on the drag.
+
+Every material that binds a governed image has to register
+`tex_filter_live::invalidate_materials::<M>`, and forgetting one is silent in the worst way: the
+texture is re-sampled, so a bind group built *after* the change is right and one already cached is
+wrong — part of the frame moves and part does not. `CutoutShadowCasterMaterial` was exactly that,
+and only the capture A/B found it: 6.7% of the frame, a dapple of stale tree shadow on a road that
+was otherwise correct.
 
 A player already on a **Custom** Graphics Preset is not seeded by the ladder and keeps their saved
-value; `/console anisotropic 16` and a restart is the whole fix for them.
+value; the Graphics page slider, or `/console anisotropic 16`, is the whole fix for them, with no
+relaunch.
 
 ## What the picture is missing
 

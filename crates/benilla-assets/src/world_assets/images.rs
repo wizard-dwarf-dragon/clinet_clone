@@ -38,26 +38,10 @@ pub fn repeat_texture_authored(upload: crate::gpu_blp::UploadChain, wrap: (bool,
     );
     image.data = Some(data);
     image.texture_descriptor.mip_level_count = levels;
-    // The M2 texture record's own address mode (`flags & 0x1/0x2`): a cutout card authors UVs
-    // past `0..1` to clamp onto its transparent border, where repeat folds its opaque middle in.
-    let mode = |repeat: bool| {
-        if repeat {
-            ImageAddressMode::Repeat
-        } else {
-            ImageAddressMode::ClampToEdge
-        }
-    };
-    // M2, WMO and character textures take the process filter policy (`0x449ae0`, applyGlobal 1).
-    let filter = crate::tex_filter::tex_filter();
-    image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
-        address_mode_u: mode(wrap.0),
-        address_mode_v: mode(wrap.1),
-        mag_filter: ImageFilterMode::Linear,
-        min_filter: ImageFilterMode::Linear,
-        mipmap_filter: filter.mipmap_filter(),
-        anisotropy_clamp: filter.anisotropy_clamp(),
-        ..default()
-    });
+    // M2, WMO and character textures take the process filter policy (`0x449ae0`, applyGlobal 1);
+    // the wrap pair is the M2 texture record's own (`flags & 0x1/0x2`).
+    image.sampler =
+        ImageSampler::Descriptor(crate::tex_filter::tex_filter().descriptor(wrap.0, wrap.1));
     image
 }
 
@@ -193,16 +177,8 @@ pub fn liquid_frame_array(frames: Vec<BlpMipChain>, normalize_dc: bool) -> Image
         ..default()
     });
     // The liquid sheets take the process filter policy (`0x68abab`, applyGlobal 1), as ground does.
-    let filter = crate::tex_filter::tex_filter();
-    image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
-        address_mode_u: ImageAddressMode::Repeat,
-        address_mode_v: ImageAddressMode::Repeat,
-        mag_filter: ImageFilterMode::Linear,
-        min_filter: ImageFilterMode::Linear,
-        mipmap_filter: filter.mipmap_filter(),
-        anisotropy_clamp: filter.anisotropy_clamp(),
-        ..default()
-    });
+    image.sampler =
+        ImageSampler::Descriptor(crate::tex_filter::tex_filter().descriptor(true, true));
     image
 }
 

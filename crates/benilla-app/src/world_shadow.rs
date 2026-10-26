@@ -48,6 +48,16 @@ pub(crate) struct WorldShadowPlugin;
 impl Plugin for WorldShadowPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins(MaterialPlugin::<CutoutShadowCasterMaterial>::default())
+            // GFX (anisotropic): this material reuses the forward pass's own leaf handle, which is
+            // a policy-governed texture, so its bind group has to be rebuilt when `trilinear` or
+            // `anisotropic` moves — see `benilla_world::tex_filter_live::invalidate_materials`.
+            // Without it the live refresh re-sampled the leaf sheet, the forward pass picked the
+            // new sampler up and the shadow pass did not: a dapple of stale tree shadow on an
+            // otherwise correct road, 6.7% of an Elwynn vista, measured.
+            .add_systems(
+                Last,
+                benilla_world::tex_filter_live::invalidate_materials::<CutoutShadowCasterMaterial>,
+            )
             .init_resource::<WorldLane>()
             // MONKEY (followups): refresh the static caster cache when streamed geometry arrives.
             // This used to live in the volumetric-fog plugin and so only ran with that cvar on.

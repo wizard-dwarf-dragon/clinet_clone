@@ -159,6 +159,15 @@ const PUBLISHED: &[(&str, &str)] = &[
     ("terrain_stream::SPAWN_XY", "wall"),
     ("terrain_stream::ViewFocus", "record"),
     ("terrain_stream::WorldLoadProgress", "wall"),
+    // GFX (anisotropic): the registration hook of the live texture-filter policy. Published, not
+    // filed as a leak, because its whole shape is "a material anywhere asks the engine to rebuild
+    // its bind groups when `trilinear` or `anisotropic` moves" — the caller is necessarily outside
+    // the engine whenever a material is, and `benilla-app`'s cutout shadow caster is one (it binds
+    // the forward pass's own leaf handle, so it holds a governed sampler). Moving the material to
+    // the engine would be the wrong close: it is a shadow-rig material, and it would drag the lane
+    // with it. The alternative — the engine naming every material type in the program — is the
+    // inversion this wall exists to stop.
+    ("tex_filter_live::invalidate_materials", "record"),
     ("thread_qos::QosClass", "record"),
     ("thread_qos::ThreadQosPlugin", "wall"),
     ("thread_qos::promote_current_thread", "record"),
