@@ -148,6 +148,9 @@ pub(crate) struct VideoConfig {
     pub(crate) auto_exposure: u8,
     /// GFX (auto-exposure): blend from no gain (0) to the fully metered one (1).
     pub(crate) auto_exposure_strength: f32,
+    /// GFX (sharpening): RCAS tier — 0 off, 1 Low, 2 Medium, 3 High (`post::rcas`). A pure GPU
+    /// pass on the world view only; the interface is drawn afterwards and never sharpened.
+    pub(crate) sharpening: u8,
     // GFX (moonlight): the additive moon term's multiplier, 0..2 (0 = the stock night exactly).
     // Bridged to `benilla_world::lighting::MoonLight` by `dynamic_interior::bridge`.
     pub(crate) moon_light: f32,
@@ -424,6 +427,8 @@ impl Default for VideoConfig {
             volumetric_light_strength: 1.0,
             auto_exposure: 0,
             auto_exposure_strength: 1.0,
+            // GFX (sharpening): opt-in; the Graphics Preset takes it from Medium up.
+            sharpening: 0,
             moon_light: 0.0,
             lava_light_gain: 1.0,
             fire_flicker: 1.0,
@@ -538,6 +543,8 @@ pub(crate) fn on_cvar(
         // GFX (auto-exposure): the tier and its blend.
         "autoexposure" => cfg.auto_exposure = v.clamp(0.0, 2.0) as u8,
         "autoexposurestrength" => cfg.auto_exposure_strength = v.clamp(0.0, 1.0),
+        // GFX (sharpening): 0 Off / 1 Low / 2 Medium / 3 High.
+        "sharpening" => cfg.sharpening = v.clamp(0.0, 3.0) as u8,
         // GFX (moonlight): 0 is meaningful (the stock night, bit for bit).
         "moonlight" => cfg.moon_light = v.clamp(0.0, 2.0),
         "lavalightgain" => cfg.lava_light_gain = v.clamp(0.0, 4.0),

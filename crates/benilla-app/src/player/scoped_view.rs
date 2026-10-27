@@ -47,10 +47,53 @@ impl Default for CameraFov {
     }
 }
 
-/// `FoV`'s own observer: the CVar's radians over the reference's π/2.
-pub(crate) fn on_cvar(ev: On<crate::cvars::CvarChanged>, mut fov: ResMut<CameraFov>) {
-    if ev.key() == "fov" {
-        fov.0 = ev.num().clamp(FOV_MIN, FOV_MAX) / std::f32::consts::FRAC_PI_2;
+/// The player's own lens, in radians: the `fieldOfView` row, which is the BASE every factor in
+/// this file multiplies rather than another factor beside them.
+///
+/// It exists because the two quantities already here are not a field of view. SuperWoW's `FoV` is
+/// the reference's camera field as a ratio and the spyglass is a zoom off normal, so neither can
+/// answer "how wide is the lens" — they answer "how much wider than normal", and `CAM_FOVY` was
+/// the only thing that said what normal is. The reference's own lens follows the aspect (44.1° at
+/// 16:9) where Bevy's `PerspectiveProjection` default, which this client inherited, is a flat 45°;
+/// the row's own default is that 45°, to the bit, so seating it moves nothing.
+///
+/// VERTICAL degrees, not horizontal, which is the choice that keeps the reference's Hor+ framing:
+/// a fixed vertical lens widens horizontally as the window does, so an ultrawide player gains
+/// picture at the sides instead of losing it off the top. 45° vertical is ~73° horizontal at 16:9.
+#[derive(Resource)]
+pub(crate) struct BaseFov(pub(crate) f32);
+
+impl Default for BaseFov {
+    /// [`CAM_FOVY`] exactly: `fieldOfView`'s registered default is this in degrees, and a
+    /// registered default never reaches an observer, so this value IS the live lens for a player
+    /// who never touched the row.
+    fn default() -> Self {
+        Self(CAM_FOVY)
+    }
+}
+
+/// The vertical degrees `fieldOfView` accepts, shared by the observer's clamp and the Options
+/// slider. The low end reaches past the reference's own 44.1° so a player can sit exactly on it;
+/// the high end is ~102° horizontal at 16:9, beyond which the edge stretch of a rectilinear
+/// projection is the thing you see rather than the world.
+pub(crate) const FIELD_OF_VIEW_DEGREES: std::ops::RangeInclusive<f32> = 40.0..=70.0;
+
+/// The two camera-field rows: `FoV`'s radians over the reference's π/2, and `fieldOfView`'s
+/// degrees as the base lens.
+pub(crate) fn on_cvar(
+    ev: On<crate::cvars::CvarChanged>,
+    mut fov: ResMut<CameraFov>,
+    mut base: ResMut<BaseFov>,
+) {
+    match ev.key().as_str() {
+        "fov" => fov.0 = ev.num().clamp(FOV_MIN, FOV_MAX) / std::f32::consts::FRAC_PI_2,
+        "fieldofview" => {
+            base.0 = ev
+                .num()
+                .clamp(*FIELD_OF_VIEW_DEGREES.start(), *FIELD_OF_VIEW_DEGREES.end())
+                .to_radians()
+        }
+        _ => {}
     }
 }
 
@@ -81,6 +124,7 @@ pub(super) fn apply_scoped_view(
     spells: Option<Res<Spells>>,
     mut scoped: ResMut<ScopedView>,
     fov: Res<CameraFov>,
+    base: Res<BaseFov>,
     mut projections: Query<&mut Projection, With<WorldCamera>>,
 ) {
     let catalog = spells.as_ref().map(|s| &s.catalog);
@@ -106,8 +150,10 @@ pub(super) fn apply_scoped_view(
         return;
     };
     // The base lens times the scope, in that order: `FoV` moves what "normal" means and the
-    // spyglass is a ratio off normal, so they multiply.
-    let want = CAM_FOVY * fov.0 * scoped.zoom.unwrap_or(1.0);
+    // spyglass is a ratio off normal, so they multiply. The player's own `fieldOfView` is what
+    // "normal" is measured FROM, which is why it is the leftmost term and not a fourth factor —
+    // an addon writing `FoV` still means the same fraction of the lens the player chose.
+    let want = base.0 * fov.0 * scoped.zoom.unwrap_or(1.0);
     if let Projection::Perspective(PerspectiveProjection { fov, .. }) = &mut *projection {
         if (*fov - want).abs() > f32::EPSILON {
             *fov = want;

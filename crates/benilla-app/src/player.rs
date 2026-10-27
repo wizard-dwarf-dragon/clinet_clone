@@ -238,6 +238,8 @@ impl Plugin for PlayerPlugin {
             .init_resource::<scoped_view::ScopedView>()
             // SuperWoW's `FoV`, the same `[camera+0x40]` ratio the spyglass is expressed in.
             .init_resource::<scoped_view::CameraFov>()
+            // GFX (field of view): the player's own lens, which the two above are ratios OFF.
+            .init_resource::<scoped_view::BaseFov>()
             .add_observer(scoped_view::on_cvar)
             .add_systems(
                 Update,

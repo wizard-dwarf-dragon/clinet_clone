@@ -414,6 +414,16 @@
 
         -- ── The setting pages: 1.12 rows in the era Settings grammar ──
         -- Descriptions 1.12 lacks take a BENILLA_ prefix.
+        BENILLA_TOOLTIP_FIELD_OF_VIEW =
+            "How much of the world the camera takes in, measured top to bottom in degrees.\n\n"
+            .. "45 is what this client has always drawn - about 73 degrees across on a 16:9 "
+            .. "screen, where the original client's own lens is 44.1. Higher takes in more to "
+            .. "the sides and makes moving feel faster, at the cost of stretching the edges of "
+            .. "the screen; lower is a tighter, more zoomed view.\n\n"
+            .. "The width follows the height, so a wider monitor gains picture at the sides "
+            .. "rather than losing it off the top. Costs nothing to draw at any setting, and it "
+            .. "applies as you drag."
+
         BENILLA_TOOLTIP_RENDER_SCALE =
             "Draws the 3D world at a fraction of the window's resolution, or larger than it. "
             .. "The interface is unaffected at any setting.\n\n"
@@ -551,6 +561,8 @@
                 autoExposureStrength = "Auto Exposure Strength",
                 aeSubtle = "Subtle",
                 aeFull = "Full",
+                -- GFX (sharpening): the tier reuses qOff/qLow/qMedium/qHigh above.
+                sharpening = "Sharpening",
                 -- GFX (interior rig): the ten rows of the interior lighting system a player
                 -- could not reach. Named for what they DO to a room, not for the quantity they
                 -- scale, since the quantity is the renderer's word and the room is the player's.
@@ -810,6 +822,18 @@
                         .. "for the chosen setting; 0 is the same as turning it off.\n\n"
                         .. "Lower it if rooms read brighter than you want them to without wanting "
                         .. "to drop a whole step.",
+                    SHARPENING =
+                        "Sharpens the 3D world. The interface is never sharpened, at any "
+                        .. "setting.\n\n"
+                        .. "It measures the surroundings of every pixel first and sharpens only "
+                        .. "as hard as that spot can take, so edges come back crisp without the "
+                        .. "pale outlines a plain sharpen filter leaves around everything. "
+                        .. "Medium is the one to live on.\n\n"
+                        .. "It is applied to the world at the size the world is drawn, so it is "
+                        .. "at its crispest at 100% Render Scale. Away from 100% some of it is "
+                        .. "softened back when the picture is resized to fit the window, but it "
+                        .. "helps either way. Costs the graphics card a fraction of a "
+                        .. "millisecond and the processor nothing.",
                     TORCH_SOFT =
                         "How soft the edge of a torch shadow is where the object meets the "
                         .. "ground. Low is hard and crisp; high spreads the edge the way a real "
@@ -958,6 +982,8 @@
                 autoExposureStrength = "Сила автоэкспозиции",
                 aeSubtle = "Слабая",
                 aeFull = "Полная",
+                -- GFX (sharpening)
+                sharpening = "Резкость",
                 -- GFX (interior rig)
                 interiorAmbient = "Общий свет в помещениях",
                 interiorDaylight = "Дневной свет в помещениях",
@@ -1221,6 +1247,19 @@
                         .. "выбранной настройки; 0 равносилен отключению.\n\n"
                         .. "Понижайте, если комнаты кажутся ярче, чем хотелось бы, но целую "
                         .. "ступень убирать не хочется.",
+                    SHARPENING =
+                        "Повышает резкость трёхмерного мира. Интерфейс не затрагивается ни при "
+                        .. "одной настройке.\n\n"
+                        .. "Сначала измеряется окружение каждой точки, и усиление идёт ровно "
+                        .. "настолько, насколько это место выдерживает, — поэтому края "
+                        .. "становятся чёткими без светлых контуров, которые обычный фильтр "
+                        .. "резкости оставляет вокруг всего. «Среднее» — настройка для "
+                        .. "постоянного использования.\n\n"
+                        .. "Применяется к миру в том размере, в котором он нарисован, поэтому "
+                        .. "самый чёткий результат — при масштабе отрисовки 100%. При других "
+                        .. "значениях часть эффекта теряется при подгонке картинки под окно, но "
+                        .. "польза остаётся в обе стороны. Видеокарте стоит доли миллисекунды, "
+                        .. "процессору — ничего.",
                     TORCH_SOFT =
                         "Насколько мягок край тени от огня там, где предмет касается пола. "
                         .. "Низкое значение — резкий край, высокое — размытый, как от "
@@ -1361,6 +1400,8 @@
                 -- GFX (multisampling): with the other latched `gx*` rows it is committed beside.
                 "RowDisplayMode", "RowResolution", "RowVerticalSync", "RowMultisampling",
                 "RowRenderScale",
+                -- GFX (field of view): the lens, appended so the rows above keep their indices.
+                "RowFieldOfView",
             },
             -- MONKEY (advanced graphics): the dynamic light + shadow system's own page. Order is
             -- the preset first (it writes the rest), then the SUN lanes, then the ROOM lane and
@@ -1423,6 +1464,8 @@
                 "RowInteriorShadowEntityRate",
                 -- GFX (auto-exposure): the metering tier and its blend.
                 "RowAutoExposure", "RowAutoExposureStrength",
+                -- GFX (sharpening): appended, as every lane above it was.
+                "RowSharpening",
             },
             -- Guild Names is a child of Player Names (UIOptionsFrame.lua:703-709).
             Nameplates = {
@@ -3408,6 +3451,30 @@
                                                 self.deferred = 1
                                             </OnLoad></Scripts>
                                         </Frame>
+                                        <Frame name="$parentRowFieldOfView" inherits="OptionsSliderRowTemplate">
+                                            <Anchors>
+                                                <Anchor point="TOPLEFT" relativeTo="$parentRowRenderScale" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowRenderScale" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                            </Anchors>
+                                            <Scripts><OnLoad>
+                                                -- Our own row, and not in the reference's slider
+                                                -- table, so it stays out of
+                                                -- BENILLA_GRAPHICS_SLIDER_ROWS as Render Scale
+                                                -- above it does. `raw`, because the groove's unit
+                                                -- IS the number: the default percent format would
+                                                -- read 45 degrees as "4500%".
+                                                --
+                                                -- NOT deferred: the lens is re-stamped onto the
+                                                -- projection every frame
+                                                -- (`player::scoped_view::apply_scoped_view`), so
+                                                -- a drag is the only way to pick a field of view
+                                                -- and nothing has to be rebuilt to honour it.
+                                                OptionsRow_OnLoad(self, "fieldOfView",
+                                                    "Field of View",
+                                                    "BENILLA_TOOLTIP_FIELD_OF_VIEW")
+                                                OptionsSliderRow_Setup(self, 40, 70, 1, "raw")
+                                            </OnLoad></Scripts>
+                                        </Frame>
                                     </Frames>
                                     <!-- Re-apply the bounds on show, as OptionsFrame_Load does, so
                                          an addon's write lands. -->
@@ -3648,11 +3715,31 @@
                                                 OptionsSliderRow_Setup(self, 0, 1, 0.05)
                                             </OnLoad></Scripts>
                                         </Frame>
+                                        <!-- GFX (sharpening): RCAS tiers, seated with the other
+                                             screen effects rather than appended to the page's
+                                             bottom, which is where its list entry had to go. -->
+                                        <Frame name="$parentRowSharpening" inherits="OptionsDropdownRowTemplate">
+                                            <Anchors>
+                                                <Anchor point="TOPLEFT" relativeTo="$parentRowAutoExposureStrength" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowAutoExposureStrength" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                            </Anchors>
+                                            <Scripts><OnLoad>
+                                                OptionsRow_OnLoad(self, "sharpening",
+                                                    BENILLA_ADVGFX.sharpening,
+                                                    "BENILLA_TOOLTIP_SHARPENING")
+                                                OptionsDropdownRow_Setup(self, {
+                                                    { text = BENILLA_ADVGFX.qOff, value = "0" },
+                                                    { text = BENILLA_ADVGFX.qLow, value = "1" },
+                                                    { text = BENILLA_ADVGFX.qMedium, value = "2" },
+                                                    { text = BENILLA_ADVGFX.qHigh, value = "3" },
+                                                })
+                                            </OnLoad></Scripts>
+                                        </Frame>
                                         <Frame name="$parentRowCharacterShadows" inherits="OptionsCheckboxRowTemplate">
                                             <Anchors>
                                                 <!-- MONKEY (post): screen effects sit immediately above this one. -->
-                                                <Anchor point="TOPLEFT" relativeTo="$parentRowAutoExposureStrength" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
-                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowAutoExposureStrength" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                                <Anchor point="TOPLEFT" relativeTo="$parentRowSharpening" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowSharpening" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
                                             </Anchors>
                                             <Scripts><OnLoad>
                                                 OptionsRow_OnLoad(self, "characterShadows",

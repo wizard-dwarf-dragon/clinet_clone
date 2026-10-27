@@ -2602,10 +2602,11 @@ fn water_quality_writes_numeric_tiers_with_localised_labels() {
         // caster reach, the two update-rate caps and the torch darkness: 37 -> 42.
         // GFX (interior rig): the ten interior-lighting rows: 42 -> 52.
         // GFX (auto-exposure): the tier and its blend: 52 -> 54.
+        // GFX (sharpening): the RCAS tier: 54 -> 55.
         assert_eq!(
             s.eval::<usize>("return table.getn(OPTIONS_PAGE_ROWS.AdvancedGraphics)")
                 .unwrap(),
-            54
+            55
         );
         assert_eq!(
             s.eval::<String>("return OPTIONS_PAGE_ROWS.AdvancedGraphics[4]")
@@ -3696,7 +3697,16 @@ fn every_row_tooltip_key_resolves_in_the_real_global_strings() {
                 "BENILLA_TOOLTIP_AUTO_EXPOSURE_STRENGTH",
                 "AdvancedGraphicsRowAutoExposureStrength",
             ),
+            // GFX (sharpening): RCAS, with the other screen effects.
+            (
+                "BENILLA_TOOLTIP_SHARPENING",
+                "AdvancedGraphicsRowSharpening",
+            ),
             ("BENILLA_TOOLTIP_RENDER_SCALE", "GraphicsRowRenderScale"),
+            // GFX (field of view): the lens, under Render Scale on the Graphics page. Ours
+            // because 1.12 has no field-of-view setting at all — the reference's lens is a
+            // compiled-in constant.
+            ("BENILLA_TOOLTIP_FIELD_OF_VIEW", "GraphicsRowFieldOfView"),
             // GFX (anisotropic): ours, because 1.12's own text describes a four-stop slider
             // that needs a restart and this row is neither.
             ("BENILLA_TOOLTIP_ANISOTROPIC", "GraphicsRowAnisotropic"),
@@ -3847,7 +3857,8 @@ fn every_row_tooltip_key_resolves_in_the_real_global_strings() {
     // GFX (shadow rig): the five Advanced Graphics shadow rows. 119 -> 124.
     // GFX (interior rig): the ten interior-lighting rows. 124 -> 134.
     // GFX (auto-exposure): the tier and its blend. 134 -> 136.
-    assert_eq!(checked, 136, "every tipped row carries a live key");
+    // GFX (sharpening) / (field of view): one row each, on the two different pages. 136 -> 138.
+    assert_eq!(checked, 138, "every tipped row carries a live key");
     assert_eq!(
         untipped,
         vec![
@@ -3956,7 +3967,7 @@ fn every_flavor_of_row_raises_its_plate_from_the_page_it_lives_on() {
     // GFX (shadow rig): the five Advanced Graphics shadow rows. 119 -> 124.
     // GFX (interior rig): the ten interior-lighting rows. 124 -> 134.
     // GFX (auto-exposure): the tier and its blend. 134 -> 136.
-    assert_eq!(raised, 136, "every row but Auto Loot raises a description");
+    assert_eq!(raised, 138, "every row but Auto Loot raises a description");
 }
 
 /// 1.12's AdvancedOptionsCombatText box as saved-global rows: a click writes the global, never a

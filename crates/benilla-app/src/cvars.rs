@@ -592,6 +592,17 @@ pub(crate) const REGISTERED: &[Registered] = &[
         "1.57079",
         "SuperWoW addon-compat, LIVE: the camera field as a ratio off the reference's own 90-degree default, so this value IS today's lens - see crate::player::scoped_view::CameraFov",
     ),
+    // GFX (field of view): the lens itself, which the row above is a RATIO off. Neither `FoV` nor
+    // the spyglass can express a field of view — they both answer "how much wider than normal" —
+    // so until this row there was nothing a player could move that said what normal is, and the
+    // answer was a `const` in `benilla-world`. Vertical degrees, which is what keeps the
+    // reference's Hor+ framing; the default is `CAM_FOVY` to the bit, so seating it moves nothing.
+    ours(
+        "fieldOfView",
+        "45",
+        "benilla's own: the vertical field of view in degrees, 40..70 (45 = this client's own \
+         lens, ~73 degrees horizontal at 16:9; the reference's is 44.1)",
+    ),
     // SuperWoW's other four bubble rows, read off the DLL's own string pool beside that one.
     // Three are nampower's `NP_ChatBubbles*` under their unprefixed names and write the SAME
     // `BubbleConfig` fields — two mods, one knob, last writer wins, as the nameplate reach
@@ -727,6 +738,16 @@ pub(crate) const REGISTERED: &[Registered] = &[
         "autoExposureStrength",
         "1",
         "benilla's own: blend from no gain to the fully metered one, 0..1 (1 = default)",
+    ),
+    // GFX (sharpening): RCAS, FSR 1.0's sharpening half taken on its own — it does not resample,
+    // so it needs none of the upscaler's motion vectors or history. Off at the registered default,
+    // like every other deviation here: a player who never touched it keeps the reference's
+    // softness, and the Graphics Preset is what offers the change.
+    ours(
+        "sharpening",
+        "0",
+        "benilla's own: contrast-adaptive sharpening of the 3D world (never the interface), 0 Off \
+         / 1 Low / 2 Medium / 3 High",
     ),
     // GFX (moonlight): the moon as a light on top of the stock night.
     ours(
@@ -2561,6 +2582,12 @@ pub(crate) const GRAPHICS_PRESETS: &[(&str, [&str; 5])] = &[
     // MONKEY (integration): the three rows that landed in round 3. Low keeps them off (AO and
     // the lamp halos are GPU passes; the zone skybox is a look change), Medium takes the Low tiers.
     ("ambientOcclusion",     ["0",    "0",   "1",      "2",    "2"]),
+    // GFX (sharpening): the same shape as the row above it, and for the same reason. Classic is
+    // the reference client, and Low's job is hardware that cannot afford what this machine can —
+    // which is not the argument here, since the pass is one 5-tap cross on a GPU two thirds idle,
+    // but sharpening is a LOOK change, and this file's convention is that a look change starts at
+    // Medium (`zoneSkyboxes` says so in as many words). High is left to the dropdown.
+    ("sharpening",           ["0",    "0",   "1",      "2",    "2"]),
     ("zoneSkyboxes",         ["0",    "0",   "1",      "1",    "1"]),
     ("lampFog",              ["0",    "0",   "1",      "2",    "2"]),
     // GFX (volumetric light) / (moonlight): the shafts are a GPU pass (Medium = the cheap tier);
@@ -3277,6 +3304,24 @@ mod tests {
                 < 0.005,
             "and the ratio the camera multiplies by is 1.0"
         );
+        // GFX (field of view): the same argument one level down. `fieldOfView` is the lens the
+        // two ratios multiply, so its registered default has to BE the lens this client already
+        // drew — `benilla-world`'s `CAM_FOVY`, in degrees — or a player who never opened Options
+        // would have the picture reframed under them by the row's mere existence.
+        // Bit equality, not a tolerance: `45f32.to_radians()` and `FRAC_PI_4` are the same f32
+        // (`0x3f490fdb`), so the lens does not move even by an ulp when the row round-trips
+        // through `config.toml` — and an ulp of projection is a pixel in a capture diff.
+        assert_eq!(
+            d["fieldOfView"].to_radians().to_bits(),
+            benilla_world::view::CAM_FOVY.to_bits(),
+            "fieldOfView's default is CAM_FOVY in degrees, to the bit"
+        );
+        assert!(
+            (crate::player::scoped_view::BaseFov::default().0 - benilla_world::view::CAM_FOVY)
+                .abs()
+                < f32::EPSILON,
+            "and the resource a registered default never reaches agrees with it"
+        );
         assert_eq!(
             d["NameplateMotion"] != 0.0,
             VPlateMode::default().spread,
@@ -3686,7 +3731,7 @@ mod tests {
     /// disjointness that lets both labels be right at once.
     #[test]
     fn graphics_rows_are_registered_and_disjoint_from_the_lighting_ladder() {
-        assert_eq!(GRAPHICS_PRESETS.len(), 15, "add the row count with the row");
+        assert_eq!(GRAPHICS_PRESETS.len(), 16, "add the row count with the row");
         let cvars = fresh_registry();
         for (k, values) in GRAPHICS_PRESETS {
             assert!(cvars.get(k).is_some(), "{k}: not registered");
@@ -4005,6 +4050,8 @@ mod tests {
                     "anisotropic" => res::<benilla_assets::TexFilterSetting>(&app).aniso as f32,
                     // GFX (auto-exposure)
                     "autoExposure" => video.auto_exposure as f32,
+                    // GFX (sharpening)
+                    "sharpening" => video.sharpening as f32,
                     _ => panic!("add the observer readback for {k}"),
                 };
                 assert_eq!(applied, value.parse::<f32>().unwrap(), "{name}/{k}");

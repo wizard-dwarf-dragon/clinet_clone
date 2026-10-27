@@ -10,7 +10,7 @@ use benilla_assets::coords::wow_to_bevy;
 
 use benilla_assets::{RenderConfig, WorldAssets};
 use benilla_world::terrain_stream::SPAWN_XY;
-use benilla_world::view::{WorldCamera, CAM_FAR, CAM_FOVY, NEARCLIP_DEFAULT};
+use benilla_world::view::{WorldCamera, CAM_FAR, NEARCLIP_DEFAULT};
 
 use super::{
     CameraControl, FlyCam, MoveSpeed, Player, PlayerCapsule, CAM_DIST_DEFAULT, CAPSULE_HEIGHT,
@@ -57,6 +57,9 @@ pub(super) fn setup_player(
     world_assets: Option<Res<WorldAssets>>,
     // `gxMultisample` with `config.toml` folded in: this runs after [`crate::cvars::CvarLoad`].
     msaa: Res<benilla_world::view::MsaaSetting>,
+    // GFX (field of view): likewise folded in by then. `apply_scoped_view` re-stamps the lens
+    // every frame, but only in world — a booth camera and the character screen keep this one.
+    base_fov: Res<super::scoped_view::BaseFov>,
 ) {
     let env_speed = std::env::var("WOW_MOVE_SPEED")
         .ok()
@@ -102,7 +105,7 @@ pub(super) fn setup_player(
             // Frame zero only: `view::stamp_near_clip` re-stamps the live `nearclip` every frame,
             // as `0x511bc0` overwrites the reference camera's `[cam+0x38]`.
             near: NEARCLIP_DEFAULT,
-            fov: CAM_FOVY,
+            fov: base_fov.0,
             ..default()
         }),
         // A linear `Rgba16Float` target without tonemapping: the shaders light in clamped gamma
