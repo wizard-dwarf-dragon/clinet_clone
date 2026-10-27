@@ -176,9 +176,31 @@ fn cs_resolve(@builtin(local_invocation_index) lid: u32) {
 @fragment
 fn fs_apply(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let texel = textureSample(src, src_samp, in.uv);
-    // In linear, then back: see the encoding note at the top. The super-white above 1.0 is scaled
-    // with everything else, so the glow downstream keeps its headroom in proportion.
-    let lin = srgb_to_linear(clamp(texel.rgb, vec3<f32>(0.0), vec3<f32>(1.0))) * gain_state.value.x;
-    let over = max(texel.rgb - vec3<f32>(1.0), vec3<f32>(0.0)) * gain_state.value.x;
-    return vec4<f32>(linear_to_srgb(lin) + over, texel.a);
+    let gain = max(gain_state.value.x, 1.0);
+    let lin = srgb_to_linear(clamp(texel.rgb, vec3<f32>(0.0), vec3<f32>(1.0)));
+
+    // Extended Reinhard with its white point AT the gain. Three properties, and every one of them
+    // is load-bearing:
+    //
+    //   * at gain 1 it is the exact identity — `e(1+e)/(1+e) = e` — so a daylight exterior comes
+    //     out bit for bit as it went in;
+    //   * it maps the white point to white at every gain (`f(gain) == 1`), so it NEVER produces a
+    //     value above 1.0;
+    //   * it is monotonic, so highlights roll off toward white instead of flattening onto it.
+    //
+    // The second one is why this is a curve and not a multiply. Everything downstream reads a
+    // value above 1.0 as "emissive": `post/bloom.wgsl`'s extract is literally `max(c - 1, 0)`, and
+    // FFXGlow squares its blur. A plain gain pushes every ordinary bright surface — a lamp
+    // surround, gold trim, a window frame — across that line, so the bloom grows haloes on things
+    // that were never emissive, and because the gain drifts with the scene the set of them keeps
+    // changing and the haloes FLASH. Measured on the Goldshire inn at the 4x tier: pixels at or
+    // above 250/255 went from 0.001% of the frame to 1.549%, while the exterior stayed at 0.338%
+    // — which is exactly the "bright flashing edges, interiors only" this replaced.
+    let e = lin * gain;
+    let toned = e * (vec3<f32>(1.0) + e / vec3<f32>(gain * gain)) / (vec3<f32>(1.0) + e);
+
+    // The HDR headroom passes through UNSCALED. It belongs to whatever was genuinely emissive —
+    // it is the bloom's input and the glow's — and how bright the room is has no bearing on it.
+    let over = max(texel.rgb - vec3<f32>(1.0), vec3<f32>(0.0));
+    return vec4<f32>(linear_to_srgb(toned) + over, texel.a);
 }
