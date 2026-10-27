@@ -99,6 +99,8 @@ fn update_water_depth(
     mut images: ResMut<Assets<Image>>,
     mut source: ResMut<DepthSource>,
     mut quality: ResMut<WaterQuality>,
+    // GFX (planar water): this frame's mirror verdict.
+    mirror_state: Res<super::reflect::MirrorState>,
     override_value: Res<WaterOverride>,
     light: Res<crate::lighting::WowLighting>,
 ) {
@@ -127,12 +129,22 @@ fn update_water_depth(
     };
     // Evaluated after lighting resolves each frame; mutate only on actual changes.
     let tier = quality.0.min(2) as f32;
+    // GFX (planar water): what the mirror pass did this frame. `x` gates the lane, `y` is the
+    // plane it was rendered about — the shader compares that against each fragment's own height,
+    // so a lake's mirror is never worn by a canal in the same frame.
+    let mirror = Vec4::new(
+        if mirror_state.active { 1.0 } else { 0.0 },
+        mirror_state.plane,
+        0.0,
+        0.0,
+    );
     let changed: Vec<_> = materials
         .iter()
         .filter(|(_, m)| {
             let water = &m.extension.water;
             water.lane.z < 0.5
                 && (water.mode.x != tier
+                    || water.mirror != mirror
                     || (quality.0 > 0
                         && (water.sky_zenith != zenith
                             || water.sky_horizon != horizon
@@ -146,6 +158,7 @@ fn update_water_depth(
         water.sky_zenith = zenith;
         water.sky_horizon = horizon;
         water.celestial = celestial;
+        water.mirror = mirror;
     }
     source.active = false;
     for (entity, camera, mut camera3d, visible) in &mut cameras {

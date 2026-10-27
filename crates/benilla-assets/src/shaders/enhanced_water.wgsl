@@ -32,6 +32,12 @@
 
 @group(#{MATERIAL_BIND_GROUP}) @binding(103) var scene_depth: texture_2d<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(106) var scene_colour: texture_2d<f32>;
+// GFX (planar water): the mirrored view of the world, rendered by a second camera on the far side
+// of the surface (`benilla_world::liquid::reflect`), at half the viewport. FILTERED, unlike the
+// depth and colour copies above: it is read at a rippled UV, so a nearest fetch would turn the
+// ripple into stair steps.
+@group(#{MATERIAL_BIND_GROUP}) @binding(107) var reflection_tex: texture_2d<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(108) var reflection_samp: sampler;
 
 struct WaterParams {
     // x = quality (0 Classic, 1 Enhanced, 2 High); y = wave energy (ocean 1.0, ADT inland 0.18,
@@ -43,6 +49,10 @@ struct WaterParams {
     sky_zenith: vec4<f32>,  // linear RGB, LightIntBand 2
     sky_horizon: vec4<f32>, // linear RGB, LightIntBand 6
     celestial: vec4<f32>,   // xyz toward the visible body; w = 0 sun, 1 white moon
+    // GFX (planar water): x = the mirror target holds a view; y = the world height it was
+    // rendered about. The height is compared against this fragment's own, so one target cannot be
+    // worn by a second body of water at a different level in the same frame.
+    mirror: vec4<f32>,
 };
 @group(#{MATERIAL_BIND_GROUP}) @binding(104) var<uniform> water: WaterParams;
 
@@ -476,6 +486,10 @@ const SSR_STEPS: i32 = 32;
 const SSR_FIRST_YD: f32 = 0.35;     // first step; each next one is SSR_GROWTH times longer
 const SSR_GROWTH: f32 = 1.20;       // 32 steps reach ~600 yd; bisection restores the precision
 const SSR_REFINE: i32 = 5;          // bisections between the last miss and the hit
+// How far the wave normal drags the mirror's lookup, in screen UV. Smaller than the SSR ripple:
+// the mirror is a whole second render, so a wide perturbation drags in geometry from the wrong
+// part of it, where the march's own ripple only re-aims a ray that was already exact.
+const MIRROR_RIPPLE: f32 = 0.012;
 const SSR_RIPPLE: f32 = 0.35;       // share of the wave normal the reflected ray sees (WXL ssrRipple)
 
 // The scene's view distance under the point `pos`, and that point's own; x = scene, y = ray,
@@ -781,6 +795,46 @@ fn enhanced_water(in: WaterFragment, shallow: vec4<f32>, deep: vec4<f32>) -> vec
     // so the reflection holds together and the waves only ripple it; rays climbing toward the eye
     // (a steep look down) have nothing on screen to reflect and keep the sky.
     var reflection = mix(fog.rgb, sky, fog.w);   // the sky reflection is a surface term
+    // GFX (planar water): the mirror stands in for the sky BENEATH the screen-space march, so the
+    // march still wins wherever it found something. SSR is exact where it works — it reflects what
+    // is really there, at the real place — and its only failure is not being able to see off the
+    // screen. That is precisely the hole the mirror fills, so the order is: mirror over sky, then
+    // SSR over both.
+    var mirror_w = 0.0;
+    if water.mirror.x > 0.5 {
+        // The mirrored camera shares the eye's projection, so a flat surface reflects to the SAME
+        // screen position: the plain screen UV is the lookup, perturbed by the wave normal so the
+        // mirror ripples with the surface it sits on.
+        let dims = vec2<f32>(textureDimensions(scene_depth));
+        // `clip_position`, the fragment coordinate this struct carries — NOT `position`, which
+        // `WaterFragment` does not have. That typo cost most of a session: the pipeline failed to
+        // compile every run with `invalid field accessor`, the water fell back, and every A/B
+        // measured a clean zero while the logs held the answer the whole time.
+        let base_uv = in.clip_position.xy / dims;
+        let ripple = vec2<f32>(n.x, n.z) * MIRROR_RIPPLE;
+        let uv = clamp(base_uv + ripple, vec2<f32>(0.0), vec2<f32>(1.0));
+        // SAMPLED HERE, unconditionally, and masked below — never inside a per-fragment branch.
+        // `textureSample` takes its mip from screen-space derivatives, which are only defined
+        // while the whole quad agrees on taking the branch; under a per-fragment condition the
+        // derivative is undefined and the sample silently contributes nothing. That cost a long
+        // hunt: every gate below measured as passing while the water did not move one bit.
+        let mirrored = textureSample(reflection_tex, reflection_samp, uv).rgb;
+        // Only for the body this mirror was rendered about. A lake and a canal can be in one
+        // frame at different heights, and one target cannot serve both.
+        // The band is generous on purpose. It exists to stop ONE body of water wearing a mirror
+        // rendered for ANOTHER, and separate bodies in one frame sit yards apart — while the same
+        // body disagrees with the probed height by up to a yard all by itself, between the wave
+        // displacement on the vertex and the fact that the probe answers for the surface under the
+        // EYE rather than under this fragment. A tight band does not fail loudly: it leaves
+        // `same_plane` a hair above zero, so every gate measures as passing and the water does not
+        // move one bit, which is exactly how this was lost for an afternoon.
+        let same_plane = 1.0 - smoothstep(2.0, 6.0, abs(in.world_position.y - water.mirror.y));
+        // Fade at the frame edge, where the ripple can reach past what the mirror rendered.
+        let edge = smoothstep(0.0, 0.02, min(uv.x, 1.0 - uv.x))
+            * smoothstep(0.0, 0.02, min(uv.y, 1.0 - uv.y));
+        mirror_w = same_plane * edge;
+        reflection = mix(reflection, mirrored, mirror_w);
+    }
     if water.mode.x > 1.5 && reflectivity > 0.1 {
         let ssr_n = normalize(mix(vec3<f32>(0.0, 1.0, 0.0), n, SSR_RIPPLE));
         let ssr_dir = reflect(-to_view, ssr_n);
@@ -788,12 +842,19 @@ fn enhanced_water(in: WaterFragment, shallow: vec4<f32>, deep: vec4<f32>) -> vec
             let hit = water_ssr(in.world_position.xyz, ssr_dir);
             // Rays heading back toward the eye find nothing on screen that faces them.
             let facing = 1.0 - smoothstep(0.55, 0.9, dot(ssr_dir, to_view));
-            reflection = mix(sky, hit.rgb, hit.w * facing);
+            // The march's base is the SKY, exactly as it was before the mirror existed — and the
+            // mirror is folded in only by its own weight. Starting this from `reflection` (the
+            // FOGGED sky) instead looked equivalent and was not: with the mirror switched off it
+            // still moved 10.1% of a lake frame by two or three units, which is a shipped, tuned
+            // lane changing under a lane that is supposed to be off.
+            reflection = mix(mix(sky, reflection, mirror_w), hit.rgb, hit.w * facing);
             // Scenery reads a little stronger than Fresnel alone gives at a low angle - the eye
             // expects a lake to mirror its banks - but only where a reflection was actually found.
             reflectivity = mix(reflectivity, max(reflectivity, 0.42), hit.w * facing);
         }
     }
+    // A found reflection of either kind earns the same lift off plain Fresnel.
+    reflectivity = mix(reflectivity, max(reflectivity, 0.42), mirror_w);
     rgb = mix(rgb, reflection, reflectivity);
     // Everything added from here on (glints, light speculars) is surface light: fog attenuates it.
     let fogged_base = rgb;

@@ -367,6 +367,8 @@ pub(super) fn setup_liquid(
     mut images: ResMut<Assets<Image>>,
     mut materials: ResMut<Assets<LiquidMaterial>>,
     water_depth: Res<benilla_assets::WaterDepthImage>,
+    // GFX (planar water): the mirror target, bound on every water material.
+    water_mirror: Res<benilla_assets::WaterReflectionImage>,
     water_colour: Res<benilla_assets::WaterColourImage>,
     water_quality: Res<benilla_assets::WaterQuality>,
 ) {
@@ -439,6 +441,10 @@ pub(super) fn setup_liquid(
                 },
                 extension: LiquidExt {
                     scene_depth: water_depth.0.clone(),
+                    // GFX (planar water): the mirror target. Always bound — an unbound texture
+                    // would stall every water material's bind group — and read only when
+                    // `water.mirror.x` says the pass ran for this surface's own plane.
+                    reflection: water_mirror.0.clone(),
                     frames: frames.clone(),
                     // x = fullbright (the sheet as body, still fogged); y = the ocean swatch;
                     // z = the interior fog block; w = water's sun-sheen exponent.

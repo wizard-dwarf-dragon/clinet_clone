@@ -36,8 +36,10 @@ mod scene_depth;
 // MONKEY (ao): the label orders the AO pass.
 pub use scene_depth::{WaterDepthLabel, WaterDepthPlugin};
 mod query;
+// GFX (planar water): the mirror pass.
 #[cfg(test)]
 mod real_data;
+pub mod reflect;
 mod spatial;
 mod surface; // the against-real-client-files tests — they span both halves
 pub mod waves;
@@ -89,6 +91,8 @@ pub(crate) struct LiquidPlugin;
 impl Plugin for LiquidPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins(MaterialPlugin::<LiquidMaterial>::default())
+            // GFX (planar water): the mirror pass, off unless `waterReflection` asks.
+            .add_plugins(reflect::WaterReflectPlugin)
             .init_resource::<benilla_assets::WaterQuality>()
             .init_resource::<benilla_assets::WaterDepthImage>()
             .init_resource::<benilla_assets::WaterColourImage>()

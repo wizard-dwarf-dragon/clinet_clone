@@ -462,6 +462,13 @@ pub struct LiquidExt {
     /// `y` = frame count, `z` = scroll flag, `w` = clock enable.
     #[uniform(102)]
     pub anim: Vec4,
+    /// GFX (planar water): the mirrored view of the world
+    /// (`benilla_world::liquid::reflect`), filtered, at half the viewport. Sampled only where the
+    /// screen-space march missed and only when `water.mirror.x` says the target was rendered for
+    /// this surface's own plane; otherwise the sky stands as before.
+    #[texture(107, visibility(fragment))]
+    #[sampler(108, visibility(fragment))]
+    pub reflection: Handle<Image>,
     /// The shared global light, read in both stages (the vertex stage evaluates the sun sheen).
     #[storage(90, read_only, buffer, visibility(vertex, fragment))]
     pub light_buf: Buffer,

@@ -16,6 +16,13 @@ pub struct WaterUniform {
     pub sky_horizon: Vec4,
     /// xyz toward the visible sun by day, the white moon by night; w = 0 sun, 1 moon.
     pub celestial: Vec4,
+    /// GFX (planar water): the mirror pass's state. `x` = 1 while the reflection target holds a
+    /// view for THIS surface's plane, 0 otherwise (the pass off, no plane found, or the camera
+    /// under the water). `y` = the plane's world height, so a surface can tell whether the mirror
+    /// was rendered for its own sheet or for a different body a few yards away — a lake and a
+    /// canal in one frame share one target, and only the one the pass was aimed at may use it.
+    /// `zw` unused.
+    pub mirror: Vec4,
 }
 
 impl Default for WaterUniform {
@@ -26,6 +33,7 @@ impl Default for WaterUniform {
             sky_zenith: Vec4::ZERO,
             sky_horizon: Vec4::ZERO,
             celestial: Vec3::Y.extend(0.0),
+            mirror: Vec4::ZERO,
         }
     }
 }
@@ -61,6 +69,62 @@ impl FromWorld for WaterDepthImage {
         image.texture_descriptor.usage = TextureUsages::TEXTURE_BINDING
             | TextureUsages::RENDER_ATTACHMENT
             | TextureUsages::COPY_DST;
+        // Render-only: no CPU copy, so a resize does not allocate (and upload) a screen of zeros.
+        image.data = None;
+        Self(world.resource_mut::<Assets<Image>>().add(image))
+    }
+}
+
+/// GFX (planar water): whether the mirror pass runs.
+///
+/// **A dev lever (`WOW_WATER_MIRROR=1`), not a setting**, and deliberately not a CVar with a row
+/// in Video Options: the pass is wired end to end and executes, but its oblique projection is
+/// still wrong — the mirror comes back a radial smear rather than a view — so there is nothing
+/// here a player should be able to switch on. It graduates to a CVar and a row, like every other
+/// graphics lane, once a capture shows a reflection instead of a starburst.
+#[derive(Resource, Clone, Copy, PartialEq, Eq)]
+pub struct WaterReflection(pub bool);
+
+impl Default for WaterReflection {
+    fn default() -> Self {
+        Self(std::env::var_os("WOW_WATER_MIRROR").is_some())
+    }
+}
+
+/// GFX (planar water): the mirrored view of the world, rendered by a second camera placed on the
+/// far side of the water plane (`benilla_world::liquid::reflect`).
+///
+/// `Rgba16Float` and half the viewport on each axis. Half because a reflection is read through a
+/// rippled normal and across a surface the eye never sees square-on, so the resolution it can
+/// actually show is far below the screen's — and because the pass costs a second scene draw, which
+/// is the one thing this renderer cannot spend freely (`docs/GRAPHICS.md`).
+#[derive(Resource, Clone)]
+pub struct WaterReflectionImage(pub Handle<Image>);
+
+impl FromWorld for WaterReflectionImage {
+    fn from_world(world: &mut World) -> Self {
+        use bevy::{asset::RenderAssetUsages, render::render_resource::*};
+        let mut image = Image::new_fill(
+            Extent3d::default(),
+            TextureDimension::D2,
+            &[0u8; 8],
+            TextureFormat::Rgba16Float,
+            RenderAssetUsages::default(),
+        );
+        image.texture_descriptor.usage = TextureUsages::TEXTURE_BINDING
+            | TextureUsages::RENDER_ATTACHMENT
+            | TextureUsages::COPY_DST;
+        // Filtered, unlike the depth and colour copies beside it: the reflection is sampled at a
+        // rippled UV, so a nearest fetch would alias the ripple into stair steps.
+        image.sampler =
+            bevy::image::ImageSampler::Descriptor(bevy::image::ImageSamplerDescriptor {
+                label: Some("water_reflection".to_owned()),
+                address_mode_u: bevy::image::ImageAddressMode::ClampToEdge,
+                address_mode_v: bevy::image::ImageAddressMode::ClampToEdge,
+                mag_filter: bevy::image::ImageFilterMode::Linear,
+                min_filter: bevy::image::ImageFilterMode::Linear,
+                ..Default::default()
+            });
         // Render-only: no CPU copy, so a resize does not allocate (and upload) a screen of zeros.
         image.data = None;
         Self(world.resource_mut::<Assets<Image>>().add(image))
