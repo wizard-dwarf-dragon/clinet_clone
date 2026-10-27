@@ -92,21 +92,76 @@ relaunch.
 
 Ordered by (visual gain) ÷ (main-thread cost), not by how interesting they are.
 
-### 1. Terrain horizon occlusion — *buys* main thread
+### 1. Terrain horizon occlusion — **measured, and not worth building**
 
-The reference culls terrain against its own horizon (`0x686000`, `0x686180`, `0x681b50`), outdoors
-and per portal window inside a WMO, and parks hidden rigs and drops shadow casters below it. We have
-the portal/doorway half (`exterior_cull.rs`) and not this one. It is the rare item that makes the
-frame **cheaper on the thread that is actually full**, and cheaper frames are what let the view
-distance and the lanes below be afforded at all. Terrain chunk LOD (`0x6c51b0`, levels 2 and 3
-stitched across cell and tile edges) is the same kind of win.
+This was ranked first on the reasoning that the reference needs it (`0x686000`, `0x686180`,
+`0x681b50`) and we have only the portal/doorway half (`exterior_cull.rs`), so it would be the rare
+item that makes the frame *cheaper on the thread that is actually full*. **That premise does not
+hold for our renderer.** Measured on the Elwynn vista, steady state, `WOW_FPS_PROBE=300`:
 
-### 2. Auto-exposure
+| farclip | mean ms | p50 ms | entities | submeshes |
+|---|---|---|---|---|
+| 177 (the reference's slider minimum) | 3.18 | 2.36 | 15,043 | 4,876 |
+| 350 (the reference's default) | 3.22 | 2.45 | 16,103 | 5,114 |
+| 777 (our High) | 3.62 | 2.84 | 19,581 | 6,016 |
+| 1497 (our Ultra) | 4.42 | 4.14 | 40,643 | 10,916 |
 
-A screen-metered exposure, so interiors, night and a torchlit room read at their own level instead
-of at the sun's. One GPU pass over a downsampled frame plus a smoothed histogram; our HDR path and
-`ffx_glow`'s combine already carry an exposure slot. Small, GPU-side, and it changes every dark
-scene in the game.
+Cutting the view distance from 777 yd to 177 — **removing four fifths of the visible world** —
+saves 0.44 ms of a 3.6 ms frame, and p95 is flat at 6.4-6.5 ms at every distance. Horizon occlusion
+can only remove the part of that which happens to sit behind a hill, so its ceiling is a fraction
+of 0.44 ms. `WOW_SYSTEM_TIMING=1` agrees: no main-world system in a steady vista exceeds 0.12
+ms/run, and no terrain system appears in the top twenty at all. Our model cull already takes 6,016
+submeshes to **29 drawn**.
+
+The reference needed this on a 2004 CPU with a fixed-function pipeline and no GPU-side culling. We
+do not. Chunk LOD is the same story from the other side: it saves vertex work, and the GPU is the
+resource we have in surplus.
+
+Not "never" — it would matter if the draw submission ever became the wall — but it is not the first
+thing, and it was not close.
+
+### 2. Auto-exposure — **built**
+
+A screen-metered gain, so interiors, night and a torchlit room read at their own level instead of
+at the sun's. `crates/benilla-app/src/post/exposure.rs`, CVars `autoExposure` (Off / Subtle / Full)
+and `autoExposureStrength`, on the Graphics Preset ladder from Medium.
+
+The need, measured on this client's own captures before anything was written:
+
+| scene | gamma median | pixels under 32/255 |
+|---|---|---|
+| Elwynn vista | 87.6 | 1.4% |
+| Goldshire inn, noon | 31.9 | 50.1% |
+| the inn's kitchen | **12.8** | **94.5%** |
+
+That last row is not a dim room, it is a black screen — and the reference has the same problem,
+because it has no metering either.
+
+What it does, same measurements after:
+
+| scene | Off | Subtle | Full |
+|---|---|---|---|
+| vista median | 87.6 | 87.5 | **87.5** |
+| inn noon median | 31.9 | 49.4 | 74.5 |
+| inn noon under 32 | 50.1% | 22.4% | **4.6%** |
+| kitchen median | 12.8 | 22.4 | 35.8 |
+| kitchen under 32 | 94.5% | 79.3% | **40.3%** |
+
+**+0.08 ms of GPU** and nothing on the main thread.
+
+Two departures from the textbook version, both forced by what this renderer's pixels mean — the
+world is drawn in the reference's gamma convention, which `ffx_glow.wgsl`'s combine clamps to 1.0:
+
+- The gain has a **floor of 1.0**. It only brightens. Aiming at the exterior's own measured level
+  is what lands it at 1.0 outdoors without a special case, which is why the vista's median moves
+  87.6 -> 87.5 and 0.12% of its pixels with it.
+- It has a **ceiling**, and the ceiling is the tier. The kitchen meters to roughly 24x; left
+  uncapped it comes out as daylight, which erases the room rather than making it readable.
+
+Calibrating that aim level is the one thing to get right if it is ever re-derived: it is the level
+of the scene the PASS sees, not of the screenshot. The glow adds `w·blur²` downstream, so the
+finished vista log-averages to 0.0931 linear and the pass's own input to 0.060. Calibrating against
+the former aimed the lane 1.5x high and brightened the daylight exterior it exists to leave alone.
 
 ### 3. Planar water reflection
 

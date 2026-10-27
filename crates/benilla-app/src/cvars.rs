@@ -714,6 +714,20 @@ pub(crate) const REGISTERED: &[Registered] = &[
         "1",
         "benilla's own: brightness of the volumetric light shafts, 0..2 (1 = default)",
     ),
+    // GFX (auto-exposure): a screen-metered gain, so a dark room reads at its own level. The
+    // reference has no metering at all — its interiors are as dark as ours — so this whole lane is
+    // ours, and it is off at the registered default like every other deviation here.
+    ours(
+        "autoExposure",
+        "0",
+        "benilla's own: screen-metered brightening of dark scenes, 0 Off / 1 2x ceiling / 2 4x \
+         ceiling (it never darkens a bright one)",
+    ),
+    ours(
+        "autoExposureStrength",
+        "1",
+        "benilla's own: blend from no gain to the fully metered one, 0..1 (1 = default)",
+    ),
     // GFX (moonlight): the moon as a light on top of the stock night.
     ours(
         "moonLight",
@@ -2546,6 +2560,15 @@ pub(crate) const GRAPHICS_PRESETS: &[(&str, [&str; 5])] = &[
     // `benilla_world::tex_filter_live` re-samples the resident textures rather than waiting for
     // a relaunch, which is what the reference's "enabled upon restart" was about.
     ("anisotropic",          ["1",    "1",   "4",      "16",   "16"]),
+    // GFX (auto-exposure): the same shape the other post lanes take (off below Medium, the cheap
+    // tier at Medium, the full one above), and for the same reason — it is one pass over the
+    // finished frame, measured at **+0.08 ms of GPU** on the Elwynn vista and nothing on the main
+    // thread. What it buys is not subtle: the Goldshire inn's kitchen renders with **94.5% of its
+    // pixels under 32/255** and a median of 12.8, which is a black screen, and Full takes that to
+    // 40.3% and 35.8. The daylight exterior does NOT move — the lane only brightens, and it aims
+    // at the exterior's own measured level, so the vista's median goes 87.6 -> 87.5 (`docs/
+    // GRAPHICS.md`). Classic keeps it off, as the reference has no metering at all.
+    ("autoExposure",         ["0",    "0",   "1",      "2",    "2"]),
 ];
 
 /// The column of a rung, matched case-insensitively; `None` for `Custom` or anything else.
@@ -3630,7 +3653,7 @@ mod tests {
     /// disjointness that lets both labels be right at once.
     #[test]
     fn graphics_rows_are_registered_and_disjoint_from_the_lighting_ladder() {
-        assert_eq!(GRAPHICS_PRESETS.len(), 14, "add the row count with the row");
+        assert_eq!(GRAPHICS_PRESETS.len(), 15, "add the row count with the row");
         let cvars = fresh_registry();
         for (k, values) in GRAPHICS_PRESETS {
             assert!(cvars.get(k).is_some(), "{k}: not registered");
@@ -3947,6 +3970,8 @@ mod tests {
                     "moonLight" => video.moon_light,
                     // GFX (anisotropic): the sampler policy, not a `VideoConfig` lane.
                     "anisotropic" => res::<benilla_assets::TexFilterSetting>(&app).aniso as f32,
+                    // GFX (auto-exposure)
+                    "autoExposure" => video.auto_exposure as f32,
                     _ => panic!("add the observer readback for {k}"),
                 };
                 assert_eq!(applied, value.parse::<f32>().unwrap(), "{name}/{k}");

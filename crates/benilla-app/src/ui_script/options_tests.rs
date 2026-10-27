@@ -2096,6 +2096,103 @@ fn the_interior_rig_rows_are_localised() {
     }
 }
 
+/// GFX (auto-exposure): the tier reads as a named look rather than a number, because what it sets
+/// is a CEILING on the gain and "2x" would read as the amount applied; and the blend row is dead
+/// while there is no gain to blend.
+#[test]
+fn the_auto_exposure_tier_names_its_looks_and_gates_its_blend() {
+    benilla_formats::wow_data_or_skip!();
+    let base = "BenillaOptionsFrameContainerBodyAdvancedGraphics";
+    let mut s = audio_harness();
+    s.set_cvar_host("autoExposure", "0");
+    s.set_cvar_host("autoExposureStrength", "1");
+    let mut s = harness_on(s);
+    s.run("ShowUIPanel(BenillaOptionsFrame) BenillaOptionsFrameCategoryListRowAdvancedGraphics:Click()")
+        .unwrap();
+
+    assert_eq!(
+        s.eval::<String>(&format!("return {base}RowAutoExposureLabel:GetText()"))
+            .unwrap(),
+        "Auto Exposure"
+    );
+    assert_eq!(
+        s.eval::<String>(&format!(
+            "return {base}RowAutoExposureDropdownText:GetText()"
+        ))
+        .unwrap(),
+        "Off"
+    );
+    let thumb = |s: &mut UiScript| {
+        s.eval::<bool>(&format!(
+            "return {base}RowAutoExposureStrengthControlSliderThumb:IsShown() and true or false"
+        ))
+        .unwrap()
+    };
+    assert!(!thumb(&mut s), "with no tier there is no gain to blend");
+
+    s.run(&format!("{base}RowAutoExposureDropdownButton:Click()"))
+        .unwrap();
+    assert_eq!(
+        s.eval::<usize>("return DropDownList1.numButtons").unwrap(),
+        3
+    );
+    assert_eq!(
+        s.eval::<String>("return DropDownList1Button3:GetText()")
+            .unwrap(),
+        "Full"
+    );
+    let _ = s.take_cvar_changes();
+    s.run("DropDownList1Button3:Click()").unwrap();
+    // A live row: the lane costs +0.08 ms of GPU, so there is nothing to defer for.
+    assert_eq!(
+        s.take_cvar_changes(),
+        vec![("autoExposure".to_string(), "2".to_string())]
+    );
+    s.run("OptionsPage_Refresh(\"AdvancedGraphics\")").unwrap();
+    assert!(thumb(&mut s), "a tier hands the blend row back");
+    assert_eq!(
+        s.eval::<String>(&format!(
+            "return {base}RowAutoExposureStrengthControlValue:GetText()"
+        ))
+        .unwrap(),
+        "100%"
+    );
+    assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
+}
+
+/// Both locales, as every Advanced Graphics row carries them.
+#[test]
+fn the_auto_exposure_rows_are_localised() {
+    benilla_formats::wow_data_or_skip!();
+    let base = "BenillaOptionsFrameContainerBodyAdvancedGraphics";
+    for (locale, label, full) in [
+        ("enUS", "Auto Exposure", "Full"),
+        ("ruRU", "Автоэкспозиция", "Полная"),
+    ] {
+        let s = audio_harness();
+        s.run(&format!("function GetLocale() return '{locale}' end"))
+            .unwrap();
+        let s = harness_on(s);
+        s.run("ShowUIPanel(BenillaOptionsFrame) BenillaOptionsFrameCategoryListRowAdvancedGraphics:Click()")
+            .unwrap();
+        assert_eq!(
+            s.eval::<String>(&format!("return {base}RowAutoExposureLabel:GetText()"))
+                .unwrap(),
+            label,
+            "{locale}"
+        );
+        s.run(&format!("{base}RowAutoExposureDropdownButton:Click()"))
+            .unwrap();
+        assert_eq!(
+            s.eval::<String>("return DropDownList1Button3:GetText()")
+                .unwrap(),
+            full,
+            "{locale}"
+        );
+        assert!(s.errors().is_empty(), "{locale}: {:?}", s.errors());
+    }
+}
+
 /// Pending edits are panel-wide, as the era's modified table: a category switch keeps them, and
 /// hiding the window discards them.
 #[test]
@@ -2500,10 +2597,11 @@ fn water_quality_writes_numeric_tiers_with_localised_labels() {
         // GFX (shadow rig): the five shadow rows a player could not reach — the filter, the
         // caster reach, the two update-rate caps and the torch darkness: 37 -> 42.
         // GFX (interior rig): the ten interior-lighting rows: 42 -> 52.
+        // GFX (auto-exposure): the tier and its blend: 52 -> 54.
         assert_eq!(
             s.eval::<usize>("return table.getn(OPTIONS_PAGE_ROWS.AdvancedGraphics)")
                 .unwrap(),
-            52
+            54
         );
         assert_eq!(
             s.eval::<String>("return OPTIONS_PAGE_ROWS.AdvancedGraphics[4]")
@@ -3583,6 +3681,15 @@ fn every_row_tooltip_key_resolves_in_the_real_global_strings() {
                 "BENILLA_TOOLTIP_MOVING_SHADOW_UPDATES",
                 "AdvancedGraphicsRowInteriorShadowEntityRate",
             ),
+            // GFX (auto-exposure): the metering tier and its blend.
+            (
+                "BENILLA_TOOLTIP_AUTO_EXPOSURE",
+                "AdvancedGraphicsRowAutoExposure",
+            ),
+            (
+                "BENILLA_TOOLTIP_AUTO_EXPOSURE_STRENGTH",
+                "AdvancedGraphicsRowAutoExposureStrength",
+            ),
             ("BENILLA_TOOLTIP_RENDER_SCALE", "GraphicsRowRenderScale"),
             // GFX (anisotropic): ours, because 1.12's own text describes a four-stop slider
             // that needs a restart and this row is neither.
@@ -3733,7 +3840,8 @@ fn every_row_tooltip_key_resolves_in_the_real_global_strings() {
     // reach. 117 -> 119.
     // GFX (shadow rig): the five Advanced Graphics shadow rows. 119 -> 124.
     // GFX (interior rig): the ten interior-lighting rows. 124 -> 134.
-    assert_eq!(checked, 134, "every tipped row carries a live key");
+    // GFX (auto-exposure): the tier and its blend. 134 -> 136.
+    assert_eq!(checked, 136, "every tipped row carries a live key");
     assert_eq!(
         untipped,
         vec![
@@ -3841,7 +3949,8 @@ fn every_flavor_of_row_raises_its_plate_from_the_page_it_lives_on() {
     // GFX: Trilinear Filtering and Multisampling. 117 -> 119.
     // GFX (shadow rig): the five Advanced Graphics shadow rows. 119 -> 124.
     // GFX (interior rig): the ten interior-lighting rows. 124 -> 134.
-    assert_eq!(raised, 134, "every row but Auto Loot raises a description");
+    // GFX (auto-exposure): the tier and its blend. 134 -> 136.
+    assert_eq!(raised, 136, "every row but Auto Loot raises a description");
 }
 
 /// 1.12's AdvancedOptionsCombatText box as saved-global rows: a click writes the global, never a

@@ -545,6 +545,11 @@
                 torchShadowStrength = "Torch Shadow Darkness",
                 everyFrame = "Every frame",
                 hz = "%d per second",
+                -- GFX (auto-exposure): the metering tier and its blend.
+                autoExposure = "Auto Exposure",
+                autoExposureStrength = "Auto Exposure Strength",
+                aeSubtle = "Subtle",
+                aeFull = "Full",
                 -- GFX (interior rig): the ten rows of the interior lighting system a player
                 -- could not reach. Named for what they DO to a room, not for the quantity they
                 -- scale, since the quantity is the renderer's word and the room is the player's.
@@ -786,6 +791,21 @@
                         .. "the gathering happens once a frame no matter how many maps or how "
                         .. "many flames are set above. Lower first if indoor shadows cost too "
                         .. "much.",
+                    AUTO_EXPOSURE =
+                        "Brightens dark scenes to a readable level, the way an eye adjusts walking "
+                        .. "indoors.\n\n"
+                        .. "It never darkens anything: daylight outdoors is left exactly as the "
+                        .. "original client draws it, and only rooms, cellars and night move. "
+                        .. "Subtle lifts a dark room to about twice its brightness, Full to about "
+                        .. "four times - enough to see by, and deliberately short of turning a "
+                        .. "cellar into daylight.\n\n"
+                        .. "The original client has no such adjustment, which is why its interiors "
+                        .. "are as dark as they are.",
+                    AUTO_EXPOSURE_STRENGTH =
+                        "How much of the measured adjustment is applied. 100% is the full amount "
+                        .. "for the chosen setting; 0 is the same as turning it off.\n\n"
+                        .. "Lower it if rooms read brighter than you want them to without wanting "
+                        .. "to drop a whole step.",
                     TORCH_SOFT =
                         "How soft the edge of a torch shadow is where the object meets the "
                         .. "ground. Low is hard and crisp; high spreads the edge the way a real "
@@ -928,6 +948,11 @@
                 torchShadowStrength = "Темнота теней от огня",
                 everyFrame = "Каждый кадр",
                 hz = "%d в секунду",
+                -- GFX (auto-exposure)
+                autoExposure = "Автоэкспозиция",
+                autoExposureStrength = "Сила автоэкспозиции",
+                aeSubtle = "Слабая",
+                aeFull = "Полная",
                 -- GFX (interior rig)
                 interiorAmbient = "Общий свет в помещениях",
                 interiorDaylight = "Дневной свет в помещениях",
@@ -1174,6 +1199,21 @@
                         .. "Это единственная настройка теней в помещении, которая заметно стоит "
                         .. "времени кадра: сбор происходит раз в кадр независимо от числа карт и "
                         .. "источников выше. Понижайте её первой, если тени в помещениях дороги.",
+                    AUTO_EXPOSURE =
+                        "Осветляет тёмные сцены до читаемого уровня — так же, как глаз "
+                        .. "привыкает, когда вы заходите в помещение.\n\n"
+                        .. "Ничего не затемняет: дневной свет на улице остаётся ровно таким, "
+                        .. "каким его рисует оригинальный клиент, и меняются только комнаты, "
+                        .. "подвалы и ночь. «Слабая» поднимает тёмную комнату примерно вдвое, "
+                        .. "«Полная» — примерно вчетверо: достаточно, чтобы видеть, и намеренно "
+                        .. "недостаточно, чтобы превратить подвал в день.\n\n"
+                        .. "В оригинальном клиенте такой настройки нет — потому его помещения "
+                        .. "настолько темны.",
+                    AUTO_EXPOSURE_STRENGTH =
+                        "Какая доля измеренной поправки применяется. 100% — полная величина для "
+                        .. "выбранной настройки; 0 равносилен отключению.\n\n"
+                        .. "Понижайте, если комнаты кажутся ярче, чем хотелось бы, но целую "
+                        .. "ступень убирать не хочется.",
                     TORCH_SOFT =
                         "Насколько мягок край тени от огня там, где предмет касается пола. "
                         .. "Низкое значение — резкий край, высокое — размытый, как от "
@@ -1374,6 +1414,8 @@
                 "RowInteriorRoomGate",
                 "RowInteriorShadowCasters", "RowInteriorShadowDynamic",
                 "RowInteriorShadowEntityRate",
+                -- GFX (auto-exposure): the metering tier and its blend.
+                "RowAutoExposure", "RowAutoExposureStrength",
             },
             -- Guild Names is a child of Player Names (UIOptionsFrame.lua:703-709).
             Nameplates = {
@@ -2045,6 +2087,9 @@
                 -- MONKEY (fix-wind): the strength only matters while some foliage sways.
                 OptionsRow_SetEnabled(getglobal(base .. "RowFoliageWindStrength"),
                     GetCVar("foliageWind") ~= "0")
+                -- GFX (auto-exposure): the blend only matters while there is a gain to blend.
+                OptionsRow_SetEnabled(getglobal(base .. "RowAutoExposureStrength"),
+                    GetCVar("autoExposure") ~= "0")
                 return
             end
             if key == "Graphics" then
@@ -3557,11 +3602,49 @@
                                                     "BENILLA_TOOLTIP_COLOR_GRADING")
                                             </OnLoad></Scripts>
                                         </Frame>
+                                        <Frame name="$parentRowAutoExposure" inherits="OptionsDropdownRowTemplate">
+                                            <Anchors>
+                                                <Anchor point="TOPLEFT" relativeTo="$parentRowColorGrading" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowColorGrading" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                            </Anchors>
+                                            <Scripts><OnLoad>
+                                                -- With the other screen effects, because that is
+                                                -- what it is: one pass over the finished frame.
+                                                -- The tiers are named rather than numbered because
+                                                -- what each one sets is a CEILING on the gain, and
+                                                -- "2x" would read as the amount applied rather
+                                                -- than as the most that ever will be.
+                                                OptionsRow_OnLoad(self, "autoExposure",
+                                                    BENILLA_ADVGFX.autoExposure,
+                                                    "BENILLA_TOOLTIP_AUTO_EXPOSURE")
+                                                OptionsDropdownRow_Setup(self, {
+                                                    { text = BENILLA_ADVGFX.qOff, value = "0" },
+                                                    { text = BENILLA_ADVGFX.aeSubtle, value = "1" },
+                                                    { text = BENILLA_ADVGFX.aeFull, value = "2" },
+                                                })
+                                            </OnLoad></Scripts>
+                                        </Frame>
+                                        <Frame name="$parentRowAutoExposureStrength" inherits="OptionsSliderRowTemplate">
+                                            <Anchors>
+                                                <Anchor point="TOPLEFT" relativeTo="$parentRowAutoExposure" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowAutoExposure" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                            </Anchors>
+                                            <Scripts><OnLoad>
+                                                -- 0..1, the CVar's own clamp; no `fmt`, so the
+                                                -- default percent reads the blend as a percentage
+                                                -- of the chosen tier, which is what it is.
+                                                OptionsRow_OnLoad(self, "autoExposureStrength",
+                                                    BENILLA_ADVGFX.autoExposureStrength,
+                                                    "BENILLA_TOOLTIP_AUTO_EXPOSURE_STRENGTH",
+                                                    1)
+                                                OptionsSliderRow_Setup(self, 0, 1, 0.05)
+                                            </OnLoad></Scripts>
+                                        </Frame>
                                         <Frame name="$parentRowCharacterShadows" inherits="OptionsCheckboxRowTemplate">
                                             <Anchors>
                                                 <!-- MONKEY (post): screen effects sit immediately above this one. -->
-                                                <Anchor point="TOPLEFT" relativeTo="$parentRowColorGrading" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
-                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowColorGrading" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                                <Anchor point="TOPLEFT" relativeTo="$parentRowAutoExposureStrength" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowAutoExposureStrength" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
                                             </Anchors>
                                             <Scripts><OnLoad>
                                                 OptionsRow_OnLoad(self, "characterShadows",
