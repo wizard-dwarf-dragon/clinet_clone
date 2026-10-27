@@ -2613,12 +2613,14 @@ fn water_quality_writes_numeric_tiers_with_localised_labels() {
                 .unwrap(),
             "RowLavaGlow"
         );
+        // GFX (water): the row opens on High, the registered default since the scenery
+        // reflection measured free — `labels[1]` was Enhanced, when it was still opt-in.
         assert_eq!(
             s.eval::<String>(&format!(
                 "return {ADVGFX}RowWaterQualityDropdownText:GetText()"
             ))
             .unwrap(),
-            labels[1]
+            labels[2]
         );
         assert_eq!(
             s.eval::<String>(&format!("return {ADVGFX}RowLavaGlowLabel:GetText()"))

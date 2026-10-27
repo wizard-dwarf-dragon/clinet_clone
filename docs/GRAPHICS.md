@@ -163,12 +163,37 @@ of the scene the PASS sees, not of the screenshot. The glow adds `w·blur²` dow
 finished vista log-averages to 0.0931 linear and the pass's own input to 0.060. Calibrating against
 the former aimed the lane 1.5x high and brightened the daylight exterior it exists to leave alone.
 
-### 3. Planar water reflection
+### 3. Water reflection — **the scenery reflection already existed; it was switched off**
 
-Our water has refraction, foam and a scene-depth copy (`liquid/`, `water_fx/`) but no mirror. The
-reference-era trick is a second scene render with an oblique near clip, armed only for visible water
-and thinned of small objects, under a screen-space trace. It is the single most recognisable item on
-the "original art, modern presentation" axis, and it is pure GPU — which is what we have.
+The plan said "we have refraction and foam but no mirror". That was wrong: `waterQuality` 2 (High)
+has carried a depth-marched screen-space reflection of the scenery all along
+(`enhanced_water.wgsl`, "HIGH"), with bisection refinement against the real scene depth rather than
+a fixed probe. What was missing was the switch — the registered default was Enhanced (sky only),
+and only the Ultra lighting rung reached High.
+
+The line holding it back said what it was waiting for: *"Mirror reflections stay opt-in until their
+cost is measured."* Measured, `WOW_FPS_PROBE=300`:
+
+| scene | Classic | Enhanced | High |
+|---|---|---|---|
+| Lake Everstill | 1.91 ms | 1.84 ms | 1.90 ms |
+| open ocean | 1.89 ms | 1.88 ms | 1.89 ms |
+
+All three tiers are inside the run-to-run noise — Enhanced even lands *faster* than Classic on the
+lake, which is how you know you are reading noise. What it buys: the far bank and the mountains
+appear in the water, **18.5% of the lake frame and 35.1% of the ocean frame**.
+
+So High is now the registered default and the High rung, which is a weld of three places the tests
+hold together (`REGISTERED`, `VideoConfig`, `WaterQuality::default`) plus the rung itself. Low and
+Medium keep Enhanced deliberately: free on the machine it was measured on is an argument for the
+default, not for the rung whose job is hardware that cannot afford what this one can.
+
+**What a planar reflection would still add**, if it is ever wanted: the geometry SSR cannot see.
+The march gives up when the ray leaves the screen (`probe.z < 0.5`) and the result fades toward the
+top edge, which is exactly where a shallow-angle lake wants its far bank and trees. That is the
+real remaining gap — and unlike everything above it, a planar pass draws the scene a second time,
+so it is the first item on this list that costs **main thread**. Price it against the view-distance
+table in item 1 before building it.
 
 ### 4. Froxel volumetrics
 

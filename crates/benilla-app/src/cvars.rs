@@ -799,10 +799,14 @@ pub(crate) const REGISTERED: &[Registered] = &[
         "benilla's own: draw the zone skybox LightParams names for the living, 0 Off / 1 On; the \
          reference draws a DBC skybox only for the ghost",
     ),
+    // GFX (water): the default moves with the High rung, because that rung IS the registered
+    // defaults (`the_high_preset_is_the_registered_defaults`). Scenery reflection was held opt-in
+    // "until its cost is measured"; it has been — see the High rung in `LIGHTING_PRESETS`.
     ours(
         "waterQuality",
-        "1",
-        "benilla's own: water quality, 0 Classic / 1 Enhanced / 2 High; mirror reflections are opt-in",
+        "2",
+        "benilla's own: water quality, 0 Classic / 1 Enhanced (sky only) / 2 High (the scenery \
+         reflects too)",
     ),
     ours(
         "lavaLightGain",
@@ -2374,8 +2378,15 @@ pub(crate) const LIGHTING_PRESETS: &[(&str, &[(&str, &str)])] = &[
             ("interiorShadowDynamic", "4"),
             ("exteriorShadows", "1"),
             ("spellLightGain", "1"),
-            // Mirror reflections stay opt-in until their cost is measured.
-            ("waterQuality", "1"),
+            // GFX (water): measured, which is what this line waited for. Scenery reflection
+            // (`enhanced_water.wgsl`'s depth-marched SSR) costs **nothing detectable**: over 300
+            // frames, Lake Everstill runs 1.91 / 1.84 / 1.90 ms at Classic / Enhanced / High and
+            // the ocean 1.89 / 1.88 / 1.89, with Enhanced landing FASTER than Classic on the lake
+            // — the tiers are inside the run-to-run noise. What it buys is not subtle: the far
+            // bank and the mountains appear in the water, which is 18.5% of the frame on the lake
+            // and 35.1% on the ocean. The GPU is the resource this client has in surplus
+            // (`docs/GRAPHICS.md`), so High takes it; Ultra already did.
+            ("waterQuality", "2"),
             // MONKEY (volumetric fog): preset atmosphere uses the default cheap tier.
             ("volumetricFog", "1"),
             // MONKEY (post): half-resolution halo.
@@ -3391,7 +3402,12 @@ mod tests {
         // candle-lit surfaces moving under +10 % — only true at this number.
         assert_eq!(d["interiorBakeFloor"], 0.12);
         assert_eq!(d["spellLightGain"], 1.0, "the spell lane ships neutral");
-        assert_eq!(d["waterQuality"], 1.0, "mirror reflections stay opt-in");
+        // GFX (water): the scenery reflection ships ON. It was held opt-in pending a measurement
+        // of its cost, and the measurement is nothing — the lake runs 1.91 / 1.84 / 1.90 ms over
+        // 300 frames across the three tiers, the ocean 1.89 / 1.88 / 1.89, all inside the
+        // run-to-run noise, while the far bank and the mountains appear in the water (18.5% of
+        // the lake frame, 35.1% of the ocean).
+        assert_eq!(d["waterQuality"], 2.0, "the scenery reflects from High");
         assert_eq!(d["lavaLightGain"], 1.0);
         // MONKEY (ao): registry and renderer agree, and the lane ships Off.
         assert_eq!(d["ambientOcclusion"], shadows.ambient_occlusion as f32);
@@ -3556,6 +3572,13 @@ mod tests {
                     } else if *name == "Ultra" && matches!(member, "waterQuality" | "volumetricFog")
                     {
                         "2" // MONKEY (presets): Ultra's two maxima over the defaults.
+                    } else if member == "waterQuality" && matches!(*name, "Low" | "Medium") {
+                        // GFX (water): the first row that sits BELOW its default on the lower
+                        // rungs rather than at it. The scenery reflection measured free on the
+                        // machine it was measured on, which is an argument for High and the
+                        // default — not for Low, whose whole job is the hardware that cannot
+                        // afford what this one can. So those two keep Enhanced.
+                        "1"
                     } else {
                         cvars.default_of(member).unwrap()
                     };
@@ -4086,7 +4109,7 @@ mod tests {
     }
 
     #[test]
-    fn water_and_lava_observers_clamp_and_water_high_is_opt_in() {
+    fn water_and_lava_observers_clamp_and_the_reflection_rides_the_high_rung() {
         let mut app = cvar_app();
         for (value, water, lava) in [
             ("-1", 0, 0.0),
@@ -4099,11 +4122,20 @@ mod tests {
             assert_eq!(res::<VideoConfig>(&app).water_quality, water);
             assert_eq!(res::<VideoConfig>(&app).lava_light_gain, lava);
         }
+        // GFX (water): High carries the scenery reflection, and a rung below it does not — the
+        // pairing this used to assert the other way round, when the lane was opt-in pending a
+        // measurement of its cost.
         let mut cvars = fresh_registry();
-        cvars.set("waterQuality", "2");
+        cvars.set("waterQuality", "1");
         assert_eq!(derive_lighting_quality(&cvars), LIGHTING_CUSTOM);
         apply_lighting_preset(&mut cvars, "High");
-        assert_eq!(cvars.get("waterQuality"), Some("1"));
+        assert_eq!(cvars.get("waterQuality"), Some("2"));
+        apply_lighting_preset(&mut cvars, "Medium");
+        assert_eq!(
+            cvars.get("waterQuality"),
+            Some("1"),
+            "Medium keeps Enhanced: the reflection is High's"
+        );
     }
 
     #[test]

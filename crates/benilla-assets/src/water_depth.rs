@@ -35,8 +35,12 @@ impl Default for WaterUniform {
 pub struct WaterQuality(pub u8);
 
 impl Default for WaterQuality {
+    /// GFX (water): High. The scenery reflection was held back until its cost was measured, and
+    /// it measures as nothing — Lake Everstill runs 1.91 / 1.84 / 1.90 ms over 300 frames at the
+    /// three tiers and the ocean 1.89 / 1.88 / 1.89, inside the run-to-run noise. Kept welded to
+    /// `cvars::REGISTERED`'s `waterQuality` by `registered_defaults_mirror_the_code_truths`.
     fn default() -> Self {
-        Self(1)
+        Self(2)
     }
 }
 
