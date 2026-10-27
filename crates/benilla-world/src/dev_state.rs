@@ -133,7 +133,9 @@ impl Default for LightingDebug {
             follow_server_time: clock.is_none(),
             manual_minute: clock.unwrap_or(720), // noon, only used when not following the server
             disable_fog: false,
-            disable_sky_dome: false,
+            // `WOW_NOSKYDOME=1` starts the dome and its cloud layer hidden, for a headless A/B
+            // that asks which surface a frame's artifact belongs to.
+            disable_sky_dome: std::env::var_os("WOW_NOSKYDOME").is_some(),
         }
     }
 }

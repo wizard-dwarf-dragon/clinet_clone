@@ -18,8 +18,7 @@ pub mod coords;
 pub mod materials;
 mod water_depth;
 pub use water_depth::{
-    WaterColourImage, WaterDepthImage, WaterQuality, WaterReflection, WaterReflectionImage,
-    WaterUniform,
+    WaterColourImage, WaterDepthImage, WaterQuality, WaterReflectionImage, WaterUniform,
 };
 pub mod minimap_grid;
 mod spatial_cache;

@@ -517,7 +517,8 @@ pub(crate) fn on_cvar(
         // Clamps are each row's own, stated beside it, exactly as for the reference rows above;
         // the `ours(...)` entries in `cvars::REGISTERED` carry the matching defaults, and
         // MONKEY (lampfog): the two atmospheric tiers bring the defaults weld to 34 pairs.
-        "waterquality" => cfg.water_quality = v.clamp(0.0, 2.0) as u8,
+        // GFX (planar water): 3 is Ultra, the planar mirror (`liquid::reflect::MIRROR_TIER`).
+        "waterquality" => cfg.water_quality = v.clamp(0.0, 3.0) as u8,
         // MONKEY (volumetric fog): constrain UI/console writes to supported tiers.
         "volumetricfog" => cfg.volumetric_fog = v.clamp(0.0, 2.0) as u8,
         // MONKEY (post): constrain UI/console writes to the supported bloom tiers.

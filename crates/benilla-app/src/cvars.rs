@@ -802,11 +802,16 @@ pub(crate) const REGISTERED: &[Registered] = &[
     // GFX (water): the default moves with the High rung, because that rung IS the registered
     // defaults (`the_high_preset_is_the_registered_defaults`). Scenery reflection was held opt-in
     // "until its cost is measured"; it has been — see the High rung in `LIGHTING_PRESETS`.
+    //
+    // GFX (planar water): tier 3 sits ABOVE the default on purpose. The screen-space march at
+    // tier 2 is free because it reads a depth buffer the frame already drew; the mirror at tier 3
+    // is a second scene draw, +0.49 ms on a Lake Everstill frame, and this renderer is bound on
+    // the main thread. So it ladders in at `Ultra` alone and the default stays 2.
     ours(
         "waterQuality",
         "2",
         "benilla's own: water quality, 0 Classic / 1 Enhanced (sky only) / 2 High (the scenery \
-         reflects too)",
+         reflects too) / 3 Ultra (a planar mirror fills in what the screen cannot show)",
     ),
     ours(
         "lavaLightGain",
@@ -2418,7 +2423,9 @@ pub(crate) const LIGHTING_PRESETS: &[(&str, &[(&str, &str)])] = &[
             ("interiorShadowDynamic", "8"),
             ("exteriorShadows", "1"),
             ("spellLightGain", "1"),
-            ("waterQuality", "2"),
+            // GFX (planar water): the one rung the mirror turns on at — the only `waterQuality`
+            // step that costs a second scene draw, which is what `Ultra` is for.
+            ("waterQuality", "3"),
             ("volumetricFog", "2"),
             ("bloom", "2"),
             ("sunShafts", "1"),
@@ -3569,9 +3576,12 @@ mod tests {
                         } else {
                             "1.0"
                         }
-                    } else if *name == "Ultra" && matches!(member, "waterQuality" | "volumetricFog")
-                    {
-                        "2" // MONKEY (presets): Ultra's two maxima over the defaults.
+                    } else if *name == "Ultra" && member == "waterQuality" {
+                        // GFX (planar water): Ultra is the only rung that buys the mirror, a
+                        // second scene draw, so it alone goes a step past High's default of 2.
+                        "3"
+                    } else if *name == "Ultra" && member == "volumetricFog" {
+                        "2" // MONKEY (presets): Ultra's maximum over the default.
                     } else if member == "waterQuality" && matches!(*name, "Low" | "Medium") {
                         // GFX (water): the first row that sits BELOW its default on the lower
                         // rungs rather than at it. The scenery reflection measured free on the
@@ -4115,7 +4125,10 @@ mod tests {
             ("-1", 0, 0.0),
             ("1.75", 1, 1.75),
             ("2", 2, 2.0),
-            ("9", 2, 4.0),
+            // GFX (planar water): 3 is Ultra, the planar mirror — the clamp tops out there now,
+            // where it used to top out at High.
+            ("3", 3, 3.0),
+            ("9", 3, 4.0),
         ] {
             apply(&mut app, "waterQuality", value);
             apply(&mut app, "lavaLightGain", value);

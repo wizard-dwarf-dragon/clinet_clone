@@ -188,23 +188,65 @@ hold together (`REGISTERED`, `VideoConfig`, `WaterQuality::default`) plus the ru
 Medium keep Enhanced deliberately: free on the machine it was measured on is an argument for the
 default, not for the rung whose job is hardware that cannot afford what this one can.
 
-**The planar mirror — built, wired, and NOT yet working.** `benilla_world::liquid::reflect` is a
-second camera on the far side of the water plane, rendering into a half-viewport target that
-`enhanced_water.wgsl` reads *beneath* the screen-space march — so SSR still wins wherever it finds
-something, and the mirror only fills the hole where the ray leaves the screen.
+**The planar mirror — working, and seated as `waterQuality` 3 (Ultra).**
+`benilla_world::liquid::reflect` is a second camera on the far side of the water plane, rendering
+into a half-viewport target that `enhanced_water.wgsl` reads *beneath* the screen-space march — so
+SSR still wins wherever it finds something, and the mirror only fills the hole where the ray leaves
+the screen.
 
-Everything is in place and measured: with the lane off the water is **byte-identical** to before
-it existed, and with it on it visibly changes 63% of a lake frame. What is wrong is the **oblique
-near-plane projection**. The mirrored eye sits as far below the surface as the real eye sits above
-it — 26 yd down on Lake Everstill — which is inside the lake bed, so the pass has to clip at the
-water plane or it renders sand. The clip is implemented (Lengyel, adapted to this client's
-reverse-Z) and it is wrong: the mirror comes back a radial smear.
+It took three wrong answers to get there, and the instrument that ended it is worth more than the
+feature: **`WOW_MIRROR_DUMP=1` writes the mirror's own render target beside the capture.** The
+mirror is a second render of the world that nothing on screen shows directly — the water reads it
+through a fresnel weight, a rippled UV, a plane-match band and an SSR march that paints over it —
+so from the outside a broken mirror and a broken water shader look exactly alike. One look at the
+target answered in one run what reasoning had got wrong twice. (Bevy's own `save_to_disk` cannot
+write it: `try_into_dynamic` knows four 8-bit formats and the target is `Rgba16Float`, so it logs
+and writes nothing.)
 
-So it is a **dev lever, `WOW_WATER_MIRROR=1`, not a CVar and not a row in Options.** It graduates
-to both, like every other lane here, once a capture shows a reflection instead of a starburst. The
-next step is the projection and nothing else.
+Three defects, in the order they were found:
 
-Two things this cost, both worth not repeating:
+- **The oblique row's scale.** Replacing the near plane with the water plane costs the FAR plane:
+  `z >= 0` stops meaning "nearer than `CAM_FAR`" and starts meaning `depth >= a*d`, a plane through
+  the eye tilted by `a`. Lengyel's own scale puts that plane exactly through the frustum's far
+  corner — and the sky dome is pinned just inside the far plane, so it straddles the boundary and
+  is sliced along its own tessellation. Scale by the supremum of `d/depth` over the frustum instead
+  (the same quantity with the far plane's term dropped), with 2% of margin.
+- **The water surface lay ON its own clip plane.** This was the starburst, and it was fatal rather
+  than untidy: the oblique row makes depth mean "distance above the plane", so a fragment at `d=0`
+  reads `z/w = 1`, the nearest value reverse-Z has, and beats every other surface in the frame. The
+  mesh is wave-displaced, so its triangles straddle the plane rather than lying in it, and each is
+  clipped to a sliver that keeps the winning depth. Lift the clip plane a yard
+  (`SURFACE_CLEARANCE`): the swell sums to 0.34 yd and the probed height answers for the surface
+  under the eye rather than under each fragment.
+- **The mirror was upside down.** A true reflection is what a camera on the far side sees with its
+  up vector reflected too — pointing down — which is an improper, handedness-flipping basis no
+  `Transform` can hold. The honest right-handed camera at the mirrored eye sees the same surfaces
+  through the same frustum and stores the image flipped, so the shader samples `1 - v`. That costs
+  no winding flip, so backface culling stays correct. It showed up as a lake reflecting the ridge
+  the RIGHT way up.
+
+**Cost, measured.** Lake Everstill 2.87 → 3.36 ms mean over 600 frames (+0.49, +17%); the Stormwind
+canal inside the noise; CPU +0.2 to +1.1 ms. It is the first lane here that spends **main thread**,
+which is why it is a rung of its own above High rather than part of it, and why the default stays 2.
+
+**Two things it could not be allowed to cost.** With the lane off, both scenarios are
+**byte-identical** to the build before it — and getting there took two findings:
+
+- The system could not live in `Update` at all. `&mut Transform` on a camera is shared with
+  everything that moves anything; declaring it put 59 undeclared orders into `Update` and tripped
+  the schedule ratchet. It belongs in `PostUpdate` with the skybox and the billboards, after
+  propagation and before visibility — where it also reads the eye's settled pose instead of a
+  frame-old one. (The comment that blamed `ResMut<Assets<Image>>` for those 59 was wrong; dropping
+  the asset handle changed the count by zero.)
+- **A system that runs and returns on its first line is still not free.** Holding `&mut Camera` and
+  `&mut GlobalTransform` for a frame is enough to change which undeclared orders the executor
+  picks: the canal moved 0.75% of its pixels by up to 96/255 with the lane switched off. So the
+  whole system sits behind a run condition, not an early return. The same effect killed a
+  `.before(UpdateDirectionalLightCascades)` order that was correct in itself — declaring it moved
+  the canal's lamp light with the feature off, and what it bought was a half-res rippled
+  reflection whose shadow cascades fit this frame's pose rather than last frame's.
+
+Three lessons, all of them about believing a lever moved:
 
 - **The pipeline failed to compile for most of a session and every A/B read a clean zero.** The
   field is `clip_position`, not `position`, and `WaterFragment` has no `position` — so naga
@@ -214,10 +256,8 @@ Two things this cost, both worth not repeating:
 - **A disabled lane is not automatically free.** Changing SSR's base from `sky` to the fogged
   `reflection` moved 10.1% of a lake frame with the mirror switched off. The control that catches
   it is diffing the lane-off render against a `git stash`ed build, not against an older capture.
-
-The cost of the pass itself is unmeasured, because measuring a broken render would mean nothing.
-It draws the scene a second time, so it is still the first item on this list that spends **main
-thread**, and it gets priced against item 1's view-distance table before it is offered to anyone.
+- **Look at the thing itself before reasoning about it.** The projection was blamed for a session
+  and was right all along in the case that mattered; the dump settled it in one run.
 
 ### 4. Froxel volumetrics
 

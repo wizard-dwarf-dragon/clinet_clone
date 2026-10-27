@@ -701,7 +701,25 @@ pub(crate) mod schedule_tests {
     /// frame-late read trails by one frame and corrects itself (`WOW_AMBIGUITY_DUMP_POST=1` lists
     /// them). KNOWN FOLLOW-UP: the swim bob writes a rig's visual offset with no order against
     /// `rig_anim::compose`.
-    const POST_UPDATE_CEILING: usize = 466;
+    ///
+    /// GFX (planar water): +28 for `liquid::reflect::drive_mirror`, which places the mirror
+    /// camera here — after propagation, with the skybox and the billboards, because it must read
+    /// the eye's settled pose and be culled in the same frame it is placed. It writes that
+    /// camera's `GlobalTransform`, `Camera` and `Projection`, and every one of the 28 is against
+    /// a system reading one of those on OTHER entities: the billboard facings, the sky, sun,
+    /// moon, star and cloud followers, the particle and ribbon sims, the light-lane classifier,
+    /// the cluster builder, the 2D text layout. The mirror camera carries `WaterMirrorCamera`
+    /// and is queried `Without<WorldCamera>`; nothing else in the schedule names it, so these
+    /// pairs are structurally impossible rather than merely harmless, and no order between them
+    /// could decide anything. The one that was NOT — `VisibilitySystems::UpdateFrusta`, which
+    /// reads every active camera, this one included — is declared at the system rather than
+    /// absorbed here. Its sibling `UpdateDirectionalLightCascades` deliberately is not: declaring
+    /// THAT order moved 0.75% of a Stormwind canal frame with the lane switched off, which is
+    /// argued where it is dropped.
+    ///
+    /// Count this WITH an install (`WOW_DATA`): a data-gated system makes it 495 against 494 on
+    /// a machine with no client data, and `scripts/gates.sh` runs it both ways.
+    const POST_UPDATE_CEILING: usize = 495;
     const POST_UPDATE_SLACK: usize = 20;
     /// The actionable pairs in `Update`: conflicting access, no declared order, and nothing
     /// [`Classes`] explains, so the executor orders them however the graph falls. The count may
@@ -865,7 +883,11 @@ pub(crate) mod schedule_tests {
     /// that pairs with everything it has no declared order against. The order can only decide
     /// which frame the line prints in, and `Added<ObjectStore>` still fires exactly once either
     /// way.
-    const UPDATE_ACTIONABLE_CEILING: usize = 4_973;
+    /// -21: `liquid::reflect::drive_mirror` left `Update` for `PostUpdate`, where placing a
+    /// camera belongs. It could never be registered here — `&mut Transform` on a camera is
+    /// shared with everything that moves anything — which is what kept the planar-water lane
+    /// behind an env var instead of a setting.
+    const UPDATE_ACTIONABLE_CEILING: usize = 4_952;
     const UPDATE_ACTIONABLE_SLACK: usize = 40;
 
     fn ratchet(what: &str, n: usize, ceiling: usize, slack: usize) {

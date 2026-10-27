@@ -810,7 +810,18 @@ fn enhanced_water(in: WaterFragment, shallow: vec4<f32>, deep: vec4<f32>) -> vec
         // `WaterFragment` does not have. That typo cost most of a session: the pipeline failed to
         // compile every run with `invalid field accessor`, the water fell back, and every A/B
         // measured a clean zero while the logs held the answer the whole time.
-        let base_uv = in.clip_position.xy / dims;
+        // V FLIPPED, and it is not a convention quibble. A true reflection is what a camera on
+        // the far side of the plane sees with its up vector reflected too — pointing DOWN — and
+        // that is an improper, handedness-flipping basis no `Transform` can hold. `reflect_plane`
+        // therefore builds the honest right-handed camera at the mirrored eye, which sees exactly
+        // the same surfaces through exactly the same frustum and stores the image upside down.
+        // Flipping V here is that difference and nothing else: it costs no winding flip, so
+        // backface culling stays correct, which is the reason to take it on this side.
+        let base_uv = vec2<f32>(in.clip_position.x, dims.y - in.clip_position.y) / dims;
+        // Applied in the FLIPPED space above, so its vertical sense is inverted against the
+        // screen. Left that way deliberately: at this amplitude the wave normal is symmetric
+        // noise and the sign is not visible, and guessing the correct deflection without a
+        // capture that can show the difference would be a change made blind.
         let ripple = vec2<f32>(n.x, n.z) * MIRROR_RIPPLE;
         let uv = clamp(base_uv + ripple, vec2<f32>(0.0), vec2<f32>(1.0));
         // SAMPLED HERE, unconditionally, and masked below — never inside a per-fragment branch.

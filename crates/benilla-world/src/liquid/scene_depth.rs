@@ -44,7 +44,7 @@ impl Plugin for WaterDepthPlugin {
         let value = std::env::var("WOW_WATER")
             .ok()
             .and_then(|v| v.parse::<u8>().ok())
-            .filter(|v| *v <= 2);
+            .filter(|v| *v <= super::reflect::MIRROR_TIER);
         if let Some(value) = value {
             app.insert_resource(WaterQuality(value));
         }
@@ -101,6 +101,7 @@ fn update_water_depth(
     mut quality: ResMut<WaterQuality>,
     // GFX (planar water): this frame's mirror verdict.
     mirror_state: Res<super::reflect::MirrorState>,
+    reflection: Res<benilla_assets::WaterReflectionImage>,
     override_value: Res<WaterOverride>,
     light: Res<crate::lighting::WowLighting>,
 ) {
@@ -109,6 +110,9 @@ fn update_water_depth(
             quality.0 = value;
         }
     }
+    // GFX (planar water): the mirror's own target follows the viewport. Done here because this
+    // pass already holds both the image assets and the verdict — see [`reflect::size_mirror_target`].
+    super::reflect::size_mirror_target(&mirror_state, &reflection, &mut images);
     // The dome's resolved, byte-quantized sky rows, converted to linear RGB.
     let linear = |row: [f32; 3]| {
         let c = benilla_assets::quant255(row).map(|v| {

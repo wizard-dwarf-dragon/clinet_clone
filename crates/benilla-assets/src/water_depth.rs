@@ -75,22 +75,6 @@ impl FromWorld for WaterDepthImage {
     }
 }
 
-/// GFX (planar water): whether the mirror pass runs.
-///
-/// **A dev lever (`WOW_WATER_MIRROR=1`), not a setting**, and deliberately not a CVar with a row
-/// in Video Options: the pass is wired end to end and executes, but its oblique projection is
-/// still wrong — the mirror comes back a radial smear rather than a view — so there is nothing
-/// here a player should be able to switch on. It graduates to a CVar and a row, like every other
-/// graphics lane, once a capture shows a reflection instead of a starburst.
-#[derive(Resource, Clone, Copy, PartialEq, Eq)]
-pub struct WaterReflection(pub bool);
-
-impl Default for WaterReflection {
-    fn default() -> Self {
-        Self(std::env::var_os("WOW_WATER_MIRROR").is_some())
-    }
-}
-
 /// GFX (planar water): the mirrored view of the world, rendered by a second camera placed on the
 /// far side of the water plane (`benilla_world::liquid::reflect`).
 ///
@@ -114,6 +98,12 @@ impl FromWorld for WaterReflectionImage {
         image.texture_descriptor.usage = TextureUsages::TEXTURE_BINDING
             | TextureUsages::RENDER_ATTACHMENT
             | TextureUsages::COPY_DST;
+        // `$WOW_MIRROR_DUMP=1` reads this target back to a PNG (`capture::save_mirror`), which
+        // needs COPY_SRC — and a readback usage the shipped build never exercises is not one to
+        // declare for everyone.
+        if std::env::var_os("WOW_MIRROR_DUMP").is_some() {
+            image.texture_descriptor.usage |= TextureUsages::COPY_SRC;
+        }
         // Filtered, unlike the depth and colour copies beside it: the reflection is sampled at a
         // rippled UV, so a nearest fetch would alias the ripple into stair steps.
         image.sampler =

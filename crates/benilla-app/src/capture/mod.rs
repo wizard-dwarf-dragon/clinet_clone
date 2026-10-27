@@ -256,6 +256,76 @@ fn late_cvar_script() -> Option<String> {
 /// arriving changes the image or does not affect the shot. `$WOW_CAPTURE_STABLE` overrides it.
 const STABLE_FRAMES: u32 = 30;
 
+/// `$WOW_MIRROR_DUMP=1`: write the planar mirror's own render target beside the capture image,
+/// as `<out>.mirror.png`.
+///
+/// The mirror is a second render of the world that nothing on screen shows directly — the water
+/// reads it through a fresnel weight, a rippled UV, a plane-match band and an SSR march that
+/// paints over it — so from the outside a broken mirror and a broken water shader look exactly
+/// alike. Telling them apart by reasoning cost a whole session; this writes what the mirror
+/// camera actually drew.
+fn mirror_dump() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("WOW_MIRROR_DUMP").is_some())
+}
+
+/// Save an `Rgba16Float` readback as an 8-bit PNG.
+///
+/// Bevy's own [`save_to_disk`] cannot: `try_into_dynamic` knows four 8-bit formats and answers
+/// `UnsupportedFormat` for this one, which logs and writes no file at all. The conversion is a
+/// plain clamp and scale and NOT an sRGB encode, because the world is drawn in gamma values
+/// already (`docs/GRAPHICS.md`: the post chain is display-referred) — the float target holds the
+/// same numbers an 8-bit one would.
+fn save_mirror(path: String) -> impl FnMut(On<ScreenshotCaptured>) {
+    move |shot: On<ScreenshotCaptured>| {
+        let img = &shot.image;
+        let (w, h) = (
+            img.texture_descriptor.size.width,
+            img.texture_descriptor.size.height,
+        );
+        let Some(data) = img.data.as_ref() else {
+            error!("mirror dump: the readback carried no data");
+            return;
+        };
+        let want = (w as usize) * (h as usize) * 8;
+        if data.len() < want {
+            error!(
+                "mirror dump: {} bytes for {w}x{h} Rgba16Float, want {want}",
+                data.len()
+            );
+            return;
+        }
+        let mut rgb = Vec::with_capacity((w as usize) * (h as usize) * 3);
+        for px in data[..want].as_chunks::<8>().0 {
+            for c in 0..3 {
+                let v = half::f16::from_bits(u16::from_le_bytes([px[c * 2], px[c * 2 + 1]]));
+                rgb.push((v.to_f32().clamp(0.0, 1.0) * 255.0).round() as u8);
+            }
+        }
+        match image::RgbImage::from_raw(w, h, rgb) {
+            Some(buf) => match buf.save(&path) {
+                Ok(()) => info!("mirror dump: wrote {path} ({w}x{h})"),
+                Err(e) => error!("mirror dump: {path}: {e}"),
+            },
+            None => error!("mirror dump: {w}x{h} buffer rejected by the encoder"),
+        }
+    }
+}
+
+/// Spawn the mirror readback alongside the capture's own screenshot, when asked for.
+fn dump_mirror_beside(
+    commands: &mut Commands,
+    out: &str,
+    mirror: &benilla_assets::WaterReflectionImage,
+) {
+    if !mirror_dump() {
+        return;
+    }
+    commands
+        .spawn(Screenshot::image(mirror.0.clone()))
+        .observe(save_mirror(format!("{out}.mirror.png")));
+}
+
 fn stable_frames() -> u32 {
     std::env::var("WOW_CAPTURE_STABLE")
         .ok()
@@ -786,6 +856,16 @@ pub(crate) struct ProbeCensus<'w, 's> {
 }
 
 /// Drive the capture lifecycle: settle, age, screenshot or probe, exit.
+/// The driver's last two parameters, bundled: Bevy caps a system at sixteen and `drive_capture`
+/// is at the cap. Nothing deeper than that — they are simply the two it reaches for last.
+#[derive(bevy::ecs::system::SystemParam)]
+struct LateCapture<'w> {
+    /// `$WOW_CVAR_LATE`, written at first settle: see [`late_cvar_script`].
+    cvars: ResMut<'w, crate::cvars::Cvars>,
+    /// `$WOW_MIRROR_DUMP`: the planar mirror's target, written beside the capture.
+    mirror: Res<'w, benilla_assets::WaterReflectionImage>,
+}
+
 fn drive_capture(
     mut ctx: ResMut<CaptureCtx>,
     mut watch: ResMut<FrameWatch>,
@@ -809,8 +889,7 @@ fn drive_capture(
     mut time_strategy: ResMut<TimeUpdateStrategy>,
     // `None` on a glue-screen capture, which builds no composite lane.
     backdrop: Option<Res<crate::world_backdrop::WorldBackdrop>>,
-    // `$WOW_CVAR_LATE`, written at first settle: see [`late_cvar_script`].
-    mut cvars: ResMut<crate::cvars::Cvars>,
+    mut late: LateCapture,
 ) {
     // The wall-clock ceiling covers every phase: a fixture may never attach, a readback may never
     // land ([`capture_deadline`]).
@@ -893,7 +972,7 @@ fn drive_capture(
                     match step.split_once('=') {
                         Some((name, value)) => {
                             let (name, value) = (name.trim(), value.trim());
-                            let outcome = cvars.set(name, value);
+                            let outcome = late.cvars.set(name, value);
                             info!("capture: WOW_CVAR_LATE set {name} = {value} ({outcome:?})");
                         }
                         None => warn!("capture: WOW_CVAR_LATE step {step:?} is not <name>=<value>"),
@@ -928,6 +1007,7 @@ fn drive_capture(
                 commands
                     .spawn(Screenshot::primary_window())
                     .observe(save_to_disk(ctx.out.clone()));
+                dump_mirror_beside(&mut commands, &ctx.out, &late.mirror);
                 info!("capture: effect aged, writing {}", ctx.out);
                 Phase::Saving {
                     frames: 0,
@@ -969,6 +1049,7 @@ fn drive_capture(
                 commands
                     .spawn(Screenshot::primary_window())
                     .observe(save_to_disk(ctx.out.clone()));
+                dump_mirror_beside(&mut commands, &ctx.out, &late.mirror);
                 info!("capture: scene aged, writing {}", ctx.out);
                 Phase::Saving {
                     frames: 0,

@@ -2578,10 +2578,14 @@ fn lamp_fog_dropdown_is_localised_and_live() {
 fn water_quality_writes_numeric_tiers_with_localised_labels() {
     benilla_formats::wow_data_or_skip!();
     for (locale, labels, lava_label) in [
-        ("enUS", ["Classic", "Enhanced", "High"], "Lava Glow"),
+        (
+            "enUS",
+            ["Classic", "Enhanced", "High", "Ultra"],
+            "Lava Glow",
+        ),
         (
             "ruRU",
-            ["Классическое", "Улучшенное", "Высокое"],
+            ["Классическое", "Улучшенное", "Высокое", "Ультра"],
             "Свечение лавы",
         ),
     ] {
