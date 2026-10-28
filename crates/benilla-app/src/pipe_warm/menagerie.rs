@@ -851,6 +851,10 @@ mod tests {
         //   and a player enabling the row later hits the cache, not a live compile.
         // - GFX (volumetric light) VolLightPipeline (`volumetric_light`): the same contract, its
         //   march/blur/composite keys warmed for every 3-D view every frame.
+        // - GFX (froxel volumetrics) FroxelPipeline (`froxel`): the same contract for its
+        //   composite, the one stage keyed on a view's format and MSAA. Its solve stage is a
+        //   compute pipeline with no key at all, queued once in `RenderStartup`, so it compiles
+        //   before any view exists and needs no warming.
         let exempt = ["UiGammaPipeline"];
         let own_src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let warm_src = std::fs::read_to_string(own_src.join("pipe_warm/mod.rs")).unwrap()

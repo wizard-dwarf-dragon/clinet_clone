@@ -2362,8 +2362,14 @@ fn volumetric_fog_dropdown_is_localised_and_live() {
         .next()
         .unwrap();
     for (locale, title, labels) in [
-        ("enUS", "Volumetric Fog", ["Off", "Low", "High"]),
-        ("ruRU", "Объёмный туман", ["Выкл", "Низкое", "Высокое"]),
+        // GFX (froxel volumetrics): the fourth tier is named, not numbered, and so is its
+        // localisation.
+        ("enUS", "Volumetric Fog", ["Off", "Low", "High", "Volume"]),
+        (
+            "ruRU",
+            "Объёмный туман",
+            ["Выкл", "Низкое", "Высокое", "Объём"],
+        ),
     ] {
         let mut s = audio_harness();
         s.run(&format!("function GetLocale() return '{locale}' end"))
@@ -2463,8 +2469,17 @@ fn ambient_occlusion_dropdown_is_localised_and_live() {
         .next()
         .unwrap();
     for (locale, title, labels) in [
-        ("enUS", "Ambient Occlusion", ["Off", "Low", "High"]),
-        ("ruRU", "Затенение окружения", ["Выкл", "Низкое", "Высокое"]),
+        // GFX (ssilvb): the fourth tier is named, not numbered, and so is its localisation.
+        (
+            "enUS",
+            "Ambient Occlusion",
+            ["Off", "Low", "High", "Indirect Light"],
+        ),
+        (
+            "ruRU",
+            "Затенение окружения",
+            ["Выкл", "Низкое", "Высокое", "Непрямой свет"],
+        ),
     ] {
         let mut s = audio_harness();
         s.run(&format!("function GetLocale() return '{locale}' end"))
@@ -2603,18 +2618,26 @@ fn water_quality_writes_numeric_tiers_with_localised_labels() {
         // GFX (interior rig): the ten interior-lighting rows: 42 -> 52.
         // GFX (auto-exposure): the tier and its blend: 52 -> 54.
         // GFX (sharpening): the RCAS tier: 54 -> 55.
+        // GFX (froxel volumetrics): the shadowed-air dial beside the haze tier: 55 -> 56.
         assert_eq!(
             s.eval::<usize>("return table.getn(OPTIONS_PAGE_ROWS.AdvancedGraphics)")
                 .unwrap(),
-            55
+            56
         );
         assert_eq!(
             s.eval::<String>("return OPTIONS_PAGE_ROWS.AdvancedGraphics[4]")
                 .unwrap(),
             "RowWaterQuality"
         );
+        // GFX (froxel volumetrics): the shadowed-air dial sits straight under its own tier, at
+        // index 6, so every row after it moved one down — 23 -> 24.
         assert_eq!(
-            s.eval::<String>("return OPTIONS_PAGE_ROWS.AdvancedGraphics[23]")
+            s.eval::<String>("return OPTIONS_PAGE_ROWS.AdvancedGraphics[6]")
+                .unwrap(),
+            "RowVolumetricFogShadow"
+        );
+        assert_eq!(
+            s.eval::<String>("return OPTIONS_PAGE_ROWS.AdvancedGraphics[24]")
                 .unwrap(),
             "RowLavaGlow"
         );
@@ -3587,6 +3610,11 @@ fn every_row_tooltip_key_resolves_in_the_real_global_strings() {
                 "BENILLA_TOOLTIP_VOLUMETRIC_FOG",
                 "AdvancedGraphicsRowVolumetricFog",
             ),
+            // GFX (froxel volumetrics): the Volume rung's own depth dial.
+            (
+                "BENILLA_TOOLTIP_VOLUMETRIC_FOG_SHADOW",
+                "AdvancedGraphicsRowVolumetricFogShadow",
+            ),
             // MONKEY (sky): the sky tier row owns its translated tooltip.
             (
                 "BENILLA_TOOLTIP_SKY_QUALITY",
@@ -3858,7 +3886,8 @@ fn every_row_tooltip_key_resolves_in_the_real_global_strings() {
     // GFX (interior rig): the ten interior-lighting rows. 124 -> 134.
     // GFX (auto-exposure): the tier and its blend. 134 -> 136.
     // GFX (sharpening) / (field of view): one row each, on the two different pages. 136 -> 138.
-    assert_eq!(checked, 138, "every tipped row carries a live key");
+    // GFX (froxel volumetrics): the shadowed-air dial beside the haze tier. 138 -> 139.
+    assert_eq!(checked, 139, "every tipped row carries a live key");
     assert_eq!(
         untipped,
         vec![
@@ -3967,7 +3996,7 @@ fn every_flavor_of_row_raises_its_plate_from_the_page_it_lives_on() {
     // GFX (shadow rig): the five Advanced Graphics shadow rows. 119 -> 124.
     // GFX (interior rig): the ten interior-lighting rows. 124 -> 134.
     // GFX (auto-exposure): the tier and its blend. 134 -> 136.
-    assert_eq!(raised, 138, "every row but Auto Loot raises a description");
+    assert_eq!(raised, 139, "every row but Auto Loot raises a description");
 }
 
 /// 1.12's AdvancedOptionsCombatText box as saved-global rows: a click writes the global, never a

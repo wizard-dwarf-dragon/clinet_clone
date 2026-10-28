@@ -522,6 +522,10 @@
                 qUltra = "Ultra",
                 -- MONKEY (volumetric fog): localised atmospheric quality row.
                 volumetricFog = "Volumetric Fog",
+                -- GFX (froxel volumetrics): the row's fourth tier. Named for what it is rather
+                -- than "Ultra", like `aoIndirect` below, because it is not more of the same thing.
+                fogVolume = "Volume",
+                volumetricFogShadow = "Shadowed Air",
                 -- MONKEY (post): HDR excess + halo quality.
                 bloom = "Bloom",
                 sunShafts = "Sun Shafts",
@@ -651,7 +655,28 @@
                     COLOR_GRADING =
                         "Applies a subtle zone-specific colour palette to the 3D world and blends between its day and night looks. The interface is never graded.",
                     VOLUMETRIC_FOG =
-                        "Off disables volumetric fog. Low adds nearby haze and sun or moon shafts with fewer steps; High uses more steps for smoother shafts. Mist is heavier at dawn and in bad weather, and subtle indoors. Shafts require shadows; with shadows off only haze remains.",
+                        "Off disables volumetric fog. Low adds nearby haze and sun or moon shafts with fewer steps; High uses more steps for smoother shafts. Mist is heavier at dawn and in bad weather, and subtle indoors. Shafts require shadows; with shadows off only haze remains.\n\n"
+                        .. "Volume keeps High's haze and solves the air itself in a grid in front of "
+                        .. "you. The haze then knows where it stands: air in a hillside's or a "
+                        .. "canopy's shadow stops being painted the same bright colour as air in open "
+                        .. "sun, so distance reads as distance instead of as milk. Air the sun does "
+                        .. "reach is left exactly as it was. Lamp Fog's halos move into the same "
+                        .. "solve, where each one lights the air at every point of it rather than "
+                        .. "along one line.\n\n"
+                        .. "It needs shadows for the same reason the shafts do — without them "
+                        .. "nothing knows where the air is shaded, and Volume draws exactly what "
+                        .. "High draws.\n\n"
+                        .. "This is the largest change to the original look of any setting here. If it "
+                        .. "is too much, High is unchanged.",
+                    -- GFX (froxel volumetrics): the Volume rung's own depth dial.
+                    VOLUMETRIC_FOG_SHADOW =
+                        "How far Volumetric Fog's Volume setting is allowed to take the haze down "
+                        .. "where the air stands in a hillside's or a canopy's shadow. 100% is the "
+                        .. "shipped look; 200% is twice as deep; 0 leaves the haze exactly as High "
+                        .. "draws it, pixel for pixel.\n\n"
+                        .. "Air the sun reaches is never touched at any setting, so this only ever "
+                        .. "changes the shaded half of a view. Does nothing unless Volumetric Fog is "
+                        .. "on Volume.",
                     -- MONKEY (sky): what each sky tier adds.
                     SKY_QUALITY =
                         "Classic is the original client's sky. Enhanced smooths the sky's colour "
@@ -958,6 +983,9 @@
                 colorGrading = "Цветокоррекция",
                 -- MONKEY (volumetric fog): Russian atmospheric quality row.
                 volumetricFog = "Объёмный туман",
+                -- GFX (froxel volumetrics)
+                fogVolume = "Объём",
+                volumetricFogShadow = "Затенённый воздух",
                 -- MONKEY (sky): the sky tier row.
                 skyQuality = "Качество неба",
                 fogOff = "Выкл",
@@ -1081,7 +1109,27 @@
                         "Применяет мягкую цветовую палитру зоны и плавно меняет дневной вариант на ночной. Интерфейс не изменяется.",
                     -- MONKEY (volumetric fog): localised effect and cost explanation.
                     VOLUMETRIC_FOG =
-                        "Выкл отключает объёмный туман. Низкое добавляет дымку вблизи и лучи солнца или луны с меньшим числом шагов; Высокое использует больше шагов для более плавных лучей. Туман гуще на рассвете и в непогоду, а в помещениях слабее. Для лучей нужны тени; без теней остаётся только дымка.",
+                        "Выкл отключает объёмный туман. Низкое добавляет дымку вблизи и лучи солнца или луны с меньшим числом шагов; Высокое использует больше шагов для более плавных лучей. Туман гуще на рассвете и в непогоду, а в помещениях слабее. Для лучей нужны тени; без теней остаётся только дымка.\n\n"
+                        .. "«Объём» сохраняет дымку «Высокого» и рассчитывает сам воздух в сетке перед "
+                        .. "вами. Дымка начинает знать, где она находится: воздух в тени склона или "
+                        .. "кроны перестаёт краситься тем же ярким цветом, что и воздух на солнце, и "
+                        .. "даль читается как даль, а не как молоко. Воздух, до которого солнце "
+                        .. "достаёт, остаётся ровно таким же. Ореолы «Свечения фонарей в тумане» "
+                        .. "переходят в тот же расчёт, где каждый фонарь светит воздуху в каждой его "
+                        .. "точке, а не вдоль одной линии.\n\n"
+                        .. "Нужны тени — по той же причине, что и лучам: без них ничто не знает, "
+                        .. "где воздух затенён, и «Объём» рисует ровно то же, что «Высокое».\n\n"
+                        .. "Это самое заметное изменение исходного вида среди всех настроек здесь. "
+                        .. "Если его слишком много — «Высокое» не изменилось.",
+                    -- GFX (froxel volumetrics)
+                    VOLUMETRIC_FOG_SHADOW =
+                        "Насколько сильно режим «Объём» в «Объёмном тумане» может притушить дымку "
+                        .. "там, где воздух стоит в тени склона или кроны. 100% — поставляемый вид, "
+                        .. "200% — вдвое глубже, 0 оставляет дымку ровно такой, какой её рисует "
+                        .. "«Высокое», пиксель в пиксель.\n\n"
+                        .. "Воздух, до которого достаёт солнце, не меняется ни при каком значении, "
+                        .. "так что настройка влияет только на затенённую половину вида. Ничего не "
+                        .. "делает, пока «Объёмный туман» не стоит на «Объёме».",
                     -- MONKEY (sky): what each sky tier adds.
                     SKY_QUALITY =
                         "«Классическое» — небо оригинального клиента. «Улучшенное» сглаживает "
@@ -1435,6 +1483,7 @@
                 "RowGraphicsQuality", "RowRenderDistance",
                 -- MONKEY (volumetric fog): include in refresh, defaults and search.
                 "RowLightingQuality", "RowWaterQuality", "RowVolumetricFog",
+                "RowVolumetricFogShadow",
                 -- MONKEY (sky): the sky tier row.
                 "RowSkyQuality",
                 -- MONKEY (post): the world-only screen effects.
@@ -2158,6 +2207,10 @@
                 -- GFX (auto-exposure): the blend only matters while there is a gain to blend.
                 OptionsRow_SetEnabled(getglobal(base .. "RowAutoExposureStrength"),
                     GetCVar("autoExposure") ~= "0")
+                -- GFX (froxel volumetrics): the depth dial only matters on the rung that solves
+                -- the air; the three below it have no shadowed-air term to take down.
+                OptionsRow_SetEnabled(getglobal(base .. "RowVolumetricFogShadow"),
+                    GetCVar("volumetricFog") == "3")
                 return
             end
             if key == "Graphics" then
@@ -3638,14 +3691,29 @@
                                                     { text = BENILLA_ADVGFX.fogOff, value = "0" },
                                                     { text = BENILLA_ADVGFX.qLow, value = "1" },
                                                     { text = BENILLA_ADVGFX.qHigh, value = "2" },
+                                                    -- GFX (froxel volumetrics)
+                                                    { text = BENILLA_ADVGFX.fogVolume, value = "3" },
                                                 })
+                                            </OnLoad></Scripts>
+                                        </Frame>
+                                        <!-- GFX (froxel volumetrics): how deep the Volume rung takes shadowed haze. -->
+                                        <Frame name="$parentRowVolumetricFogShadow" inherits="OptionsSliderRowTemplate">
+                                            <Anchors>
+                                                <Anchor point="TOPLEFT" relativeTo="$parentRowVolumetricFog" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowVolumetricFog" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                            </Anchors>
+                                            <Scripts><OnLoad>
+                                                OptionsRow_OnLoad(self, "volumetricFogShadow",
+                                                    BENILLA_ADVGFX.volumetricFogShadow,
+                                                    "BENILLA_TOOLTIP_VOLUMETRIC_FOG_SHADOW")
+                                                OptionsSliderRow_Setup(self, 0, 2, 0.25)
                                             </OnLoad></Scripts>
                                         </Frame>
                                         <!-- MONKEY (sky): the sky tier, Classic / Enhanced / High. -->
                                         <Frame name="$parentRowSkyQuality" inherits="OptionsDropdownRowTemplate">
                                             <Anchors>
-                                                <Anchor point="TOPLEFT" relativeTo="$parentRowVolumetricFog" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
-                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowVolumetricFog" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                                <Anchor point="TOPLEFT" relativeTo="$parentRowVolumetricFogShadow" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowVolumetricFogShadow" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
                                             </Anchors>
                                             <Scripts><OnLoad>
                                                 OptionsRow_OnLoad(self, "skyQuality", BENILLA_ADVGFX.skyQuality,

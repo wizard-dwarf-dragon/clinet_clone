@@ -84,7 +84,7 @@ impl VolLightOverride {
 /// March samples per tier (index = tier).
 const STEPS: [f32; 3] = [0.0, 16.0, 32.0];
 /// The march starts this far from the eye (inside it the near plane clips geometry anyway).
-const MARCH_START: f32 = 0.35;
+pub(crate) const MARCH_START: f32 = 0.35;
 /// Upper bound on the march length (yd); the cascade's own reach (`shadowDistance`) is lower.
 const MARCH_MAX: f32 = 160.0;
 /// Henyey-Greenstein anisotropy: forward-peaked, like air with a little haze.
@@ -196,7 +196,9 @@ impl Plugin for VolumetricLightPlugin {
 
 /// The in-scatter colour and fade of the body the shadow rig holds this frame, or `None` when
 /// no body casts (daylight hand-over window, `moonShadowStrength 0` / `moonLight 0` at night).
-fn light_body(
+/// GFX (froxel volumetrics) asks too: it needs to know whether a body casts at all, and this
+/// function IS the hand-over policy, so asking it is how the two lanes cannot disagree.
+pub(crate) fn light_body(
     lighting: &WowLighting,
     handover: &ShadowHandover,
     moon_gain: f32,
@@ -224,7 +226,7 @@ fn light_body(
 }
 
 /// Extinction per yard: the fog lane's density law, scaled by the zone's authored fog end.
-fn extinction(minute: f32, weather: f32, fog_end: f32) -> f32 {
+pub(crate) fn extinction(minute: f32, weather: f32, fog_end: f32) -> f32 {
     let zone = if fog_end > 1.0 {
         (FOG_END_REFERENCE / fog_end).clamp(0.7, 2.5)
     } else {
@@ -355,7 +357,7 @@ struct VolLightTextures {
 struct VolLightUniform(UniformBuffer<VolLightView>);
 
 #[derive(Debug, Hash, PartialEq, Eq, Clone, RenderLabel)]
-struct VolLightLabel;
+pub(crate) struct VolLightLabel;
 
 fn depth_entry(multisampled: bool) -> BindGroupLayoutEntryBuilder {
     if multisampled {

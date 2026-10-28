@@ -41,21 +41,47 @@ use bevy::{
 
 pub(crate) struct VolumetricFogPlugin;
 #[derive(Resource)]
-struct FogOverride {
+pub(crate) struct FogOverride {
     fog: Option<u8>,
     lamp: Option<u8>,
     shaft_gain: f32,
 }
 
-const MAX_FOG_LAMPS: usize = 32;
+impl FogOverride {
+    /// The live haze tier: the session override, else the setting. 3 is GFX (froxel volumetrics),
+    /// which asks because the volume IS this lane's top rung.
+    pub(crate) fn fog_tier(&self, video: &VideoConfig) -> u8 {
+        self.fog
+            .unwrap_or(video.volumetric_fog)
+            .min(crate::froxel::FROXEL_TIER)
+    }
+
+    /// The live lamp tier. The froxel lane asks so a capture's `WOW_LAMPFOG` lights both the
+    /// analytic halo and the volume — an A/B between them is otherwise an A/B against nothing.
+    pub(crate) fn lamp_tier(&self, video: &VideoConfig) -> u8 {
+        self.lamp.unwrap_or(video.lamp_fog).min(2)
+    }
+}
+
+pub(crate) const MAX_FOG_LAMPS: usize = 32;
 const LOW_FOG_LAMPS: usize = 16;
 const FOG_LAMP_RADIUS: f32 = 100.0;
 
+/// How many lamps a tier admits. GFX (froxel volumetrics) reads it too, so the two lanes pick the
+/// SAME fixtures and the rung only changes how their air is solved, never which lamps glow.
+pub(crate) fn lamp_limit(tier: u8) -> usize {
+    if tier == 1 {
+        LOW_FOG_LAMPS
+    } else {
+        MAX_FOG_LAMPS
+    }
+}
+
 #[derive(Clone, Copy)]
-struct FogLamps {
-    positions: [Vec4; MAX_FOG_LAMPS],
-    colors: [Vec4; MAX_FOG_LAMPS],
-    count: usize,
+pub(crate) struct FogLamps {
+    pub(crate) positions: [Vec4; MAX_FOG_LAMPS],
+    pub(crate) colors: [Vec4; MAX_FOG_LAMPS],
+    pub(crate) count: usize,
 }
 
 impl Default for FogLamps {
@@ -84,6 +110,9 @@ struct FogView {
     // MONKEY (lampfog): count + strength, followed by 32 resolved point-table rows. Colour already
     // includes intensity, flame flicker and (for synthesised fire) fireLightGain.
     lamp_meta: Vec4,
+    // GFX (froxel volumetrics): x = the volume's near bound (yd), y = its far bound, z = how dark
+    // fully shadowed air leaves the haze colour, w = 1 when a volume is bound and solved.
+    air: Vec4,
     lamp_positions: [Vec4; MAX_FOG_LAMPS],
     lamp_colors: [Vec4; MAX_FOG_LAMPS],
 }
@@ -141,7 +170,11 @@ impl Plugin for VolumetricFogPlugin {
                 (
                     prepare_pipelines.in_set(RenderSystems::Prepare),
                     // MONKEY (reviewfix-a): one uniform per view, rewritten, not allocated per frame.
-                    prepare_fog_uniforms.in_set(RenderSystems::PrepareResources),
+                    prepare_fog_uniforms
+                        .in_set(RenderSystems::PrepareResources)
+                        // GFX (froxel volumetrics): the volume's own prepare decides whether a
+                        // solve stands in it, and this reads that answer.
+                        .after(crate::froxel::FroxelPrepare),
                 ),
             )
             .add_render_graph_node::<ViewNodeRunner<FogNode>>(Core3d, FogLabel)
@@ -169,7 +202,7 @@ pub(crate) fn density(minute: f32, weather: f32, indoors: bool) -> f32 {
 
 // MONKEY (lampfog): independent near-field haze floor. Full daylight is exactly zero; weather
 // only strengthens an already-night-time halo, and interiors keep a restrained local version.
-fn lamp_haze_strength(sun_height: f32, weather: f32, indoors: bool) -> f32 {
+pub(crate) fn lamp_haze_strength(sun_height: f32, weather: f32, indoors: bool) -> f32 {
     let daylight = ((sun_height + 0.02) / 0.15).clamp(0.0, 1.0);
     (1.0 - daylight) * (0.8 + 1.2 * weather.clamp(0.0, 1.0)) * if indoors { 0.55 } else { 1.0 }
 }
@@ -179,7 +212,7 @@ fn lamp_haze_strength(sun_height: f32, weather: f32, indoors: bool) -> f32 {
 // eligible: a street camera can see facade/room fixtures, and scene depth—not a camera-lane guess—
 // cuts the view segment. This pass is deliberately unshadowed, so the remaining leakage is the
 // documented tradeoff until point-light cube shadowing exists.
-fn select_fog_lamps(
+pub(crate) fn select_fog_lamps(
     points: &[ResolvedPointLight],
     camera_position: Vec3,
     frustum: Option<&Frustum>,
@@ -262,10 +295,19 @@ fn update_fog(
     water: Query<&benilla_world::liquid::WaterChunkInfo>,
     // GFX (volumetric light): while that lane is live it owns the shafts; the haze keeps its own.
     vol_light: Option<Res<crate::volumetric_light::VolLightOverride>>,
+    // GFX (froxel volumetrics): the shadowed-air floor is that lane's number, applied here.
+    air_tune: Option<Res<crate::froxel::FroxelTune>>,
 ) {
-    let tier = override_value.fog.unwrap_or(video.volumetric_fog).min(2);
+    let tier = override_value.fog_tier(&video);
     let shafts_retired = vol_light.is_some_and(|v| v.tier(&video) > 0);
-    let lamp_tier = override_value.lamp.unwrap_or(video.lamp_fog).min(2);
+    // GFX (froxel volumetrics): at the top rung the lamps' air is solved in the volume, where the
+    // lobe is evaluated at every point of it, so this pass's analytic halo would be that same
+    // light a second time.
+    let lamp_tier = if tier == crate::froxel::FROXEL_TIER {
+        0
+    } else {
+        override_value.lamp_tier(&video)
+    };
     let enabled = (tier != 0 || lamp_tier != 0)
         && cameras.iter().any(|(_, camera, _, _, _)| camera.is_active);
     for (entity, sun) in &suns {
@@ -301,11 +343,7 @@ fn update_fog(
                 point_lights.as_slice(),
                 camera_transform.map_or(Vec3::ZERO, GlobalTransform::translation),
                 frustum,
-                if lamp_tier == 1 {
-                    LOW_FOG_LAMPS
-                } else {
-                    MAX_FOG_LAMPS
-                },
+                lamp_limit(lamp_tier),
             )
         } else {
             FogLamps::default()
@@ -342,6 +380,14 @@ fn update_fog(
             mf_fog2: Vec4::from_array(rows[2]),
             mf_fog3: Vec4::from_array(rows[3]),
             lamp_meta: Vec4::new(lamps.count as f32, lamp_strength, 0.0, sea),
+            air: crate::froxel::haze_terms(
+                tier == crate::froxel::FROXEL_TIER,
+                // The player's dial, unless a dev capture is sweeping the floor directly.
+                air_tune
+                    .as_deref()
+                    .and_then(|t| t.floor)
+                    .unwrap_or_else(|| crate::froxel::shadow_floor(video.volumetric_fog_shadow)),
+            ),
             lamp_positions: lamps.positions,
             lamp_colors: lamps.colors,
             color_density: fog.extend(
@@ -349,12 +395,12 @@ fn update_fog(
                     crate::post::grading::rendered_minute(&clock, rendered.as_deref()),
                     weather_amount,
                     interior.0.is_some(),
-                ) * if tier == 0 {
-                    0.0
-                } else if tier == 2 {
-                    1.6
-                } else {
-                    1.0
+                ) * match tier {
+                    0 => 0.0,
+                    // GFX (froxel volumetrics): the top rung is High's haze PLUS the volume that
+                    // tells it where the air stands in shadow, never a thinner haze.
+                    2 | 3 => 1.6,
+                    _ => 1.0,
                 },
             ),
             sun_strength: Vec3::from_array(lighting.diffuse)
@@ -376,13 +422,27 @@ struct FogShader(Handle<Shader>);
 #[derive(Component)]
 struct FogUniform(UniformBuffer<FogView>);
 
+#[allow(clippy::type_complexity)] // one Bevy system's full input set
 fn prepare_fog_uniforms(
     mut commands: Commands,
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
-    mut views: Query<(Entity, &FogView, Option<&mut FogUniform>)>,
+    mut views: Query<(
+        Entity,
+        &FogView,
+        Option<&mut FogUniform>,
+        Option<&crate::froxel::FroxelVolumes>,
+    )>,
 ) {
-    for (entity, fog, uniform) in &mut views {
+    for (entity, fog, uniform, air) in &mut views {
+        // GFX (froxel volumetrics): the main world asks for the volume; whether one exists and
+        // holds a completed solve is a render-world fact, and only this knows it. Declared after
+        // that lane's own prepare so `ready()` is this frame's answer, not last frame's.
+        let mut fog = *fog;
+        if !air.is_some_and(crate::froxel::FroxelVolumes::ready) {
+            fog.air.w = 0.0;
+        }
+        let fog = &fog;
         match uniform {
             Some(mut uniform) => {
                 uniform.0.set(*fog);
@@ -402,6 +462,11 @@ struct FogPipeline {
     shader: Handle<Shader>,
     fullscreen: FullscreenShader,
     comparison: Sampler,
+    /// GFX (froxel volumetrics): the air volume's trilinear sampler, and the 1x1x1 stand-in bound
+    /// in its place when the rung is off. Its contents are never read — `air.w` is 0 then — but a
+    /// bind group still needs something of the right shape, and one pipeline beats two.
+    air_sampler: Sampler,
+    air_stub: TextureView,
 }
 #[derive(Component)]
 struct ViewFogPipeline(CachedRenderPipelineId);
@@ -431,6 +496,11 @@ fn init_pipeline(
                     texture_2d_array(TextureSampleType::Depth),
                     sampler(SamplerBindingType::Comparison),
                     uniform_buffer::<FogView>(false),
+                    // GFX (froxel volumetrics): the solved air in front of this view. Always
+                    // bound — a 1x1x1 stand-in when the rung is off — so this pass keeps one
+                    // pipeline instead of two, and `air.w` alone decides whether it is read.
+                    texture_3d(TextureSampleType::Float { filterable: true }),
+                    sampler(SamplerBindingType::Filtering),
                 ),
             ),
         )
@@ -445,6 +515,16 @@ fn init_pipeline(
             mag_filter: FilterMode::Linear,
             ..default()
         }),
+        air_sampler: device.create_sampler(&SamplerDescriptor {
+            label: Some("gamma_fog_air_sampler"),
+            min_filter: FilterMode::Linear,
+            mag_filter: FilterMode::Linear,
+            address_mode_u: AddressMode::ClampToEdge,
+            address_mode_v: AddressMode::ClampToEdge,
+            address_mode_w: AddressMode::ClampToEdge,
+            ..default()
+        }),
+        air_stub: crate::froxel::stub_volume(&device),
     });
 }
 impl SpecializedRenderPipeline for FogPipeline {
@@ -520,12 +600,13 @@ impl ViewNode for FogNode {
         &'static ViewShadowBindings,
         &'static FogUniform,
         &'static ViewFogPipeline,
+        Option<&'static crate::froxel::FroxelVolumes>,
     );
     fn run<'w>(
         &self,
         _graph: &mut RenderGraphContext,
         context: &mut RenderContext<'w>,
-        (target, depth, view_offset, light_offset, shadows, fog, id): QueryItem<
+        (target, depth, view_offset, light_offset, shadows, fog, id, air): QueryItem<
             'w,
             '_,
             Self::ViewQuery,
@@ -565,6 +646,8 @@ impl ViewNode for FogNode {
                 &shadows.directional_light_depth_texture_view,
                 &settings.comparison,
                 fog.0.binding().unwrap(),
+                air.map_or(&settings.air_stub, |air| air.solved()),
+                &settings.air_sampler,
             )),
         );
         let diagnostics = context.diagnostic_recorder();
@@ -614,10 +697,31 @@ struct Fog {
     mf_fog1: vec4<f32>, mf_fog2: vec4<f32>, mf_fog3: vec4<f32>,
     // MONKEY (lampfog): x=count, y=night/weather strength; packed point-table rows follow.
     lamp_meta: vec4<f32>,
+    // GFX (froxel volumetrics): x=near, y=far, z=the shadowed-air floor, w=1 when a solve is bound.
+    air: vec4<f32>,
     lamp_positions: array<vec4<f32>, 32>,
     lamp_colors: array<vec4<f32>, 32>,
 }
 @group(0) @binding(6) var<uniform> fog: Fog;
+@group(0) @binding(7) var air: texture_3d<f32>;
+@group(0) @binding(8) var air_sampler: sampler;
+
+// GFX (froxel volumetrics): how much of the air in front of this pixel the sun actually reaches,
+// read out of the solved volume at the pixel's own distance. 1 where nothing shades it.
+//
+// This is the whole reason that lane exists. The haze below is the reference client's: a zone
+// colour mixed in by distance, the SAME colour whether the air it tints stands in open sun or in
+// a mountain's shadow. Neither screen pass can correct it — a shaft march only ever adds light —
+// and on an Elwynn overlook at noon 74% of the frame is air the sun does not fully reach.
+//
+// Fully lit air multiplies by exactly 1, so a clear daylight exterior is left bit for bit as it is
+// drawn today and only the shadowed air darkens. Only called where `fog.air.w` says a solve is
+// bound; with the rung off this pass does not touch the haze colour at all.
+fn air_lit(uv: vec2<f32>, distance: f32) -> f32 {
+    // The volume's own quadratic slice law, which `froxel.wgsl` stores against.
+    let w = sqrt(clamp((distance - fog.air.x) / max(fog.air.y - fog.air.x, 1e-4), 0.0, 1.0));
+    return clamp(textureSampleLevel(air, air_sampler, vec3<f32>(uv, w), 0.0).a, 0.0, 1.0);
+}
 
 // Integral of smoothstep(10, 30, distance): zero in the first ten yards,
 // continuous density and derivative at both ends, bounded at 150 yd.
@@ -731,6 +835,25 @@ fn fragment(@builtin(position) pixel: vec4<f32>) -> @location(0) vec4<f32> {
             if (z <= 0.0 && !sea_surface) { opacity = 0.0; }
             haze_rgb = fog_hook::fog_modern_colour(fog.color_density.rgb, ray, length(delta),
                 fog.mf_fog1, fog.mf_fog2, fog.mf_fog3);
+        }
+        // GFX (froxel volumetrics): the air this pixel looks through, darkened where it is in
+        // shadow. Applied to the haze COLOUR and not to the opacity, so the amount of haze — the
+        // reference's own distance law — is untouched and only its colour learns about the sun.
+        //
+        // Written as `1 - (1-floor)·(1-lit)` and NOT as the `mix(floor, 1, lit)` it is algebraically
+        // equal to: `mix` compiles to a fused multiply-add, which lands a last ulp below 1.0 at
+        // lit = 1 instead of exactly on it. That is enough to move a frame — with the rung OFF it
+        // moved five of nine tier 0-2 control pairs, which is how it was found. Hence the gate as
+        // well: off, this pass does not touch the haze at all.
+        //
+        // This is the one thing allowed past the rule stated three lines below, that a darker zone
+        // colour may change hue and never luminance — because shadowed air really IS dimmer. The
+        // headroom step enforcing that rule then gives back what luminance it can, which is a
+        // useful accident: it bounds how far this term can pull a frame down, whatever floor it is
+        // given. Measured on an Elwynn overlook at noon, a floor of 0.85 lands as -2.6% of the
+        // frame's mean, not the -15% the multiply alone would suggest.
+        if (fog.air.w > 0.5) {
+            haze_rgb *= 1.0 - (1.0 - fog.air.z) * (1.0 - air_lit(uv, distance));
         }
         haze = mix(source.rgb, haze_rgb, opacity);
         // A darker zone colour may change hue, never the pixel's luminance. Add

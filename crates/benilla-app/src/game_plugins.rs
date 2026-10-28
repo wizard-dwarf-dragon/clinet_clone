@@ -184,6 +184,8 @@ impl PluginGroup for GamePlugins {
             .add(crate::volumetric_fog::VolumetricFogPlugin)
             // GFX (volumetric light): after the fog plugin, whose graph node it follows.
             .add(crate::volumetric_light::VolumetricLightPlugin)
+            // GFX (froxel volumetrics): after the shaft plugin, whose graph node it follows.
+            .add(crate::froxel::FroxelPlugin)
             // MONKEY (p0 graphics programme): the programme's cvar bridges (skyDither, ...).
             .add(crate::monkey_gfx::MonkeyGfxPlugin)
             // A wgpu validation error logs instead of panicking: one bad pipeline is a missing

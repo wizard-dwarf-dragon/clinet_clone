@@ -127,6 +127,9 @@ pub(crate) struct VideoConfig {
     pub(crate) water_quality: u8,
     // MONKEY (volumetric fog): live camera raymarch tier: 0 Off, 1 Low, 2 High.
     pub(crate) volumetric_fog: u8,
+    /// GFX (froxel volumetrics): how hard tier 3 darkens haze that stands in shadow. 1 is the
+    /// shipped look, 0 leaves the haze exactly as High draws it, 2 is twice the shipped depth.
+    pub(crate) volumetric_fog_shadow: f32,
     // MONKEY (post): emissive HDR + bloom quality, 0 Off / 1 Low / 2 High.
     pub(crate) bloom: u8,
     // MONKEY (post): depth-occluded radial sun shafts.
@@ -413,6 +416,7 @@ impl Default for VideoConfig {
             water_quality: 2,
             // MONKEY (volumetric fog): default to the inexpensive atmosphere.
             volumetric_fog: 1,
+            volumetric_fog_shadow: 1.0,
             // MONKEY (post): the shipped High graphics preset uses the full-resolution tier.
             bloom: 2,
             // MONKEY (post): part of the shipped High graphics preset.
@@ -527,7 +531,10 @@ pub(crate) fn on_cvar(
         // GFX (planar water): 3 is Ultra, the planar mirror (`liquid::reflect::MIRROR_TIER`).
         "waterquality" => cfg.water_quality = v.clamp(0.0, 3.0) as u8,
         // MONKEY (volumetric fog): constrain UI/console writes to supported tiers.
-        "volumetricfog" => cfg.volumetric_fog = v.clamp(0.0, 2.0) as u8,
+        "volumetricfog" => {
+            cfg.volumetric_fog = v.clamp(0.0, f32::from(crate::froxel::FROXEL_TIER)) as u8
+        }
+        "volumetricfogshadow" => cfg.volumetric_fog_shadow = v.clamp(0.0, 2.0),
         // MONKEY (post): constrain UI/console writes to the supported bloom tiers.
         "bloom" => cfg.bloom = v.clamp(0.0, 2.0) as u8,
         // MONKEY (post): the shafts lane is binary.

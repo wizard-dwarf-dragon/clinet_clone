@@ -62,6 +62,8 @@ mod ui_chr_races;
 mod volumetric_fog;
 // GFX (volumetric light): shadow-mapped sun/moon light shafts.
 mod volumetric_light;
+// GFX (froxel volumetrics): the same light solved in a 3-D grid, the row's top rung.
+mod froxel;
 // MONKEY (p0 graphics programme): the programme's cvar bridges (skyDither, ...).
 mod monkey_gfx;
 // MONKEY (post): optional world-only HDR post-processing.

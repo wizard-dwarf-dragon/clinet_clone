@@ -707,7 +707,22 @@ pub(crate) const REGISTERED: &[Registered] = &[
          such preset",
     ),
     // MONKEY (volumetric fog): saved live tier; capture override stays session-only.
-    ours("volumetricFog", "1", "benilla's own: near-field volumetric fog, 0 Off / 1 Low / 2 High"),
+    ours(
+        "volumetricFog",
+        "1",
+        "benilla's own: near-field volumetric fog, 0 Off / 1 Low / 2 High / 3 Volume (the air \
+         solved in a froxel grid, so the haze darkens where it stands in shadow and the lamps' \
+         halos move into the same solve)",
+    ),
+    // GFX (froxel volumetrics): how far the Volume rung is allowed to take the haze's colour
+    // down where the air stands in shadow. Its own row because that rung is the biggest look
+    // change of any setting here, and "take it or leave it" is not a dial.
+    ours(
+        "volumetricFogShadow",
+        "1",
+        "benilla's own: how much Volumetric Fog's Volume setting darkens haze standing in \
+         shadow, 0..2 (1 = default, 0 = the haze High draws)",
+    ),
     // MONKEY (lampfog): opt-in point-light halos; High graphics preset value is 2.
     ours(
         "lampFog",
@@ -2455,7 +2470,10 @@ pub(crate) const LIGHTING_PRESETS: &[(&str, &[(&str, &str)])] = &[
             // GFX (planar water): the one rung the mirror turns on at — the only `waterQuality`
             // step that costs a second scene draw, which is what `Ultra` is for.
             ("waterQuality", "3"),
-            ("volumetricFog", "2"),
+            // GFX (froxel volumetrics): High's haze PLUS the volume that tells it where the air
+            // stands in shadow. The top rung is for the tier that costs real GPU time, and this
+            // one also retires `lampFog`'s analytic halos into the same solve.
+            ("volumetricFog", "3"),
             ("bloom", "2"),
             ("sunShafts", "1"),
             ("colorGrading", "1"),
@@ -3378,7 +3396,7 @@ mod tests {
         let shadows = VideoConfig::default();
         let flag = |b: bool| if b { 1.0 } else { 0.0 };
         // MONKEY (volumetric fog): include the atmospheric tier in this fixed-size default table.
-        let lighting: [(&str, f32); 41] = [
+        let lighting: [(&str, f32); 42] = [
             // GFX (volumetric light) / (moonlight): the three new rows.
             ("volumetricLight", shadows.volumetric_light as f32),
             ("volumetricLightStrength", shadows.volumetric_light_strength),
@@ -3386,6 +3404,8 @@ mod tests {
             ("waterQuality", shadows.water_quality as f32),
             // MONKEY (volumetric fog): weld registry and renderer defaults.
             ("volumetricFog", shadows.volumetric_fog as f32),
+            // GFX (froxel volumetrics): the Volume rung's own depth dial.
+            ("volumetricFogShadow", shadows.volumetric_fog_shadow),
             // MONKEY (lampfog): opt-in point-light fog.
             ("lampFog", shadows.lamp_fog as f32),
             // MONKEY (post): weld registry and renderer defaults.
@@ -3450,7 +3470,8 @@ mod tests {
         // VideoConfig rows, 38 welds (MONKEY lampfog: + lampFog). MONKEY (wind): `foliageWind` is a world resource bridge.
         let welded: std::collections::BTreeSet<&str> = lighting.iter().map(|(n, _)| *n).collect();
         // MONKEY (volumetric fog): the atmospheric tier joins the default-consumer weld.
-        assert_eq!(welded.len(), 41, "the lighting lane welds 41 distinct rows");
+        // GFX (froxel volumetrics): and its Volume rung's own depth dial. 41 -> 42.
+        assert_eq!(welded.len(), 42, "the lighting lane welds 42 distinct rows");
         for name in &welded {
             assert!(
                 REGISTERED.iter().any(|r| r.name == *name),
@@ -3637,7 +3658,9 @@ mod tests {
                         // second scene draw, so it alone goes a step past High's default of 2.
                         "3"
                     } else if *name == "Ultra" && member == "volumetricFog" {
-                        "2" // MONKEY (presets): Ultra's maximum over the default.
+                        // GFX (froxel volumetrics): Ultra's maximum over the default, now the
+                        // froxel volume rather than the High march.
+                        "3"
                     } else if member == "waterQuality" && matches!(*name, "Low" | "Medium") {
                         // GFX (water): the first row that sits BELOW its default on the lower
                         // rungs rather than at it. The scenery reflection measured free on the
@@ -3920,7 +3943,8 @@ mod tests {
         assert_eq!(cvars.get("zoneSkyboxes"), Some("0"), "a saved row stays");
         // The lighting members follow Ultra too.
         assert_eq!(cvars.get("shadowMapSize"), Some("4096"));
-        assert_eq!(cvars.get("volumetricFog"), Some("2"));
+        // GFX (froxel volumetrics): Ultra's haze rung is tier 3, the solved air volume.
+        assert_eq!(cvars.get("volumetricFog"), Some("3"));
 
         // Medium without a saved lighting rung: the Graphics rung's lighting rung applies.
         let mut medium = fresh_registry();
@@ -4101,6 +4125,8 @@ mod tests {
                     "waterQuality" => video.water_quality as f32,
                     // MONKEY (volumetric fog): verify presets reach the renderer.
                     "volumetricFog" => video.volumetric_fog as f32,
+                    // GFX (froxel volumetrics)
+                    "volumetricFogShadow" => video.volumetric_fog_shadow,
                     // MONKEY (post): the post lane's live tier.
                     "bloom" => video.bloom as f32,
                     "sunShafts" => video.sun_shafts as u32 as f32,
