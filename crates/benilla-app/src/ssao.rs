@@ -9,9 +9,16 @@
 //! untouched and refraction sees the darkened bed. Sky, distant pixels and
 //! bright pixels (lit windows, flames, sunlit sand) are protected; fade 45-90 yd (Low) / 60-120 yd (High).
 //!
-//! cvar `ambientOcclusion`: 0 Off (pass not scheduled, image unchanged), 1 Low, 2 High.
-//! `WOW_AO=0|1|2` overrides it for the session; `WOW_AO_DEBUG=1..5` writes a diagnostic view
-//! (factor, protection, distance, raw occlusion); `WOW_AO_GAIN/RADIUS/BIAS/STRENGTH` tune it.
+//! cvar `ambientOcclusion`: 0 Off (pass not scheduled, image unchanged), 1 Low, 2 High, and
+//! GFX (ssilvb) **3 Indirect Light** — the same three passes with the spiral swapped for a
+//! visibility bitmask that carries indirect COLOUR on a second attachment, so the lane stops
+//! only darkening and starts bouncing light. Tiers 1 and 2 are untouched, down to the pipeline
+//! key, which is what keeps them byte-identical.
+//!
+//! `WOW_AO=0|1|2|3` overrides it for the session; `WOW_AO_DEBUG=1..6` writes a diagnostic view
+//! (factor, protection, distance, raw occlusion, foliage, indirect colour);
+//! `WOW_AO_GAIN/RADIUS/BIAS/STRENGTH` tune it, and `WOW_AO_GI`/`WOW_AO_THICKNESS` the tier-3
+//! pair.
 use crate::video::VideoConfig;
 use benilla_world::{liquid::WaterDepthLabel, view::WorldCamera};
 use bevy::{
@@ -51,7 +58,9 @@ struct AoView {
     /// Distance fade start and end (yd), bright-pixel protection ramp (gamma max channel).
     fade: Vec4,
     /// x = debug view (0 off, 1 AO factor, 2 protection, 3 distance/50, 4 raw occlusion,
-    /// 5 surface smoothness, MONKEY (followups)), y = occlusion gain.
+    /// 5 surface smoothness, MONKEY (followups), 6 indirect colour, GFX (ssilvb)),
+    /// y = occlusion gain, z = indirect strength, w = assumed occluder thickness in yards.
+    /// The last two were the uniform's two spare floats, so tier 3 cost no layout change.
     debug: Vec4,
 }
 
@@ -75,10 +84,14 @@ fn tuning(name: &'static str) -> Option<f32> {
 
 impl AoView {
     fn tier(tier: u8) -> Self {
-        let (radius, strength, samples) = if tier >= 2 {
-            (1.5, 0.7, 12.0)
-        } else {
-            (1.2, 0.65, 6.0)
+        // GFX (ssilvb): tier 3 reaches further than High because a bounce travels further than a
+        // contact shadow — a wall lights the floor several yards out, where the crease it casts
+        // is over in one. The bitmask's own sample count is a pair of shader consts, so
+        // `samples` is read only by the spiral.
+        let (radius, strength, samples) = match tier {
+            3 => (3.0, 0.7, 12.0),
+            2 => (1.5, 0.7, 12.0),
+            _ => (1.2, 0.65, 6.0),
         };
         // Outdoor contacts (house bases, trunks) sit 30-60 yd out; Low stops sooner.
         let fade = if tier >= 2 {
@@ -90,13 +103,27 @@ impl AoView {
         let strength = tuning("STRENGTH").unwrap_or(strength).min(1.0);
         let bias = tuning("BIAS").unwrap_or(0.05);
         let gain = tuning("GAIN").unwrap_or(6.0);
+        // The indirect term's own gain, and the depth the bitmask assumes an occluder has. A
+        // thickness of zero would make every surface an infinitely deep wall and shadow the whole
+        // wedge behind it; a yard is about a doorframe, and it is what the lane was tuned at.
+        let gi = tuning("GI").unwrap_or(1.0);
+        let thickness = tuning("THICKNESS").unwrap_or(1.0);
         Self {
             params: Vec4::new(radius, strength, samples, bias),
             fade: Vec4::new(fade.0, fade.1, 0.7, 0.95),
-            debug: Vec4::new(debug_mode() as f32, gain, 0.0, 0.0),
+            debug: Vec4::new(debug_mode() as f32, gain, gi, thickness),
         }
     }
 }
+
+/// GFX (ssilvb): tier 3, as a marker rather than a field on [`AoView`] — that type is the
+/// uniform's own layout, and the render world needs this where it picks pipelines and textures,
+/// not where it reads floats.
+#[derive(Component, Clone, Copy, ExtractComponent)]
+struct AoGi;
+
+/// The tier at which the bitmask and its indirect colour replace the spiral.
+pub(crate) const GI_TIER: u8 = 3;
 
 /// `WOW_AO_DEBUG=1..5`: write a diagnostic term instead of darkening the scene.
 fn debug_mode() -> u8 {
@@ -106,7 +133,7 @@ fn debug_mode() -> u8 {
             .ok()
             .and_then(|v| v.parse().ok())
             .unwrap_or(0)
-            .min(5)
+            .min(6)
     })
 }
 
@@ -119,9 +146,10 @@ impl Plugin for AmbientOcclusionPlugin {
         let value = std::env::var("WOW_AO")
             .ok()
             .and_then(|v| v.parse::<u8>().ok())
-            .filter(|v| *v <= 2);
+            .filter(|v| *v <= GI_TIER);
         app.insert_resource(AoOverride(value))
             .add_plugins(ExtractComponentPlugin::<AoView>::default())
+            .add_plugins(ExtractComponentPlugin::<AoGi>::default())
             .add_systems(Last, update_ao);
         // Keep headless policy tests independent of the renderer.
         if !app.is_plugin_added::<AssetPlugin>() {
@@ -154,17 +182,38 @@ impl Plugin for AmbientOcclusionPlugin {
     }
 }
 
+/// The world cameras this lane seats itself on. A `type` alias because the query names five
+/// things and clippy counts that as one too many.
+type AoCameras<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Entity,
+        &'static Camera,
+        &'static mut Camera3d,
+        Option<&'static AoView>,
+        Has<AoGi>,
+    ),
+    With<WorldCamera>,
+>;
+
 fn update_ao(
     mut commands: Commands,
     video: Res<VideoConfig>,
     override_value: Res<AoOverride>,
-    mut cameras: Query<(Entity, &Camera, &mut Camera3d, Option<&AoView>), With<WorldCamera>>,
+    mut cameras: AoCameras,
 ) {
-    let tier = override_value.0.unwrap_or(video.ambient_occlusion).min(2);
-    for (entity, camera, mut camera3d, current) in &mut cameras {
+    let tier = override_value
+        .0
+        .unwrap_or(video.ambient_occlusion)
+        .min(GI_TIER);
+    for (entity, camera, mut camera3d, current, had_gi) in &mut cameras {
         if tier == 0 || !camera.is_active {
             if current.is_some() {
                 commands.entity(entity).remove::<AoView>();
+            }
+            if had_gi {
+                commands.entity(entity).remove::<AoGi>();
             }
             continue;
         }
@@ -176,6 +225,15 @@ fn update_ao(
         if current != Some(&want) {
             commands.entity(entity).insert(want);
         }
+        match (tier >= GI_TIER, had_gi) {
+            (true, false) => {
+                commands.entity(entity).insert(AoGi);
+            }
+            (false, true) => {
+                commands.entity(entity).remove::<AoGi>();
+            }
+            _ => {}
+        }
     }
 }
 
@@ -184,9 +242,14 @@ struct AoShader(Handle<Shader>);
 
 #[derive(Resource)]
 struct AoPipeline {
+    /// Indexed by `multisampled`. GFX (ssilvb): the AO stage's INPUTS are the same at every
+    /// tier — depth, the scene colour, the two uniforms — so only its output count changes, and
+    /// one layout still serves both.
     ao_layouts: [BindGroupLayoutDescriptor; 2],
-    blur_layout: BindGroupLayoutDescriptor,
-    apply_layouts: [BindGroupLayoutDescriptor; 2],
+    /// Indexed by `gi`, which adds the half-res indirect colour at binding 1.
+    blur_layouts: [BindGroupLayoutDescriptor; 2],
+    /// Indexed by `[gi][multisampled]`; `gi` adds the blurred indirect colour at binding 4.
+    apply_layouts: [[BindGroupLayoutDescriptor; 2]; 2],
     shader: Handle<Shader>,
     fullscreen: FullscreenShader,
 }
@@ -201,18 +264,22 @@ enum Stage {
 const AO_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
 
 fn init_pipeline(mut commands: Commands, shader: Res<AoShader>, fullscreen: Res<FullscreenShader>) {
+    let plain = || texture_2d(TextureSampleType::Float { filterable: false });
+    let depth_entry = |multisampled: bool| {
+        if multisampled {
+            texture_depth_2d_multisampled()
+        } else {
+            texture_depth_2d()
+        }
+    };
     let with_depth = |label: &'static str, multisampled: bool| {
         BindGroupLayoutDescriptor::new(
             label,
             &BindGroupLayoutEntries::sequential(
                 ShaderStages::FRAGMENT,
                 (
-                    if multisampled {
-                        texture_depth_2d_multisampled()
-                    } else {
-                        texture_depth_2d()
-                    },
-                    texture_2d(TextureSampleType::Float { filterable: false }),
+                    depth_entry(multisampled),
+                    plain(),
                     uniform_buffer::<ViewUniform>(true),
                     uniform_buffer::<AoView>(false),
                 ),
@@ -223,28 +290,56 @@ fn init_pipeline(mut commands: Commands, shader: Res<AoShader>, fullscreen: Res<
         "ssao_blur_layout",
         &BindGroupLayoutEntries::with_indices(
             ShaderStages::FRAGMENT,
+            ((0, plain()), (3, uniform_buffer::<AoView>(false))),
+        ),
+    );
+    // GFX (ssilvb): the two GI layouts. The indirect colour rides binding 1 in the blur (where
+    // the uniform already sat at 3, leaving the slot free) and binding 4 in the apply.
+    let blur_gi_layout = BindGroupLayoutDescriptor::new(
+        "ssao_blur_gi_layout",
+        &BindGroupLayoutEntries::with_indices(
+            ShaderStages::FRAGMENT,
             (
-                (
-                    0,
-                    texture_2d(TextureSampleType::Float { filterable: false }),
-                ),
+                (0, plain()),
+                (1, plain()),
                 (3, uniform_buffer::<AoView>(false)),
             ),
         ),
     );
+    let apply_gi = |multisampled: bool| {
+        BindGroupLayoutDescriptor::new(
+            "ssao_apply_gi_layout",
+            &BindGroupLayoutEntries::sequential(
+                ShaderStages::FRAGMENT,
+                (
+                    depth_entry(multisampled),
+                    plain(),
+                    uniform_buffer::<ViewUniform>(true),
+                    uniform_buffer::<AoView>(false),
+                    plain(),
+                ),
+            ),
+        )
+    };
     commands.insert_resource(AoPipeline {
         ao_layouts: [false, true].map(|ms| with_depth("ssao_layout", ms)),
-        blur_layout,
-        apply_layouts: [false, true].map(|ms| with_depth("ssao_apply_layout", ms)),
+        blur_layouts: [blur_layout, blur_gi_layout],
+        apply_layouts: [
+            [false, true].map(|ms| with_depth("ssao_apply_layout", ms)),
+            [false, true].map(apply_gi),
+        ],
         shader: shader.0.clone(),
         fullscreen: fullscreen.clone(),
     });
 }
 
 impl SpecializedRenderPipeline for AoPipeline {
-    /// Stage, target format, main-pass sample count, debug view.
-    type Key = (Stage, TextureFormat, u32, bool);
-    fn specialize(&self, (stage, format, samples, debug): Self::Key) -> RenderPipelineDescriptor {
+    /// Stage, target format, main-pass sample count, debug view, GFX (ssilvb) indirect light.
+    type Key = (Stage, TextureFormat, u32, bool, bool);
+    fn specialize(
+        &self,
+        (stage, format, samples, debug, gi): Self::Key,
+    ) -> RenderPipelineDescriptor {
         let multisampled = samples > 1;
         let mut defs: Vec<ShaderDefVal> = vec![match stage {
             Stage::Ao => "STAGE_AO",
@@ -255,24 +350,42 @@ impl SpecializedRenderPipeline for AoPipeline {
         if multisampled && stage != Stage::Blur {
             defs.push("MULTISAMPLED".into());
         }
-        let (label, entry, layout) = match stage {
-            Stage::Ao => (
-                "ssao",
+        if gi {
+            defs.push("GI".into());
+        }
+        let (label, entry, layout) = match (stage, gi) {
+            (Stage::Ao, _) => (
+                if gi { "ssao_gi" } else { "ssao" },
                 "ao_main",
                 self.ao_layouts[multisampled as usize].clone(),
             ),
-            Stage::Blur => ("ssao_blur", "blur_main", self.blur_layout.clone()),
-            Stage::Apply => (
-                "ssao_apply",
+            (Stage::Blur, _) => (
+                if gi { "ssao_gi_blur" } else { "ssao_blur" },
+                "blur_main",
+                self.blur_layouts[gi as usize].clone(),
+            ),
+            (Stage::Apply, _) => (
+                if gi { "ssao_gi_apply" } else { "ssao_apply" },
                 "apply_main",
-                self.apply_layouts[multisampled as usize].clone(),
+                self.apply_layouts[gi as usize][multisampled as usize].clone(),
             ),
         };
-        // The apply stage multiplies into the scene (dst * src) and leaves alpha alone.
+        // The apply stage multiplies into the scene (dst * src) and leaves alpha alone — or, with
+        // indirect light, ADDS the bounce and multiplies by the visibility the same source alpha
+        // carries: `src.rgb + dst * src.a`. That one blend state is why the colour half needed no
+        // extra pass, no copy of the scene and no dual-source blending.
         let blend = (stage == Stage::Apply && !debug).then_some(BlendState {
             color: BlendComponent {
-                src_factor: BlendFactor::Dst,
-                dst_factor: BlendFactor::Zero,
+                src_factor: if gi {
+                    BlendFactor::One
+                } else {
+                    BlendFactor::Dst
+                },
+                dst_factor: if gi {
+                    BlendFactor::SrcAlpha
+                } else {
+                    BlendFactor::Zero
+                },
                 operation: BlendOperation::Add,
             },
             alpha: BlendComponent {
@@ -281,6 +394,21 @@ impl SpecializedRenderPipeline for AoPipeline {
                 operation: BlendOperation::Add,
             },
         });
+        // GFX (ssilvb): the half-res stages gain a second attachment for the indirect colour.
+        let half_target = Some(ColorTargetState {
+            format: AO_FORMAT,
+            blend: None,
+            write_mask: ColorWrites::ALL,
+        });
+        let targets = match (stage, gi) {
+            (Stage::Apply, _) => vec![Some(ColorTargetState {
+                format,
+                blend,
+                write_mask: ColorWrites::ALL,
+            })],
+            (_, true) => vec![half_target.clone(), half_target],
+            (_, false) => vec![half_target],
+        };
         RenderPipelineDescriptor {
             label: Some(label.into()),
             layout: vec![layout],
@@ -289,15 +417,7 @@ impl SpecializedRenderPipeline for AoPipeline {
                 shader: self.shader.clone(),
                 shader_defs: defs,
                 entry_point: Some(entry.into()),
-                targets: vec![Some(ColorTargetState {
-                    format: if stage == Stage::Apply {
-                        format
-                    } else {
-                        AO_FORMAT
-                    },
-                    blend,
-                    write_mask: ColorWrites::ALL,
-                })],
+                targets,
             }),
             multisample: MultisampleState {
                 count: if stage == Stage::Apply { samples } else { 1 },
@@ -316,27 +436,37 @@ fn prepare_pipelines(
     cache: Res<PipelineCache>,
     pipeline: Res<AoPipeline>,
     mut specialized: ResMut<SpecializedRenderPipelines<AoPipeline>>,
-    views: Query<(Entity, &ViewTarget, &Msaa), With<AoView>>,
+    views: Query<(Entity, &ViewTarget, &Msaa, Has<AoGi>), With<AoView>>,
     all_views: Query<(&ViewTarget, &Msaa), With<Camera3d>>,
 ) {
     let debug = debug_view();
     // MONKEY (integration): warm every reachable key on every 3-D view, feature on or off, so the
     // compile happens under the entry cover and never live when the player turns the row on.
-    // (Named in `pipe_warm/menagerie.rs`'s custom-lane census.)
+    // (Named in `pipe_warm/menagerie.rs`'s custom-lane census.) GFX (ssilvb): the `gi` half of
+    // the key doubles the set, and it has to — switching Ambient Occlusion to Indirect Light in
+    // the Options window is exactly the live compile this loop exists to prevent.
     for (target, msaa) in &all_views {
         for stage in [Stage::Ao, Stage::Blur, Stage::Apply] {
-            specialized.specialize(
-                &cache,
-                &pipeline,
-                (stage, target.main_texture_format(), msaa.samples(), debug),
-            );
+            for gi in [false, true] {
+                specialized.specialize(
+                    &cache,
+                    &pipeline,
+                    (
+                        stage,
+                        target.main_texture_format(),
+                        msaa.samples(),
+                        debug,
+                        gi,
+                    ),
+                );
+            }
         }
     }
-    for (entity, target, msaa) in &views {
+    for (entity, target, msaa, gi) in &views {
         let format = target.main_texture_format();
         let samples = msaa.samples();
         let ids = [Stage::Ao, Stage::Blur, Stage::Apply].map(|stage| {
-            specialized.specialize(&cache, &pipeline, (stage, format, samples, debug))
+            specialized.specialize(&cache, &pipeline, (stage, format, samples, debug, gi))
         });
         commands.entity(entity).insert(ViewAoPipelines(ids));
     }
@@ -346,15 +476,18 @@ fn prepare_pipelines(
 struct AoTextures {
     raw: CachedTexture,
     blurred: CachedTexture,
+    /// GFX (ssilvb): the indirect colour's own pair, allocated only at tier 3 — half of a
+    /// half-res `Rgba16Float` frame each, which at 1600x900 is 2.9 MB a side.
+    bounce: Option<[CachedTexture; 2]>,
 }
 
 fn prepare_textures(
     mut commands: Commands,
     mut cache: ResMut<TextureCache>,
     device: Res<RenderDevice>,
-    views: Query<(Entity, &ExtractedCamera), With<AoView>>,
+    views: Query<(Entity, &ExtractedCamera, Has<AoGi>), With<AoView>>,
 ) {
-    for (entity, camera) in &views {
+    for (entity, camera, gi) in &views {
         // The depth texture is sized to the physical target.
         let Some(size) = camera.physical_target_size else {
             continue;
@@ -377,7 +510,12 @@ fn prepare_textures(
         };
         let raw = texture("ssao_raw");
         let blurred = texture("ssao_blurred");
-        commands.entity(entity).insert(AoTextures { raw, blurred });
+        let bounce = gi.then(|| [texture("ssao_gi_raw"), texture("ssao_gi_blurred")]);
+        commands.entity(entity).insert(AoTextures {
+            raw,
+            blurred,
+            bounce,
+        });
     }
 }
 
@@ -428,6 +566,10 @@ impl ViewNode for AoNode {
         (target, depth, view_offset, settings, ids, textures): QueryItem<'w, '_, Self::ViewQuery>,
         world: &'w World,
     ) -> Result<(), NodeRunError> {
+        // GFX (ssilvb): the tier is read off the textures rather than the marker, so the pass and
+        // the allocation can never disagree — a frame where one says GI and the other does not
+        // would bind a layout against the wrong attachment count.
+        let gi = textures.bounce.is_some();
         let cache = world.resource::<PipelineCache>();
         let (Some(ao), Some(blur), Some(apply)) = (
             cache.get_render_pipeline(ids.0[0]),
@@ -451,7 +593,9 @@ impl ViewNode for AoNode {
         let device = context.render_device().clone();
         let params = settings.0.binding().unwrap();
 
-        // `main_texture_view` is the single-sample texture the opaque pass resolved into.
+        // `main_texture_view` is the single-sample texture the opaque pass resolved into. At tier
+        // 3 it is read twice over: once for the bright-pixel mask, and once per newly-occluded
+        // tap as the radiance that tap bounces.
         let ao_bind = device.create_bind_group(
             "ssao",
             &cache.get_bind_group_layout(&layouts.ao_layouts[ms]),
@@ -462,39 +606,73 @@ impl ViewNode for AoNode {
                 params.clone(),
             )),
         );
-        let blur_bind = device.create_bind_group(
-            "ssao_blur",
-            &cache.get_bind_group_layout(&layouts.blur_layout),
-            &BindGroupEntries::with_indices(((0, &textures.raw.default_view), (3, params.clone()))),
-        );
-        let apply_bind = device.create_bind_group(
-            "ssao_apply",
-            &cache.get_bind_group_layout(&layouts.apply_layouts[ms]),
-            &BindGroupEntries::sequential((
-                depth.view(),
-                &textures.blurred.default_view,
-                view,
-                params,
-            )),
-        );
+        let blur_bind = match &textures.bounce {
+            Some([raw_bounce, _]) => device.create_bind_group(
+                "ssao_gi_blur",
+                &cache.get_bind_group_layout(&layouts.blur_layouts[1]),
+                &BindGroupEntries::with_indices((
+                    (0, &textures.raw.default_view),
+                    (1, &raw_bounce.default_view),
+                    (3, params.clone()),
+                )),
+            ),
+            None => device.create_bind_group(
+                "ssao_blur",
+                &cache.get_bind_group_layout(&layouts.blur_layouts[0]),
+                &BindGroupEntries::with_indices((
+                    (0, &textures.raw.default_view),
+                    (3, params.clone()),
+                )),
+            ),
+        };
+        let apply_bind = match &textures.bounce {
+            Some([_, blurred_bounce]) => device.create_bind_group(
+                "ssao_gi_apply",
+                &cache.get_bind_group_layout(&layouts.apply_layouts[1][ms]),
+                &BindGroupEntries::sequential((
+                    depth.view(),
+                    &textures.blurred.default_view,
+                    view,
+                    params,
+                    &blurred_bounce.default_view,
+                )),
+            ),
+            None => device.create_bind_group(
+                "ssao_apply",
+                &cache.get_bind_group_layout(&layouts.apply_layouts[0][ms]),
+                &BindGroupEntries::sequential((
+                    depth.view(),
+                    &textures.blurred.default_view,
+                    view,
+                    params,
+                )),
+            ),
+        };
         let diagnostics = context.diagnostic_recorder();
         let half_pass = |encoder: &mut CommandEncoder,
                          label: &'static str,
-                         out: &TextureView,
+                         outs: &[&TextureView],
                          pipeline: &RenderPipeline,
                          bind: &BindGroup,
                          offsets: &[u32]| {
+            // One attachment at tiers 1-2, two at tier 3 (the packed quartet and the bounce).
+            let attachments: Vec<_> = outs
+                .iter()
+                .map(|out| {
+                    Some(RenderPassColorAttachment {
+                        view: out,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: Operations {
+                            load: LoadOp::Clear(Default::default()),
+                            store: StoreOp::Store,
+                        },
+                    })
+                })
+                .collect();
             let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
                 label: Some(label),
-                color_attachments: &[Some(RenderPassColorAttachment {
-                    view: out,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: Operations {
-                        load: LoadOp::Clear(Default::default()),
-                        store: StoreOp::Store,
-                    },
-                })],
+                color_attachments: &attachments,
                 depth_stencil_attachment: None,
                 timestamp_writes: None,
                 occlusion_query_set: None,
@@ -506,31 +684,42 @@ impl ViewNode for AoNode {
             span.end(&mut pass);
         };
         let encoder = context.command_encoder();
+        let (ao_outs, blur_outs): (Vec<&TextureView>, Vec<&TextureView>) = match &textures.bounce {
+            Some([raw_bounce, blurred_bounce]) => (
+                vec![&textures.raw.default_view, &raw_bounce.default_view],
+                vec![&textures.blurred.default_view, &blurred_bounce.default_view],
+            ),
+            None => (
+                vec![&textures.raw.default_view],
+                vec![&textures.blurred.default_view],
+            ),
+        };
         half_pass(
             encoder,
-            "ssao",
-            &textures.raw.default_view,
+            if gi { "ssao_gi" } else { "ssao" },
+            &ao_outs,
             ao,
             &ao_bind,
             &[view_offset.offset],
         );
         half_pass(
             encoder,
-            "ssao_blur",
-            &textures.blurred.default_view,
+            if gi { "ssao_gi_blur" } else { "ssao_blur" },
+            &blur_outs,
             blur,
             &blur_bind,
             &[],
         );
         // The main attachment (MSAA + resolve when multisampled), so later passes load it darkened.
+        let apply_label = if gi { "ssao_gi_apply" } else { "ssao_apply" };
         let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
-            label: Some("ssao_apply"),
+            label: Some(apply_label),
             color_attachments: &[Some(target.get_color_attachment())],
             depth_stencil_attachment: None,
             timestamp_writes: None,
             occlusion_query_set: None,
         });
-        let span = diagnostics.pass_span(&mut pass, "ssao_apply");
+        let span = diagnostics.pass_span(&mut pass, apply_label);
         pass.set_pipeline(apply);
         pass.set_bind_group(0, &apply_bind, &[view_offset.offset]);
         pass.draw(0..3, 0..1);

@@ -136,6 +136,8 @@ pub(crate) struct VideoConfig {
     // MONKEY (sky): the sky tier: 0 Classic, 1 Enhanced, 2 High (`sky_quality::bridge`).
     pub(crate) sky_quality: u8,
     // MONKEY (ao): screen-space contact shadows: 0 Off, 1 Low, 2 High.
+    // GFX (ssilvb): 3 Indirect Light — the same lane with a visibility bitmask that also
+    // carries bounced colour, so it stops only darkening (`ssao::GI_TIER`).
     pub(crate) ambient_occlusion: u8,
     // MONKEY (lampfog): point-light fog tier: 0 Off, 1 nearest 16, 2 nearest 32.
     pub(crate) lamp_fog: u8,
@@ -533,8 +535,10 @@ pub(crate) fn on_cvar(
         "colorgrading" => cfg.color_grading = v != 0.0,
         // MONKEY (sky): the sky tier, clamped to Classic..High.
         "skyquality" => cfg.sky_quality = v.clamp(0.0, 2.0) as u8,
-        // MONKEY (ao): constrain UI/console writes to supported tiers.
-        "ambientocclusion" => cfg.ambient_occlusion = v.clamp(0.0, 2.0) as u8,
+        // MONKEY (ao) / GFX (ssilvb): constrain UI/console writes to supported tiers.
+        "ambientocclusion" => {
+            cfg.ambient_occlusion = v.clamp(0.0, f32::from(crate::ssao::GI_TIER)) as u8
+        }
         // MONKEY (lampfog): 0 Off / 1 nearest 16 / 2 nearest 32.
         "lampfog" => cfg.lamp_fog = v.clamp(0.0, 2.0) as u8,
         // GFX (volumetric light): 0 Off / 1 Medium / 2 High, and its 0..2 strength.
