@@ -2619,10 +2619,11 @@ fn water_quality_writes_numeric_tiers_with_localised_labels() {
         // GFX (auto-exposure): the tier and its blend: 52 -> 54.
         // GFX (sharpening): the RCAS tier: 54 -> 55.
         // GFX (froxel volumetrics): the shadowed-air dial beside the haze tier: 55 -> 56.
+        // GFX (foliage distance): the ground-clutter horizon, under the two wind rows: 56 -> 57.
         assert_eq!(
             s.eval::<usize>("return table.getn(OPTIONS_PAGE_ROWS.AdvancedGraphics)")
                 .unwrap(),
-            56
+            57
         );
         assert_eq!(
             s.eval::<String>("return OPTIONS_PAGE_ROWS.AdvancedGraphics[4]")
@@ -3615,6 +3616,11 @@ fn every_row_tooltip_key_resolves_in_the_real_global_strings() {
                 "BENILLA_TOOLTIP_VOLUMETRIC_FOG_SHADOW",
                 "AdvancedGraphicsRowVolumetricFogShadow",
             ),
+            // GFX (foliage distance): the ground-clutter horizon.
+            (
+                "BENILLA_TOOLTIP_FOLIAGE_DISTANCE",
+                "AdvancedGraphicsRowFoliageDistance",
+            ),
             // MONKEY (sky): the sky tier row owns its translated tooltip.
             (
                 "BENILLA_TOOLTIP_SKY_QUALITY",
@@ -3887,7 +3893,8 @@ fn every_row_tooltip_key_resolves_in_the_real_global_strings() {
     // GFX (auto-exposure): the tier and its blend. 134 -> 136.
     // GFX (sharpening) / (field of view): one row each, on the two different pages. 136 -> 138.
     // GFX (froxel volumetrics): the shadowed-air dial beside the haze tier. 138 -> 139.
-    assert_eq!(checked, 139, "every tipped row carries a live key");
+    // GFX (foliage distance): the ground-clutter horizon. 139 -> 140.
+    assert_eq!(checked, 140, "every tipped row carries a live key");
     assert_eq!(
         untipped,
         vec![
@@ -3996,7 +4003,7 @@ fn every_flavor_of_row_raises_its_plate_from_the_page_it_lives_on() {
     // GFX (shadow rig): the five Advanced Graphics shadow rows. 119 -> 124.
     // GFX (interior rig): the ten interior-lighting rows. 124 -> 134.
     // GFX (auto-exposure): the tier and its blend. 134 -> 136.
-    assert_eq!(raised, 139, "every row but Auto Loot raises a description");
+    assert_eq!(raised, 140, "every row but Auto Loot raises a description");
 }
 
 /// 1.12's AdvancedOptionsCombatText box as saved-global rows: a click writes the global, never a

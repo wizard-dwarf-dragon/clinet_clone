@@ -33,7 +33,7 @@ impl Plugin for ClutterPlugin {
             .add_systems(
                 Update,
                 (
-                    remesh_on_cutout_change,
+                    remesh_on_material_change,
                     stream_chunk_clutter,
                     evict_clutter_geometry,
                     scope_clutter_geometry,
@@ -43,19 +43,26 @@ impl Plugin for ClutterPlugin {
     }
 }
 
-/// Drop the built meshes when the cutout value moves (a density write must not re-mesh): the ref is
-/// baked into the material. The reference's `detailDoodadAlpha` is a console command (`0x6739a0`,
-/// registered at `0x63f9e0`), not a CVar, so it never persists.
-fn remesh_on_cutout_change(
+/// Drop the built meshes when anything BAKED INTO THE MATERIAL moves (a density write must not
+/// re-mesh, since that re-scatters on its own): the alpha-test ref and the distance fade are both
+/// part of the material key, so a built mesh keeps the old one until it is re-cut.
+///
+/// The reference's `detailDoodadAlpha` is a console command (`0x6739a0`, registered at `0x63f9e0`),
+/// not a CVar, so it never persists. GFX (foliage distance): `fade_far` IS a CVar
+/// (`foliageDistance`), and it rides here for the same reason — `world_assets` keys the material on
+/// `fade_far.round() as u16`, so without this a live change builds NEW chunks at the new horizon
+/// while every chunk already standing keeps fading at the old one.
+fn remesh_on_material_change(
     mut commands: Commands,
     cfg: Res<ClutterConfig>,
     mut chunks: Query<&mut ClutterChunk>,
-    mut last: Local<Option<f32>>,
+    mut last: Local<Option<(f32, f32)>>,
 ) {
-    let Some(prev) = last.replace(cfg.alpha_ref) else {
+    let now = (cfg.alpha_ref, cfg.fade_far);
+    let Some(prev) = last.replace(now) else {
         return;
     };
-    if prev == cfg.alpha_ref {
+    if prev == now {
         return;
     }
     let mut n = 0;
@@ -66,8 +73,9 @@ fn remesh_on_cutout_change(
         }
     }
     info!(
-        "clutter: detailDoodadAlpha {} — dropped {n} built mesh(es) to re-cut",
-        (cfg.alpha_ref * 255.0).round() as u32
+        "clutter: detailDoodadAlpha {} / foliageDistance {:.0} yd — dropped {n} built mesh(es) to re-cut",
+        (cfg.alpha_ref * 255.0).round() as u32,
+        cfg.fade_far
     );
 }
 
@@ -123,7 +131,19 @@ pub(crate) const DETAIL_DOODAD_ALPHA_REF: f32 = 128.0 / 255.0;
 
 /// The reference's hardcoded detail-doodad draw distance, 70 yd (`[0x867958]`); clutter fades out
 /// over its last quarter.
-pub(crate) const DETAIL_DOODAD_FADE_FAR: f32 = 70.0;
+pub const DETAIL_DOODAD_FADE_FAR: f32 = 70.0;
+
+/// GFX (foliage distance): what `foliageDistance` may ask for. The floor IS the reference's own
+/// horizon, because below it the setting would be undoing the client rather than extending it —
+/// `WorldDetail`/`frillDensity` is the knob for wanting less grass.
+///
+/// The ceiling is measured, not picked. On an Elwynn fence line (`fence-shadowline-day`, clutter
+/// density 2), p50 frame time / main thread: **70 yd 3.25/3.26 ms, 140 yd 3.32/3.24, 200 yd
+/// 3.48/3.38, 300 yd 3.69/3.42**, with the GPU flat the whole way. So doubling the horizon is free
+/// and the cost starts after that, on the main thread — the budget this client is actually short
+/// of. 300 is where it is still worth offering; past it the tufts are sub-pixel anyway (70 -> 140
+/// moves 0.57% of that frame, 70 -> 300 only 0.64%).
+pub const FOLIAGE_DISTANCE_RANGE: std::ops::RangeInclusive<f32> = DETAIL_DOODAD_FADE_FAR..=300.0;
 
 /// Ground-clutter tunables. `density` scales the reference's 16 cells per chunk (`frillDensity`),
 /// and a change re-scatters loaded tiles, as the 1.12 setter rebuilds its chunks. Seeded from

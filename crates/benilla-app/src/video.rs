@@ -705,6 +705,17 @@ pub(crate) fn on_cvar(
                 &clutter.frill_density().to_string(),
             );
         }
+        // GFX (foliage distance): the ground-clutter horizon in yards. Writes the world resource
+        // directly, like the two density spellings below it — `ClutterConfig` is the lane's own
+        // resource and `VideoConfig` holds no copy, so there is nothing here to keep in step.
+        // `clutter::remesh_on_material_change` re-cuts the built chunks off this write, which is
+        // why the Options row commits on Apply rather than on the drag.
+        "foliagedistance" => {
+            clutter.fade_far = v.clamp(
+                *benilla_world::clutter::FOLIAGE_DISTANCE_RANGE.start(),
+                *benilla_world::clutter::FOLIAGE_DISTANCE_RANGE.end(),
+            )
+        }
         // The same knob in the reference's cells per chunk, clamped to `[1, 256]`
         // (`ClutterConfig::set_frill_density`); the loaded tiles re-scatter off the change.
         "frilldensity" => {

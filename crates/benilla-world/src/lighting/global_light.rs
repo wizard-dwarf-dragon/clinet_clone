@@ -149,6 +149,107 @@ pub(super) const MAX_LIVE_POINT_LIGHTS: usize = MAX_POINT_LIGHTS - 1;
 /// compile time, where a test could only say it after the build that broke it.
 const _: () = assert!(MAX_LIVE_POINT_LIGHTS <= 255, "EXT_SEL_EMPTY is index 255");
 
+/// GFX (light fade): how many of the last admitted ranks dim out as the table fills.
+///
+/// [`MAX_LIVE_POINT_LIGHTS`] is a HARD ceiling — the per-unit selection packs 8-bit indices and
+/// 255 is its "no more" sentinel — so in a city with more fixtures than that, some must be left
+/// out, and which ones changes as the camera moves. Measured in the Great Forge: **305 candidates
+/// against the cap of 255**. Without this the 50 that do not fit blink on and off as you walk,
+/// which is what it looks like: lighting "rendering in".
+///
+/// So the cut is made soft instead of silent. The last ranks are scaled toward zero by distance
+/// across the band they span, so a fixture about to be evicted is already dark when it goes, and
+/// one arriving brightens in from nothing. 24 is about a tenth of the table: wide enough that each
+/// rank's step is a few percent, narrow enough that it only ever touches the farthest few that
+/// were already the dimmest on screen.
+///
+/// **Nothing fades while the table fits.** Under capacity there is no boundary to be near, so
+/// every scene that was not already losing lights renders exactly as it did — which is also what
+/// makes the tier 0-2 style control possible here.
+const LIGHT_FADE_RANKS: usize = 24;
+
+/// GFX (light fade): how long a light takes to reach full strength after it first appears in the
+/// table, in seconds.
+///
+/// The capacity cut above is only one of the ways a fixture can arrive: the portal walk reaching
+/// its room, its WMO group streaming in, the camera crossing [`INTERIOR_NEAR_ADMIT`] or
+/// [`POINT_PACK_RADIUS`] — and all of them are hard edges that switch a light on at full
+/// brightness between one frame and the next. **Measured in Ironforge: walking 3 yd exchanged 2
+/// of 172 admitted lights, and 10 yd exchanged 8** — about one appearing per yard, which at a
+/// walk is several a second. That is what "the lighting renders in" looks like.
+///
+/// This ramps whatever arrives, whichever rule admitted it, so none of those edges has to be
+/// found and softened one at a time. It is deliberately NOT symmetric: a light that leaves the
+/// table still goes at once, because keeping a departed fixture alive long enough to dim means
+/// keeping its room claim alive with it, and a stale claim gates a live light with a dead
+/// building's identity. Arriving is also the half that was reported.
+///
+/// 0.35 s is about three yards at a walk — long enough to read as brightening rather than
+/// switching, short enough that a fixture is at full strength well before you reach it.
+const LIGHT_FADE_IN_SECS: f32 = 0.35;
+
+/// Per-light ramp state: seconds each admitted light has been in the table, rebuilt every frame
+/// from exactly the admitted set, so a fixture that leaves and comes back arrives dark again.
+///
+/// `spare` is last frame's map, kept only so its allocation can be reused instead of handing the
+/// allocator a 255-entry map every frame forever. `secs` carries the duration so the env read
+/// happens once, at init, rather than on the hot path — and so a test that is asserting the
+/// PACKING contract can set it to 0 and get the instant switch-on that contract was written
+/// against, without reaching for a process-wide environment variable.
+#[derive(Resource)]
+pub struct LightFadeIn {
+    secs: f32,
+    ages: std::collections::HashMap<Entity, f32>,
+    spare: std::collections::HashMap<Entity, f32>,
+}
+
+impl Default for LightFadeIn {
+    fn default() -> Self {
+        Self {
+            secs: light_fade_in_secs(),
+            ages: std::collections::HashMap::new(),
+            spare: std::collections::HashMap::new(),
+        }
+    }
+}
+
+/// `WOW_LIGHT_FADE_IN=<secs>` overrides [`LIGHT_FADE_IN_SECS`]; `0` restores the instant switch-on
+/// this replaced, which is the A/B.
+fn light_fade_in_secs() -> f32 {
+    static S: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    *S.get_or_init(|| {
+        std::env::var("WOW_LIGHT_FADE_IN")
+            .ok()
+            .and_then(|v| v.parse::<f32>().ok())
+            .filter(|v| v.is_finite() && *v >= 0.0)
+            .unwrap_or(LIGHT_FADE_IN_SECS)
+    })
+}
+
+/// `WOW_LIGHT_FADE_RANKS=<n>` overrides [`LIGHT_FADE_RANKS`] for a measurement; `0` restores the
+/// hard cut this replaced, which is the A/B.
+fn light_fade_ranks() -> usize {
+    static N: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *N.get_or_init(|| {
+        std::env::var("WOW_LIGHT_FADE_RANKS")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .map_or(LIGHT_FADE_RANKS, |n| n.min(MAX_LIVE_POINT_LIGHTS))
+    })
+}
+
+/// The weight the rank `from_cut` places inside the boundary is scaled by, given the band's own
+/// width in ranks. 0 at the cut itself, 1 at the inside edge, smoothstepped between.
+///
+/// Split out so the curve is testable without a world: the shape is the whole feature.
+fn fade_weight(from_cut: f32, ranks: f32) -> f32 {
+    if ranks <= 0.0 {
+        return 1.0;
+    }
+    let t = (from_cut / ranks).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
 /// MONKEY (dynamic interiors): a fixture this close to the camera (yd) is packed regardless of the
 /// portal flood — see the room term in [`build_light_data`]. Sized to a WHOLE BUILDING PLUS its
 /// approach, not just the room: at 40 yd, walking around the outside of the inn kept crossing the
@@ -667,6 +768,8 @@ pub(super) fn register(app: &mut App) {
     app.init_resource::<WowLightData>()
         // MONKEY (lampfog): CPU mirror of only the live point rows; not extracted or GPU-bound.
         .init_resource::<ResolvedPointLights>()
+        // GFX (light fade): the per-light ramp state, advanced inside `build_light_data`.
+        .init_resource::<LightFadeIn>()
         // MONKEY (room gate): the per-fixture room claims, packed beside the point table.
         .init_resource::<RoomClaimTable>()
         .init_resource::<WorldShadowActive>()
@@ -1361,6 +1464,10 @@ fn build_light_data(
             // tuple so every positional destructuring below keeps its index — and read for one
             // thing only: WHICH live gain owns this row.
             Has<SpellFxLight>,
+            // GFX (light fade): LAST on purpose — the ramp needs a stable identity per fixture and
+            // every destructuring below is positional, so the identity goes where it shifts none
+            // of them.
+            Entity,
         ),
         Without<ShadowProxyLight>,
     >,
@@ -1372,6 +1479,8 @@ fn build_light_data(
     // MONKEY (room gate): packed in the same walk as the point table, so the two can never
     // disagree about which entry is which.
     mut claims: ResMut<RoomClaimTable>,
+    // GFX (light fade): the per-light ramp, advanced and pruned once the admitted set is known.
+    mut fade_in: ResMut<LightFadeIn>,
     time: Res<Time>,
     // The three realtime-shadow dials, bundled (see [`ShadowLanes`]).
     shadow: ShadowLanes,
@@ -1513,9 +1622,20 @@ fn build_light_data(
     // filter below decides whether it is packed at all. Printed by `WOW_POINTS_DUMP` so an
     // EXTERIOR-lane entry that HAS claims is visible as such: the shader reads claims only on
     // the interior lane, so `claims 4` beside `EXT` is the readout of exactly that trade.
-    let mut pts: Vec<(f32, Vec3, f32, [f32; 3], bool, f32, RoomClaim, usize)> = lights_q
+    let mut pts: Vec<(
+        f32,
+        Vec3,
+        f32,
+        [f32; 3],
+        bool,
+        f32,
+        RoomClaim,
+        usize,
+        Entity,
+        bool,
+    )> = lights_q
         .iter()
-        .filter(|(_, gt, rooms, _, _, _, _, _, _, _)| {
+        .filter(|(_, gt, rooms, _, _, _, _, _, _, _, _)| {
             // The ROOM term (decision 0689's law, fourth lane — see [`LightRooms`]). Not a
             // visibility test bolted onto a faithful gather: the reference's register walk has no
             // such term either, it simply never has a culled room's torch to register. Ungated for
@@ -1534,7 +1654,19 @@ fn build_light_data(
                     < INTERIOR_NEAR_ADMIT * INTERIOR_NEAR_ADMIT)
         })
         .filter_map(
-            |(pl, gt, rooms, synthetic, reach, lane_of, lit_rooms, flicker, daylight, spell)| {
+            |(
+                pl,
+                gt,
+                rooms,
+                synthetic,
+                reach,
+                lane_of,
+                lit_rooms,
+                flicker,
+                daylight,
+                spell,
+                entity,
+            )| {
                 let p = gt.translation();
                 let d2 = p.distance_squared(cam_pos);
                 (d2 < POINT_PACK_RADIUS * POINT_PACK_RADIUS).then(|| {
@@ -1628,16 +1760,77 @@ fn build_light_data(
                         RoomClaim::UNGATED
                     };
                     let lit_n = lit_rooms.map_or(0, |l| l.rooms.groups.len());
-                    (d2, p, pl.range, rgb, synthetic, lane, claim, lit_n)
+                    (
+                        d2, p, pl.range, rgb, synthetic, lane, claim, lit_n, entity, spell,
+                    )
                 })
             },
         )
         .collect();
     pts.sort_by(|a, b| a.0.total_cmp(&b.0));
+    // GFX (light fade): soften the cut BEFORE it is made, and only when there is one to soften.
+    // The scale lands on the colour, so the GPU pack, the CPU mirror below and every lane that
+    // reads either (the fog lamps, the froxel volume) all follow from this one write.
+    //
+    // The band is measured in RANKS but applied by DISTANCE across the span those ranks occupy, so
+    // a fixture's weight moves smoothly as the camera does instead of stepping each time its rank
+    // changes. Where the span is degenerate — a ring of fixtures all equidistant, which is exactly
+    // what a round hall is — distance says nothing and the rank itself is the honest fallback.
+    let ranks = light_fade_ranks();
+    if ranks > 0 && pts.len() > MAX_LIVE_POINT_LIGHTS {
+        let first = MAX_LIVE_POINT_LIGHTS.saturating_sub(ranks);
+        let cut = pts[MAX_LIVE_POINT_LIGHTS - 1].0.sqrt();
+        let band = cut - pts[first].0.sqrt();
+        let span = (MAX_LIVE_POINT_LIGHTS - first) as f32;
+        for (i, entry) in pts[first..MAX_LIVE_POINT_LIGHTS].iter_mut().enumerate() {
+            let from_cut = if band > 1e-3 {
+                (cut - entry.0.sqrt()) / band * span
+            } else {
+                (span - 1.0 - i as f32).max(0.0)
+            };
+            let w = fade_weight(from_cut, span);
+            entry.3 = entry.3.map(|c| c * w);
+        }
+    }
     // MONKEY (ext light k8): 255, not 256 — index 255 is the shaders' `EXT_SEL_EMPTY` sentinel now
     // that a draw unit's selection packs eight 8-bit ranks. See [`MAX_LIVE_POINT_LIGHTS`]. The sort
     // above is nearest-camera-first, so the entry this drops is the farthest of the set.
     pts.truncate(MAX_LIVE_POINT_LIGHTS);
+    // GFX (light fade): ramp in whatever has just arrived, whichever rule admitted it. Advanced
+    // here, after the truncate, so the ramp only ever runs for lights that are actually packed —
+    // a fixture the cut dropped is not "fading", it is absent, and must start dark when it
+    // returns. The map is then pruned to exactly this set, which is what makes that true.
+    let fade_secs = fade_in.secs;
+    if fade_secs > 0.0 {
+        let dt = time.delta_secs();
+        // Rebuilt rather than retained: pruning in place means asking "is this one still admitted"
+        // once per remembered light, which is quadratic over a 255-entry table on the thread this
+        // client has least of. Reading each admitted light's own age out of last frame's map is
+        // the same answer in one pass, and the ones not read are the ones that left.
+        let mut next = std::mem::take(&mut fade_in.spare);
+        next.clear();
+        next.reserve(pts.len());
+        for entry in pts.iter_mut() {
+            // A SPELL light is exempt, and it is the one exemption that matters: those are not
+            // fixtures arriving, they are flashes the player asked for. A fireball's light lives
+            // about as long as this ramp does, so ramping it would spend the whole effect at half
+            // strength and the cast would read as mushy rather than as smooth.
+            if entry.9 {
+                continue;
+            }
+            let age = (fade_in.ages.get(&entry.8).copied().unwrap_or(0.0) + dt).min(fade_secs);
+            next.insert(entry.8, age);
+            let t = (age / fade_secs).clamp(0.0, 1.0);
+            let w = t * t * (3.0 - 2.0 * t);
+            if w < 1.0 {
+                entry.3 = entry.3.map(|c| c * w);
+            }
+        }
+        fade_in.spare = std::mem::replace(&mut fade_in.ages, next);
+    } else if !fade_in.ages.is_empty() {
+        fade_in.ages.clear();
+        fade_in.spare.clear();
+    }
     // `.x` = the live entry count; MONKEY (dynamic interiors): `.yzw` = the interior lane's live
     // knobs (base ambient, per-fixture fill gain, exposure) — free lanes until now.
     // MONKEY (darkness gains): `interiorGain` scales two of the room lane's three inputs here (the
@@ -1652,7 +1845,7 @@ fn build_light_data(
         dynamic_interiors.fill * dynamic_interiors.interior_gain,
         dynamic_interiors.exposure,
     ];
-    for (i, (_, p, range, rgb, _, lane, claim, _)) in pts.iter().enumerate() {
+    for (i, (_, p, range, rgb, _, lane, claim, _, _, _)) in pts.iter().enumerate() {
         fresh.points[2 * i] = [p.x, p.y, p.z, *range];
         fresh.points[2 * i + 1] = [rgb[0], rgb[1], rgb[2], *lane];
         claim.write(&mut claims.0[i * ROOM_CLAIM_STRIDE..][..ROOM_CLAIM_STRIDE]);
@@ -1661,12 +1854,14 @@ fn build_light_data(
     // after the 255-entry truncate, so a CPU post effect can never see a light the shaders cannot.
     let next_points: Vec<_> = pts
         .iter()
-        .map(|(_, p, range, rgb, _, lane, _, _)| ResolvedPointLight {
-            position: *p,
-            range: *range,
-            color: Vec3::from_array(*rgb),
-            lane: *lane,
-        })
+        .map(
+            |(_, p, range, rgb, _, lane, _, _, _, _)| ResolvedPointLight {
+                position: *p,
+                range: *range,
+                color: Vec3::from_array(*rgb),
+                lane: *lane,
+            },
+        )
         .collect();
     if resolved_points.0 != next_points {
         resolved_points.0 = next_points;
@@ -1697,7 +1892,7 @@ fn build_light_data(
             let snap = |v: f32| (((half + v) / cell).floor() + 0.5) * cell - half;
             let anchor = Vec3::new(snap(cam_pos.x), cam_pos.y, snap(cam_pos.z));
             let (mut boxed, mut sphere) = (0usize, 0usize);
-            for (_, p, _, _, _, _, _, _) in &pts {
+            for (_, p, _, _, _, _, _, _, _, _) in &pts {
                 let dv = *p - anchor;
                 boxed += usize::from(dv.x.abs().max(dv.z.abs()) <= 33.570_166);
                 sphere += usize::from(dv.length() <= 48.0);
@@ -1705,7 +1900,7 @@ fn build_light_data(
             // MONKEY (fire GO lights): how many of the packed entries we INVENTED. The whole
             // feature is a heuristic over content, so "the inn is too bright" has to be separable
             // into "too many synthetic sources" and "the authored ones changed" without a rebuild.
-            let synth = pts.iter().filter(|(.., s, _, _, _)| *s).count();
+            let synth = pts.iter().filter(|(.., s, _, _, _, _, _)| *s).count();
             // MONKEY (flame flicker): how many of the nearby sources BURN — the census that answers
             // "did the route rule file this room's fixtures as flames at all?" without a rebuild.
             // Counted over the same radius the pack gathers from rather than off `pts`, so it does
@@ -1721,7 +1916,10 @@ fn build_light_data(
             // MONKEY (light lanes): how the table splits between the two now-disjoint consumer
             // families. "The inn's candles are lighting the lawn" is an INT count on a row the
             // exterior lane should never have seen — a number, printed per row below as INT/EXT.
-            let interior = pts.iter().filter(|(.., lane, _, _)| *lane > 0.5).count();
+            let interior = pts
+                .iter()
+                .filter(|(.., lane, _, _, _, _)| *lane > 0.5)
+                .count();
             eprintln!(
                 "[points] {} packed ({interior} INT / {} EXT, {synth} synthetic, {flames} flickering, gain {:.2}, atten x{:.2}, flicker x{:.2}, night x{:.2}, interior x{:.2}, spell x{:.2}), cam {cam_pos:.1?} — this chunk's candidates: {boxed} (was {sphere} at the 48 yd sphere), 3 slots",
                 pts.len(),
@@ -1739,7 +1937,7 @@ fn build_light_data(
                 // one number away, and the two causes look identical on screen.
                 spell_gain.0,
             );
-            for (d2, p, _, rgb, synthetic, lane, claim, lit_n) in pts.iter().take(8) {
+            for (d2, p, _, rgb, synthetic, lane, claim, lit_n, _, _) in pts.iter().take(8) {
                 eprintln!(
                     "  d {:6.2}  at [{:8.2},{:7.2},{:8.2}]  rgb [{:.3},{:.3},{:.3}]  {}{}",
                     d2.sqrt(),
@@ -2173,6 +2371,13 @@ mod tests {
     /// so a fourth param can't silently red the same way twice.
     fn packer_app() -> App {
         let mut app = App::new();
+        // GFX (light fade): these tests spin ONE frame and read the packed colour, and an arriving
+        // light is dark on its first frame by design. The ramp has its own tests; here it is the
+        // instant switch-on the packing contract was written against.
+        app.insert_resource(LightFadeIn {
+            secs: 0.0,
+            ..Default::default()
+        });
         app.init_resource::<WowLighting>()
             .init_resource::<crate::dev_state::DebugState>()
             .init_resource::<crate::view::ViewDistance>()
@@ -2876,6 +3081,76 @@ mod tests {
             per_frame_blob_bytes(),
             8800,
             "the mirrored blob must not change size"
+        );
+    }
+
+    /// GFX (light fade): the curve's two ends are the promise — a fixture at the cut is dark, one
+    /// a full band inside is untouched — and it never leaves `[0, 1]` in between, because the
+    /// weight multiplies a light's colour and anything outside that range would either invent
+    /// light or negate it.
+    #[test]
+    fn the_boundary_fade_runs_from_dark_at_the_cut_to_untouched_inside_it() {
+        let span = LIGHT_FADE_RANKS as f32;
+        assert_eq!(
+            fade_weight(0.0, span),
+            0.0,
+            "the last admitted rank is dark"
+        );
+        assert_eq!(
+            fade_weight(span, span),
+            1.0,
+            "a full band inside is untouched"
+        );
+        assert_eq!(
+            fade_weight(span * 2.0, span),
+            1.0,
+            "and so is anything deeper"
+        );
+        let mut last = -1.0;
+        for step in 0..=(LIGHT_FADE_RANKS * 4) {
+            let w = fade_weight(step as f32 / 4.0, span);
+            assert!((0.0..=1.0).contains(&w), "{w} is not a weight");
+            assert!(w >= last, "the fade has to be monotone: {w} after {last}");
+            last = w;
+        }
+        // A zero-width band is the degenerate ring; it must not divide by it.
+        assert_eq!(fade_weight(0.0, 0.0), 1.0);
+    }
+
+    /// GFX (light fade): the ramp's shape is the feature, so pin its ends and its monotonicity the
+    /// same way the boundary fade's is. `fade_weight` is the shared curve: age/duration in, weight
+    /// out, which is why one test covers both lanes.
+    #[test]
+    fn the_arrival_ramp_starts_dark_reaches_full_and_never_overshoots() {
+        let secs = LIGHT_FADE_IN_SECS;
+        assert!(
+            secs > 0.0,
+            "a zero ramp is the instant switch-on this replaced"
+        );
+        assert_eq!(fade_weight(0.0, secs), 0.0, "a light arrives dark");
+        assert_eq!(fade_weight(secs, secs), 1.0, "and is whole by the end");
+        assert_eq!(fade_weight(secs * 10.0, secs), 1.0, "and stays there");
+        let mut last = -1.0;
+        for step in 0..=40 {
+            let w = fade_weight(secs * step as f32 / 20.0, secs);
+            assert!((0.0..=1.0).contains(&w), "{w} is not a weight");
+            assert!(w >= last, "the ramp has to be monotone");
+            last = w;
+        }
+        // Half way is half lit, not a quarter or three quarters: a symmetric curve, so the ramp
+        // reads as even rather than easing hard at one end.
+        assert!((fade_weight(secs * 0.5, secs) - 0.5).abs() < 1e-6);
+    }
+
+    /// The knob exists so the hard cut can be measured against the fade; `0` has to BE that cut.
+    #[test]
+    fn the_fade_knob_can_restore_the_hard_cut() {
+        const { assert!(LIGHT_FADE_RANKS > 0 && LIGHT_FADE_RANKS < MAX_LIVE_POINT_LIGHTS) };
+        // The guard in `build_light_data` is `ranks > 0`, so 0 skips the whole block.
+        assert_eq!(
+            fade_weight(0.0, 0.0),
+            1.0,
+            "no band is no fade, not a black light"
         );
     }
 

@@ -706,6 +706,17 @@ pub(crate) const REGISTERED: &[Registered] = &[
          / Ultra, or Custom when the rows match none of them; the reference's options have no \
          such preset",
     ),
+    // GFX (foliage distance): the ground-clutter horizon in yards. The registered default IS the
+    // reference's own hardcoded 70 (`clutter::DETAIL_DOODAD_FADE_FAR`, `[0x867958]`), so a fresh
+    // install and every preset render exactly what they rendered before this row existed; the
+    // player opts in. Deliberately NOT in any preset ladder for the same reason — it trades main
+    // thread for grass, and that is a judgement about a machine, not a quality tier.
+    ours(
+        "foliageDistance",
+        "70",
+        "benilla's own: how far ground clutter (grass, reeds, small bushes) is drawn, 70..300 yd \
+         (70 = the original client's own horizon)",
+    ),
     // MONKEY (volumetric fog): saved live tier; capture override stays session-only.
     ours(
         "volumetricFog",
@@ -4457,6 +4468,30 @@ mod tests {
         // `0` is not clutter-off: the callback pins it to 1.
         apply(&mut app, "frillDensity", "9000");
         assert_eq!(res::<ClutterConfig>(&app).density, 16.0);
+        // GFX (foliage distance): the horizon, in yards, on the SAME resource and clamped to its
+        // own range. The floor is the reference's own 70 — a write below it is the setting trying
+        // to undo the client, which `WorldDetail` above is the knob for.
+        let shipped = *benilla_world::clutter::FOLIAGE_DISTANCE_RANGE.start();
+        assert_eq!(shipped, benilla_world::clutter::DETAIL_DOODAD_FADE_FAR);
+        apply(&mut app, "foliageDistance", "140");
+        assert_eq!(res::<ClutterConfig>(&app).fade_far, 140.0);
+        apply(&mut app, "foliagedistance", "9000");
+        assert_eq!(
+            res::<ClutterConfig>(&app).fade_far,
+            *benilla_world::clutter::FOLIAGE_DISTANCE_RANGE.end()
+        );
+        apply(&mut app, "foliageDistance", "0");
+        assert_eq!(
+            res::<ClutterConfig>(&app).fade_far,
+            shipped,
+            "below the reference's own horizon clamps back to it"
+        );
+        // The registered default IS that floor, so an untouched install renders what it always did.
+        assert_eq!(
+            fresh_registry().get("foliageDistance"),
+            Some(shipped.to_string().trim_end_matches(".0")),
+            "the shipped default is the reference's own 70 yd"
+        );
         apply(&mut app, "frillDensity", "0");
         assert_eq!(res::<ClutterConfig>(&app).density, 1.0 / 16.0);
         apply(&mut app, "WorldDetail", "1");

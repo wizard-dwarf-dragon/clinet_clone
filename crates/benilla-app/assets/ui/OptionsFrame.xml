@@ -601,6 +601,8 @@
                 rainSurfaces = "Wet Surfaces in Rain",
                 -- MONKEY (wind)
                 foliageWind = "Foliage Wind",
+                -- GFX (foliage distance)
+                foliageDistance = "Foliage Distance",
                 windGrass = "Grass",
                 windTrees = "Grass + Trees",
                 foliageWindStrength = "Foliage Wind Strength", -- MONKEY (fix-wind)
@@ -927,6 +929,17 @@
                         .. "is calmer, higher is a blustery day. Storms swing everything harder on top. "
                         .. "Grass still parts around characters the same way. Needs Foliage Wind on.",
                     -- MONKEY (ao): what the contact shadows touch and what they spare.
+                    -- GFX (foliage distance): the ground-clutter horizon.
+                    FOLIAGE_DISTANCE =
+                        "How far grass, reeds and small bushes are drawn. 70 yd is the original "
+                        .. "client's own limit, which is also where you can watch them appear as "
+                        .. "you walk; pushing it out moves that edge far enough away that the "
+                        .. "tufts arriving are too small to notice.\n\n"
+                        .. "Doubling it to 140 yd measured free. Past that it costs a little, and "
+                        .. "it costs it on the processor rather than the graphics card, which is "
+                        .. "the side this client has less of.\n\n"
+                        .. "Applies on Apply, because every patch of grass already drawn has to be "
+                        .. "rebuilt to the new distance.",
                     AMBIENT_OCCLUSION =
                         "Soft contact shadows where surfaces meet: under props and furniture, in the corners "
                         .. "between walls and floors, and around characters' feet. Low uses fewer samples; "
@@ -1053,6 +1066,8 @@
                 rainSurfaces = "Мокрые поверхности в дождь",
                 -- MONKEY (wind)
                 foliageWind = "Ветер листвы",
+                -- GFX (foliage distance)
+                foliageDistance = "Дальность травы",
                 windGrass = "Трава",
                 windTrees = "Трава + деревья",
                 foliageWindStrength = "Сила ветра листвы", -- MONKEY (fix-wind)
@@ -1386,6 +1401,17 @@
                         .. "спокойнее, больше — ветреный день. В грозу всё качается ещё сильнее. "
                         .. "Трава по-прежнему расступается вокруг персонажей. Работает, если включён ветер листвы.",
                     -- MONKEY (ao): Russian contact-shadow explanation.
+                    -- GFX (foliage distance)
+                    FOLIAGE_DISTANCE =
+                        "Насколько далеко рисуются трава, тростник и мелкие кусты. 70 ярдов — "
+                        .. "собственный предел оригинального клиента, и на этом же расстоянии "
+                        .. "видно, как они появляются при ходьбе; если отодвинуть край дальше, "
+                        .. "появляющиеся кустики станут слишком мелкими, чтобы это замечать.\n\n"
+                        .. "Удвоение до 140 ярдов по измерениям не стоит ничего. Дальше цена "
+                        .. "появляется, и платит её процессор, а не видеокарта — а именно "
+                        .. "процессора этому клиенту не хватает.\n\n"
+                        .. "Применяется по кнопке «Применить»: всю уже нарисованную траву нужно "
+                        .. "перестроить под новое расстояние.",
                     AMBIENT_OCCLUSION =
                         "Мягкие контактные тени там, где поверхности соприкасаются: под предметами и мебелью, "
                         .. "в углах между стенами и полом, у ног персонажей. «Низкое» использует меньше выборок; "
@@ -1505,6 +1531,7 @@
                 "RowFoliageWind",
                 -- MONKEY (fix-wind): the sway strength, right under its tier.
                 "RowFoliageWindStrength",
+                "RowFoliageDistance",
                 -- MONKEY (ao): appended so the other rows keep their indices.
                 "RowAmbientOcclusion",
                 -- MONKEY (lampfog)
@@ -4379,10 +4406,28 @@
                                             </OnLoad></Scripts>
                                         </Frame>
                                         <!-- MONKEY (ao): numeric tiers through the existing localised dropdown. -->
-                                        <Frame name="$parentRowAmbientOcclusion" inherits="OptionsDropdownRowTemplate">
+                                        <!-- GFX (foliage distance): the ground-clutter horizon, 70 yd (the
+                                             reference's own) to 300. Deferred like Shadow Distance: a drag
+                                             would re-cut every patch of grass already built on every tick. -->
+                                        <Frame name="$parentRowFoliageDistance" inherits="OptionsSliderRowTemplate">
                                             <Anchors>
                                                 <Anchor point="TOPLEFT" relativeTo="$parentRowFoliageWindStrength" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
                                                 <Anchor point="TOPRIGHT" relativeTo="$parentRowFoliageWindStrength" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                            </Anchors>
+                                            <Scripts><OnLoad>
+                                                OptionsRow_OnLoad(self, "foliageDistance",
+                                                    BENILLA_ADVGFX.foliageDistance,
+                                                    "BENILLA_TOOLTIP_FOLIAGE_DISTANCE")
+                                                -- `"yd"`: the stored value already IS a distance in
+                                                -- yards, like Shadow Distance beside it.
+                                                OptionsSliderRow_Setup(self, 70, 300, 10, "yd")
+                                                self.deferred = 1
+                                            </OnLoad></Scripts>
+                                        </Frame>
+                                        <Frame name="$parentRowAmbientOcclusion" inherits="OptionsDropdownRowTemplate">
+                                            <Anchors>
+                                                <Anchor point="TOPLEFT" relativeTo="$parentRowFoliageDistance" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowFoliageDistance" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
                                             </Anchors>
                                             <Scripts><OnLoad>
                                                 OptionsRow_OnLoad(self, "ambientOcclusion", BENILLA_ADVGFX.ambientOcclusion,
