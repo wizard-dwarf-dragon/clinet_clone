@@ -1188,3 +1188,157 @@ fn a_resolved_item_load_leaves_no_poll_running_on_the_players_whole_interface() 
          {timers_us:.1} us/tick"
     );
 }
+
+/// The unit grom's video holds the pointer on: an Ironforge Guard, whose plate is the four lines
+/// his tooltip shows (name, level, faction, PvP). The line count is the rebuild's payload, so a
+/// bare `live()` unit would price a plate nobody hovers.
+fn the_hovered_guard() -> UnitState {
+    UnitState {
+        exists: true,
+        has_object: true,
+        name: Some("Ironforge Guard".to_string()),
+        health: 5130,
+        max_health: 5130,
+        level: 55,
+        guid: 0x3002,
+        pvp: true,
+        reaction: 5,
+        faction_name: Some("Ironforge".to_string()),
+        creature_type_name: Some("Humanoid".to_string()),
+        ..Default::default()
+    }
+}
+
+/// One frame of the player's interface with the pointer held on a unit, optionally rebuilding its
+/// plate as the hover driver does when it decides the subject changed
+/// (`ui_tooltip::drive_mouseover_tooltip`).
+fn hover_frame(s: &mut UiScript, company: Company, plates: &[PlateFeed], rebuild: bool) -> usize {
+    feed_units(s, company);
+    // Held whatever the company: a solo player standing in a city still has a mouseover.
+    s.set_unit("mouseover", Some(the_hovered_guard()));
+    s.sync_nameplates(GEOMETRY, plates);
+    if rebuild {
+        s.clear_mouseover_override();
+        s.world_tooltip_unit("mouseover");
+    }
+    s.tick(1.0 / 60.0);
+    // The count is the answer to "does a rebuild re-measure its lines" — the one part of the
+    // live cost this harness's 6-units-a-character stand-in cannot price itself.
+    let measured = answer_measures(s);
+    s.resolve();
+    let _ = s.extract();
+    measured
+}
+
+/// What it costs to hold a mouseover plate over a unit, built once, versus rebuilt every frame.
+///
+/// The rebuild is a hide/show pair plus `clear_content` and a full line walk, so every tooltip
+/// hook in the interface — pfUI's skin, pfQuest's objective annotation, the two `OnShow` GUID
+/// readers — runs again. The driver is written to do it once per subject (`tooltip_unit.rs:311`:
+/// "a hide/show pair per new subject, not per frame"), and the whole question this prices is what
+/// happens when that gate stops holding, which is what `ui_tooltip`'s `lines_view` carrying
+/// the unit's position did to every NPC on a patrol.
+///
+/// Two shapes, because the guess was that they would differ: a crowded pull re-derives the layout
+/// graph every frame anyway (four plates a frame are strangers), so a rebuild's own dirtying
+/// looked like it would be partly already paid, where a player standing in a city has a settled
+/// graph and would pay for the whole resolve. **They do not differ.** Measured on grom's
+/// interface the rebuild costs 6.63 ms/frame under forty churning plates and 6.78 ms/frame with
+/// none up, against whole-frame baselines of 1.84 ms and 0.85 ms — so the cost is the plate's own
+/// line walk and the hooks hanging off it, flat, and not the graph it dirties. Both windows are
+/// kept because that is the finding.
+///
+/// The live asset probes are installed and report 0.001 ms/frame, and the plate re-measures no
+/// text (0.1 requests a frame, the same held or rebuilt): neither the patch chain nor the font
+/// engine is in this cost, so neither can explain the part of grom's 90-to-31 fps that the VM
+/// does not account for. Whatever the rest is, it is app-side, outside this harness.
+#[test]
+#[ignore = "bench — needs WOW_DATA and the player's AddOns; run explicitly with --release"]
+fn a_mouseover_plate_rebuilt_every_frame() {
+    let data = benilla_formats::wow_data_or_skip!();
+    let Some(root) = crate::ui_script::addons::root() else {
+        eprintln!("mouseover bench: no benilla-config/AddOns — nothing to measure");
+        return;
+    };
+    let mut s = load_the_players_ui(&root);
+    // The three host asset probes the live client installs, over the real patch chain: a rebuild
+    // re-sets every line's font and the plate's backdrop, and without them those verbs are free,
+    // which is the one shape the live client never runs.
+    static PROBES: std::sync::Mutex<ProbeTally> = std::sync::Mutex::new(ProbeTally {
+        texture_calls: 0,
+        texture_us: 0.0,
+        size_calls: 0,
+        size_us: 0.0,
+        font_calls: 0,
+        font_us: 0.0,
+    });
+    install_live_asset_probes(&mut s, &data, &root, &PROBES);
+    let plates = plate_feeds();
+    let per = f64::from(FRAMES);
+
+    for (shape, company, feed) in [
+        ("pull  (40 plates)", Company::Grouped, &plates[..]),
+        ("city  (no plates)", Company::Solo, &[][..]),
+    ] {
+        let (mut held, mut churning) = (0.0, 0.0);
+        for (label, rebuild, out) in [
+            ("held   ", false, &mut held),
+            ("rebuilt", true, &mut churning),
+        ] {
+            // Settle into this shape, and raise the plate outside the timing so the held window
+            // measures a hover that is *held*, not one that was never raised.
+            for _ in 0..30 {
+                hover_frame(&mut s, company, feed, rebuild);
+            }
+            s.world_tooltip_unit("mouseover");
+            let _ = s.take_errors();
+            let before = {
+                let p = PROBES.lock().unwrap();
+                (
+                    p.texture_calls,
+                    p.size_calls,
+                    p.font_calls,
+                    p.texture_us + p.size_us + p.font_us,
+                )
+            };
+            let mut measures = 0usize;
+            let t = Instant::now();
+            for _ in 0..FRAMES {
+                measures += hover_frame(&mut s, company, feed, rebuild);
+            }
+            *out = ms(t) / per;
+            let after = {
+                let p = PROBES.lock().unwrap();
+                (
+                    p.texture_calls,
+                    p.size_calls,
+                    p.font_calls,
+                    p.texture_us + p.size_us + p.font_us,
+                )
+            };
+            #[allow(clippy::cast_precision_loss)]
+            let measures_per = measures as f64 / per;
+            println!(
+                "[hover] {shape} {label}: {:.3} ms/frame — probes {:.1}+{:.1}+{:.1} calls/f \
+                 {:.3} ms/f · {measures_per:.1} text measures/f",
+                *out,
+                (after.0 - before.0) as f64 / per,
+                (after.1 - before.1) as f64 / per,
+                (after.2 - before.2) as f64 / per,
+                (after.3 - before.3) / per / 1000.0,
+            );
+            let errs = s.take_errors();
+            if !errs.is_empty() {
+                println!(
+                    "[hover] {shape} {label} {} error(s); first: {}",
+                    errs.len(),
+                    errs[0]
+                );
+            }
+        }
+        println!(
+            "[hover] {shape} the rebuild costs {:.3} ms/frame",
+            churning - held
+        );
+    }
+}

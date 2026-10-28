@@ -558,3 +558,73 @@ fn the_spell_feed_runs_after_the_trainer_feed() {
         feed_spell_tooltips
     ));
 }
+
+/// A unit plate is rebuilt when its *subject* changes, and a unit that walks is the same subject.
+///
+/// The rebuild is a hide/show pair through every tooltip hook in the interface, so the driver gates
+/// it on [`lines_view`] — and `lines_view` once carried the unit's whereabouts twice over: the
+/// resolved [`UnitState::position`] and the raw `posX`/`posY` columns inside
+/// [`UnitState::fields`]. Both move every frame a guard is on patrol, so the gate never held and
+/// the plate was torn down and rebuilt at the frame rate. grom's symptom was exactly that shape:
+/// mousing over a walking NPC dropped him from ~90 fps to ~31, mousing over a standing one cost
+/// nothing, and the *same* Ironforge Guard was free while it stood at a waypoint.
+#[test]
+fn a_unit_that_walks_does_not_rebuild_its_plate() {
+    let store = ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+        (22u16, 3000u32), // UNIT_FIELD_HEALTH
+        (24u16, 3000u32), // UNIT_FIELD_MAXHEALTH
+    ]));
+    let here = crate::ui_unit::snapshot(
+        &store,
+        Some("Ironforge Guard".into()),
+        4,
+        None,
+        Some((-4900.0, -960.0, 500.0)),
+    );
+    // One frame of patrol: about 14 cm at a walk, which is what the interpolated `Transform`
+    // moves between two 60 Hz frames.
+    let there = crate::ui_unit::snapshot(
+        &store,
+        Some("Ironforge Guard".into()),
+        4,
+        None,
+        Some((-4900.117, -960.0, 500.0)),
+    );
+    assert_ne!(
+        here, there,
+        "the snapshots must differ, or this proves nothing"
+    );
+    assert_eq!(
+        lines_view(&here),
+        lines_view(&there),
+        "a step of patrol is not a new subject: it must not rebuild the plate"
+    );
+    assert!(
+        lines_view(&here).position.is_none() && lines_view(&here).fields.is_empty(),
+        "neither copy of the unit's whereabouts may sit in the rebuild key"
+    );
+}
+
+/// The other half of the same gate: a late answer under one hover *must* rebuild the plate, which
+/// is the whole reason the key is a snapshot and not just the GUID. A creature query lands a few
+/// frames after the hover and fills the subtitle line.
+#[test]
+fn a_late_creature_answer_still_rebuilds_the_plate() {
+    let store = ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
+        22u16, 3000u32,
+    )]));
+    let bare = crate::ui_unit::snapshot(&store, None, 4, None, Some((0.0, 0.0, 0.0)));
+    let mut named = crate::ui_unit::snapshot(
+        &store,
+        Some("Myra Tyrngaarde".into()),
+        4,
+        None,
+        Some((0.0, 0.0, 0.0)),
+    );
+    named.subtitle = Some("Bread Vendor".into());
+    assert_ne!(
+        lines_view(&bare),
+        lines_view(&named),
+        "a name and a subtitle are lines: they must rebuild the plate"
+    );
+}

@@ -586,12 +586,39 @@ fn note_corpse_miss(last: &mut Option<(u64, &'static str)>, guid: u64, why: &'st
     info!("corpse plate: {guid:#x} draws none — {why}");
 }
 
+/// The part of a snapshot a unit plate's **lines** are drawn from: everything but the live
+/// quantities, which the bar watcher drives, and everything but the unit's whereabouts.
+///
+/// This is the rebuild key, so every field left in it is a reason to tear the plate down and build
+/// it again — and a rebuild is a hide/show pair through every tooltip hook in the interface
+/// (`tooltip_unit.rs:311`). So a field that churns while the subject has not changed turns
+/// "once per hover" into "every frame", which is what mousing over a *walking* NPC did:
+/// [`UnitState::position`] is its interpolated `Transform`, and [`UnitState::fields`] carries the
+/// same thing again as the raw `posX`/`posY` columns `GetUnitField` answers from. Neither draws a
+/// line, and both move every frame a guard is on patrol, so the plate was rebuilt at the frame
+/// rate for as long as the pointer stayed on one. The bench
+/// (`addon_harness::tick_bench_tests::a_mouseover_plate_rebuilt_every_frame`) prices that at
+/// 6.7 ms a frame of VM time on grom's interface, flat whether forty nameplates are churning or
+/// nothing is; his own session fell from ~90 fps to ~31, so the app-side half of a plate being
+/// hidden and shown again costs more still.
+///
+/// Zeroed rather than listed positively: the struct gains fields, and a new one that does draw a
+/// line should rebuild the plate by default. Only what cannot draw one is taken out.
 fn lines_view(s: &UnitState) -> UnitState {
     UnitState {
+        // The bar watcher's own inputs (`tooltip_unit::on_unit_push`), which is why they were the
+        // first fields out of this key.
         health: 0,
         max_health: 0,
         power: 0,
         max_power: 0,
+        powers: [0; 5],
+        max_powers: [0; 5],
+        // Raw descriptor columns for `GetUnitData`/`GetUnitField`. No plate line reads them, and
+        // they carry `posX`/`posY`.
+        fields: Vec::new(),
+        // Where the unit stands. SuperWoW's `UnitPosition` reads it; no line does.
+        position: None,
         ..s.clone()
     }
 }
@@ -674,7 +701,9 @@ fn drive_mouseover_tooltip(
 
     if let Some((guid, state)) = unit.filter(|_| go.is_none()) {
         // Push first: the builder reads the token. Rebuild on a new target or a late name or
-        // creature answer; health and power stay out of the key, since the watcher drives the bar.
+        // creature answer, and on nothing else: health and power stay out of the key because the
+        // watcher drives the bar, and position stays out because a unit that walks is still the
+        // same subject ([`lines_view`]).
         let key = lines_view(&state);
         script.set_unit("mouseover", Some(state));
         if *last != LastHover::Unit(guid) || last_lines.as_ref() != Some(&key) {
