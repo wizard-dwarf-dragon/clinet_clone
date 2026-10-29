@@ -27,7 +27,9 @@ use bevy::input::mouse::{
 };
 use bevy::math::DVec2;
 use bevy::prelude::*;
-use bevy::window::{CursorLeft, CursorMoved, PrimaryWindow};
+use bevy::window::{
+    CursorGrabMode, CursorLeft, CursorMoved, CursorOptions, PrimaryWindow, RawHandleWrapper,
+};
 
 use super::LoadingScreen;
 
@@ -121,6 +123,22 @@ impl Buttons<'_> {
     }
 }
 
+/// Can a `Some` written to the window's cursor position actually land?
+///
+/// On Wayland it cannot unless the pointer is **locked**: there is no protocol for a client to
+/// warp a free pointer, so winit's backend refuses outright — `cursor position can be set only
+/// for locked cursor`, which is the one `bevy_winit::system::changed_windows` ERROR in grom's log,
+/// once per login, from the hand-back below. Nothing is lost by not asking: the write could never
+/// have moved the pointer, and the position it would have restored arrives anyway with his first
+/// mouse move. What is gained is that the one ERROR a login prints is no longer one with no
+/// remedy.
+///
+/// Taken as two plain values rather than as the window, so the rule itself is testable without a
+/// real surface.
+fn a_warp_can_land(wayland: bool, grab: CursorGrabMode) -> bool {
+    !wayland || grab == CursorGrabMode::Locked
+}
+
 /// `PreUpdate`, in [`CoverInput`]: take the whole input plane while the cover is up. The cover
 /// rises in `Update`, so its raise frame still takes input; that frame is also the first to draw
 /// it, so input stops exactly on the frames after the cover was shown.
@@ -128,6 +146,9 @@ fn swallow_input_under_the_cover(
     screen: Res<LoadingScreen>,
     mut pointer: ResMut<CoveredPointer>,
     mut window: Query<&mut Window, With<PrimaryWindow>>,
+    // Disjoint from the `&mut Window` above, so the two queries coexist: what the platform will
+    // accept, for [`a_warp_can_land`].
+    surface: Query<(Option<&RawHandleWrapper>, &CursorOptions), With<PrimaryWindow>>,
     mut departures: MessageReader<CursorLeft>,
     mut buttons: Buttons,
     mut raw: RawInput,
@@ -151,8 +172,15 @@ fn swallow_input_under_the_cover(
             pointer.blanked = false;
             let stashed = pointer.stashed.take();
             let left = std::mem::take(&mut pointer.left);
+            let can_land = surface.single().is_ok_and(|(handle, cursor)| {
+                let wayland = matches!(
+                    handle.map(RawHandleWrapper::get_display_handle),
+                    Some(raw_window_handle::RawDisplayHandle::Wayland(_))
+                );
+                a_warp_can_land(wayland, cursor.grab_mode)
+            });
             if let Ok(mut window) = window.single_mut() {
-                if here.is_none() && !left && window.focused {
+                if can_land && here.is_none() && !left && window.focused {
                     window.set_physical_cursor_position(stashed);
                 }
             }
@@ -193,6 +221,28 @@ pub(super) fn build(app: &mut App) {
 mod tests {
     use super::*;
     use bevy::input::ButtonState;
+
+    /// The rule winit's Wayland backend actually enforces, so the hand-back asks only where the
+    /// answer can be yes.
+    #[test]
+    fn a_warp_only_lands_off_wayland_or_with_the_pointer_locked() {
+        assert!(
+            a_warp_can_land(false, CursorGrabMode::None),
+            "X11, Windows and macOS warp a free pointer"
+        );
+        assert!(
+            !a_warp_can_land(true, CursorGrabMode::None),
+            "a free pointer on Wayland cannot be warped by any client \u{2014} this is the ERROR"
+        );
+        assert!(
+            !a_warp_can_land(true, CursorGrabMode::Confined),
+            "confined is not locked: winit's gate is the lock"
+        );
+        assert!(
+            a_warp_can_land(true, CursorGrabMode::Locked),
+            "a locked pointer is the one Wayland case that works, so do not refuse it"
+        );
+    }
 
     #[test]
     fn a_press_under_the_cover_never_happened_and_a_held_one_is_released_once() {

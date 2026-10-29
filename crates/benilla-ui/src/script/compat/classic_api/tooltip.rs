@@ -33,12 +33,20 @@
 //! `GetGameObject`/`HasGameObject` **reverse this file's other "not built" note** on the same
 //! mechanism and for a larger measured cost; the reasoning is at the registration, not here.
 //!
+//! `SetSpellByID` **reverses that list's third decision**, and is the one entry of the `Set*ByID`
+//! family built: the shape check that list deferred found there was no aliasing to do, because
+//! `tooltip_spell::set_spell_by_id` already takes a bare id and every 1.12 spell verb funnels
+//! through it. The reasoning is at the registration; it cost 7 raises and 7 empty action-button
+//! tooltips in one session.
+//!
 //! Not built, each with the reason:
-//! - **`SetItemByID`, `SetSpellByID`, `AddSpellByID`, `SetInventoryItemByID`**: these are *setters*
-//!   whose 1.12 counterparts already exist under their own names (`SetHyperlink` for an item id,
+//! - **`SetItemByID`, `AddSpellByID`, `SetInventoryItemByID`**: these are *setters* whose 1.12
+//!   counterparts already exist under their own names (`SetHyperlink` for an item id,
 //!   `SetSpellBookItem`/`SetTrainerService` for a spell). Adding an id-first alias is cheap but
-//!   would need its own argument-shape decisions, and the readers above are what addons are
-//!   actually blocked on; left for a pass that can check each against the stock verb it aliases.
+//!   would need its own argument-shape decisions, and nothing installed here has asked for one:
+//!   the addon that needed the spell id reaches items through the stock `SetBagItem` and
+//!   `SetInventoryItem` on the very next branch (`Core.lua:4223`). Each is a few lines when a log
+//!   names it, on the pattern `SetSpellByID` set.
 //! - **`SetTalentByID`, `SetEquipmentSet`, `SetTotem`**: no backing — `Talent.dbc` is not
 //!   reachable from this crate, 1.12 has no equipment-set feature at all, and no totem state
 //!   exists (`docs/ADDON_COMPAT.md`'s `Totem` row).
@@ -192,6 +200,63 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 crate::script::tooltip_item::compare_link_against_worn(lua, &this, &link, index)
             },
         )?,
+    )?;
+
+    // `SetSpellByID(spellID)`: fill this tooltip from a spell's own id. **This reverses this
+    // file's "not built" note on the `Set*ByID` family**, for the one member of it that costs
+    // errors, and the note's objection is answered rather than waived: it said each alias needs
+    // its own argument-shape check against the 1.12 verb it stands in for. Done, and the check is
+    // what makes this four lines — `tooltip_spell::set_spell_by_id` *is* the body every spell
+    // verb in this client already funnels through (`SetSpell`, `SetShapeshift`, `SetPetAction`,
+    // `SetTrainerService`), and it takes a bare spell id, because 1.12's own verbs all have to
+    // turn their book slot or list row into one first. So there is no aliasing here at all: this
+    // is the shared body reached by the argument it actually wants.
+    //
+    // `show_rank` is the one decision the shape check had to make, and it is **true**, which is
+    // `SetAction`'s choice rather than `SetSpell`'s. The split is not arbitrary: the spellbook
+    // draws "Rank N" itself as the button's `subSpellName` (`SpellBookFrame.lua`), so its tooltip
+    // would say it twice, while an action button has no such label and its tooltip carries the
+    // rank. A caller naming a spell by id has no button label either, and the one caller here is
+    // standing in for exactly an action button's tooltip, so it takes the action's shape.
+    //
+    // An id with no cached tooltip view renders empty and *asks* for it
+    // (`tooltip_spell::spell_view_of` files a `spell_tooltip_asks` entry `ui_tooltip`'s feed
+    // drains), which is how every other spell verb behaves on a cold id. Here the cold id is the
+    // **common** case rather than the rare one, and the caller says so: this path is the one
+    // CleveRoids falls back to for a `spell:<id>` macro naming a spell **not in either
+    // spellbook** (`Extensions/Tooltip/Generic.lua:444` — if `FindSpellBookSlotByID` finds a slot
+    // it uses the stock `SetSpell` instead, at `Core.lua:4244`). That is still fine without a
+    // special case: the app's feed builds a view for any id in the spell catalog, book or not, and
+    // an action button re-asks its own tooltip every `TOOLTIP_UPDATE_TIME` while the pointer rests
+    // on it, so the fill lands within 0.2 s of the hover rather than on the next one.
+    //
+    // Built because it raises on **every action-bar hover** of a macro that resolves to a spell:
+    // SuperCleveRoidMacros tooltips a macro's resolved spell through it
+    // (`SuperCleveRoidMacros/Core.lua:4217`), reached from pfUI's own `ButtonEnter`
+    // (`pfUI/modules/actionbar.lua:449`), so the hover raises *and* leaves the button with no
+    // tooltip at all. 7 raises in one 19-minute session of grom's, which is 7 buttons he pointed
+    // at and got nothing from.
+    m.set(
+        "SetSpellByID",
+        lua.create_function(|lua, (this, spell_id): (Table, Value)| {
+            // `lua_isnumber`'s acceptance, as the rest of this surface uses; a nil or a
+            // non-number is nothing to show, not a raise, because every caller reaches this from
+            // a lookup that may have missed.
+            let Some(id) = as_number(&spell_id).filter(|n| *n >= 0.0) else {
+                return Ok(());
+            };
+            crate::script::tooltip_spell::set_spell_by_id(
+                lua,
+                &this,
+                id as u32,
+                None,
+                crate::script::tooltip_spell::SpellRenderOpts {
+                    show_rank: true,
+                    ..Default::default()
+                },
+                None,
+            )
+        })?,
     )?;
 
     // `GetItem()` → `(name, link, itemID)`, nothing at all for a tooltip not showing an item.
@@ -638,6 +703,93 @@ mod tests {
         assert!(
             !s.eval::<bool>("return tip:HasSpell()").unwrap(),
             "an item tooltip is not a spell tooltip"
+        );
+    }
+
+    /// The defect this verb was built for: an action-bar hover of a macro that resolves to a
+    /// spell. The addon reaches it with nothing but the id (`SuperCleveRoidMacros/Core.lua:4217`),
+    /// so the whole plate has to come from that one argument.
+    #[test]
+    fn set_spell_by_id_renders_a_spell_from_its_id_alone() {
+        use crate::script::SpellTooltipView;
+        let mut s = UiScript::new().unwrap();
+        s.set_screen_size(800.0, 600.0);
+        s.set_spell_tooltip(
+            133,
+            SpellTooltipView {
+                name: "Fireball".into(),
+                rank: Some("Rank 1".into()),
+                cost: Some("30 Mana".into()),
+                range: Some("30 yd range".into()),
+                cast_time: Some("1.5 sec cast".into()),
+                description: "Hurls a fiery ball.".into(),
+                ..Default::default()
+            },
+        );
+        s.run(
+            r#"
+            local b = CreateFrame("Button", "CAIdHost"); b:SetPoint("CENTER", 0, 0)
+            b:SetWidth(10); b:SetHeight(10)
+            tip = CreateFrame("GameTooltip", "CAIdTip")
+            tip:SetOwner(b, "ANCHOR_RIGHT")
+            tip:SetSpellByID(133)
+        "#,
+        )
+        .unwrap();
+        assert!(
+            s.eval::<bool>("return tip:IsShown()").unwrap(),
+            "the plate has to come up, not just fill: the addon's own Show() follows but the \
+             button had no tooltip at all while this raised"
+        );
+        assert_eq!(
+            s.eval::<String>("return CAIdTipTextLeft1:GetText()")
+                .unwrap(),
+            "Fireball"
+        );
+        // The one shape decision: the action's `showRank`, not the spellbook's, because a caller
+        // naming a spell by id has no `subSpellName` label to read the rank off.
+        assert!(
+            s.eval::<bool>("return CAIdTipTextRight1:IsShown()")
+                .unwrap(),
+            "the rank column shows, as it does on an action button"
+        );
+        assert_eq!(
+            s.eval::<String>("return CAIdTipTextRight1:GetText()")
+                .unwrap(),
+            "Rank 1"
+        );
+        // Through the one renderer, so the subject is recorded and this file's own readers answer.
+        let (name, rank, id) = s
+            .eval::<(String, String, i64)>("return tip:GetSpell()")
+            .unwrap();
+        assert_eq!(
+            (name.as_str(), rank.as_str(), id),
+            ("Fireball", "Rank 1", 133)
+        );
+        assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
+    }
+
+    /// Every caller reaches this from a lookup that can miss, so neither a nil nor an id with no
+    /// cached view may raise — the raise is the whole defect.
+    #[test]
+    fn set_spell_by_id_takes_a_miss_and_a_nil_without_raising() {
+        let s = UiScript::new().unwrap();
+        s.run(
+            r#"
+            local b = CreateFrame("Button", "CAMissHost"); b:SetPoint("CENTER", 0, 0)
+            tip = CreateFrame("GameTooltip", "CAMissTip")
+            tip:SetOwner(b, "ANCHOR_RIGHT")
+            tip:SetSpellByID(nil)
+            tip:SetSpellByID(133)
+            tip:SetSpellByID("not a spell")
+        "#,
+        )
+        .unwrap();
+        assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
+        assert_eq!(
+            s.arity("tip:GetSpell()").unwrap(),
+            0,
+            "nothing was shown, so nothing is the subject"
         );
     }
 

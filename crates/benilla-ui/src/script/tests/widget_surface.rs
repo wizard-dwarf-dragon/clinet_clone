@@ -210,6 +210,11 @@ const ALLOWED_BEYOND: &[(&str, &str, &str)] = &[
         "ClassicAPI: whether the plate is showing a world object, the GetGameObject sibling Has* every other subject already has",
     ),
     (
+        "SetSpellByID",
+        "GameTooltip",
+        "ClassicAPI: fill the plate from a spell id alone. The one Set*ByID the family's \"needs an argument-shape check first\" note was lifted for, and the check is why it is allowed rather than removed: tooltip_spell::set_spell_by_id is the body all four of 1.12's own spell verbs funnel through and it already takes a bare id, so this adds a door onto existing behaviour and no behaviour of its own. SuperCleveRoidMacros/Core.lua:4217 reaches it from pfUI's ButtonEnter for a spell:<id> macro naming a spell in neither spellbook; its absence was 7 raises in one session and 7 action buttons with no tooltip at all",
+    ),
+    (
         "GetOwner",
         "GameTooltip",
         "ClassicAPI: the frame SetOwner was given, which the stock tooltip already keeps",

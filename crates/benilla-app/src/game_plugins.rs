@@ -889,7 +889,15 @@ pub(crate) mod schedule_tests {
     /// camera belongs. It could never be registered here — `&mut Transform` on a camera is
     /// shared with everything that moves anything — which is what kept the planar-water lane
     /// behind an env var instead of a setting.
-    const UPDATE_ACTIONABLE_CEILING: usize = 4_952;
+    /// +2 for `textinput::open_early`, which resolves the OS pasteboard once the window can give
+    /// the Wayland display pointer. Both pairs are the shape `log_new_corpses` describes two notes
+    /// up: they are against the net dispatch and the collider finisher, the schedule's two
+    /// exclusive `&mut World` systems, which pair with everything they have no declared order
+    /// against and which bevy cannot classify because it cannot see their access. There is nothing
+    /// to declare an order *about*: it reads one window's `RawHandleWrapper` and writes one
+    /// `NonSend` handle neither of them can name, and its `run_if` is the handle's own
+    /// "unresolved" bit, so it runs at most once in a process and then never again.
+    const UPDATE_ACTIONABLE_CEILING: usize = 4_954;
     const UPDATE_ACTIONABLE_SLACK: usize = 40;
 
     fn ratchet(what: &str, n: usize, ceiling: usize, slack: usize) {

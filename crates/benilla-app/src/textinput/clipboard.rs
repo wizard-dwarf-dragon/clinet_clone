@@ -131,8 +131,29 @@ pub(crate) struct HostClipboard {
 }
 
 impl HostClipboard {
-    /// Resolve the backend on first use, once the window gives the Wayland pointer.
-    fn ensure(&mut self, wl_display: Option<*mut c_void>) {
+    /// Has the backend been resolved yet? The gate on [`open_early`](super::open_early), so the
+    /// opening pass costs one `run_if` for the rest of the run rather than a system that returns.
+    pub(crate) fn is_open(&self) -> bool {
+        self.opened
+    }
+
+    /// Resolve the backend, which [`open_early`](super::open_early) does as soon as the window can
+    /// give the Wayland pointer — **not** on the first paste, and that is the whole point.
+    ///
+    /// `smithay-clipboard` runs its own connection and its own `wl_seat`, and it will only read a
+    /// selection for a seat it has `latest_seat` for. That field is set by a `wl_keyboard`
+    /// `Key`/`Modifiers` event or a pointer press — *not* by `Enter`, which only sets `has_focus`
+    /// (`smithay-clipboard-0.7.3/src/state.rs:522`, `:386`). So a backend opened on the first
+    /// Ctrl+V has a keyboard object younger than the chord that asked for the paste: those key
+    /// events were delivered before it existed, nothing has set `latest_seat`, and the load fails
+    /// with "no events received on any seat" — which is exactly what grom's 2026-10-28 log holds,
+    /// once, for his one paste of the session. Any later keypress sets it, so the *second* paste
+    /// of a session worked and the first never could.
+    ///
+    /// Opening early is right for the other backends too: arboard's X11 handle is the clipboard
+    /// owner for the run (the note on the resource), so the run should hold it from the start
+    /// rather than from whenever someone first copies.
+    pub(crate) fn ensure(&mut self, wl_display: Option<*mut c_void>) {
         if self.opened {
             return;
         }

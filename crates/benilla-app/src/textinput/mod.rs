@@ -25,7 +25,31 @@ impl Plugin for TextInputPlugin {
         // Held for the whole run: on X11 dropping the handle clears the clipboard. `NonSend`: no
         // backend is `Sync`, and NSPasteboard is main-thread-only.
         app.init_non_send_resource::<HostClipboard>();
+        app.add_systems(Update, open_early.run_if(clipboard_unopened));
     }
+}
+
+/// Only until the backend is resolved, which is once per run: a `run_if` rather than a system
+/// that returns on line one, since a registered system still moves the frame either way.
+fn clipboard_unopened(clipboard: Option<NonSend<HostClipboard>>) -> bool {
+    clipboard.is_some_and(|c| !c.is_open())
+}
+
+/// Resolve the pasteboard backend as soon as the window can give the Wayland display pointer,
+/// rather than on the first paste. [`HostClipboard::ensure`] has the reason: a Wayland backend
+/// opened by the Ctrl+V that wants to read is younger than that chord's own key events, and
+/// `smithay-clipboard` reads a selection only for a seat it has seen a key or click on.
+fn open_early(
+    mut clipboard: NonSendMut<HostClipboard>,
+    window: Query<&bevy::window::RawHandleWrapper, With<bevy::window::PrimaryWindow>>,
+) {
+    // No handle yet is not a failure: the gate holds and the next frame tries again. Calling
+    // `ensure` here would spend the one attempt on a display pointer that does not exist, and
+    // land every Wayland session on arboard, which here speaks only X11.
+    let Ok(handle) = window.single() else {
+        return;
+    };
+    clipboard.ensure(wayland_display(Some(handle)));
 }
 
 /// The modifier snapshot for this frame, read once and handed to every [`feed_key`] call.
@@ -159,6 +183,26 @@ pub(crate) fn tick_caret(field: &mut EditBoxState, focused: bool, dt: f32) -> bo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The eager open has exactly one attempt (`HostClipboard::opened`), so spending it on a
+    /// frame with no window handle would strand every Wayland session on arboard, which here
+    /// speaks only X11 — the paste failure this pass exists to fix, made permanent. The gate has
+    /// to still be open after a frame that had no window, and no backend may have been resolved.
+    #[test]
+    fn the_early_open_does_not_spend_its_one_attempt_before_there_is_a_window() {
+        let mut app = App::new();
+        app.add_plugins(TextInputPlugin);
+        app.update();
+        let clipboard = app
+            .world()
+            .get_non_send_resource::<HostClipboard>()
+            .expect("the plugin installs the resource");
+        assert!(
+            !clipboard.is_open(),
+            "no window handle yet, so nothing may have been opened; `clipboard_unopened` is \
+             that same bit, so the gate is still open for the frame that does have one"
+        );
+    }
 
     #[test]
     fn letters_filter_applies_to_pasted_text() {

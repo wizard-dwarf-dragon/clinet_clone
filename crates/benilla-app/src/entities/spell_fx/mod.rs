@@ -671,7 +671,14 @@ fn replace_same_slot(
         if let Some(root) = i.root {
             // Through the shared teardown `0x6203e0`, so its particles finish.
             drain_instance_emitters(emitters, root);
-            commands.entity(root).despawn();
+            // `try_` because a recorded root is a *stored handle*, not a queried entity, and the
+            // instance list is reconciled lazily: `attach_spell_fx` is the system that notices a
+            // root lost with the unit's whole visual (a display swap, a despawn) and re-arms or
+            // drops the instance, so between that loss and that pass every site here holds a
+            // handle to an entity the world no longer has. Bevy's plain `despawn` reports one as
+            // a command error, which is how this was found in grom's log, and there is nothing to
+            // report: the entity going is exactly what this wanted.
+            commands.entity(root).try_despawn();
         }
         false
     });
@@ -700,7 +707,8 @@ fn reap_matching(
             if let Some(root) = i.root {
                 // Destroyed at once, through `0x6203e0` like any other, so its particles drain.
                 drain_instance_emitters(emitters, root);
-                commands.entity(root).despawn();
+                // `try_`, for the reason `replace_same_slot` gives.
+                commands.entity(root).try_despawn();
             }
             return false;
         };
@@ -751,7 +759,11 @@ pub(super) fn attach_spell_fx(
                     if let Some(root) = inst.root {
                         // The `0x6203e0` teardown: the particles outlive the flash.
                         drain_instance_emitters(&mut emitters, root);
-                        commands.entity(root).despawn();
+                        // `try_`, for the reason `replace_same_slot` gives — and reachable from
+                        // here in particular because this clock is read *before* the lost-root
+                        // check below, so a flash whose root went with the visual and then
+                        // expires arrives with a dead handle.
+                        commands.entity(root).try_despawn();
                     }
                     if benilla_assets::trace::enabled() {
                         benilla_assets::trace::line(
