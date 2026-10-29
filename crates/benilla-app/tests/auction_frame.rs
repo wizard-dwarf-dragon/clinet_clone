@@ -736,6 +736,11 @@ fn the_create_gate_and_the_deposit() {
         benilla_ui::script::ItemTemplateView {
             name: "Linen Cloth".into(),
             sell_price: 25,
+            // Linen Cloth's real stack. It matters now: the realm's own
+            // `CalculateAuctionDeposit` scales by `(maxStack - stackSize)`
+            // (`Blizzard_AuctionUI.lua:1123`), and a template with no stack size reads 1, which
+            // makes the factor *shrink* below 1 for a two-item stack.
+            stackable: 20,
             ..Default::default()
         },
     );
@@ -785,11 +790,20 @@ fn the_create_gate_and_the_deposit() {
             .unwrap(),
         "an item, a 1g start price and no buyout is a valid auction"
     );
-    // 5% of the stack's vendor value (2 x 25c = 50c) floors to 2c, per two-hour unit: 24h is 24c.
+    // **The realm's arithmetic, not ours.** `Blizzard_AuctionUI.lua:1118` defines its own
+    // `CalculateAuctionDeposit` and so replaces the engine binding the moment that file loads:
+    //   floor(price * (duration/120) * (1 + (maxStack - stackSize) * 0.05) * 0.025)
+    // with price the stack's vendor value (2 x 25c = 50c), maxStack 20 and stackSize 2.
+    // 24h: 50 * 12 * 1.9 * 0.025 = 28.5 -> 28. 2h: 50 * 1 * 1.9 * 0.025 = 2.375 -> 2.
+    //
+    // It used to read 24 and 2, which was the engine's own `deposit_for`, because the realm's
+    // file **never loaded**: its `AuctionFrameAuctions_OnLoad` raised on a nil `maxStack` —
+    // `GetAuctionSellItemInfo` answered the reference's six values and that formula wants eight.
+    // The raise took the whole Blizzard_AuctionUI load with it, and 14 of this file's tests.
     assert_eq!(
         s.eval::<i64>("return CalculateAuctionDeposit(1440)")
             .unwrap(),
-        24
+        28
     );
     assert_eq!(
         s.eval::<i64>("return CalculateAuctionDeposit(120)")

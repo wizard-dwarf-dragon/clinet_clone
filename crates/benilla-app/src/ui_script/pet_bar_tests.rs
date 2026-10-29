@@ -21,7 +21,6 @@ pub(super) fn load_pet_bar(s: &UiScript) {
         r"Interface\FrameXML\MoneyFrame.xml",
         "Interface\\FrameXML\\GameTooltip.xml",
         "Interface\\FrameXML\\ActionBarFrame.xml",
-        "Interface\\FrameXML\\BonusActionBarFrame.xml",
         r"Interface\FrameXML\UIPanelTemplates.lua",
         r"Interface\FrameXML\UIPanelTemplates.xml",
         r"Interface\FrameXML\OptionsFrameTemplates.xml",
@@ -33,7 +32,19 @@ pub(super) fn load_pet_bar(s: &UiScript) {
         "KeyBindingsPage.xml",
         "OptionsFrame.xml",
         "Interface\\FrameXML\\MultiActionBars.xml",
+        // **Toc order, and it is load-bearing.** `PetActionBarFrame.xml` is row 83 of the realm's
+        // FrameXML.toc and `BonusActionBarFrame.xml` is row 84. Loaded the other way round, the
+        // managed-positions pass runs first — `ShapeshiftBar_OnLoad` calls it
+        // (`BonusActionBarFrame.lua:109` → `:157`) — and the kit seats a bare stand-in under the
+        // name `PetActionBarFrame`, because that pass does `PetActionBarFrame:IsShown()`
+        // (`UIParent.lua:2065`) and a nil would raise. A frame's publish to `_G` is
+        // non-overwriting (`0x701bd0`), so the real frame could never take the name back: it
+        // loaded with no scripts attached, `PetActionBar_OnLoad` never ran, `showgrid` stayed nil
+        // instead of 0, and `ShowPetActionBar`'s `showgrid == 0` gate refused forever. Nine tests,
+        // no script errors, and the shelf simply never drew — the same shape, and the same seat
+        // list, that cost 137 tests through `ChatFrame1`.
         "Interface\\FrameXML\\PetActionBarFrame.xml",
+        "Interface\\FrameXML\\BonusActionBarFrame.xml",
         "Interface\\FrameXML\\UIMenu.xml",
         "Interface\\FrameXML\\ChatFrame.xml",
         "Interface\\FrameXML\\FloatingChatFrame.xml",
@@ -638,10 +649,17 @@ fn token_tooltips_name_their_binding_and_pet_spells_do_not() {
     assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
 }
 
-/// The append is unguarded and `GetBindingText` answers "" for a nil key (UIParent.lua:1819-1821),
-/// so an unbound token shows empty parentheses. Stock binds CTRL-1..CTRL-0, so this unbinds one.
+/// An unbound token row shows **no parentheses**, because the realm guards the append.
+///
+/// Stock 1.12 concatenated unconditionally and `GetBindingText` answers `""` for a nil key
+/// (`UIParent.lua:1819-1821`), so an unbound row there read `Attack ()`. The realm's
+/// `PetActionButton_SetHotkeys` neighbour now wraps it — `if ( key ~= "" ) then ... AppendText`
+/// (`PetActionBarFrame.lua:290`) — so the empty pair never gets written. This test asserted the
+/// older shape and was red for that reason alone; the client was right.
+///
+/// Stock binds CTRL-1..CTRL-0, so this unbinds one.
 #[test]
-fn an_unbound_token_row_renders_the_references_empty_parentheses() {
+fn an_unbound_token_row_renders_no_parentheses_at_all() {
     benilla_formats::wow_data_or_skip!();
     let mut s = hovered_pet_bar();
     s.run(r#"SetBinding("CTRL-1")"#).unwrap();
@@ -656,8 +674,8 @@ fn an_unbound_token_row_renders_the_references_empty_parentheses() {
     s.resolve();
     assert_eq!(
         tooltip_line1(&s),
-        "Attack|cffffd200 ()|r",
-        "unbound: the parentheses stay, empty — the ref's own unguarded concatenation"
+        "Attack",
+        "unbound: the realm's `if ( key ~= \"\" )` guard means no pair is appended at all"
     );
     assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
 }

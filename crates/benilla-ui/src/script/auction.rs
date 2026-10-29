@@ -248,9 +248,16 @@ fn row_at(model: &Model, kind: &str, index: usize) -> Option<AuctionItemRow> {
         .cloned()
 }
 
-/// The sell slot's `(name, texture, count, quality, canUse, stackValue)`, `stackValue` being the
-/// vendor price times the stack: the base of the suggested opening price and the deposit.
-fn sell_item_info(model: &Model) -> Option<(String, Option<String>, u32, i64, bool, u32)> {
+/// The sell slot's `(name, texture, count, quality, canUse, stackValue, maxStack, link)`.
+///
+/// `stackValue` is the vendor price times the stack: the base of the suggested opening price and
+/// the deposit. The last two are **beyond 1.12** — the reference returns exactly six
+/// (`reference/1.12-shapes.tsv`) — and they are here because the realm's own
+/// `Blizzard_AuctionUI.lua` reads them: its rewritten `CalculateAuctionDeposit` is
+/// `floor(price * (duration/120) * (1 + (maxStack - stackSize) * 0.05) * 0.025)` (l.1123), so a
+/// nil `maxStack` is arithmetic on nil. That raise came out of `AuctionFrameAuctions_OnLoad`, so
+/// it took the **whole** Blizzard_AuctionUI load with it — the window never built at all.
+fn sell_item_info(model: &Model) -> Option<SellItemInfo> {
     let it = model.auction_sell_item.as_ref()?;
     // The real stack size, not the split-carry field: the deposit is per stack.
     let count = cursor::held_count(model, it);
@@ -259,14 +266,33 @@ fn sell_item_info(model: &Model) -> Option<(String, Option<String>, u32, i64, bo
     let quality = it.quality.map_or(-1, i64::from);
     let sell_price = template.map_or(0, |v| v.sell_price);
     let can_use = super::item_stats::item_usable_by_id(model, it.item_id);
-    Some((
+    // `GetItemInfo`'s `itemStackCount`, which is what a per-stack deposit scales against; 1 when
+    // the template has not landed, so the realm's formula degenerates to the un-stacked price
+    // rather than to nil.
+    let max_stack = template.map_or(1, |v| i64::from(v.stackable.max(1)));
+    Some(SellItemInfo {
         name,
-        it.texture.clone(),
+        texture: it.texture.clone(),
         count,
         quality,
         can_use,
-        sell_price.saturating_mul(count),
-    ))
+        stack_value: sell_price.saturating_mul(count),
+        max_stack,
+        link: it.link.clone(),
+    })
+}
+
+/// [`sell_item_info`]'s answer, which is `GetAuctionSellItemInfo`'s return run in order.
+struct SellItemInfo {
+    name: String,
+    texture: Option<String>,
+    count: u32,
+    quality: i64,
+    can_use: bool,
+    /// The vendor price times the stack.
+    stack_value: u32,
+    max_stack: i64,
+    link: Option<String>,
 }
 
 /// The reference client's deposit, `floor(rate × stackValue / 100) × floor(minutes / 120)`: the
@@ -682,12 +708,14 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(|lua, minutes: u32| {
             let model = lua.app_data_ref::<Model>().expect("model app_data");
             let rate = model.auction.as_ref().map_or(0, |a| a.deposit_percent);
-            let stack_value = sell_item_info(&model).map_or(0, |(_, _, _, _, _, v)| v);
+            let stack_value = sell_item_info(&model).map_or(0, |i| i.stack_value);
             Ok(i64::from(deposit_for(rate, stack_value, minutes)))
         })?,
     )?;
 
-    // GetAuctionSellItemInfo() → name, texture, count, quality, canUse, price: six values always.
+    // GetAuctionSellItemInfo() → name, texture, count, quality, canUse, price, maxStack, link.
+    // The reference returns the first six and always six; the last two are the realm's, and its
+    // own auction window does not load without them — see [`sell_item_info`].
     // An empty slot answers count 1 and quality -1: the stock Lua reads `count > 1` unguarded.
     g.set(
         "GetAuctionSellItemInfo",
@@ -696,7 +724,17 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 let model = lua.app_data_ref::<Model>().expect("model app_data");
                 sell_item_info(&model)
             };
-            let Some((name, texture, count, quality, can_use, price)) = info else {
+            let Some(SellItemInfo {
+                name,
+                texture,
+                count,
+                quality,
+                can_use,
+                stack_value: price,
+                max_stack,
+                link,
+            }) = info
+            else {
                 return Ok(MultiValue::from_vec(vec![
                     Value::Nil,
                     Value::Nil,
@@ -704,6 +742,11 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     Value::Integer(-1),
                     Value::Nil,
                     Value::Integer(0),
+                    // A 1 rather than a nil for the same reason the count is: the realm's deposit
+                    // formula does arithmetic on it with no guard, and an empty slot is a state
+                    // its radio buttons pass through on load.
+                    Value::Integer(1),
+                    Value::Nil,
                 ]));
             };
             Ok(MultiValue::from_vec(vec![
@@ -720,6 +763,11 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 Value::Integer(quality),
                 flag(can_use),
                 Value::Integer(i64::from(price)),
+                Value::Integer(max_stack),
+                match &link {
+                    Some(l) => Value::String(lua.create_string(l)?),
+                    None => Value::Nil,
+                },
             ]))
         })?,
     )?;

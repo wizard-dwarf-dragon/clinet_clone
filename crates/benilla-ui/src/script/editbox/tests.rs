@@ -1379,15 +1379,21 @@ fn an_editbox_is_born_with_the_ctors_five_regions_ahead_of_its_authored_ones() {
         "typed",
         "region 1 is the ctor's embedded text FontString"
     );
-    // 2..5, the selection quads and the caret, carry no art: benilla paints both host-side.
+    // 2..5, the selection quads and the caret, carry no *file*: benilla paints both host-side.
+    // They answer `GetTexture` with `"Solid Texture"` all the same, because the reference builds
+    // them as colour-set textures and that is what it answers for one (the string is in
+    // `WoW.exe`). Not cosmetic: the idiom for finding a frame's art is to walk `GetRegions` and
+    // filter on `GetTexture`, and a scanner reads **nil** as "no name to match, take this one" —
+    // pfUI's `GetNoNameObject` does exactly that, which is how it came to skin a money box's
+    // caret as its gold coin and collapse the trade window's money row.
     assert!(
         s.eval::<bool>(
             "local a,b,c,d,e = Box:GetRegions() \
-             return b:GetTexture() == nil and c:GetTexture() == nil \
-                and d:GetTexture() == nil and e:GetTexture() == nil"
+             return b:GetTexture() == 'Solid Texture' and c:GetTexture() == 'Solid Texture' \
+                and d:GetTexture() == 'Solid Texture' and e:GetTexture() == 'Solid Texture'"
         )
         .unwrap(),
-        "the selection trio and the caret are blank quads"
+        "the selection trio and the caret are solid quads, and say so"
     );
 }
 
