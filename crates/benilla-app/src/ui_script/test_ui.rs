@@ -141,6 +141,21 @@ const PREREQS: &[(&str, &[&str])] = &[
     // window 0, and `FloatingChatFrame_Update` hands `FCF_SetWindowName` a frame it cannot name —
     // two loader errors, and **137 of this crate's tests** died on them, every one that seats any
     // part of the chat UI.
+    // `GetDifficultyColor` is a **FrameXML** function (`reference/1.12-globals.tsv` types it
+    // `framexml`, not a client global) and `QuestLogFrame.lua` is what defines it — ten toc rows
+    // above this one. `FriendsFrame.lua:523` calls it for every roster row's level colour, from
+    // four different entry points (`FriendsFrame_Update`, `FriendsFrame_OnEvent`,
+    // `FriendsFrameGuildStatusButton_OnClick`, `GuildFrameGuildListToggleButton_OnClick`), and the
+    // raise takes the rest of the pane's update with it — including the
+    // `GuildPlayerStatusFrame:Show()` at the end of that branch (`:579`), which is how it reads as
+    // "the guild tab opens and the player pane is not visible".
+    //
+    // The `.lua` alone, not `QuestLogFrame.xml`: the functions are what is missing, and the window
+    // would drag its own prerequisites in for frames no guild test looks at.
+    (
+        "friendsframe.xml",
+        &[r"Interface\FrameXML\QuestLogFrame.lua"],
+    ),
     (
         "floatingchatframe.xml",
         &[r"Interface\FrameXML\ChatFrame.xml"],

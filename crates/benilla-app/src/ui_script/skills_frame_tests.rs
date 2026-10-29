@@ -53,6 +53,12 @@ fn shown_skills_page_with(measurer: Option<Box<dyn benilla_ui::script::TextMeasu
         "player",
         Some(UnitState {
             exists: true,
+            // Named: the window this page lives in formats the player's name on every show —
+            // `CharacterFrame_OnShow` does `gsub(UnitPVPName("player"), "\n.+", "")`
+            // (`CharacterFrame.lua:85`) — and `UnitPVPName` answers nil for a unit with no name, so a
+            // nameless fixture raises `bad argument #1 to 'gsub'` and takes the rest of that OnShow
+            // with it.
+            name: Some("Tester".into()),
             level: 60,
             race: Some("Tauren".into()),
             race_file: Some("Tauren".into()),
@@ -457,6 +463,12 @@ fn the_list_reaches_its_last_row_at_the_bars_end() {
         "player",
         Some(UnitState {
             exists: true,
+            // Named: the window this page lives in formats the player's name on every show —
+            // `CharacterFrame_OnShow` does `gsub(UnitPVPName("player"), "\n.+", "")`
+            // (`CharacterFrame.lua:85`) — and `UnitPVPName` answers nil for a unit with no name, so a
+            // nameless fixture raises `bad argument #1 to 'gsub'` and takes the rest of that OnShow
+            // with it.
+            name: Some("Tester".into()),
             level: 60,
             race: Some("Human".into()),
             race_file: Some("Human".into()),

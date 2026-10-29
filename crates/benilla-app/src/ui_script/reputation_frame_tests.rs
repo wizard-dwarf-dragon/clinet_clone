@@ -63,6 +63,12 @@ fn load_page(s: &UiScript) {
 fn player(level: u32) -> UnitState {
     UnitState {
         exists: true,
+        // Named, because the window this page lives in formats the player's name on **every**
+        // show: `CharacterFrame_OnShow` does `gsub(UnitPVPName("player"), "\n.+", "")`
+        // (`CharacterFrame.lua:85`), and `UnitPVPName` answers nil for a unit with no name — so a
+        // nameless fixture raises `bad argument #1 to 'gsub'` and takes the rest of that OnShow
+        // with it, including the sub-frame show this page needs.
+        name: Some("Tester".into()),
         level,
         race: Some("Human".into()),
         race_file: Some("Human".into()),
