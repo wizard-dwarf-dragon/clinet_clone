@@ -636,14 +636,7 @@ fn note(lua: &Lua, msg: String) {
 /// Read `root/rel`, refusing a path that leaves `root`, lexically before any filesystem call;
 /// `join_ref` has already resolved the path, so an escape shows as a leading `..`.
 fn read_under(root: &std::path::Path, rel: &str) -> Option<Vec<u8>> {
-    let rel = std::path::Path::new(rel);
-    if rel
-        .components()
-        .any(|c| !matches!(c, std::path::Component::Normal(_)))
-    {
-        return None;
-    }
-    std::fs::read(root.join(rel)).ok()
+    crate::loader::read_under(root, rel)
 }
 
 /// Run a chunk read off disk, BOM stripped: [`crate::script::UiScript::run_chunk`] for the

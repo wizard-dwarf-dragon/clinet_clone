@@ -295,7 +295,7 @@ fn survey_one(
     // high-water mark is a valid cut of a log that evicts and dedupes.
     let warn_mark = script.diagnostics().last().map_or(0, |d| d.seq);
 
-    let files = load_addon_files(&script, root, name, &toc);
+    let files = load_addon_files(&mut script, root, name, &toc);
     // The live walk stamps each addon as loaded just before its `ADDON_LOADED` (`0x51f5ad`);
     // without it `IsAddOnLoaded` answers nil and a LoadOnDemand dependent gets
     // `DEP_NOT_DEMAND_LOADED`. The dependencies stamped themselves in `load_dependencies`.
@@ -1610,7 +1610,7 @@ struct FileLoad {
 /// Run the addon's manifest through the loader's two arms, `.lua` as a chunk and anything else as
 /// FrameXML, in the install-relative path space (`Interface/AddOns/<Folder>`, as
 /// `ui_script::addons::Addon::prefix`), so chunk names match a live session's.
-fn load_addon_files(script: &UiScript, root: &Path, name: &str, toc: &Toc) -> FileLoad {
+fn load_addon_files(script: &mut UiScript, root: &Path, name: &str, toc: &Toc) -> FileLoad {
     let provider = |req: &str| -> Option<Vec<u8>> { read_under(root, req) };
     let base = addon_base(name);
     let mut errors = Vec::new();
@@ -1684,6 +1684,17 @@ fn load_addon_files(script: &UiScript, root: &Path, name: &str, toc: &Toc) -> Fi
                 errors.push(format!("{file}: {e}"));
                 raised = true;
             }
+        }
+    }
+    // `Bindings.xml` (`0x51f400`), after the manifest's own files as the live walk reads it
+    // (`ui_script::addons`): a fixed name, not a `.toc` entry, so a package that does not list it
+    // still has it read. Without this leg a probe's `GetBindingKey("<the addon's binding>")`
+    // answers nil and its hotkey text measures blank, which is a harness artefact and not what
+    // the client does.
+    if let Some(bytes) = read_under(root, &benilla_ui::loader::join_ref(&base, "Bindings.xml")) {
+        match benilla_ui::bindings_xml::parse(&benilla_ui::source::decode(&bytes)) {
+            Ok(bindings) => script.register_addon_bindings(name, &bindings),
+            Err(e) => errors.push(format!("Bindings.xml: {e}")),
         }
     }
     FileLoad {

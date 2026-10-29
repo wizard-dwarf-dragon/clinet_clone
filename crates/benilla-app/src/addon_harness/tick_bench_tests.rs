@@ -217,7 +217,7 @@ fn load_the_players_ui(root: &Path) -> UiScript {
         script.set_instruction_budget(ADDON_INSTRUCTION_BUDGET);
         let mut pulled: Vec<LoadedDep> = Vec::new();
         load_dependencies(&mut script, root, &toc, &installed, &mut seen, &mut pulled);
-        let _ = load_addon_files(&script, root, name, &toc);
+        let _ = load_addon_files(&mut script, root, name, &toc);
         script.load_addon_saved_variables(name);
         script.mark_addon_loaded(name);
         script.fire_event(

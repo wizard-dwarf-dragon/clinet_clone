@@ -49,6 +49,101 @@ pub enum Step {
     /// turns "did this event reach the addon that acts on it" into something a probe can see
     /// without the app, the server or a player walking across a border.
     Fire(String),
+    /// Seat `n` live nameplates on the `WorldFrame`, as `vplates.rs` does every frame, and report
+    /// how many of them a plate addon has taken over.
+    ///
+    /// A nameplate addon is the one kind the rest of this harness cannot see working: it finds
+    /// its subject by walking `WorldFrame:GetChildren()` for a `Button` whose first region carries
+    /// `Interface\Tooltips\Nameplate-Border` (pfUI's own 1.12 path and UnitPlates' both), and
+    /// with no plates seated that walk finds nothing, the addon does nothing, and the survey
+    /// reports a clean load with an empty screen. The count of taken-over plates is the whole
+    /// answer: 0 against a non-zero seat is the addon failing to recognise ours.
+    Plates(u32),
+}
+
+/// The census [`Step::Plates`] reads back: how many plates are on the `WorldFrame`, and how many
+/// of those an addon has hung something on.
+///
+/// A plate is counted as a `Button` child of the `WorldFrame`, which is what the reference's
+/// `CGNamePlateFrame` is and the only kind of Button that is ever parented there — not by its
+/// border texture, because taking a plate over usually means blanking that texture (UnitPlates'
+/// `borderRegion:SetTexture(nil)`), and a census that stopped counting the plates an addon had
+/// adopted would read as a failure at exactly the moment of success.
+///
+/// "Decorated" is a second child: the engine gives a plate exactly one (its health bar), so
+/// anything past that is an addon's, and every `WorldFrame`-scanning plate addon works by
+/// parenting its own frame to the plate it adopts.
+const PLATE_CENSUS: &str = r#"
+local found, taken = 0, 0
+local kids = {WorldFrame:GetChildren()}
+for i = 1, table.getn(kids) do
+    local f = kids[i]
+    if f and f.GetObjectType and f:GetObjectType() == "Button" then
+        found = found + 1
+        if f:GetNumChildren() > 1 then
+            taken = taken + 1
+        end
+    end
+end
+return found, taken
+"#;
+
+/// The plate geometry the app feeds, in FrameXML units: `vplates.rs`'s own numbers at a 1.0 UI
+/// scale. Only the shape matters to an addon, not the exact sizes.
+const PLATE_GEOMETRY: benilla_ui::script::PlateGeometry = benilla_ui::script::PlateGeometry {
+    width: 110.0,
+    height: 36.0,
+    bar_off_x: 4.0,
+    bar_off_y: 4.0,
+    bar_width: 102.0,
+    bar_height: 10.0,
+    level_off_x: 4.0,
+    level_off_y: 4.0,
+    skull_size: 14.0,
+    raid_size: 20.0,
+    name_height: 10.0,
+    level_height: 9.0,
+    shadow_offset: 1.0,
+};
+
+/// `n` plates spread across the screen with a unit each, the per-frame feed `vplates.rs` builds.
+fn plate_feeds(n: u32) -> Vec<benilla_ui::script::PlateFeed> {
+    (1..=n)
+        .map(|i| {
+            let key = 0x3000 + u64::from(i);
+            benilla_ui::script::PlateFeed {
+                state: benilla_ui::script::PlateState {
+                    key,
+                    top_centre: (
+                        200.0 + f32::from(u16::try_from(i).unwrap_or(1)) * 60.0,
+                        500.0,
+                    ),
+                    health: 2400.0,
+                    max_health: 3000.0,
+                    bar_colour: [1.0, 0.0, 0.0],
+                    name: format!("Probe Target {i}"),
+                    level: Some(58),
+                    skull: false,
+                    level_colour: [1.0, 1.0, 1.0],
+                    raid_icon: None,
+                    alpha: 1.0,
+                    lit: false,
+                    hovered: false,
+                },
+                unit: benilla_ui::script::UnitState {
+                    exists: true,
+                    has_object: true,
+                    name: Some(format!("Probe Target {i}")),
+                    health: 2400,
+                    max_health: 3000,
+                    level: 58,
+                    guid: key,
+                    ..Default::default()
+                },
+                unit_target: None,
+            }
+        })
+        .collect()
 }
 
 /// Load `name` out of `root` the way the survey does, drive the session start, then run each
@@ -90,7 +185,7 @@ pub fn probe(root: &Path, name: &str, steps: &[Step]) -> Option<ProbeOutcome> {
         &mut dep_order,
     );
 
-    let load_errors = super::load_addon_files(&script, root, name, &toc).errors;
+    let load_errors = super::load_addon_files(&mut script, root, name, &toc).errors;
     // The registry must agree with the VM, or `IsAddOnLoaded` answers for another session; the
     // dependency chain stamped itself as it loaded.
     script.mark_addon_loaded(name);
@@ -192,6 +287,32 @@ fn run_steps(script: &mut UiScript, steps: &[Step]) -> Vec<(String, String)> {
                             Some(name) => format!(" \u{2014} cut short at {name}"),
                             None => String::new(),
                         }
+                    ),
+                )
+            }
+            Step::Plates(n) => {
+                let before = script.errors().len();
+                let feeds = plate_feeds(*n);
+                // Three passes: the first mints the plates, and an addon's own `OnUpdate` scan is
+                // throttled (UnitPlates checks every 50 ms), so one tick is not enough for it to
+                // have looked. Each pass re-pushes, as the app's per-frame feed does.
+                for _ in 0..3 {
+                    script.sync_nameplates(PLATE_GEOMETRY, &feeds);
+                    script.tick(1.0 / 20.0);
+                    script.resolve();
+                }
+                let raised: Vec<String> = script.errors().into_iter().skip(before).collect();
+                let (found, taken) = script.eval::<(i64, i64)>(PLATE_CENSUS).unwrap_or((-1, -1));
+                (
+                    format!("--plates {n}"),
+                    format!(
+                        "= {} \u{b7} {found}/{n} plate(s) on the WorldFrame, {taken} of them \
+                         decorated by an addon",
+                        if raised.is_empty() {
+                            "no errors".to_string()
+                        } else {
+                            format!("RAISED: {}", raised.join(" | "))
+                        },
                     ),
                 )
             }

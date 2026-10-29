@@ -283,14 +283,7 @@ fn is_lua(entry: &str) -> bool {
 /// [`benilla_ui::loader::join_ref`], so an escape shows as a leading `..`, refused with anything
 /// absolute before any filesystem call; a symlinked addon folder still works.
 fn read_under(root: &Path, rel: &str) -> Option<Vec<u8>> {
-    let rel = Path::new(rel);
-    if rel
-        .components()
-        .any(|c| !matches!(c, std::path::Component::Normal(_)))
-    {
-        return None;
-    }
-    std::fs::read(root.join(rel)).ok()
+    benilla_ui::loader::read_under(root, rel)
 }
 
 /// The one file namespace, install-relative, as in the reference: `0x647e60` answers a name from
@@ -1341,6 +1334,50 @@ mod tests {
         assert!(
             script.eval::<bool>("return PROBE_RAN == 1").unwrap(),
             "and the manifest carries on to the next line"
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// The binding table is found whatever case the addon spelled its file in: the reference's
+    /// one file namespace is a Windows one, and `0x51f400` asks for the fixed name `Bindings.xml`
+    /// rather than reading a `.toc` entry, so a package shipping `bindings.xml` has to resolve.
+    ///
+    /// AlternativeClassicActionBars is that package. On a case-sensitive filesystem the open
+    /// missed and its 69 `<Binding>` rows never registered — with nothing raised anywhere, since
+    /// an absent binding table is the normal case. The whole addon's keybinding surface was dead:
+    /// its hover-bind, its edit-mode escape and every bar page key.
+    #[test]
+    fn a_binding_table_resolves_whatever_case_the_package_spelled_it_in() {
+        let tmp =
+            std::env::temp_dir().join(format!("benilla-addon-lcbindings-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let home = tmp.join("state");
+        let dir = home.join("AddOns/Probe");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("Probe.toc"), "## Interface: 11200\nProbe.lua\n").unwrap();
+        std::fs::write(dir.join("Probe.lua"), "PROBE_RAN = 1").unwrap();
+        // Lower-case `b`, as shipped.
+        std::fs::write(
+            dir.join("bindings.xml"),
+            r#"<Bindings>
+  <Binding name="PROBEBIND1">Probe_Fire(1)</Binding>
+</Bindings>"#,
+        )
+        .unwrap();
+
+        let _c = crate::local_state::test_env::EnvGuard::unset("WOW_CAPTURE");
+        let _h =
+            crate::local_state::test_env::EnvGuard::set("BENILLA_HOME", home.to_str().unwrap());
+
+        let mut script = UiScript::new().unwrap();
+        script.set_screen_size(1024.0, 768.0);
+        let failures = load_third_party(&mut script, None, &[], true);
+        assert!(failures.is_empty(), "load errors: {failures:?}");
+        let bodies = script.addon_binding_bodies();
+        assert!(
+            bodies.iter().any(|b| b.name == "PROBEBIND1"),
+            "the binding table did not register: {:?}",
+            bodies.iter().map(|b| &b.name).collect::<Vec<_>>()
         );
         let _ = std::fs::remove_dir_all(&tmp);
     }

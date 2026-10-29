@@ -63,6 +63,7 @@ mod misc;
 // `pub(in …compat)` for its `plate_frame`, which SuperWoW's `UnitNameplate` shares.
 pub(in crate::script::compat) mod nameplate;
 mod new_items;
+mod pixel_util;
 mod player_cache;
 mod player_info;
 mod player_util;
@@ -156,6 +157,8 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     input::install(lua)?;
     lua_ext::install(lua)?;
     math_ext::install(lua)?;
+    // After `math_ext`: its `Round` is the rounding `PixelUtil.GetNearestPixelSize` does.
+    pixel_util::install(lua)?;
     pools::install(lua)?;
     totem::install(lua)?;
     timer::install_globals(lua)?;

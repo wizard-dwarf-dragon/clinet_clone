@@ -164,6 +164,53 @@ pub fn apply_template(lua: &mlua::Lua, wrapper: &Table, kind: &str, template: &s
     out
 }
 
+/// Read `rel` under `root`, resolving each path component **case-insensitively** when the
+/// filesystem will not: the one file namespace the reference reads is a Windows one, where
+/// `bindings.xml` and `Bindings.xml` name the same file, and a case-sensitive `open` of the
+/// spelling the engine asks for is a silent miss.
+///
+/// Found in play on AlternativeClassicActionBars, which ships its binding table as
+/// `bindings.xml`: `ui_script::addons` asks for `Bindings.xml` by the reference's own constant
+/// (`0x51f400` reads the fixed name, not a `.toc` entry), the open failed, and the addon's 69
+/// `<Binding>` rows never registered — no error, no warning, just an action bar whose keys do
+/// nothing. The texture and font side of the same namespace has always resolved this way
+/// (`benilla_assets::loose_addon_file`); this is the Lua and XML side of it.
+///
+/// A component escaping the root (`..`, an absolute path, a prefix) is refused before any
+/// filesystem call, so this cannot read outside `root`. The direct open is tried first and is the
+/// only cost on a tree whose spelling already matches; the directory walk happens on a miss.
+pub fn read_under(root: &std::path::Path, rel: &str) -> Option<Vec<u8>> {
+    let path = std::path::Path::new(rel);
+    if path
+        .components()
+        .any(|c| !matches!(c, std::path::Component::Normal(_)))
+    {
+        return None;
+    }
+    if let Ok(bytes) = std::fs::read(root.join(path)) {
+        return Some(bytes);
+    }
+    let mut at = root.to_path_buf();
+    for comp in path.components() {
+        let std::path::Component::Normal(comp) = comp else {
+            return None;
+        };
+        let direct = at.join(comp);
+        if direct.exists() {
+            at = direct;
+            continue;
+        }
+        let wanted = comp.to_str()?;
+        let found = std::fs::read_dir(&at).ok()?.flatten().find(|e| {
+            e.file_name()
+                .to_str()
+                .is_some_and(|n| n.eq_ignore_ascii_case(wanted))
+        })?;
+        at = found.path();
+    }
+    std::fs::read(at).ok()
+}
+
 /// Join a FrameXML reference to its file's directory, lexically: `\` and `/` both separate, `..`
 /// walks up. A `..` above the root is kept, not clamped, so the provider can refuse the escape.
 pub fn join_ref(base: &str, path: &str) -> String {

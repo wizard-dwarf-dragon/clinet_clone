@@ -130,3 +130,58 @@ fn a_folder_without_a_manifest_is_refused() {
     assert!(probe(fx.root(), "Backup", &[]).is_none());
     assert!(probe(fx.root(), "NotThereAtAll", &[]).is_none());
 }
+
+/// [`Step::Plates`] seats real nameplates and counts the ones an addon adopted — the one thing the
+/// rest of this harness cannot show, because a plate addon's subject is a `WorldFrame` child the
+/// app's own feed mints and no amount of loading or ticking creates.
+///
+/// The fixture is the real idiom, the one both pfUI's 1.12 path and UnitPlates use: walk
+/// `WorldFrame:GetChildren()` for a `Button` whose first region carries the plate border, then
+/// parent a frame to it. So this test is also the contract check on the plate's own shape — a
+/// plate that stopped being a `Button`, or stopped putting its border first, would read here as
+/// an addon that adopted nothing.
+#[test]
+fn the_plate_step_seats_plates_and_counts_the_ones_an_addon_adopted() {
+    let fx = Fixtures::new("plates");
+    fx.addon(
+        "Plater",
+        r#"
+        PlaterSeen = 0
+        local function isPlate(f)
+            if not f.GetObjectType or f:GetObjectType() ~= "Button" then return nil end
+            local r = f:GetRegions()
+            if not r or not r.GetTexture then return nil end
+            return r:GetTexture() == "Interface\\Tooltips\\Nameplate-Border"
+        end
+        local scan = CreateFrame("Frame")
+        scan:SetScript("OnUpdate", function()
+            local kids = {WorldFrame:GetChildren()}
+            for i = 1, table.getn(kids) do
+                local f = kids[i]
+                if isPlate(f) and not f.plater then
+                    f.plater = CreateFrame("Frame", nil, f)
+                    PlaterSeen = PlaterSeen + 1
+                end
+            end
+        end)
+    "#,
+    );
+
+    let out = probe(
+        fx.root(),
+        "Plater",
+        &[Step::Plates(3), Step::Eval("return PlaterSeen".to_string())],
+    )
+    .expect("the fixture has a manifest");
+
+    assert!(out.load_errors.is_empty(), "{:?}", out.load_errors);
+    assert_eq!(
+        out.answers[0].1,
+        "= no errors \u{b7} 3/3 plate(s) on the WorldFrame, 3 of them decorated by an addon",
+        "the seat has to reach the WorldFrame and the census has to see the adoption"
+    );
+    assert_eq!(
+        out.answers[1].1, "= 3",
+        "and the addon's own count agrees, so the census is not counting its own doing"
+    );
+}

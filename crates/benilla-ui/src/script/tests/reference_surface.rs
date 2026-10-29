@@ -389,6 +389,11 @@ fn allowed_beyond_1_12() -> HashSet<&'static str> {
         "ClampedPercentageBetween",
         "Square",
         "Negate",
+        // The modern client's pixel-snapping helper (script/compat/classic_api/pixel_util.rs).
+        // Not in ClassicAPI's own published list, but AlternativeClassicActionBars calls
+        // `PixelUtil.GetNearestPixelSize` **unguarded** on the bar-geometry path while refusing to
+        // run at all without ClassicAPI, so on this server's kit it is present by implication.
+        "PixelUtil",
         // ClassicAPI's C_DateAndTime (script/compat/classic_api/date_and_time.rs): a date-aware
         // server epoch; 1.12's Lua reaches only `GetGameTime()`'s hour and minute, with no date.
         "C_DateAndTime",

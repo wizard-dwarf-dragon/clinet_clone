@@ -3,7 +3,8 @@
 //! ```text
 //! cargo run -q -p benilla-app --example addon_harness -- <folder> [--verbose] [--why <substr>]
 //!     [--deep [n]] [--status <file>] [--diff <file>]
-//!   or: ... -- <folder> --probe <Name> [--eval <lua> | --mouse <x>,<y> | --tick <secs>]...
+//!   or: ... -- <folder> --probe <Name> [--eval <lua> | --mouse <x>,<y> | --tick <secs>
+//!                                         | --fire <EVENT> | --plates [n]]...
 //!     (one addon, then ask its VM; the steps run in the order given)
 //! ```
 //!
@@ -53,6 +54,12 @@ fn probe_steps(rest: &[String]) -> Vec<addon_harness::probe::Step> {
             "--fire" => Some(addon_harness::probe::Step::Fire(rest.get(i + 1)?.clone())),
             "--tick" => Some(addon_harness::probe::Step::Tick(
                 rest.get(i + 1)?.parse().ok()?,
+            )),
+            // `--plates [n]`: seat n live nameplates (default 3) and count how many an addon took
+            // over. The one thing a nameplate addon needs that the rest of the harness never
+            // provides, since its subject is a `WorldFrame` child the app's feed mints.
+            "--plates" => Some(addon_harness::probe::Step::Plates(
+                rest.get(i + 1).and_then(|n| n.parse().ok()).unwrap_or(3),
             )),
             "--mouse" => {
                 let (x, y) = rest.get(i + 1)?.split_once(',')?;

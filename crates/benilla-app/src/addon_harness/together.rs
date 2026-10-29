@@ -146,7 +146,7 @@ pub(super) fn walk_folder(
             script.load_addon_saved_variables(&dep.name);
             load_errors.push((dep.name, dep.files.errors));
         }
-        let files = load_addon_files(&script, root, name, &toc);
+        let files = load_addon_files(&mut script, root, name, &toc);
         load_errors.push((name.clone(), files.errors));
         // Before `ADDON_LOADED`, as the reference sets them (`0x51f6c0`): a handler that reads its
         // config on that event is the usual shape, so after it is a default-config interface.

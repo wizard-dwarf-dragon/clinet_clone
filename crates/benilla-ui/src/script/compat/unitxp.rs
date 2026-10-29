@@ -174,6 +174,17 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
                 });
             }
             Ok(match command.as_str() {
+                // The presence probe, and the one command whose only job is to answer. Two
+                // addons in this corpus use it and they read it differently:
+                // `SuperCleveRoidMacros/Init.lua:274` keeps only `pcall`'s own `ok`, while
+                // AlternativeClassicActionBars' `HasUnitXPSP3` (`Core.lua:1645-1648`) wants
+                // `ok and result == true` — so a mod that answers anything else reads as absent
+                // there, and ACAB prints "UnitXP_SP3 not found - some features may not work"
+                // over a client that has the whole family. `"nop"` is no unit token, so the
+                // fall-through could only hand it the stock getter's 0, and that is the wrong
+                // answer twice over: wrong value, and truthy in Lua, so it passes the loose
+                // reading and fails the strict one. A real install answers the boolean.
+                "nop" => Value::Boolean(true),
                 "distanceBetween" => {
                     distance_between(lua, &args[1..]).map_or(Value::Nil, Value::Number)
                 }
@@ -281,6 +292,30 @@ mod tests {
     /// the integer 0, so `[insight]` and `[behind]` could never fire while `[noinsight]` and
     /// `[nobehind]` always did — and the addon had no way to tell, because it decides the family
     /// is present with `pcall(UnitXP, "nop", "nop")` (`Init.lua:274`), which succeeds.
+    /// The presence probe, in both shapes the corpus reads it: `pcall`'s own `ok`
+    /// (`SuperCleveRoidMacros/Init.lua:274`) and `ok and result == true`
+    /// (AlternativeClassicActionBars' `HasUnitXPSP3`, `Core.lua:1645-1648`). The second is the one
+    /// that caught this: the fall-through answered the stock XP getter's `0`, which passes the
+    /// first reading and fails the second, so ACAB reported UnitXP_SP3 absent on a client that
+    /// answers the whole family.
+    ///
+    /// The stock one-argument getter is untouched beside it — that collision is the reason this
+    /// dispatcher has a fall-through at all.
+    #[test]
+    fn the_presence_probe_answers_the_boolean_both_readers_accept() {
+        let s = UiScript::new().unwrap();
+        assert!(
+            s.eval::<bool>(r#"local ok, v = pcall(UnitXP, "nop", "nop") return ok and v == true"#)
+                .unwrap(),
+            "`UnitXP(\"nop\", \"nop\")` has to be `true`, not merely non-raising"
+        );
+        assert_eq!(
+            s.eval::<i64>(r#"return UnitXP("player")"#).unwrap(),
+            0,
+            "and the stock getter still answers its own shape"
+        );
+    }
+
     #[test]
     fn insight_and_behind_answer_the_booleans_the_macro_conditionals_compare_against() {
         let mut s = UiScript::new().unwrap();
