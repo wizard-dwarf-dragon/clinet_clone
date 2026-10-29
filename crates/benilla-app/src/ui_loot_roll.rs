@@ -9,6 +9,15 @@
 //! within [`TEMPLATE_HOLD_MAX_MS`], opens the frame unresolved, because a frame that never opens
 //! cannot even be passed on; the reference's callback fires on success only.
 //!
+//! **That last deviation buys nothing on this realm, and the file is why.** Its
+//! `GroupLootFrame_OnShow` now opens `if ( not name ) then this:Hide(); return; end`
+//! (`LootFrame.lua:382-385`), where stock 1.12 painted straight through a nil name — so a popup
+//! opened unresolved closes itself on the same frame and the player never sees it, let alone
+//! passes on it. Nothing to work around here: the hold above is what actually saves the roll, and
+//! the fallback is now only a guarantee that we never *withhold* the event. Kept, because a
+//! future realm file may paint through again, and because the alternative is a roll that is never
+//! announced at all.
+//!
 //! At most [`MAX_OPEN`] rolls are open at once (`0x61b430` tests `[0xc4dda8]` against 4). A roll
 //! whose template is in finds the slots full and waits, deferred, in arrival order; every close
 //! (our vote `0x61bf46`, a win `0x61bc6b`, all-passed `0x61b74c`) walks the list oldest first and

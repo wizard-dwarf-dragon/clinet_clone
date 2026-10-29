@@ -386,16 +386,31 @@ pub(super) const UIPARENT_STAND_INS: &str = r#"
         -- FCF_SetWindowName concatenating its nil GetName (l.693), FCF_SaveDock handing
         -- SetChatWindowDocked window 0 (l.1284), and FCF_UpdateButtonSide doing arithmetic on its
         -- unresolvable GetRight (l.1019). That cost 136 of this crate's tests.
-        local chat_windows = { ChatFrame1 = true, ChatFrame2 = true }
+        -- A managed row's own KEY is never seated here, and the exception the chat windows used
+        -- to be is now the rule. The pass reads every row through `frame = _G[index]; if ( frame )`
+        -- (UIParent.lua:1962), so an absent one is skipped and costs nothing; what *is* reached
+        -- unguarded is the custom-positioning tail, and every name that tail touches
+        -- (`MultiBarBottomLeft` l.2041, `ShapeshiftBar*` l.2043-2057, `PetActionBarFrame` l.2065,
+        -- `BattlefieldMinimapTab` l.2036…) is in the explicit list above, where it can be read
+        -- and reasoned about.
+        --
+        -- Seating a key is not merely unnecessary, it is destructive, because a frame's publish to
+        -- `_G` is non-overwriting (`0x701bd0`): a stand-in seated at this pass — which runs AT
+        -- LOAD, from `ShapeshiftBar_OnLoad` (`BonusActionBarFrame.lua:109` -> `:157`) — shadows
+        -- the real frame for the VM's life if its own file loads later, and the real one, properly
+        -- built and parented, becomes unreachable by name. That cost `ChatFrame1`/`ChatFrame2`
+        -- **137** of this crate's tests, and then `GroupLootFrame1` (a row at `UIParent.lua:1909`,
+        -- declared in `LootFrame.xml`, loaded after) **five more**: the real roll popups got no
+        -- `<OnShow>`, so no name, no icon, no bind-on-pickup decoration, and `CANCEL_LOOT_ROLL`
+        -- reached no registered frame. `FramerateLabel` and `TutorialFrameParent` are the same
+        -- shape waiting to happen.
         local named = {}
-        for name, row in pairs(UIPARENT_MANAGED_FRAME_POSITIONS) do
-            if not row.isVar and not chat_windows[name] then table.insert(named, name) end
-            -- …and every row's ANCHOR TARGET (`anchorTo`, l.1668), which is a different set: the
-            -- keys are the frames being MOVED, the targets are what they move relative to, and
-            -- several targets (`ActionButton1`, `MainMenuBarArtFrame`) are declared in files a
-            -- one-window kit never loads. An unresolvable name is a RAISE, so a target the kit is
-            -- missing aborts `UIParent_ManageFramePositions` mid-pass rather than anchoring to
-            -- the parent and carrying on.
+        for _, row in pairs(UIPARENT_MANAGED_FRAME_POSITIONS) do
+            -- A row's ANCHOR TARGET still seats, and it is a different set: the keys are the
+            -- frames being MOVED, the targets are what they move relative to, and several targets
+            -- (`ActionButton1`, `MainMenuBarArtFrame`) are declared in files a one-window kit
+            -- never loads. An unresolvable target is a RAISE at l.1668, which aborts the pass
+            -- mid-way rather than anchoring to the parent and carrying on.
             if row.anchorTo then table.insert(named, row.anchorTo) end
         end
         benilla_seat(named)
