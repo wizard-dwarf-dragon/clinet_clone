@@ -14,6 +14,82 @@ mod loader_tests {
         framexml::parse(text).expect("valid FrameXML")
     }
 
+    /// A state texture's `$parent` name points at the live slot however deep the template chain
+    /// is, and whether the button is top-level or a named parent's child.
+    ///
+    /// Written after a wrong diagnosis: `_G["MultiBarBottomLeftButton1NormalTexture"]` really was
+    /// a different object from that button's `GetNormalTexture()`, and the obvious reading was
+    /// that `expand`'s merge duplicates the base's `<NormalTexture>` once per level, so the
+    /// publish and the final slot drift apart. It does not — merge concatenates children and only
+    /// the base of the real chain (`ActionButtonTemplate`) declares one, so there is exactly one
+    /// declaration at any depth. The real cause was the test loading `MultiActionBars.xml` twice
+    /// (`multibar_stance_tests::a_held_payload_ghosts_the_empty_wells_it_opens` carries the
+    /// write-up). This test is what rules the loader out, so it stays.
+    #[test]
+    fn a_state_textures_name_follows_the_live_slot_at_any_template_depth() {
+        let mut s = UiScript::new().unwrap();
+        s.set_screen_size(800.0, 600.0);
+        let doc = parse(
+            r#"<Ui>
+                <CheckButton name="DepthBase" virtual="true">
+                    <Size><AbsDimension x="36" y="36"/></Size>
+                    <NormalTexture name="$parentNormalTexture" file="Interface\Base">
+                        <Size><AbsDimension x="66" y="66"/></Size>
+                        <Anchors><Anchor point="CENTER"/></Anchors>
+                    </NormalTexture>
+                </CheckButton>
+                <!-- Two more levels that declare no state texture of their own, as
+                     ActionBarButtonTemplate and MultiBar1ButtonTemplate do not. -->
+                <CheckButton name="DepthMid" virtual="true" inherits="DepthBase">
+                    <Scripts><OnLoad>this.mid = 1</OnLoad></Scripts>
+                </CheckButton>
+                <CheckButton name="DepthOuter" virtual="true" inherits="DepthMid">
+                    <Scripts><OnLoad>this.outer = 1</OnLoad></Scripts>
+                </CheckButton>
+                <CheckButton name="OneHop" inherits="DepthBase">
+                    <Anchors><Anchor point="TOPLEFT"/></Anchors>
+                </CheckButton>
+                <CheckButton name="ThreeHop" inherits="DepthOuter">
+                    <Anchors><Anchor point="TOPRIGHT"/></Anchors>
+                </CheckButton>
+                <Frame name="DepthHost">
+                    <Anchors><Anchor point="BOTTOMLEFT"/></Anchors>
+                    <Frames>
+                        <CheckButton name="$parentKid" inherits="DepthOuter">
+                            <Anchors><Anchor point="CENTER"/></Anchors>
+                        </CheckButton>
+                    </Frames>
+                </Frame>
+            </Ui>"#,
+        );
+        let report = load(&s, &doc, &no_files);
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        for button in ["OneHop", "ThreeHop", "DepthHostKid"] {
+            assert!(
+                s.eval::<bool>(&format!(
+                    "return _G['{button}NormalTexture'] == _G['{button}']:GetNormalTexture()"
+                ))
+                .unwrap(),
+                "{button}: the published name is not the live normal texture"
+            );
+            assert_eq!(
+                s.eval::<String>(&format!(
+                    "return _G['{button}']:GetNormalTexture():GetName()"
+                ))
+                .unwrap(),
+                format!("{button}NormalTexture"),
+                "{button}: the live region does not answer its own published name"
+            );
+            // And the paint reached it, so this is not two agreeing empties.
+            assert_eq!(
+                s.eval::<String>(&format!("return _G['{button}NormalTexture']:GetTexture()"))
+                    .unwrap(),
+                "Interface\\Base",
+                "{button}: the base template's art"
+            );
+        }
+    }
+
     /// `CMinimap::LoadXML 0x4ee2b0`: `minimapArrowModel` goes to engine children 1-8 (`0x4ee170`),
     /// `minimapPlayerModel` to child 9 alone (`[Minimap+0x338]`, `0x4ee260`); without the
     /// attributes the defaults are `0x84c768` and `0x8453c0`. `Minimap.xml:97` sets both.
