@@ -140,8 +140,13 @@ fn a_folder_without_a_manifest_is_refused() {
 /// parent a frame to it. So this test is also the contract check on the plate's own shape — a
 /// plate that stopped being a `Button`, or stopped putting its border first, would read here as
 /// an addon that adopted nothing.
+///
+/// Needs the install: a plate is parented to the `WorldFrame`, and the `WorldFrame` comes from
+/// FrameXML off the patch chain. With no chain there is nothing to parent to and nothing for the
+/// fixture's own scan to walk, which is also why a plate addon can do nothing in that VM.
 #[test]
 fn the_plate_step_seats_plates_and_counts_the_ones_an_addon_adopted() {
+    benilla_formats::wow_data_or_skip!();
     let fx = Fixtures::new("plates");
     fx.addon(
         "Plater",
