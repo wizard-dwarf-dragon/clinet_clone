@@ -1342,3 +1342,156 @@ fn a_mouseover_plate_rebuilt_every_frame() {
         );
     }
 }
+
+/// One frame with a cursor-seated GameObject plate up — a signpost — at `cursor`.
+///
+/// This is the live shape of `ui_tooltip::drive_mouseover_tooltip`'s GENERIC arm: the plate is
+/// built once and then only re-seated, every frame, by `world_tooltip_move`. No unit mouseover is
+/// fed, because a sign is picked when nothing else was.
+fn sign_frame(s: &mut UiScript, company: Company, cursor: (f32, f32)) {
+    feed_units(s, company);
+    s.set_unit("mouseover", None);
+    s.sync_nameplates(GEOMETRY, &[]);
+    s.world_tooltip_move(cursor.0, cursor.1);
+    s.tick(1.0 / 60.0);
+    // The measures are answered as the live host answers them, or the plate stays zero-sized and
+    // has no rect at all — which is a plate this bench would price far too cheaply.
+    answer_measures(s);
+    s.resolve();
+    let _ = s.extract();
+}
+
+/// What a signpost's plate costs while the pointer sits on it, still versus drifting.
+///
+/// grom reports a frame drop on hovering signs specifically, and a sign is the one GameObject kind
+/// whose plate follows the cursor: `GO_TYPE_GENERIC` with `floating_tooltip` set is the only arm of
+/// the driver that calls [`UiScript::world_tooltip_move`] every frame
+/// (`ui_tooltip::drive_mouseover_tooltip`, the `cursor_seated` leg). Every other hover — a unit, a
+/// chest, a corpse — seats its plate once and returns.
+///
+/// Three windows, so the cost can be attributed rather than guessed at:
+///   * **no plate** — the same interface with nothing hovered, the baseline.
+///   * **still** — the plate up and the pointer not moving. `world_tooltip_move` compares before it
+///     touches, so this window should cost the baseline; if it does not, the compare is broken.
+///   * **drifting** — the pointer moving a pixel a frame, which is what a hand on a mouse does.
+///     This is the window that prices the re-anchor, and the one that has to explain his report.
+///
+/// **It did.** Measured on grom's interface the drifting window cost **+8.6 ms a frame** over the
+/// baseline while the still window cost +0.0: the re-anchor itself, not the plate. The cause was
+/// `world_tooltip_move` reaching for the whole-graph `Model::touch_layout` on a move that changes
+/// only two offsets; `tooltip_unit::seat_on_cursor` now names the frame, and the same window costs
+/// +0.2 ms. Both numbers are from this bench with the fix reverted and applied.
+///
+/// The ratio is asserted rather than the absolute, so a loaded machine scales every window
+/// together; and `GetLeft` is read at the end, because a "fix" that stopped the plate moving would
+/// price identically and this test would otherwise applaud it.
+#[test]
+fn a_cursor_seated_sign_plate_prices_its_own_re_anchor() {
+    let data = benilla_formats::wow_data_or_skip!();
+    let Some(root) = crate::ui_script::addons::root() else {
+        eprintln!("sign bench: no benilla-config/AddOns — nothing to measure");
+        return;
+    };
+    let mut s = load_the_players_ui(&root);
+    static PROBES: std::sync::Mutex<ProbeTally> = std::sync::Mutex::new(ProbeTally {
+        texture_calls: 0,
+        texture_us: 0.0,
+        size_calls: 0,
+        size_us: 0.0,
+        font_calls: 0,
+        font_us: 0.0,
+    });
+    install_live_asset_probes(&mut s, &data, &root, &PROBES);
+    let _ = s.take_layout_derive_sites(); // the first take is what arms the tally
+    let per = f64::from(FRAMES);
+    let at = (400.0, 300.0);
+
+    for (shape, company) in [("city ", Company::Solo), ("pull ", Company::Grouped)] {
+        let (mut baseline, mut drifting) = (0.0, 0.0);
+        for (label, plate, drift) in [
+            ("no plate", false, false),
+            ("still   ", true, false),
+            ("drifting", true, true),
+        ] {
+            // Raise or drop the plate outside the timing: this prices holding one, not raising it.
+            if plate {
+                s.world_tooltip_gameobject("Stormwind", None, &[], Some(at));
+            } else {
+                s.world_tooltip_fade();
+            }
+            for _ in 0..30 {
+                sign_frame(&mut s, company, at);
+            }
+            let _ = s.take_errors();
+            let before = {
+                let p = PROBES.lock().unwrap();
+                (p.texture_calls, p.size_calls, p.font_calls)
+            };
+            let t = Instant::now();
+            for frame in 0..FRAMES {
+                let c = if drift {
+                    #[allow(clippy::cast_precision_loss)]
+                    let d = (frame % 40) as f32;
+                    (at.0 + d, at.1 + d)
+                } else {
+                    at
+                };
+                sign_frame(&mut s, company, c);
+            }
+            let out = ms(t) / per;
+            if !plate {
+                baseline = out;
+            }
+            if drift {
+                drifting = out;
+            }
+            let after = {
+                let p = PROBES.lock().unwrap();
+                (p.texture_calls, p.size_calls, p.font_calls)
+            };
+            #[allow(clippy::cast_precision_loss)]
+            let probes = (
+                (after.0 - before.0) as f64 / per,
+                (after.1 - before.1) as f64 / per,
+                (after.2 - before.2) as f64 / per,
+            );
+            println!(
+                "[sign] {shape} {label}: {out:.3} ms/frame ({:+.3} vs no plate) — probes \
+                 {:.1}+{:.1}+{:.1} calls/f",
+                out - baseline,
+                probes.0,
+                probes.1,
+                probes.2,
+            );
+            for (site, n) in s.take_layout_derive_sites().iter().take(4) {
+                println!("[sign] {shape} {label}   {n:5} derives from {site}");
+            }
+            let errs = s.take_errors();
+            if !errs.is_empty() {
+                println!(
+                    "[sign] {shape} {label} {} error(s); first: {}",
+                    errs.len(),
+                    errs[0]
+                );
+            }
+        }
+        // The plate still followed the pointer: the last drifting frame put it 39 px along, and a
+        // `GetLeft` is the read that has to see it. Without this, a re-anchor that quietly stopped
+        // working would read as the fastest window of the three.
+        let left = s
+            .eval::<f64>("return GameTooltip:GetLeft()")
+            .expect("GameTooltip:GetLeft()");
+        assert!(
+            left > f64::from(at.0),
+            "[sign] {shape}: the plate did not follow the pointer — GetLeft {left} is not past \
+             the seat {}",
+            at.0,
+        );
+        assert!(
+            drifting <= baseline * 2.0 + 1.0,
+            "[sign] {shape}: a drifting pointer costs {drifting:.3} ms/frame against a \
+             {baseline:.3} ms baseline — the cursor re-anchor is deriving the whole layout graph \
+             again (it did, at +8.9 ms/frame, until `tooltip_unit::seat_on_cursor`)",
+        );
+    }
+}

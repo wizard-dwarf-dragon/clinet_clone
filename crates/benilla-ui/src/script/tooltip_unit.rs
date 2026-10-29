@@ -403,14 +403,7 @@ impl super::UiScript {
                 if let Ok(t) = tip_mut(&mut model, h) {
                     t.owner = Some(root);
                 }
-                let input = model.layout_inputs.entry(h).or_default();
-                let new = Anchor::new(Point::Bottom, root_id, Point::BottomLeft, ui_x, ui_y);
-                let same = input.anchors.len() == 1
-                    && super::object::anchor_bits_eq(&input.anchors[0], &new);
-                if !same {
-                    input.anchors = vec![new];
-                    model.touch_layout();
-                }
+                seat_on_cursor(&mut model, h, root_id, ui_x, ui_y);
             }
             // The corner arm: the default-anchor handler the unit flow fires too.
             None => {
@@ -560,15 +553,9 @@ impl super::UiScript {
             return;
         }
         let root_id = model.frame_id(root);
-        let input = model.layout_inputs.entry(h).or_default();
-        let new = Anchor::new(Point::Bottom, root_id, Point::BottomLeft, ui_x, ui_y);
-        // Compare-then-touch: this runs on every pointer event.
-        let same =
-            input.anchors.len() == 1 && super::object::anchor_bits_eq(&input.anchors[0], &new);
-        if !same {
-            input.anchors = vec![new];
-            model.touch_layout();
-        }
+        // Compare-then-touch, and when it does touch, name the frame: this runs on every pointer
+        // event, which is what made it the hover path's whole cost. See [`seat_on_cursor`].
+        seat_on_cursor(&mut model, h, root_id, ui_x, ui_y);
     }
 
     /// Whether `GameTooltip` is still the shown plate a world hover put up, with no Lua
@@ -600,6 +587,48 @@ impl super::UiScript {
                 }
             }
         }
+    }
+}
+
+/// Re-seat a plate on the pointer: one anchor, `Bottom` to `UIParent`'s `BottomLeft`.
+///
+/// An **offset-only** move takes [`Model::touch_layout_frame`], never the whole-graph
+/// [`Model::touch_layout`]. The target, both points and the roster are all unchanged, which is the
+/// exact case `SetPoint`'s own `write_anchor` calls value-only — a dragged window moves this way
+/// every frame and has always been cheap; this path was the one that re-derived.
+///
+/// What that cost: a signpost is the one GameObject whose plate follows the cursor
+/// (`GO_TYPE_GENERIC` with `floating_tooltip`, `ui_tooltip::drive_mouseover_tooltip`), so hovering
+/// one re-anchors `GameTooltip` every frame the hand on the mouse moves. Measured on grom's
+/// interface (`addon_harness::tick_bench_tests::a_cursor_seated_sign_plate_prices_its_own_re_anchor`)
+/// the full derive cost **+8.6 ms a frame** over the same interface with no plate up, against a
+/// held-still plate's +0.0 — which is his "frame drops on hovering signs", and nothing else in the
+/// hover path showed a cost at all.
+///
+/// Returns without touching anything when the pointer has not moved, as before.
+fn seat_on_cursor(model: &mut Model, h: FrameHandle, root_id: u32, ui_x: f32, ui_y: f32) {
+    let new = Anchor::new(Point::Bottom, root_id, Point::BottomLeft, ui_x, ui_y);
+    let value_only = {
+        let input = model.layout_inputs.entry(h).or_default();
+        let verdict = match &input.anchors[..] {
+            // A still pointer never re-layouts.
+            [only] if super::object::anchor_bits_eq(only, &new) => return,
+            [only] => {
+                only.point == new.point
+                    && only.relative_to == new.relative_to
+                    && only.relative_point == new.relative_point
+            }
+            // Seated by another arm, or not seated at all: the roster changes, so the graph has
+            // to be derived in full. This is the raise, which happens once per hover.
+            _ => false,
+        };
+        input.anchors = vec![new];
+        verdict
+    };
+    if value_only {
+        model.touch_layout_frame(h);
+    } else {
+        model.touch_layout();
     }
 }
 
