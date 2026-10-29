@@ -85,6 +85,17 @@ pub struct ItemTemplateView {
     /// Green trigger-spell lines `(trigger, spell id, text)` in wire order: 0 and 5 "Use:",
     /// 1 "Equip:", 2 "Chance on hit:", 6 a taught spell (no line, only the "Already known" red).
     pub spell_triggers: Vec<(u32, u32, String)>,
+    /// The spells this item **teaches**, resolved app-side through `Spell.dbc`'s
+    /// `SPELL_EFFECT_LEARN_SPELL` (`SpellCatalog::learned_spell`). Knowing any of them is what
+    /// puts the red `ITEM_SPELL_KNOWN` on the plate.
+    ///
+    /// It has to be resolved rather than read off the trigger, because a recipe item does not
+    /// carry the craft spell at all: the realm's Plans: Copper Chain Vest (3609) carries exactly
+    /// one spell, **3349 at trigger 0**, and 3349 is a learn *wrapper* whose one effect teaches
+    /// 3321. A rule written against trigger 6 and the item's own spell id — which is what this
+    /// was — matches no recipe in the game, and grom kept being told he could learn recipes he
+    /// already knew.
+    pub teaches: Vec<u32>,
     pub lock_id: u32,
     /// "N Charge(s)" for the first spell slot past the builder's gate (`0x52db51`: 0 and -1
     /// print nothing, else the absolute value); 0 prints no line.

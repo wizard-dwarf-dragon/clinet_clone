@@ -213,6 +213,14 @@ fn template_view(
             .filter(|s| s.spell_id != 0)
             .filter_map(|s| spell_text(s.spell_id).map(|n| (s.trigger, s.spell_id, n)))
             .collect(),
+        // Each of the item's spells hopped through `SPELL_EFFECT_LEARN_SPELL`, which is the only
+        // place the taught spell is written down — see `ItemTemplateView::teaches`.
+        teaches: t
+            .spells
+            .iter()
+            .filter(|s| s.spell_id != 0)
+            .filter_map(|s| spells.and_then(|c| c.catalog.learned_spell(s.spell_id)))
+            .collect(),
         charges: charges_count(&t.spells),
         description: t.description.clone(),
         page_text: t.page_text,
@@ -1873,6 +1881,33 @@ mod tests {
         assert!(
             charge_pool(&[slot(433, -1)]).is_none(),
             "a -1 is unlimited, so there is no pool to count down"
+        );
+    }
+
+    /// A recipe item's taught spell, resolved off the **real** `Spell.dbc`.
+    ///
+    /// The realm's Plans: Copper Chain Vest (3609) carries one spell, 3349, at trigger 0 — read
+    /// out of grom's own item cache, not invented. 3349 is a learn wrapper: its single
+    /// `SPELL_EFFECT_LEARN_SPELL` teaches 3321, the craft spell. Nothing in the item record names
+    /// 3321, so a known-recipe check written against the item's own spell id can never fire, and
+    /// that is why he kept being told he could learn recipes he already knew.
+    ///
+    /// Pinned here on the shipped DBC rather than a fixture, because the whole defect was a
+    /// fixture that asserted a shape the data does not have.
+    #[test]
+    fn a_recipe_items_taught_spell_is_the_learn_wrappers_on_real_data() {
+        let data = benilla_formats::wow_data_or_skip!();
+        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+        let catalog = benilla_formats::load_spell_catalog(&mut chain).expect("Spell.dbc");
+        assert_eq!(
+            catalog.learned_spell(3349),
+            Some(3321),
+            "spell 3349, the item's only spell, is the wrapper that teaches the craft spell"
+        );
+        assert_eq!(
+            catalog.learned_spell(3321),
+            None,
+            "and the craft spell teaches nothing — the hop is one step, not a chain"
         );
     }
 

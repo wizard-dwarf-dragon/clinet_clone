@@ -108,11 +108,13 @@ pub(super) fn render_view(
         // `SPELL_ATTR_IS_TRADESKILL` and so is never in the book (`PlayerReqState::known_spells`).
         let knows = |id: u32| model.player_req.known_spells.contains(&id);
         let known = v.required_spell != 0 && knows(v.required_spell);
-        // A taught spell (trigger 6, learn) the player knows: the always-red ITEM_SPELL_KNOWN.
-        let taught = v
-            .spell_triggers
-            .iter()
-            .any(|&(t, id, _)| t == 6 && id != 0 && knows(id));
+        // A taught spell the player knows: the always-red ITEM_SPELL_KNOWN. Two sources, because
+        // the trigger alone does not name it — see `ItemTemplateView::teaches`. The trigger-6 arm
+        // stays for an item that really does carry the taught spell directly.
+        let taught = v.teaches.iter().any(|&id| id != 0 && knows(id))
+            || v.spell_triggers
+                .iter()
+                .any(|&(t, id, _)| t == 6 && id != 0 && knows(id));
         // The set view (a miss records the ask) and the equipped ids the set block counts.
         let set_view = (v.item_set != 0)
             .then(|| {

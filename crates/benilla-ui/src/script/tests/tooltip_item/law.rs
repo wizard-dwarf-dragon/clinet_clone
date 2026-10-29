@@ -120,6 +120,13 @@ fn red_lines_track_player_state() {
 /// window and not the spellbook — so a check that read `spellbook.slots` answered "unknown" for
 /// every recipe in the game. The spellbook is left deliberately **empty** here: that is the real
 /// shape, and it is what makes this test fail if the check goes back to reading it.
+///
+/// **The fixture is the realm's own record, and that matters.** This test first shipped with a
+/// made-up one — trigger 6 carrying the craft spell — and passed while he went on being told he
+/// could learn recipes he already knew, because no recipe in the game has that shape. Item 3609
+/// as the realm sends it carries exactly one spell: **3349 at trigger 0**, and 3349 is a learn
+/// *wrapper* whose single `SPELL_EFFECT_LEARN_SPELL` teaches 3321 (both read out of the shipped
+/// `Spell.dbc`). The app resolves that hop into `ItemTemplateView::teaches`.
 #[test]
 fn a_known_recipe_reds_already_known_with_an_empty_spellbook() {
     let mut s = script();
@@ -128,9 +135,11 @@ fn a_known_recipe_reds_already_known_with_an_empty_spellbook() {
         3609,
         ItemTemplateView {
             name: "Plans: Copper Chain Vest".into(),
-            quality: 1,
-            // Trigger 6 is "use: teaches you"; 3330 is the recipe's trade-skill spell.
-            spell_triggers: vec![(6, 3330, "Copper Chain Vest".into())],
+            quality: 2,
+            // The realm's record: one spell, trigger 0 ("Use:"), the learn wrapper 3349 …
+            spell_triggers: vec![(0, 3349, "Teaches you Copper Chain Vest.".into())],
+            // … which Spell.dbc says teaches 3321, the craft spell he actually knows.
+            teaches: vec![3321],
             ..Default::default()
         },
     );
@@ -161,7 +170,7 @@ fn a_known_recipe_reds_already_known_with_an_empty_spellbook() {
 
     // Learned. The spellbook stays empty, as it does in a real session.
     s.set_player_req_state(PlayerReqState {
-        known_spells: std::collections::HashSet::from([3330]),
+        known_spells: std::collections::HashSet::from([3321]),
         ..Default::default()
     });
     show(&mut s);
