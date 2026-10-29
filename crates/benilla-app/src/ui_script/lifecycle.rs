@@ -815,6 +815,9 @@ pub(crate) fn load_ingame_ui_on_world_entry(world: &mut World) {
     {
         script.set_unit("player", Some(seat));
     }
+    // …and his combat sheet, whose swing speed an addon latches at `ADDON_LOADED` and never
+    // re-reads. Absent on a fresh login, where there is no self store yet.
+    crate::ui_char::seed_combat_stats(world, &mut script);
     // The addon version gate, read from the persisted base the fold above just made current, so a
     // character-screen "Load out of date AddOns" click counts. A bare test world is check on.
     let version_check = world

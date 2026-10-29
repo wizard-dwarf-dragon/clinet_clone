@@ -1525,6 +1525,275 @@ fn a_cursor_seated_sign_plate_prices_its_own_re_anchor() {
     }
 }
 
+/// **grom's whole macro line**, driven the way the game drives it, on his own interface:
+///
+/// ```text
+/// #showtooltip
+/// /cast [noslamclip, stance:1/3] Slam; [slamclip, stance:1/3] Heroic Strike; [stance:2] Shield Slam
+/// ```
+///
+/// The sibling test below drives the *conditional*. This one drives the **path**, because the
+/// conditional answering `true` in isolation is what let two sessions of chasing this go past the
+/// real question — which is whether that answer survives the eight links between a key press and a
+/// spell id on the wire:
+///
+/// `UseAction` on a macro slot → `ui_macro::run_macro` fires `EXECUTE_CHAT_LINE` per line
+/// (`0x4f14e0`, reached only from `UseAction` at `0x4e6098`) → the stock `ChatFrame_OnEvent` arm
+/// sends the line through its edit box (`ChatFrame.lua:1343`) → `ChatEdit_ParseText` finds
+/// `SlashCmdList["CAST"]` → **CleveRoids' hook** → `GetParsedMsg` splits the three clauses →
+/// `DoWithConditionals` walks the conditionals through `CleveRoids.Keywords` → `noslamclip` →
+/// `ValidateNoSlamClip` → `CastSpellByName`.
+///
+/// Both arms are asserted, and the second is the one that makes the first mean anything: at the
+/// top of a swing the line casts **Slam**, and 1.6 s into a 2.70 s swing — 59% elapsed, past the
+/// 44% window — it casts **Heroic Strike**. A chain that always answered one or the other would
+/// pass half of this.
+#[test]
+fn the_whole_slam_macro_line_picks_slam_early_and_heroic_strike_late() {
+    let _data = benilla_formats::wow_data_or_skip!();
+    let Some(root) = crate::ui_script::addons::root() else {
+        eprintln!("slam-macro probe: no benilla-config/AddOns — nothing to ask");
+        return;
+    };
+    let mut s = load_the_players_ui(&root);
+    seat_a_warrior_mid_fight(&mut s, false);
+
+    let ask = |s: &mut UiScript, chunk: &str| -> String {
+        s.eval::<String>(&format!(
+            "local ok, v = pcall(function() return {chunk} end) return tostring(v)"
+        ))
+        .unwrap_or_else(|e| format!("<{e}>"))
+    };
+
+    // The three inputs the window is computed from, each named so a regression says which moved.
+    assert_eq!(
+        ask(&mut s, "CleveRoids.GetCurrentShapeshiftIndex()"),
+        "1",
+        "Battle Stance, which is the `stance:1/3` half of every clause"
+    );
+    assert_eq!(
+        ask(&mut s, "CleveRoids.GetSlamCastTime()"),
+        "1.5",
+        "the cast time came off the scanning tooltip, not the addon's 2.5 s fallback — against a \
+         2.70 s swing the fallback leaves a 7% window instead of 44%, which in play reads as \
+         `[noslamclip]` never being true at all"
+    );
+
+    // **Before the first swing of the session**, and this is the state a player meets when he
+    // opens on a mob with this macro. `st_timerMax` is SP_SwingTimer's `ADDON_LOADED` latch, which
+    // is whatever `UnitAttackSpeed` answered before `feed_char`'s first push — the
+    // `VANILLA_SWING_MS` stand-in — and `st_timer` is still 0, so the whole swing reads as
+    // elapsed:
+    //
+    //   window = (2.0 - 1.5) / 2.0 = 25%, elapsed = 100% -> `[noslamclip]` false -> Heroic Strike.
+    //
+    // That is correct of the numbers it has and wrong about the weapon, and it heals on the first
+    // auto-attack that lands (below). It is also why the latch is worth a log line
+    // (`char_stats::with_unit_stats`): if the sheet never arrives, this *is* the session.
+    assert_eq!(ask(&mut s, "st_timerMax"), "2");
+    assert_eq!(ask(&mut s, "CleveRoids.GetSwingPercentElapsed()"), "100");
+    assert_eq!(ask(&mut s, "CleveRoids.GetSlamWindowPercent()"), "25");
+    assert_eq!(
+        ask(&mut s, "CleveRoids.ValidateNoSlamClip()"),
+        "false",
+        "with no swing timer running yet the macro picks Heroic Strike, and nothing is raised \
+         about it"
+    );
+
+    const LINE: &str = "/cast [noslamclip, stance:1/3] Slam; [slamclip, stance:1/3] Heroic Strike;                         [stance:2] Shield Slam";
+    /// Slam, Heroic Strike: the two ids this line can resolve to.
+    const SLAM: u32 = 1464;
+    const HEROIC_STRIKE: u32 = 78;
+
+    // One auto-attack lands: `st_timer` is full, so none of the swing has elapsed.
+    s.fire_event(
+        "CHAT_MSG_COMBAT_SELF_HITS",
+        vec![benilla_ui::script::ScriptValue::Str(
+            "You hit Apprentice Training Dummy for 46.".into(),
+        )],
+    );
+    assert_eq!(
+        ask(&mut s, "st_timerMax"),
+        "2.7",
+        "the swing reached `SP_ST_OnEvent` with a parsable `arg1` and `ResetTimer` replaced the \
+         load-time latch with the real weapon speed"
+    );
+    assert_eq!(ask(&mut s, "CleveRoids.GetSwingPercentElapsed()"), "0");
+    assert_eq!(
+        ask(&mut s, "CleveRoids.GetSlamWindowPercent()"),
+        "44.444444444444",
+        "(2.70 - 1.50) / 2.70, off the real weapon this time"
+    );
+    let _ = s.take_spell_casts();
+    s.fire_event(
+        "EXECUTE_CHAT_LINE",
+        vec![benilla_ui::script::ScriptValue::Str(LINE.into())],
+    );
+    assert_eq!(
+        s.take_spell_casts(),
+        vec![SLAM],
+        "at the top of a swing the line has to reach Slam — if this is Heroic Strike, read \
+         `GetSwingPercentElapsed` and `GetSlamWindowPercent` above before anything else"
+    );
+
+    // 1.6 s later the swing is 59% elapsed, past the window: the second clause takes it.
+    s.tick(1.6);
+    assert_eq!(
+        ask(&mut s, "CleveRoids.ValidateNoSlamClip()"),
+        "false",
+        "59% elapsed is past the 44% window, so casting Slam now would clip the auto-attack"
+    );
+    let _ = s.take_spell_casts();
+    s.fire_event(
+        "EXECUTE_CHAT_LINE",
+        vec![benilla_ui::script::ScriptValue::Str(LINE.into())],
+    );
+    assert_eq!(
+        s.take_spell_casts(),
+        vec![HEROIC_STRIKE],
+        "late in the swing the line has to fall through to Heroic Strike"
+    );
+}
+
+/// The same line with an **off-hand weapon**, which takes a different road through
+/// SP_SwingTimer and is the one shape that can strand the main-hand timer.
+///
+/// `CheckDamageSource` returns `"MAIN"` on its first line for a two-hander
+/// (`SP_SwingTimer.lua:339`), so none of its damage arithmetic runs. Dual-wielding, it instead
+/// weighs the hit against `UnitDamage`'s two ranges scaled by the target's armor — and
+/// `UnitArmor("target")` answers 0 on any 1.12 client, ours included, because another unit's
+/// resistances are not in the public descriptor (the addon says as much at
+/// `SP_SwingTimer.lua:299`). So every hit reads `"UNKNOWN"`, and the fall-through is
+/// `ClosestSwing == true or HeroicStrikeQueued()` — the first of which is a comparison against a
+/// *function* and can never be true, and the second of which is true whenever a Heroic Strike is
+/// queued, which this very macro leaves queued. `ResetTimer(true)` then refills the **off-hand**
+/// timer and leaves `st_timer` running down to 0, where `GetSwingPercentElapsed` reads 100 and
+/// `[noslamclip]` is false for good.
+///
+/// That loop is the addon's own and reproduces on any client; what this test pins is that we do
+/// not *enter* it when the player is two-handed. `has_offhand` is the only input that decides
+/// (`ui_char::combat_stats` reads the off-hand slot's template class, so a shield is not a
+/// weapon), and `UnitAttackSpeed`'s second return is `nil` on it — which is the whole of
+/// `isDualWield()`.
+#[test]
+fn the_slam_macro_line_holds_up_with_an_off_hand_weapon() {
+    let _data = benilla_formats::wow_data_or_skip!();
+    let Some(root) = crate::ui_script::addons::root() else {
+        return;
+    };
+    let mut s = load_the_players_ui(&root);
+    seat_a_warrior_mid_fight(&mut s, true);
+    let ask = |s: &mut UiScript, chunk: &str| -> String {
+        s.eval::<String>(&format!(
+            "local ok, v = pcall(function() return {chunk} end) return tostring(v)"
+        ))
+        .unwrap_or_else(|e| format!("<{e}>"))
+    };
+    assert_eq!(
+        ask(&mut s, "select(2, UnitAttackSpeed('player'))"),
+        "1.8",
+        "an off-hand weapon answers a second speed, and that *is* `isDualWield()`"
+    );
+    s.fire_event(
+        "CHAT_MSG_COMBAT_SELF_HITS",
+        vec![benilla_ui::script::ScriptValue::Str(
+            "You hit Apprentice Training Dummy for 46.".into(),
+        )],
+    );
+    assert_eq!(
+        ask(&mut s, "st_timerMax"),
+        "2.6",
+        "the main-hand timer still armed: with nothing in an action slot to answer \
+         `HeroicStrikeQueued()`, the UNKNOWN branch falls through to `ResetTimer(false)`"
+    );
+    let _ = s.take_spell_casts();
+    s.fire_event(
+        "EXECUTE_CHAT_LINE",
+        vec![benilla_ui::script::ScriptValue::Str(
+            "/cast [noslamclip, stance:1/3] Slam; [slamclip, stance:1/3] Heroic Strike".into(),
+        )],
+    );
+    assert_eq!(s.take_spell_casts(), vec![1464]);
+}
+
+/// A warrior in Battle Stance with a target, Slam/Heroic Strike/Shield Slam known and tooltipped,
+/// and his own 2.70 s main hand — what the live feeds push and `load_the_players_ui` does not.
+/// `offhand` adds a 1.80 s off-hand weapon, which is what `isDualWield()` reads.
+fn seat_a_warrior_mid_fight(s: &mut UiScript, offhand: bool) {
+    s.set_player_combat_stats(Some(benilla_ui::script::UnitCombatStats {
+        main_attack_time_ms: if offhand { 2600 } else { 2700 },
+        offhand_attack_time_ms: 1800,
+        has_offhand: offhand,
+        min_damage: 41.0,
+        max_damage: 51.0,
+        min_offhand_damage: 20.0,
+        max_offhand_damage: 30.0,
+        ..Default::default()
+    }));
+    for (id, name, cast) in [
+        (1464u32, "Slam", Some("1.5 sec cast".to_string())),
+        (78, "Heroic Strike", None),
+        (23922, "Shield Slam", None),
+    ] {
+        s.set_spell_tooltip(
+            id,
+            benilla_ui::script::SpellTooltipView {
+                name: name.into(),
+                rank: Some("Rank 1".into()),
+                cost: Some("15 Rage".into()),
+                range: Some("Melee Range".into()),
+                cast_time: cast,
+                description: "Strikes the opponent.".into(),
+                ..Default::default()
+            },
+        );
+    }
+    s.set_spellbook(benilla_ui::script::SpellBookState {
+        tabs: Vec::new(),
+        slots: [
+            (1464u32, "Slam"),
+            (78, "Heroic Strike"),
+            (23922, "Shield Slam"),
+        ]
+        .iter()
+        .map(|(id, name)| benilla_ui::script::SpellSlotView {
+            spell_id: *id,
+            name: (*name).into(),
+            ..Default::default()
+        })
+        .collect(),
+    });
+    // The three warrior stances, Battle active: `GetCurrentShapeshiftIndex` walks
+    // `GetShapeshiftFormInfo` for the active one, and every clause of his macro gates on it.
+    s.set_shapeshift_forms(
+        [(2457u32, true), (71, false), (2458, false)]
+            .iter()
+            .map(|(id, active)| benilla_ui::script::ShapeshiftFormView {
+                spell_id: *id,
+                texture: Some(format!("Interface\\Icons\\Stance_{id}")),
+                name: format!("Stance {id}"),
+                active: *active,
+                castable: true,
+                cooldown: None,
+            })
+            .collect(),
+    );
+    s.fire_event("UPDATE_SHAPESHIFT_FORMS", vec![]);
+    s.set_unit(
+        "target",
+        Some(UnitState {
+            exists: true,
+            has_object: true,
+            name: Some("Apprentice Training Dummy".into()),
+            health: 100,
+            max_health: 100,
+            level: 14,
+            guid: 0x7001,
+            ..Default::default()
+        }),
+    );
+}
+
 /// SuperCleveRoidMacros' `[noslamclip]` conditional, end to end, on grom's own interface.
 ///
 /// He reports that `/cast [noslamclip, stance:1/3] Slam; [slamclip, stance:1/3] Heroic Strike`

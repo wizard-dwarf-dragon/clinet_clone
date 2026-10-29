@@ -1449,6 +1449,9 @@ pub(crate) struct Model {
     pub(crate) player_combat_stats: Option<char_stats::UnitCombatStats>,
     /// The pet's combat stats, which the reference's pet sheet reads as `UnitStat("pet", …)`.
     pub(crate) pet_combat_stats: Option<char_stats::UnitCombatStats>,
+    /// The tokens a combat-stats verb has already answered the stand-in for, so the warning it
+    /// records is one line per VM rather than one per call (`char_stats::with_unit_stats`).
+    pub(crate) stats_stand_in_warned: std::collections::HashSet<String>,
     pub(crate) inventory_slots: char_stats::InventorySlots,
     /// The six bank-bag slots, ids 64..=69, fed from the player descriptor's guids.
     pub(crate) bank_bag_slots: char_stats::BankBagSlots,
@@ -2343,6 +2346,7 @@ impl Model {
             .collect(),
             player_combat_stats: None,
             pet_combat_stats: None,
+            stats_stand_in_warned: Default::default(),
             inventory_slots: Default::default(),
             bank_bag_slots: Default::default(),
             inventory_alerts: [0; 12],

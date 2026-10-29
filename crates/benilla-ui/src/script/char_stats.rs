@@ -427,14 +427,52 @@ fn with_unit_stats<T>(
     token: &Option<String>,
     f: impl FnOnce(&UnitCombatStats) -> T,
 ) -> T {
-    let model = lua.app_data_ref::<Model>().expect("model app_data");
     let absent = UnitCombatStats::default();
-    let pushed = match token.as_deref() {
-        Some("player") => model.player_combat_stats.as_ref(),
-        Some("pet") => model.pet_combat_stats.as_ref(),
-        _ => None,
-    };
-    f(pushed.unwrap_or(&absent))
+    {
+        let model = lua.app_data_ref::<Model>().expect("model app_data");
+        let pushed = match token.as_deref() {
+            Some("player") => model.player_combat_stats.as_ref(),
+            Some("pet") => model.pet_combat_stats.as_ref(),
+            _ => None,
+        };
+        if let Some(stats) = pushed {
+            return f(stats);
+        }
+    }
+    // No sheet for this token: the answer is the stand-in, and for `"player"` that is worth one
+    // line in the log.
+    //
+    // Every addon that reads a swing speed, a damage range or an armour value divides by it, and
+    // several latch it: SP_SwingTimer caches `UnitAttackSpeed("player")` into `st_timerMax` at
+    // `ADDON_LOADED` behind an `if not st_timerMax` that a number satisfies, and CleveRoids
+    // computes its whole `[noslamclip]` window from that cache. A stand-in read there is wrong by
+    // the ratio of the real weapon to the vanilla 2000 — (2.0 - 1.5)/2.0 = 25% where the player's
+    // 2.70 s weapon gives 44% — and nothing anywhere raises. The window between a VM's birth and
+    // the first `feed_char` push always contains the addon walk, so one such read is *expected*;
+    // what this line is here to catch is the case where it never stops, which no test of the verb
+    // can see because every one of them seats the sheet first.
+    //
+    // Once per VM per token, through the same channel `/errors` lists: a per-call warning on a
+    // verb pfUI polls four times a second would be the log's whole content.
+    if let Some(token) = token.as_deref().filter(|t| *t == "player" || *t == "pet") {
+        let first = {
+            let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+            model.stats_stand_in_warned.insert(token.to_string())
+        };
+        if first {
+            crate::script::diagnostics::record_warning(
+                lua,
+                &format!(
+                    "a combat-stats verb answered for \"{token}\" before anything pushed that \
+                     unit's sheet, so it answered the stand-in ({} ms swing, zero damage). \
+                     Expected once at load; if it is the last word for the session, `feed_char` \
+                     never pushed and every addon dividing by a swing speed is wrong.",
+                    VANILLA_SWING_MS
+                ),
+            );
+        }
+    }
+    f(&absent)
 }
 
 /// The clamp `UnitDefense` (`0x519298`) and each hand of `UnitAttackBothHands` (`0x5188a7`) apply:

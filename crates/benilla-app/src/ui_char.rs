@@ -1004,6 +1004,40 @@ pub(crate) fn fire_stat_transitions(
     }
 }
 
+/// Push the player's own combat sheet into a freshly built VM, **before its addon walk**.
+///
+/// `load_ingame_ui_on_world_entry` seeds the player's roster record and unit snapshot for exactly
+/// this reason — an addon reads them at file scope — and the sheet belongs in the same seat,
+/// because the one number everything melee divides by is latched there. SP_SwingTimer caches
+/// `UnitAttackSpeed("player")` into `st_timerMax` in its `ADDON_LOADED` arm behind an
+/// `if not st_timerMax`, and CleveRoids computes its `[noslamclip]` window from that cache rather
+/// than from the verb, so a stand-in read at load is the window for the whole first fight:
+/// (2.0 - 1.5)/2.0 = 25% where the player's 2.70 s weapon gives 44%, with the swing reading 100%
+/// elapsed until the first auto-attack lands and `ResetTimer` replaces it.
+///
+/// A fresh login has no self store yet — the create block has not arrived, which is why the record
+/// comes off the roster — and there is nothing to seed; `feed_char` pushes a frame or two later
+/// and the latch heals on the first swing. A `/reload`, which is the common case for an addon
+/// author and for anyone mid-fight, has the store and gets the real weapon.
+pub(crate) fn seed_combat_stats(world: &mut World, script: &mut UiScript) {
+    // Every resource optional and read before the `SystemState` is built: a world-entry test
+    // world holds neither `Items` nor `NetCommands`, and a `SystemState` over a missing `Res`
+    // panics on `get` rather than answering `None`.
+    if !world.contains_resource::<Items>() || !world.contains_resource::<NetCommands>() {
+        return;
+    }
+    let mut state = bevy::ecs::system::SystemState::<(
+        crate::items::Inventory,
+        Res<Items>,
+        Res<NetCommands>,
+    )>::new(world);
+    let (inv, items, commands) = state.get(world);
+    let Some(store) = inv.self_store.iter().next() else {
+        return;
+    };
+    script.set_player_combat_stats(Some(combat_stats(store, &inv.objects, &items, &commands)));
+}
+
 pub(crate) fn feed_char(
     // `ChrClasses.dbc` field 16, the relic flag `find_equip_slot` reads; absent, no class has one.
     classes: Option<Res<crate::chr_classes::ChrClassTable>>,
@@ -1435,6 +1469,8 @@ mod tests {
     /// `PLAYER_FIELD_INV_SLOT_HEAD` plus the main hand's two words (`EQUIPMENT_SLOT_MAINHAND` is
     /// 0-based 15, live id 16).
     const F_MAIN_HAND: u16 = benilla_protocol::field::FIELD_PLAYER_INV_SLOT_HEAD + 2 * 15;
+    /// `UNIT_FIELD_BASEATTACKTIME` (`OBJECT_END+0x78`), the main hand's slot.
+    const F_BASE_ATTACK_TIME: u16 = benilla_protocol::field::FIELD_UNIT_BASEATTACKTIME;
     /// `ITEM_FIELD_DURABILITY` / `ITEM_FIELD_MAXDURABILITY`, absolute descriptor indices.
     const F_ITEM_DURABILITY: u16 = 46;
     const F_ITEM_MAXDURABILITY: u16 = 47;
@@ -1475,6 +1511,10 @@ mod tests {
                 (F_MAIN_HAND, SWORD as u32),
                 (F_MAIN_HAND + 1, (SWORD >> 32) as u32),
                 (F_PLAYER_BYTES_3, 8 << 24),
+                // A 2.70 s main hand and no off hand, which
+                // `the_players_swing_speed_reaches_the_verb_through_the_feed` reads back through
+                // the verb. The other tests here price repairs and do not look at it.
+                (F_BASE_ATTACK_TIME, 2700),
             ])),
         ));
         let mut sword = crate::items::test_template("Sword");
@@ -1609,6 +1649,39 @@ mod tests {
             (start - 100.0).abs() < 0.05 && duration > 0.0 && enable == 1,
             "the armed cooldown reaches the stock verb on the frame it is armed, got \
              {start} / {duration} / {enable}"
+        );
+    }
+
+    /// `UnitAttackSpeed("player")` answers the store's own `UNIT_FIELD_BASEATTACKTIME`, through
+    /// the real feed, on the frame the store arrives.
+    ///
+    /// This is the one assertion the VM-side tests could not make, and the gap cost two sessions:
+    /// every swing-timer test seats the sheet with `set_player_combat_stats` and then asks, which
+    /// proves the *verb* and says nothing about whether anything ever calls the setter. The whole
+    /// `[noslamclip]` chain divides by this number — SP_SwingTimer latches it into `st_timerMax`
+    /// at `ADDON_LOADED` and CleveRoids computes its window from that — so a feed that never
+    /// pushed would leave the stand-in in place for the session and the macro's window wrong, with
+    /// nothing raised anywhere.
+    #[test]
+    fn the_players_swing_speed_reaches_the_verb_through_the_feed() {
+        // The store carries the wire's own `UNIT_FIELD_BASEATTACKTIME`: 2700 ms, no off hand.
+        let mut app = world_wearing_a_damaged_sword();
+        app.world_mut().run_system_once(feed_char).unwrap();
+        let script = app.world().non_send_resource::<UiScript>();
+        assert_eq!(
+            script
+                .eval::<f64>(r#"return (UnitAttackSpeed("player"))"#)
+                .expect("UnitAttackSpeed answers"),
+            2.7,
+            "the store's own base attack time has to reach Lua, not the `VANILLA_SWING_MS` \
+             stand-in `UnitCombatStats::default()` holds before the first push"
+        );
+        assert!(
+            script
+                .eval::<bool>(r#"return select(2, UnitAttackSpeed("player")) == nil"#)
+                .expect("the second return"),
+            "no off-hand weapon is `nil`, not a number — SP_SwingTimer's `isDualWield()` is \
+             exactly this read, and a false positive sends its timer resets to the wrong hand"
         );
     }
 
