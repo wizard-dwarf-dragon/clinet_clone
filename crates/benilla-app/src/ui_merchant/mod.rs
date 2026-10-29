@@ -686,7 +686,15 @@ fn drain_merchant(
                     count: 0,
                 });
             }
-            None => debug!("ui_merchant: sell on an empty slot ({bag}, {slot}) — ignored"),
+            // Warned, not debugged: the two queues that reach here both name a slot the VM has
+            // just looked at and found occupied, so "no item guid there" is an anomaly, not
+            // housekeeping. It is also the last silent place a sell-junk click could die — the
+            // count and the sweep both say what they saw now (`C_MerchantFrame`'s `junk_survey`),
+            // and this is where that trail would otherwise end.
+            None => warn!(
+                "ui_merchant: sell on bag {bag} slot {slot} found no item guid — nothing sent. \
+                 The slot read occupied when it was queued."
+            ),
         }
     }
     // A held vendor row dropped into a slot: `CMSG_BUY_ITEM_IN_SLOT` with count 1, the
