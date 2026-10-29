@@ -1545,16 +1545,32 @@ fn a_cursor_seated_sign_plate_prices_its_own_re_anchor() {
 ///     instead of 44% and would read in play as "Slam never fires".
 ///   * The `<OnUpdate>` delta reaching `SP_ST_OnUpdate(arg1)` as seconds.
 ///
-/// **All five answer correctly**, which is the finding: measured here the conditional is `true`
-/// at the top of a swing, with a 44.4% window off a 1.5 s scanned cast time. So whatever he is
-/// seeing is not one of these, and this test exists so that stays true.
+/// **All five answer correctly** once the sheet is pushed, with a 44.4% window off a 1.5 s
+/// scanned cast time — and the asymmetry this test originally only *documented* turned out to be
+/// the whole defect. It is the first bullet's edge: before the stats feed has pushed,
+/// `UnitAttackSpeed("player")` answered `0`, and SP_SwingTimer's `ADDON_LOADED` arm latches that
+/// into `st_timerMax` behind `if not st_timerMax` — where `0` is truthy, so the guard never
+/// re-fires. The first write to that global in a session is therefore always the pre-push answer.
 ///
-/// The one real asymmetry it documents is the first bullet's edge: before any swing has landed,
-/// `st_timerMax` is latched to `0` by SP_SwingTimer's `ADDON_LOADED` arm, because
-/// `UnitAttackSpeed("player")` answers `0` while the stats feed has not pushed yet — and `0` is
-/// truthy in Lua, so its own `if not st_timerMax` guard never re-fires. That is *faithful*
-/// (`reference/1.12-shapes.tsv` has `UnitAttackSpeed` returning exactly 2 values, never none), and
-/// it heals on the first swing, as the second half of this test shows.
+/// With `0` latched, `CleveRoids.GetSwingPercentElapsed()` answers `nil` (its own `attackSpeed > 0`
+/// gate), `GetSlamWindowPercent()` answers 0, and `ValidateNoSlamClip()` takes its "requires
+/// SP_SwingTimer" branch and returns false — so `[noslamclip]` is false and `[slamclip]` is true
+/// for the session, which is exactly the "it still uses Heroic Strike, with no indication" grom
+/// reported. His own `/script` probe is the record:
+///
+/// ```text
+/// st=0 max=0 pct=nil win=0 idx=1
+/// ```
+///
+/// Four readings of one cause: `max` is the latch, `pct` is the gate it fails, `win` is the
+/// divide it poisons, and `idx` (Battle Stance) proves the `stance:1/3` half of the macro was
+/// never the problem. I had called the latch faithful on the grounds that
+/// `reference/1.12-shapes.tsv` has `UnitAttackSpeed` returning exactly 2 values and never none —
+/// that is about the *arity*, and says nothing about a `0`, which is a swing speed no 1.12 client
+/// can answer (the player's `UNIT_FIELD_BASEATTACKTIME` is in the create block the real client
+/// has before `UI_Init`, and a unit with no weapon still carries the engine's 2000).
+/// [`benilla_ui::script::VANILLA_SWING_MS`] is now that stand-in in
+/// `UnitCombatStats::default()`, which is what the pre-push window reads.
 #[test]
 fn the_slam_clip_conditional_answers_on_the_players_own_interface() {
     let _data = benilla_formats::wow_data_or_skip!();
@@ -1640,11 +1656,30 @@ fn the_slam_clip_conditional_answers_on_the_players_own_interface() {
          fallback leaves a 7% window against a 2.70 s swing and reads as `[noslamclip]` never \
          being true"
     );
-    // The latch, before any swing: documented, faithful, and healed below.
+    // The latch, before any swing. This loader runs the addon walk before the `set_*` calls
+    // above, exactly as `load_ingame_ui_on_world_entry` runs it before any feed system — so this
+    // assertion is the live pre-push window, and `"0"` here is the bug he played.
     assert_eq!(
         ask(&mut s, "st_timerMax"),
-        "0",
-        "SP_SwingTimer's ADDON_LOADED arm latched the pre-feed `UnitAttackSpeed` answer"
+        "2",
+        "SP_SwingTimer's ADDON_LOADED arm latches whatever `UnitAttackSpeed` answers before the          feed pushes, once and for the session — so that answer has to be a swing speed"
+    );
+    // ...and the conditional still answers, which is the point of the stand-in: a swing that is
+    // not running reads as fully elapsed, so `[noslamclip]` is false out of combat, as it is in
+    // the reference. What it must not do is answer `nil` and print "requires SP_SwingTimer".
+    assert_eq!(
+        ask(&mut s, "CleveRoids.GetSwingPercentElapsed()"),
+        "100",
+        "a drained swing timer is 100% elapsed, not an unanswerable `nil`"
+    );
+    assert_eq!(
+        ask(&mut s, "CleveRoids.ValidateNoSlamClip()"),
+        "false",
+        "with no swing in flight the window is shut — false, by the window math rather than by          the addon's own \"this conditional needs a swing timer\" bail"
+    );
+    assert!(
+        !ask(&mut s, "CleveRoids._slamClipErrorShown").starts_with('1'),
+        "`ValidateNoSlamClip` took its no-swing-timer branch and told him in chat to go install          the addon he already has"
     );
 
     // One auto-attack lands, exactly as `ui_chat::frames::route` fires it.

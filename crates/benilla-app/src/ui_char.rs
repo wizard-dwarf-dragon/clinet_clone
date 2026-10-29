@@ -435,9 +435,13 @@ fn skill_pair(store: &ObjectStore, skill_id: u32) -> (i32, i32) {
 }
 
 /// A swing time in ms, with 0 or absent read as not yet streamed: the vanilla 2000, never zero,
-/// as the reference divides damage by it.
+/// as the reference divides damage by it. The same stand-in
+/// [`UnitCombatStats::default`](benilla_ui::script::UnitCombatStats::default) uses before this
+/// feed has pushed at all, so the two answers agree across the push.
 fn base_swing(streamed: Option<u32>) -> u32 {
-    streamed.filter(|&ms| ms != 0).unwrap_or(2000)
+    streamed
+        .filter(|&ms| ms != 0)
+        .unwrap_or(benilla_ui::script::VANILLA_SWING_MS)
 }
 
 pub(crate) fn unit_combat_stats(store: &ObjectStore) -> UnitCombatStats {

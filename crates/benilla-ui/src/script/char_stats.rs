@@ -124,8 +124,38 @@ pub struct UnitCombatStats {
     pub block_percent: f32,
 }
 
+/// The engine's own base attack time, in ms: what a unit with no weapon swings at, and the
+/// stand-in for a field that has not streamed. `UnitAttackSpeed` never answers 0 in the
+/// reference, and nothing that divides by a swing time survives one.
+pub const VANILLA_SWING_MS: u32 = 2000;
+
 impl Default for UnitCombatStats {
-    /// All zeros but `damage_percent` 1.0, which stock divides by (`PaperDollFrame.lua:298`).
+    /// All zeros but `damage_percent` 1.0, which stock divides by (`PaperDollFrame.lua:298`), and
+    /// the three attack times, which are the vanilla 2000 and never zero.
+    ///
+    /// This default **is** the answer every stats verb gives between a VM's birth and the first
+    /// `feed_char` push (`with_unit_stats` falls back to it), and that window always contains the
+    /// addon walk: `load_ingame_ui_on_world_entry` mints the VM, seeds the player's roster record
+    /// and runs every addon's file scope and `ADDON_LOADED` before any Bevy feed system gets a
+    /// turn — and on a fresh login the player's descriptor has not even streamed yet, which is
+    /// why the record is seeded from the roster at all. A swing time of 0 in that window is not
+    /// what the reference can answer: the player's `UNIT_FIELD_BASEATTACKTIME` is in the create
+    /// block the real client has before `UI_Init`, and a unit with no weapon still carries the
+    /// engine's 2000.
+    ///
+    /// A 0 is read by addons as a real number, not as "not yet":
+    ///
+    ///   * SP_SwingTimer latches `st_timerMax = UnitAttackSpeed("player")` in its `ADDON_LOADED`
+    ///     arm behind `if not st_timerMax`, and `0` is truthy in Lua, so the guard never re-fires.
+    ///     Everything downstream divides by it: `CleveRoids.GetSwingPercentElapsed` answers `nil`
+    ///     (its own `attackSpeed > 0` gate), `GetSlamWindowPercent` answers 0, and every
+    ///     `[noslamclip]`/`[swingtimer]` macro silently takes its other branch for the whole
+    ///     session unless an auto-attack lands and re-assigns it.
+    ///   * BetterCharacterStats' `damage / speed` DPS rows (`BetterCharacterStats.lua:599-609`)
+    ///     read `inf`.
+    ///
+    /// 2000 is the same stand-in `ui_char::base_swing` already puts in front of an unstreamed
+    /// field for exactly this reason, so the pre-push answer and the post-push answer agree.
     fn default() -> Self {
         UnitCombatStats {
             stats: [0; 5],
@@ -141,8 +171,8 @@ impl Default for UnitCombatStats {
             damage_bonus_pos: [0; 7],
             damage_bonus_neg: [0; 7],
             damage_percent: 1.0,
-            main_attack_time_ms: 0,
-            offhand_attack_time_ms: 0,
+            main_attack_time_ms: VANILLA_SWING_MS,
+            offhand_attack_time_ms: VANILLA_SWING_MS,
             has_offhand: false,
             attack_power: 0,
             attack_power_pos: 0,
@@ -150,7 +180,7 @@ impl Default for UnitCombatStats {
             ranged_attack_power: 0,
             ranged_attack_power_pos: 0,
             ranged_attack_power_neg: 0,
-            ranged_attack_time_ms: 0,
+            ranged_attack_time_ms: VANILLA_SWING_MS,
             ranged_min_damage: 0.0,
             ranged_max_damage: 0.0,
             main_weapon_skill: (0, 0),

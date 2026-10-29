@@ -186,6 +186,7 @@ pub use channel::{ChannelCommand, ZoneChannelRow};
 pub use char_stats::{
     weapon_subclass_skill, BankBagSlots, InvSlotView, InventorySlots, ItemRawFields,
     UnitCombatStats, BANK_BAG_SLOT_COUNT, INVENTORY_SLOT_COUNT, SKILL_DEFENSE, SKILL_UNARMED,
+    VANILLA_SWING_MS,
 };
 pub use chat_bubble::BubbleState;
 pub use chat_misc::EmoteRequest;
