@@ -27,6 +27,12 @@ const FILES: &[&str] = &[
     "Interface\\FrameXML\\GameTooltip.xml",
     // Each slot button's OnLoad calls `CooldownFrame_SetTimer` (`PaperDollFrame.lua:692`).
     "Interface\\FrameXML\\Cooldown.xml",
+    // The realm's `PaperDollFrame_OnLoad` builds a titles dropdown —
+    // `UIDropDownMenu_Initialize(PaperDollFrameTitlesDropdown, …)` at `PaperDollFrame.lua:34`,
+    // which stock 1.12 has no trace of. Without this the OnLoad raises on a nil global and the
+    // whole file fails to load, which took all six of this binary's tests. Toc row 26, well ahead
+    // of PaperDollFrame.xml at 64.
+    "Interface\\FrameXML\\UIDropDownMenu.xml",
     "Interface\\FrameXML\\PaperDollFrame.xml",
 ];
 

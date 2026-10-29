@@ -23,6 +23,12 @@ const FILES: &[&str] = &[
     "Interface\\FrameXML\\StaticPopup.xml", // the dialog engine
     "Interface\\FrameXML\\GameTooltip.xml",
     "Interface\\FrameXML\\UIDropDownMenu.xml",
+    // `OptionsCheckButtonTemplate` (`OptionsFrameTemplates.xml:364`), whose `$parentText`
+    // FontString the realm's two filter checkboxes index straight out of their OnLoad:
+    // `_G[this:GetName() .. "Text"]:SetText(HAVE_MATERIALS)`
+    // (`Blizzard_TradeSkillUI.xml:527`). Unknown template, no child, nil index, and the whole
+    // file fails to load — all six of this binary's tests.
+    r"Interface\FrameXML\OptionsFrameTemplates.xml",
     "ScrollTemplates.xml",
     // Both windows open from UIParent's TRADE_SKILL_SHOW / CRAFT_SHOW arms (`*_LoadUI`, then
     // `*_Show`). With no addon registry the addons load as chain files, and `*_LoadUI` reports
