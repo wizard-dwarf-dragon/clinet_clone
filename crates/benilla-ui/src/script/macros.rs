@@ -316,9 +316,18 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let Some(m) = model.macros.get(index) else {
                 return Ok(MultiValue::from_vec(vec![Value::Nil]));
             };
+            // Never nil. A macro with no icon reads as the engine's own default, because this
+            // realm's `Blizzard_MacroUI.lua:84-85` takes `GetMacroInfo`'s texture straight into
+            // `SetTexture` **and** `strupper(texture)` with no guard — selecting a macro whose
+            // icon was never chosen raised `bad argument #1 to 'strupper' (string expected, got
+            // nil)` inside `MacroFrame_Update` and left the editor's whole details pane down. The
+            // reference cannot be answering nil there, or its own UI would raise the same way; the
+            // client carries `INV_Misc_QuestionMark` (`0x447fe4`) in the same UI block as the
+            // macro API's `Interface\Icons\` prefix, and the realm's own chooser list puts that
+            // very name in row 1.
             let texture = match &m.texture {
                 Some(t) => Value::String(lua.create_string(t)?),
-                None => Value::Nil,
+                None => Value::String(lua.create_string(DEFAULT_ICON)?),
             };
             Ok(MultiValue::from_vec(vec![
                 Value::String(lua.create_string(&m.name)?),
@@ -366,7 +375,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // CreateMacro stores `iconIndex`, an index into the chooser list, as its path.
+    // CreateMacro's icon argument goes through `icon_path`: an index into the chooser list, or
+    // an icon name the engine composes its `Interface\Icons\` prefix onto.
     g.set(
         "CreateMacro",
         lua.create_function(|lua, args: MultiValue| {
@@ -432,10 +442,43 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     Ok(())
 }
 
-/// Resolve a chooser-list index to its texture path; a string is taken as a path already.
+/// The icon prefix the macro code composes a bare name against: the literal at `0x44ca64`, in
+/// `UIMacros.cpp`'s own string block — it sits between the `DeleteMacro`/`GetMacroInfo`/
+/// `GetNumMacros`/`CreateMacro` registration names and `MACRONODE`, which is what says the macro
+/// code owns it rather than some other icon consumer.
+const ICON_PREFIX: &str = "Interface\\Icons\\";
+
+/// What `GetMacroInfo` answers for a macro with no icon of its own: the client's own
+/// `INV_Misc_QuestionMark` (`0x447fe4`, the same UI block), composed against [`ICON_PREFIX`].
+const DEFAULT_ICON: &str = "Interface\\Icons\\INV_Misc_QuestionMark";
+
+/// Resolve `CreateMacro`/`EditMacro`'s icon argument to the texture path `GetMacroInfo` answers.
+///
+/// A number is an index into the chooser list (`GetMacroIconInfo`'s order), which already holds
+/// full paths. A **string is an icon name**, and the engine composes [`ICON_PREFIX`] onto it: the
+/// reference saves the icon by name (`MACRO %d "%s" %s`, `0x44cb60`) and hands a path back, which
+/// is the only reading that makes this realm's own macro UI work —
+/// `Blizzard_MacroUI.lua`'s `MacroPopupOkayButton_OnClick` passes
+/// `MACRO_ICON_FILENAMES[selectedIcon]`, a bare upper-cased name its own
+/// `UpdateMacroIconFilenames` built by stripping `INTERFACE\ICONS\` off `GetMacroIconInfo`, and
+/// `MacroFrame_Update` then does `macroIcon:SetTexture(texture)` straight off `GetMacroInfo`.
+/// Storing the bare name verbatim gave every macro made through that popup a blank icon in the
+/// list, because `SetTexture("ABILITY_AMBUSH")` resolves to nothing.
+///
+/// A string that already carries a separator is a path and is kept whole, so an addon that passes
+/// `GetMacroIconInfo`'s own answer back is not double-prefixed.
 fn icon_path(model: &Model, v: Option<&Value>) -> Option<String> {
     match v {
-        Some(Value::String(s)) => Some(s.to_string_lossy()),
+        Some(Value::String(s)) => {
+            let name = s.to_string_lossy();
+            Some(
+                if name.is_empty() || name.contains('\\') || name.contains('/') {
+                    name
+                } else {
+                    format!("{ICON_PREFIX}{name}")
+                },
+            )
+        }
         Some(v) => {
             let i = v.as_integer()?;
             let i = usize::try_from(i).ok()?.checked_sub(1)?;
@@ -449,6 +492,39 @@ fn icon_path(model: &Model, v: Option<&Value>) -> Option<String> {
 mod tests {
     use super::*;
     use crate::script::UiScript;
+
+    /// The icon argument's three readings, which this realm's own macro UI depends on: an index
+    /// into the chooser list, a bare name the engine prefixes, and a path left whole.
+    #[test]
+    fn the_icon_argument_is_an_index_a_name_or_a_path() {
+        let s = seeded();
+        s.run(r#"CreateMacro("ByIndex", 1, "")"#).unwrap();
+        s.run(r#"CreateMacro("ByName", "ABILITY_AMBUSH", "")"#)
+            .unwrap();
+        s.run(r#"CreateMacro("ByPath", "Interface\\Icons\\Ability_BackStab", "")"#)
+            .unwrap();
+        let tex = |i: u32| {
+            s.eval::<String>(&format!("local _, t = GetMacroInfo({i}) return t"))
+                .unwrap()
+        };
+        assert_eq!(
+            tex(1),
+            "Interface\\Icons\\Ability_Ambush",
+            "the list's own path"
+        );
+        assert_eq!(
+            tex(2),
+            "Interface\\Icons\\ABILITY_AMBUSH",
+            "a bare name is composed against the engine's prefix, case as handed — \
+             `SetTexture` resolves case-insensitively and the reference stores the name it was \
+             given"
+        );
+        assert_eq!(
+            tex(3),
+            "Interface\\Icons\\Ability_BackStab",
+            "a path is not prefixed twice"
+        );
+    }
 
     fn seeded() -> UiScript {
         let mut s = UiScript::new().unwrap();
