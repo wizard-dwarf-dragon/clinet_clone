@@ -477,14 +477,26 @@ impl AssetLoader for WmoModelLoader {
                 *slot = wmo_group_liquid_mesh(&gbytes);
             }
             for sub in subs {
-                // Lowercased: Bevy's loader lookup is case-sensitive, and an uppercase `.BLP` falls
-                // to type-based resolution, ambiguous with Bevy's own image loader.
-                let texture = sub.texture.as_deref().map(|t| {
-                    ctx.load::<Image>(format!(
-                        "mpq://{}",
-                        t.replace('\\', "/").to_ascii_lowercase()
-                    ))
-                });
+                // Through `texture_url`, which does the same backslash fold and lowercase this
+                // did by hand — Bevy's loader lookup is case-sensitive, and an uppercase `.BLP`
+                // falls to type-based resolution, ambiguous with Bevy's own image loader — **and
+                // one thing more: it appends `.blp` to a name that has no extension**, as the
+                // reference's `CImageManager::CreateTexture` does.
+                //
+                // Doing it by hand here cost the texture outright on any MOMT whose name ships
+                // bare. The M2 loader has gone through `texture_url` all along (`m2.rs:323`), and
+                // the realm's WMOs ship bare names too: grom's 2026-10-28 log holds
+                // `ERROR Path not found: textures/wetlands_grimbatol/mm_irnfg_trim_02flip`, with a
+                // `Multiple AssetLoaders found … Extension: None` beside it — Bevy could not pick
+                // the BLP loader, so that submesh drew untextured.
+                //
+                // Repeat/repeat, which is what the hand-rolled path was: `texture_url` returns the
+                // plain `mpq://…` for that pair and marks the path only for a clamped mode, and a
+                // WMO submesh carries no wrap flags here to ask about.
+                let texture = sub
+                    .texture
+                    .as_deref()
+                    .map(|t| ctx.load::<Image>(crate::texture_url(t, (true, true))));
                 submeshes.push(ModelSubmesh {
                     texture,
                     skin_slot: sub.skin_slot,

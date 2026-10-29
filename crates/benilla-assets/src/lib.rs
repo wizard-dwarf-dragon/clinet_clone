@@ -290,6 +290,20 @@ mod tests {
             ),
             "mpq://world/azeroth/redridge/passivedoodads/trees/redtreecanopy_base02@cc.blp"
         );
+
+        // And a **WMO** material name, which ships bare on this realm too. `wmo.rs` built this
+        // URL by hand until it was routed through here, so a MOMT with no extension lost its
+        // texture outright: Bevy had no extension to pick the BLP loader with and answered
+        // `Multiple AssetLoaders found … Extension: None`, then `Path not found`. The one in
+        // grom's 2026-10-28 log:
+        assert_eq!(
+            texture_url(
+                "TEXTURES\\Wetlands_Grimbatol\\mm_irnfg_trim_02flip",
+                (true, true)
+            ),
+            "mpq://textures/wetlands_grimbatol/mm_irnfg_trim_02flip.blp",
+            "a bare WMO material name gets the reference's appended .blp"
+        );
     }
 
     #[test]
