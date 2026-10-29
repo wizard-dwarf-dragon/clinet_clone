@@ -133,6 +133,18 @@ const PREREQS: &[(&str, &[&str])] = &[
         "bankframe.xml",
         &[r"Interface\FrameXML\ItemButtonTemplate.xml"],
     ),
+    // The realm's toc puts `ChatFrame.xml` immediately above this one (rows 57 and 58), and the
+    // order is load-bearing rather than tidy: `ChatFrame.xml` builds **ChatFrame1**, the frame
+    // `DOCKED_CHAT_FRAMES` starts with, and this file docks itself onto that dock at load
+    // (`FloatingChatFrame.xml`'s inline `<Script>` → `FCF_DockFrame` → `FCF_SaveDock`). Seated
+    // alone, the dock's first entry is missing, `FCF_SaveDock` reaches `SetChatWindowDocked` with
+    // window 0, and `FloatingChatFrame_Update` hands `FCF_SetWindowName` a frame it cannot name —
+    // two loader errors, and **137 of this crate's tests** died on them, every one that seats any
+    // part of the chat UI.
+    (
+        "floatingchatframe.xml",
+        &[r"Interface\FrameXML\ChatFrame.xml"],
+    ),
 ];
 
 /// The ledger of files [`load_entry`] has already seated in this VM, as a Lua table so it lives
@@ -288,9 +300,28 @@ pub(super) const UIPARENT_STAND_INS: &str = r#"
     -- The frames these three read UNGUARDED, seated on the call rather than at load: a frame's
     -- publish to _G is non-overwriting (0x701bd0), so a stand-in seated before the real file loads
     -- would shadow the real window for good.
+    --
+    -- A stand-in is seated UNDER a name, so it is given that name and the id the name implies.
+    -- Neither is cosmetic and the publish is `setglobal` either way, so the naming costs nothing:
+    -- `CreateFrame("Frame")` with no name answers `GetName()` nil and `GetID()` 0, and the files a
+    -- kit loads AFTER the pass has run read both off whatever `_G` holds. That is how one missing
+    -- pair cost **137 of this crate's tests**: `ChatFrame1`/`ChatFrame2` are rows of the managed
+    -- table, so the first pass seated two anonymous frames over them, the publish of the real
+    -- windows is non-overwriting (`0x701bd0`) so the stand-ins stayed, and then
+    -- `FloatingChatFrame.lua` read them back — `FCF_SetWindowName` concatenating a nil
+    -- `GetName()` (l.693), and `FCF_SaveDock` handing `SetChatWindowDocked` window **0** (l.1284).
+    -- Trailing digits are the id because that is FrameXML's own convention for a numbered frame
+    -- (`<Frame name="ChatFrame2" id="2">`, the `$parentN`/`id=N` pairing throughout), and a name
+    -- without them keeps the reference's own id-less 0.
     local function benilla_seat(names)
         for _, name in ipairs(names) do
-            if not getglobal(name) then local f = CreateFrame("Frame") f:Hide() setglobal(name, f) end
+            if not getglobal(name) then
+                local f = CreateFrame("Frame", name)
+                local _, _, digits = string.find(name, "(%d+)$")
+                if digits then f:SetID(tonumber(digits)) end
+                f:Hide()
+                setglobal(name, f)
+            end
         end
     end
     local real_manage = UIParent_ManageFramePositions
@@ -299,7 +330,16 @@ pub(super) const UIPARENT_STAND_INS: &str = r#"
             "PetActionBarFrame", "ShapeshiftBarFrame", "ReputationWatchBar", "MainMenuExpBar",
             "MainMenuBarMaxLevelBar", "CastingBarFrame", "QuestTimerFrame", "QuestWatchFrame",
             "DurabilityFrame", "DurabilityShield", "DurabilityOffWeapon", "DurabilityRanged",
-            "MinimapCluster", "ChatFrame1", "ChatFrame2", "ShapeshiftBarLeft",
+            -- NOT ChatFrame1/ChatFrame2, though they are rows of the managed table and the pass
+            -- names them at UIParent.lua:2024: every row read goes through
+            -- `frame = _G[index]; if ( frame )` (l.1962), so a missing one is skipped, and the
+            -- l.2024 comparison is `frame == ChatFrame1`, which a nil global answers without
+            -- raising. Seating them was pure loss: this pass runs AT LOAD, from
+            -- ShapeshiftBar_OnLoad (BonusActionBarFrame.lua:109 -> :157), which every kit reaches
+            -- twelve toc rows BEFORE the chat files, so the stand-ins shadowed the real windows
+            -- for good (a frame's publish to _G is non-overwriting, 0x701bd0) and
+            -- FloatingChatFrame.lua read them back. That cost 137 of this crate's tests.
+            "MinimapCluster", "ShapeshiftBarLeft",
             "ShapeshiftBarMiddle", "ShapeshiftBarRight", "BattlefieldMinimapTab" })
         -- …and every FRAME the managed table itself names (`frame:IsObjectType` on a nil is what
         -- a kit missing one raises) — read off the table, so a row added there needs nothing here.

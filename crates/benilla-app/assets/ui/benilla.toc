@@ -93,6 +93,10 @@ Interface\FrameXML\UIPanelTemplates.xml
 # Deviation: the player opens our own options window, `OptionsFrame.xml` below, because 1.12's
 # settings screens are much worse to use; the stock one holds `OptionsFrame`.
 Interface\FrameXML\OptionsFrame.xml
+# Ours: the six `OptionsFrame_*` enable/disable helpers stock 1.12 keeps in its own
+# `OptionsFrame.lua`, which the realm's rewrite of that file dropped. The two stock windows below
+# are the callers, and this client is the only thing that loads them.
+OptionsFrameAdapters.lua
 Interface\FrameXML\SoundOptionsFrame.xml
 # Inherits `OptionsCheckButtonTemplate`, and declares `UIOptionsFrameCheckButtons`, which
 # MultiActionBars.lua writes at load.

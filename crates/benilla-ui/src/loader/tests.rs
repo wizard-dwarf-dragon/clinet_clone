@@ -878,6 +878,70 @@ mod loader_tests {
         assert!(err.contains("unknown frame type 'Bogus'"), "{err}");
     }
 
+    /// A template's own `parent=` reaches the frame that inherits it.
+    ///
+    /// The realm's chat windows are built this way and nothing else gives them a parent:
+    /// `FloatingChatFrameTemplate` carries `parent="UIParent"` (`FloatingChatFrame.xml:211`) and
+    /// `ChatFrame1` is `<ScrollingMessageFrame inherits="FloatingChatFrameTemplate">` with no
+    /// `parent=` of its own, so a parentless result leaves its one `BOTTOMLEFT` anchor with
+    /// nothing to resolve against — `GetLeft`/`GetRight` answer nil, and the file's own closing
+    /// `<Script>FCF_DockFrame(ChatFrame1, 1)</Script>` reaches
+    /// `GetScreenWidth() - chatFrame:GetRight()` (`FloatingChatFrame.lua:1019`).
+    #[test]
+    fn a_template_carries_its_own_parent_to_what_inherits_it() {
+        let s = UiScript::new().unwrap();
+        let doc = parse(
+            r#"<Ui>
+                 <Frame name="HostBox"/>
+                 <Frame name="ParentedTemplate" parent="HostBox" virtual="true">
+                   <Size><AbsDimension x="40" y="10"/></Size>
+                   <Anchors><Anchor point="BOTTOMLEFT"/></Anchors>
+                 </Frame>
+                 <Frame name="InheritsIt" inherits="ParentedTemplate"/>
+               </Ui>"#,
+        );
+        let report = load(&s, &doc, &no_files);
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        assert_eq!(
+            s.eval::<String>(
+                "return tostring(InheritsIt:GetParent() and InheritsIt:GetParent():GetName())"
+            )
+            .unwrap(),
+            "HostBox",
+            "the template's parent= is the only parent this frame can have"
+        );
+    }
+
+    /// …and through a **chain** of templates, which is the realm's actual shape: `ChatFrame1`
+    /// inherits `FloatingChatFrameTemplate`, which carries the `parent="UIParent"` and itself
+    /// inherits `ChatFrameTemplate` from another file.
+    #[test]
+    fn a_middle_template_in_an_inherit_chain_still_carries_its_parent() {
+        let s = UiScript::new().unwrap();
+        let doc = parse(
+            r#"<Ui>
+                 <Frame name="HostBox2"/>
+                 <Frame name="BaseTemplate" virtual="true">
+                   <Size><AbsDimension x="40" y="10"/></Size>
+                 </Frame>
+                 <Frame name="MiddleTemplate" inherits="BaseTemplate" parent="HostBox2" virtual="true">
+                   <Anchors><Anchor point="BOTTOMLEFT"/></Anchors>
+                 </Frame>
+                 <Frame name="LeafFrame" inherits="MiddleTemplate"/>
+               </Ui>"#,
+        );
+        let report = load(&s, &doc, &no_files);
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        assert_eq!(
+            s.eval::<String>(
+                "return tostring(LeafFrame:GetParent() and LeafFrame:GetParent():GetName())"
+            )
+            .unwrap(),
+            "HostBox2",
+            "the parent= two levels up the inherit chain is still the frame's parent"
+        );
+    }
+
     /// A `.toc` line hands a listed `Bindings.xml` to `0x6ede10` (from `0x6edd51`), so each
     /// `<Binding>` logs as an unknown frame type; `0x51f400` reads the bindings regardless.
     #[test]

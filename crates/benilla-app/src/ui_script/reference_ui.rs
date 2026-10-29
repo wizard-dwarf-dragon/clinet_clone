@@ -776,16 +776,43 @@ mod tests {
             .unwrap());
 
         // The character sheet runs the stock bodies alone, with no `BenillaPaperDollSlot_OnLoad`.
+        //
+        // The subframe list is checked by **membership, not length**. It used to assert exactly
+        // five, which is 1.12's own count, and the realm's `CharacterFrame.lua` carries a sixth
+        // (`ArenaFrame`, in `patch-4.mpq`; `interface.MPQ`'s pre-patch copy has four). The count
+        // is the realm's to change and says nothing about whose bodies are running, which is what
+        // this is for — so the five the reference declares must all be there, in the reference's
+        // order, and a realm may append.
         assert!(
             s.eval::<bool>(
                 "return type(PaperDollFrame_SetLevel) == \"function\" \
                  and type(CHARACTERFRAME_SUBFRAMES) == \"table\" \
-                 and table.getn(CHARACTERFRAME_SUBFRAMES) == 5 \
                  and BenillaPaperDollSlot_OnLoad == nil"
             )
             .unwrap(),
             "the character sheet's bodies must be the reference's own now"
         );
+        for (i, want) in [
+            "PaperDollFrame",
+            "PetPaperDollFrame",
+            "SkillFrame",
+            "ReputationFrame",
+            "HonorFrame",
+        ]
+        .iter()
+        .enumerate()
+        {
+            assert_eq!(
+                s.eval::<String>(&format!(
+                    "return tostring(CHARACTERFRAME_SUBFRAMES[{}])",
+                    i + 1
+                ))
+                .unwrap(),
+                *want,
+                "the reference's own subframe {} of CHARACTERFRAME_SUBFRAMES",
+                i + 1
+            );
+        }
 
         // Of two definitions of a plain Lua global the later stands; `publish_global`'s
         // non-overwriting rule (`0x701bd0`) applies to frames only.

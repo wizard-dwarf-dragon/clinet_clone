@@ -1965,6 +1965,14 @@ fn assets_ui_does_not_grow() {
         "GameMenuFrame.xml",
         "KeyBindingsPage.xml",
         "OptionsFrame.xml",
+        // The six `OptionsFrame_*` enable/disable helpers stock 1.12 keeps in its own
+        // `OptionsFrame.lua`, which the realm's rewrite of that file (Turtle's, `patch-4.mpq`)
+        // drops. `benilla.toc` is the only thing that loads the two stock windows calling them
+        // (`SoundOptionsFrame.xml`, `UIOptionsFrame.xml`, neither in the realm's toc), so there is
+        // nothing to migrate from: no file in the realm's 151 interface rows defines one. Same
+        // shape as `CharacterFrameAdapters.xml` above — a name the realm's FrameXML uses and no
+        // longer provides. The file's own header has the trace.
+        "OptionsFrameAdapters.lua",
         "ScriptLogFrame.xml",
         "ScrollTemplates.xml",
         "SpellBookAdapters.xml",
