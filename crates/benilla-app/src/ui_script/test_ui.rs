@@ -346,9 +346,27 @@ pub(super) const UIPARENT_STAND_INS: &str = r#"
         -- The `isVar` rows are skipped: those keys are global NUMBERS the pass writes
         -- (CONTAINER_OFFSET_X/Y, PETACTIONBAR_YPOS…), and a frame seated under one of those names
         -- would be arithmetic's problem two files later.
+        -- …except the two chat windows, and the exception is the point rather than a special
+        -- case. The pass reads a managed row ONLY through `frame = _G[index]; if ( frame )`
+        -- (UIParent.lua:1962) and compares at l.2024 with `frame == ChatFrame1`, which a nil
+        -- global answers without raising -- so these two never need a stand-in. Every other row
+        -- can be reached unguarded by the custom-positioning tail (`MultiBarBottomLeft:IsShown()`
+        -- l.2040, `PetActionBarFrame:IsShown()` l.2065, `MultiBarBottomRight:IsShown()` l.2070),
+        -- which is why the rest of the table still seats.
+        --
+        -- And seating these two is not merely unnecessary, it is destructive: `FloatingChatFrame`
+        -- builds the real ChatFrame1..7 twelve toc rows AFTER this pass first runs (it runs at
+        -- load, from ShapeshiftBar_OnLoad, BonusActionBarFrame.lua:109 -> :157), a frame's publish
+        -- to _G is non-overwriting (0x701bd0), so a stand-in seated here shadows the real window
+        -- for the rest of the VM's life while the real one -- correctly built, correctly parented
+        -- -- is unreachable by name. FloatingChatFrame.lua then reads the stand-in back:
+        -- FCF_SetWindowName concatenating its nil GetName (l.693), FCF_SaveDock handing
+        -- SetChatWindowDocked window 0 (l.1284), and FCF_UpdateButtonSide doing arithmetic on its
+        -- unresolvable GetRight (l.1019). That cost 136 of this crate's tests.
+        local chat_windows = { ChatFrame1 = true, ChatFrame2 = true }
         local named = {}
         for name, row in pairs(UIPARENT_MANAGED_FRAME_POSITIONS) do
-            if not row.isVar then table.insert(named, name) end
+            if not row.isVar and not chat_windows[name] then table.insert(named, name) end
             -- …and every row's ANCHOR TARGET (`anchorTo`, l.1668), which is a different set: the
             -- keys are the frames being MOVED, the targets are what they move relative to, and
             -- several targets (`ActionButton1`, `MainMenuBarArtFrame`) are declared in files a

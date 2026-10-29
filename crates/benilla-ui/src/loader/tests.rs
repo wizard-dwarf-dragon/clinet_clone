@@ -942,6 +942,84 @@ mod loader_tests {
         );
     }
 
+    /// …and when the chain's **base** template came from an earlier document, which is the last
+    /// difference between the two tests above and the realm's real shape:
+    /// `FloatingChatFrameTemplate` carries the `parent=` and inherits `ChatFrameTemplate`, which
+    /// `ChatFrame.xml` declared one toc row earlier.
+    #[test]
+    fn a_parent_survives_an_inherit_chain_whose_base_is_in_an_earlier_document() {
+        let s = UiScript::new().unwrap();
+        let first = load(
+            &s,
+            &parse(
+                r#"<Ui>
+                     <Frame name="EarlyBaseTemplate" virtual="true">
+                       <Size><AbsDimension x="40" y="10"/></Size>
+                     </Frame>
+                   </Ui>"#,
+            ),
+            &no_files,
+        );
+        assert!(first.errors.is_empty(), "{:?}", first.errors);
+        let second = load(
+            &s,
+            &parse(
+                r#"<Ui>
+                     <Frame name="HostBox3"/>
+                     <Frame name="LateMidTemplate" inherits="EarlyBaseTemplate" parent="HostBox3" virtual="true">
+                       <Anchors><Anchor point="BOTTOMLEFT"/></Anchors>
+                     </Frame>
+                     <Frame name="LateLeaf" inherits="LateMidTemplate"/>
+                   </Ui>"#,
+            ),
+            &no_files,
+        );
+        assert!(second.errors.is_empty(), "{:?}", second.errors);
+        assert_eq!(
+            s.eval::<String>(
+                "return tostring(LateLeaf:GetParent() and LateLeaf:GetParent():GetName())"
+            )
+            .unwrap(),
+            "HostBox3",
+            "a cross-document base must not cost the middle template its parent="
+        );
+    }
+
+    /// …and for a `<ScrollingMessageFrame>`, which is the kind `ChatFrame1` actually is. Kept as
+    /// its own case because the three above all used `<Frame>`, and a kind with its own
+    /// materialise path is the one place a dropped attribute would not show.
+    #[test]
+    fn a_scrolling_message_frame_takes_its_templates_parent() {
+        let s = UiScript::new().unwrap();
+        let doc = parse(
+            r#"<Ui>
+                 <Frame name="HostBox4" setAllPoints="true"/>
+                 <ScrollingMessageFrame name="SmfTemplate" parent="HostBox4" virtual="true">
+                   <Size><AbsDimension x="40" y="10"/></Size>
+                   <Anchors><Anchor point="BOTTOMLEFT"/></Anchors>
+                 </ScrollingMessageFrame>
+                 <ScrollingMessageFrame name="SmfLeaf" inherits="SmfTemplate" id="1"/>
+               </Ui>"#,
+        );
+        let mut s = s;
+        s.set_screen_size(1024.0, 768.0);
+        let report = load(&s, &doc, &no_files);
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        assert_eq!(
+            s.eval::<String>(
+                "return tostring(SmfLeaf:GetParent() and SmfLeaf:GetParent():GetName())"
+            )
+            .unwrap(),
+            "HostBox4"
+        );
+        assert_eq!(
+            s.eval::<String>("return tostring(SmfLeaf:GetRight())")
+                .unwrap(),
+            "40",
+            "with a parent the anchor resolves, which is what FCF_UpdateButtonSide needs"
+        );
+    }
+
     /// A `.toc` line hands a listed `Bindings.xml` to `0x6ede10` (from `0x6edd51`), so each
     /// `<Binding>` logs as an unknown frame type; `0x51f400` reads the bindings regardless.
     #[test]
