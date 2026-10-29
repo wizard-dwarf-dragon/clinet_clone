@@ -273,15 +273,32 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
             let rh = region_handle_of(lua, &this)?;
             let model = lua.app_data_mut::<Model>().expect("model");
             let Some(data) = model.region_data.get(&rh) else {
-                return Ok(None);
+                // An untouched region: no art, no fill. See the solid-quad note below.
+                return Ok(is_editbox_solid_quad(&model, rh).then(|| "Solid Texture".to_string()));
             };
             if data.fill.is_some() {
                 return Ok(Some("Solid Texture".to_string()));
             }
-            Ok(data.texture.as_ref().map(|t| match t.rfind('.') {
-                Some(i) => t[..i].to_string(),
-                None => t.clone(),
-            }))
+            if let Some(t) = &data.texture {
+                return Ok(Some(match t.rfind('.') {
+                    Some(i) => t[..i].to_string(),
+                    None => t.clone(),
+                }));
+            }
+            // Neither art nor fill. The four quads a `CSimpleEditBox` ctor builds — the three
+            // selection highlights (`0x779c41`) and the caret (`0x779c86`) — are *colour-set*
+            // textures there, not empty ones, so the reference answers them `"Solid Texture"`
+            // (the string is in `WoW.exe`). They paint host-side here and carry no fill, which
+            // left them answering nil.
+            //
+            // That is not a cosmetic difference. `GetRegions` lists them first on an EditBox, and
+            // the idiom for finding a frame's art is to walk the regions and filter on
+            // `GetTexture()` — pfUI's `GetNoNameObject` (`api/api.lua:1719`) does exactly that,
+            // and reads a **nil** texture as "no name to check, this one matches". So the first
+            // thing it found inside a money-input box was our caret, which it then showed and
+            // re-anchored as the gold coin; the silver and copper boxes anchor off that icon in
+            // turn, so all three collapsed and grom's trade window had no money row at all.
+            Ok(is_editbox_solid_quad(&model, rh).then(|| "Solid Texture".to_string()))
         })?,
     )?;
 
@@ -491,5 +508,25 @@ impl crate::script::UiScript {
     /// region stays where it was.
     pub fn set_texture_size_probe(&mut self, probe: crate::script::TextureSizeProbe) {
         self.model_mut().texture_size_probe = Some(probe);
+    }
+}
+
+/// Whether `rh` is one of the four solid quads a `CSimpleEditBox` ctor gives every EditBox: the
+/// three selection highlights (`E+0x350`/`0x354`/`0x358`) and the caret (`E+0x368`).
+///
+/// They paint host-side here and so carry no texture and no fill, but the reference builds them as
+/// colour-set textures — see the comment at `GetTexture`'s use of this.
+fn is_editbox_solid_quad(model: &Model, rh: crate::widget::RegionHandle) -> bool {
+    let Some(owner) = model.arena.region(rh).map(|r| r.owner) else {
+        return false;
+    };
+    let Some(frame) = model.arena.frame(owner) else {
+        return false;
+    };
+    match &frame.kind_state {
+        crate::script::KindState::EditBox(e) => {
+            e.caret_region == Some(rh) || e.selection_regions.contains(&Some(rh))
+        }
+        _ => false,
     }
 }

@@ -345,3 +345,73 @@ fn slot_click_routes_player_to_clear_and_recipient_to_inert() {
     );
     assert!(s.take_errors().is_empty());
 }
+
+/// **pfUI's own money-input skin, transcribed** (`api/ui-widgets.lua:1225` through
+/// `api/api.lua:1693`'s `GetNoNameObject`), which is what grom actually runs: it walks the gold
+/// EditBox's regions for the first Texture whose texture names `MoneyIcons`, shows it, re-anchors
+/// it to the right of the box, and then hangs the silver box off that icon and the copper box off
+/// the silver one.
+///
+/// So the icon it picks decides whether there is a money row at all. The scan reads a **nil**
+/// `GetTexture()` as "nothing to match against, take it", and an EditBox's first four regions are
+/// the engine's own — the three selection highlights and the caret (`CSimpleEditBox`'s ctor,
+/// `widget/mod.rs`'s `build_editbox_engine_regions`), which paint host-side here and so carried no
+/// texture. pfUI took the caret for the gold coin; silver and copper anchored off a zero-size
+/// region, and his trade window showed one empty box where the money row belongs.
+///
+/// The reference builds those four as *colour-set* textures, so `GetTexture` answers them
+/// `"Solid Texture"` (the string is in `WoW.exe`), which the scan does filter out. They answer
+/// that here now.
+#[test]
+fn pfuis_money_input_scan_finds_the_coin_and_not_the_caret() {
+    let _data = benilla_formats::wow_data_or_skip!();
+    let mut s = UiScript::new().unwrap();
+    s.set_money(1_000_000);
+    load_ui(&s);
+    s.set_trade(Some(state()));
+    s.fire_event("TRADE_SHOW", vec![]);
+    s.resolve();
+
+    let picked: String = s
+        .eval(
+            // `GetNoNameObject(gold, "Texture", nil, "MoneyIcons")`, verbatim in its essentials.
+            r#"
+            local found
+            for _, o in ipairs({TradePlayerInputMoneyFrameGold:GetRegions()}) do
+                local check = o:GetObjectType() == "Texture"
+                if check and o.SetTexture and o:GetTexture() ~= "Interface\BUTTONS\WHITE8X8" then
+                    local texture = o:GetTexture()
+                    if texture and not string.find(texture, "MoneyIcons", 1) then check = false end
+                    if check and not found then found = tostring(o:GetTexture()) end
+                end
+            end
+            return tostring(found)
+        "#,
+        )
+        .expect("the scan runs");
+    assert_eq!(
+        picked, "Interface\\MoneyFrame\\UI-MoneyIcons",
+        "pfUI's scan picked {picked:?} as the gold coin — an EditBox's engine quads must answer \
+         `Solid Texture`, or the first one wins and the money row collapses"
+    );
+
+    // And the engine quads are the reason: they come first, and they are what has to be skipped.
+    let regions: String = s
+        .eval(
+            r#"
+            local out = ""
+            for _, o in ipairs({TradePlayerInputMoneyFrameGold:GetRegions()}) do
+                if o:GetObjectType() == "Texture" then
+                    out = out .. "[" .. tostring(o:GetTexture()) .. "]"
+                end
+            end
+            return out
+        "#,
+        )
+        .expect("regions");
+    assert!(
+        regions.starts_with("[Solid Texture][Solid Texture][Solid Texture][Solid Texture]"),
+        "the three selection quads and the caret come first and answer `Solid Texture`; got \
+         {regions}"
+    );
+}

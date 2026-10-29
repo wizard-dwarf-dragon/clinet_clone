@@ -15,6 +15,10 @@
 //!   tally per archive. This is the one to read after an update: a row won by a *months-old* letter
 //!   patch is a file the realm replaced and the client is not reading.
 //! - file names: the winner for each, as the client's backslash paths.
+//! - `--cat <file>`: the **winning** copy's bytes on stdout, which is the copy the client reads.
+//!   Reading a shipped file any other way — unzipping an archive by hand, or trusting a copy on
+//!   disk — answers a different question than "what does the client see", and after an update
+//!   those two answers diverge, which is the whole reason this example exists.
 fn main() {
     let Some(data) = benilla_formats::wow_data() else {
         eprintln!("no install");
@@ -24,6 +28,30 @@ fn main() {
     let chain = benilla_formats::Chain::open(&data).expect("chain opens");
     let toc = "Interface\\FrameXML\\FrameXML.toc";
     let args: Vec<String> = std::env::args().skip(1).collect();
+
+    if let Some(i) = args.iter().position(|a| a == "--cat") {
+        let Some(name) = args.get(i + 1) else {
+            eprintln!("--cat needs a file name");
+            std::process::exit(2);
+        };
+        let name = name.replace('/', "\\");
+        match chain.read(&name) {
+            Ok(bytes) => {
+                eprintln!(
+                    "-- {name}: {} bytes, from {} --",
+                    bytes.len(),
+                    winner(&chain, &name)
+                );
+                use std::io::Write;
+                std::io::stdout().write_all(&bytes).expect("stdout");
+            }
+            Err(e) => {
+                eprintln!("{name}: not in the chain ({e})");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
 
     if args.iter().any(|a| a == "--toc") {
         let bytes = chain.read(toc).expect("the realm has a FrameXML.toc");
