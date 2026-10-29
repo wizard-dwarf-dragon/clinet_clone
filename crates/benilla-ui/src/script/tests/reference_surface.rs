@@ -62,7 +62,25 @@ fn allowed_beyond_1_12() -> HashSet<&'static str> {
         // commands); each of the rest awaits its 1.12 equivalent, removal or a reason.
         "CancelUnitBuff",
         "GetCursorInfo",
+        // The `Get*ItemID` family. pfUI's vendor-price line is keyed on it — `modules/sellvalue.lua`
+        // hooks each `Set*Item` tooltip verb and takes the row's **id**, never its link, then asks
+        // `C_Item.GetItemSellPriceByID` — so a missing one answers nil and `AddVendorPrices`
+        // returns on its first line. That was grom's "no item values on quest-reward tooltips":
+        // the only two of these this client had were `GetContainerItemID` (in `C_Container`) and
+        // `GetInventoryItemID`, so his bag and equipped items had a price line and his quest
+        // rewards, loot rows, loot rolls, merchant rows, mail attachments and trade-skill rows did
+        // not. Each is a reader over state already held, beside that row's own `*Link` getter, and
+        // each answers **earlier** than the link does: an id rides the packet, a link waits for the
+        // item's template.
+        "GetInboxItemID",
         "GetInventoryItemID",
+        "GetLootRollItemID",
+        "GetLootSlotItemID",
+        "GetMerchantItemID",
+        "GetQuestItemID",
+        "GetQuestLogItemID",
+        "GetTradeSkillItemID",
+        "GetTradeSkillReagentItemID",
         "GetPlayerFacing",
         "GetTradePartnerName",
         "IsGossipOptionCoded",

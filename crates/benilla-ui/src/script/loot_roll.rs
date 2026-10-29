@@ -121,6 +121,27 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
+    // GetLootRollItemID(rollId) → the item id behind the row, or nil. Beyond 1.12, like `GetInventoryItemID`,
+    // and the family pfUI's vendor-price line is keyed on: `modules/sellvalue.lua` hooks each
+    // `Set*Item` tooltip verb and takes the row's **id**, never its link, then asks
+    // `C_Item.GetItemSellPriceByID`. A missing getter answers nil and `AddVendorPrices` returns on
+    // its first line — which is why grom saw no value on a quest reward or a loot row while his
+    // bag items had one. The id is also the earlier fact: it rides the packet, where
+    // `GetLootRollItemLink` needs the template to have landed first.
+    g.set(
+        "GetLootRollItemID",
+        lua.create_function(|lua, roll_id: u32| {
+            let model = lua.app_data_ref::<Model>().expect("model app_data");
+            match find(&model, roll_id)
+                .map(|r| r.item_id)
+                .filter(|&id| id != 0)
+            {
+                Some(id) => Ok(mlua::Value::Integer(i64::from(id))),
+                None => Ok(mlua::Value::Nil),
+            }
+        })?,
+    )?;
+
     // 0 for an unknown id; the stock `OnUpdate` clamps it to the bar's minimum anyway
     // (`LootFrame.lua:290-293`).
     g.set(

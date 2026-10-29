@@ -400,6 +400,36 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     install_detail_item(lua, "GetQuestLogChoiceInfo", |d| &d.choices)?;
     install_detail_item(lua, "GetQuestLogRewardInfo", |d| &d.rewards)?;
 
+    // GetQuestLogItemID(type, index) → the item id behind the row, or nil. Beyond 1.12, like `GetInventoryItemID`,
+    // and the family pfUI's vendor-price line is keyed on: `modules/sellvalue.lua` hooks each
+    // `Set*Item` tooltip verb and takes the row's **id**, never its link, then asks
+    // `C_Item.GetItemSellPriceByID`. A missing getter answers nil and `AddVendorPrices` returns on
+    // its first line — which is why grom saw no value on a quest reward or a loot row while his
+    // bag items had one. The id is also the earlier fact: it rides the packet, where
+    // `GetQuestLogItemLink` needs the template to have landed first.
+    g.set(
+        "GetQuestLogItemID",
+        lua.create_function(|lua, (kind, index): (String, usize)| {
+            let model = lua.app_data_ref::<Model>().expect("model app_data");
+            let id = model.selected_quest_detail().and_then(|d| {
+                let v = match kind.as_str() {
+                    "choice" => &d.choices,
+                    "reward" => &d.rewards,
+                    _ => return None,
+                };
+                index
+                    .checked_sub(1)
+                    .and_then(|n| v.get(n))
+                    .map(|it| it.item_id)
+                    .filter(|&id| id != 0)
+            });
+            match id {
+                Some(id) => Ok(Value::Integer(i64::from(id))),
+                None => Ok(Value::Nil),
+            }
+        })?,
+    )?;
+
     // The item's escaped link, for the reward rows' ctrl and shift clicks (`QuestLogFrame.lua:545`,
     // `:549`), keyed by `this.type`, "choice" or "reward" (set by `QuestFrameItems_Update`). An
     // unknown type, an index out of range or a template not yet arrived answers nil.

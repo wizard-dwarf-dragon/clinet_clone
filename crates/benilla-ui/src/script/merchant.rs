@@ -212,6 +212,29 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
+    // GetMerchantItemID(index) → the item id behind the row, or nil. Beyond 1.12, like `GetInventoryItemID`,
+    // and the family pfUI's vendor-price line is keyed on: `modules/sellvalue.lua` hooks each
+    // `Set*Item` tooltip verb and takes the row's **id**, never its link, then asks
+    // `C_Item.GetItemSellPriceByID`. A missing getter answers nil and `AddVendorPrices` returns on
+    // its first line. The id is also the earlier fact: it rides the packet, where
+    // `GetMerchantItemLink` needs the item's name to have arrived first.
+    g.set(
+        "GetMerchantItemID",
+        lua.create_function(|lua, index: usize| {
+            let model = lua.app_data_ref::<Model>().expect("model app_data");
+            let id = model
+                .merchant
+                .as_ref()
+                .and_then(|m| index.checked_sub(1).and_then(|n| m.items.get(n)))
+                .map(|it| it.item_id)
+                .filter(|&id| id != 0);
+            match id {
+                Some(id) => Ok(Value::Integer(i64::from(id))),
+                None => Ok(Value::Nil),
+            }
+        })?,
+    )?;
+
     // GetMerchantItemLink(index): nil out of range and while in flight; both stock row-click
     // arms accept a nil (`MerchantFrame.lua:303`, `:306`).
     g.set(

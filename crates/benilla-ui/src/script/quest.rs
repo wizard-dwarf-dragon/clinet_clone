@@ -356,6 +356,36 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
+    // GetQuestItemID(type, index) → the item id behind the row, or nil.
+    //
+    // Beyond 1.12, like the `GetInventoryItemID` this client already answers, and the family is
+    // what pfUI's vendor-price line is keyed on: `modules/sellvalue.lua` hooks each `Set*Item`
+    // tooltip verb and takes the row's **id** — never its link — then asks
+    // `C_Item.GetItemSellPriceByID`. An absent getter answers nil and `AddVendorPrices` returns
+    // on its first line, which is why grom saw no value on a quest reward while his bag items had
+    // one: the two getters this client already had were `GetContainerItemID` and
+    // `GetInventoryItemID`.
+    //
+    // The id, not the link, is also the **earlier** fact: it comes off the packet, where the link
+    // needs the item's template to have landed for its name and quality. So this answers on the
+    // first hover, where `GetQuestItemLink` beside it still cannot.
+    g.set(
+        "GetQuestItemID",
+        lua.create_function(|lua, (kind, index): (String, usize)| {
+            let model = lua.app_data_ref::<Model>().expect("model app_data");
+            let id = model.quest.as_ref().and_then(|q| {
+                item_vec(q, &kind)
+                    .and_then(|v| index.checked_sub(1).and_then(|n| v.get(n)))
+                    .map(|it| it.item_id)
+                    .filter(|&id| id != 0)
+            });
+            match id {
+                Some(id) => Ok(Value::Integer(i64::from(id))),
+                None => Ok(Value::Nil),
+            }
+        })?,
+    )?;
+
     // GetRewardSpell() (`0x501df0`): three nils without a spell.
     g.set(
         "GetRewardSpell",
@@ -513,6 +543,74 @@ mod tests {
             reward_money: 1234,
             ..Default::default()
         }
+    }
+
+    /// `GetQuestItemID` answers where `GetQuestItemLink` cannot — which is the whole reason the
+    /// `Get*ItemID` family exists here.
+    ///
+    /// pfUI's vendor-price line (`modules/sellvalue.lua`) hooks `SetQuestItem` and takes the row's
+    /// **id**, then asks `C_Item.GetItemSellPriceByID`; it never looks at the link. An item id
+    /// rides the quest packet, while the link is built only once the item's template has landed
+    /// (`ui_quest::resolve_item`: "`None` until the template gives the name and quality"), so a
+    /// reward hovered before its template arrives has an id and no link. Answering nil there is
+    /// what left grom with no value on a quest reward while his bag items had one.
+    #[test]
+    fn the_quest_item_id_answers_before_the_link_can() {
+        let mut s = UiScript::new().unwrap();
+        s.set_quest(Some(QuestState {
+            panel: QuestPanel::Detail,
+            rewards: vec![
+                // Template landed: both getters answer.
+                QuestItemView {
+                    item_id: 7278,
+                    name: Some("Brdle Leather Boots".into()),
+                    quality: 2,
+                    count: 1,
+                    link: Some("|cff1eff00|Hitem:7278:0:0:0|h[Brdle Leather Boots]|h|r".into()),
+                    ..Default::default()
+                },
+                // Template in flight: the id is known from the packet, the link is not yet built.
+                QuestItemView {
+                    item_id: 15196,
+                    name: None,
+                    quality: 1,
+                    count: 1,
+                    link: None,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        }));
+
+        assert_eq!(
+            s.eval::<i64>(r#"return GetQuestItemID("reward", 1)"#)
+                .unwrap(),
+            7278
+        );
+        assert_eq!(
+            s.eval::<i64>(r#"return GetQuestItemID("reward", 2)"#)
+                .unwrap(),
+            15196,
+            "the id is known from the packet, so it answers with no template"
+        );
+        assert_eq!(
+            s.arity(r#"GetQuestItemLink("reward", 2)"#).unwrap(),
+            1,
+            "…while the link is a lone nil, which is what the price line stopped on"
+        );
+        assert!(s
+            .eval::<bool>(r#"return GetQuestItemLink("reward", 2) == nil"#)
+            .unwrap());
+        assert!(
+            s.eval::<bool>(r#"return GetQuestItemID("reward", 3) == nil"#)
+                .unwrap(),
+            "out of range is nil"
+        );
+        assert!(
+            s.eval::<bool>(r#"return GetQuestItemID("nonsense", 1) == nil"#)
+                .unwrap(),
+            "an unknown row type is nil"
+        );
     }
 
     #[test]

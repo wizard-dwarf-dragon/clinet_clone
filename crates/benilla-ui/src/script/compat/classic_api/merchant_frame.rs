@@ -135,6 +135,43 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<Table> {
                         .map(move |(slot, _)| (bag, *slot))
                 })
                 .collect();
+
+            // Every occupied slot this sweep could not judge, because the gate above is a
+            // **known** quality and `ContainerSlot::quality` is `None` until the item's template
+            // is in hand (`ui_items::feed`'s no-template arm: "show the slot occupied while the
+            // answer is in flight"). Such a slot is invisible to `GetNumJunkItems` as well, so a
+            // grey sitting in one is neither counted nor sold — and "not all grey items sell on
+            // the sell-junk button" is a defect grom reported from play.
+            //
+            // This says so instead of guessing which items they were. One line per distinct set,
+            // on the **click** rather than per frame, naming the item ids so the next session's
+            // log answers it: if the list is empty the cause is elsewhere (the slot → guid
+            // resolution in `ui_merchant`'s drain, or a server that refuses the sale), and if it
+            // is not, the fix is to wait for those templates before judging the sweep.
+            let unknown: Vec<(i64, u32, u32)> = CARRIED_BAGS
+                .iter()
+                .filter_map(|bag| model.containers.get(bag).map(|c| (*bag, c)))
+                .flat_map(|(bag, c)| {
+                    c.slots
+                        .iter()
+                        .filter(|(_, s)| s.item_id != 0 && s.quality.is_none())
+                        .map(move |(slot, s)| (bag, *slot, s.item_id))
+                })
+                .collect();
+            if !unknown.is_empty() {
+                let shown: Vec<String> = unknown
+                    .iter()
+                    .take(12)
+                    .map(|(bag, slot, id)| format!("({bag},{slot}) item {id}"))
+                    .collect();
+                model.record_warning_once(format!(
+                    "SellAllJunkItems: {} carried slot(s) have no item template yet, so their                      quality is unknown and this sweep could neither count nor sell them — a grey                      among them does not sell: {}{}",
+                    unknown.len(),
+                    shown.join(", "),
+                    if unknown.len() > 12 { ", …" } else { "" }
+                ));
+            }
+
             model.merchant_junk_sells.extend(junk);
             Ok(())
         })?,
@@ -183,6 +220,29 @@ pub(super) fn install_mail_globals(lua: &Lua) -> mlua::Result<()> {
     // rows carry `item_id` and `item_name` but no link string (the app pushes links for bag, bank
     // and cursor items, not inbox ones), so this builds the basic form from those two. Nil until
     // the item's name has arrived, since a link with no name is not one.
+    // GetInboxItemID(index) → the item id behind the row, or nil. Beyond 1.12, like `GetInventoryItemID`,
+    // and the family pfUI's vendor-price line is keyed on: `modules/sellvalue.lua` hooks each
+    // `Set*Item` tooltip verb and takes the row's **id**, never its link, then asks
+    // `C_Item.GetItemSellPriceByID`. A missing getter answers nil and `AddVendorPrices` returns on
+    // its first line. The id is also the earlier fact: it rides the packet, where
+    // `GetInboxItemLink` needs the item's name to have arrived first.
+    g.set(
+        "GetInboxItemID",
+        lua.create_function(|lua, index: usize| {
+            let model = lua.app_data_ref::<Model>().expect("model app_data");
+            let id = model
+                .mail
+                .as_ref()
+                .and_then(|m| m.inbox.get(index.wrapping_sub(1)))
+                .map(|r| r.item_id)
+                .filter(|&id| id != 0);
+            match id {
+                Some(id) => Ok(Value::Integer(i64::from(id))),
+                None => Ok(Value::Nil),
+            }
+        })?,
+    )?;
+
     g.set(
         "GetInboxItemLink",
         lua.create_function(|lua, (index, attachment): (usize, Option<usize>)| {
@@ -249,6 +309,58 @@ mod tests {
             can_repair: false,
         }));
         s
+    }
+
+    /// The sweep says what it could not judge.
+    ///
+    /// `SellAllJunkItems` and `GetNumJunkItems` both gate on a **known** poor quality, and a
+    /// carried slot's quality is `None` until its item template arrives. A grey sitting in such a
+    /// slot is neither counted nor sold, which is what "not all grey items sell on the sell-junk
+    /// button" looks like from the outside — so the sweep records the slots it skipped for that
+    /// reason rather than leaving the next session to guess.
+    #[test]
+    fn the_junk_sweep_names_the_slots_whose_template_has_not_arrived() {
+        let mut s = merchant();
+        let slot = |item_id: u32, quality: Option<u32>| ContainerSlot {
+            item_id,
+            quality,
+            ..Default::default()
+        };
+        let mut slots = HashMap::new();
+        slots.insert(1, slot(4306, Some(0))); // a known grey: sells
+        slots.insert(2, slot(1234, None)); // template in flight: invisible to the gate
+        slots.insert(3, slot(5678, None));
+        slots.insert(4, slot(858, Some(1))); // a known white: not junk, not reported
+        s.set_container(
+            0,
+            Some(ContainerState {
+                name: None,
+                num_slots: 16,
+                slots,
+            }),
+        );
+
+        assert_eq!(
+            s.eval::<i64>("return C_MerchantFrame.GetNumJunkItems()")
+                .unwrap(),
+            1,
+            "only the slot whose quality is known counts"
+        );
+        s.run("C_MerchantFrame.SellAllJunkItems()").unwrap();
+
+        let warnings = s.take_warnings().join("\n");
+        assert!(
+            warnings.contains("2 carried slot(s) have no item template yet"),
+            "the sweep must say how many it could not judge: {warnings}"
+        );
+        assert!(
+            warnings.contains("item 1234") && warnings.contains("item 5678"),
+            "…and name them, so the next log answers which items they were: {warnings}"
+        );
+        assert!(
+            !warnings.contains("item 858"),
+            "a slot with a known quality is not in doubt: {warnings}"
+        );
     }
 
     #[test]

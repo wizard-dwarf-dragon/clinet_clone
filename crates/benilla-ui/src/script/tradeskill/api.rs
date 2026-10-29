@@ -158,6 +158,63 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
+    // GetTradeSkillItemID(index) / GetTradeSkillReagentItemID(index, reagentIndex) → the item id,
+    // or nil. Beyond 1.12, like `GetInventoryItemID`, and the family pfUI's vendor-price line is
+    // keyed on: `modules/sellvalue.lua` hooks each `Set*Item` tooltip verb and takes the row's
+    // **id**, never its link, then asks `C_Item.GetItemSellPriceByID`. A missing getter answers
+    // nil and `AddVendorPrices` returns on its first line.
+    //
+    // The product id is `product_item`, 0 for an enchant, which makes no item and so has none —
+    // the same corner `GetTradeSkillItemLink` above answers with a `spell:` link for. A reagent's
+    // id is known from the recipe itself, where the **link** beside it needs the reagent's
+    // template to be in `item_templates` first.
+    g.set(
+        "GetTradeSkillItemID",
+        lua.create_function(|lua, index: Value| {
+            let index = number_arg(lua, index, "Usage: GetTradeSkillItemID(index)")?;
+            let model = lua.app_data_ref::<Model>().expect("model app_data");
+            let id = usize::try_from(index)
+                .ok()
+                .and_then(|i| i.checked_sub(1))
+                .and_then(|n| rows(&model).get(n).cloned())
+                .and_then(|row| match row {
+                    Row::Header { .. } => None,
+                    Row::Entry(ei) => model.trade_skill.as_ref().map(|t| &t.recipes[ei]),
+                })
+                .map(|r| r.product_item)
+                .filter(|&id| id != 0);
+            Ok(match id {
+                Some(id) => Value::Integer(i64::from(id)),
+                None => Value::Nil,
+            })
+        })?,
+    )?;
+    g.set(
+        "GetTradeSkillReagentItemID",
+        lua.create_function(|lua, (index, reagent): (Value, Value)| {
+            let usage = "Usage: GetTradeSkillReagentItemID(index, reagentIndex)";
+            let index = number_arg(lua, index, usage)?;
+            let reagent = number_arg(lua, reagent, usage)?;
+            let model = lua.app_data_ref::<Model>().expect("model app_data");
+            let id = usize::try_from(index)
+                .ok()
+                .and_then(|i| i.checked_sub(1))
+                .and_then(|n| rows(&model).get(n).cloned())
+                .and_then(|row| match row {
+                    Row::Header { .. } => None,
+                    Row::Entry(ei) => model.trade_skill.as_ref().map(|t| &t.recipes[ei]),
+                })
+                .zip(usize::try_from(reagent).ok().and_then(|r| r.checked_sub(1)))
+                .and_then(|(r, ri)| r.reagents.get(ri))
+                .map(|re| re.item)
+                .filter(|&id| id != 0);
+            Ok(match id {
+                Some(id) => Value::Integer(i64::from(id)),
+                None => Value::Nil,
+            })
+        })?,
+    )?;
+
     // GetTradeSkillInfo(index): (name, "header", 0, isExpanded) for a header, (name, difficulty,
     // numAvailable, nil) for a recipe, one nil out of range.
     g.set(

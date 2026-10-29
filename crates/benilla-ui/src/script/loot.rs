@@ -164,6 +164,31 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
+    // GetLootSlotItemID(slot) → the item id behind the row, or nil. Beyond 1.12, like `GetInventoryItemID`,
+    // and the family pfUI's vendor-price line is keyed on: `modules/sellvalue.lua` hooks each
+    // `Set*Item` tooltip verb and takes the row's **id**, never its link, then asks
+    // `C_Item.GetItemSellPriceByID`. A missing getter answers nil and `AddVendorPrices` returns on
+    // its first line — which is why grom saw no value on a quest reward or a loot row while his
+    // bag items had one. The id is also the earlier fact: it rides the packet, where
+    // `GetLootSlotLink` needs the template to have landed first.
+    g.set(
+        "GetLootSlotItemID",
+        lua.create_function(|lua, slot: usize| {
+            let model = lua.app_data_ref::<Model>().expect("model app_data");
+            let id = model
+                .loot
+                .as_ref()
+                .and_then(|l| slot.checked_sub(1).and_then(|n| l.rows.get(n)))
+                .and_then(|r| r.as_ref())
+                .map(|r| r.item_id)
+                .filter(|&id| id != 0);
+            match id {
+                Some(id) => Ok(Value::Integer(i64::from(id))),
+                None => Ok(Value::Nil),
+            }
+        })?,
+    )?;
+
     // GetLootSlotLink(slot): nil out of range, for the coin row and while the template is in
     // flight. The stock row click hands it to `DressUpItemLink` (`LootFrame.lua:149`) and
     // `ChatFrameEditBox:Insert` (`:152`), both of which take a nil.
