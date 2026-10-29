@@ -8,9 +8,16 @@ use benilla_ui::script::{
     WorldStateUiView, ARROW_MODEL,
 };
 
-/// The manifest's one warning. Deviation: `gxRefresh`, read at `OptionsFrame.lua:300`, is not
-/// registered, because nothing here can set a refresh rate.
-const MANIFEST_WARNINGS: [&str; 1] = ["unknown CVar 'gxRefresh' (not host-registered) — ignored"];
+/// The whole manifest, loaded, warns about **nothing**.
+///
+/// It held one row until now: `gxRefresh`, which this client does not register because no target
+/// offers the exclusive mode-set a refresh rate needs. The reader was stock `OptionsFrame.lua`'s
+/// `OptionsFrameRefreshDropDown_OnLoad` (l.300) — and the realm has replaced that file with
+/// Turtle's rewrite, which has no refresh-rate dropdown and reads the CVar nowhere: 3 mentions in
+/// `patch.MPQ`'s stock copy, **0** in `patch-4.mpq`'s. So the deviation is still a deviation and
+/// nothing reaches it, which is why this list is empty rather than deleted — a realm that puts the
+/// stock window back brings the row back with it, and this is where that shows.
+const MANIFEST_WARNINGS: [&str; 0] = [];
 
 fn quiet(s: &UiScript) {
     assert!(s.errors().is_empty(), "script errors: {:#?}", s.errors());
