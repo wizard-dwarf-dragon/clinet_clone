@@ -897,7 +897,17 @@ pub(crate) mod schedule_tests {
     /// to declare an order *about*: it reads one window's `RawHandleWrapper` and writes one
     /// `NonSend` handle neither of them can name, and its `run_if` is the handle's own
     /// "unresolved" bit, so it runs at most once in a process and then never again.
-    const UPDATE_ACTIONABLE_CEILING: usize = 4_954;
+    /// +1 for `sound::kit::cut_effects_on_reenable` (addon compat, `docs/ADDON_COMPAT.md`): the
+    /// `MasterSoundEffects` re-enable stop, which 1.12 addons use as their only way to cut a
+    /// playing sound. Its one pair is against the collider finisher, the same exclusive
+    /// `&mut World` shape `log_new_corpses` and `textinput::open_early` describe above. Its own
+    /// two accesses name nothing actionable: `SoundOutput` is a `NonSend` the [`Classes`] pass
+    /// already explains for every system that holds it, and `EffectCutArmed` exists precisely so
+    /// the flag is not a `SoundConfig` field — as a field it needed `ResMut` against every
+    /// `Res<SoundConfig>` reader in the frame, which measured 43 pairs under
+    /// `WOW_AMBIGUITY_DUMP=1`. The orders that *could* decide something are declared: after the
+    /// Lua pass that arms the edge, before the sound drain that plays what that pass queued.
+    const UPDATE_ACTIONABLE_CEILING: usize = 4_955;
     const UPDATE_ACTIONABLE_SLACK: usize = 40;
 
     fn ratchet(what: &str, n: usize, ceiling: usize, slack: usize) {

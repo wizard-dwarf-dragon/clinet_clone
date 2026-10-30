@@ -4698,6 +4698,9 @@ mod tests {
         let mut app = App::new();
         app.add_plugins(bevy::MinimalPlugins)
             .insert_resource(SoundConfig::default())
+            // `sound::on_cvar` arms the `MasterSoundEffects` cut here, as it does in the real
+            // app; the observer is registered below and the resource has to exist for it.
+            .init_resource::<crate::sound::EffectCutArmed>()
             .insert_resource(UiScaleCvar(DEFAULT_UI_SCALE))
             .insert_resource(ViewDistance {
                 farclip: 350.0,

@@ -992,6 +992,71 @@ fn evict_kit_cache(
     }
 }
 
+/// The edge `0x7a6570` fires the stop on, and only it: the store is edge-triggered
+/// (`7a657f: je` returns when the flag is unchanged) and `0x7a67a0` reaches its stop path only
+/// when the new value is 1 (`7a67eb: test cl,cl` / `je`). Spent by [`super::on_cvar`], which is
+/// the one place that sees every write.
+pub(super) fn arms_effect_cut(was: bool, now: bool) -> bool {
+    now && !was
+}
+
+/// Which categories the enabling edge stops. `Sfx` alone: music and ambience are the reference's
+/// `flags & 0x4000008` class, muted rather than stopped (`0x7a65a0`), so a toggle must not cost
+/// the player their music — the point of the toggle is to cut a bark, not to restart the score.
+fn stopped_by_reenable(category: SoundCategory) -> bool {
+    matches!(category, SoundCategory::Sfx)
+}
+
+/// Spend an armed `MasterSoundEffects` enabling edge: stop every playing effect, as the
+/// reference does.
+///
+/// `0x457500` (the CVar callback) → `0x7a6570` (the edge-triggered flag store) → `0x7a67a0`,
+/// which walks the live instance list and, **on the enabling edge only**
+/// (`7a67eb: test cl,cl` / `je`), stops each node: `0x7a5950` for a `flags & 0x4` node, and
+/// `0x7a4200` plus the list removal `0x7604f0` for the rest — `0x7a5950` being a stop on the
+/// node's own stream handle (`+0x34`) and channel id (`+0x30`). Two classes survive: a
+/// `flags & 0x2` node, the cinematic bypass already named in [`super::cinematic`], and the
+/// `flags & 0x4000008` class, which is muted rather than stopped (`0x7a65a0`). The *disabling*
+/// edge stops nothing at all — channels run on silently, which is what
+/// [`SoundConfig::category_amp`] already does, and why only this edge needs a system.
+///
+/// Here that reads as: stop every `SoundCategory::Sfx` channel. Music and ambience are the
+/// mute-not-stop class, and cinematic audio never enters [`SoundOutput::channels`] at all — it
+/// goes to `play_stream` direct.
+///
+/// **Not cosmetic.** `SetCVar("MasterSoundEffects", 0)` then `SetCVar("MasterSoundEffects", 1)`
+/// is the *only* way a 1.12 addon can cut a sound that is already playing, and addons depend on
+/// it: SoftSpoken's `SoundUtils:StopSound` is exactly those two lines — its `MuteChannel` is a
+/// documented no-op on this client ("Intentionally unsupported"), so the toggle is its whole
+/// repertoire. Its `SoundQueue` spends it twice over, to duck the game's own NPC dialogue while
+/// it speaks (`MuteGameDialogue`: "on 1.12 … what the client can do is cut a bark already
+/// playing") and to stop its own clip before replaying one ("Silence the head but keep its
+/// place: it replays from the start when Advance next"). With the toggle inert, both failed in
+/// the way grom reported: the NPC gossip line it meant to silence played on, and a clip it meant
+/// to stop kept going while the queue started the same line again over the top of itself.
+pub(super) fn cut_effects_on_reenable(
+    mut armed: ResMut<super::EffectCutArmed>,
+    mut out: NonSendMut<SoundOutput>,
+) {
+    if !std::mem::take(&mut armed.0) {
+        return;
+    }
+    let before = out.channels.len();
+    out.channels.retain_mut(|c| {
+        if !stopped_by_reenable(c.category) {
+            return true;
+        }
+        c.handle.stop(mixer::declick());
+        false
+    });
+    let stopped = before - out.channels.len();
+    if stopped > 0 {
+        info!(
+            "sound: MasterSoundEffects re-enabled — {stopped} effect channel(s) stopped (0x7a67a0)"
+        );
+    }
+}
+
 /// Registration hook for [`super::SoundPlugin`].
 pub(super) fn plugin(app: &mut App) {
     app.add_systems(Startup, load_sound_kits.after(AssetSet::Open))
@@ -1007,11 +1072,74 @@ pub(super) fn plugin(app: &mut App) {
             OnExit(crate::char_select::ClientState::InWorld),
             stop_all_channels,
         );
+    // Ordered between the Lua pass that arms the edge and the drain that plays what that same
+    // pass queued, because the reference's stop lands in exactly that gap: SoftSpoken toggles the
+    // CVar and *then* calls `PlaySoundFile` for the line it is about to read, so a cut applied
+    // after the drain would kill the new clip instead of the old one.
+    app.add_systems(
+        Update,
+        cut_effects_on_reenable
+            .after(crate::ui_script::UiInput)
+            .before(super::ui::drain_ui_sounds),
+    );
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `MasterSoundEffects` cuts playing effects on the way **back on**, never on the way off and
+    /// never at boot. An addon's `SetCVar(0)` / `SetCVar(1)` pair is the whole point: the first
+    /// write silences, the second is what stops — so getting this edge backwards would make the
+    /// only cut primitive 1.12 offers an addon do nothing at all, which is the bug this fixes.
+    #[test]
+    fn only_the_reenabling_edge_cuts_playing_effects() {
+        assert!(
+            arms_effect_cut(false, true),
+            "off then on: the `0x7a67a0` stop"
+        );
+        assert!(
+            !arms_effect_cut(true, false),
+            "on then off: the reference stops nothing — channels run on silently, which is what \
+             `category_amp` already does"
+        );
+        assert!(
+            !arms_effect_cut(true, true),
+            "an unchanged write is not an edge (`7a657f: je`) — an addon that re-asserts \"1\" \
+             every frame must not cut anything"
+        );
+        assert!(!arms_effect_cut(false, false), "no edge at all");
+    }
+
+    /// The edge is armed by the CVar write, never sampled from the value. SoftSpoken writes `0`
+    /// and `1` inside one Lua call, so a per-frame sampler reads `true` both sides of it and sees
+    /// nothing — which is the whole reason `SoundConfig::effect_cut_armed` exists. Arming is also
+    /// what keeps boot quiet: the flag starts `false`, and `MasterSoundEffects` is registered
+    /// "1", so a session that never toggles never cuts.
+    #[test]
+    fn the_toggle_pair_arms_exactly_one_cut() {
+        let mut armed = false;
+        let mut enabled = true;
+        for write in [false, true] {
+            if arms_effect_cut(enabled, write) {
+                armed = true;
+            }
+            enabled = write;
+        }
+        assert!(armed, "`SetCVar(0)` then `SetCVar(1)` has to arm the cut");
+        assert!(enabled, "and leave sound effects on");
+    }
+
+    /// The toggle cuts effects and leaves the score alone.
+    #[test]
+    fn the_reenabling_edge_spares_music_and_ambience() {
+        assert!(stopped_by_reenable(SoundCategory::Sfx));
+        assert!(
+            !stopped_by_reenable(SoundCategory::Music),
+            "music is the reference's mute-not-stop class (`flags & 0x4000008`, `0x7a65a0`)"
+        );
+        assert!(!stopped_by_reenable(SoundCategory::Ambience));
+    }
 
     /// Pinned as the 13 dwords at `.data` `0x87ce60`.
     #[test]

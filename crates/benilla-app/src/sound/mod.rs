@@ -59,13 +59,32 @@ pub(crate) use mixer::Mixer;
 pub(crate) use ui::{AutoEquipSound, LootPickupSound};
 pub(crate) use zone::ExplorationSounds;
 
+/// A `MasterSoundEffects` enabling edge waiting to be spent: armed by [`on_cvar`], consumed by
+/// [`kit::cut_effects_on_reenable`].
+///
+/// **An armed flag, not a watched value.** The addon idiom writes `0` and then `1` *inside one
+/// Lua call*, so a system sampling [`SoundConfig::enabled`] once a frame reads `true` on both
+/// sides of the pair and sees no edge at all. The reference has no such problem: its stop runs
+/// synchronously inside the `SetCVar` (`0x457500`), before the `PlaySoundFile` that follows.
+///
+/// **Its own resource, not a `SoundConfig` field.** Spending the flag needs `ResMut`, and every
+/// sound system in `Update` holds `Res<SoundConfig>` — as a field it put the cut in an undeclared
+/// order against all of them, 43 pairs over `game_plugins`' ambiguity ceiling. Nothing but the
+/// observer and the one consumer touches this, and an observer is not in the schedule.
+#[derive(Resource, Default)]
+pub(crate) struct EffectCutArmed(pub bool);
+
 /// The sound CVars. Defaults are the reference's registrations (`0x456fe0`, `0x460a60`):
 /// `MusicVolume` 0.4 and `AmbienceVolume` 0.6, every other volume 1.0.
 #[derive(Resource)]
 pub(crate) struct SoundConfig {
-    /// `MasterSoundEffects` (default "1", `0x45737a`). The reference pauses the engine
-    /// (`0x457500` → `0x7a6570`); benilla zeroes every category in [`Self::category_amp`] and
-    /// channels run on silently, which sounds the same.
+    /// `MasterSoundEffects` (default "1", `0x45737a`). While it is off, the reference stops
+    /// nothing — channels run on silently, which is what [`Self::category_amp`] does by zeroing
+    /// every category. The edge that matters is the way **back**: `0x457500` → `0x7a6570` →
+    /// `0x7a67a0` stops every live effect instance on the *enabling* edge, which
+    /// [`kit::stop_effects_on_reenable`] carries and whose doc has the reason it is not optional.
+    /// An earlier revision of this comment called the pair "the same", which it is not: the
+    /// difference is the only sound-cutting primitive 1.12 gives an addon.
     pub enabled: bool,
     /// The dev chord + `M` mute: zeroes the main track only, so selection and channels run on and
     /// unmute is instant. Starts `false`; unattended runs open no device instead ([`SoundPlugin`]).
@@ -321,14 +340,26 @@ pub(crate) struct SoundPlugin;
 
 /// The sound CVars' change callback: volumes clamp to `[0, 1]`, enables are `!= 0` as the
 /// reference parses them (`0x4574d0`: `setne al`).
-pub(crate) fn on_cvar(ev: On<crate::cvars::CvarChanged>, mut sound: ResMut<SoundConfig>) {
+pub(crate) fn on_cvar(
+    ev: On<crate::cvars::CvarChanged>,
+    mut sound: ResMut<SoundConfig>,
+    mut cut: ResMut<EffectCutArmed>,
+) {
     let v = ev.num();
     match ev.key().as_str() {
         "mastervolume" => sound.master = v.clamp(0.0, 1.0),
         "soundvolume" => sound.sfx = v.clamp(0.0, 1.0),
         "musicvolume" => sound.music = v.clamp(0.0, 1.0),
         "ambiencevolume" => sound.ambience = v.clamp(0.0, 1.0),
-        "mastersoundeffects" => sound.enabled = v != 0.0,
+        "mastersoundeffects" => {
+            // The reference's flag store is edge-triggered (`7a657f: je` returns on an unchanged
+            // value) and only the enabling edge reaches the stop (`7a67eb: test cl,cl`).
+            let now = v != 0.0;
+            if kit::arms_effect_cut(sound.enabled, now) {
+                cut.0 = true;
+            }
+            sound.enabled = now;
+        }
         "enablemusic" => sound.music_enabled = v != 0.0,
         "enableambience" => sound.ambience_enabled = v != 0.0,
         "enableerrorspeech" => sound.error_speech = v != 0.0,
@@ -395,6 +426,7 @@ impl Plugin for SoundPlugin {
             copies_dropped: 0,
         })
         .init_resource::<SoundConfig>()
+        .init_resource::<EffectCutArmed>()
         .init_resource::<AudioListener>()
         .add_systems(
             Startup,

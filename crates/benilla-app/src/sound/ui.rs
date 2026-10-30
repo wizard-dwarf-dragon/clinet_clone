@@ -25,7 +25,7 @@ use super::{SoundConfig, SoundOutput};
 
 /// Drain the VM's queued `PlaySound` intents into the kit player; drained even with no catalog,
 /// so the queue cannot grow unbounded.
-fn drain_ui_sounds(
+pub(super) fn drain_ui_sounds(
     script: Option<NonSendMut<UiScript>>,
     kits: Option<ResMut<SoundKits>>,
     assets: Option<Res<WorldAssets>>,
