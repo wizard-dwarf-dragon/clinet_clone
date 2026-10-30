@@ -1242,11 +1242,26 @@ fn hover_frame(s: &mut UiScript, company: Company, plates: &[PlateFeed], rebuild
 /// Two shapes, because the guess was that they would differ: a crowded pull re-derives the layout
 /// graph every frame anyway (four plates a frame are strangers), so a rebuild's own dirtying
 /// looked like it would be partly already paid, where a player standing in a city has a settled
-/// graph and would pay for the whole resolve. **They do not differ.** Measured on grom's
-/// interface the rebuild costs 6.63 ms/frame under forty churning plates and 6.78 ms/frame with
-/// none up, against whole-frame baselines of 1.84 ms and 0.85 ms — so the cost is the plate's own
-/// line walk and the hooks hanging off it, flat, and not the graph it dirties. Both windows are
-/// kept because that is the finding.
+/// graph and would pay for the whole resolve. They did not differ — 6.63 ms/frame under forty
+/// churning plates and 6.78 ms with none up, against whole-frame baselines of 1.84 and 0.85 — and
+/// I read that as the cost being the plate's own line walk and the hooks hanging off it, flat,
+/// rather than the graph it dirties.
+///
+/// **That reading was wrong, and `WOW_UI_VERBS` said so in one run.** The rebuilt frame's cost was
+/// one row: `frame:GetLeft`, **3 calls a frame at 2188 us each — 6.56 of the 6.6 ms**, inside
+/// `UIParent:OnUpdate`. `GetLeft` forces a resolve, and the resolve was a whole-graph derivation
+/// because each of OctoPawn's two `OnShow` frame mints gave up naming the graph; the two shapes
+/// agreed because *both* were paying the full derivation, not because neither was.
+///
+/// Fixed by appending a just-minted frame to the cached graph as a leaf
+/// (`LayoutScope::append_frame_leaf`, with `layout_gate::minting_a_frame_appends_a_leaf_rather
+/// _than_deriving_the_graph` for why that is sound). Now: **the rebuild costs -0.11 ms/frame
+/// under forty plates and +0.14 ms with none up**, from 6.63 and 6.78, and the rebuilt windows
+/// report no derivation sites at all. Whole-frame totals 1.60 and 0.91 ms.
+///
+/// The lesson for the next one of these: the two-shape comparison was a fair experiment that
+/// happened to be blind to its own answer. A per-verb profile over the same window would have
+/// named it immediately, and it is one env var.
 ///
 /// The live asset probes are installed and report 0.001 ms/frame, and the plate re-measures no
 /// text (0.1 requests a frame, the same held or rebuilt): neither the patch chain nor the font
@@ -1266,9 +1281,8 @@ fn hover_frame(s: &mut UiScript, company: Company, plates: &[PlateFeed], rebuild
 /// the number created (137 against 480 here), so Lua reclaims most of them; it is a cost per
 /// raise, not an unbounded leak.
 ///
-/// Kept as instrumentation rather than acted on: the lever would be letting a brand-new leaf node
-/// join the graph without a full derive, which is a layout-engine change and wants its own
-/// measurement.
+/// Acted on: that lever — letting a brand-new leaf node join the graph without a full derive — is
+/// what this bench's numbers above are now measuring the absence of.
 #[test]
 #[ignore = "bench — needs WOW_DATA and the player's AddOns; run explicitly with --release"]
 fn a_mouseover_plate_rebuilt_every_frame() {

@@ -89,7 +89,7 @@ const NO_NODE: u64 = 0;
 
 /// A frame's per-node hash; the full derive and the incremental pass must agree bit for bit.
 #[inline]
-fn frame_node_hash(input: &LayoutInput) -> u64 {
+pub(crate) fn frame_node_hash(input: &LayoutInput) -> u64 {
     let mut node = InputFingerprint::default();
     node.input(input);
     node.finish()
@@ -446,13 +446,80 @@ impl LayoutScope {
         self.last_screen = Some(screen);
     }
 
-    /// [`Self::commit`] for an incremental pass: only the re-hashed slots. `last_count` and
-    /// `last_screen` stay, since a structural change always takes the full path.
+    /// [`Self::commit`] for an incremental pass: only the re-hashed slots. `last_screen` stays,
+    /// since a screen move always takes the full path.
+    ///
+    /// `last_count` moves with the slots that go from "no hash" to one, which is how
+    /// [`Self::append_frame_leaf`] keeps the next full pass's node-death test honest: that test is
+    /// `matched != last_count` over the ids whose `last` is not [`NO_NODE`], so a node introduced
+    /// on this path has to be counted here or the pass after it reads a death that never happened
+    /// and takes full scope for nothing.
     fn commit_incremental(&mut self) {
         for &(id, h) in &self.staged {
-            self.last[id as usize] = h;
+            let slot = &mut self.last[id as usize];
+            if *slot == NO_NODE && h != NO_NODE {
+                self.last_count += 1;
+            }
+            *slot = h;
         }
         self.staged.clear();
+    }
+
+    /// Append a brand-new frame to the cached graph as a **leaf**, so a frame minted between two
+    /// resolves does not cost a whole-graph derivation. `false` means the caller must give up
+    /// naming after all.
+    ///
+    /// Sound only for a frame whose id was *just* minted, which is the one caller
+    /// ([`Model::frame_id`]): **no anchor anywhere can name an id that did not exist a moment
+    /// ago**, so nothing in the cached graph reads this node and no existing edge has to move.
+    /// What it reads is its own anchors' targets, and `targets` carries them, because a mint is
+    /// not always a creation — `frame_id` mints on the first *fetch*, which for a frame built in
+    /// Rust (a nameplate, a chat bubble) is the first time Lua asks for its wrapper, long after
+    /// its anchors were written.
+    ///
+    /// `last` is left at [`NO_NODE`] so the incremental seed sees the hash move and seeds the
+    /// node; `commit_incremental` then counts it.
+    ///
+    /// The payoff is per tooltip raise, and it is most of one: an addon that owns a one-shot timer
+    /// by minting `CreateFrame("Frame")` — the 1.12 way to write `C_Timer.After`, and what
+    /// OctoPawn does twice on every `GameTooltip` `OnShow` — dirtied the whole graph each time,
+    /// and `UIParent:OnUpdate`'s three `GetLeft` calls then each paid a full derivation: 2.19 ms
+    /// a call, 6.56 ms of a 6.6 ms rebuilt-hover frame on grom's interface.
+    pub(crate) fn append_frame_leaf(
+        &mut self,
+        h: FrameHandle,
+        id: u32,
+        hash: u64,
+        targets: &[u32],
+    ) -> bool {
+        // No cached graph to append to: the next resolve derives in full anyway.
+        if self.last.is_empty() || self.node_of.is_empty() {
+            return false;
+        }
+        let i = id as usize;
+        if i >= self.node_of.len() {
+            self.last.resize(i + 1, NO_NODE);
+            self.now.resize(i + 1, NO_NODE);
+            self.node_of.resize(i + 1, u32::MAX);
+            self.dep_head.resize(i + 1, u32::MAX);
+            self.dirty.resize(i + 1, false);
+        }
+        // Already a node, or a slot `last` remembers: not a fresh leaf, so this is not our case.
+        if self.node_of[i] != u32::MAX || self.last[i] != NO_NODE {
+            return false;
+        }
+        #[allow(clippy::cast_possible_truncation)]
+        {
+            self.node_of[i] = self.plan.len() as u32;
+        }
+        self.plan.push((h, id));
+        self.now[i] = hash;
+        // What this node reads. An edge to an id with no slot is dropped by `edge` itself, which
+        // is right: an id that is not a node can never turn dirty, so it constrains nothing.
+        for &to in targets {
+            self.edge(id, to);
+        }
+        true
     }
 
     /// Forget the memory, so the next resolve derives the graph in full scope.

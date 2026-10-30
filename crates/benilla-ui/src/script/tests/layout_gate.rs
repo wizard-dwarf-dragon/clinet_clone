@@ -512,10 +512,15 @@ fn a_derivation_names_the_write_site_and_not_the_bookkeeper() {
         s.take_layout_derive_sites().is_empty(),
         "unarmed, the tally has nothing to say"
     );
+    // A **region** mint, which still gives up naming: a new region can join the resolve's
+    // external set. Creating a *frame* no longer does — a just-minted frame is appended to the
+    // cached graph as a leaf (`LayoutScope::append_frame_leaf`), which is the whole point of that
+    // change — so a frame mint is no longer a write that can exercise this tally.
     s.run(
         r#"
         f = CreateFrame("Frame", "Named", nil); f:SetWidth(10); f:SetHeight(10)
         f:SetPoint("TOPLEFT", nil, "TOPLEFT", 0, 0)
+        art = f:CreateTexture(nil, "ARTWORK"); art:SetAllPoints()
         "#,
     )
     .expect("setup");
@@ -523,7 +528,7 @@ fn a_derivation_names_the_write_site_and_not_the_bookkeeper() {
     let rows = s.take_layout_derive_sites();
     assert!(
         !rows.is_empty(),
-        "creating a frame gives up naming — if this is empty the tally is not being written, and \
+        "a region mint gives up naming — if this is empty the tally is not being written, and \
          every reading taken from it is a false negative"
     );
     for (site, n) in &rows {
@@ -548,10 +553,13 @@ fn a_derivation_names_the_write_site_and_not_the_bookkeeper() {
     // `#[track_caller]` anywhere in the chain does not empty the tally — it collapses every row
     // onto `give_up_naming`'s own line, so the tally looks healthy and says nothing. Two triggers
     // that give up naming from two different lines must therefore read as two rows: minting a
-    // frame id and minting a region id are different writes and the report has to tell them apart.
+    // region id and a region's first anchor — which joins it to the graph — are different writes
+    // and the report has to tell them apart. (Minting a *frame* id used to be one of the pair; it
+    // appends a leaf now and names it, which is why the frame step below is only scaffolding.)
     for step in [
         r#"g = CreateFrame("Frame", "Another", nil)"#,
         r#"fs = Another:CreateFontString(nil, "ARTWORK")"#,
+        r#"fs:SetPoint("TOPLEFT", nil, "TOPLEFT", 1, -1)"#,
     ] {
         s.run(step).expect("trigger");
         s.resolve();
@@ -574,6 +582,115 @@ fn derives(s: &UiScript) -> u64 {
         .app_data_ref::<Model>()
         .expect("model app_data")
         .layout_derives
+}
+
+/// **Minting a frame appends a leaf instead of deriving the whole graph**, and the rects it leaves
+/// behind are the ones a full derivation would have produced.
+///
+/// This was the tooltip-raise cost, nearly whole. An addon that wants a one-shot delay in 1.12
+/// writes `CreateFrame("Frame")` and hangs an `OnUpdate` on it — there is no `C_Timer.After` — and
+/// OctoPawn does exactly that twice on every `GameTooltip` `OnShow`
+/// (`Scoring/ScoringCore.lua:540`, `UI/Paperdoll/Pdmo.lua:101`). Each mint gave up naming, so
+/// `UIParent:OnUpdate`'s three `GetLeft` calls each paid a derivation of all ~19,000 frames and
+/// ~44,000 regions: **2.19 ms a call, 6.56 ms of a 6.6 ms frame** on grom's interface
+/// (`benilla-app`'s `tick_bench`, `[ui-verbs]` `frame:GetLeft`). After this it is 0.14 ms, and the
+/// rebuilt window reports no derivations at all.
+///
+/// Why a leaf is sound: the id was minted this instant, so **no anchor anywhere can name it** —
+/// nothing in the cached graph reads the new node and no cached edge has to move. What it reads is
+/// its own anchors' targets, which the append is handed, because a mint is not always a creation:
+/// `frame_id` mints on the first *fetch* too, and a frame built in Rust (a nameplate, a chat
+/// bubble) is first fetched when Lua asks for its wrapper, with its anchors long written. That
+/// case is the second half of this test.
+#[test]
+fn minting_a_frame_appends_a_leaf_rather_than_deriving_the_graph() {
+    let mut s = script();
+    s.run(
+        r#"root = CreateFrame("Frame", "Root", nil)
+           root:SetWidth(100) root:SetHeight(50)
+           root:SetPoint("TOPLEFT", nil, "TOPLEFT", 10, -10)"#,
+    )
+    .expect("a graph to append to");
+    s.resolve();
+    s.resolve();
+    let before = derives(&s);
+
+    // A bare mint, the `C_Timer.After` shape: no anchors, no art, just a frame to hang an
+    // `OnUpdate` on.
+    s.run(r#"timer = CreateFrame("Frame")"#).expect("mint");
+    s.resolve();
+    assert_eq!(
+        derives(&s),
+        before,
+        "minting a frame must not derive the graph from scratch"
+    );
+    // And the graph it was appended to still answers, which is what the append must not break.
+    assert_eq!(
+        s.eval::<f64>("return Root:GetLeft()").expect("root left"),
+        10.0
+    );
+
+    // A mint that is a *fetch*: a frame whose anchors were written before Lua ever asked for its
+    // id. The anchor is to `Root`, so the new node reads a node already in the graph and the
+    // append has to carry that edge — without it, moving `Root` would leave this one behind.
+    let anchored = {
+        let mut model = s.lua().app_data_mut::<Model>().expect("model app_data");
+        let h = model
+            .arena
+            .create(crate::widget::FrameKind::Frame, Some("Late".into()), None);
+        let root = model.arena.lookup("Root").expect("Root");
+        let root_id = model.frame_id(root);
+        let input = model.layout_inputs.entry(h).or_default();
+        input.width = 20.0;
+        input.height = 20.0;
+        input.anchors = vec![crate::layout::Anchor::new(
+            crate::layout::Point::TopLeft,
+            root_id,
+            crate::layout::Point::TopRight,
+            0.0,
+            0.0,
+        )];
+        h
+    };
+    s.resolve();
+    s.resolve();
+    let before = derives(&s);
+    // The first fetch of its id, which is the mint: an append with one edge.
+    let late_id = {
+        let mut model = s.lua().app_data_mut::<Model>().expect("model app_data");
+        model.frame_id(anchored)
+    };
+    assert!(late_id > 0);
+    s.resolve();
+    assert_eq!(
+        derives(&s),
+        before,
+        "a first fetch of an already-anchored frame's id must append, not derive"
+    );
+    // Read off the model, not `_G`: a frame built in the arena is never published under a name,
+    // which is exactly the kind this half of the test is about.
+    let left_of = |s: &UiScript, h| {
+        s.lua()
+            .app_data_ref::<Model>()
+            .expect("model app_data")
+            .resolved
+            .get(&h)
+            .map(|r| r.left)
+    };
+    assert_eq!(
+        left_of(&s, anchored),
+        Some(110.0),
+        "the appended node resolved against its anchor target: Root's left 10 + width 100"
+    );
+    // The edge is live: moving the target must move the appended node too.
+    s.run(r#"Root:SetPoint("TOPLEFT", nil, "TOPLEFT", 30, -10)"#)
+        .expect("move Root");
+    s.resolve();
+    assert_eq!(
+        left_of(&s, anchored),
+        Some(130.0),
+        "without the appended edge this would still read 110"
+    );
 }
 
 /// A `SetScale` names its subtree instead of giving up on the whole graph.

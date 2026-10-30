@@ -2387,8 +2387,61 @@ impl Model {
         self.next_id += 1;
         self.frame_to_id.insert(h, id);
         self.id_to_frame.insert(id, h);
-        // Every creation path mints here, so a new frame always opens the layout gate.
-        self.touch_layout();
+        // Every creation path mints here, so a new frame always opens the layout gate — but as a
+        // **leaf**, which is cheap, rather than by giving up naming, which costs a whole-graph
+        // derivation. A frame whose id was minted this instant has no anchors of its own yet and
+        // cannot be the target of anybody else's, so it reads nothing and nothing reads it; the
+        // cached roster, edges and hashes all stand with it appended.
+        //
+        // What that is worth: an addon owning a one-shot timer by minting `CreateFrame("Frame")`
+        // (the 1.12 way to write `C_Timer.After`) used to dirty the whole graph per mint, and
+        // `UIParent:OnUpdate`'s `GetLeft` calls then each paid a derivation — 6.56 ms of a 6.6 ms
+        // rebuilt-hover frame on grom's interface, three calls at 2.19 ms each.
+        //
+        // The scale and clamp a derivation would have synced are written here for the same reason:
+        // only a full derivation reads them off the arena, so an appended node would otherwise
+        // carry a default 1.0 scale under a scaled parent until the next one.
+        let (scale, clamp) = self
+            .arena
+            .frame(h)
+            .map(|f| (f.effective_scale, f.clamped_to_screen))
+            .unwrap_or((1.0, false));
+        let (extent_x, extent_y) = (self.screen.right, self.screen.top);
+        let input = self.layout_inputs.entry(h).or_default();
+        input.scale = scale;
+        input.clamp = clamp;
+        if clamp {
+            input.extent_x = extent_x;
+            input.extent_y = extent_y;
+        }
+        // Refuse the append when the frame already carries regions, because a region is a graph
+        // node **without needing a minted id**: the full derivation walks `region_data` and mints
+        // region ids inside that walk, where a frame is a node only once its id exists. So a
+        // frame whose regions were built before its id was fetched has rows the cached roster
+        // cannot gain by appending one frame, and only a derivation can add them.
+        //
+        // It costs nothing where it matters: the mint that was expensive is the bare
+        // `CreateFrame("Frame")` an addon uses to own a one-shot `OnUpdate`, which has no regions
+        // at all. A plate, a bubble or anything off a template keeps the full-derivation path.
+        //
+        // (This guard is not what `WOW_LAYOUT_VERIFY`'s 48-region shortfall over the real
+        // interface is about. That red is pre-existing and documented — reproduced identically
+        // with this whole change stashed, `frames 13544 -> 13544, regions 29481 -> 29529` either
+        // way — and adding the guard moved neither number.)
+        let has_regions = self.arena.frame(h).is_some_and(|f| !f.regions.is_empty());
+        let hash = crate::script::layout::frame_node_hash(input);
+        // A mint is not always a creation: `frame_id` mints on the first *fetch* too, and a frame
+        // built in Rust (a nameplate, a chat bubble) is first fetched when Lua asks for its
+        // wrapper, with its anchors long written. So the append is handed what this node reads.
+        let targets: Vec<u32> = input.anchors.iter().map(|a| a.relative_to).collect();
+        if self.layout_touched.is_some()
+            && !has_regions
+            && self.layout_scope.append_frame_leaf(h, id, hash, &targets)
+        {
+            self.touch_layout_node(id);
+        } else {
+            self.touch_layout();
+        }
         id
     }
 
