@@ -549,6 +549,7 @@ fn load_saved_variables(lua: &Lua, i: usize) {
             lua,
             &bytes,
             &crate::script::addon_chunk_name(&name.to_string(), &format!("{name}.lua")),
+            Some(&name.to_string()),
         ) {
             // Deviation: the reference fails silently; we report it, as a player needs to know,
             // and hold the file so the shutdown write keeps it.
@@ -581,7 +582,12 @@ fn run_files(lua: &Lua, name: &str, read: &Reader, files: &[String]) {
             .extension()
             .is_some_and(|e| e.eq_ignore_ascii_case("lua"))
         {
-            if let Err(e) = run_chunk(lua, &bytes, &crate::script::addon_chunk_name(name, file)) {
+            if let Err(e) = run_chunk(
+                lua,
+                &bytes,
+                &crate::script::addon_chunk_name(name, file),
+                Some(name),
+            ) {
                 log_error(lua, &format!("{name}/{file}: {e}"));
             }
             continue;
@@ -641,11 +647,8 @@ fn read_under(root: &std::path::Path, rel: &str) -> Option<Vec<u8>> {
 
 /// Run a chunk read off disk, BOM stripped: [`crate::script::UiScript::run_chunk`] for the
 /// demand-load path, which has no `UiScript`.
-fn run_chunk(lua: &Lua, bytes: &[u8], name: &str) -> mlua::Result<()> {
-    lua.load(crate::source::chunk(bytes))
-        .set_name(name)
-        .set_mode(mlua::ChunkMode::Text)
-        .exec()
+fn run_chunk(lua: &Lua, bytes: &[u8], name: &str, addon: Option<&str>) -> mlua::Result<()> {
+    crate::script::run_source_cached(lua, crate::source::chunk(bytes), name, addon)
 }
 
 /// Record a demand-load error as the startup walk does ([`super::UiScript::report_script_error`]):

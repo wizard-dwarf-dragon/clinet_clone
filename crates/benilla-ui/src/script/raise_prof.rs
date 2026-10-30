@@ -84,10 +84,9 @@ pub(crate) struct RaiseProf {
 /// The chunk is a builder taking the two host functions as named parameters rather than reading
 /// them out of `_G`, so nothing new is published as a global and an addon cannot reach them.
 ///
-/// Varargs are 5.0's: `...` is not an expression in this dialect (the client's parser has no
-/// `TK_DOTS` arm in `simpleexp`, `third_party/lua-src/BENILLA.md`), so a vararg function reads its
-/// arguments from `arg` and `arg.n` — which is exact, where `#arg` would stop at the first nil a
-/// caller passed. `collect` captures the protected call's own returns the same way, so a `pcall`
+/// Varargs are read 5.0's way: this wrapper never mentions `...` as a value, so it keeps its
+/// `arg` table under `LUA_COMPAT_VARARG` (`third_party/lua-src/BENILLA.md`) and reads `arg` and
+/// `arg.n` — which is exact, where `#arg` would stop at the first nil a caller passed. `collect` captures the protected call's own returns the same way, so a `pcall`
 /// that returned `true, nil, 5` still returns three values through the wrapper.
 const WRAP: &str = r#"
     return function(mark, note)

@@ -193,9 +193,30 @@ static void trydecpoint (LexState *ls, SemInfo *seminfo) {
 /* LUA_NUMBER */
 static void read_numeral (LexState *ls, SemInfo *seminfo) {
   lua_assert(isdigit(ls->current));
-  do {
+  /* benilla: hexadecimal literals, one of the five constructs ClassicAPI's 5.1 syntax backport
+  ** adds to the OctoWoW client (`third_party/lua-src/BENILLA.md'). Stock 1.12's read_numeral
+  ** (0x6ffee0) has a digit loop and nothing else, so it reads `0xFF' as the number 0 followed by
+  ** the name `xFF' and the statement around it does not parse. This arm is its own because it
+  ** cannot share the decimal loop: 5.1's way of reaching hex was a trailing
+  ** `while (isalnum(c) || c == '_')' slurp, and that slurp is the very thing that has to stay
+  ** deleted -- it would also swallow the word glued to a numeral's tail, costing us `1then'
+  ** (`AdvancedTradeSkillWindow2.lua:3878'), which the client's own lexer compiles. Taking hex on
+  ** an explicit `0x' prefix instead gives both: `0xFF' is 255 and `1then' is still two tokens.
+  ** luaO_str2d does the conversion (5.1's own hex path, `strtoul' base 16). */
+  if (ls->current == '0') {
     save_and_next(ls);
-  } while (isdigit(ls->current) || ls->current == '.');
+    if (ls->current == 'x' || ls->current == 'X') {
+      save_and_next(ls);
+      while (isxdigit(ls->current))
+        save_and_next(ls);
+      save(ls, '\0');
+      if (!luaO_str2d(luaZ_buffer(ls->buff), &seminfo->r))
+        luaX_lexerror(ls, "malformed number", TK_NUMBER);
+      return;
+    }
+  }
+  while (isdigit(ls->current) || ls->current == '.')
+    save_and_next(ls);
   /* benilla: 5.1's trailing `while (isalnum(ls->current) || ls->current == '_')
   ** save_and_next(ls);' is replaced by 5.0's own exponent-digit loop, which is what the client's
   ** read_numeral (0x6ffee0) has: it saves the `E', takes an optional sign (the 0x2b/0x2d test at
@@ -203,7 +224,8 @@ static void read_numeral (LexState *ls, SemInfo *seminfo) {
   ** the ctype digit mask 0x4 at 0x6fff47, the only character-class test in the whole routine --
   ** and stops. Nothing slurps the following word, so the client reads `1then' as the number 1 and
   ** the name `then', which is why `if Item.ReplaceWords == 1then' compiles there; and nothing
-  ** slurps an `x' either, so 1.12 has no hex literals, reading `0xFF' as 0 and the name `xFF'.
+  ** slurps an `x' either -- which is why stock 1.12 has no hex literals at all, and why the
+  ** `0x' arm above this loop is the one place benilla takes them.
   ** 5.1 gave both runs to the numeral and then failed it. Its slurp also carried the exponent's
   ** own digits, so deleting it alone would have cost us `1e2' -- hence the loop, not a deletion.
   */

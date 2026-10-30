@@ -288,6 +288,20 @@ pub(super) struct DeferredAnchor {
     pub(super) dbg: String,
 }
 
+/// The addon folder in an `Interface/AddOns/<Name>/…` path, which is what names the chunk's
+/// private namespace ([`crate::script::run_source_cached`]'s `addon`). A FrameXML path has no
+/// `AddOns` component and answers `None`, so the stock files are called with no arguments, as the
+/// reference calls them.
+fn addon_of_path(path: &str) -> Option<&str> {
+    let mut parts = path.split(['/', '\\']);
+    while let Some(p) = parts.next() {
+        if p.eq_ignore_ascii_case("AddOns") {
+            return parts.next().filter(|n| !n.is_empty());
+        }
+    }
+    None
+}
+
 impl Loader<'_> {
     pub(super) fn lua(&self) -> &mlua::Lua {
         self.lua
@@ -303,14 +317,22 @@ impl Loader<'_> {
     fn run(&self, chunk: &[u8], path: &str) -> mlua::Result<()> {
         // The reference's file chunk name, `"@%s"` (`0x8716e0`, `0x704bc0`; a file name to
         // `luaO_chunkid 0x6f5c40`), with `\` separators as in `crate::script::addon_chunk_name`.
-        self.run_named(chunk, &format!("@{}", path.replace('/', "\\")))
+        // An `<Include>`d file is one of its addon's files, so it is called with the same
+        // `(addonName, addonPrivateTable)` pair a `.toc`-listed file gets: a ported addon splits
+        // `local NAME, ns = ...` across both kinds of file and cannot tell them apart.
+        crate::script::run_source_cached(
+            self.lua,
+            chunk,
+            &format!("@{}", path.replace('/', "\\")),
+            addon_of_path(path),
+        )
     }
 
     /// Run a chunk under a complete chunk name, for a producer whose name is not a path.
     fn run_named(&self, chunk: &[u8], name: &str) -> mlua::Result<()> {
         // Through the chunk cache, like every other file chunk: an XML `<Include>` of a `.lua` is
         // how the biggest data files in the corpus load (pfQuest's database is 33 MiB of them).
-        crate::script::run_source_cached(self.lua, chunk, name)
+        crate::script::run_source_cached(self.lua, chunk, name, None)
     }
 
     fn model(&self) -> mlua::AppDataRefMut<'_, crate::script::Model> {

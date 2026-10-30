@@ -1645,7 +1645,10 @@ fn load_addon_files(script: &mut UiScript, root: &Path, name: &str, toc: &Toc) -
             // Named as the 1.12 client names it (`@Interface\AddOns\<Folder>\<File>`, from the
             // resolved path, as the loader names `<Script file=>`): the FuBar family parses
             // tracebacks for its own folder.
-            if let Err(e) = script.run_chunk_named(&bytes, &format!("@{}", path.replace('/', "\\")))
+            // `run_addon_chunk`, not `run_chunk_named`: the file is called with its addon's
+            // `(addonName, addonPrivateTable)` pair, as the live walk calls it.
+            if let Err(e) =
+                script.run_addon_chunk(&bytes, &format!("@{}", path.replace('/', "\\")), name)
             {
                 errors.push(format!("{file}: {e}"));
                 raised = true;

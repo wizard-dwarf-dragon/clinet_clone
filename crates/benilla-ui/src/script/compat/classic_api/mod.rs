@@ -7,15 +7,21 @@
 //! namespace) or returning an `mlua::Table` (a `C_*` namespace), called from this file's own
 //! `install`.
 //!
-//! **Open question, not resolved here**: ClassicAPI's Lua-5.1-*stdlib* backport (`select`,
-//! `coroutine`, `string.reverse`/`match`/`gmatch`, `table.maxn`, …) collides with
-//! `script/lua50.rs`, which deliberately nils every one of those out so a vanilla addon's own
-//! `string.gmatch or string.gfind`-style feature test takes 1.12's real branch — not a ClassicAPI
-//! concern, a *every other addon's* 1.12-fidelity one. Restoring them here would be always-on,
-//! same as everything else in `compat/`, which would break that fidelity test for addons that
-//! never asked for ClassicAPI. Parsing 5.1 *syntax* (`#`, hex literals, long brackets) is already
-//! free — that lives in the grammar, not the stdlib, and nothing nils it. Left alone pending a
-//! maintainer call on how the two should coexist.
+//! **Both halves of the 5.1 backport are here, and both were maintainer calls:**
+//!
+//! * the *stdlib* half (`select`, `string.match`/`gmatch`/`reverse`, `math.fmod`/`modf`) in
+//!   `stdlib_backport.rs`, which hands back the originals `script/lua50.rs` stashed before
+//!   nil-ing them;
+//! * the *syntax* half (`#`, `%`, `...` as an expression, `0x` hex, `[=[ ]=]`) in the Lua fork
+//!   itself, `third_party/lua-src/BENILLA.md`. It is **not** free, which this comment used to
+//!   claim: the fork had deliberately deleted the first three from 5.1's parser and 5.0-ified
+//!   `read_numeral` to match stock 1.12, and the realm's addons are written against a client
+//!   where ClassicAPI has put them back. SoftSpoken's nine load failures were all of them.
+//!
+//! Both are always-on, like everything in `compat/`, and both are the same trade: an addon that
+//! feature-tests for a modern client now takes the modern branch. On this server, with ClassicAPI
+//! loaded, that *is* the correct answer. `lua51_probe_fallout.rs` carries the two addons for
+//! which it is not.
 //!
 //! Detection: [`CLASSIC_API_VERSION`] is set, and deliberately so — see its own comment for what
 //! the number claims and why it is the number it is. Most functions here need no flag at all (an
@@ -53,6 +59,7 @@ mod item_location;
 mod item_mixin;
 mod loot_history;
 mod loss_of_control;
+mod lua51_probe_fallout;
 mod lua_ext;
 mod macro_ext;
 mod macro_icons;
@@ -156,6 +163,8 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     expansion::install(lua)?;
     input::install(lua)?;
     lua_ext::install(lua)?;
+    // After the frame and addon surfaces it probes (`CreateFrame`, `IsAddOnLoaded`).
+    lua51_probe_fallout::install(lua)?;
     math_ext::install(lua)?;
     // After `math_ext`: its `Round` is the rounding `PixelUtil.GetNearestPixelSize` does.
     pixel_util::install(lua)?;

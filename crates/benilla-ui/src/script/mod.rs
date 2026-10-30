@@ -905,7 +905,14 @@ impl UiScript {
     /// Run a chunk under the name the 1.12 client gives it ([`addon_chunk_name`] for addon files),
     /// through the installed [`ChunkCache`] when there is one ([`run_source_cached`]).
     pub fn run_chunk_named(&self, chunk: &[u8], name: &str) -> mlua::Result<()> {
-        run_source_cached(&self.lua, crate::source::chunk(chunk), name)
+        run_source_cached(&self.lua, crate::source::chunk(chunk), name, None)
+    }
+
+    /// [`UiScript::run_chunk_named`] for a file that belongs to an addon, so the chunk is called
+    /// with the `(addonName, addonPrivateTable)` pair modern addons read out of `...`
+    /// ([`addon_chunk_args`]).
+    pub fn run_addon_chunk(&self, chunk: &[u8], name: &str, addon: &str) -> mlua::Result<()> {
+        run_source_cached(&self.lua, crate::source::chunk(chunk), name, Some(addon))
     }
 
     /// Load and evaluate a Lua chunk, returning its result: for tests and one-shot queries.
@@ -1573,7 +1580,42 @@ pub fn install_chunk_cache(cache: Box<dyn ChunkCache>) {
 /// another Lua build fails `lua_undump`'s header check and the source is parsed, so the worst a
 /// bad entry costs is the parse it was meant to save. The dump keeps its debug info, because
 /// `debugstack` is an addon-facing verb and a stripped chunk would lie about its own lines.
-pub(crate) fn run_source_cached(lua: &mlua::Lua, source: &[u8], name: &str) -> mlua::Result<()> {
+/// The chunk arguments an addon's file is called with, as `...`.
+///
+/// Modern WoW hands every addon file `(addonName, addonPrivateTable)`, and the idiom
+/// `local NAME, ns = ...` is written at the top of a great many ported addons. On stock 1.12 the
+/// line is a syntax error, so the question never arose; ClassicAPI's 5.1 syntax backport makes it
+/// parse, and then — as ClassicAPI's own notes record — the idiom resolves to nothing and the
+/// addon dies one line later indexing a nil namespace. Passing the pair is the other half of
+/// taking the construct.
+///
+/// The table is per addon and shared by its files, which is what makes it a namespace rather
+/// than a scratch table, and it lives in the registry: nothing in `_G` can reach another addon's.
+fn addon_chunk_args(lua: &mlua::Lua, addon: Option<&str>) -> mlua::Result<mlua::MultiValue> {
+    let Some(addon) = addon else {
+        return Ok(mlua::MultiValue::new());
+    };
+    let key = format!("__benilla_addon_ns.{}", addon.to_lowercase());
+    let ns: mlua::Value = match lua.named_registry_value(&key) {
+        Ok(mlua::Value::Table(t)) => mlua::Value::Table(t),
+        _ => {
+            let t = lua.create_table()?;
+            lua.set_named_registry_value(&key, &t)?;
+            mlua::Value::Table(t)
+        }
+    };
+    Ok(mlua::MultiValue::from_vec(vec![
+        mlua::Value::String(lua.create_string(addon)?),
+        ns,
+    ]))
+}
+
+pub(crate) fn run_source_cached(
+    lua: &mlua::Lua,
+    source: &[u8],
+    name: &str,
+    addon: Option<&str>,
+) -> mlua::Result<()> {
     let Some(cache) = CHUNK_CACHE.get() else {
         let t = std::time::Instant::now();
         let f = lua
@@ -1582,7 +1624,7 @@ pub(crate) fn run_source_cached(lua: &mlua::Lua, source: &[u8], name: &str) -> m
             .set_mode(mlua::ChunkMode::Text)
             .into_function();
         chunk_stats().miss(t.elapsed().as_nanos(), 0);
-        return f?.call::<()>(());
+        return f?.call::<()>(addon_chunk_args(lua, addon)?);
     };
     let t = std::time::Instant::now();
     let key = cache.key(source, name);
@@ -1597,7 +1639,7 @@ pub(crate) fn run_source_cached(lua: &mlua::Lua, source: &[u8], name: &str) -> m
         {
             Ok(f) => {
                 chunk_stats().hit(t.elapsed().as_nanos(), keyed);
-                return f.call::<()>(());
+                return f.call::<()>(addon_chunk_args(lua, addon)?);
             }
             // Not the player's error: drop the entry and parse.
             Err(_) => cache.forget(&key),
@@ -1612,7 +1654,7 @@ pub(crate) fn run_source_cached(lua: &mlua::Lua, source: &[u8], name: &str) -> m
     let dump = f.dump(false);
     chunk_stats().miss(t.elapsed().as_nanos(), keyed);
     cache.put(&key, &dump);
-    f.call::<()>(())
+    f.call::<()>(addon_chunk_args(lua, addon)?)
 }
 
 /// What the chunk cache did this process: hits and misses, and the time each spent turning bytes

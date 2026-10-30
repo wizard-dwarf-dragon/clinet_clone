@@ -523,13 +523,7 @@ mod tests {
     #[test]
     fn the_5_1_only_members_are_not_offered() {
         let s = UiScript::new().unwrap();
-        for expr in [
-            "string.reverse",
-            "table.maxn",
-            "math.huge",
-            "math.cosh",
-            "coroutine",
-        ] {
+        for expr in ["table.maxn", "math.huge", "math.cosh", "coroutine"] {
             assert!(
                 s.eval::<bool>(&format!("return {expr} == nil")).unwrap(),
                 "{expr} is a Lua 5.1 addition — 1.12 does not have it, and nothing restores it"
@@ -583,23 +577,37 @@ mod tests {
         assert_eq!(s.eval::<f64>("return floor(2.7)").unwrap(), 2.0);
     }
 
-    /// `...` parses in a parameter list and nowhere else; `arg` carries the arguments.
+    /// `...` in a parameter list, and `arg` beside it. Both dialects parse (ClassicAPI's
+    /// backport adds the expression form), and the rule that tells them apart is per function:
+    /// `LUA_COMPAT_VARARG` gives a vararg function its `arg` table unless the function uses
+    /// `...` as a value.
     #[test]
-    fn vararg_is_a_declaration_only() {
+    fn vararg_takes_both_dialects_one_function_at_a_time() {
         let s = UiScript::new().unwrap();
         let parses = |src: &str| s.run(src).is_ok();
-        // Declaration, and 5.0's way to read what it captured.
+        // 5.0's way to read what the declaration captured — what the shipped FrameXML writes.
         assert!(parses("return function(x, ...) return x end"));
         assert!(parses("return function(x, ...) return arg.n end"));
         assert!(parses(
             "local f = tostring return function(x, ...) return f(x, unpack(arg)) end"
         ));
-        // Every use of `...` as an expression fails, at chunk level too, where 5.1 allows it.
-        assert!(!parses("return function(x, ...) return ... end"));
-        assert!(!parses(
+        // 5.1's, which stock 1.12 rejects and a ClassicAPI client takes.
+        assert!(parses("return function(x, ...) return ... end"));
+        assert!(parses(
             "local f = tostring return function(x, ...) return f(x, ...) end"
         ));
-        assert!(!parses("local a = ... return a"));
+        assert!(parses("local a = ... return a"));
+        // The opt-out is the function's own: `arg` is still there for the one that never used
+        // `...`, and gone for the one that did.
+        assert_eq!(
+            s.eval::<String>(
+                "local a = function(...) return type(arg) end \
+                 local u = function(...) local _ = ... return type(arg) end \
+                 return a(1) .. '/' .. u(1)"
+            )
+            .unwrap(),
+            "table/nil"
+        );
     }
 
     #[test]
@@ -662,60 +670,66 @@ mod tests {
         assert_eq!(s.eval::<f64>("return __pow(2, 10)").unwrap(), 1024.0);
     }
 
-    /// Ace2's `lua51` probe, `loadstring("return function(...) return ... end")`, fails as on
-    /// 1.12: the reference's `simpleexp` (`0x6fd240`) has no `...` arm.
+    /// `...` as an expression, which stock 1.12 has no grammar for and ClassicAPI's 5.1 syntax
+    /// backport adds. Both dialects then live side by side, per function, because
+    /// `LUA_COMPAT_VARARG` only withholds `arg` from a function that actually uses `...`.
+    ///
+    /// Ace2's probe — `loadstring("return function(...) return ... end")` — therefore answers
+    /// **true** here, as it does on a real OctoWoW client, and 92 corpus library files take their
+    /// 5.1 branch. Two of them branch wrongly and are compensated in
+    /// `compat/classic_api/lua51_probe_fallout.rs`, which is ClassicAPI's own list.
     #[test]
-    fn the_vararg_expression_is_a_syntax_error_as_it_is_on_1_12() {
+    fn the_vararg_expression_parses_as_classic_api_backports_it() {
         let s = UiScript::new().unwrap();
         assert!(
             s.eval::<bool>(
-                r#"return (loadstring("return function(...) return ... end") and true or false) == false"#
+                r#"return (loadstring("return function(...) return ... end") and true or false) == true"#
             )
             .unwrap(),
-            "the Ace2 lua51 probe must answer false, as it does on the 1.12 client"
+            "the Ace2 lua51 probe answers true on a ClassicAPI client, so it answers true here"
         );
-        // `prefixexp` then accepts only `(` or a name, so this is 5.0's own `unexpected symbol`.
-        let msg: String = s
-            .eval(r#"local f, e = loadstring("return ...") return tostring(e)"#)
-            .unwrap();
-        assert!(
-            msg.contains("unexpected symbol"),
-            "5.0's own message for this, not a bespoke one: {msg}"
+        assert_eq!(
+            s.eval::<i64>("local f = function(...) return select('#', ...) end return f(1, 2, 3)")
+                .unwrap(),
+            3,
+            "`...` forwards as a value, which is the whole point of the construct"
         );
-        // The 5.0 half of the question: `arg`.
+        // The 5.0 half, unchanged and still the form all of 1.12 FrameXML uses: a vararg function
+        // that never mentions `...` as a value keeps its `arg` table.
         assert_eq!(
             s.eval::<i64>("local f = function(...) return arg.n end return f(1, 2, 3)")
                 .unwrap(),
             3,
-            "`arg` is 5.1's compat-vararg table, which is the form all of 1.12 FrameXML uses"
+            "`arg` is 5.1's compat-vararg table, and `LUA_COMPAT_VARARG` still hands it over"
         );
-        // Every vararg function gets `arg`, 5.0's rule: without that arm nothing clears
-        // `VARARG_NEEDSARG`.
         assert_eq!(
             s.eval::<i64>("local f = function(a, ...) return arg.n end return f(1, 2, 3)")
                 .unwrap(),
             2
         );
-        // A `...` in a parameter list still parses: the deletion is `simpleexp`'s arm, not
-        // `parlist`'s.
-        assert!(s
-            .eval::<bool>(r#"return loadstring("return function(...) return arg.n end") ~= nil"#)
-            .unwrap());
+        // The two in one chunk: using `...` opts that function out of `arg`, and only that one.
+        assert_eq!(
+            s.eval::<i64>(
+                "local u = function(...) return select('#', ...) end \
+                 local a = function(...) return arg.n end \
+                 return u(1, 2) * 10 + a(1, 2, 3)"
+            )
+            .unwrap(),
+            23,
+            "the opt-out is per function, not per chunk"
+        );
     }
 
-    /// The reference's `getunopr` (`0x6fe0a0`) knows only `-` and `not`, its `getbinopr`
-    /// (`0x6fe0c0`) has no `%`, and its metamethod names (`0x871896`) have no `__len` or `__mod`.
+    /// `#` and `%`, the other two operators ClassicAPI's backport adds. 5.0's own spellings
+    /// (`table.getn`, `getn`, `math.mod`, `string.len`) keep working beside them, because nothing
+    /// below the parser was removed to make room.
     #[test]
-    fn the_length_and_modulo_operators_are_not_in_the_grammar() {
+    fn the_length_and_modulo_operators_parse_as_classic_api_backports_them() {
         let s = UiScript::new().unwrap();
-        for probe in ["return #t", "return 7 % 3", "local n = #({1,2}) return n"] {
-            assert!(
-                s.eval::<bool>(&format!("return loadstring({:?}) == nil", probe))
-                    .unwrap(),
-                "{probe} is 5.1-only syntax; 1.12's parser rejects it"
-            );
-        }
-        // 5.0's spellings of both.
+        assert_eq!(s.eval::<i64>("return #({1,2,3})").unwrap(), 3);
+        assert_eq!(s.eval::<i64>("return #'abcd'").unwrap(), 4);
+        assert_eq!(s.eval::<f64>("return 7 % 3").unwrap(), 1.0);
+        // 5.0's spellings of both, which the shipped FrameXML and most of the corpus still use.
         assert_eq!(s.eval::<i64>("return table.getn({1,2,3})").unwrap(), 3);
         assert_eq!(s.eval::<i64>("return getn({1,2,3})").unwrap(), 3);
         assert_eq!(s.eval::<f64>("return math.mod(7, 3)").unwrap(), 1.0);
@@ -754,12 +768,18 @@ mod tests {
             s.eval::<f64>("if 1e2then return 1e2 end return 0").unwrap(),
             100.0
         );
-        // The same boundary costs 1.12 its hex literals: the digit loop stops at the `x`, so the
-        // client reads `0` and the name `xFF` and cannot parse the statement. Zero loaded sites in
-        // the corpus (only pfQuest's unlisted `toolbox/pngLua`, which no toc row reaches).
-        assert!(s
-            .eval::<bool>(r#"return loadstring("return 0xFF") == nil"#)
-            .unwrap());
+        // The same boundary is why stock 1.12 has no hex literals at all — the digit loop stops
+        // at the `x`, leaving `0` and the name `xFF`. ClassicAPI's backport adds them, so benilla
+        // takes them on an explicit `0x` prefix, in an arm of its own that does not reopen 5.1's
+        // alnum slurp (the lines above are that slurp's absence).
+        assert_eq!(s.eval::<i64>("return 0xFF").unwrap(), 255);
+        assert_eq!(s.eval::<i64>("return 0X10").unwrap(), 16);
+        // …and the boundary still holds around one: no word is slurped onto a hex tail either.
+        assert_eq!(
+            s.eval::<i64>("if 0x10then return 0x10 end return 0")
+                .unwrap(),
+            16
+        );
         // A malformed numeral still raises, and names the prefix the client would have named.
         assert!(s
             .eval::<bool>(r#"return loadstring("return 1.2.3") == nil"#)

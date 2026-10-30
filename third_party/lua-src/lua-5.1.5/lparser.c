@@ -761,32 +761,35 @@ static void simpleexp (LexState *ls, expdesc *v) {
       init_exp(v, VFALSE, 0);
       break;
     }
-    /* BENILLA: 5.1's vararg EXPRESSION arm, deleted (see
-    ** third_party/lua-src/BENILLA.md). Lua 5.0 has no grammar for `...' as a
-    ** value: a vararg function reads its extra arguments out of the implicit
-    ** `arg' table. `...' as an expression is how the Ace2 corpus asks which
-    ** interpreter it is on:
+    /* BENILLA: 5.1's vararg EXPRESSION arm, restored -- ClassicAPI's 5.1 syntax backport.
+    ** Stock 1.12's parser has no `...' as a value (simpleexp 0x6fd240 has seven arms and no
+    ** TK_DOTS), but no OctoWoW client runs stock: ClassicAPI.dll rewrites every chunk at the
+    ** `luaL_loadbuffer' chokepoint, and `...' as an expression is one of the five constructs it
+    ** adds. The realm's addon corpus is written against that grammar, so it is the grammar
+    ** benilla has to accept (`third_party/lua-src/BENILLA.md').
+    **
+    ** `LUA_COMPAT_VARARG' is what keeps 1.12's own code working beside it: the line below clears
+    ** VARARG_NEEDSARG only for a function that actually *uses* `...' as a value, so the shipped
+    ** FrameXML's `function f(...) ... arg.n ... end' still gets its `arg' table and only 5.1-era
+    ** code opts out of it. The two dialects coexist per function, which is exactly what the
+    ** backported client does.
+    **
+    ** The cost is real and is ClassicAPI's too: 170 corpus `loadstring' sites ask which
+    ** interpreter they are on with
     **
     **     local lua51 = loadstring("return function(...) return ... end") and true or false
     **
-    ** and 92 library files in 24 folders branch on the answer, taking a
-    ** client-2.0 path on a 1.12 client when it is wrong.
-    **
-    ** Byte-read in the client: simpleexp is 0x6fd240; it switches on
-    ** `token - 0x7B' bounded at 0xA3, indexes the byte table at 0x6fd338 and
-    ** jumps through the 8-entry table at 0x6fd318. TK_DOTS is 0x118, so its
-    ** index byte is 0x9D, whose value is 7: the DEFAULT arm, 0x6fd30a, which
-    ** tail-jumps to primaryexp 0x6fdb00. The seven real arms are `{', TK_FALSE,
-    ** TK_FUNCTION, TK_NIL, TK_TRUE, TK_NUMBER and TK_STRING: stock Lua 5.0's
-    ** simpleexp exactly, with no vararg case. So `...' as a value reaches
-    ** prefixexp 0x6fde40, whose head accepts only `(' or TK_NAME and otherwise
-    ** raises "unexpected symbol" (0x871e80); deleting the arm reproduces that
-    ** error here, verbatim.
-    **
-    ** It also restores 5.0's `arg' rule: the deleted line cleared
-    ** VARARG_NEEDSARG for any function that mentioned `...', so with the arm
-    ** gone every vararg function gets its `arg' table, which is what 5.0 does
-    ** and what the shipped 1.12 FrameXML reads. */
+    ** and 92 library files in 24 folders branch on the answer. They now take the 5.1 branch, as
+    ** they do on the real client. ClassicAPI compensates for the two that branch *wrongly*, and
+    ** so do we -- `compat/classic_api/lua51_probe_fallout.rs'. */
+    case TK_DOTS: {  /* vararg */
+      FuncState *fs = ls->fs;
+      check_condition(ls, fs->f->is_vararg,
+                      "cannot use " LUA_QL("...") " outside a vararg function");
+      fs->f->is_vararg &= ~VARARG_NEEDSARG;  /* don't need 'arg' */
+      init_exp(v, VVARARG, luaK_codeABC(fs, OP_VARARG, 0, 1, 0));
+      break;
+    }
     case '{': {  /* constructor */
       constructor(ls, v);
       return;
@@ -809,14 +812,11 @@ static UnOpr getunopr (int op) {
   switch (op) {
     case TK_NOT: return OPR_NOT;
     case '-': return OPR_MINUS;
-    /* BENILLA: 5.1's `#' length operator, deleted. 5.0 asks a table for its
-    ** size with table.getn and a string with string.len; the operator does not
-    ** exist and neither does its __len metamethod. Byte-read in the client:
-    ** getunopr is 0x6fe0a0, a leaf with exactly two token tests, `cmp ecx,0x2D'
-    ** (`-') then `cmp ecx,0x10E' (TK_NOT), so its OPR_NOUNOPR is 2: a
-    ** three-member enum, not 5.1's four. The metamethod-name pool at 0x871896
-    ** has no __len. A `#' therefore reaches simpleexp's default arm and raises
-    ** "unexpected symbol near `#'". */
+    /* BENILLA: 5.1's `#' length operator, restored -- ClassicAPI's 5.1 syntax backport.
+    ** Stock 1.12's getunopr (0x6fe0a0) tests exactly two tokens and its OPR_NOUNOPR is 2, so a
+    ** `#' there raises "unexpected symbol". ClassicAPI adds it, the corpus uses it, and 5.1's own
+    ** OPR_LEN / OP_LEN / TM_LEN below this layer were never removed. */
+    case '#': return OPR_LEN;
     default: return OPR_NOUNOPR;
   }
 }
@@ -828,15 +828,11 @@ static BinOpr getbinopr (int op) {
     case '-': return OPR_SUB;
     case '*': return OPR_MUL;
     case '/': return OPR_DIV;
-    /* BENILLA: 5.1's `%' modulo operator, deleted. 5.0 spells it math.mod
-    ** (and the bare global `mod'), which this VM publishes. Byte-read in the
-    ** client: getbinopr is 0x6fe0c0 and its switch is based at `ecx-0x2A' (`*',
-    ** the lowest token it handles). `%' is 0x25, below the base, so it is
-    ** outside the range test (`cmp eax,0xF2; ja') and falls to the default,
-    ** 0x6fe129, `mov eax,0xE' = OPR_NOBINOPR 14: a 15-member BinOpr, 5.0's, not
-    ** 5.1's 16-member one with OPR_MOD. The metamethod pool has no __mod either.
-    ** priority[] is indexed by the BinOpr enum, which is untouched; only the
-    ** token that reaches OPR_MOD is gone. */
+    /* BENILLA: 5.1's `%' modulo operator, restored -- ClassicAPI's 5.1 syntax backport.
+    ** Stock 1.12's getbinopr (0x6fe0c0) bases its switch at `*' (0x2A), so `%' (0x25) falls
+    ** below the range and reaches a 15-member BinOpr with no OPR_MOD; 5.0 spells it math.mod,
+    ** which this VM still publishes. ClassicAPI adds the operator, so both spellings work. */
+    case '%': return OPR_MOD;
     case '^': return OPR_POW;
     case TK_CONCAT: return OPR_CONCAT;
     case TK_NE: return OPR_NE;

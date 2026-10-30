@@ -146,7 +146,16 @@ impl Addon {
             if is_lua(file) {
                 // What `<Script file=>` gets: one chunk in the one global state, in manifest
                 // order, as `AddOn_Load 0x51f240` hands every listed file to `0x6edb90`.
-                match script.run_chunk_named(&bytes, &self.chunk_name(file, &path)) {
+                // …called with `(addonName, addonPrivateTable)`, the pair modern addons read
+                // out of `...` (`UiScript::run_addon_chunk`). FrameXML is not an addon and goes
+                // through the unargumented path.
+                let ran = match &self.source {
+                    Source::Builtin | Source::Dir(_) => {
+                        script.run_addon_chunk(&bytes, &self.chunk_name(file, &path), &self.name)
+                    }
+                    Source::Chain => script.run_chunk_named(&bytes, &self.chunk_name(file, &path)),
+                };
+                match ran {
                     Ok(()) => info!("ui_script: {}/{file} ran", self.name),
                     Err(e) => {
                         let e = format!("{}/{file}: {e}", self.name);

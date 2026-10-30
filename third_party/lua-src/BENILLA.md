@@ -5,10 +5,18 @@ the version mlua 0.11 resolves to. Wired in through `[patch.crates-io]` in the w
 
 ## Why a fork exists at all
 
-benilla's Lua has to accept exactly the grammar the 1.12.1 client's Lua accepts, no more and no
-less. Every hunk below is that one rule: three restore 5.0 constructs 5.1 deleted, three delete 5.1
-constructs 5.0 never had, and one puts a token boundary back where the client has it. A grammar difference in either direction is invisible to every instrument
-until an addon trips over it, and the addon corpus asks about the difference directly.
+benilla's Lua has to accept exactly the grammar **the OctoWoW client** accepts, no more and no
+less — and no OctoWoW client runs stock 1.12.1. `ClassicAPI.dll` ships with the realm's client
+bundle and rewrites every chunk at the `luaL_loadbuffer` chokepoint (file scripts, `loadstring`
+and XML `OnLoad` alike), adding five constructs Lua 5.0 never had: `#`, `%`, `...` as an
+expression, `0x` hex literals and `[=[ ]=]` long brackets. benilla bakes the DLLs in, so that is
+the grammar its addon corpus is written against.
+
+So the target is a **union**, and the hunks below are that union: five restore 5.0 constructs 5.1
+deleted (which the client takes and stock 5.1 rejects), one takes hex the way ClassicAPI does
+without reopening 5.1's word-slurp, and one puts a token boundary back where the client has it.
+A grammar difference in either direction is invisible to every instrument until an addon trips
+over it, and the addon corpus asks about the difference directly.
 
 The 1.12 addon corpus is Lua 5.0 code. It uses the iterator-less generic-for:
 
@@ -49,20 +57,35 @@ Six hunks restore what 5.1 changed or removed:
 | `lparser.c` | `recfield`'s `cc->nh++` moved back inside its `TK_NAME` arm, 5.0's own placement | a `[expr] = value` constructor field credits neither `OP_NEWTABLE` size hint in 5.0, so the table is born on the dummy node |
 | `llex.c` | `read_numeral`'s trailing `while (isalnum(c) \|\| c == '_')` slurp replaced by 5.0's own exponent-digit loop | the client ends a numeral at its digits, so `if Item.ReplaceWords == 1then` (no space, `AdvancedTradeSkillWindow2.lua:3878`) compiles there and raised `malformed number` here, costing a 4000-line file and every global it defines |
 
-Three delete what 5.1 added, all in `lparser.c`, all byte-read out of the client's own parser
-(`simpleexp 0x6fd240`, `getunopr 0x6fe0a0`, `getbinopr 0x6fe0c0`), all landing on 5.0's own
-`unexpected symbol` at `prefixexp 0x6fde40`:
+### The three that used to be deleted, and are not any more
 
-| hunk | why |
-|---|---|
-| `simpleexp`'s `case TK_DOTS` deleted: `...` is not an expression | the Ace2 corpus asks which interpreter it is on by compiling `return function(...) return ... end`; 170 `loadstring` sites in the corpus are that question, and 92 library files in 24 folders branch on the answer |
-| `getunopr`'s `case '#'` deleted: no length operator | the client's `getunopr` tests exactly two tokens (`-`, `not`) and its `OPR_NOUNOPR` is 2, a three-member enum; 5.0 asks a table with `table.getn` and a string with `string.len` |
-| `getbinopr`'s `case '%'` deleted: no modulo operator | the client's `getbinopr` switch is based at `'*'` (0x2A), so `%` (0x25) is below its range and reaches `OPR_NOBINOPR` = 14, a fifteen-member `BinOpr`; 5.0 spells it `math.mod` |
+`simpleexp`'s `case TK_DOTS`, `getunopr`'s `case '#'` and `getbinopr`'s `case '%'` were removed
+from this fork, because stock 1.12 rejects all three — byte-read out of the client's own parser
+(`simpleexp 0x6fd240` has seven arms and no `TK_DOTS`; `getunopr 0x6fe0a0` tests exactly two
+tokens, `OPR_NOUNOPR` = 2; `getbinopr 0x6fe0c0` bases its switch at `*` 0x2A so `%` 0x25 falls
+below it, `OPR_NOBINOPR` = 14). All three are **restored**, as stock 5.1 writes them, because
+ClassicAPI adds all three to the client benilla emulates. The byte-reads stay in the comments:
+they are what says *why the question was ever open*, and they are what a strict-1.12 build would
+delete again.
 
-The deletions are safe because nothing the reference runs uses those constructs: a comment- and
-string-stripping scan of the 1.12 FrameXML (177 files), GlueXML, Blizzard's own addons and the
-corpus finds zero sites of all three. No chunk of benilla's own Lua may use a construct the client's
-parser rejects.
+`...` is the one with a cost, and it is ClassicAPI's cost too. 170 corpus `loadstring` sites ask
+which interpreter they are on with
+
+```lua
+local lua51 = loadstring("return function(...) return ... end") and true or false
+```
+
+and 92 library files in 24 folders branch on the answer. They now take the 5.1 branch, as they do
+on a real OctoWoW client. Two of them branch *wrongly* there, and ClassicAPI carries a
+compensation for each; benilla carries the same two, in
+`crates/benilla-ui/src/script/compat/classic_api/lua51_probe_fallout.rs`.
+
+What restoring the arm does **not** cost is 1.12's `arg` table: `LUA_COMPAT_VARARG` clears
+`VARARG_NEEDSARG` only for a function that actually uses `...` as a value, so the shipped
+FrameXML's `function f(...) ... arg.n ... end` still gets `arg`, and only 5.1-era code opts out.
+The two dialects coexist one function at a time —
+`script::lua50::tests::vararg_takes_both_dialects_one_function_at_a_time`.
+
 
 To verify the Lua sources against upstream at any time:
 

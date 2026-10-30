@@ -27,8 +27,12 @@
 //! | `string.gmatch` | 5 |
 //! | `math.fmod` | 2 |
 //! | `math.modf` | 1 |
+//! | `string.reverse` | 1 |
 //!
-//! Deliberately **not** restored, because nothing calls them: `string.reverse`, `strrev`,
+//! `string.reverse` joined the list when SoftSpoken was installed — it is a ClassicAPI-dependent
+//! addon, so it writes 5.1 and its one `string.reverse` site is a load-time call.
+//!
+//! Deliberately **not** restored, because nothing calls them: `strrev`,
 //! `table.maxn`, `math.huge`, the hyperbolics, and `coroutine`. Each stays nil, so the surface
 //! grows by five names rather than by a whole library — and `table.maxn` in particular would
 //! fight `lua50.rs`'s `n`-based table library, which is 5.0 semantics this client genuinely needs.
@@ -55,6 +59,7 @@ const RESTORED: &[(&str, &str)] = &[
     ("string", "gmatch"),
     ("math", "fmod"),
     ("math", "modf"),
+    ("string", "reverse"),
 ];
 
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
@@ -143,10 +148,9 @@ mod tests {
     /// stay gone — it fights `lua50.rs`'s `n`-based table library, which is 5.0 semantics this
     /// client relies on.
     #[test]
-    fn nothing_beyond_the_measured_five_comes_back() {
+    fn nothing_beyond_the_measured_members_comes_back() {
         let s = UiScript::new().unwrap();
         for expr in [
-            "string.reverse",
             "strrev",
             "table.maxn",
             "math.huge",

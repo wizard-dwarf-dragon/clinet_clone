@@ -63,23 +63,31 @@ mod tests {
     ///
     /// `gmatch` and `match` used to be on this list; `stdlib_backport.rs` restores them now, by a
     /// recorded maintainer decision. `reverse` is the member that decision deliberately left out
-    /// (nothing installed calls it), which makes it the one that still proves the property — if
-    /// the metatable were inventing members rather than forwarding to the table, `("x"):reverse()`
-    /// would work here.
+    /// The sugar **forwards** to the `string` table; it does not invent members.
+    ///
+    /// The probe used to be `string.reverse`, a real 5.1 addition nothing restored — until
+    /// SoftSpoken arrived and `stdlib_backport.rs` restored it. All three of 5.1's string
+    /// additions over 5.0 (`match`, `gmatch`, `reverse`) are now handed back, so the property
+    /// has to be proved against a name no Lua ever had: if the metatable were synthesising
+    /// methods rather than indexing the table, this would answer a function.
     #[test]
     fn the_sugar_does_not_resurrect_a_member_the_string_table_lacks() {
         let s = UiScript::new().unwrap();
         assert_eq!(
-            s.eval::<String>("return type(string.reverse)").unwrap(),
+            s.eval::<String>("return type(string.neverWasAMember)")
+                .unwrap(),
             "nil",
-            "string.reverse is a 5.1 addition nothing restores"
+            "the premise: the table does not have it"
         );
         assert!(
-            s.eval::<bool>(r#"return ("x").reverse == nil"#).unwrap(),
-            "and the metatable must not invent it either — it only forwards to `string`"
+            s.eval::<bool>(r#"return ("x").neverWasAMember == nil"#)
+                .unwrap(),
+            "and neither does the sugar — `__index` is the `string` table itself"
         );
-        // The forwarding really is live, so the assertion above is about absence rather than a
-        // broken metatable: a member the table *does* have reaches method syntax.
-        assert_eq!(s.eval::<String>(r#"return ("ab"):upper()"#).unwrap(), "AB");
+        // …while a member the table *does* have reaches through it.
+        assert_eq!(
+            s.eval::<String>(r#"return ("abc"):upper()"#).unwrap(),
+            "ABC"
+        );
     }
 }

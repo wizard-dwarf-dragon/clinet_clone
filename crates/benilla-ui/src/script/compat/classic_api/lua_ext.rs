@@ -229,10 +229,9 @@ mod tests {
         // `select` and `string.gmatch` are no longer on this list: they are restored by
         // `stdlib_backport.rs`, the maintainer decision this file's header defers to. What remains
         // is everything that decision deliberately left alone — the members no installed addon
-        // calls, so the surface grew by five names rather than by a whole library.
+        // calls, so the surface grew by six names rather than by a whole library.
         for expr in [
             "coroutine",
-            "string.reverse",
             "table.maxn",
             // ClassicAPI provides this one, but nothing calls it; `tests/stdlib.rs` pins it too.
             "strrev",

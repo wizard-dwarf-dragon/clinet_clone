@@ -513,8 +513,9 @@ fn slot_accepts(want: &str, got: &str) -> bool {
 }
 
 /// The Lua helper the kind gates probe through: the `type()` of every returned value, in order,
-/// comma-joined. It counts with `arg.n`: a table constructor drops trailing nils, and `...` as a
-/// value is a syntax error in 5.0 (no `TK_DOTS` arm in `simpleexp`), which this VM's parser keeps.
+/// comma-joined. It counts with `arg.n`, not `select("#", ...)`: a table constructor drops
+/// trailing nils, and a vararg function that never uses `...` as a value keeps its 5.0 `arg`
+/// table under `LUA_COMPAT_VARARG` — so this helper reads the same on either dialect.
 const KIND_HELPER: &str = "function PGKinds(...) \
      local o = {} for i = 1, arg.n do o[i] = type(arg[i]) end \
      return table.concat(o, ',') end";
