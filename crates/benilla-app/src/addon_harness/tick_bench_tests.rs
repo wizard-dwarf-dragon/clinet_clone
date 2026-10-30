@@ -24,21 +24,40 @@ use super::{
 };
 
 /// Plates a crowded pull shows; the nameplate CVar cap and `pfValidUnits`' own range.
-/// `CleveRoids.GetSlamWindowPercent()` for grom's own numbers, as Lua prints it.
+/// `CleveRoids.GetSlamWindowPercent()` for grom's own numbers, as Lua prints it: the window an
+/// **untalented** warrior gets, which is what this client used to hand every warrior.
 ///
-/// `(mainhand - slamCast) / mainhand * 100` = `(2.70 - 2.50) / 2.70 * 100`. **Both numbers are
-/// the realm's, not vanilla's.** Slam on OctoWoW is a 2.5 s cast — `Spell.dbc` id 1464 (and 8820,
-/// 11604, 11605) carries `CastingTimeIndex` 20, and `SpellCastTimes.dbc` row 20 is 2500 ms, where
-/// vanilla's Slam is 1.5 s. SuperCleveRoidMacros' own `DEFAULT_SLAM_CAST = 2.5 -- Turtle WoW`
-/// agrees independently.
+/// `(mainhand - slamCast) / mainhand * 100` = `(2.70 - 2.50) / 2.70 * 100`. Both numbers are the
+/// realm's, not vanilla's: Slam on OctoWoW is a 2.5 s cast — `Spell.dbc` 1464 (and 8820, 11604,
+/// 11605) carries `CastingTimeIndex` 20, and `SpellCastTimes.dbc` row 20 is
+/// `{base 2500, perLevel 0, minimum 2500}`, where vanilla's Slam is 1.5 s.
+/// SuperCleveRoidMacros' own `DEFAULT_SLAM_CAST = 2.5 -- Turtle WoW` agrees independently.
 ///
-/// So the no-clip window on a 2.70 s weapon is **0.2 s wide, 7.4% of the swing**, and a player
-/// pressing the macro by hand will almost never land in it. That is the macro's arithmetic, not
-/// a fault of this client — and it is worth a constant with this comment on it, because an
-/// earlier revision of these tests invented a `1.5 sec cast` fixture, measured a 44% window off
-/// it, and concluded the chain was healthy while the player's own sessions cast Heroic Strike 477
-/// times and Slam never once.
+/// **What took two wrong turns to find is that 2.5 is not the number a talented warrior's client
+/// reports.** Improved Slam (`Spell.dbc` 12862 Rank 1, 12330 Rank 2) is aura 107 / misc 10 /
+/// `basePoints` −251 and −501 with `dieSides` 1 — a flat −250 or −500 ms on spell-mod op `0xa`,
+/// and `Spell_C::GetCastTime` applies op `0xa` *itself* (`6e33b7: push $0xa`), after the row's
+/// minimum clamp and before returning to every caller, the spellbook tooltip's cast line included
+/// (`52eb4d: call 0x6e3340`). This client read `SpellCastTimes.dbc` directly instead, so it
+/// reported 2.5 s to a warrior whose real cast was 2.0 — see
+/// [`crate::ui_action::Spells::cast_time_signed_ms`].
+///
+/// The consequence is the whole defect, and it is a size, not a sign: a 2.0 s cast on a 2.70 s
+/// weapon leaves a **0.70 s** no-clip window ([`WINDOW_PCT_TALENTED`], 25.9% of the swing), a
+/// 2.5 s cast leaves **0.20 s**. 0.20 s is narrower than human reaction time, so a player
+/// pressing by hand overshoots it every single time, which is exactly the record: Heroic Strike
+/// 477 times, Slam never once, on a macro that "works just fine on the normal client".
+///
+/// Both wrong turns are worth keeping written down, because each produced a green test:
+/// one revision invented a `1.5 sec cast` fixture and measured a 44% window off a number nothing
+/// shipped; the next corrected the fixture to the realm's 2.5 and concluded from it that the
+/// arithmetic was the macro's own and not this client's fault. The fixture was right that time.
+/// The conclusion was not — the feed behind it was wrong.
 const WINDOW_PCT: &str = "7.4074074074074";
+
+/// [`WINDOW_PCT`] with 2/2 Improved Slam applied — `(2.70 - 2.00) / 2.70 * 100`, the window the
+/// reference client gives the same character on the same weapon.
+const WINDOW_PCT_TALENTED: &str = "25.925925925926";
 
 const PLATES: u32 = 40;
 
@@ -1844,8 +1863,10 @@ fn seat_a_warrior_mid_fight(s: &mut UiScript, offhand: bool) {
 ///   * The `<OnUpdate>` delta reaching `SP_ST_OnUpdate(arg1)` as seconds.
 ///
 /// **All five answer correctly** once the sheet is pushed — see [`WINDOW_PCT`] for the window
-/// they produce and for the fixture mistake that made an earlier revision of this test read as a
-/// clean bill of health while the macro was still picking Heroic Strike every time. It is the first bullet's edge: before the stats feed has pushed,
+/// they produce, for the two fixture-and-conclusion mistakes that made earlier revisions of this
+/// test read as a clean bill of health while the macro was still picking Heroic Strike every
+/// time, and for the cast-time feed that was the real cause. It is the first bullet's edge:
+/// before the stats feed has pushed,
 /// `UnitAttackSpeed("player")` answered `0`, and SP_SwingTimer's `ADDON_LOADED` arm latches that
 /// into `st_timerMax` behind `if not st_timerMax` — where `0` is truthy, so the guard never
 /// re-fires. The first write to that global in a session is therefore always the pre-push answer.
@@ -2002,13 +2023,44 @@ fn the_slam_clip_conditional_answers_on_the_players_own_interface() {
         ask(&mut s, "CleveRoids.GetSlamWindowPercent()"),
         WINDOW_PCT,
         "(2.70 - 2.50) / 2.70 — the share of the swing in which Slam still beats the \
-         auto-attack: 0.2 s of 2.7, which is the whole story of this macro on this weapon"
+         auto-attack: 0.2 s of 2.7, off the untalented cast time seeded above"
     );
     assert_eq!(
         ask(&mut s, "CleveRoids.ValidateNoSlamClip()"),
         "true",
         "**the conditional itself**: at the top of a swing `[noslamclip]` is true, so the macro's \
          first clause is the one that should fire"
+    );
+
+    // And the same chain on the cast time a 2/2 Improved Slam warrior's client actually reports,
+    // which is the half this client used to get wrong: the only input that moves is the `sec
+    // cast` line, and it has to move the window from 0.2 s of the swing to 0.7 s.
+    // `RefreshSlamCastTime` is the addon's own invalidator — its scan is cached for 2 s, and a
+    // test that re-pushed the tooltip without it would measure the stale value and pass.
+    s.set_spell_tooltip(
+        1464,
+        benilla_ui::script::SpellTooltipView {
+            name: "Slam".into(),
+            rank: Some("Rank 1".into()),
+            cost: Some("15 Rage".into()),
+            range: Some("Melee Range".into()),
+            cast_time: Some("2 sec cast".into()),
+            description: "Slams the opponent.".into(),
+            ..Default::default()
+        },
+    );
+    let _ = s.eval::<()>("CleveRoids.RefreshSlamCastTime()");
+    assert_eq!(
+        ask(&mut s, "CleveRoids.GetSlamCastTime()"),
+        "2",
+        "`\"2 sec cast\"` parses — the addon's own regex is `(%d+%.?%d*) sec cast`, so the \
+         `%.3g` template's bare `2` has to match as readily as `2.5`"
+    );
+    assert_eq!(
+        ask(&mut s, "CleveRoids.GetSlamWindowPercent()"),
+        WINDOW_PCT_TALENTED,
+        "(2.70 - 2.00) / 2.70 — 0.7 s of a 2.7 s swing. This is the number his client should \
+         have been showing all along, and the only thing that changed to get it is the cast line"
     );
 
     // The `<OnUpdate>` delta: the timer has to run down in real seconds, or the window never

@@ -148,11 +148,12 @@ fn spell_tooltip_view(
     let cast_time = if d.tooltip_omits_cast_line() {
         None
     } else {
-        let base = spells
-            .cast_times
-            .get(d.casting_time_index)
-            .map(|c| c.base_ms as i32)
-            .unwrap_or(0);
+        // `GetCastTime(spell, unit, 1)` (`52eb48`-`52eb4d`), not the raw `SpellCastTimes.dbc`
+        // cell: level-scaled, and with spell-mod op `0xa` applied. Reading the cell directly is
+        // what made a talented warrior's Slam tooltip read its untalented 2.5 s, which is the one
+        // number `SuperCleveRoidMacros` scans this very line for.
+        let caster_level = vctx.store.and_then(|s| s.0.unit_level()).unwrap_or(0);
+        let base = spells.cast_time_signed_ms(d, caster_level, vctx.spell_mods);
         // `%.3g` templates: the seconds go over as a real.
         if base > 0 {
             let (key, v) = if base >= 60_000 {
@@ -319,6 +320,8 @@ struct SpellFeedMemory {
     avoidance: Option<[u32; 4]>,
     /// The caster's and its auto-attack target's reach as bit patterns.
     combat_reach: Option<(Option<u32>, Option<u32>)>,
+    /// The caster's level, which the cast line scales by (`0x6e3340`); a level-up re-pushes.
+    caster_level: Option<u32>,
     /// Per reagent on show, `(owned count, name resolved)` (the inline red, `0x854120`).
     reagents: std::collections::BTreeMap<u32, (u32, bool)>,
 }
@@ -479,8 +482,15 @@ fn feed_spell_tooltips(
         memory.combat_reach = Some(reaches);
         wanted.extend(memory.pushed.drain());
     }
-    // So does a spell-modifier change: the cost cell resolves through the talent tables.
+    // So does a spell-modifier change: the cost and cast cells both resolve through the talent
+    // tables, which is how a freshly-spent Improved Slam point reaches the cast line.
     if spell_mods.is_changed() {
+        wanted.extend(memory.pushed.drain());
+    }
+    // And so does a level-up: the cast line is level-scaled.
+    let caster_level = self_store.and_then(|s| s.0.unit_level());
+    if memory.caster_level != caster_level {
+        memory.caster_level = caster_level;
         wanted.extend(memory.pushed.drain());
     }
     let watched: Vec<u32> = memory.reagents.keys().copied().collect();

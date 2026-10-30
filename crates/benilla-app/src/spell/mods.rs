@@ -15,8 +15,8 @@
 //! boolean, so a bare `(flat, pct)` pair would zero every unmodified spell; hence
 //! [`SpellModifiers::modifiers`] returns `Option` and [`SpellMod`] is private.
 //!
-//! All 29 ops are stored; only op 14 (`COST`) is read here. Op 24 is the one the client routes
-//! aura 65 (casting speed) to, whatever vmangos names it.
+//! All 29 ops are stored; two are read: op 14 ([`OP_COST`]) and op 10 ([`OP_CASTING_TIME`]). Op 24
+//! is the one the client routes aura 65 (casting speed) to, whatever vmangos names it.
 
 use bevy::prelude::*;
 
@@ -35,6 +35,14 @@ const CELLS: usize = BITS * OPS;
 /// `SPELLMOD_COST`, read by [`crate::spell::usable::power_cost`] (`GetPowerCost 0x6e31b0` at
 /// `6e32e3`).
 pub(crate) const OP_COST: u8 = 14;
+
+/// `SPELLMOD_CASTING_TIME`, read by [`crate::ui_action::Spells::cast_time_ms`]. The reference
+/// applies it *inside* `Spell_C::GetCastTime` (`6e33b7: push $0xa`, `6e33be: call 0x6e6af0`),
+/// after the level scale and the row's minimum clamp — so every caller of `GetCastTime` sees the
+/// talent-shortened cast, the spellbook tooltip's own cast line included (`52eb4d: call
+/// 0x6e3340`). Treating it as a call-site concern instead is what shipped a warrior's Slam as its
+/// untalented 2.5 s for a whole release; see that method's doc.
+pub(crate) const OP_CASTING_TIME: u8 = 10;
 
 /// `SPELL_ATTR_EX3_IGNORE_CASTER_MODIFIERS` (vmangos `SpellDefines.h:940`): a spell carrying it
 /// takes no modifier (`0x6e6b52`).

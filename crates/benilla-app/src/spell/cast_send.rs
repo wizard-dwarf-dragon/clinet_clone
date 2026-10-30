@@ -220,7 +220,7 @@ impl CastLadder<'_, '_> {
                 .and_then(|d| {
                     self.spells
                         .as_ref()
-                        .map(|s| s.cast_time_ms(d, d.base_level))
+                        .map(|s| s.cast_time_ms(d, d.base_level, &self.spell_mods))
                 })
                 .unwrap_or(0);
             self.pending
@@ -500,8 +500,9 @@ fn send_spell_cast(
             .self_store
             .and_then(|s| s.0.unit_level())
             .unwrap_or(0);
-        let press_cast_time =
-            def.map_or(0, |d| spells.map_or(0, |s| s.cast_time_ms(d, caster_level)));
+        let press_cast_time = def.map_or(0, |d| {
+            spells.map_or(0, |s| s.cast_time_ms(d, caster_level, spell_mods))
+        });
         match np.rules.admit(
             spell_id,
             def,
@@ -790,7 +791,7 @@ fn send_spell_cast(
             .self_store
             .and_then(|s| s.0.unit_level())
             .unwrap_or(0);
-        let cast_time_ms = spells.map_or(0, |s| s.cast_time_ms(d, caster_level));
+        let cast_time_ms = spells.map_or(0, |s| s.cast_time_ms(d, caster_level, spell_mods));
         if validator::cast_moving_refusal(ctx.self_move_flags, cast_time_ms, def) {
             debug!("ui_action: cast {spell_id} refused locally — moving (0x2e)");
             cast_errors.push_local(spell_id, 0x2e);
@@ -936,7 +937,9 @@ fn send_spell_cast(
             .self_store
             .and_then(|s| s.0.unit_level())
             .unwrap_or(0);
-        let cast_time_ms = def.map_or(0, |d| spells.map_or(0, |s| s.cast_time_ms(d, caster_level)));
+        let cast_time_ms = def.map_or(0, |d| {
+            spells.map_or(0, |s| s.cast_time_ms(d, caster_level, spell_mods))
+        });
         pending.arm(
             spell_id,
             now,

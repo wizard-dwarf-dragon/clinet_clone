@@ -97,10 +97,14 @@ pub(crate) struct Spells {
 }
 
 impl Spells {
-    /// The cast time in ms (`GetCastTime 0x6e3340`), level-scaled from the `CastingTimeIndex`
-    /// row; a missing row reads 0. Spell-mod op `0xa` is not applied, so a talent-shortened cast
-    /// shows its base length.
-    pub(crate) fn cast_time_ms(
+    /// The `SpellCastTimes.dbc` row alone (`0x6e3340`'s first half): level-scaled and floored to
+    /// the row minimum, with no spell modifier applied. A missing row reads 0.
+    ///
+    /// Only the "does this spell have a cast at all" question wants this
+    /// ([`crate::spell::net`]'s `opens_cast_bar`), because a modifier can take a real cast to zero
+    /// and that is not the same thing as a spell that was always instant. Everything asking how
+    /// long a cast will actually take wants [`Self::cast_time_ms`].
+    pub(crate) fn cast_time_row_ms(
         &self,
         def: &benilla_formats::SpellDisplay,
         caster_level: u32,
@@ -108,6 +112,53 @@ impl Spells {
         self.cast_times
             .get(def.casting_time_index)
             .map_or(0, |row| row.resolved_ms(caster_level, def.base_level))
+    }
+
+    /// `Spell_C::GetCastTime(spell, unit, 1)` (`0x6e3340`): the row resolve, then spell-mod op
+    /// `0xa` (`SPELLMOD_CASTING_TIME`) applied in place (`6e33b7`). Signed, because the modifier
+    /// runs *after* the row's own clamp and can carry the result below zero — the reference's
+    /// `allowNegative` argument, which the tooltip passes as 1 (`52eb4b: push $0x1`) so that its
+    /// own ladder can read a negative as "Instant cast" (`0x52ebce`).
+    ///
+    /// This is the step whose absence pinned `[noslamclip]` false for a whole release. The realm's
+    /// Slam is a 2.5 s cast (`CastingTimeIndex` 20 → 2500 ms) and Improved Slam is a flat −500 ms
+    /// on op 10 at 2/2 (`Spell.dbc` 12862/12330: aura 107, misc 10, basePoints −251/−501 with
+    /// `dieSides` 1), so a talented warrior's Slam is 2.0 s. On a 2.70 s weapon that is the
+    /// difference between a 0.70 s no-clip window and a 0.20 s one — 25.9% of the swing against
+    /// 7.4% — and a 0.20 s window is narrower than human reaction time, so the macro's Slam leg
+    /// never fired once in 477 presses while the reference client's fired every swing.
+    ///
+    /// Deviation: the final `UNIT_MOD_CAST_SPEED` multiplier (`6e342c`, taken only when
+    /// `Attributes & 0x30` is clear and the unit argument is non-null) is not applied — no site
+    /// streams unit field 139 yet. It is 1.0 for every unit without a casting-speed aura, so it
+    /// moves nothing a physical ability does; a Curse of Tongues target's cast lines are the case
+    /// that still reads short.
+    pub(crate) fn cast_time_signed_ms(
+        &self,
+        def: &benilla_formats::SpellDisplay,
+        caster_level: u32,
+        mods: &crate::spell::SpellModifiers,
+    ) -> i32 {
+        let row = self.cast_time_row_ms(def, caster_level);
+        mods.apply(
+            def,
+            crate::spell::OP_CASTING_TIME,
+            i32::try_from(row).unwrap_or(i32::MAX),
+        )
+    }
+
+    /// `Spell_C::GetCastTime(spell, unit, 0)`: [`Self::cast_time_signed_ms`] with a negative
+    /// clamped to zero (`6e3468`..`6e3470`, the `setle`/`dec`/`and` the reference reaches when its
+    /// third argument is 0). What every caller wanting a duration wants.
+    pub(crate) fn cast_time_ms(
+        &self,
+        def: &benilla_formats::SpellDisplay,
+        caster_level: u32,
+        mods: &crate::spell::SpellModifiers,
+    ) -> u32 {
+        self.cast_time_signed_ms(def, caster_level, mods)
+            .max(0)
+            .unsigned_abs()
     }
 }
 

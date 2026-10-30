@@ -33,7 +33,7 @@ pub(crate) use inflight::{
     inflight, ActiveChannel, AutoRepeatActive, LocalMoveStart, PendingCast, QueuedMeleeSpell,
     SPELL_INTERRUPT_MOVEMENT,
 };
-pub(crate) use mods::{SpellModifiers, OP_COST};
+pub(crate) use mods::{SpellModifiers, OP_CASTING_TIME, OP_COST};
 // `TargetingWants` is exported for the ground reticle, which draws for the location word alone.
 pub(crate) use targeting::{
     ground_cast_radius, CorpsePick, PicksSelf, SpellTargeting, TargetingWants,

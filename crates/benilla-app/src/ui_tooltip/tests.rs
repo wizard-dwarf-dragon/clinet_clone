@@ -628,3 +628,80 @@ fn a_late_creature_answer_still_rebuilds_the_plate() {
         "a name and a subtitle are lines: they must rebuild the plate"
     );
 }
+
+/// Slam's cast line with Improved Slam at 2/2, which is the one number
+/// `SuperCleveRoidMacros` reads to size its `[noslamclip]` window.
+///
+/// The realm's own data: `Spell.dbc` 1464 is `CastingTimeIndex` 20, and `SpellCastTimes.dbc`
+/// row 20 is `{base 2500, perLevel 0, minimum 2500}`; Improved Slam (12862 Rank 1, 12330 Rank 2)
+/// is aura 107 / misc 10 / `basePoints` −251 and −501 with `dieSides` 1, i.e. a flat −250 or −500
+/// on spell-mod op `0xa` against `SpellFamilyFlags` bit 21 — Slam's own bit, in family 4.
+/// 2500 − 500 = 2000.
+///
+/// Two things this pins beyond the number. The **order**: the reference clamps to the row's
+/// minimum at `6e33b0` and applies the modifier at `6e33b7`, so with a minimum of 2500 a
+/// modifier applied before the clamp would leave Slam at 2.5 s for ever. And the **route**: the
+/// tooltip's cast line is `GetCastTime(spell, unit, 1)` (`52eb4d`), not a `SpellCastTimes.dbc`
+/// read, which is what reading the row directly got wrong.
+#[test]
+fn a_talent_shortened_cast_line_shows_its_talented_length() {
+    let data = benilla_formats::wow_data_or_skip!();
+    let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+    let spells = Spells {
+        catalog: benilla_formats::load_spell_catalog(&mut chain).expect("Spell.dbc"),
+        forms: benilla_formats::load_shapeshift_forms(&mut chain).expect("SpellShapeshiftForm.dbc"),
+        ranges: benilla_formats::load_spell_ranges(&mut chain).expect("SpellRange.dbc"),
+        cast_times: benilla_formats::load_spell_cast_times(&mut chain).expect("SpellCastTimes.dbc"),
+        durations: benilla_formats::load_spell_durations(&mut chain).expect("SpellDuration.dbc"),
+        radii: benilla_formats::load_spell_radii(&mut chain).expect("SpellRadius.dbc"),
+    };
+    const SLAM: u32 = 1464;
+    /// Slam's `SpellFamilyFlags` bit, and the warrior family it is gated by.
+    const SLAM_BIT: u8 = 21;
+    const WARRIOR_FAMILY: u32 = 4;
+
+    let mut objs = no_objects();
+    let objects = objs.get();
+
+    // Untalented, which is what every other cell in this file is graded as.
+    let mut t = TestCtx::new();
+    let untalented = spell_tooltip_view(SLAM, &spells, &mut t.ctx(&objects, 0, None))
+        .expect("Slam view")
+        .cast_time;
+    assert_eq!(
+        untalented.as_deref(),
+        Some("2.5 sec cast"),
+        "the realm's Slam is a 2.5 s cast before any talent — vanilla's is 1.5"
+    );
+
+    // 2/2 Improved Slam, as the wire delivers it: one absolute cell, flat, (bit 21, op 10).
+    let mut t = TestCtx::new();
+    t.spell_mods.set_class_family(WARRIOR_FAMILY);
+    t.spell_mods
+        .set(true, SLAM_BIT, crate::spell::OP_CASTING_TIME, -500);
+    let talented = spell_tooltip_view(SLAM, &spells, &mut t.ctx(&objects, 0, None))
+        .expect("Slam view")
+        .cast_time;
+    assert_eq!(
+        talented.as_deref(),
+        Some("2 sec cast"),
+        "op 0xa is applied inside `GetCastTime`, so the cast line is the talented length. \
+         Reading `SpellCastTimes.dbc` directly left this at 2.5, which cut the macro's no-clip \
+         window on a 2.70 s weapon from 0.70 s to 0.20 s — narrower than a human's reaction \
+         time, so its Slam leg never once fired in 477 presses"
+    );
+
+    // The one cell this spell's own family gate must not leak into: a mage's modifier table
+    // cannot shorten a warrior's Slam, whatever bit it sets.
+    let mut t = TestCtx::new();
+    t.spell_mods.set_class_family(3);
+    t.spell_mods
+        .set(true, SLAM_BIT, crate::spell::OP_CASTING_TIME, -500);
+    assert_eq!(
+        spell_tooltip_view(SLAM, &spells, &mut t.ctx(&objects, 0, None))
+            .expect("Slam view")
+            .cast_time,
+        untalented,
+        "`GetSpellModifiers` gates on the spell's family equalling the player's own (`6e6b30`)"
+    );
+}

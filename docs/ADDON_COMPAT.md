@@ -1450,3 +1450,94 @@ does nothing, and reports a clean load over an empty screen. `Step::Plates(n)` s
 plates through `sync_nameplates` and counts how many an addon has hung a frame on — which doubles
 as the contract check on the plate's own shape, since a plate that stopped being a `Button`, or
 stopped putting its border texture first, would read as an addon adopting nothing.
+
+## The slam macro: a talent the engine never applied
+
+`SuperCleveRoidMacros`' `[noslamclip]` picked Heroic Strike every time — 477 casts in grom's own
+`WoWCombatLog.txt`, Slam not once — on a macro he reports working on the stock client. Three
+answers were wrong before the right one, and all three are worth the space, because each of the
+first two came with a green test.
+
+### How the conditional is actually built
+
+`Conditionals.lua` sizes the window itself:
+
+```lua
+local maxSlamStart = attackSpeed - CleveRoids.GetSlamCastTime()
+if maxSlamStart <= 0 then return 0 end
+return (maxSlamStart / attackSpeed) * 100          -- GetSlamWindowPercent
+...
+return CleveRoids.GetSwingPercentElapsed() <= maxPercent   -- ValidateNoSlamClip
+```
+
+`GetSlamCastTime()` is not a verb call. It walks the spellbook with
+`GetSpellName(i, BOOKTYPE_SPELL)` for Slam, builds a **nil-parent `GameTooltipTemplate`** scanning
+tooltip, calls `tooltip:SetSpell(slot, bookType)`, and reads `<name>TextLeft<i>` with `getglobal`
+looking for `"%d+%.?%d* sec cast"` — with `DEFAULT_SLAM_CAST = 2.5` as its fallback. So the whole
+conditional rests on one line of our spellbook tooltip, and on this realm a failed scan and a
+correct scan return the same 2.5, which is why the number alone never discriminated.
+
+### The three answers
+
+| | Reading | Why it was wrong |
+|---|---|---|
+| 1 | Harness test, fixture `"1.5 sec cast"`, 44% window → "the chain is healthy" | 1.5 s is vanilla's Slam. Nothing on this realm ships it; the number was invented. |
+| 2 | Fixture corrected off the realm's DBC to 2.5 s, 7.4% window → "the macro's own arithmetic, not ours" | The fixture was right. The conclusion was not: 2.5 is the *untalented* cast. |
+| 3 | Our tooltip never applied spell-mod op `0xa` | His client reports **2.0 s**, not 2.5. |
+
+What settled it was one live probe printing every term at once —
+`mx=2.7 st=1.0255 u=2.7 c=2.5 w=7.4074` — which showed the swing speed and the swing timer both
+healthy and left exactly one term standing.
+
+### The defect
+
+`Spell_C::GetCastTime` (`0x6e3340`) applies `SPELLMOD_CASTING_TIME` **inside itself**:
+
+```
+6e33aa:  mov    %eax,-0x4(%ebp)      ; base + perLevel·(level − baseLevel)
+6e33b0:  cmp    %esi,%eax            ; row minimum
+6e33b4:  mov    %esi,-0x4(%ebp)      ; …clamped to it
+6e33b7:  push   $0xa                 ; op 10 = SPELLMOD_CASTING_TIME
+6e33be:  call   0x6e6af0             ; value = (value + flat) · pct / 100
+```
+
+and the tooltip's cast line is a call to it, not a DBC read (`52eb48: mov 0x8(%ebx),%ecx` /
+`52eb4b: push $0x1` / `52eb4d: call 0x6e3340`). We read `SpellCastTimes.dbc` directly, so a
+talent-shortened cast showed its base length — a deviation `ui_action/mod.rs` and `cast_times.rs`
+both *documented* without anyone pricing it.
+
+The realm's numbers make the price concrete. Slam (1464/8820/11604/11605) is `CastingTimeIndex`
+20, and row 20 is `{base 2500, perLevel 0, minimum 2500}`. Improved Slam is two ranks — 12862 and
+12330, aura 107 / misc 10 / `basePoints` −251 and −501 with `dieSides` 1, a flat −250 or −500 ms
+on op 10 against `SpellFamilyFlags` bit 21, family 4 (the five-rank version is `zzOLD`). So a 2/2
+warrior casts Slam in 2.0 s.
+
+On his 2.70 s main hand:
+
+| Slam cast | no-clip window | share of the swing |
+|---|---|---|
+| 2.5 s (ours) | 0.20 s | 7.4% |
+| 2.0 s (his client) | 0.70 s | 25.9% |
+
+It is a size, not a sign. 0.20 s is narrower than human reaction time, so a player pressing by
+hand overshoots it every press; 0.70 s he lands in every swing. 477-to-0 and "works just fine on
+the normal client" are the same observation.
+
+Note the **order**: the minimum clamp is 2500 and it runs *before* the modifier. Applying op
+`0xa` before the clamp would pin Slam at 2.5 s for ever and look exactly like the bug it was
+meant to fix.
+
+### What changed
+
+`Spells::cast_time_ms` is now `GetCastTime` — row resolve, minimum clamp, then op `0xa` — with
+`cast_time_signed_ms` for the reference's `allowNegative` form that the tooltip's "Instant cast"
+ladder needs (`0x52ebce`), and `cast_time_row_ms` kept for the one question that wants the row
+alone: whether a spell has a cast time *authored* at all, which is `opens_cast_bar`'s gate.
+The four live readers — the two `PendingCast` arms, the nampower press window and the
+moving-refusal — and the tooltip's cast line all pass the modifier tables through. The tooltip
+feed re-pushes on a level change too, since the cast line is level-scaled now.
+
+Still deviating, and now written where it lives: the final `UNIT_MOD_CAST_SPEED` multiplier
+(`6e342c`, taken only when `Attributes & 0x30` is clear) is not applied, because no site streams
+unit field 139. It is 1.0 without a casting-speed aura, so it moves nothing a physical ability
+does — a Curse of Tongues target's cast lines are the case that still reads short.

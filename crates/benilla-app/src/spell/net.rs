@@ -974,13 +974,17 @@ fn cast_result(
 /// Shoot are instant rows too. An unknown spell, or a build without the cast-time table, keeps the
 /// reference's bar rather than losing every bar.
 ///
+/// The row-only read ([`crate::ui_action::Spells::cast_time_row_ms`]) is deliberate: spell-mod op
+/// `0xa` can take a real cast to zero, and a spell a talent made instant still is not a spell that
+/// was *authored* instant. The bar follows the wire's own cast time either way.
+///
 /// Pulled out of [`spell_start`] because ClassicAPI's `C_Spell.UnitCastingInfo` has to answer the
 /// *same* question (`ui_cast_events.rs`'s cast windows) — pfUI's cast bar replaces the stock one,
 /// so if the two gates could disagree, one of the two bars would be wrong, and the whole point of
 /// routing both off one wire read is that neither can be. One body, two callers.
 fn opens_cast_bar(spells: Option<&crate::ui_action::Spells>, spell_id: u32) -> bool {
     match (spells, spells.and_then(|s| s.catalog.get(spell_id))) {
-        (Some(s), Some(d)) if !s.cast_times.is_empty() => s.cast_time_ms(d, d.base_level) > 0,
+        (Some(s), Some(d)) if !s.cast_times.is_empty() => s.cast_time_row_ms(d, d.base_level) > 0,
         _ => true,
     }
 }
