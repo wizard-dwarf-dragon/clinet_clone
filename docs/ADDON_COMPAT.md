@@ -1404,6 +1404,44 @@ the failure is silent on both clients.
   `loader/tests.rs`'s `a_bindings_document_loaded_as_framexml_raises_nothing` pins the count
   deliberately. Noise, faithfully.
 
+### Round two: what the second player actually saw
+
+He reported both addons "still not working" and sent four screenshots of the error panel. Not one
+of the four was a fault in either addon — all four were **benilla telling him about things that
+were either faithful or not his**, and the panel is the first place someone looks to find what is
+broken in their interface:
+
+| entry | count | verdict |
+|---|---|---|
+| `FloatingChatFrame.xml: SetScript("OnInputLanguageChanged") unsupported` | 1 | **ours** — a stock script slot we refused. Now in `SCRIPT_KINDS`, accepted and never fired, as the reference has it. The line is in the realm's *own* FrameXML, so every player met it on every login. |
+| `bindings.xml: root element is <Bindings>, not <Ui>; tolerated` | 1 | noise — every `Bindings.xml` in the corpus has that root and ours reads it correctly. No longer said. |
+| `bindings.xml: Unknown frame type: Binding` | 69 | faithful (the reference logs it too, `0x871124`), and the bindings all register — `GetBinding` answers for all 69. Now a **trace**: the terminal keeps it, the player's panel does not. |
+| `SetOwner: unknown anchor 'BOTTOMRIGHT' on owner 'WorldFrame'` | 292 | `Turtle_ShopUI.lua:530`, the realm's own file, off his patch chain, and the reference accepts an unknown anchorType silently (mode 0). Now host-log-once and not retained. |
+
+There is also a **packaging** answer, and it is the first thing to check with him: GitHub's "Download
+ZIP" unpacks `Redbu11dev/UnitPlates` as a folder named **`UnitPlates-main`**, and it ships
+`UnitPlates.toc` inside. The client looks for `<Folder>/<Folder>.toc` and finds nothing, so the
+addon never loads at all — on this client or on the real one. Our own copy under `other-addons/`
+has the same name, and the harness says so plainly: *"no manifest under
+other-addons/UnitPlates-main — is that an addon folder?"*. It has to be renamed `UnitPlates`.
+
+And the one he was really reporting, which was in neither addon: **nameplates would not turn on at
+all.** `VPlateMode::default().range_sq` was `0.0`, and the gate is `distance_squared > range_sq` —
+so zero does not mean "no cull", it means "cull everything at any distance". `NameplateRange` is a
+registered CVar with default `"80"`, and a registered default is *not written to `config.toml`*, so
+no `CvarChanged` ever fired and the field never left its derived value. Any player who had never
+moved that slider got no nameplates, with both checkboxes ticked and V pressed.
+
+And it is the other half of "UnitPlates does nothing" too: the gate `continue`s **before the plate
+is seated**, so with `range_sq` at 0 no plate frame ever exists, and UnitPlates works by adopting
+the plate frames under `WorldFrame`. One line, both symptoms.
+
+This is the same trap documented three fields up for `occlusion` and `spread`, which were fixed by
+writing their registered defaults into `Default`; `range_sq` was left behind. The overhead *names*
+kept working the whole time, because `NameConfig::default()` already carried `80.0 * 80.0` — and
+that asymmetry is exactly what made it look like an addon problem. `the_plate_range_default_agrees_
+with_its_registered_cvar` now pins both to the registered row and to each other.
+
 ### The harness grew a `--plates` step
 
 A nameplate addon is the one kind the survey could not see working: its subject is a `WorldFrame`

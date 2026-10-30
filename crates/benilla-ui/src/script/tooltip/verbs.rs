@@ -140,10 +140,15 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
                             // in TurtleWoW's own `Interface\FrameXML\Turtle_ShopUI`, off the
                             // player's patch chain: not an addon, not ours, nothing the player
                             // can fix, and our mode-0 fallback already matches the reference. 283
-                            // identical lines a session bury every other warning in the log; the
-                            // first is still the whole diagnostic, and the retained row's `count`
-                            // keeps the true total for `BenillaScriptLogFrame`.
-                            model.record_warning_once(format!(
+                            // identical lines a session bury every other warning in the log.
+                            //
+                            // And `warn_host_only_once`, not `record_warning_once`: the retained
+                            // row showed up in the player's own `/errors` panel as one entry
+                            // counted 292 times, next to the faults that *are* theirs, for a call
+                            // the reference itself accepts silently (see the mode-0 note above)
+                            // from a file off their patch chain. The terminal and the session log
+                            // still carry the full diagnostic, once.
+                            model.warn_host_only_once(format!(
                                 "SetOwner: unknown anchor '{other}' on owner '{owner_name}' \
                                  from {site} (mode 0, ANCHOR_LEFT)"
                             ));
@@ -512,10 +517,15 @@ mod tests {
     }
 
     /// The hunt is over, so the repeats are noise: one terminal line per distinct `(anchor, owner,
-    /// site)`, while the retained log still counts every occurrence. The caller the diagnostic
-    /// found is `Shop_ProcessEntries` in TurtleWoW's own `Interface\FrameXML\Turtle_ShopUI` — off
-    /// the player's patch chain, so nothing in the session can stop it calling, and 283 copies of
-    /// one unfixable warning bury every other line in the log.
+    /// site)`, and **nothing retained**. The caller the diagnostic found is `Shop_ProcessEntries`
+    /// in TurtleWoW's own `Interface\FrameXML\Turtle_ShopUI` — off the player's patch chain, so
+    /// nothing in the session can stop it calling, and 283 copies of one unfixable warning bury
+    /// every other line in the log.
+    ///
+    /// It stopped being retained when a second player's `/errors` opened on four entries and one
+    /// of them was this, counted 292 times, for a call the reference itself accepts silently
+    /// (the mode-0 note on `SetOwner` above). A panel someone reads to find what is broken in
+    /// their own interface must not lead with the one line that is not theirs.
     #[test]
     fn a_repeated_unknown_anchor_reaches_the_host_once_and_the_retained_row_counts_them_all() {
         let mut s = UiScript::new().unwrap();
@@ -541,14 +551,12 @@ mod tests {
             host[0].contains("on owner 'NoisyHost'") && host[0].contains("ShopProcessEntries"),
             "the one line kept must still name the owner and the call site: {host:#?}"
         );
-        let row = s
-            .diagnostics()
-            .into_iter()
-            .find(|d| d.message.contains("unknown anchor 'BOTTOMRIGHT'"))
-            .expect("the warning is retained for the player's log");
-        assert_eq!(
-            row.count, 283,
-            "…and nothing is lost: the retained row carries the true total"
+        assert!(
+            !s.diagnostics()
+                .into_iter()
+                .any(|d| d.message.contains("unknown anchor 'BOTTOMRIGHT'")),
+            "…and the player's retained log takes none of it: the session log has the line, and \
+             `/errors` is for faults the player can act on"
         );
     }
 

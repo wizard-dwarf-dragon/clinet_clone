@@ -144,7 +144,13 @@ pub fn parse(text: &str) -> Result<ParsedDocument, Error> {
     let root = doc.root_element();
 
     let mut warnings = Vec::new();
-    if !root.tag_name().name().eq_ignore_ascii_case("Ui") {
+    // A `<Bindings>` root is not a deviation: it is the shape every `Bindings.xml` in the corpus
+    // has, the reference's own file loader walks the root's children regardless of the root's
+    // tag, and `bindings_xml` reads the rows out of it correctly. Saying so once per addon put
+    // the line in front of the player beside real faults, so it is left unsaid.
+    if !root.tag_name().name().eq_ignore_ascii_case("Ui")
+        && !root.tag_name().name().eq_ignore_ascii_case("Bindings")
+    {
         warnings.push(format!(
             "root element is <{}>, not <Ui>; tolerated (the reference's file loader walks \
              the root's children regardless of the root's own tag)",

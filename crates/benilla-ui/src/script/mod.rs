@@ -434,8 +434,14 @@ pub const SCREEN: crate::layout::Handle = 0;
 /// ScrollFrame's three scroll kinds are `+0x32c`/`+0x334`/`+0x33c` (script-name map `0x786c40`).
 /// The EditBox's vtable (`0x81c910`) replaces the key and char slots: an EditBox never fires
 /// `OnKeyDown`, and fires `OnChar` only from `Insert`, with the inserted text (`0x77c13c`).
-const SCRIPT_KINDS: [&str; 42] = [
+const SCRIPT_KINDS: [&str; 43] = [
     "OnLoad",
+    // Accepted and never fired, deliberately: the realm's own `FloatingChatFrame.xml` sets it on
+    // `ChatFrameEditBox`, so refusing it put a red `SetScript: unsupported script` in front of
+    // every player on every login for a line none of them wrote. The reference registers the slot
+    // (an IME language switch) and a client with no IME never fires it either, so accepting and
+    // never calling it is what 1.12 does, not a silent failure of ours.
+    "OnInputLanguageChanged",
     "OnEvent",
     "OnUpdate",
     // The model pane's two, fired by the tick's model pass (`tick_model_panes`): `OnUpdateModel`

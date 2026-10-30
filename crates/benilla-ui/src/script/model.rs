@@ -1452,6 +1452,11 @@ pub(crate) struct Model {
     /// The tokens a combat-stats verb has already answered the stand-in for, so the warning it
     /// records is one line per VM rather than one per call (`char_stats::with_unit_stats`).
     pub(crate) stats_stand_in_warned: std::collections::HashSet<String>,
+
+    /// Messages [`Model::warn_host_only_once`] has already put on the host's terminal, so a
+    /// diagnostic about something the player cannot act on says itself once a session and never
+    /// reaches the retained log.
+    pub(crate) host_only_warned: std::collections::HashSet<String>,
     pub(crate) inventory_slots: char_stats::InventorySlots,
     /// The six bank-bag slots, ids 64..=69, fed from the player descriptor's guids.
     pub(crate) bank_bag_slots: char_stats::BankBagSlots,
@@ -1720,6 +1725,19 @@ impl Model {
     /// A warning for the host's terminal only, for a message already retained under another kind.
     pub(crate) fn warn_host_only(&mut self, msg: String) {
         self.warnings.push(msg);
+    }
+
+    /// [`Self::warn_host_only`], said once a session: the host's terminal gets the first copy and
+    /// the retained log — the one `/errors` and `BenillaScriptLogFrame` read — gets none.
+    ///
+    /// For a diagnostic that is **true, settled and not the player's to act on**. The panel is
+    /// where someone looks to find what is broken in *their* interface, so a line that names a
+    /// file off their own patch chain, or an engine note the reference logs too, crowds out the
+    /// lines that are theirs. The terminal and the session log still carry it.
+    pub(crate) fn warn_host_only_once(&mut self, msg: String) {
+        if self.host_only_warned.insert(msg.clone()) {
+            self.warnings.push(msg);
+        }
     }
 
     /// A model pane's subject: the guid its `SetUnit` pinned ([`crate::widget::ModelState::unit_guid`]),
@@ -2347,6 +2365,7 @@ impl Model {
             player_combat_stats: None,
             pet_combat_stats: None,
             stats_stand_in_warned: Default::default(),
+            host_only_warned: Default::default(),
             inventory_slots: Default::default(),
             bank_bag_slots: Default::default(),
             inventory_alerts: [0; 12],

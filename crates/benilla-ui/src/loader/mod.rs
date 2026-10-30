@@ -583,9 +583,21 @@ impl Loader<'_> {
         //     miss logs `"Unknown frame type: %s"` (`0x871124`, at `0x6ee356`), builds nothing for
         //     the node and goes on to the next sibling. Only the Lua door raises.
         if crate::script::object::registered_frame_kind(self.lua(), &el.tag).is_none() {
-            self.report
-                .warnings
-                .push(format!("Unknown frame type: {}", el.tag));
+            // `<Binding>` is the one unknown type that is *expected*: a `.toc`-listed
+            // `Bindings.xml` goes through this loader (`0x6ede10` from `0x6edd51`) and the
+            // reference logs the same line for every row, while `0x51f400` reads the rows
+            // separately and registers them. Ours does too — AlternativeClassicActionBars'
+            // 69 bindings all answer `GetBinding`. So it is a trace, not a warning: as a warning
+            // it reached the player's error panel 69 times per addon, next to real faults.
+            if el.tag.eq_ignore_ascii_case("Binding") {
+                self.report
+                    .traces
+                    .push(format!("Unknown frame type: {}", el.tag));
+            } else {
+                self.report
+                    .warnings
+                    .push(format!("Unknown frame type: {}", el.tag));
+            }
             return None;
         }
 

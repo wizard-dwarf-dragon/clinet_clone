@@ -82,8 +82,8 @@ pub(crate) struct VPlateMode {
 
 /// Written out rather than derived, because **a derived `false` here is not the same thing for
 /// every field**. `enemies`/`friends` are deliberately clear at boot (the reference leaves the
-/// saved globals nil) and `range_sq` is seeded by the observer because the CVar it reads is one a
-/// player's `config.toml` carries. `occlusion`'s CVar is registered `"1"` and is normally *absent*
+/// saved globals nil) and `range_sq` carries its registered default, because the CVar it reads is
+/// one a player's `config.toml` usually does *not*. `occlusion`'s CVar is registered `"1"` and is normally *absent*
 /// from that file — and a boot only emits `CvarChanged` for rows the file actually carries, so
 /// nothing would ever tell this field its real default. A derived `false` therefore shipped the
 /// feature off while the CVar read on, and writing `"1"` over a value already `"1"` is a no-op
@@ -94,7 +94,15 @@ impl Default for VPlateMode {
             enemies: false,
             friends: false,
             critters: false,
-            range_sq: 0.0,
+            // `NameplateRange`'s registered default, 80 yd, squared — and it has to be written
+            // here for exactly the reason the paragraph above gives. A `0.0` derived default is
+            // not "no cull": the gate is `distance_squared > range_sq`, so zero culls *every*
+            // unit at any distance, and a player whose `config.toml` carries no `NameplateRange`
+            // row (the normal case — a registered default is not written to the file) got no
+            // nameplates at all, with both checkboxes ticked and V pressed. The overhead names
+            // kept working the whole time, because `NameConfig::default()` already wrote 80 here;
+            // that asymmetry is what the pairing below now forbids.
+            range_sq: 80.0 * 80.0,
             // Must equal the `NameplateOcclusion` row's registered default; `the_occlusion_default_
             // agrees_with_its_registered_cvar` is that check.
             occlusion: true,
@@ -924,6 +932,31 @@ mod tests {
     /// shipped off for exactly this reason: the CVar read `"1"`, the derived `Default` gave
     /// `false`, and writing `"1"` over `"1"` is a no-op that emits no event, so neither the
     /// checkbox nor the console command could correct it.
+    #[test]
+    fn the_plate_range_default_agrees_with_its_registered_cvar() {
+        let registered: f32 = crate::cvars::registered_pairs()
+            .find(|(n, _)| n.eq_ignore_ascii_case("NameplateRange"))
+            .map(|(_, d)| d)
+            .expect("NameplateRange is registered")
+            .parse()
+            .expect("a distance");
+        assert_eq!(
+            VPlateMode::default().range_sq,
+            registered * registered,
+            "a derived default here is not `no cull` but `cull everything`: the gate is \
+             `distance_squared > range_sq`, so 0 hides every plate for every player whose \
+             config.toml has no NameplateRange row — which is every player who never moved the \
+             slider"
+        );
+        assert_eq!(
+            crate::nameplates::NameConfig::default().range_sq,
+            VPlateMode::default().range_sq,
+            "the plate and the overhead name share one cull: if they disagree a unit shows one \
+             label where it should show the other, which is how this was missed — the names were \
+             right and only the plates were gone"
+        );
+    }
+
     #[test]
     fn the_occlusion_default_agrees_with_its_registered_cvar() {
         let registered = crate::cvars::registered_pairs()

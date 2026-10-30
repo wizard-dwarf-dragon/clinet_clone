@@ -559,29 +559,32 @@ fn set_script_on_double_click_is_accepted_because_something_fires_it() {
     assert!(s.eval::<bool>("return ran").unwrap(), "…and it FIRED");
 }
 
-/// Script names nothing fires still raise; a name leaves this list only when something fires it.
+/// A script name nothing resolves still raises rather than being silently accepted.
+///
+/// A name leaves this test for one of two reasons. `OnHyperlinkEnter`/`Leave` left when
+/// `pointer::update_hyperlink_hover` started firing them off the rasterized link spans, and
+/// `OnMessageScrollChanged` when the scroll verbs did — something started firing them.
+/// `OnInputLanguageChanged` left for the other reason: **the reference's own interface sets it**
+/// (`FloatingChatFrame.xml`, on `ChatFrameEditBox`), so refusing it is a fault report about a line
+/// the player did not write, and a client with no IME never fires it there either — see
+/// `SCRIPT_KINDS`' own comment. What is left is the case neither reason covers: a slot no 1.12
+/// resolver has at all.
 #[test]
-fn the_unfired_script_kinds_still_raise_rather_than_silently_accepting() {
+fn an_unresolvable_script_kind_still_raises_rather_than_silently_accepting() {
     let s = script();
     s.run(r#"Raiser = CreateFrame("EditBox", "RaiserBox")"#)
         .unwrap();
-    for name in [
-        // A 2.0 secure-frame slot; no 1.12 resolver has it.
-        "OnAttributeChanged",
-        // Real 1.12 slots that benilla does not fire. `OnHyperlinkEnter`/`Leave` left this list
-        // when `pointer::update_hyperlink_hover` started firing them off the rasterized link
-        // spans, and `OnMessageScrollChanged` when the scroll verbs did — which is the rule this
-        // test states, not an exception to it.
-        "OnInputLanguageChanged",
-    ] {
-        let err = s
-            .run(&format!(r#"Raiser:SetScript("{name}", function() end)"#))
-            .unwrap_err();
-        assert!(
-            err.to_string().contains(name),
-            "{name} must raise by name, got {err}"
-        );
-    }
+    // A 2.0 secure-frame slot; no 1.12 resolver has it, and nothing shipped sets it.
+    let err = s
+        .run(r#"Raiser:SetScript("OnAttributeChanged", function() end)"#)
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("OnAttributeChanged"),
+        "it must raise by name, got {err}"
+    );
+    // …while the one that left does not raise, and stores nothing anyone can fire.
+    s.run(r#"Raiser:SetScript("OnInputLanguageChanged", function() end)"#)
+        .expect("a slot the reference's own FrameXML sets must be accepted");
 }
 
 /// Hiding the hovered frame fires its `OnLeave` inside the hide, before its `OnHide` (`0x764ba0`'s

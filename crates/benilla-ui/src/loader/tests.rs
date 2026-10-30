@@ -1098,6 +1098,11 @@ mod loader_tests {
 
     /// A `.toc` line hands a listed `Bindings.xml` to `0x6ede10` (from `0x6edd51`), so each
     /// `<Binding>` logs as an unknown frame type; `0x51f400` reads the bindings regardless.
+    ///
+    /// Ours logs the same line, as a **trace**: the host's terminal keeps it and the player's
+    /// error panel does not. As a warning it was 69 entries per addon for
+    /// AlternativeClassicActionBars, whose 69 bindings all register and all answer `GetBinding` —
+    /// a count that large reads as a fault, beside the faults that are the player's.
     #[test]
     fn a_bindings_document_loaded_as_framexml_raises_nothing() {
         let s = UiScript::new().unwrap();
@@ -1111,12 +1116,18 @@ mod loader_tests {
         assert!(report.errors.is_empty(), "{:?}", report.errors);
         assert_eq!(
             report
-                .warnings
+                .traces
                 .iter()
                 .filter(|w| *w == "Unknown frame type: Binding")
                 .count(),
             2,
             "one log line per <Binding>: {:?}",
+            report.traces
+        );
+        assert!(
+            report.warnings.is_empty(),
+            "and none of them a warning — a Bindings.xml that loads correctly has nothing to \
+             tell the player: {:?}",
             report.warnings
         );
         assert!(
