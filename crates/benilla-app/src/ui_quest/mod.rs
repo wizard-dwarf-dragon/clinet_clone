@@ -294,14 +294,14 @@ static UNRESOLVED_REWARDS: std::sync::Mutex<std::collections::BTreeSet<(u32, u32
 /// merely late template still paints an icon. Neither answering means the triple itself carries
 /// nothing we can resolve.
 ///
-/// An instrument and not a fix, deliberately: the reference does not filter these either. Its
-/// DETAILS publisher (`0x500ef0`) zeroes the six choice slots at `0xbdf028`, copies exactly
-/// `count` entries in with **no test on the item id** (`500f41`-`500f58`), and zero-fills the
-/// rest — so a server padding its choice list makes the reference draw the same empty button.
-/// Whether this is a padded wire or a template we failed to fetch cannot be told from the
-/// painted frame, and the two want opposite fixes. One line at the next sighting says which.
+/// A padded wire row and a template we failed to fetch cannot be told apart from the painted
+/// frame, and they want opposite fixes — so this warns only about the second. The first is no
+/// longer a defect: a row with no item id is counted out before it is ever painted, by the
+/// reference's own rule (`benilla_ui::script::quest::named_rows`, `0x5016c0`). It was this
+/// warning that produced the triple — `item 0 x1, displayId 0` — which sent the hunt to the
+/// counter and found it.
 fn warn_unresolved_reward_once(it: &QuestRewardItem, view: &QuestItemView) {
-    if view.name.is_some() || view.texture.is_some() {
+    if view.name.is_some() || view.texture.is_some() || it.item_id == 0 {
         return;
     }
     let Ok(mut seen) = UNRESOLVED_REWARDS.lock() else {
@@ -312,17 +312,10 @@ fn warn_unresolved_reward_once(it: &QuestRewardItem, view: &QuestItemView) {
     }
     warn!(
         "ui_quest: a reward row resolved to neither a name nor an icon, so it paints as an empty \
-         button — item {} x{}, displayId {}. {}",
-        it.item_id,
-        it.count,
-        it.display_id,
-        if it.item_id == 0 {
-            "The wire sent an empty triple, so the server padded its reward list and the \
-             reference draws the same empty button — not ours to fix."
-        } else {
-            "The wire named a real item, so this one is ours: either its template never came \
-             back from the query, or `ItemDisplayInfo.dbc` has no row for that displayId."
-        }
+         button — item {} x{}, displayId {}. The wire named a real item, so this one is ours: \
+         either its template never came back from the query, or `ItemDisplayInfo.dbc` has no row \
+         for that displayId.",
+        it.item_id, it.count, it.display_id,
     );
 }
 

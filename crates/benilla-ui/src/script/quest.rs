@@ -201,6 +201,31 @@ pub(super) fn item_vec<'a>(state: &'a QuestState, kind: &str) -> Option<&'a Vec<
     }
 }
 
+/// How many leading rows of a reward list the reference's own counters admit: rows with a real
+/// item id, stopping at the first that has none, and never more than the six slots the client
+/// keeps.
+///
+/// This is not a filter we chose. `GetNumQuestChoices` (`0x501f00`) and `GetNumQuestRewards`
+/// (`0x501ec0`) are thin wrappers over two identical loops (`0x5016c0`, `0x5016a0`) that walk the
+/// six 36-byte records at `0xbdf020`, `test` the record's item-id dword and `je` out of the loop
+/// on the first zero — a **take-while, not a filter**: a zero row hides every row behind it too.
+///
+/// It matters because `SMSG_QUESTGIVER_QUEST_DETAILS` can carry a padded row. grom photographed
+/// one on "The Tower of Azora": two scrolls offered and a blank third box under them, from a wire
+/// triple of `item 0 x1, displayId 0`. The reference draws two buttons there, because this loop
+/// stops counting at the empty id — not because its publisher dropped the row. `0x500ef0` copies
+/// exactly `count` entries in with no test on the id at all (`500f41`-`500f58`) and zero-fills the
+/// rest, writing `movl $0x1` into the count slot (`500f76`); the drop happens here, one layer up.
+///
+/// `GetNumQuestItems` keeps `.len()`: its counter (`0x5016e0`, from `0x501f40`) tests `+0x1c`,
+/// which for a "required" record is the *display* id and not the item id at `+0x18` — the one
+/// counter of the three that reads the wrong dword of its own triple. [`QuestItemView`] does not
+/// carry a display id to reproduce that from, and a required row has always resolved one.
+fn named_rows(rows: &[QuestItemView]) -> i64 {
+    // `cmp $0xd8,%ecx` against a `0x24` stride: six records, and the publisher writes no more.
+    rows.iter().take(6).take_while(|r| r.item_id != 0).count() as i64
+}
+
 /// Register the questgiver globals.
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     let g = lua.globals();
@@ -239,8 +264,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     install_count(lua, "GetNumAvailableQuests", |q| {
         q.available_titles.len() as i64
     })?;
-    install_count(lua, "GetNumQuestChoices", |q| q.choices.len() as i64)?;
-    install_count(lua, "GetNumQuestRewards", |q| q.rewards.len() as i64)?;
+    install_count(lua, "GetNumQuestChoices", |q| named_rows(&q.choices))?;
+    install_count(lua, "GetNumQuestRewards", |q| named_rows(&q.rewards))?;
     install_count(lua, "GetNumQuestItems", |q| q.required.len() as i64)?;
     install_count(lua, "GetRewardMoney", |q| i64::from(q.reward_money))?;
     install_count(lua, "GetQuestMoneyToGet", |q| i64::from(q.required_money))?;
@@ -520,9 +545,11 @@ mod tests {
                 usable: true,
                 link: Some("|cff1eff00|Hitem:7278:0:0:0|h[Brdle Leather Boots]|h|r".into()),
             }],
+            // Both ids are non-zero because `GetNumQuestChoices` stops counting at the first
+            // zero one ([`named_rows`]); which ids they are is nothing this file asserts.
             choices: vec![
                 QuestItemView {
-                    item_id: 0,
+                    item_id: 4984,
                     name: Some("Cudgel".into()),
                     texture: None,
                     count: 1,
@@ -531,7 +558,7 @@ mod tests {
                     ..Default::default()
                 },
                 QuestItemView {
-                    item_id: 0,
+                    item_id: 4985,
                     name: None, // template still in flight
                     texture: None,
                     count: 1,
@@ -778,6 +805,40 @@ mod tests {
         assert_eq!(s.eval::<i64>("return GetNumQuestItems()").unwrap(), 1);
         assert_eq!(s.eval::<i64>("return GetQuestMoneyToGet()").unwrap(), 500);
         assert!(s.eval::<bool>("return IsQuestCompletable()").unwrap());
+    }
+
+    /// A padded reward row is counted out, not painted: the reference's own counter stops at the
+    /// first record with no item id, so the frame draws two buttons where the wire sent three.
+    ///
+    /// grom photographed the third, blank button on "The Tower of Azora" and then opened the same
+    /// quest on the reference client, which showed two. That is `0x5016c0`'s `je`, and until this
+    /// test existed we painted the pad — the publisher (`0x500ef0`) really does copy it in, which
+    /// is what made the earlier reading of this ("the reference draws the same empty button")
+    /// wrong: the drop is in the count, one layer above the copy.
+    #[test]
+    fn a_padded_reward_row_is_counted_out_and_takes_the_rows_behind_it() {
+        let mut s = UiScript::new().unwrap();
+        let pad = QuestItemView {
+            item_id: 0,
+            count: 1,
+            quality: 1,
+            usable: true,
+            ..Default::default()
+        };
+        let mut q = detail();
+        q.choices.push(pad.clone());
+        s.set_quest(Some(q.clone()));
+        assert_eq!(
+            s.eval::<i64>("return GetNumQuestChoices()").unwrap(),
+            2,
+            "the wire's third, empty triple is not a button"
+        );
+
+        // Take-while, not filter: `0x5016c0` leaves the loop on the first zero, so a pad in the
+        // middle hides the real row behind it exactly as it does on the reference.
+        q.choices.insert(1, pad);
+        s.set_quest(Some(q));
+        assert_eq!(s.eval::<i64>("return GetNumQuestChoices()").unwrap(), 1);
     }
 
     #[test]
