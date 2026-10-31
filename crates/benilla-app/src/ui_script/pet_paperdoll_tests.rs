@@ -363,14 +363,16 @@ fn hovering_the_diet_icon_lists_what_the_pet_eats() {
     let icon = quads
         .iter()
         .find(|q| {
+            // The realm's own art: `PetStable-DietIcon`, where stock 1.12 cropped the diet
+            // corner out of the shared `UI-PetHappiness` sheet (`PetPaperDollFrame.xml:258`).
             matches!(&q.content, QuadContent::Texture { path: Some(p), .. }
-                if p.contains("UI-PetHappiness"))
+                if p.contains("PetStable-DietIcon"))
         })
-        .expect("the diet icon's UI-PetHappiness quad is in the render list");
+        .expect("the diet icon's PetStable-DietIcon quad is in the render list");
     let rect = icon.rect.expect("…with a resolved rect");
     assert!(
-        (rect.right - rect.left - 24.0).abs() < 0.5 && (rect.top - rect.bottom - 23.0).abs() < 0.5,
-        "24x23 (stock `PetPaperDollFrame.xml:245-248`), got {}x{}",
+        (rect.right - rect.left - 32.0).abs() < 0.5 && (rect.top - rect.bottom - 32.0).abs() < 0.5,
+        "32x32, `setAllPoints` over a 32x32 `PetPaperDollPetInfo` (`:245-248`), got {}x{}",
         rect.right - rect.left,
         rect.top - rect.bottom
     );
@@ -389,13 +391,14 @@ fn hovering_the_diet_icon_lists_what_the_pet_eats() {
             && pane_rect.top >= rect.top,
         "the icon sits wholly inside the pane, which is what makes the z-order matter"
     );
-    // The pane's scene draws after the icon, as in the reference: the two share a (strata, level)
-    // bucket, the icon is BACKGROUND art, and a model drains from the ARTWORK batch last
-    // (`0x76d160` registers its callback for layer 2 only; `0x76fb00` drains quads, then text,
-    // then callbacks). The scene is transparent wherever the pet is not, so the icon shows.
+    // The icon draws **over** the scene, and by frame level rather than by batch order: the realm
+    // moved `PetPaperDollPetInfo` out of the `<PlayerModel>` and made it its own frame with
+    // `frameLevel="5"` (`PetPaperDollFrame.xml:245`), declared after `</PlayerModel>`. Stock 1.12
+    // had it as BACKGROUND art inside the pane, where it came out of the same bucket and the
+    // model's ARTWORK callback drained last — which is the ordering this used to pin.
     assert!(
-        pane.z > icon.z,
-        "the pane's scene draws out of the ARTWORK batch, after a sibling's BACKGROUND art \
+        icon.z > pane.z,
+        "the icon's own frame level puts it above the scene \
          (icon z={:#x}, pane z={:#x})",
         icon.z,
         pane.z

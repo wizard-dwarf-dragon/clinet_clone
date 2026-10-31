@@ -135,8 +135,11 @@ fn buffs_and_debuffs_fill_their_own_rows_with_counts_and_the_dispel_tint() {
 
     assert!(shown(&s, "BuffButton0"), "first buff -> BuffButton0");
     assert!(!shown(&s, "BuffButton1"), "no second buff");
-    assert!(shown(&s, "BuffButton16"), "first debuff -> BuffButton16");
-    assert!(!shown(&s, "BuffButton17"), "no second debuff");
+    // The realm's `BuffFrame.xml` gives the player **32** helpful slots (0-31) and 16 harmful
+    // (32-47); stock 1.12 had 16 of each, so a debuff landed on `BuffButton16`. That button is a
+    // helpful slot here, and with one buff up it stays hidden.
+    assert!(shown(&s, "BuffButton32"), "first debuff -> BuffButton32");
+    assert!(!shown(&s, "BuffButton33"), "no second debuff");
 
     assert!(
         tex_quad(&quads, "Spell_Nature_Regeneration").is_some(),
@@ -172,7 +175,7 @@ fn buffs_and_debuffs_fill_their_own_rows_with_counts_and_the_dispel_tint() {
     }
 
     // The count shows only above 1 (`BuffFrame.lua:97`).
-    assert_eq!(text(&s, "BuffButton16Count"), "3");
+    assert_eq!(text(&s, "BuffButton32Count"), "3");
     assert_eq!(text(&s, "BuffButton0Count"), "");
     assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
 }
@@ -524,8 +527,8 @@ fn the_buttons_and_the_corpus_walk_agree_on_the_cache_positions() {
         ("BuffButton0", 0),  // helpful ordinal 0 -> position 0
         ("BuffButton1", 2),  // helpful ordinal 1 -> position 2 (the debuff at 1 is skipped)
         ("BuffButton2", 4),  // helpful ordinal 2 -> position 4
-        ("BuffButton16", 1), // harmful ordinal 0 -> position 1
-        ("BuffButton17", 3), // harmful ordinal 1 -> position 3
+        ("BuffButton32", 1), // harmful ordinal 0 -> position 1
+        ("BuffButton33", 3), // harmful ordinal 1 -> position 3
     ] {
         assert!(shown(&s, button), "{button} draws its aura");
         assert_eq!(
@@ -543,8 +546,8 @@ fn the_buttons_and_the_corpus_walk_agree_on_the_cache_positions() {
         "a miss is -1, the sentinel the corpus terminates on — never nil"
     );
 
-    assert_eq!(text(&s, "BuffButton16Count"), "3");
-    assert_eq!(text(&s, "BuffButton17Count"), "5");
+    assert_eq!(text(&s, "BuffButton32Count"), "3");
+    assert_eq!(text(&s, "BuffButton33Count"), "5");
     assert_eq!(
         text(&s, "BuffButton0Count"),
         "",

@@ -88,6 +88,15 @@ fn draws(s: &mut UiScript, path: &str) -> bool {
 }
 
 /// One helpful aura: the pet frame's row shows buffs (PetFrame.lua:37,56).
+/// A harmful aura on the pet, which is what its row reads (see
+/// [`the_debuff_row_fills_from_the_pets_own_auras`]).
+fn pet_debuff(spell_id: u32, name: &str, count: u8) -> AuraState {
+    AuraState {
+        helpful: false,
+        ..pet_buff(spell_id, name, count)
+    }
+}
+
 fn pet_buff(spell_id: u32, name: &str, count: u8) -> AuraState {
     AuraState {
         spell_id,
@@ -251,9 +260,10 @@ fn the_attack_overlay_follows_its_own_two_events() {
         .unwrap());
 }
 
-/// The row shows buffs despite its `PetFrameDebuffN` names: `RefreshBuffs(this, 1, "pet")` selects
-/// `UnitBuff` (PetFrame.lua:54-57, BuffFrame.lua:277). Its `PartyBuffButtonTemplate` has an icon
-/// and a border and no count (PartyFrameTemplates.xml:3-36).
+/// The row shows **debuffs**, as its `PetFrameDebuffN` names say: the realm passes `0` for
+/// `showBuffs` (`PetFrame.lua:38`, `:57`), which picks `UnitDebuff` (`BuffFrame.lua:282`), where
+/// stock 1.12 passed `1` and showed the pet's buffs under those names. Its
+/// `PartyBuffButtonTemplate` has an icon and a border and no count.
 #[test]
 fn the_debuff_row_fills_from_the_pets_own_auras() {
     benilla_formats::wow_data_or_skip!();
@@ -263,7 +273,10 @@ fn the_debuff_row_fills_from_the_pets_own_auras() {
 
     s.set_auras(
         "pet",
-        Some(vec![pet_buff(1000, "Rend", 1), pet_buff(1001, "Sunder", 3)]),
+        Some(vec![
+            pet_debuff(1000, "Rend", 1),
+            pet_debuff(1001, "Sunder", 3),
+        ]),
     );
     s.fire_event("UNIT_AURA", vec![ScriptValue::Str("pet".into())]);
 

@@ -1,8 +1,8 @@
 //! The stock merchant window (`MerchantFrame.xml`), engine-only, fed a synthetic stock and purse.
 
 use benilla_ui::script::{
-    ContainerState, CursorPayload, DressUpIntent, ExtractedQuad, ItemStatsHead, MerchantItem,
-    MerchantState, QuadContent, ScriptValue, SoundRequest, UiScript,
+    ContainerState, DressUpIntent, ExtractedQuad, ItemStatsHead, MerchantItem, MerchantState,
+    QuadContent, ScriptValue, SoundRequest, UiScript,
 };
 
 use super::test_ui::{bag_open, load_ui as load_xml, BAG_UI};
@@ -1093,8 +1093,13 @@ fn ctrl_and_shift_on_a_vendor_row_preview_and_post_without_buying() {
     assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
 }
 
+/// Shift on a vendor row opens the stack splitter either way, and on either mouse button: the
+/// realm gave both buttons the same shift arm (`MerchantFrame.lua:304-338` and `:345-375` are the
+/// same body), and the only fork inside it is where `maxStack` comes from — `GetItemInfo` off the
+/// link for a bundle row, `GetMerchantItemMaxStack` for a single. Stock 1.12 picked one bundle up
+/// on the left and bought one on the right.
 #[test]
-fn shift_click_takes_one_bundle_and_splits_a_single() {
+fn shift_click_splits_a_bundle_and_a_single_alike() {
     benilla_formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
@@ -1121,6 +1126,10 @@ fn shift_click_takes_one_bundle_and_splits_a_single() {
                 num_available: -1,
                 item_id: 159,
                 max_stack: Some(20),
+                // The realm's shift-click arm parses the id back out of the link
+                // (`MerchantFrame.lua:315`), so a bundle row without one reaches
+                // `GetItemInfo(0)` and compares a nil `maxStack`.
+                link: Some("|cffffffff|Hitem:159:0:0:0|h[Refreshing Spring Water]|h|r".into()),
                 ..Default::default()
             },
             MerchantItem {
@@ -1147,23 +1156,47 @@ fn shift_click_takes_one_bundle_and_splits_a_single() {
     };
     let split_shown = |s: &UiScript| s.eval::<bool>("return StackSplitFrame:IsShown()").unwrap();
 
+    // The realm rewrote this arm (`MerchantFrame.lua:304-338`). A **bundle** row no longer picks
+    // one bundle up: it parses the item id out of `GetMerchantItemLink`, reads `GetItemInfo`'s
+    // `maxStack` — the item cache, not `GetMerchantItemMaxStack` — and opens the stack splitter
+    // stepping by the bundle size. So a bundle row needs its template cached, which the live
+    // client has by the time a merchant window is up.
+    s.set_item_template(
+        159,
+        benilla_ui::script::ItemTemplateView {
+            name: "Refreshing Spring Water".into(),
+            stackable: 20,
+            ..Default::default()
+        },
+    );
     shift_click(&mut s, 1, "LeftButton");
-    assert!(!split_shown(&s), "a bundle row opens no split");
     assert!(
-        matches!(s.cursor_payload(), Some(CursorPayload::Merchant(m)) if m.item_id == 159),
-        "the left arm picks one bundle up: {:?}",
+        split_shown(&s),
+        "a bundle row opens the splitter: errors {:?}",
+        s.errors()
+    );
+    assert!(
+        s.cursor_payload().is_none(),
+        "…and picks nothing up until the splitter is answered: {:?}",
         s.cursor_payload()
     );
-    s.run("ClearCursor()").unwrap();
+    s.run("StackSplitFrame:Hide()").unwrap();
 
+    // Both mouse buttons take the same shift arm now (`:304` and `:345` are the same body), so
+    // the right button on a bundle row splits rather than buying one bundle.
     shift_click(&mut s, 1, "RightButton");
-    assert!(!split_shown(&s), "a bundle row opens no split");
-    assert_eq!(
-        s.take_merchant_buys(),
-        vec![(1, 1)],
-        "the right arm buys one bundle"
+    assert!(
+        split_shown(&s),
+        "the right button shares the left's shift arm"
     );
+    assert!(
+        s.take_merchant_buys().is_empty(),
+        "…so it buys nothing on its own"
+    );
+    s.run("StackSplitFrame:Hide()").unwrap();
 
+    // A single row (`count == 1`) takes the other fork and reads `GetMerchantItemMaxStack`, so it
+    // needs no cached template.
     shift_click(&mut s, 2, "RightButton");
     assert!(split_shown(&s), "a single row opens the split");
     assert_eq!(

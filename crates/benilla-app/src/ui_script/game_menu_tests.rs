@@ -587,19 +587,28 @@ fn the_world_map_cannot_open_behind_the_menu_and_gives_its_slot_back() {
         "the map vacated the full-screen slot"
     );
 
-    // The M binding and the micro button both call `ToggleWorldMap`.
+    // The M binding and the micro button both call `ToggleWorldMap`. Asked for while the game
+    // menu is up, the map does not queue behind it and does not refuse: a `"full"` frame is
+    // exempt from the `CanOpenPanels` gate and from the centre-frame gate (`UIParent.lua:927`,
+    // `:951`, both of which spell out `frameArea ~= "full"`), and its own arm runs
+    // `CloseAllWindows()` before taking the slot (`:962-966`). So the menu goes and the map comes.
     s.run("ToggleGameMenu(1)").unwrap();
     assert!(s.eval::<bool>("return GameMenuFrame:IsVisible()").unwrap());
     s.run("ToggleWorldMap()").unwrap();
     assert!(
-        !s.eval::<bool>("return WorldMapFrame:IsVisible()").unwrap(),
-        "the map must not open behind the game menu"
+        s.eval::<bool>("return WorldMapFrame:IsVisible()").unwrap(),
+        "a full-screen frame opens over the game menu"
+    );
+    assert!(
+        !s.eval::<bool>("return GameMenuFrame:IsVisible()").unwrap(),
+        "…by closing it, not by stacking over it"
     );
     assert!(s
-        .eval::<bool>("return GetFullScreenFrame() == nil")
+        .eval::<bool>("return GetFullScreenFrame():GetName() == \"WorldMapFrame\"")
         .unwrap());
 
-    s.run("ToggleGameMenu(1)").unwrap();
+    s.run("ToggleWorldMap()").unwrap();
+    assert!(!s.eval::<bool>("return WorldMapFrame:IsVisible()").unwrap());
     s.run("ToggleWorldMap()").unwrap();
     assert!(s.eval::<bool>("return WorldMapFrame:IsVisible()").unwrap());
     assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());

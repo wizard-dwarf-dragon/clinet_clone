@@ -1021,10 +1021,14 @@ fn learning_a_spell_keeps_the_filter_and_the_collapse_a_re_open_still_resets() {
     assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
 }
 
-/// After a purchase the reference shows an empty detail pane and no highlight: the Train click
-/// clears `showSkillDetails`, which `TRAINER_UPDATE` restores only for a selection index of 0 or
-/// 1, and the engine answers the learned service's index in the hidden tail, past
-/// `GetNumTrainerServices()` (`0x4d7520`), so the stock arm hides the pane.
+/// After a purchase the pane moves onto whatever took the learned row's seat, rather than being
+/// stranded on the spell just bought or emptied.
+///
+/// The realm rewrote the `TRAINER_UPDATE` arm (`Blizzard_TrainerUI.lua:75-91`): the engine still
+/// answers the learned service's index in the hidden tail, past `GetNumTrainerServices()`
+/// (`0x4d7520`), but where stock 1.12 then left the pane blank, the realm re-selects
+/// `ClassTrainerFrame.selectedService` (defaulting to 2, `:62`) and runs
+/// `ClassTrainer_SetSelection` on it — so the pane and the highlight follow the row.
 #[test]
 fn learning_a_spell_takes_the_detail_pane_with_it_instead_of_stranding_the_last_one() {
     benilla_formats::wow_data_or_skip!();
@@ -1091,22 +1095,28 @@ fn learning_a_spell_takes_the_detail_pane_with_it_instead_of_stranding_the_last_
         "Cleave",
         "the trained row is gone from the list and the next one took its place"
     );
-    assert!(
-        !pane(&mut s).0,
-        "and the pane below is empty rather than still describing the spell he just learned: {:?}",
-        pane(&mut s).1
+    assert_eq!(
+        pane(&mut s),
+        (true, "Cleave".into()),
+        "the pane describes the row that took the learned one's place, not the spell just bought"
     );
     assert!(
-        !s.eval::<bool>("return ClassTrainerSkillHighlightFrame:IsVisible()")
+        s.eval::<bool>("return ClassTrainerSkillHighlightFrame:IsVisible()")
             .unwrap(),
-        "nothing is highlighted either — the selection is off screen, not on Cleave"
+        "and that row is highlighted, because the realm re-selected it"
+    );
+    // And the arm put the engine's own selection back on that visible row: `ClassTrainer_SetSelection`
+    // runs `SelectTrainerService`, so the index is no longer the hidden tail one the purchase left.
+    assert_eq!(
+        s.eval::<i64>("return GetTrainerSelectionIndex()").unwrap(),
+        2
     );
     assert!(
         s.eval::<i64>("return GetTrainerSelectionIndex()").unwrap()
-            > s.eval::<i64>("return GetNumTrainerServices()").unwrap(),
-        "because the engine answers with the hidden row, which is what steers the window there"
+            <= s.eval::<i64>("return GetNumTrainerServices()").unwrap()
     );
 
+    // Clicking that row changes nothing, which is the point of the realm's re-selection.
     s.run("this = ClassTrainerSkill2 ClassTrainerSkillButton_OnClick('LeftButton')")
         .unwrap();
     assert_eq!(pane(&mut s), (true, "Cleave".into()));

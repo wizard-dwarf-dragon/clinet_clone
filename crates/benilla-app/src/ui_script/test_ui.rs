@@ -121,6 +121,11 @@ const PREREQS: &[(&str, &[&str])] = &[
         "merchantframe.xml",
         &[r"Interface\FrameXML\ItemButtonTemplate.xml"],
     ),
+    // `CONTINENTS_LENGTH = 2`, the realm's two-continent map (`Overrides.lua:1`, toc row 13 — 72
+    // rows above this file). `WorldMap_UpdateContinentDropDownText` and its zone twin compare the
+    // current continent against it unguarded (`WorldMapFrame.lua:440`, `:457`), so a harness that
+    // seats the map alone raises `attempt to compare nil with number` on the second open.
+    ("worldmapframe.xml", &[r"Interface\FrameXML\Overrides.lua"]),
     (
         "lootframe.xml",
         &[
