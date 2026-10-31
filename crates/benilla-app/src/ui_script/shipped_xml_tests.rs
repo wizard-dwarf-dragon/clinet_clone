@@ -1315,7 +1315,16 @@ fn the_stock_interface_options_window_loads_hidden_and_ours_is_still_the_players
         "the stock window must never be on screen"
     );
 
-    // The load-order proof: the five rows `MultiActionBars.lua:10` sets fields on.
+    // The load-order proof, the other way round from 1.12's. Stock patched these five rows from
+    // `MultiActionBarFrame_OnLoad`, under a comment calling itself a "Hack to get around load
+    // order dependencies", which let the options window load **first**. The realm gutted that
+    // function (`MultiActionBars.lua:7-12`) and wrote the readers into the table literal instead
+    // (`UIOptionsFrame.lua:58-62`), where they capture whatever the globals are at the window's own
+    // load — so the window's `benilla.toc` row has to sit **below** the bars'. Below them it does:
+    // all five rows carry their readers. Above them all five capture nil, the rows fall through
+    // `UIOptionsFrame_Save`'s arms to `SetCVar(nil, ...)`, and that raises — `0x488c10` checks
+    // `lua_isstring(1)` and takes `luaL_error("Usage: SetCVar(…)")` (`0x6f4940` is `luaL_error`:
+    // `where` + `pushvfstring` + `concat 2` + `lua_error`) — abandoning the rest of the save.
     let rows: Vec<String> = s
         .eval::<Vec<String>>(
             "local out = {} \
@@ -1330,8 +1339,7 @@ fn the_stock_interface_options_window_loads_hidden_and_ours_is_still_the_players
     assert_eq!(
         rows.len(),
         5,
-        "MultiActionBars.lua:10 writes five rows into UIOptionsFrameCheckButtons at ITS load, so \
-         the options window's manifest row must sit above the bars' — got {rows:?}"
+        "all five multibar rows must carry the readers `MultiActionBars.lua` defines — got {rows:?}"
     );
 
     // Ours is still the window the ESC menu opens.
@@ -1509,27 +1517,34 @@ fn the_stock_video_options_window_loads_hidden_and_owns_its_own_name() {
 
     // The stock frame, by the children only it declares.
     for name in [
+        // The realm rewrote this window end to end. What is left of 1.12's video page is the
+        // frame, its header and the three footer buttons; everything else is new — a category
+        // list, a scroll frame, a search box and twenty result rows. Gone with the old page:
+        // `OptionsFrameDisplay`, `OptionsFrameWorldAppearance`, `OptionsFrameBrightness`,
+        // `OptionsFramePixelShaders`, `OptionsFrameMiscellaneous`, the three resolution/refresh/
+        // multisample dropdowns, `OptionsFrameSlider1..9` and `OptionsFrameCheckButton1..18`.
+        //
+        // That is a compatibility fact worth stating rather than asserting around: **pfUI's
+        // options-video skin walks the old names and finds none of them**, so on this realm it
+        // skins nothing there. Not ours to fix, and not a defect of ours either.
         "OptionsFrameHeader",
-        "OptionsFrameDisplay",
-        "OptionsFrameWorldAppearance",
-        "OptionsFrameBrightness",
-        "OptionsFramePixelShaders",
-        "OptionsFrameMiscellaneous",
-        "OptionsFrameResolutionDropDown",
-        "OptionsFrameRefreshDropDown",
-        "OptionsFrameMultiSampleDropDown",
         "OptionsFrameOkay",
         "OptionsFrameCancel",
         "OptionsFrameDefaults",
-        "OptionsFrameSlider1",
-        "OptionsFrameSlider9",
-        "OptionsFrameCheckButton1",
-        "OptionsFrameCheckButton18",
+        "OptionsFrameCategoryList",
+        // Nested inside the list, so `$parent` is the list and not the window.
+        "OptionsFrameCategoryListCategory1",
+        "OptionsFrameCategoryListCategory18",
+        "OptionsFrameCategoryListScrollFrame",
+        "OptionsFrameContentScrollFrame",
+        "OptionsFrameSearchBox",
+        "OptionsFrameSearchResultsResult1",
+        "OptionsFrameSearchResultsResult20",
     ] {
         assert!(
             s.eval::<bool>(&format!("return getglobal({name:?}) ~= nil"))
                 .unwrap(),
-            "{name} — pfUI's options-video skin walks every one of these"
+            "{name} — the realm's own options window publishes this"
         );
     }
     assert!(
@@ -1610,12 +1625,14 @@ fn the_stock_video_options_window_loads_hidden_and_owns_its_own_name() {
         rates.is_empty(),
         "the reference answers ZERO values, never a lone 0: {rates:?}"
     );
+    // The stock refresh dropdown this used to leave empty-but-enabled is gone with the rest of
+    // 1.12's video page (see the name list above), so there is no `OptionsFrameRefreshDropDown`
+    // to ask. The verb's shape is the part that still matters, and it is asserted here: zero
+    // values, never a lone 0.
     assert!(
-        s.eval::<bool>("return OptionsFrameRefreshDropDownButton:IsEnabled() == 1")
+        s.eval::<bool>("return OptionsFrameRefreshDropDown == nil")
             .unwrap(),
-        "…so the dropdown is left empty but ENABLED — the greying branch is the driver-quirk one, \
-         and inventing a 0 to reach it would be inventing a value the binary never produces \
-         (`IsEnabled` answers a NUMBER — `0x7800b0`)"
+        "the realm's rewritten window declares no refresh dropdown"
     );
     // The optional index argument is tolerated.
     assert!(

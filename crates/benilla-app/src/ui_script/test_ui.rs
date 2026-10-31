@@ -255,16 +255,6 @@ fn load_entry(s: &UiScript, entry: &str, strict_templates: bool, no_warnings: bo
     let doc = benilla_ui::framexml::parse(&benilla_ui::source::decode(&bytes))
         .unwrap_or_else(|e| panic!("{entry}: {e}"));
     let provider = |req: &str| -> Option<Vec<u8>> { read(req) };
-    // Seated before the load: `MultiActionBarFrame_OnLoad` indexes `UIOptionsFrameCheckButtons`
-    // during this load walk.
-    if path
-        .rsplit('/')
-        .next()
-        .is_some_and(|l| l.eq_ignore_ascii_case("MultiActionBars.xml"))
-    {
-        s.run(MULTI_ACTION_BAR_STAND_INS)
-            .expect("the multibar stand-ins");
-    }
     // Our options window's Graphics rows read stock `OptionsFrameSliders` (`OptionsFrame.lua`) at
     // OnLoad; the manifest loads it one seat above ours, so a kit seats it before our file.
     if path
@@ -498,23 +488,6 @@ pub(super) const UIOPTIONS_STAND_INS: &str = r#"
     -- themselves (xml l.373, 925, 993), and CheckButton43's arm calls `PartyFrame.lua`'s
     -- `UpdatePartyMemberBackground`. The other two call the file's own dropdown loaders.
     UpdatePartyMemberBackground = UpdatePartyMemberBackground or function() end
-"#;
-
-/// What a kit owes stock `MultiActionBars.xml`: its OnLoad (`MultiActionBars.lua:10`) writes five
-/// rows into `UIOptionsFrameCheckButtons`, which `UIOptionsFrame.xml` declares eighteen toc rows
-/// earlier; `or {}` keeps the real table when that file loaded first.
-pub(super) const MULTI_ACTION_BAR_STAND_INS: &str = r#"
-    UIOptionsFrameCheckButtons = UIOptionsFrameCheckButtons or {}
-    -- The five ROWS it writes into, not just the table: the reference's hack assigns
-    -- `UIOptionsFrameCheckButtons["SHOW_MULTIBAR1_TEXT"].setFunc`, which needs the row to exist.
-    -- Empty rows on purpose — the real ones carry `index = 33..36, 40`, and a stand-in that
-    -- restated those numbers would be a transcription of the reference's table in a test helper,
-    -- which `OptionsFrame.xml` does not carry either. Any kit that reads an index has the
-    -- real window loaded and therefore the real table.
-    for _, key in ipairs({ "SHOW_MULTIBAR1_TEXT", "SHOW_MULTIBAR2_TEXT", "SHOW_MULTIBAR3_TEXT",
-                           "SHOW_MULTIBAR4_TEXT", "ALWAYS_SHOW_MULTIBARS_TEXT" }) do
-        UIOptionsFrameCheckButtons[key] = UIOptionsFrameCheckButtons[key] or {}
-    end
 "#;
 
 /// What a kit owes the stock micro-button row: `UpdateMicroButtons`

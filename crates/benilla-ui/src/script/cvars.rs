@@ -321,6 +321,24 @@ pub(in crate::script) fn write_cvar(
     true
 }
 
+/// The name a CVar **reader** was asked for, or `None` for an argument that names nothing.
+///
+/// A reader never raises on one. The realm's own options window depends on it: the checkbox loop
+/// calls `GetCVar(value.cvar)` for every row in its table (`UIOptionsFrame.lua:265`), and the rows
+/// driven by a saved variable instead carry no `cvar` at all — so a nil reaches the verb each time
+/// the window loads, and on the reference the window loads. The reference reads the argument with
+/// `lua_tostring`, which answers NULL for anything but a string or a number, and a NULL name
+/// matches no row, so the push is nil. `SetCVar` is the other half and does raise its `Usage:`
+/// line, because a *write* with no name is a mistake rather than a miss.
+fn cvar_name(v: &Value) -> Option<String> {
+    match v {
+        Value::String(s) => s.to_str().ok().map(|s| s.to_owned()),
+        Value::Integer(n) => Some(n.to_string()),
+        Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    }
+}
+
 fn warn_unknown(model: &mut Model, name: &str) {
     let key = name.to_ascii_lowercase();
     if model.cvars_warned.insert(key) {
@@ -385,7 +403,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
 
     lua.globals().set(
         "GetCVar",
-        lua.create_function(|lua, name: String| {
+        lua.create_function(|lua, name: Value| {
+            let Some(name) = cvar_name(&name) else {
+                return Ok(Value::Nil);
+            };
             let mut model = lua.app_data_mut::<Model>().expect("model app_data");
             match model.cvars.get(&name.to_ascii_lowercase()) {
                 Some(slot) => Ok(Value::String(lua.create_string(&slot.value)?)),
@@ -398,7 +419,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     )?;
     lua.globals().set(
         "GetCVarDefault",
-        lua.create_function(|lua, name: String| {
+        lua.create_function(|lua, name: Value| {
+            let Some(name) = cvar_name(&name) else {
+                return Ok(Value::Nil);
+            };
             let mut model = lua.app_data_mut::<Model>().expect("model app_data");
             match model.cvars.get(&name.to_ascii_lowercase()) {
                 Some(slot) => Ok(Value::String(lua.create_string(&slot.default)?)),

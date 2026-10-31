@@ -98,8 +98,28 @@ Interface\FrameXML\OptionsFrame.xml
 # are the callers, and this client is the only thing that loads them.
 OptionsFrameAdapters.lua
 Interface\FrameXML\SoundOptionsFrame.xml
-# Inherits `OptionsCheckButtonTemplate`, and declares `UIOptionsFrameCheckButtons`, which
-# MultiActionBars.lua writes at load.
+# The action bars, lifted above the stock options window on purpose. Stock 1.12 patched the five
+# multibar rows of `UIOptionsFrameCheckButtons` from `MultiActionBarFrame_OnLoad`, under a comment
+# calling itself a "Hack to get around load order dependencies", so the window could load first.
+# The realm gutted that function (`MultiActionBars.lua:7-12`) and wrote the readers straight into
+# the table literal (`UIOptionsFrame.lua:58-62`, `func = MultiBar1_IsVisible` and friends), which
+# captures whatever those globals are at the window's own load. Loaded below the bars they capture
+# nil, the five rows fall through `UIOptionsFrame_Save`'s arms to `SetCVar(nil, ...)`, and the
+# reference's `SetCVar` raises on a non-string name — `0x488c10` checks `lua_isstring(1)` and takes
+# `luaL_error("Usage: SetCVar(\"cvar\", value [, \"scriptCvar\")")` — so pressing Okay abandoned
+# the rest of the save. The realm's own toc never faces this: it drops the stock options windows
+# entirely, and this client is the only thing that loads them.
+# `MainMenuBar`, `MainMenuBarArtFrame` and `MainMenuExpBar`, which later files read at load.
+Interface\FrameXML\MainMenuBar.xml
+
+Interface\FrameXML\Cooldown.xml
+# `ActionButtonTemplate`, which ActionBarFrame.xml's `ActionBarButtonTemplate` inherits.
+Interface\FrameXML\ActionButtonTemplate.xml
+Interface\FrameXML\ActionBarFrame.xml
+# The four optional bars, action slots 25-72. All four parent to `UIParent`.
+Interface\FrameXML\MultiActionBars.xml
+
+# Declares `UIOptionsFrameCheckButtons`, whose multibar rows the block above arms.
 Interface\FrameXML\UIOptionsFrame.xml
 # StaticPopup.lua starts `StaticPopupDialogs` empty: a file that adds a dialog at load follows it.
 Interface\FrameXML\StaticPopup.xml
@@ -111,15 +131,6 @@ KeyBindingsPage.xml
 # Ours: `BenillaOptionsFrame`; its rows read the option globals the stock windows above set.
 OptionsFrame.xml
 
-# `MainMenuBar`, `MainMenuBarArtFrame` and `MainMenuExpBar`, which later files read at load.
-Interface\FrameXML\MainMenuBar.xml
-
-Interface\FrameXML\Cooldown.xml
-# `ActionButtonTemplate`, which ActionBarFrame.xml's `ActionBarButtonTemplate` inherits.
-Interface\FrameXML\ActionButtonTemplate.xml
-Interface\FrameXML\ActionBarFrame.xml
-# The four optional bars, action slots 25-72.
-Interface\FrameXML\MultiActionBars.xml
 Interface\FrameXML\PetActionBarFrame.xml
 # `UpdateMicroButtons` reads CharacterFrame, SpellBookFrame, QuestLogFrame, GameMenuFrame, the
 # three stock options windows, FriendsFrame, WorldMapFrame, HelpFrame and KeyRingButton
