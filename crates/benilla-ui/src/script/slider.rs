@@ -169,6 +169,14 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 let mut model = lua.app_data_mut::<Model>().expect("model app_data");
                 let data = model.region_data.entry(rh).or_default();
                 match &a1 {
+                    // `""` clears, as `SetTexture`'s own path arm does (`0x770200`). See the
+                    // note on `SetStatusBarTexture`: stored, an empty path reaches the extractor
+                    // as `path: Some("")` and the renderer logs a `texture miss: ''` for a file
+                    // nobody named.
+                    Value::String(s) if s.to_str()?.is_empty() => {
+                        data.texture = None;
+                        data.fill = None;
+                    }
                     Value::String(s) => {
                         data.texture = Some(s.to_str()?.to_string());
                         data.fill = None;

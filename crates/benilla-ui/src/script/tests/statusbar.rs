@@ -195,3 +195,62 @@ fn statusbar_get_texture_returns_the_bar_region() {
     )
     .unwrap();
 }
+
+/// `""` clears, on every setter that takes a texture path — not just `SetTexture`.
+///
+/// The reference's path arm treats nil and `""` alike (`0x770200`), and ours did for
+/// `Texture:SetTexture` and for a button's slot textures while `SetStatusBarTexture`,
+/// `SetThumbTexture` and the two `ColorSelect` setters stored the empty string. Stored, it reached
+/// the extractor as `path: Some("")`, and the renderer then asked the patch chain for a nameless
+/// file and logged `texture miss: ''`. The decode and the warning are both cached per key, so the
+/// cost was one lock and two candidate reads once — what it really produced was a defect-shaped
+/// warning with no defect under it, in a client where a real `texture miss` is worth reading.
+/// pfUI blanks textures this way in a dozen places.
+#[test]
+fn an_empty_path_clears_every_texture_setter_not_only_set_texture() {
+    let mut s = script();
+    s.set_screen_size(1024.0, 768.0);
+    s.run(
+        r#"
+        Blanked = {}
+        local b = CreateFrame("StatusBar", "SbBlank")
+        b:SetPoint("BOTTOMLEFT", nil, "BOTTOMLEFT", 0, 0)
+        b:SetWidth(200); b:SetHeight(20)
+        b:SetStatusBarTexture("Interface\\TargetingFrame\\UI-StatusBar")
+        b:SetMinMaxValues(0, 100) b:SetValue(100)
+        table.insert(Blanked, function() b:SetStatusBarTexture("") end)
+
+        local sl = CreateFrame("Slider", "SlBlank")
+        sl:SetPoint("BOTTOMLEFT", nil, "BOTTOMLEFT", 0, 40)
+        sl:SetWidth(100); sl:SetHeight(16)
+        sl:SetThumbTexture("Interface\\Buttons\\UI-SliderBar-Button-Horizontal")
+        table.insert(Blanked, function() sl:SetThumbTexture("") end)
+
+        local cs = CreateFrame("ColorSelect", "CsBlank")
+        cs:SetPoint("BOTTOMLEFT", nil, "BOTTOMLEFT", 0, 80)
+        cs:SetWidth(128); cs:SetHeight(128)
+        cs:SetColorWheelTexture("Interface\\Buttons\\UI-ColorPicker-Buttons")
+        table.insert(Blanked, function() cs:SetColorWheelTexture("") end)
+    "#,
+    )
+    .unwrap();
+    s.resolve();
+    let paths = |s: &UiScript| -> Vec<String> {
+        s.extract()
+            .iter()
+            .filter_map(|q| match &q.content {
+                QuadContent::Texture { path: Some(p), .. } => Some(p.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(paths(&s).len(), 3, "three textured regions to begin with");
+
+    s.run("for _, f in ipairs(Blanked) do f() end").unwrap();
+    s.resolve();
+    assert!(
+        paths(&s).is_empty(),
+        "an empty path must leave no textured quad at all, let alone a nameless one: {:?}",
+        paths(&s)
+    );
+}

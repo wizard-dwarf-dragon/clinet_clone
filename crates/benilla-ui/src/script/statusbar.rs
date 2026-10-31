@@ -160,6 +160,17 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 let mut model = lua.app_data_mut::<Model>().expect("model app_data");
                 let data = model.region_data.entry(rh).or_default();
                 match &a1 {
+                    // `""` clears, as `SetTexture`'s path arm does (`0x770200`: "nil or `\"\"`
+                    // clear it") and as the button slot setter does. Stored, it reached the
+                    // extractor as `path: Some("")`, so the renderer asked the patch chain for a
+                    // nameless file and logged `texture miss: ''`. Both the decode and the warning
+                    // are cached per key, so the cost was one lock and two candidate reads, once —
+                    // the damage was the warning itself, a real-looking signal with no defect
+                    // under it. pfUI blanks textures this way in a dozen places.
+                    Value::String(s) if s.to_str()?.is_empty() => {
+                        data.texture = None;
+                        data.fill = None;
+                    }
                     Value::String(s) => {
                         data.texture = Some(s.to_str()?.to_string());
                         data.fill = None;
