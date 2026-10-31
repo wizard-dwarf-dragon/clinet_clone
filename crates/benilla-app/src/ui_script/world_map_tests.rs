@@ -532,6 +532,16 @@ fn hovering_the_player_blip_on_a_scaled_map_names_the_player() {
     );
     let failures = super::load_default_ui(&s);
     assert!(failures.is_empty(), "manifest load errors: {failures:#?}");
+    // After the manifest, not before: `load_default_ui` seats a placeholder player record so the
+    // realm's own files have a race and a class to read at load, and `UnitName("player")` — which
+    // is what the blip's tooltip calls (`WorldMapFrame.lua:660`) — reads that record, not the unit
+    // snapshot. Naming it here is what makes the two agree.
+    s.set_player_record(benilla_ui::script::PlayerRecord {
+        name: "Probefour".into(),
+        race: Some(("Human".into(), "Human".into())),
+        class: Some(("Warrior".into(), "WARRIOR".into())),
+        sex: 2,
+    });
     s.resolve();
     s.run("ShowUIPanel(WorldMapFrame)").unwrap();
     s.resolve();
@@ -897,9 +907,20 @@ fn a_stale_layout_row_cannot_seat_a_stock_frame() {
             .unwrap(),
         "and the apply's userPlaced stamp lives inside the position arm it never took"
     );
+    // …so the row falls out of the file at this logout instead of being written again. Only this
+    // row: the realm stamps its own movable windows userPlaced in their OnLoad — `PlayerFrame`
+    // and `TargetFrame` both do `SetMovable(1) SetUserPlaced(true)` (`PlayerFrame.xml:488-489`),
+    // which is the same feature as the `MOVE`/`MOVE_RESET` rows in their right-click menus, and
+    // the Turtle shop/transmog/guild-bank windows do the same. Those five belong in the file.
     assert!(
-        s.user_placed_layouts().is_empty(),
-        "so the row falls out of the file at this logout instead of being written again"
+        !s.user_placed_layouts()
+            .iter()
+            .any(|l| l.name == "WorldMapFrame"),
+        "the map must not be written back: {:?}",
+        s.user_placed_layouts()
+            .iter()
+            .map(|l| l.name.clone())
+            .collect::<Vec<_>>()
     );
 
     // The control: with the addon's `SetMovable` and `SetResizable`, the same row seats.
@@ -921,8 +942,11 @@ fn a_stale_layout_row_cannot_seat_a_stock_frame() {
         "and the position arm stamps the bit it was written under"
     );
     let saved = s.user_placed_layouts();
-    assert_eq!(saved.len(), 1, "which is what puts the row back: {saved:?}");
-    assert_eq!(saved[0], row(), "unchanged through the round trip");
+    let map_row = saved
+        .iter()
+        .find(|l| l.name == "WorldMapFrame")
+        .unwrap_or_else(|| panic!("which is what puts the row back: {saved:?}"));
+    assert_eq!(*map_row, row(), "unchanged through the round trip");
     assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
 }
 

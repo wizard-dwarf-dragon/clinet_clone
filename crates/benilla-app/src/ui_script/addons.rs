@@ -1357,6 +1357,13 @@ mod tests {
     /// its hover-bind, its edit-mode escape and every bar page key.
     #[test]
     fn a_binding_table_resolves_whatever_case_the_package_spelled_it_in() {
+        // This test moves `BENILLA_HOME` and `WOW_CAPTURE`, which are process-wide: without the
+        // lock every other env-moving test in this module can see a home that is not its own.
+        // It is the one such test here that was missing it, and the collision shows up as a
+        // neighbour reading the wrong roster, not as a failure here.
+        let _l = crate::local_state::test_env::ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let tmp =
             std::env::temp_dir().join(format!("benilla-addon-lcbindings-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);

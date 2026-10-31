@@ -977,7 +977,9 @@ fn the_panel_registry_rows_match_the_reference_bytes() {
     for probe in [
         // UIParent.lua:20
         "UIPanelWindows['ItemTextFrame'].area == 'left'",
-        "UIPanelWindows['ItemTextFrame'].pushable == 0",
+        // 5, not 1.12's 0: the realm made the reader pushable, so it shares the screen with
+        // another left-slot window instead of replacing it.
+        "UIPanelWindows['ItemTextFrame'].pushable == 5",
         "UIPanelWindows['ItemTextFrame'].whileDead == nil",
         // UIParent.lua:19
         "UIPanelWindows['CharacterFrame'].pushable == 2",
@@ -985,12 +987,15 @@ fn the_panel_registry_rows_match_the_reference_bytes() {
         // UIParent.lua:21 and :25
         "UIPanelWindows['SpellBookFrame'].whileDead == 1",
         "UIPanelWindows['QuestLogFrame'].whileDead == 1",
-        // UIParent.lua:45-50; `TalentFrame`'s row loads with `Blizzard_TalentUI.lua:71`.
-        "table.getn(UIChildWindows) == 4",
+        // UIParent.lua:46-52; `TalentFrame`'s row loads with `Blizzard_TalentUI.lua:71`. Five
+        // rows, not 1.12's four: the realm added `ReputationDetailFrame`, so a frame arriving at
+        // centre now puts that one away too.
+        "table.getn(UIChildWindows) == 5",
         "UIChildWindows[1] == 'OpenMailFrame'",
         "UIChildWindows[2] == 'GuildControlPopupFrame'",
         "UIChildWindows[3] == 'GuildMemberDetailFrame'",
         "UIChildWindows[4] == 'GuildInfoFrame'",
+        "UIChildWindows[5] == 'ReputationDetailFrame'",
     ] {
         assert!(
             s.eval::<bool>(&format!("return {probe}")).unwrap(),
@@ -1054,10 +1059,17 @@ fn a_dead_player_opens_only_whiledead_windows() {
         s.eval::<bool>("return QuestLogFrame:IsShown()").unwrap(),
         "a whileDead = 1 row opens exactly as alive"
     );
+    // …at the **doublewide** slot: the realm's row is
+    // `{ area = "doublewide", pushable = 0, whileDead = 1, width = 690 }` (`UIParent.lua:22`),
+    // where 1.12's quest log was a plain left-slot window.
     assert!(
-        s.eval::<bool>("return GetLeftFrame():GetName() == 'QuestLogFrame'")
+        s.eval::<bool>("return GetUIPanel('doublewide'):GetName() == 'QuestLogFrame'")
             .unwrap(),
-        "and it seats normally at the left slot"
+        "and it seats normally, at the slot its own row names"
+    );
+    assert!(
+        s.eval::<bool>("return GetLeftFrame() == nil").unwrap(),
+        "which is not the left one"
     );
     assert!(
         s.take_ui_errors().is_empty(),
@@ -1065,10 +1077,12 @@ fn a_dead_player_opens_only_whiledead_windows() {
     );
 }
 
-/// `SetCenterFrame` hides every `UIChildWindows` frame (`UIParent.lua:839-846`), but
-/// `MovePanelToCenter` seats by assignment (`:877-885`), so a frame pushed to center leaves them.
+/// `SetUIPanel` hides every `UIChildWindows` frame whenever it seats one, in **any** slot
+/// (`UIParent.lua:792-796`, `CloseChildWindows` at `:1289`). Stock 1.12 gated that on the centre
+/// seat, so a window merely pushed across left the open letter alone; the realm's version does
+/// not, which is why the second half of this test watches it go too.
 #[test]
-fn a_frame_arriving_at_center_puts_the_child_windows_away() {
+fn a_frame_arriving_at_any_slot_puts_the_child_windows_away() {
     let _data = benilla_formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
@@ -1103,7 +1117,8 @@ fn a_frame_arriving_at_center_puts_the_child_windows_away() {
         "the arriving center frame hid the open letter (the UIChildWindows loop)"
     );
 
-    // LootFrame (pushable 7) holds left; a pushable-0 window slides it to center, the letter stays.
+    // LootFrame (pushable 7) holds left; a pushable-0 window slides it to center — and the letter
+    // goes with it, because the newcomer's own seat ran the loop.
     s.run(
         r#"HideUIPanel(TradeFrame) HideUIPanel(MerchantFrame)
            OpenMailFrame:Show()
@@ -1119,7 +1134,7 @@ fn a_frame_arriving_at_center_puts_the_child_windows_away() {
         "loot slid to center (MovePanelToCenter), merchant took left"
     );
     assert!(
-        s.eval::<bool>("return OpenMailFrame:IsShown()").unwrap(),
-        "a PUSHED frame does not run the child-window loop — the ref's exact trigger"
+        !s.eval::<bool>("return OpenMailFrame:IsShown()").unwrap(),
+        "every seat runs the child-window loop here, not only the centre one"
     );
 }
