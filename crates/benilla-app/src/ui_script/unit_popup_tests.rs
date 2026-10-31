@@ -82,6 +82,17 @@ fn bake_strings(s: &UiScript) {
     .unwrap();
 }
 
+/// Every row of an open `DropDownList1`, in order, as the menu drew them.
+fn rows(s: &UiScript) -> Vec<String> {
+    let n = s.eval::<i64>("return DropDownList1.numButtons").unwrap();
+    (1..=n)
+        .map(|i| {
+            s.eval::<String>(&format!("return DropDownList1Button{i}:GetText()"))
+                .unwrap()
+        })
+        .collect()
+}
+
 /// Right-clicking a chat player name opens the FRIEND dropdown (`FriendsFrame_ShowDropdown`),
 /// whose Invite invites by name; a left-click on the name whispers instead.
 #[test]
@@ -109,23 +120,21 @@ fn chat_name_right_click_opens_the_invite_menu() {
         s.eval::<bool>("return DropDownList1:IsVisible()").unwrap(),
         "the chat-name right-click opens the FRIEND dropdown"
     );
-    // Title, Whisper, Invite, Target, Cancel: the FRIEND menu (`UnitPopup.lua:74`) with its two
-    // guild rows hidden (no guild, no guild frame).
+    // The realm's FRIEND menu (`UnitPopup.lua:80`), with its two guild rows hidden (no guild, no
+    // guild frame). `REPORT` and `IGNORE` are the realm's own rows — stock 1.12's table has
+    // neither, which is what this list used to assert.
     assert_eq!(
-        s.eval::<i64>("return DropDownList1.numButtons").unwrap(),
-        5,
-        "title + Whisper + Invite + Target + Cancel"
-    );
-    assert_eq!(
-        s.eval::<String>("return DropDownList1Button1:GetText()")
-            .unwrap(),
-        "Bob",
-        "the clicked name titles the menu"
-    );
-    assert_eq!(
-        s.eval::<String>("return DropDownList1Button3:GetText()")
-            .unwrap(),
-        "Invite"
+        rows(&s),
+        [
+            "Bob",
+            "Whisper",
+            "Invite",
+            "Target",
+            "Report",
+            "Ignore Player",
+            "Cancel",
+        ],
+        "the clicked name titles the menu, then the realm's FRIEND rows in its own order"
     );
 
     // Click Invite through the real hit path → UnitPopup_OnClick → InviteByName("Bob").
@@ -206,37 +215,25 @@ fn solo_target_right_click_invites_a_player() {
         s.eval::<bool>("return DropDownList1:IsVisible()").unwrap(),
         "a friendly player target opens the PLAYER menu solo"
     );
-    // Title, Whisper, Inspect, Invite, Trade, Follow, Duel, Cancel: the PLAYER menu in
-    // `UnitPopup.lua:72`'s order, the raid-target row hidden without a party.
+    // The realm's PLAYER menu (`UnitPopup.lua:78`) in its own order, with the raid-target row
+    // hidden without a party and the three group rows hidden solo. The last four are all the
+    // realm's: `REPORT` and `IGNORE`, then `MOVE`/`MOVE_RESET`, which are its movable unit frames.
     assert_eq!(
-        s.eval::<i64>("return DropDownList1.numButtons").unwrap(),
-        8,
-        "title + Whisper + Inspect + Invite + Trade + Follow + Duel + Cancel"
-    );
-    assert_eq!(
-        s.eval::<String>("return DropDownList1Button3:GetText()")
-            .unwrap(),
-        "Inspect"
-    );
-    assert_eq!(
-        s.eval::<String>("return DropDownList1Button4:GetText()")
-            .unwrap(),
-        "Invite"
-    );
-    assert_eq!(
-        s.eval::<String>("return DropDownList1Button5:GetText()")
-            .unwrap(),
-        "Trade"
-    );
-    assert_eq!(
-        s.eval::<String>("return DropDownList1Button6:GetText()")
-            .unwrap(),
-        "Follow"
-    );
-    assert_eq!(
-        s.eval::<String>("return DropDownList1Button7:GetText()")
-            .unwrap(),
-        "Duel"
+        rows(&s),
+        [
+            "Ally",
+            "Whisper",
+            "Inspect",
+            "Invite",
+            "Trade",
+            "Follow",
+            "Duel",
+            "Report",
+            "Ignore Player",
+            "Unlock Frame",
+            "Reset Position",
+            "Cancel",
+        ]
     );
 
     // Click Invite → UnitPopup_OnClick → InviteToParty("target") → InviteUnit.

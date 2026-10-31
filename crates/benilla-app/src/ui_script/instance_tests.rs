@@ -55,8 +55,13 @@ fn the_three_bindings_have_the_reference_shapes() {
 }
 
 /// Through the real hit test: right-click the player portrait, click the row, answer the confirm.
+///
+/// The row is **not** gated on `CanShowResetInstances()`. Stock 1.12's `UnitPopup_HideButtons`
+/// hid it unless that verb answered; the realm's rewrite of `UnitPopup.lua` dropped the branch
+/// altogether — nothing in its 51 interface Lua rows so much as names the verb (scanned) — so
+/// `RESET_INSTANCES` is an always-shown SELF row, solo included. The verb stays for addons.
 #[test]
-fn the_self_menu_row_gates_on_the_binding_and_confirms_before_sending() {
+fn the_self_menu_reset_row_always_shows_and_confirms_before_sending() {
     let _data = benilla_formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
@@ -123,20 +128,26 @@ fn the_self_menu_row_gates_on_the_binding_and_confirms_before_sending() {
             .collect()
     };
 
-    // Off, the row is hidden, not greyed (`UnitPopup.lua:379`). Solo it is the SELF menu's only
-    // candidate row, so with it gone the menu does not open at all.
+    // Solo and with the verb answering nil, the row is there all the same, and so is the menu:
+    // the realm's SELF list is `LOOT_METHOD, LOOT_THRESHOLD, LOOT_PROMOTE, LEAVE,
+    // RESET_INSTANCES, RAID_TARGET_ICON, XP, MOVE, MOVE_RESET, CANCEL` (`UnitPopup.lua:75`), and
+    // of those only the four group rows and the raid marks are gated off while solo.
     open_self_menu(&mut s);
     assert!(
-        s.eval::<bool>("return not DropDownList1:IsVisible()")
-            .unwrap(),
-        "solo with no lockout to reset, the SELF menu has nothing to show"
+        s.eval::<bool>("return DropDownList1:IsVisible()").unwrap(),
+        "the ungated rows open the SELF menu even solo"
+    );
+    assert!(
+        row_labels(&mut s).contains(&"Reset all instances".to_string()),
+        "the row shows with no lockout and no party: {:?}",
+        row_labels(&mut s)
     );
 
     s.set_can_reset_instances(true);
     open_self_menu(&mut s);
     assert!(
         s.eval::<bool>("return DropDownList1:IsVisible()").unwrap(),
-        "the one showable row is enough to open the SELF menu"
+        "and the verb answering changes nothing about the menu"
     );
     let labels = row_labels(&mut s);
     let row = labels

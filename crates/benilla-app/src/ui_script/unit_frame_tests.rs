@@ -373,12 +373,34 @@ fn left_clicking_the_player_frame_targets_self() {
         s.take_selection_requests().is_empty(),
         "right-click queues no target"
     );
-    // Solo, every SELF row but Cancel is gated off (`UnitPopup.lua:69`, no PvP row): no menu.
+    // Solo the menu still opens: the realm's SELF list (`UnitPopup.lua:75`) gates off only its
+    // four group rows and the raid marks, leaving `RESET_INSTANCES` (whose stock
+    // `CanShowResetInstances` gate the realm dropped), its own `XP` row and the two
+    // movable-frame rows. Stock 1.12 left nothing but Cancel here, so no menu opened.
     assert!(
-        s.eval::<bool>("return not DropDownList1:IsVisible()")
-            .unwrap(),
-        "no SELF menu while solo"
+        s.eval::<bool>("return DropDownList1:IsVisible()").unwrap(),
+        "the realm's ungated SELF rows open the menu solo"
     );
+    let solo: Vec<String> = (1..=s.eval::<i64>("return DropDownList1.numButtons").unwrap())
+        .map(|i| {
+            s.eval::<String>(&format!("return DropDownList1Button{i}:GetText()"))
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(
+        solo,
+        [
+            // This fixture's player carries no name, and the title row falls back to `UNKNOWN`
+            // the way the reference does (`UnitPopup_ShowMenu`: `info.text = name or UNKNOWN`).
+            "Unknown",
+            "Reset all instances",
+            "Experience: Enabled",
+            "Unlock Frame",
+            "Reset Position",
+            "Cancel",
+        ]
+    );
+    s.run("CloseDropDownMenus()").unwrap();
 
     s.mouse_button(cx as f32, cy as f32, "LeftButton", true);
     s.mouse_button(cx as f32, cy as f32, "LeftButton", false);
@@ -409,10 +431,27 @@ fn left_clicking_the_player_frame_targets_self() {
         s.eval::<bool>("return DropDownList1:IsVisible()").unwrap(),
         "the SELF menu opens for a party leader"
     );
+    // The whole realm SELF list with nothing gated off but the two leader-only loot rows a
+    // party of two has no use for: `LOOT_PROMOTE` needs master loot, and that is the only
+    // absence. The last three are the realm's own additions (`UnitPopup.lua:75`).
     assert_eq!(
-        s.eval::<i64>("return DropDownList1.numButtons").unwrap(),
-        6,
-        "title + Loot Method + Loot Threshold + Leave Party + Raid Target Icon + Cancel"
+        (1..=s.eval::<i64>("return DropDownList1.numButtons").unwrap())
+            .map(|i| s
+                .eval::<String>(&format!("return DropDownList1Button{i}:GetText()"))
+                .unwrap())
+            .collect::<Vec<_>>(),
+        [
+            "Unknown",
+            "Loot: Group Loot",
+            "Uncommon",
+            "Leave party",
+            "Reset all instances",
+            "Raid Target Icon",
+            "Experience: Enabled",
+            "Unlock Frame",
+            "Reset Position",
+            "Cancel",
+        ]
     );
     // `PARTY_LEAVE` is "Leave party", lower-case (`GlobalStrings.lua:2991`).
     assert_eq!(
@@ -490,13 +529,18 @@ fn raid_mark_clicks_through_the_nested_level() {
     );
     s.resolve();
 
-    assert_eq!(
-        s.eval::<String>("return DropDownList1Button5:GetText()")
-            .unwrap(),
-        "Raid Target Icon"
-    );
+    // Found by label, not by index: the realm's SELF list has grown three rows since 1.12
+    // (`XP`, `MOVE`, `MOVE_RESET`) and dropped the `RESET_INSTANCES` gate, so the marks row no
+    // longer sits at a fixed seat.
+    let marks = (1..=s.eval::<i64>("return DropDownList1.numButtons").unwrap())
+        .find(|i| {
+            s.eval::<String>(&format!("return DropDownList1Button{i}:GetText()"))
+                .unwrap()
+                == "Raid Target Icon"
+        })
+        .expect("the SELF menu has a Raid Target Icon row for a leader in a group");
     let (rx, ry) = s
-        .eval::<(f64, f64)>("return DropDownList1Button5:GetCenter()")
+        .eval::<(f64, f64)>(&format!("return DropDownList1Button{marks}:GetCenter()"))
         .unwrap();
     s.mouse_move(rx as f32, ry as f32);
     assert!(
@@ -1593,11 +1637,21 @@ fn status_bar_text_paints_the_player_numerals_but_not_the_targets() {
             .contains("Somebody"),
         "and it is the unit's own plate"
     );
+    // …and moving off the bar leaves it up. The realm overrode this bar's own `<OnEnter>` and
+    // `<OnLeave>` (`TargetFrame.xml:280-298`), replacing the `TextStatusBar` template's pair: the
+    // enter shows the two HP strings and then borrows the parent's plate by hand
+    // (`TargetFrame:GetScript("OnEnter")()`, which it has to, because a child that takes the
+    // mouse means `TargetFrame` itself never gets an enter), while the leave hides only those two
+    // strings. Nothing in it hides the tooltip and the parent has no leave pending to do it, so
+    // the plate stands — the realm's own asymmetry, reproduced rather than papered over.
     unhover(&mut s);
     assert!(
-        s.eval::<bool>("return not GameTooltip:IsShown()").unwrap(),
-        "the template's OnLeave hides it (ref TextStatusBar.xml l.28-31)"
+        s.eval::<bool>("return GameTooltip:IsShown()").unwrap(),
+        "the realm's own bar OnLeave hides its HP strings and nothing else"
     );
+
+    // It is cleared by whatever the cursor touches next, not by leaving this bar.
+    s.run("GameTooltip:Hide()").unwrap();
 
     // Switched off, a hover still reveals the player's numerals (`TextStatusBar.lua:77-102`).
     s.run("SetCVar(\"statusBarText\", \"0\", \"STATUS_BAR_TEXT\")")
