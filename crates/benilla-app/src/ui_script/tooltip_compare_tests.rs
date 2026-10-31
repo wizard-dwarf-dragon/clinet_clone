@@ -47,6 +47,9 @@ const ROUTER_UI: [&str; 4] = [
 fn player() -> UnitState {
     UnitState {
         exists: true,
+        // `CharacterFrame_OnShow` gsubs `UnitPVPName("player")` unguarded
+        // (`CharacterFrame.lua:85`), and `gsub` raises on a nil first argument.
+        name: Some("Gromgosh".into()),
         level: 60,
         race: Some("Human".into()),
         race_file: Some("Human".into()),

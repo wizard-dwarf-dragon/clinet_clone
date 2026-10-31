@@ -259,6 +259,8 @@ fn action_button_hover_takes_the_default_corner() {
         "Interface\\FrameXML\\Fonts.xml",
         r"Interface\FrameXML\UIParent.xml",
         "Interface\\FrameXML\\GlobalStrings.lua",
+        "Interface\\FrameXML\\TextStatusBar.lua",
+        "Interface\\FrameXML\\TextStatusBar.xml",
         "Interface\\FrameXML\\MainMenuBar.xml",
         "Interface\\FrameXML\\ActionBarFrame.xml",
         "Interface\\FrameXML\\BonusActionBarFrame.xml",
@@ -297,8 +299,15 @@ fn ubertooltips_off_seats_action_bar_plates_beside_the_button() {
         "Interface\\FrameXML\\GlobalStrings.lua",
         "Interface\\FrameXML\\MainMenuBar.xml",
         "Interface\\FrameXML\\ActionBarFrame.xml",
+        // Before `BonusActionBarFrame.xml`, as the realm's toc has it (rows 48 and 84), and the
+        // order is load-bearing: `ShapeshiftBar_OnLoad` runs `UIParent_ManageFramePositions` at
+        // load, whose stand-in pass seats a hidden, parentless frame for any managed name that is
+        // still absent — `MultiBarRight` among them. A frame's publish to `_G` never overwrites
+        // (`0x701bd0`), so a stand-in seated first keeps the global for good, and
+        // `ActionButton_SetTooltip`'s `parent == MultiBarRight` (`ActionButton.lua:363`) then
+        // reads false for a button whose parent really is the bar.
+        "Interface\\FrameXML\\MultiActionBars.xml",
         "Interface\\FrameXML\\BonusActionBarFrame.xml",
-        "Interface\\FrameXML\\ActionBarFrame.xml",
         "Interface\\FrameXML\\UIDropDownMenu.xml",
         "ScrollTemplates.xml",
         r"Interface\FrameXML\UIPanelTemplates.lua",
@@ -308,7 +317,6 @@ fn ubertooltips_off_seats_action_bar_plates_beside_the_button() {
         "Interface\\FrameXML\\StaticPopup.xml",
         "KeyBindingsPage.xml",
         "OptionsFrame.xml",
-        "Interface\\FrameXML\\MultiActionBars.xml",
     ]);
     s.register_cvars(crate::cvars::registered_pairs());
     s.set_cvar_engine("UberTooltips", "0");

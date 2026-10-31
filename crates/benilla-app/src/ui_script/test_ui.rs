@@ -107,11 +107,17 @@ const PREREQS: &[(&str, &[&str])] = &[
         ],
     ),
     (
+        // The `.xml` only. It brings its own `<Script file="UIDropDownMenu.lua">`, and listing the
+        // chunk here as well **re-runs** it: the file declares
+        // `UIDROPDOWNMENU_DEFAULT_TEXT_HEIGHT = nil` at scope (`UIDropDownMenu.lua:16`) and
+        // `DropDownList1`'s OnLoad is what fills it in from Button1's own font
+        // (`UIDropDownMenu.xml:11`). A second chunk run after that OnLoad put the nil back, and
+        // then every dropdown row `UIDropDownMenu_AddButton` painted hit
+        // `SetFont(STANDARD_TEXT_FONT, nil)` — which is a usage refusal, so a whole file's OnLoads
+        // failed one after another. The load ledger cannot catch it: a `<Script file=>` chunk goes
+        // through the loader, not through `load_entry`, so it is not in the ledger to begin with.
         "paperdollframe.xml",
-        &[
-            r"Interface\FrameXML\UIDropDownMenu.lua",
-            r"Interface\FrameXML\UIDropDownMenu.xml",
-        ],
+        &[r"Interface\FrameXML\UIDropDownMenu.xml"],
     ),
     (
         "containerframe.xml",
@@ -121,6 +127,12 @@ const PREREQS: &[(&str, &[&str])] = &[
         "merchantframe.xml",
         &[r"Interface\FrameXML\ItemButtonTemplate.xml"],
     ),
+    // `DropDownList1`'s OnLoad reads `DropDownList1Button1NormalText:GetFont()` for
+    // `UIDROPDOWNMENU_DEFAULT_TEXT_HEIGHT` (`UIDropDownMenu.xml:11`), and every row
+    // `UIDropDownMenu_AddButton` paints goes through `SetFont(STANDARD_TEXT_FONT, that)`
+    // (`UIDropDownMenu.lua:199`), which refuses a nil height. The realm's toc has `Fonts.xml` at
+    // row 14 and this file at 26, so the live client always has the fonts first.
+    ("uidropdownmenu.xml", &[r"Interface\FrameXML\Fonts.xml"]),
     // `CONTINENTS_LENGTH = 2`, the realm's two-continent map (`Overrides.lua:1`, toc row 13 — 72
     // rows above this file). `WorldMap_UpdateContinentDropDownText` and its zone twin compare the
     // current continent against it unguarded (`WorldMapFrame.lua:440`, `:457`), so a harness that
@@ -189,6 +201,13 @@ const PREREQS: &[(&str, &[&str])] = &[
 /// loaded again for the next — and these are not virtual-only files: `MoneyInputFrame.xml`,
 /// `UIDropDownMenu.xml` and `ItemButtonTemplate.xml` each build concrete frames too, so a second
 /// load would duplicate them.
+///
+/// It guards a file a kit names **twice** as well, which is not hypothetical tidiness: a second
+/// load builds a second frame under the same name, the global keeps one of them, and a parent
+/// comparison in the reference's own Lua (`parent == MultiBarRight`,
+/// `ActionButton.lua:363`) then reads false for a button whose parent *is* named that. That is
+/// what a double XML load looks like from inside a test, and the reference never does one — the
+/// toc names each file once.
 const LOAD_LEDGER: &str = "__benilla_test_loaded";
 
 fn already_seated(s: &UiScript, path: &str) -> bool {
@@ -222,6 +241,9 @@ fn load_entry(s: &UiScript, entry: &str, strict_templates: bool, no_warnings: bo
                 }
             }
         }
+    }
+    if already_seated(s, &path) {
+        return 0;
     }
     mark_seated(s, &path);
     let bytes = read(&path).unwrap_or_else(|| panic!("{entry}: not found"));
