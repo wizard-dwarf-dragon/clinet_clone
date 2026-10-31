@@ -254,6 +254,21 @@ fn shipped_loot_frame_drives_end_to_end() {
     assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
 }
 
+/// The load-time menu blips this file set makes, drained and checked.
+///
+/// Not ours and not a defect: every `UIDropDownMenu_Initialize(frame, init, "MENU")` runs its init
+/// function on the spot (`UIDropDownMenu.lua:51-54`, "Set the initialize function and call it"),
+/// and each unit-popup init ends in `PlaySound("igMainMenuOpen")` (`UnitPopup.lua:295`). The
+/// reference plays one per such dropdown as the UI loads, which is why a `/reload` blips.
+fn drain_load_blips(s: &mut UiScript) {
+    let blips = s.take_sounds();
+    let menu_open = SoundRequest::KitName("igMainMenuOpen".into());
+    assert!(
+        blips.iter().all(|k| *k == menu_open),
+        "only the load-time menu blips belong here, got {blips:?}"
+    );
+}
+
 /// Only an empty loot plays a Lua sound, `LOOTWINDOWOPENEMPTY` (LootFrame.lua:135-136).
 #[test]
 fn loot_empty_roll_plays_the_empty_open_kit() {
@@ -264,6 +279,7 @@ fn loot_empty_roll_plays_the_empty_open_kit() {
         load_xml(&s, f);
     }
     load_xml(&s, "Interface\\FrameXML\\LootFrame.xml");
+    drain_load_blips(&mut s);
 
     s.set_loot(Some(coin_and_two_items()));
     s.fire_event("LOOT_OPENED", vec![]);
@@ -301,6 +317,7 @@ fn fishing_loot_open_plays_the_reel_and_swaps_the_portrait() {
         load_xml(&s, f);
     }
     load_xml(&s, "Interface\\FrameXML\\LootFrame.xml");
+    drain_load_blips(&mut s);
     let has_icon = |quads: &[ExtractedQuad], needle: &str| {
         quads.iter().any(|q| {
             matches!(&q.content, QuadContent::Texture { path: Some(p), .. } if p.contains(needle))
@@ -673,15 +690,54 @@ fn ctrl_and_shift_on_a_loot_row_preview_and_post_without_looting() {
 
 /// Master loot: an item at or above `MASTER_LOOT_THREHOLD` (4, epic; the misspelling is the
 /// reference's, LootFrame.lua:3) asks `CONFIRM_LOOT_DISTRIBUTION` before it is given.
+///
+/// The realm rewrote this menu. Its party arm does not simply list `GetMasterLootCandidate(i)`
+/// the way stock 1.12 did: it resolves each candidate back to `"player"` or a `"party"..j` token
+/// and **drops any candidate it cannot** (`LootFrame.lua:317-349`), because it colours the row by
+/// `RAID_CLASS_COLORS[class]` off that unit's own `UnitClass`. So a party with the candidates in
+/// it is not decoration here — without one the menu has no rows at all and never opens.
 #[test]
 fn shipped_loot_frame_hands_a_master_row_to_a_candidate() {
     benilla_formats::wow_data_or_skip!();
+    use benilla_ui::script::{PartyMemberInfo, PartyState, UnitState};
+
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     for f in super::test_ui::LOOT_UI {
         load_xml(&s, f);
     }
     load_xml(&s, "Interface\\FrameXML\\LootFrame.xml");
+    drain_load_blips(&mut s);
+
+    // `GetNumPartyMembers() > 0` picks the party arm (`LootFrame.lua:317`).
+    s.set_party(PartyState {
+        members: vec![
+            PartyMemberInfo {
+                name: "Thrall".into(),
+                guid: 0x11,
+            },
+            PartyMemberInfo {
+                name: "Cairne".into(),
+                guid: 0x12,
+            },
+        ],
+        loot_method: "master".into(),
+        master_looter: Some(0),
+        loot_threshold: 2,
+        ..PartyState::default()
+    });
+    let member = |name: &str, class: &str, token: &str| UnitState {
+        exists: true,
+        name: Some(name.into()),
+        is_player: true,
+        player_controlled: true,
+        class: Some(class.into()),
+        class_file: Some(token.into()),
+        ..UnitState::default()
+    };
+    s.set_unit("player", Some(member("Gromgosh", "Warrior", "WARRIOR")));
+    s.set_unit("party1", Some(member("Thrall", "Shaman", "SHAMAN")));
+    s.set_unit("party2", Some(member("Cairne", "Druid", "DRUID")));
 
     let row = |name: &str, quality: u32| {
         Some(LootRow {
@@ -793,24 +849,60 @@ fn shipped_loot_frame_hands_a_master_row_to_a_candidate() {
         "row 2 to candidate 1, only after the accept"
     );
 
-    // A row click hides a standing confirmation (LootFrame.lua:156).
+    // A row click hides a standing confirmation (LootFrame.lua:156). The confirmation needs the
+    // epic row, so the menu re-opens on row 2 first — and this runs while the menu is closed,
+    // because an open `DropDownList1` sits over the loot rows and takes the click itself.
+    click(&mut s, "LootButton2");
+    let _ = s.take_loot_picks();
     s.fire_event("OPEN_MASTER_LOOT_LIST", vec![]);
     s.resolve();
     click(&mut s, "DropDownList1Button1");
     assert!(s.eval::<bool>("return StaticPopup1:IsVisible()").unwrap());
+    let _ = s.take_loot_master_gives();
     click(&mut s, "LootButton1");
     assert!(
         !s.eval::<bool>("return StaticPopup1:IsVisible()").unwrap(),
         "clicking another row closes the standing confirmation"
     );
+
+    // The realm made the event a toggle (`LootFrame.lua:102-109`): it remembers which row the
+    // open was for and, asked again for that same row, only hides the list. The memory is not
+    // sticky — `LootFrame_OnLoad` hooks `DropDownList1`'s own OnHide to clear it
+    // (`LootFrame.lua:38-42`) — so it closes only while the menu is still up, and the ask after
+    // any close opens again. Stock 1.12 had neither the memory nor the hook.
+    click(&mut s, "LootButton1");
+    let _ = s.take_loot_picks();
+    s.fire_event("OPEN_MASTER_LOOT_LIST", vec![]);
+    s.resolve();
+    assert!(
+        s.eval::<bool>("return DropDownList1:IsVisible()").unwrap(),
+        "the first ask for this row opens it"
+    );
+    s.fire_event("OPEN_MASTER_LOOT_LIST", vec![]);
+    s.resolve();
+    assert!(
+        !s.eval::<bool>("return DropDownList1:IsVisible()").unwrap(),
+        "the same row again, menu still up: the second ask only hides it"
+    );
+    s.fire_event("OPEN_MASTER_LOOT_LIST", vec![]);
+    s.resolve();
+    assert!(
+        s.eval::<bool>("return DropDownList1:IsVisible()").unwrap(),
+        "…and the hide cleared the memory, so the next ask opens again"
+    );
 }
 
-/// In a raid each candidate sits in its subgroup's five-slot block, and the menu keeps a "Group N"
-/// row only for an occupied block (LootFrame.lua:197-213).
+/// In a raid the realm's menu is grouped by **class**, not by subgroup: a `GIVE_LOOT` title, then
+/// one arrowed row per class with anyone in it, in `DropDownSorted`'s fixed order, each opening a
+/// level-2 list of that class's players (`LootFrame.lua:268-316`).
+///
+/// Stock 1.12 listed a "Group N" row per occupied five-slot block; the realm replaced that whole
+/// arm, and `LootFrame_UpdateRoster` (`:120-153`) is what fills the rows — off `GetRaidRosterInfo`
+/// for the name and `UnitClass("raid"..i)` for the class, so both have to be seated.
 #[test]
-fn the_master_loot_menu_groups_raid_candidates_by_subgroup() {
+fn the_master_loot_menu_groups_raid_candidates_by_class() {
     benilla_formats::wow_data_or_skip!();
-    use benilla_ui::script::{PartyState, RaidMemberInfo};
+    use benilla_ui::script::{PartyState, RaidMemberInfo, UnitState};
 
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
@@ -818,17 +910,52 @@ fn the_master_loot_menu_groups_raid_candidates_by_subgroup() {
         load_xml(&s, f);
     }
     load_xml(&s, "Interface\\FrameXML\\LootFrame.xml");
+    drain_load_blips(&mut s);
 
-    // A raid: `GetNumRaidMembers() > 0` is the nested arm's whole gate (LootFrame.lua:189).
+    // A raid: `GetNumRaidMembers() > 0` is the raid arm's whole gate (`LootFrame.lua:293`), and
+    // the roster walk reads one row per member, so the vector's length is the member count.
+    let roster = [
+        ("Thrall", "Shaman", "SHAMAN"),
+        ("Cairne", "Druid", "DRUID"),
+        ("Sylvanas", "Rogue", "ROGUE"),
+    ];
     s.set_party(PartyState {
-        raid: vec![RaidMemberInfo::default(); 7],
+        raid: roster
+            .iter()
+            .enumerate()
+            .map(|(i, (name, class, token))| RaidMemberInfo {
+                name: (*name).into(),
+                guid: 0x10 + i as u64,
+                subgroup: 0,
+                level: 60,
+                class: Some((*class).into()),
+                class_file: Some((*token).into()),
+                online: true,
+                ..RaidMemberInfo::default()
+            })
+            .collect(),
         loot_method: "master".into(),
         master_looter: Some(0),
         loot_threshold: 2,
         ..PartyState::default()
     });
+    // `UnitClass("raid"..i)`, which is where the roster takes the class from — not the roster row.
+    for (i, (name, class, token)) in roster.iter().enumerate() {
+        s.set_unit(
+            &format!("raid{}", i + 1),
+            Some(UnitState {
+                exists: true,
+                name: Some((*name).into()),
+                is_player: true,
+                player_controlled: true,
+                class: Some((*class).into()),
+                class_file: Some((*token).into()),
+                ..UnitState::default()
+            }),
+        );
+    }
 
-    // Subgroup 1 holds slots 1-2 and subgroup 3 slot 11, the rest holes, as the client files them.
+    // The candidate slots the server filled, with the holes the client files them into.
     let mut candidates = vec![None; 12];
     candidates[0] = Some("Thrall".to_string());
     candidates[1] = Some("Cairne".to_string());
@@ -865,21 +992,67 @@ fn the_master_loot_menu_groups_raid_candidates_by_subgroup() {
         "Give Loot To:",
         "the raid arm opens with the title row the party arm has no such thing for"
     );
-    assert_eq!(
-        s.eval::<String>("return DropDownList1Button2:GetText()")
+    // `DropDownSorted`'s order (`LootFrame.lua:267`), not the roster's: Druid, Rogue, Shaman.
+    for (button, class) in [(2, "Druid"), (3, "Rogue"), (4, "Shaman")] {
+        assert_eq!(
+            s.eval::<String>(&format!("return DropDownList1Button{button}:GetText()"))
+                .unwrap(),
+            class,
+            "button {button} is the localized class name, in DropDownSorted order"
+        );
+        assert!(
+            s.eval::<bool>(&format!(
+                "return DropDownList1Button{button}ExpandArrow:IsShown()"
+            ))
             .unwrap(),
-        "Group 1"
-    );
-    assert_eq!(
-        s.eval::<String>("return DropDownList1Button3:GetText()")
-            .unwrap(),
-        "Group 3",
-        "the empty group 2 block contributes no row — and group 3 is NOT relabelled 2"
-    );
+            "a class row carries the submenu arrow (`info.hasArrow`, shown at \
+             `UIDropDownMenu.lua:265-266`)"
+        );
+    }
     assert_eq!(
         s.eval::<i64>("return DropDownList1.numButtons").unwrap(),
-        3,
-        "title + two occupied groups, out of eight blocks"
+        4,
+        "title + one row per class with anyone in it, out of the nine DropDownSorted names"
+    );
+
+    // Level 2: the class row's own players, each carrying its candidate index as the value the
+    // give reads (`LootFrame.lua:271-291`).
+    // The submenu is the **arrow's** own OnEnter, not the row's
+    // (`UIDropDownMenuTemplates.xml:100-102`: `$parentExpandArrow` hovers into
+    // `ToggleDropDownMenu(level + 1, this:GetParent().value)`).
+    s.resolve();
+    let (ax, ay) = s
+        .eval::<(f64, f64)>("return DropDownList1Button4ExpandArrow:GetCenter()")
+        .unwrap();
+    s.mouse_move(ax as f32, ay as f32);
+    s.resolve();
+    assert!(
+        s.eval::<bool>("return DropDownList2:IsVisible()").unwrap(),
+        "hovering the class row's arrow opens level 2"
+    );
+    assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
+    assert_eq!(
+        s.eval::<String>("return DropDownList2Button1:GetText()")
+            .unwrap(),
+        "Thrall"
+    );
+    assert_eq!(
+        s.eval::<i64>("return DropDownList2.numButtons").unwrap(),
+        1,
+        "one shaman in the raid, one row"
+    );
+    // Thrall is candidate 1, so the click gives slot 1 to candidate 1.
+    let (bx, by) = s
+        .eval::<(f64, f64)>("return DropDownList2Button1:GetCenter()")
+        .unwrap();
+    s.mouse_button(bx as f32, by as f32, "LeftButton", true);
+    s.mouse_button(bx as f32, by as f32, "LeftButton", false);
+    s.resolve();
+    assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
+    assert_eq!(
+        s.take_loot_master_gives(),
+        vec![(1, 1)],
+        "row 1 to the candidate index the submenu row carried"
     );
 }
 

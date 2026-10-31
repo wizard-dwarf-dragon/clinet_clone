@@ -123,7 +123,16 @@ const PREREQS: &[(&str, &[&str])] = &[
     ),
     (
         "lootframe.xml",
-        &[r"Interface\FrameXML\ItemButtonTemplate.xml"],
+        &[
+            r"Interface\FrameXML\ItemButtonTemplate.xml",
+            // The `.lua` alone, for `MAX_RAID_MEMBERS` (`RaidFrame.lua:1`): the limit the realm's
+            // rewritten master-loot submenu counts candidates to (`LootFrame.lua:273`). A runtime
+            // need, not a load one — the loot window is toc row 76 and `RaidFrame.xml` is 82, so
+            // the live client has the constant long before a menu can open, while a harness that
+            // seats the loot window alone raises `'for' limit must be a number` on the first
+            // class-row hover.
+            r"Interface\FrameXML\RaidFrame.lua",
+        ],
     ),
     (
         "tradeframe.xml",
@@ -666,9 +675,13 @@ pub(super) const CHARACTER_UI: &[&str] = &[
     r"Interface\FrameXML\ReputationFrame.xml",
     "Interface\\FrameXML\\SkillFrame.xml",
     "Interface\\FrameXML\\HonorFrame.xml",
-    // Ours: the sixth page TurtleWoW's `CharacterFrame.lua` lists and 1.12 never shipped. It loads
-    // here for the reason it does in `benilla.toc`: the subframe list is swept unguarded.
-    "CharacterFrameAdapters.xml",
+    // The sixth page TurtleWoW's `CharacterFrame.lua` lists and 1.12 never shipped. The realm
+    // ships it itself, in FrameXML (toc rows 106-110), and the subframe list is swept unguarded,
+    // so it must be seated before the window opens. The `.lua` leads: the window's `<OnLoad>`
+    // calls `ArenaFrame_OnLoad`, and the templates precede the frame that inherits them.
+    r"Interface\FrameXML\Turtle_ArenaUI\Turtle_ArenaUI.lua",
+    r"Interface\FrameXML\Turtle_ArenaUI\Turtle_ArenaUITemplates.xml",
+    r"Interface\FrameXML\Turtle_ArenaUI\Turtle_ArenaFrame.xml",
 ];
 
 /// The manifest slice stock `FriendsFrame.xml` and `RaidFrame.xml` reach at load or on show, in its

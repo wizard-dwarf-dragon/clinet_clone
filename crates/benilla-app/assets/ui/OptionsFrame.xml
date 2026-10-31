@@ -2672,7 +2672,9 @@
     </Frame>
 
     <!-- The era SettingsPanel's size and strata, HIGH, where 1.12's OptionsFrame is DIALOG;
-         toplevel as 1.12's OptionsFrame.xml:5. -->
+         toplevel as 1.12's OptionsFrame.xml:5. The realm's rewrite of that file dropped the flag
+         and made its window `movable` instead; ours is pinned at CENTER, so it keeps the flag.
+         That difference is the one entry in `frame_flag_gate`'s KNOWN table. -->
     <Frame name="BenillaOptionsFrame" parent="UIParent" frameStrata="HIGH" toplevel="true" enableMouse="true" hidden="true">
         <Size><AbsDimension x="920" y="724"/></Size>
         <Anchors><Anchor point="CENTER"/></Anchors>

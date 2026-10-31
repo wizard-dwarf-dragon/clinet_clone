@@ -84,10 +84,15 @@ impl std::fmt::Display for Flag {
     }
 }
 
-/// The accepted differences, each with its reason; empty, so any new divergence fails the gate.
+/// The accepted differences, each with its reason; anything not named here fails the gate.
 const KNOWN: &[Known] = &[
     // A parent entry is acceptable only inside `UIParent`'s tree: a seat crossing between it and
     // the top level is a defect, since `SetFullScreenFrame` hides `UIParent` and all below it.
+    Known {
+        frame: "BenillaOptionsFrame",
+        flag: Flag::Toplevel,
+        why: "The `Benilla` prefix pairs this with the chain's `OptionsFrame`, but the realm               rewrote that file and its window took a different trade: `movable=\"true\"` and no               `toplevel` (stock 1.12's `OptionsFrame.xml:5` had `toplevel=\"true\"` and no               `movable`). Ours is pinned at CENTER and never dragged, so it keeps the 1.12 flag               it was built from: clicking it raises it inside HIGH, which is what a window the               game menu opens over everything else needs.",
+    },
 ];
 
 /// Every stock FrameXML document off the player's chain, in `FrameXML.toc` order with each

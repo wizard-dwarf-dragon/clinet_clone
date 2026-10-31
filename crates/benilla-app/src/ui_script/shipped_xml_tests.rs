@@ -1957,10 +1957,6 @@ fn assets_ui_does_not_grow() {
         // falls through into `attempt to call local 'handledata'`. There is no stock file to
         // migrate — AIO is the realm's, not Blizzard's. The file's own header has the trace.
         "AIOHandlers.lua",
-        // An `ArenaFrame` stub, the one name TurtleWoW's patched `CharacterFrame.lua` appends to
-        // `CHARACTERFRAME_SUBFRAMES` with no file anywhere in the chain to define it; without it
-        // the stock tab loop raises on every tab change. The file's own header has the trace.
-        "CharacterFrameAdapters.xml",
         "ContainerFrameAdapters.xml",
         "GameMenuFrame.xml",
         "KeyBindingsPage.xml",

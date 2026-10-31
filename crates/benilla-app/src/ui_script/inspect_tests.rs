@@ -114,6 +114,15 @@ fn armed() -> UiScript {
     // `ItemButtonTemplate`, the honor page the honor row templates `HonorFrame.xml` brings.
     load_xml(&s, "Interface\\FrameXML\\ItemButtonTemplate.xml");
     load_xml(&s, "Interface\\FrameXML\\HonorFrame.xml");
+    // `ArenaTeamTemplate`, which the realm's own `InspectArenaFrame.xml` inherits for its three
+    // team buttons. It lives in FrameXML (`Turtle_ArenaUI\Turtle_ArenaUITemplates.xml`, toc row
+    // 107), so the live client always has it before a LoadOnDemand addon runs; without it the
+    // `inherits=` resolves to nothing, `$parentText` is never built, and the button's own OnLoad
+    // raises on `_G[this:GetName().."Text"]`.
+    load_xml(
+        &s,
+        r"Interface\FrameXML\Turtle_ArenaUI\Turtle_ArenaUITemplates.xml",
+    );
     // A LoadOnDemand addon, seated off the chain as a registry row and loaded by the stock
     // `InspectFrame_LoadUI` (`UIParent.lua:170`), which `InspectUnit` calls (`UIParent.lua:223`).
     super::test_ui::seat_chain_addon(&mut s, "Blizzard_InspectUI");
@@ -146,6 +155,15 @@ fn shipped_inspect_frame_loads_clean() {
     load_xml(&s, "Interface\\FrameXML\\GameTooltip.xml");
     load_xml(&s, "Interface\\FrameXML\\ItemButtonTemplate.xml");
     load_xml(&s, "Interface\\FrameXML\\HonorFrame.xml");
+    // `ArenaTeamTemplate`, which the realm's own `InspectArenaFrame.xml` inherits for its three
+    // team buttons. It lives in FrameXML (`Turtle_ArenaUI\Turtle_ArenaUITemplates.xml`, toc row
+    // 107), so the live client always has it before a LoadOnDemand addon runs; without it the
+    // `inherits=` resolves to nothing, `$parentText` is never built, and the button's own OnLoad
+    // raises on `_G[this:GetName().."Text"]`.
+    load_xml(
+        &s,
+        r"Interface\FrameXML\Turtle_ArenaUI\Turtle_ArenaUITemplates.xml",
+    );
     super::test_ui::seat_chain_addon(&mut s, "Blizzard_InspectUI");
     s.run("InspectFrame_LoadUI()").unwrap();
     // Each slot carries its `GetInventorySlotInfo` id (1..=19, no ammo slot) as its frame ID, set
@@ -390,14 +408,16 @@ fn shipped_inspect_frame_drives_end_to_end() {
     );
 
     // Rotate: left subtracts 0.03 from the booth yaw and right adds it, each click with its sound.
-    s.run("InspectModelRotateLeftButton:Click()").unwrap();
+    // The realm's own `InspectPaperDollFrame.xml:159` names these `InspectModelFrame…`, not stock
+    // 1.12's `InspectModel…` — it rewrote the file, so the stock name is nil here and live.
+    s.run("InspectModelFrameRotateLeftButton:Click()").unwrap();
     assert!(
         (s.model_pane_facing("InspectModelFrame") - 0.58).abs() < 0.0001,
         "rotate-left subtracts 0.03, got {}",
         s.model_pane_facing("InspectModelFrame")
     );
-    s.run("InspectModelRotateRightButton:Click()").unwrap();
-    s.run("InspectModelRotateRightButton:Click()").unwrap();
+    s.run("InspectModelFrameRotateRightButton:Click()").unwrap();
+    s.run("InspectModelFrameRotateRightButton:Click()").unwrap();
     assert!(
         (s.model_pane_facing("InspectModelFrame") - 0.64).abs() < 0.0001,
         "rotate-right adds 0.03, got {}",

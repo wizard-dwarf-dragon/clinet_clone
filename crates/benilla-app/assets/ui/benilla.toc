@@ -159,8 +159,6 @@ Interface\FrameXML\ReputationFrame.xml
 Interface\FrameXML\SkillFrame.xml
 # Brings HonorFrameTemplates.xml, whose row templates `Blizzard_InspectUI` inherits.
 Interface\FrameXML\HonorFrame.xml
-# Ours: the sixth tab page TurtleWoW's `CharacterFrame.lua` lists and 1.12 never shipped.
-CharacterFrameAdapters.xml
 Interface\FrameXML\DressUpFrame.xml
 # Deliberately absent, the chain's `StatsFrame.xml` would sit here (its `FrameXML.toc` 60): the
 # debug-build frame-stat overlay, `hidden="true"` with an OnUpdate that is the only reader of
@@ -267,6 +265,11 @@ Interface\FrameXML\SpellChatLinks.lua
 # reading `$parentText`, `$parentDetails` and nine `$parentDetails*` children by name — without
 # that row the inspect window raised four times per inspect, three OnLoads and
 # `InspectArenaFrame_OnShow`.
+#
+# `Turtle_ArenaFrame.xml` is also the sixth page the realm's `CharacterFrame.lua` appends to
+# `CHARACTERFRAME_SUBFRAMES` (`ArenaFrame`, `id="5"`, sharing the PvP tab), which the window's own
+# sweep hides unguarded. We shipped an empty stand-in for that name until 2026-10-31; the realm's
+# file defines it, so the stand-in only shadowed the real window.
 Interface\FrameXML\Turtle_ArenaUI\Turtle_ArenaUI.lua
 Interface\FrameXML\Turtle_ArenaUI\Turtle_ArenaUITemplates.xml
 Interface\FrameXML\Turtle_ArenaUI\Turtle_ArenaFrame.xml

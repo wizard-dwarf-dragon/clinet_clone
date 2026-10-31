@@ -100,6 +100,10 @@ fn shown_paper_doll() -> UiScript {
         "player",
         Some(UnitState {
             exists: true,
+            // The name is not decoration here: `CharacterFrame_OnShow` runs
+            // `gsub(UnitPVPName("player"), "\n.+", "")` unguarded (`CharacterFrame.lua:85`), and
+            // `gsub` raises on a nil first argument. A player who exists always has one.
+            name: Some("Gromgosh".into()),
             level: 60,
             race: Some("Human".into()),
             race_file: Some("Human".into()),

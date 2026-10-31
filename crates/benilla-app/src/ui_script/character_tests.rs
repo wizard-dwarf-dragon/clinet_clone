@@ -113,6 +113,12 @@ fn backpack_with_fitting_helm() -> benilla_ui::script::ContainerState {
 }
 
 /// A frame count fingerprints the player's own file, not a target: it moves only when that does.
+///
+/// 77, not stock 1.12's 75: the realm added its player-titles control, which is two frames —
+/// `PaperDollFrameTitlesDropdown` (`PaperDollFrame.xml:761`, a `UIDropDownMenuTemplate` button) and
+/// the `$parentButton` that template brings. Read off the loader's own `-- Creating %s named %s`
+/// trace with `FrameXML_Debug(1)`, which also showed every one of the 77 created exactly once —
+/// the check that tells a grown file from a double load.
 #[test]
 fn shipped_character_frame_loads_clean() {
     let _data = benilla_formats::wow_data_or_skip!();
@@ -129,7 +135,7 @@ fn shipped_character_frame_loads_clean() {
     );
     assert_eq!(
         counts.get("Interface\\FrameXML\\PaperDollFrame.xml"),
-        Some(&75),
+        Some(&77),
         "the reference's own PaperDollFrame.xml"
     );
 }
@@ -151,9 +157,15 @@ fn shipped_character_frame_drives_end_to_end() {
     s.set_player_combat_stats(Some(combat_stats()));
     s.set_inventory_slots(inventory_with_head_item());
 
-    assert!(
-        s.take_sounds().is_empty(),
-        "no sound at load (never transitions)"
+    // One sound at load, and it is the reference's own: `PlayerFrameDropDown_OnLoad` calls
+    // `UIDropDownMenu_Initialize(this, …, "MENU")`, which runs the init function on the spot
+    // (`UIDropDownMenu.lua:51-54`, "Set the initialize function and call it"), and that function is
+    // `UnitPopup_ShowMenu`, whose last line is `PlaySound("igMainMenuOpen")`
+    // (`UnitPopup.lua:295`). The menu blip at UI load is 1.12's, not a transition of ours.
+    assert_eq!(
+        s.take_sounds(),
+        vec![SoundRequest::KitName("igMainMenuOpen".into())],
+        "the load-time menu blip, and nothing else (no panel transition)"
     );
     assert!(!s.eval::<bool>("return CharacterFrame:IsVisible()").unwrap());
 
@@ -393,10 +405,18 @@ fn level_line_reads_the_snapshot_and_repaints_on_unit_level() {
             .unwrap(),
         "Level 12 Night Elf Warrior"
     );
-    // Written by the same call, which is why `HonorFrame.xml` is in the load list.
+    // The honor copy of the line is NOT written: the realm commented that `SetText` out and
+    // replaced it with `HonorLevelText:Hide()` (`PaperDollFrame.lua:126-127`), so the string keeps
+    // `HonorFrame.xml:60`'s authored placeholder and stays down. `HonorFrame.xml` is still in the
+    // load list because `PaperDollFrame_SetLevel` indexes the global unguarded.
     assert_eq!(
         s.eval::<String>("return HonorLevelText:GetText()").unwrap(),
-        "Level 12 Night Elf Warrior"
+        "Level level race class",
+        "the authored placeholder, untouched — the realm no longer writes this line"
+    );
+    assert!(
+        !s.eval::<bool>("return HonorLevelText:IsShown()").unwrap(),
+        "and the realm's own `PaperDollFrame_SetLevel` hides it"
     );
 
     // A level-up as the app sends it: a new snapshot, then `UNIT_LEVEL` for the player.
@@ -931,11 +951,27 @@ fn a_keybind_page_switch_moves_the_tab_row_with_it() {
             "{page} must be in CHARACTERFRAME_SUBFRAMES"
         );
     }
+    // The sixth name is the realm's own arena page, which has no tab of its own: it reuses
+    // Honor's `id="5"` (`Turtle_ArenaFrame.xml:3`), so `ToggleCharacter("ArenaFrame")` leaves the
+    // tab row on PvP, and it is in the list only so the sweep hides it with the rest.
+    assert_eq!(
+        s.eval::<i64>("return ArenaFrame:GetID()").unwrap(),
+        5,
+        "the arena page shares the PvP tab's id"
+    );
+    assert!(
+        s.eval::<bool>(
+            "for _, v in CHARACTERFRAME_SUBFRAMES do if v == \"ArenaFrame\" then return true end \
+             end return false"
+        )
+        .unwrap(),
+        "ArenaFrame must be in CHARACTERFRAME_SUBFRAMES"
+    );
     assert_eq!(
         s.eval::<i64>("return getn(CHARACTERFRAME_SUBFRAMES)")
             .unwrap(),
-        5,
-        "…and there is nothing past the end for a sixth page to arrive into unnoticed"
+        6,
+        "…and there is nothing past the end for a seventh page to arrive into unnoticed"
     );
 
     let selected = |s: &mut UiScript| {
