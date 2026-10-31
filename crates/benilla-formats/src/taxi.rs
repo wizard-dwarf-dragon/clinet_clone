@@ -121,8 +121,11 @@ mod tests {
             cat.len()
         );
 
+        // 23 nodes, where 1.12's path 302 had 36: the realm reshaped it, and it now stays on
+        // Eastern Kingdoms rather than crossing. `TaxiPath` grew 287 -> 364 hops and `TaxiNodes`
+        // 85 -> 122 in the same update, so a re-cut path is the expected kind of difference.
         let path302 = cat.path(302).expect("path 302 exists");
-        assert_eq!(path302.len(), 36, "path 302 has 36 nodes");
+        assert_eq!(path302.len(), 23, "the realm's path 302 has 23 nodes");
         for w in path302.windows(2) {
             assert!(
                 w[0].node_index < w[1].node_index,
@@ -131,33 +134,61 @@ mod tests {
                 w[1].node_index
             );
         }
-        let maps: std::collections::BTreeSet<u32> = path302.iter().map(|n| n.map_id).collect();
+        // The cross-continent property moved with it, so it is pinned on a path that still has
+        // it: 72 spans both maps over 37 nodes. That a path *can* cross is what the decode has to
+        // keep answering, since the map a node belongs to is per node, not per path.
+        let crossing: std::collections::BTreeSet<u32> = cat
+            .path(72)
+            .expect("path 72 exists")
+            .iter()
+            .map(|n| n.map_id)
+            .collect();
         assert_eq!(
-            maps,
+            crossing,
             std::collections::BTreeSet::from([0, 1]),
-            "path 302 spans maps {{0,1}}"
+            "path 72 spans maps {{0,1}}"
         );
+        // The per-node `flags`/`delay` pair, pinned on path 72 as well, because the realm's
+        // re-cut left 302 and 285 with no stop nodes at all (every node flags 0) — the landing
+        // stops moved onto the paths that cross, which is where they belong. 72 carries two, at
+        // node indexes 11 and 29, each a 60-second delay.
+        let crossing_path = cat.path(72).expect("path 72 exists");
         let mut flag_histogram: HashMap<u32, u32> = HashMap::new();
-        for n in path302 {
+        for n in crossing_path {
             *flag_histogram.entry(n.flags).or_insert(0) += 1;
         }
-        assert_eq!(flag_histogram.get(&0).copied(), Some(34));
+        assert_eq!(flag_histogram.get(&0).copied(), Some(35));
         assert_eq!(flag_histogram.get(&2).copied(), Some(2));
-        let flag2_delays: Vec<u32> = path302
-            .iter()
-            .filter(|n| n.flags == 2)
-            .map(|n| n.delay)
-            .collect();
-        assert_eq!(flag2_delays, vec![60, 60], "both flag-2 nodes delay 60s");
+        assert_eq!(
+            crossing_path
+                .iter()
+                .filter(|n| n.flags == 2)
+                .map(|n| n.delay)
+                .collect::<Vec<u32>>(),
+            vec![60, 60],
+            "both flag-2 nodes delay 60s"
+        );
+        assert_eq!(
+            crossing_path
+                .iter()
+                .filter(|n| n.flags == 2)
+                .map(|n| n.node_index)
+                .collect::<Vec<u32>>(),
+            vec![11, 29],
+            "path 72 stops at indexes 11, 29"
+        );
 
+        // 302 and 285 keep their own sanity: a straight run with no stops.
+        assert!(
+            path302.iter().all(|n| n.flags == 0),
+            "the realm's path 302 is a straight run"
+        );
         let path285 = cat.path(285).expect("path 285 exists");
-        assert_eq!(path285.len(), 27, "path 285 has 27 nodes");
-        let stop_indexes: Vec<u32> = path285
-            .iter()
-            .filter(|n| n.flags == 2)
-            .map(|n| n.node_index)
-            .collect();
-        assert_eq!(stop_indexes, vec![4, 20], "path 285 stops at indexes 4, 20");
+        assert_eq!(path285.len(), 21, "the realm's path 285 has 21 nodes");
+        assert!(
+            path285.iter().all(|n| n.flags == 0),
+            "and so is 285 — stock had it stopping at indexes 4 and 20"
+        );
 
         let path292 = cat.path(292).expect("path 292 exists");
         assert!(!path292.is_empty(), "path 292 is non-empty");

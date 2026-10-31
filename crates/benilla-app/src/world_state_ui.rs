@@ -331,8 +331,8 @@ mod tests {
         let rows = build(&catalog, &states, true);
         assert_eq!(
             rows.len(),
-            3,
-            "the two tower counters plus the progress bar"
+            4,
+            "the two tower counters, the progress bar, and the realm's second capture point"
         );
         assert_eq!(rows[0].text, "Towers Controlled: 3");
         assert_eq!(rows[0].icon, "Interface\\WorldStateFrame\\AllianceTower");
@@ -343,6 +343,14 @@ mod tests {
         assert_eq!(rows[2].text, "Progress: 60");
         assert_eq!(rows[2].extended_ui, "CAPTUREPOINT");
         assert_eq!(rows[2].extended_ui_state, [60, 40, 0]);
+
+        // The realm added a second `CAPTUREPOINT` row to this zone. This fixture writes no value
+        // for its StateVariable, so it resolves to 0 and its `ui_state` is 0 — and handing it up
+        // anyway is correct: `WorldStateFrame_Update`'s loop is gated on `if ( state > 0 )`
+        // (`WorldStateFrame.lua:41`), so the filtering is the reference's own Lua, not ours.
+        assert_eq!(rows[3].extended_ui, "CAPTUREPOINT");
+        assert_eq!(rows[3].ui_state, 0, "unset, so the Lua skips it");
+        assert_eq!(rows[3].extended_ui_state, [0, 0, 0]);
         assert_eq!(rows[2].ui_state, 1, "state 2426 reads 1");
 
         // The server flips a tower.
@@ -351,9 +359,19 @@ mod tests {
         assert_eq!(rows[0].text, "Towers Controlled: 2");
         assert_eq!(rows[1].text, "Towers Controlled: 2");
 
+        // Elsewhere on the same continent, nothing the reference would draw. Not nothing at all:
+        // the realm's new `CAPTUREPOINT` row is scoped to the whole of map 0, so it comes back
+        // here too — with its StateVariable unset, so `ui_state` is 0 and
+        // `WorldStateFrame_Update`'s `if ( state > 0 )` skips it (`WorldStateFrame.lua:41`). The
+        // property that matters is that no *live* row escapes its zone.
         let mut elsewhere = WorldStates::default();
         elsewhere.init_scope(0, 12); // Elwynn Forest
-        assert!(build(&catalog, &elsewhere, true).is_empty());
+        let stray: Vec<String> = build(&catalog, &elsewhere, true)
+            .into_iter()
+            .filter(|r| r.ui_state > 0)
+            .map(|r| r.text)
+            .collect();
+        assert!(stray.is_empty(), "a live row escaped its zone: {stray:?}");
 
         // Warsong Gulch: `Type` 0, with dynamic flag icons.
         let mut wsg = WorldStates::default();

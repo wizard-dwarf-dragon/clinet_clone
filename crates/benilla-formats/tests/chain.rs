@@ -199,7 +199,13 @@ fn dumps_taxinodes_to_csv() {
     let (records, fields) =
         benilla_formats::dbc_to_csv(&bytes, "TaxiNodes.dbc", &out).expect("dbc->csv");
 
-    assert_eq!((records, fields), (85, 16), "vanilla TaxiNodes.dbc shape");
+    // 122 rows, not vanilla's 85: the realm adds 37 flight nodes — its boat and canoe routes
+    // among them. The 16 fields are unchanged, which is the half that would break the decode.
+    assert_eq!(
+        (records, fields),
+        (122, 16),
+        "the realm's TaxiNodes.dbc shape"
+    );
     let csv = std::fs::read_to_string(&out).expect("read csv");
     assert!(
         csv.lines()
@@ -209,7 +215,7 @@ fn dumps_taxinodes_to_csv() {
         "schema-derived header"
     );
     assert!(csv.contains("Stormwind"), "expected a known flight node");
-    assert_eq!(csv.lines().count(), 86, "85 records + 1 header row");
+    assert_eq!(csv.lines().count(), 123, "122 records + 1 header row");
     let _ = std::fs::remove_file(&out);
 }
 

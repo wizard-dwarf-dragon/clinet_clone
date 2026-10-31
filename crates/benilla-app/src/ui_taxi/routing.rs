@@ -429,6 +429,14 @@ mod tests {
                 if n.id == 3 {
                     continue; // Programmer Isle
                 }
+                // The realm's own canoe node, and genuinely outside the continent's taxi
+                // rectangle rather than a projection fault: Kalimdor's `WorldMapContinent.dbc`
+                // box ends at x = 12470 and this node sits at x = 13651.5, 1181 yards past it.
+                // `project` is the reference's own arithmetic, so the real client draws this blip
+                // a few per cent below the map art too. Every other one of the 122 rows is inside.
+                if n.id == 119 {
+                    continue; // Canoe: Icepoint Rock - Darkshore
+                }
                 let (x, y) = project(cont, n.pos[0], n.pos[1]);
                 assert!(
                     (0.02..=0.98).contains(&x) && (0.02..=0.98).contains(&y),
@@ -444,7 +452,9 @@ mod tests {
         let ironforge = nodes.get(6).expect("Ironforge");
         let menethil = nodes.get(7).expect("Menethil Harbor");
         let lakeshire = nodes.get(5).expect("Lakeshire");
-        assert_eq!(stormwind.name, "Stormwind, Elwynn");
+        // "Elwynn Forest", not stock's clipped "Elwynn": the realm spells the zone out. The other
+        // three rows read as 1.12 wrote them.
+        assert_eq!(stormwind.name, "Stormwind, Elwynn Forest");
         assert_eq!(ironforge.name, "Ironforge, Dun Morogh");
         assert_eq!(menethil.name, "Menethil Harbor, Wetlands");
         assert_eq!(lakeshire.name, "Lakeshire, Redridge");
@@ -464,7 +474,7 @@ mod tests {
         );
     }
 
-    /// The real Stormwind (2) to Sentinel Hill (4) hop, `TaxiPath` id 6 at 110 copper; with every
+    /// The real Stormwind (2) to Sentinel Hill (4) hop, `TaxiPath` id 1 at 110 copper (stock numbered it 6); with every
     /// node known, the ones Stormwind cannot route to are left out.
     #[test]
     fn build_nodes_classifies_a_real_known_hop() {
@@ -486,7 +496,7 @@ mod tests {
 
         let sw_idx = ui
             .iter()
-            .position(|n| n.name == "Stormwind, Elwynn")
+            .position(|n| n.name == "Stormwind, Elwynn Forest")
             .expect("Stormwind visible");
         assert_eq!(ui[sw_idx].node_type, TaxiNodeType::Current);
         assert_eq!(resolved[sw_idx].chain, vec![2]);

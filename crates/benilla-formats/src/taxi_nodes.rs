@@ -108,10 +108,12 @@ mod tests {
         let data = crate::wow_data_or_skip!();
         let mut chain = crate::open_chain(&data).expect("open chain");
         let cat = load_taxi_nodes(&mut chain).expect("load TaxiNodes");
-        assert_eq!(cat.len(), 85, "1.12 ships 85 taxi nodes");
+        // 122, not 1.12's 85: the realm adds 37 nodes, its boat and canoe routes among them.
+        assert_eq!(cat.len(), 122, "the realm ships 122 taxi nodes");
 
         let stormwind = cat.get(2).expect("node 2 exists");
-        assert_eq!(stormwind.name, "Stormwind, Elwynn");
+        // The realm spells the zone out where stock clipped it to "Elwynn".
+        assert_eq!(stormwind.name, "Stormwind, Elwynn Forest");
         assert_eq!(stormwind.map_id, 0, "Eastern Kingdoms");
         assert_eq!(stormwind.mount_horde, 0, "no Horde service from Stormwind");
         assert_eq!(

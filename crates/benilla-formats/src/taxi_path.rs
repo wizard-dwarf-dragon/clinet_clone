@@ -83,16 +83,19 @@ pub fn load_taxi_paths(chain: &mut Chain) -> Result<TaxiPaths> {
 mod tests {
     use super::*;
 
-    /// Hop 6 runs Stormwind (node 2) to Sentinel Hill (node 4) for 110 copper.
+    /// Hop **1** runs Stormwind (node 2) to Sentinel Hill (node 4) for 110 copper. Stock 1.12 had
+    /// that hop as id 6; the realm renumbered when it added its 77 hops, and 6 is now Stormwind to
+    /// Ironforge at 50 copper. The fare is the part that did not move.
     #[test]
     fn real_taxi_path_layout_sanity() {
         let data = crate::wow_data_or_skip!();
         let mut chain = crate::open_chain(&data).expect("open chain");
         let cat = load_taxi_paths(&mut chain).expect("load TaxiPath");
-        assert_eq!(cat.len(), 287, "1.12 ships 287 taxi path hops");
+        // 364, not 1.12's 287: the realm adds 77 hops alongside its 37 new nodes.
+        assert_eq!(cat.len(), 364, "the realm ships 364 taxi path hops");
 
         let hop = cat.between(2, 4).expect("a direct 2 -> 4 hop exists");
-        assert_eq!(hop.id, 6);
+        assert_eq!(hop.id, 1);
         assert_eq!(hop.cost, 110);
         assert!(hop.cost > 0, "a real hop always carries a nonzero fare");
 
