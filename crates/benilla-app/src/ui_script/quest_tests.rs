@@ -178,8 +178,11 @@ fn detail_panel_reward_grid_follows_the_refs_two_per_row_layout() {
     load_xml(&s, "Interface\\FrameXML\\QuestFrame.xml");
     load_xml(&s, "Interface\\FrameXML\\QuestLogFrame.xml");
 
+    // A real item id per row, because `GetNumQuestChoices`/`GetNumQuestRewards` take-while on it:
+    // the reference's counters (`0x5016c0`, `0x5016a0`) `je` out of their loop on the first zero,
+    // so a row with no id hides itself and every row behind it. Only non-zero-ness matters.
     let choice = |name: &str, quality: u32| benilla_ui::script::QuestItemView {
-        item_id: 0,
+        item_id: 4_984,
         name: Some(name.into()),
         texture: None,
         count: 1,
@@ -274,8 +277,9 @@ fn reward_panel_choice_click_selects_and_completes_with_zero_based_index() {
     load_xml(&s, "Interface\\FrameXML\\QuestFrame.xml");
     load_xml(&s, "Interface\\FrameXML\\QuestLogFrame.xml");
 
+    // Non-zero, as the reference's take-while counters need (see the detail-grid test above).
     let choice = |name: &str| benilla_ui::script::QuestItemView {
-        item_id: 0,
+        item_id: 4_984,
         name: Some(name.into()),
         texture: None,
         count: 1,

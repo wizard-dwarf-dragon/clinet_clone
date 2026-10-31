@@ -743,6 +743,11 @@ pub(super) fn load_social_ui(s: &mut UiScript) {
     for f in SOCIAL_UI {
         load_ui_strict(s, f);
     }
+    // The `.lua` alone, for `GroupFrame_InitiateReadyCheck`: the realm moved the ready check out
+    // of `Blizzard_RaidUI` and into its own group UI (`Turtle_GroupUI.lua:259`, toc row 106-ish),
+    // and `RaidFrameReadyCheckButton`'s `<OnClick>` calls it by name
+    // (`Blizzard_RaidUI.xml:538-540`). Without it the button clicks into a nil.
+    load_ui(s, r"Interface\FrameXML\Turtle_GroupUI\Turtle_GroupUI.lua");
     seat_chain_addon(s, "Blizzard_RaidUI");
     s.run("RaidFrame_LoadUI()").unwrap();
 }

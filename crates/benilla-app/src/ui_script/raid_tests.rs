@@ -240,14 +240,23 @@ fn the_grid_seats_each_row_in_its_own_subgroups_next_free_slot() {
     );
 
     assert_eq!(text_of(&s, "RaidGroupButton1Name"), "Me");
+    // The rank is art now, not a letter: the realm added a `$parentRankIcon` Texture
+    // (`Blizzard_RaidUI.xml:49`) and the row update sets it to `RAID_LEADER_ICON` or
+    // `RAID_ASSISTANT_ICON` (`Blizzard_RaidUI.lua:100`, `:155-161`). The `$parentRank` FontString
+    // 1.12 wrote "(L)"/"(A)" into is still declared and now never written.
+    let rank_icon = |s: &UiScript, button: &str| {
+        s.eval::<String>(&format!("return {button}RankIcon:GetTexture() or ''"))
+            .unwrap()
+    };
     assert_eq!(
-        text_of(&s, "RaidGroupButton1Rank"),
-        "(L)",
+        rank_icon(&s, "RaidGroupButton1"),
+        "Interface\\GroupFrame\\UI-Group-LeaderIcon",
         "the leader token"
     );
+    assert_eq!(text_of(&s, "RaidGroupButton1Rank"), "");
     assert_eq!(
-        text_of(&s, "RaidGroupButton2Rank"),
-        "(A)",
+        rank_icon(&s, "RaidGroupButton2"),
+        "Interface\\GroupFrame\\UI-Group-AssistantIcon",
         "the assistant token"
     );
     assert_eq!(
