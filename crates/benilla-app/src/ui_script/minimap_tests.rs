@@ -201,17 +201,28 @@ fn hovering_the_indicator_shows_and_live_updates_the_game_time_tooltip() {
         s.eval::<bool>("return GameTooltip:IsVisible()").unwrap(),
         "OnEnter owns the tooltip (the Scripts-walker auto-enable capturing at {x},{y})"
     );
-    // The enGB `LocalizeFrames` sets `TwentyFourHourTime = 1` (`Localization.lua:20`): 21:07.
-    let text = |s: &UiScript| {
-        s.eval::<String>("return GameTooltipTextLeft1:GetText()")
+    // The realm's clock plate is four lines, not stock 1.12's one bare time:
+    // `GAMETIME_TITLE` then a `Zone time:` / `Server time:` / `Local time:` triple of double
+    // lines (`GameTime.lua:50-56`). The enGB `LocalizeFrames` sets `TwentyFourHourTime = 1`
+    // (`Localization.lua:20`), so the zone row reads 21:07.
+    let text = |s: &UiScript, line: &str| {
+        s.eval::<String>(&format!("return GameTooltipText{line}:GetText()"))
             .unwrap()
     };
-    assert_eq!(text(&s), "21:07");
+    assert_eq!(text(&s, "Left1"), "Clock");
+    assert_eq!(text(&s, "Left2"), "Zone time:");
+    assert_eq!(text(&s, "Right2"), "21:07");
+    assert_eq!(text(&s, "Left3"), "Server time:");
+    assert_eq!(text(&s, "Left4"), "Local time:");
 
-    // While owned, `GameTimeFrame_Update` refreshes the tooltip (`GameTime.lua:20-22`).
+    // While owned, `GameTimeFrame_Update` refreshes the tooltip (`GameTime.lua:44-45`).
     s.run("__benilla_game_minute = 8").unwrap();
     s.tick(0.016);
-    assert_eq!(text(&s), "21:08", "the owned tooltip follows the clock");
+    assert_eq!(
+        text(&s, "Right2"),
+        "21:08",
+        "the owned tooltip follows the clock"
+    );
 
     // Inside the raw 50x50 rect but in the left inset: not hoverable.
     s.mouse_move(l + 2.0, y);

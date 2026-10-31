@@ -428,7 +428,15 @@ fn chat_type_info_has_the_references_shape() {
     let count: i64 = s
         .eval("local n = 0 for _ in pairs(ChatTypeInfo) do n = n + 1 end return n")
         .unwrap();
-    assert_eq!(count, 105, "the reference declares 105 keys");
+    assert_eq!(
+        count, 106,
+        "the reference declares 106 keys — 1.12's 105 plus the realm's own HARDCORE row"
+    );
+    assert!(
+        s.eval::<bool>("return ChatTypeInfo.HARDCORE ~= nil")
+            .unwrap(),
+        "the extra key is HARDCORE, the realm's death-announce type, not a stray of ours"
+    );
 
     let sticky: String = s
         .eval(
@@ -436,7 +444,13 @@ fn chat_type_info_has_the_references_shape() {
              table.insert(t, k) end end table.sort(t) return table.concat(t, \" \")",
         )
         .unwrap();
-    assert_eq!(sticky, "BATTLEGROUND GUILD PARTY RAID SAY");
+    // Ten, not 1.12's five: the realm marks `CHANNEL`, `OFFICER`, `RAID_WARNING`, `WHISPER` and
+    // its own `HARDCORE` sticky too (`ChatFrame.lua`'s `ChatTypeInfo` block). Sticky is what the
+    // edit box keeps between sends, so this list is the typing behaviour a player feels.
+    assert_eq!(
+        sticky,
+        "BATTLEGROUND CHANNEL GUILD HARDCORE OFFICER PARTY RAID RAID_WARNING SAY WHISPER"
+    );
 
     // REPLY and COMBAT_ERROR are FrameXML's own, absent from the engine's 94-entry registry, so
     // both have id 0, but their colors differ: the `UPDATE_CHAT_COLOR` arm copies WHISPER's

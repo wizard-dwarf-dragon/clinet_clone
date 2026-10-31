@@ -132,7 +132,10 @@ fn no_single_hop_destination_posts_the_error_and_closes() {
     let quads = s.extract();
     let has_refusal = quads.iter().any(|q| match &q.content {
         benilla_ui::script::QuadContent::Text { text: Some(t), .. } => {
-            t.contains("don\u{2019}t know any flight locations")
+            // A straight ASCII apostrophe: the realm's `GlobalStrings.lua` writes
+            // `"You don't know any flight locations connected to this one."`, not the curly
+            // U+2019 some of its other strings use.
+            t.contains("don't know any flight locations")
         }
         _ => false,
     });

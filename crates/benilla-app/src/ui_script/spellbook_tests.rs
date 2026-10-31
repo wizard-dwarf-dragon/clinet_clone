@@ -397,13 +397,36 @@ fn the_pet_tab_switches_books_and_renders_the_pets_spells() {
     s.fire_event("PLAYER_ENTERING_WORLD", vec![]);
     s.set_spellbook(book());
 
-    // ── No pet: no toggle row, and no pet book (`SpellBookFrame.lua:11-14`) ──────────────────
+    // ── No pet: the Spellbook tab alone, and no pet book ────────────────────────────────────
     s.run("ToggleSpellBook(BOOKTYPE_SPELL)").unwrap();
     assert!(s.errors().is_empty(), "open errors: {:?}", s.errors());
+    // The realm sets up tab 1 on **both** arms of its `hasPetSpells` fork
+    // (`SpellBookFrame.lua:211-216`), and `SpellBookFrame_SetTabType` ends in `tabButton:Show()`
+    // (`:253`). Stock 1.12 built the row only when there was a pet book to switch to, so the
+    // whole row stayed hidden; here the Spellbook tab is always up, and disabled because it is
+    // the open book.
     assert!(
-        !s.eval::<bool>("return SpellBookFrameTabButton1:IsVisible()")
+        s.eval::<bool>("return SpellBookFrameTabButton1:IsVisible()")
             .unwrap(),
-        "with no pet spells the ref hides the whole toggle row"
+        "the Spellbook tab shows with no pet"
+    );
+    assert_eq!(
+        s.eval::<String>("return SpellBookFrameTabButton1:GetText()")
+            .unwrap(),
+        "Spellbook"
+    );
+    // `IsEnabled()` answers the number 0, not false — 0 is truthy in Lua, which is why the stock
+    // UI compares it (`== 0`, `FriendsFrame.lua:404`) instead of testing it.
+    assert_eq!(
+        s.eval::<i64>("return SpellBookFrameTabButton1:IsEnabled()")
+            .unwrap(),
+        0,
+        "the tab for the open book is disabled (`:249-250`)"
+    );
+    assert!(
+        !s.eval::<bool>("return SpellBookFrameTabButton2:IsVisible()")
+            .unwrap(),
+        "…and there is no second tab without a pet book behind it"
     );
     s.run("ToggleSpellBook(BOOKTYPE_PET)").unwrap();
     assert!(
@@ -548,26 +571,35 @@ fn the_pet_tab_switches_books_and_renders_the_pets_spells() {
         "a right-click on the pet page must not also cast"
     );
 
-    // ── Two reference quirks, pinned ───────────────────────────────────────────────────────────
-    // The pet page ignores its page number: `SpellBook_GetSpellID`'s pet arm is a bare `return id`
-    // (`SpellBookFrame.lua:460-461`).
+    // ── Two 1.12 quirks the realm fixed ───────────────────────────────────────────────────────
+    // Stock `SpellBook_GetSpellID`'s pet arm was a bare `return id`, so the pet page number was
+    // never applied; the realm's is `id + SPELLS_PER_PAGE * (page - 1)` like the spell arm
+    // (`SpellBookFrame.lua:532-537`). Page 2 therefore starts at the thirteenth pet spell.
     assert_eq!(s.eval::<i64>("return SpellBook_GetSpellID(1)").unwrap(), 1);
     s.run(r#"SPELLBOOK_PAGENUMBERS["pet"] = 2"#).unwrap();
     assert_eq!(
         s.eval::<i64>("return SpellBook_GetSpellID(1)").unwrap(),
-        1,
-        "DO NOT FIX: the ref's pet arm has no page term"
+        1 + s.eval::<i64>("return SPELLS_PER_PAGE").unwrap(),
+        "the realm's pet arm carries the page term"
     );
-    // …and Next writes `SPELLBOOK_PAGENUMBERS[selectedSkillLine]` on both books
-    // (`SpellBookFrame.lua:423`), so the pet page stays put.
+
+    // And Next writes the pet book's own page rather than the selected skill line's
+    // (`:490-500`), so paging works — which also means the arrows gate on the pet book's length:
+    // two pet spells is one page, so Next is disabled and a click cannot move it.
     s.run(r#"SPELLBOOK_PAGENUMBERS["pet"] = 1"#).unwrap();
+    s.run("SpellBook_UpdatePageArrows()").unwrap();
+    assert_eq!(
+        s.eval::<i64>("return SpellBookNextPageButton:IsEnabled()")
+            .unwrap(),
+        0,
+        "one page of pet spells, so there is nowhere to turn to"
+    );
     click(&mut s, "SpellBookNextPageButton", "LeftButton");
     assert!(s.errors().is_empty(), "page errors: {:?}", s.errors());
     assert_eq!(
         s.eval::<i64>(r#"return SPELLBOOK_PAGENUMBERS["pet"]"#)
             .unwrap(),
-        1,
-        "DO NOT FIX: the ref writes SPELLBOOK_PAGENUMBERS[selectedSkillLine] on both books"
+        1
     );
     assert_eq!(
         s.eval::<String>("return SpellButton1SpellName:GetText()")

@@ -152,15 +152,19 @@ fn friend_rows_render_the_online_and_offline_templates() {
         "FRIENDLIST_UPDATE",
     );
 
+    // The realm colours an online row three ways (`FriendsFrame.lua:186-197`): the name and the
+    // class in `RAID_CLASS_COLORS[TW_CLASS_TOKEN[class]].hex` — rogue yellow `|cfffff569` — and
+    // the level in `GetDifficultyColor(level).hex`, which against this fixture's level-less
+    // player reads as the hostile red `|cffff1919`. Stock 1.12 wrote all three plain.
     assert_eq!(
         s.eval::<String>("return FriendsFrameFriendButton1ButtonTextNameLocation:GetText()")
             .unwrap(),
-        "Onerogue |cffffffff- Elwynn Forest|r <AFK>"
+        "|cfffff569Onerogue|r |cffffffff- Elwynn Forest|r <AFK>"
     );
     assert_eq!(
         s.eval::<String>("return FriendsFrameFriendButton1ButtonTextInfo:GetText()")
             .unwrap(),
-        "Level 60 Rogue"
+        "Level |cffff191960|r |cfffff569Rogue|r"
     );
     assert_eq!(
         s.eval::<String>("return FriendsFrameFriendButton2ButtonTextNameLocation:GetText()")

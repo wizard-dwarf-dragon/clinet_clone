@@ -58,18 +58,34 @@ fn hiding_a_list_clears_its_open_menu_registry_entry() {
     )
     .unwrap();
 
+    // The realm **wipes** the row rather than dropping it: both lists' OnHide run
+    // `wipe(OPEN_DROPDOWNMENUS[n])` (`UIDropDownMenu.xml:17`, `:28`), where stock 1.12 assigned
+    // nil. The table identity therefore outlives the menu, and what clears is its contents —
+    // which is what `UnitPopup_OnUpdate`'s walk reads, since it keys off `.which`.
+    let table_ids: (String, String) = s
+        .eval("return tostring(OPEN_DROPDOWNMENUS[1]), tostring(OPEN_DROPDOWNMENUS[2])")
+        .unwrap();
+
     s.run("DropDownList2:Hide();").unwrap();
     assert!(
-        s.eval::<bool>("return OPEN_DROPDOWNMENUS[2] == nil")
+        s.eval::<bool>("return next(OPEN_DROPDOWNMENUS[2]) == nil")
             .unwrap(),
         "level 2's registry entry survived its list hiding"
     );
 
     s.run("DropDownList1:Hide();").unwrap();
     assert!(
-        s.eval::<bool>("return OPEN_DROPDOWNMENUS[1] == nil")
+        s.eval::<bool>("return next(OPEN_DROPDOWNMENUS[1]) == nil")
             .unwrap(),
         "level 1's registry entry survived its list hiding"
+    );
+    assert_eq!(
+        s.eval::<(String, String)>(
+            "return tostring(OPEN_DROPDOWNMENUS[1]), tostring(OPEN_DROPDOWNMENUS[2])"
+        )
+        .unwrap(),
+        table_ids,
+        "wiped in place, not replaced — an addon holding a reference keeps seeing the live row"
     );
 }
 

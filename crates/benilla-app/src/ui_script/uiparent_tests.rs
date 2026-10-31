@@ -157,15 +157,24 @@ fn raid_class_colors_is_the_references_own_nine() {
         "keyed by UnitClass's uppercase second return, which is how addons index it"
     );
 
-    // SHAMAN has PALADIN's colour in the reference; not a typo to fix.
+    // Stock 1.12 gave SHAMAN a copy of PALADIN's pink (shamans being Horde-only, the table
+    // reused the row); the realm's own `Fonts.xml:50` gives it the later blue instead, so the two
+    // rows are distinct here. Transcribed from the player's file, not corrected by us either way.
     assert_eq!(
-        s.eval::<(f64, f64, f64)>(
-            "local p, h = RAID_CLASS_COLORS.PALADIN, RAID_CLASS_COLORS.SHAMAN \
-             return p.r - h.r, p.g - h.g, p.b - h.b"
-        )
-        .unwrap(),
-        (0.0, 0.0, 0.0),
-        "SHAMAN shares PALADIN's pink in 1.12 — transcribed, not corrected"
+        s.eval::<(f64, f64, f64)>("local c = RAID_CLASS_COLORS.SHAMAN return c.r, c.g, c.b")
+            .unwrap(),
+        (0.0, 0.44, 0.87)
+    );
+    assert_eq!(
+        s.eval::<String>("return RAID_CLASS_COLORS.SHAMAN.hex")
+            .unwrap(),
+        "|cff0070de",
+        "and the `hex` every addon concatenates matches the three floats"
+    );
+    assert_eq!(
+        s.eval::<(f64, f64, f64)>("local c = RAID_CLASS_COLORS.PALADIN return c.r, c.g, c.b")
+            .unwrap(),
+        (0.96, 0.55, 0.73)
     );
     assert_eq!(
         s.eval::<(f64, f64, f64)>("local c = RAID_CLASS_COLORS.HUNTER return c.r, c.g, c.b")

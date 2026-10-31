@@ -49,25 +49,27 @@ fn chat_menu_rows_left_align_their_label_and_right_align_their_shortcut() {
     assert!(s.errors().is_empty(), "opening it raises: {:?}", s.errors());
     s.resolve();
 
-    // Macro is the tenth row `ChatMenu_OnLoad` adds (`ChatFrame.lua:2301`).
+    // Macro is the **eleventh** row `ChatMenu_OnLoad` adds (`ChatFrame.lua:2378`): the realm
+    // inserted its own `HARDCORE_MESSAGE` row fourth (`:2371`), which pushed everything below it
+    // down one, so stock 1.12's tenth seat now holds Voice Emote.
     assert_eq!(
-        s.eval::<String>("return ChatMenuButton10:GetText()")
+        s.eval::<String>("return ChatMenuButton11:GetText()")
             .unwrap(),
         "Macro"
     );
     assert_eq!(
-        s.eval::<String>("return ChatMenuButton10ShortcutText:GetText()")
+        s.eval::<String>("return ChatMenuButton11ShortcutText:GetText()")
             .unwrap(),
         "/macro"
     );
     // `UIMenu_Initialize` fixes the row at 104 wide (`UIMenu.lua:16`).
-    let (row_l, row_r) = edges(&mut s, "ChatMenuButton10");
+    let (row_l, row_r) = edges(&mut s, "ChatMenuButton11");
     assert_eq!(row_r - row_l, 104.0, "UIMENU_BUTTON_WIDTH");
 
     // The label's implicit anchor is LEFT to LEFT (0, 0), from `<NormalFont justifyH="LEFT"/>`.
     let (p, rp, x, y): (String, String, f32, f32) = s
         .eval(
-            "local p, _, rp, x, y = ChatMenuButton10:GetFontString():GetPoint(1) \
+            "local p, _, rp, x, y = ChatMenuButton11:GetFontString():GetPoint(1) \
              return p, rp, x, y",
         )
         .unwrap();
@@ -76,10 +78,10 @@ fn chat_menu_rows_left_align_their_label_and_right_align_their_shortcut() {
         ("LEFT", "LEFT", 0.0, 0.0),
         "the label is anchored by the normal font's justify"
     );
-    let (label_l, label_r) = edges(&mut s, "ChatMenuButton10:GetFontString()");
+    let (label_l, label_r) = edges(&mut s, "ChatMenuButton11:GetFontString()");
     assert_eq!(label_l, row_l, "the label starts at the row's left edge");
     // The template anchors the shortcut string RIGHT.
-    let (short_l, short_r) = edges(&mut s, "ChatMenuButton10ShortcutText");
+    let (short_l, short_r) = edges(&mut s, "ChatMenuButton11ShortcutText");
     assert_eq!(short_r, row_r, "the shortcut ends at the row's right edge");
     // With 8 px glyphs "Macro" spans 40 and "/macro" 48 of 104; a centred label (32..72) overlaps.
     assert!(

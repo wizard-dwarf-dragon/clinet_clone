@@ -689,6 +689,11 @@ pub(super) const CHARACTER_UI: &[&str] = &[
 pub(super) const SOCIAL_UI: &[&str] = &[
     "Interface\\FrameXML\\Fonts.xml",
     "Interface\\FrameXML\\GlobalStrings.lua",
+    // The realm's own globals (toc row 2, right after `GlobalStrings.lua`). `TW_CLASS_TOKEN` is
+    // the localized-class-name → token map its `FriendsFrame.lua:187-192` and
+    // `GuildFrame.lua` colour rows through; without it those rows silently draw uncoloured, which
+    // is a different window than the one the client paints.
+    r"Interface\FrameXML\Globals.lua",
     "Interface\\FrameXML\\LocaleProperties.lua",
     "Interface\\FrameXML\\BasicControls.xml",
     r"Interface\FrameXML\UIParent.xml",

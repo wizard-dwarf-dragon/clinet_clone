@@ -280,15 +280,34 @@ fn an_offline_member_keeps_its_columns_and_only_greys() {
     );
     assert_eq!(text(&s, "GuildFrameButton3Class"), "Mage");
 
+    // The realm greys an offline row with **alpha**, not with a grey ink
+    // (`FriendsFrame.lua:526`, `local alpha = online and 1 or 0.55`, applied to all four columns).
+    // Its colours are the class's and the level's difficulty, online or not — stock 1.12 wrote
+    // gold names and flat `(0.5, 0.5, 0.5)` for an offline one.
     assert_eq!(
         colour(&s, "GuildFrameButton3Name"),
-        (0.5, 0.5, 0.5),
-        "offline rows go flat grey"
+        (0.41, 0.8, 0.94),
+        "a mage keeps mage blue offline (`RAID_CLASS_COLORS.MAGE`)"
     );
+    for column in ["Name", "Zone", "Level", "Class"] {
+        let faded = s
+            .eval::<f64>(&format!("return GuildFrameButton3{column}:GetAlpha()"))
+            .unwrap();
+        assert!(
+            (faded - 0.55).abs() < 1e-6,
+            "{column} fades with the row, which is the whole of being offline here: {faded}"
+        );
+        assert_eq!(
+            s.eval::<f64>(&format!("return GuildFrameButton1{column}:GetAlpha()"))
+                .unwrap(),
+            1.0,
+            "{column} of an online row is opaque"
+        );
+    }
     assert_eq!(
         colour(&s, "GuildFrameButton1Name"),
-        (1.0, 0.82, 0.0),
-        "an online name keeps the gold"
+        (0.78, 0.61, 0.43),
+        "and an online warrior is warrior tan, not 1.12's gold"
     );
 }
 

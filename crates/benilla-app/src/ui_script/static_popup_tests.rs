@@ -255,6 +255,11 @@ fn the_verb_dialogs_open_from_their_events_and_call_their_verbs() {
     let mut s = setup();
     load_xml(&s, r"Interface\FrameXML\UIParent.xml"); // the arms
     s.set_money(50_000);
+    // The realm gave this dialog an `OnUpdate` that hides it the moment `CheckPetUntrainerDist()`
+    // stops answering (`StaticPopup.lua:1290-1294`) — stock 1.12 had no such arm, so the dialog
+    // used to stand on its own. The verb has to answer before the first tick or the dialog is
+    // gone before anything can click it.
+    s.set_pet_untrainer_pending(true);
     s.fire_event("CONFIRM_PET_UNLEARN", vec![ScriptValue::Int(12_345)]);
     s.tick(0.0);
     assert_eq!(
