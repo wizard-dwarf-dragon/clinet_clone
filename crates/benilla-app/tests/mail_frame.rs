@@ -252,7 +252,7 @@ fn opening_a_letter_shows_the_open_frame_and_queues_the_body() {
 /// hides the centre frame (`MailFrame.xml:1903-1907`), and a frame arriving at centre hides the
 /// letter. A bare stand-in carries the `CharacterFrame` row.
 #[test]
-fn a_letter_and_the_centre_occupant_evict_each_other() {
+fn a_letter_covers_the_centre_occupant_and_a_new_arrival_hides_it() {
     let _data = benilla_formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     load_ui(&s);
@@ -283,13 +283,20 @@ fn a_letter_and_the_centre_occupant_evict_each_other() {
         s.eval::<bool>("return OpenMailFrame:IsShown()").unwrap(),
         "the letter opened"
     );
+    // …and the centre occupant stays. `OpenMailFrame` has no `UIPanelWindows` row, so
+    // `ShowUIPanel` takes its first branch — `if ( not GetUIPanelWindowInfo(frame, "area") ) then
+    // frame:Show(); return; end` (`UIParent.lua:920-923`) — a bare Show that claims no slot and
+    // evicts nothing. The eviction runs the other way only: it is a `UIChildWindows` member, so
+    // the next panel to seat anywhere hides it (`CloseChildWindows`, `:792-796`), which is the
+    // second half of this test.
     assert!(
-        !s.eval::<bool>("return CharacterFrame:IsShown()").unwrap(),
-        "the centre occupant was evicted, not covered (the reported bug)"
+        s.eval::<bool>("return CharacterFrame:IsShown()").unwrap(),
+        "the centre occupant is covered, not evicted"
     );
     assert!(
-        s.eval::<bool>("return GetCenterFrame() == nil").unwrap(),
-        "the eviction is a plain vacate — nothing slides"
+        s.eval::<bool>("return GetCenterFrame():GetName() == 'CharacterFrame'")
+            .unwrap(),
+        "and it still holds the centre slot"
     );
     assert!(
         s.eval::<bool>("return MailFrame:IsShown() and GetLeftFrame():GetName() == 'MailFrame'")
@@ -297,13 +304,16 @@ fn a_letter_and_the_centre_occupant_evict_each_other() {
         "the mailbox itself is untouched"
     );
 
-    // The reverse: re-opening the sheet over the open letter puts the letter away.
-    s.run("ShowUIPanel(CharacterFrame)").unwrap();
+    // The reverse: a sheet **arriving** over the open letter puts the letter away. It has to
+    // arrive — `ShowUIPanel` returns on its first line for a frame that is already shown
+    // (`UIParent.lua:916-918`), so asking again while it is up reaches no slot and hides nothing.
+    s.run("HideUIPanel(CharacterFrame) ShowUIPanel(CharacterFrame)")
+        .unwrap();
     assert!(s.take_errors().is_empty());
     assert!(
         s.eval::<bool>("return CharacterFrame:IsShown()").unwrap()
             && !s.eval::<bool>("return OpenMailFrame:IsShown()").unwrap(),
-        "a frame arriving at centre hides the letter"
+        "a frame arriving at a slot hides the letter"
     );
 }
 

@@ -106,8 +106,11 @@ fn a_letter_reads_with_the_creator_tail() {
     s.fire_event("ITEM_TEXT_READY", vec![]);
     assert!(s.eval::<bool>("return ItemTextFrame:IsShown()").unwrap());
     assert!(
-        page_blocks(&s).contains(&"\nasd\n\nFrom,\nOne\n\n".to_string()),
-        "the reference creator tail (ITEM_TEXT_FROM really is comma'd), drawn as one raw block: {:?}",
+        page_blocks(&s).contains(&"\nasd\n\nFrom,\nOne\n\n\n".to_string()),
+        "the reference creator tail (ITEM_TEXT_FROM really is comma'd), drawn as one raw block. \
+         Three trailing newlines, not two: the realm writes \
+         `creator = \"\\n\\n\"..ITEM_TEXT_FROM..\"\\n\"..creator..\"\\n\\n\\n\"` and then \
+         `SetText(\"\\n\"..ItemTextGetText()..creator)` (`ItemTextFrame.lua:41-45`): {:?}",
         page_blocks(&s)
     );
     for hidden in [
@@ -176,8 +179,9 @@ fn a_book_page_shows_the_paging_chrome() {
     s.fire_event("ITEM_TEXT_BEGIN", vec![]);
     s.fire_event("ITEM_TEXT_READY", vec![]);
     assert!(
-        page_blocks(&s).contains(&"\npage one\n".to_string()),
-        "the page body drawn: {:?}",
+        page_blocks(&s).contains(&"\npage one\n\n\n".to_string()),
+        "the page body drawn, with the authorless arm's own three trailing newlines \
+         (`SetText(\"\\n\"..ItemTextGetText()..\"\\n\\n\\n\")`, `ItemTextFrame.lua:46`): {:?}",
         page_blocks(&s)
     );
     assert_eq!(
@@ -381,11 +385,12 @@ fn the_reported_book_crest_draws_at_the_blps_own_size() {
     }
 }
 
-/// The reader's `UIPanelWindows` row (`{ area = "left", pushable = 0 }`, `UIParent.lua:20`) makes
-/// it and gossip left-slot rivals: showing one replaces the other in both orders, and each
-/// displaced window's OnHide ends its own session.
+/// The reader's `UIPanelWindows` row is `{ area = "left", pushable = 5 }` (`UIParent.lua:20`) —
+/// 1.12's was `pushable = 0`, which made it and gossip left-slot rivals that replaced each other
+/// and ended each other's session on the way out. Pushable, they share the screen instead: one
+/// takes the left slot and the other slides to centre, in either order, and neither session ends.
 #[test]
-fn a_quest_givers_gossip_displaces_the_open_reader() {
+fn a_quest_givers_gossip_seats_beside_the_open_reader() {
     let _data = benilla_formats::wow_data_or_skip!();
     use benilla_ui::script::GossipMenu;
 
@@ -412,35 +417,47 @@ fn a_quest_givers_gossip_displaces_the_open_reader() {
     }));
     s.fire_event("GOSSIP_SHOW", vec![]);
     assert!(s.take_errors().is_empty());
+    // The realm made the reader **pushable** (`UIPanelWindows["ItemTextFrame"]` is
+    // `{ area = "left", pushable = 5 }`, `UIParent.lua:20`), where 1.12's row was `pushable = 0`.
+    // So gossip does not replace the note: it takes the left slot and the note slides to centre,
+    // both open, and the read session is not ended.
     assert!(
-        !s.eval::<bool>("return ItemTextFrame:IsShown()").unwrap(),
-        "gossip replaced the note — the two-window stack (both drawn at 0,-104) cannot form"
+        s.eval::<bool>("return GetLeftFrame():GetName() == 'GossipFrame'")
+            .unwrap(),
+        "gossip takes the left slot"
     );
-    assert!(s
-        .eval::<bool>("return GossipFrame:IsShown() and GetLeftFrame():GetName() == 'GossipFrame'")
-        .unwrap());
     assert!(
-        s.take_item_text_close(),
-        "the displaced reader's OnHide ended the read session (CloseItemText)"
+        s.eval::<bool>("return GetCenterFrame():GetName() == 'ItemTextFrame'")
+            .unwrap(),
+        "…and pushes the note across rather than over"
     );
-    // The app's close must not disturb the gossip that displaced it.
+    assert!(
+        s.eval::<bool>("return ItemTextFrame:IsShown() and GossipFrame:IsShown()")
+            .unwrap(),
+        "both windows are up: that is what a pushable row buys"
+    );
+    assert!(
+        !s.take_item_text_close(),
+        "nothing was displaced, so no `CloseItemText` — the read session stands"
+    );
+
+    // The app's own close takes the note and leaves the gossip that pushed it.
     s.set_item_text(None);
     s.fire_event("ITEM_TEXT_CLOSED", vec![]);
+    assert!(!s.eval::<bool>("return ItemTextFrame:IsShown()").unwrap());
     assert!(s.eval::<bool>("return GossipFrame:IsShown()").unwrap());
 
-    // The reverse order: reading the note over an open gossip ends the gossip session.
+    // The reverse order, with gossip already at the left slot: the note arrives pushable and
+    // seats beside it, and the gossip session is not ended either.
     let _ = s.take_gossip_close();
     s.set_item_text(Some(letter()));
     s.fire_event("ITEM_TEXT_BEGIN", vec![]);
     s.fire_event("ITEM_TEXT_READY", vec![]);
     assert!(s.take_errors().is_empty());
     assert!(
-        s.eval::<bool>("return ItemTextFrame:IsShown() and not GossipFrame:IsShown()")
+        s.eval::<bool>("return ItemTextFrame:IsShown() and GossipFrame:IsShown()")
             .unwrap(),
-        "the reader replaces gossip the same way"
+        "the reader seats beside the gossip rather than replacing it"
     );
-    assert!(
-        s.take_gossip_close(),
-        "the displaced gossip's OnHide ended the gossip session (CloseGossip)"
-    );
+    assert!(!s.take_gossip_close(), "…so `CloseGossip` is not queued");
 }
