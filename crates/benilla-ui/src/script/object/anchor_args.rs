@@ -1,6 +1,11 @@
 //! The argument ladder of `SetPoint` (`0x7a2540`) and `SetAllPoints` (`0x7a2940`): the reference
 //! registers both once, in the Region method table (`0x87c9b8`), so every widget type runs the
-//! same function. Every failure leg raises; none falls back to the parent or does nothing.
+//! same function. Every failure leg raises; none falls back to the parent or does nothing — with
+//! the single exception of an **absent** `relativeTo`, which `compat/` reads as the default parent
+//! and whose reasoning sits at that leg in [`parse_set_point`]. It is written there rather than as
+//! a wrapper in `compat/` precisely because of the sentence above: one function serves every
+//! widget type, and three wrapped copies would break the identity `region_map.rs` maintains and
+//! `tests::region_map` pins.
 
 use mlua::{Lua, MultiValue, Table, Value};
 
@@ -94,7 +99,30 @@ pub(crate) fn parse_set_point(
     };
 
     let Some(rel_arg) = args.get(1) else {
-        return Err(usage(who));
+        // **The one relaxation of this ladder, and it is `compat/`'s, not the reference's.** 1.12
+        // raises `Usage:` here — the tag gate above accepts four tags and an absent argument is
+        // none of them — and later clients made `SetPoint("POINT")` mean the default parent at the
+        // same point with no offset.
+        //
+        // Allowed because the real `ClassicAPI.dll` writes that form in its own embedded Lua
+        // (`f:SetPoint("CENTER");`, `tx:SetPoint(q[4]);`), so on the client this build already
+        // announces itself as (`CLASSIC_API_VERSION`) it has to work, or ClassicAPI's own windows
+        // would not build. Same judgement, and the same inconsistency if withheld, as
+        // `compat/classic_api/stdlib_backport.rs`'s; a build dropping `compat/` wants this leg
+        // back as `Err(usage(who))` and nothing else.
+        //
+        // It resolves to exactly what the reference's own *three-argument* shorthand does
+        // (`RelTarget::DefaultParent`, `0x7a270e`): the default parent, `rel_point` defaulted to
+        // `point` below, and the offsets falling through to (0, 0) because there are none to read.
+        // So this adds no anchor shape — it spells one the ladder already answers.
+        let point = point_from_str(&point_str).ok_or_else(|| unknown_point(who))?;
+        return Ok(PointArgs {
+            point,
+            target: RelTarget::DefaultParent,
+            rel_point: point,
+            x: 0.0,
+            y: 0.0,
+        });
     };
     let target = match rel_arg {
         Value::String(s) => RelTarget::Named(match s.to_str() {

@@ -126,21 +126,21 @@ fn setpoint_unresolved_name_raises() {
     assert!(s.take_warnings().is_empty());
 }
 
-/// The reference's other `SetPoint` raises: Usage (`0x87cc28`) when `relativeTo` is absent, since
-/// `lua_type(L,3)` is `TNONE` at the gate (`0x7a25e6-0x7a2620`); "Unknown region point"
-/// (`0x87cd04`, the 9-entry scan `0x6f1840`); "trying to anchor to itself" (`0x87cca8`,
-/// `0x87cd54`). The type gates run before the point scan, so an unknown point with no
-/// `relativeTo` answers Usage.
+/// The reference's other `SetPoint` raises: "Unknown region point" (`0x87cd04`, the 9-entry scan
+/// `0x6f1840`) and "trying to anchor to itself" (`0x87cca8`, `0x87cd54`); Usage (`0x87cc28`) for a
+/// `relativeTo` whose `lua_type` is none of the four the gate takes
+/// (`0x7a25e6-0x7a2620`). The type gates run before the point scan, so an unknown point with a
+/// *bad* `relativeTo` answers Usage.
+///
+/// **The absent-`relativeTo` leg is no longer one of them**: `object/anchor_args.rs` takes
+/// `SetPoint("POINT")` as the default parent, because the real `ClassicAPI.dll` writes that form
+/// itself. With no third argument there is no tag to gate, so an unknown point with no
+/// `relativeTo` now reports the point rather than Usage — asserted below, since that ordering is
+/// the thing the change moves.
 #[test]
 fn the_other_setpoint_raises() {
     let s = script();
     s.run(r#"f = CreateFrame("Frame", "Ladder")"#).unwrap();
-
-    let e = s
-        .run(r#"Ladder:SetPoint("CENTER")"#)
-        .unwrap_err()
-        .to_string();
-    assert!(e.contains("Usage: Ladder:SetPoint(\"point\""), "{e}");
 
     let e = s
         .run(r#"Ladder:SetPoint("MIDDLE", nil, "MIDDLE", 0, 0)"#)
@@ -152,7 +152,17 @@ fn the_other_setpoint_raises() {
         .run(r#"Ladder:SetPoint("MIDDLE")"#)
         .unwrap_err()
         .to_string();
-    assert!(e.contains("Usage:"), "the tag gate runs first: {e}");
+    assert!(
+        e.contains("Ladder:SetPoint(): Unknown region point"),
+        "nothing to tag-gate, so the point scan is what answers: {e}"
+    );
+
+    // A tag the gate does refuse still answers Usage, and still before the point scan.
+    let e = s
+        .run(r#"Ladder:SetPoint("MIDDLE", true)"#)
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("Usage: Ladder:SetPoint(\"point\""), "{e}");
 
     let e = s
         .run(r#"Ladder:SetPoint("CENTER", Ladder, "CENTER", 0, 0)"#)
@@ -164,19 +174,49 @@ fn the_other_setpoint_raises() {
     );
 }
 
-/// `lua_type(L,3)` tells `LUA_TNIL` (0, the screen root) from `LUA_TNONE` (-1, Usage), so the
-/// raise ladder must see the argument count Lua saw, not a padded or trimmed tuple.
+/// `lua_type(L,3)` tells `LUA_TNIL` (0, the screen root) from `LUA_TNONE` (-1, which the
+/// reference refuses and `compat/` reads as the default parent), so the ladder must see the
+/// argument count Lua saw, not a padded or trimmed tuple.
+///
+/// Both forms resolve now, and they must resolve to **different anchors** — that distinction is
+/// the whole reason the count has to survive. A trailing nil is the screen root; an absent one is
+/// the parent, which here is a 100x100 frame nowhere near the screen's corner.
 #[test]
-fn a_trailing_nil_relative_to_is_present_where_an_absent_one_is_not() {
-    let s = script();
-    s.run(r#"f = CreateFrame("Frame", "Trail")"#).unwrap();
-    s.run(r#"Trail:SetPoint("CENTER", nil)"#).unwrap();
-    assert_eq!(s.eval::<i64>("return Trail:GetNumPoints()").unwrap(), 1);
-    let e = s
-        .run(r#"Trail:SetPoint("CENTER")"#)
-        .unwrap_err()
-        .to_string();
-    assert!(e.contains("Usage:"), "{e}");
+fn a_trailing_nil_relative_to_is_the_screen_where_an_absent_one_is_the_parent() {
+    let mut s = script();
+    s.set_screen_size(800.0, 600.0);
+    s.run(
+        r#"
+        host = CreateFrame("Frame", "TrailHost")
+        TrailHost:SetPoint("BOTTOMLEFT", nil, "BOTTOMLEFT", 300, 200)
+        TrailHost:SetWidth(100) TrailHost:SetHeight(100)
+        nilled = CreateFrame("Frame", "TrailNil", TrailHost)
+        TrailNil:SetWidth(10) TrailNil:SetHeight(10)
+        TrailNil:SetPoint("BOTTOMLEFT", nil)
+        absent = CreateFrame("Frame", "TrailAbsent", TrailHost)
+        TrailAbsent:SetWidth(10) TrailAbsent:SetHeight(10)
+        TrailAbsent:SetPoint("BOTTOMLEFT")
+    "#,
+    )
+    .unwrap();
+    s.resolve();
+    assert_eq!(
+        s.eval::<i64>("return TrailNil:GetNumPoints()").unwrap(),
+        1,
+        "a trailing nil is an argument, not an absence"
+    );
+    assert_eq!(
+        s.eval::<(f32, f32)>("return TrailNil:GetLeft(), TrailNil:GetBottom()")
+            .unwrap(),
+        (0.0, 0.0),
+        "the explicit nil anchored to the screen root"
+    );
+    assert_eq!(
+        s.eval::<(f32, f32)>("return TrailAbsent:GetLeft(), TrailAbsent:GetBottom()")
+            .unwrap(),
+        (300.0, 200.0),
+        "the absent one anchored to the parent, as the three-argument shorthand does"
+    );
 }
 
 /// An explicit `nil` `relativeTo` is the screen root, not the parent (`0x7a2710` loads it from
