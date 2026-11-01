@@ -76,7 +76,7 @@ fn book_slots(
 
 /// nampower's `spellIdentifier`: a spell id, or a name resolved through the player's own book at
 /// its highest known rank (the same rule [`GetSpellIdForName`] follows).
-fn spell_ident(model: &crate::script::Model, v: Option<&mlua::Value>) -> Option<u32> {
+pub(super) fn spell_ident(model: &crate::script::Model, v: Option<&mlua::Value>) -> Option<u32> {
     match v? {
         mlua::Value::Integer(i) => u32::try_from(*i).ok(),
         mlua::Value::Number(n) => {
@@ -1549,7 +1549,8 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     //
     // Why these two matter more than a missing-global warning: DoiteAuras' `_SafeSpellUsable`
     // returns `1, 0` — usable, not out of power — when `IsSpellUsable` is absent, so every
-    // usability condition passed and an aura gated on one showed **always**.
+    // usability condition passed and an aura gated on one showed **always**. Answering with the
+    // wrong *shape* lands in the same place, which is what the return comment below is about.
     lua.globals().set(
         "IsSpellUsable",
         lua.create_function(|lua, ident: Option<mlua::Value>| {
@@ -1565,9 +1566,23 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
             }) else {
                 return Ok((None, None));
             };
-            // 1/nil, never a boolean: `_SafeSpellUsable` hands the pair straight back to callers
-            // that test it numerically.
-            Ok((found.0.then_some(1u32), Some(u32::from(found.1))))
+            // **1/0, and never nil for a spell the book knows.** Its callers switch on the
+            // number, and one refuses a nil outright: `SuperCleveRoidMacros/Core.lua:1035`
+            // has a branch labelled "IsSpellUsable returned 0 = wrong stance/form, not enough
+            // power type", reading the value straight out of `pcall(IsSpellUsable, …)`, and
+            // DoiteAuras' `_SafeSpellUsable` accepts an answer only `if ok and u ~= nil`
+            // (`DoiteConditions.lua:970`). Handed nil it walked its fallback chain to
+            // "treat as usable so icon doesn't die forever" (`:1022`), so **every** Usable-mode
+            // aura lit on cooldown alone, with stance, rage, range and reagents ignored. 0 is
+            // truthy in Lua, which would matter if a caller tested the value for truth; no caller
+            // in the corpus does so unguarded: `AlternativeClassicActionBars/Button.lua:1907`
+            // writes `elseif usable and usable ~= 0 then`, which is a line nobody writes against
+            // a function that answers 1/nil — it is the clearest statement of the convention in
+            // the corpus, and the rest compare `== 1`.
+            //
+            // The second return was already 0/1 rather than `IsUsableAction`'s 1/nil, so this
+            // makes the pair one convention instead of two.
+            Ok((Some(u32::from(found.0)), Some(u32::from(found.1))))
         })?,
     )?;
 
@@ -3234,10 +3249,11 @@ mod tests {
             .unwrap());
     }
 
-    /// `IsSpellUsable` answers the feed's pair as 1/nil and 1/0, never booleans: DoiteAuras'
-    /// `_SafeSpellUsable` hands both straight back to callers that test them numerically. A spell
-    /// outside the player's own book answers nothing at all, which is upstream's stated contract
-    /// and the signal the caller's fallback waits for.
+    /// `IsSpellUsable` answers the feed's pair as two numbers, 1/0 either side, never booleans
+    /// and never nil for a spell the book knows — `0` is the answer the DLL's own callers switch
+    /// on, and a nil is one of them (DoiteAuras) walking a fallback chain that ends in "usable".
+    /// A spell outside the player's own book answers nothing at all, which is upstream's stated
+    /// contract and the signal the caller's fallback waits for.
     #[test]
     fn spell_usable_answers_the_live_pair_and_nil_outside_the_book() {
         let mut s = UiScript::new().unwrap();
@@ -3253,11 +3269,22 @@ mod tests {
                 .collect(),
         );
 
-        assert_eq!(s.eval::<u32>("return IsSpellUsable(6673)").unwrap(), 1);
+        let fine: String = s
+            .eval("local a, b = IsSpellUsable(6673) return tostring(a) .. \"|\" .. tostring(b)")
+            .unwrap();
+        assert_eq!(fine, "1|0", "usable, and not for want of power");
         let oom: String = s
             .eval("local a, b = IsSpellUsable(20252) return tostring(a) .. \"|\" .. tostring(b)")
             .unwrap();
-        assert_eq!(oom, "nil|1", "unusable, and the power gate is why");
+        assert_eq!(oom, "0|1", "unusable, and the power gate is why");
+        // The gate both callers put the answer through, quoted: DoiteAuras' `_SafeSpellUsable`
+        // keeps a verdict only `if ok and u ~= nil` (`DoiteConditions.lua:970`), and a nil sent
+        // it down a chain ending at "treat as usable so icon doesn't die forever".
+        assert!(
+            s.eval::<bool>("local ok, u = pcall(IsSpellUsable, 20252) return ok and u ~= nil")
+                .unwrap(),
+            "the callers' own accept test refuses our answer for an unusable spell"
+        );
         // A name resolves through the book, highest rank first — rank 2 of Battle Shout.
         assert!(s
             .eval::<bool>("return IsSpellUsable(\"Battle Shout\") == nil")

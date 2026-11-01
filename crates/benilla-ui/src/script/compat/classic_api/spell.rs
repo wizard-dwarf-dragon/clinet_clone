@@ -415,22 +415,36 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<Table> {
         })?,
     )?;
 
-    // IsSpellUsable(spellID): approximated as "known and not on cooldown" — modern usability also
-    // weighs resource cost (mana/rage/energy) and range, neither tracked per spell id here.
+    // IsSpellUsable(spellID|name) -> isUsable, insufficientPower, off the live per-spell map
+    // `ui_action::state` pushes: the reference's own usable walk (`0x6e3d60`), the same answer the
+    // action bar greys its buttons with. Upstream's own list of what makes a spell unusable is
+    // "hasn't learned it, lacks mana or reagents, reactive conditions haven't been met" — not
+    // cooldown, and the walk agrees ("a running cooldown never greys here",
+    // `spell/usable.rs` leg 11), so `GetSpellCooldown` stays the question about cooldowns.
+    //
+    // This was approximated as "known and not on cooldown", which is the one thing upstream does
+    // *not* count and none of the things it does. For a reactive ability it inverted the answer:
+    // Overpower greys on the caster's combo-point byte (leg 5, `PLAYER_FIELD_BYTES` byte 1 — the
+    // byte the server sets when the proc banks), so the walk answers it only inside the proc
+    // window, while "off cooldown" showed it nearly always.
+    //
+    // pfUI's reactive indicator is the caller and it passes a **name**:
+    // `C_Spell.IsSpellUsable(icon.spellName)` (`modules/nampower.lua:130`, for Overpower, Revenge,
+    // Execute, Riposte, Mongoose Bite and Counterattack), against a signature of `u32` that raised
+    // on it once per frame while the indicator was switched on. It hands the answer straight to
+    // `SetShown`, so both returns stay booleans as upstream's are — a numeric 0 is truthy in Lua
+    // and would show every icon forever.
     t.set(
         "IsSpellUsable",
-        lua.create_function(|lua, spell_id: u32| {
+        lua.create_function(|lua, ident: Option<mlua::Value>| {
             let model = lua.app_data_ref::<Model>().expect("model app_data");
-            let now: f64 = lua.globals().get("__benilla_now").unwrap_or(0.0);
-            let Some(s) =
-                find_slot(&model, spell_id).and_then(|(slot, bank)| book_slot(&model, slot, bank))
-            else {
-                return Ok(false);
+            let Some(id) = super::super::nampower::spell_ident(&model, ident.as_ref()) else {
+                return Ok((false, false));
             };
-            let off_cooldown = s.cooldown.is_none_or(|(start_ms, duration_ms, enabled)| {
-                !enabled || (start_ms as f64 / 1000.0) + f64::from(duration_ms) / 1000.0 <= now
-            });
-            Ok(off_cooldown)
+            Ok(model
+                .spell_usable
+                .get(&id)
+                .map_or((false, false), |u| (u.usable, u.out_of_power)))
         })?,
     )?;
 
@@ -693,6 +707,63 @@ pub(super) fn install_globals(lua: &Lua, t: &Table) -> mlua::Result<()> {
 #[cfg(test)]
 mod tests {
     use crate::script::{SpellBookState, SpellSlotView, SpellTabView, UiScript};
+
+    /// `C_Spell.IsSpellUsable` answers the usable walk rather than "off cooldown", and takes the
+    /// name pfUI's reactive indicator passes it (`modules/nampower.lua:130`). Overpower is the case
+    /// that separates the two: the walk greys it outside its proc window, which is the whole point
+    /// of a reactive indicator, while "off cooldown" showed it nearly always.
+    #[test]
+    fn is_spell_usable_reads_the_usable_walk_and_takes_a_name() {
+        let mut s = UiScript::new().unwrap();
+        let slot = |spell_id: u32, name: &str| SpellSlotView {
+            spell_id,
+            name: name.into(),
+            rank: Some("Rank 1".into()),
+            ..Default::default()
+        };
+        s.set_spellbook(SpellBookState {
+            tabs: Vec::new(),
+            slots: vec![slot(7384, "Overpower"), slot(6572, "Revenge")],
+        });
+        let u = |usable, out_of_power| crate::script::SpellUsable {
+            usable,
+            out_of_power,
+            in_range: None,
+        };
+        // Outside the proc window, and on no cooldown at all.
+        s.set_spell_usable(
+            [(7384, u(false, false)), (6572, u(false, true))]
+                .into_iter()
+                .collect(),
+        );
+        assert!(!s
+            .eval::<bool>("return C_Spell.IsSpellUsable(7384)")
+            .unwrap());
+        assert!(
+            !s.eval::<bool>("return C_Spell.IsSpellUsable(\"Overpower\")")
+                .unwrap(),
+            "the caller passes a name, and it used to raise on one"
+        );
+        let pair: String = s
+            .eval(
+                "local a, b = C_Spell.IsSpellUsable(6572) \
+                 return tostring(a) .. \"|\" .. tostring(b)",
+            )
+            .unwrap();
+        assert_eq!(
+            pair, "false|true",
+            "both returns are booleans, which is what `SetShown` needs"
+        );
+        // The proc banks: the walk flips, with nothing about cooldowns changing.
+        s.set_spell_usable([(7384, u(true, false))].into_iter().collect());
+        assert!(s
+            .eval::<bool>("return C_Spell.IsSpellUsable(\"Overpower\")")
+            .unwrap());
+        // A spell the book does not carry answers false rather than raising.
+        assert!(!s
+            .eval::<bool>("return C_Spell.IsSpellUsable(\"Mongoose Bite\")")
+            .unwrap());
+    }
 
     /// `GetSpellMechanicByID`'s three-way answer, which is the consumer's own spec: nothing for an
     /// `GetSpellEffectMechanics` reads the **per-effect** column, which is a different question
