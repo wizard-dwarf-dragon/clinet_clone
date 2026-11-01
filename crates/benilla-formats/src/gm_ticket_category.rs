@@ -86,22 +86,17 @@ mod tests {
             .iter()
             .map(|c| (c.id, c.name.as_str()))
             .collect();
+        // The realm replaced 1.12's ten categories with two, so the help window offers a
+        // behaviour report and a character issue and nothing else. The ids are still what the
+        // ticket goes out on, and the order is still what the window paints.
         assert_eq!(
             rows,
             vec![
-                (1, "Stuck"),
-                (2, "Behavior/Harassment"),
-                (3, "Guild"),
-                (4, "Item"),
-                (5, "Environmental"),
-                (6, "Non-Quest/Creep"),
-                (7, "Quest/Quest NPC"),
-                (8, "Technical"),
-                (9, "Account/Billing"),
-                (10, "Character"),
+                (1, "I want to report someone's behavior"),
+                (2, "I have an issue with my character"),
             ],
             "the wire ids and the painted order both matter — see the module doc"
         );
-        assert_eq!(cat.len(), 10, "the whole shipped table");
+        assert_eq!(cat.len(), 2, "the whole shipped table");
     }
 }

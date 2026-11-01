@@ -114,7 +114,9 @@ mod tests {
         let data = crate::wow_data_or_skip!();
         let mut chain = crate::open_chain(&data).expect("open chain");
         let cat = load_anim_data_catalog(&mut chain).expect("load AnimationData");
-        assert_eq!(cat.len(), 208);
+        // 227, where 1.12 shipped 208: the realm adds animations. Its `AnimationData.dbc` is
+        // still 7 fields wide, which is the half a decoder depends on.
+        assert_eq!(cat.len(), 227);
 
         for (&id, row) in &cat.rows {
             assert!(

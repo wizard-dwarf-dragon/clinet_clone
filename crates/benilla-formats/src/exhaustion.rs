@@ -66,7 +66,15 @@ mod tests {
             .iter()
             .map(|r| (r.id, (r.name.as_str(), r.factor)))
             .collect();
-        assert_eq!(by_id[&1], ("Rested", 2.0), "the ×2 is this row's data");
+        // **1.5, not 1.12's 2.0.** The realm retuned rested experience, and this row is where
+        // the client reads the multiplier it shows — so our figure follows the realm's rather than
+        // the one every vanilla guide quotes. Data, not a decode slip: the file is still 15 fields
+        // wide and the other four rows are unchanged.
+        assert_eq!(
+            by_id[&1],
+            ("Rested", 1.5),
+            "the realm's rested multiplier is this row's data"
+        );
         assert_eq!(by_id[&2], ("Normal", 1.0));
         assert_eq!(by_id[&3], ("XXXTired", 1.0), "beta tier, never sent");
         assert_eq!(by_id[&4], ("XXXTired", 0.5));

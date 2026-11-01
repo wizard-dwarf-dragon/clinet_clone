@@ -212,15 +212,61 @@ mod tests {
             assert_eq!(cat.gesture(slot), Some(emote_id), "{what} slot -> emote id");
             assert_eq!(cat.anim(emote_id), Some(anim_id), "{what} emote -> AnimID");
         }
-        // One shipped row per bit, so the walk order cannot matter.
-        for bit in GESTURE_FLAG_BITS {
-            let carriers = cat
-                .emote_flags
+        // The walk order **does** matter here, where on 1.12 it could not: that file had one row
+        // per bit and the realm's has several. Bit `0x8` is carried by ids 1, 412 and 424, `0x10`
+        // by 6 and 424, `0x20` by 5 and 424. So this asserts the rule rather than the tally, and
+        // the rule is the reference's own two halves (`0x603a60`):
+        //
+        // 1. The bit test is an **if/else-if chain**, so a row fills at most one slot — the slot
+        //    of its *first* set bit. Row 424 carries `0x8|0x10|0x20` and competes for slot 0 only.
+        // 2. The scan walks the table **backwards** (`imul $0x1c` to the end, then `sub $0x1c`
+        //    per step) and **overwrites** the slot on each match, so the surviving write is the
+        //    earliest record. Ours walks forward and keeps the first, which is the same table.
+        let first_bit = |flags: u32| GESTURE_FLAG_BITS.iter().position(|b| flags & b != 0);
+        for (slot, bit) in GESTURE_FLAG_BITS.iter().enumerate() {
+            let carriers: Vec<u32> = {
+                let mut v: Vec<u32> = cat
+                    .emote_flags
+                    .iter()
+                    .filter(|(_, f)| *f & bit != 0)
+                    .map(|(id, _)| *id)
+                    .collect();
+                v.sort_unstable();
+                v
+            };
+            assert!(
+                !carriers.is_empty(),
+                "no shipped row carries {bit:#x} at all"
+            );
+            // Only the rows this bit is *first* for are candidates, and the lowest id of those
+            // wins. A row whose earlier bit is set belongs to that earlier slot instead.
+            let want = carriers
                 .iter()
-                .filter(|(_, f)| *f & bit != 0)
-                .count();
-            assert_eq!(carriers, 1, "exactly one shipped row carries {bit:#x}");
+                .copied()
+                .find(|id| cat.emote_flags.get(id).copied().and_then(first_bit) == Some(slot))
+                .unwrap_or_else(|| {
+                    panic!(
+                        "{bit:#x} has carriers {carriers:?} but none of them \
+                     reach slot {slot}, so the slot would be filled by no row"
+                    )
+                });
+            assert_eq!(
+                cat.gesture(slot),
+                Some(want),
+                "slot {slot} ({bit:#x}) must be the lowest id this bit is first for; \
+                 carriers {carriers:?}"
+            );
         }
+        // And the multi-bit row really is attributed to one slot only.
+        assert_eq!(
+            cat.emote_flags.get(&424).copied().and_then(first_bit),
+            Some(0),
+            "424 carries 0x8|0x10|0x20 and belongs to slot 0 alone"
+        );
+        assert!(
+            (1..GESTURE_FLAG_BITS.len()).all(|s| cat.gesture(s) != Some(424)),
+            "…so it must not have filled a later slot"
+        );
     }
 
     #[test]

@@ -315,7 +315,9 @@ mod tests {
         let data = crate::wow_data_or_skip!();
         let mut chain = crate::open_chain(&data).expect("open chain");
         let cat = load_area_sound_catalog(&mut chain).expect("load area-sound catalog");
-        assert_eq!(cat.len(), 1081, "all AreaTable rows load");
+        // 1481 `AreaTable` rows, where 1.12 shipped 1081 — the realm's own zones and subzones.
+        // 25 fields either way.
+        assert_eq!(cat.len(), 1481, "all AreaTable rows load");
 
         let elwynn = cat.resolve(12).expect("Elwynn resolves");
         assert_eq!(elwynn.area_name, "Elwynn Forest");

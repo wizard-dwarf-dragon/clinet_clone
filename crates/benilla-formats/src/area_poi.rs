@@ -127,7 +127,8 @@ mod tests {
         let data = crate::wow_data_or_skip!();
         let mut chain = crate::open_chain(&data).expect("open chain");
         let cat = load_area_poi_catalog(&mut chain).expect("load AreaPOI");
-        assert_eq!(cat.len(), 339, "all 339 rows load");
+        // 483, where 1.12 shipped 339: the realm adds points of interest. 29 fields either way.
+        assert_eq!(cat.len(), 483, "all 483 rows load");
 
         let mut nonempty_names = 0;
         let mut worldstate_nonzero = 0;
@@ -145,7 +146,7 @@ mod tests {
                 worldstate_nonzero += 1;
             }
         }
-        assert_eq!(nonempty_names, 339, "every row has a readable enUS name");
+        assert_eq!(nonempty_names, 483, "every row has a readable enUS name");
         assert!(
             worldstate_nonzero >= 100,
             "a meaningful share of rows carry a live WorldStateID: {worldstate_nonzero}"

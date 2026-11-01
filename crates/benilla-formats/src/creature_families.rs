@@ -232,15 +232,31 @@ mod tests {
             fams.icon(1),
             Some("Interface\\Icons\\Ability_Hunter_Pet_Wolf")
         );
-        // A warlock minion has one too, for `GetPetIcon`.
-        assert!(fams
-            .icon(15)
-            .is_some_and(|i| i.starts_with("Interface\\Icons\\")));
-
-        for id in 1..=27 {
+        // A warlock minion has **none** on this realm, where 1.12 gave each one an icon. That is
+        // the data and not a column slip: every hunter family in the same column answers a real
+        // path, and the file is still 18 fields wide. The consequence is worth naming —
+        // `GetPetIcon()` answers nil for a minion here, so an addon that concatenates it without a
+        // guard gets nothing rather than an icon.
+        const MINIONS: [u32; 8] = [15, 16, 17, 18, 19, 23, 28, 29];
+        for id in MINIONS {
             let Some(f) = fams.get(id) else { continue };
+            assert_eq!(
+                fams.icon(id),
+                None,
+                "minion {id} ({}) carries an icon",
+                f.name
+            );
+        }
+
+        // Every other shipped family does have one, across the whole of the realm's range.
+        for id in 1..=40 {
+            let Some(f) = fams.get(id) else { continue };
+            if MINIONS.contains(&id) {
+                continue;
+            }
             assert!(
-                fams.icon(id).is_some(),
+                fams.icon(id)
+                    .is_some_and(|i| i.to_ascii_lowercase().starts_with("interface\\icons\\")),
                 "family {id} ({}) has no icon",
                 f.name
             );
@@ -304,7 +320,11 @@ mod tests {
     fn the_real_creature_families_name_every_pet() {
         let Some(mut chain) = chain() else { return };
         let f = load_creature_families(&mut chain).expect("load CreatureFamily.dbc");
-        assert_eq!(f.len(), 23, "5875 ships 23 creature families");
+        // 35, where 5875 shipped 23: the realm backported the TBC pet families (Dragonhawk,
+        // Ravager, Warp Stalker, Sporebat, Nether Ray, Serpent) and added four of its own (Fox,
+        // Plagued, Horse, Moth), plus two warlock minions, Incubus (18) and Felguard (29). The
+        // ids are not contiguous either way — 10, 13, 14 and 22 are holes in both files.
+        assert_eq!(f.len(), 35, "the realm ships 35 creature families");
 
         assert_eq!(f.name(1), Some("Wolf"));
         assert_eq!(f.name(2), Some("Cat"));
@@ -316,8 +336,12 @@ mod tests {
         assert_eq!(f.name(19), Some("Doomguard"));
         assert_eq!(f.name(23), Some("Imp"));
 
-        // The id gaps: a dense 1..=23 read would shift half the table.
-        for missing in [10, 13, 14, 18, 22] {
+        // The realm filled 18 with Incubus, so the gaps are three rather than four.
+        assert_eq!(f.name(18), Some("Incubus"));
+        assert_eq!(f.name(29), Some("Felguard"));
+
+        // The id gaps that remain: a dense 1..=35 read would shift half the table.
+        for missing in [10, 13, 14, 22] {
             assert_eq!(f.name(missing), None, "id {missing} is not in the file");
         }
         assert_eq!(f.name(0), None);
@@ -382,8 +406,10 @@ mod tests {
         };
         assert_eq!(
             empty,
-            [15, 16, 17, 19, 23, 28],
-            "Felhunter/Voidwalker/Succubus/Doomguard/Imp + Remote Control — no tameable beast"
+            [15, 16, 17, 18, 19, 23, 28, 29],
+            "the six 1.12 rows with no diet plus the realm's two new minions, Incubus (18) and \
+             Felguard (29) — and still no tameable beast among them, which is what matters: the \
+             diet tooltip formats `BuildListString()`'s nil for an empty list and errors"
         );
     }
 

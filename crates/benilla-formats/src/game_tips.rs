@@ -70,7 +70,8 @@ mod tests {
         let data = crate::wow_data_or_skip!();
         let mut chain = crate::open_chain(&data).expect("open chain");
         let cat = load_game_tips(&mut chain).expect("load GameTips");
-        assert_eq!(cat.len(), 74, "the 5875 enGB chain ships 74 tips");
+        // 95, where the 5875 enGB chain shipped 74: the realm adds tips of its own.
+        assert_eq!(cat.len(), 95, "the realm's enGB chain ships 95 tips");
         assert!(
             cat.get(0).unwrap().starts_with("|cffffd100"),
             "the colour prefix is authored INTO the data, not added by the renderer: {:?}",
@@ -82,7 +83,7 @@ mod tests {
             cat.get(0)
         );
         assert!(
-            cat.get(74).is_none(),
+            cat.get(95).is_none(),
             "one past the end is None, not a panic"
         );
     }
