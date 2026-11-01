@@ -44,12 +44,16 @@ impl WorldMapAreaCatalog {
         self.by_id.get(&id)
     }
 
-    /// The continent-wide row (`area_id == 0`) for `map_id`, one per continent in 5875.
+    /// The continent-wide row (`area_id == 0`) for `map_id`: the **first** in file order, as the
+    /// reference's own walk takes it.
+    ///
+    /// 5875 had one such row per map, so the order never mattered. The realm ships two for map 0 —
+    /// 14 "Azeroth" and its own 694 "World" — and this used to `find` over the `by_id` `HashMap`,
+    /// which made the answer a coin flip between them from run to run. File order settles it on
+    /// Azeroth, the row 1.12 shipped.
     pub fn continent(&self, map_id: u32) -> Option<(u32, &WorldMapArea)> {
-        self.by_id
-            .iter()
+        self.iter()
             .find(|(_, a)| a.map_id == map_id && a.area_id == 0)
-            .map(|(&id, a)| (id, a))
     }
 
     /// Every row as `(id, row)`, in file order.
@@ -131,13 +135,70 @@ pub fn load_world_map_area_catalog(chain: &mut Chain) -> Result<WorldMapAreaCata
 mod tests {
     use super::*;
 
-    /// The 5875 table: both continents, Durotar's rect, and `AreaName` naming a real art folder.
+    /// The continents, Durotar's rect, and `AreaName` naming a real art folder.
+    ///
+    /// The realm's table is 175 rows where 5875 had 51, and 43 of them are dropped on purpose:
+    /// `AreaName` empty, `AreaID` 0 and the whole rect zero, one per instance map (33 Shadowfang
+    /// through 533 Naxxramas, then the realm's own 800s). An instance has no continent art, so
+    /// there is nothing for the row to name — but `AreaID == 0` is exactly what
+    /// `ui_world_map.rs:146` reads as "this row is a continent", so keeping them would put 43
+    /// unnamed continents in `GetMapContinents()`. [`crate::dbc::str_at`] folds an empty string to
+    /// `None` and the loader's `else { continue }` drops the row, which is the behaviour this test
+    /// pins; it is deliberate, not incidental.
     #[test]
     fn real_world_map_area_has_continents_and_durotar_and_art_folder() {
         let data = crate::wow_data_or_skip!();
         let mut chain = crate::open_chain(&data).expect("open chain");
         let cat = load_world_map_area_catalog(&mut chain).expect("load WorldMapArea");
-        assert_eq!(cat.len(), 51, "all 51 rows load");
+        assert_eq!(
+            cat.len(),
+            132,
+            "the named rows load; 5875 had all 51 of its"
+        );
+
+        // The three continent rows, and the third is the realm's: a second sheet over map 0 called
+        // "World". 5875 had only Kalimdor and Azeroth, so `GetMapContinents()` grew an entry.
+        let mut continents: Vec<(u32, u32, &str)> = cat
+            .iter()
+            .filter(|(_, a)| a.area_id == 0)
+            .map(|(id, a)| (id, a.map_id, a.name.as_str()))
+            .collect();
+        continents.sort_unstable();
+        assert_eq!(
+            continents,
+            vec![(13, 1, "Kalimdor"), (14, 0, "Azeroth"), (694, 0, "World")]
+        );
+
+        // Nothing nameless survived, and no surviving row carries a degenerate rect — the two
+        // properties the drop exists to keep.
+        assert!(
+            cat.iter().all(|(_, a)| !a.name.is_empty()),
+            "a nameless row reached the catalog"
+        );
+        // "World" is named and has art — `Interface\WorldMap\World\World1.blp` ships in
+        // patch-M — but all four of its rect columns are zero, and it is the only named row like
+        // that. `map_proj::zone_uv`'s `axis` already refuses a zero span and answers 0.0 rather
+        // than dividing, so selecting that continent puts a blip in the corner; it does not NaN.
+        let degenerate: Vec<(u32, &str)> = cat
+            .iter()
+            .filter(|(_, a)| a.loc_left == a.loc_right || a.loc_top == a.loc_bottom)
+            .map(|(id, a)| (id, a.name.as_str()))
+            .collect();
+        assert_eq!(
+            degenerate,
+            vec![(694, "World")],
+            "only the realm's World sheet ships a zero rect"
+        );
+        let world = cat.get(694).expect("row 694");
+        assert_eq!(
+            (
+                world.loc_left,
+                world.loc_right,
+                world.loc_top,
+                world.loc_bottom
+            ),
+            (0.0, 0.0, 0.0, 0.0)
+        );
 
         let azeroth = cat.get(14).expect("Azeroth continent row (id 14)");
         assert_eq!((azeroth.map_id, azeroth.area_id), (0, 0));
@@ -147,8 +208,12 @@ mod tests {
         assert_eq!((kalimdor.map_id, kalimdor.area_id), (1, 0));
         assert_eq!(kalimdor.name, "Kalimdor");
 
+        // Two rows answer map 0 now, and file order must keep picking 1.12's.
         let (azeroth_id, _) = cat.continent(0).expect("Azeroth via continent(0)");
-        assert_eq!(azeroth_id, 14);
+        assert_eq!(
+            azeroth_id, 14,
+            "not the realm's World row, which is also map 0"
+        );
         let (kalimdor_id, _) = cat.continent(1).expect("Kalimdor via continent(1)");
         assert_eq!(kalimdor_id, 13);
 

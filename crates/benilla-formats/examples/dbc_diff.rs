@@ -134,28 +134,6 @@ fn main() -> Result<()> {
     // `copies` is ascending priority, so the client reads the last one.
     let win = open(copies[copies.len() - 1].0)?;
 
-    // `--row=N` just prints that row of the winning copy, text slots as text: for naming the thing
-    // behind an id a decoded catalog only gave a number for.
-    if let Some(want) = row_arg {
-        match win.rows.get(&want) {
-            Some(r) => {
-                let cells: Vec<String> = r
-                    .iter()
-                    .enumerate()
-                    .map(|(f, &v)| {
-                        if win.is_text(v) {
-                            format!("[{f}] {:?}", win.text(v))
-                        } else {
-                            format!("[{f}] {v}")
-                        }
-                    })
-                    .collect();
-                println!("\nrow {want}: {}", cells.join("  "));
-            }
-            None => println!("\nno row {want}"),
-        }
-        return Ok(());
-    }
     let base = match base_arg {
         Some(ref want) => copies
             .iter()
@@ -174,6 +152,33 @@ fn main() -> Result<()> {
         file_name(base.0)
     );
     let old = open(base.0)?;
+
+    // `--row=N` prints that row of the winning copy and of the baseline, text slots as text: for
+    // naming the thing behind an id a decoded catalog only gave a number for, and for reading a row
+    // the realm *deleted*, which is only legible in the copy underneath.
+    if let Some(want) = row_arg {
+        let dump = |t: &Table, label: &str| match t.rows.get(&want) {
+            Some(r) => {
+                let cells: Vec<String> = r
+                    .iter()
+                    .enumerate()
+                    .map(|(f, &v)| {
+                        if t.is_text(v) {
+                            format!("[{f}] {:?}", t.text(v))
+                        } else {
+                            format!("[{f}] {v}")
+                        }
+                    })
+                    .collect();
+                println!("{label} row {want}: {}", cells.join("  "));
+            }
+            None => println!("{label} has no row {want}"),
+        };
+        println!();
+        dump(&win, "wins ");
+        dump(&old, "under");
+        return Ok(());
+    }
     println!(
         "\nwins: {} rows x {} fields      under: {} rows x {} fields",
         win.rows.len(),

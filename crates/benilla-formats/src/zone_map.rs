@@ -37,6 +37,17 @@ mod tests {
     use super::*;
 
     /// Cell 12735 is Goldshire: row from wx = -9450, column from wy = 60.
+    ///
+    /// The realm repainted both bitmaps (its own copies in patch-3 and patch-4) at a coarser
+    /// granularity: every id it writes is a **zone**, where 1.12 wrote sub-areas and left the
+    /// client to roll them up. Azeroth carries 1874 labelled cells over 34 distinct ids, all
+    /// zone-level, where `patch.MPQ` had 2630 over 334 of which 310 were sub-areas — Northshire
+    /// Valley, Crystal Lake, Fargodeep Mine. Comparing the two after the one-hop parent rollup
+    /// `ui_world_map.rs:193` applies: 1280 cells agree, 534 name a *different* zone, 816 lost a
+    /// zone and 60 gained one, so this is a redrawn map and not a mechanical flattening.
+    ///
+    /// Nothing of ours needed changing — the rollup is simply a no-op on an already-flat grid —
+    /// and the cost is that the ~800 cells the realm left blank name no zone on hover.
     #[test]
     fn real_azeroth_zone_map_goldshire_cell() {
         let data = crate::wow_data_or_skip!();
@@ -45,9 +56,32 @@ mod tests {
         assert_eq!(grid.len(), 16384);
         assert_eq!(grid[12735], 12, "the Goldshire cell is Elwynn Forest");
         let nonzero = grid.iter().filter(|&&v| v != 0).count();
+        assert_eq!(nonzero, 1874, "labelled cells; 1.12's file had 2630");
+
+        // The structural claim behind that number, and the one a decode slip would break: every
+        // labelled cell names a real `AreaTable` row that is itself a zone. 1.12's file fails this.
+        let areas = crate::load_area_table_catalog(&mut chain).expect("load AreaTable");
+        let not_a_zone: Vec<u32> = {
+            let mut v: Vec<u32> = grid
+                .iter()
+                .copied()
+                .filter(|&id| id != 0)
+                .filter(|&id| areas.get(id).is_none_or(|r| r.zone_id != 0))
+                .collect();
+            v.sort_unstable();
+            v.dedup();
+            v
+        };
         assert!(
-            (2000..6000).contains(&nonzero),
-            "land cells in a plausible band, got {nonzero}"
+            not_a_zone.is_empty(),
+            "every labelled cell is a top-level zone: {not_a_zone:?}"
+        );
+        let distinct: std::collections::BTreeSet<u32> =
+            grid.iter().copied().filter(|&v| v != 0).collect();
+        assert_eq!(
+            distinct.len(),
+            34,
+            "distinct zones painted; 1.12 had 334 ids"
         );
     }
 }

@@ -138,7 +138,20 @@ mod tests {
         let data = crate::wow_data_or_skip!();
         let mut chain = crate::open_chain(&data).expect("open chain");
         let cat = load_world_map_continent_catalog(&mut chain).expect("load WorldMapContinent");
-        assert_eq!(cat.len(), 2);
+        // Three rows where 5875 had two. The realm's is row 3, and its `MapID` is 42 — which the
+        // same patch *deleted* from `Map.dbc`, along with the rest of 1.12's dev test maps (13
+        // "Testing", 25 "Scott Test", 29 "CashTest", 37 "Azshara Crater", 42 "Collin's Test", 44
+        // "<unused> Monastery"). So the row names a map that does not exist.
+        //
+        // It is inert rather than broken: the continent list the world map builds comes from
+        // `WorldMapArea`'s `AreaID == 0` rows (`ui_world_map.rs:146`), which name maps 0 and 1
+        // only, and this table is reached by `wmc.get(map_id)` for those — never walked. Nothing
+        // asks for continent 42.
+        assert_eq!(cat.len(), 3, "5875 shipped two continents");
+        assert!(
+            cat.get(42).is_some(),
+            "the realm's third row is keyed on the map it deleted"
+        );
 
         let azeroth = cat.get(0).expect("Azeroth (mapId 0)");
         assert_eq!(

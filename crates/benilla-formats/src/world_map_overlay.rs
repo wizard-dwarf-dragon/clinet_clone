@@ -127,7 +127,10 @@ mod tests {
         let data = crate::wow_data_or_skip!();
         let mut chain = crate::open_chain(&data).expect("open chain");
         let cat = load_world_map_overlay_catalog(&mut chain).expect("load WorldMapOverlay");
-        assert_eq!(cat.len(), 526, "all 526 rows load");
+        // 707 rows where 5875 had 526, and `dbc_diff` says the realm did not extend this table but
+        // rebuilt it: 360 ids added, 179 removed and 347 of the survivors given a different texture
+        // and rect. So nothing here is 1.12's numbering — only the joins are worth asserting.
+        assert_eq!(cat.len(), 707, "all 707 rows load; 5875 had 526");
 
         let teldrassil = cat.for_area(41);
         assert!(
