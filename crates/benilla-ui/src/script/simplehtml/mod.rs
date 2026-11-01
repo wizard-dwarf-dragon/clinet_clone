@@ -288,6 +288,11 @@ fn build(model: &mut Model, fh: FrameHandle, blocks: &[Block]) {
                 let anchors = point
                     .map(|p| vec![anchor_for(prev_block, frame_id, p, next_y)])
                     .unwrap_or_default();
+                // `src=""` names no file, as `""` does on every texture setter (`0x770200`).
+                // Kept, it was the one path left in the UI that could put an empty string where a
+                // texture path goes, and the renderer then searched the patch chain for a nameless
+                // file and warned about a miss it could name neither the file nor the asker of.
+                let src = src.clone().filter(|p| !p.is_empty());
                 model.region_data.insert(
                     rh,
                     RegionData {
