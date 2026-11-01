@@ -513,17 +513,17 @@ mod tests {
     }
 
     /// The 5.1-only members this *dialect* removes stay removed in the finished VM — except the
-    /// five `compat/classic_api/stdlib_backport.rs` deliberately hands back, which is a documented
+    /// six `compat/classic_api/stdlib_backport.rs` deliberately hands back, which is a documented
     /// maintainer decision, not drift.
     ///
-    /// Split in two on purpose. For the restored five, asserting "nil" would be asserting the
+    /// Split in two on purpose. For the restored six, asserting "nil" would be asserting the
     /// opposite of the decision; instead this checks they are in the registry stash, which is
     /// proof *this layer* removed them and only compat put them back. For everything else the
     /// original assertion stands unchanged, so a genuine regression still fails here.
     #[test]
     fn the_5_1_only_members_are_not_offered() {
         let s = UiScript::new().unwrap();
-        for expr in ["table.maxn", "math.huge", "math.cosh", "coroutine"] {
+        for expr in ["table.maxn", "math.cosh", "coroutine"] {
             assert!(
                 s.eval::<bool>(&format!("return {expr} == nil")).unwrap(),
                 "{expr} is a Lua 5.1 addition — 1.12 does not have it, and nothing restores it"

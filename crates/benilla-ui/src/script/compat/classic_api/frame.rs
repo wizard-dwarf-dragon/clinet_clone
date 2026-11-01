@@ -78,6 +78,20 @@ end
 end
 "#;
 
+/// Texture-only: `SetColorTexture(r, g, b[, a])` is the modern name for `SetTexture`'s colour arm,
+/// which 1.12 already has (`0x770360` makes the 8x8 solid surface, and our `region/paint.rs` arm
+/// defaults the alpha to 1 exactly as it does). Retail split the two spellings when `SetTexture`
+/// stopped taking a colour; every Era-era addon writes the new one, and both of the addons being
+/// ported here are blocked on it — `Cinematic/Options.lua:701` paints its list border with it, and
+/// OpenMapClassic its map chrome.
+const TEXTURE_DELEGATES: &str = r#"
+return function(m)
+function m.SetColorTexture(self, r, g, b, a)
+    self:SetTexture(r, g, b, a)
+end
+end
+"#;
+
 /// FontString-only: `SetFormattedText` is `SetText(format(...))`. 1.12's `string.format` is the
 /// `format` global here, as `lua50.rs` leaves it.
 const FONTSTRING_DELEGATES: &str = r#"
@@ -157,6 +171,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         delegate(lua, key, GEOMETRY_DELEGATES)?;
         delegate(lua, key, SHOWN_DELEGATES)?;
     }
+    delegate(lua, REG_TEXTURE_METHODS, TEXTURE_DELEGATES)?;
     delegate(lua, REG_FONTSTRING_METHODS, FONTSTRING_DELEGATES)?;
 
     // `GetStringHeight()`: the laid-out height of the current text — wrapped to the declared

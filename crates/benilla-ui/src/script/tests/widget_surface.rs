@@ -291,6 +291,15 @@ const ALLOWED_BEYOND: &[(&str, &str, &str)] = &[
          AceGUI-3.0's Label and CheckBox call it unguarded",
     ),
     (
+        "SetColorTexture",
+        "Texture",
+        "ClassicAPI: the modern spelling of SetTexture's colour arm, which 1.12 already has \
+         (0x770360's 8x8 solid surface; region/paint.rs defaults the alpha to 1 as it does). \
+         Retail split the two names when SetTexture stopped taking a colour, so every Era-era \
+         addon writes this one — Cinematic/Options.lua:701 paints its list border with it and \
+         died at session start without it, and OpenMapClassic its map chrome",
+    ),
+    (
         "SetShown",
         "Button CheckButton ColorSelect DressUpModel EditBox FontString Frame GameTooltip LootButton MessageFrame Minimap Model MovieFrame PlayerModel ScrollFrame ScrollingMessageFrame SimpleHTML Slider StatusBar TabardModel Texture WorldFrame",
         "ClassicAPI: the Show/Hide pair as one call; frame_state.rs notes 1.12 registers no SetShown. On the two region leaves it is NOT that composition — they have no Show/Hide to compose from (the reference's Region map is geometry and identity only), so classic_api/frame.rs writes the same hidden flag region.rs's own Show/Hide do. pfUI calls it on a FontString: f.group:SetShown(...), api/unitframes.lua:582",

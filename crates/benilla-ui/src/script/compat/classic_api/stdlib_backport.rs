@@ -28,13 +28,18 @@
 //! | `math.fmod` | 2 |
 //! | `math.modf` | 1 |
 //! | `string.reverse` | 1 |
+//! | `math.huge` | 1 |
 //!
 //! `string.reverse` joined the list when SoftSpoken was installed — it is a ClassicAPI-dependent
-//! addon, so it writes 5.1 and its one `string.reverse` site is a load-time call.
+//! addon, so it writes 5.1 and its one `string.reverse` site is a load-time call. `math.huge`
+//! joined it when the two Addon_Ports addons were measured: `Cinematic/Core.lua:1103` is
+//! `local lastMovingOff = -math.huge` at **file scope**, so the nil stopped the addon's main file
+//! dead ("attempt to perform arithmetic on field `?`") and nothing after it ran. One site is the
+//! bar this table sets, and a load-time one at that.
 //!
 //! Deliberately **not** restored, because nothing calls them: `strrev`,
-//! `table.maxn`, `math.huge`, the hyperbolics, and `coroutine`. Each stays nil, so the surface
-//! grows by five names rather than by a whole library — and `table.maxn` in particular would
+//! `table.maxn`, the hyperbolics, and `coroutine`. Each stays nil, so the surface
+//! grows by six names rather than by a whole library — and `table.maxn` in particular would
 //! fight `lua50.rs`'s `n`-based table library, which is 5.0 semantics this client genuinely needs.
 //!
 //! ## What this costs, stated plainly
@@ -60,6 +65,12 @@ const RESTORED: &[(&str, &str)] = &[
     ("math", "fmod"),
     ("math", "modf"),
     ("string", "reverse"),
+    // Not a function: the stash is over `Value`, so a number restores the same way. The real
+    // `ClassicAPI.dll` carries `huge` in its own stdlib name table beside `fmod`, `modf`,
+    // `gmatch`, `match`, `select`, `maxn`, `cosh` and `reverse` (its string pool, the evidence
+    // class `benilla-dll-contract-from-strings` names), so this is what the client it claims to
+    // be actually has.
+    ("math", "huge"),
 ];
 
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
@@ -138,25 +149,24 @@ mod tests {
             "abc"
         );
         assert_eq!(s.eval::<f64>("return math.fmod(7, 3)").unwrap(), 1.0);
+        // `math.huge` is a number, not a function: the one site that needed it is file-scope
+        // arithmetic (`Cinematic/Core.lua:1103`, `-math.huge`), so negating it is the test.
+        assert!(s
+            .eval::<bool>("return -math.huge < -1e308 and math.huge > 1e308")
+            .unwrap());
         assert_eq!(
             s.eval::<(f64, f64)>("return math.modf(3.25)").unwrap(),
             (3.0, 0.25)
         );
     }
 
-    /// The narrowness is the point: five names, not a whole library. `table.maxn` especially must
+    /// The narrowness is the point: six names, not a whole library. `table.maxn` especially must
     /// stay gone — it fights `lua50.rs`'s `n`-based table library, which is 5.0 semantics this
     /// client relies on.
     #[test]
     fn nothing_beyond_the_measured_members_comes_back() {
         let s = UiScript::new().unwrap();
-        for expr in [
-            "strrev",
-            "table.maxn",
-            "math.huge",
-            "math.cosh",
-            "coroutine",
-        ] {
+        for expr in ["strrev", "table.maxn", "math.cosh", "coroutine"] {
             assert_eq!(
                 s.eval::<String>(&format!("return type({expr})")).unwrap(),
                 "nil",
