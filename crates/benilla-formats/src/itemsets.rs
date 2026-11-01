@@ -116,7 +116,18 @@ mod tests {
         assert_eq!(devout.items.len(), 8);
         assert!(!devout.bonuses.is_empty());
         assert!(devout.bonuses.iter().all(|&(n, s)| n >= 2 && s != 0));
-        assert_eq!(cat.set(161).expect("Defias Leather row").items.len(), 5);
+        // Six where 5875 had five: the realm appended item 81007, one of its own, to the set
+        // (`ItemID[10]` slot 5, after 1.12's 10399/10403/10402/10401/10400). 363 sets where 5875
+        // had 172, and every one of those 172 gained a name in five more locales — "Defiasleder",
+        // "\u8fea\u83f2\u4e9a\u76ae\u7532", "\u041a\u043e\u0436\u0430\u043d\u044b\u0435 \u0414\u043e\u0441\u043f\u0435\u0445\u0438…", "Cuero Defias", "Couro de D\u00e9fias" — the same five-locale fill
+        // the realm gave `EmotesText`.
+        let defias = cat.set(161).expect("Defias Leather row");
+        assert_eq!(defias.items.len(), 6, "5875 shipped five");
+        assert!(
+            defias.items.contains(&81_007),
+            "the realm's own item joined the set: {:?}",
+            defias.items
+        );
         assert!(
             cat.sets
                 .values()

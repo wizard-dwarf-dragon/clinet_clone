@@ -113,7 +113,9 @@ mod tests {
         let data = crate::wow_data_or_skip!();
         let mut chain = crate::open_chain(&data).expect("open chain");
         let cat = load_npc_greeting_catalog(&mut chain).expect("load npc greetings");
-        assert_eq!(cat.len(), 156, "all NPCSounds rows load");
+        // 247 where 5875 had 156, purely additive (91 new ids, none removed, 5 fields either way);
+        // the one pre-existing row patch-4 touched is 90, which gained two kits.
+        assert_eq!(cat.len(), 247, "all NPCSounds rows load; 5875 had 156");
 
         // Display 793 is `NPCSoundID` 50.
         let g = cat.for_display(793).expect("display 793 greets");

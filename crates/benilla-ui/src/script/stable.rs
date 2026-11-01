@@ -2,8 +2,10 @@
 //! ([`UiScript::set_stable`], every wire row resolved to strings) and the Lua's clicks queue verbs
 //! the app drains.
 //!
-//! The window shows slots 0..=2: 0 is the current pet, 1 and 2 the stable slots a hunter buys
-//! (`NUM_PET_STABLE_SLOTS` 2, two `StableSlotPrices.dbc` rows, vmangos `MAX_PET_STABLES` 2). The
+//! The window shows slots 0..=4: 0 is the current pet, 1..=4 the stable slots a hunter buys. The
+//! realm sells **four** where 1.12 sold two — its own `PetStable.lua` (patch-4) declares
+//! `NUM_PET_STABLE_SLOTS = 4` and its `StableSlotPrices.dbc` has four rows (5s, 5g, 250g, and a
+//! 1-copper fourth) against 1.12's two and vmangos's `MAX_PET_STABLES` 2. The
 //! wire's 1-based slot arrives rebased ([`benilla_protocol::messages::StabledPet::slot`]). Slot 0
 //! can hold a row with no pet out: a dismissed or distant pet still comes from the server's
 //! character-pet cache, and the stock window falls back to `GetStablePetInfo(0)` when
@@ -17,8 +19,11 @@ use mlua::{Lua, MultiValue, Value};
 
 use super::Model;
 
-/// The current pet plus the `NUM_PET_STABLE_SLOTS` (2) stable slots (`PetStable.lua:1`).
-pub const NUM_STABLE_SLOTS: usize = 3;
+/// The current pet plus the `NUM_PET_STABLE_SLOTS` stable slots (`PetStable.lua:1`), which the
+/// realm sets to 4. This has to agree with the FrameXML the realm ships: at 3 the window drew two
+/// slots the server would happily sell and `GetStablePetInfo(3)`/`(4)` answered nothing, so the
+/// last two buttons were dead.
+pub const NUM_STABLE_SLOTS: usize = 5;
 
 /// One stable window row, every wire field resolved to what the Lua renders. An empty slot is
 /// `None` in [`StableState::slots`]; an unbought one lies past [`StableState::num_stable_slots`].
@@ -43,13 +48,13 @@ pub struct StablePetSlot {
 /// The open stable's snapshot, pushed whole; `None` when no stable is open.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StableState {
-    /// Stable slots bought, 0..=2 (the wire's `numStableSlots`), not occupied: it enables buttons
+    /// Stable slots bought, 0..=4 (the wire's `numStableSlots`), not occupied: it enables buttons
     /// `1..=n` and prices the next slot.
     pub num_stable_slots: u32,
     /// The next slot's price in copper (`StableSlotPrices.dbc` row `num_stable_slots + 1`), 0 past
     /// the table, where the stock window has hidden the purchase row.
     pub next_slot_cost: u32,
-    /// The three window slots; index 0 is the current pet.
+    /// The five window slots; index 0 is the current pet.
     pub slots: [Option<StablePetSlot>; NUM_STABLE_SLOTS],
     /// A live pet is out: the client's pet-guid test (`[0xb714a0]|[0xb714a4]`), which forks a
     /// stabled pet's drop between swap and unstable. Not `slots[0].is_some()`: a dismissed or
@@ -58,7 +63,7 @@ pub struct StableState {
 }
 
 impl StableState {
-    /// `GetNumStablePets()`: how many of the three slots hold a pet.
+    /// `GetNumStablePets()`: how many of the slots hold a pet.
     fn num_pets(&self) -> u32 {
         self.slots.iter().filter(|s| s.is_some()).count() as u32
     }
@@ -418,8 +423,11 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(|_, _model: Value| Ok(()))?,
     )?;
 
-    // BuyStableSlot(): the client's silent gates, in order: an open stable, fewer than 2 slots
-    // (`0x4cb0c4`), a price row and affordability (`0x4cb122`).
+    // BuyStableSlot(): the client's silent gates, in order: an open stable, fewer than 4 slots,
+    // a price row and affordability (`0x4cb122`). The realm's own `WoW.exe` is the authority on
+    // that 4, and `0x4cb0bf` reads straight across — `cmp $0x4,%eax; je refuse` on the bought
+    // count, then `inc %eax` and `cmp 0xc0d728,%eax; jg refuse` against the price table's max id,
+    // which is `num_stable_slots != NUM_STABLE_SLOTS - 1 && next_slot_cost != 0` below.
     g.set(
         "BuyStableSlot",
         lua.create_function(|lua, ()| {
@@ -468,11 +476,18 @@ mod tests {
         }
     }
 
-    fn state(slots: [Option<StablePetSlot>; NUM_STABLE_SLOTS]) -> StableState {
+    /// A state from however many leading slots the case cares about, the rest empty — so a
+    /// fixture written for the first three still reads now the realm's window has five.
+    fn state<const N: usize>(slots: [Option<StablePetSlot>; N]) -> StableState {
+        assert!(N <= NUM_STABLE_SLOTS);
+        let mut all: [Option<StablePetSlot>; NUM_STABLE_SLOTS] = Default::default();
+        for (dst, src) in all.iter_mut().zip(slots) {
+            *dst = src;
+        }
         StableState {
             num_stable_slots: 1,
             next_slot_cost: 50_000,
-            slots,
+            slots: all,
             has_live_pet: true,
         }
     }
@@ -663,8 +678,7 @@ mod tests {
         let mut s = UiScript::new().unwrap();
         s.set_stable(Some(StableState {
             num_stable_slots: 2,
-            slots: [None, Some(pet(8, "Bruiser", 38)), None],
-            ..state([None, None, None])
+            ..state([None, Some(pet(8, "Bruiser", 38))])
         }));
         s.eval::<()>("PickupStablePet(1) ClickStablePet(2)")
             .unwrap();
@@ -690,10 +704,10 @@ mod tests {
         s.eval::<()>("BuyStableSlot()").unwrap();
         assert!(s.take_stable_intents().is_empty(), "unaffordable is silent");
 
-        // Both slots owned, with money restored so only the cap refuses.
+        // All four owned, with money restored so only the cap refuses.
         s.set_money(1_000_000);
         let mut full = state([None, None, None]);
-        full.num_stable_slots = 2;
+        full.num_stable_slots = 4;
         s.set_stable(Some(full));
         s.eval::<()>("BuyStableSlot()").unwrap();
         assert!(s.take_stable_intents().is_empty(), "the cap is silent");

@@ -95,23 +95,37 @@ mod tests {
         assert_eq!(cat.tile("Azeroth", 99, 99), None);
     }
 
-    /// The 5875 file: an Azeroth tile resolves to a hash that reads as a 256×256 BLP.
+    /// An Azeroth tile resolves to a name that reads as a 256×256 BLP.
+    ///
+    /// The realm's `md5translate.trs` (patch-4, 9794 rows against 5875's 8401) stopped hashing:
+    /// it maps a readable tile name to a readable *path*, `Azeroth\map32_48.blp`, and ships the
+    /// tile there. 1.12 mapped the same tile to `ea283abc0bf9637c3fad5e840a65b38b.blp`, which is
+    /// still in `texture.MPQ` at the same 33940 bytes — so the table is the only thing that moved,
+    /// and the lookup it exists for still has exactly one job: name → file under
+    /// `textures\Minimap\`.
     #[test]
     fn real_md5translate_resolves_azeroth_tile_and_hash_is_readable() {
         let data = crate::wow_data_or_skip!();
         let mut chain = crate::open_chain(&data).expect("open chain");
         let cat = load_minimap_translate(&mut chain).expect("load md5translate.trs");
-        assert_eq!(cat.len(), 8401, "all 8401 data rows parse to unique keys");
+        assert_eq!(
+            cat.len(),
+            9794,
+            "all data rows parse to unique keys; 5875's file had 8401"
+        );
 
-        let hash = cat
+        let name = cat
             .tile("Azeroth", 32, 48)
             .expect("Azeroth\\map32_48 resolves");
-        assert_eq!(hash, "ea283abc0bf9637c3fad5e840a65b38b.blp");
+        assert_eq!(name, "Azeroth\\map32_48.blp", "a path, not 5875's md5 name");
 
-        let tile_path = format!("textures\\Minimap\\{hash}");
-        let (w, h, _rgba) =
-            crate::read_texture_rgba(&mut chain, &tile_path).expect("hashed tile decodes as BLP");
+        let tile_path = format!("textures\\Minimap\\{name}");
+        let (w, h, _rgba) = crate::read_texture_rgba(&mut chain, &tile_path)
+            .expect("the named tile decodes as BLP");
         assert_eq!((w, h), (256, 256));
+        // 1.12's hashed copy is still in `texture.MPQ`, so the realm added a path rather than
+        // replacing the asset; only the table stopped pointing at the hash.
+        assert!(chain.contains("textures\\Minimap\\ea283abc0bf9637c3fad5e840a65b38b.blp"));
 
         // The interior key the minimap builds: the `.wmo` path without `World\` or extension,
         // then `_<group>_<X>_<Y>.blp`.

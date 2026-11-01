@@ -88,8 +88,20 @@ mod tests {
             "the list is multi-language in one table"
         );
 
+        // The realm does not extend this list, it *replaces* it: patch-4 ships a 93-byte
+        // `SpamMessages.dbc` of one row where `patch.MPQ`'s 2161 bytes held 28, and the chain walk
+        // takes the whole winning file rather than merging ids, so Blizzard's 28 gold-seller
+        // patterns are simply gone. What is left matches a rival server's address.
         let spam = load_spam_messages(&mut chain).expect("load SpamMessages");
-        assert_eq!(spam.len(), 28, "dbc.MPQ has no SpamMessages at all");
+        assert_eq!(
+            spam.len(),
+            1,
+            "patch-4 replaces patch.MPQ's 28 rows with one"
+        );
+        assert_eq!(
+            spam[0].pattern.trim_end(),
+            r"(w\s*w\s*w\s*\.)?\s*n\s*o\s*s\s*t\s*1\s*0\s*0\s*\.\s*c\s*o\s*m"
+        );
         assert!(
             spam.iter().all(|p| p.pattern.contains(r"\s*")),
             "every shipped spam row spaces its letters to defeat spacing"
