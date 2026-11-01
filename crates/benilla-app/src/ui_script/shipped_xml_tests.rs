@@ -1974,6 +1974,13 @@ fn assets_ui_does_not_grow() {
         // falls through into `attempt to call local 'handledata'`. There is no stock file to
         // migrate — AIO is the realm's, not Blizzard's. The file's own header has the trace.
         "AIOHandlers.lua",
+        // Not a window either: the ClassicAPI-era FrameXML templates addons inherit by name,
+        // which have no stock 1.12 file to migrate from because 1.12 has no such templates. They
+        // live in XML rather than `script/compat/` only because `inherits=` is resolved by the
+        // loader and cannot be answered from Lua. Ace3 names two of them **unguarded**, so a
+        // missing one raises inside the library: `CreateFrame(): Couldn't find inherited node
+        // "DialogBorderOpaqueTemplate"` is where OpenMapClassic stopped, on its first file.
+        "CompatTemplates.xml",
         "ContainerFrameAdapters.xml",
         "GameMenuFrame.xml",
         "KeyBindingsPage.xml",

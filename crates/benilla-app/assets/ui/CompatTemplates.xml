@@ -1,0 +1,93 @@
+<Ui>
+    <!--
+        The ClassicAPI-era FrameXML templates addons on this install inherit by name. Not windows:
+        there is nothing to migrate, because 1.12 does not have these templates at all — they are
+        the same kind of surface as `script/compat/`'s verbs, declared here because `inherits=` is
+        resolved by the XML loader and cannot be answered from Lua.
+
+        Both are used **unguarded inside Ace3 itself**, so this is not one addon's problem:
+        `AceGUIContainer-Frame.lua:179` and `:206` and `AceGUIContainer-DropDownGroup.lua:128`
+        name `BackdropTemplate`, and `AceConfigDialog-3.0.lua:573` names
+        `DialogBorderOpaqueTemplate`. A missing template makes `CreateFrame` raise
+        ("Couldn't find inherited node"), which is where OpenMapClassic stopped — on its first
+        file, in a library, before a line of its own code ran.
+    -->
+
+    <!--
+        9.0 moved the backdrop off the C side and gave addons `BackdropTemplateMixin` to put it
+        back; 1.12 has `SetBackdrop`/`GetBackdrop`/`SetBackdropColor`/`SetBackdropBorderColor` as
+        real frame methods, so the template is correctly **empty** — a frame inheriting it already
+        answers all four. The global the mixin idiom tests for
+        (`BackdropTemplateMixin and "BackdropTemplate" or nil`) is set beside it, its methods
+        forwarding to those stock ones so `Mixin(f, BackdropTemplateMixin)` is a no-op rather than
+        a shadow. `OnBackdropLoaded`/`OnBackdropSizeChanged` are the hooks 9.0's own template
+        fires; ours have nothing to recompute, and an addon that calls one gets a function rather
+        than a nil.
+    -->
+    <Frame name="BackdropTemplate" virtual="true"/>
+
+    <!--
+        A dialog border frame, which is all Ace3 wants of it: `local border = CreateFrame("Frame",
+        nil, frame, "DialogBorderOpaqueTemplate")` then `border:SetAllPoints(frame)`. Era's own is
+        nine textures out of `SharedUIPanelTemplates.xml`; the same shape in 1.12's vocabulary is
+        one `<Backdrop>` over this client's dialog art, which is what every stock 1.12 dialog
+        draws and what our `GameMenuFrame.xml` already uses. The opaque variant differs only in
+        its background alpha, hence the two rows.
+
+        `enableMouse` stays off: it is a decoration over a frame that handles its own input, and a
+        border that ate clicks would make an Ace options window unusable.
+    -->
+    <Frame name="DialogBorderTemplate" virtual="true">
+        <Backdrop bgFile="Interface\DialogFrame\UI-DialogBox-Background" edgeFile="Interface\DialogFrame\UI-DialogBox-Border" tile="true">
+            <BackgroundInsets><AbsInset left="11" right="12" top="12" bottom="11"/></BackgroundInsets>
+            <TileSize><AbsValue val="32"/></TileSize>
+            <EdgeSize><AbsValue val="32"/></EdgeSize>
+            <Color r="1" g="1" b="1" a="0.85"/>
+        </Backdrop>
+    </Frame>
+
+    <Frame name="DialogBorderOpaqueTemplate" virtual="true">
+        <Backdrop bgFile="Interface\DialogFrame\UI-DialogBox-Background" edgeFile="Interface\DialogFrame\UI-DialogBox-Border" tile="true">
+            <BackgroundInsets><AbsInset left="11" right="12" top="12" bottom="11"/></BackgroundInsets>
+            <TileSize><AbsValue val="32"/></TileSize>
+            <EdgeSize><AbsValue val="32"/></EdgeSize>
+            <Color r="1" g="1" b="1" a="1"/>
+        </Backdrop>
+    </Frame>
+
+    <Script><![CDATA[
+        -- The mixin 9.0 shipped so addons could call the backdrop methods it had removed. Here
+        -- the stock methods are the real ones, so each row forwards; the table exists for the
+        -- `BackdropTemplateMixin and "BackdropTemplate"` test and for `Mixin()`.
+        BackdropTemplateMixin = {}
+
+        function BackdropTemplateMixin.OnBackdropLoaded(self) end
+        function BackdropTemplateMixin.OnBackdropSizeChanged(self) end
+
+        function BackdropTemplateMixin.SetupTextureCoordinates(self) end
+
+        function BackdropTemplateMixin.ApplyBackdrop(self)
+            -- 9.0's own ApplyBackdrop re-reads `self.backdropInfo`; ours hands it to the stock
+            -- setter, which is the same journey with the C side still present.
+            if self.backdropInfo then
+                self:SetBackdrop(self.backdropInfo)
+                if self.backdropColor then
+                    local c = self.backdropColor
+                    self:SetBackdropColor(c.r, c.g, c.b, self.backdropColorAlpha or 1)
+                end
+                if self.backdropBorderColor then
+                    local c = self.backdropBorderColor
+                    self:SetBackdropBorderColor(c.r, c.g, c.b, self.backdropBorderColorAlpha or 1)
+                end
+            end
+        end
+
+        function BackdropTemplateMixin.ClearBackdrop(self)
+            self:SetBackdrop(nil)
+        end
+
+        -- No getter rows: 1.12's own `GetBackdrop`/`GetBackdropColor`/`GetBackdropBorderColor`
+        -- already answer, and a forwarding copy would call *itself* once `Mixin()` had written it
+        -- onto the frame.
+    ]]></Script>
+</Ui>

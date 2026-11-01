@@ -86,6 +86,10 @@ Interface\FrameXML\ComboFrame.xml
 # Ours: the scroll parts of our options window and script log.
 ScrollTemplates.xml
 
+# The ClassicAPI-era templates addons inherit by name (Ace3 names two of them unguarded).
+# Templates only, so anywhere above the addon load is correct; here, beside our other one.
+CompatTemplates.xml
+
 Interface\FrameXML\UIPanelTemplates.lua
 
 Interface\FrameXML\UIPanelTemplates.xml
