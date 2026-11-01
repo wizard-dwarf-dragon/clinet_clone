@@ -609,9 +609,21 @@ mod tests {
                 );
             }
         }
+        // Dwarf-Mage *is* offered here, and this assertion used to say the opposite only because
+        // the gate below had nothing to fire on. [`CharCreateCatalog::chain_is_stock`] calls a
+        // chain stock when no playable race exceeds 8, so 1.12's nine races read as stock and the
+        // `UNUSED_COMBOS` skip applied; the realm's tenth race, High Elf, makes it patched and the
+        // skip correctly stops. The skip only ever modelled a compare in the *stock executable*
+        // (`0x4706b0`), and this install's own `WoW.exe` has none — the whole builder holds no
+        // immediate compare against 3 or 8 and gates on a `0xFE` sentinel (`cmpb $0xfe,0x1(%ecx)`
+        // at `0x4706e8`) instead. So the realm genuinely sells Dwarf Mages.
         assert!(
-            !cat.classes_for_race(3).contains(&8),
-            "the dead Dwarf-Mage row must not reach the create screen, patched chain or not"
+            cat.playable_races().contains(&10),
+            "the tenth race is what makes this chain non-stock"
+        );
+        assert!(
+            cat.classes_for_race(3).contains(&8),
+            "Dwarf-Mage reaches the create screen on a patched chain"
         );
 
         // The glue tokens against the shipped rows, pinning cols 26/27's male/female order; no

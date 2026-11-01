@@ -145,7 +145,31 @@ mod tests {
         let data = crate::wow_data_or_skip!();
         let mut chain = crate::open_chain(&data).expect("open chain");
         let cat = load_world_state_ui_catalog(&mut chain).expect("load WorldStateUI");
-        assert_eq!(cat.len(), 20, "all 20 rows load");
+        // 34 rows where 5875 had 20, and the realm also rewrote the text and tooltip on every one
+        // of those 20. Only 33 ids are distinct: **168 ships twice**, both map 0 / area 44, one
+        // reading "Banners Controlled: %3809w" and one "Tower Score : %3811w / %3813w". That is
+        // safe here because the table has no id lookup — [`WorldStateUiCatalog`] exposes only
+        // `rows()`, and the app filters by (map, area), so both readouts reach the frame, which is
+        // what two rows under one id can only have been meant to do.
+        assert_eq!(cat.len(), 34, "all 34 rows load; 5875 had 20");
+        let mut ids: Vec<u32> = cat.rows().map(|(id, _)| id).collect();
+        ids.sort_unstable();
+        let total = ids.len();
+        ids.dedup();
+        assert_eq!((total, ids.len()), (34, 33), "one id is doubled");
+        let doubled: Vec<&str> = cat
+            .rows()
+            .filter(|(id, _)| *id == 168)
+            .map(|(_, r)| r.text.as_str())
+            .collect();
+        assert_eq!(
+            doubled,
+            vec![
+                "Banners Controlled: %3809w",
+                "Tower Score : %3811w / %3813w"
+            ],
+            "both of id 168's readouts survive the load, in file order"
+        );
 
         let by_id = |id: u32| {
             cat.rows()
@@ -206,8 +230,10 @@ mod tests {
                 "Type is a small enum: {}",
                 row.ui_type
             );
+            // 5875's three live ids all sat in 2000..3000 (2338, 2339, 2426); the realm's six new
+            // ones run 3623..=3810, which its own text macros agree with (`%3809w`, `%3811w`).
             assert!(
-                row.state_variable == 0 || (2000..3000).contains(&row.state_variable),
+                row.state_variable == 0 || (2000..4000).contains(&row.state_variable),
                 "StateVariable lands in the live world-state id band: {}",
                 row.state_variable
             );
@@ -229,10 +255,22 @@ mod tests {
                 with_macro += 1;
             }
         }
-        assert_eq!(with_area, 5, "only the two outdoor zones narrow by area");
+        // Four zones narrow by area where 5875 had two, and the three new ones are outdoor PvP:
+        // Redridge Mountains (5 rows, the doubled id 168 among them), Hillsbrad Foothills and
+        // Silithus. The other 22 rows are area 0 — the battlegrounds, scoped by map alone.
+        let mut by_area: std::collections::BTreeMap<u32, usize> = Default::default();
+        for (_, r) in cat.rows() {
+            *by_area.entry(r.area_id).or_default() += 1;
+        }
         assert_eq!(
-            with_macro, 9,
-            "the always-up rows read the world-state table"
+            by_area.into_iter().collect::<Vec<_>>(),
+            vec![(0, 22), (44, 5), (139, 3), (267, 2), (1377, 2)],
+            "Redridge, Eastern Plaguelands, Hillsbrad and Silithus"
+        );
+        assert_eq!(with_area, 12, "5875 had 5, in two zones");
+        assert_eq!(
+            with_macro, 23,
+            "the always-up rows read the world-state table; 5875 had 9"
         );
     }
 }

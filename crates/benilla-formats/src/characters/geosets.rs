@@ -45,6 +45,29 @@ pub struct EquipGeosets {
     pub tabard_preview: bool,
 }
 
+/// `CharHairGeosets.dbc` as `(race, sex, variation) -> GeosetID`, first row per key.
+///
+/// Split out from [`CharacterGeosets::load`] so the first-row-wins rule can be tested on bytes.
+/// 1.12 shipped the goblin male's variation 0 four times (geosets 1, 2, 1, 2) and that was the one
+/// duplicated key in the file; the realm re-authored the whole table — 299 rows against 148, 136
+/// of them rewritten — and no shipped key repeats any more. The rule still has to hold, so it is
+/// covered synthetically rather than by whatever the data happens to contain.
+fn hair_geosets_from_bytes(bytes: &[u8]) -> Result<HashMap<(u8, u8, u8), u32>> {
+    let rs = parse(bytes, char_hair_geosets_schema(), "CharHairGeosets")?;
+    let mut m = HashMap::with_capacity(rs.records().len());
+    for r in rs.records() {
+        // fields: ID, RaceID, SexID, VariationID(hairStyle), GeosetID, ShowScalp.
+        if let (Some(race), Some(sex), Some(var), Some(geoset)) =
+            (u32_at(r, 1), u32_at(r, 2), u32_at(r, 3), u32_at(r, 4))
+        {
+            // The first row wins.
+            m.entry((race as u8, sex as u8, var as u8))
+                .or_insert(geoset);
+        }
+    }
+    Ok(m)
+}
+
 impl CharacterGeosets {
     /// The geosets (`skinSectionId`s) this appearance draws, sorted and deduplicated: the naked
     /// set, then the eight equipment branches B1–B8 of `0x477520`.
@@ -169,19 +192,7 @@ impl CharacterGeosets {
             let bytes = chain
                 .read_file(CHAR_HAIR_GEOSETS)
                 .with_context(|| format!("reading {CHAR_HAIR_GEOSETS}"))?;
-            let rs = parse(&bytes, char_hair_geosets_schema(), "CharHairGeosets")?;
-            let mut m = HashMap::with_capacity(rs.records().len());
-            for r in rs.records() {
-                // fields: ID, RaceID, SexID, VariationID(hairStyle), GeosetID, ShowScalp.
-                if let (Some(race), Some(sex), Some(var), Some(geoset)) =
-                    (u32_at(r, 1), u32_at(r, 2), u32_at(r, 3), u32_at(r, 4))
-                {
-                    // The first row wins.
-                    m.entry((race as u8, sex as u8, var as u8))
-                        .or_insert(geoset);
-                }
-            }
-            m
+            hair_geosets_from_bytes(&bytes)?
         };
         let facial = {
             let bytes = chain
@@ -539,14 +550,59 @@ mod tests {
         assert!(set.contains(&1), "max(1, 0) = scalp geoset 1");
     }
 
-    /// The shipped CharHairGeosets repeats only the goblin male's one style, and the first row,
-    /// geoset 1, the bare scalp, wins; geoset 2 adds an untextured topknot.
+    /// A `CharHairGeosets.dbc` built by hand, with one key listed four times exactly as 1.12
+    /// listed the goblin male's: the first row wins and the rest are dropped.
+    ///
+    /// This is the synthetic half of a rule the shipped data no longer exercises — the realm's
+    /// re-authored table has no duplicated key at all — so without this the loader's `or_insert`
+    /// could be flipped to `insert` and nothing would notice.
     #[test]
-    fn goblin_male_hair_takes_the_first_of_four_duplicate_rows() {
+    fn a_repeated_key_takes_its_first_row() {
+        /// `ID, RaceID, SexID, VariationID, GeosetID, ShowScalp`, six u32 columns.
+        fn dbc(rows: &[[u32; 6]]) -> Vec<u8> {
+            let mut b = Vec::new();
+            b.extend_from_slice(b"WDBC");
+            b.extend_from_slice(&(rows.len() as u32).to_le_bytes());
+            b.extend_from_slice(&6u32.to_le_bytes());
+            b.extend_from_slice(&24u32.to_le_bytes());
+            b.extend_from_slice(&1u32.to_le_bytes());
+            for r in rows {
+                for v in r {
+                    b.extend_from_slice(&v.to_le_bytes());
+                }
+            }
+            b.push(0);
+            b
+        }
+
+        // 1.12's goblin-male block: race 9, sex 0, variation 0, geosets 1, 2, 1, 2.
+        let m = hair_geosets_from_bytes(&dbc(&[
+            [1, 9, 0, 0, 1, 1],
+            [2, 9, 0, 0, 2, 1],
+            [3, 9, 0, 0, 1, 1],
+            [4, 9, 0, 0, 2, 1],
+        ]))
+        .expect("parse");
+        assert_eq!(m.len(), 1, "four rows, one key");
+        assert_eq!(
+            m.get(&(9, 0, 0)),
+            Some(&1),
+            "the bare scalp, not the topknot"
+        );
+
+        // And the later row is genuinely discarded, not merged: reverse the pair and 2 wins.
+        let m = hair_geosets_from_bytes(&dbc(&[[1, 9, 0, 0, 2, 1], [2, 9, 0, 0, 1, 1]]))
+            .expect("parse");
+        assert_eq!(m.get(&(9, 0, 0)), Some(&2));
+    }
+
+    /// The realm re-authored `CharHairGeosets` and left no duplicated key behind.
+    #[test]
+    fn no_shipped_hair_key_repeats_any_more() {
         let data = crate::wow_data_or_skip!();
         let mut chain = crate::open_chain(&data).expect("open chain");
 
-        // The file's rows, read without the loader.
+        // The file's rows, read without the loader, so a collapsed key is visible.
         let bytes = chain.read_file(CHAR_HAIR_GEOSETS).expect("CharHairGeosets");
         let rs = parse(&bytes, char_hair_geosets_schema(), "CharHairGeosets").expect("parse");
         let mut keys: HashMap<(u32, u32, u32), Vec<u32>> = HashMap::new();
@@ -557,30 +613,36 @@ mod tests {
                 keys.entry((race, sex, var)).or_default().push(geoset);
             }
         }
+        assert_eq!(rs.records().len(), 299, "299 rows; 5875 shipped 148");
         let dups: Vec<_> = keys.iter().filter(|(_, v)| v.len() > 1).collect();
-        assert_eq!(
-            dups.len(),
-            1,
-            "exactly one duplicated (race,sex,variation) key ships; got {dups:?}"
-        );
-        assert_eq!(
-            keys.get(&(9, 0, 0)).map(Vec::as_slice),
-            Some([1u32, 2, 1, 2].as_slice()),
-            "the goblin-male block is the duplicate, in file order"
+        assert!(
+            dups.is_empty(),
+            "5875's one duplicated key is gone and none replaced it; got {dups:?}"
         );
 
+        // Race 9, the goblin, is where the re-authoring shows: 1.12 gave it one style listed four
+        // times and sex-0 rows only, and the realm gives it a full set for both — 14 male
+        // variations and 17 female.
+        let count = |sex: u32| keys.keys().filter(|(r, s, _)| *r == 9 && *s == sex).count();
+        assert_eq!((count(0), count(1)), (14, 17), "goblin hair, both sexes");
+
         let cg = CharacterGeosets::load(&mut chain).expect("load customization tables");
+        // The male's variation 0 is `GeosetID` 0 now, where 1.12's winning row said 1. Both land
+        // on the scalp: `visible_geosets` takes `max(1, GeosetID)`, so bald is geoset 1, never 0.
         let set = cg.visible_geosets(9, 0, 0, 0, &EquipGeosets::default());
         assert!(
             set.contains(&1),
-            "goblin male shows the bare scalp (geoset 1)"
+            "goblin male variation 0 is bald — the scalp, not the body"
         );
         assert!(
             !set.contains(&2),
-            "goblin male does NOT show geoset 2 — the white topknot"
+            "and not geoset 2, which is now its own variation"
         );
-        // Race 9 ships only sex-0 rows, so the goblin female keeps the region base, the same scalp.
+        // The female's variation 0 is `GeosetID` 2, a styled head, so hers does show 2.
         let f = cg.visible_geosets(9, 1, 0, 0, &EquipGeosets::default());
-        assert!(f.contains(&1) && !f.contains(&2), "goblin female unchanged");
+        assert!(
+            f.contains(&2) && !f.contains(&1),
+            "goblin female variation 0 wears hair, not a bare scalp: {f:?}"
+        );
     }
 }

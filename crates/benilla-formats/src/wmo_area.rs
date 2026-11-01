@@ -169,8 +169,10 @@ mod tests {
         let data = crate::wow_data_or_skip!();
         let mut chain = crate::open_chain(&data).expect("open chain");
         let cat = load_wmo_area_catalog(&mut chain).expect("load WMOAreaTable");
-        // 21115 rows but 21105 distinct (wmo, nameset, group) keys: the shipped data repeats 10.
-        assert_eq!(cat.len(), 21105, "all distinct rows load");
+        // 26653 rows but 26570 distinct (wmo, nameset, group) keys: the shipped data repeats 83,
+        // where 5875's 21115 rows repeated 10. patch-4 added 5633 ids, removed 95 and changed 4080,
+        // so this table is heavily reworked rather than appended to.
+        assert_eq!(cat.len(), 26570, "all distinct rows load");
 
         // NSabbey (59): an unknown group falls back to the whole-WMO row, the monk chant.
         let abbey = cat.resolve(59, 0, 9999).expect("abbey default row");

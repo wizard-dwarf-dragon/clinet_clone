@@ -215,10 +215,21 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["MageArcane", "MageFire", "MageFrost"]
         );
-        // Every shipped tab's raceMask is 511, so race 10 admits nothing.
+        // Every shipped tab's raceMask is 1023, where 5875's was 511: the realm added a tenth
+        // `ChrRaces` row — id 10, "High Elf", on the Blood Elf art (`ClientFileString` "BloodElf")
+        // — and opened all 27 tabs to it rather than gating any class. So race 10 admits the whole
+        // Mage tree, which under 511 admitted nothing.
+        assert_eq!(
+            cat.tabs_for_class(10, MAGE).len(),
+            3,
+            "race bit 10 is inside 1023"
+        );
         assert!(
-            cat.tabs_for_class(10, MAGE).is_empty(),
-            "race bit 10 is outside 511"
+            (1..=9u8).all(|c| cat
+                .tabs_for_class(10, c)
+                .iter()
+                .all(|t| t.race_mask == 1023)),
+            "no tab gates the new race out"
         );
         // Every class has pages; vanilla's classes are 1-5, 7-9 and 11 (druid).
         for class in [1u8, 2, 3, 4, 5, 7, 8, 9, 11] {
