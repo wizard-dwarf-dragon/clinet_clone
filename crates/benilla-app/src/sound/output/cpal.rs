@@ -296,7 +296,11 @@ impl Stream {
 
         let errors = Arc::clone(notices);
         // Only `DeviceNotAvailable` and `StreamInvalidated` are fatal, as kira draws it; an ALSA
-        // xrun (`BufferUnderrun`) or `BackendSpecific` must not tear the stream down.
+        // xrun (`BufferUnderrun`) must not tear the stream down. `BackendSpecific` is not read
+        // either way: a `POLLERR` out of `alsa::poll()` arrives in it and does end cpal's ALSA
+        // loop, while an xrun arrives in it too and does not, and the string is all we get. What
+        // happened to the callback is the thing that matters, so `super::StallWatch` reads that
+        // instead and rebuilds a stream that went quiet, whatever was raised.
         let reported = std::sync::atomic::AtomicBool::new(false);
         let on_error = move |e: cpal::StreamError| {
             match e {
@@ -307,7 +311,10 @@ impl Stream {
                 // already counted as an underrun.
                 _ => {
                     if !reported.swap(true, Ordering::Relaxed) {
-                        bevy::log::warn!("audio: output stream reported {e} (stream kept)");
+                        bevy::log::warn!(
+                            "audio: output stream reported {e} — keeping the stream; the stall \
+                             watchdog rebuilds it if the callback stopped"
+                        );
                     }
                     return;
                 }
