@@ -100,10 +100,14 @@ mod tests {
         assert_eq!(cat.cursor_name(13), None);
         assert_eq!(cat.cursor_name(19), None); // Fishing
         assert_eq!(cat.cursor_name(0), None); // an empty lock slot's index
+                                              // A fourth row carries one now: id 20, "Survival", reusing the `PickLock` cursor. It is
+                                              // the realm's own lock type, and the cursor is what a player sees on a skinnable corpse.
+        assert_eq!(cat.cursor_name(20), Some("PickLock"));
+        assert_eq!(cat.name(20), Some("Survival"));
         assert_eq!(
             cat.len(),
-            3,
-            "only three LockType rows carry a CursorName in 5875"
+            4,
+            "four LockType rows carry a CursorName on this realm, three in 5875"
         );
 
         // A slip to `ResourceName` (field 10) would print "Requires Herbs".

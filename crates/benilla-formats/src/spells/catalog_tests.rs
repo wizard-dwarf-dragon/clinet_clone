@@ -217,7 +217,7 @@ fn real_spell_catalog_reads_open_lock_types() {
     );
 
     // The cast bar shows no name for `AttributesEx3 & 0x4` (`SPELL_ATTR_EX3_NO_CASTING_BAR_TEXT`),
-    // the one column separating 22810 from 6478; three shipped rows carry it.
+    // the one column separating 22810 from 6478; four shipped rows carry it (three in 5875).
     assert!(cat.get(22810).unwrap().no_casting_bar_text());
     assert!(!cat.get(6478).unwrap().no_casting_bar_text());
     let silent: Vec<u32> = {
@@ -231,21 +231,36 @@ fn real_spell_catalog_reads_open_lock_types() {
     };
     assert_eq!(
         silent,
-        vec![6477, 22810, 26380],
-        "6477 Opening / 22810 Opening - No Text / 26380 zzOLDSummon Mouth Tentacle Visual"
+        vec![6477, 22810, 26380, 47405],
+        "6477 Opening / 22810 Opening - No Text / 26380 zzOLDSummon Mouth Tentacle Visual, plus \
+         one of the realm's own (47405) — four rows carry the attribute, three in 5875"
     );
 
     // The tool and reagent columns the pre-send possession check reads (`0x6e4000`): totems at
     // columns 40-41, reagents at 42-49 with their counts at 50-57.
+    // **The realm removed the professions' tool requirements.** Mining (2575) carried the Mining
+    // Pick (2901) in 1.12 and Skinning (8613) the Skinning Knife (7005); both are `[0, 0]` here,
+    // as are Herbalism, Blacksmithing, Cooking and First Aid. So you mine and skin bare-handed on
+    // this realm, and the pre-send possession check (`0x6e4000`) has nothing to refuse.
+    //
+    // Read, not assumed: the column still works. 362 rows carry a tool — Pick Lock's thieves'
+    // tools (`(1804, [5060, 0])`), the lockpicking trainer ranks, Rogue poisons at 11130 — so
+    // this is six rows blanked in the data, not a column slip. The reagent columns beside them
+    // are untouched, which `Slow Fall` below shows.
     assert_eq!(
         cat.get(2575).unwrap().totems,
-        [2901, 0],
-        "Mining requires the Mining Pick (2901)"
+        [0, 0],
+        "Mining needs no Mining Pick on this realm"
     );
     assert_eq!(
         cat.get(8613).unwrap().totems,
-        [7005, 0],
-        "Skinning requires the Skinning Knife (7005)"
+        [0, 0],
+        "Skinning needs no Skinning Knife on this realm"
+    );
+    assert_eq!(
+        cat.get(1804).unwrap().totems,
+        [5060, 0],
+        "…while Pick Lock still wants its thieves' tools (5060), so the column is read"
     );
     let slow_fall = cat.get(130).unwrap();
     assert_eq!(
@@ -1177,12 +1192,15 @@ fn the_language_declaring_spells_cover_nine_of_thirteen_languages() {
 
     // (spell, declared language, SkillLine.dbc id): every SPELL_EFFECT_LANGUAGE row but 25674.
     const DECLARED: &[(u32, u32, u32)] = &[
-        (668, 7, 98),     // Common
-        (669, 1, 109),    // Orcish
-        (670, 3, 115),    // Taurahe
-        (671, 2, 113),    // Darnassian
-        (672, 6, 111),    // Dwarvish
-        (813, 7, 137),    // "Thalassian (NYI)", declaring Common
+        (668, 7, 98),  // Common
+        (669, 1, 109), // Orcish
+        (670, 3, 115), // Taurahe
+        (671, 2, 113), // Darnassian
+        (672, 6, 111), // Dwarvish
+        // The realm **implemented** Thalassian: 1.12's row declared Common (7) because the
+        // language was not in, and this one declares 10, the `Languages.dbc` Thalassian row. That
+        // goes with its tenth playable race (see `languages.rs`).
+        (813, 10, 137),   // Thalassian, declaring Thalassian
         (814, 7, 138),    // "Draconic (NYI)", declaring Common
         (815, 7, 139),    // Demon Tongue, declaring Common
         (816, 7, 140),    // "Titan (NYI)", declaring Common
@@ -1224,8 +1242,9 @@ fn the_language_declaring_spells_cover_nine_of_thirteen_languages() {
         .collect();
     assert_eq!(
         understandable,
-        [1, 2, 3, 6, 7, 13, 14, 33].into_iter().collect(),
-        "only the eight player languages have both a declaring spell and a skill line"
+        [1, 2, 3, 6, 7, 10, 13, 14, 33].into_iter().collect(),
+        "nine player languages here, where 1.12 had eight: Thalassian (10) now has both a \
+         declaring spell and a skill line, which is what implementing it means"
     );
 
     // An ordinary ability declares nothing.

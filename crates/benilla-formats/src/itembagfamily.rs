@@ -84,6 +84,11 @@ mod tests {
         assert_eq!(cat.name(4), None);
         assert_eq!(cat.name(5), None);
         assert_eq!(cat.name(0), None, "family 0 must not render as \"NONE\"");
-        assert_eq!(cat.len(), 8, "the whole shipped table");
+        // The realm's four: the profession bags 1.12 never shipped a family row for.
+        assert_eq!(cat.name(10), Some("Meat"));
+        assert_eq!(cat.name(11), Some("Fish"));
+        assert_eq!(cat.name(12), Some("Leather"));
+        assert_eq!(cat.name(13), Some("Mining Supplies"));
+        assert_eq!(cat.len(), 12, "the whole shipped table");
     }
 }

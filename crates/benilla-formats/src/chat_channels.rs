@@ -191,12 +191,21 @@ mod tests {
                 (23, 0x10004, "WorldDefense", "WorldDefense"),
                 (24, 0x00000, "LookingForGroup", "LookingForGroup"),
                 (25, 0x20032, "GuildRecruitment - %s", "GuildRecruitment"),
+                // The realm's own: a global **World** channel, which 1.12 had no row for at all —
+                // there it was a player-made channel like any other. Flags `0x9` is
+                // `0x1 | 0x8`, so it is auto-joined and global rather than zone-scoped, and its
+                // pattern carries no `%s` because there is one of it.
+                (27, 0x00009, "World", "World"),
             ]
         );
 
-        // The auto-join set is the reference's `chat-cache.txt` `ZONECHANNELS` mask.
+        // The auto-join set is the reference's `chat-cache.txt` `ZONECHANNELS` mask. World joins
+        // itself too, so the mask gains bit 26.
         let mask: u32 = cat.auto_join_rows().map(|r| 1 << (r.id - 1)).sum();
-        assert_eq!(mask, 0x0020_0003, "General + Trade + LocalDefense");
+        assert_eq!(
+            mask, 0x0420_0003,
+            "General + Trade + LocalDefense + the realm's World"
+        );
     }
 
     #[test]
@@ -234,6 +243,17 @@ mod tests {
         assert_eq!(cat.zone_channel_id("General - Elwynn Forest"), 1);
         assert_eq!(cat.zone_channel_id("Trade - City"), 2);
         assert_eq!(cat.zone_channel_id("LocalDefense - Durotar"), 22);
-        assert_eq!(cat.zone_channel_id("World"), 0, "a custom channel is 0");
+        // "World" is a **shipped** channel here (row 27), not a player-made one, so it resolves.
+        assert_eq!(
+            cat.zone_channel_id("World"),
+            27,
+            "the realm's World channel"
+        );
+        // A genuinely player-made name still answers 0, which is what that check is for.
+        assert_eq!(
+            cat.zone_channel_id("GromsPartyChat"),
+            0,
+            "a custom channel is 0"
+        );
     }
 }

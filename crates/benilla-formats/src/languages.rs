@@ -264,8 +264,14 @@ mod tests {
         let mut chain = Chain::open(&data).expect("open patch chain");
         let langs = load_default_languages(&mut chain).expect("load");
 
-        // All nine `ChrRaces` rows resolve: the eight playable races and the Goblin.
-        assert_eq!(langs.len(), 9, "one entry per ChrRaces row");
+        // Ten `ChrRaces` rows resolve, where 1.12 had nine: the eight playable races, the Goblin,
+        // and the realm's own tenth race, which speaks **Common** — so it is Alliance-side.
+        assert_eq!(langs.len(), 10, "one entry per ChrRaces row");
+        assert_eq!(
+            langs.name(10, 0),
+            Some("Common"),
+            "the realm's tenth race is Alliance-side"
+        );
         // Alliance speaks Common, Horde Orcish; the racial language would give Darnassian.
         for race in [1, 3, 4, 7] {
             assert_eq!(langs.name(race, 0), Some("Common"), "race {race}");

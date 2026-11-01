@@ -224,7 +224,8 @@ mod tests {
         let data = crate::wow_data_or_skip!();
         let mut chain = Chain::open(&data).expect("open patch chain");
         let cat = load_emote_text_catalog(&mut chain).expect("load");
-        assert_eq!(cat.len(), 169, "one form table per EmotesText row");
+        // 171, where 1.12 shipped 169: the realm adds two emotes.
+        assert_eq!(cat.len(), 171, "one form table per EmotesText row");
 
         // ctx 0: someone else waves at someone else.
         assert_eq!(
@@ -298,12 +299,41 @@ mod tests {
     }
 
     /// An unshipped locale is empty everywhere, so the ladder runs dry: no line (`0x49b4bd`).
+    ///
+    /// Which columns are shipped moved with the realm: it fills **five** locales where 1.12's
+    /// enGB chain filled four. Column 5 (ruRU) is the one that arrived — this test used to use it
+    /// as its empty case — so the dry ladder is now shown on 1, 2 or 8, and the five that compose
+    /// are asserted so a column sliding under the ladder cannot pass unnoticed.
     #[test]
     fn an_unshipped_locale_composes_nothing() {
         let data = crate::wow_data_or_skip!();
         let mut chain = Chain::open(&data).expect("open patch chain");
         let cat = load_emote_text_catalog(&mut chain).expect("load");
-        assert_eq!(cat.compose(WAVE, &line("Bob", "Jane", "Me"), 5), None);
+        for empty in [1, 2, 8] {
+            assert_eq!(
+                cat.compose(WAVE, &line("Bob", "Jane", "Me"), empty),
+                None,
+                "locale {empty} ships nothing, so the ladder runs dry"
+            );
+        }
+        for (loc, want) in [
+            (0usize, "Bob waves at Jane."),
+            (3, "Bob winkt Jane zu."),
+            (5, "Bob машет Jane рукой."),
+            (6, "Bob saluda con la mano a Jane."),
+            (7, "Bob acena para Jane."),
+        ] {
+            assert_eq!(
+                cat.compose(WAVE, &line("Bob", "Jane", "Me"), loc)
+                    .as_deref(),
+                Some(want),
+                "locale {loc}"
+            );
+        }
+        // zhCN composes too; its text is asserted apart from the Latin ones for legibility.
+        assert!(cat
+            .compose(WAVE, &line("Bob", "Jane", "Me"), 4)
+            .is_some_and(|s| s.contains("Bob") && s.contains("Jane")));
         assert_eq!(cat.compose(9999, &line("Bob", "Jane", "Me"), 0), None);
     }
 
