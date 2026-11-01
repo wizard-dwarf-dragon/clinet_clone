@@ -144,13 +144,7 @@ fn hand_off_glue_music(
 /// The starvation watch over the held theme, and the handle's drop once it reaches `Stopped`.
 /// On the glue screens [`start_glue_music`] then restarts it; in the world it runs out and stays
 /// out.
-fn watch_glue_music(
-    mut music: NonSendMut<GlueMusic>,
-    // Wall time: the watch compares against the stream's own position, and the paced virtual
-    // clock is snapped and capped by `frame_pace`.
-    time: Res<Time<bevy::time::Real>>,
-    config: Res<SoundConfig>,
-) {
+fn watch_glue_music(mut music: NonSendMut<GlueMusic>, config: Res<SoundConfig>) {
     let music = &mut *music;
     // The Music slider rescales the playing theme in place (the `MusicVolume` re-apply walker
     // `0x7a6660(ecx=2)` matches the glue stream), except while the stop-fade runs.
@@ -173,7 +167,7 @@ fn watch_glue_music(
         music.watch.reset();
         return;
     }
-    music.watch.feed(h, f64::from(time.delta_secs()));
+    music.watch.feed(h);
 }
 
 /// Report the glue theme's voice into the global budget; it plays into `InWorld` too.

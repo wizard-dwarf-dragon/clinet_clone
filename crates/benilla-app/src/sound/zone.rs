@@ -249,8 +249,6 @@ fn zone_audio(
     config: Res<SoundConfig>,
     clock: Res<GameClock>,
     time: Res<Time>,
-    // The stream watch compares against wall time, not the paced virtual clock.
-    real: Res<Time<bevy::time::Real>>,
     world: benilla_world::world_point::WorldPoint,
     interior: Res<super::interior::CurrentInterior>,
     weather: Res<super::weather::WeatherAmbience>,
@@ -408,7 +406,7 @@ fn zone_audio(
     }
     // A track fading out on a dropped handle is not watched.
     if let Some(h) = &zone.music {
-        zone.music_watch.feed(h, f64::from(real.delta_secs()));
+        zone.music_watch.feed(h);
     }
     // The incoming leg of the ambience crossfade.
     let ambience_gain = fade_in_gain(&mut zone.ambience_fade_in, now);
@@ -759,8 +757,6 @@ fn lua_music(
     config: Res<SoundConfig>,
     // The clock `zone_audio` reads `next_track_at` against.
     time: Res<Time>,
-    // Wall time for the stream watch.
-    real: Res<Time<bevy::time::Real>>,
 ) {
     let zone = &mut *zone;
     let now = time.elapsed_secs_f64();
@@ -803,7 +799,7 @@ fn lua_music(
         );
     }
     if let Some(h) = zone.lua_music.as_ref() {
-        zone.lua_music_watch.feed(h, f64::from(real.delta_secs()));
+        zone.lua_music_watch.feed(h);
     }
 }
 
