@@ -712,6 +712,14 @@ pub(crate) struct Model {
     /// dispatches in that order across frames. Re-registering keeps a frame's position.
     pub(crate) event_to_frames: HashMap<String, Vec<FrameHandle>>,
     pub(crate) frame_events: HashMap<FrameHandle, HashSet<String>>,
+    /// ClassicAPI's `RegisterUnitEvent` (`compat/classic_api/frame.rs`): per frame, per event, the
+    /// unit tokens whose fire this frame wants. A frame with a row for an event is dispatched only
+    /// when `arg1` is one of them, which is the whole of what the modern verb does — the
+    /// registration itself is the stock one, in the stock list, in registration order.
+    ///
+    /// Empty for every frame that used plain `RegisterEvent`, and `fire_event_into` checks the map
+    /// is non-empty before looking anything up, so an install with no such addon pays one load.
+    pub(crate) frame_unit_events: HashMap<FrameHandle, HashMap<String, Vec<String>>>,
     /// ClassicAPI's `SetAttribute`/`GetAttribute` (`compat/classic_api/frame.rs`): a plain
     /// per-frame key/value store, which is all those two verbs fundamentally are. The *secure*
     /// half of the modern secure-template system (restricted execution, the state and attribute
@@ -1986,6 +1994,7 @@ impl Model {
             model_facts_wanted: Vec::new(),
             dirty_editboxes: Vec::new(),
             event_to_frames: HashMap::new(),
+            frame_unit_events: HashMap::new(),
             frame_events: HashMap::new(),
             frame_attributes: HashMap::new(),
             all_event_frames: Vec::new(),

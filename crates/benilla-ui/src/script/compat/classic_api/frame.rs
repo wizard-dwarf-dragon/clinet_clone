@@ -198,6 +198,40 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     .unwrap_or(0.0))
             })?,
         )?;
+
+        // `SetWordWrap(on)` / `CanWordWrap()`: 3.x's switch for whether a FontString wraps at all.
+        // 1.12's own `SetNonSpaceWrap` is a different question (where a wrap may fall, not whether
+        // one happens), so there is nothing to spell this as.
+        //
+        // **Stored, not applied**, on the same footing as `SetSpacing` and for the same stated
+        // reason: this client's text layout wraps to the declared width unconditionally and has no
+        // one-line-and-clip mode for the flag to drive, so honouring it would be inventing a
+        // layout mode, while answering nothing costs an addon its whole build —
+        // `Cinematic/Options.lua:4130` calls it on a label and aborted the options panel there.
+        // The pair round-trips, so a caller that reads back what it wrote gets its own answer.
+        fs.set(
+            "SetWordWrap",
+            lua.create_function(|lua, (this, on): (Table, Option<Value>)| {
+                let rh = crate::script::region::region_handle_of(lua, &this)?;
+                let on = !matches!(on, None | Some(Value::Nil) | Some(Value::Boolean(false)));
+                let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+                model.region_data.entry(rh).or_default().word_wrap = Some(on);
+                Ok(())
+            })?,
+        )?;
+        fs.set(
+            "CanWordWrap",
+            lua.create_function(|lua, this: Table| {
+                let rh = crate::script::region::region_handle_of(lua, &this)?;
+                let model = lua.app_data_ref::<Model>().expect("model app_data");
+                let on = model
+                    .region_data
+                    .get(&rh)
+                    .and_then(|d| d.word_wrap)
+                    .unwrap_or(true);
+                Ok(crate::script::binding_abi::flag(on))
+            })?,
+        )?;
     }
 
     let m: Table = lua.named_registry_value(REG_FRAME_METHODS)?;
@@ -224,6 +258,62 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             Ok(crate::script::binding_abi::flag(on))
         })?,
     )?;
+
+    // `RegisterUnitEvent(event, unit1 [, unit2])`: the stock registration, narrowed to the units
+    // whose fire the frame wants. Everything about the dispatch stays the reference's — the frame
+    // goes into the same `event_to_frames` list in the same registration order — and the filter is
+    // read in `tick.rs`'s walk, which skips a frame whose row for this event does not name `arg1`.
+    //
+    // Upstream added it so a unit frame could stop waking for 39 other raid members' `UNIT_AURA`;
+    // here the point is that addons written for it call it **unguarded**. `Cinematic/Frames.lua`
+    // registers `UNIT_AURA` for `"player"` this way at file scope (`:2611`), so the nil method
+    // stopped the file dead and took the rest of the addon's frame work with it.
+    //
+    // With no unit named at all this is a plain `RegisterEvent`: upstream's C function raises on a
+    // missing `unit1`, and widening is the one outcome that cannot silently lose an event.
+    m.set(
+        "RegisterUnitEvent",
+        lua.create_function(
+            |lua, (this, event, u1, u2): (Table, String, Option<String>, Option<String>)| {
+                let h = frame_handle_of(lua, &this)?;
+                let units: Vec<String> = [u1, u2].into_iter().flatten().collect();
+                let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+                let list = model.event_to_frames.entry(event.clone()).or_default();
+                if !list.contains(&h) {
+                    list.push(h);
+                }
+                model
+                    .frame_events
+                    .entry(h)
+                    .or_default()
+                    .insert(event.clone());
+                let rows = model.frame_unit_events.entry(h).or_default();
+                if units.is_empty() {
+                    rows.remove(&event);
+                } else {
+                    // A re-register replaces the unit list rather than adding to it, as upstream's
+                    // does: the call states the whole filter.
+                    rows.insert(event, units);
+                }
+                Ok(())
+            },
+        )?,
+    )?;
+
+    // `SetFixedFrameStrata(on)` / `SetFixedFrameLevel(on)`: 9.0 added these so a frame could tell
+    // the *frame manager* to stop re-deciding its strata and level when a parent moved. This
+    // client has no such manager — strata and level are whatever `SetFrameStrata`/`SetFrameLevel`
+    // last wrote, and nothing else ever rewrites them — so the guarantee the caller is asking for
+    // already holds, and a no-op is the honest answer rather than a stub standing in for absent
+    // behaviour. Ace3 calls both unguarded right after building its dialog
+    // (`AceConfigDialog-3.0.lua:575-576`), which is where OpenMapClassic stopped once the border
+    // template existed.
+    for name in ["SetFixedFrameStrata", "SetFixedFrameLevel"] {
+        m.set(
+            name,
+            lua.create_function(|_, (_this, _on): (Table, Option<Value>)| Ok(()))?,
+        )?;
+    }
 
     // `GetEffectiveAlpha()`: the propagated alpha the arena already resolves, where the stock
     // `GetAlpha` answers only this frame's own factor.
@@ -420,7 +510,7 @@ pub(in crate::script) fn dispatch_attribute_click(
 
 #[cfg(test)]
 mod tests {
-    use crate::script::UiScript;
+    use crate::script::{ScriptValue, UiScript};
 
     fn frame(s: &UiScript) {
         s.run(r#"f = CreateFrame("Frame", "CAFrame")"#).unwrap();
@@ -776,6 +866,56 @@ mod tests {
                 "nil hides"
             );
         }
+    }
+
+    /// `RegisterUnitEvent` narrows the fire to the units it names and changes nothing else: the
+    /// frame sits in the same list in registration order, a fire for another unit is simply not
+    /// delivered, and a plain `RegisterEvent` afterwards widens it back — the shape upstream has,
+    /// and the one `Cinematic/Frames.lua:2611` registers `UNIT_AURA` for `"player"` with.
+    #[test]
+    fn register_unit_event_hears_only_its_units_until_a_plain_register_widens_it() {
+        let mut s = UiScript::new().unwrap();
+        s.run(
+            r#"
+            seen = ""
+            local f = CreateFrame("Frame", "UnitFiltered")
+            f:RegisterUnitEvent("UNIT_AURA", "player", "pet")
+            f:SetScript("OnEvent", function() seen = seen .. arg1 .. "," end)
+            "#,
+        )
+        .unwrap();
+        assert_eq!(
+            s.eval::<u32>(r#"return UnitFiltered:IsEventRegistered("UNIT_AURA")"#)
+                .unwrap(),
+            1,
+            "the registration itself is the stock one"
+        );
+        for unit in ["target", "player", "party1", "pet"] {
+            s.fire_event("UNIT_AURA", vec![ScriptValue::Str(unit.into())]);
+        }
+        assert_eq!(
+            s.eval::<String>("return seen").unwrap(),
+            "player,pet,",
+            "only the two named units were delivered"
+        );
+
+        // A plain register widens it, and the frame keeps its place rather than re-queueing.
+        s.run(r#"UnitFiltered:RegisterEvent("UNIT_AURA") seen = """#)
+            .unwrap();
+        s.fire_event("UNIT_AURA", vec![ScriptValue::Str("target".into())]);
+        assert_eq!(s.eval::<String>("return seen").unwrap(), "target,");
+
+        // And unregistering drops the filter with the registration, so a later plain register is
+        // not still narrowed by a stale row.
+        s.run(
+            r#"UnitFiltered:RegisterUnitEvent("UNIT_AURA", "player")
+               UnitFiltered:UnregisterEvent("UNIT_AURA")
+               UnitFiltered:RegisterEvent("UNIT_AURA")
+               seen = """#,
+        )
+        .unwrap();
+        s.fire_event("UNIT_AURA", vec![ScriptValue::Str("target".into())]);
+        assert_eq!(s.eval::<String>("return seen").unwrap(), "target,");
     }
 
     /// `SetShown` on a region is a composition, so it is only correct while the pair it composes

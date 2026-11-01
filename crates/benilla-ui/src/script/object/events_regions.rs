@@ -25,6 +25,12 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
             if !list.contains(&h) {
                 list.push(h);
             }
+            // A plain register after `RegisterUnitEvent` widens the registration back to every
+            // unit, as it does upstream: the frame keeps its place in the list and loses the
+            // filter.
+            if let Some(filters) = model.frame_unit_events.get_mut(&h) {
+                filters.remove(&event);
+            }
             model.frame_events.entry(h).or_default().insert(event);
             Ok(())
         })?,
@@ -39,6 +45,9 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
             }
             if let Some(set) = model.frame_events.get_mut(&h) {
                 set.remove(&event);
+            }
+            if let Some(filters) = model.frame_unit_events.get_mut(&h) {
+                filters.remove(&event);
             }
             Ok(())
         })?,
@@ -63,6 +72,7 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
             let h = frame_handle_of(lua, &this)?;
             let mut model = lua.app_data_mut::<Model>().expect("model");
             let events = model.frame_events.remove(&h).unwrap_or_default();
+            model.frame_unit_events.remove(&h);
             for event in events {
                 if let Some(list) = model.event_to_frames.get_mut(&event) {
                     list.retain(|x| x != &h);

@@ -441,6 +441,15 @@ pub(crate) struct RegionData {
     /// `SetNonSpaceWrap`/`CanNonSpaceWrap` (`0x79e9f0`/`0x79ead0`), `None` on. Stored, not applied:
     /// the reference's flag `0x40` drives a mid-word wrap and the ellipsis fit count (`0x771ec0`).
     pub(crate) non_space_wrap: Option<bool>,
+    /// `SetWordWrap`/`CanWordWrap` (`compat/classic_api/frame.rs`), `None` on — 3.x's switch for
+    /// whether a FontString wraps at all, which 1.12 has no counterpart to (its own
+    /// `SetNonSpaceWrap` above decides *where* a wrap may fall, not whether one happens).
+    /// **Stored, not applied**, the same footing as [`Self::spacing`]: this client's text layout
+    /// wraps to the declared width unconditionally and has no "one line, clipped" mode for the
+    /// number to drive. Kept because the pair must round-trip and because the absence of the
+    /// *setter* is what costs — `Cinematic/Options.lua:4130` calls it on a label and aborted the
+    /// whole options build there.
+    pub(crate) word_wrap: Option<bool>,
     /// `SetSpacing`/`GetSpacing`: extra pixels between the lines of a wrapped FontString.
     /// **Stored, not applied** — this client's text layout models no line gap at all, so there is
     /// nothing for the number to drive yet. Kept rather than discarded because the pair must

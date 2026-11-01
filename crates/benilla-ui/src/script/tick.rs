@@ -121,7 +121,23 @@ pub(crate) fn fire_event_into(lua: &Lua, event: &str, args: Vec<ScriptValue>) ->
                 .get(event)
                 .and_then(|l| l.get(pos + 1).copied());
             let id = model.frame_id(h);
+            // ClassicAPI's `RegisterUnitEvent`: a frame holding a unit filter for this event hears
+            // it only for those units (`arg1`). The map is empty on an install with no such addon,
+            // and a frame that registered plainly has no row, so the common path is one
+            // `is_empty` and nothing else.
+            let filtered_out = !model.frame_unit_events.is_empty()
+                && model
+                    .frame_unit_events
+                    .get(&h)
+                    .and_then(|m| m.get(event))
+                    .is_some_and(|units| {
+                        !matches!(args.first(), Some(ScriptValue::Str(u)) if units.contains(u))
+                    });
             drop(model);
+            if filtered_out {
+                at = next;
+                continue;
+            }
             reach.reached += 1;
             if let Err(e) = event::fire_event_handler(lua, id, event, &args) {
                 model_mut().record_script_error(e.to_string());

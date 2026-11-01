@@ -291,6 +291,44 @@ const ALLOWED_BEYOND: &[(&str, &str, &str)] = &[
          AceGUI-3.0's Label and CheckBox call it unguarded",
     ),
     (
+        "CanWordWrap",
+        "FontString",
+        "ClassicAPI: the read half of SetWordWrap, so the pair round-trips. True by default, \
+         which is what this client's layout actually does",
+    ),
+    (
+        "SetFixedFrameLevel",
+        "Button CheckButton ColorSelect DressUpModel EditBox Frame GameTooltip LootButton MessageFrame Minimap Model MovieFrame PlayerModel ScrollFrame ScrollingMessageFrame SimpleHTML Slider StatusBar TabardModel WorldFrame",
+        "ClassicAPI: 9.0 told the frame manager to stop re-deciding a frame's level. There is no \
+         such manager here — level is whatever SetFrameLevel last wrote and nothing rewrites it — \
+         so the guarantee already holds and the no-op is the honest answer. Ace3 calls it \
+         unguarded at AceConfigDialog-3.0.lua:576",
+    ),
+    (
+        "SetFixedFrameStrata",
+        "Button CheckButton ColorSelect DressUpModel EditBox Frame GameTooltip LootButton MessageFrame Minimap Model MovieFrame PlayerModel ScrollFrame ScrollingMessageFrame SimpleHTML Slider StatusBar TabardModel WorldFrame",
+        "ClassicAPI: as SetFixedFrameLevel, for strata. Ace3, AceConfigDialog-3.0.lua:575",
+    ),
+    (
+        "SetWordWrap",
+        "FontString",
+        "ClassicAPI: 3.x's whether-to-wrap switch, which 1.12 has no spelling for (its \
+         SetNonSpaceWrap decides WHERE a wrap may fall, not whether one happens). Stored, not \
+         applied, like SetSpacing and for the same reason — the layout wraps to the declared \
+         width unconditionally — and kept because the missing setter cost Cinematic its whole \
+         options panel at Options.lua:4130",
+    ),
+    (
+        "RegisterUnitEvent",
+        "Button CheckButton ColorSelect DressUpModel EditBox Frame GameTooltip LootButton MessageFrame Minimap Model MovieFrame PlayerModel ScrollFrame ScrollingMessageFrame SimpleHTML Slider StatusBar TabardModel WorldFrame",
+        "ClassicAPI: the stock registration narrowed to named units — same list, same order, and \
+         tick.rs's walk skips a frame whose row for the event does not name arg1. Addons written \
+         for it do not guard it: Cinematic/Frames.lua:2611 registers UNIT_AURA for \"player\" at \
+         file scope, so the nil method stopped the file dead. On every frame kind rather than \
+         Frame alone because event registration lives on the one shared frame method table, which \
+         is where 1.12 keeps RegisterEvent too — the two are registered alike or neither is",
+    ),
+    (
         "SetColorTexture",
         "Texture",
         "ClassicAPI: the modern spelling of SetTexture's colour arm, which 1.12 already has \
