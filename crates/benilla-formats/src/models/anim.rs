@@ -818,13 +818,51 @@ mod tests {
             .expect("read HumanMale.m2");
         let gs = parse_m2_global_sequence_bones(&bytes);
 
+        // 11 global-sequence bones where 1.12's model had one, and the eyelid moved from bone 75
+        // to bone 24 — the same renumbering the grip pose shows (1.12's 102 is now 47). The blink
+        // itself is untouched: scale-only, a multi-second loop, open at t=0 and shut mid-loop.
+        assert_eq!(gs.len(), 11, "5875's model had just the eyelid");
+        let eyelid = gs
+            .iter()
+            .find(|g| g.bone == 24)
+            .expect("bone 24 is the eyelid now");
+
+        // The other ten are parks, not animation: six constant scales on a 33 ms period (two keys
+        // of one value) and four rotation channels whose tables are empty. Recorded so a real loop
+        // appearing among them is a change rather than noise.
+        let others: Vec<(u16, bool, usize)> = gs
+            .iter()
+            .filter(|g| g.bone != 24)
+            .map(|g| {
+                (
+                    g.bone,
+                    g.rotation.is_some(),
+                    g.scale.as_ref().map_or(0, |c| c.keys.len()),
+                )
+            })
+            .collect();
         assert_eq!(
-            gs.len(),
-            1,
-            "HumanMale has one global-seq bone (the eyelid)"
+            others,
+            vec![
+                (84, true, 0),
+                (85, true, 0),
+                (102, false, 2),
+                (103, false, 2),
+                (104, false, 2),
+                (119, true, 0),
+                (120, true, 0),
+                (131, true, 2),
+                (136, false, 2),
+                (137, false, 2),
+            ]
         );
-        let eyelid = &gs[0];
-        assert_eq!(eyelid.bone, 75);
+        assert!(
+            gs.iter()
+                .filter(|g| g.bone != 24)
+                .filter_map(|g| g.scale.as_ref())
+                .all(|c| c.period_ms == 33 && c.keys.len() == 2),
+            "every other scale channel is a 33 ms two-key constant"
+        );
         assert!(
             eyelid.translation.is_none() && eyelid.rotation.is_none(),
             "the eyelid blink is scale-only"
@@ -945,8 +983,15 @@ mod tests {
         }
     }
 
-    /// HumanMale's waist (bone 27) keys rotation only outside Run's band, which `ranges[Run]`
-    /// brackets as `(2, 3)`, so Run carries that value. A bone keyed anywhere is keyed in all.
+    /// A bone whose band is empty is posed with one clamp key, never dropped — and a bone keyed
+    /// anywhere is keyed in all, which is the half that catches a stale-pose freeze.
+    ///
+    /// 1.12's subject was the waist (bone 27), keyed only outside Run's band. The realm reships
+    /// `HumanMale.m2` (3535840 bytes in patch-5, against 2577936 in `patch.MPQ`) and bone 27
+    /// carries no rotation or translation keys in *any* of its 156 sequences, so there is nothing
+    /// left to clamp there and the old assertion was reading a keyless bone, not an empty band.
+    /// The five finger bones 100..=104 are the subject now: each appears in every sequence with
+    /// exactly one clamp key at t = 0.
     #[test]
     fn empty_band_poses_the_bone_and_never_drops_it() {
         let data = crate::wow_data_or_skip!();
@@ -960,17 +1005,49 @@ mod tests {
             .iter()
             .find(|s| s.anim_id == 5)
             .expect("HumanMale has Run");
-        let waist = run
+        // Bone 27 is keyless throughout the realm's model, so Run carries nothing for it.
+        let waist = run.bones.iter().find(|b| b.bone == 27);
+        assert!(
+            waist.is_none_or(|b| b.rotation.is_empty() && b.translation.is_empty()),
+            "bone 27 carries no keys in the realm's HumanMale"
+        );
+        assert!(
+            seqs.iter()
+                .flat_map(|s| s.bones.iter())
+                .filter(|b| b.bone == 27)
+                .all(|b| b.rotation.is_empty()),
+            "…in none of its sequences"
+        );
+
+        // The clamp's subjects: exactly these five, in Run and in every other sequence.
+        let clamped: Vec<u16> = run
             .bones
             .iter()
-            .find(|b| b.bone == 27)
-            .expect("bone 27 carried into the Run clip");
+            .filter(|b| b.rotation.len() == 1 && b.rotation[0].0 == 0.0)
+            .map(|b| b.bone)
+            .collect();
         assert_eq!(
-            waist.rotation.len(),
-            1,
-            "an empty band emits exactly the one clamp key"
+            clamped,
+            vec![100, 101, 102, 103, 104],
+            "the finger bones are the empty-band case"
         );
-        assert_eq!(waist.rotation[0].0, 0.0);
+        assert_eq!(seqs.len(), 156, "HumanMale's sequence count");
+        for bone in [100u16, 101, 102, 103, 104] {
+            let carried: Vec<usize> = seqs
+                .iter()
+                .filter_map(|s| s.bones.iter().find(|b| b.bone == bone))
+                .map(|b| b.rotation.len())
+                .collect();
+            assert_eq!(
+                carried.len(),
+                156,
+                "bone {bone} is posed in every sequence, never dropped"
+            );
+            assert!(
+                carried.iter().all(|&n| n == 1),
+                "bone {bone} carries exactly the one clamp key everywhere: {carried:?}"
+            );
+        }
 
         let mut keyed = [
             std::collections::HashSet::new(),
@@ -1040,8 +1117,15 @@ mod tests {
         }
     }
 
-    /// HandsClosed on `HumanMale.m2` is the 33 ms band `[60000, 60033]`, which keys nothing on
-    /// finger bone 102; its window brackets it with the same curl at 43333 and 70000 ms.
+    /// HandsClosed on `HumanMale.m2` keys nothing on the finger bone itself, so the window has to
+    /// bracket it and read the curl from the keys either side.
+    ///
+    /// The realm reships the model and **renumbered the skeleton**: 1.12's finger bone 102 is not
+    /// posed at this frame at all, and the bone that carries the curl is 47. That it is the *same
+    /// curl* — within 0.004 of 1.12's `[0.2536, -0.016, 0.0577, 0.9654]` — is what says this is a
+    /// renumbering rather than a re-animation, so the window arithmetic is still what is under
+    /// test. The model has HandsClosed throughout; [`parse_m2_animations`] does not surface it,
+    /// which is exactly why this raw reader exists (`benilla-assets/src/m2.rs:727`).
     #[test]
     fn hand_grip_reads_the_curled_pose_through_the_window() {
         let data = crate::wow_data_or_skip!();
@@ -1049,14 +1133,32 @@ mod tests {
         let bytes = chain
             .read_file("Character\\Human\\Male\\HumanMale.m2")
             .expect("read HumanMale.m2");
-        let poses = hand_grip_finger_poses(&bytes, &[102]);
-        let (bone, q) = *poses.first().expect("bone 102 carries a grip pose");
-        assert_eq!(bone, 102);
-        let want = [0.2536, -0.016, 0.0577, 0.9654];
+        // 1.12's bone 102 is not posed here any more; 65 bones are, and 47 is the curled one.
+        assert!(
+            hand_grip_finger_poses(&bytes, &[102]).is_empty(),
+            "1.12's finger bone is unposed under the realm's skeleton"
+        );
+        let poses = hand_grip_finger_poses(&bytes, &(0..512).collect::<Vec<u16>>());
+        assert_eq!(poses.len(), 65, "the frame poses 65 bones");
+
+        let (bone, q) = *poses
+            .iter()
+            .find(|(b, _)| *b == 47)
+            .expect("bone 47 carries a grip pose");
+        assert_eq!(bone, 47);
+        let want = [0.2495, -0.0182, 0.0581, 0.9664];
         for (i, (&got, &w)) in q.iter().zip(want.iter()).enumerate() {
             assert!(
                 (got - w).abs() < 1e-3,
-                "grip quat component {i}: got {got}, want ~{w} (the 43333/70000 ms curl)"
+                "grip quat component {i}: got {got}, want ~{w} (the bracketed curl)"
+            );
+        }
+        // And it is 1.12's curl, not a new one — the pose survived the renumbering.
+        let old = [0.2536f32, -0.016, 0.0577, 0.9654];
+        for (i, (&got, &w)) in q.iter().zip(old.iter()).enumerate() {
+            assert!(
+                (got - w).abs() < 5e-3,
+                "component {i} drifted from 1.12's curl: {got} vs {w}"
             );
         }
     }

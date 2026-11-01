@@ -747,8 +747,15 @@ mod tests {
         );
     }
 
-    /// The reference stops a mover 1.46 yd east of `.go xyz -6601.98 -531.87 335.60 0`: the MCNK
-    /// there is flagged [`benilla_adt::MCNK_IMPASSABLE`] and the pin's own is not.
+    /// `impassable_at` over a reported wall, a chunk the realm still flags, and the per-tile
+    /// footprint rule.
+    ///
+    /// The report was that the reference stops a mover 1.46 yd east of
+    /// `.go xyz -6601.98 -531.87 335.60 0`, and 1.12's `Azeroth_33_44.adt` flagged the MCNK there
+    /// [`benilla_adt::MCNK_IMPASSABLE`]. The realm reships that tile (1616508 bytes against
+    /// 1294854) and **thinned the band from 48 chunks to 17**, that one among them — so the data
+    /// no longer walls the reported spot, and the `Some(true)` leg had to move to a chunk the realm
+    /// does still flag or it would have stopped being tested at all.
     #[test]
     fn the_pin_stands_one_chunk_west_of_an_impassable_band() {
         let data = crate::wow_data_or_skip!();
@@ -768,20 +775,30 @@ mod tests {
             Some(false),
             "the pin's own chunk is walkable — the reporter was standing on it"
         );
+        // The reported spot: 1.12 said `Some(true)` here, the realm says walkable.
         assert_eq!(
             impassable_at(&next.chunks, east),
+            Some(false),
+            "the realm un-walled the chunk 1.46 yd east"
+        );
+        // Searing Gorge's rim still crosses this tile, so the true leg keeps its cover: a column
+        // inside one of the 17 chunks the realm does flag.
+        let wall = [-6410.0, -676.6667, 438.42596];
+        assert_eq!(crate::world_to_tile(wall[0], wall[1]), (33, 44));
+        assert_eq!(
+            impassable_at(&next.chunks, wall),
             Some(true),
-            "the chunk 1.46 yd east is the wall"
+            "a chunk the realm still flags impassable"
         );
         // A tile answers only for its own footprint.
         assert_eq!(impassable_at(&here.chunks, east), None);
         assert_eq!(impassable_at(&next.chunks, pin), None);
 
-        // Searing Gorge's rim (area 51) crosses this tile as a ribbon; the pin's tile has none.
+        // The ribbon's new width; the pin's tile still has none at all.
         assert_eq!(
             next.chunks.iter().filter(|c| c.impassable).count(),
-            48,
-            "Azeroth_33_44 authors 48 impassable chunks"
+            17,
+            "Azeroth_33_44 authors 17 impassable chunks; 1.12's copy had 48"
         );
         assert_eq!(here.chunks.iter().filter(|c| c.impassable).count(), 0);
     }

@@ -393,12 +393,20 @@ mod tests {
             for b in &magma {
                 let (pa, pb) = (a.positions[8], b.positions[0]);
                 if (pa[0] - pb[0]).abs() < 0.01 && (pa[1] - pb[1]).abs() < 0.01 {
-                    for row in 0..9 {
-                        let (ua, ub) = (a.uvs[row * 9 + 8], b.uvs[row * 9]);
-                        // Dry verts carry no authored coord.
-                        if ua == [0.0, 0.0] || ub == [0.0, 0.0] {
+                    for row in 0usize..9 {
+                        // A vertex only has an authored coord where a block *draws* a cell it
+                        // corners, and that is the mesh's own `wet` map — not a `[0.0, 0.0]` UV.
+                        // The realm's lava leaves non-zero texcoords on undrawn verts, so the old
+                        // sentinel guard let 121 meaningless pairs into the compare; gating on
+                        // `wet` leaves 277, and every one of them agrees.
+                        let drawn = |m: &LiquidMesh, col: usize| {
+                            (row.saturating_sub(1)..=row.min(7))
+                                .any(|r| m.wet.get(r * 8 + col).copied().unwrap_or(false))
+                        };
+                        if !(drawn(a, 7) && drawn(b, 0)) {
                             continue;
                         }
+                        let (ua, ub) = (a.uvs[row * 9 + 8], b.uvs[row * 9]);
                         assert!(
                             (ua[0] - ub[0]).abs() < 1e-4 && (ua[1] - ub[1]).abs() < 1e-4,
                             "shared lava edge vertex must carry one UV: {ua:?} vs {ub:?}"
@@ -408,11 +416,19 @@ mod tests {
                 }
             }
         }
-        assert!(shared > 0, "no shared lava chunk edge found to check");
+        assert_eq!(
+            shared, 277,
+            "the lava verts both neighbours draw, on Searing Gorge's full tile"
+        );
     }
 
-    /// An MCNK carries one MCLQ block per set liquid header bit (`0x6af7a3`); a river mouth, as on
-    /// Hillsbrad's tile 33_33, carries a stream over the sea.
+    /// An MCNK carries one MCLQ block per set liquid header bit (`0x6af7a3`); a river mouth
+    /// carries a stream over the sea.
+    ///
+    /// The tile is chosen, not inherited: the realm reships `World\Maps\`, and 1.12's tile 33_33
+    /// (which this test used to name) no longer has a two-block chunk at all.
+    /// `examples/liquid_scan.rs` walks the map and reports which tiles do — on Azeroth that is
+    /// seven, and 33_38 has the most at three, all Still-over-Ocean and all disjoint.
     #[test]
     fn a_river_mouth_chunk_builds_both_its_river_and_its_sea() {
         let data = crate::wow_data_or_skip!();
@@ -421,7 +437,7 @@ mod tests {
         }
         let mut chain = crate::open_chain(&data).expect("open chain");
         let bytes = chain
-            .read_file("World\\Maps\\Azeroth\\Azeroth_33_33.adt")
+            .read_file("World\\Maps\\Azeroth\\Azeroth_33_38.adt")
             .expect("read adt");
         let ParsedAdt::Root(root) =
             parse_adt(&mut std::io::Cursor::new(&bytes[..])).expect("parse adt");
@@ -431,9 +447,10 @@ mod tests {
             .iter()
             .filter(|m| m.liquids.len() > 1)
             .collect();
-        assert!(
-            !two_block.is_empty(),
-            "Azeroth_33_33 carries river-mouth chunks with two liquid blocks"
+        assert_eq!(
+            two_block.len(),
+            3,
+            "Azeroth_33_38 carries three river-mouth chunks with two liquid blocks"
         );
 
         for mcnk in two_block {
@@ -454,8 +471,9 @@ mod tests {
                 "the stream ({river}) sits above sea level ({sea})"
             );
             // `benilla_world`'s `liquid_at` takes the lowest of stacked surfaces, so a cell wet in
-            // both would read the stream as dry; the blocks are authored disjoint. Only Kalimdor
-            // tile 26_54 has overlapping blocks, a sheet at −23.47 under open sea.
+            // both would read the stream as dry; this tile's blocks are authored disjoint. Four
+            // tiles do overlap and are kept out of here deliberately — Kalimdor 26_54 (four
+            // chunks), Kalimdor 41_29 and 41_30, and the realm's own Azeroth 36_51.
             for (cell, (&r, &o)) in built[0].wet.iter().zip(&built[1].wet).enumerate() {
                 assert!(
                     !(r && o),
@@ -495,13 +513,17 @@ mod tests {
         let data = crate::wow_data_or_skip!();
         let mut chain = crate::open_chain(&data).expect("open chain");
 
-        // Baradin Bay: shelf water whose bytes span the ocean ramp rather than pinning at 255.
+        // Shelf water whose bytes span the ocean ramp rather than pinning at 255. The tile is
+        // chosen by `examples/liquid_scan.rs` rather than inherited: the realm's `Azeroth_41_41`
+        // (1753514 bytes against 1.12's 1063900) carries no ocean at all now, and 29_54 is the
+        // cleanest case on the map — 13210 depth bytes inside the ramp and not one pinned at 255,
+        // so a wrong divisor cannot hide behind saturation.
         let ocean: Vec<(benilla_adt::MclqChunk, LiquidMesh)> =
-            tile_liquids_with_source(&mut chain, "Azeroth", 41, 41)
+            tile_liquids_with_source(&mut chain, "Azeroth", 29, 54)
                 .into_iter()
                 .filter(|(_, m)| m.kind == LiquidKind::Ocean)
                 .collect();
-        assert!(!ocean.is_empty(), "Azeroth_41_41 carries ocean");
+        assert!(!ocean.is_empty(), "Azeroth_29_54 carries ocean");
 
         let mut raw: Vec<u8> = Vec::new();
         for (src, mesh) in &ocean {
