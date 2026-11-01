@@ -7,6 +7,10 @@
 //! `0x479700` skips a visual or effect id that is negative, past the table's max id or a null
 //! row, and an empty model path; ItemVisuals row 28 ships two garbage effect ids. The catalog
 //! applies the same skips at load.
+//!
+//! The realm rewrote `ItemDisplayInfo.dbc` (patch-5) but left both glow tables as 1.12's own out
+//! of base `patch.MPQ`, so 22 visual ids its new displays name have no row to reach — the
+//! "past the table's max id" skip above is what swallows them, on the real client as here.
 
 use std::collections::HashMap;
 
@@ -294,14 +298,17 @@ mod tests {
         assert!(cat.effects(9999).is_none(), "past maxId");
     }
 
+    /// The realm rewrote `ItemDisplayInfo.dbc` (patch-5) and left `ItemVisuals.dbc` as 1.12's own
+    /// out of base `patch.MPQ`, so 61 of its new displays name a glow row that was never shipped.
     #[test]
-    fn real_displays_carrying_a_visual_all_resolve() {
+    fn real_displays_resolve_except_the_realms_unshipped_visual_band() {
         let data = crate::wow_data_or_skip!();
         let mut chain = crate::open_chain(&data).expect("open chain");
         let visuals = load_item_visual_catalog(&mut chain).expect("load ItemVisuals");
         let displays = crate::load_item_display_catalog(&mut chain).expect("load ItemDisplayInfo");
 
         let (mut carried, mut minus_one, mut resolved, mut models) = (0, 0, 0, 0);
+        let mut unshipped: std::collections::BTreeMap<i32, u32> = Default::default();
         for (_, d) in displays.iter() {
             if d.item_visual == 0 {
                 continue;
@@ -315,35 +322,74 @@ mod tests {
                     resolved += 1;
                     models += slots.iter().flatten().count();
                 }
-                None => assert_eq!(
-                    d.item_visual, -1,
-                    "the only unresolvable visual ids on the shipped table are -1"
-                ),
+                None if d.item_visual == -1 => {}
+                None => *unshipped.entry(d.item_visual).or_default() += 1,
             }
         }
-        assert_eq!(carried, 365, "displays carrying a nonzero ItemVisuals id");
-        assert_eq!(minus_one, 5, "…of which five are the skipped -1");
-        assert_eq!(resolved, 360);
+        // 973 carrying rows where 5875 had 365, and 9 of the skipped -1 where it had 5: the realm
+        // put a glow on a great many more items than 1.12 did.
+        assert_eq!(carried, 973, "displays carrying a nonzero ItemVisuals id");
+        assert_eq!(minus_one, 9, "…of which nine are the skipped -1");
+        assert_eq!(resolved, 903);
         assert_eq!(
-            models, 1588,
+            models, 4247,
             "glow-model instances the shipped displays add up to"
+        );
+
+        // The band with no row behind it. `ItemVisuals.dbc` is base `patch.MPQ`'s 1.12 file, 34
+        // rows with ids `1..=134`; these 22 ids carry on past that end, which is where a later
+        // expansion's table continues — the realm backported the *displays* and not the visuals.
+        // The reference drops them exactly as we do (`0x479700` skips a visual id past the table's
+        // max id), so these 61 items wear no glow on the real client either. Pinned as a set, by
+        // id and by how many displays sit behind each, so a visuals row arriving later deletes its
+        // entry and a 23rd dangling id is read rather than absorbed.
+        assert_eq!(
+            unshipped.into_iter().collect::<Vec<_>>(),
+            vec![
+                (137, 1),
+                (138, 3),
+                (139, 3),
+                (140, 14),
+                (141, 4),
+                (142, 1),
+                (143, 6),
+                (144, 1),
+                (145, 4),
+                (146, 2),
+                (147, 1),
+                (148, 3),
+                (149, 2),
+                (150, 2),
+                (151, 2),
+                (152, 2),
+                (153, 2),
+                (154, 2),
+                (158, 1),
+                (161, 2),
+                (164, 2),
+                (166, 1),
+            ],
+            "the realm's unshipped glow ids, and the displays behind each"
         );
     }
 
     /// Every shipped field-22 value but one `-1` names an ItemVisuals row, which pins the column.
+    /// 109 enchants carry a glow where 5875 had 102.
     #[test]
     fn real_enchant_visuals_resolve() {
         let data = crate::wow_data_or_skip!();
         let mut chain = crate::open_chain(&data).expect("open chain");
         let visuals = load_item_visual_catalog(&mut chain).expect("load ItemVisuals");
         let enchants = load_enchant_catalog(&mut chain).expect("load SpellItemEnchantment");
-        assert_eq!(enchants.visual_count(), 102, "enchants carrying a visual");
+        assert_eq!(enchants.visual_count(), 109, "enchants carrying a visual");
 
         let resolved = enchants
             .iter_visuals()
             .filter(|(_, v)| visuals.effects(*v).is_some())
             .count();
-        assert_eq!(resolved, 101, "…all but the one -1 row resolve to a row");
+        // 108 of 109, still exactly the one `-1`: unlike the display side, every one of the
+        // realm's seven new glowing enchants names a row the shipped table actually has.
+        assert_eq!(resolved, 108, "…all but the one -1 row resolve to a row");
 
         // Rockbiter 3 (enchant 1) → visual 61 → the slot-3 rock glow.
         let rockbiter = visuals

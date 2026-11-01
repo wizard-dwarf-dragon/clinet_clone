@@ -105,7 +105,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(nonzero, 20513, "the nonzero field-11 count");
+        assert_eq!(nonzero, 32728, "the nonzero field-11 count; 5875 had 20513");
         assert_eq!(valid, nonzero, "every nonzero group id resolves");
     }
 }

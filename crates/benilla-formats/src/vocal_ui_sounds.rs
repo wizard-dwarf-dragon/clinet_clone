@@ -115,7 +115,8 @@ mod tests {
         let mut chain = crate::open_chain(&data).expect("open chain");
         let cat = load_vocal_ui_sounds(&mut chain).expect("load VocalUISounds");
         let kits = crate::load_sound_kit_catalog(&mut chain).expect("load SoundEntries");
-        assert_eq!(cat.len(), 533, "every shipped row is under the 0x44 bound");
+        // 688 rows where 5875 had 533, still every one under the 0x44 line bound.
+        assert_eq!(cat.len(), 688, "every shipped row is under the 0x44 bound");
 
         let lines: std::collections::BTreeSet<u32> = cat.rows().iter().map(|r| r.line).collect();
         assert_eq!(lines.iter().copied().max(), Some(67));
@@ -188,6 +189,7 @@ mod tests {
             .flatten()
             .filter(|k| kits.get(*k).is_some())
             .count();
-        assert_eq!(normal_live, 785);
+        // 1085 where 5875 had 785.
+        assert_eq!(normal_live, 1085);
     }
 }

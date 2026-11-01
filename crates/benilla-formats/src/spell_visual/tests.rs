@@ -216,8 +216,10 @@ fn real_spell_visual_chain_resolves_fireball() {
     let data = crate::wow_data_or_skip!();
     let mut chain = crate::open_chain(&data).expect("open chain");
     let cat = load_spell_visual_catalog(&mut chain).expect("load SpellVisual/SpellVisualKit");
-    assert_eq!(cat.len(), 2165, "all 5875 SpellVisual rows load");
-    assert_eq!(cat.kit_len(), 1772, "all 5875 SpellVisualKit rows load");
+    // 2313 and 1969 where 5875 shipped 2165 and 1772; `dbc_diff` says purely additive — 148 and
+    // 197 new ids, none removed, 16 and 35 fields throughout.
+    assert_eq!(cat.len(), 2313, "all SpellVisual rows load");
+    assert_eq!(cat.kit_len(), 1969, "all SpellVisualKit rows load");
 
     // Fireball, spell 133, is visual 67.
     let stages = cat.stages(67).expect("Fireball's SpellVisual row");
@@ -439,8 +441,8 @@ fn real_chain_effects_table() {
     let cat = load_spell_visual_catalog(&mut chain).expect("load spell visuals");
     assert_eq!(
         cat.chain_effect_len(),
-        18,
-        "18 SpellChainEffects rows in 5875"
+        21,
+        "21 SpellChainEffects rows; 5875 shipped 18"
     );
 
     let lightning = cat.chain_effect(1).expect("chain effect 1");
@@ -455,7 +457,7 @@ fn real_chain_effects_table() {
     assert_eq!(lightning.bolt_life_ms, 1000);
     assert_eq!(
         lightning.bolt_stagger_ms, 300,
-        "id 1 is the one row at 300 ms — every other live row is 200"
+        "id 1 is the one row at 300 ms — every other row is 200, or the realm's all-zero 23"
     );
 
     assert_eq!(
@@ -475,10 +477,47 @@ fn real_chain_effects_table() {
         "a drain rope is far straighter than a lightning arc"
     );
 
-    // Ids are a lookup, never an index: 14 and 16 are absent from an otherwise 1..=20 run.
+    // Ids are a lookup, never an index: 14 and 16 are absent from an otherwise 1..=23 run.
     assert!(cat.chain_effect(14).is_none() && cat.chain_effect(16).is_none());
     assert!(cat.chain_effect(0).is_none(), "id 0 is the client's no-op");
-    assert!(cat.chain_effect(21).is_none());
+    assert!(cat.chain_effect(24).is_none());
+
+    // The realm's three, and unlike its sound rows the art ships with them (all three .blp files
+    // sit in patch-4 beside the table). 21 is a drain rope twice Drain Life's width, 22 scrolls
+    // *forward* and is the straightest beam in the table, and 23 zeroes every parameter the others
+    // animate — one still segment, no noise, no scroll, no bolt life.
+    let new: Vec<(u32, &str, f32, f32, f32, u32, u32)> = [21u32, 22, 23]
+        .iter()
+        .map(|&id| {
+            let c = cat.chain_effect(id).unwrap_or_else(|| panic!("row {id}"));
+            (
+                id,
+                c.texture.rsplit('\\').next().unwrap_or(""),
+                c.half_width,
+                c.noise_scale,
+                c.scroll_period_s,
+                c.bolt_life_ms,
+                c.bolt_stagger_ms,
+            )
+        })
+        .collect();
+    assert_eq!(
+        new,
+        vec![
+            (21, "HarvestBeam.blp", 0.5, 0.01, -0.5, 1000, 200),
+            (22, "SpiritLinkBeam.blp", 0.45, 0.001, 0.6, 1000, 200),
+            (23, "Beam_ChainIron_NoAlpha.blp", 0.25, 0.0, 0.0, 0, 0),
+        ]
+    );
+    for id in [21u32, 22, 23] {
+        let tex = &cat.chain_effect(id).expect("row").texture;
+        assert!(chain.contains(tex), "row {id}: {tex} must ship");
+    }
+    // Every one of the three keeps 1.12's segment length, so they are authored against the same
+    // tessellation the reference's beam builder assumes.
+    assert!([21u32, 22, 23]
+        .iter()
+        .all(|&id| cat.chain_effect(id).expect("row").avg_seg_len == lightning.avg_seg_len));
 }
 
 /// Both chain keys reach their beams; folding type 0 to empty would lose every channel beam.
@@ -554,10 +593,12 @@ fn real_chain_procs_resolve_to_their_beams() {
             }
         }
     }
+    // 5875 read (68, 48, 20). The realm's new kits add 3 live beams — one per new chain row — and
+    // 39 more padding slots, which is what a block of kits authored off a template looks like.
     assert_eq!(
         (slots, live, padding),
-        (68, 48, 20),
-        "68 chain CharProc slots ship: 48 live beams, 20 zero-param padding"
+        (110, 51, 59),
+        "110 chain CharProc slots ship: 51 live beams, 59 zero-param padding"
     );
 }
 

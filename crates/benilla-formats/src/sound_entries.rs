@@ -174,7 +174,9 @@ mod tests {
         let data = crate::wow_data_or_skip!();
         let mut chain = crate::open_chain(&data).expect("open chain");
         let cat = load_sound_kit_catalog(&mut chain).expect("load sound kits");
-        assert_eq!(cat.len(), 4623, "all 5875 SoundEntries rows load");
+        // 8805 where 5875 shipped 4623: the realm nearly doubles the sound table. 29 fields
+        // either way, and a moved field count fails the load outright, so the decode is sound.
+        assert_eq!(cat.len(), 8805, "all 8805 SoundEntries rows load");
 
         // Kit 3, decoded by hand from the file's bytes.
         let kit = cat.get(3).expect("kit 3 exists");
@@ -225,14 +227,18 @@ mod tests {
         }
         assert_eq!(
             (n[0], n[1], n[2]),
-            (2072, 2, 2549),
-            "the 5875 EAXDef census"
+            (6241, 4, 2560),
+            "the EAXDef census; 5875 read (2072, 2, 2549)"
         );
 
         // NPC voice lines (`SoundType` 17, which `NPCSounds.dbc` names) are all dry, so NPCs in a
         // reverberant interior carry no echo.
         let voices: Vec<_> = cat.kits.values().filter(|k| k.sound_type == 17).collect();
-        assert_eq!(voices.len(), 275, "the type-17 NPC voice rows");
+        assert_eq!(
+            voices.len(),
+            529,
+            "the type-17 NPC voice rows; 5875 had 275"
+        );
         assert!(
             voices.iter().all(|k| k.eax_def == 0),
             "every NPC voice kit is authored dry"
@@ -269,10 +275,19 @@ mod tests {
         );
     }
 
-    /// Every kit path asked of the real chain: the reference's join resolves 8934 of 8961
-    /// variations, and the 27 it misses are dead in the reference too. An unconditional separator
-    /// would also silence kits 1519, 2988 and 3412, each one variation under a `DirectoryBase`
-    /// that ends in `\`.
+    /// Every kit path asked of the real chain. The realm ships a `SoundEntries.dbc` whose rows run
+    /// far past the audio it ships with them: 4764 of 16537 variation cells name a file the chain
+    /// has not got, spread over 286 directories of which 236 hold no file at all
+    /// (`Sound\Creature\LesserManaFiend`, `…\ChineseDragon`, `Sound\Music\ZoneMusic\BloodElf`),
+    /// and the dirs that do exist are missing TBC boss voices — Illidan, Akama, Lady Vashj,
+    /// Kael'thas, Maiev, Tyrande — plus 552 of `Sound\Doodad`. Playing a kit with no file behind it
+    /// is a no-op, here and on the real client.
+    ///
+    /// What makes that an observation about the data rather than about our join is *where* the
+    /// misses fall: of the 2834 kits carrying a dead variation, 2832 have an id past 4623, the last
+    /// row 5875 shipped. A faulty separator would miss evenly across old rows and new.
+    /// An unconditional separator would also silence kits 1519, 2988 and 3412, each one variation
+    /// under a `DirectoryBase` that ends in `\`.
     #[test]
     fn real_sound_entries_paths_resolve_exactly_as_the_reference_s_do() {
         let data = crate::wow_data_or_skip!();
@@ -290,37 +305,62 @@ mod tests {
             }
         }
         dead.sort_unstable();
-        assert_eq!(total, 8961, "non-empty variation cells in the 5875 table");
+        assert_eq!(total, 16537, "non-empty variation cells; 5875 had 8961");
         assert_eq!(
             total - dead.len(),
-            8934,
-            "variations that resolve — the binary's own count; {dead:?}"
+            11773,
+            "variations that resolve; 5875 resolved 8934 of its 8961"
         );
 
-        // Ten belong to kit 8940, silent in the reference too.
+        // The distribution is the decode's proof. 4623 was the last row 5875 shipped, so a kit
+        // above it is one the realm added; only two kits at or below it miss anything, and both
+        // missed in 5875 too — 395 `OgreFidget` wants an `mOgreFidget3.wav` that its directory
+        // (37 files present) has not got, and 3792 `WaterFallLarge` a `WaterFall2.wav`.
+        let affected: std::collections::BTreeSet<u32> = dead.iter().map(|(id, ..)| *id).collect();
+        assert_eq!(affected.len(), 2834, "kits with a dead variation");
+        assert_eq!(
+            affected
+                .iter()
+                .copied()
+                .filter(|&id| id <= 4623)
+                .collect::<Vec<_>>(),
+            vec![395, 3792],
+            "OgreFidget and WaterFallLarge are the only pre-realm kits that miss"
+        );
+
+        // Ten belong to kit 8940, and the quirk is ours to keep: the asset ships, and it is the
+        // authored leading `\` the reference emits that cannot reach it.
         let ashbringer: Vec<_> = dead.iter().filter(|(id, ..)| *id == 8940).collect();
         assert_eq!(ashbringer.len(), 10, "every ASH_SPEAK line misses");
         assert!(
             chain.contains("Sound\\Creature\\Ashbringer\\ASH_SPEAK_01.wav"),
             "the asset ships — it is the authored path that cannot reach it"
         );
+        assert!(
+            ashbringer
+                .iter()
+                .all(|(.., p)| p.starts_with("\\Sound\\Creature\\Ashbringer\\")),
+            "…and the leading separator is why: {ashbringer:?}"
+        );
 
-        // The other 17 are absent assets, in kits that mostly still play.
-        assert_eq!(dead.len() - ashbringer.len(), 17, "absent assets: {dead:?}");
-
-        // Only 8588, whose one variation is absent, and 8940 have nothing playable.
-        let silent: Vec<u32> = cat
+        // 2801 kits have no playable variation at all. Exactly one of them, 3792, predates the
+        // realm's additions, so nothing that used to make a sound has gone quiet.
+        let mut silent: Vec<u32> = cat
             .kits
             .values()
             .filter(|k| !k.files.is_empty() && !k.files.iter().any(|(p, _)| chain.contains(p)))
             .map(|k| k.id)
             .collect();
-        let mut silent = silent;
         silent.sort_unstable();
+        assert_eq!(silent.len(), 2801, "kits with nothing playable");
         assert_eq!(
-            silent,
-            vec![8588, 8940],
-            "the only kits with no playable variation at all"
+            silent
+                .iter()
+                .copied()
+                .filter(|&id| id <= 4623)
+                .collect::<Vec<_>>(),
+            vec![3792],
+            "WaterFallLarge is the only pre-realm kit that is wholly silent"
         );
     }
 }

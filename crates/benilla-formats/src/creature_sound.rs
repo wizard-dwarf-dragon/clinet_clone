@@ -188,7 +188,8 @@ mod tests {
         let data = crate::wow_data_or_skip!();
         let mut chain = crate::open_chain(&data).expect("open chain");
         let cat = load_creature_voice_catalog(&mut chain).expect("load creature voices");
-        assert_eq!(cat.len(), 406, "all CreatureSoundData rows load");
+        // 525 where 5875 had 406, 30 fields either way.
+        assert_eq!(cat.len(), 525, "all CreatureSoundData rows load");
 
         let v = cat.for_display(26).expect("display 26 has a voice");
         assert_eq!(v.death, 314);
@@ -204,10 +205,16 @@ mod tests {
             .expect("human male resolves via the model");
         assert_eq!(human.footstep_class, 7);
     }
-    /// Only four rows carry columns 27-29, and their kits are named `_KILL`, `_ORDER` and
-    /// `_DISMISS` in column order; a hunter pet's are 0, so it is silent, as in the reference.
+    /// Five rows carry columns 27-29, and their kits are named `_KILL`, `_ORDER` and `_DISMISS` in
+    /// column order; a hunter pet's are 0, so it is silent, as in the reference.
+    ///
+    /// The fifth is the realm's doing. `dbc_diff CreatureSoundData.dbc` against `patch.MPQ` says
+    /// row 348 is 1.12's own and those three columns are the *only* thing patch-4 changed about it,
+    /// filled with the Imp's own kits — so an imp keeps its barks whichever of its three models is
+    /// in play: `Creature\Imp\Imp.mdx` (371) and TBC's `Impoutland` (2571) and `Moargminion`
+    /// (2572), which the realm backported. Row 348 says nothing else at all.
     #[test]
-    fn only_the_four_demon_voices_carry_pet_barks() {
+    fn five_rows_carry_pet_barks_and_the_fifth_is_the_realms() {
         let data = crate::wow_data_or_skip!();
         let mut chain = crate::open_chain(&data).expect("open chain");
         let cat = load_creature_voice_catalog(&mut chain).expect("load creature voices");
@@ -256,7 +263,42 @@ mod tests {
                     "A_VOIDWALKER_ORDER".into(),
                     "A_VOIDWALKER_DISMISS".into()
                 ),
+                // The realm's, and the Imp's own three kits again, not new recordings.
+                (
+                    348,
+                    "A_IMP_KILL".into(),
+                    "A_IMP_ORDER".into(),
+                    "A_Imp_Dismiss".into()
+                ),
             ],
+        );
+
+        // Row 348 is nothing but the barks: no death, no aggro, no exertion, no footstep class.
+        // Whatever wears those three imp models is heard only when it is commanded.
+        let alt = &cat.rows[&348];
+        assert_eq!(
+            (alt.death, alt.aggro, alt.exertion, alt.footstep_class),
+            (0, 0, [0, 0], 0),
+            "row 348 carries only columns 27-29"
+        );
+        // Same kit ids as row 11, so the two agree bark for bark.
+        let imp_row = &cat.rows[&11];
+        assert_eq!(
+            (alt.pet_attack, alt.pet_order, alt.pet_dismiss),
+            (imp_row.pet_attack, imp_row.pet_order, imp_row.pet_dismiss),
+        );
+        // And the three models that reach it are the imp family, 1.12's and the two backports.
+        let mut models: Vec<u32> = cat
+            .model_to_sound
+            .iter()
+            .filter(|(_, &s)| s == 348)
+            .map(|(&m, _)| m)
+            .collect();
+        models.sort_unstable();
+        assert_eq!(
+            models,
+            vec![371, 2571, 2572],
+            "Imp, Impoutland, Moargminion"
         );
 
         let imp = cat.for_display(904).expect("an imp display resolves");
