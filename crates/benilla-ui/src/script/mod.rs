@@ -434,7 +434,7 @@ pub const SCREEN: crate::layout::Handle = 0;
 /// ScrollFrame's three scroll kinds are `+0x32c`/`+0x334`/`+0x33c` (script-name map `0x786c40`).
 /// The EditBox's vtable (`0x81c910`) replaces the key and char slots: an EditBox never fires
 /// `OnKeyDown`, and fires `OnChar` only from `Insert`, with the inserted text (`0x77c13c`).
-const SCRIPT_KINDS: [&str; 43] = [
+const SCRIPT_KINDS: [&str; 45] = [
     "OnLoad",
     // Accepted and never fired, deliberately: the realm's own `FloatingChatFrame.xml` sets it on
     // `ChatFrameEditBox`, so refusing it put a red `SetScript: unsupported script` in front of
@@ -451,6 +451,15 @@ const SCRIPT_KINDS: [&str; 43] = [
     "OnShow",
     "OnHide",
     "OnClick",
+    // The pair either side of `OnClick`, fired by `button::click_button`. **Not 1.12's** — they
+    // arrived with the secure template system, so a button could act before and after the
+    // protected part — but an addon written for a later client registers them at load, and
+    // refusing the name raises there and takes the rest of the file with it
+    // (`Cinematic/MenuWheel.lua`'s wheel slots). Nothing protected sits between them here, so the
+    // order is all they are: `PreClick`, the handler, `PostClick`, each with the same
+    // `(button, down)` the click carries.
+    "PreClick",
+    "PostClick",
     "OnEnter",
     "OnLeave",
     "OnMouseDown",

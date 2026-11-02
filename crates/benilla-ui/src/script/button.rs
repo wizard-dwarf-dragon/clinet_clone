@@ -1004,12 +1004,21 @@ pub(super) fn click_button(lua: &Lua, id: u32, button: &str, down: bool, scripte
         Ok(s) => Value::String(s),
         Err(_) => return,
     };
-    if let Err(e) = event::fire_widget_handler(lua, id, "OnClick", vec![btn, Value::Boolean(down)])
-    {
-        lua.app_data_mut::<Model>()
-            .expect("model app_data")
-            .record_script_error(e.to_string());
-    }
+    // `PreClick`, the handler, `PostClick` (`script/mod.rs`'s `SCRIPT_KINDS` has why the pair is
+    // accepted at all). Each is fired on its own, so one that raises is recorded and the next
+    // still runs: the pair exists to bracket the click, and a broken bracket must not eat it.
+    let fire = |kind: &str| {
+        if let Err(e) =
+            event::fire_widget_handler(lua, id, kind, vec![btn.clone(), Value::Boolean(down)])
+        {
+            lua.app_data_mut::<Model>()
+                .expect("model app_data")
+                .record_script_error(e.to_string());
+        }
+    };
+    fire("PreClick");
+    fire("OnClick");
+    fire("PostClick");
     // ClassicAPI's secure-attribute click, **after** the `OnClick` handler for the same reason the
     // nameplate selection below is: a frame may have both, and a hook that raises must not eat the
     // action. A frame with no `type<N>` attribute is untouched.

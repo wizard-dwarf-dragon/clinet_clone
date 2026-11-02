@@ -618,17 +618,41 @@ pub(super) fn create_frame(
     // at `0x7061ed`, before the node build (`0x706208`) and the name store (`0x70622d`), so it
     // leaves no partial widget and no global. The raise never returns and `pcall` catches it, as
     // the widget dispatcher (`0x704f10`) does for every handler.
+    let mut templates_to_apply: Vec<String> = Vec::new();
     if let Some(t) = template.as_deref().filter(|t| !t.is_empty()) {
-        let known = {
+        let known = |name: &str| {
             let model = lua.app_data_ref::<Model>().expect("model app_data");
             let templates = model.framexml_templates.borrow();
             // One name, verbatim, case-folded, as `framexml::expand` resolves it.
-            templates.contains_key(t) || templates.keys().any(|k| k.eq_ignore_ascii_case(t))
+            templates.contains_key(name) || templates.keys().any(|k| k.eq_ignore_ascii_case(name))
         };
-        if !known {
-            return Err(mlua::Error::runtime(format!(
-                "CreateFrame(): Couldn't find inherited node \"{t}\""
-            )));
+        if known(t) {
+            templates_to_apply.push(t.to_string());
+        } else {
+            // **A comma-separated list, which 1.12 does not take.** Its `inherits` is one name
+            // (the lookup above, `0x7061dd`); Era's takes a list and applies them in order, and
+            // that is what an addon written for Era passes — `Cinematic/MenuWheel.lua:312` asks
+            // for `"SecureHandlerShowHideTemplate, SecureHandlerAttributeTemplate"`.
+            //
+            // **The evidence here is weaker than `compat/`'s other relaxations and that is worth
+            // saying**: `anchor_args.rs`'s one-argument `SetPoint` rests on the real
+            // `ClassicAPI.dll` writing that form itself, where this rests only on Era doing it and
+            // the addon targeting Era — nothing in the DLL's own Lua passes a list, and **no addon
+            // in the installed corpus does either**, which is also why it can break nothing.
+            //
+            // Tried only after the verbatim name misses, so a template whose own name contained a
+            // comma would still win, and every existing call takes exactly the path it did before.
+            let parts: Vec<String> = t
+                .split(',')
+                .map(|p| p.trim().to_string())
+                .filter(|p| !p.is_empty())
+                .collect();
+            if parts.len() < 2 || !parts.iter().all(|p| known(p)) {
+                return Err(mlua::Error::runtime(format!(
+                    "CreateFrame(): Couldn't find inherited node \"{t}\""
+                )));
+            }
+            templates_to_apply = parts;
         }
     }
 
@@ -663,8 +687,10 @@ pub(super) fn create_frame(
     // The wrapper exists, published under its name, before the template's `OnLoad` runs inside
     // this call, so the handler can reach the frame by name.
     let wrapper = frame_wrapper(lua, id)?;
-    if let Some(template) = template {
-        let messages = crate::loader::apply_template(lua, &wrapper, &kind, &template);
+    // In the order written: a later template's `OnLoad` and regions land over an earlier one's,
+    // which is the order `inherits=` resolves a list in.
+    for template in &templates_to_apply {
+        let messages = crate::loader::apply_template(lua, &wrapper, &kind, template);
         if !messages.is_empty() {
             let mut model = lua.app_data_mut::<Model>().expect("model app_data");
             for m in messages {

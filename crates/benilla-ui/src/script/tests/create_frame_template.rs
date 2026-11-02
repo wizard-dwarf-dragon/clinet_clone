@@ -129,10 +129,19 @@ fn a_nested_frames_child_is_named_against_the_caller() {
     assert!(s.take_warnings().is_empty());
 }
 
-/// The template argument is one name: 1.12's `CreateFrame` hands the string to the XML loader's
-/// lookup (`0x6ee6f0`, called at `0x7061dd`), which has no splitter; comma lists came later.
+/// The template argument is one name **to 1.12**: its `CreateFrame` hands the string to the XML
+/// loader's lookup (`0x6ee6f0`, called at `0x7061dd`), which has no splitter; comma lists came
+/// later, and Era takes one.
+///
+/// `script/object.rs` now accepts a list, as `compat/` does elsewhere, and this test pins the
+/// shape of that: the **verbatim name is tried first**, so every single-name call takes exactly
+/// the path it did before; a list applies its templates in the order written; and a list naming
+/// anything unknown still misses, still reporting the literal it looked up **unsplit** and still
+/// leaving no frame behind. That relaxation rests on weaker evidence than the rest of `compat/`
+/// (Era does it and the addon targets Era, where the one-argument `SetPoint` rests on the real
+/// `ClassicAPI.dll` writing that form itself), which is why the miss path is pinned this closely.
 #[test]
-fn a_comma_list_is_one_name_and_a_single_name_still_chains() {
+fn a_comma_list_applies_both_and_an_unknown_one_still_misses_unsplit() {
     let mut s = script();
     register(
         &s,
@@ -162,19 +171,46 @@ fn a_comma_list_is_one_name_and_a_single_name_still_chains() {
     assert!(s.take_errors().is_empty());
     assert!(s.take_warnings().is_empty());
 
+    // A list of known names applies both, in the order written: the size and alpha off TemplA's
+    // own root, and TemplB's region.
+    s.run(r#"Both = CreateFrame("Frame", "Both", nil, "TemplA, TemplB")"#)
+        .unwrap();
+    assert_eq!(
+        s.eval::<(f32, f32)>("return Both:GetWidth(), Both:GetHeight()")
+            .unwrap(),
+        (50.0, 60.0),
+        "the first template applied"
+    );
+    assert_eq!(s.eval::<f32>("return Both:GetAlpha()").unwrap(), 0.25);
+    assert!(
+        s.eval::<bool>(r#"return getglobal("BothBTex") ~= nil"#)
+            .unwrap(),
+        "the second template's own region applied too, with $parent resolved against the instance"
+    );
+    assert!(s.take_errors().is_empty());
+    assert!(s.take_warnings().is_empty());
+
+    // One unknown name in the list and the whole call misses, reporting the literal unsplit —
+    // so a typo reads as the typo it is rather than as a half-built frame.
     let err = s
-        .run(r#"Both = CreateFrame("Frame", "Both", nil, "TemplA, TemplB")"#)
-        .expect_err("a comma list is one name, and it misses");
+        .run(r#"Half = CreateFrame("Frame", "Half", nil, "TemplA, NoSuchTemplate")"#)
+        .expect_err("an unknown name in the list misses");
     let text = err.to_string();
     assert!(
-        text.contains("TemplA, TemplB"),
+        text.contains("TemplA, NoSuchTemplate"),
         "the miss must name the literal it looked up, unsplit: {text}"
     );
     assert!(
-        s.eval::<bool>(r#"return getglobal("Both") == nil"#)
+        s.eval::<bool>(r#"return getglobal("Half") == nil"#)
             .unwrap(),
-        "a missed template must leave no frame behind"
+        "a missed list must leave no frame behind"
     );
+
+    // And a name that is simply unknown, with no comma in it at all, is unchanged.
+    let err = s
+        .run(r#"Nope = CreateFrame("Frame", "Nope", nil, "NoSuchTemplate")"#)
+        .expect_err("an unknown single name misses");
+    assert!(err.to_string().contains("NoSuchTemplate"));
 }
 
 /// The lookup folds ASCII case: `SStrHash` (`0x64b3f0`) uppercases before hashing, so a mis-cased
