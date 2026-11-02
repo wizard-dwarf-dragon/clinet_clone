@@ -718,13 +718,28 @@ fn allowed_beyond_1_12() -> HashSet<&'static str> {
         // missing global was 12,570 errors in one session — the largest single source in the log.
         "ItemLocation",
         "ItemLocationMixin",
-        // ClassicAPI's C_Map (script/compat/classic_api/map.rs), the three members backed by the
-        // world-map catalog `ui_world_map.rs` already pushes. 1.12 answers only about the map being
-        // *viewed* and only about overlays already explored, so the shipped table — zone yard
-        // sizes, map-folder area ids, every sub-area rect fogged or not — has no 1.12 spelling at
-        // all. This install's pfQuest has deleted its own zone-size and subzone tables in favour
-        // of these.
+        // ClassicAPI's C_Map (script/compat/classic_api/map.rs and uimap.rs). 1.12 answers only
+        // about the map being *viewed* and only about overlays already explored, so the shipped
+        // table — zone yard sizes, map-folder area ids, every sub-area rect fogged or not — has no
+        // 1.12 spelling at all. This install's pfQuest has deleted its own zone-size and subzone
+        // tables in favour of these. `uimap.rs` adds the other half, the uiMapID graph: 1.12
+        // addresses a map by a *pair of dropdown indices*, which is a position in two lists and
+        // moves when a zone is inserted, and it publishes no map's rectangle on any other map at
+        // all — so a seamless, pannable map cannot be written against it. Both halves read the one
+        // catalog `ui_world_map.rs` pushes out of the realm's own DBCs.
         "C_Map",
+        // The exploration overlays for an arbitrary map, which is the half of
+        // `GetNumMapOverlays`/`GetMapOverlayInfo` 1.12 withholds: those answer only about the map
+        // being viewed, so a map stitched from every zone at once has no way to ask. Same rows,
+        // same reveal gate, published in the shape the canvas framework reads
+        // (script/compat/classic_api/uimap.rs).
+        "C_MapExplorationInfo",
+        // The two argument *shapes* `C_Map`'s uiMapID members take. 1.12 passes coordinates as
+        // loose numbers and has no vector or map-point object; a caller cannot call
+        // `C_Map.SetUserWaypoint` or `C_Map.GetWorldPosFromMapPos` without them, and every call
+        // site in the corpus feature-tests the pair first (`Map/Nav.lua:216`).
+        "CreateVector2D",
+        "UiMapPoint",
         // ClassicAPI's C_TaxiMap (script/compat/classic_api/taxi_map.rs), its one installed
         // member: `GetTaxiNodesForMap`, the whole `TaxiNodes.dbc` table resolved to zones and map
         // percentages. 1.12 has no spelling for it even in principle — its taxi verbs

@@ -1135,8 +1135,28 @@ fn seat_a_session(script: &mut UiScript) {
             faction_group: Some("Alliance".into()),
             // `0x5efe00`'s team digit for Human (race 1), the rank-title key's second `%d`.
             pvp_team: crate::ui_unit::race_pvp_team(1),
+            // Standing outside Goldshire, the same place `__benilla_real_zone_name` says the
+            // harness player is. A position matters because every map verb that answers *where*
+            // the player is reads it rather than the zone name — `C_Map.GetPlayerMapPosition`,
+            // `C_Map.GetBestMapForUnit`, SuperWoW's `UnitPosition` — and with none of them
+            // answering, a map addon draws its art and no player arrow, which the survey's "drew
+            // something" column cannot tell apart from a map addon that drew nothing at all.
+            position: Some((-9450.0, 60.0, 56.0)),
             ..Default::default()
         }),
+    );
+    // …and the per-frame map feed that goes with it, which the live client pushes every frame
+    // (`ui_world_map::feed_world_map`) and nothing else here would. The `(2, 1)` selection is
+    // Eastern Kingdoms, first zone: the catalog above decides which zone that is, and nothing in
+    // the survey depends on it being a particular one — what it buys is a *resolved* player zone,
+    // which is the state `SetMapToCurrentZone` and `C_Map.GetBestMapForUnit` both read.
+    script.set_world_map_feed(
+        Some((2, 1)),
+        Some((0.5, 0.5)),
+        0.0,
+        None,
+        Vec::new(),
+        Vec::new(),
     );
 
     // `C_CreatureInfo`'s race and class tables. The live client pushes these once in `PostStartup`

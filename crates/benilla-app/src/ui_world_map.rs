@@ -218,6 +218,7 @@ pub(crate) fn build_catalog(
                 .unwrap_or(cont.name.as_str())
                 .to_string(),
             map_file: cont.name.clone(),
+            map_id: cont.map_id,
             world_rect,
             loc_rect: (cont.loc_left, cont.loc_right, cont.loc_top, cont.loc_bottom),
             zone_grid,

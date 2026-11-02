@@ -103,8 +103,29 @@ fn group(lua: &Lua, rows: &[(&str, i64)]) -> mlua::Result<Table> {
     Ok(t)
 }
 
+/// `Enum.UIMapType`, the kind of map a `uiMapID` names. The values are the modern client's own
+/// and the names it uses; the three this client has no map for (`Cosmic`, `Micro`, `Orphan`) are
+/// present because a caller's filter compares against the *name*, and a missing name compares as
+/// nil against every map type there is — a filter that silently matches nothing.
+///
+/// The one consumer worth naming walks down the tree and stops when it leaves the land:
+/// `if info.mapType ~= Enum.UIMapType.Continent and info.mapType ~= Enum.UIMapType.Zone then
+/// break end` (OpenMapClassic, `Map/Stitch.lua:255`). Both of those are real here, which is why
+/// [`crate::script::uimap`] files a continent as `Continent` and a zone as `Zone` rather than
+/// flattening the two.
+const UI_MAP_TYPE: &[(&str, i64)] = &[
+    ("Cosmic", 0),
+    ("World", 1),
+    ("Continent", 2),
+    ("Zone", 3),
+    ("Dungeon", 4),
+    ("Micro", 5),
+    ("Orphan", 6),
+];
+
 pub(super) fn install(lua: &Lua) -> mlua::Result<Table> {
     let t = lua.create_table()?;
+    t.set("UIMapType", group(lua, UI_MAP_TYPE)?)?;
     t.set("PowerType", group(lua, POWER_TYPE)?)?;
     t.set("ItemQuality", group(lua, ITEM_QUALITY)?)?;
     t.set("ItemClass", group(lua, ITEM_CLASS)?)?;

@@ -77,6 +77,12 @@ pub struct WorldMapContinentView {
     /// `Map.dbc`'s localized MapName, the dropdown label (`0x4a65a0`), not the art folder.
     pub name: String,
     pub map_file: String,
+    /// The `Map.dbc` id this continent's `WorldMapArea` row names (0 Eastern Kingdoms, 1 Kalimdor
+    /// as 1.12 ships them). Nothing the map *window* draws reads it — the window addresses a
+    /// continent by its 1-based dropdown index — but it is what `C_Map.GetWorldPosFromMapPos`
+    /// answers as its `continentID`, and the index is not that id: this install's own dropdown
+    /// lists Kalimdor first, so index 1 is `Map.dbc` 1 and index 2 is `Map.dbc` 0.
+    pub map_id: u32,
     /// The rect on the world sheet in UV `(u0, v0, u1, v1)`, from the `WorldMapContinent` tile
     /// bounds (`0x4a5d00`); a world-level click takes the first that holds it (`0x4a7100`).
     pub world_rect: (f32, f32, f32, f32),
@@ -209,6 +215,15 @@ pub struct WorldMapState {
     /// Empty until pushed and on a run with no install, which `GetAreas` answers as an empty
     /// table — the same thing a caller sees today.
     pub areas: std::collections::BTreeMap<u32, String>,
+    /// `C_Map.SetUserWaypoint`'s single map pin: `(uiMapID, x, y)`, normalized on that map.
+    /// Engine state rather than a per-call answer because the modern client's pin is state — a
+    /// caller sets it, reads it back and clears it, and the three must agree.
+    pub user_waypoint: Option<(u32, f32, f32)>,
+    /// The uiMapID graph over [`Self::continents`] and [`Self::direct_areas`]
+    /// ([`crate::script::uimap`]), rebuilt by whichever of the two setters wrote last so it cannot
+    /// describe a catalog that is no longer there. Empty until the catalog is pushed, which is
+    /// what `C_Map.GetMapInfo` answers as nil — the same thing an unknown id answers.
+    pub uimap: Vec<super::uimap::UiMapNode>,
 }
 
 fn explored_bit(explored: &[u32], n: u32) -> bool {
@@ -294,6 +309,39 @@ fn continent_hover(cont: &WorldMapContinentView, zone: &WorldMapZoneView) -> Opt
         texture: (texture_x, texture_y),
         scroll: (scroll_x, scroll_y),
     })
+}
+
+/// The continent-level highlight's numbers for one zone, for `C_Map`'s uiMapID-addressed
+/// `GetMapHighlightInfoAtPosition` ([`crate::script::compat`]). It reads the same
+/// [`continent_hover`] the stock window's own `UpdateMapHighlight` reads, so the outline the
+/// canvas lights up and the one the stock window lights up are the same rectangle by construction.
+pub(in crate::script) struct ZoneHighlight {
+    /// The art folder; the highlight file is `<folder>\<folder>Highlight`.
+    pub file: String,
+    pub tex_pct_y: f64,
+    pub texture: (f64, f64),
+    pub scroll: (f64, f64),
+}
+
+pub(in crate::script) fn continent_highlight(
+    cont: &WorldMapContinentView,
+    zone: &WorldMapZoneView,
+) -> Option<ZoneHighlight> {
+    match continent_hover(cont, zone)? {
+        Hover::Highlight {
+            file,
+            tex_pct_y,
+            texture,
+            scroll,
+            ..
+        } => Some(ZoneHighlight {
+            file,
+            tex_pct_y,
+            texture,
+            scroll,
+        }),
+        _ => None,
+    }
 }
 
 /// `0x4a7fa0`'s level dispatch. Continent level: the grid's zone highlights. Zone level: the
@@ -405,6 +453,10 @@ impl super::UiScript {
         {
             let mut model = self.model_mut();
             model.worldmap.continents = continents;
+            model.worldmap.uimap = crate::script::uimap::build_graph(
+                &model.worldmap.continents,
+                &model.worldmap.direct_areas,
+            );
             model
                 .pending_events
                 .push(("WORLD_MAP_UPDATE".to_string(), Vec::new()));
@@ -433,6 +485,10 @@ impl super::UiScript {
     pub fn set_world_map_direct_areas(&mut self, direct_areas: Vec<(u32, WorldMapZoneView)>) {
         let mut model = self.model_mut();
         model.worldmap.direct_areas = direct_areas;
+        model.worldmap.uimap = crate::script::uimap::build_graph(
+            &model.worldmap.continents,
+            &model.worldmap.direct_areas,
+        );
         model
             .pending_events
             .push(("WORLD_MAP_UPDATE".to_string(), Vec::new()));

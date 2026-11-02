@@ -162,6 +162,7 @@ mod trade;
 mod tradeskill;
 mod trainer;
 mod types;
+mod uimap;
 mod unit;
 mod weapon_enchant;
 mod who_sort;
@@ -297,6 +298,7 @@ pub use types::{
     QuadContent, ScriptValue, TexCoords, UnitPaneSubject,
 };
 pub(crate) use types::{FontExplicit, MeasuredText, RegionData};
+pub use uimap::UiMapNode;
 pub use unit::{
     grey_band, guid_token, level_reads_unknown, power_token, unit_is_grey, PlayerRecord,
     SelectionRequest, UnitCastState, UnitState,

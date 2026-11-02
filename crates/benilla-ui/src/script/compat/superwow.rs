@@ -994,6 +994,7 @@ mod tests {
         s.set_world_map_catalog(vec![WorldMapContinentView {
             name: "Kalimdor".into(),
             map_file: "Kalimdor".into(),
+            map_id: 1,
             world_rect: (0.0, 0.0, 1.0, 1.0),
             loc_rect: (0.0, -10000.0, 5000.0, -5000.0),
             zone_grid: Vec::new(),

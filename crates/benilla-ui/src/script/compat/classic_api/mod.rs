@@ -68,6 +68,7 @@ mod map;
 mod math_ext;
 mod merchant_frame;
 mod misc;
+mod uimap;
 // `pub(in …compat)` for its `plate_frame`, which SuperWoW's `UnitNameplate` shares.
 pub(in crate::script::compat) mod nameplate;
 mod new_items;
@@ -153,7 +154,15 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set("C_FriendList", friend_list::install(lua)?)?;
     g.set("C_GossipInfo", gossip::install(lua)?)?;
     g.set("C_MerchantFrame", merchant_frame::install(lua)?)?;
-    g.set("C_Map", map::install(lua)?)?;
+    // One `C_Map` table, filled by two files: `map.rs` answers about the 1.12 *selection* (the
+    // zone being viewed), `uimap.rs` about the uiMapID *graph*. Both on one table because that is
+    // one namespace to a caller, and in that order because the graph's members are the ones a
+    // modern map framework reaches for first and so are the ones worth reading last.
+    let c_map = map::install(lua)?;
+    uimap::extend_c_map(lua, &c_map)?;
+    g.set("C_Map", c_map)?;
+    g.set("C_MapExplorationInfo", uimap::install_exploration(lua)?)?;
+    uimap::install_globals(lua)?;
     taxi_map::install(lua)?;
     g.set("C_PlayerCache", player_cache::install(lua)?)?;
     g.set("C_PlayerInfo", player_info::install(lua)?)?;

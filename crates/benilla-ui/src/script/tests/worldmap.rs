@@ -19,6 +19,7 @@ fn push_catalog(s: &mut UiScript) {
         WorldMapContinentView {
             name: "Kalimdor".into(),
             map_file: "Kalimdor".into(),
+            map_id: 1,
             world_rect: (0.08882, 0.07910, 0.40020, 0.86952),
             loc_rect: (17066.6, -19733.2, 12799.9, -11733.3),
             zone_grid: Vec::new(),
@@ -42,6 +43,7 @@ fn push_catalog(s: &mut UiScript) {
         WorldMapContinentView {
             name: "Eastern Kingdoms".into(),
             map_file: "Azeroth".into(),
+            map_id: 0,
             world_rect: (0.62375, 0.02695, 0.92315, 0.87126),
             loc_rect: (16000.0, -19199.9, 7466.6, -16000.0),
             zone_grid: ek_grid,
