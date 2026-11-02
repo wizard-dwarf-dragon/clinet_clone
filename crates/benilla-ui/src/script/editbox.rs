@@ -27,7 +27,7 @@ use crate::order::{self, DrawLayer, ZTarget};
 use crate::widget::{EditBoxState, FrameHandle, FrameKind, KindState, RegionHandle, RegionKind};
 
 /// Registry key of the EditBox method table (the MAXCSTACK discipline: Lua-side root, named key).
-pub(super) const REG_EDITBOX_METHODS: &str = "__benilla_editbox_methods";
+pub(in crate::script) const REG_EDITBOX_METHODS: &str = "__benilla_editbox_methods";
 
 // ─────────────────────────────────────────────────────────────────────────────────────────────
 // Public entry points
@@ -323,6 +323,14 @@ fn move_to_edge(lua: &Lua, h: FrameHandle, end: bool, shift: bool) {
 /// snapped to char boundaries.
 fn highlight_text(lua: &Lua, h: FrameHandle, start: i64, end: i64) {
     with_eb(lua, h, |eb| eb.highlight_text(start, end));
+}
+
+/// `EditBox:SetCursorPosition(n)`, the later-era caret setter
+/// ([`crate::script::compat`]'s surface row): the caret at character offset `n`, selection
+/// collapsed. Through [`EditBoxState::highlight_text`]'s own clamp and UTF-8 snap, with the two
+/// ends equal, so there is one definition of "where in this string can a caret sit".
+pub(in crate::script) fn set_cursor_position(lua: &Lua, h: FrameHandle, pos: i64) {
+    with_eb(lua, h, |eb| eb.highlight_text(pos, pos));
 }
 
 // ── text-region sync ─────────────────────────────────────────────────────────────────────────

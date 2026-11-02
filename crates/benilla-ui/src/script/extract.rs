@@ -260,6 +260,13 @@ impl UiScript {
                     if data_ref.is_some_and(super::nameplate::is_unpainted_glow) {
                         continue;
                     }
+                    // A mask texture (`Frame:CreateMaskTexture`) shapes other regions and is never
+                    // drawn itself. It is still laid out and still resolves, because its rect is
+                    // what the mask covers — which is why this skip is here and not a `hidden`
+                    // flag: hiding it would take it out of the layout too.
+                    if data_ref.is_some_and(|d| d.is_mask) {
+                        continue;
+                    }
                     let mut data = data_ref.cloned().unwrap_or_default();
                     // One hop (region combine `0x772180`): the region's alpha times its owner's
                     // `effective_alpha`, which `SetAlpha 0x76a690` already carries down the tree.
@@ -380,6 +387,18 @@ impl UiScript {
                             // reference's is a texel block it would grey. No stock caller
                             // desaturates a solid.
                             desaturated: data.desaturated && has_path,
+                            // The first mask that has both art and a resolved rect. First, not
+                            // last: see `RegionData::masks` for why the order is the answer and
+                            // why there is one slot. A mask whose own anchors do not resolve is
+                            // walked past rather than taken as an empty rect, which would erase
+                            // the texture it was meant to shape.
+                            mask: data.masks.iter().find_map(|mh| {
+                                let path =
+                                    model.region_data.get(mh).and_then(|d| d.texture.clone())?;
+                                let rect = model.region_resolved.get(mh).copied()?;
+                                Some(super::TextureMask { path, rect })
+                            }),
+                            tile: data.tile,
                         }
                     };
                     // A region draws at its owner's scale: only frames carry one (`0x76ac90`).

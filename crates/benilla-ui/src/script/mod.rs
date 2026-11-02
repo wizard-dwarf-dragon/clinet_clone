@@ -295,7 +295,7 @@ pub use trainer::{
 pub use types::{
     BlendMode, EditAction, EditBoxTextUi, EditOutcome, EditUnit, ExtractedQuad, FontObject,
     FontShadow, Gradient, JustifyH, JustifyV, LineMeasureRequest, MeasureRequest, Outline,
-    QuadContent, ScriptValue, TexCoords, UnitPaneSubject,
+    QuadContent, ScriptValue, TexCoords, TextureMask, UnitPaneSubject,
 };
 pub(crate) use types::{FontExplicit, MeasuredText, RegionData};
 pub use uimap::UiMapNode;
@@ -355,7 +355,7 @@ pub(crate) const REGION_LEAF_SHARED: [&str; 9] = [
 /// Texture-only, each in the client's Texture map (`0x87c128`): `GetVertexColor` though
 /// `SetVertexColor` is shared, and `SetGradientAlpha`, not FontString's `SetAlphaGradient`. 1.12
 /// has no Texture `SetSize` or `SetRotation` (PlayerModel's, `0x84f1fc`/`0x505f00`).
-pub(crate) const TEXTURE_ONLY_METHODS: [&str; 12] = [
+pub(crate) const TEXTURE_ONLY_METHODS: [&str; 22] = [
     "SetGradient",
     "SetGradientAlpha",
     "GetTexture",
@@ -368,6 +368,18 @@ pub(crate) const TEXTURE_ONLY_METHODS: [&str; 12] = [
     "GetTexCoordModifiesRect",
     "SetDesaturated",
     "GetVertexColor",
+    // Beyond 1.12, each with its `ALLOWED_BEYOND` row: the mask pair and the later-era
+    // `SetRotation`/`SetDesaturation`/tile getters and setters a canvas map is written against.
+    "AddMaskTexture",
+    "RemoveMaskTexture",
+    "SetRotation",
+    "GetRotation",
+    "SetDesaturation",
+    "GetDesaturation",
+    "SetHorizTile",
+    "GetHorizTile",
+    "SetVertTile",
+    "GetVertTile",
 ];
 
 /// FontString-only: the font, text, justify and shadow block and the string metrics.

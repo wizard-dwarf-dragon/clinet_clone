@@ -856,13 +856,18 @@ fn the_two_region_leaves_answer_their_own_maps() {
         assert!(has(&s, "Tex", m), "a Texture answers {m}");
         assert!(!has(&s, "Str", m), "a FontString must NOT answer {m}");
     }
-    // `SetRotation` is 1.12's PlayerModel verb (`0x84f1fc`/`0x505f00`), in neither leaf map.
-    for leaf in ["Tex", "Str"] {
-        assert!(
-            !has(&s, leaf, "SetRotation"),
-            "SetRotation is not a region method"
-        );
-    }
+    // `SetRotation` is 1.12's PlayerModel verb (`0x84f1fc`/`0x505f00`) and no FontString's; the
+    // later-era Texture spelling is built and carries its own `ALLOWED_BEYOND` row
+    // (`compat/classic_api/frame.rs`'s surface list), so the split, not the absence, is the rule
+    // here: a Texture may turn and a FontString may not.
+    assert!(
+        has(&s, "Tex", "SetRotation"),
+        "a Texture answers SetRotation"
+    );
+    assert!(
+        !has(&s, "Str", "SetRotation"),
+        "a FontString must NOT answer SetRotation"
+    );
     // FontString-only.
     for m in [
         "SetText",
@@ -1528,5 +1533,217 @@ fn the_visibility_reading_includes_named_regions_and_their_owners_state() {
         read(&s, "FlashHostOverlay"),
         Some(false),
         "an owner that is hidden hides its regions"
+    );
+}
+
+/// A mask shapes the texture it was added to and draws nothing of its own.
+///
+/// Both halves matter and both were easy to get wrong. The mask's *rect* is what it covers, so it
+/// has to stay in the layout — which is why it is skipped at extract rather than marked hidden —
+/// and the masked quad has to carry the mask's own resolved rect, not the texture's, or a panning
+/// tile would drag its cut-out along with it.
+#[test]
+fn a_mask_texture_shapes_its_subject_and_never_draws_itself() {
+    let mut s = script();
+    s.set_screen_size(800.0, 600.0);
+    s.run(
+        r#"
+        local f = CreateFrame("Frame", "MaskOwner")
+        f:SetPoint("BOTTOMLEFT", 0, 0)
+        f:SetWidth(200) f:SetHeight(100)
+        art = f:CreateTexture("MaskArt", "ARTWORK")
+        art:SetTexture("Interface\\WorldMap\\Elwynn\\Elwynn1")
+        art:SetAllPoints()
+        cut = f:CreateMaskTexture("MaskCut", "ARTWORK")
+        cut:SetTexture("Interface\\AddOns\\Thing\\land")
+        cut:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 10, 20)
+        cut:SetWidth(50) cut:SetHeight(40)
+    "#,
+    )
+    .unwrap();
+    s.resolve();
+
+    let textures = |s: &UiScript| -> Vec<(Option<String>, Option<crate::script::TextureMask>)> {
+        s.extract()
+            .iter()
+            .filter_map(|q| match &q.content {
+                QuadContent::Texture { path, mask, .. } => Some((path.clone(), mask.clone())),
+                _ => None,
+            })
+            .collect()
+    };
+
+    let before = textures(&s);
+    assert_eq!(
+        before.len(),
+        1,
+        "the mask is not drawn, so only the art emits a quad: {before:?}"
+    );
+    assert!(before[0].1.is_none(), "and it is unmasked until asked");
+
+    s.run("art:AddMaskTexture(cut)").unwrap();
+    let after = textures(&s);
+    assert_eq!(after.len(), 1, "still one quad");
+    let mask = after[0].1.clone().expect("the art now carries the mask");
+    assert_eq!(mask.path, "Interface\\AddOns\\Thing\\land");
+    // The mask's own rect, which is a quarter the width of the art it shapes.
+    assert!(
+        (mask.rect.left - 10.0).abs() < 0.01
+            && (mask.rect.bottom - 20.0).abs() < 0.01
+            && (mask.rect.right - 60.0).abs() < 0.01
+            && (mask.rect.top - 60.0).abs() < 0.01,
+        "the mask's resolved rect, not the texture's: {:?}",
+        mask.rect
+    );
+
+    s.run("art:RemoveMaskTexture(cut)").unwrap();
+    assert!(
+        textures(&s)[0].1.is_none(),
+        "removing it takes the cut off again"
+    );
+}
+
+/// `AddMaskTexture` keeps the list in call order and the **first** is the one applied, because
+/// that is the one that shapes the subject — a stitched map adds the zone's land mask first and
+/// its refinements after. A second add of the same mask is not a second entry.
+#[test]
+fn the_first_mask_added_is_the_one_applied() {
+    let mut s = script();
+    s.set_screen_size(800.0, 600.0);
+    s.run(
+        r#"
+        local f = CreateFrame("Frame", "TwoMaskOwner")
+        f:SetPoint("BOTTOMLEFT", 0, 0)
+        f:SetWidth(200) f:SetHeight(100)
+        art = f:CreateTexture(nil, "ARTWORK")
+        art:SetTexture("Interface\\WorldMap\\Elwynn\\Elwynn1")
+        art:SetAllPoints()
+        land = f:CreateMaskTexture(nil, "ARTWORK")
+        land:SetTexture("land") land:SetAllPoints()
+        hole = f:CreateMaskTexture(nil, "ARTWORK")
+        hole:SetTexture("hole") hole:SetAllPoints()
+        art:AddMaskTexture(land)
+        art:AddMaskTexture(hole)
+        art:AddMaskTexture(land)
+    "#,
+    )
+    .unwrap();
+    s.resolve();
+    let applied = s
+        .extract()
+        .iter()
+        .find_map(|q| match &q.content {
+            QuadContent::Texture {
+                path: Some(_),
+                mask: Some(m),
+                ..
+            } => Some(m.path.clone()),
+            _ => None,
+        })
+        .expect("the masked art");
+    assert_eq!(applied, "land", "first added wins");
+
+    // Taking the first off promotes the second, which is what a caller swapping a mask means.
+    s.run("art:RemoveMaskTexture(land)").unwrap();
+    let applied = s
+        .extract()
+        .iter()
+        .find_map(|q| match &q.content {
+            QuadContent::Texture {
+                path: Some(_),
+                mask: Some(m),
+                ..
+            } => Some(m.path.clone()),
+            _ => None,
+        })
+        .expect("still masked");
+    assert_eq!(applied, "hole");
+}
+
+/// A mask whose own anchors never resolve is walked past rather than taken as an empty rect: an
+/// empty mask erases the texture it was meant to shape, which looks like the art failing to load.
+#[test]
+fn an_unresolved_mask_is_walked_past_not_applied_as_nothing() {
+    let mut s = script();
+    s.set_screen_size(800.0, 600.0);
+    s.run(
+        r#"
+        local f = CreateFrame("Frame", "BadMaskOwner")
+        f:SetPoint("BOTTOMLEFT", 0, 0)
+        f:SetWidth(200) f:SetHeight(100)
+        art = f:CreateTexture(nil, "ARTWORK")
+        art:SetTexture("Interface\\WorldMap\\Elwynn\\Elwynn1")
+        art:SetAllPoints()
+        -- Art but no anchors: a region nobody placed, which never resolves.
+        orphan = f:CreateMaskTexture(nil, "ARTWORK")
+        orphan:SetTexture("orphan")
+        orphan:ClearAllPoints()
+        good = f:CreateMaskTexture(nil, "ARTWORK")
+        good:SetTexture("good") good:SetAllPoints()
+        art:AddMaskTexture(orphan)
+        art:AddMaskTexture(good)
+    "#,
+    )
+    .unwrap();
+    s.resolve();
+    let applied = s
+        .extract()
+        .iter()
+        .find_map(|q| match &q.content {
+            QuadContent::Texture {
+                path: Some(_),
+                mask,
+                ..
+            } => Some(mask.clone().map(|m| m.path)),
+            _ => None,
+        })
+        .expect("the art quad");
+    assert_eq!(
+        applied.as_deref(),
+        Some("good"),
+        "the unplaced mask is skipped and the next one applies"
+    );
+}
+
+/// The later-era `SetRotation`/`SetDesaturation` and the tile pair round-trip, and the fractional
+/// desaturation rounds onto the one material flag this renderer has.
+#[test]
+fn the_later_era_texture_dials_round_trip() {
+    let s = script();
+    s.run(
+        r#"
+        local f = CreateFrame("Frame", "DialOwner")
+        t = f:CreateTexture("DialArt", "ARTWORK")
+        t:SetTexture("Interface\\Icons\\Spell_Nature_Sleep")
+    "#,
+    )
+    .unwrap();
+    assert_eq!(s.eval::<f64>("return t:GetRotation()").unwrap(), 0.0);
+    s.run("t:SetRotation(1.5)").unwrap();
+    assert!((s.eval::<f64>("return t:GetRotation()").unwrap() - 1.5).abs() < 1e-6);
+    // A non-finite angle would send the quad's corners to NaN and drop it with no error.
+    s.run("t:SetRotation(0/0)").unwrap();
+    assert_eq!(s.eval::<f64>("return t:GetRotation()").unwrap(), 0.0);
+
+    assert_eq!(s.eval::<f64>("return t:GetDesaturation()").unwrap(), 0.0);
+    s.run("t:SetDesaturation(0.4)").unwrap();
+    assert!(
+        (s.eval::<f64>("return t:GetDesaturation()").unwrap() - 0.4).abs() < 1e-6,
+        "the getter answers the caller's own fraction"
+    );
+    assert!(
+        !desaturated(&s, "DialArt"),
+        "…and below the midpoint the one flag stays off"
+    );
+    s.run("t:SetDesaturation(0.8)").unwrap();
+    assert!(desaturated(&s, "DialArt"), "past it, on");
+
+    assert!(!s.eval::<bool>("return t:GetHorizTile()").unwrap());
+    assert!(!s.eval::<bool>("return t:GetVertTile()").unwrap());
+    s.run("t:SetHorizTile(true)").unwrap();
+    assert!(s.eval::<bool>("return t:GetHorizTile()").unwrap());
+    assert!(
+        !s.eval::<bool>("return t:GetVertTile()").unwrap(),
+        "one axis at a time"
     );
 }

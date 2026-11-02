@@ -112,6 +112,97 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // secure-template system at all, so nothing here is ever locked down.
     g.set("InCombatLockdown", lua.create_function(|_, ()| Ok(false))?)?;
 
+    // `Ambiguate(fullName, context)`: 4.x's cross-realm name shortener, which strips a
+    // `Name-Realm` suffix when the context says the realm is implied.
+    //
+    // **The identity function on the part that matters**, and that is the answer rather than a
+    // stub: 1.12 has no connected realms and no cross-realm names, so a unit name here never
+    // carries a realm and there is nothing to strip. The `-Realm` split is still applied, because
+    // a *custom* realm can hand out a hyphenated name and the caller's whole purpose is to get the
+    // short one; `"none"` is the context every caller in the corpus passes and it means "always
+    // strip", which is what this does unconditionally. A nil name answers nil, as upstream does.
+    g.set(
+        "Ambiguate",
+        lua.create_function(|_, (name, _context): (Option<String>, Option<String>)| {
+            Ok(name.map(|n| match n.split_once('-') {
+                Some((short, _realm)) if !short.is_empty() => short.to_string(),
+                _ => n,
+            }))
+        })?,
+    )?;
+
+    // `IsModifiedClick(action)`: whether the modifiers held match the binding for one of the
+    // named click actions (`CHATLINK`, `SELFCAST`, `COMPAREITEMS`, …).
+    //
+    // 1.12 has the *bindings* — they are `SetModifiedClick`/`GetModifiedClick` over a handful of
+    // CVar-backed rows, and its own FrameXML reads them with `GetModifiedClick("CHATLINK")` then
+    // tests the key itself — but it registers no predicate that does both steps. So this is the
+    // composition of two verbs this client already answers, not new state: the bound modifier
+    // name for the action, then that modifier's own key test.
+    //
+    // An unknown action answers false rather than raising: every caller guards the name
+    // (`Map/Nav.lua:161` is `IsModifiedClick and IsModifiedClick("CHATLINK")`) and a raise inside
+    // a click handler would take the click's whole path with it.
+    g.set(
+        "IsModifiedClick",
+        lua.create_function(|lua, action: Option<String>| {
+            let Some(action) = action else {
+                return Ok(false);
+            };
+            let g = lua.globals();
+            let get: Option<mlua::Function> = g.get("GetModifiedClick")?;
+            let Some(get) = get else {
+                return Ok(false);
+            };
+            let bound: Option<String> = get.call(action.as_str())?;
+            let Some(bound) = bound else {
+                return Ok(false);
+            };
+            let down = |name: &str| -> mlua::Result<bool> {
+                let f: Option<mlua::Function> = g.get(name)?;
+                Ok(match f {
+                    Some(f) => !matches!(f.call::<Value>(())?, Value::Nil | Value::Boolean(false)),
+                    None => false,
+                })
+            };
+            Ok(match bound.to_ascii_uppercase().as_str() {
+                "SHIFT" => down("IsShiftKeyDown")?,
+                "CTRL" => down("IsControlKeyDown")?,
+                "ALT" => down("IsAltKeyDown")?,
+                // `NONE`, and anything the table does not spell: no modifier is required, so a
+                // plain click already is the modified click.
+                "NONE" => true,
+                _ => false,
+            })
+        })?,
+    )?;
+
+    // `GetQuestDifficultyColor(level)`: 2.x's rename of 1.12's own `GetDifficultyColor`, which is
+    // FrameXML's (`reference/1.12-globals.tsv` files it under `framexml`) and so is loaded off the
+    // player's chain after this. Registered as a **forwarder** rather than a copy of the table, so
+    // the colours are whatever that file says and the two spellings cannot drift; a VM with no
+    // FrameXML answers nil, which is what the name did before.
+    g.set(
+        "GetQuestDifficultyColor",
+        lua.create_function(|lua, level: Value| {
+            let f: Option<mlua::Function> = lua.globals().get("GetDifficultyColor")?;
+            match f {
+                Some(f) => f.call::<Value>(level),
+                None => Ok(Value::Nil),
+            }
+        })?,
+    )?;
+
+    // `GetUnitSpeed(unit)`: 3.x's current, running and swim speeds in yards per second.
+    //
+    // **Not built**, and the reason is that answering would be inventing the number: 1.12 sends no
+    // speed field for any unit — `MOVEMENTFLAG`s and the server's speed packets are not in this
+    // client's unit model at all — so the only honest answer is the absent one. Its single caller
+    // here already reads it that way, gated on `if GetUnitSpeed then` and falling back to a
+    // distance-over-time estimate of its own (`Map/Extras.lua:418`), which is a better number than
+    // anything this could make up. Listed in `docs/ADDON_COMPAT.md` rather than registered,
+    // because a registered `0` would read as "standing still" forever.
+
     Ok(())
 }
 

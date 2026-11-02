@@ -168,6 +168,14 @@ pub enum QuadContent {
         /// `SetDesaturated`: the texel draws as its luminance, then is tinted by `color`, since
         /// `SetItemButtonDesaturated` passes a dim tint with the flag.
         desaturated: bool,
+        /// `Texture:AddMaskTexture`'s first mask, resolved: the mask art and the screen rect it
+        /// covers. `None` is unmasked, which every 1.12 texture is.
+        mask: Option<TextureMask>,
+        /// `SetHorizTile`/`SetVertTile`: sample with repeat addressing across the region at the
+        /// art's own texel size. Carried as a flag rather than as UVs because the repeat count is
+        /// `rect / texels` and the texel size is only known once the art has loaded, which is in
+        /// the host's half.
+        tile: (bool, bool),
     },
     /// A `ColorSelect`'s `<ColorWheelTexture>` disc, generated: the pixel at normalised offset
     /// `(nx, ny)` from the centre is `HSV(atan2(ny, nx)·180/π + 180, min(|n|, 1), 1)`, inverting
@@ -369,6 +377,22 @@ pub struct ExtractedQuad {
     pub scale: f32,
 }
 
+/// A resolved mask over a Texture quad (`Texture:AddMaskTexture`): the mask region's own art and
+/// the rect it occupies on screen, in the same y-up UI space as [`ExtractedQuad::rect`].
+///
+/// The mask is **screen-anchored**, not UV-anchored, because that is what the method means: the
+/// mask is another region with its own anchors, and the masked texture keeps only the fragments
+/// the mask's alpha covers at that place. A tile panning under a fixed cut-out masks correctly,
+/// which is the whole reason a stitched map uses one — a zone's rectangular art clipped to the
+/// zone's coastline.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextureMask {
+    /// The mask art's path; its **alpha** is the coverage.
+    pub path: String,
+    /// The mask's resolved rect, y-up UI space.
+    pub rect: crate::layout::Rect,
+}
+
 /// A two-stop linear gradient (`SetGradientAlpha`/`SetGradient`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Gradient {
@@ -438,6 +462,10 @@ pub(crate) struct RegionData {
     pub(crate) anchors: Vec<Anchor>,
     /// `SetDesaturated` (`0x79c1e0`): the renderer greys the texel, so the binding reports support.
     pub(crate) desaturated: bool,
+    /// The later-era `SetDesaturation`'s fraction, which [`Self::desaturated`] rounds for the one
+    /// material flag this renderer has. Kept so the getter answers the caller's own number rather
+    /// than the rounded flag.
+    pub(crate) desaturation: f32,
     /// `SetNonSpaceWrap`/`CanNonSpaceWrap` (`0x79e9f0`/`0x79ead0`), `None` on. Stored, not applied:
     /// the reference's flag `0x40` drives a mid-word wrap and the ellipsis fit count (`0x771ec0`).
     pub(crate) non_space_wrap: Option<bool>,
@@ -466,8 +494,28 @@ pub(crate) struct RegionData {
     /// `0x79c080`). Stored, not applied: there a set flag makes `SetTexCoord` re-derive the rect
     /// from the UV quad (`0x770462`); no stock or corpus code sets it.
     pub(crate) tex_coord_modifies_rect: bool,
-    /// Rotation about the centre, radians counterclockwise; always 0: 1.12 has no Texture setter.
+    /// Rotation about the centre, radians counterclockwise. 1.12 has no Texture setter; the
+    /// later-era `Texture:SetRotation` writes it (`compat/classic_api/frame.rs`'s surface row).
     pub(crate) rotation: f32,
+    /// `AddMaskTexture`'s masks in call order, `RemoveMaskTexture`'s removals taken out.
+    ///
+    /// **Only the first is drawn.** The render pass carries one mask slot per quad
+    /// ([`crate::script::TextureMask`]), and widening it is a second texture binding and a second
+    /// uniform on every UI quad in the client. The list is kept whole anyway, because the methods
+    /// have to round-trip for a caller that adds and removes, and because the *order* decides
+    /// which one wins — first added, which for a stitched map is the zone's land mask, the one
+    /// that shapes the coastline. A second mask is recorded and not applied.
+    pub(crate) masks: Vec<crate::widget::RegionHandle>,
+    /// A mask texture (`Frame:CreateMaskTexture`), which shapes other regions and never draws
+    /// itself. 1.12 has no such region kind, so this is a flag on an ordinary Texture rather than
+    /// a `RegionKind`: every other method on it behaves exactly as a Texture's, which is what the
+    /// callers do with it — they set its art, size and anchors and then hand it to
+    /// `AddMaskTexture`.
+    pub(crate) is_mask: bool,
+    /// `SetHorizTile`/`SetVertTile` (`GetHorizTile`/`GetVertTile` read them back). Applied: the
+    /// host repeats the art across the region at its own texel size when no explicit `SetTexCoord`
+    /// says otherwise.
+    pub(crate) tile: (bool, bool),
     /// The font object this FontString inherits (`FONTINSTANCE+0x028`, a FontString's `+0xd0`), a
     /// live link: its paint is copied below, and
     /// [`script::font::propagate`](super::font::propagate) repaints on a change.

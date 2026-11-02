@@ -734,6 +734,32 @@ fn allowed_beyond_1_12() -> HashSet<&'static str> {
         // same reveal gate, published in the shape the canvas framework reads
         // (script/compat/classic_api/uimap.rs).
         "C_MapExplorationInfo",
+        // 4.x's cross-realm name shortener. 1.12 has no connected realms and no cross-realm
+        // names, so this is the identity on the part that matters; the `-Realm` split is still
+        // applied because a custom realm can hand out a hyphenated name and the caller's whole
+        // purpose is the short one. Called unguarded on a chat sender (`Map/Pins.lua:286`).
+        "Ambiguate",
+        // 2.x's rename of 1.12's own FrameXML `GetDifficultyColor`. Registered as a **forwarder**
+        // to that function rather than a copy of its table, so the colours are whatever the
+        // player's own chain says and the two spellings cannot drift.
+        "GetQuestDifficultyColor",
+        // 2.0's predicate over 1.12's own modified-click *bindings*: 1.12 has
+        // `GetModifiedClick`/`SetModifiedClick` and its FrameXML tests the key itself, but
+        // registers nothing that does both steps. So this composes two verbs this client already
+        // answers rather than adding state.
+        "IsModifiedClick",
+        // ClassicAPI's object pools, the frame and font-string halves beside the texture pool
+        // already here (`compat/classic_api/pools.rs`): a canvas map pools a frame per pin and a
+        // FontString per label, and calls both at file scope the way pfUI calls
+        // `CreateTexturePool`. The mixins and the default resetters are upstream's own names,
+        // which is what a caller passing `FramePool_HideAndClearAnchors` by name needs.
+        "CreateFramePool",
+        "FramePoolMixin",
+        "FramePool_Hide",
+        "FramePool_HideAndClearAnchors",
+        "CreateFontStringPool",
+        "FontStringPoolMixin",
+        "FontStringPool_HideAndClearAnchors",
         // The two argument *shapes* `C_Map`'s uiMapID members take. 1.12 passes coordinates as
         // loose numbers and has no vector or map-point object; a caller cannot call
         // `C_Map.SetUserWaypoint` or `C_Map.GetWorldPosFromMapPos` without them, and every call

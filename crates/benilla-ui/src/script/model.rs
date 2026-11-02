@@ -1197,6 +1197,10 @@ pub(crate) struct Model {
     /// `RegisterForDrag` buttons per frame, compared case-insensitively. Nothing destroys a frame,
     /// so this, `scripts` and `frame_events` are never pruned; a destroy path must prune all three.
     pub(crate) drag_registered: HashMap<FrameHandle, HashSet<String>>,
+    /// `Frame:SetPropagateKeyboardInput` (`compat/classic_api/frame.rs`), per frame; absent is
+    /// `true`, which is what this client does unconditionally. **Stored, not applied** — 1.12 has
+    /// no swallow mode for `false` to select — so this exists so the getter answers the setter.
+    pub(crate) propagate_keyboard: HashMap<FrameHandle, bool>,
     /// The drag gesture, armed by a press on a drag-registered frame, started past the threshold.
     pub(crate) drag: Option<cursor::DragGesture>,
     /// The one `StartMoving()` in flight, the client's `root+0xcfc` slot, apart from `drag` as in
@@ -2198,6 +2202,7 @@ impl Model {
             container_autoequips: Vec::new(),
             bag_autostores: Vec::new(),
             drag_registered: HashMap::new(),
+            propagate_keyboard: HashMap::new(),
             drag: None,
             moving: None,
             sizing: None,

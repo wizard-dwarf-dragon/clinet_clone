@@ -261,6 +261,104 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
+    // `CreateMaskTexture(name, layer, template, subLayer)`: a Texture that shapes other regions
+    // through `Texture:AddMaskTexture` and never draws itself (`region/paint.rs` has the pair, and
+    // `RegionData::is_mask` the skip).
+    //
+    // 1.12 has no masking and therefore no mask region. It is built because a seamless map is
+    // nothing but masking — a zone's rectangular parchment cut to the zone's coastline — and
+    // because the method is called **unguarded** where it is used (`Map/Close.lua:159` builds the
+    // continent land mask before any texture can ask for it).
+    //
+    // Built over the stock `CreateTexture` on this same table rather than beside it, so a mask is
+    // an ordinary Texture in every other respect: the callers set its art, size and anchors with
+    // the ordinary methods, and its *rect* is what the mask covers. `subLayer` is accepted and
+    // ignored for the same reason the draw layer is read at all — a mask is never drawn, so
+    // neither places it.
+    m.set(
+        "CreateMaskTexture",
+        lua.create_function(
+            |lua, (this, name, layer, template, _sub): (Table, Value, Value, Value, Value)| {
+                let create: mlua::Function = this.get("CreateTexture")?;
+                let wrapper: Table = create.call((this, name, layer, template))?;
+                let rh = crate::script::region::region_handle_of(lua, &wrapper)?;
+                let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+                model.region_data.entry(rh).or_default().is_mask = true;
+                Ok(wrapper)
+            },
+        )?,
+    )?;
+
+    // `EditBox:HasFocus()` and `EditBox:SetCursorPosition(n)`, both **beyond 1.12**: its EditBox
+    // table has `SetFocus`/`ClearFocus` and no getter, and no cursor setter at all
+    // (`script/editbox/methods.rs` says so where the getter would be), so an addon of that era
+    // keeps its own flag and never moves the caret from Lua.
+    //
+    // Both are built because both are called unguarded on this install's own libraries' widgets:
+    // `HasFocus` decides whether a dropped autocomplete list closes (`Map/Nav.lua:374`, inside an
+    // `OnEditFocusLost` callback, so a nil method raises every time a search box loses focus), and
+    // `SetCursorPosition(0)` scrolls a long read-only link box back to its start after
+    // `HighlightText` (`Map/News.lua:282`).
+    //
+    // `HasFocus` is the one focus owner (`Model::focused_editbox`), which is the fact 1.12 already
+    // tracks — it just never published it. `SetCursorPosition` lands through the same clamp and
+    // UTF-8 snap `HighlightText` uses, with the selection collapsed to the caret, which is what
+    // the later-era method does.
+    {
+        let e: Table = lua.named_registry_value(crate::script::editbox::REG_EDITBOX_METHODS)?;
+        e.set(
+            "HasFocus",
+            lua.create_function(|lua, this: Table| {
+                let h = frame_handle_of(lua, &this)?;
+                let model = lua.app_data_ref::<Model>().expect("model app_data");
+                Ok(crate::script::binding_abi::flag(
+                    model.focused_editbox == Some(h),
+                ))
+            })?,
+        )?;
+        e.set(
+            "SetCursorPosition",
+            lua.create_function(|lua, (this, pos): (Table, Option<i64>)| {
+                let h = frame_handle_of(lua, &this)?;
+                let pos = pos.unwrap_or(0);
+                crate::script::editbox::set_cursor_position(lua, h, pos);
+                Ok(())
+            })?,
+        )?;
+    }
+
+    // `SetPropagateKeyboardInput(on)` / `GetPropagateKeyboardInput()`: 4.x's switch for whether a
+    // frame with an `OnKeyDown` handler lets the key reach the next frame and the keybinding
+    // system, or swallows it.
+    //
+    // **Stored, not applied**, and the reason is that 1.12's answer is "always propagate": its
+    // key routing hands a `WorldFrame` key to the binding system regardless of what any frame's
+    // handler did, so there is no swallow mode here for `false` to select. Honouring it would mean
+    // building that mode, and refusing it costs a caller its whole key path — the one here arms an
+    // invisible catcher frame and flips the flag inside its own handler
+    // (`Map/Sketch.lua:579-585`), so a nil method raises in a key handler, once per keypress.
+    // The pair round-trips, so a caller reading back what it wrote gets its own answer, and
+    // `true` — the value every caller ends up on — is what this client does anyway.
+    m.set(
+        "SetPropagateKeyboardInput",
+        lua.create_function(|lua, (this, on): (Table, Option<Value>)| {
+            let h = frame_handle_of(lua, &this)?;
+            let on = !matches!(on, None | Some(Value::Nil) | Some(Value::Boolean(false)));
+            let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+            model.propagate_keyboard.insert(h, on);
+            Ok(())
+        })?,
+    )?;
+    m.set(
+        "GetPropagateKeyboardInput",
+        lua.create_function(|lua, this: Table| {
+            let h = frame_handle_of(lua, &this)?;
+            let model = lua.app_data_ref::<Model>().expect("model app_data");
+            let on = model.propagate_keyboard.get(&h).copied().unwrap_or(true);
+            Ok(crate::script::binding_abi::flag(on))
+        })?,
+    )?;
+
     // `IsEventRegistered(event)`: 1 or nil, the 1.12 predicate shape. A frame in all-events mode
     // (`RegisterAllEvents`) answers 1 for anything, since that is what it will receive.
     m.set(

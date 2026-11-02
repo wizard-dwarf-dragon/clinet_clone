@@ -19,9 +19,9 @@
 //! is exactly how pfUI iterates it (`modules/tooltip.lua:228`). A "tidier" version storing objects
 //! as array values would break that loop silently.
 //!
-//! `CreateFramePool` and `CreateFontStringPool` are **not** built: nothing in the installed set
-//! calls either, and `docs/ADDON_COMPAT.md` records them as unbuilt rather than guessed at. They
-//! are the same mixin over a different factory, so adding one later is small.
+//! `CreateFramePool` and `CreateFontStringPool` are now built too, over the same mixin and their
+//! own factories — a canvas map pools a frame per pin and a FontString per label, and both call
+//! them at file scope the way pfUI calls `CreateTexturePool`.
 
 use mlua::Lua;
 
@@ -134,6 +134,72 @@ function CreateTexturePool(parent, layer, subLayer, textureTemplate, resetterFun
     local pool = CreateFromMixins(TexturePoolMixin)
     pool:OnLoad(parent, layer, subLayer, textureTemplate or "",
                 resetterFunc or TexturePool_HideAndClearAnchors)
+    return pool
+end
+
+FramePoolMixin = CreateFromMixins(ObjectPoolMixin)
+
+-- Upstream names its frames `<parentName>-<frameType>-<n>`, which matters: a pooled frame has to
+-- be reachable by name for a template's own `$parent` children to resolve. An anonymous parent
+-- leaves the pooled frames anonymous too, which is also upstream's behaviour.
+local function FramePoolFactory(pool)
+    pool.numFrames = (pool.numFrames or 0) + 1
+    local name = nil
+    if pool.parent and pool.parent.GetName and pool.parent:GetName() then
+        name = pool.parent:GetName() .. "-" .. (pool.frameType or "Frame") .. "-" .. pool.numFrames
+    end
+    return CreateFrame(pool.frameType or "Frame", name, pool.parent, pool.frameTemplate)
+end
+
+function FramePoolMixin:OnLoad(frameType, parent, frameTemplate, resetterFunc, forbidden)
+    ObjectPoolMixin.OnLoad(self, FramePoolFactory, resetterFunc)
+    self.frameType = frameType
+    self.parent = parent
+    self.frameTemplate = frameTemplate
+    self.forbidden = forbidden
+end
+
+function FramePool_Hide(pool, frame)
+    frame:Hide()
+end
+
+function FramePool_HideAndClearAnchors(pool, frame)
+    frame:Hide()
+    frame:ClearAllPoints()
+end
+
+function CreateFramePool(frameType, parent, frameTemplate, resetterFunc, forbidden)
+    local pool = CreateFromMixins(FramePoolMixin)
+    pool:OnLoad(frameType or "Frame", parent, frameTemplate,
+                resetterFunc or FramePool_HideAndClearAnchors, forbidden)
+    return pool
+end
+
+FontStringPoolMixin = CreateFromMixins(ObjectPoolMixin)
+
+-- 1.12's `CreateFontString(name, layer, inherits)` takes no sub-layer either, so `subLayer` is
+-- kept on the pool and not passed, exactly as `TexturePoolFactory` above does.
+local function FontStringPoolFactory(pool)
+    return pool.parent:CreateFontString(nil, pool.layer, pool.fontStringTemplate)
+end
+
+function FontStringPoolMixin:OnLoad(parent, layer, subLayer, fontStringTemplate, resetterFunc)
+    ObjectPoolMixin.OnLoad(self, FontStringPoolFactory, resetterFunc)
+    self.parent = parent
+    self.layer = layer
+    self.subLayer = subLayer
+    self.fontStringTemplate = fontStringTemplate
+end
+
+function FontStringPool_HideAndClearAnchors(pool, fontString)
+    fontString:Hide()
+    fontString:ClearAllPoints()
+end
+
+function CreateFontStringPool(parent, layer, subLayer, fontStringTemplate, resetterFunc)
+    local pool = CreateFromMixins(FontStringPoolMixin)
+    pool:OnLoad(parent, layer, subLayer, fontStringTemplate or "",
+                resetterFunc or FontStringPool_HideAndClearAnchors)
     return pool
 end
 "#;

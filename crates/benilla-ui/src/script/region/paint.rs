@@ -293,6 +293,148 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
         })?,
     )?;
 
+    // AddMaskTexture(mask) / RemoveMaskTexture(mask), Texture only, **beyond 1.12** (surface row
+    // in `script/tests/widget_surface.rs`): the later-era way to shape a texture by another
+    // region's alpha. 1.12 has no masking at all — its one masked thing is the minimap disc, cut
+    // engine-side — and nothing can stand in for it, because the whole point is that a
+    // *rectangular* texture draws as a non-rectangular shape.
+    //
+    // It is built rather than refused because a seamless world map is exactly that operation: a
+    // zone's art is a rectangle of parchment and the map wants it clipped to the zone's coastline,
+    // so without this every zone draws as an overlapping paper rectangle with its neighbours'
+    // oceans and labels showing through. OpenMapClassic's own changelog names the symptom ("no
+    // overlapping parchment rectangles / duplicated sea labels").
+    //
+    // The argument is the mask region itself, so the list stores handles and the resolved art and
+    // rect are read at extract time — a mask that moves or changes art moves the cut with it,
+    // which is what a panning map needs. A non-region argument is ignored rather than raised on:
+    // every caller is `if mask then tex:AddMaskTexture(mask) end`, and the masks here come from
+    // generated media that may simply not ship.
+    for (name, add) in [("AddMaskTexture", true), ("RemoveMaskTexture", false)] {
+        m.set(
+            name,
+            lua.create_function(move |lua, (this, mask): (Table, Value)| {
+                let rh = region_handle_of(lua, &this)?;
+                let Value::Table(t) = mask else {
+                    return Ok(());
+                };
+                let Ok(mh) = region_handle_of(lua, &t) else {
+                    return Ok(());
+                };
+                let mut model = lua.app_data_mut::<Model>().expect("model");
+                let d = model.region_data.entry(rh).or_default();
+                if add {
+                    if !d.masks.contains(&mh) {
+                        d.masks.push(mh);
+                    }
+                } else {
+                    d.masks.retain(|&h| h != mh);
+                }
+                Ok(())
+            })?,
+        )?;
+    }
+
+    // SetRotation(radians) / GetRotation(), Texture only, **beyond 1.12**: 1.12 registers
+    // `SetRotation` on PlayerModel alone (`0x84f1fc`), so a Texture there cannot turn. The
+    // renderer has carried `RegionData::rotation` since the minimap arrow, which is drawn by the
+    // host; this is the Lua setter for it, and the quad path already negates it for the pass's
+    // clockwise convention. Counterclockwise-positive, as the later-era method is.
+    m.set(
+        "SetRotation",
+        lua.create_function(|lua, (this, radians): (Table, Option<f32>)| {
+            let rh = region_handle_of(lua, &this)?;
+            let mut model = lua.app_data_mut::<Model>().expect("model");
+            // A non-finite angle would rotate the quad's corners to NaN and drop it silently.
+            let r = radians.filter(|r| r.is_finite()).unwrap_or(0.0);
+            model.region_data.entry(rh).or_default().rotation = r;
+            Ok(())
+        })?,
+    )?;
+    m.set(
+        "GetRotation",
+        lua.create_function(|lua, this: Table| {
+            let rh = region_handle_of(lua, &this)?;
+            let model = lua.app_data_ref::<Model>().expect("model");
+            Ok(model.region_data.get(&rh).map_or(0.0, |d| d.rotation))
+        })?,
+    )?;
+
+    // SetDesaturation(amount) / GetDesaturation(), Texture only, **beyond 1.12**: the later-era
+    // *fractional* form of `SetDesaturated` above, 0 full colour and 1 fully grey.
+    //
+    // This renderer greys all-or-nothing (one material flag, not a blend weight), so a fraction is
+    // taken as on past the midpoint. That is a real approximation and it is the honest one
+    // available: the alternative is refusing the method, and a caller's only use of it is to dim
+    // art it has already decided to dim — OpenMapClassic desaturates its minimap tiles by a fixed
+    // 0.5 so the painted map reads over them. The getter answers back what was set, not the
+    // rounded flag, so a caller reading its own value sees its own number.
+    m.set(
+        "SetDesaturation",
+        lua.create_function(|lua, (this, amount): (Table, Option<f32>)| {
+            let rh = region_handle_of(lua, &this)?;
+            let mut model = lua.app_data_mut::<Model>().expect("model");
+            let a = amount
+                .filter(|a| a.is_finite())
+                .unwrap_or(0.0)
+                .clamp(0.0, 1.0);
+            let d = model.region_data.entry(rh).or_default();
+            d.desaturation = a;
+            d.desaturated = a > 0.5;
+            Ok(())
+        })?,
+    )?;
+    m.set(
+        "GetDesaturation",
+        lua.create_function(|lua, this: Table| {
+            let rh = region_handle_of(lua, &this)?;
+            let model = lua.app_data_ref::<Model>().expect("model");
+            Ok(model.region_data.get(&rh).map_or(0.0, |d| d.desaturation))
+        })?,
+    )?;
+
+    // SetHorizTile/SetVertTile and their getters, Texture only, **beyond 1.12**: repeat the art
+    // across the region at its own texel size instead of stretching it to fit.
+    //
+    // 1.12 reaches the same end through `SetTexCoord(0, n, 0, 1)` — UVs past the texture, which is
+    // the idiom this renderer already keys its wrap mode on (`extract::tiling_axes`) — but it has
+    // no switch that says "however many times it takes", because that count depends on the art's
+    // texel size and 1.12's Lua is never told it. So the flag is carried and the host computes the
+    // count once the art has loaded. An explicit `SetTexCoord` wins, because it names the count.
+    for (name, vertical) in [("SetHorizTile", false), ("SetVertTile", true)] {
+        m.set(
+            name,
+            lua.create_function(move |lua, (this, on): (Table, Option<bool>)| {
+                let rh = region_handle_of(lua, &this)?;
+                let mut model = lua.app_data_mut::<Model>().expect("model");
+                let d = model.region_data.entry(rh).or_default();
+                let on = on.unwrap_or(false);
+                if vertical {
+                    d.tile.1 = on;
+                } else {
+                    d.tile.0 = on;
+                }
+                Ok(())
+            })?,
+        )?;
+    }
+    for (name, vertical) in [("GetHorizTile", false), ("GetVertTile", true)] {
+        m.set(
+            name,
+            lua.create_function(move |lua, this: Table| {
+                let rh = region_handle_of(lua, &this)?;
+                let model = lua.app_data_ref::<Model>().expect("model");
+                Ok(model.region_data.get(&rh).is_some_and(|d| {
+                    if vertical {
+                        d.tile.1
+                    } else {
+                        d.tile.0
+                    }
+                }))
+            })?,
+        )?;
+    }
+
     // GetTexture (`0x79ba70`), Texture only, answers one value: "Solid Texture" for the colour
     // form (`0x835708`), not nil, and a path cut at its last `.` (`0x79baf0`), even a dot in a
     // directory name, as the client cuts it.
