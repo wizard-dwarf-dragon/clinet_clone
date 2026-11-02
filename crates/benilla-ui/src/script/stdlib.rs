@@ -740,7 +740,12 @@ fn traceback_frame(d: &mlua::Debug) -> String {
 /// Frames print while the level is `<= start + count1` (`0x703857`, `jbe`); then a failed
 /// `getstack(level + count2)` probe prints that level as an ordinary frame, else `"...\n"` and
 /// the last `count2` follow. So `count1 = 1` gives two frames on a two-deep stack, not one.
-fn traceback_frames(lua: &Lua, start: usize, count1: usize, count2: usize) -> String {
+pub(in crate::script) fn traceback_frames(
+    lua: &Lua,
+    start: usize,
+    count1: usize,
+    count2: usize,
+) -> String {
     let mut out = String::new();
     let mut level = start;
     let mut first_part = true;

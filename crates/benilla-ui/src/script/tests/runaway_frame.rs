@@ -6,6 +6,8 @@ use std::time::Duration;
 use crate::script::UiScript;
 
 /// Short enough to keep the test instant, and far longer than the hook's 1M-instruction step.
+/// Below [`crate::script::RUNAWAY_REPEAT_SECS`], so the tests that trip once are not also
+/// measuring the tightening — [`the_bound_tightens_once_it_has_tripped`] is what reads that.
 const LIMIT: Duration = Duration::from_millis(80);
 
 #[test]
@@ -54,4 +56,68 @@ fn a_frame_is_not_charged_the_one_before_it() {
     std::thread::sleep(LIMIT * 2);
     let err = s.lua().load("while true do end").exec();
     assert!(err.is_err(), "an unmarked frame still runs out");
+}
+
+#[test]
+fn a_swallowed_runaway_still_reaches_the_host() {
+    let s = UiScript::new().expect("a VM");
+    s.set_runaway_limit(LIMIT);
+
+    // The shape that froze two live sessions and logged nothing: the loop runs under the addon's
+    // own `pcall`, so the bound's raise never becomes a script error and the host sees a 15 s
+    // frame with no line naming it.
+    s.lua()
+        .load("benilla_swallowed = pcall(function() while true do end end)")
+        .set_name("Interface\\AddOns\\Stuck\\Stuck.lua")
+        .exec()
+        .expect("the pcall catches the bound's raise, so the chunk itself succeeds");
+    assert_eq!(
+        s.lua().globals().get::<bool>("benilla_swallowed").ok(),
+        Some(false),
+        "the pcall caught it — nothing raised out of the chunk"
+    );
+    assert!(
+        s.errors().is_empty(),
+        "and it is nobody's script error: {:?}",
+        s.errors()
+    );
+
+    let reports = s.take_runaway_reports();
+    assert_eq!(reports.len(), 1, "one trip, one line: {reports:?}");
+    assert!(
+        reports[0].contains("Stuck.lua") && reports[0].contains("non-terminating loop"),
+        "the host's line names the chunk and what was decided: {}",
+        reports[0]
+    );
+    assert!(
+        s.take_runaway_reports().is_empty(),
+        "a drain empties it, so the log says it once per trip"
+    );
+}
+
+#[test]
+fn the_bound_tightens_once_it_has_tripped() {
+    let s = UiScript::new().expect("a VM");
+    s.set_runaway_limit(LIMIT);
+
+    let first = std::time::Instant::now();
+    assert!(
+        s.lua().load("while true do end").exec().is_err(),
+        "the first trip takes the whole bound"
+    );
+    let first = first.elapsed();
+
+    s.mark_vm_entry();
+    let second = std::time::Instant::now();
+    assert!(
+        s.lua().load("while true do end").exec().is_err(),
+        "and so does the second"
+    );
+    let second = second.elapsed();
+
+    // A quarter of the bound armed, so the client keeps drawing instead of reading as frozen.
+    assert!(
+        second < first / 2,
+        "the second trip is cut short: {first:?} then {second:?}"
+    );
 }

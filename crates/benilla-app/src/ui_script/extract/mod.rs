@@ -567,6 +567,13 @@ pub(super) fn tick_script(
     for err in script.take_errors() {
         warn!("ui_script: {err}");
     }
+    // The runaway bound writes its own line, because its raise unwinds into whatever `pcall` the
+    // loop was called under and usually becomes nobody's error. Without this a frame stuck in Lua
+    // costs the bound's whole 15 s, every frame, and leaves the log silent — which is exactly what
+    // two frozen sessions handed back.
+    for r in script.take_runaway_reports() {
+        error!("ui_script: {r}");
+    }
     for w in script.take_warnings() {
         warn!("ui_script: {w}");
     }

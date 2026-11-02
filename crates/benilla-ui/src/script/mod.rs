@@ -553,6 +553,9 @@ pub struct UiScript {
     /// When this frame's Lua began, for [`UiScript::set_runaway_limit`]; nanoseconds on
     /// [`mono_nanos`]'s clock, shared with the hook closure.
     vm_entry: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    /// Every runaway-frame bound [`UiScript::set_runaway_limit`] has tripped, written by the hook
+    /// itself so [`UiScript::take_runaway_reports`] can hand the host a line no `pcall` can eat.
+    runaways: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
     session: u64,
 }
 
@@ -570,6 +573,26 @@ static NEXT_SESSION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64
 
 /// How often the instruction hook fires: an instruction budget's resolution (low values cost).
 pub const INSTRUCTION_HOOK_STEP: u32 = 1_000_000;
+
+/// How many runaway-frame reports one VM keeps for the host ([`UiScript::set_runaway_limit`]). A
+/// loop that never terminates trips the bound on every frame after the first, and the first few
+/// name the line just as well as a thousand would.
+const RUNAWAY_REPORTS_KEPT: usize = 8;
+
+/// What the runaway bound shrinks to once it has tripped ([`UiScript::set_runaway_limit`]).
+///
+/// The first bound has to be far beyond any legitimate frame, which makes it far beyond playable:
+/// a loop that never terminates is re-entered every frame, so the player gets one frame every 15
+/// seconds — indistinguishable from the freeze the bound exists to prevent, and grom's two frozen
+/// sessions were exactly that. One trip has already proved the loop non-terminating, so every
+/// trip after it can be cut short: a second long Lua frame in one session is not a thing that
+/// happens, and 1 s is still some 125M VM instructions, two orders beyond the heaviest handler
+/// ever measured here (15.8 ms). The client then runs at ~1 fps instead of 0.07, which is the
+/// difference between `/reload`-and-disable-the-addon and killing the process.
+///
+/// Capped at a quarter of the bound actually armed, so a player who set a short one with
+/// `WOW_LUA_RUNAWAY` still sees it tighten rather than loosen.
+const RUNAWAY_REPEAT_SECS: f64 = 1.0;
 
 /// The chunk name the 1.12 client gives an addon's file, `Interface\AddOns\<Folder>\<File>`,
 /// backslashed and with the file, because addons parse it: `FuBarPlugin-2.0` finds its folder with
@@ -702,6 +725,7 @@ impl UiScript {
             lua,
             instructions: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
             vm_entry: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(mono_nanos())),
+            runaways: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
             session: NEXT_SESSION.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         };
         Ok(s)
@@ -772,32 +796,71 @@ impl UiScript {
     pub fn set_runaway_limit(&self, limit: std::time::Duration) {
         let entry = self.vm_entry.clone();
         entry.store(mono_nanos(), std::sync::atomic::Ordering::Relaxed);
-        let limit_ns = u64::try_from(limit.as_nanos()).unwrap_or(u64::MAX);
+        // Shared rather than captured by value, because the first trip tightens it: see
+        // [`RUNAWAY_REPEAT_SECS`].
+        let armed_ns = u64::try_from(limit.as_nanos()).unwrap_or(u64::MAX);
+        let limit_ns = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(armed_ns));
+        let reports = self.runaways.clone();
         let _ = self.lua.set_hook(
             mlua::HookTriggers {
                 every_nth_instruction: Some(INSTRUCTION_HOOK_STEP),
                 ..Default::default()
             },
-            move |_, debug| {
+            move |lua, debug| {
                 let started = entry.load(std::sync::atomic::Ordering::Relaxed);
                 let now = mono_nanos();
                 let spent = now.saturating_sub(started);
-                if spent <= limit_ns {
+                let bound = limit_ns.load(std::sync::atomic::Ordering::Relaxed);
+                if spent <= bound {
                     return Ok(mlua::VmState::Continue);
+                }
+                // This trip has proved the call non-terminating; the ones after it need only
+                // enough rope to say so.
+                let repeat_ns = ((RUNAWAY_REPEAT_SECS * 1e9) as u64).min(armed_ns / 4);
+                if bound > repeat_ns {
+                    limit_ns.store(repeat_ns, std::sync::atomic::Ordering::Relaxed);
                 }
                 // Restamp before raising: the error unwinds to whatever pcall caught the call, and
                 // the rest of the frame — and every frame after it — deserves a whole budget.
                 entry.store(now, std::sync::atomic::Ordering::Relaxed);
                 let src = debug.source();
-                Err(mlua::Error::runtime(format!(
+                let msg = format!(
                     "benilla: {:.1} s inside Lua in one frame, at {}:{} — treating it as a \
                      non-terminating loop and failing the call, so the client keeps running",
                     spent as f64 / 1e9,
                     src.short_src.as_deref().unwrap_or("?"),
                     debug.current_line().unwrap_or(0),
-                )))
+                );
+                // Write it down before raising. The raise unwinds to whatever `pcall` caught the
+                // call — an addon's own guard, usually — and a swallowed raise reaches no log at
+                // all, which is how two frozen sessions produced a 15 s frame every frame and not
+                // one line naming the loop. `try_lock` because a hook must never block: the host
+                // reads this between frames, so contention means another VM's thread, not ours.
+                if let Ok(mut r) = reports.try_lock() {
+                    // A bound that trips every frame says the same thing every frame; keep the
+                    // first few lines, not a session's worth of them. The traceback is built only
+                    // for the ones kept, because the innermost line is rarely the culprit: the
+                    // loop is in a library and the handler that entered it is what has to be named.
+                    // Level 0 is the function the hook interrupted — a hook pushes no frame of its
+                    // own — so the walk starts there rather than at `debugstack`'s default caller.
+                    if r.len() < RUNAWAY_REPORTS_KEPT {
+                        let stack = stdlib::traceback_frames(lua, 0, 16, 8);
+                        r.push(format!("{msg}\nstack traceback:\n{stack}"));
+                    }
+                }
+                Err(mlua::Error::runtime(msg))
             },
         );
+    }
+
+    /// Drain what the runaway bound wrote ([`Self::set_runaway_limit`]), for the host to log.
+    /// Independent of [`Self::take_errors`], because the raise itself usually unwinds into an
+    /// addon's `pcall` and never becomes a script error at all.
+    pub fn take_runaway_reports(&self) -> Vec<String> {
+        self.runaways
+            .try_lock()
+            .map(|mut r| std::mem::take(&mut *r))
+            .unwrap_or_default()
     }
 
     /// Restamp this frame's Lua clock for [`Self::set_runaway_limit`]. [`Self::tick`] calls it, so
