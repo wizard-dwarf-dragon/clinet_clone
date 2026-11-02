@@ -857,6 +857,10 @@ mod money_frame_tests;
 #[cfg(test)]
 mod faux_scroll_tests;
 
+/// `assets/ui/CompatTemplates.xml`: the ClassicAPI-era templates addons inherit by name.
+#[cfg(test)]
+mod compat_templates_tests;
+
 /// The stock UIPanelTemplates and OptionsFrameTemplates kit, driven the way an addon drives it.
 #[cfg(test)]
 mod panel_template_tests;

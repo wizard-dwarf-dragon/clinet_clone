@@ -32,6 +32,7 @@ use mlua::Lua;
 
 mod action;
 mod addons;
+mod animation;
 mod callback_registry;
 mod chat_bubbles;
 mod chat_info;
@@ -76,6 +77,7 @@ mod player_info;
 mod player_util;
 mod pools;
 mod quest_log;
+mod secure;
 mod spell;
 mod spellbook;
 mod state;
@@ -131,6 +133,7 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set("C_Container", container::install(lua)?)?;
     g.set("C_CreatureInfo", creature_info::install(lua)?)?;
     g.set("C_CVar", cvar::install(lua)?)?;
+    cvar::install_globals(lua)?;
     g.set("C_NamePlate", nameplate::install(lua)?)?;
     g.set("C_NewItems", new_items::install(lua)?)?;
     g.set("C_Macro", macro_ext::install(lua)?)?;
@@ -178,6 +181,11 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     merchant_frame::install_mail_globals(lua)?;
     hooks::install(lua)?;
     frame::install(lua)?;
+    // After `frame::install`: the secure-handler methods go onto the same frame method table and
+    // use its `delegate`, and nothing in them is read at load time.
+    secure::install(lua)?;
+    // Likewise: `CreateAnimationGroup` goes onto the frame table and both region leaves.
+    animation::install(lua)?;
     tooltip::install(lua)?;
     stdlib_backport::install(lua)?;
     string_methods::install(lua)?;

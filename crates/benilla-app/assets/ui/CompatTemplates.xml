@@ -55,7 +55,89 @@
         </Backdrop>
     </Frame>
 
+    <!--
+        The secure-handler family. On a modern client these exist so an *untainted* snippet may
+        call protected functions; 1.12 has neither taint nor protected functions, so what the
+        template encodes is a restriction that does not exist here and the frame itself carries no
+        behaviour. Empty, therefore — the header methods the snippets need (`SetFrameRef`,
+        `WrapScript`, `Execute`) are composed in `script/compat/classic_api/secure.rs`, beside the
+        rest of the compat surface.
+
+        Cinematic's two wheels (`MenuWheel.lua:312`, `MarkerWheel.lua:205`) name the first two.
+    -->
+    <Frame name="SecureHandlerBaseTemplate" virtual="true"/>
+    <Frame name="SecureHandlerShowHideTemplate" virtual="true" inherits="SecureHandlerBaseTemplate"/>
+    <Frame name="SecureHandlerAttributeTemplate" virtual="true" inherits="SecureHandlerBaseTemplate"/>
+    <Frame name="SecureHandlerClickTemplate" virtual="true" inherits="SecureHandlerBaseTemplate"/>
+    <Frame name="SecureHandlerStateTemplate" virtual="true" inherits="SecureHandlerBaseTemplate"/>
+    <Frame name="SecureHandlerEnterLeaveTemplate" virtual="true" inherits="SecureHandlerBaseTemplate"/>
+    <Frame name="SecureHandlerDragTemplate" virtual="true" inherits="SecureHandlerBaseTemplate"/>
+    <Frame name="SecureHandlerMouseUpDownTemplate" virtual="true" inherits="SecureHandlerBaseTemplate"/>
+
+    <!--
+        `SecureActionButtonTemplate`, and this one is **not** empty: its whole job is to read its
+        own attributes on click and act on them, and that dispatch is plain behaviour rather than
+        anything protected. `type="click"` clicks the frame named by `clickbutton`, which is how
+        Cinematic's wheels reach the game's own menu buttons (`MenuWheel.lua:357`), and the three
+        cast-ish types forward to the stock verbs. The taint machinery is what 1.12 has no
+        counterpart for, and none of this needs it.
+
+        `RegisterForClicks` is the caller's to set, as upstream: the wheels ask for `"AnyUp"`.
+    -->
+    <Button name="SecureActionButtonTemplate" virtual="true">
+        <Scripts>
+            <OnClick>BenillaSecureAction_OnClick(this, arg1);</OnClick>
+        </Scripts>
+    </Button>
+
     <Script><![CDATA[
+        -- `SecureActionButtonTemplate`'s dispatch. `self:GetAttribute(k)` first tries the
+        -- button-specific key the real template prefers (`<type>-<button>`, then `*<key>*`), then
+        -- the plain one, which is the lookup order upstream documents.
+        local function attr(self, key, button)
+            local v
+            if button then
+                v = self:GetAttribute(key .. "-" .. button)
+                if v ~= nil then return v end
+                v = self:GetAttribute("*" .. key .. "-" .. button)
+                if v ~= nil then return v end
+            end
+            v = self:GetAttribute("*" .. key .. "*")
+            if v ~= nil then return v end
+            return self:GetAttribute(key)
+        end
+
+        function BenillaSecureAction_OnClick(self, button)
+            local kind = attr(self, "type", button)
+            if not kind or kind == "none" then return end
+            if kind == "click" then
+                local target = attr(self, "clickbutton", button)
+                if type(target) == "string" then target = getglobal(target) end
+                if target and target.Click then target:Click(button) end
+            elseif kind == "spell" then
+                local spell = attr(self, "spell", button)
+                if spell then
+                    local unit = attr(self, "unit", button)
+                    if unit then
+                        CastSpellByName(spell, unit)
+                    else
+                        CastSpellByName(spell)
+                    end
+                end
+            elseif kind == "macro" then
+                local text = attr(self, "macrotext", button)
+                if text then
+                    RunScript(text)
+                else
+                    local name = attr(self, "macro", button)
+                    if name then RunMacro(name) end
+                end
+            elseif kind == "item" then
+                local item = attr(self, "item", button)
+                if item then UseItemByName(item, attr(self, "unit", button)) end
+            end
+        end
+
         -- The mixin 9.0 shipped so addons could call the backdrop methods it had removed. Here
         -- the stock methods are the real ones, so each row forwards; the table exists for the
         -- `BackdropTemplateMixin and "BackdropTemplate"` test and for `Mixin()`.

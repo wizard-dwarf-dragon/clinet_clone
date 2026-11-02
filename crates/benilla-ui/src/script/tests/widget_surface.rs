@@ -291,6 +291,112 @@ const ALLOWED_BEYOND: &[(&str, &str, &str)] = &[
          AceGUI-3.0's Label and CheckBox call it unguarded",
     ),
     (
+        "Execute",
+        "Button CheckButton ColorSelect DressUpModel EditBox Frame GameTooltip LootButton MessageFrame Minimap Model MovieFrame PlayerModel ScrollFrame ScrollingMessageFrame SimpleHTML Slider StatusBar TabardModel WorldFrame",
+        "ClassicAPI (compat/classic_api/secure.rs, which has the whole reasoning): runs a snippet against the header's own shared environment. The \
+         family exists so an untainted snippet may call protected functions, and 1.12 has \
+         neither taint nor protected functions — the restriction has no counterpart here, the \
+         plumbing does",
+    ),
+    (
+        "GetFrameRef",
+        "Button CheckButton ColorSelect DressUpModel EditBox Frame GameTooltip LootButton MessageFrame Minimap Model MovieFrame PlayerModel ScrollFrame ScrollingMessageFrame SimpleHTML Slider StatusBar TabardModel WorldFrame",
+        "ClassicAPI (compat/classic_api/secure.rs, which has the whole reasoning): reads the named frame store. The \
+         family exists so an untainted snippet may call protected functions, and 1.12 has \
+         neither taint nor protected functions — the restriction has no counterpart here, the \
+         plumbing does",
+    ),
+    (
+        "SetFrameRef",
+        "Button CheckButton ColorSelect DressUpModel EditBox Frame GameTooltip LootButton MessageFrame Minimap Model MovieFrame PlayerModel ScrollFrame ScrollingMessageFrame SimpleHTML Slider StatusBar TabardModel WorldFrame",
+        "ClassicAPI (compat/classic_api/secure.rs, which has the whole reasoning): writes it; Cinematic's wheels pass their click-catcher this way (MenuWheel.lua:352). The \
+         family exists so an untainted snippet may call protected functions, and 1.12 has \
+         neither taint nor protected functions — the restriction has no counterpart here, the \
+         plumbing does",
+    ),
+    (
+        "WrapScript",
+        "Button CheckButton ColorSelect DressUpModel EditBox Frame GameTooltip LootButton MessageFrame Minimap Model MovieFrame PlayerModel ScrollFrame ScrollingMessageFrame SimpleHTML Slider StatusBar TabardModel WorldFrame",
+        "ClassicAPI (compat/classic_api/secure.rs, which has the whole reasoning): attaches a snippet to a child's handler, which may suppress it by returning false (MenuWheel.lua:398). The \
+         family exists so an untainted snippet may call protected functions, and 1.12 has \
+         neither taint nor protected functions — the restriction has no counterpart here, the \
+         plumbing does",
+    ),
+    (
+        "UnwrapScript",
+        "Button CheckButton ColorSelect DressUpModel EditBox Frame GameTooltip LootButton MessageFrame Minimap Model MovieFrame PlayerModel ScrollFrame ScrollingMessageFrame SimpleHTML Slider StatusBar TabardModel WorldFrame",
+        "ClassicAPI (compat/classic_api/secure.rs, which has the whole reasoning): the pair's other half. The \
+         family exists so an untainted snippet may call protected functions, and 1.12 has \
+         neither taint nor protected functions — the restriction has no counterpart here, the \
+         plumbing does",
+    ),
+    (
+        "ClearBindings",
+        "Button CheckButton ColorSelect DressUpModel EditBox Frame GameTooltip LootButton MessageFrame Minimap Model MovieFrame PlayerModel ScrollFrame ScrollingMessageFrame SimpleHTML Slider StatusBar TabardModel WorldFrame",
+        "ClassicAPI (compat/classic_api/secure.rs, which has the whole reasoning): the binding half, a NO-OP: no override-binding layer here to write into. The \
+         family exists so an untainted snippet may call protected functions, and 1.12 has \
+         neither taint nor protected functions — the restriction has no counterpart here, the \
+         plumbing does",
+    ),
+    (
+        "ClearBinding",
+        "Button CheckButton ColorSelect DressUpModel EditBox Frame GameTooltip LootButton MessageFrame Minimap Model MovieFrame PlayerModel ScrollFrame ScrollingMessageFrame SimpleHTML Slider StatusBar TabardModel WorldFrame",
+        "ClassicAPI (compat/classic_api/secure.rs, which has the whole reasoning): as ClearBindings. The \
+         family exists so an untainted snippet may call protected functions, and 1.12 has \
+         neither taint nor protected functions — the restriction has no counterpart here, the \
+         plumbing does",
+    ),
+    (
+        "SetBinding",
+        "Button CheckButton ColorSelect DressUpModel EditBox Frame GameTooltip LootButton MessageFrame Minimap Model MovieFrame PlayerModel ScrollFrame ScrollingMessageFrame SimpleHTML Slider StatusBar TabardModel WorldFrame",
+        "ClassicAPI (compat/classic_api/secure.rs, which has the whole reasoning): as ClearBindings. The \
+         family exists so an untainted snippet may call protected functions, and 1.12 has \
+         neither taint nor protected functions — the restriction has no counterpart here, the \
+         plumbing does",
+    ),
+    (
+        "SetBindingClick",
+        "Button CheckButton ColorSelect DressUpModel EditBox Frame GameTooltip LootButton MessageFrame Minimap Model MovieFrame PlayerModel ScrollFrame ScrollingMessageFrame SimpleHTML Slider StatusBar TabardModel WorldFrame",
+        "ClassicAPI (compat/classic_api/secure.rs, which has the whole reasoning): as ClearBindings. The \
+         family exists so an untainted snippet may call protected functions, and 1.12 has \
+         neither taint nor protected functions — the restriction has no counterpart here, the \
+         plumbing does",
+    ),
+    (
+        "SetBindingSpell",
+        "Button CheckButton ColorSelect DressUpModel EditBox Frame GameTooltip LootButton MessageFrame Minimap Model MovieFrame PlayerModel ScrollFrame ScrollingMessageFrame SimpleHTML Slider StatusBar TabardModel WorldFrame",
+        "ClassicAPI (compat/classic_api/secure.rs, which has the whole reasoning): as ClearBindings. The \
+         family exists so an untainted snippet may call protected functions, and 1.12 has \
+         neither taint nor protected functions — the restriction has no counterpart here, the \
+         plumbing does",
+    ),
+    (
+        "SetBindingItem",
+        "Button CheckButton ColorSelect DressUpModel EditBox Frame GameTooltip LootButton MessageFrame Minimap Model MovieFrame PlayerModel ScrollFrame ScrollingMessageFrame SimpleHTML Slider StatusBar TabardModel WorldFrame",
+        "ClassicAPI (compat/classic_api/secure.rs, which has the whole reasoning): as ClearBindings. The \
+         family exists so an untainted snippet may call protected functions, and 1.12 has \
+         neither taint nor protected functions — the restriction has no counterpart here, the \
+         plumbing does",
+    ),
+    (
+        "SetBindingMacro",
+        "Button CheckButton ColorSelect DressUpModel EditBox Frame GameTooltip LootButton MessageFrame Minimap Model MovieFrame PlayerModel ScrollFrame ScrollingMessageFrame SimpleHTML Slider StatusBar TabardModel WorldFrame",
+        "ClassicAPI (compat/classic_api/secure.rs, which has the whole reasoning): as ClearBindings. The \
+         family exists so an untainted snippet may call protected functions, and 1.12 has \
+         neither taint nor protected functions — the restriction has no counterpart here, the \
+         plumbing does",
+    ),
+    (
+        "CreateAnimationGroup",
+        "Button CheckButton ColorSelect DressUpModel EditBox Frame GameTooltip LootButton MessageFrame Minimap Model MovieFrame PlayerModel ScrollFrame ScrollingMessageFrame SimpleHTML Slider StatusBar TabardModel WorldFrame FontString Texture",
+        "ClassicAPI (compat/classic_api/animation.rs, which states what it does and does not do): \
+         the animation SURFACE with nothing animated — 1.12 has no animation system and this \
+         client's UI pass has no interpolation to hang one on, so a non-looping group finishes \
+         the moment it plays and a looping one keeps playing. What it buys is the constructor: a \
+         nil method aborted Cinematic's whole options panel at Options.lua:7106, over one \
+         spinner. On both region leaves too, because that spinner's group is on a Texture",
+    ),
+    (
         "CanWordWrap",
         "FontString",
         "ClassicAPI: the read half of SetWordWrap, so the pair round-trips. True by default, \

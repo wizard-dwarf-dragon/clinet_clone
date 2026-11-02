@@ -105,7 +105,18 @@ end
 /// An attribute value as [`ScriptValue`], so no Lua handle is held past the call. The four scalar
 /// kinds round-trip; anything else (a table, a function) stores as nil, since this crate keeps no
 /// reference to a Lua object and a half-stored table would read back wrong.
-fn attribute_value(v: &Value) -> ScriptValue {
+/// One attribute's value as the store keeps it.
+///
+/// A **widget** table is kept as its arena id, because the attribute that matters most in this
+/// family is `SecureActionButtonTemplate`'s `clickbutton`, which upstream is routinely a frame
+/// rather than a name — `Cinematic/MenuWheel.lua` sets it that way, and a dropped one is a wheel
+/// slot that clicks nothing at all. `ScriptValue::Frame` round-trips through
+/// `object::frame_wrapper`, so `GetAttribute` hands back the same wrapper the caller passed.
+///
+/// Any other table is still `Nil`: upstream's store holds arbitrary values, this one holds what
+/// [`ScriptValue`] can carry, and a plain data table has no representation here. Nothing in the
+/// corpus stores one.
+fn attribute_value(lua: &Lua, v: &Value) -> ScriptValue {
     match v {
         Value::Boolean(b) => ScriptValue::Bool(*b),
         Value::Integer(i) => ScriptValue::Int(*i),
@@ -114,6 +125,13 @@ fn attribute_value(v: &Value) -> ScriptValue {
             .to_str()
             .map(|s| ScriptValue::Str(s.to_string()))
             .unwrap_or(ScriptValue::Nil),
+        Value::Table(t) => crate::script::object::frame_handle_of(lua, t)
+            .ok()
+            .map(|h| {
+                let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+                ScriptValue::Frame(model.frame_id(h))
+            })
+            .unwrap_or(ScriptValue::Nil),
         _ => ScriptValue::Nil,
     }
 }
@@ -121,7 +139,7 @@ fn attribute_value(v: &Value) -> ScriptValue {
 /// Run one delegate chunk against one method table. The chunk returns a function rather than
 /// reading `...`: this VM is the 1.12 client's Lua 5.0 (`script/lua50.rs`), where `...` is a
 /// parameter-list token and never an expression.
-fn delegate(lua: &Lua, key: &str, chunk: &str) -> mlua::Result<()> {
+pub(super) fn delegate(lua: &Lua, key: &str, chunk: &str) -> mlua::Result<()> {
     let m: Table = lua.named_registry_value(key)?;
     let install: mlua::Function = lua.load(chunk).call(())?;
     install.call::<()>(m)
@@ -338,7 +356,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             name,
             lua.create_function(|lua, (this, key, value): (Table, String, Value)| {
                 let h = frame_handle_of(lua, &this)?;
-                let value = attribute_value(&value);
+                let value = attribute_value(lua, &value);
                 let mut model = lua.app_data_mut::<Model>().expect("model app_data");
                 model
                     .frame_attributes
