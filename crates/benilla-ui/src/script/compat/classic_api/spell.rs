@@ -626,6 +626,19 @@ pub(super) fn install_globals(lua: &Lua, t: &Table) -> mlua::Result<()> {
     // pfUI's `modules/bags.lua:703` calls it bare, keyed by spell id, to decide which extract /
     // disenchant button its bag frame may show.
     g.set("IsSpellKnown", t.get::<Value>("IsSpellKnown")?)?;
+    // `UnitCastingInfo`/`UnitChannelInfo` as bare globals, which is how an addon written for a
+    // later client calls them — `Cinematic/Camera.lua:632` and five siblings, six calls of each,
+    // and the nil global was its last session error. The **same function values** the table
+    // holds, as every row here does, so the namespaced and bare spellings cannot drift: the whole
+    // contract (the two return shapes, milliseconds, every position this client leaves nil and
+    // why) stays in `cast_info` alone.
+    //
+    // Not exported bare: `CastingInfo`/`ChannelInfo`, the no-argument pair. They are `C_Spell`'s
+    // legacy spelling here and nothing on this install calls them bare — pfUI reaches the one it
+    // wants through the namespace (`libdebuff.lua:887`).
+    for name in ["UnitCastingInfo", "UnitChannelInfo"] {
+        g.set(name, t.get::<Value>(name)?)?;
+    }
 
     // `GetSpellInfo` as a **bare global**, in both of the forms upstream lists
     // (`docs/classic-api-functions.md`'s Spell section says so outright: "GetSpellInfo (both

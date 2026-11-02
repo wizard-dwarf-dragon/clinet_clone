@@ -8,11 +8,16 @@
 //! caller asking "is left shift down" gets "is shift down", never a fabricated `false` for the
 //! half the engine does not model.
 //!
+//! **`IsMouseButtonDown([button])` is now built, and the old reason for leaving it out is why it
+//! needed a feed first.** That reason stands: `Model::mouse_down_on` is a button-to-frame map the
+//! pointer layer fills *only* for a press that landed on a frame, so a press on the world reads as
+//! not-down there and answering from it would be wrong more often than right — and wrong for the
+//! very caller that wanted it, since `Cinematic/Camera.lua:612` asks in order to spot a right-drag
+//! **on the world**. So the verb reads `Model::mouse_buttons` instead, the host's own button state
+//! pushed per frame beside the modifiers (`ui_script/input.rs`), which is the device rather than
+//! the UI.
+//!
 //! Not built, for want of state rather than by choice:
-//! - `IsMouseButtonDown([button])`: the only mouse-press state here is `Model::mouse_down_on`, a
-//!   button-to-frame map the pointer layer fills *only* for a press that landed on a frame and
-//!   clears otherwise (`script/pointer.rs`). A press on the world would read as not-down, so
-//!   answering from it would be wrong more often than right.
 //! - `GetMouseButtonClicked()`: wants the button that triggered the handler currently running.
 //!   Handler dispatch (`script/event.rs`) passes the button to `OnClick` as an argument and keeps
 //!   no ambient "current event's button", which this getter would read.
@@ -21,6 +26,20 @@ use mlua::Lua;
 
 use crate::script::binding_abi::flag;
 use crate::script::Model;
+
+/// The index into [`Model::mouse_buttons`] a button name reads, or `None` for a name no device
+/// has. Both spellings: `LeftButton` is what this client's own click path passes a handler, and
+/// `Button1`..`Button5` is the numbered form later clients accept.
+fn button_index(name: &str) -> Option<usize> {
+    match name {
+        "LeftButton" | "Button1" => Some(0),
+        "RightButton" | "Button2" => Some(1),
+        "MiddleButton" | "Button3" => Some(2),
+        "Button4" => Some(3),
+        "Button5" => Some(4),
+        _ => None,
+    }
+}
 
 /// Which of the `(shift, ctrl, alt)` triple a name reads.
 fn held(lua: &Lua, pick: usize) -> mlua::Value {
@@ -57,12 +76,76 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
+    // `IsMouseButtonDown([button])`: the device's own state, `Model::mouse_buttons`. With no
+    // argument, any button, as upstream's does. The `1`/nil shape its siblings use.
+    //
+    // A name no device has answers nil rather than raising: an addon probing `"Button6"` on a
+    // three-button mouse is asking a fair question and the answer is "not down".
+    g.set(
+        "IsMouseButtonDown",
+        lua.create_function(|lua, name: Option<String>| {
+            let model = lua.app_data_ref::<Model>().expect("model app_data");
+            let down = match name.as_deref() {
+                None => model.mouse_buttons.iter().any(|b| *b),
+                Some(n) => button_index(n).is_some_and(|i| model.mouse_buttons[i]),
+            };
+            Ok(flag(down))
+        })?,
+    )?;
+
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use crate::script::UiScript;
+
+    /// The device's buttons, not the UI's presses: a right-drag begun on the world is what
+    /// `Cinematic/Camera.lua:612` asks about, and `Model::mouse_down_on` — the map the pointer
+    /// layer fills only for a press that landed on a frame — cannot see it. Nothing here touches
+    /// a frame at all.
+    #[test]
+    fn is_mouse_button_down_reads_the_device_and_takes_both_spellings() {
+        let mut s = UiScript::new().unwrap();
+        assert!(s
+            .eval::<bool>(r#"return IsMouseButtonDown("RightButton") == nil"#)
+            .unwrap());
+        assert!(
+            s.eval::<bool>("return IsMouseButtonDown() == nil").unwrap(),
+            "no argument is any button, and none is down"
+        );
+
+        // Right and Button5 held, nothing else.
+        s.set_mouse_buttons([false, true, false, false, true]);
+        assert_eq!(
+            s.eval::<u32>(r#"return IsMouseButtonDown("RightButton")"#)
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            s.eval::<u32>(r#"return IsMouseButtonDown("Button2")"#)
+                .unwrap(),
+            1,
+            "the numbered spelling reads the same button"
+        );
+        assert_eq!(
+            s.eval::<u32>(r#"return IsMouseButtonDown("Button5")"#)
+                .unwrap(),
+            1
+        );
+        assert!(s
+            .eval::<bool>(r#"return IsMouseButtonDown("LeftButton") == nil"#)
+            .unwrap());
+        assert_eq!(
+            s.eval::<u32>("return IsMouseButtonDown()").unwrap(),
+            1,
+            "no argument is any button"
+        );
+        // A button no device has is not down, rather than a raise.
+        assert!(s
+            .eval::<bool>(r#"return IsMouseButtonDown("Button9") == nil"#)
+            .unwrap());
+    }
 
     #[test]
     fn each_side_reads_the_combined_bit_the_engine_actually_tracks() {

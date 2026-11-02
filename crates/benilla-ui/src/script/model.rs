@@ -1673,6 +1673,15 @@ pub(crate) struct Model {
     pub(crate) framerate: f64,
     /// `(shift, ctrl, alt)` for `Is*KeyDown`, pushed before the frame's mouse events.
     pub(crate) modifiers: (bool, bool, bool),
+    /// Which mouse buttons are physically down, in the order
+    /// `[Left, Right, Middle, Button4, Button5]`, fed per frame by
+    /// [`crate::script::UiScript::set_mouse_buttons`] from the host's own button state.
+    ///
+    /// Distinct from [`Self::mouse_down_on`], which is a *press that landed on a frame* and is
+    /// what the pointer layer routes clicks with. A press on the world is in this array and not
+    /// in that map, which is the whole reason this exists: `IsMouseButtonDown` is asked about the
+    /// device, not about the UI.
+    pub(crate) mouse_buttons: [bool; 5],
 }
 
 impl Model {
@@ -2349,6 +2358,7 @@ impl Model {
             summon_confirms: 0,
             framerate: 0.0,
             modifiers: (false, false, false),
+            mouse_buttons: [false; 5],
             money: 0,
             net_latency_ms: 0,
             player_xp: 0,

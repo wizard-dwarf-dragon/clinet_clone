@@ -202,6 +202,25 @@ fn allowed_beyond_1_12() -> HashSet<&'static str> {
         // "spellIconID")`. 1.12 reaches an icon only through a spellbook slot, so a spell the
         // player does not know has no texture an addon can draw.
         "GetSpellIconTexture",
+        // ClassicAPI's `UnitCastingInfo`/`UnitChannelInfo` as bare globals
+        // (script/compat/classic_api/spell.rs's `install_globals`). 1.12 has no casting-info API
+        // at all, which is why SuperWoW and nampower each added their own; the namespaced pair was
+        // already built and these hand out the same function values, so the two spellings cannot
+        // drift. Six calls of each in `Cinematic/Camera.lua` and its siblings, unguarded.
+        "UnitCastingInfo",
+        "UnitChannelInfo",
+        // ClassicAPI's `IsMouseButtonDown` (script/compat/classic_api/input.rs): absent from the
+        // reference capture of the client's own `_G` — it has no mouse-button getter at all — and
+        // in `ClassicAPI.dll`'s string pool. Reads `Model::mouse_buttons`, the host's own button
+        // state pushed per frame, which is the *device* rather than the UI: the press state the
+        // pointer layer keeps only covers presses that landed on a frame, and the caller that
+        // wanted this (`Cinematic/Camera.lua:612`) is asking about a right-drag on the world.
+        "IsMouseButtonDown",
+        // `GetFileIDFromPath` (script/compat/classic_api/cvar.rs's globals installer, over
+        // `script/file_ids.rs`): later clients address art by numeric id, which 1.12 has no
+        // notion of, and an addon that holds one wants the path back. Answers only the ids the
+        // installed addons annotate at their own call sites, nil otherwise. OpenMapClassic asks.
+        "GetFileIDFromPath",
         // ClassicAPI's `GetCVarBool` (script/compat/classic_api/cvar.rs). Absent from 1.12 on this
         // file's own evidence — `reference/1.12-globals.tsv` is a capture of the real client's
         // `_G` and carries `GetCVar` and `GetCVarDefault` and nothing else of the family — and

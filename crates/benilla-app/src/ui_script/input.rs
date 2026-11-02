@@ -143,6 +143,16 @@ pub(super) fn feed_ui_input(
     let ctrl = keys.pressed(KeyCode::ControlLeft) || keys.pressed(KeyCode::ControlRight);
     let alt = keys.pressed(KeyCode::AltLeft) || keys.pressed(KeyCode::AltRight);
     script.set_modifiers(shift, ctrl, alt);
+    // The device's own button state, for `IsMouseButtonDown`. Pushed here rather than from the
+    // pointer feed below because that one is skipped for a cursor off the window or a hidden UI,
+    // and "is the right button held" stays true through both.
+    script.set_mouse_buttons([
+        buttons.pressed(MouseButton::Left),
+        buttons.pressed(MouseButton::Right),
+        buttons.pressed(MouseButton::Middle),
+        buttons.pressed(MouseButton::Other(4)),
+        buttons.pressed(MouseButton::Other(5)),
+    ]);
     // ── Mouse ── A cursor off the window, or a UI hidden by TOGGLEUI, skips only the mouse feed.
     // The headless hover probe's aim stands in for a missing cursor, so `PointerOverUi` rises and
     // falls over a panel in an automated run as it does for a person; a real pointer always wins.

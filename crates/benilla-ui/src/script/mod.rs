@@ -26,10 +26,12 @@ mod bind_confirm;
 mod binder;
 mod binding_abi;
 mod dialog_verbs;
+/// Numeric texture ids, which later clients address art by and 1.12 does not.
+mod file_ids;
 mod tutorial;
 mod worldmap_arrow;
 // `camera_view`: the five camera views and `FlipCameraYaw`, the reference's `UIUtil\Camera.cpp`.
-mod button;
+pub(in crate::script) mod button;
 mod camera_view;
 mod cast_events;
 mod channel;
@@ -821,6 +823,17 @@ impl UiScript {
     pub fn set_modifiers(&mut self, shift: bool, ctrl: bool, alt: bool) {
         let mut model = self.model_mut();
         model.modifiers = (shift, ctrl, alt);
+    }
+
+    /// Push which mouse buttons are physically down, `[Left, Right, Middle, Button4, Button5]`,
+    /// for `IsMouseButtonDown`. Call it beside [`Self::set_modifiers`], before the mouse feed, so
+    /// a handler asking during a click sees that click's own state.
+    ///
+    /// The host's button state, not the UI's: a press on the world counts here and never reaches
+    /// `Model::mouse_down_on`, which is the distinction the verb exists for.
+    pub fn set_mouse_buttons(&mut self, down: [bool; 5]) {
+        let mut model = self.model_mut();
+        model.mouse_buttons = down;
     }
 
     /// Push the player's WMO-containment state (the client's `0xceaa60`) onto every Minimap: it
