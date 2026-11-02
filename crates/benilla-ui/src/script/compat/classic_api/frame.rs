@@ -277,6 +277,18 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
+    // `SetNormalFontObject` is the later-era spelling of 1.12's `SetTextFontObject` (`0x780400`),
+    // whose two siblings already carry the modern names — `SetHighlightFontObject` (`0x780700`)
+    // and `SetDisabledFontObject` (`0x780580`) are 1.12's own. So this is a rename of the one the
+    // family left behind, and it hands out the **same function value** so the two spellings cannot
+    // drift. Ace3 calls it unguarded on every button it builds
+    // (`AceConfigDialog-3.0.lua:586`), which is where OpenMapClassic stopped.
+    {
+        let b: Table = lua.named_registry_value(crate::script::button::REG_BUTTON_METHODS)?;
+        let existing: Value = b.get("SetTextFontObject")?;
+        b.set("SetNormalFontObject", existing)?;
+    }
+
     // `RegisterUnitEvent(event, unit1 [, unit2])`: the stock registration, narrowed to the units
     // whose fire the frame wants. Everything about the dispatch stays the reference's — the frame
     // goes into the same `event_to_frames` list in the same registration order — and the filter is

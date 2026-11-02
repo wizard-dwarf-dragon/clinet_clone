@@ -397,6 +397,15 @@ const ALLOWED_BEYOND: &[(&str, &str, &str)] = &[
          spinner. On both region leaves too, because that spinner's group is on a Texture",
     ),
     (
+        "SetNormalFontObject",
+        "Button CheckButton LootButton",
+        "ClassicAPI: the later-era spelling of 1.12's SetTextFontObject (0x780400) — the one name \
+         this family left behind, since SetHighlightFontObject (0x780700) and \
+         SetDisabledFontObject (0x780580) are 1.12's own. Hands out the same function value, so \
+         the two spellings cannot drift. Ace3 calls it unguarded on every button it builds \
+         (AceConfigDialog-3.0.lua:586)",
+    ),
+    (
         "CanWordWrap",
         "FontString",
         "ClassicAPI: the read half of SetWordWrap, so the pair round-trips. True by default, \

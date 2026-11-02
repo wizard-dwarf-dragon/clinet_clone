@@ -208,6 +208,35 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
                             }
                             resolvable && had_probe
                         }
+                        // A lone number of 2 or more is a later-era **file id**, not a colour: the
+                        // colour form above needs two numbers, so this reached the `_` arm and did
+                        // nothing at all. `script/file_ids.rs` carries the rule and the table.
+                        Value::Number(_) | Value::Integer(_)
+                            if crate::script::binding_abi::coerced_opt_number(lua, &arg)
+                                .is_some_and(crate::script::file_ids::is_file_id) =>
+                        {
+                            let id = crate::script::binding_abi::coerced_opt_number(lua, &arg)
+                                .unwrap_or(0.0) as u32;
+                            match crate::script::file_ids::path_for_file_id(id) {
+                                Some(path) => {
+                                    data.texture = Some(path.to_string());
+                                    data.fill = None;
+                                    true
+                                }
+                                None => {
+                                    // Nothing drawn and a word about it: a wrong texture is harder
+                                    // to notice than a missing one, and the warning is what says
+                                    // which id to add.
+                                    data.texture = None;
+                                    data.fill = None;
+                                    model.record_warning(format!(
+                                        "SetTexture: file id {id} is not one this client knows a \
+                                         path for (script/file_ids.rs); nothing drawn"
+                                    ));
+                                    false
+                                }
+                            }
+                        }
                         // nil clears, so the region draws nothing, and answers 1 (`0x79bb40`).
                         Value::Nil => {
                             data.texture = None;

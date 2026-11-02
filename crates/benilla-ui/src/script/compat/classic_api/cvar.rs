@@ -199,6 +199,18 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<Table> {
 /// hide. `Cinematic/Camera.lua:493` reads `ActionButtonUseKeyDown` through it to decide whether
 /// its cast button fires on key down or up.
 pub(super) fn install_globals(lua: &Lua) -> mlua::Result<()> {
+    // `GetFileIDFromPath(path)`: the id a later client would give a path, for an addon that
+    // round-trips one — OpenMapClassic asks for it. Answers only what `script/file_ids.rs` knows
+    // (the ids the installed addons themselves annotate) and nil otherwise, because minting a
+    // synthetic number would hand back an id no other client agrees with.
+    lua.globals().set(
+        "GetFileIDFromPath",
+        lua.create_function(|_, path: Option<String>| {
+            Ok(path
+                .as_deref()
+                .and_then(crate::script::file_ids::file_id_for_path))
+        })?,
+    )?;
     lua.globals().set(
         "GetCVarBool",
         lua.create_function(|lua, name: Option<String>| {

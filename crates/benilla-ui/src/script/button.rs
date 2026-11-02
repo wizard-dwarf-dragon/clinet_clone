@@ -16,7 +16,7 @@ use crate::widget::{
     RegionKind,
 };
 
-pub(super) const REG_BUTTON_METHODS: &str = "__benilla_button_methods";
+pub(in crate::script) const REG_BUTTON_METHODS: &str = "__benilla_button_methods";
 pub(super) const REG_CHECKBUTTON_METHODS: &str = "__benilla_checkbutton_methods";
 
 /// A Button's texture and label slots, each an arena region created on first set.
@@ -399,6 +399,31 @@ fn set_slot_texture(lua: &Lua, this: &Table, slot: Slot, args: &MultiValue) -> m
         Some(Value::String(s)) => {
             data.texture = Some(s.to_str()?.to_string());
             data.fill = None;
+        }
+        // A lone number of 2 or more is a later-era **file id**, not a colour
+        // (`script/file_ids.rs` has the rule and the table). This is the arm Ace3 reaches:
+        // `button:SetNormalTexture(130763)` with its own comment naming
+        // `Interface\Buttons\UI-DialogBox-Button-Up`, and without the test below it painted
+        // 130763 as a colour channel — a solid block where the button art belongs, silently.
+        Some(v @ (Value::Number(_) | Value::Integer(_)))
+            if args.len() == 1
+                && crate::script::file_ids::is_file_id(f64::from(as_f32(lua, v))) =>
+        {
+            let id = as_f32(lua, v) as u32;
+            match crate::script::file_ids::path_for_file_id(id) {
+                Some(path) => {
+                    data.texture = Some(path.to_string());
+                    data.fill = None;
+                }
+                None => {
+                    data.texture = None;
+                    data.fill = None;
+                    model.record_warning(format!(
+                        "Set<State>Texture: file id {id} is not one this client knows a path for \
+                         (script/file_ids.rs); nothing drawn"
+                    ));
+                }
+            }
         }
         // The colour form is a solid texture, not a tint: it and the path clear each other.
         Some(v @ (Value::Number(_) | Value::Integer(_))) => {
