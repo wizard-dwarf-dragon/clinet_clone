@@ -604,6 +604,20 @@ const ALLOWED_BEYOND: &[(&str, &str, &str)] = &[
          died at session start without it, and OpenMapClassic its map chrome",
     ),
     (
+        "SetEnabled",
+        "Button CheckButton EditBox LootButton",
+        "ClassicAPI: retail replaced 1.12's Enable/Disable pair (0x780160, 0x7801b0) with the one \
+         setter, and later-era addons write it unguarded on their OWN controls — \
+         Cinematic/Options.lua:4176 is a tick's own Refresh, and the raise there unwound \
+         RefreshOptions -> SettingsChanged -> SetProfile, so picking a profile left the options \
+         panel half-refreshed with a traceback in chat. Composed from the stock pair on Button's \
+         table, which CheckButton and LootButton inherit. EditBox has no pair to compose (the \
+         reference gives a box no enabled state at all), so there it writes the mouse and \
+         keyboard and drops focus — input refused, text NOT greyed, which 1.12 has no slot for. \
+         A Slider still answers neither this nor the trio: addons duck-type on it to tell a \
+         control from a bar (tests/slider.rs)",
+    ),
+    (
         "SetShown",
         "Button CheckButton ColorSelect DressUpModel EditBox FontString Frame GameTooltip LootButton MessageFrame Minimap Model MovieFrame PlayerModel ScrollFrame ScrollingMessageFrame SimpleHTML Slider StatusBar TabardModel Texture WorldFrame",
         "ClassicAPI: the Show/Hide pair as one call; frame_state.rs notes 1.12 registers no SetShown. On the two region leaves it is NOT that composition — they have no Show/Hide to compose from (the reference's Region map is geometry and identity only), so classic_api/frame.rs writes the same hidden flag region.rs's own Show/Hide do. pfUI calls it on a FontString: f.group:SetShown(...), api/unitframes.lua:582",
