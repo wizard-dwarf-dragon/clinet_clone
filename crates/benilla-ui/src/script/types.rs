@@ -177,6 +177,18 @@ pub enum QuadContent {
         /// the host's half.
         tile: (bool, bool),
     },
+    /// A `Line` region (`Frame:CreateLine`): the quad between two resolved points, `thickness`
+    /// wide, in the same y-up UI space as [`ExtractedQuad::rect`] — which for a line is the
+    /// bounding box of the two ends, so a caller's `GetLeft` and the renderer's clip both have
+    /// something true to read.
+    Line {
+        path: Option<String>,
+        color: Option<[f32; 4]>,
+        additive: bool,
+        start: (f32, f32),
+        end: (f32, f32),
+        thickness: f32,
+    },
     /// A `ColorSelect`'s `<ColorWheelTexture>` disc, generated: the pixel at normalised offset
     /// `(nx, ny)` from the centre is `HSV(atan2(ny, nx)·180/π + 180, min(|n|, 1), 1)`, inverting
     /// the pick law (`0x78bd80`); the fill draws every texel at `V = 1` (`0x78b68b`), so no colour
@@ -377,6 +389,42 @@ pub struct ExtractedQuad {
     pub scale: f32,
 }
 
+/// One end of a `Line` region: a named point on another widget, plus an offset.
+///
+/// `Line:SetStartPoint(relativePoint, relativeTo, x, y)` is **not** `SetPoint`: it names a point on
+/// the *target* and nothing on the line, because a line has no edges to pin — it has two ends.
+/// So this is an anchor with the near point left out.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LineEnd {
+    /// The point on [`Self::relative_to`] this end sits at.
+    pub relative_point: crate::layout::Point,
+    /// The target's **script id**, the number a widget wrapper carries — a frame's or a region's,
+    /// resolved against whichever map holds it. `None` is the line's own owner frame, which is
+    /// what a call with no target means.
+    pub relative_to: Option<u32>,
+    pub x: f32,
+    pub y: f32,
+}
+
+/// A `Line` region's geometry. `None` ends leave the line undrawn, as a line with one end is not
+/// a line; the thickness defaults to the reference's 1.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LineGeometry {
+    pub start: Option<LineEnd>,
+    pub end: Option<LineEnd>,
+    pub thickness: f32,
+}
+
+impl Default for LineGeometry {
+    fn default() -> Self {
+        Self {
+            start: None,
+            end: None,
+            thickness: 1.0,
+        }
+    }
+}
+
 /// A resolved mask over a Texture quad (`Texture:AddMaskTexture`): the mask region's own art and
 /// the rect it occupies on screen, in the same y-up UI space as [`ExtractedQuad::rect`].
 ///
@@ -516,6 +564,17 @@ pub(crate) struct RegionData {
     /// host repeats the art across the region at its own texel size when no explicit `SetTexCoord`
     /// says otherwise.
     pub(crate) tile: (bool, bool),
+    /// `Frame:CreateLine`'s geometry. `Some` makes this region a **Line**: a Texture carrying two
+    /// endpoints instead of a rect, drawn as the quad between them.
+    ///
+    /// A flag on a Texture rather than a `RegionKind` of its own, and the reason is what callers
+    /// do with it: every paint method — `SetTexture`, `SetColorTexture`, `SetVertexColor`,
+    /// `SetBlendMode` — is used on a line exactly as on a texture, so sharing the Texture method
+    /// table is not a shortcut but the behaviour. The same footing as the title region, which
+    /// shares the Region table and accepts the texture methods inertly. The one visible deviation
+    /// is `GetObjectType()`, which answers `"Texture"` where retail answers `"Line"`; nothing in
+    /// the corpus asks a line what it is.
+    pub(crate) line: Option<LineGeometry>,
     /// The font object this FontString inherits (`FONTINSTANCE+0x028`, a FontString's `+0xd0`), a
     /// live link: its paint is copied below, and
     /// [`script::font::propagate`](super::font::propagate) repaints on a change.

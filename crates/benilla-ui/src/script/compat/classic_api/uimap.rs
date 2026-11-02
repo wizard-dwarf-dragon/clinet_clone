@@ -44,11 +44,19 @@ const LAYER_WIDTH: u32 = 1002;
 const LAYER_HEIGHT: u32 = 668;
 const TILE: u32 = 256;
 
-/// How far the canvas may scale a layer. Nothing in the catalog says — 1.12 has no zoom at all —
-/// so these are the canvas framework's own bounds, and they live here because `CreateZoomLevels`
-/// reads them off the layer rather than off the frame.
-const MIN_SCALE: f64 = 0.3;
-const MAX_SCALE: f64 = 2.0;
+/// How far the canvas may scale a layer, and how many steps between. Nothing in the catalog says
+/// — 1.12 has no zoom at all — so these are the canvas framework's own bounds, and they live here
+/// because `CreateZoomLevels` reads them off the layer rather than off the frame.
+///
+/// `MIN_SCALE` is **1, not less**: the canvas is sized to the layer and its container is the rect
+/// that layer used to fill, so scale 1 is already the whole map in the window. A smaller minimum
+/// opens the map zoomed out of its own frame, which is how this was first wrong — measurable as a
+/// 300x200 canvas floating in a 1002x668 container.
+const MIN_SCALE: f64 = 1.0;
+const MAX_SCALE: f64 = 4.0;
+/// Steps between the two bounds, so the wheel has somewhere to go. Four levels over 1..4 is a
+/// factor of about 1.6 a step, which is the step the reference's own zoom buttons take.
+const ADDITIONAL_ZOOM_STEPS: u32 = 3;
 
 /// The tile count on each axis for a layer, the `ceil` the reference's own loop takes.
 fn tile_grid() -> (u32, u32) {
@@ -267,7 +275,7 @@ pub(super) fn extend_c_map(lua: &Lua, t: &Table) -> mlua::Result<()> {
             layer.set("tileHeight", TILE)?;
             layer.set("minScale", MIN_SCALE)?;
             layer.set("maxScale", MAX_SCALE)?;
-            layer.set("additionalZoomSteps", 0)?;
+            layer.set("additionalZoomSteps", ADDITIONAL_ZOOM_STEPS)?;
             out.set(1, layer)?;
             Ok(out)
         })?,

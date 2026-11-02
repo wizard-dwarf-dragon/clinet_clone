@@ -435,6 +435,103 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
         )?;
     }
 
+    // SetStartPoint / SetEndPoint / SetThickness / GetThickness, the `Line` region's own four,
+    // **beyond 1.12** (surface rows in `script/tests/widget_surface.rs`): 1.12 has no line
+    // primitive at all, and a texture cannot stand in for one — a line between two moving points
+    // is a rotated quad whose angle and length both change, which no rect-anchored texture
+    // expresses.
+    //
+    // They sit on the Texture table because a `Line` *is* a Texture here
+    // (`RegionData::line`): callers paint one with `SetTexture`/`SetColorTexture`/
+    // `SetVertexColor` exactly as they paint a texture, and the shared table is what makes that
+    // work. A plain Texture therefore answers them too and the geometry is simply never read,
+    // which is the same inert sharing the title region already has.
+    //
+    // `SetStartPoint(relativePoint, relativeTo, x, y)` is **not** `SetPoint`: the point names a
+    // place on the *target*, and nothing on the line, because a line has ends rather than edges.
+    // A missing target is the line's own owner frame, which is what a two-argument call means.
+    for (name, is_start) in [("SetStartPoint", true), ("SetEndPoint", false)] {
+        m.set(
+            name,
+            lua.create_function(
+                move |lua, (this, point, rel, x, y): (Table, Value, Value, Value, Value)| {
+                    let rh = region_handle_of(lua, &this)?;
+                    let point = match &point {
+                        Value::String(s) => {
+                            crate::script::object::point_from_str(s.to_str()?.as_ref())
+                        }
+                        _ => None,
+                    };
+                    // An unknown point name is the reference's own fall-through to the first
+                    // slot, which is what an addon's typo gets from `SetPoint` too.
+                    let point = point.unwrap_or(crate::layout::Point::TopLeft);
+                    let relative_to = match &rel {
+                        Value::Table(t) => crate::script::object::decode_id(t).ok(),
+                        // A name resolves through the same `_G` lookup `SetScrollChild`'s does;
+                        // an unknown one leaves the end on the owner, which is where a nil target
+                        // puts it. No caller in the corpus passes a name — every one passes the
+                        // frame — so this exists for the shape rather than for a call site.
+                        Value::String(s) => {
+                            let name = s.to_str()?.to_string();
+                            let prefetched = crate::script::object::prefetch_named_target(
+                                lua,
+                                name.as_str(),
+                                None,
+                            );
+                            let model = lua.app_data_ref::<Model>().expect("model");
+                            crate::script::object::resolve_named_target(&model, &prefetched)
+                        }
+                        _ => None,
+                    };
+                    let end = crate::script::LineEnd {
+                        relative_point: point,
+                        relative_to,
+                        x: as_f32(lua, &x),
+                        y: as_f32(lua, &y),
+                    };
+                    let mut model = lua.app_data_mut::<Model>().expect("model");
+                    let d = model.region_data.entry(rh).or_default();
+                    let mut line = d.line.unwrap_or_default();
+                    if is_start {
+                        line.start = Some(end);
+                    } else {
+                        line.end = Some(end);
+                    }
+                    d.line = Some(line);
+                    Ok(())
+                },
+            )?,
+        )?;
+    }
+    m.set(
+        "SetThickness",
+        lua.create_function(|lua, (this, thickness): (Table, Option<f32>)| {
+            let rh = region_handle_of(lua, &this)?;
+            let mut model = lua.app_data_mut::<Model>().expect("model");
+            let d = model.region_data.entry(rh).or_default();
+            let mut line = d.line.unwrap_or_default();
+            // A non-finite or negative thickness would make the quad's corners meaningless; the
+            // reference's own floor is a hairline, which is 1.
+            line.thickness = thickness
+                .filter(|t| t.is_finite() && *t > 0.0)
+                .unwrap_or(1.0);
+            d.line = Some(line);
+            Ok(())
+        })?,
+    )?;
+    m.set(
+        "GetThickness",
+        lua.create_function(|lua, this: Table| {
+            let rh = region_handle_of(lua, &this)?;
+            let model = lua.app_data_ref::<Model>().expect("model");
+            Ok(model
+                .region_data
+                .get(&rh)
+                .and_then(|d| d.line)
+                .map_or(1.0, |l| l.thickness))
+        })?,
+    )?;
+
     // GetTexture (`0x79ba70`), Texture only, answers one value: "Solid Texture" for the colour
     // form (`0x835708`), not nil, and a path cut at its last `.` (`0x79baf0`), even a dot in a
     // directory name, as the client cuts it.

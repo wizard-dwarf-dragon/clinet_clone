@@ -8,6 +8,46 @@ use crate::widget::FrameHandle;
 use super::clip::{effective_clip, scroll_clip_sources};
 use super::{colorselect, slider, ExtractedQuad, FontObject, QuadContent, TexCoords, UiScript};
 
+/// The named point of a rect, in y-up UI space — the one thing a `Line` endpoint needs that the
+/// ordinary anchor resolver does not expose, because a line pins to a *point* rather than aligning
+/// an edge.
+fn point_on(rect: Rect, p: crate::layout::Point) -> (f32, f32) {
+    use crate::layout::Point;
+    let x = match p {
+        Point::TopLeft | Point::Left | Point::BottomLeft => rect.left,
+        Point::Top | Point::Center | Point::Bottom => (rect.left + rect.right) * 0.5,
+        Point::TopRight | Point::Right | Point::BottomRight => rect.right,
+    };
+    let y = match p {
+        Point::TopLeft | Point::Top | Point::TopRight => rect.top,
+        Point::Left | Point::Center | Point::Right => (rect.top + rect.bottom) * 0.5,
+        Point::BottomLeft | Point::Bottom | Point::BottomRight => rect.bottom,
+    };
+    (x, y)
+}
+
+/// One `Line` endpoint resolved against whatever it names: a frame, a sibling region, or — for a
+/// call with no target — the line's own owner frame. `None` when the target has no resolved rect,
+/// which leaves the line undrawn rather than drawn from the origin.
+fn line_point(
+    model: &super::Model,
+    owner: Option<crate::widget::FrameHandle>,
+    end: &super::LineEnd,
+) -> Option<(f32, f32)> {
+    let rect = match end.relative_to {
+        None => owner.and_then(|o| model.resolved.get(&o).copied()),
+        Some(id) => match model.id_to_frame.get(&id) {
+            Some(h) => model.resolved.get(h).copied(),
+            None => model
+                .id_to_region
+                .get(&id)
+                .and_then(|rh| model.region_resolved.get(rh).copied()),
+        },
+    }?;
+    let (x, y) = point_on(rect, end.relative_point);
+    Some((x + end.x, y + end.y))
+}
+
 impl UiScript {
     /// Every live draw target, visible or not: each frame's slot then its regions, in arena order.
     /// Handles are generational, so a diff across a load names exactly what the load created.
@@ -363,6 +403,41 @@ impl UiScript {
                                 super::nameplate::is_world_seated(&model, o)
                                     || model.chat_bubbles.holds(o)
                             }),
+                        }
+                    } else if let Some(line) =
+                        data.line.filter(|l| l.start.is_some() && l.end.is_some())
+                    {
+                        // A `Line` has no rect of its own: its geometry is two points, so its box
+                        // is the box of those points — which is what gives a caller's `GetLeft`
+                        // and the renderer's clip something true to read. Resolved here rather
+                        // than in the layout pass because the ends name *points* on other
+                        // widgets, which the edge solver has no slot for.
+                        let ends = line
+                            .start
+                            .as_ref()
+                            .and_then(|a| line_point(&model, owner, a))
+                            .zip(line.end.as_ref().and_then(|b| line_point(&model, owner, b)));
+                        let Some((a, b)) = ends else {
+                            continue; // an end naming something unresolved: no line to draw
+                        };
+                        let half = line.thickness * 0.5;
+                        rect = Some(Rect::new(
+                            a.1.min(b.1) - half,
+                            a.0.min(b.0) - half,
+                            a.1.max(b.1) + half,
+                            a.0.max(b.0) + half,
+                        ));
+                        let fill = data.fill.or_else(|| data.gradient.map(|g| g.midpoint()));
+                        let has_texture = data.texture.is_some() || fill.is_some();
+                        QuadContent::Line {
+                            path: data.texture,
+                            color: has_texture
+                                .then(|| texture_color(fill, data.vertex_color))
+                                .flatten(),
+                            additive: data.blend == crate::script::BlendMode::Add,
+                            start: a,
+                            end: b,
+                            thickness: line.thickness,
                         }
                     } else {
                         // The draw gate is the texture slot, never the colour (`0x7706e0`: empty

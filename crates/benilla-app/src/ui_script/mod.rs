@@ -861,6 +861,10 @@ mod faux_scroll_tests;
 #[cfg(test)]
 mod compat_templates_tests;
 
+/// `assets/ui/MapCanvas.lua`: the Era map-canvas framework over 1.12's own world map.
+#[cfg(test)]
+mod map_canvas_tests;
+
 /// The stock UIPanelTemplates and OptionsFrameTemplates kit, driven the way an addon drives it.
 #[cfg(test)]
 mod panel_template_tests;

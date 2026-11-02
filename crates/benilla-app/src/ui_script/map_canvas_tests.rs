@@ -1,0 +1,381 @@
+//! `assets/ui/MapCanvas.lua`: the Era map-canvas framework bolted onto 1.12's own world map.
+//!
+//! Every test here is over the **whole** shipped interface, not a fixture, because what the file
+//! does is reparent two of the stock map's frames — so a fixture that did not have them would
+//! measure nothing. `WOW_DATA` gates them: without the player's chain there is no
+//! `WorldMapFrame.xml` to bolt onto, which is the same reason the rest of this crate's
+//! full-interface tests skip.
+//!
+//! The three regressions these pin were all found by measurement and all looked like something
+//! else:
+//!
+//! - **The anchor cycle.** Anchoring the container to `WorldMapDetailFrame` and then reparenting
+//!   that frame into the container's own child is a cycle, and a cycle resolves to nothing. The
+//!   symptom was `WorldMapButton:GetCenter()` answering nil inside the stock hover pass — a raise
+//!   in `WorldMapFrame.lua`, pointing at the client's file rather than at ours.
+//! - **The base scale.** A layer whose `minScale` is below 1 opens the map zoomed *out* of its own
+//!   window: the canvas is sized to the layer and its container is the rect that layer used to
+//!   fill, so 1 is already the whole map. Measured as a 300x200 canvas floating in a 1002x668
+//!   container.
+//! - **`dataProviders` is a set, not an array.** Callers iterate it with
+//!   `for provider in pairs(...)`, which binds the *key*. An array handed that loop the number 1,
+//!   and the next line indexed a number — inside the addon's own startup, which caught it, printed
+//!   it, and left the whole addon disabled with no error anywhere.
+
+use benilla_ui::script::UiScript;
+
+use super::manifest::load_default_ui;
+
+/// The shipped interface with a session seated far enough for the map to resolve, then
+/// `PLAYER_LOGIN`, which is where the canvas is built.
+fn harness() -> Option<UiScript> {
+    benilla_formats::wow_data()?;
+    let mut s = UiScript::new().unwrap();
+    s.set_screen_size(1024.0, 768.0);
+    assert!(
+        load_default_ui(&s).is_empty(),
+        "the shipped interface loads"
+    );
+    s.fire_event("PLAYER_LOGIN", Vec::new());
+    s.resolve();
+    Some(s)
+}
+
+#[test]
+fn the_canvas_is_built_over_the_stock_map_and_leaves_it_where_it_was() {
+    let Some(s) = harness() else { return };
+    assert_eq!(
+        s.eval::<String>("return type(WorldMapFrame.ScrollContainer)")
+            .unwrap(),
+        "table",
+        "the container is bolted on at PLAYER_LOGIN"
+    );
+    // The stock art and the stock mouse surface are inside the canvas, which is what makes a 1.12
+    // addon's icons pan and scale with it.
+    for frame in ["WorldMapDetailFrame", "WorldMapButton"] {
+        assert_eq!(
+            s.eval::<String>(&format!("return {frame}:GetParent():GetName()"))
+                .unwrap(),
+            "WorldMapCanvas",
+            "{frame} is reparented into the canvas"
+        );
+    }
+    // At rest: scale 1, centred, and the canvas exactly the rect the detail frame had.
+    let (scale, cw, ch, sw, sh): (f64, f64, f64, f64, f64) = s
+        .eval(
+            "local sc = WorldMapFrame.ScrollContainer \
+             return sc:GetCanvasScale(), sc.Child:GetWidth(), sc.Child:GetHeight(), \
+                    sc:GetWidth(), sc:GetHeight()",
+        )
+        .unwrap();
+    assert!(
+        (scale - 1.0).abs() < 1e-6,
+        "the base scale is 1 — the canvas is the layer size and the container is the rect that \
+         layer filled, so 1 is already the whole map; got {scale}"
+    );
+    assert!(
+        (cw - sw).abs() < 0.5 && (ch - sh).abs() < 0.5,
+        "canvas {cw}x{ch} must be the container's {sw}x{sh} at rest"
+    );
+    // And the canvas lands exactly on the container, which is what makes the stock window
+    // pixel-identical while nothing is driving the view.
+    let (dx, dy): (f64, f64) = s
+        .eval(
+            "local sc = WorldMapFrame.ScrollContainer \
+             return sc.Child:GetLeft() - sc:GetLeft(), sc.Child:GetTop() - sc:GetTop()",
+        )
+        .unwrap();
+    assert!(
+        dx.abs() < 0.5 && dy.abs() < 0.5,
+        "the canvas is offset ({dx}, {dy}) from the container at rest"
+    );
+}
+
+/// The anchor-cycle regression. `GetCenter()` is the read that caught it, because the stock hover
+/// pass does it every frame the map is up (`WorldMapFrame.lua:491`) and divides by the result.
+#[test]
+fn the_stock_map_frames_still_resolve_inside_the_canvas() {
+    let Some(s) = harness() else { return };
+    for frame in [
+        "WorldMapDetailFrame",
+        "WorldMapButton",
+        "WorldMapScrollContainer",
+        "WorldMapCanvas",
+    ] {
+        let ok: bool = s
+            .eval(&format!(
+                "local x, y = {frame}:GetCenter() return x ~= nil and y ~= nil"
+            ))
+            .unwrap();
+        assert!(ok, "{frame}:GetCenter() must resolve, not answer nil");
+    }
+    // The stock hover pass itself, which is what the nil broke.
+    s.run("this = WorldMapButton WorldMapButton_OnUpdate(0.1) this = nil")
+        .expect("the stock hover pass runs over the reparented button");
+    assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
+}
+
+/// `dataProviders` is a **set**, keyed by the provider. Written as an array it handed
+/// `for provider in pairs(...)` the number 1.
+#[test]
+fn the_data_provider_collection_is_keyed_by_the_provider() {
+    let Some(s) = harness() else { return };
+    s.run(
+        r#"
+        probe = CreateFromMixins(MapCanvasDataProviderMixin)
+        probe.Label = { SetLabel = function() end }
+        WorldMapFrame:AddDataProvider(probe)
+        -- The caller's own loop shape (`Map/Extras.lua:280`): the KEY is the provider.
+        found = nil
+        for provider in pairs(WorldMapFrame.dataProviders) do
+            if provider.Label and provider.Label.SetLabel then found = provider end
+        end
+        "#,
+    )
+    .unwrap();
+    assert!(
+        s.eval::<bool>("return found == probe").unwrap(),
+        "`for provider in pairs(map.dataProviders)` must bind the provider itself"
+    );
+    // Adding twice is once, and removing takes it out of both the set and the walk order.
+    s.run("WorldMapFrame:AddDataProvider(probe) WorldMapFrame:RemoveDataProvider(probe)")
+        .unwrap();
+    assert!(s
+        .eval::<bool>("return WorldMapFrame.dataProviders[probe] == nil")
+        .unwrap());
+    assert_eq!(
+        s.eval::<i64>("return table.getn(WorldMapFrame.dataProviderOrder)")
+            .unwrap(),
+        0,
+        "the ordered walk list is kept in step with the set"
+    );
+}
+
+/// The pin frame-level bands, by name. The names are the contract: a canvas addon inserts its own
+/// band relative to one of Blizzard's and branches on the answer.
+#[test]
+fn the_pin_frame_level_bands_are_blizzards_own_names_and_a_band_can_be_inserted_above_one() {
+    let Some(s) = harness() else { return };
+    for band in [
+        "PIN_FRAME_LEVEL_MAP_EXPLORATION",
+        "PIN_FRAME_LEVEL_MAP_HIGHLIGHT",
+        "PIN_FRAME_LEVEL_AREA_POI",
+        "PIN_FRAME_LEVEL_GROUP_MEMBER",
+    ] {
+        let level: i64 = s
+            .eval(&format!(
+                "return WorldMapFrame:GetPinFrameLevelsManager():GetValidFrameLevel(\"{band}\")"
+            ))
+            .unwrap();
+        assert!(level > 0, "{band} must exist and hand out a level");
+    }
+    let ok: bool = s
+        .eval(
+            "local fl = WorldMapFrame:GetPinFrameLevelsManager() \
+             return fl:InsertFrameLevelAbove(\"PIN_FRAME_LEVEL_TEST_ART\", \
+                                             \"PIN_FRAME_LEVEL_MAP_EXPLORATION\", 8)",
+        )
+        .unwrap();
+    assert!(ok, "a band inserts above a named one");
+    let (art, above): (i64, i64) = s
+        .eval(
+            "local fl = WorldMapFrame:GetPinFrameLevelsManager() \
+             return fl:GetValidFrameLevel(\"PIN_FRAME_LEVEL_TEST_ART\"), \
+                    fl:GetValidFrameLevel(\"PIN_FRAME_LEVEL_MAP_EXPLORATION\")",
+        )
+        .unwrap();
+    assert!(
+        art > above,
+        "the inserted band must sit above the one it named: {art} vs {above}"
+    );
+    assert!(
+        !s.eval::<bool>(
+            "return WorldMapFrame:GetPinFrameLevelsManager() \
+                 :InsertFrameLevelAbove(\"PIN_FRAME_LEVEL_X\", \"PIN_FRAME_LEVEL_NO_SUCH_BAND\", 1)"
+        )
+        .unwrap(),
+        "and an unknown reference band answers false, which is what the caller branches on"
+    );
+}
+
+/// The base-art layer a canvas addon hides while it draws its own. It must take the stock *art*
+/// down and leave every child frame — the POI buttons, the player arrow, and every 1.12 addon's
+/// icons — drawing, which is why it switches draw layers rather than hiding the frame.
+#[test]
+fn hiding_the_base_layer_takes_the_art_and_not_the_pins() {
+    let Some(mut s) = harness() else { return };
+    // Shown, or nothing under it emits a quad at all and both halves of this would pass on an
+    // empty render list.
+    s.run(
+        r#"
+        if not WorldMapFrame:IsShown() then ToggleWorldMap() end
+        layers = {}
+        for layer in WorldMapFrame.detailLayerPool:EnumerateActive() do
+            table.insert(layers, layer)
+        end
+        "#,
+    )
+    .unwrap();
+    s.resolve();
+    assert!(
+        s.eval::<bool>("return WorldMapFrame:IsShown() and true or false")
+            .unwrap(),
+        "the map has to be up for this to measure anything"
+    );
+    assert_eq!(
+        s.eval::<i64>("return table.getn(layers)").unwrap(),
+        1,
+        "one base layer, which is 1.12's own detail frame"
+    );
+    s.run("for i = 1, table.getn(layers) do layers[i]:SetShown(false) end")
+        .unwrap();
+    assert!(
+        s.eval::<bool>("return WorldMapDetailFrame:IsShown() and true or false")
+            .unwrap(),
+        "the frame itself stays shown — hiding it would take the POI buttons and every addon's \
+         icons with it, since they are its children and its siblings' children"
+    );
+    s.resolve();
+    // The tiles are regions on BACKGROUND; with the layer off they emit no quad.
+    let tiles_drawn = |s: &UiScript| -> usize {
+        s.extract()
+            .iter()
+            .filter(|q| {
+                s.target_owner_name(q.target).as_deref() == Some("WorldMapDetailFrame")
+                    && matches!(q.content, benilla_ui::script::QuadContent::Texture { .. })
+            })
+            .count()
+    };
+    assert_eq!(tiles_drawn(&s), 0, "the base art is off");
+    s.run("for i = 1, table.getn(layers) do layers[i]:SetShown(true) end")
+        .unwrap();
+    s.resolve();
+    assert!(
+        tiles_drawn(&s) > 0,
+        "and switching it back on brings the stock tiles back"
+    );
+}
+
+/// The canvas and the stock window are one place. `SetMapID` moves the 1.12 selection, and a
+/// `SetMapZoom` from anywhere else moves the canvas — so the art under the canvas and the icons
+/// every 1.12 addon anchors to it can never be a different map from the one the canvas shows.
+#[test]
+fn the_canvas_and_the_stock_selection_follow_each_other() {
+    let Some(s) = harness() else { return };
+    // The world sheet both ways round, which is the one id that exists on every chain.
+    let world: i64 = s.eval("return C_Map.GetFallbackWorldMapID()").unwrap();
+    s.run(&format!("WorldMapFrame:SetMapID({world})")).unwrap();
+    assert_eq!(
+        s.eval::<i64>("return GetCurrentMapContinent()").unwrap(),
+        0,
+        "the world sheet is continent 0 in the stock selection"
+    );
+    // A continent, found through the graph rather than hard-coded, so this holds on any chain.
+    let continent: Option<i64> = s
+        .eval(
+            "local kids = C_Map.GetMapChildrenInfo(C_Map.GetFallbackWorldMapID(), \
+                 Enum.UIMapType.Continent) \
+             return kids and kids[1] and kids[1].mapID",
+        )
+        .unwrap();
+    let Some(continent) = continent else { return };
+    s.run(&format!("WorldMapFrame:SetMapID({continent})"))
+        .unwrap();
+    assert!(
+        s.eval::<i64>("return GetCurrentMapContinent()").unwrap() > 0,
+        "setting a continent on the canvas selects it in the stock window"
+    );
+    // …and the other direction, through the stock verb and the event it fires.
+    s.run(&format!("WorldMapFrame.mapID = {world} SetMapZoom(1, 0)"))
+        .unwrap();
+    assert_eq!(
+        s.eval::<i64>("return WorldMapFrame:GetMapID()").unwrap(),
+        continent,
+        "a SetMapZoom from anywhere else drags the canvas onto the same map"
+    );
+}
+
+/// A `Line` region draws between its two points at its own thickness: the flight routes and the
+/// drawing tool are built from nothing else.
+#[test]
+fn a_line_region_spans_the_two_points_it_was_given() {
+    let Some(mut s) = harness() else { return };
+    s.run(
+        r#"
+        host = CreateFrame("Frame", "LineHost", UIParent)
+        host:SetPoint("BOTTOMLEFT", UIParent, "BOTTOMLEFT", 0, 0)
+        host:SetWidth(200) host:SetHeight(100)
+        a = CreateFrame("Frame", nil, host)
+        a:SetPoint("CENTER", host, "BOTTOMLEFT", 20, 20)
+        a:SetWidth(1) a:SetHeight(1)
+        b = CreateFrame("Frame", nil, host)
+        b:SetPoint("CENTER", host, "BOTTOMLEFT", 120, 20)
+        b:SetWidth(1) b:SetHeight(1)
+        line = host:CreateLine(nil, "ARTWORK")
+        line:SetColorTexture(1, 0, 0, 1)
+        line:SetStartPoint("CENTER", a)
+        line:SetEndPoint("CENTER", b)
+        line:SetThickness(4)
+        "#,
+    )
+    .unwrap();
+    assert_eq!(s.eval::<f64>("return line:GetThickness()").unwrap(), 4.0);
+    s.resolve();
+    let found = s.extract().iter().find_map(|q| match &q.content {
+        benilla_ui::script::QuadContent::Line {
+            start,
+            end,
+            thickness,
+            ..
+        } => Some((*start, *end, *thickness, q.rect)),
+        _ => None,
+    });
+    let (start, end, thickness, rect) = found.expect("the line reaches the render list");
+    assert!(
+        (start.0 - 20.0).abs() < 0.6 && (end.0 - 120.0).abs() < 0.6,
+        "the ends are the points it was given: {start:?} to {end:?}"
+    );
+    assert!((start.1 - end.1).abs() < 0.6, "and this one is horizontal");
+    assert_eq!(thickness, 4.0);
+    // The rect is the box of the two ends plus half the thickness each side, which is what a
+    // caller's `GetLeft` and the renderer's clip read.
+    let rect = rect.expect("a line has a rect, or the host would never draw it");
+    assert!(
+        (rect.right - rect.left - 104.0).abs() < 1.0 && (rect.top - rect.bottom - 4.0).abs() < 1.0,
+        "the box is the ends plus half the thickness: {rect:?}"
+    );
+}
+
+/// A line with one end set draws nothing — a line with one end is not a line — and so does a line
+/// whose two ends land in the same place.
+#[test]
+fn a_line_with_one_end_or_no_length_draws_nothing() {
+    let Some(mut s) = harness() else { return };
+    s.run(
+        r#"
+        host = CreateFrame("Frame", "HalfLineHost", UIParent)
+        host:SetPoint("BOTTOMLEFT", UIParent, "BOTTOMLEFT", 0, 0)
+        host:SetWidth(200) host:SetHeight(100)
+        line = host:CreateLine(nil, "ARTWORK")
+        line:SetColorTexture(0, 1, 0, 1)
+        line:SetStartPoint("CENTER", host)
+        "#,
+    )
+    .unwrap();
+    s.resolve();
+    let lines = |s: &UiScript| {
+        s.extract()
+            .iter()
+            .filter(|q| matches!(q.content, benilla_ui::script::QuadContent::Line { .. }))
+            .count()
+    };
+    assert_eq!(lines(&s), 0, "one end is not a line");
+    s.run("line:SetEndPoint(\"CENTER\", host)").unwrap();
+    s.resolve();
+    assert_eq!(
+        lines(&s),
+        1,
+        "both ends on one point still reaches the list — the host drops it, where the \
+         perpendicular is undefined"
+    );
+}

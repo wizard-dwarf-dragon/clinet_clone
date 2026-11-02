@@ -150,6 +150,14 @@ Interface\FrameXML\FadingFrame.xml
 Interface\FrameXML\ZoneText.xml
 Interface\FrameXML\ColorPickerFrame.xml
 Interface\FrameXML\WorldMapFrame.xml
+# Ours: the Era map-canvas framework (`MapCanvasMixin` and friends), bolted onto the stock window
+# above — which is why it sits immediately after it, and why the file reads `WorldMapFrame`,
+# `WorldMapDetailFrame` and `WorldMapButton` by name. 1.12's map is a fixed 1002x668 frame showing
+# one zone with no canvas, no pan, no zoom and no pins; every map addon written after 4.0 drives
+# the canvas framework instead, and there is no stock file to migrate from because 1.12 has no
+# such thing. Nothing here replaces anything: the canvas is added, and the stock art and its mouse
+# surface are reparented INTO it, so a 1.12 addon's icons pan and zoom with the map for free.
+MapCanvas.lua
 Interface\FrameXML\CastingBarFrame.xml
 Interface\FrameXML\MirrorTimer.xml
 Interface\FrameXML\DurabilityFrame.xml

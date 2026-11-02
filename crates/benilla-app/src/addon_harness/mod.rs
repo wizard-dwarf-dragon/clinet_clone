@@ -288,6 +288,17 @@ fn survey_one(
         .flat_map(|d| methods_defined_by(root, d, defined_methods).clone())
         .collect();
 
+    // The stock world map, opened and closed once BEFORE the baseline is taken, so the regions
+    // and buttons its own first update creates are the *client's* and not the addon's.
+    //
+    // It has to be here and not later: `WorldMapFrame_Update` builds its exploration overlay
+    // textures lazily (`WorldMapDetailFrame:CreateTexture("WorldMapOverlay"..j)`) and its POI
+    // buttons likewise (`CreateFrame("Button", "WorldMapFramePOI"..i, WorldMapButton)`), so a
+    // first open after the snapshot would charge every one of them to whichever addon happened to
+    // be surveyed — the exact mis-attribution the probe must never make. Closed again, because
+    // the 1.12 client loads addons with the map shut and an addon's own startup may read it.
+    prime_world_map(&mut script);
+
     // The render baseline: every widget that exists before this addon runs, taken after the
     // dependency chain so a library's frames are not charged to its consumer.
     let baseline = RenderBaseline::of(&script);
@@ -323,10 +334,22 @@ fn survey_one(
         .collect();
     // After the UI probe, because it reopens what the probe's second toggle closed; before the
     // method oracle, whose probe widgets would otherwise count as this addon's drawing.
-    let (render, painted) = measure_render(&mut script, &baseline);
+    let (mut render, painted) = measure_render(&mut script, &baseline);
     // Then use what it drew: after every other column so the input it invents perturbs none, before
     // the oracle so its widgets never become targets. It reuses `render`'s attribution.
-    let used = measure_use(&mut script, &baseline, &painted);
+    let mut used = measure_use(&mut script, &baseline, &painted);
+    // The world map is its own surface and its own pass, because 1.12's full-screen map hides
+    // `UIParent` while it is up — `measure_render_on_world_map` has the measurement. Both columns
+    // are read there and unioned in: an addon that draws only on the map, and survives being
+    // clicked there, must read the same as one that does it on the action bar.
+    let (map_render, map_painted) = render::measure_render_on_world_map(&mut script, &baseline);
+    render.merge(map_render);
+    if !map_painted.is_empty() {
+        // Driven while the map is still up: a point on a hidden frame hits nothing, which would
+        // read as "nothing a pointer can reach" for an addon whose whole UI is the map.
+        used.merge(measure_use(&mut script, &baseline, &map_painted));
+    }
+    render::close_world_map(&mut script);
     // Last: the oracle writes probe frames and a global into the VM, and no addon code runs after
     // this, so every number above is unperturbed by it. One oracle call serves both question sets
     // and the per-kind pass.
@@ -668,6 +691,29 @@ fn raised_inside_a_demand_load(err: &str, mine: &str) -> bool {
 ///
 /// Each call is guarded on the global existing and wrapped so a raise is recorded. It proves the
 /// body ran, not that its result is right.
+/// Open the stock world map, let its first update run, and close it again — see the call site for
+/// why the timing is the whole point. Errors are swallowed: a raise here is the client's or a
+/// dependency's, never the surveyed addon's, and the columns after this must not be zeroed by it.
+fn prime_world_map(script: &mut UiScript) {
+    let _ = script.run(
+        r#"
+        if type(ToggleWorldMap) == "function" and WorldMapFrame then
+            if not WorldMapFrame:IsShown() then pcall(ToggleWorldMap) end
+        end
+    "#,
+    );
+    script.tick(0.1);
+    script.resolve();
+    let _ = script.run(
+        r#"
+        if type(ToggleWorldMap) == "function" and WorldMapFrame and WorldMapFrame:IsShown() then
+            pcall(ToggleWorldMap)
+        end
+    "#,
+    );
+    script.tick(0.1);
+}
+
 fn drive_ui_probe(script: &mut UiScript) -> Vec<String> {
     let before = script.errors().len();
     // `this` is set for the `this`-shaped entry points, which read it.
@@ -690,6 +736,13 @@ fn drive_ui_probe(script: &mut UiScript) -> Vec<String> {
         -- Open, then close: a toggle left open would leak state into nothing here, but the second
         -- call is what exercises an override's close path.
         try(ToggleBackpack); try(ToggleBackpack)
+        -- The world map, open then close, for the same reason the backpack is here: a whole class
+        -- of addon lives only on that surface — the eight in this install that anchor icons to
+        -- `WorldMapDetailFrame` and `WorldMapButton`, and every canvas-map addon — and a raise in
+        -- its open or close path is invisible to every other call in this probe.
+        if WorldMapFrame then
+            try(ToggleWorldMap); try(ToggleWorldMap)
+        end
         if PlayerFrame then
             this = PlayerFrame
             try(UnitFrame_OnEnter); try(UnitFrame_OnLeave)

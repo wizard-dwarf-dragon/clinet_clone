@@ -62,6 +62,38 @@ end
 end
 "#;
 
+/// `IsMouseOver([top, bottom, left, right])`: whether the cursor is inside this widget's rect,
+/// with optional per-edge slack.
+///
+/// 1.12 has the *computation* and not the method: FrameXML's own `MouseIsOver(region, …)`
+/// (`UIParent.lua`) is exactly this body, and 2.0 moved it onto the widget. So this is a method
+/// spelling of a function the player's own chain already defines, written out here rather than
+/// forwarded to it because the argument *order* differs — `MouseIsOver` takes the region first and
+/// this does not — and because a frame may be asked before `UIParent.lua` has run.
+///
+/// Goes on all three tables: 2.0 put it on Region, so a Texture answers it too, and the body reads
+/// nothing a region lacks.
+///
+/// Returns false rather than nil for an unresolved widget, because every caller treats it as a
+/// boolean and the reference's own answer for a region with no rect is the same "no".
+const MOUSE_OVER_DELEGATES: &str = r#"
+return function(m)
+function m.IsMouseOver(self, top, bottom, left, right)
+    local l, r, t, b = self:GetLeft(), self:GetRight(), self:GetTop(), self:GetBottom()
+    if not l or not r or not t or not b then return false end
+    local scale = self:GetEffectiveScale()
+    if not scale or scale == 0 then return false end
+    local x, y = GetCursorPosition()
+    x, y = x / scale, y / scale
+    l = l + (left or 0)
+    r = r + (right or 0)
+    t = t + (top or 0)
+    b = b + (bottom or 0)
+    return y > b and y < t and x > l and x < r
+end
+end
+"#;
+
 /// `SetShown` over the stock `Show`/`Hide` pair. `script/object/frame_state.rs` notes the reference
 /// registers no `SetShown` at all, which is exactly why ClassicAPI backports it.
 ///
@@ -188,6 +220,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     ] {
         delegate(lua, key, GEOMETRY_DELEGATES)?;
         delegate(lua, key, SHOWN_DELEGATES)?;
+        delegate(lua, key, MOUSE_OVER_DELEGATES)?;
     }
     delegate(lua, REG_TEXTURE_METHODS, TEXTURE_DELEGATES)?;
     delegate(lua, REG_FONTSTRING_METHODS, FONTSTRING_DELEGATES)?;
@@ -326,6 +359,33 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             })?,
         )?;
     }
+
+    // `CreateLine(name, layer, template, subLayer)`: a `Line` region — two endpoints and a
+    // thickness, drawn as the quad between them (`region/paint.rs` has the four methods,
+    // `RegionData::line` the geometry).
+    //
+    // 1.12 has no line primitive and nothing stands in for one: a line between two *moving*
+    // points is a rotated quad whose angle and length both change every frame, which no
+    // rect-anchored texture expresses. The map needs it for flight routes and for the drawing
+    // tool, and it is called unguarded at both sites (`Map/Stitch.lua:717`, `Map/Sketch.lua:377`).
+    //
+    // Built over the stock `CreateTexture` on this same table, so a line is an ordinary Texture in
+    // every respect but its geometry — which is what the callers rely on, painting it with
+    // `SetColorTexture` and `SetVertexColor` like any texture.
+    m.set(
+        "CreateLine",
+        lua.create_function(
+            |lua, (this, name, layer, template, _sub): (Table, Value, Value, Value, Value)| {
+                let create: mlua::Function = this.get("CreateTexture")?;
+                let wrapper: Table = create.call((this, name, layer, template))?;
+                let rh = crate::script::region::region_handle_of(lua, &wrapper)?;
+                let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+                model.region_data.entry(rh).or_default().line =
+                    Some(crate::script::LineGeometry::default());
+                Ok(wrapper)
+            },
+        )?,
+    )?;
 
     // `SetPropagateKeyboardInput(on)` / `GetPropagateKeyboardInput()`: 4.x's switch for whether a
     // frame with an `OnKeyDown` handler lets the key reach the next frame and the keybinding

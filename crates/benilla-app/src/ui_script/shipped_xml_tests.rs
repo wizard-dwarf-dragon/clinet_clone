@@ -1983,6 +1983,21 @@ fn assets_ui_does_not_grow() {
         "CompatTemplates.xml",
         "ContainerFrameAdapters.xml",
         "GameMenuFrame.xml",
+        // Not a window either, and the same footing as `CompatTemplates.xml` above: the Era
+        // map-canvas framework (`MapCanvasMixin`, `MapCanvasScrollControllerMixin`,
+        // `MapCanvasDataProviderMixin`, `MapCanvasPinMixin`, `PinFrameLevelsManager`, `MapUtil`),
+        // which every map addon written after 4.0 drives and which 1.12 has no counterpart to at
+        // all — its map is a fixed 1002x668 frame showing one zone, with no canvas, no pan, no
+        // zoom, no pins and no notion of where one map sits on another. There is no stock file to
+        // migrate from because there is no stock feature. It lives in Lua rather than
+        // `script/compat/` because it is frames and mixins, not verbs.
+        //
+        // It is **additive by construction**, which is the part that mattered: `WorldMapFrame`
+        // already has eight 1.12 consumers on this install that anchor icons to
+        // `WorldMapDetailFrame` and `WorldMapButton`, so the canvas is built AROUND those two and
+        // reparents them into itself. At rest it is the rect they had, at scale 1 with no pan, so
+        // the stock window is pixel-identical; moved, their icons move with it.
+        "MapCanvas.lua",
         "KeyBindingsPage.xml",
         "OptionsFrame.xml",
         // The six `OptionsFrame_*` enable/disable helpers stock 1.12 keeps in its own

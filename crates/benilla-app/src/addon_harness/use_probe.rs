@@ -70,6 +70,22 @@ pub struct UseReport {
 }
 
 impl UseReport {
+    /// Fold a second surface's reading in, for the world-map pass
+    /// ([`super::render::measure_render_on_world_map`]): "survived being used" is one question
+    /// over every surface driven, so the counts add, the frame lists union and any error from
+    /// either surface is an error.
+    pub fn merge(&mut self, other: UseReport) {
+        self.driven += other.driven;
+        self.touchable += other.touchable;
+        for name in other.frames {
+            if !self.frames.contains(&name) {
+                self.frames.push(name);
+            }
+        }
+        self.frames.sort();
+        self.errors.extend(other.errors);
+    }
+
     pub fn verdict(&self) -> Used {
         match (self.driven, self.errors.is_empty()) {
             (0, _) => Used::Untouched,

@@ -95,6 +95,7 @@ fn content_kind(c: &QuadContent) -> &'static str {
         QuadContent::Minimap { .. } => "minimap",
         QuadContent::ModelPane { .. } => "modelpane",
         QuadContent::Texture { .. } => "texture",
+        QuadContent::Line { .. } => "line",
         QuadContent::ColorWheel => "colorwheel",
         QuadContent::ColorValue { .. } => "colorvalue",
         QuadContent::Backdrop { .. } => "backdrop",
@@ -1498,6 +1499,62 @@ fn convert_entry(
                         rect: Rect::new(r.left * s, h - r.top * s, r.right * s, h - r.bottom * s),
                     })
                 }),
+                ..default()
+            });
+        }
+        // A `Line` region: the quad between two points, `thickness` wide. Drawn through
+        // `UiQuad::corners`, the explicit-corner path the cooldown wedge already uses, because a
+        // line is a rotated rectangle and `rect` plus `rotation` cannot express one whose *angle*
+        // is data rather than a setting.
+        QuadContent::Line {
+            path,
+            color,
+            additive,
+            start,
+            end,
+            thickness,
+        } => {
+            // The y flip, as `rect` above: the two ends and the perpendicular are all in UI space.
+            let a = Vec2::new(start.0 * s, h - start.1 * s);
+            let b = Vec2::new(end.0 * s, h - end.1 * s);
+            let along = b - a;
+            let len = along.length();
+            if len <= 0.0001 {
+                // Both ends in one place: a line of no length, which draws nothing rather than a
+                // degenerate quad whose normal is undefined.
+                return;
+            }
+            let half = thickness * 0.5 * s;
+            // The perpendicular, scaled to half the thickness; `(-y, x)` turns the direction a
+            // quarter turn, which is the offset that gives the line its width.
+            let n = Vec2::new(-along.y, along.x) / len * half;
+            let corners = [a + n, b + n, b - n, a - n];
+            let handle = match (path.as_deref(), assets.as_mut()) {
+                (Some(p), Some(av)) => {
+                    let resolved = av.sprite_texture(p, images);
+                    if resolved.is_none() {
+                        return;
+                    }
+                    resolved
+                }
+                // No art is a solid, which is how every caller in the corpus paints a line
+                // (`SetColorTexture` then `SetVertexColor`).
+                _ => None,
+            };
+            if handle.is_none() && color.is_none() {
+                return;
+            }
+            let mut color = color.unwrap_or([1.0, 1.0, 1.0, 1.0]);
+            color[3] *= eq.alpha;
+            out.push(UiQuad {
+                rect,
+                z_key: eq.z,
+                texture: handle,
+                uv: UvRect::FULL,
+                color,
+                additive,
+                clip,
+                corners: Some(corners),
                 ..default()
             });
         }

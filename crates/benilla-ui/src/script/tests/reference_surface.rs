@@ -734,6 +734,12 @@ fn allowed_beyond_1_12() -> HashSet<&'static str> {
         // same reveal gate, published in the shape the canvas framework reads
         // (script/compat/classic_api/uimap.rs).
         "C_MapExplorationInfo",
+        // `C_Texture.GetAtlasInfo`, which answers nil for every name — see
+        // `compat/classic_api/misc.rs`. The nil is the answer (1.12 ships no atlas table and no
+        // atlas sheets), and the *getter's presence* is what makes the common guard
+        // `not C_Texture or not C_Texture.GetAtlasInfo or C_Texture.GetAtlasInfo(name)` take the
+        // fallback branch instead of calling `SetAtlas` on a client that has no atlases.
+        "C_Texture",
         // 4.x's cross-realm name shortener. 1.12 has no connected realms and no cross-realm
         // names, so this is the identity on the part that matters; the `-Realm` split is still
         // applied because a custom realm can hand out a hyphenated name and the caller's whole

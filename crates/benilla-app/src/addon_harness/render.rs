@@ -91,6 +91,20 @@ pub struct RenderReport {
 }
 
 impl RenderReport {
+    /// Fold a second surface's reading in, for [`measure_render_on_world_map`]: a quad counts
+    /// wherever it was drawn, and the frame lists union. The per-surface split is not kept —
+    /// "drew something" is one question, and the answer is yes if any surface saw it.
+    pub fn merge(&mut self, other: RenderReport) {
+        self.own_quads += other.own_quads;
+        self.overlay_quads += other.overlay_quads;
+        for name in other.frames {
+            if !self.frames.contains(&name) {
+                self.frames.push(name);
+            }
+        }
+        self.frames.sort();
+    }
+
     pub fn drew(&self) -> Drew {
         match (self.own_quads, self.overlay_quads) {
             (0, 0) => Drew::Nothing,
@@ -176,7 +190,60 @@ pub(super) fn measure_render(
     for _ in 0..10 {
         script.tick(0.1);
     }
+    collect(script, baseline)
+}
 
+/// The world map on its own surface, after [`measure_render`] has read the ordinary one.
+///
+/// It needs a pass of its own because 1.12's world map is a `UIPanelWindows` entry with
+/// `area = "full"`, and its own `ShowUIPanel` **hides `UIParent`** for it — so while the map is up
+/// nothing else in the interface draws at all. Measured, with the map merely opened at the end of
+/// the ordinary probe: the corpus's "drew something" column fell from 37/86 to 18/86, and the
+/// nineteen it lost were ordinary addons whose frames hang off `UIParent` (minimap buttons,
+/// a threat meter, an auction helper) — not one of them had changed. So the two surfaces cannot
+/// be read in one pass, and this is the second.
+///
+/// Worth having rather than skipping, because a whole class of addon lives only here: the eight
+/// in this install that anchor icons to `WorldMapDetailFrame` and `WorldMapButton`, and every
+/// canvas-map addon. The reading is unioned into the ordinary one
+/// ([`RenderReport::merge`]), since "drew something" is one question.
+pub(super) fn measure_render_on_world_map(
+    script: &mut UiScript,
+    baseline: &RenderBaseline,
+) -> (RenderReport, Vec<Painted>) {
+    let _ = script.run(
+        r#"
+        if WorldMapFrame and type(ToggleWorldMap) == "function" then
+            if not WorldMapFrame:IsShown() then pcall(ToggleWorldMap) end
+        end
+    "#,
+    );
+    // The same ten ticks the ordinary pass takes, and for the same reason: a canvas map builds its
+    // art in the first `OnUpdate` after the map is shown, not in the show itself.
+    for _ in 0..10 {
+        script.tick(0.1);
+    }
+    // Left OPEN: the caller drives input on this surface next, and a point on a hidden frame hits
+    // nothing — which reads as "had nothing a pointer can reach" for an addon whose whole UI is
+    // the map. [`close_world_map`] puts it back when that reading is taken.
+    collect(script, baseline)
+}
+
+/// Close the map `measure_render_on_world_map` left open, so `UIParent` is back before anything
+/// else is measured.
+pub(super) fn close_world_map(script: &mut UiScript) {
+    let _ = script.run(
+        r#"
+        if WorldMapFrame and type(ToggleWorldMap) == "function" then
+            if WorldMapFrame:IsShown() then pcall(ToggleWorldMap) end
+        end
+    "#,
+    );
+    script.tick(0.1);
+}
+
+/// Attribute every painting quad on screen right now, and where it was painted.
+fn collect(script: &mut UiScript, baseline: &RenderBaseline) -> (RenderReport, Vec<Painted>) {
     script.resolve();
     let mut report = RenderReport::default();
     let mut named: BTreeSet<String> = BTreeSet::new();

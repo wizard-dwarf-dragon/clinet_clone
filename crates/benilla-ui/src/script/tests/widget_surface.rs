@@ -406,6 +406,51 @@ const ALLOWED_BEYOND: &[(&str, &str, &str)] = &[
          (AceConfigDialog-3.0.lua:586)",
     ),
     (
+        "IsMouseOver",
+        "Button CheckButton ColorSelect DressUpModel EditBox Frame GameTooltip LootButton MessageFrame Minimap Model MovieFrame PlayerModel ScrollFrame ScrollingMessageFrame SimpleHTML Slider StatusBar TabardModel WorldFrame FontString Texture",
+        "2.0 moved FrameXML's own `MouseIsOver(region, ...)` onto the widget. 1.12 has the \
+         computation and not the method, so this is a method spelling of a function the player's \
+         chain already defines — written out rather than forwarded because the argument order \
+         differs and because a frame may be asked before UIParent.lua has run. On all three \
+         tables because 2.0 put it on Region, and the body reads nothing a region lacks",
+    ),
+    (
+        "CreateLine",
+        "Button CheckButton ColorSelect DressUpModel EditBox Frame GameTooltip LootButton MessageFrame Minimap Model MovieFrame PlayerModel ScrollFrame ScrollingMessageFrame SimpleHTML Slider StatusBar TabardModel WorldFrame",
+        "A `Line` region: two endpoints and a thickness, drawn as the quad between them. 1.12 has \
+         no line primitive and nothing stands in for one — a line between two MOVING points is a \
+         rotated quad whose angle and length both change every frame, which no rect-anchored \
+         texture expresses. Called unguarded at both sites that need it: a flight route \
+         (Map/Stitch.lua:717) and the map's drawing tool (Map/Sketch.lua:377). Built over the \
+         stock CreateTexture on the same table, so a line is an ordinary Texture in every respect \
+         but its geometry, which is what the callers rely on — they paint it with \
+         SetColorTexture and SetVertexColor like any texture",
+    ),
+    (
+        "SetStartPoint",
+        "Texture",
+        "A Line's first end. NOT SetPoint: the point names a place on the TARGET and nothing on \
+         the line, because a line has ends rather than edges. On the Texture table because a Line \
+         is a Texture here (RegionData::line), so a plain Texture answers it inertly — the same \
+         sharing the title region already has with the texture methods",
+    ),
+    (
+        "SetEndPoint",
+        "Texture",
+        "The Line's other end, see SetStartPoint",
+    ),
+    (
+        "SetThickness",
+        "Texture",
+        "The Line's width in px; floored at 1, the reference's hairline, because a non-finite or \
+         negative width makes the quad's corners meaningless",
+    ),
+    (
+        "GetThickness",
+        "Texture",
+        "The read half, so the pair round-trips; 1 by default",
+    ),
+    (
         "AddMaskTexture",
         "Texture",
         "The map canvas: 1.12 has no texture masking at all, and nothing can stand in for it \

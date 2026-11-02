@@ -268,6 +268,12 @@ pub fn build_graph(
         // has three. Measured: `SetMapZoom(3, 0)` then `GetMapInfo()` answers `World`, and because
         // the row carries `Map.dbc` id 0 its zone list is Eastern Kingdoms' own, re-collected.
         //
+        // **The realm's own interface drops it too**, which is the authority for doing so here:
+        // its `Interface\FrameXML\Overrides.lua` sets `CONTINENTS_LENGTH = 2` and replaces
+        // `GetMapContinents` with a wrapper returning exactly Kalimdor and Azeroth, discarding any
+        // further row the chain's own tables carry. So the window the player sees has two
+        // continents; a graph with three would be the one thing on this client that disagreed.
+        //
         // Left in, it is a phantom continent on the sheet holding a second copy of all 39 Eastern
         // Kingdoms zones: `GetMapInfoAtPosition` could walk into it, and a caller caching per-map
         // art would build every one of those zones twice. The row is kept out rather than merged,

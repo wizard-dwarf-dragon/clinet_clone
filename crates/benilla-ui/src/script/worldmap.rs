@@ -716,6 +716,68 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
+    // `BenillaMapIDForSelection()` / `BenillaSelectMapID(uiMapID)`: the two directions between
+    // the 1.12 selection and the uiMapID graph ([`crate::script::uimap`]).
+    //
+    // **Not an Era API, and named so.** Era's canvas map owns `SetMapID`/`GetMapID` outright and
+    // never has to agree with anything else, because its client has no second map. This one does:
+    // the stock `WorldMapFrame` draws from the `(continent, zone)` selection and this install's
+    // eight map addons anchor their icons to the frames that selection paints. So the shipped
+    // canvas (`assets/ui/MapCanvas.lua`) moves *both* when the player changes map, and these are
+    // the join — a selection has a uiMapID and a uiMapID has a selection, by the one graph, so the
+    // canvas and the stock window can never show different places.
+    //
+    // The `Benilla` prefix is the reference-surface wall's own exemption for exactly this: a verb
+    // that is ours, that an addon must never feature-detect, and that is honest about not being
+    // 1.12's. The alternative was putting the selection on `C_Map.GetMapInfo`'s table, which would
+    // have been a field Era does not have on a table addons read.
+    g.set(
+        "BenillaMapIDForSelection",
+        lua.create_function(|lua, ()| {
+            let model = lua.app_data_ref::<Model>().expect("model app_data");
+            let wm = &model.worldmap;
+            let node = match wm.direct_area {
+                Some(row) => crate::script::uimap::node_for_direct_area(wm, row),
+                None => crate::script::uimap::node_for_selection(wm, wm.selection),
+            };
+            Ok(node.map(|n| n.ui_map_id))
+        })?,
+    )?;
+    g.set(
+        "BenillaSelectMapID",
+        lua.create_function(|lua, ui_map_id: Option<u32>| {
+            let moved = {
+                let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+                let Some(target) = ui_map_id
+                    .and_then(|id| crate::script::uimap::node(&model.worldmap, id))
+                    .map(|n| (n.selection, n.direct_area))
+                else {
+                    return Ok(crate::script::binding_abi::flag(false));
+                };
+                match target {
+                    // A continent or zone: the ordinary pair, through the same clamp `SetMapZoom`
+                    // takes, so an id whose selection the catalog has since dropped lands where a
+                    // stale `SetMapZoom` would.
+                    (Some((c, z)), _) => {
+                        select(&mut model, i64::from(c), i64::from(z));
+                        true
+                    }
+                    // An instance map: the third selection cell, exclusive with the pair.
+                    (None, Some(row)) => {
+                        store_selection(&mut model, (0, 0), Some(row));
+                        true
+                    }
+                    // A node with neither — nothing the window can display.
+                    (None, None) => false,
+                }
+            };
+            if moved {
+                signal_world_map_update(lua);
+            }
+            Ok(crate::script::binding_abi::flag(moved))
+        })?,
+    )?;
+
     // SetMapToCurrentZone(): the resolver's whole answer, orphan leg included (`0x4a7e20` is
     // `call 0x4a6650; xor eax,eax; ret`).
     g.set(
