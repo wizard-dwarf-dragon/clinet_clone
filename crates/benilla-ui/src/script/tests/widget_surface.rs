@@ -604,6 +604,21 @@ const ALLOWED_BEYOND: &[(&str, &str, &str)] = &[
          died at session start without it, and OpenMapClassic its map chrome",
     ),
     (
+        "GetDebugName",
+        "Button CheckButton ColorSelect DressUpModel EditBox FontString Frame GameTooltip \
+         LootButton MessageFrame Minimap Model MovieFrame ScrollFrame ScrollingMessageFrame \
+         SimpleHTML Slider StatusBar TabardModel Texture WorldFrame PlayerModel",
+        "ClassicAPI: the era's \"what is this frame called\" for a log line or an error message, \
+         and the one that answers for an UNNAMED frame, which GetName cannot. An addon keeping a \
+         list of frames reaches for it precisely because some of them have no name — \
+         Cinematic/Frames.lua:3734 is `entry.name or entry.frame:GetDebugName()`, so /cine debug \
+         frame <name> raised on the first unnamed row instead of printing the one asked for. \
+         Named frames answer their name, so a feature test on it learns nothing a 1.12 client \
+         would answer differently; the unnamed leg deviates in its fallback only (Parent.key by \
+         walking the parent's fields, else Parent.<unnamed>, never the era's child index — a \
+         wrong number reads worse than an honest absence)",
+    ),
+    (
         "SetEnabled",
         "Button CheckButton EditBox LootButton",
         "ClassicAPI: retail replaced 1.12's Enable/Disable pair (0x780160, 0x7801b0) with the one \
