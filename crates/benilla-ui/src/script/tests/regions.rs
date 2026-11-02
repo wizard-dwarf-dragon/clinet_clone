@@ -823,6 +823,133 @@ fn a_gradient_is_stored_whole_and_painted_as_its_midpoint() {
     );
 }
 
+/// `SetGradient(orientation, fromColor, toColor)`: retail's two-colour-object form, which this
+/// client has to answer because it answers `CreateColor`. An addon that finds that global takes
+/// the object path and never tries the loose numbers — Cinematic's tint helper does exactly that,
+/// inside a `pcall` whose success *is* its feature test (`Tint.lua:546`). With only the numeric
+/// form the stops each coerced to 0 and the tint drew flat black over the whole screen.
+#[test]
+fn a_gradient_takes_the_modern_colour_objects_this_client_also_answers() {
+    let mut s = script();
+    s.run(
+        r#"
+        f = CreateFrame("Frame", "ObjGradProbe")
+        f:SetWidth(100) f:SetHeight(20)
+        f:SetPoint("TOPLEFT", 0, 0)
+        t = f:CreateTexture(nil, "BACKGROUND")
+        t:SetAllPoints(f)
+        t:SetTexture(1, 1, 1, 1)
+        local from, to = CreateColor(0.2, 0.3, 0.4, 0.5), CreateColor(0.2, 0.3, 0.4, 0.1)
+        -- The addon's own call, pcall and all: its success decides whether it ever tries the
+        -- number form, so an accepted call must also have been an understood one.
+        assert(pcall(t.SetGradient, t, "VERTICAL", from, to), "the object form must be accepted")
+    "#,
+    )
+    .unwrap();
+
+    s.resolve();
+    let c = s
+        .extract()
+        .iter()
+        .find_map(|q| match &q.content {
+            crate::script::QuadContent::Texture { color: Some(c), .. } => Some(*c),
+            _ => None,
+        })
+        .expect("the tinted quad paints");
+    let near = |a: f32, b: f32| (a - b).abs() < 1e-6;
+    assert!(
+        near(c[0], 0.2) && near(c[1], 0.3) && near(c[2], 0.4) && near(c[3], 0.3),
+        "the objects' own channels, at the midpoint of their alphas: {c:?}"
+    );
+}
+
+/// A colour fill and a gradient compose rather than shadow each other: the gradient writes the
+/// vertex colours (`+0xb8`), so the white an addon lays down first is the texel the gradient
+/// tints, not a colour that outranks it.
+///
+/// Cinematic's screen tint is this exact shape — a fullscreen `SetColorTexture(1, 1, 1, 1)`
+/// re-gradiented a few times a second (`Tint.lua:567`, `:641`). With the fill winning it painted
+/// an opaque white quad over UIParent: a white screen with the UI still drawn on top of it, for
+/// as long as its CineMode ran.
+#[test]
+fn a_colour_fill_under_a_gradient_draws_their_product() {
+    let mut s = script();
+    s.run(
+        r#"
+        f = CreateFrame("Frame", "TintProbe")
+        f:SetWidth(100) f:SetHeight(20)
+        f:SetPoint("TOPLEFT", 0, 0)
+        t = f:CreateTexture(nil, "BACKGROUND")
+        t:SetAllPoints(f)
+        -- Cinematic's own pair, in its own order.
+        t:SetTexture(1, 1, 1, 1)
+        t:SetGradientAlpha("VERTICAL", 0.2, 0.3, 0.4, 0.5, 0.2, 0.3, 0.4, 0.1)
+    "#,
+    )
+    .unwrap();
+
+    s.resolve();
+    let c = s
+        .extract()
+        .iter()
+        .find_map(|q| match &q.content {
+            crate::script::QuadContent::Texture { color: Some(c), .. } => Some(*c),
+            _ => None,
+        })
+        .expect("the tint quad paints");
+    let near = |a: f32, b: f32| (a - b).abs() < 1e-6;
+    assert!(
+        near(c[0], 0.2) && near(c[1], 0.3) && near(c[2], 0.4) && near(c[3], 0.3),
+        "white times the gradient is the gradient, at the midpoint of its stops: {c:?}"
+    );
+}
+
+/// `SetBlendMode("MOD")` reaches the quad as its own flag, not as straight alpha. EGxBlend 4 is
+/// `GL_DST_COLOR, GL_ZERO`, a per-channel multiply of what is already drawn, and nothing about a
+/// straight-alpha quad stands in for it: a fullscreen MOD wash drawn with alpha instead covers
+/// the screen in its own colour instead of shading what is under it. Cinematic's colour tint is
+/// one of those (`Tint.lua:21`: nine of its ten presets are MOD).
+#[test]
+fn the_mod_blend_reaches_the_quad_as_its_own_flag() {
+    let mut s = script();
+    s.run(
+        r#"
+        f = CreateFrame("Frame", "ModProbe")
+        f:SetWidth(100) f:SetHeight(20)
+        f:SetPoint("TOPLEFT", 0, 0)
+        mod_tex = f:CreateTexture(nil, "BACKGROUND")
+        mod_tex:SetAllPoints(f)
+        mod_tex:SetTexture(1, 0.9, 0.8, 1)
+        mod_tex:SetBlendMode("MOD")
+        add_tex = f:CreateTexture(nil, "ARTWORK")
+        add_tex:SetAllPoints(f)
+        add_tex:SetTexture(1, 1, 1, 1)
+        add_tex:SetBlendMode("ADD")
+    "#,
+    )
+    .unwrap();
+
+    s.resolve();
+    let flags: Vec<(bool, bool)> = s
+        .extract()
+        .iter()
+        .filter_map(|q| match &q.content {
+            crate::script::QuadContent::Texture {
+                additive, modulate, ..
+            } => Some((*additive, *modulate)),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        flags.contains(&(false, true)),
+        "the MOD texture must carry modulate and not additive: {flags:?}"
+    );
+    assert!(
+        flags.contains(&(true, false)),
+        "and ADD must still be additive alone: {flags:?}"
+    );
+}
+
 /// Texture's map (`0x87c128`, 22 entries) and FontString's (`0xcf5400`, 32) each answer their own
 /// verbs, then fall back to the Region map and stop there.
 #[test]

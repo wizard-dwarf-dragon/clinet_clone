@@ -154,6 +154,10 @@ pub enum QuadContent {
         color: Option<[f32; 4]>,
         /// The `ADD` blend instead of straight alpha.
         additive: bool,
+        /// The `MOD` blend (`GL_DST_COLOR, GL_ZERO`): the quad multiplies what is already there
+        /// instead of covering it, and its alpha plays no part. Carried apart from `additive`
+        /// because the two are different pipelines, not two shader paths through one.
+        modulate: bool,
         /// `None` is the full texture.
         tex_coords: Option<TexCoords>,
         /// A portrait, masked to the inscribed circle; false with a `portrait_unit` is the square

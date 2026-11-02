@@ -1322,6 +1322,7 @@ fn convert_entry(
             path,
             color,
             additive,
+            modulate,
             tex_coords,
             circular,
             portrait_unit,
@@ -1490,6 +1491,7 @@ fn convert_entry(
                 uv_clamp,
                 color,
                 additive,
+                modulate,
                 clip,
                 // `SetRotation` is counter-clockwise-positive, `UiQuad::rotation` clockwise.
                 rotation: -rotation,

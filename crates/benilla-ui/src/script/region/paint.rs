@@ -73,7 +73,8 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
     // SetGradientAlpha(orientation, r1, g1, b1, a1, r2, g2, b2, a2) and SetGradient without the
     // alphas: a two-stop gradient the client generates into the texture slot (`+0xcc`); here it is
     // stored whole and drawn as its midpoint. Any orientation but "VERTICAL", in any case, is
-    // horizontal.
+    // horizontal. Either name also takes retail's two colour objects in place of the loose
+    // numbers — see the arm below for why that one is not optional here.
     for (name, with_alpha) in [("SetGradientAlpha", true), ("SetGradient", false)] {
         m.set(
             name,
@@ -88,16 +89,49 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
                     // A missing or non-string orientation is horizontal.
                     _ => String::new(),
                 };
-                let n = if with_alpha { 8 } else { 6 };
-                let mut c = [0.0f32; 8];
-                for slot in c.iter_mut().take(n) {
-                    *slot = it.next().as_ref().map(|v| as_f32(lua, v)).unwrap_or(0.0);
-                }
-                let (start, end) = if with_alpha {
-                    ([c[0], c[1], c[2], c[3]], [c[4], c[5], c[6], c[7]])
+                let stops: Vec<Value> = it.collect();
+                let (start, end) = if let Some(Value::Table(_)) = stops.first() {
+                    // Retail's `SetGradient(orientation, fromColor, toColor)`, the two
+                    // `ColorMixin` form. 1.12 has only the loose numbers — but this client answers
+                    // `CreateColor` (`compat/classic_api/color_mixin.rs`), and an addon that finds
+                    // that global takes the object path and never tries the numbers. Cinematic's
+                    // tint helper does exactly that, inside a `pcall` whose success *is* its
+                    // feature test (`Tint.lua:546`): reading the object here is what makes that
+                    // test honest. Without it each stop coerced to 0 through `as_f32`, the call
+                    // still succeeded, and its fullscreen tint drew flat black.
+                    //
+                    // The object's alpha is used even under the `SetGradient` name, which is what
+                    // retail does: the alpha-less pair is the *numeric* form's shape, not this
+                    // one's. A missing second colour repeats the first, so a one-colour call is a
+                    // flat tint rather than a fade to black.
+                    let read = |v: Option<&Value>| -> mlua::Result<Option<[f32; 4]>> {
+                        let Some(Value::Table(t)) = v else {
+                            return Ok(None);
+                        };
+                        Ok(Some([
+                            as_f32(lua, &t.get::<Value>("r")?),
+                            as_f32(lua, &t.get::<Value>("g")?),
+                            as_f32(lua, &t.get::<Value>("b")?),
+                            match t.get::<Value>("a")? {
+                                Value::Nil => 1.0,
+                                a => as_f32(lua, &a),
+                            },
+                        ]))
+                    };
+                    let from = read(stops.first())?.unwrap_or([0.0, 0.0, 0.0, 1.0]);
+                    (from, read(stops.get(1))?.unwrap_or(from))
                 } else {
-                    // SetGradient has no alpha stops: both ends are opaque.
-                    ([c[0], c[1], c[2], 1.0], [c[3], c[4], c[5], 1.0])
+                    let n = if with_alpha { 8 } else { 6 };
+                    let mut c = [0.0f32; 8];
+                    for (i, slot) in c.iter_mut().take(n).enumerate() {
+                        *slot = stops.get(i).map(|v| as_f32(lua, v)).unwrap_or(0.0);
+                    }
+                    if with_alpha {
+                        ([c[0], c[1], c[2], c[3]], [c[4], c[5], c[6], c[7]])
+                    } else {
+                        // SetGradient has no alpha stops: both ends are opaque.
+                        ([c[0], c[1], c[2], 1.0], [c[3], c[4], c[5], 1.0])
+                    }
                 };
                 let rh = region_handle_of(lua, &this)?;
                 let mut model = lua.app_data_mut::<Model>().expect("model");

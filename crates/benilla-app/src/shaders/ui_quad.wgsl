@@ -78,6 +78,9 @@ fn vertex(vertex: Vertex) -> VertexOutput {
 // Set only for a booth bake (portrait, paper doll, dressing room), already premultiplied because
 // its additive particles add light with no coverage; every other texture is straight alpha.
 @group(2) @binding(8) var<uniform> premultiplied: u32;
+// EGxBlend 4 (`MOD`): the pipeline's blend state is `(DST_COLOR, ZERO)`, so the fragment is the
+// multiplier itself. Neither alpha appears in that formula, so neither appears below.
+@group(2) @binding(12) var<uniform> modulate: u32;
 // Alpha-test reference, <= 0 disables; only the WMO-interior minimap tiles, which the reference
 // draws under EGxBlend 1: no blend, `glAlphaFunc(GL_GEQUAL, 224/255)` (`0x85ad20[1]`) on
 // `texel.a × frameAlpha`. The screen mask stays out: the reference cuts it at the offscreen blit.
@@ -151,6 +154,9 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     // Premultiply in gamma, not by the hardware `SrcAlpha`. A booth bake takes `k` alone: `t.a`
     // again would zero its additive light over empty space.
     let weight = select(a, k, premultiplied != 0u);
+    if modulate != 0u {
+        return vec4<f32>(rgb, 1.0);
+    }
     if additive != 0u {
         return vec4<f32>(rgb * weight, 0.0);
     }

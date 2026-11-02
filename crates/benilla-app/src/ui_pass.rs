@@ -77,6 +77,10 @@ pub(crate) struct UiQuad {
     pub color: [f32; 4],
     /// WoW `ADD` blend (EGxBlend 3, `glBlendFunc(GL_SRC_ALPHA, GL_ONE)`) instead of straight alpha.
     pub additive: bool,
+    /// WoW `MOD` blend (EGxBlend 4, `glBlendFunc(GL_DST_COLOR, GL_ZERO)`): the quad multiplies
+    /// what is under it and its alpha plays no part. Its own pipeline, not a shader path: no
+    /// scalar source alpha can stand in for a per-channel destination factor.
+    pub modulate: bool,
     /// Mask to the inscribed circle: the live unit portrait.
     pub circular: bool,
     /// Draw the texel's luminance (`Texture:SetDesaturated(1)`), folded in gamma bytes before the
@@ -130,6 +134,7 @@ impl Default for UiQuad {
             uv: UvRect::FULL,
             color: [1.0, 1.0, 1.0, 1.0],
             additive: false,
+            modulate: false,
             circular: false,
             desaturated: false,
             premultiplied: false,
@@ -205,9 +210,15 @@ struct UiWhiteTexture(Handle<Image>);
 /// premultiplied-alpha pipeline (`ui_quad.wgsl`). It holds no colour, so it is its identity key
 /// alone and a steady frame re-prepares none.
 #[derive(Asset, TypePath, AsBindGroup, Clone)]
+#[bind_group_data(UiQuadKey)]
 pub(crate) struct UiQuadMaterial {
     #[uniform(0)]
     additive: u32,
+    /// The `MOD` blend. A **specialization key** as well as a uniform: it picks the pipeline's
+    /// blend state in [`Self::specialize`], because a per-channel destination factor is not
+    /// something the shader can reach from inside the one premultiplied state.
+    #[uniform(12)]
+    modulate: u32,
     #[texture(1)]
     #[sampler(2)]
     texture: Option<Handle<Image>>,
@@ -233,6 +244,21 @@ pub(crate) struct UiQuadMaterial {
     uv_clamp: Vec4,
 }
 
+/// The one axis the UI pipeline specializes on: `MOD` needs its own blend state, and a blend state
+/// is a pipeline. Everything else about a quad is a uniform the one pipeline reads.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct UiQuadKey {
+    modulate: bool,
+}
+
+impl From<&UiQuadMaterial> for UiQuadKey {
+    fn from(m: &UiQuadMaterial) -> Self {
+        Self {
+            modulate: m.modulate != 0,
+        }
+    }
+}
+
 /// A run's one colour for the batch entity's [`MeshTag`], unpacked by `ui_quad.wgsl`'s vertex
 /// stage, so a colour pulse is a component write, never a mesh or material write. One byte per
 /// channel, `×255 + 0.5`, as the reference packs a vertex colour (`CImVector`; `SetVertexColor`
@@ -255,6 +281,7 @@ impl UiQuadMaterial {
     pub(crate) fn interior_tile(texture: Handle<Image>, alpha_ref: f32) -> Self {
         Self {
             additive: 0,
+            modulate: 0,
             texture: Some(texture),
             circular: 0,
             desaturate: 0,
@@ -294,7 +321,7 @@ impl Material2d for UiQuadMaterial {
     fn specialize(
         descriptor: &mut bevy::render::render_resource::RenderPipelineDescriptor,
         _layout: &bevy::mesh::MeshVertexBufferLayoutRef,
-        _key: Material2dKey<Self>,
+        key: Material2dKey<Self>,
     ) -> Result<(), bevy::render::render_resource::SpecializedMeshPipelineError> {
         if let Some(fragment) = descriptor.fragment.as_mut() {
             if let Some(target) = fragment.targets.first_mut().and_then(|t| t.as_mut()) {
@@ -306,9 +333,29 @@ impl Material2d for UiQuadMaterial {
                     dst_factor: BlendFactor::OneMinusSrcAlpha,
                     operation: BlendOperation::Add,
                 };
-                target.blend = Some(BlendState {
-                    color: premultiplied,
-                    alpha: premultiplied,
+                target.blend = Some(if key.bind_group_data.modulate {
+                    // EGxBlend 4, `GL_DST_COLOR, GL_ZERO` (`0x70c190`, the same table the model
+                    // materials read): the quad multiplies what is already in the target, in
+                    // gamma, which is the reference's byte math. No source alpha appears in it,
+                    // which is why the shader returns the factor un-premultiplied. The
+                    // destination's own alpha is kept, as it is for the world's Mod batches.
+                    BlendState {
+                        color: BlendComponent {
+                            src_factor: BlendFactor::Dst,
+                            dst_factor: BlendFactor::Zero,
+                            operation: BlendOperation::Add,
+                        },
+                        alpha: BlendComponent {
+                            src_factor: BlendFactor::Zero,
+                            dst_factor: BlendFactor::One,
+                            operation: BlendOperation::Add,
+                        },
+                    }
+                } else {
+                    BlendState {
+                        color: premultiplied,
+                        alpha: premultiplied,
+                    }
                 });
             }
         }
@@ -462,6 +509,7 @@ fn clip_quad(rect: Rect, uv: UvRect, clip: Rect) -> Option<(Rect, UvRect)> {
 struct Run {
     texture: Handle<Image>,
     additive: bool,
+    modulate: bool,
     circular: bool,
     desaturated: bool,
     premultiplied: bool,
@@ -481,6 +529,7 @@ impl Run {
         Self {
             texture,
             additive: q.additive,
+            modulate: q.modulate,
             circular: q.circular,
             desaturated: q.desaturated,
             premultiplied: q.premultiplied,
@@ -670,6 +719,7 @@ type MatKey = (
     bool,
     bool,
     bool,
+    bool,
     u32,
     Option<AssetId<Image>>,
     [u32; 4],
@@ -774,7 +824,7 @@ fn rebuild_ui_mesh(
     // Only the two resize sites emit this event, so a steady frame does no work here.
     if !reshaped.is_empty() {
         for (key, material) in &pools.materials {
-            if reshaped.contains(&key.0) || key.7.is_some_and(|mask| reshaped.contains(&mask)) {
+            if reshaped.contains(&key.0) || key.8.is_some_and(|mask| reshaped.contains(&mask)) {
                 // The touch is the point; the value is not wanted.
                 let _ = stores.1.get_mut(material.id());
             }
@@ -927,6 +977,7 @@ fn rebuild_ui_mesh(
         let same_run = runs.last().is_some_and(|r| {
             (r.texture == texture || one_texture_probe())
                 && r.additive == q.additive
+                && r.modulate == q.modulate
                 && r.circular == q.circular
                 && r.desaturated == q.desaturated
                 && r.premultiplied == q.premultiplied
@@ -998,6 +1049,7 @@ fn rebuild_ui_mesh(
         let key: MatKey = (
             run.texture.id(),
             run.additive,
+            run.modulate,
             run.circular,
             run.desaturated,
             run.premultiplied,
@@ -1038,6 +1090,7 @@ fn rebuild_ui_mesh(
             .or_insert_with(|| {
                 materials.add(UiQuadMaterial {
                     additive: u32::from(run.additive),
+                    modulate: u32::from(run.modulate),
                     texture: Some(run.texture.clone()),
                     circular: u32::from(run.circular),
                     desaturate: u32::from(run.desaturated),

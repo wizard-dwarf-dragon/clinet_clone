@@ -427,7 +427,8 @@ impl UiScript {
                             a.1.max(b.1) + half,
                             a.0.max(b.0) + half,
                         ));
-                        let fill = data.fill.or_else(|| data.gradient.map(|g| g.midpoint()));
+                        // A fill and a gradient compose, as at the texture arm below.
+                        let fill = texture_color(data.fill, data.gradient.map(|g| g.midpoint()));
                         let has_texture = data.texture.is_some() || fill.is_some();
                         QuadContent::Line {
                             path: data.texture,
@@ -443,7 +444,16 @@ impl UiScript {
                         // The draw gate is the texture slot, never the colour (`0x7706e0`: empty
                         // `+0xcc` emits nothing); a vertex colour alone is a tint. A gradient fills
                         // the texture slot, so it draws, at its midpoint since a quad has one tint.
-                        let fill = data.fill.or_else(|| data.gradient.map(|g| g.midpoint()));
+                        //
+                        // A fill and a gradient are not alternatives: the gradient writes the four
+                        // vertex colours (`+0xb8`, `0x77304d`), which `loader/regions.rs` already
+                        // reads as "unlike `<Color>` it tints the art", so a region carrying both
+                        // draws their product. Measured: Cinematic's screen tint is a fullscreen
+                        // `SetColorTexture(1, 1, 1, 1)` re-gradiented a few times a second
+                        // (`Tint.lua:567`, `:641`). Letting the fill win painted an opaque white
+                        // quad over UIParent — the whole screen white under the UI — for as long
+                        // as its CineMode ran.
+                        let fill = texture_color(data.fill, data.gradient.map(|g| g.midpoint()));
                         let has_path = data.texture.is_some();
                         let has_texture = has_path || fill.is_some();
                         QuadContent::Texture {
@@ -451,9 +461,10 @@ impl UiScript {
                             color: has_texture
                                 .then(|| texture_color(fill, data.vertex_color))
                                 .flatten(),
-                            // The renderer acts on ADD only: the other four `alphaMode` values
-                            // answer `GetBlendMode` but draw as straight alpha.
+                            // ADD and MOD each have their own blend state; the remaining three
+                            // `alphaMode` values answer `GetBlendMode` but draw as straight alpha.
                             additive: data.blend == crate::script::BlendMode::Add,
+                            modulate: data.blend == crate::script::BlendMode::Mod,
                             tex_coords: data.tex_coords,
                             circular: data.circular,
                             portrait_unit: data.portrait_unit,
