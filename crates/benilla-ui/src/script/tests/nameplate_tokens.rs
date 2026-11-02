@@ -650,3 +650,57 @@ fn pfuis_own_oncreate_body_runs_on_the_frame_the_created_event_hands_it() {
          with a nil plate there, that cache would leak for the session"
     );
 }
+
+/// `plate.namePlateUnitToken`: the field every later-era plate addon reads to get from a frame
+/// back to its unit (`plate.namePlateUnitToken or plate.UnitFrame.unit`, six sites in Cinematic
+/// alone). Live by the time `NAME_PLATE_UNIT_ADDED` runs and gone once `_REMOVED` has, so a
+/// handler for either reads the field the event is about; and a plate walked out of
+/// `GetNamePlates()` carries it too, which is the call an addon that fades plates actually makes.
+#[test]
+fn a_plate_carries_the_unit_token_its_event_names() {
+    let mut s = vm();
+    drive(&mut s, &[feed(WOLF, "Wolf")]);
+    assert_eq!(
+        s.eval::<String>(
+            r#"local p = C_NamePlate.GetNamePlates()[1]
+               return tostring(p.namePlateUnitToken) .. "/" .. tostring(UnitName(p.namePlateUnitToken))"#
+        )
+        .unwrap(),
+        "nameplate1/Wolf",
+        "the walked plate names its own unit"
+    );
+
+    // The field is the event's own token while the added handler runs: recorded there, not after.
+    s.run(
+        r#"seen = nil
+           watch = CreateFrame("Frame")
+           watch:RegisterEvent("NAME_PLATE_UNIT_ADDED")
+           watch:RegisterEvent("NAME_PLATE_UNIT_REMOVED")
+           watch:SetScript("OnEvent", function()
+               local plate = C_NamePlate.GetNamePlateForUnit(arg1)
+               seen = event .. ":" .. tostring(plate and plate.namePlateUnitToken)
+           end)"#,
+    )
+    .unwrap();
+    drive(&mut s, &[feed(WOLF, "Wolf"), feed(BEAR, "Bear")]);
+    assert_eq!(
+        s.eval::<String>("return tostring(seen)").unwrap(),
+        "NAME_PLATE_UNIT_ADDED:nameplate2",
+        "set before the added event, not after it"
+    );
+
+    // Everything leaves: the field goes with the unit, so a pooled frame reused for the next unit
+    // cannot answer the departed one's token.
+    let frames = s.eval::<i64>("return table.getn(createdFrames)").unwrap();
+    drive(&mut s, &[]);
+    assert_eq!(
+        s.eval::<String>("return tostring(createdFrames[1].namePlateUnitToken)")
+            .unwrap(),
+        "nil",
+        "cleared once the plate's unit is gone"
+    );
+    assert_eq!(
+        frames, 2,
+        "two pooled frames, both of which outlive their units"
+    );
+}

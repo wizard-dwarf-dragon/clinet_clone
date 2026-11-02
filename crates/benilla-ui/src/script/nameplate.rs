@@ -382,12 +382,60 @@ impl UiScript {
             super::event::fire_global(lua, "NAME_PLATE_CREATED", &[ScriptValue::Frame(id)]);
         }
         for slot in effects.added {
+            self.set_plate_unit_token(slot, true);
             super::event::fire_global(
-                lua,
+                self.lua(),
                 "NAME_PLATE_UNIT_ADDED",
                 &[ScriptValue::Str(nameplate_token(slot))],
             );
         }
+    }
+
+    /// Put `namePlateUnitToken` on (or take it off) the plate frame holding `slot`'s GUID.
+    ///
+    /// Retail's nameplates are FrameXML's, and the field is how **every** later-era plate addon
+    /// gets from a frame back to its unit: `plate.namePlateUnitToken or plate.UnitFrame.unit` is
+    /// the idiom, six times in `Cinematic/Effects.lua` and `PlateParts.lua` alone. Without it an
+    /// addon that walks `GetNamePlates()` can read a plate's rect and nothing about its unit, so
+    /// it cannot tell a friendly plate from a hostile one — and Cinematic, which switches every
+    /// plate kind ON in CineMode precisely so it can decide visibility by *fading* instead, then
+    /// faded none of them. The measured symptom was friendly nameplates appearing the moment
+    /// CineMode started, on a profile whose every friendly-plate box is unticked.
+    ///
+    /// Set before `NAME_PLATE_UNIT_ADDED` and cleared after `NAME_PLATE_UNIT_REMOVED`, so a
+    /// handler for either event reads the field the event is about. The token string is the same
+    /// one the event carries, so `UnitIsFriend(plate.namePlateUnitToken, "player")` resolves
+    /// through the ordinary unit path.
+    fn set_plate_unit_token(&mut self, slot: usize, present: bool) {
+        let Some(frame) = ({
+            let model = self.model_mut();
+            model
+                .nameplates
+                .token_slots
+                .get(slot)
+                .copied()
+                .flatten()
+                .and_then(|guid| model.nameplates.frame_for_guid(guid))
+        }) else {
+            return;
+        };
+        let lua = self.lua();
+        let id = lua
+            .app_data_mut::<Model>()
+            .expect("model app_data")
+            .frame_id(frame);
+        let Ok(table) = crate::script::object::frame_wrapper(lua, id) else {
+            return;
+        };
+        let value = if present {
+            mlua::Value::String(match lua.create_string(nameplate_token(slot)) {
+                Ok(s) => s,
+                Err(_) => return,
+            })
+        } else {
+            mlua::Value::Nil
+        };
+        let _ = table.raw_set("namePlateUnitToken", value);
     }
 
     /// Fire `NAME_PLATE_UNIT_REMOVED` for each slot, then clear its token pair and free the slot.
@@ -399,6 +447,7 @@ impl UiScript {
                 "NAME_PLATE_UNIT_REMOVED",
                 &[ScriptValue::Str(nameplate_token(slot))],
             );
+            self.set_plate_unit_token(slot, false);
             self.set_unit(&nameplate_token(slot), None);
             self.set_unit(&nameplate_target_token(slot), None);
             // Freed only now, so the slot is reusable from the next claim on — and never inside
