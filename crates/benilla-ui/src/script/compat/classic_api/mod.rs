@@ -72,6 +72,7 @@ mod uimap;
 // `pub(in …compat)` for its `plate_frame`, which SuperWoW's `UnitNameplate` shares.
 pub(in crate::script::compat) mod nameplate;
 mod new_items;
+mod override_bindings;
 mod pixel_util;
 mod player_cache;
 mod player_info;
@@ -137,6 +138,7 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     cvar::install_globals(lua)?;
     g.set("C_NamePlate", nameplate::install(lua)?)?;
     g.set("C_NewItems", new_items::install(lua)?)?;
+    override_bindings::install(lua)?;
     g.set("C_Macro", macro_ext::install(lua)?)?;
     g.set("C_Item", item::install(lua)?)?;
     g.set("C_AddOns", addons::install(lua)?)?;

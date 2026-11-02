@@ -393,6 +393,20 @@ fn allowed_beyond_1_12() -> HashSet<&'static str> {
         // modern colour object; 1.12 passes colours as loose r,g,b numbers.
         "ColorMixin",
         "CreateColor",
+        // 2.0's override-binding layer (script/compat/classic_api/override_bindings.rs): a
+        // second, unsaved binding table a frame owns, outranking the saved one while it wants it.
+        // This client models the saved table only, so the five setters are no-ops that WARN once
+        // each and the clear is a silent one — dropping a table that was never filled is nothing.
+        // They are here rather than absent because the absence raised: `ClearOverrideBindings` is
+        // `Cinematic/Camera.lua:470`, on every camera shot that ended, and a raise mid-handler
+        // costs the rest of the handler. A feature test on these learns "present", which is wrong
+        // and is why the setters announce themselves in the log instead of binding silently.
+        "ClearOverrideBindings",
+        "SetOverrideBinding",
+        "SetOverrideBindingClick",
+        "SetOverrideBindingItem",
+        "SetOverrideBindingMacro",
+        "SetOverrideBindingSpell",
         // ClassicAPI's tInvert (script/compat/classic_api/lua_ext.rs): value->key table flip, a
         // Blizzard utility 1.12 has no counterpart for.
         "tInvert",
