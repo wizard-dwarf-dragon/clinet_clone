@@ -346,12 +346,24 @@ pub(crate) fn on_cvar(
     mut cut: ResMut<EffectCutArmed>,
 ) {
     let v = ev.num();
+    // The `Sound_`-prefixed spellings beside each 1.12 name are the later-era ones, on the footing
+    // the `BackgroundSound` pair below already set: two names, one knob, so the two cannot
+    // disagree. **They are not only the ported addons' concern** — three addons already installed
+    // ask for them and have been getting nil: `Sound_MasterVolume`, `Sound_DialogVolume`,
+    // `Sound_EnableDialog` and `Sound_EnableAllSound` (DoiteAuras' editor, Tmog, SoftSpoken),
+    // `Sound_SFXVolume`/`Sound_EnableSFX` (SoftSpoken). Cinematic asks with the modern spelling at
+    // all 47 of its music sites, which is its whole music-fade feature.
     match ev.key().as_str() {
-        "mastervolume" => sound.master = v.clamp(0.0, 1.0),
-        "soundvolume" => sound.sfx = v.clamp(0.0, 1.0),
-        "musicvolume" => sound.music = v.clamp(0.0, 1.0),
-        "ambiencevolume" => sound.ambience = v.clamp(0.0, 1.0),
-        "mastersoundeffects" => {
+        "mastervolume" | "sound_mastervolume" => sound.master = v.clamp(0.0, 1.0),
+        "soundvolume" | "sound_sfxvolume" => sound.sfx = v.clamp(0.0, 1.0),
+        "musicvolume" | "sound_musicvolume" => sound.music = v.clamp(0.0, 1.0),
+        "ambiencevolume" | "sound_ambiencevolume" => sound.ambience = v.clamp(0.0, 1.0),
+        // 1.12's own dialogue knob is the error-speech one, and there is no separate dialogue
+        // volume; the modern pair maps onto what this client actually has rather than inventing a
+        // channel the mixer has no track for.
+        "sound_dialogvolume" => sound.sfx = v.clamp(0.0, 1.0),
+        "sound_enabledialog" | "sound_enableerrorspeech" => sound.error_speech = v != 0.0,
+        "mastersoundeffects" | "sound_enableallsound" | "sound_enablesfx" => {
             // The reference's flag store is edge-triggered (`7a657f: je` returns on an unchanged
             // value) and only the enabling edge reaches the stop (`7a67eb: test cl,cl`).
             let now = v != 0.0;
@@ -360,8 +372,8 @@ pub(crate) fn on_cvar(
             }
             sound.enabled = now;
         }
-        "enablemusic" => sound.music_enabled = v != 0.0,
-        "enableambience" => sound.ambience_enabled = v != 0.0,
+        "enablemusic" | "sound_enablemusic" => sound.music_enabled = v != 0.0,
+        "enableambience" | "sound_enableambience" => sound.ambience_enabled = v != 0.0,
         "enableerrorspeech" => sound.error_speech = v != 0.0,
         // Two names, one knob. `Sound_EnableSoundWhenGameIsInBG` is the later-era Blizzard
         // spelling; `BackgroundSound` is SuperWoW's, and it is the one an addon on this server

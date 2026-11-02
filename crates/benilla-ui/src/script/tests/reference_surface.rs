@@ -202,6 +202,13 @@ fn allowed_beyond_1_12() -> HashSet<&'static str> {
         // "spellIconID")`. 1.12 reaches an icon only through a spellbook slot, so a spell the
         // player does not know has no texture an addon can draw.
         "GetSpellIconTexture",
+        // ClassicAPI's `GetCVarBool` (script/compat/classic_api/cvar.rs). Absent from 1.12 on this
+        // file's own evidence — `reference/1.12-globals.tsv` is a capture of the real client's
+        // `_G` and carries `GetCVar` and `GetCVarDefault` and nothing else of the family — and
+        // present in `ClassicAPI.dll`'s string pool, so it is part of the client this build
+        // announces itself as. `Cinematic/Camera.lua:493` reads `ActionButtonUseKeyDown` through
+        // it; nil for a name with no row, so "no such CVar" stays distinguishable from "off".
+        "GetCVarBool",
         // ClassicAPI's `GetSpellInfo` as a bare global (script/compat/classic_api/spell.rs), the
         // positional sibling of the table-returning `C_Spell.GetSpellInfo` — upstream lists "both
         // forms". Ten returns, the WotLK signature plus the appended spellID.

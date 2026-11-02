@@ -189,6 +189,32 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<Table> {
     Ok(t)
 }
 
+/// `GetCVarBool(name)`: the bare global, which 1.12 has not got — the reference capture of the
+/// client's own `_G` (`reference/1.12-globals.tsv`) lists `GetCVar` and `GetCVarDefault` and
+/// nothing else of the family, while `ClassicAPI.dll` carries the name in its own string pool, so
+/// it is part of the client this build announces itself as.
+///
+/// A real boolean, as the name says and as upstream documents, and **nil for a name with no row**
+/// — so a caller can tell "there is no such CVar" from "it is off", which a blanket `false` would
+/// hide. `Cinematic/Camera.lua:493` reads `ActionButtonUseKeyDown` through it to decide whether
+/// its cast button fires on key down or up.
+pub(super) fn install_globals(lua: &Lua) -> mlua::Result<()> {
+    lua.globals().set(
+        "GetCVarBool",
+        lua.create_function(|lua, name: Option<String>| {
+            let model = lua.app_data_ref::<Model>().expect("model app_data");
+            let Some(slot) = name.as_deref().and_then(|n| model.cvars.get(&key_of(n))) else {
+                return Ok(mlua::Value::Nil);
+            };
+            // The same reading `GetCVar`'s consumers use: "0" and an empty value are off, anything
+            // else is on, so "1", "0.4" and "true" all behave as the sound rows expect.
+            let on = !matches!(slot.value.as_str(), "" | "0" | "0.0" | "false");
+            Ok(mlua::Value::Boolean(on))
+        })?,
+    )?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use crate::script::UiScript;

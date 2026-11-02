@@ -174,6 +174,73 @@ pub(crate) const REGISTERED: &[Registered] = &[
     // The race/sex refusal voice lines (`0x457877`), `SoundOptionsFrame.lua:3`; the master enable
     // greys it.
     same("EnableErrorSpeech", "1"),
+    // ── The later-era `Sound_` spellings, each beside its 1.12 row above ─────────────────────
+    //
+    // 2.x renamed the sound CVars with a `Sound_` prefix and 1.12's names stayed what they are;
+    // `sound/mod.rs`'s observer dispatches each pair to one knob, the arrangement the
+    // `BackgroundSound` row below already uses, so the two spellings cannot disagree.
+    //
+    // **Not a concession to the ported addons.** Three already installed here ask with the modern
+    // spelling and have been reading nil: DoiteAuras' editor and Tmog (`Sound_MasterVolume`,
+    // `Sound_DialogVolume`, `Sound_EnableDialog`), SoftSpoken (`Sound_EnableAllSound`,
+    // `Sound_SFXVolume`, `Sound_EnableSFX`). Cinematic uses it at all 47 of its music sites, which
+    // is the whole of its music-fade feature; `GetCVar` answering nil there raised inside a
+    // `format` at `Core.lua:3621` and took the rest of its `PLAYER_LOGIN` handler with it.
+    //
+    // Each default is its 1.12 sibling's, since they are the same setting under two names. The
+    // dialogue pair is the exception worth reading: 1.12 has no separate dialogue channel, so
+    // `Sound_DialogVolume` rides the SFX volume and `Sound_EnableDialog` the error-speech toggle
+    // rather than inventing a track the mixer has not got.
+    ours(
+        "Sound_MasterVolume",
+        "1",
+        "the later-era spelling of MasterVolume; one knob, two names (sound/mod.rs)",
+    ),
+    ours(
+        "Sound_SFXVolume",
+        "1",
+        "the later-era spelling of SoundVolume; one knob, two names (sound/mod.rs)",
+    ),
+    ours(
+        "Sound_MusicVolume",
+        "0.4",
+        "the later-era spelling of MusicVolume; one knob, two names (sound/mod.rs)",
+    ),
+    ours(
+        "Sound_AmbienceVolume",
+        "0.6",
+        "the later-era spelling of AmbienceVolume; one knob, two names (sound/mod.rs)",
+    ),
+    ours(
+        "Sound_DialogVolume",
+        "1",
+        "1.12 has no dialogue channel; rides the SFX volume rather than inventing a track",
+    ),
+    ours(
+        "Sound_EnableMusic",
+        "1",
+        "the later-era spelling of EnableMusic; one knob, two names (sound/mod.rs)",
+    ),
+    ours(
+        "Sound_EnableAmbience",
+        "1",
+        "the later-era spelling of EnableAmbience; one knob, two names (sound/mod.rs)",
+    ),
+    ours(
+        "Sound_EnableAllSound",
+        "1",
+        "the later-era spelling of MasterSoundEffects, the Enable All Sound box",
+    ),
+    ours(
+        "Sound_EnableSFX",
+        "1",
+        "1.12 has no SFX-only toggle; rides MasterSoundEffects, the only sound enable it has",
+    ),
+    ours(
+        "Sound_EnableDialog",
+        "1",
+        "1.12's nearest is EnableErrorSpeech, the race/sex refusal lines; rides that",
+    ),
     // Not a 1.12 CVar or checkbox; the later-era name. The reference mutes on losing focus, music
     // included (`WM_ACTIVATE` to `0x7a4860`'s `FSOUND_SetMute(-3, active ? 0 : 1)`), so "0" is its
     // behaviour. The knob is `SoundConfig::background_sound`.
