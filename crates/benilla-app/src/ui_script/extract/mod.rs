@@ -1118,6 +1118,41 @@ pub(super) fn paint_script(
 /// One extracted entry to its screen quads, plus the side channels some arms write: link spans,
 /// the minimap slot, booth pane aspects and tile requests. The full pass and the splice both call
 /// this; keep [`splice_simple`] in step with each arm's side effects.
+/// Name a texture path that resolved to nothing, once each.
+///
+/// A texture whose file is not there draws nothing and, until this, said nothing — the same shape
+/// as a guarded call that does nothing, and the reason "the map is grey" read for weeks as an
+/// engine fault. It is an addon's art far more often than the client's: OpenMapClassic ships
+/// thirty texture families and this install has nine of them, so every land, sea, coast and gap
+/// layer of its stitched world asks for a file that is not on disk.
+///
+/// Once per path and capped, because a pool that re-paints every frame would otherwise fill the
+/// log with one line per frame.
+fn report_missing_texture(path: &str) {
+    use std::cell::RefCell;
+    use std::collections::HashSet;
+    /// Past this many distinct paths the client stops naming them: a corpus that is missing this
+    /// much has been told.
+    const CAP: usize = 64;
+    thread_local! {
+        static SEEN: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
+    }
+    SEEN.with(|seen| {
+        let mut seen = seen.borrow_mut();
+        if seen.len() >= CAP {
+            return;
+        }
+        if !seen.insert(path.to_string()) {
+            return;
+        }
+        if seen.len() == CAP {
+            warn!("ui texture: {path} is not in the chain (and that is {CAP} distinct missing textures — no more will be named)");
+        } else {
+            warn!("ui texture: {path} is not in the chain — the quad draws nothing");
+        }
+    });
+}
+
 fn convert_entry(
     eq: benilla_ui::script::ExtractedQuad,
     s: f32,
@@ -1438,6 +1473,7 @@ fn convert_entry(
                         a.sprite_texture(p, images)
                     };
                     if resolved.is_none() {
+                        report_missing_texture(p);
                         return;
                     }
                     resolved

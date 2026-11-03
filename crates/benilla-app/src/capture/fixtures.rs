@@ -718,7 +718,15 @@ pub(super) fn seed_ui_fixture(
             // it at the scenario's Northshire spot.
             player.pos = benilla_assets::coords::wow_to_bevy(scenario.eye);
             // Alternating explore bits, so about half of each zone's overlays reveal.
-            script.set_world_map_explored(vec![0x5555_5555; 64]);
+            // `$WOW_CAPTURE_EXPLORED=all|none` overrides it: a stitched-map addon draws a zone's
+            // art only where the player has been, so "half the map is grey" and "the map is
+            // broken" are the same picture until this is pinned.
+            let bits: u32 = match std::env::var("WOW_CAPTURE_EXPLORED").as_deref() {
+                Ok("all") => 0xFFFF_FFFF,
+                Ok("none") => 0,
+                _ => 0x5555_5555,
+            };
+            script.set_world_map_explored(vec![bits; 64]);
             // Continent 2, zone 10 of the alphabetical zone list, which is Dun Morogh — the
             // comment here said Elwynn and the shot has never been Elwynn.
             if let Err(e) = script.run("ToggleWorldMap(); SetMapZoom(2, 10)") {

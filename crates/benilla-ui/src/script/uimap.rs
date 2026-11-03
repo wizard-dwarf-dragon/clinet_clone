@@ -283,9 +283,11 @@ pub fn build_graph(
             continue;
         }
         let cont_id = era_id(&cont.map_file).unwrap_or_else(|| minted_continent_id(index));
-        // `world_rect` on the view is `(u0, v0, u1, v1)` from the `WorldMapContinent` tile bounds;
-        // the graph's order is `(left, right, top, bottom)`.
-        let (u0, v0, u1, v1) = cont.world_rect;
+        // The **art** rect, not the click box: this graph is what `C_Map.GetMapRectOnMap`
+        // publishes, and every caller of that verb is placing one map's art inside another's.
+        // `world_art_rect` is `(u0, v0, u1, v1)`; the graph's order is `(left, right, top,
+        // bottom)`.
+        let (u0, v0, u1, v1) = cont.world_art_rect;
         let cont_world = (u0, u1, v0, v1);
         out.push(UiMapNode {
             ui_map_id: cont_id,
@@ -481,6 +483,8 @@ mod tests {
             map_id: 0,
             // `continent_sheet_rect`'s answer for the shipped EK row: `(u0, v0, u1, v1)`.
             world_rect: (0.62375, 0.02695, 0.92315, 0.87126),
+            // The fixture draws no stitched world, so its art rect is its click box.
+            world_art_rect: (0.62375, 0.02695, 0.92315, 0.87126),
             loc_rect: (17066.666, -17066.666, 12800.0, -12800.0),
             zone_grid: Vec::new(),
             zones: vec![

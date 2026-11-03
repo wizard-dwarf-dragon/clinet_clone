@@ -269,6 +269,21 @@ pub(crate) fn build_catalog(
             }
         };
 
+        // Its art's own rect on the sheet, beside the click box above: see
+        // `map_proj::continent_art_rect`.
+        let world_art_rect = proj
+            .map(|p| {
+                map_proj::continent_art_rect(
+                    benilla_world::map_proj::ZoneRect {
+                        left: cont.loc_left,
+                        right: cont.loc_right,
+                        top: cont.loc_top,
+                        bottom: cont.loc_bottom,
+                    },
+                    p,
+                )
+            })
+            .unwrap_or(world_rect);
         views.push(WorldMapContinentView {
             // Map.dbc's localized name, never the art folder (`0x4a65a0`).
             name: maps
@@ -279,6 +294,7 @@ pub(crate) fn build_catalog(
             map_file: cont.name.clone(),
             map_id: cont.map_id,
             world_rect,
+            world_art_rect,
             loc_rect: (cont.loc_left, cont.loc_right, cont.loc_top, cont.loc_bottom),
             zone_grid,
             zones: zones

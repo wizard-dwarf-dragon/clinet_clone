@@ -86,6 +86,12 @@ pub struct WorldMapContinentView {
     /// The rect on the world sheet in UV `(u0, v0, u1, v1)`, from the `WorldMapContinent` tile
     /// bounds (`0x4a5d00`); a world-level click takes the first that holds it (`0x4a7100`).
     pub world_rect: (f32, f32, f32, f32),
+    /// The rect its **art** occupies on the world sheet, `(u0, v0, u1, v1)`: its own
+    /// `WorldMapArea` rect through the world projection, which is a different shape from
+    /// [`Self::world_rect`] — that one traces the landmass for the click, this one is the
+    /// 1002x668 sheet the continent's map is drawn on. `C_Map.GetMapRectOnMap` publishes this
+    /// one, because every caller of that verb is placing art.
+    pub world_art_rect: (f32, f32, f32, f32),
     /// The `WorldMapArea` loc rect the cell law un-lerps a hover or click through.
     pub loc_rect: (f32, f32, f32, f32),
     /// The 128×128 area bitmap (`<Continent>.zmp`, read at `0x4a5feb`) as 1-based indices into

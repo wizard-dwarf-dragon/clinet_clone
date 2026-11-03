@@ -864,6 +864,38 @@ struct LateCapture<'w> {
     cvars: ResMut<'w, crate::cvars::Cvars>,
     /// `$WOW_MIRROR_DUMP`: the planar mirror's target, written beside the capture.
     mirror: Res<'w, benilla_assets::WaterReflectionImage>,
+    /// `$WOW_CAPTURE_EVAL`'s subject: `None` on a capture that seats no interface. Here rather
+    /// than on the system, which is at Bevy's parameter ceiling.
+    script: Option<NonSendMut<'w, benilla_ui::script::UiScript>>,
+}
+
+/// `$WOW_CAPTURE_EVAL=<lua>`: run a chunk in the capture's own VM at the shutter and log what it
+/// answers, as `capture eval:` lines.
+///
+/// A capture is the only harness that has both a renderer and a player's interface, and it had no
+/// way to be *asked* anything — every question about what a shot shows had to be answered by
+/// looking at the picture. A chunk here is read at the one instant the image is taken, so a number
+/// and the pixels it explains come from the same frame. `\n` in the answer is split across lines,
+/// so a probe can return a block.
+fn capture_eval(script: Option<NonSendMut<benilla_ui::script::UiScript>>) {
+    let Ok(chunk) = std::env::var("WOW_CAPTURE_EVAL") else {
+        return;
+    };
+    if chunk.is_empty() {
+        return;
+    }
+    let Some(script) = script else {
+        warn!("capture eval: no interface in this capture, nothing to ask");
+        return;
+    };
+    match script.eval::<String>(&chunk) {
+        Ok(out) => {
+            for line in out.lines() {
+                info!("capture eval: {line}");
+            }
+        }
+        Err(e) => warn!("capture eval: raised: {e}"),
+    }
 }
 
 fn drive_capture(
@@ -1046,6 +1078,7 @@ fn drive_capture(
                 );
                 Phase::ProbeWarmup(0)
             } else {
+                capture_eval(late.script.take());
                 commands
                     .spawn(Screenshot::primary_window())
                     .observe(save_to_disk(ctx.out.clone()));

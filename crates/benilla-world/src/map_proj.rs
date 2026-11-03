@@ -90,6 +90,31 @@ pub(crate) fn world_click_world(proj: WorldProj, u: f32, v: f32) -> (f32, f32) {
     (wx, wy)
 }
 
+/// A continent's **art** rectangle on the world sheet: its own `WorldMapArea` rect carried
+/// through [`world_uv`], the same projection a position on it takes.
+///
+/// Not [`continent_sheet_rect`], which is the world-level *click* box from the tile bounds and is
+/// a different shape — the tile bounds trace the landmass, the art rect is the 1002x668 sheet the
+/// continent's map is drawn on, ocean margins included. Measured on the 5875 data: Eastern
+/// Kingdoms clicks as 0.299 x 0.844 and its art is 0.790 x 0.790, which on a 1002x668 sheet is
+/// the 3:2 frame its own art actually has.
+///
+/// Both are wanted, for different questions. 1.12 only ever asks the click one. The art one is
+/// what `C_Map.GetMapRectOnMap` has to answer, because every caller of that verb is placing a
+/// map's art inside another map's art — a stitched-world addon reads it per zone and per
+/// continent — and composing a zone's (correct) rect on its continent with the continent's click
+/// box squashes every zone to a third of its width-to-height ratio.
+///
+/// The two continents' art rects overlap mid-ocean, as the module header says; the click boxes
+/// are disjoint. That overlap is a true fact about this data, not an error in the conversion.
+pub fn continent_art_rect(rect: ZoneRect, proj: WorldProj) -> (f32, f32, f32, f32) {
+    // `world_uv` takes u from wy and v from wx, both decreasing, so the rect's `left`/`top` (the
+    // max of each axis) are the low corner on the sheet.
+    let (u0, v0) = world_uv(proj, rect.top, rect.left);
+    let (u1, v1) = world_uv(proj, rect.bottom, rect.right);
+    (u0, v0, u1, v1)
+}
+
 /// A continent's `(u0, v0, u1, v1)` on the world sheet from its WorldMapContinent tile bounds
 /// (fields 2 to 5), the `0x4a5d00` builder: the world-level click's hit test (`0x4a7100`). The two
 /// rects are disjoint, unlike the WorldMapArea art rects, which overlap mid-ocean.
@@ -215,6 +240,44 @@ mod tests {
         assert!(
             (wx - -8842.0).abs() < 0.5 && (wy - 626.0).abs() < 0.5,
             "{wx} {wy}"
+        );
+    }
+
+    /// A continent's art rect keeps the shape of its own art; its click box does not, and that is
+    /// the whole difference between the two.
+    ///
+    /// Every 1.12 `WorldMapArea` rect is 3:2 in yards, because every map sheet is 1002x668 of
+    /// art. So a continent's art rect, normalized on a world sheet that is itself 1002x668, has
+    /// to come out **square** — `(r-l)·1002 / ((b-t)·668) == 1.5`. The tile-bounds click box
+    /// traces the landmass instead and comes out a third of that, and composing a zone's correct
+    /// rect on its continent with that box squashed every zone by the same factor. A stitched
+    /// world built on it draws Dun Morogh 42x79 where its art is 1002x668.
+    #[test]
+    fn a_continents_art_rect_keeps_its_arts_shape_and_its_click_box_does_not() {
+        // Eastern Kingdoms' own `WorldMapArea` rect: 35200 yards of west-east by 23467 of
+        // north-south, the 3:2 of its 1002x668 sheet. The origin cancels, so only the spans
+        // matter here.
+        const EK_RECT: ZoneRect = ZoneRect {
+            left: 17600.0,
+            right: -17600.0,
+            top: 11733.5,
+            bottom: -11733.5,
+        };
+        let aspect = |(l, t, r, b): (f32, f32, f32, f32)| ((r - l) * 1002.0) / ((b - t) * 668.0);
+
+        let art = continent_art_rect(EK_RECT, EK);
+        assert!(
+            (aspect(art) - 1.5).abs() < 0.01,
+            "the art rect must be the art's own 3:2, got {:.3} from {art:?}",
+            aspect(art)
+        );
+
+        // The click box, from the tile bounds, is a different shape on purpose.
+        let click = continent_sheet_rect((23, 47, 15, 61), EK);
+        assert!(
+            aspect(click) < 1.0,
+            "the click box traces the landmass and is far from 3:2, got {:.3}",
+            aspect(click)
         );
     }
 

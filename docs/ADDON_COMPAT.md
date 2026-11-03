@@ -2844,3 +2844,85 @@ That is the previous section.
 The next step is to instrument `inView` and `cullBox` against those four verbs on a real open, and
 find which of them hands OpenMap a view box no zone is ever inside. This is a feature, not a
 defect — it will take its own session, and saying otherwise has not served anybody.
+## The stitched world: a map's rect on another map describes **art**, not a click box
+
+grom sent two recordings — OpenMapClassic as it ran here, and what it is supposed to be — and the
+second is the whole point of the canvas: one continuous world where the wheel runs from Azeroth,
+through a continent with its ocean and neighbours, into a zone, into a city, with no mode change
+and no seams. Ours navigated correctly and drew grey between the zoom steps.
+
+### What the grey was
+
+`C_Map.GetMapRectOnMap(child, parent)` was answering, for a continent on the world sheet, the
+**world-level click box**: `map_proj::continent_sheet_rect`, built from the `WorldMapContinent`
+tile bounds, which trace the *landmass*. That is the reference's own `0x4a5d00` and it is exactly
+right for what 1.12 uses it for — a click at world level picks the first continent whose box holds
+it, and the two boxes are disjoint for that reason.
+
+It is the wrong answer for art. A continent's map is a 1002x668 **sheet** with the landmass inside
+it and ocean around; its footprint on the world sheet is just the land. Measured:
+
+```
+                      click box            art rect
+Eastern Kingdoms      300 x 564 px         792 x 528 px
+Kalimdor              312 x 528 px         828 x 552 px
+```
+
+Every 1.12 `WorldMapArea` rect is 3:2 in yards, because every map sheet is 1002x668 of art — so a
+map's rect on a 1002x668 world sheet has to come out 3:2 as well. The click box is 0.355 of that.
+
+A zone's rect on its **continent** was already right (an un-lerp of yard rects, which preserves
+shape), so the error entered once, at the continent-to-world link, and then multiplied into every
+zone through it:
+
+```
+Dun Morogh on the world:   42 x 79 px   (aspect 0.53)   ->   110.8 x 73.9 px   (aspect 1.500)
+```
+
+A stitched world built on the first number draws Dun Morogh's 1002x668 art into a box a third as
+wide as it should be. Its neighbours land on top of each other or nowhere, the view at any zoom
+covers a sliver, and everything outside that sliver is canvas — the grey.
+
+### The fix
+
+`map_proj::continent_art_rect`: the continent's own `WorldMapArea` rect carried through
+`world_uv`, the same projection a *position* on it takes. `WorldMapContinentView` now carries both
+— `world_rect` (the click box, unchanged, still what the world-level click reads) and
+`world_art_rect` — and the Era map graph, which is what `C_Map.GetMapRectOnMap` publishes, is
+built from the art one. Every caller of that verb is placing art inside art.
+
+The two art rects overlap mid-ocean where the click boxes do not. That is a true fact about this
+data, and the module header already said so.
+
+Measured after, through the whole graph: Eastern Kingdoms, Kalimdor, Dun Morogh and Elwynn Forest
+all come out at aspect **1.500**. Rendered: the zone view draws Dun Morogh with its neighbours
+stitched in around it and no grey; zoom 3 is Eastern Kingdoms with its zones fading in; zoom 1 is
+the world sheet, both continents, the whirlpool and the sea monsters. The stock 1.12 map with
+OpenMapClassic excluded is unchanged, which is the control that matters.
+
+### Three instruments this needed, all kept
+
+- **`$WOW_CAPTURE_EVAL=<lua>`** — a chunk run in the capture's own VM **at the shutter**, its
+  answer logged as `capture eval:` lines. A capture is the only harness with both a renderer and a
+  player's interface and it had no way to be asked anything: every question about a shot had to be
+  answered by looking at it. Reads only — anything the chunk *creates* is a frame too late to be
+  in the image.
+- **`$WOW_CAPTURE_EXPLORED=all|none`** — the ui-worldmap fixture seeds alternating explore bits,
+  so about half of every zone reveals. A stitched map draws a zone's art only where the player has
+  been, which makes "half the map is grey" and "the map is broken" the same picture until it is
+  pinned. It was not the cause here, and ruling it out took one run.
+- **A missing UI texture now says so.** `report_missing_texture` names each path once, capped at
+  64. A texture whose file is not there drew nothing and said nothing — the same shape as a
+  guarded call that does nothing. It is what ruled out the other hypothesis: OpenMapClassic's
+  source references thirty texture families and this install ships nine, so "the art is not
+  installed" looked certain from a `grep` — and a real render asked for **zero** missing files,
+  because the families it does not ship are ones this Era port no longer draws (`PlaceLand`, for
+  one, is dead code here). The static read would have been published as the cause.
+
+### What is still rough, and whose it is
+
+At the mid zooms the zones come in as rectangles rather than blending, and there are seams where
+two zones meet. That is the baked composite the upstream build ships and this one does not
+(`MapZones/`, "every zone map composited onto the world ... in 512-px tiles", generated by the
+addon's own `tools/map-preview/render.py`). It is art, not geometry, and nothing this client does
+can conjure it.

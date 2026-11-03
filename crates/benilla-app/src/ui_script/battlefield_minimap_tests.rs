@@ -92,6 +92,8 @@ fn catalog() -> Vec<WorldMapContinentView> {
         map_file: "Kalimdor".into(),
         map_id: 1,
         world_rect: (0.0, 0.0, 1.0, 1.0),
+        // The fixture draws no stitched world, so its art rect is its click box.
+        world_art_rect: (0.0, 0.0, 1.0, 1.0),
         loc_rect: (10000.0, -10000.0, 10000.0, -10000.0),
         zone_grid: Vec::new(),
         zones: vec![WorldMapZoneView {
