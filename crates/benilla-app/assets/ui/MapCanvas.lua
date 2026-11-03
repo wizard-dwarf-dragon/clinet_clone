@@ -434,7 +434,50 @@ function MapCanvasScrollControllerMixin:GetCanvas()
 	return self.Child
 end
 
+-- The ladder's two ends, or nil before there is a ladder.
+function MapCanvasScrollControllerMixin:GetZoomBounds()
+	local levels = self.zoomLevels
+	local n = levels and table.getn(levels) or 0
+	if n == 0 then
+		return nil
+	end
+	return levels[1].scale, levels[n].scale
+end
+
+-- Pull every scale the controller holds onto the ladder it currently has.
+--
+-- `CreateZoomLevels` is the documented extension point and a canvas addon replaces it wholesale,
+-- so the ladder can change out from under a scale that was already set -- and `OnLoad` sets one,
+-- 1, before any addon has run. OpenMapClassic's ladder is 27 steps from 0.0125 to 0.899, its
+-- whole range *below* this file's own 1, because its stitched world is reached by zooming out
+-- past a single zone; measured with it loaded, the canvas sat at 1.0, above its own ceiling, and
+-- `ZoomIn`/`ZoomOut` walk the ladder **by value** -- they look for the first step above or below
+-- the current scale -- so a scale outside it cannot be scrolled back onto at either end.
+--
+-- Here rather than in `CreateZoomLevels`, because the addon's replacement is the one that will
+-- not have it.
+function MapCanvasScrollControllerMixin:ClampZoomToLevels()
+	local floor, ceil = self:GetZoomBounds()
+	if not floor then
+		return
+	end
+	local function clamp(v)
+		if not v then
+			return v
+		elseif v < floor then
+			return floor
+		elseif v > ceil then
+			return ceil
+		end
+		return v
+	end
+	self.currentScale = clamp(self.currentScale)
+	self.targetScale = clamp(self.targetScale)
+	self.zoomTarget = clamp(self.zoomTarget)
+end
+
 function MapCanvasScrollControllerMixin:GetCanvasScale()
+	self:ClampZoomToLevels()
 	return self.currentScale or 1
 end
 
@@ -624,26 +667,10 @@ function MapCanvasScrollControllerMixin:CreateZoomLevels()
 	end
 	self.zoomLevels = levels
 	self.baseScale = levels[1].scale
-	-- A view left outside the new ladder is pulled back onto its nearest end. `ZoomIn`/`ZoomOut`
-	-- walk the ladder **by value** — the first step above or below the current scale — so a view
-	-- outside it at either end cannot be climbed back onto by scrolling. Both ends happen: a
-	-- window that grew raises the floor, and a canvas addon that replaces the ladder wholesale
-	-- lowers the ceiling, which is OpenMapClassic's case (its stitched world is reached by
-	-- zooming *out* far past this file's own scale 1, so its whole ladder sits below ours).
-	local floor, ceil = levels[1].scale, levels[table.getn(levels)].scale
-	local clamped = self.currentScale
-	if clamped then
-		if clamped < floor then
-			clamped = floor
-		elseif clamped > ceil then
-			clamped = ceil
-		end
-	end
-	if clamped and clamped ~= self.currentScale then
-		self.currentScale = clamped
-		self.targetScale = clamped
-		self.zoomTarget = clamped
-	end
+	-- A window that grew raises the floor, so a view below it is pulled back on; see
+	-- `ClampZoomToLevels`, which is where the rule lives because a canvas addon's own
+	-- `CreateZoomLevels` will not have it.
+	self:ClampZoomToLevels()
 	-- The scale itself is only seeded when there is none: `CreateZoomLevels` is called again on
 	-- every map change and on every container resize, and a view the player has zoomed must not
 	-- snap back because the window was dragged.
