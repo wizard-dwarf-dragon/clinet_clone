@@ -923,3 +923,61 @@ fn pfuis_nameplate_right_click_emulator_arms_and_then_synthesises_the_click() {
     );
     assert!(s.errors().is_empty(), "{:?}", s.errors());
 }
+
+/// `GetCursorPosition()` answers the host's own cursor, in the units `GetLeft()` gives — the
+/// whole drag-and-size idiom, end to end.
+///
+/// The idiom is universal: stamp the cursor on `OnMouseDown`, subtract it each `OnUpdate`, size
+/// the frame by the difference. `Model::cursor_pos` had no writer at all, so the verb answered
+/// `0, 0` every call of every session, every delta came out zero, and a frame built this way
+/// could not be dragged or sized by one pixel. grom reported it as OpenMapClassic's map window
+/// refusing to resize (`Map/Window.lua`'s `Grip` is exactly this shape); nothing in the Lua was
+/// wrong, and no error was raised anywhere, because a constant cursor is a perfectly well-formed
+/// answer.
+#[test]
+fn get_cursor_position_drives_the_drag_to_size_idiom() {
+    let mut s = script();
+    s.set_screen_size(800.0, 600.0);
+    s.run(
+        r#"
+        local f = CreateFrame("Frame", "Sizer")
+        f:SetPoint("BOTTOMLEFT", 0, 0) f:SetWidth(200) f:SetHeight(100)
+        start = nil
+        function Grab()
+            local x, y = GetCursorPosition()
+            start = { x = x, y = y, w = f:GetWidth(), h = f:GetHeight() }
+        end
+        function Drag()
+            local x, y = GetCursorPosition()
+            local s = f:GetEffectiveScale()
+            f:SetWidth(start.w + (x - start.x) / s)
+            f:SetHeight(start.h + (y - start.y) / s)
+        end
+        function Size() return f:GetWidth(), f:GetHeight() end
+        "#,
+    )
+    .unwrap();
+
+    assert_eq!(
+        s.eval::<(f64, f64)>("return GetCursorPosition()").unwrap(),
+        (0.0, 0.0),
+        "nothing fed yet, so the verb answers the origin"
+    );
+
+    s.set_cursor_position(300.0, 250.0);
+    assert_eq!(
+        s.eval::<(f64, f64)>("return GetCursorPosition()").unwrap(),
+        (300.0, 250.0),
+        "UI units, y-up, undivided: UIParent is scale 1 here"
+    );
+
+    s.run("Grab()").unwrap();
+    s.set_cursor_position(360.0, 275.0);
+    s.run("Drag()").unwrap();
+    assert_eq!(
+        s.eval::<(f64, f64)>("return Size()").unwrap(),
+        (260.0, 125.0),
+        "the frame grew by exactly the cursor's own travel"
+    );
+    assert!(s.errors().is_empty(), "{:?}", s.errors());
+}

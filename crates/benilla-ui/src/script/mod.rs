@@ -920,6 +920,25 @@ impl UiScript {
         model.mouse_buttons = down;
     }
 
+    /// Push the cursor's position behind `GetCursorPosition()`, in UI units y-up from the
+    /// bottom-left — the space `GetLeft()`/`GetBottom()` answer in, since `UIParent` is scale 1
+    /// here, so the universal `x / frame:GetEffectiveScale()` idiom lands in the frame's own
+    /// units as it does on the reference.
+    ///
+    /// Call it beside [`Self::set_mouse_buttons`], from the host's own cursor rather than the
+    /// pointer feed: that one is skipped for a cursor off the window and for a UI hidden by
+    /// TOGGLEUI, while `GetCursorPosition` answers through both.
+    ///
+    /// Nothing wrote this before, so the verb answered `0, 0` for the whole session. It reads as
+    /// a frame that cannot be dragged or sized: the idiom is to stamp the cursor on mouse-down
+    /// and subtract it each `OnUpdate`, and a constant gives every frame a delta of zero.
+    /// OpenMapClassic's map window is exactly that shape (`Map/Window.lua`'s `Grip`) and could
+    /// not be resized at all.
+    pub fn set_cursor_position(&mut self, x: f32, y: f32) {
+        let mut model = self.model_mut();
+        model.cursor_pos = (x, y);
+    }
+
     /// Push the player's WMO-containment state (the client's `0xceaa60`) onto every Minimap: it
     /// picks which persisted zoom index `GetZoom`/`SetZoom` act on. Call it before the script
     /// tick, on each inside/outside edge and whenever [`Self::minimap_widgets_created`] moves.

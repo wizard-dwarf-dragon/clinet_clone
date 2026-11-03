@@ -153,6 +153,16 @@ pub(super) fn feed_ui_input(
         buttons.pressed(MouseButton::Other(4)),
         buttons.pressed(MouseButton::Other(5)),
     ]);
+    // `GetCursorPosition()`: the device's own position, in UI units as `GetLeft()` gives them.
+    // Fed here rather than from the pointer feed below for the same reason the buttons are — that
+    // one is skipped for a cursor off the window or a hidden UI, and the reference answers through
+    // both. Nothing wrote it before, so the verb answered `0, 0` all session, and every addon that
+    // sizes or drags a frame by stamping the cursor and subtracting it measured a delta of zero:
+    // OpenMapClassic's map window could not be resized by its grips at all.
+    if let Some(cursor) = window.cursor_position() {
+        let s = super::seam_scale(window.height(), ui_scale.0);
+        script.set_cursor_position(cursor.x / s, (window.height() - cursor.y) / s);
+    }
     // ── Mouse ── A cursor off the window, or a UI hidden by TOGGLEUI, skips only the mouse feed.
     // The headless hover probe's aim stands in for a missing cursor, so `PointerOverUi` rises and
     // falls over a panel in an automated run as it does for a person; a real pointer always wins.
