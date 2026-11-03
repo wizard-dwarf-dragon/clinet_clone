@@ -668,3 +668,58 @@ fn worldmap_overlays_reveal_by_explored_bits() {
     s.run("SetMapZoom(2)").unwrap();
     assert_eq!(s.eval::<i64>("return GetNumMapOverlays()").unwrap(), 0);
 }
+
+/// `SetMapToCurrentZone` leaves a `WORLD_MAP_UPDATE` behind for a handler that was not registered
+/// when it fired.
+///
+/// The reference's map calls it from `WorldMapFrame`'s own `<OnShow>`, and the two map dropdowns
+/// register for the event in *their* `<OnShow>` — a parent's runs first, so a purely inline event
+/// is dispatched into a gap where its only listener does not exist yet. Measured through the addon
+/// harness, which is the oracle here because the symptom needs the real `WorldMapFrame.xml`: the
+/// Zone dropdown answers `IsEventRegistered` nil before the open and 1 immediately after, and the
+/// pickers come up blank on the first map of a session and correct on the second.
+///
+/// This pins the engine half of it, which is the part benilla owns: whatever registers late still
+/// gets told. A test that opened the real map instead would pass either way — the stock interface's
+/// own ordering happens to be fine — and that is exactly how the first attempt at this fix was
+/// waved through before the harness caught it out.
+#[test]
+fn set_map_to_current_zone_also_tells_a_handler_that_registers_during_the_show() {
+    let mut s = script();
+    push_catalog(&mut s);
+    s.set_world_map_feed(
+        Some((2, 1)),
+        Some((0.5, 0.5)),
+        0.0,
+        None,
+        Vec::new(),
+        Vec::new(),
+    );
+    // The catalog and feed pushes queue a `WORLD_MAP_UPDATE` of their own ("an open map repaints"),
+    // so drain the setup before counting — otherwise the probe below sees two and the test is
+    // measuring the harness.
+    s.tick(0.0);
+    s.run(
+        r#"
+        seen = 0
+        probe = CreateFrame("Frame")
+        probe:SetScript("OnEvent", function() seen = seen + 1 end)
+        -- The verb first, the registration after: the order a child's OnShow sees.
+        SetMapToCurrentZone()
+        probe:RegisterEvent("WORLD_MAP_UPDATE")
+        "#,
+    )
+    .unwrap();
+    assert_eq!(
+        s.eval::<i64>("return seen").unwrap(),
+        0,
+        "the inline fire is before the registration, by construction"
+    );
+    s.tick(0.0);
+    assert_eq!(
+        s.eval::<i64>("return seen").unwrap(),
+        1,
+        "the deferred follow-up must reach a handler that registered during the show"
+    );
+    assert!(s.errors().is_empty(), "{:?}", s.errors());
+}

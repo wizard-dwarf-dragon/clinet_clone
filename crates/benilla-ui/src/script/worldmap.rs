@@ -793,6 +793,26 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 select_resolved(&mut model, c, z, direct);
             }
             signal_world_map_update(lua);
+            // …and again on the deferred lane, for the handlers that register *during* the show
+            // this call is inside. `WorldMapFrame.xml`'s `<OnShow>` runs `SetMapToCurrentZone()`
+            // (:711) while the two map dropdowns register `WORLD_MAP_UPDATE` in their own
+            // `<OnShow>` (:286, :318 — the realm commented their `OnLoad` out and moved it there),
+            // and a parent's OnShow runs before its children's. Measured: the Zone dropdown answers
+            // `IsEventRegistered` nil before the open and 1 immediately after, so the inline event
+            // above lands in the gap, and the first map of a session opens with both pickers blank
+            // and Zoom Out dead — which is what grom's screen recording shows, filled on a later
+            // open in the same clip.
+            //
+            // The inline fire stays: it is what repaints the detail tiles inside the OnShow rather
+            // than a frame later (the world-map flash, see `signal_world_map_update`). Only this
+            // verb doubles up, and only this verb needs to — `SetMapZoom` is a click on a map that
+            // is already open, where every handler registered long ago.
+            {
+                let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+                model
+                    .pending_events
+                    .push(("WORLD_MAP_UPDATE".to_string(), Vec::new()));
+            }
             Ok(())
         })?,
     )?;
