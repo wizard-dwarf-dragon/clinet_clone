@@ -2611,9 +2611,12 @@ and the bug cannot appear. `saved_variables_path` now goes through `saved_home`,
 files and the enable state, and `WOW_CAPTURE_SAVED=<Realm>-<Character>` reproduces
 `detail 1431x954 scale 0.70` exactly as his log recorded it.
 
-A hazard that comes with it: a capture run with `$WOW_CAPTURE_SAVED` **writes saved variables back
-at exit**, over the player's own files. Copy `benilla-config/saved` and `saved-variables.lua` aside
-before a run and diff them after; one FishingBuddy counter moved on each of the runs above.
+A hazard came with it, since fixed: a capture run with `$WOW_CAPTURE_SAVED` **wrote saved
+variables back at exit**, over the player's own files, with a fixture character's state — a
+capture logs in as nobody. Three of grom's files came back changed from one run, his pfUI chat
+scrollback among them. The shutdown tail now returns before any of the four writes when
+`$WOW_CAPTURE` is set (`ui_script::lifecycle`): `$WOW_CAPTURE_SAVED` points the *reads* at a real
+configuration and the writes stay pointed at nothing. Verified by md5 across a run.
 
 ### Still open, measured rather than guessed
 

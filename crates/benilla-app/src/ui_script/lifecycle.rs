@@ -1044,6 +1044,16 @@ pub(crate) fn shutdown_ui_state(
         script.fire_event("PLAYER_LEAVING_WORLD", vec![]);
     }
     script.fire_event("PLAYER_LOGOUT", vec![]);
+    // A capture never writes any of it back. `$WOW_CAPTURE_SAVED` points the *reads* at a real
+    // player's configuration so a shot reproduces their interface, and the writes have to stay
+    // pointed at nothing, or taking that shot overwrites the configuration it was taken to study
+    // — with a fixture character's state, since a capture logs in as nobody. Measured the hard
+    // way: three of grom's files came back changed from one run, his pfUI chat scrollback among
+    // them. Reads and writes share `local_state`'s path helpers, so the gate belongs here, at
+    // the one place that writes.
+    if std::env::var_os("WOW_CAPTURE").is_some() {
+        return;
+    }
     crate::ui_layout::save_now(script, identity);
     crate::ui_saved::save(script);
     addons::save_addon_variables(script, identity);
