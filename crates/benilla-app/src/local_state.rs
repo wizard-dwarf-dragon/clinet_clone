@@ -116,7 +116,11 @@ pub(crate) fn saved_variables_path() -> Option<PathBuf> {
 /// of its UI shutdown (`0x490bd0`). An addon absent from the file is enabled.
 pub(crate) fn addons_state_path(realm: &str, character: &str) -> Option<PathBuf> {
     let key = format!("{}-{}", file_token(realm), file_token(character));
-    home().map(|h| h.join("addons").join(format!("{key}.txt")))
+    // Through `saved_home`, so `$WOW_CAPTURE_SAVED` reproduces which addons the player has turned
+    // OFF as well as how the rest are configured. Without it a capture of their interface loads
+    // every addon in the folder, which is a different interface again — and the difference is
+    // exactly what a "I turned it off and it is still wrong" report turns on.
+    saved_home().map(|h| h.join("addons").join(format!("{key}.txt")))
 }
 
 /// [`home`] for the saved-variable readers, opened back up for a capture by

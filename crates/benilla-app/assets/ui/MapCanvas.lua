@@ -737,19 +737,32 @@ local DETAIL_TILE, DETAIL_TILES = 256, 12
 -- Base geometry per overlay texture, as `WorldMapFrame_Update` wrote it: [texture] = {x,y,w,h}.
 local overlayBase = {}
 
--- `w`,`h` are the size the detail frame is ABOUT to have, passed by the caller that just set it.
--- Reading the frame instead would answer the old size: the detail frame is `SetAllPoints` to the
--- canvas, so its own size is derived, and a derived size does not resolve until the layout pass
--- — measured, a child answered `0x0` immediately after its parent was resized. Without them the
--- frame's current size is read, which is right for a caller that is not resizing it (the overlay
--- capture after a repaint).
+-- Scale the stock map art to whatever size the detail frame currently has. `w`,`h` are a
+-- fallback only, for the one caller that has just set a size the layout cannot answer yet.
 local function ScaleDetailArt(w, h)
 	local d = WorldMapDetailFrame
 	if not d then
 		return
 	end
-	w = w or d:GetWidth()
-	h = h or d:GetHeight()
+	-- The detail frame's OWN size is the authority, because the tiles are its children and it is
+	-- not always the canvas's shape: 1.12's windowed mode re-anchors AND rescales it out from
+	-- under the canvas (`WorldMapFrame_Minimize` sets `WORLDMAP_WINDOWED_SCALE` on it and insets
+	-- it to TOPLEFT 15,-33), so the canvas's own size stops describing the frame the art lives
+	-- in. Measured in grom's session: `detail 1431x954 scale 0.56` inside `WorldMapCanvas
+	-- 1002x668 scale 0.80` — the same screen area, a different number of units.
+	--
+	-- Scaled by the canvas's number instead, every tile came out 1.43x too small: the art
+	-- covered 1024x768 of a 1431x954 frame and the rest was bare parchment. His own art trace
+	-- caught both states 1.4 s apart, tiles 366 then 256, with the detail frame unchanged.
+	--
+	-- `GetLeft` first: the size is derived, and without forcing the layout to settle a read taken
+	-- straight after a resize answers the size from before it. The caller's `w`,`h` remain the
+	-- fallback for the one case that cannot be measured at all.
+	d:GetLeft()
+	local dw, dh = d:GetWidth(), d:GetHeight()
+	if dw and dh and dw > 0 and dh > 0 then
+		w, h = dw, dh
+	end
 	if not w or not h or w <= 0 or h <= 0 then
 		return
 	end

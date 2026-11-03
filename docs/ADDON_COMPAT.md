@@ -2484,3 +2484,57 @@ The four info panels moved onto the same page at the same time, the bottom-right
 (`pfUI.panel.right`, over the right chat frame) included. Those have had a fixed two-second
 autohide on pfUI's Panel page for years; the Auto Fade page drives the same frames on the user's
 own timeout, and hands one back rather than switching it off when the Panel page still wants it.
+
+## The map art was scaled by the canvas while living in the detail frame
+
+"Textures are not where they should be", and still wrong with the map addon switched off — which
+is what made it ours. His own session log had both states, 1.4 seconds apart, same map, same frame:
+
+```
+251.4s  detail 1431x954  tiles 366x366  at 387, 752, 1118, 1484   (1431/1002 = 1.428, correct)
+252.8s  detail 1431x954  tiles 256x256  at 387, 643,  899, 1155   (the XML's raw size)
+```
+
+The stock art is twelve 256x256 tiles laid 4x3 in a `WorldMapDetailFrame` the realm's XML declares
+as 1002x668 — they overflow it by 22x100 on purpose, and that is faithful. `MapCanvas.lua`'s
+`ScaleDetailArt` rescales them whenever the frame is not that size.
+
+It was being told the **canvas's** size, by the one caller that knew a size at all
+(`OnCanvasSizeChanged`), on the assumption that the detail frame is `SetAllPoints` to the canvas.
+1.12's own windowed mode breaks that assumption: `WorldMapFrame_Minimize` sets
+`WORLDMAP_WINDOWED_SCALE` (0.7) on `WorldMapDetailFrame` and on `WorldMapButton`, and insets the
+frame to `TOPLEFT 15,-33`. The same screen area is then a different number of units in each —
+grom's trace reads `detail 1431x954 scale 0.56` inside `WorldMapCanvas 1002x668 scale 0.80`.
+
+Scaled by the canvas's number, every tile came out 1.43x too small: the art covered 1024x768 of a
+1431x954 frame and the rest showed bare parchment, with the exploration overlays scaled to match
+and landing nowhere near their terrain.
+
+**The detail frame's own size is the authority** — the tiles are its children — so that is what is
+read now, with `GetLeft()` first to settle the layout, because the size is derived and an unforced
+read answers the size from before the last change. The caller's `w`,`h` stay as the fallback for
+the case that cannot be measured at all.
+
+Reproduced and controlled in the harness, with the windowed scale applied as the stock code
+applies it:
+
+```
+fix:      detail 1416x921 scale 0.49 | canvas 1002 scale 0.70 | tile 362, should be 362 -> OK
+control:  detail 1416x921 scale 0.49 | canvas 1002 scale 0.70 | tile 256, should be 362 -> WRONG
+```
+
+The control's 256 is the number his log recorded.
+
+**A dead end worth recording**, because it looked right twice: the first fix cached the last size
+the canvas passed and preferred it over reading the frame. That is backwards — the cached canvas
+size is the wrong quantity, not a stale copy of the right one. The second tried converting canvas
+units to detail units by the effective-scale ratio; it came out 366 against a true 362, because
+`Minimize` also insets the frame, so the two are not related by scale alone. Only the frame's own
+measured size is right.
+
+## A capture now honours which addons the player turned OFF
+
+`$WOW_CAPTURE_SAVED` reaches the enable-state file as well as the saved variables, so a capture
+reproduces the addon set the player actually has. The report that needed it was "I turned the map
+addon off to test and it is still wrong" — without it a capture loads every addon in the folder,
+which cannot answer that at all.
