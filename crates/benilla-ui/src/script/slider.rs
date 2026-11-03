@@ -85,6 +85,24 @@ fn ensure_thumb(lua: &Lua, this: &Table, layer: Option<DrawLayer>) -> mlua::Resu
     Ok(model.region_id(rh))
 }
 
+/// Mark the thumb's rect dirty after anything that moves it. The thumb is placed by the layout
+/// pass (`script::layout`), not by anchors, so the fraction that moves it is not one of the
+/// region inputs the change gate hashes — without this a `SetValue` leaves the thumb's published
+/// rect where it was, and an addon anchored to it (every pfUI-skinned scrollbar) follows the
+/// stale one.
+fn touch_thumb(lua: &Lua, this: &Table) -> mlua::Result<()> {
+    let h = frame_handle_of(lua, this)?;
+    let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+    let thumb = match model.arena.frame(h).map(|f| &f.kind_state) {
+        Some(KindState::Slider(s)) => s.thumb,
+        _ => None,
+    };
+    if let Some(rh) = thumb {
+        model.touch_layout_region(rh);
+    }
+    Ok(())
+}
+
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     let m = lua.create_table()?;
 
@@ -94,6 +112,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             // A reversed pair is kept, not swapped (`0x789580`). A held value re-clamps and fires
             // on a move; a fresh slider with no value yet fires nothing (bit 2).
             let changed = with_slider(lua, &this, |s| s.set_min_max(min, max))?;
+            touch_thumb(lua, &this)?;
             fire_value_changed(lua, &this, changed)
         })?,
     )?;
@@ -105,6 +124,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "SetValue",
         lua.create_function(|lua, (this, v): (Table, f32)| {
             let changed = with_slider(lua, &this, |s| s.store_value(v))?;
+            touch_thumb(lua, &this)?;
             fire_value_changed(lua, &this, changed)
         })?,
     )?;
@@ -118,6 +138,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         // moved onto the new step fires `OnValueChanged`.
         lua.create_function(|lua, (this, step): (Table, f32)| {
             let changed = with_slider(lua, &this, |s| s.set_value_step(step))?;
+            touch_thumb(lua, &this)?;
             fire_value_changed(lua, &this, changed)
         })?,
     )?;
@@ -137,7 +158,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     )))
                 }
             };
-            with_slider(lua, &this, |s| s.vertical = vertical)
+            with_slider(lua, &this, |s| s.vertical = vertical)?;
+            touch_thumb(lua, &this)
         })?,
     )?;
     m.set(
@@ -356,6 +378,13 @@ pub(super) fn drag_move(model: &mut Model, x: f32, y: f32) -> Option<(u32, f32)>
         Some(KindState::Slider(s)) => s.store_value(value),
         _ => None,
     };
+    // As `touch_thumb` does for the Lua setters: the drag moves the thumb and nothing else the
+    // change gate hashes moved with it.
+    if changed.is_some() {
+        if let Some(rh) = thumb {
+            model.touch_layout_region(rh);
+        }
+    }
     changed.map(|v| (model.frame_id(slider), v))
 }
 

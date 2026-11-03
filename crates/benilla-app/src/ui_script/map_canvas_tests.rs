@@ -433,3 +433,50 @@ fn the_windowed_scale_does_not_reach_the_detail_frames_own_units() {
         "a child pinned at 1.12's own (500, -300) landed at {got}, not {want}"
     );
 }
+
+/// 1.12 lays its map art out twice, once per window mode, and the canvas container has to be
+/// where that art would have been — `WorldMapFrame_Minimize` insets the detail frame 15,-33
+/// inside a 720x521 window at scale 0.7 (701x468 of art: 15 left, 4 right, 33 top, 20 bottom),
+/// `_Maximize` puts it at the fixed 1024x768 positioning guide's TOP -502,-69 (10/12/69/31).
+///
+/// Taking only the maximized anchor, whatever the mode, is what left grom's map a 1002x668 patch
+/// in a full-screen window the moment he pressed maximize, with no way back: minimize re-sized
+/// the window and the art stayed where the maximized sheet had put it.
+///
+/// The zoom ladder's floor moves with it. It used to be the constant 1, which was right only
+/// while the container was the art's own size; it is the fitted scale now, and that still comes
+/// out exactly 1 when the window is 1.12's own.
+#[test]
+fn the_canvas_container_is_the_windows_content_area_in_both_map_modes() {
+    let Some(mut s) = harness() else { return };
+
+    for (call, want) in [
+        ("WorldMapFrame_Minimize()", (701.0, 468.0)),
+        ("WorldMapFrame_Maximize()", (1002.0, 668.0)),
+    ] {
+        s.run(call).expect("the stock mode switch runs");
+        s.resolve();
+        let (w, h): (f64, f64) = s
+            .eval(
+                "WorldMapScrollContainer:GetLeft() \
+                 return WorldMapScrollContainer:GetWidth(), WorldMapScrollContainer:GetHeight()",
+            )
+            .unwrap();
+        assert!(
+            (w - want.0).abs() < 1.0 && (h - want.1).abs() < 1.0,
+            "{call}: the container must be 1.12's own art rect, wanted {want:?}, got {w}x{h}"
+        );
+        // And the whole map has to be reachable in it: the ladder's floor is the fit, which is
+        // what `ResetZoom` and the right-click zoom-out both walk down to.
+        let (fit, floor): (f64, f64) = s
+            .eval(
+                "local sc = WorldMapFrame.ScrollContainer \
+                 return sc:GetFitScale(), sc:GetScaleForMinZoom()",
+            )
+            .unwrap();
+        assert!(
+            (fit - floor).abs() < 1e-3,
+            "{call}: the zoom ladder must reach the fitted scale, fit {fit} floor {floor}"
+        );
+    }
+}

@@ -586,14 +586,18 @@ function MapCanvasScrollControllerMixin:CreateZoomLevels()
 		local layers = C_Map.GetMapArtLayers(mapID)
 		local layer = layers and layers[1]
 		if layer then
-			-- A geometric ladder from the layer's own bounds. Scale 1 is the whole map in the
-			-- container by construction — the canvas is sized to the layer and the container is the
-			-- rect that layer used to fill — so a `minScale` below 1 would open the map zoomed
-			-- *out* of its own window, which is how this was first wrong.
+			-- A geometric ladder from the layer's own bounds, floored at the scale that fits the
+			-- whole map in the container. That used to be the constant 1 and the comment here
+			-- said why: the canvas is sized to the layer and the container *is* the rect that
+			-- layer filled, so 1 was the whole map by construction and a `minScale` below 1 would
+			-- open the map zoomed out of its own window. The container is the window's content
+			-- area now (`SeatContainer`), which is 1002x668 only when the window is 1.12's own
+			-- size, so the fit has to be measured. It still comes out exactly 1 when it is.
+			local fit = self:GetFitScale()
 			local lo = layer.minScale or 1
 			local hi = layer.maxScale or 1
-			if lo > 1 then
-				lo = 1
+			if lo > fit then
+				lo = fit
 			end
 			if hi < lo then
 				hi = lo
@@ -614,10 +618,32 @@ function MapCanvasScrollControllerMixin:CreateZoomLevels()
 		end
 	end
 	if table.getn(levels) == 0 then
-		levels[1] = { scale = 1, layerIndex = 1 }
+		-- No art layer to build a ladder from: one step, at the scale that fits the canvas in
+		-- the window. 1 while the two are the same size, which is 1.12's own map.
+		levels[1] = { scale = self:GetFitScale(), layerIndex = 1 }
 	end
 	self.zoomLevels = levels
 	self.baseScale = levels[1].scale
+	-- A view left outside the new ladder is pulled back onto its nearest end. `ZoomIn`/`ZoomOut`
+	-- walk the ladder **by value** — the first step above or below the current scale — so a view
+	-- outside it at either end cannot be climbed back onto by scrolling. Both ends happen: a
+	-- window that grew raises the floor, and a canvas addon that replaces the ladder wholesale
+	-- lowers the ceiling, which is OpenMapClassic's case (its stitched world is reached by
+	-- zooming *out* far past this file's own scale 1, so its whole ladder sits below ours).
+	local floor, ceil = levels[1].scale, levels[table.getn(levels)].scale
+	local clamped = self.currentScale
+	if clamped then
+		if clamped < floor then
+			clamped = floor
+		elseif clamped > ceil then
+			clamped = ceil
+		end
+	end
+	if clamped and clamped ~= self.currentScale then
+		self.currentScale = clamped
+		self.targetScale = clamped
+		self.zoomTarget = clamped
+	end
 	-- The scale itself is only seeded when there is none: `CreateZoomLevels` is called again on
 	-- every map change and on every container resize, and a view the player has zoomed must not
 	-- snap back because the window was dragged.
@@ -626,6 +652,26 @@ function MapCanvasScrollControllerMixin:CreateZoomLevels()
 		self.targetScale = levels[1].scale
 		self.zoomTarget = levels[1].scale
 	end
+end
+
+-- The scale at which the whole canvas child fits inside the container, which is the zoom ladder's
+-- floor. 1 whenever the container is the art's own size, which is 1.12's own map.
+function MapCanvasScrollControllerMixin:GetFitScale()
+	local child = self.Child
+	if not child then
+		return 1
+	end
+	self:GetLeft()
+	local cw, ch = child:GetWidth(), child:GetHeight()
+	local w, h = self:GetWidth(), self:GetHeight()
+	if not cw or cw <= 0 or not ch or ch <= 0 or not w or w <= 0 or not h or h <= 0 then
+		return 1
+	end
+	local fit = math.min(w / cw, h / ch)
+	if fit <= 0 then
+		return 1
+	end
+	return fit
 end
 
 function MapCanvasScrollControllerMixin:GetScaleForMaxZoom()
@@ -814,6 +860,68 @@ local function CaptureOverlays()
 	ScaleDetailArt()
 end
 
+-- The window's content area, the rect 1.12 gives its map art, in both of the two layouts the
+-- stock map has. Taken from `WorldMapFrame_Minimize`/`_Maximize` themselves, as insets rather
+-- than as the one size each of them happens to produce:
+--
+--   windowed   `WorldMapDetailFrame:SetPoint("TOPLEFT", 15, -33)` at scale 0.7 inside a 720x521
+--              window — 701x468 of art, so 15 left, 33 top, 4 right, 20 bottom.
+--   maximized  `TOPLEFT WorldMapPositioningGuide TOP -502,-69` at scale 1 — the guide is a fixed
+--              **1024x768** frame centred on the window, so 10 left, 69 top, 12 right, 31 bottom,
+--              and a maximized map that fills the screen still draws its sheet at 1024x768 with
+--              `BlackoutWorld` around it, which is 1.12's own full-screen map.
+--
+-- Read as insets, the same two numbers reproduce 1.12 exactly at 1.12's sizes and do the obvious
+-- thing at any other: pfUI resizes the window to `WorldMapButton`'s size plus its own chrome
+-- (`pfUI/modules/map.lua:111`), and the art then fills that instead of sitting at 70% in the
+-- corner of it. Before this the container kept the maximized anchor whatever the mode, so the
+-- maximize button left the art a 1002x668 patch in a full-screen window and the minimize button
+-- could not put it back.
+local WINDOWED_INSET = { l = 15, t = 33, r = 4, b = 20 }
+local MAXIMIZED_INSET = { l = 10, t = 69, r = 12, b = 31 }
+
+-- `(host, inset)` for the current mode: the frame the content area is measured in, and how far
+-- inside it the art sits.
+local function ContentHost()
+	if WORLDMAP_WINDOWED == 1 then
+		return WorldMapFrame, WINDOWED_INSET
+	end
+	return WorldMapPositioningGuide or WorldMapFrame, MAXIMIZED_INSET
+end
+
+-- Put the container on that content area. The size is written explicitly rather than left to a
+-- two-corner anchor, because this client fires `OnSizeChanged` only for an explicit
+-- `SetWidth`/`SetHeight` — and that event is what rebuilds the zoom ladder.
+local function SeatContainer()
+	local sc = WorldMapFrame and WorldMapFrame.ScrollContainer
+	local host, inset = ContentHost()
+	if not sc or not host then
+		return
+	end
+	host:GetLeft()
+	local hw, hh = host:GetWidth(), host:GetHeight()
+	if not hw or hw <= 0 or not hh or hh <= 0 then
+		return
+	end
+	local w = hw - inset.l - inset.r
+	local h = hh - inset.t - inset.b
+	if w <= 0 or h <= 0 then
+		return
+	end
+	sc:ClearAllPoints()
+	sc:SetPoint("TOPLEFT", host, "TOPLEFT", inset.l, -inset.t)
+	if math.abs((sc:GetWidth() or 0) - w) > 0.5 or math.abs((sc:GetHeight() or 0) - h) > 0.5 then
+		sc:SetWidth(w)
+		sc:SetHeight(h)
+		-- Driven rather than waited for: a resize is what rebuilds the zoom ladder and the scroll
+		-- extents, and this runs from inside `SeatOnCanvas`, which `OnCanvasSizeChanged` itself
+		-- calls -- so leaving it to the `OnSizeChanged` script would land the rebuild after the
+		-- ladder had already been built from the old rect. The size test above is the recursion
+		-- guard: the re-entry finds the container already the right size and sets nothing.
+		sc:OnCanvasSizeChanged()
+	end
+end
+
 -- The two frames the canvas took over, re-seated on it: both at scale 1, the art filling the
 -- canvas and the mouse surface covering the art. This is what keeps `WorldMapDetailFrame` at
 -- 1002x668 — see "1002x668 is a contract, not a size".
@@ -830,6 +938,7 @@ local function SeatOnCanvas(w, h)
 	if not canvas or not detail then
 		return
 	end
+	SeatContainer()
 	detail:SetScale(1)
 	detail:ClearAllPoints()
 	detail:SetAllPoints(canvas)
@@ -870,10 +979,15 @@ function MapCanvasScrollControllerMixin:OnCanvasSizeChanged()
 			w, h = layer.layerWidth, layer.layerHeight
 		end
 	end
-	-- With no art layer (an instance map, a map the realm has no folder for) the canvas keeps the
-	-- container's own size, so pins still place and the view is simply not zoomable.
+	-- With no art layer (an instance map, a map the realm has no folder for) the canvas is still
+	-- 1.12's own art rect, which is what `WorldMapDetailFrame` and everything pinned into it are
+	-- placed in. It used to take the container's size instead, and that was only ever safe while
+	-- the container *was* 1002x668: now that the container is the window's content area
+	-- (`SeatContainer`), the fallback would hand the whole 1002x668 contract over to whatever
+	-- size the player's map window happens to be. The view still fits, because the zoom ladder is
+	-- floored at `GetFitScale` rather than at 1.
 	if not w or w <= 0 or not h or h <= 0 then
-		w, h = self:GetWidth(), self:GetHeight()
+		w, h = DETAIL_BASE_W, DETAIL_BASE_H
 	end
 	child:SetWidth(w)
 	child:SetHeight(h)
@@ -1748,6 +1862,16 @@ local function BuildCanvas()
 	-- than hung off the detail frame's own resize, which would never run.
 	sc:SetScript("OnSizeChanged", function(self)
 		self:OnCanvasSizeChanged()
+	end)
+
+	-- The window resizing moves the content area, so the container has to follow it. pfUI's map
+	-- module is the case that reaches a player: it sizes `WorldMapFrame` from
+	-- `WorldMapButton:GetSize()` at `PLAYER_ENTERING_WORLD`, long after this ran. Same limit as
+	-- the container's own hook — only an explicit `SetWidth`/`SetHeight` fires it, which is what
+	-- `WorldMapFrame_Minimize` and pfUI both do; the maximize leg has no size of its own
+	-- (`SetAllPoints`) and is covered by the `WorldMapFrame_Maximize` hook below.
+	map:HookScript("OnSizeChanged", function()
+		SeatOnCanvas()
 	end)
 
 	-- Everything the button carries is map content except one frame: `WorldMapFrameAreaFrame`,

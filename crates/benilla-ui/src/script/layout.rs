@@ -97,8 +97,34 @@ pub(crate) fn frame_node_hash(input: &LayoutInput) -> u64 {
 
 /// A region's per-node input hash: its anchors, explicit size and measured text extent.
 #[inline]
-fn region_node_hash(data: &RegionData) -> u64 {
+/// Where a Slider puts its thumb, for the one region whose rect that is: `(vertical, fraction)`,
+/// and `None` for every other region. A thumb has no anchors, so none of this hash's other
+/// inputs move when the slider's value does — and a named write whose hash does not move seeds
+/// nothing, which is how a `SetValue` left the published thumb rect where it was.
+fn thumb_placement(
+    arena: &crate::widget::WidgetArena,
+    rh: crate::widget::RegionHandle,
+) -> Option<(bool, f32)> {
+    match arena
+        .region(rh)
+        .and_then(|r| arena.frame(r.owner))
+        .map(|f| &f.kind_state)
+    {
+        Some(crate::widget::KindState::Slider(sl)) if sl.thumb == Some(rh) => {
+            Some((sl.vertical, sl.fraction()))
+        }
+        _ => None,
+    }
+}
+
+fn region_node_hash(data: &RegionData, thumb: Option<(bool, f32)>) -> u64 {
     let mut node = InputFingerprint::default();
+    // Only for a thumb, so no other region's hash moves and nothing re-resolves that did not
+    // have to.
+    if let Some((vertical, fraction)) = thumb {
+        node.feed(u64::from(vertical));
+        node.f32(fraction);
+    }
     node.anchors(&data.anchors);
     match data.size {
         Some((w, h)) => {
@@ -772,7 +798,7 @@ impl UiScript {
                 let now = if n & REGION_TAG != 0 {
                     let rh = scope.regions[(n & !REGION_TAG) as usize].rh;
                     match region_data.get(&rh) {
-                        Some(d) => region_node_hash(d),
+                        Some(d) => region_node_hash(d, thumb_placement(arena, rh)),
                         None => continue,
                     }
                 } else {
@@ -1056,6 +1082,33 @@ impl UiScript {
                         }
                     }
                 }
+                // A Slider's thumb is placed by its slider, not by anchors: it has none, so the
+                // resolver below would drop it and leave it rectless forever. That was invisible
+                // for as long as the only reader was the draw pass, which computes the same rect
+                // itself — but `GetThumbTexture()` is a region like any other, and **addons anchor
+                // to it**. pfUI's `SkinScrollbar` clears the stock knob and hangs its own texture
+                // off the thumb's two corners (`pfUI/api/ui-widgets.lua:813-820`), so with no rect
+                // here every pfUI-skinned scrollbar in the interface had a thumb that could not be
+                // seen or grabbed — which is a scroll frame that silently cannot be scrolled.
+                //
+                // Into the solver as well as the map, so a region anchored to the thumb resolves
+                // on a later round of this same fixpoint, as region-to-region anchors already do.
+                let thumb_of = match arena.frame(owner).map(|f| &f.kind_state) {
+                    Some(crate::widget::KindState::Slider(sl)) if sl.thumb == Some(rh) => resolved
+                        .get(&owner)
+                        .map(|&track| (track, sl.vertical, sl.fraction())),
+                    _ => None,
+                };
+                if let Some((track, vertical, fraction)) = thumb_of {
+                    let rect =
+                        super::slider::thumb_rect(track, (width, height), vertical, fraction);
+                    solver.set_external(region_id, rect);
+                    if region_resolved.get(&rh) != Some(&rect) {
+                        region_resolved.insert(rh, rect);
+                        changed = true;
+                    }
+                    continue;
+                }
                 scratch.anchors.clear();
                 scratch.anchors.extend_from_slice(&data.anchors);
                 scratch.width = width;
@@ -1215,8 +1268,20 @@ impl UiScript {
         // reference's resolving-flag bail. Every rect is recomputed from inputs and externals, so
         // last frame's rects are a legal seed: only dead or unanchored regions drop.
         region_resolved.retain(|rh, _| {
-            arena.region(*rh).is_some()
-                && region_data.get(rh).is_some_and(|d| !d.anchors.is_empty())
+            if arena.region(*rh).is_none() {
+                return false;
+            }
+            // A Slider's thumb is placed by its slider and carries no anchors, so the
+            // unanchored rule would drop the rect the sweep just gave it. See the thumb branch
+            // in the region sweep.
+            let is_slider_thumb = matches!(
+                arena
+                    .region(*rh)
+                    .and_then(|r| arena.frame(r.owner))
+                    .map(|f| &f.kind_state),
+                Some(crate::widget::KindState::Slider(sl)) if sl.thumb == Some(*rh)
+            );
+            is_slider_thumb || region_data.get(rh).is_some_and(|d| !d.anchors.is_empty())
         });
         pre.retain = pre.lap();
 
@@ -1261,7 +1326,20 @@ impl UiScript {
         for (&rh, data) in region_data.iter() {
             // Anchor-less entries are not layout inputs: hashing them would make a paint-only
             // setter that creates one (`SetTexture`'s `or_default()`) read as a layout change.
-            if data.anchors.is_empty() {
+            //
+            // A Slider's thumb is the exception, and it is anchor-less by construction: its
+            // slider places it. It has to be on the roster anyway, because its rect is what an
+            // addon anchors to when it re-skins a scrollbar, and a region that never enters the
+            // sweep never gets one. `Slider:SetValue` and friends mark it dirty themselves
+            // (`touch_layout_region`), since the fraction that moves it is not a region input.
+            let is_slider_thumb = matches!(
+                arena
+                    .region(rh)
+                    .and_then(|r| arena.frame(r.owner))
+                    .map(|f| &f.kind_state),
+                Some(crate::widget::KindState::Slider(sl)) if sl.thumb == Some(rh)
+            );
+            if data.anchors.is_empty() && !is_slider_thumb {
                 continue;
             }
             fed_regions += 1;
@@ -1297,8 +1375,15 @@ impl UiScript {
                 };
                 #[allow(clippy::cast_possible_truncation)]
                 let idx = scope.regions.len() as u32 | REGION_TAG;
+                let placement = is_slider_thumb
+                    .then(|| thumb_placement(arena, rh))
+                    .flatten();
+                if let Some((vertical, fraction)) = placement {
+                    fp.feed(u64::from(vertical));
+                    fp.f32(fraction);
+                }
                 if let Some(slot) = scope.now.get_mut(id as usize) {
-                    *slot = region_node_hash(data);
+                    *slot = region_node_hash(data, placement);
                     scope.node_of[id as usize] = idx;
                 }
                 // A region reads its anchor targets' rects and its owner's scale.

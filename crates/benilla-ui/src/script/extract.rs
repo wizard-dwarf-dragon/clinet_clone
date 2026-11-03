@@ -191,8 +191,21 @@ impl UiScript {
                         owner_frame.map(|f| &f.kind_state)
                     {
                         if sl.thumb == Some(rh) {
-                            // The thumb's own `CSimpleTexture::GetWidth`/`GetHeight`, as the drag
-                            // reads them (`slider::thumb_extent`), not its authored `<Size>`.
+                            // Computed here from the live value rather than read back from the
+                            // layout's published rect, because `extract` takes `&self` and cannot
+                            // resolve: a `SetValue` with no resolve behind it still has to draw
+                            // the thumb where the value now is. The StatusBar fill above is the
+                            // same arrangement for the same reason.
+                            //
+                            // The layout publishes the same rect from the same inputs
+                            // (`script::layout`'s thumb branch) for the other half of the job —
+                            // `GetThumbTexture():GetLeft()` and, far more to the point, anchoring
+                            // to the thumb, which is how every pfUI-skinned scrollbar hangs its
+                            // own knob. Two call sites of one formula, not two formulas.
+                            //
+                            // `tsize` is the thumb's own `CSimpleTexture::GetWidth`/`GetHeight`,
+                            // as the drag reads them (`slider::thumb_extent`), not its authored
+                            // `<Size>`.
                             let tsize = super::region::virtual_span(&model, rh);
                             rect = rect
                                 .map(|r| slider::thumb_rect(r, tsize, sl.vertical, sl.fraction()));
