@@ -794,6 +794,12 @@ pub(super) fn load_third_party(
     roster: &[String],
     version_check: bool,
 ) -> Vec<String> {
+    // A capture has no identity of its own, because it never logs in. `$WOW_CAPTURE_SAVED` can
+    // name one, which is how a capture is pointed at a *player's* per-character saved variables —
+    // the only way to render the interface they are actually looking at. Outside a capture the
+    // variable is unset and this is the identity the session already had.
+    let captured = crate::local_state::capture_saved_identity();
+    let identity = identity.or(captured.as_ref());
     let addons = discover();
     // Registered even when empty: `GetNumAddOns()` must answer 0, not a previous session's list.
     let mut infos: Vec<_> = addons.iter().map(info_for).collect();

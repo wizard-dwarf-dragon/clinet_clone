@@ -181,6 +181,16 @@ pub struct Frame {
     /// Every GameTooltip is born with it here; the stock tooltips get it from their template,
     /// `GameTooltipTemplate.xml:3`.
     pub clamped_to_screen: bool,
+    /// `SetClipsChildren` / `<Frame clipChildren="true">`: everything the frame's **descendants**
+    /// draw is cut to the frame's own rect, and so is the mouse. Its own regions are not cut --
+    /// the verb clips children, which is what the name says and what the one consumer wants.
+    ///
+    /// Era's map canvas is built on it: `ScrollContainer` is a plain Frame that relies on this to
+    /// crop a canvas far larger than the window. Ours is a real ScrollFrame instead, which crops
+    /// the *scroll child*, and a frame parented to the container beside that child was cropped by
+    /// nothing at all -- OpenMapClassic's pin layer is exactly that, and it asks for this verb by
+    /// name (`Map/Stitch.lua:1070`, behind an `if`, so its absence was silent).
+    pub clips_children: bool,
     /// `SetHitRectInsets` or `<HitRectInsets>`: the mouse rect's `[left, right, top, bottom]`
     /// inset. Only the hit test reads it; drawing, anchoring and `GetLeft`/`GetWidth` do not.
     pub hit_rect_insets: [f32; 4],
@@ -487,6 +497,7 @@ impl WidgetArena {
             // (`0x779ced`/`0x779cf8`) and WorldFrame (`0x481b09`) ctors enable key input.
             keyboard_enabled: false,
             clamped_to_screen: matches!(kind, FrameKind::GameTooltip),
+            clips_children: false,
             hit_rect_insets: [0.0; 4],
             movable: false,
             resizable: false,

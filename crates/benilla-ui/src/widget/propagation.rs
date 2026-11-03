@@ -388,6 +388,18 @@ impl WidgetArena {
         self.frame(h).map(|f| f.clamped_to_screen).unwrap_or(false)
     }
 
+    /// `SetClipsChildren`: cut this frame's descendants to its own rect.
+    pub fn set_clips_children(&mut self, h: FrameHandle, clip: bool) {
+        if let Some(f) = self.frame_mut(h) {
+            f.clips_children = clip;
+        }
+    }
+
+    /// `DoesClipChildren`.
+    pub fn does_clip_children(&self, h: FrameHandle) -> bool {
+        self.frame(h).map(|f| f.clips_children).unwrap_or(false)
+    }
+
     /// `SetHitRectInsets`, `[left, right, top, bottom]`.
     pub fn set_hit_rect_insets(&mut self, h: FrameHandle, insets: [f32; 4]) {
         if let Some(f) = self.frame_mut(h) {

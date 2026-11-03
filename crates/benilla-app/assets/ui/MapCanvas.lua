@@ -1624,6 +1624,14 @@ local function BuildCanvas()
 	-- a press anyway. The hooks below drive the controller from that button instead.
 	sc:EnableMouse(false)
 
+	-- ...and the container crops everything below it as well, which the ScrollFrame alone does
+	-- not: that crops the scroll child's subtree, and an addon is free to parent a layer to the
+	-- CONTAINER beside the canvas. Era's own container is a plain Frame with nothing but this, so
+	-- that is where such a layer expects to be cropped -- OpenMapClassic's pin layer sits exactly
+	-- there and asks for `SetClipsChildren` itself, behind an `if` that was false on this client
+	-- until the verb existed. Both mechanisms now hold, and they intersect.
+	sc:SetClipsChildren(true)
+
 	local canvas = CreateFrame("Frame", "WorldMapCanvas", sc)
 	canvas:SetWidth(detail:GetWidth())
 	canvas:SetHeight(detail:GetHeight())

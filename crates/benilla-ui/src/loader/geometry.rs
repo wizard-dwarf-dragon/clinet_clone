@@ -88,6 +88,12 @@ impl Loader<'_> {
         if el.attr_bool("clampedToScreen") {
             self.call(wrapper, "SetClampedToScreen", true, dbg);
         }
+        // `clipChildren`: crop everything below this frame to its rect. Not a 1.12 attribute --
+        // it arrived with the frames the Era map canvas is written in, and it is the XML half of
+        // `SetClipsChildren`.
+        if el.attr_bool("clipChildren") {
+            self.call(wrapper, "SetClipsChildren", true, dbg);
+        }
         if el.attr_bool("enableMouse") {
             self.call(wrapper, "EnableMouse", true, dbg);
         }

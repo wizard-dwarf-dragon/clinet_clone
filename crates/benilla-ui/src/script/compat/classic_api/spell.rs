@@ -539,21 +539,53 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<Table> {
         })?,
     )?;
 
-    // CancelSpellByID/CancelSpellByName: both fall through to the same unconditional
-    // `SpellStopCasting` path the stock binding uses — there is no spell id attached to
-    // `model.casting`, so neither verifies the id actually matches what's in flight.
-    for name in ["CancelSpellByID", "CancelSpellByName"] {
-        t.set(
-            name,
-            lua.create_function(|lua, _: Value| {
-                let mut model = lua.app_data_mut::<Model>().expect("model app_data");
-                if model.casting {
-                    model.spell_stop = true;
+    // `CancelSpellByID(id)`: an aura of the player's by that id first, the cast in flight second.
+    //
+    // Stopping the cast is all this used to do, and for a *cast* that is right. But the call an
+    // addon actually makes is on a buff button: pfUI's buff bar cancels with
+    // `C_Spell.CancelSpellByID(this.spellId)` on a right click (`modules/buff.lua:153`), and the
+    // 1.12 buff bar it replaces calls `CancelPlayerBuff`. With only the cast path there was
+    // nothing in flight, nothing happened, and right-clicking a buff on this client had never
+    // once removed it.
+    //
+    // So the id is looked for among the player's own auras and cancelled through the same queue
+    // `CancelPlayerBuff` and `CancelUnitBuff` use — one `u32` on `CMSG_CANCEL_AURA` — behind the
+    // same `cancel_authorized` gate, so a buff the reference refuses to drop is still refused.
+    // Only with no such aura does it fall through to stopping the cast.
+    t.set(
+        "CancelSpellByID",
+        lua.create_function(|lua, spell_id: Option<u32>| {
+            let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+            let hit = spell_id.and_then(|id| {
+                model.auras.get("player").and_then(|list| {
+                    list.iter()
+                        .find(|a| a.spell_id == id && crate::script::aura::cancel_authorized(a))
+                        .map(|a| a.spell_id)
+                })
+            });
+            match hit {
+                Some(id) => model.cancel_aura_requests.push(id),
+                None => {
+                    if model.casting {
+                        model.spell_stop = true;
+                    }
                 }
-                Ok(())
-            })?,
-        )?;
-    }
+            }
+            Ok(())
+        })?,
+    )?;
+    // `CancelSpellByName` keeps the cast-only path: it is handed no id, and `model.casting`
+    // carries none either, so there is nothing to match an aura against.
+    t.set(
+        "CancelSpellByName",
+        lua.create_function(|lua, _: Value| {
+            let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+            if model.casting {
+                model.spell_stop = true;
+            }
+            Ok(())
+        })?,
+    )?;
 
     // The three melee-timing predicates and the melee auto-attack test. Every one reads a named
     // boolean off the spell lookup rather than an attribute word (see `SpellLookup`), so the bits
@@ -720,6 +752,59 @@ pub(super) fn install_globals(lua: &Lua, t: &Table) -> mlua::Result<()> {
 #[cfg(test)]
 mod tests {
     use crate::script::{SpellBookState, SpellSlotView, SpellTabView, UiScript};
+
+    /// Right-clicking a buff has to take it off, which on this client it never did.
+    ///
+    /// pfUI's buff bar replaces 1.12's, and where the stock one calls `CancelPlayerBuff` its
+    /// buttons call `C_Spell.CancelSpellByID(this.spellId)` (`modules/buff.lua:153`). That verb
+    /// only stopped a cast in flight here, so with nothing being cast the right click did
+    /// nothing at all — silently, since the verb exists and returns.
+    #[test]
+    fn cancel_spell_by_id_cancels_the_players_own_buff() {
+        let mut s = UiScript::new().unwrap();
+        let aura = |spell_id: u32, helpful: bool, cancelable: bool| crate::script::AuraState {
+            spell_id,
+            name: Some(format!("Spell {spell_id}")),
+            icon: None,
+            count: 1,
+            debuff_type: None,
+            duration: 0.0,
+            expiration_time: 0.0,
+            helpful,
+            slot: if helpful { 0 } else { 32 },
+            cancelable,
+            until_cancelled: false,
+            channeled: false,
+        };
+        s.set_auras(
+            "player",
+            Some(vec![
+                aura(6673, true, true),   // Battle Shout, droppable
+                aura(1243, true, false),  // a buff the reference refuses to cancel
+                aura(11196, false, true), // a debuff: not a buff, never cancelled this way
+            ]),
+        );
+
+        s.run("C_Spell.CancelSpellByID(6673)").unwrap();
+        assert_eq!(
+            s.take_cancel_aura_requests(),
+            vec![6673],
+            "the player's own cancellable buff goes on the CMSG_CANCEL_AURA queue"
+        );
+
+        // The gate still holds: a buff the reference will not drop is still not dropped, and a
+        // debuff is not a buff.
+        s.run("C_Spell.CancelSpellByID(1243)").unwrap();
+        s.run("C_Spell.CancelSpellByID(11196)").unwrap();
+        assert!(
+            s.take_cancel_aura_requests().is_empty(),
+            "cancel_authorized still decides, exactly as CancelPlayerBuff leaves it"
+        );
+
+        // An id the player carries no aura for is still the cast-stopping path, not a no-op.
+        s.run("C_Spell.CancelSpellByID(999999)").unwrap();
+        assert!(s.take_cancel_aura_requests().is_empty());
+    }
 
     /// `C_Spell.IsSpellUsable` answers the usable walk rather than "off cooldown", and takes the
     /// name pfUI's reactive indicator passes it (`modules/nampower.lua:130`). Overpower is the case

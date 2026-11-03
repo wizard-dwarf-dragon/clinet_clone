@@ -713,6 +713,29 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
             ))
         })?,
     )?;
+    // `SetClipsChildren` / `DoesClipChildren`: crop everything below this frame to its own rect.
+    // Not a 1.12 verb -- it arrived with the Era map canvas, whose `ScrollContainer` is a plain
+    // Frame that leans on it entirely. Addons written against that canvas call it behind an `if`,
+    // so without it they ran on and drew a canvas nothing cropped.
+    m.set(
+        "SetClipsChildren",
+        lua.create_function(|lua, (this, clip): (Table, bool)| {
+            let h = frame_handle_of(lua, &this)?;
+            let mut model = lua.app_data_mut::<Model>().expect("model");
+            model.arena.set_clips_children(h, clip);
+            Ok(())
+        })?,
+    )?;
+    m.set(
+        "DoesClipChildren",
+        lua.create_function(|lua, this: Table| {
+            let h = frame_handle_of(lua, &this)?;
+            let model = lua.app_data_ref::<Model>().expect("model");
+            Ok(crate::script::binding_abi::flag(
+                model.arena.does_clip_children(h),
+            ))
+        })?,
+    )?;
     // Hit-rect insets shrink only the mouse hit rect; geometry, drawing and anchors ignore them.
     m.set(
         "SetHitRectInsets",

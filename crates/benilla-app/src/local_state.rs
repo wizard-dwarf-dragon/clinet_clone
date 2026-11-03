@@ -28,9 +28,10 @@ pub(crate) fn home() -> Option<PathBuf> {
     home_ignoring_capture()
 }
 
-/// [`home`] without the capture gate, for the one caller that may opt back in:
-/// `ui_script::addons::root` under `$WOW_CAPTURE_ADDONS`. Nothing else should use it — the
-/// hermetic rule is what makes a baseline comparable between machines.
+/// [`home`] without the capture gate, for the two callers that may opt back in:
+/// `ui_script::addons::root` under `$WOW_CAPTURE_ADDONS`, and [`saved_home`] under
+/// `$WOW_CAPTURE_SAVED`. Nothing else should use it — the hermetic rule is what makes a baseline
+/// comparable between machines.
 pub(crate) fn home_ignoring_capture() -> Option<PathBuf> {
     if let Some(over) = std::env::var_os("BENILLA_HOME") {
         return Some(PathBuf::from(over));
@@ -118,17 +119,48 @@ pub(crate) fn addons_state_path(realm: &str, character: &str) -> Option<PathBuf>
     home().map(|h| h.join("addons").join(format!("{key}.txt")))
 }
 
+/// [`home`] for the saved-variable readers, opened back up for a capture by
+/// `$WOW_CAPTURE_SAVED=1`.
+///
+/// A capture is hermetic so that a baseline compares between machines, and a player's saved
+/// variables are the loudest thing that would break that — so this is off by default and stays
+/// off for every baseline. It exists for one job: reproducing a *player's* interface, where the
+/// defect lives in what their own config asks for and a default-config render shows nothing wrong
+/// at all. The world map was exactly that — correct in a capture, wrong on their screen, because
+/// the capture was drawing a map no addon had been configured to take over.
+///
+/// Pair it with `$WOW_CAPTURE_ADDONS=1`; on its own it has no addon to feed.
+fn saved_home() -> Option<PathBuf> {
+    if std::env::var_os("WOW_CAPTURE_SAVED").is_some_and(|v| !v.is_empty()) {
+        return home_ignoring_capture();
+    }
+    home()
+}
+
+/// The `<Realm>-<Character>` a capture should load saved variables for, read from
+/// `$WOW_CAPTURE_SAVED`.
+///
+/// A capture never logs in, so it has no identity of its own and would reach the account-scope
+/// files only. That is not enough for an addon declaring `## SavedVariablesPerCharacter` — pfUI's
+/// whole config is per-character — so the variable doubles as the name: `WOW_CAPTURE_SAVED=1`
+/// opts in without one, `WOW_CAPTURE_SAVED=C_Thun-Gromgosh` opts in and says whose.
+pub(crate) fn capture_saved_identity() -> Option<(String, String)> {
+    let value = std::env::var("WOW_CAPTURE_SAVED").ok()?;
+    let (realm, character) = value.split_once('-')?;
+    (!realm.is_empty() && !character.is_empty()).then(|| (realm.to_string(), character.to_string()))
+}
+
 /// `benilla-config/saved/`: per-addon saved variables, account scope, one `<Addon>.lua` per addon
 /// declaring `## SavedVariables` (the reference's `WTF/Account/<ACC>/SavedVariables/<Addon>.lua`).
 pub(crate) fn addon_saved_account_dir() -> Option<PathBuf> {
-    home().map(|h| h.join("saved"))
+    saved_home().map(|h| h.join("saved"))
 }
 
 /// `benilla-config/saved/<Realm>-<Character>/`: per-addon saved variables, character scope
 /// (`## SavedVariablesPerCharacter`), loaded after the account file so it wins.
 pub(crate) fn addon_saved_character_dir(realm: &str, character: &str) -> Option<PathBuf> {
     let key = format!("{}-{}", file_token(realm), file_token(character));
-    home().map(|h| h.join("saved").join(key))
+    saved_home().map(|h| h.join("saved").join(key))
 }
 
 /// `benilla-config/camera/<realm>-<character>.txt`: the third-person camera pose (the

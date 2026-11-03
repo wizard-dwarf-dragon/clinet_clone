@@ -545,6 +545,85 @@ fn extract_clips_the_scroll_childs_whole_subtree_and_leaves_a_sibling_unclipped(
     );
 }
 
+/// `SetClipsChildren` crops a frame's whole subtree, wherever it hangs — which is the one thing
+/// the ScrollFrame substitution could not do.
+///
+/// This is the world map's own shape. Era's `ScrollContainer` is a plain Frame that leans on this
+/// verb; ours is a real ScrollFrame, so the *scroll child* was cropped and a frame parented to the
+/// container beside it was cropped by nothing. OpenMapClassic's pin layer is exactly that frame —
+/// `pinRoot` is created on `parent:GetParent()`, the view, with a guarded
+/// `SetClipsChildren(true)` (`Map/Stitch.lua:1070`) — so on this client it drew its pins across
+/// the whole screen and the guard never said why.
+#[test]
+fn clips_children_crops_a_sibling_of_the_scroll_child_too() {
+    let mut s = script();
+    s.set_screen_size(800.0, 600.0);
+    s.run(
+        r#"
+        -- the view: Era's ScrollContainer, which crops everything under it
+        local view = CreateFrame("Frame", "View")
+        view:SetPoint("TOPLEFT", 0, -100)   -- top 500
+        view:SetWidth(300); view:SetHeight(200)  -- bottom 300, right 300
+
+        -- the canvas, the scroll child, cropped by the ScrollFrame as before
+        local sf = CreateFrame("ScrollFrame", "SF", view)
+        sf:SetAllPoints(view)
+        local canvas = CreateFrame("Frame", "Canvas")
+        canvas:SetWidth(300); canvas:SetHeight(600)
+        sf:SetScrollChild(canvas)
+
+        -- the pin layer: a child of the VIEW, beside the canvas, overhanging the view wildly
+        local pins = CreateFrame("Frame", "Pins", view)
+        pins:SetPoint("TOPLEFT", view, "TOPLEFT", -400, 0)
+        pins:SetWidth(50); pins:SetHeight(50)
+        local pm = pins:CreateTexture(nil, "ARTWORK")
+        pm:SetTexture("marker:pin")
+
+        -- and a region of the view itself, which the verb must NOT crop: it clips children
+        local om = view:CreateTexture(nil, "ARTWORK")
+        om:SetTexture("marker:own")
+
+        view:SetClipsChildren(true)
+    "#,
+    )
+    .unwrap();
+    s.resolve();
+    let quads = s.extract();
+
+    let view_rect = Rect::new(300.0, 0.0, 500.0, 300.0);
+    assert_eq!(
+        marker_clip(&quads, "marker:pin"),
+        Some(Some(view_rect)),
+        "a child of a clipsChildren frame crops to it, scroll child or not"
+    );
+    assert_eq!(
+        marker_clip(&quads, "marker:own"),
+        Some(None),
+        "the frame's own regions are not cropped: the verb clips children"
+    );
+}
+
+/// The verb answers what it was told, and is off until asked.
+#[test]
+fn does_clip_children_reports_the_flag() {
+    let s = script();
+    assert_eq!(
+        s.eval::<Option<i64>>(
+            r#"local f = CreateFrame("Frame", "ClipProbe") return f:DoesClipChildren()"#
+        )
+        .unwrap(),
+        None,
+        "off by default"
+    );
+    assert_eq!(
+        s.eval::<Option<i64>>(
+            r#"ClipProbe:SetClipsChildren(true) return ClipProbe:DoesClipChildren()"#
+        )
+        .unwrap(),
+        Some(1)
+    );
+}
+
 #[test]
 fn nested_scrollframes_intersect_their_clip_rects() {
     let mut s = script();

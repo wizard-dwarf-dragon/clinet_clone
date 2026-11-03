@@ -30,23 +30,46 @@ pub(super) fn scroll_clip_sources(model: &Model) -> HashMap<FrameHandle, Rect> {
     sources
 }
 
-/// The clip `h` draws and hits within: the intersection of every ScrollFrame rect whose scroll
-/// child is `h` or an ancestor of it, so nested ScrollFrames intersect; `None` is unclipped.
+/// The clip `h` draws and hits within: the intersection of
+///
+///  * every ScrollFrame rect whose scroll child is `h` or an ancestor of it, and
+///  * every **ancestor** of `h` that sets `SetClipsChildren`,
+///
+/// so the two nest and intersect freely; `None` is unclipped.
+///
+/// The second rule is why a frame parented *beside* a ScrollFrame's scroll child can be cropped
+/// at all. Era's map canvas is a plain Frame with `SetClipsChildren(true)` and everything under it
+/// is cropped, wherever it hangs; ours is a ScrollFrame, which crops the scroll child's subtree
+/// and nothing else — so OpenMapClassic's pin layer, a sibling of that child, drew across the
+/// whole screen. It asks for the verb itself and was refused in silence.
+///
+/// An ancestor, not `h` itself: the verb clips a frame's *children*, so a frame's own regions are
+/// still free to overhang its rect, which plenty of stock art does.
 pub(super) fn effective_clip(
     model: &Model,
     sources: &HashMap<FrameHandle, Rect>,
     mut h: FrameHandle,
 ) -> Option<Rect> {
     let mut clip: Option<Rect> = None;
+    let add = |clip: &mut Option<Rect>, r: Rect| {
+        *clip = Some(match *clip {
+            Some(c) => intersect_rect(c, r),
+            None => r,
+        });
+    };
     loop {
         if let Some(&r) = sources.get(&h) {
-            clip = Some(match clip {
-                Some(c) => intersect_rect(c, r),
-                None => r,
-            });
+            add(&mut clip, r);
         }
         match model.arena.frame(h).and_then(|f| f.parent) {
-            Some(p) => h = p,
+            Some(p) => {
+                if model.arena.does_clip_children(p) {
+                    if let Some(&r) = model.resolved.get(&p) {
+                        add(&mut clip, r);
+                    }
+                }
+                h = p;
+            }
             None => break,
         }
     }

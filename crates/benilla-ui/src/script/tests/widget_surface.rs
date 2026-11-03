@@ -165,6 +165,21 @@ const NOT_YET_ANSWERED: &[(&str, &str, &str)] = &[
 /// Methods answered here that 1.12 does not register on that class, each with why it stays.
 const ALLOWED_BEYOND: &[(&str, &str, &str)] = &[
     (
+        "SetClipsChildren",
+        "Button CheckButton ColorSelect DressUpModel EditBox Frame GameTooltip LootButton MessageFrame Minimap Model MovieFrame PlayerModel ScrollFrame ScrollingMessageFrame SimpleHTML Slider StatusBar TabardModel WorldFrame",
+        "Era's map canvas is built on it: its ScrollContainer is a plain Frame that crops \
+         everything below it with this and nothing else. A canvas addon parents its pin layer \
+         to that container and asks for the verb by name, behind an `if` — OpenMapClassic's \
+         `Map/Stitch.lua:1070` — so its absence was not a raise, it was an uncropped layer \
+         drawing across the whole screen. Feature-detecting it is exactly right: with it, crop; \
+         without, do not.",
+    ),
+    (
+        "DoesClipChildren",
+        "Button CheckButton ColorSelect DressUpModel EditBox Frame GameTooltip LootButton MessageFrame Minimap Model MovieFrame PlayerModel ScrollFrame ScrollingMessageFrame SimpleHTML Slider StatusBar TabardModel WorldFrame",
+        "The reader half of SetClipsChildren; an addon that sets it reads it back.",
+    ),
+    (
         "GetItem",
         "GameTooltip",
         "ClassicAPI: what item this tooltip is showing, off TooltipState::subject",
