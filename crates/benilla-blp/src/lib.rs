@@ -196,9 +196,20 @@ fn parse_header(bytes: &[u8]) -> Result<Header<'_>> {
         return Err(Error::DimensionsTooLarge { width, height });
     }
 
-    // A 256-entry BGRA palette always follows the header; only Raw1 reads it.
+    // A BGRA palette follows the header; only Raw1 reads it. Nominally 256 entries, and the
+    // client's own art does not always ship that many: a sliver overlay tile that uses a handful
+    // of colours stores a short map and ends. `Interface\WorldMap\BurningSteppes\
+    // RuinsOfThaurissan4.blp` is 404 bytes in all and `Redridge\LakeEverstill6.blp` is 276.
+    // Demanding the full 256 refused both, and a refused decode is a texture that draws nothing
+    // and — until `report_missing_texture` — said nothing, which read as holes in the map's
+    // exploration overlays.
+    //
+    // So: as much of the map as the file has. An index past the end is transparent black
+    // ([`decode_raw1`] reads defensively), which is what an unused index means; a tile that uses
+    // one it did not store would be a corrupt file, not this.
     let palette = bytes
-        .get(HEADER_SIZE..HEADER_SIZE + PALETTE_SIZE)
+        .get(HEADER_SIZE..)
+        .map(|rest| &rest[..rest.len().min(PALETTE_SIZE)])
         .ok_or(Error::BadColorMap)?;
 
     let chain = mip_chain_count(width, height, has_mipmaps);
@@ -384,10 +395,12 @@ fn decode_raw1(palette: &[u8], data: &[u8], w: u32, h: u32, alpha_bits: u32) -> 
     for i in 0..px {
         let ci = indices[i] as usize;
         let p = ci * 4;
-        // The palette is BGRA.
-        out[i * 4] = palette[p + 2]; // R
-        out[i * 4 + 1] = palette[p + 1]; // G
-        out[i * 4 + 2] = palette[p]; // B
+        // The palette is BGRA, and may be shorter than 256 entries (see `parse_header`): an
+        // index past what the file stored is transparent black rather than a panic.
+        let at = |k: usize| palette.get(k).copied().unwrap_or(0);
+        out[i * 4] = at(p + 2); // R
+        out[i * 4 + 1] = at(p + 1); // G
+        out[i * 4 + 2] = at(p); // B
         out[i * 4 + 3] = alpha_at(alpha, i, alpha_bits);
     }
     Ok(out)

@@ -952,3 +952,54 @@ mod tests {
         let _ = std::fs::remove_file(&out);
     }
 }
+
+#[cfg(test)]
+mod world_map_art_audit {
+    /// Every `Interface\WorldMap\` texture the client ships has to decode.
+    ///
+    /// These are the map's own art: twelve tiles a zone, plus an exploration overlay cut into
+    /// tiles whose last column or row is often a sliver a few pixels wide. A sliver that uses a
+    /// handful of colours stores a **short** colour map and ends — `RuinsOfThaurissan4.blp` is
+    /// 404 bytes, `LakeEverstill6.blp` is 276 — and demanding the nominal 256 entries refused
+    /// them. A refused decode is a quad that draws nothing, so the only symptom was a hole in a
+    /// zone's revealed art, which is indistinguishable from not having explored it.
+    ///
+    /// Over the whole folder rather than those two files, because the shape is a property of how
+    /// the art was cut and there is no reason to think the client's own cutter used it twice.
+    #[test]
+    fn every_world_map_texture_in_the_chain_decodes() {
+        let Some(data) = crate::wow_data() else {
+            eprintln!("skipped: no client data");
+            return;
+        };
+        let chain = crate::chain::Chain::open(&data).expect("open the patch chain");
+        let entries = chain
+            .list_under("Interface\\WorldMap\\")
+            .expect("list the map art");
+        let mut seen = 0usize;
+        let mut bad: Vec<(String, String)> = Vec::new();
+        for e in &entries {
+            if !e.name.to_ascii_lowercase().ends_with(".blp") {
+                continue;
+            }
+            let Ok(bytes) = chain.read(&e.name) else {
+                continue; // a listed-but-unreadable entry is the chain's problem, not the decoder's
+            };
+            seen += 1;
+            if let Err(err) = benilla_blp::decode(&bytes) {
+                bad.push((e.name.clone(), err.to_string()));
+            }
+        }
+        assert!(
+            seen > 500,
+            "only {seen} map textures found; is this the right chain?"
+        );
+        assert!(
+            bad.is_empty(),
+            "{} of {seen} map textures failed to decode, e.g. {:?}",
+            bad.len(),
+            &bad[..bad.len().min(5)]
+        );
+        eprintln!("{seen} Interface\\WorldMap textures decoded");
+    }
+}
