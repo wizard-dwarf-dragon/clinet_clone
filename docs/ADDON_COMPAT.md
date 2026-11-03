@@ -2538,3 +2538,93 @@ measured size is right.
 reproduces the addon set the player actually has. The report that needed it was "I turned the map
 addon off to test and it is still wrong" — without it a capture loads every addon in the folder,
 which cannot answer that at all.
+
+## 1002x668 is a contract, and the canvas was counting the windowed scale twice
+
+The previous section fixed the twelve detail tiles and was the wrong shape of fix. grom's next
+report — "the map still paints the revealed stuff in the wrong spot" — came with a screenshot that
+names the real fault without any code being read: **Coldridge Valley is drawn twice**, once by the
+base art where it belongs and once, smaller and up-and-left, by the exploration overlay, with
+pfQuest's pins riding the wrong copy. Both axes solve to the same origin, the detail frame's own
+top-left, at k = 0.700.
+
+0.700 is `1002/1431`, and 1431 is what `WorldMapDetailFrame` measured at in his session log.
+
+### Why the frame was 1431 units wide
+
+1.12's windowed map shrinks its art by putting `WORLDMAP_WINDOWED_SCALE` (0.7) on
+`WorldMapDetailFrame` **and** `WorldMapButton` (`WorldMapFrame.lua:205-208`). There the window is a
+fixed sheet and scaling those two frames is the only way to make the art smaller inside it. Under
+the canvas the container already carries the window's size, so that 0.7 is a second layout
+authority on the same rect — and because the canvas `SetAllPoints`es the frame, the half nobody
+wanted comes back as **unit size**: 1002 / 0.7 = 1431.4. Same screen rect, described in a different
+number of units.
+
+Everything placed in absolute pixels inside that frame then lands at 0.7 of where it belongs. The
+stock exploration overlays and the hover highlight are placed that way; so is **every 1.12 map
+addon's art**, because `WorldMapDetailFrame` is where a 1.12 map addon puts its layers. pfUI's
+reveal is one `SetPoint("TOPLEFT", "WorldMapDetailFrame", "TOPLEFT", tile.offsetX, -tile.offsetY)`
+per tile (`pfUI/modules/mapreveal.lua:157`), raw, like everyone else's.
+
+`ScaleDetailArt` could never have fixed this, and that is the lesson worth keeping: **a
+compensation can only reach the children it knows the names of, and the children it does not know
+the names of are the whole point.** The frame's size is a contract, not a size.
+
+`WorldMapButton` was the same bug wearing a different coat. It keeps its XML 1002x668 and anchors
+to the frame's TOPLEFT, so with 0.7 on it and 1431 units of art beside it **the map's mouse surface
+covered 70% of the map** — click-to-zoom, the hover highlight and every projection through
+`WorldMapButton_OnClick`'s own width were reading a rect the art had outgrown. That is the "map
+scroll is being really weird" in the same report.
+
+### The fix
+
+`SeatOnCanvas` in `MapCanvas.lua`: the canvas is the only layout authority, so both frames go to
+scale 1, the frame fills the canvas and the button is given the art's rect. Re-run after
+`WorldMapFrame_Minimize`/`Maximize`, the only two writers of that scale, and from
+`OnCanvasSizeChanged`, the only place the rect changes.
+
+The button gets an **explicit size** rather than `SetAllPoints`, and that is not a style choice:
+`WorldMapButton:GetSize()` is read by addons — pfUI sizes the whole map window from it
+(`pfUI/modules/map.lua:111`, `wmWidth + 15`) at `PLAYER_ENTERING_WORLD` — and a derived size
+answers 0 until the layout settles.
+
+Measured through `addon_harness --probe-all --saved`, windowed, with a probe texture pinned at
+1.12's own (500, -300):
+
+```
+control: detail 1416x921 scale 0.700 | button 1002x668 scale 0.700 | tile 362x353
+         pin lands at (1181.3, 705.6); 1002x668-space says (1282.6, 649.8)
+fixed:   detail 1002x668 scale 1.000 | button 1002x668 scale 1.000 | tile 256x256
+         pin lands at (1278.9, 658.8); 1002x668-space says (1278.9, 658.7)
+```
+
+and the same through the renderer, two captures of his own configuration differing only by this
+change: **the base art is pixel-identical and every pin moved.** 1431 x 0.49 and 1002 x 0.70 are
+the same pixels, so nothing about the picture changes except that the units inside it are 1.12's
+again.
+
+### Why neither harness had seen it
+
+`WORLDMAP_WINDOWED` lives in `benilla-config/saved-variables.lua`, which a capture did not load, so
+every capture opened the **maximized** map — the one mode in which the frame's scale is already 1
+and the bug cannot appear. `saved_variables_path` now goes through `saved_home`, like the addon
+files and the enable state, and `WOW_CAPTURE_SAVED=<Realm>-<Character>` reproduces
+`detail 1431x954 scale 0.70` exactly as his log recorded it.
+
+A hazard that comes with it: a capture run with `$WOW_CAPTURE_SAVED` **writes saved variables back
+at exit**, over the player's own files. Copy `benilla-config/saved` and `saved-variables.lua` aside
+before a run and diff them after; one FishingBuddy counter moved on each of the runs above.
+
+### Still open, measured rather than guessed
+
+The art is a few pixels outside the window's left edge and about 13 past its bottom. The canvas
+container keeps 1.12's **maximized** chrome offsets (`WorldMapPositioningGuide TOP -502,-69`),
+which are computed against a fixed 1024x768 guide; windowed, the guide is stretched to the window
+and `-502` stops meaning "centred". For his 1017x723 window that is 6.5 px of left margin instead
+of 10 and a container bottom 13 px past the frame's.
+
+Not fixed here, and the reason is that the faithful answer is worse than the bug: 1.12's windowed
+anchor is `WorldMapFrame TOPLEFT 15,-33` at scale 0.7, which would fill 70% of his window, because
+pfUI sizes that window from the **unscaled** `WorldMapButton` — it is written for the maximized
+map and he is running the windowed one. Flipping the map to maximized is the one-click test of
+that reading.

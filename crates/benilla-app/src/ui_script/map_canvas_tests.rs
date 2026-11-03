@@ -379,3 +379,57 @@ fn a_line_with_one_end_or_no_length_draws_nothing() {
          perpendicular is undefined"
     );
 }
+
+/// 1.12's `WorldMapDetailFrame` is 1002x668 and **everything** drawn into it — the stock tiles,
+/// the exploration overlays, the hover highlight, and every 1.12 map addon's own layers — is
+/// placed in absolute pixels against that number. So the frame's size is a contract, and the
+/// canvas has to express zoom as scale rather than by resizing it.
+///
+/// What broke it was a second layout authority: `WorldMapFrame_Minimize` puts
+/// `WORLDMAP_WINDOWED_SCALE` (0.7) on the frame and on `WorldMapButton`, and with the frame
+/// `SetAllPoints` to the canvas the half nobody wanted came back as unit size — 1002 / 0.7 =
+/// 1431. Everything absolute inside it then landed at 0.7 of where it belonged, which is what
+/// grom's screenshot showed as the same zone name drawn twice, 0.700 apart about the frame's own
+/// top-left. The mouse surface went with it: `WorldMapButton` kept its XML 1002x668 beside 1431
+/// units of art, so clicks were read against 70% of the map.
+#[test]
+fn the_windowed_scale_does_not_reach_the_detail_frames_own_units() {
+    let Some(mut s) = harness() else { return };
+    s.run("WorldMapFrame_Minimize()").expect("windowed mode");
+    s.resolve();
+
+    for frame in ["WorldMapDetailFrame", "WorldMapButton"] {
+        let (w, h, scale): (f64, f64, f64) = s
+            .eval(&format!(
+                "{frame}:GetLeft() return {frame}:GetWidth(), {frame}:GetHeight(), {frame}:GetScale()"
+            ))
+            .unwrap();
+        assert!(
+            (scale - 1.0).abs() < 1e-6,
+            "{frame} must carry no scale of its own under the canvas, got {scale}"
+        );
+        assert!(
+            (w - 1002.0).abs() < 1.0 && (h - 668.0).abs() < 1.0,
+            "{frame} must stay 1002x668, got {w}x{h}"
+        );
+    }
+
+    // The contract as a child sees it: a region pinned at a 1002x668-space offset has to land
+    // where that space says, which is the whole reason the size may not drift.
+    let (got, want): (f64, f64) = s
+        .eval(
+            r#"
+            local d = WorldMapDetailFrame
+            local probe = d:CreateTexture(nil, "OVERLAY")
+            probe:SetWidth(1) probe:SetHeight(1)
+            probe:SetPoint("TOPLEFT", d, "TOPLEFT", 500, -300)
+            d:GetLeft()
+            return probe:GetLeft(), d:GetLeft() + 500 * (d:GetWidth() / 1002)
+            "#,
+        )
+        .unwrap();
+    assert!(
+        (got - want).abs() < 0.5,
+        "a child pinned at 1.12's own (500, -300) landed at {got}, not {want}"
+    );
+}

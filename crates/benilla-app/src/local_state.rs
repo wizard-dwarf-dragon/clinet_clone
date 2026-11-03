@@ -107,8 +107,14 @@ pub(crate) fn bindings_character_path(realm: &str, character: &str) -> Option<Pa
 
 /// `benilla-config/saved-variables.lua`: the flat channel our FrameXML saves through
 /// `RegisterForSave` (the `SavedVariables.lua` analog), written whole at logout, run at UI load.
+///
+/// Through `saved_home`, for the same reason the addon files and the enable state are: this is
+/// where `WORLDMAP_WINDOWED` lives, and the windowed map is a different map. A capture taken
+/// without it opens the maximized one and cannot see any defect that only the windowed layout
+/// produces — which is how the 0.7 the canvas was counting twice stayed invisible to both
+/// harnesses while a player looked straight at it.
 pub(crate) fn saved_variables_path() -> Option<PathBuf> {
-    home().map(|h| h.join("saved-variables.lua"))
+    saved_home().map(|h| h.join("saved-variables.lua"))
 }
 
 /// `benilla-config/addons/<Realm>-<Character>.txt`: the AddOn enable state, per character in the

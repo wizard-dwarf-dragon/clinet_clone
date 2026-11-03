@@ -707,28 +707,47 @@ function MapCanvasScrollControllerMixin:ResetZoom()
 end
 
 --------------------------------------------------------------------------------
--- The stock art, at a canvas size that is not 1.12's
+-- 1002x668 is a contract, not a size
 --
--- 1.12's `WorldMapDetailFrame` is always 1002x668, so everything drawn into it is placed in
--- absolute pixels against that: twelve 256x256 tiles anchor-chained from its TOPLEFT (1024x768 of
--- art, the overhang clipped), each exploration overlay at the offset and size
--- `WorldMapOverlay.dbc` gives it, and the hover highlight likewise. The canvas breaks that
--- assumption the moment it sizes the frame to anything else — and it does, every time
--- `OnCanvasSizeChanged` has no art layer to read and falls back to the container's own rect.
+-- 1.12's `WorldMapDetailFrame` is 1002x668 and every single thing drawn into it is placed in
+-- absolute pixels against that number: the twelve 256x256 tiles, each exploration overlay at the
+-- offset `WorldMapOverlay.dbc` gives it, the hover highlight -- and, far more importantly,
+-- **every addon's map art**, because that frame is where a 1.12 map addon puts its own layers.
+-- pfUI's reveal is the one that reached grom (`pfUI/modules/mapreveal.lua:157`): one
+-- `SetPoint("TOPLEFT", "WorldMapDetailFrame", "TOPLEFT", tile.offsetX, -tile.offsetY)` per tile,
+-- raw, like everyone else's.
 --
--- Measured in grom's 2026-11-02 run, through `WOW_MAP_TRACE=1`:
+-- So the frame's **own size must stay 1002x668**. Any rescaling this file does to compensate for
+-- a different size can only ever reach the children it knows the names of, and the children it
+-- does not know the names of are the whole point of the exercise.
 --
---   detail 1431x954 @scale 0.70 | 1 256x256 @(10,1122) | 2 256x256 @(266,1122) | ...
+-- It did not stay 1002x668, and the reason is a second layout authority. 1.12's windowed map
+-- shrinks its art by putting `WORLDMAP_WINDOWED_SCALE` (0.7) on `WorldMapDetailFrame` *and*
+-- `WorldMapButton` (`WorldMapFrame.lua:205-208`), because there the window is a fixed sheet and
+-- scaling the two frames is the only way to make the art smaller inside it. Under the canvas the
+-- container already carries the window's size, so that 0.7 is counted twice -- and since the
+-- frame is `SetAllPoints` to the canvas, the half that is not wanted comes back as **unit size**:
+-- 1002 / 0.7 = 1431. Measured in grom's own session log, 1431x954 at scale 0.70 inside a 1002x668
+-- canvas at 0.70, the same screen rect described in two different numbers of units.
 --
--- A 1024x768 sheet of art pinned to the top-left of a 1431x954 frame: it covered 72% of the width
--- and 80% of the height and the rest of the map drew **nothing**, which is the grey he reported,
--- with the art magnified relative to what was left.
+-- Everything absolute inside it then lands at 0.7 of where it belongs, measured off his
+-- screenshot before any code was read: pfUI draws "Coldridge Valley" at (360,525) while the base
+-- art draws it at (460,700), and both axes solve to the same origin (127,117) -- the frame's own
+-- top-left -- at k = 1002/1431 = 0.700.
 --
--- So the art is rescaled to whatever size the frame has, by the same factors on each axis. The
--- tiles need only their size set, because 1.12's XML chains them TOPRIGHT-to-TOPLEFT and
--- BOTTOMLEFT-to-TOPLEFT — resize one and the grid follows. The overlays and the highlight carry
--- absolute offsets, so those are scaled from the values the stock repaint last wrote, kept per
--- texture so a second pass cannot compound.
+-- `WorldMapButton` is the same bug wearing a different coat. It keeps its XML 1002x668 and is
+-- anchored to the frame's TOPLEFT, so with 0.7 on it and 1431 units of art beside it, **the map's
+-- mouse surface covered 70% of the map**: click-to-zoom, the hover highlight and every projection
+-- through `WorldMapButton_OnClick`'s own width were all reading a rect the art had outgrown.
+--
+-- `SeatOnCanvas` is the fix and it is one idea: the canvas is the only layout authority here, so
+-- both frames go to scale 1, the frame fills the canvas and the button covers the frame. The
+-- screen rect does not move (1431 x 0.49 and 1002 x 0.70 are the same pixels), so nothing about
+-- the picture changes except that the units inside it are 1.12's again.
+--
+-- `ScaleDetailArt` stays for the one case that cannot be fixed this way: a map with no art layer,
+-- where the canvas falls back to the container's rect and the frame genuinely is not 1002x668. It
+-- is a no-op whenever the contract holds, which is every map that has art.
 --------------------------------------------------------------------------------
 
 local DETAIL_BASE_W, DETAIL_BASE_H = 1002, 668
@@ -744,16 +763,10 @@ local function ScaleDetailArt(w, h)
 	if not d then
 		return
 	end
-	-- The detail frame's OWN size is the authority, because the tiles are its children and it is
-	-- not always the canvas's shape: 1.12's windowed mode re-anchors AND rescales it out from
-	-- under the canvas (`WorldMapFrame_Minimize` sets `WORLDMAP_WINDOWED_SCALE` on it and insets
-	-- it to TOPLEFT 15,-33), so the canvas's own size stops describing the frame the art lives
-	-- in. Measured in grom's session: `detail 1431x954 scale 0.56` inside `WorldMapCanvas
-	-- 1002x668 scale 0.80` — the same screen area, a different number of units.
-	--
-	-- Scaled by the canvas's number instead, every tile came out 1.43x too small: the art
-	-- covered 1024x768 of a 1431x954 frame and the rest was bare parchment. His own art trace
-	-- caught both states 1.4 s apart, tiles 366 then 256, with the detail frame unchanged.
+	-- The detail frame's OWN size is the authority, because the tiles are its children. With
+	-- `SeatOnCanvas` holding the contract that size reads 1002x668 and the whole function is a
+	-- no-op; it earns its keep only on a map with no art layer, where the canvas takes the
+	-- container's rect and the frame really is some other size.
 	--
 	-- `GetLeft` first: the size is derived, and without forcing the layout to settle a read taken
 	-- straight after a resize answers the size from before it. The caller's `w`,`h` remain the
@@ -801,6 +814,46 @@ local function CaptureOverlays()
 	ScaleDetailArt()
 end
 
+-- The two frames the canvas took over, re-seated on it: both at scale 1, the art filling the
+-- canvas and the mouse surface covering the art. This is what keeps `WorldMapDetailFrame` at
+-- 1002x668 — see "1002x668 is a contract, not a size".
+--
+-- Called again after `WorldMapFrame_Minimize`/`WorldMapFrame_Maximize`, the only two writers of
+-- that scale and the only two that re-anchor the frame (`SetPoint("TOPLEFT", 15, -33)` and the
+-- positioning guide). Both are 1.12 telling a fixed-size window how small to draw its art; here
+-- the container already answers that, so what they write is re-stated rather than argued with.
+-- `w`,`h` are the canvas size a caller has just set and the layout cannot answer yet, as in
+-- `ScaleDetailArt`.
+local function SeatOnCanvas(w, h)
+	local canvas = WorldMapFrame and WorldMapFrame.Canvas
+	local detail, button = WorldMapDetailFrame, WorldMapButton
+	if not canvas or not detail then
+		return
+	end
+	detail:SetScale(1)
+	detail:ClearAllPoints()
+	detail:SetAllPoints(canvas)
+	if button then
+		-- 1.12's own anchor, with the art's size written on it. The button is the map's mouse
+		-- surface and `WorldMapButton_OnClick` divides the cursor's offset by the button's own
+		-- width, so it has to be the art's rect exactly -- but an explicit size rather than
+		-- `SetAllPoints`, because `WorldMapButton:GetSize()` is **read by addons**: pfUI sizes
+		-- the whole map window from it (`pfUI/modules/map.lua:111`, `wmWidth + 15`), at
+		-- `PLAYER_ENTERING_WORLD`, and a derived size answers 0 until the layout settles.
+		detail:GetLeft()
+		local bw, bh = detail:GetWidth(), detail:GetHeight()
+		if not bw or bw <= 0 or not bh or bh <= 0 then
+			bw, bh = w or DETAIL_BASE_W, h or DETAIL_BASE_H
+		end
+		button:SetScale(1)
+		button:ClearAllPoints()
+		button:SetPoint("TOPLEFT", detail, "TOPLEFT", 0, 0)
+		button:SetWidth(bw)
+		button:SetHeight(bh)
+	end
+	ScaleDetailArt(w, h)
+end
+
 -- Called when the container or the canvas changes size, and on the first show: the canvas is
 -- sized from the map's own art layer, the zoom ladder rebuilt and the view reset.
 function MapCanvasScrollControllerMixin:OnCanvasSizeChanged()
@@ -824,10 +877,10 @@ function MapCanvasScrollControllerMixin:OnCanvasSizeChanged()
 	end
 	child:SetWidth(w)
 	child:SetHeight(h)
-	-- The stock art is placed in 1002x668 pixels; this is where the frame holding it stops being
-	-- that size (see "The stock art, at a canvas size that is not 1.12's"). The size just set is
+	-- The art, its mouse surface and the canvas have to agree on one rect, and this is the only
+	-- place the rect changes (see "1002x668 is a contract, not a size"). The size just set is
 	-- passed in, because the detail frame will not answer it until the layout pass.
-	ScaleDetailArt(w, h)
+	SeatOnCanvas(w, h)
 	self:CreateZoomLevels()
 	self:CalculateScrollExtents()
 	self.currentScrollX, self.currentScrollY = self:ClampScrollToExtents(
@@ -1665,9 +1718,16 @@ local function BuildCanvas()
 	-- whole reason the canvas is built around them instead of beside them: a 1.12 quest icon stays
 	-- on its quest while a canvas addon moves the view.
 	detail:SetParent(canvas)
-	detail:ClearAllPoints()
-	detail:SetAllPoints(canvas)
 	button:SetParent(canvas)
+	-- ...and the canvas becomes their only layout authority, which is a change of owner and not
+	-- just of parent: see "1002x668 is a contract, not a size".
+	SeatOnCanvas()
+	if WorldMapFrame_Minimize then
+		hooksecurefunc("WorldMapFrame_Minimize", SeatOnCanvas)
+	end
+	if WorldMapFrame_Maximize then
+		hooksecurefunc("WorldMapFrame_Maximize", SeatOnCanvas)
+	end
 
 	-- The stock repaint places the exploration overlays in 1002x668 pixels and is the only moment
 	-- those base offsets are readable; after it, they are scaled to whatever size the canvas has
