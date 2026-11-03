@@ -642,6 +642,10 @@ pub(crate) fn on_cvar(ev: On<crate::cvars::CvarChanged>, mut names: ResMut<NameC
         // 5..200 slider bounds (`NampowerSettings/settings.lua`), wider than SuperWoW's 10..80 —
         // each CVar is held to the range its own mod documents.
         "np_nameplatedistance" => names.range_sq = ev.num().clamp(5.0, 200.0).powi(2),
+        // The later clients' own name for that reach, the third of the three. Same knob, same
+        // last-writer-wins, and the same wider clamp, so a write is not narrowed by which name it
+        // arrived under.
+        "nameplatemaxdistance" => names.range_sq = ev.num().clamp(5.0, 200.0).powi(2),
         "nameplateocclusion" => names.occlusion = ev.flag(),
         _ => {}
     }

@@ -1431,6 +1431,8 @@ fn a_world_entry_leaves_the_saved_nameplate_setting_alone() {
         occlusion: false,
         critters: false,
         spread: true,
+        // The per-kind refinements are not what this test is about; their shipped defaults.
+        ..crate::vplates::VPlateMode::default()
     };
     let saved = |s: &mut UiScript| {
         s.set_cvar_host(crate::vplates::CVAR_ENEMIES, "1");

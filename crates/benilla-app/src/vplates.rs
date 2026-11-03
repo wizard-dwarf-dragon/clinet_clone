@@ -73,6 +73,33 @@ pub(crate) struct VPlateMode {
     ///
     /// Defaults **on**, so an untouched client keeps the reference's spread.
     pub(crate) spread: bool,
+    /// The later clients' per-kind plate switches, the refinements under `enemies`/`friends`.
+    ///
+    /// 1.12 has two nameplate switches and no notion of a kind; every client after it splits them
+    /// by what the unit *is*, and the addons written against those clients drive the split names
+    /// rather than the two masters. Cinematic's Nameplates page is the case in hand: each of its
+    /// rows asks `GetCVar(name) ~= nil` first (`Effects.lua`'s `HasPlateSettings`), greys the
+    /// whole row when the answer is nil, and so left grom unable to touch Friendly NPCs — the row
+    /// whose only name is `nameplateShowFriendlyNPCs` — while the rows that happen to name
+    /// `nameplateShowEnemies`/`nameplateShowFriends` worked. The rows exist so the question has an
+    /// answer; they gate the plate as well, so the answer is not a lie.
+    ///
+    /// A kind here is what this client can actually tell apart at the seat: a player, a unit owned
+    /// by someone (`CREATEDBY`/`SUMMONEDBY`: pet, guardian, totem and minion all at once, which is
+    /// why the eight later names for that one idea share one field — an addon writes the whole set
+    /// together, so last-writer-wins is what it meant), or any other NPC. All default **on**: the
+    /// masters decide whether plates show at all, and a refinement defaulting off would take away
+    /// plates a 1.12 player has today.
+    pub(crate) friendly_players: bool,
+    /// The friendly half of [`Self::friendly_players`] for NPCs nobody owns.
+    pub(crate) friendly_npcs: bool,
+    /// Pets, guardians, totems and minions on the friendly side — one field, eight CVar names.
+    pub(crate) friendly_minions: bool,
+    /// The hostile half of [`Self::friendly_players`]. (Hostile NPCs have no refinement of their
+    /// own: `nameplateShowEnemies` is the name every client uses for them, and it is the master.)
+    pub(crate) enemy_players: bool,
+    /// Pets, guardians, totems and minions on the hostile side — one field, four CVar names.
+    pub(crate) enemy_minions: bool,
     /// UnitXP_SP3's "Proper Nameplates Occlusion" (`NameplateOcclusion`): hide a plate whose unit
     /// the camera cannot see. 1.12 has no such test — a plate is drawn for anything in range,
     /// wall or no wall. Seeded by the boot-time `CvarChanged` observer like the rest of this
@@ -108,6 +135,15 @@ impl Default for VPlateMode {
             occlusion: true,
             // Likewise `NameplateMotion`, whose registered default is `1`: the reference spreads.
             spread: true,
+            // The per-kind refinements, every one registered `"1"`, and written out here for the
+            // same reason as `occlusion`: their rows are normally absent from `config.toml`, so no
+            // `CvarChanged` ever arrives to tell a derived `false` otherwise, and the plates of a
+            // whole kind would go missing with both masters on.
+            friendly_players: true,
+            friendly_npcs: true,
+            friendly_minions: true,
+            enemy_players: true,
+            enemy_minions: true,
         }
     }
 }
@@ -636,6 +672,28 @@ fn drive_vplates(
         if friendly && !mode.friends || !friendly && !mode.enemies {
             continue;
         }
+        // Then the kind, under whichever master let it through: the later clients' per-kind
+        // switches (`VPlateMode::friendly_players` and its siblings). A unit with an owner is a
+        // minion here whatever kind of minion the newer clients would call it — the distinction
+        // they draw between a pet, a guardian and a totem needs fields 1.12's `SMSG_UPDATE_OBJECT`
+        // does not carry, and an addon writes all of those names together anyway.
+        let owned = store.is_some_and(|s| {
+            s.0.unit_summoned_by().is_some_and(|g| g != 0)
+                || s.0.unit_created_by().is_some_and(|g| g != 0)
+        });
+        let kind_shown = match (friendly, is_player, owned) {
+            (true, true, _) => mode.friendly_players,
+            (true, false, true) => mode.friendly_minions,
+            (true, false, false) => mode.friendly_npcs,
+            (false, true, _) => mode.enemy_players,
+            (false, false, true) => mode.enemy_minions,
+            // A hostile NPC nobody owns is what `nameplateShowEnemies` itself names, and that
+            // master has already answered above.
+            (false, false, false) => true,
+        };
+        if !kind_shown {
+            continue;
+        }
         // Only on the hostile side, a dead-looking unit has no plate (`0x60f733`): a feigning
         // hunter's plate hides from enemies and stays for friends.
         if !friendly && store.is_some_and(|s| s.0.unit_reads_dead()) {
@@ -870,6 +928,30 @@ pub(crate) struct VPlateSet;
 /// `nameplateShowCritters`, this client's own: see [`VPlateMode::critters`].
 pub(crate) const CVAR_CRITTERS: &str = "nameplateShowCritters";
 
+/// The eight later-client names for [`VPlateMode::friendly_minions`]. A pet, a guardian, a totem
+/// and a "minion" are one thing to this client — a unit with an owner — and an addon that means
+/// "show them" writes the whole set, so every name here moves the one field and the last write
+/// wins. The `FriendlyPlayer*` four are the newer spelling of the other four; Cinematic writes
+/// both sets in one go (`Effects.lua`'s `PLATE_KIND_CVARS.FriendlyMinions`).
+pub(crate) const PLATE_FRIENDLY_MINION_CVARS: [&str; 8] = [
+    "nameplateShowFriendlyMinions",
+    "nameplateShowFriendlyPets",
+    "nameplateShowFriendlyGuardians",
+    "nameplateShowFriendlyTotems",
+    "nameplateShowFriendlyPlayerMinions",
+    "nameplateShowFriendlyPlayerPets",
+    "nameplateShowFriendlyPlayerGuardians",
+    "nameplateShowFriendlyPlayerTotems",
+];
+
+/// The hostile half of [`PLATE_FRIENDLY_MINION_CVARS`]: four names, one field.
+pub(crate) const PLATE_ENEMY_MINION_CVARS: [&str; 4] = [
+    "nameplateShowEnemyMinions",
+    "nameplateShowEnemyPets",
+    "nameplateShowEnemyGuardians",
+    "nameplateShowEnemyTotems",
+];
+
 /// V-key nameplates: the toggles and the per-frame gate and draw.
 pub(crate) struct VPlatesPlugin;
 
@@ -889,6 +971,20 @@ pub(crate) fn on_cvar(ev: On<crate::cvars::CvarChanged>, mut mode: ResMut<VPlate
         // 0 is Overlap; 1, 2 and 3 all spread, since the mod's own two alternative algorithms are
         // unknowable from here and the fallback is the reference's solver (see `VPlateMode::spread`).
         mode.spread = ev.num() != 0.0;
+    } else if ev.is("nameplateShowFriendlyPlayers") {
+        mode.friendly_players = ev.flag();
+    } else if ev.is("nameplateShowFriendlyNPCs") {
+        mode.friendly_npcs = ev.flag();
+    } else if PLATE_FRIENDLY_MINION_CVARS.iter().any(|n| ev.is(n)) {
+        mode.friendly_minions = ev.flag();
+    } else if ev.is("nameplateShowEnemyPlayers") {
+        mode.enemy_players = ev.flag();
+    } else if PLATE_ENEMY_MINION_CVARS.iter().any(|n| ev.is(n)) {
+        mode.enemy_minions = ev.flag();
+    } else if ev.is("nameplateMaxDistance") {
+        // The later clients' name for the same reach, clamped as `NP_NameplateDistance` is so a
+        // write is not narrowed by which of the three names it arrived under.
+        mode.range_sq = ev.num().clamp(5.0, 200.0).powi(2);
     } else if ev.is("NP_NameplateDistance") {
         // nampower v2's own nameplate reach (`docs/ADDON_COMPAT.md`): the same knob SuperWoW's
         // `NameplateRange` drives, last writer wins, clamped to that addon's 5..200 slider.

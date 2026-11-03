@@ -412,6 +412,155 @@ pub(crate) const REGISTERED: &[Registered] = &[
     // boot off (`UIOptionsFrame.lua:180-183`, `:769-775`): no plates until V.
     same(crate::vplates::CVAR_ENEMIES, "0"),
     same(crate::vplates::CVAR_FRIENDS, "0"),
+    // ── The later clients' per-kind plate switches ───────────────────────────────────────────
+    //
+    // 1.12 has the two masters above and no notion of what a unit *is*; every client after it
+    // splits them by kind, and an addon written against those clients drives the split names. It
+    // asks for them first, and a nil answer is not "off" to such an addon — it is "this client
+    // has no such setting", and the whole row goes grey. Cinematic's Nameplates page does exactly
+    // that (`Effects.lua`'s `HasPlateSettings` → `GetCVar(name) ~= nil`), which is why grom could
+    // not touch its Friendly NPCs row: that row's only name is `nameplateShowFriendlyNPCs`, and
+    // the rows that worked were the two that happen to name the masters.
+    //
+    // All "1", the least-restrictive value, for the reason `NameplateRange` gives: the masters
+    // already decide whether plates show at all, and a refinement shipped off would take away
+    // plates a 1.12 player has today. The pets/guardians/totems/minions names share one knob each
+    // side — this client cannot tell those four apart (1.12's object fields carry an owner, not a
+    // kind of owner) and an addon writes the whole set together, so the last write wins.
+    // `crate::vplates::VPlateMode::friendly_players` and its siblings.
+    ours(
+        "nameplateShowFriendlyPlayers",
+        "1",
+        "later-client addon-compat, LIVE: friendly players' plates under nameplateShowFriends — \
+         see crate::vplates::VPlateMode::friendly_players",
+    ),
+    ours(
+        "nameplateShowFriendlyNPCs",
+        "1",
+        "later-client addon-compat, LIVE: friendly NPCs' plates under nameplateShowFriends — see \
+         crate::vplates::VPlateMode::friendly_npcs",
+    ),
+    ours(
+        "nameplateShowFriendlyMinions",
+        "1",
+        "later-client addon-compat, LIVE: friendly pets, guardians, totems and minions — one knob \
+         here, eight names; crate::vplates::PLATE_FRIENDLY_MINION_CVARS",
+    ),
+    ours(
+        "nameplateShowFriendlyPets",
+        "1",
+        "later-client addon-compat, LIVE: see nameplateShowFriendlyMinions",
+    ),
+    ours(
+        "nameplateShowFriendlyGuardians",
+        "1",
+        "later-client addon-compat, LIVE: see nameplateShowFriendlyMinions",
+    ),
+    ours(
+        "nameplateShowFriendlyTotems",
+        "1",
+        "later-client addon-compat, LIVE: see nameplateShowFriendlyMinions",
+    ),
+    ours(
+        "nameplateShowFriendlyPlayerMinions",
+        "1",
+        "later-client addon-compat, LIVE: the newer spelling of nameplateShowFriendlyMinions",
+    ),
+    ours(
+        "nameplateShowFriendlyPlayerPets",
+        "1",
+        "later-client addon-compat, LIVE: the newer spelling of nameplateShowFriendlyPets",
+    ),
+    ours(
+        "nameplateShowFriendlyPlayerGuardians",
+        "1",
+        "later-client addon-compat, LIVE: the newer spelling of nameplateShowFriendlyGuardians",
+    ),
+    ours(
+        "nameplateShowFriendlyPlayerTotems",
+        "1",
+        "later-client addon-compat, LIVE: the newer spelling of nameplateShowFriendlyTotems",
+    ),
+    ours(
+        "nameplateShowEnemyPlayers",
+        "1",
+        "later-client addon-compat, LIVE: hostile players' plates under nameplateShowEnemies — \
+         see crate::vplates::VPlateMode::enemy_players",
+    ),
+    ours(
+        "nameplateShowEnemyMinions",
+        "1",
+        "later-client addon-compat, LIVE: hostile pets, guardians, totems and minions — one knob \
+         here, four names; crate::vplates::PLATE_ENEMY_MINION_CVARS",
+    ),
+    ours(
+        "nameplateShowEnemyPets",
+        "1",
+        "later-client addon-compat, LIVE: see nameplateShowEnemyMinions",
+    ),
+    ours(
+        "nameplateShowEnemyGuardians",
+        "1",
+        "later-client addon-compat, LIVE: see nameplateShowEnemyMinions",
+    ),
+    ours(
+        "nameplateShowEnemyTotems",
+        "1",
+        "later-client addon-compat, LIVE: see nameplateShowEnemyMinions",
+    ),
+    // `nameplateMaxDistance` is the later clients' name for the reach SuperWoW calls
+    // `NameplateRange` and nampower calls `NP_NameplateDistance`. One knob, three names, last
+    // writer wins — the file already carries that arrangement for the other two. The clamp is
+    // nampower's wider 5..200 rather than SuperWoW's 10..80, so a write through this name is not
+    // narrowed by which name it came through.
+    ours(
+        "nameplateMaxDistance",
+        "80",
+        "later-client addon-compat, LIVE: the nameplate reach, the same knob NameplateRange and \
+         NP_NameplateDistance drive — see crate::nameplates::NameConfig::range_sq",
+    ),
+    // ── Registered so the question has an answer; nothing here reads them ─────────────────────
+    //
+    // Each of these is a row an addon asks for before it will show a control, and each names
+    // something this client does not have. Registering is not a lie as long as the default is the
+    // client's own behaviour, which is what every value below is.
+    //
+    // `nameplateShowAll` is "1" because 1.12 plates whatever the master allows whether or not you
+    // are fighting: "always" is already what happens, and there is no combat gate to turn off.
+    ours(
+        "nameplateShowAll",
+        "1",
+        "later-client addon-compat, STORED ONLY: 1.12 has no in-combat-only plate mode — plates \
+         follow the two masters at all times, which is what \"1\" says",
+    ),
+    ours(
+        "nameplateShowSelf",
+        "0",
+        "later-client addon-compat, STORED ONLY: benilla draws no plate over the player \
+         (crate::vplates seats plates on other units only), so \"0\" is the client's behaviour",
+    ),
+    ours(
+        "nameplateShowOnlyNameForFriendlyPlayerUnits",
+        "0",
+        "later-client addon-compat, STORED ONLY: there is no name-only plate here; a plate is a \
+         bar and a name together (crate::vplates)",
+    ),
+    ours(
+        "nameplateForceShowUnitName",
+        "0",
+        "later-client addon-compat, STORED ONLY: a plate already carries its unit's name, so \
+         there is nothing for this to force",
+    ),
+    // The one per-kind name with no gate of its own: a minus (trivial) creature is told apart by
+    // its `Creature.dbc` rank, which the plate path never looks up — it reads reaction and owner
+    // off the object update and nothing else. Registered so Cinematic's Enemy-minor row is
+    // editable like its neighbours; it will not change what is plated.
+    ours(
+        "nameplateShowEnemyMinus",
+        "1",
+        "later-client addon-compat, STORED ONLY: the plate path has no creature rank, so a minus \
+         creature is plated like any other hostile NPC",
+    ),
     // `WorldDetail` is no 1.12 CVar but the `GetWorldDetail`/`SetWorldDetail` verb name
     // (`OptionsFrame.lua:27`); stops 0/1/2 are `frillDensity` 16/32/48. `SetWorldDetail 0x488dd0`
     // also writes `SmallCull` {0.07, 0.04, 0.01}, and `GetWorldDetail` reads only `SmallCull`,
@@ -3392,6 +3541,34 @@ mod tests {
             !plates.enemies && !plates.friends,
             "a fresh 1.12 client draws no plates until V is pressed"
         );
+        // The per-kind refinements, paired the same way: a derived `false` here would take a whole
+        // kind's plates away on a client whose `config.toml` carries no such row — which is every
+        // client until someone touches the setting, so nothing would ever correct it.
+        for (cvar, field) in [
+            ("nameplateShowFriendlyPlayers", plates.friendly_players),
+            ("nameplateShowFriendlyNPCs", plates.friendly_npcs),
+            ("nameplateShowEnemyPlayers", plates.enemy_players),
+        ] {
+            assert_eq!(d[cvar] != 0.0, field, "{cvar} and its field must agree");
+        }
+        for cvar in crate::vplates::PLATE_FRIENDLY_MINION_CVARS {
+            assert_eq!(
+                d[cvar] != 0.0,
+                plates.friendly_minions,
+                "{cvar} is one of the eight names for one knob and must carry its default"
+            );
+        }
+        for cvar in crate::vplates::PLATE_ENEMY_MINION_CVARS {
+            assert_eq!(
+                d[cvar] != 0.0,
+                plates.enemy_minions,
+                "{cvar} is one of the four names for one knob and must carry its default"
+            );
+        }
+        // One reach, three names: a player moving any of the three sliders must not find the
+        // value jump because the other two disagree about where it starts.
+        assert_eq!(d["nameplateMaxDistance"], d["NameplateRange"]);
+        assert_eq!(d["nameplateMaxDistance"], d["NP_NameplateDistance"]);
         // `ClutterConfig::default()` reads `$WOW_CLUTTER_DENSITY`; stop 1 is its env-less ×2.
         assert_eq!(d["WorldDetail"], 1.0);
         assert_eq!(
@@ -5582,6 +5759,34 @@ mod tests {
             (
                 "ShowVKeyCastbar",
                 "pfUI modules/nameplates.lua:3 writes it; benilla draws no plate cast bar",
+            ),
+            // The five per-kind plate rows with no gate of their own. They exist because an addon
+            // written for a later client greys a whole row on a nil `GetCVar` — registering is the
+            // answer to "does this client have this setting", and each default below is this
+            // client's own behaviour, so the answer is not a lie. The other sixteen nameplate rows
+            // are deliberately NOT here: `vplates.rs` reads every one and must keep proving so.
+            (
+                "nameplateShowAll",
+                "Cinematic's Nameplates page; 1.12 has no in-combat-only plate mode, so the \
+                 registered 1 is already what happens",
+            ),
+            (
+                "nameplateShowSelf",
+                "Cinematic's Nameplates page; nothing here draws a plate over the player",
+            ),
+            (
+                "nameplateShowOnlyNameForFriendlyPlayerUnits",
+                "Cinematic's Nameplates page; there is no name-only plate here, a plate is a bar \
+                 and a name together",
+            ),
+            (
+                "nameplateForceShowUnitName",
+                "Cinematic's Nameplates page; a plate already carries its unit's name",
+            ),
+            (
+                "nameplateShowEnemyMinus",
+                "Cinematic's Nameplates page; a minus creature needs a Creature.dbc rank the \
+                 plate path never looks up",
             ),
         ];
         let app_src = crate::test_support::src_dir();
