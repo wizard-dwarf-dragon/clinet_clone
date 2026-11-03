@@ -2260,3 +2260,127 @@ native copy would buy no pixel this client does not already draw, would freeze a
 and would break the integrations that exist *because* it is an addon — Questie and TomTom reach it
 through `OpenMapAPI`. The work that pays is the other direction: every host-side gap it exposes,
 like `GetCursorPosition`, is one that was breaking every other addon too.
+
+## pfUI's saved position dropped the other end of the anchor, and the map went off the top
+
+Pressing `M` played the open sound and put nothing on screen. The frame was there and it was fine:
+
+```
+MAP[1017x723 s=0.70 pts=1 L=82 B=2306 R=1099 T=3029 shown=1 vis=1 a=1.00]
+```
+
+Shown, visible, alpha 1 — and a bottom edge at 2306 in a space 2057 units tall (1440 px at the
+frame's 0.70 scale), so the whole window sat above the top of the screen. The engine was doing
+exactly what it was told: its anchor was `TOPLEFT → UIParent TOPLEFT, (82, 972)`, and a *positive*
+y on that pair means "above the parent's top". A `SetPoint`/`GetPoint`/`StartMoving` round trip was
+measured first and is faithful, so the lie was in the stored numbers.
+
+**`pfUI.api.SaveMovable` kept three of `GetPoint`'s five values.** It stored `point`, `xpos` and
+`ypos` and dropped `relativeTo` and `relativePoint`; `LoadMovable` then replayed them with the
+three-argument `SetPoint(point, x, y)`, which means *the frame's own point against the parent's
+same point*. That round-trips only for an anchor whose relativePoint already equals its point.
+
+OpenMapClassic's does not. Its own saved window is a `point`/`relativePoint` **pair**, and the pair
+it keeps is `TOPLEFT` → `BOTTOMLEFT`:
+
+```lua
+["window"] = { [1] = "TOPLEFT", [2] = "BOTTOMLEFT", [3] = 214.5, [4] = 792.5 }
+```
+
+So pfUI read a TOPLEFT-to-BOTTOMLEFT offset and wrote it down as TOPLEFT-to-TOPLEFT, moving the
+frame by one full screen height on the next login. Measured directly, at scale 0.8 on a 1440-tall
+screen: the old save displaces the frame by **1800 units**, which is 1440/0.8 exactly.
+
+It only became visible when OpenMap stood down for pfUI (the section above). Before that, OpenMap's
+`Apply` hook ran on every `SetPoint` and put its own saved place back, so pfUI's bad number was
+written and then immediately overwritten — the symptom was latent for as long as something else
+was fighting for the frame.
+
+**Fixed in the port by measuring instead of copying.** `SaveMovable` now asks
+`pfUI.api.AnchorOffsets(frame, point)` where the frame's own `point` sits relative to the *same*
+point of the frame it will be restored against, in the frame's own units. What goes out is then
+always in the convention `LoadMovable` reads it in, whatever anchor the frame happens to carry —
+including one anchored to a third frame, whose `relativeTo` was being dropped too. Verified: all 27
+combinations of the nine anchor points and three offsets round-trip with the frame unmoved, and the
+mismatched pair moves 0.00 where it used to move a screen height.
+
+Storing a fourth value (`relpoint`) was the other option and was rejected: `modules/marktracking.lua`
+writes `anchor`/`xpos`/`ypos` straight into the table without going through `SaveMovable`, so a
+stale `relpoint` would have been paired with fresh offsets — the same bug with a new way in.
+
+**And a save already written is still poisoned**, so `LoadMovable` now judges the position it just
+restored and falls back to where pfUI first saw the frame when the result is entirely off the
+screen, writing that back so it heals once rather than every login. Entirely off, not partly: a
+frame the user parked half off the edge is a choice, a frame with no pixel on screen cannot be, since
+the drag handle that would bring it back is off the screen too. The test is arithmetic rather than a
+read of the frame's rect, because this runs while the frame may still be hidden — the world map is —
+and an unresolved rect answers nil.
+
+## A seed described but not performed: the player's first buff of each session was swallowed
+
+A Battle Shout rule in DoiteAuras showed "missing" while the buff was plainly up. The addon reads
+the whole aura block once at `PLAYER_ENTERING_WORLD` and from then on keeps its table **purely**
+from nampower's four self-aura events (`Modules/DoitePlayerAuras.lua:403-490` — `UpdateAuras` is
+called nowhere else). Every link in the chain measured clean: `GetUnitField("player", "aura")`
+answers a table, the arg vector matches what the handler reads (`arg3` spell id, `arg4` stacks,
+`arg6` raw slot, `arg7` state), and every rank of Battle Shout resolves through both
+`GetSpellRecField(id, "name")` and `GetSpellNameAndRankForId`.
+
+The gap was in `ui_aura.rs`'s own arrival loop, and it had already been written down:
+
+```rust
+// The player is seeded here too now that it has events of its own: without this its
+// first real edge would be swallowed as a first-time diff, which is one lost
+// `BUFF_ADDED_SELF` per login.
+if !debuffs.contains_key(&e) { … }        // ← seeds the HARMFUL half only
+```
+
+The comment describes a seed of the player's helpful half that the code never performed: it
+destructured the guid away as `_guid` and touched only the debuff map. `own_buffs_seeded` was set
+nowhere but in the edge loop, where an unseeded memo means first sight and fires nothing.
+
+**Why one lost event does not heal.** A later cast of a buff that is still running refreshes its
+slot with the same spell id, and that is not an edge this watch sees at all (see `AURA_ID_SPAN`) —
+so nothing reports the aura again until it drops completely. A warrior's Battle Shout, re-cast while
+it still has a minute to run, never drops. The buff read as missing for the rest of the session.
+
+The pin asserts both halves, and the control is worth keeping in mind: with the seed removed the
+first buff reports `[]` rather than a wrong value, which is why nothing in the log ever named it.
+
+## pfUI: a config section `LoadConfig` adds does not survive a character that already has a config
+
+`pfUI_config` is `SavedVariablesPerCharacter`. A new section added to `pfUI:LoadConfig()` appeared
+as expected on a character with no config, and was **nil** on a real one — the saved table replaces
+the one `LoadConfig` filled, and takes with it any section only `LoadConfig` knew about. The symptom
+is an immediate raise in whatever reads it (`attempt to index field 'autofade' (a nil value)`), and
+it reproduces only with `--saved`, which is the reason to run the harness both ways when a default
+is what is being tested.
+
+So `modules/autofade.lua` owns its own defaults and re-asserts them from
+`PLAYER_ENTERING_WORLD`, which is the first point at which `pfUI_config` is certainly the table that
+will be written back at logout. `pfUI:UpdateConfig` only fills what is missing, so saying it twice
+costs nothing and the user's own values are never overwritten.
+
+Worth knowing for the same reason: `C` is not a stable table. `pfUI.env.C = pfUI_config` is re-run
+by `GetEnvironment()` every time a module is given its environment, so a module that captures `C`
+(or a section of it) at load can end up holding a table nobody saves.
+
+## The fade pfUI already had, pointed at the frames it never covered
+
+pfUI has had mouseover fade for years — `pfUI.api.EnableAutohide(frame, timeout, combat)` parks a
+frame at alpha 0, brings it to 1 while the mouse is over it, and with the combat flag holds it
+visible from `PLAYER_REGEN_DISABLED` until the fight ends. Only two things reached it: the action
+bars (`C.bars.barN.autohide`) and the four info panels (`C.panel.hide_*`). The minimap, the buff
+rows, the unit frames and Location Plus's panels had no route to it at all.
+
+`modules/autofade.lua` is that same call with its own switches, every one defaulting off, and a
+*Auto Fade* page in pfUI's own GUI (this build does not ship a graphics or UI behaviour with no
+control attached to it). Buffs and debuffs are deliberately separate switches: a debuff you cannot
+see is a debuff you do not dispel.
+
+One consequence to state rather than leave to be found: **with the unit frame switch on, two things
+write one alpha.** pfUI dims a unit frame to 0.25 for an out-of-range target, and the autohide
+`OnUpdate` writes alpha every 0.05 s, so range dimming stops carrying information while the fade is
+on. That is inherent in fading a frame whose alpha already means something — the same shape as the
+two window managers on the world map — and it is why the switch is per-target rather than one
+master toggle.
