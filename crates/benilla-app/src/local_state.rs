@@ -25,6 +25,13 @@ pub(crate) fn home() -> Option<PathBuf> {
     if std::env::var_os("WOW_CAPTURE").is_some() {
         return None; // hermetic: captures neither read nor write player state
     }
+    home_ignoring_capture()
+}
+
+/// [`home`] without the capture gate, for the one caller that may opt back in:
+/// `ui_script::addons::root` under `$WOW_CAPTURE_ADDONS`. Nothing else should use it — the
+/// hermetic rule is what makes a baseline comparable between machines.
+pub(crate) fn home_ignoring_capture() -> Option<PathBuf> {
     if let Some(over) = std::env::var_os("BENILLA_HOME") {
         return Some(PathBuf::from(over));
     }

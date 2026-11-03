@@ -322,6 +322,19 @@ const ADDONS_PREFIX: &str = "Interface/AddOns/";
 /// `Interface\AddOns\`; benilla reads an install and does not live in one, so its addons live in
 /// its own state folder, and only there.
 pub(crate) fn root() -> Option<PathBuf> {
+    // `WOW_CAPTURE_ADDONS=1`: put the player's own addons into a capture. A capture is otherwise
+    // hermetic — `local_state::home` answers `None` under `$WOW_CAPTURE`, so a baseline is the
+    // shipped interface and nothing else, and `scripts/visual.sh` never sets this. It exists
+    // because an addon that draws its own art is otherwise unseeable without a server: the addon
+    // harness has no renderer, and a screen recording from a player has no knobs. With it,
+    // `WOW_CAPTURE=ui-worldmap WOW_CAPTURE_ADDONS=1` puts a map addon's own drawing in front of
+    // the real renderer at a chosen zoom (`capture::fixtures`' `WOW_CAPTURE_MAP_ZOOM`).
+    //
+    // Saved variables still do not load (that is `local_state::home` too), so an addon runs on
+    // its shipped defaults, not the player's settings.
+    if std::env::var("WOW_CAPTURE_ADDONS").as_deref() == Ok("1") {
+        return root_from(crate::local_state::home_ignoring_capture());
+    }
     root_from(crate::local_state::home())
 }
 

@@ -719,9 +719,46 @@ pub(super) fn seed_ui_fixture(
             player.pos = benilla_assets::coords::wow_to_bevy(scenario.eye);
             // Alternating explore bits, so about half of each zone's overlays reveal.
             script.set_world_map_explored(vec![0x5555_5555; 64]);
-            // The Elwynn zone map: continent 2, zone 10 in the alphabetical zone list.
+            // Continent 2, zone 10 of the alphabetical zone list, which is Dun Morogh — the
+            // comment here said Elwynn and the shot has never been Elwynn.
             if let Err(e) = script.run("ToggleWorldMap(); SetMapZoom(2, 10)") {
                 warn!("capture: ui-worldmap seed failed to open the map: {e}");
+            }
+            // With `$WOW_CAPTURE_ADDONS=1` a map addon has taken the window over and draws its own
+            // art, and the defects worth shooting are the ones that only appear zoomed in — a
+            // stitched map at rest looks right and comes apart at a zone's own scale. So drive the
+            // addon's published view: `WOW_CAPTURE_MAP_ZOOM=<zoom>` (1 is the whole world) and
+            // `WOW_CAPTURE_MAP_AT=<u>,<v>` (normalized on the stitched world; the default is Dun
+            // Morogh's centre, which is where grom's report came from). Nothing happens without
+            // an addon publishing `OpenMapAPI`, so a stock capture is untouched.
+            if let Ok(zoom) = std::env::var("WOW_CAPTURE_MAP_ZOOM") {
+                let at = std::env::var("WOW_CAPTURE_MAP_AT").unwrap_or_default();
+                let (u, v) = at
+                    .split_once(',')
+                    .and_then(|(u, v)| {
+                        Some((u.trim().parse::<f32>().ok()?, v.trim().parse().ok()?))
+                    })
+                    .unwrap_or((0.7655, 0.4942));
+                let zoom: f32 = zoom.parse().unwrap_or(8.0);
+                // Asked for on a retry rather than once: the fixture runs the moment the scene
+                // settles, and a stitched map is not built until the addon has seen the window
+                // open, so a single call lands before there is anything to drive and answers
+                // false. The retry stops at the first success, because `Glide` animates and a
+                // second call would restart the travel every frame. `$WOW_CAPTURE_AGE` is what
+                // gives the art time to arrive after it.
+                let chunk = format!(
+                    "local f = CreateFrame(\"Frame\") local n = 0 \
+                     f:SetScript(\"OnUpdate\", function() \
+                       n = n + 1 \
+                       if OpenMapAPI and OpenMapAPI.ShowWorld and OpenMapAPI.ShowWorld({u}, {v}, {zoom}) then \
+                         OpenMapCaptureView = n f:SetScript(\"OnUpdate\", nil) \
+                       elseif n > 600 then OpenMapCaptureView = -1 f:SetScript(\"OnUpdate\", nil) end \
+                     end)"
+                );
+                match script.run(&chunk) {
+                    Ok(()) => info!("capture: map addon view armed for ({u}, {v}) zoom {zoom}"),
+                    Err(e) => warn!("capture: driving the map addon's view: {e}"),
+                }
             }
         }
         UiFixture::PartyInvite => {
