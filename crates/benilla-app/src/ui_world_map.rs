@@ -69,6 +69,16 @@ struct DirectAreaEntry {
 /// through the host's size probe, which is why a scratch region measures the file rather than the
 /// tile (the tile declares 256x256 in `WorldMapFrame.xml` and would answer that whatever the file
 /// holds).
+/// What `UiScript::world_map_selection` answers: `(continent, zone, direct map id)`. Named so the
+/// memo fields below can carry it without clippy counting the parentheses.
+type MapSelection = (u32, u32, Option<u32>);
+
+/// Frames the art line waits after the selection changes before reading the tiles. The repaint
+/// that fills them is Lua's, off a `WORLD_MAP_UPDATE` that is queued rather than called, so the
+/// tiles are a frame or more behind the selection and a line printed on the change itself names
+/// the map that just left.
+const ART_TRACE_DELAY: u8 = 3;
+
 const MAP_ART_TRACE: &str = r#"
 local d = WorldMapDetailFrame
 if not d then return "no WorldMapDetailFrame" end
@@ -698,10 +708,16 @@ struct FeedMemos {
     zone_logged: Option<(u32, u32, u32, u32, u32, u32, u32)>,
     /// The map selection the art line last reported, so it prints once per map
     /// rather than once per frame.
-    art_logged: Option<(u32, u32, Option<u32>)>,
+    art_logged: Option<MapSelection>,
+    /// A selection whose art line is waiting out [`ART_TRACE_DELAY`] frames, and how many are
+    /// left: the repaint that puts the new map's tiles up is Lua's own, off a queued
+    /// `WORLD_MAP_UPDATE`, so a line printed in the frame the selection changed reads the
+    /// *previous* map's tiles. That is how a reading of "the map shows Dun Morogh and the tiles
+    /// are Azeroth's" got into a log with nothing wrong behind it.
+    art_pending: Option<(MapSelection, u8)>,
     /// The resolved pair last seen, so the watchdog in [`feed_world_map`] can tell the player
     /// moving to a new zone from the map being browsed away from the player's.
-    last_resolved: Option<(u32, u32, Option<u32>)>,
+    last_resolved: Option<MapSelection>,
     /// An episode of the selection not following the player, and when it started. `None` whenever
     /// the map is on the player's zone, and whenever it is merely being browsed off it.
     selection_lag: Option<SelectionLag>,
@@ -1042,10 +1058,28 @@ fn feed_world_map(
     // pitch, or whose file is not the size the layout assumes, names the fault outright. It was
     // behind `WOW_MAP_TRACE` and that cost a round trip: a play report about the map arrives
     // without it, and the next one cannot be asked for until the player plays again.
+    //
+    // (The claim above that "the capture harness seats no UI" is no longer true of either half:
+    // `WOW_CAPTURE=ui-worldmap` seats the map, and `WOW_CAPTURE_ADDONS=1` beside it puts the
+    // player's own map addon in front of the real renderer — see `capture::fixtures`. This line
+    // still earns its place, because neither harness is what a player is running.)
     {
         let key = script.world_map_selection();
         let memo = memo.get(&script);
-        if memo.art_logged != Some(key) {
+        if memo.art_logged != Some(key) && memo.art_pending.is_none_or(|(k, _)| k != key) {
+            memo.art_pending = Some((key, ART_TRACE_DELAY));
+        }
+        let due = match memo.art_pending {
+            Some((k, 0)) if k == key => true,
+            Some((k, n)) if k == key => {
+                memo.art_pending = Some((k, n - 1));
+                false
+            }
+            // The selection moved again while the wait ran: start it over for the new one.
+            _ => false,
+        };
+        if due {
+            memo.art_pending = None;
             memo.art_logged = Some(key);
             match script.eval::<String>(MAP_ART_TRACE) {
                 Ok(line) => info!("world map art: {line}"),
