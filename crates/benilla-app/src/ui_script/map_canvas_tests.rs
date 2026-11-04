@@ -480,3 +480,61 @@ fn the_canvas_container_is_the_windows_content_area_in_both_map_modes() {
         );
     }
 }
+
+/// A wheel notch steps from where the view is **heading**, so notches accumulate while the
+/// smooth zoom is still easing toward the last one.
+///
+/// Before this, `ZoomIn`/`ZoomOut` read `GetCanvasScale()` — the live, easing value. The ease
+/// closes about 63% of the gap a second, so the notch after the first found the same rung still
+/// under it and re-set the target it already had: measured live at grom's window size with his
+/// addons, four wheel-down notches moved the ladder one step and two more moved it none, which
+/// is what "scroll only goes a little way out" is. The ladder here is synthetic because the
+/// rule has to hold for a canvas addon's own ladder, which is the only kind with enough rungs
+/// for the defect to show — `CreateZoomLevels` is the documented place to replace it.
+#[test]
+fn wheel_notches_accumulate_while_the_zoom_is_still_easing() {
+    let Some(s) = harness() else { return };
+    let seat = "local sc = WorldMapFrame.ScrollContainer \
+                sc.zoomLevels = {} \
+                for i = 1, 10 do sc.zoomLevels[i] = { scale = i, layerIndex = 1 } end \
+                sc.currentScale, sc.targetScale, sc.zoomTarget = 5, 5, 5 ";
+    let (a, b, c, live): (f64, f64, f64, f64) = s
+        .eval(&format!(
+            "{seat} \
+             sc:ZoomOut() local a = sc.targetScale \
+             sc:ZoomOut() local b = sc.targetScale \
+             sc:ZoomOut() \
+             return a, b, sc.targetScale, sc.currentScale"
+        ))
+        .unwrap();
+    assert_eq!(
+        (a, b, c),
+        (4.0, 3.0, 2.0),
+        "three notches down the ladder must be three rungs, not one repeated"
+    );
+    assert_eq!(
+        live, 5.0,
+        "and none of it touched the easing scale — the OnUpdate owns that"
+    );
+    let (a, b, c): (f64, f64, f64) = s
+        .eval(&format!(
+            "{seat} \
+             sc:ZoomIn() local a = sc.targetScale \
+             sc:ZoomIn() local b = sc.targetScale \
+             sc:ZoomIn() \
+             return a, b, sc.targetScale"
+        ))
+        .unwrap();
+    assert_eq!((a, b, c), (6.0, 7.0, 8.0), "and the same going in");
+    // The step is still clamped to the ladder's own ends, which is what stops a held wheel
+    // walking the target past a rung that exists.
+    let (lo, hi): (f64, f64) = s
+        .eval(&format!(
+            "{seat} \
+             for _ = 1, 20 do sc:ZoomOut() end local lo = sc.targetScale \
+             for _ = 1, 40 do sc:ZoomIn() end \
+             return lo, sc.targetScale"
+        ))
+        .unwrap();
+    assert_eq!((lo, hi), (1.0, 10.0), "the ladder's own ends hold");
+}

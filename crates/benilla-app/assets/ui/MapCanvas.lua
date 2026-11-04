@@ -753,9 +753,25 @@ function MapCanvasScrollControllerMixin:SetZoomTarget(scale, x, y)
 	end
 end
 
+-- Which rung a wheel notch steps FROM: where the view is heading, not where the ease has got
+-- to. `currentScale` closes about 63% of the gap a second (`SCALE_RATE`), so a second notch
+-- arriving a frame after the first re-reads a scale that has barely moved, finds the same rung
+-- under it, and re-sets the target it already has. Measured at the player's own window size
+-- with his addons loaded: four wheel-down notches over the map moved the ladder ONE step
+-- (1.0000 -> 0.9030) and two more moved it none. Stepping from `targetScale` makes notches
+-- accumulate, which is both how it feels in Era and the only way either end of a 27-step
+-- ladder is reachable at all -- OpenMapClassic's runs 0.033 to 2.373, and its bottom rung is
+-- the whole stitched world.
+function MapCanvasScrollControllerMixin:GetZoomStepScale()
+	-- Through `GetCanvasScale`, because it clamps every held scale onto the current ladder as a
+	-- side effect, and a canvas addon can have replaced the ladder since the last notch.
+	local live = self:GetCanvasScale()
+	return self.targetScale or live
+end
+
 function MapCanvasScrollControllerMixin:ZoomIn()
 	local n = table.getn(self.zoomLevels)
-	local current = self:GetCanvasScale()
+	local current = self:GetZoomStepScale()
 	for i = 1, n do
 		if self.zoomLevels[i].scale > current + 0.0001 then
 			self:SetZoomTarget(self.zoomLevels[i].scale)
@@ -765,7 +781,7 @@ function MapCanvasScrollControllerMixin:ZoomIn()
 end
 
 function MapCanvasScrollControllerMixin:ZoomOut()
-	local current = self:GetCanvasScale()
+	local current = self:GetZoomStepScale()
 	for i = table.getn(self.zoomLevels), 1, -1 do
 		if self.zoomLevels[i].scale < current - 0.0001 then
 			self:SetZoomTarget(self.zoomLevels[i].scale)
