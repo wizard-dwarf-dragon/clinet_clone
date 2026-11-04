@@ -85,6 +85,7 @@ mod spellbook;
 mod state;
 mod stdlib_backport;
 mod string_methods;
+mod string_trim;
 mod table_util;
 mod taxi_map;
 mod timer;
@@ -165,6 +166,7 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set("C_Map", c_map)?;
     g.set("C_MapExplorationInfo", uimap::install_exploration(lua)?)?;
     uimap::install_globals(lua)?;
+    uimap::install_all_textures(lua)?;
     taxi_map::install(lua)?;
     g.set("C_PlayerCache", player_cache::install(lua)?)?;
     g.set("C_PlayerInfo", player_info::install(lua)?)?;
@@ -200,6 +202,8 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     tooltip::install(lua)?;
     stdlib_backport::install(lua)?;
     string_methods::install(lua)?;
+    // After `string_methods`: `string.trim` is reached as `("x"):trim()` through that metatable.
+    string_trim::install(lua)?;
     table_util::install(lua)?;
     // After `item::install`: the mixin's `IsValid` calls `C_Item.DoesItemExist`. Only at *call*
     // time, as `color_mixin.rs` explains for `CreateColor`, so the order is for the reader rather

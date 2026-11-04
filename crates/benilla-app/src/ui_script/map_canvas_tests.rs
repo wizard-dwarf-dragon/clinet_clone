@@ -538,3 +538,51 @@ fn wheel_notches_accumulate_while_the_zoom_is_still_easing() {
         .unwrap();
     assert_eq!((lo, hi), (1.0, 10.0), "the ladder's own ends hold");
 }
+
+/// The container takes the mouse, and out-levels the map window so it actually gets it.
+///
+/// The map's mouse surface used to be 1.12's `WorldMapButton` alone, which is pinned to the
+/// canvas child — so once a canvas addon scales the canvas down, the button shrinks away from
+/// the container and the rest of the visible map has no mouse surface at all. Measured at the
+/// world view with OpenMapClassic driving: a 23x16 px button inside a 701x468 px window. A press
+/// on the other 99% reached the next frame that takes the mouse, which with pfUI loaded is
+/// `WorldMapFrame` itself — a `RegisterForDrag("LeftButton")` handle for the whole window.
+///
+/// The level matters as much as the mouse bit: the hit sweep probes one `(strata, level)` plane
+/// in link order and a parent is linked before its children, so a container tied with its own
+/// parent loses every press to it.
+#[test]
+fn the_container_takes_the_mouse_and_out_levels_the_window() {
+    let Some(mut s) = harness() else { return };
+    s.run("ShowUIPanel(WorldMapFrame)").unwrap();
+    s.resolve();
+    let (mouse, wheel, has_down, sc_level, map_level, button_level): (
+        bool,
+        bool,
+        bool,
+        i64,
+        i64,
+        i64,
+    ) = s
+        .eval(
+            "local sc = WorldMapFrame.ScrollContainer \
+             return sc:IsMouseEnabled() and true or false, \
+                    sc:IsMouseWheelEnabled() and true or false, \
+                    sc:GetScript(\"OnMouseDown\") ~= nil, \
+                    sc:GetFrameLevel(), WorldMapFrame:GetFrameLevel(), WorldMapButton:GetFrameLevel()",
+        )
+        .unwrap();
+    assert!(mouse, "the container takes the mouse");
+    assert!(wheel, "...and the wheel, for the same bare area");
+    assert!(has_down, "...and drives the controller from it");
+    assert!(
+        sc_level > map_level,
+        "the container ({sc_level}) must out-level the map window ({map_level}), or the sweep \
+         gives the press to the parent"
+    );
+    assert!(
+        button_level > sc_level,
+        "and 1.12's own surface ({button_level}) stays above the container ({sc_level}), so it \
+         keeps every press it does reach"
+    );
+}

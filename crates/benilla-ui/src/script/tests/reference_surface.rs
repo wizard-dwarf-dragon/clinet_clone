@@ -306,6 +306,12 @@ fn allowed_beyond_1_12() -> HashSet<&'static str> {
         // `SlashCmdList` outright and would drop entries made before it.
         "FocusUnit",
         "ClearFocus",
+        // ClassicAPI's `strtrim` (script/compat/classic_api/string_trim.rs). 1.12 has no such
+        // global and `script/stdlib.rs` still refuses it on the 1.12 surface for that reason;
+        // this build claims ClassicAPI, whose client does have it, and the corpus calls it bare
+        // in eight places. The one that forced it: OpenMapClassic's `Map/Pins.lua:57` trims a
+        // pin's note, so with the global nil every dropped map pin raised and none was stored.
+        "strtrim",
         // SuperWoW's UnitPosition/CursorPosition (script/compat/superwow.rs): world XYZ, not a
         // 1.12 verb.
         "UnitPosition",

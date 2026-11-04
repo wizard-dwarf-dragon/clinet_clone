@@ -661,6 +661,60 @@ pub(super) fn install_exploration(lua: &Lua) -> mlua::Result<Table> {
     Ok(t)
 }
 
+/// `BenillaMapTextures(uiMapID)` — every overlay a map has, explored or not, in
+/// `GetExploredMapTextures`' own shape with an `explored` flag added.
+///
+/// Era's API has no such call because Era's client has no use for one: a modern map addon that
+/// wants to show unexplored ground ships a **table of FileDataIDs** scraped from the retail
+/// client (OpenMapClassic's `ns.MapReveal`, 41 maps of them) and hands those straight to
+/// `SetTexture`. Those ids name retail files; this client has none of them, so reveal mode drew
+/// exactly nothing and "show unexplored areas" was a switch with no effect — measured, the same
+/// view with the fog `default` and `reveal` is pixel-identical.
+///
+/// The overlays themselves are not missing: `WorldMapOverlay.dbc` has every one of them with its
+/// texture and its rect, and the explored half already draws from exactly this function. All
+/// that was missing was a way to ask for the other half. Named for this client rather than
+/// dressed as a `C_` member, as `BenillaMapIDForSelection` is, so no addon mistakes it for an
+/// API it can expect elsewhere; the port that uses it feature-tests the name.
+pub(super) fn install_all_textures(lua: &Lua) -> mlua::Result<()> {
+    lua.globals().set(
+        "BenillaMapTextures",
+        lua.create_function(|lua, ui_map_id: Option<u32>| {
+            let model = lua.app_data_ref::<Model>().expect("model app_data");
+            let wm = &model.worldmap;
+            let Some(node) = ui_map_id.and_then(|id| uimap::node(wm, id)) else {
+                return Ok(Value::Nil);
+            };
+            let out = lua.create_table()?;
+            let Some((_, zone)) = views(wm, node) else {
+                return Ok(Value::Table(out));
+            };
+            for o in &zone.overlays {
+                let row = lua.create_table()?;
+                row.set("textureWidth", o.width)?;
+                row.set("textureHeight", o.height)?;
+                row.set("offsetX", o.offset_x)?;
+                row.set("offsetY", o.offset_y)?;
+                let (cols, rows) = (o.width.div_ceil(TILE), o.height.div_ceil(TILE));
+                let files = lua.create_table()?;
+                for n in 1..=(cols * rows) {
+                    files.set(n, format!("{}{n}", o.texture))?;
+                }
+                row.set("fileDataIDs", files)?;
+                row.set("isShownByMouseOver", false)?;
+                row.set(
+                    "explored",
+                    o.explore_bits
+                        .iter()
+                        .any(|&b| explored_bit(&wm.explored, b)),
+                )?;
+                out.set(out.raw_len() + 1, row)?;
+            }
+            Ok(Value::Table(out))
+        })?,
+    )
+}
+
 /// Bit `n` of the `PLAYER_EXPLORED_ZONES_1` bitset, the same read the window's own overlay gate
 /// makes.
 fn explored_bit(explored: &[u32], n: u32) -> bool {

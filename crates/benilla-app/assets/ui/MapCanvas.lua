@@ -54,9 +54,17 @@ MAP_CANVAS_MOUSE_WHEEL_ZOOM_BEHAVIOR_SMOOTH = 2
 -- values; small enough that the snap is invisible and large enough that the OnUpdate stops.
 local PAN_SNAP = 0.0005
 local SCALE_SNAP = 0.001
--- How fast the view approaches its target, per second, as a fraction closed.
+-- How fast the view approaches its target, per second, as a fraction closed: the ease closes
+-- `1 - 0.5^(elapsed * RATE / 7)` of the remaining gap, so the half-life is `7 / RATE` seconds.
+--
+-- The scale's was 10 — a 0.7 s half-life, still visibly moving two seconds after the last wheel
+-- notch. That was tolerable only while a notch could not accumulate, because the target was never
+-- more than one rung away; once notches add up the glide is the thing you feel. grom, 2026-11-04:
+-- *"scroll is better but feels pretty slippery, like scrolls past where I stop scrolling."* At 24
+-- the half-life is 0.29 s and a multi-rung spin lands about where the wheel stopped. The pan's is
+-- left alone: dragging writes the scroll directly and never eases.
 local PAN_RATE = 10
-local SCALE_RATE = 10
+local SCALE_RATE = 24
 -- A drag under this many pixels is still a click, which is what `WouldCursorPositionBeClick`
 -- answers; Era's own threshold.
 local CLICK_SLOP = 5
@@ -1842,10 +1850,24 @@ local function BuildCanvas()
 			sc:SetPoint("TOPLEFT", map, "TOPLEFT", 0, 0)
 		end
 	end
-	-- No mouse of its own: the map's mouse surface is 1.12's `WorldMapButton`, which covers the
-	-- same rect and is above this in the tree, so a mouse-enabled container here would never see
-	-- a press anyway. The hooks below drive the controller from that button instead.
-	sc:EnableMouse(false)
+	-- The container takes the mouse as well, UNDER 1.12's `WorldMapButton`.
+	--
+	-- The button was the whole mouse surface here, on the reasoning that it covers the same rect
+	-- and sits above this in the tree. That holds at rest and stops holding the moment a canvas
+	-- addon scales the canvas: the button is pinned to the canvas child, so at a scale below 1 it
+	-- shrinks away from the container and leaves the rest of the visible map with no mouse
+	-- surface at all. A press there reaches the next frame that takes the mouse, which with pfUI
+	-- loaded is `WorldMapFrame` itself -- `modules/map.lua:45` makes the whole window a
+	-- `RegisterForDrag("LeftButton")` handle -- so dragging the map moved the window instead of
+	-- panning, and whether it did depended on the zoom and where you grabbed. grom, 2026-11-04:
+	-- *"sometimes its panning the map as it should and sometimes its grabbing and moving the
+	-- whole window, this should only happen on the borders."*
+	--
+	-- The button still wins wherever it reaches, being deeper; this only catches what used to
+	-- fall through the floor, and it drives the same controller, so a pan begun on either is one
+	-- gesture. It takes no clicks (`RegisterForClicks` is never called), so it cannot swallow a
+	-- click the map's own surface would have had.
+	sc:EnableMouse(true)
 
 	-- ...and the container crops everything below it as well, which the ScrollFrame alone does
 	-- not: that crops the scroll child's subtree, and an addon is free to parent a layer to the
@@ -1996,6 +2018,43 @@ local function BuildCanvas()
 	end)
 	button:EnableMouseWheel(true)
 	button:RegisterForClicks("LeftButtonUp", "RightButtonUp", "MiddleButtonUp")
+
+	-- ...and the same three off the container, for the part of the window the button has shrunk
+	-- away from. `OnUpdate` is the button's alone: the controller eases once a frame, and two
+	-- callers would ease it twice.
+	--
+	-- The container must out-level the map window, and the button must out-level the container.
+	--
+	-- The hit sweep probes one `(strata, level)` plane in **link** order, and a parent is linked
+	-- before its children (`0x764aa0`; `TargetFrame.lua:33` relies on it), so a frame tied with
+	-- its own parent loses every press to it. Tied with `WorldMapFrame` the container took
+	-- nothing, which is a mouse-enabled container that still handed the drag to pfUI.
+	--
+	-- Re-asserted on every show, not seated once: `WorldMapFrame` is level 0 while this builds
+	-- and 1 once `ShowUIPanel` has raised it, so a level computed at build time ties the moment
+	-- the window is first opened.
+	local function SeatLevels()
+		local base = map:GetFrameLevel() or 0
+		sc:SetFrameLevel(base + 1)
+		if canvas:GetFrameLevel() <= sc:GetFrameLevel() then
+			canvas:SetFrameLevel(sc:GetFrameLevel() + 1)
+		end
+		if button:GetFrameLevel() <= canvas:GetFrameLevel() then
+			button:SetFrameLevel(canvas:GetFrameLevel() + 1)
+		end
+	end
+	SeatLevels()
+	map:HookScript("OnShow", SeatLevels)
+	sc:SetScript("OnMouseDown", function()
+		sc:OnMouseDown(arg1)
+	end)
+	sc:SetScript("OnMouseUp", function()
+		sc:OnMouseUp(arg1)
+	end)
+	sc:SetScript("OnMouseWheel", function()
+		sc:OnMouseWheel(arg1)
+	end)
+	sc:EnableMouseWheel(true)
 
 	-- Seat the first map before anything reads `GetMapID()`: the stock window has already resolved
 	-- the player's zone by the time this runs, so the canvas starts where the window is.
