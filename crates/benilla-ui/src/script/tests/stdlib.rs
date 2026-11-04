@@ -146,6 +146,37 @@ fn strsplit_splits_plain_and_keeps_empty_fields() {
     );
 }
 
+/// `string.split` is the same function reached as a METHOD, which puts the delimiter on the left
+/// of the colon: Ace3's `AceConfigDialog-3.0` and its `TreeGroup` widget both spell it
+/// `("\001"):split(uniquevalue)`. It answers one value per field, like `strsplit` -- a table
+/// instead raises `invalid value (table) at index 1 in table for 'concat'` inside `Select`, which
+/// is how BigWigs' own `function string:split` used to take down the options window of every Ace3
+/// addon in the folder.
+#[test]
+fn string_split_is_strsplit_reached_as_a_method() {
+    let s = script();
+    assert!(
+        s.eval::<bool>(r#"return string.split == strsplit"#)
+            .unwrap(),
+        "the method and the global must be one function, so neither can drift from the other"
+    );
+    // The Ace3 call shape, verbatim: the delimiter is the subject of the call.
+    assert_eq!(
+        s.eval::<String>("local a, b, c = (\"\\001\"):split(\"a\\001b\\001c\") return a .. b .. c")
+            .unwrap(),
+        "abc"
+    );
+    // One value per field, not a table: read the arity through locals, as 1.12 has no `select`.
+    assert_eq!(
+        s.eval::<i64>(
+            r#"local a, b = ("\001"):split("a\001b") return (type(a) == "string" and b == "b") and 1 or 0"#
+        )
+        .unwrap(),
+        1,
+        "a table answer is what broke every Ace3 options window"
+    );
+}
+
 /// `trim` is TurtleWoW's own name for `strtrim` semantics, and every one of its callers writes it
 /// identically as `gsub(str, "^%s*(.-)%s*$", "%1")` (aux-addon `util.lua`, ShaguDPS `parser.lua`).
 /// Both ends go, interior spacing stays — the guild-roster filter relies on the whole of it.

@@ -379,6 +379,14 @@ do
         return unpack(result)
     end
 
+    -- `string.split` is `strsplit` reached as a method, and the delimiter is the subject of the
+    -- call: Ace3's `AceConfigDialog-3.0` and its `TreeGroup` widget both spell it
+    -- `("\001"):split(uniquevalue)`, so `self` is the delimiter and the argument is the string.
+    -- Same function, same argument order, no wrapper. It is here for the same reason as the four
+    -- names above -- the addon corpus this client loads calls it, and a missing one raises
+    -- `attempt to call method 'split'` and takes the options window down with it.
+    string.split = strsplit
+
     -- `...` reads as an EXPRESSION nowhere in 5.0 (`lua50` deletes that `simpleexp` arm), so
     -- `strjoin` takes its arguments out of `arg`, which holds the VARARGS alone — 5.0's rule, and
     -- `function(a, ...)` called with three answers `arg.n == 2`. The named `delimiter` is not in it.

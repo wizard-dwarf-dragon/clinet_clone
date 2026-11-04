@@ -61,6 +61,30 @@ fn probe_steps(rest: &[String]) -> Vec<addon_harness::probe::Step> {
             "--plates" => Some(addon_harness::probe::Step::Plates(
                 rest.get(i + 1).and_then(|n| n.parse().ok()).unwrap_or(3),
             )),
+            "--click" => {
+                let spec = rest.get(i + 1)?;
+                let mut it = spec.split(',');
+                let x: f32 = it.next()?.trim().parse().ok()?;
+                let y: f32 = it.next()?.trim().parse().ok()?;
+                let b = it.next().unwrap_or("LeftButton").trim().to_string();
+                Some(addon_harness::probe::Step::Click(x, y, b))
+            }
+            "--drag" => {
+                let spec = rest.get(i + 1)?;
+                let v: Vec<f32> = spec
+                    .split(',')
+                    .filter_map(|p| p.trim().parse().ok())
+                    .collect();
+                (v.len() == 4).then(|| addon_harness::probe::Step::Drag(v[0], v[1], v[2], v[3]))
+            }
+            "--wheel" => {
+                let spec = rest.get(i + 1)?;
+                let mut it = spec.split(',');
+                let x: f32 = it.next()?.trim().parse().ok()?;
+                let y: f32 = it.next()?.trim().parse().ok()?;
+                let d: f32 = it.next().unwrap_or("-1").trim().parse().ok()?;
+                Some(addon_harness::probe::Step::Wheel(x, y, d))
+            }
             "--mouse" => {
                 let (x, y) = rest.get(i + 1)?.split_once(',')?;
                 Some(addon_harness::probe::Step::Mouse(

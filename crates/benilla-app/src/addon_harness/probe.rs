@@ -42,6 +42,21 @@ pub enum Step {
     /// Move the cursor to `(x, y)` in UI units (y-up from the bottom-left), firing the real
     /// `OnLeave`/`OnEnter` pair as [`UiScript::mouse_move`] does for the app.
     Mouse(f32, f32),
+    /// Press and release a mouse button at `(x, y)`, through the hit-test the app uses.
+    ///
+    /// Calling a frame's `OnClick` by hand answers "does this handler raise"; it cannot answer
+    /// "does a click reach this frame", which is a different question and the one that matters
+    /// for a map whose whole surface is one button. Drives [`UiScript::mouse_button`] down then
+    /// up, so capture, `OnMouseDown`/`OnMouseUp` and the click dispatch all run as they do live.
+    Click(f32, f32, String),
+    /// Press at `(x1, y1)`, move to `(x2, y2)` in steps, release. A pan is the interaction a
+    /// stitched map lives on and it cannot be driven by `OnClick`: the drag is a press, a run of
+    /// moves while captured, and a release, and only the moves carry the delta.
+    Drag(f32, f32, f32, f32),
+    /// Turn the wheel at `(x, y)`, through the same hit-test. A canvas addon takes the wheel on
+    /// whichever frame is topmost under the cursor, so asking a controller to zoom is not the
+    /// same as turning the wheel over it.
+    Wheel(f32, f32, f32),
     /// Advance one `OnUpdate` frame of `secs`; the answer is what the tick raised, or `no errors`.
     Tick(f32),
     /// Fire a global event into the VM, as the app's own feeds do. The answer is what the
@@ -314,6 +329,64 @@ fn run_steps(script: &mut UiScript, steps: &[Step]) -> Vec<(String, String)> {
                             format!("RAISED: {}", raised.join(" | "))
                         },
                     ),
+                )
+            }
+            Step::Click(x, y, button) => {
+                script.resolve();
+                script.mouse_move(*x, *y);
+                let hit = script
+                    .hit_test_name(*x, *y)
+                    .unwrap_or_else(|| "<nothing>".into());
+                let down = script.mouse_button(*x, *y, button, true);
+                let up = script.mouse_button(*x, *y, button, false);
+                let raised = script.take_errors();
+                (
+                    format!("--click {x},{y},{button}"),
+                    if raised.is_empty() {
+                        format!("= {button} on {hit} (down {down}, up {up})")
+                    } else {
+                        format!("= {button} on {hit} RAISED: {}", raised.join(" | "))
+                    },
+                )
+            }
+            Step::Drag(x1, y1, x2, y2) => {
+                script.resolve();
+                script.mouse_move(*x1, *y1);
+                script.mouse_button(*x1, *y1, "LeftButton", true);
+                // Several moves, not one: a handler that integrates per-move deltas sees nothing
+                // from a single jump, and that is how a canvas pans.
+                const STEPS: u32 = 8;
+                for i in 1..=STEPS {
+                    let t = i as f32 / STEPS as f32;
+                    script.mouse_move(x1 + (x2 - x1) * t, y1 + (y2 - y1) * t);
+                    // A frame per move, not just a move: a canvas pans from its `OnUpdate`,
+                    // which reads the live cursor. Without the tick the cursor arrives at the
+                    // far end having passed through nothing, and the drag reads as a no-op.
+                    script.tick(1.0 / 60.0);
+                }
+                script.mouse_button(*x2, *y2, "LeftButton", false);
+                let raised = script.take_errors();
+                (
+                    format!("--drag {x1},{y1}->{x2},{y2}"),
+                    if raised.is_empty() {
+                        "= dragged".to_string()
+                    } else {
+                        format!("= dragged RAISED: {}", raised.join(" | "))
+                    },
+                )
+            }
+            Step::Wheel(x, y, delta) => {
+                script.resolve();
+                script.mouse_move(*x, *y);
+                let took = script.mouse_wheel(*x, *y, *delta);
+                let raised = script.take_errors();
+                (
+                    format!("--wheel {x},{y},{delta}"),
+                    if raised.is_empty() {
+                        format!("= taken={took}")
+                    } else {
+                        format!("= taken={took} RAISED: {}", raised.join(" | "))
+                    },
                 )
             }
             Step::Mouse(x, y) => {

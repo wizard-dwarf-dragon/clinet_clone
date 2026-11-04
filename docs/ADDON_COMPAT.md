@@ -3129,3 +3129,136 @@ function in one, a module method in the other — and SoftSpoken's slider row is
 unguarded widget calls are OpenMapClassic's three and DoiteAuras' two. It was briefly written down
 here that this was also the cause of SoftSpoken's blank settings page. It is not, and that page is
 still open.
+
+## The blank SoftSpoken window was sitting on the map, and the realm's own LibStub put it there
+
+The section above ends saying SoftSpoken's blank settings page "is still open". It is closed now,
+and it turned out to be the same defect as *"none of the map clicks do anything"* — one frame
+causing both.
+
+### What was actually over the map
+
+Driving the real pointer at the middle of the map (`--click`, `--drag`) reached nothing: a hook on
+`WorldMapButton`'s `OnMouseDown` counted **0** hits, although the button was shown, mouse-enabled,
+and its screen rect held the point. A Lua walk of every visible mouse-enabled frame whose screen
+rect contains that point answered with exactly **one** frame, and it was not the map:
+
+```
+mouse-enabled frames over (1143,856): 1
+  <unnamed under UIParent>   Frame   lvl=100  strata=FULLSCREEN_DIALOG  700x500  parent=UIParent
+```
+
+700x500 at `FULLSCREEN_DIALOG` is AceGUI-3.0's default `Frame` container. Its regions named it:
+a `Close` button, the title `SoftSpoken Stories`, and **empty content**. The blank login popup was
+a full-size invisible-looking dialog parked over the centre of the screen, swallowing every click
+meant for the map underneath. Both of grom's reports were one frame.
+
+`hit_test_name` had been printing `<nothing>` for that point the whole time. That is the probe's
+blind spot, not a client fault — it returns `None` for an unnamed frame, and this frame has no
+name. **Ask what holds the point, not what it is called.**
+
+### Why the window was left shown
+
+`SoftSpoken_Stories/Options.lua:357` builds it inside a `pcall`ed step:
+
+```lua
+RunOptionalStep("AceGUI options frame", function()
+    self.frame = AceGUI:Create("Frame")      -- AceGUI shows a container on acquire
+    AceConfigDialog:Open("SpokenQuests", self.frame)
+    self.frame:SetLayout("Fill")
+    self.frame:Hide()                        -- the LAST line
+end)
+```
+
+`AceGUI:Create` shows the container, and `Hide()` is the final statement. Anything that raises in
+between leaves a shown, empty, screen-covering window and records the reason where nobody looks —
+`VoiceOver.Options.initializationErrors`. Reading that table gave the real error in one step:
+
+```
+AceGUI-3.0.lua:282: attempt to perform arithmetic on local `argc' (a string value)
+```
+
+### The realm's LibStub hardcodes every library to minor 2
+
+`AceGUI-3.0.lua:282` is `WidgetBase.Fire`, and the live copy was **MasterTradeSkills'** — Ace3v,
+minor 34 — although OpenMapClassic ships minor **41**. Every library in `LibStub.minors` read `2`.
+That is not a bug of ours. `Interface\FrameXML\AIO\Dep_LibWindow-1.1\LibStub.lua`, listed by the
+realm's own `FrameXML.toc:162` and therefore loaded before any addon, ships this:
+
+```lua
+function LibStub:NewLibrary(major, minor)
+    assert(type(major) == "string", "Bad argument #2 to `NewLibrary' (string expected)")
+    minor = 2
+```
+
+Upstream reads `minor = assert(tonumber(strmatch(minor, "%d+")), …)`; 1.12's Lua 5.0 has no
+`strmatch`, and whoever packaged the AIO transport "fixed" the line by nailing the value. So
+**every library registers as minor 2, and the first copy of each to load keeps it** — later,
+higher copies get `oldminor >= minor` and are refused.
+
+Widget *types* are a separate registry: `RegisterWidgetType(name, ctor, version)` compares real
+versions, so OpenMapClassic's modern widgets (`Frame`=30, `TabGroup`=38, `TreeGroup`=49) **do**
+replace Ace3v's inside the Ace3v core. The result is an old core hosting modern widgets, and the
+two disagree about one argument:
+
+| | signature | a tab click sends |
+|---|---|---|
+| Ace3v | `Fire(self, name, argc, a1…a10)` | `Fire("OnGroupSelected", 1, value)` |
+| modern | `Fire(self, name, ...)` | `Fire("OnGroupSelected", value)` |
+
+The modern widget's first payload value lands in `argc`, and `argc+3` raises on a string.
+
+Finding this took four wrong turns worth recording, because each looked like a client bug: a
+verbatim replica of the file registers correctly; `strfind(34, "(%d+)")` coerces the number and
+captures `34` exactly as the reference does; the function's `getfenv` *is* `_G` and every global in
+it is the right one; and a known-good `NewLibrary` installed on the live table stores the right
+value. The function was simply not from the file it looked like it came from. **A Lua function
+will name its own file if you make it raise** — `pcall(f, nil, "X", 5)` answered
+`Interface\FrameXML\AIO\Dep_LibWindow-1.1\LibStub.lua:26`, and that ended the search. `debug` is
+absent here, so forcing a raise is the way to ask.
+
+### The port edit
+
+`WidgetBase.Fire` in both Ace3v copies (MasterTradeSkills, SoftSpoken_Stories) now shifts a
+non-numeric count into the payload and counts what arrived. Every Ace3v caller passes a number, so
+a non-number is unambiguously a modern widget's first argument; the shift gives up the tenth slot,
+which no AceGUI widget reaches. Ace3v's own callbacks take `(widget, event, argc, value)` —
+`GroupSelected(widget, event, _, uniquevalue)` in its `AceConfigDialog-3.0` — so a computed count
+is exactly what they want, and the modern widgets become correct callers rather than tolerated
+ones.
+
+With that in, `initializationErrors` is **0**, the window is `shown=0` at login, nothing covers the
+map, and a real `--drag` pans it. The settings window opens with its real tabs — Audio, General,
+Voice Packs, Profiles — and clicking them switches pages with no raise.
+
+### Two more defects it was hiding
+
+Opening all three registered options tables (`MasterTradeSkills`, `OpenMapClassic`,
+`SpokenQuests`) found two failures that had been unreachable behind the first one:
+
+- **`issecretvalue`** — OpenMapClassic's vendored modern `AceGUIWidget-Heading.lua:33` calls it
+  bare. It is a recent retail global that neither 1.12 nor this realm has, so it raised on the
+  first heading drawn. The addon's *own* `Core.lua:159` already guards it
+  (`issecretvalue ~= nil and issecretvalue(v) or false`); the widget now guards it the same way.
+  Guarding the caller beats inventing a client global for a feature this client does not have.
+- **`string.split` answered a table.** Ace3's `AceConfigDialog-3.0` and its `TreeGroup` both spell
+  it `("\001"):split(uniquevalue)` — delimiter on the left of the colon — and got a table, so
+  `tconcat(path, "\001", 1, i)` raised `invalid value (table) at index 1`. The clobber was
+  `function string:split` in **BigWigs' `Plugins/SpellRequests.lua:172`**, which answers a table
+  and reads subject and delimiter the other way round. Nothing in BigWigs ever called it; pfUI
+  names this exact override in `api/api.lua:97` as its reason for not delegating. Removed there,
+  and `string.split = strsplit` added to the client's beyond-1.12 string family, which is the same
+  function with the same argument order.
+
+All three windows now open clean: MasterTradeSkills 4 labels (its real first page), OpenMapClassic
+**83**, SpokenQuests 6. Session errors across the whole folder: **0**.
+
+### The harness was lying about panning
+
+Before any of this, `--drag` reported that the map would not pan while calling
+`ScrollContainer:OnMouseDown("LeftButton")` by hand panned it correctly. `Step::Drag` moved the
+cursor eight times and **never advanced a frame**, and a canvas pans from its `OnUpdate`, which
+reads the live cursor. With a tick per move the same drag walks `0.5000,0.5000 →
+0.7582,0.3073 → 0.5080,0.5161`, and `0.7582,0.3073` is exactly what hand-driving produced. A
+gesture instrument that does not tick measures nothing: **the frame between the moves is the
+gesture.**
