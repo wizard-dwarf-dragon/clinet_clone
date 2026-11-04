@@ -907,7 +907,16 @@ pub(crate) mod schedule_tests {
     /// `Res<SoundConfig>` reader in the frame, which measured 43 pairs under
     /// `WOW_AMBIGUITY_DUMP=1`. The orders that *could* decide something are declared: after the
     /// Lua pass that arms the edge, before the sound drain that plays what that pass queued.
-    const UPDATE_ACTIONABLE_CEILING: usize = 4_955;
+    /// +1 for `ui_script::demo_unit_feed`, which now reads `Res<Player>` so the server-less
+    /// capture's synthetic player carries its own **world position** — the field
+    /// `C_Map.GetPlayerMapPosition` and SuperWoW's `UnitPosition` answer from, and without it a
+    /// capture was the one client where the 1.12 map verb and the modern one disagreed. Its one
+    /// pair is against `player::camera_saved::load_camera_pose`, the one-shot that writes `Player`
+    /// when a character's saved camera is restored. The two cannot both do anything in the same
+    /// process: this one is `run_if(capture_ui_active)`, and a capture has no roster identity, so
+    /// `load_camera_pose` returns at its first line. Were they ever both live, the order would
+    /// decide only which frame the synthetic snapshot first carries the restored position.
+    const UPDATE_ACTIONABLE_CEILING: usize = 4_956;
     const UPDATE_ACTIONABLE_SLACK: usize = 40;
 
     fn ratchet(what: &str, n: usize, ceiling: usize, slack: usize) {

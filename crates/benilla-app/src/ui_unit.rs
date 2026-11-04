@@ -973,6 +973,23 @@ fn raw_unit_fields(
     out
 }
 
+/// A streamed object's `Transform` as [`UnitState::position`]: **world yards**, not Bevy's frame.
+///
+/// A network-synced object's transform is Bevy space (`wow_to_bevy`: `(-y, z, -x)`), and every
+/// reader of that field wants what the real DLLs answer — SuperWoW's `UnitPosition` and
+/// UnitXP_SP3's `getUnitPosition` both hand back the game's own `(x, y, z)`, and
+/// `C_Map.GetPlayerMapPosition` un-lerps the player's world point against `WorldMapArea`'s yard
+/// rect. Read raw, the two map axes are swapped and negated and the third is the *height*, so a
+/// zone's rect rejects the point outright — `GetPlayerMapPosition` answers nil, which is
+/// OpenMapClassic's "You aren't on the world map here" and every stitched-map arrow declining to
+/// place itself — while a continent's wide rect accepts a plausible wrong one and the arrow lands
+/// somewhere else on the map. Distance was the one read this did not break, the transform being
+/// rigid: `minimap::blips::party_member_pos` had the conversion all along, three feet away.
+fn wow_position(t: &Transform) -> (f32, f32, f32) {
+    let w = benilla_assets::coords::bevy_to_wow(t.translation);
+    (w[0], w[1], w[2])
+}
+
 pub(crate) fn snapshot(
     store: &ObjectStore,
     name: Option<String>,
@@ -1487,11 +1504,7 @@ fn feed_units(
         let name = names
             .resolve_unit(guid.0, Some(store), &commands)
             .map(str::to_string);
-        let position = stores
-            .positions
-            .get(entity)
-            .ok()
-            .map(|t| (t.translation.x, t.translation.y, t.translation.z));
+        let position = stores.positions.get(entity).ok().map(wow_position);
         let mut s = snapshot(store, name, 0, chr, position);
         s.is_player = true;
         // Every token pushed here is streamed, so connected; real link-death rides only the group
@@ -1531,11 +1544,7 @@ fn feed_units(
             store,
             self_pair.map(|(_, s, _)| s),
         );
-        let position = stores
-            .positions
-            .get(e)
-            .ok()
-            .map(|t| (t.translation.x, t.translation.y, t.translation.z));
+        let position = stores.positions.get(e).ok().map(wow_position);
         let mut s = snapshot(store, name, reaction, chr, position);
         s.guid = guid;
         s.is_connected = true;
@@ -1574,11 +1583,7 @@ fn feed_units(
     };
     let token_snapshot = |entity: Entity, guid: u64| -> Option<UnitState> {
         let store = stores.all.get(entity).ok()?;
-        let position = stores
-            .positions
-            .get(entity)
-            .ok()
-            .map(|t| (t.translation.x, t.translation.y, t.translation.z));
+        let position = stores.positions.get(entity).ok().map(wow_position);
         Some(snapshot_ctx.full(guid, store, position))
     };
     // The guid→entity hop (`0x468460`); `index` is absent in a UI-only harness, which resolves
@@ -1939,6 +1944,65 @@ fn combo_edge(last: Option<(u8, u64)>, now: (u8, u64)) -> Option<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// [`UnitState::position`] is published in **world yards**, the frame every reader of it is
+    /// written against: SuperWoW's `UnitPosition` and UnitXP_SP3's `getUnitPosition` answer the
+    /// game's own `(x, y, z)`, and `C_Map.GetPlayerMapPosition` un-lerps the point against
+    /// `WorldMapArea`'s yard rect.
+    ///
+    /// A streamed object's `Transform` is Bevy's frame. Read raw, as this did, the two map axes
+    /// are swapped and negated and the third is the *height* — so `GetPlayerMapPosition` answered
+    /// nil against a zone's rect (OpenMapClassic's "You aren't on the world map here", and every
+    /// stitched-map arrow declining to place itself) and answered a plausible wrong fraction
+    /// against a continent's. Live, the 1.12 verb and the modern one then disagreed about where
+    /// the same player was, which is not a state a real client can be in.
+    #[test]
+    fn a_units_published_position_is_world_yards_not_bevys_frame() {
+        use bevy::ecs::system::RunSystemOnce;
+
+        /// Northshire Abbey, the capture's own parking spot.
+        const WOW: [f32; 3] = [-8949.95, -132.49, 83.53];
+
+        let mut app = App::new();
+        app.add_message::<FieldChanged>();
+        app.init_resource::<Selection>()
+            .init_resource::<UnitFeedState>()
+            .init_resource::<NameCache>()
+            .init_resource::<Reputations>()
+            .init_resource::<crate::ui_party::GroupState>()
+            .init_resource::<crate::ui_chat::ChatLog>()
+            .init_resource::<crate::sound::MessageSounds>()
+            .init_resource::<crate::ui_guild::GuildState>();
+        let (tx, _rx) = crossbeam_channel::unbounded();
+        app.insert_resource(NetCommands(tx));
+        app.insert_non_send_resource(UiScript::new().unwrap());
+        app.world_mut().spawn((
+            SelfPlayer,
+            Guid(0x77),
+            ObjectStore(
+                benilla_protocol::ObjectFields::from_pairs(&[])
+                    .into_created(benilla_protocol::messages::ObjectType::Player),
+            ),
+            Transform::from_translation(benilla_assets::coords::wow_to_bevy(WOW)),
+        ));
+
+        app.world_mut().run_system_once(feed_units).unwrap();
+        let mut script = app.world_mut().non_send_resource_mut::<UiScript>();
+        script.resolve();
+        let (x, y, z): (f32, f32, f32) = script
+            .eval(r#"return UnitPosition("player")"#)
+            .expect("the player's position is published");
+        for (got, want, axis) in [(x, WOW[0], "x"), (y, WOW[1], "y"), (z, WOW[2], "z")] {
+            assert!(
+                (got - want).abs() < 0.01,
+                "{axis}: published {got}, the player is at {want} — a Bevy-frame read answers \
+                 ({}, {}, {})",
+                -WOW[1],
+                WOW[2],
+                -WOW[0],
+            );
+        }
+    }
 
     /// The installed `ChrRaces.dbc` outranks the table benilla carries: every race the chain has
     /// a row for answers that row's `name_lang`, in the world (`UnitRace`) and in the glue

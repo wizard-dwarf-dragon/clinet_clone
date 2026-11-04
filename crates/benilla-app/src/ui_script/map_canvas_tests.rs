@@ -586,3 +586,46 @@ fn the_container_takes_the_mouse_and_out_levels_the_window() {
          keeps every press it does reach"
     );
 }
+
+/// A 1.12 map addon learns the map's scale moved from `SetScale` on the frames it anchors to, and
+/// from nothing else — on 1.12 that is the only thing that *can* move it. The canvas zooms its own
+/// child, so the effective scale such an addon reads is right while the hook that would make it
+/// read it never fires: measured with OpenMapClassic driving a glide from 8x to 30x,
+/// `pfMap.ResizeNodes` ran 0 times and a 16 px icon on `WorldMapButton` drew 25.3 px at one zoom
+/// and 53.1 px at another. With the announcement the same glide runs it 24 times, once an easing
+/// frame.
+///
+/// The announcement passes the frame's **own** scale, so it moves nothing: that is asserted here
+/// too, because a value that is not the frame's own would scale the art a second time.
+#[test]
+fn a_canvas_zoom_tells_the_1_12_frames_their_scale_moved() {
+    let Some(mut s) = harness() else { return };
+    s.run("ShowUIPanel(WorldMapFrame)").unwrap();
+    s.resolve();
+    // Hooked the way an addon hooks it (pfQuest/map.lua:1622-1630), argument and all.
+    s.run(
+        "BenillaScaleCalls, BenillaScaleArgs = 0, {}          for _, f in ipairs({ WorldMapDetailFrame, WorldMapButton }) do              local old = f.SetScale              f.SetScale = function(self, v)                  BenillaScaleCalls = BenillaScaleCalls + 1                  table.insert(BenillaScaleArgs, v)                  return old(self, v)              end          end",
+    )
+    .unwrap();
+    s.run("WorldMapFrame.ScrollContainer:InstantPanAndZoom(2, 0.5, 0.5)")
+        .unwrap();
+    s.resolve();
+    let (calls, detail, button, worst): (i64, f64, f64, f64) = s
+        .eval(
+            "local worst = 0              for _, v in ipairs(BenillaScaleArgs) do                  worst = math.max(worst, math.abs((v or 0) - 1))              end              return BenillaScaleCalls, WorldMapDetailFrame:GetScale(), WorldMapButton:GetScale(), worst",
+        )
+        .unwrap();
+    assert!(
+        calls >= 2,
+        "a zoom has to reach both 1.12 frames (saw {calls} SetScale calls)"
+    );
+    assert!(
+        worst < 1e-6,
+        "the announcement carries the frame's own scale, not a new one (worst |v - 1| = {worst})"
+    );
+    assert_eq!(
+        (detail, button),
+        (1.0, 1.0),
+        "...so both frames are still at scale 1 afterwards"
+    );
+}

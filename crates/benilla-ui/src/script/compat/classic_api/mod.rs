@@ -98,19 +98,28 @@ mod unit_menu;
 
 /// `CLASSIC_API_VERSION`, packed `X*10000 + Y*100 + Z` as upstream packs it.
 ///
-/// **What this number claims, and why it is this number.** It is not a version of benilla's code:
-/// it is a claim about which ClassicAPI *API surface* is present, and real addons gate on it. pfUI
-/// 9.0.25 refuses to load at all below `11304` (its `API_Check.lua`'s `PFUI_CLASSIC_API_MIN`), so
-/// a lower number is not a humbler claim — it is "pfUI is disabled", which is strictly worse for a
-/// player than a few missing functions that error where they are actually used.
+/// **What this number claims.** Not a version of benilla's code: a claim about which ClassicAPI
+/// *API surface* is present, which real addons gate on.
 ///
-/// So this says v1.13.4: the surface pfUI asks for. We do **not** implement every function of that
-/// release (`docs/ADDON_COMPAT.md` has the per-namespace truth, and several namespaces are partial
-/// or absent). An addon reaching for something unbuilt gets a clean `nil`-call error naming the
-/// function, which is how the rest of this compat layer already behaves and is a far better
-/// failure than a silent wrong answer. Raise this only alongside real coverage, and never to
-/// quiet a specific addon without checking what else keys on it.
-const CLASSIC_API_VERSION: i64 = 11304;
+/// **v1.18.0, at grom's ask** — "need classic api to report version 1.18 in our client please".
+/// What is on his disk beside the real client is older: `ClassicAPI.dll`'s PE version resource
+/// reads `FileVersion 1.15.0.0`, and the highest number any addon in his folder tests is pfUI's
+/// `PFUI_CLASSIC_API_LATEST = 11400`, which is only the threshold for its "an update is
+/// available" chat line. So nothing measured here *needs* 11800; it is what the player asked the
+/// client to say, and the risk it carries is written down rather than argued with: an addon that
+/// feature-gates on a version instead of on the function takes a branch into whatever 1.16-1.18
+/// added, and reaches for names this layer may not have.
+///
+/// That risk is bounded by how this layer fails. An addon reaching for something unbuilt gets a
+/// clean `nil`-call error naming the function, which is how the rest of `compat/` already behaves
+/// and is a far better failure than a silent wrong answer. We do **not** implement every function
+/// of that release — `docs/ADDON_COMPAT.md` has the per-namespace truth, and several namespaces
+/// are partial or absent — and this number has never claimed we did.
+///
+/// The floor is unchanged and still load-bearing: pfUI 9.0.25 refuses to load at all below
+/// `11304` (`API_Check.lua`'s `PFUI_CLASSIC_API_MIN`), so a *lower* number is not a humbler
+/// claim, it is "pfUI is disabled".
+const CLASSIC_API_VERSION: i64 = 11800;
 
 /// `INTERFACE_VERSION`: the client's own interface number, 1.12.1's `11200` — the `## Interface`
 /// value a 1.12 `.toc` carries. Unrelated to [`CLASSIC_API_VERSION`] despite living beside it.

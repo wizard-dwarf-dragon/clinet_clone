@@ -1370,6 +1370,38 @@ function MapCanvasMixin:OnMapChanged()
 	self:CallDataProviders("OnMapChanged")
 end
 
+-- The same news, for the addons that were never written to this API.
+--
+-- A 1.12 map addon anchors its icons to `WorldMapDetailFrame` or `WorldMapButton` and keeps them
+-- a constant size on screen by counter-scaling them whenever the map's scale moves. On 1.12 the
+-- only thing that can move it is `SetScale` on one of those frames -- Magnify, Mapster,
+-- `WorldMapFrame_Minimize` -- so that is what such an addon hooks, and it reads the new scale off
+-- `GetEffectiveScale` *inside* the hook rather than from the argument (pfQuest hooks all three of
+-- `WorldMapFrame`, `WorldMapDetailFrame` and `WorldMapButton`, `pfQuest/map.lua:1622-1630`, and
+-- recomputes from `WorldMapButton:GetEffectiveScale()`).
+--
+-- The canvas zooms by scaling its *child*, so the effective scale those addons would read is
+-- already right and the hook that would make them read it never fires: measured over a glide from
+-- 8x to 30x with OpenMapClassic driving, `pfMap.ResizeNodes` ran **0** times, and a 16 px icon on
+-- `WorldMapButton` drew 25.3 px at one zoom and 53.1 px at another. That is grom's "can only see
+-- the pfui pins at certain distances" -- icons sized for whichever zoom they were last built at.
+-- With the announcement the same glide runs it 24 times, once per easing frame, which is what a
+-- 1.12 smooth-zoom addon already costs it.
+--
+-- So announce it the only way 1.12 can hear: `SetScale` with the frame's *own* scale. It is a
+-- notification and nothing else -- the value is unchanged, so nothing moves, nothing is scaled
+-- twice, and an addon that ignores `SetScale` is exactly as it was.
+local function AnnounceScaleToTwelve()
+	for _, f in ipairs({ WorldMapDetailFrame, WorldMapButton }) do
+		if f and f.GetScale and f.SetScale then
+			local scale = f:GetScale()
+			if scale and scale > 0 then
+				f:SetScale(scale)
+			end
+		end
+	end
+end
+
 function MapCanvasMixin:OnCanvasScaleChanged()
 	local pins = self.activePins
 	for i = 1, table.getn(pins) do
@@ -1379,6 +1411,7 @@ function MapCanvasMixin:OnCanvasScaleChanged()
 		end
 	end
 	self:CallDataProviders("OnCanvasScaleChanged")
+	AnnounceScaleToTwelve()
 end
 
 function MapCanvasMixin:OnCanvasPanChanged()

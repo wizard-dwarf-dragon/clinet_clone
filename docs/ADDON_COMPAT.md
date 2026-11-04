@@ -3473,3 +3473,119 @@ entry. Measured: Dun Morogh has 20 overlays, 9 unexplored, and `ns.MapReveal[142
 those 9 as `Interface\WorldMap\DunMorogh\…` paths where it used to carry retail ids. The render
 is **not** verified — the stitch is built before a capture's setup chunk can run, and the addon's
 own switch says `/reload required (overlays built on map open)`.
+
+## Two map verbs disagreed about where the player was
+
+> "even when I hit find me it says I'm not on the map, and where it shows the arrow is still
+> incorrect" — grom
+
+`UnitState::position` is the field three different compat verbs answer from: SuperWoW's
+`UnitPosition`, UnitXP_SP3's `getUnitPosition`, and — through `player_on_continent` —
+`C_Map.GetPlayerMapPosition`. It was fed from a streamed object's `Transform`, **read raw**, and a
+`Transform` is Bevy's frame: `wow_to_bevy` is `(-y, z, -x)`. So the two map axes arrived swapped
+and negated and the third was the player's *height*.
+
+What that does depends on the size of the rect it is un-lerped against, which is why it looked
+like two unrelated defects:
+
+* against a **zone**'s rect — a few thousand yards — the height lands far outside `0..1` and
+  `player_position_on` answers `None`. `C_Map.GetPlayerMapPosition(zone, "player")` → nil, which
+  is OpenMapClassic's `UnitWorld` returning nothing, which is *"You aren't on the world map here
+  (an instance or a place it doesn't cover)."* It is also `Map/StockArrow.lua` declining to place
+  anything, leaving 1.12's own placement — the wrong one — standing. Both reports, one cause.
+* against a **continent**'s rect — sixteen thousand yards — a height of a few hundred yards is
+  comfortably inside `0..1`, so it answers a perfectly plausible wrong fraction.
+
+1.12's own `GetPlayerMapPosition` was never affected: it comes off the per-frame world-map feed
+(`ui_world_map.rs`, `bevy_to_wow` at the top), not off any unit record. So the client was in a
+state no real client can be in — the 1.12 verb placing the arrow and the modern verb saying the
+player was on no map at all. `minimap::blips::party_member_pos` had the conversion all along,
+three feet away.
+
+Fixed at the source, `ui_unit.rs`'s `wow_position`, so every reader gets world yards — which is
+also what the real DLLs answer, so `UnitPosition` stopped being wrong for every addon that does
+its own map arithmetic. Distance was the one read this never broke, the transform being rigid.
+
+Measured in a `ui-worldmap` capture, the player parked at Northshire:
+
+```
+UnitPosition               = -8980, -160, 110          (was nil,nil,nil: see below)
+1.12 GetPlayerMapPosition  = 0.4590921998024, 0.70085144042969
+C_Map …(1415 Eastern Kingdoms) = 0.45909222960472, 0.70085144042969   ← agrees to 7 places
+C_Map …(1429 Elwynn)       = 0.48847541213036, 0.4495050907135
+C_Map …(1426 Dun Morogh)   = nil                       ← correct: he is not in it
+```
+
+and the arrow, centred on its own world point at 8x, lands on the container's centre:
+`arrow 92.61986541748 * 6.323 = 585.64` against `container 585.66674804688` — a third of a pixel.
+
+**The capture could not have shown any of this.** Its synthetic player
+(`ui_script::demo_unit_feed`, the server-less UI fixture) carried no position at all, so every
+`UnitState::position` reader answered nil there and the disagreement was invisible. It now reads
+`Res<Player>` and publishes the capture's own parking spot in world yards; that costs one
+ambiguous pair against `camera_saved::load_camera_pose`, written up at `UPDATE_ACTIONABLE_CEILING`.
+
+## A 1.12 zone's base art is blank parchment, so only the cities drew
+
+> "it will only paint the actual map art for cities it seems, everything else outside of coldridge
+> valley, which I've discovered, is empty, I want to be able to see all of it" — grom
+
+Two shots of the same view (Dun Morogh at 6x, `WOW_CAPTURE_EXPLORED=none`) settle what this is:
+with the fog `default` the map is empty paper carrying nothing but zone names, coastlines and —
+in the middle of it — Ironforge, fully painted. With `reveal` the whole continent is there.
+
+That is not a defect in the art pipeline, it is what the data says. A 1.12 **zone** sheet
+(`Interface\WorldMap\DunMorogh\DunMorogh1..12`) is parchment with the outline on it; every scrap
+of painted terrain is a `WorldMapOverlay` piece, and the client hands out only the explored ones.
+A **city** sheet has no overlays at all — `C_MapExplorationInfo.GetExploredMapTextures(1455)` is
+empty and `BenillaMapTextures(1455)` is empty too — so the whole city is in the base art and draws
+whatever the player has seen. Hence "only the cities", exactly.
+
+So the port's `unexploredMode` default moves to `"reveal"`, with the one-shot migration this
+addon already uses for the kind (`revealMigratedBenilla`, beside `tileModeMigratedBenilla`): a
+save written before the default moved still pins `"default"`, and grom's does. Map fog in the
+menu, or `/omc unexplored default`, puts Blizzard's fog back.
+
+The "Darken unexplored areas" look is now load-bearing where it used to be nearly inert, and it
+has a defect of its own worth writing down before someone rediscovers it: in `dim`, two of Dun
+Morogh's and the Badlands' dungeon-entrance insets draw as solid black rectangles. In `show` the
+same pieces are the small painted insets they should be. Not chased.
+
+## pfQuest's pins were sized for one zoom, because nothing told it the zoom had moved
+
+> "can only see the pfui pins at certain distances" — grom
+
+A 1.12 map addon anchors its icons to `WorldMapDetailFrame`/`WorldMapButton` and keeps them a
+constant size on screen by counter-scaling them whenever the map's scale moves. On 1.12 the only
+thing that can move it is `SetScale` on one of those frames (Magnify, Mapster,
+`WorldMapFrame_Minimize`), so that is what the addon hooks — pfQuest hooks all three of
+`WorldMapFrame`, `WorldMapDetailFrame` and `WorldMapButton` (`pfQuest/map.lua:1622-1630`) and
+recomputes from `WorldMapButton:GetEffectiveScale()` *inside* the hook, which is the right
+arithmetic.
+
+The canvas zooms by scaling its **child**. The effective scale pfQuest would read is therefore
+correct, and the hook that would make it read it never fires. Measured over a glide from 8x to
+30x with the counters armed at a capture's setup chunk:
+
+```
+before   pokes detail=0  button=0  pfMap.ResizeNodes=0    16 px icon → 25.3 px at 2x, 53.1 px at 30x
+after    pokes detail=24 button=24 pfMap.ResizeNodes=24   (one per easing frame)
+```
+
+`MapCanvasMixin:OnCanvasScaleChanged` now announces the same news to 1.12 the only way 1.12 can
+hear it: `SetScale` with each frame's *own* scale. It is a notification and nothing else — the
+value is unchanged, so nothing moves, nothing is scaled twice, and an addon that ignores
+`SetScale` is exactly as it was. `a_canvas_zoom_tells_the_1_12_frames_their_scale_moved` asserts
+both halves, the calls and the unchanged value.
+
+## `CLASSIC_API_VERSION` now says 1.18.0
+
+At grom's ask: *"also need classic api to report version 1.18 in our client please"*. What sits
+beside the real client is older — `ClassicAPI.dll`'s PE version resource reads `FileVersion
+1.15.0.0` — and the highest number any addon in his folder tests is pfUI's
+`PFUI_CLASSIC_API_LATEST = 11400`, the threshold for its "an update is available" chat line, not a
+gate. So nothing measured needs 11800; it is what the player asked the client to say, and the
+trade is the one that constant's own comment has always named: an addon that gates on a version
+rather than on a function takes the newer branch and may reach for a name this layer has not
+built, where it gets a clean `nil`-call error naming the function. The floor is unchanged and
+still load-bearing — below `11304`, pfUI does not load at all.

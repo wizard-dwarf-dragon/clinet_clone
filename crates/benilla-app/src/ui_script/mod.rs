@@ -527,7 +527,11 @@ fn feed_framerate(
 }
 
 /// Synthetic player and target snapshots for a server-less UI capture, and its first events once.
-fn demo_unit_feed(script: Option<NonSendMut<UiScript>>, mut fired: Local<VmMemo<bool>>) {
+fn demo_unit_feed(
+    script: Option<NonSendMut<UiScript>>,
+    player: Res<crate::player::Player>,
+    mut fired: Local<VmMemo<bool>>,
+) {
     /// The synthetic target's guid: a creature high part; only its distinctness matters.
     const DEMO_TARGET_GUID: u64 = 0xF130_0000_0000_0001;
 
@@ -561,6 +565,16 @@ fn demo_unit_feed(script: Option<NonSendMut<UiScript>>, mut fired: Local<VmMemo<
             sex: 2,
             is_player: true,
             player_controlled: true,
+            // Where the capture actually parked us, in world yards. Not cosmetic: this field is
+            // what `C_Map.GetPlayerMapPosition` and SuperWoW's `UnitPosition` answer from, while
+            // 1.12's own `GetPlayerMapPosition` comes off a per-frame feed that needs no unit at
+            // all. Left `None`, the two disagreed in a way no real client ever does — the 1.12
+            // verb placed the arrow and the modern one said the player was on no map — so the
+            // defect a map addon hits could not be reproduced here at all.
+            position: Some({
+                let w = benilla_assets::coords::bevy_to_wow(player.pos);
+                (w[0], w[1], w[2])
+            }),
             ..Default::default()
         }),
     );
