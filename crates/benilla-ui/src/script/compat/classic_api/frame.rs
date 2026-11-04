@@ -831,13 +831,38 @@ mod tests {
         s.run("box:SetEnabled(true)").unwrap();
         assert_eq!(s.eval::<i64>("return box:IsMouseEnabled()").unwrap(), 1);
 
-        // A Slider answers neither the trio nor this: addons duck-type on them.
+        // A Slider answers this one, and nothing else of the enabled family. It used to answer
+        // none of it, held back because addons duck-type to tell a control from a bar -- but the
+        // trio is what they duck-type on, and the trio is still absent. An UNGUARDED call is what
+        // changed it: OpenMapClassic drives `SetEnabled` on every options row that has a
+        // condition (`Map/Panel.lua:1084`), and the nil method took its whole Look tab down.
         s.run(r#"sl = CreateFrame("Slider", "CAEnableSlider")"#)
             .unwrap();
+        for name in ["Enable", "Disable", "IsEnabled"] {
+            assert_eq!(
+                s.eval::<String>(&format!("return type(sl.{name})"))
+                    .unwrap(),
+                "nil",
+                "a Slider is still not a Button: {name} must stay absent"
+            );
+        }
+        // What it does is refuse the mouse, which is what disabled means for a slider; the caller
+        // dims the art itself, as OpenMapClassic does on the line below its call.
+        s.run("sl:EnableMouse(true) sl:SetEnabled(false)").unwrap();
         assert_eq!(
-            s.eval::<String>("return type(sl.SetEnabled)").unwrap(),
-            "nil",
-            "a Slider is not a control"
+            s.eval::<Option<i64>>("return sl:IsMouseEnabled()").unwrap(),
+            None,
+            "a disabled slider takes no mouse"
+        );
+        s.run("sl:SetEnabled(true)").unwrap();
+        assert_eq!(s.eval::<i64>("return sl:IsMouseEnabled()").unwrap(), 1);
+        // `GetBoolOrDefault`, not Lua truthiness: a caller that writes `ok and 1 or 0` means 0 to
+        // be off, and 0 is truthy in Lua.
+        s.run("sl:SetEnabled(0)").unwrap();
+        assert_eq!(
+            s.eval::<Option<i64>>("return sl:IsMouseEnabled()").unwrap(),
+            None,
+            "0 is off, however truthy Lua finds it"
         );
     }
 

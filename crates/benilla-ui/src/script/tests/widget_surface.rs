@@ -635,7 +635,7 @@ const ALLOWED_BEYOND: &[(&str, &str, &str)] = &[
     ),
     (
         "SetEnabled",
-        "Button CheckButton EditBox LootButton",
+        "Button CheckButton EditBox LootButton Slider",
         "ClassicAPI: retail replaced 1.12's Enable/Disable pair (0x780160, 0x7801b0) with the one \
          setter, and later-era addons write it unguarded on their OWN controls — \
          Cinematic/Options.lua:4176 is a tick's own Refresh, and the raise there unwound \
@@ -644,8 +644,14 @@ const ALLOWED_BEYOND: &[(&str, &str, &str)] = &[
          table, which CheckButton and LootButton inherit. EditBox has no pair to compose (the \
          reference gives a box no enabled state at all), so there it writes the mouse and \
          keyboard and drops focus — input refused, text NOT greyed, which 1.12 has no slot for. \
-         A Slider still answers neither this nor the trio: addons duck-type on it to tell a \
-         control from a bar (tests/slider.rs)",
+         A Slider answers this one too, and used not to. The reason it was held back was that \
+         addons duck-type on it to tell a control from a bar -- but the trio is what they \
+         duck-type on (`if widget.IsEnabled then`), that is what tests/slider.rs pins, and a \
+         Slider still answers none of it. What forced the change is an UNGUARDED call: \
+         OpenMapClassic drives it on every options row that has a condition \
+         (Map/Panel.lua:1084), and the nil method took its whole Look tab down. On a Slider it \
+         writes the mouse -- input refused, art NOT greyed, which 1.12 has no slot for; the \
+         caller dims it itself on the next line",
     ),
     (
         "SetShown",

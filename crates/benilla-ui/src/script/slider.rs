@@ -172,6 +172,31 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
 
     // A 1.12 Slider has no enabled state: `Enable`/`Disable`/`IsEnabled` exist only in the Button
     // table (`0x879d00`: `0x77fef0`, `0x77ffd0`, `0x7800b0`), so a Slider must not answer them.
+    //
+    // `SetEnabled` is the later-era setter and is a different matter: it is **beyond 1.12** by
+    // construction, so adding it invents no 1.12 behaviour, and OpenMapClassic calls it on a
+    // Slider unguarded in every options row that has a condition
+    // (`Map/Panel.lua:1084`) -- which took its whole "Look" tab down with
+    // `attempt to call method 'SetEnabled' (a nil value)`.
+    //
+    // What it does here is stop the slider taking the mouse, which is what "disabled" means for
+    // one; the caller dims it itself (`f:SetAlpha(on and 1 or 0.5)` on the line below the call).
+    // Deviation recorded because the later-era widget also greys its art, and this renderer has
+    // no disabled state for a Slider to grey.
+    m.set(
+        "SetEnabled",
+        lua.create_function(|lua, (this, flag): (Table, Value)| {
+            let on = crate::script::binding_abi::bool_or_default(Some(&flag), false);
+            let h = frame_handle_of(lua, &this)?;
+            // Still a Slider check, so the method cannot be lifted onto another frame.
+            with_slider(lua, &this, |_| ())?;
+            lua.app_data_mut::<Model>()
+                .expect("model")
+                .arena
+                .set_mouse_enabled(h, on);
+            Ok(())
+        })?,
+    )?;
 
     // `SetThumbTexture(path [, layer])` or `(r, g, b [, a])`, a region's two `SetTexture` forms, on
     // the thumb region, created on first use.
