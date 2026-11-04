@@ -2951,3 +2951,42 @@ The palette is now read as "as much as the file has", and an index past the end 
 black, which is what an unused index means. `every_world_map_texture_in_the_chain_decodes` walks
 the whole folder: **3553 textures, 7 failures before, 0 after.** It fails on the old decoder,
 which is the only reason to trust it.
+
+## The deep zoom: the minimap over the map
+
+"Zoom in all the way into the minimap mapped out over the map" was one of the two things grom
+named. OpenMapClassic already has the mechanism for a client without FileDataIDs — `/omc tilemode`
+picks between `fdid` (Forever's numeric ids) and `twm`, which asks for
+`textures\Minimap\<folder>\map<col>_<row>`. This install ships **10,884** of those. `/omc status`
+on the fdid default reports `terrain sample summary: loaded YES=0 NO=8`, which is what a client
+with no FileDataIDs has to report.
+
+Switching it raised:
+
+```
+Close.lua:196: bad argument #1 to `pairs' (table expected, got nil)
+```
+
+`local lodPieces, lodPool, wantedLOD` is declared at line 212 and read by `S.ResetMinimapTiles` at
+196. Lua binds a name at compile time, so inside that function the three resolved to the
+**globals** of those names — nil — and every call raised. Its only two callers are `/omc tilemode`
+and `/omc layer close|lod`, so the one switch this client needs could not be thrown. An upstream
+bug; the port edit moves the declaration above the function.
+
+Two port edits, both mirrored at `Addon_Ports/openmap_port/`:
+
+- `Map/Close.lua:194` — the declaration moved above its use.
+- `Map/Close.lua:26` — `minimapTileMode` defaults to `"twm"`. Not a preference: `fdid` cannot
+  resolve a tile on a client that has no FileDataIDs. The blend itself stays off by default,
+  which is upstream's choice (`/omc minimap on`).
+
+Captured at zoom 40 with the blend on: the minimap's own terrain draws through the map's
+parchment, roads and ridges and all, under the zone's labels.
+
+### A second slot on the capture harness
+
+`$WOW_CAPTURE_SETUP=<lua>` runs at the **first aging frame**, early enough to change a setting,
+open something or create a frame and still have the scene settle around it. `$WOW_CAPTURE_EVAL`
+keeps the shutter, where a read and the pixels it explains come from the same frame. The deep-zoom
+shot needed the first: the tile mode has to be switched before anything draws, and a chunk at the
+shutter is a frame too late to appear in the image.

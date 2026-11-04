@@ -869,32 +869,39 @@ struct LateCapture<'w> {
     script: Option<NonSendMut<'w, benilla_ui::script::UiScript>>,
 }
 
-/// `$WOW_CAPTURE_EVAL=<lua>`: run a chunk in the capture's own VM at the shutter and log what it
-/// answers, as `capture eval:` lines.
+/// Run a chunk in the capture's own VM and log what it answers, as `capture <label>:` lines.
+///
+/// Two slots, because a capture has exactly two moments worth reaching:
+///
+///  * **`$WOW_CAPTURE_SETUP`**, at the first aging frame — early enough to change a setting, open
+///    something or create a frame, and still have the scene settle around it before the shutter.
+///  * **`$WOW_CAPTURE_EVAL`**, at the shutter — the settled state, so a number and the pixels it
+///    explains come from the same frame. Reads only: a frame created here is one frame too late
+///    to be in the image.
 ///
 /// A capture is the only harness that has both a renderer and a player's interface, and it had no
 /// way to be *asked* anything — every question about what a shot shows had to be answered by
 /// looking at the picture. A chunk here is read at the one instant the image is taken, so a number
 /// and the pixels it explains come from the same frame. `\n` in the answer is split across lines,
 /// so a probe can return a block.
-fn capture_eval(script: Option<NonSendMut<benilla_ui::script::UiScript>>) {
-    let Ok(chunk) = std::env::var("WOW_CAPTURE_EVAL") else {
+fn capture_lua(var: &str, label: &str, script: Option<NonSendMut<benilla_ui::script::UiScript>>) {
+    let Ok(chunk) = std::env::var(var) else {
         return;
     };
     if chunk.is_empty() {
         return;
     }
     let Some(script) = script else {
-        warn!("capture eval: no interface in this capture, nothing to ask");
+        warn!("capture {label}: no interface in this capture, nothing to ask");
         return;
     };
     match script.eval::<String>(&chunk) {
         Ok(out) => {
             for line in out.lines() {
-                info!("capture eval: {line}");
+                info!("capture {label}: {line}");
             }
         }
-        Err(e) => warn!("capture eval: raised: {e}"),
+        Err(e) => warn!("capture {label}: raised: {e}"),
     }
 }
 
@@ -1050,6 +1057,9 @@ fn drive_capture(
             }
         }
         Phase::Aging(n) => {
+            if n == 0 {
+                capture_lua("WOW_CAPTURE_SETUP", "setup", late.script.take());
+            }
             // No restart on late arrivals: the image already stopped changing before release.
             if n + 1 < age_frames() {
                 Phase::Aging(n + 1)
@@ -1078,7 +1088,7 @@ fn drive_capture(
                 );
                 Phase::ProbeWarmup(0)
             } else {
-                capture_eval(late.script.take());
+                capture_lua("WOW_CAPTURE_EVAL", "eval", late.script.take());
                 commands
                     .spawn(Screenshot::primary_window())
                     .observe(save_to_disk(ctx.out.clone()));
