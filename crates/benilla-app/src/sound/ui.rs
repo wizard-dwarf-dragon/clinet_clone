@@ -25,6 +25,11 @@ use super::{SoundConfig, SoundOutput};
 
 /// Drain the VM's queued `PlaySound` intents into the kit player; drained even with no catalog,
 /// so the queue cannot grow unbounded.
+///
+/// The queue is walked **in call order** and the catalog is checked per play rather than once up
+/// front, because one of the requests is not a play: `SoundRequest::CutEffects` is an addon's
+/// stop, it needs no catalog, and a stop dropped for want of one leaves the clip it meant to
+/// stop playing underneath the next one.
 pub(super) fn drain_ui_sounds(
     script: Option<NonSendMut<UiScript>>,
     kits: Option<ResMut<SoundKits>>,
@@ -39,22 +44,25 @@ pub(super) fn drain_ui_sounds(
     if requests.is_empty() {
         return;
     }
-    let (Some(mut kits), Some(assets)) = (kits, assets) else {
-        debug!(
-            "sound(ui): {} play(s) dropped — no kit catalog",
-            requests.len()
-        );
-        return;
-    };
+    let mut catalog = kits.zip(assets);
+    let mut dropped = 0usize;
     for req in requests {
         let kit_ref = match &req {
+            SoundRequest::CutEffects => {
+                kit::cut_effects_in_order(&mut out);
+                continue;
+            }
             SoundRequest::KitId(id) => KitRef::Id(*id),
             SoundRequest::KitName(name) => KitRef::Name(name),
             SoundRequest::File(path) => {
+                let Some((kits, assets)) = catalog.as_mut() else {
+                    dropped += 1;
+                    continue;
+                };
                 // `PlaySoundFile`: by path, with no kit gates or variation.
                 if let Err(e) = kit::play_file(
-                    &mut kits,
-                    &assets,
+                    kits,
+                    assets,
                     &mut out,
                     &config,
                     path,
@@ -65,10 +73,14 @@ pub(super) fn drain_ui_sounds(
                 continue;
             }
         };
+        let Some((kits, assets)) = catalog.as_mut() else {
+            dropped += 1;
+            continue;
+        };
         // 2D, on the SFX slider (the client's SoundVolume bucket).
         if let Err(e) = kit::play_kit(
-            &mut kits,
-            &assets,
+            kits,
+            assets,
             &mut out,
             &config,
             Vec3::ZERO,
@@ -78,6 +90,9 @@ pub(super) fn drain_ui_sounds(
         ) {
             debug!("sound(ui): {req:?} — {e:#}");
         }
+    }
+    if dropped > 0 {
+        debug!("sound(ui): {dropped} play(s) dropped — no kit catalog");
     }
 }
 

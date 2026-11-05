@@ -1009,21 +1009,59 @@ pub(super) fn arms_effect_cut(was: bool, now: bool) -> bool {
 /// of the toggle is to cut a bark, not to restart the score.
 ///
 /// `kit == 0`, the `PlaySoundFile` path ([`play_file`], whose doc records that id as its own
-/// marker), is **measured, not derived**, and the distinction is worth keeping honest. Stopping
-/// those too is what the first revision of this did, and it silenced SoftSpoken completely:
-/// grom's session carries ten `MasterSoundEffects re-enabled` lines and he heard none of the ten
-/// voice lines that produced them. It has to be excluded, because **every 1.12 voice-over addon
-/// toggles this CVar and then plays its own file** — a cut that reaches file playback cuts the
-/// very thing the toggle was spent to make room for.
+/// marker), depends on **where the cut comes from**, and that is the whole subtlety of this CVar.
+///
+/// A cut that arrives in order with the addon's own calls — [`cut_effects_in_order`], driven by
+/// `SoundRequest::CutEffects` — stops files too, because the addon wrote the stop *before* the
+/// play and the queue preserves that: `SoundQueue.StopKeeping` spends the toggle to stop its own
+/// clip before replaying one, and that is a file.
+///
+/// A cut that arrives from the deferred observer ([`cut_effects_on_reenable`]) spares them. That
+/// path is a frame behind the Lua pass that armed it, so by the time it runs the drain has
+/// already started the clip the toggle was spent to make room for; stopping files there is what
+/// the first revision of this did, and it silenced SoftSpoken completely — grom's session carried
+/// ten `MasterSoundEffects re-enabled` lines and he heard none of the ten voice lines that
+/// produced them.
 ///
 /// Which of the reference's two flag classes a streamed file falls in is not settled here;
-/// `0x4000008`'s meaning is unreversed, so this is a player's measurement standing in for a fact
-/// we do not have. What it costs is the other half of SoftSpoken's use of the toggle:
-/// `SoundQueue.StopKeeping` spends it to stop its *own* clip before replaying one, and that does
-/// nothing again. If the overlapping-replay symptom returns, this is why — and the per-kit line
-/// the stop now logs is what will say so.
-fn stopped_by_reenable(kit: u32, category: SoundCategory) -> bool {
-    matches!(category, SoundCategory::Sfx) && kit != 0
+/// `0x4000008`'s meaning is unreversed. What is settled is the ordering, and the ordering is what
+/// decides whether stopping a file is a stop or a self-inflicted silence.
+fn stopped_by_reenable(kit: u32, category: SoundCategory, files: bool) -> bool {
+    matches!(category, SoundCategory::Sfx) && (files || kit != 0)
+}
+
+/// Stop every playing effect and say what went, shared by the two cut paths.
+fn cut_effects(out: &mut SoundOutput, files: bool, how: &str) {
+    let before = out.channels.len();
+    // Named, not merely counted: which kits a toggle cuts is the only evidence separating "the
+    // bark died, as intended" from "we cut the line the addon was about to speak".
+    let mut stopped: Vec<u32> = Vec::new();
+    let mut spared_files = 0usize;
+    out.channels.retain_mut(|c| {
+        if !stopped_by_reenable(c.kit, c.category, files) {
+            spared_files += usize::from(c.kit == 0 && c.category == SoundCategory::Sfx);
+            return true;
+        }
+        stopped.push(c.kit);
+        c.handle.stop(mixer::declick());
+        false
+    });
+    if !stopped.is_empty() || spared_files > 0 {
+        info!(
+            "sound: MasterSoundEffects re-enabled ({how}) — stopped {} of {before} channel(s), \
+             kits {:?}; spared {spared_files} PlaySoundFile channel(s) (0x7a67a0)",
+            stopped.len(),
+            stopped
+        );
+    }
+}
+
+/// The in-order cut: `SoundRequest::CutEffects`, drained by [`super::ui::drain_ui_sounds`] from
+/// the same queue as the plays, so a toggle the addon wrote before a `PlaySoundFile` is spent
+/// before that file starts — which is where the reference's own stop lands (`0x457500`, inside
+/// the `SetCVar`). This is the path that lets a voice addon stop its own clip.
+pub(super) fn cut_effects_in_order(out: &mut SoundOutput) {
+    cut_effects(out, true, "in order with the addon's own calls");
 }
 
 /// Spend an armed `MasterSoundEffects` enabling edge: stop every playing effect, as the
@@ -1060,28 +1098,7 @@ pub(super) fn cut_effects_on_reenable(
     if !std::mem::take(&mut armed.0) {
         return;
     }
-    let before = out.channels.len();
-    // Named, not merely counted: which kits a toggle cuts is the only evidence separating "the
-    // bark died, as intended" from "we cut the line the addon was about to speak".
-    let mut stopped: Vec<u32> = Vec::new();
-    let mut spared_files = 0usize;
-    out.channels.retain_mut(|c| {
-        if !stopped_by_reenable(c.kit, c.category) {
-            spared_files += usize::from(c.kit == 0 && c.category == SoundCategory::Sfx);
-            return true;
-        }
-        stopped.push(c.kit);
-        c.handle.stop(mixer::declick());
-        false
-    });
-    if !stopped.is_empty() || spared_files > 0 {
-        info!(
-            "sound: MasterSoundEffects re-enabled — stopped {} of {before} channel(s), kits {:?}; \
-             spared {spared_files} PlaySoundFile channel(s) (0x7a67a0)",
-            stopped.len(),
-            stopped
-        );
-    }
+    cut_effects(&mut out, false, "deferred, from the CVar observer");
 }
 
 /// Registration hook for [`super::SoundPlugin`].
@@ -1157,24 +1174,46 @@ mod tests {
         assert!(enabled, "and leave sound effects on");
     }
 
-    /// The toggle cuts barks, leaves the score alone, and — the one grom's silence paid for —
-    /// never touches an addon's own `PlaySoundFile` audio.
+    /// The toggle cuts barks and leaves the score alone, on either path.
     #[test]
-    fn the_reenabling_edge_spares_music_ambience_and_addon_files() {
+    fn the_reenabling_edge_spares_music_and_ambience() {
+        for files in [false, true] {
+            assert!(
+                stopped_by_reenable(1, SoundCategory::Sfx, files),
+                "a kit-played effect is the bark the toggle exists to cut"
+            );
+            assert!(
+                !stopped_by_reenable(1, SoundCategory::Music, files),
+                "music is the reference's mute-not-stop class (`flags & 0x4000008`, `0x7a65a0`)"
+            );
+            assert!(!stopped_by_reenable(1, SoundCategory::Ambience, files));
+        }
+    }
+
+    /// Whether the cut reaches an addon's own `PlaySoundFile` audio is decided by **when** the
+    /// cut arrives, and both answers were paid for by a report.
+    ///
+    /// In order with the addon's calls it must: `SoundQueue.StopKeeping` spends the toggle to
+    /// stop its own clip before replaying it, and the clip is a file. grom, 2026-11-05:
+    /// *"softspoken was repeating zone readouts over and over unless I manually removed them
+    /// from queue."* That is the silenced stop — the old line never stopped, so each replay
+    /// layered over it.
+    ///
+    /// A frame late, from the deferred observer, it must not: by then the drain has already
+    /// started the clip the toggle made room for. That cut silenced SoftSpoken outright — ten
+    /// `MasterSoundEffects re-enabled` lines in grom's 2026-10-30 session and none of the ten
+    /// voice lines heard.
+    #[test]
+    fn only_the_in_order_cut_reaches_an_addons_own_file() {
         assert!(
-            stopped_by_reenable(1, SoundCategory::Sfx),
-            "a kit-played effect is the bark the toggle exists to cut"
+            stopped_by_reenable(0, SoundCategory::Sfx, true),
+            "in order: the stop the addon wrote BEFORE its play, so the file it stops is the \
+             old clip and not the new one"
         );
         assert!(
-            !stopped_by_reenable(1, SoundCategory::Music),
-            "music is the reference's mute-not-stop class (`flags & 0x4000008`, `0x7a65a0`)"
-        );
-        assert!(!stopped_by_reenable(1, SoundCategory::Ambience));
-        assert!(
-            !stopped_by_reenable(0, SoundCategory::Sfx),
-            "kit 0 is `play_file`'s marker, so this is an addon's own `PlaySoundFile`. Cutting \
-             it silenced SoftSpoken outright: every 1.12 voice-over addon toggles this CVar and \
-             then plays its own file, so the cut would take the line the toggle made room for"
+            !stopped_by_reenable(0, SoundCategory::Sfx, false),
+            "a frame late: kit 0 is `play_file`'s marker, and the only file alive by then is \
+             the one the toggle was spent to make room for"
         );
     }
 

@@ -275,8 +275,32 @@ pub(super) fn set_from_engine(model: &mut Model, name: &str, value: String) {
 /// The one store every write goes through; returns the registered spelling when the value moved
 /// and the change was queued. A latched slot stages the write, as the reference's `Set 0x63df50`
 /// stores `latchedValue` and skips `InternalSet`; writing back the applied value unstages it.
+/// The three registered spellings of the master sound enable, which is the one CVar an addon
+/// writes for its *effect* rather than for its value: 1.12's `MasterSoundEffects` and the
+/// later-era `Sound_EnableAllSound`/`Sound_EnableSFX` that the ported addons ask for. Each is its
+/// own registered row, so the edge is per row, which is what an addon toggling one of them means.
+fn is_master_sound_enable(key: &str) -> bool {
+    matches!(
+        key,
+        "mastersoundeffects" | "sound_enableallsound" | "sound_enablesfx"
+    )
+}
+
+/// Does this write turn the master sound enable back **on**? The reference's flag store is
+/// edge-triggered and only this edge reaches the stop (`0x7a67eb`); the disabling edge stops
+/// nothing. A value that does not parse reads as 0, as `atoi` does.
+fn is_sound_reenable(key: &str, was: &str, now: &str) -> bool {
+    let num = |s: &str| s.trim().parse::<f64>().unwrap_or(0.0);
+    is_master_sound_enable(key) && num(was) == 0.0 && num(now) != 0.0
+}
+
 fn store(model: &mut Model, key: &str, value: String) -> Option<String> {
     let slot = model.cvars.get_mut(key)?;
+    // Decided here, where both the old and the new value are in hand, and queued below onto the
+    // *sound* queue rather than left to the `CvarChanged` observer — see
+    // [`crate::script::SoundRequest::CutEffects`] for why the observer is a frame too late to be
+    // the one that cuts.
+    let mut reenabled = false;
     if slot.latched {
         let staged = (value != slot.value).then_some(value.clone());
         if slot.pending == staged && staged.is_some() {
@@ -290,10 +314,16 @@ fn store(model: &mut Model, key: &str, value: String) -> Option<String> {
         if slot.value == value {
             return None;
         }
+        reenabled = is_sound_reenable(key, &slot.value, &value);
         slot.value = value.clone();
     }
     let registered = slot.name.clone();
     model.cvar_changes.push((registered.clone(), value));
+    if reenabled {
+        model
+            .sound_queue
+            .push(super::sound::SoundRequest::CutEffects);
+    }
     Some(registered)
 }
 

@@ -25,6 +25,18 @@ pub enum SoundRequest {
     KitName(String),
     /// `PlaySoundFile("path")`: a file path, no kit.
     File(String),
+    /// The enabling edge of `MasterSoundEffects` (and its two later-era spellings): stop every
+    /// playing effect, the reference's `0x457500` -> `0x7a6570` -> `0x7a67a0`.
+    ///
+    /// **Why it is a queued request and not just the `CvarChanged` observer's job.** The pair
+    /// `SetCVar("MasterSoundEffects", 0)` then `..., 1)` is the only way a 1.12 addon can stop a
+    /// sound that is already playing, and every voice-over addon spends it and then calls
+    /// `PlaySoundFile` for the line it is about to read. The reference stops *inside* the second
+    /// write, so the cut lands between the two calls. The observer cannot: it fires at a command
+    /// flush after the Lua pass, by which time the drain has already started the new clip, and a
+    /// cut there kills the very thing the toggle was spent to make room for. Riding this queue
+    /// puts the cut and the play in one stream, in the order the addon wrote them.
+    CutEffects,
 }
 
 /// One queued `PlayMusic` or `StopMusic`, for the app's Lua music slot.
@@ -158,6 +170,50 @@ mod tests {
             ]
         );
         assert!(s.take_sounds().is_empty());
+    }
+
+    /// `SetCVar("MasterSoundEffects", 0)` then `..., 1)` is the only way a 1.12 addon can stop a
+    /// sound already playing, and it rides this queue so that it keeps its place **in front of
+    /// the `PlaySoundFile` the addon calls next**. This is SoftSpoken's `SoundUtils:StopSound`
+    /// followed by its `PlaySound`, written out: the stop must be request 1 and the play request
+    /// 2, because the app spends them in that order and a stop spent afterwards kills the new
+    /// clip instead of the old one.
+    #[test]
+    fn the_master_sound_toggle_queues_its_cut_ahead_of_the_file_that_follows_it() {
+        let mut s = UiScript::new().unwrap();
+        // The row as the host registers it (`0x45737a`): on by default, so an addon's first
+        // write is the disabling one.
+        s.register_cvars([("MasterSoundEffects", "1")]);
+        s.run(
+            "SetCVar(\"MasterSoundEffects\", 0)\n\
+             SetCVar(\"MasterSoundEffects\", 1)\n\
+             PlaySoundFile(\"Interface\\\\AddOns\\\\SpokenZonesAudio\\\\Sounds\\\\dm.mp3\")",
+        )
+        .unwrap();
+        assert_eq!(
+            s.take_sounds(),
+            vec![
+                SoundRequest::CutEffects,
+                SoundRequest::File("Interface\\AddOns\\SpokenZonesAudio\\Sounds\\dm.mp3".into()),
+            ],
+            "the stop keeps its place ahead of the play"
+        );
+
+        // Only the enabling edge, and only on a move: the disabling write stops nothing in the
+        // reference (`0x7a67eb`), and a re-assert of the value it already holds is not an edge.
+        s.run("SetCVar(\"MasterSoundEffects\", 0)").unwrap();
+        s.run("SetCVar(\"MasterSoundEffects\", 0)").unwrap();
+        assert!(
+            s.take_sounds().is_empty(),
+            "switching sound off cuts nothing"
+        );
+        s.run("SetCVar(\"MasterSoundEffects\", 1)").unwrap();
+        s.run("SetCVar(\"MasterSoundEffects\", 1)").unwrap();
+        assert_eq!(
+            s.take_sounds(),
+            vec![SoundRequest::CutEffects],
+            "one cut for the edge, none for the re-assert"
+        );
     }
 
     #[test]
