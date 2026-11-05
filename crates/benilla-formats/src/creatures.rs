@@ -502,8 +502,8 @@ mod tests {
         }
         assert_eq!(
             tiers,
-            [48, 12516, 887],
-            "tier 1 / tier 2 / tier 3 over the 13452 shipped displays"
+            [48, 12526, 887],
+            "tier 1 / tier 2 / tier 3 over the 13462 shipped displays"
         );
         // One short of the table, and the one is display **185**, whose `modelId` is **0** — a
         // row pointing at no `CreatureModelData` row at all, which 1.12 had none of. The loop
@@ -827,7 +827,7 @@ mod tests {
             );
             n += 1;
         }
-        assert_eq!(n, 13_452, "the whole shipped display table (10534 in 5875)");
+        assert_eq!(n, 13_462, "the whole shipped display table (10534 in 5875)");
     }
 
     /// Fields 11 and 12 are `CameraShakes.dbc` ids; 25 models, all heavy, carry a footstep shake.

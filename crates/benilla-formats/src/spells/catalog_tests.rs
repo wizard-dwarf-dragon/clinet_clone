@@ -945,11 +945,11 @@ fn real_prospecting_effect_is_absent_from_5875() {
         }
     }
     // A scan that read nothing would pass too, so pin the row count.
-    // 28046 rows now, where 5875 had 22357 reaching this scan — the realm's additions. Still
+    // 28055 rows now, where 5875 had 22357 reaching this scan — the realm's additions. Still
     // three slots apiece, which is the shape this is really guarding.
     assert_eq!(
         slots,
-        28046 * 3,
+        28055 * 3,
         "every effect slot of every shipped row was read"
     );
 }
@@ -1403,7 +1403,9 @@ fn real_spell_family_columns_carry_the_modifier_gate() {
     assert_eq!(
         families,
         [
-            (0, 22387),
+            // 22387 before the 2026-11-04 client update, whose nine new mount spells
+            // (65417-65425, the Dragonhawks and the Blood Ring pair) all carry family 0.
+            (0, 22396),
             (1, 54),
             (3, 679),
             (4, 487),
