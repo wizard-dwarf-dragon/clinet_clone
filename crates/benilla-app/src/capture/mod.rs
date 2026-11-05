@@ -895,6 +895,22 @@ fn capture_lua(var: &str, label: &str, script: Option<NonSendMut<benilla_ui::scr
         warn!("capture {label}: no interface in this capture, nothing to ask");
         return;
     };
+    // A value ending in `.lua` is a **path**, read as the chunk. A probe worth writing is usually
+    // longer than a shell argument survives: quoting Lua inside `env VAR=...` is where a
+    // measurement turns into a syntax error, and a syntax error in a probe reads exactly like the
+    // thing being measured not being there. Anything else is the chunk itself, which is every
+    // caller this had before.
+    let chunk = if chunk.ends_with(".lua") {
+        match std::fs::read_to_string(&chunk) {
+            Ok(text) => text,
+            Err(e) => {
+                warn!("capture {label}: {chunk}: {e}");
+                return;
+            }
+        }
+    } else {
+        chunk
+    };
     match script.eval::<String>(&chunk) {
         Ok(out) => {
             for line in out.lines() {

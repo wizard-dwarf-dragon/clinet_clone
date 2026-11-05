@@ -377,6 +377,115 @@ fn the_player_arrow_is_the_stock_model_pane_seated_and_turned_by_the_update() {
     assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
 }
 
+/// The arrow has to stay on the player at every canvas zoom, which is a different claim from the
+/// test above: that one measures the canvas at rest, where every scale in the chain is 1 and a
+/// missing conversion cannot show.
+///
+/// The arrow is the one piece of 1.12's map content that is NOT inside the canvas --
+/// `WorldMapFrame_OnLoad` builds it with `CreateWorldMapArrowFrame(WorldMapFrame)` -- while
+/// everything it is anchored against was reparented into it, so `SetPoint`'s offsets (which are
+/// in the positioned frame's OWN units) are short by exactly the canvas zoom unless something
+/// converts them. Measured before the fix: exact at zoom 1, 250.5 x 501.0 screen px out at zoom 2.
+///
+/// `WorldMapPlayer` is the oracle rather than a computed expectation: it is the same position from
+/// the same FrameXML line, 1.12's XML nests it under `WorldMapButton`, and the button IS in the
+/// canvas -- so it is right by construction, and the two must agree or one of them is wrong.
+#[test]
+fn the_player_arrow_tracks_the_hit_area_at_every_canvas_zoom() {
+    let _data = benilla_formats::wow_data_or_skip!();
+    let mut s = UiScript::new().unwrap();
+    s.set_screen_size(1600.0, 900.0);
+    s.set_unit(
+        "player",
+        Some(benilla_ui::script::UnitState {
+            exists: true,
+            name: Some("Probefour".into()),
+            level: 60,
+            ..Default::default()
+        }),
+    );
+    // A map with art of its own, because the zoom ladder is built from `C_Map.GetMapArtLayers`:
+    // with no catalog seated every map answers no layers, `CreateZoomLevels` falls back to its
+    // one-rung "fit" ladder, and `ClampZoomToLevels` then pins the canvas at scale 1 — which is
+    // a state this test has to get past rather than the state it is about.
+    s.set_world_map_catalog(vec![benilla_ui::script::WorldMapContinentView {
+        name: "Azeroth".to_owned(),
+        map_file: "Azeroth".to_owned(),
+        map_id: 0,
+        world_rect: (0.0, 0.0, 1.0, 1.0),
+        world_art_rect: (0.0, 0.0, 1.0, 1.0),
+        loc_rect: (-5000.0, -10000.0, 3000.0, -400.0),
+        zone_grid: Vec::new(),
+        zones: vec![benilla_ui::script::WorldMapZoneView {
+            name: "Dun Morogh".to_owned(),
+            area_id: 1,
+            map_file: "DunMorogh".to_owned(),
+            loc_rect: (-5000.0, -10000.0, 3000.0, -400.0),
+            overlays: Vec::new(),
+        }],
+    }]);
+    let failures = super::load_default_ui(&s);
+    assert!(failures.is_empty(), "manifest load errors: {failures:#?}");
+    arrow_facts(&mut s);
+    s.resolve();
+    // `MapCanvas.lua` builds the canvas at `PLAYER_LOGIN`, which no harness fires on its own.
+    s.fire_event("PLAYER_LOGIN", Vec::new());
+    s.resolve();
+    s.run("ShowUIPanel(WorldMapFrame)").unwrap();
+    // The zone's own id, found by the art rather than hardcoded: the catalog above assigns it.
+    s.run(
+        r#"for id = 1, 2000 do
+               local layers = C_Map.GetMapArtLayers(id)
+               if layers and table.getn(layers) > 0 then WorldMapFrame:SetMapID(id) break end
+           end"#,
+    )
+    .unwrap();
+    s.resolve();
+    s.set_world_map_feed(None, Some((0.25, 0.75)), 1.25, None, Vec::new(), Vec::new());
+    // Both centres in SCREEN pixels, which is the only space the two frames share: `GetCenter`
+    // answers in the frame's own units, and the whole bug is that those units differ.
+    let gap = |s: &mut UiScript| -> (f64, f64) {
+        s.eval::<(f64, f64)>(
+            r#"local px, py = WorldMapPlayer:GetCenter()
+               local pe = WorldMapPlayer:GetEffectiveScale()
+               for _, child in ipairs({ WorldMapFrame:GetChildren() }) do
+                   if child:GetObjectType() == "Model" and child:IsShown() then
+                       local ax, ay = child:GetCenter()
+                       local ae = child:GetEffectiveScale()
+                       return ax * ae - px * pe, ay * ae - py * pe
+                   end
+               end
+               return 1e9, 1e9"#,
+        )
+        .unwrap()
+    };
+    for zoom in [1.0_f64, 1.5, 2.5, 4.0] {
+        // Centred on the player, so the pan clamp cannot park the view where the arrow is hidden.
+        s.run(&format!(
+            "WorldMapFrame.ScrollContainer:InstantPanAndZoom({zoom}, 0.25, 0.75)"
+        ))
+        .unwrap();
+        update(&mut s);
+        s.resolve();
+        // The ladder runs 1..4, so each of these is reachable and the canvas really is scaled —
+        // and it also pins `InstantPanAndZoom`'s own rule that what the child draws at is what
+        // `GetCanvasScale` reports.
+        let applied = s
+            .eval::<f64>("return WorldMapFrame.ScrollContainer.Child:GetScale()")
+            .unwrap();
+        assert!(
+            (applied - zoom).abs() < 1e-3,
+            "zoom {zoom}: the canvas applied {applied}"
+        );
+        let (dx, dy) = gap(&mut s);
+        assert!(
+            dx.abs() < 1.0 && dy.abs() < 1.0,
+            "zoom {zoom}: the arrow is {dx:.1}, {dy:.1} screen px off the hit area"
+        );
+    }
+    assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
+}
+
 /// Battleground teammates take the `WorldMapRaid` frames past the raid's own, named for the
 /// tooltip; the flag carrier takes `WorldMapFlag1` in the token's texture; (0, 0) hides.
 #[test]

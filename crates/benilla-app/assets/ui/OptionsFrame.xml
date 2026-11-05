@@ -479,6 +479,14 @@
             .. "In Windowed (Fullscreen) the window already fills the screen, so this sets the "
             .. "size it returns to in Windowed. Takes effect on Apply."
 
+        -- 1.12 has no such setting: its map does not fade, because its map cannot be read while
+        -- you walk either way (it covers the screen and takes the keyboard).
+        BENILLA_TOOLTIP_MAP_FADE_WHILE_MOVING =
+            "How far the world map fades out while you are moving, so you can keep it open and "
+            .. "still see where you are going.\n\n"
+            .. "At 0 the map does not fade. The map's own alpha is whatever you or your interface "
+            .. "addon set it to; this fades from there, and restores it the moment you stop."
+
         -- 1.12's GAMMA text points at gray-bar art this page does not have.
         BENILLA_TOOLTIP_BRIGHTNESS =
             "Lightens or darkens the whole picture — nights, caves and interiors are what it is "
@@ -1573,6 +1581,8 @@
                 "RowInstantQuestText", "RowBuffDurations", "RowAutoQuestWatch",
                 "RowProfanityFilter",
                 "RowShowTutorials", "RowTipOfTheDay", "RowNewbieTips",
+                -- Appended, as this list's own rule says: the tests assert positional indices.
+                "RowMapFadeWhileMoving",
             },
             -- 1.12's chat box (UIOptionsFrame.xml:751-840). Not shipped: Simple Chat, which needs
             -- FCF_Set_SimpleChat's re-layout, Lock Chat Settings and Guild Recruitment.
@@ -1923,6 +1933,15 @@
                 local n = math.floor(value + 0.5)
                 if n <= 0 then return BENILLA_ADVGFX.everyFrame end
                 return string.format(BENILLA_ADVGFX.hz, n)
+            end
+            -- A row whose stored value ALREADY IS a percent, where the fallback below would
+            -- multiply by 100 and print 8000%. 0 reads "Off" rather than "0%", on the precedent
+            -- the anisotropy groove sets below: a zero that means "not at all" is a word, because
+            -- a number next to the next stop up reads as the weakest setting rather than as none.
+            if row.fmt == "pct" then
+                local n = math.floor(value + 0.5)
+                if n <= 0 then return "Off" end
+                return string.format("%d%%", n)
             end
             -- The anisotropy groove. 1 is not "1x", it is the feature OFF (`tex_filter.rs`:
             -- the reference writes filter mode 5 only at 2 and above), and a player reading "1x"
@@ -5041,6 +5060,20 @@
                                             <Scripts><OnLoad>
                                                 OptionsGlobalRow_OnLoad(self, "SHOW_NEWBIE_TIPS",
                                                     "Show Detailed Tooltips", "OPTION_TOOLTIP_SHOW_NEWBIE_TIPS")
+                                            </OnLoad></Scripts>
+                                        </Frame>
+                                        <!-- Read by `MapCanvas.lua`, which owns the behaviour; 0
+                                             is off and the row's own floor. -->
+                                        <Frame name="$parentRowMapFadeWhileMoving" inherits="OptionsSliderRowTemplate">
+                                            <Anchors>
+                                                <Anchor point="TOPLEFT" relativeTo="$parentRowNewbieTips" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowNewbieTips" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                            </Anchors>
+                                            <Scripts><OnLoad>
+                                                OptionsRow_OnLoad(self, "mapFadeWhileMoving",
+                                                    "Fade World Map While Moving",
+                                                    "BENILLA_TOOLTIP_MAP_FADE_WHILE_MOVING")
+                                                OptionsSliderRow_Setup(self, 0, 90, 10, "pct")
                                             </OnLoad></Scripts>
                                         </Frame>
                                     </Frames>

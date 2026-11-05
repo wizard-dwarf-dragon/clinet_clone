@@ -362,6 +362,7 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
             };
             // None: the same parent, a total no-op (`0x76ab20`), not even a layout touch.
             let Some(hidden) = hidden else { return Ok(()) };
+            watch_parent(lua, h, new_parent);
             let was_visible = !hidden.is_empty();
             event::fire_visibility_changes(lua, hidden);
             let shown = {
@@ -383,6 +384,7 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
             let h = frame_handle_of(lua, &this)?;
             let s = strata_from_str(&strata)
                 .ok_or_else(|| mlua::Error::runtime(format!("unknown frameStrata '{strata}'")))?;
+            watch_strata(lua, h, &strata);
             lua.app_data_mut::<Model>()
                 .expect("model")
                 .arena
@@ -895,4 +897,75 @@ fn backdrop_color(lua: &Lua, args: mlua::MultiValue) -> [f32; 4] {
         backdrop_channel(lua, a.get(2).cloned(), false),
         backdrop_channel(lua, a.get(3).cloned(), true),
     ]
+}
+
+/// `$WOW_WATCH_STRATA=<FrameName>[,<FrameName>…]`: log every `SetFrameStrata` on those frames with
+/// the Lua site that made it.
+///
+/// A frame's stratum is written by name from anywhere, and with ninety-nine addons loaded "who
+/// lowered this window" is not a question grep answers — a `SetFrameStrata` on a local that
+/// happens to hold the frame looks like any other. 1.12's own `WorldMapFrame.xml:5` declares
+/// `frameStrata="FULLSCREEN"`, and grom's install shows it at `MEDIUM`, which is how this came up:
+/// *"the map needs to be on a higher level as I can see my unitframe over it"* (pfUI's unit frames
+/// are `MEDIUM`, `pfUI/api/unitframes.lua:413`).
+fn watched() -> &'static [String] {
+    static WATCH: std::sync::LazyLock<Vec<String>> = std::sync::LazyLock::new(|| {
+        std::env::var("WOW_WATCH_STRATA")
+            .unwrap_or_default()
+            .split(',')
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+            .collect()
+    });
+    &WATCH
+}
+
+fn is_watched(name: &str) -> bool {
+    watched().contains(&name.to_ascii_lowercase())
+}
+
+fn watch_strata(lua: &Lua, h: crate::widget::FrameHandle, strata: &str) {
+    if watched().is_empty() {
+        return;
+    }
+    let name = {
+        let model = lua.app_data_ref::<Model>().expect("model");
+        model.arena.frame(h).and_then(|f| f.name.clone())
+    };
+    let Some(name) = name else { return };
+    if !is_watched(&name) {
+        return;
+    }
+    // After the borrow is released: `caller_site` calls back into Lua.
+    let site = crate::script::caller_site(lua);
+    eprintln!("[strata-watch] {name}:SetFrameStrata(\"{strata}\") <- {site}");
+}
+
+/// The other half of [`watch_strata`], because a reparent is the **other** way a frame's stratum
+/// moves: `reparent_finish` forces the subtree into the new parent's stratum, so a `SetParent`
+/// silently discards whatever the frame's own XML declared.
+fn watch_parent(
+    lua: &Lua,
+    h: crate::widget::FrameHandle,
+    new_parent: Option<crate::widget::FrameHandle>,
+) {
+    if watched().is_empty() {
+        return;
+    }
+    let (name, parent) = {
+        let model = lua.app_data_ref::<Model>().expect("model");
+        (
+            model.arena.frame(h).and_then(|f| f.name.clone()),
+            new_parent
+                .and_then(|p| model.arena.frame(p))
+                .and_then(|f| f.name.clone()),
+        )
+    };
+    let Some(name) = name else { return };
+    if !is_watched(&name) {
+        return;
+    }
+    let site = crate::script::caller_site(lua);
+    let parent = parent.unwrap_or_else(|| "<nil>".to_string());
+    eprintln!("[strata-watch] {name}:SetParent({parent}) <- {site}");
 }

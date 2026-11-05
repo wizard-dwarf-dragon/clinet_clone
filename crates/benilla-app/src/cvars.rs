@@ -1948,6 +1948,17 @@ pub(crate) const REGISTERED: &[Registered] = &[
          (`benilla_ui::script::nameplate`), so 0 is the client's own behaviour and there is \
          nothing for a 1 to turn on",
     ),
+    // Read by `MapCanvas.lua`, not by any Rust system: the map window is a frame, its alpha is a
+    // frame verb, and `IsPlayerMoving()` is already a verb — so the whole feature is Lua over a
+    // CVar, and the CVar is what gives it a home in the Options window and in `config.toml`.
+    // 0 switches it off; the Options row offers 0 and 10..90.
+    ours(
+        "mapFadeWhileMoving",
+        "80",
+        "how transparent the world map goes while the player is moving, in percent; 0 is off. \
+         1.12 has no such behaviour — grom asked for it (2026-11-05) because a map you can read \
+         while walking is a map you walk into things behind",
+    ),
 ];
 
 /// `config.toml`: a `[cvars]` table of `Name = "value"` strings, sorted so every save is stable.
@@ -5813,6 +5824,13 @@ mod tests {
             (
                 "ShowVKeyCastbar",
                 "pfUI modules/nameplates.lua:3 writes it; benilla draws no plate cast bar",
+            ),
+            // Ours, and the whole feature is Lua: the map window is a frame, its alpha is a frame
+            // verb and `GetSpeed()` is a verb, so there is nothing for a Rust system to do. The
+            // CVar is what gives it the Options row and `config.toml`.
+            (
+                "mapFadeWhileMoving",
+                "MapCanvas.lua's `FadeWhileMoving`, every frame the map is open",
             ),
             // The five per-kind plate rows with no gate of their own. They exist because an addon
             // written for a later client greys a whole row on a nil `GetCVar` — registering is the
