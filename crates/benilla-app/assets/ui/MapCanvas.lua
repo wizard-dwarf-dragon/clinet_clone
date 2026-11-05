@@ -61,10 +61,36 @@ local SCALE_SNAP = 0.001
 -- notch. That was tolerable only while a notch could not accumulate, because the target was never
 -- more than one rung away; once notches add up the glide is the thing you feel. grom, 2026-11-04:
 -- *"scroll is better but feels pretty slippery, like scrolls past where I stop scrolling."* At 24
--- the half-life is 0.29 s and a multi-rung spin lands about where the wheel stopped. The pan's is
--- left alone: dragging writes the scroll directly and never eases.
-local PAN_RATE = 10
-local SCALE_RATE = 24
+-- the half-life is 0.29 s and a multi-rung spin lands about where the wheel stopped.
+--
+-- 0.29 s was still the wrong answer. grom, 2026-11-05: *"its the maps motion that is laggy."*
+-- That is the same constant read from the other side — at 60 fps a 0.29 s half-life closes 90% of
+-- a notch in 58 frames, so the map keeps drifting for a second after the wheel stops, and the two
+-- reports are "it overshoots" and "it lags behind" about one glide. Guessing a third number would
+-- be the third guess, so it is a SETTING now, and these two are the ends of its range rather than
+-- the behaviour: `mapMotionSmoothing` is a percentage of [`SMOOTH_MAX_HALFLIFE`], and 0 is no ease
+-- at all.
+--
+-- The top of the slider is the 0.29 s half-life he called laggy, because that is the slowest
+-- anyone could want and there is no reason to offer slower. The default is a quarter of it:
+-- 0.075 s, which closes 90% of a wheel notch in 0.25 s and the last thousandth in 0.69 s.
+-- Measured over a full rung (scale 1 -> 1.6) at 60 fps, frames to settle within 0.001:
+-- 0% = 1, 10% = 17, 20% = 34, 50% = 84, 100% = 167 (the old constant's own 167).
+local SMOOTH_MAX_HALFLIFE = 0.30
+-- The default percentage, and the fallback when the CVar is missing (a bare VM, a test).
+local SMOOTH_DEFAULT = 25
+-- `nil` means no ease: snap to the target this frame. `RATE` is the file's own relation,
+-- `7 / halflife`, so the arithmetic below is unchanged.
+local function SmoothRate()
+	local pct = tonumber(GetCVar and GetCVar("mapMotionSmoothing") or nil) or SMOOTH_DEFAULT
+	if pct <= 0 then
+		return nil
+	end
+	if pct > 100 then
+		pct = 100
+	end
+	return 7 / (pct / 100 * SMOOTH_MAX_HALFLIFE)
+end
 -- A drag under this many pixels is still a click, which is what `WouldCursorPositionBeClick`
 -- answers; Era's own threshold.
 local CLICK_SLOP = 5
@@ -773,7 +799,7 @@ function MapCanvasScrollControllerMixin:SetZoomTarget(scale, x, y)
 end
 
 -- Which rung a wheel notch steps FROM: where the view is heading, not where the ease has got
--- to. `currentScale` closes about 63% of the gap a second (`SCALE_RATE`), so a second notch
+-- to. `currentScale` eases toward the target (`SmoothRate`), so a second notch
 -- arriving a frame after the first re-reads a scale that has barely moved, finds the same rung
 -- under it, and re-sets the target it already has. Measured at the player's own window size
 -- with his addons loaded: four wheel-down notches over the map moved the ladder ONE step
@@ -1173,7 +1199,10 @@ function MapCanvasScrollControllerMixin:OnUpdate(elapsed)
 			end
 		end
 	else
-		local rate = 1 - math.pow(0.5, (elapsed or 0) * PAN_RATE / 7)
+		-- One rate for both eases, read once a frame: the two are one gesture to a player, and a
+		-- zoom that settles while the pan is still drifting reads as the pan being broken.
+		local smooth = SmoothRate()
+		local rate = smooth and (1 - math.pow(0.5, (elapsed or 0) * smooth / 7)) or 1
 		local tx, ty = self.targetScrollX or 0.5, self.targetScrollY or 0.5
 		local cx, cy = self.currentScrollX or 0.5, self.currentScrollY or 0.5
 		if math.abs(tx - cx) > PAN_SNAP or math.abs(ty - cy) > PAN_SNAP then
@@ -1189,7 +1218,8 @@ function MapCanvasScrollControllerMixin:OnUpdate(elapsed)
 	local scaled = false
 	local ts, cs = self.targetScale or 1, self.currentScale or 1
 	if math.abs(ts - cs) > SCALE_SNAP then
-		local rate = 1 - math.pow(0.5, (elapsed or 0) * SCALE_RATE / 7)
+		local smooth = SmoothRate()
+		local rate = smooth and (1 - math.pow(0.5, (elapsed or 0) * smooth / 7)) or 1
 		self.currentScale = cs + (ts - cs) * rate
 		scaled = true
 	elseif cs ~= ts then

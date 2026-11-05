@@ -1952,6 +1952,15 @@ pub(crate) const REGISTERED: &[Registered] = &[
     // frame verb, and `IsPlayerMoving()` is already a verb — so the whole feature is Lua over a
     // CVar, and the CVar is what gives it a home in the Options window and in `config.toml`.
     // 0 switches it off; the Options row offers 0 and 10..90.
+    // Same shape and same reader as `mapFadeWhileMoving` below.
+    ours(
+        "mapMotionSmoothing",
+        "25",
+        "how long the world map's pan and zoom keep gliding after the input stops, as a percent \
+         of a 0.3 s half-life; 0 snaps. 1.12's map neither pans nor zooms, so there is no \
+         reference value — grom has now reported both ends of one guess (2026-11-04 \
+         \"slippery\", 2026-11-05 \"laggy\"), which is what makes it a setting",
+    ),
     ours(
         "mapFadeWhileMoving",
         "80",
@@ -5831,6 +5840,10 @@ mod tests {
             (
                 "mapFadeWhileMoving",
                 "MapCanvas.lua's `FadeWhileMoving`, every frame the map is open",
+            ),
+            (
+                "mapMotionSmoothing",
+                "MapCanvas.lua's `SmoothRate`, read by the pan and zoom eases",
             ),
             // The five per-kind plate rows with no gate of their own. They exist because an addon
             // written for a later client greys a whole row on a nil `GetCVar` — registering is the

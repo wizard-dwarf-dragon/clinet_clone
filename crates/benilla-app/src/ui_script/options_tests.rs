@@ -3766,6 +3766,11 @@ fn every_row_tooltip_key_resolves_in_the_real_global_strings() {
                 "BENILLA_TOOLTIP_MAP_FADE_WHILE_MOVING",
                 "InterfaceRowMapFadeWhileMoving",
             ),
+            // The world map's glide, a setting because two reports bracketed one guess.
+            (
+                "BENILLA_TOOLTIP_MAP_MOTION_SMOOTHING",
+                "InterfaceRowMapMotionSmoothing",
+            ),
             // MONKEY (advanced graphics): the whole Advanced Graphics page. Every row on it is
             // benilla's own mechanism — 1.12 has no realtime shadow, no fixture-lit interior and
             // no invented light — so there is no `OPTION_TOOLTIP_*` any of them could resolve,
@@ -3902,8 +3907,8 @@ fn every_row_tooltip_key_resolves_in_the_real_global_strings() {
     // GFX (sharpening) / (field of view): one row each, on the two different pages. 136 -> 138.
     // GFX (froxel volumetrics): the shadowed-air dial beside the haze tier. 138 -> 139.
     // GFX (foliage distance): the ground-clutter horizon. 139 -> 140.
-    // The world map's fade-while-moving dial. 140 -> 141.
-    assert_eq!(checked, 141, "every tipped row carries a live key");
+    // The world map's fade-while-moving dial. 140 -> 141; its motion-smoothing dial, 141 -> 142.
+    assert_eq!(checked, 142, "every tipped row carries a live key");
     assert_eq!(
         untipped,
         vec![
@@ -4012,7 +4017,7 @@ fn every_flavor_of_row_raises_its_plate_from_the_page_it_lives_on() {
     // GFX (shadow rig): the five Advanced Graphics shadow rows. 119 -> 124.
     // GFX (interior rig): the ten interior-lighting rows. 124 -> 134.
     // GFX (auto-exposure): the tier and its blend. 134 -> 136.
-    assert_eq!(raised, 141, "every row but Auto Loot raises a description");
+    assert_eq!(raised, 142, "every row but Auto Loot raises a description");
 }
 
 /// 1.12's AdvancedOptionsCombatText box as saved-global rows: a click writes the global, never a
