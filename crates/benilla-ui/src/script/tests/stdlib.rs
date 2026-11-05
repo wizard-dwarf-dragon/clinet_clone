@@ -425,13 +425,20 @@ fn the_rest_of_the_bare_globals() {
         -- string.match/gmatch, and claiming otherwise misleads an addon that feature-detects.
         assert(strmatch == nil and gmatch == nil and strrev == nil)
         assert(strlenutf8 == nil and strcmputf8i == nil)
-        -- `securecall`/`issecure` stay absent: both are the modern restricted-execution system,
-        -- which has no 1.12 counterpart and nothing here implements. `hooksecurefunc` is NOT in
-        -- this list any more — it is a deliberate addon-compat addition (ClassicAPI backports it,
-        -- and a large share of real addons call it), listed with its reason in
-        -- `reference_surface.rs`'s `allowed_beyond_1_12` and built in
-        -- `script/compat/classic_api/hooks.rs`. See `docs/ADDON_COMPAT.md`.
-        assert(securecall == nil and issecure == nil)
+        -- `securecall`/`securecallfunction`/`issecure`/`forceinsecure` used to be asserted ABSENT
+        -- here, on the reasoning that the restricted-execution system has no 1.12 counterpart and
+        -- nothing here implements it. That reasoning was half right, and the half it missed cost
+        -- the addon corpus a column: modern library code **upvalues `securecallfunction` at load
+        -- time** and calls it on every dispatch — Ace3's `CallbackHandler-1.0` MINOR 8, line 10
+        -- and line 19 — so the first callback any addon shipping that copy fires raises
+        -- `attempt to call upvalue 'securecallfunction'`. There is still no taint to make secure;
+        -- what is implemented is the other half of the contract, a protected call reporting
+        -- through `geterrorhandler()`, so one raising handler does not stop a registry walking the
+        -- rest. Same shape as `hooksecurefunc` below: a deliberate addon-compat addition, listed
+        -- with its reason in `reference_surface.rs`'s `allowed_beyond_1_12`, and pinned by
+        -- `the_taint_globals_are_protected_calls_that_keep_walking_after_one_raises`.
+        assert(type(securecallfunction) == "function" and type(securecall) == "function")
+        assert(issecure() == true and forceinsecure() == nil)
         assert(type(hooksecurefunc) == "function")
 
         -- math family
@@ -610,4 +617,58 @@ fn a_runscript_error_reaches_the_handler_and_not_the_caller() {
         errs[1].starts_with("[string \"this is not lua\"]:1:"),
         "a compile failure is reported under the same name, undecorated: {errs:?}"
     );
+}
+
+/// `securecallfunction` is upvalued at load time by Ace3's `CallbackHandler-1.0` MINOR 8 (its
+/// line 10) and called for every handler of every event (`Dispatch`, line 19). Absent, that
+/// upvalue is nil and the first callback any addon shipping that copy fires raises — measured
+/// against OpenMapClassic's own vendored copy, which took the corpus's "survived a UI probe"
+/// column from 86/87 to 85/87 the moment anything fired through it.
+///
+/// There is no taint here to make secure, so what is implemented is the other half of the
+/// contract and the half library code leans on: a protected call whose failure reaches
+/// `geterrorhandler()` and lets the registry walk the rest of its handlers.
+#[test]
+fn the_taint_globals_are_protected_calls_that_keep_walking_after_one_raises() {
+    let mut s = script();
+    s.run(
+        "BenillaSeen = {}
+         local function ok(a, b) table.insert(BenillaSeen, a .. b) return a, b, nil, 4 end
+         local function bad() error('handler blew up') end
+         BenillaR = { securecallfunction(ok, 'x', 'y') }
+         securecallfunction(bad)
+         securecallfunction(ok, 'p', 'q')
+         -- the older spelling also takes a global's NAME
+         BenillaNamed = 0
+         function BenillaByName(n) BenillaNamed = n end
+         securecall('BenillaByName', 7)
+         securecall(ok, 'm', 'n')
+         -- neither spelling may raise on a non-function
+         securecallfunction(nil)
+         securecall('BenillaNoSuchGlobal')
+         BenillaSecure = issecure()
+         forceinsecure()",
+    )
+    .expect("a raising handler must not propagate to the caller");
+
+    assert_eq!(
+        s.eval::<Vec<String>>("return BenillaSeen").unwrap(),
+        vec!["xy", "pq", "mn"],
+        "the call after the raising one still ran, which is the whole point"
+    );
+    // Return values pass through, trailing nils and all — `CallbackHandler` discards them, but a
+    // caller that reads one must get its own answer back.
+    assert_eq!(
+        s.eval::<(String, String)>("return BenillaR[1], BenillaR[2]")
+            .unwrap(),
+        ("x".to_string(), "y".to_string()),
+    );
+    assert_eq!(s.eval::<i64>("return BenillaNamed").unwrap(), 7);
+    assert!(
+        s.eval::<bool>("return BenillaSecure").unwrap(),
+        "nothing on a client with no taint system can be insecure"
+    );
+    let errs = s.take_errors();
+    assert_eq!(errs.len(), 1, "exactly the one raise, reported: {errs:?}");
+    assert!(errs[0].contains("handler blew up"), "{errs:?}");
 }

@@ -57,6 +57,18 @@ fn allowed_beyond_1_12() -> HashSet<&'static str> {
         // TurtleWoW's native arena-score request: a no-op here (its reply is parsed by TurtleWoW's
         // client, and benilla has no arena scoreboard), so its WorldStateFrame.lua:217 cannot raise.
         "RequestArenaScoreInfo",
+        // ── the taint system, which 1.12 does not have at all ──
+        // Not for taint — there is none here — but because modern library code **upvalues these
+        // at load time** and then calls them on every dispatch. Ace3's `CallbackHandler-1.0`
+        // MINOR 8 takes `local securecallfunction = securecallfunction` on its line 10 and calls
+        // it for every handler of every event, so without the global the first callback any addon
+        // shipping that copy fires raises `attempt to call upvalue 'securecallfunction'` — it took
+        // the addon corpus's UI-probe column from 86/87 to 85/87 the moment OpenMapClassic's own
+        // vendored copy fired one. See `stdlib.rs`.
+        "securecallfunction",
+        "securecall",
+        "issecure",
+        "forceinsecure",
         // ── WoW API past 1.12 ──
         // Only `SubmitChatInput` is called from our UI files (`ScriptLogFrame.xml`'s slash
         // commands); each of the rest awaits its 1.12 equivalent, removal or a reason.

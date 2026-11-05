@@ -235,6 +235,42 @@ do
     function geterrorhandler() return handler end
 end
 
+-- ── the taint-system globals, **beyond 1.12** ────────────────────────────────────────
+-- 1.12 has no taint, so there is nothing here to make secure; what these are for is that modern
+-- library code **upvalues them at load time** and then calls them on every dispatch. The case
+-- that reached a player: Ace3's own `CallbackHandler-1.0` MINOR 8 takes
+-- `local securecallfunction = securecallfunction` on its line 10 and calls it for every handler
+-- of every event (`Dispatch`, line 19). With the global absent that upvalue is nil, so the first
+-- callback any addon shipping that copy fires raises `attempt to call upvalue
+-- 'securecallfunction'` — and the copy is vendored by OpenMapClassic, Ace3 addons generally, and
+-- anything else carrying a post-2022 Ace.
+--
+-- On a client with no taint, `securecallfunction(f, ...)` is `f(...)` made **protected**: that is
+-- the half of its contract that is not about taint, and the half library code depends on — one
+-- handler raising must not stop the registry walking the rest. Errors go to `geterrorhandler()`,
+-- as the reference's own secure dispatch does, so an addon bug still reaches the log instead of
+-- being swallowed. `issecure()` answers true because nothing here can be tainted, and
+-- `forceinsecure()` has nothing to do.
+do
+    -- the varargs-preserving `pcall` idiom: Lua 5.1 cannot count return values any other way
+    local function pass(ok, ...)
+        if not ok then geterrorhandler()((...)) return end
+        return ...
+    end
+    function securecallfunction(func, ...)
+        if type(func) ~= "function" then return end
+        return pass(pcall(func, ...))
+    end
+    -- the older spelling, which also takes a global's NAME in place of the function
+    function securecall(func, ...)
+        if type(func) == "string" then func = _G[func] end
+        if type(func) ~= "function" then return end
+        return pass(pcall(func, ...))
+    end
+    function issecure() return true end
+    function forceinsecure() end
+end
+
 -- ── _G accessors (getglobal/setglobal: _G[name] get/set) ───────────────────────────────
 function getglobal(name) return _G[name] end
 function setglobal(name, value) _G[name] = value end
