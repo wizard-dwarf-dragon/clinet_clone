@@ -514,6 +514,41 @@ fn load_bindings(lua: &Lua, name: &str, read: &Reader) {
 /// Run the addon's saved-variables files, account then per-character (`0x51f4b5`, `0x51f53b`),
 /// as chunks in the shared globals with no `setfenv` (`0x704bc0`, `0x704ae0`), between its files
 /// and `ADDON_LOADED` so saved values win; a missing file is skipped (`0x51f4a9`, `0x51f530`).
+/// Strip `NAME = nil` lines naming one of this addon's declared saved variables.
+///
+/// An addon's saved file runs **after** its own Lua (`0x51f4b5`), so such a line cannot carry
+/// information — a global is already nil in a fresh VM — and can only delete the default the
+/// addon set moments earlier. Ours used to write them (see
+/// [`crate::script::UiScript::saved_variables_bytes_for`], which no longer does), and once one
+/// was written the state was self-sustaining: the nil it forced was what the next shutdown read
+/// back and wrote again. This is the migration for a file an older build already poisoned.
+///
+/// Deliberately narrow: the exact shape our own writer emitted, one assignment per line, the name
+/// matched against the `## SavedVariables` set rather than any identifier, and nothing else about
+/// the chunk touched. A player's hand-written `X = nil` of a name the addon never declared is
+/// left alone, and so is anything inside a table literal, which is indented.
+fn drop_nil_assignments(bytes: Vec<u8>, declared: &[String]) -> (Vec<u8>, usize) {
+    if declared.is_empty() || !bytes.windows(6).any(|w| w == b" = nil") {
+        return (bytes, 0);
+    }
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut dropped = 0usize;
+    for line in bytes.split_inclusive(|b| *b == b'\n') {
+        let trimmed = line.strip_suffix(b"\n").unwrap_or(line);
+        let trimmed = trimmed.strip_suffix(b"\r").unwrap_or(trimmed);
+        let name = std::str::from_utf8(trimmed)
+            .ok()
+            .and_then(|s| s.strip_suffix(" = nil"))
+            .filter(|n| declared.iter().any(|d| d == n));
+        if name.is_some() {
+            dropped += 1;
+            continue;
+        }
+        out.extend_from_slice(line);
+    }
+    (out, dropped)
+}
+
 fn load_saved_variables(lua: &Lua, i: usize) {
     let (name, account, character, has_account, has_character) = {
         let model = lua.app_data_ref::<Model>().expect("model");
@@ -525,6 +560,15 @@ fn load_saved_variables(lua: &Lua, i: usize) {
             !a.saved_variables.is_empty(),
             !a.saved_variables_per_character.is_empty(),
         )
+    };
+    let declared_names: Vec<String> = {
+        let model = lua.app_data_ref::<Model>().expect("model");
+        let a = &model.addons[i];
+        a.saved_variables
+            .iter()
+            .chain(a.saved_variables_per_character.iter())
+            .cloned()
+            .collect()
     };
     for (dir, declared) in [(account, has_account), (character, has_character)] {
         if !declared {
@@ -545,6 +589,17 @@ fn load_saved_variables(lua: &Lua, i: usize) {
                 continue;
             }
         };
+        let (bytes, dropped) = drop_nil_assignments(bytes, &declared_names);
+        if dropped > 0 {
+            // A migration, not a policy: see `drop_nil_assignments`.
+            lua.app_data_mut::<Model>()
+                .expect("model")
+                .record_warning(format!(
+                    "{}: dropped {dropped} `NAME = nil` line(s) written by an older build — \
+                     they would have deleted the defaults this addon just set",
+                    path.display()
+                ));
+        }
         if let Err(e) = run_chunk(
             lua,
             &bytes,

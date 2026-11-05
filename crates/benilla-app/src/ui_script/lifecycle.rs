@@ -794,9 +794,19 @@ pub(crate) fn load_ingame_ui_on_world_entry(world: &mut World) {
     }
     // The realm before the load, since addons read `GetRealmName()` at file scope; the roster
     // carries the realm-list entry this session connected to.
+    //
+    // A capture never logs in and so has no roster, and `$WOW_CAPTURE_SAVED=<Realm>-<Char>` is
+    // already the way a capture is pointed at a player's own saved variables — so it names the
+    // realm here too. Without it the verb answered `""` while the saved file it had just loaded
+    // was keyed on `"C'Thun"`, and an addon that indexes `[realm][player]` at file scope then
+    // behaves under capture in a way it never does in play: `AdvancedTradeSkillWindow2.lua:296`
+    // is `ATSW_Profession[realm][player] = nil`, which with an empty realm and an unknown player
+    // raises `table index is nil` and takes the rest of a 6,000-line chunk with it. That is a
+    // broken instrument, not a broken addon — it reads exactly like the defect being measured.
     let realm = world
         .get_resource::<crate::char_select::Roster>()
         .and_then(|r| r.realm.as_ref().map(|r| r.name.clone()))
+        .or_else(|| crate::local_state::capture_saved_identity().map(|(realm, _)| realm))
         .unwrap_or_default();
     script.set_realm_name(&realm);
     // The player too, before the addon walk. The record first: the reference's
@@ -806,6 +816,22 @@ pub(crate) fn load_ingame_ui_on_world_entry(world: &mut World) {
     if let Some(record) = world
         .get_resource::<crate::char_select::Roster>()
         .and_then(record_from_roster)
+        .or_else(|| {
+            // The other half of the realm above, and for the same reason: `$WOW_CAPTURE_SAVED`
+            // names the **character** whose saved variables this capture has just loaded, so
+            // `UnitName("player")` has to answer that name or an addon's `[realm][player]` key
+            // looks up rows it was not handed. Race, class and sex are presence-only here, as
+            // `manifest.rs`'s own offline record documents; a fixture that seats a real one
+            // later overwrites this, and the addon walk has already run by then.
+            crate::local_state::capture_saved_identity().map(|(_, name)| {
+                benilla_ui::script::PlayerRecord {
+                    name,
+                    race: Some(("Human".into(), "Human".into())),
+                    class: Some(("Warrior".into(), "WARRIOR".into())),
+                    sex: 2,
+                }
+            })
+        })
     {
         script.set_player_record(record);
     }

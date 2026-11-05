@@ -46,14 +46,33 @@ impl super::UiScript {
     /// Serialize every registered global as `NAME = value` lines, in bytes, since a Lua string is
     /// bytes and the reference writes them raw. A value with no literal (a function, userdata,
     /// `inf`, `NaN`) is skipped with a warning where the reference drops it silently; `nil` is
-    /// written, as the reference records an untouched toggle.
+    /// written, as the reference records an untouched toggle. This is the **flat** file, read
+    /// before FrameXML runs, so a `NAME = nil` line and an absent one mean the same thing there.
     pub fn saved_variables_bytes(&self) -> Vec<u8> {
-        self.saved_variables_bytes_for(&self.saved_variable_names())
+        self.serialize_saved(&self.saved_variable_names(), true)
     }
 
     /// [`UiScript::saved_variables_bytes`] over an explicit name list, an addon's own
-    /// `## SavedVariables` set.
+    /// `## SavedVariables` set — **and a nil global writes no line at all**, which is the one
+    /// difference from the flat file.
+    ///
+    /// An addon's file is executed *after* its own Lua has run (`0x51f4b5`, "after the files set
+    /// their defaults"), so here the two are not the same thing: a `NAME = nil` line does not
+    /// record "untouched", it **deletes the default the addon just set**. A session that wrote
+    /// one poisons every session after it, because the nil it forces is then what the next
+    /// shutdown reads back and writes again.
+    ///
+    /// That is not a hypothetical. grom, 2026-11-05: *"I can't even get number 2 to load right
+    /// now"* — `benilla-config/saved/AdvancedTradeSkillWindow2.lua` held `nil` for 19 of its 24
+    /// names, including `ATSW_Profession` (set at `AdvancedTradeSkillWindow2.lua:294`),
+    /// `ATSW_Bags` (`:5929`) and `ATSW_Bank` (`:5986`) — all three assigned at file scope and all
+    /// three `nil` by the time the first event handler read them, which is the whole of that
+    /// addon's reported breakage.
     pub fn saved_variables_bytes_for(&self, names: &[String]) -> Vec<u8> {
+        self.serialize_saved(names, false)
+    }
+
+    fn serialize_saved(&self, names: &[String], write_nil: bool) -> Vec<u8> {
         let mut out = Vec::new();
         let mut unwritable = Vec::new();
         // A widget writes as its global name, and only the model can turn a `T[0]` id into one.
@@ -74,6 +93,9 @@ impl super::UiScript {
                     continue;
                 }
             };
+            if !write_nil && matches!(value, Value::Nil) {
+                continue;
+            }
             let mut seen = HashSet::new();
             match serialize(&value, 1, &mut seen, &name_of) {
                 Some(text) => {

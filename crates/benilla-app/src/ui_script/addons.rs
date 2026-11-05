@@ -2722,6 +2722,76 @@ mod tests {
         let _ = std::fs::remove_dir_all(home.parent().unwrap());
     }
 
+    /// A saved variable the addon never assigned writes **no line**, and a `NAME = nil` line a
+    /// previous build already wrote is dropped on the way in.
+    ///
+    /// Both halves of one bug. An addon's saved file runs *after* its own Lua, so a `NAME = nil`
+    /// line deletes the default the addon set at file scope — and because the global is then nil
+    /// at logout, the next write puts the line back, which makes one bad write permanent. grom,
+    /// 2026-11-05: *"I can't even get number 2 to load right now."* Advanced Trade Skill Window 2
+    /// declares 24 saved variables; 19 of them stood at `nil` in his file, including the three its
+    /// event handlers index unguarded (`ATSW_Profession`, `ATSW_Bags`, `ATSW_Bank`), each assigned
+    /// `{}` at file scope and each nil by the time the first handler ran.
+    #[test]
+    fn a_never_assigned_saved_variable_writes_no_line_and_a_nil_line_is_dropped_on_load() {
+        let _l = crate::local_state::test_env::ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _c = crate::local_state::test_env::EnvGuard::unset("WOW_CAPTURE");
+        let (home, _h) = hermetic_root("nilsaved");
+        // `Untouched` is declared and never assigned; `Defaulted` is ATSW2's shape — a table set
+        // at file scope and read by the addon's own code.
+        write_addon(
+            &home,
+            "Nilly",
+            "## Interface: 11200\n## SavedVariables: NillyDefaulted, NillyUntouched\nnilly.lua\n",
+            &[("nilly.lua", "NillyDefaulted = { seeded = true }\n")],
+        );
+        let id = ("Realm".to_string(), "Char".to_string());
+
+        let mut script = UiScript::new().unwrap();
+        script.set_screen_size(1024.0, 768.0);
+        let failures = load_third_party(&mut script, Some(&id), &[], true);
+        assert!(failures.is_empty(), "{failures:?}");
+        crate::ui_script::shutdown_ui_state(&mut script, Some(&id), true);
+
+        let path = crate::local_state::addon_saved_account_dir()
+            .expect("an account saved dir")
+            .join("Nilly.lua");
+        let written = std::fs::read_to_string(&path).expect("the file was written");
+        assert!(
+            written.contains("NillyDefaulted = {"),
+            "the table the addon set is saved:\n{written}"
+        );
+        assert!(
+            !written.contains("NillyUntouched"),
+            "a nil global writes nothing at all — a `= nil` line would delete the addon's own \
+             default on the next load:\n{written}"
+        );
+
+        // Now the migration: a file an older build poisoned still has to load harmlessly.
+        std::fs::write(
+            &path,
+            "NillyDefaulted = nil\nNillyUntouched = nil\nNillyOther = nil\n",
+        )
+        .unwrap();
+        let mut next = UiScript::new().unwrap();
+        next.set_screen_size(1024.0, 768.0);
+        let failures = load_third_party(&mut next, Some(&id), &[], true);
+        assert!(failures.is_empty(), "{failures:?}");
+        assert_eq!(
+            next.eval::<bool>("return NillyDefaulted ~= nil and NillyDefaulted.seeded")
+                .ok(),
+            Some(true),
+            "the addon's file-scope default survives a poisoned file"
+        );
+        assert!(
+            next.eval::<bool>("return NillyOther == nil").unwrap(),
+            "a name the addon does not declare is left exactly as the file has it"
+        );
+        let _ = std::fs::remove_dir_all(home.parent().unwrap());
+    }
+
     /// The reference writer's grammar (`0x7043f0`/`0x704480`): `NAME = value`, bracketed keys, TAB
     /// indent, a trailing comma on every entry, a bracketed key for a list entry too (`[1] = 1,`),
     /// and the file split by scope. Asserted as bytes, not by reloading.
