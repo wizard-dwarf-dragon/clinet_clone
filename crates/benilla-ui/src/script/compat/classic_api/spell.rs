@@ -775,6 +775,8 @@ mod tests {
             cancelable,
             until_cancelled: false,
             channeled: false,
+            mount: false,
+            shapeshift: false,
         };
         s.set_auras(
             "player",

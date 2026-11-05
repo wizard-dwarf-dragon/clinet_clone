@@ -455,6 +455,8 @@ fn buff_hover_hangs_below_left_of_the_button() {
             until_cancelled: false,
             slot: 0,
             channeled: false,
+            mount: false,
+            shapeshift: false,
         }]),
     );
     // The event the stock buff buttons register (`BuffFrame.lua:113`).

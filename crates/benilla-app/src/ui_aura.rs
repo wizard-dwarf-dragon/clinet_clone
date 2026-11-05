@@ -581,6 +581,8 @@ fn other_unit_auras(
                 cancelable: a.flags & AURA_FLAG_CANCELABLE != 0,
                 // `untilCancelled` is the player cache record's alone (`0xbc6040` `+0xc`).
                 until_cancelled: false,
+                mount: display.is_some_and(benilla_formats::SpellDisplay::mount_aura),
+                shapeshift: display.is_some_and(benilla_formats::SpellDisplay::shapeshift_aura),
                 channeled: display
                     .is_some_and(|d| d.attributes_ex & SPELL_ATTR_EX_IS_CHANNELED != 0),
                 // The raw wire slot, for nampower's `GetUnitField`; every other reader indexes the
@@ -760,6 +762,8 @@ fn feed_auras(
                     c.flags & AURA_FLAG_CANCELABLE != 0,
                     expiration_time,
                 ),
+                mount: display.is_some_and(benilla_formats::SpellDisplay::mount_aura),
+                shapeshift: display.is_some_and(benilla_formats::SpellDisplay::shapeshift_aura),
                 channeled: display
                     .is_some_and(|d| d.attributes_ex & SPELL_ATTR_EX_IS_CHANNELED != 0),
                 // The player cache keeps the wire slot it was built from, so `GetUnitField`

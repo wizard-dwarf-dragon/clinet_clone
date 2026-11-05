@@ -220,6 +220,8 @@ mod tests {
             cancelable,
             until_cancelled: false,
             channeled: false,
+            mount: false,
+            shapeshift: false,
         }
     }
 

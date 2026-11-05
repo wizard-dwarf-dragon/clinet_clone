@@ -512,6 +512,20 @@ impl SpellDisplay {
             .any(|a| TRACKING_AURA_TYPES.contains(a))
     }
 
+    /// Does this spell apply `SPELL_AURA_MOUNTED` (`EffectApplyAuraName` 78)? The player's aura
+    /// list carries spell ids and nothing else about what each aura *is*, so this is how
+    /// `Dismount()` finds the one aura to cancel: `CMSG_CANCEL_AURA` is by spell id, and
+    /// `UNIT_FIELD_MOUNTDISPLAYID` says only that a mount exists.
+    pub fn mount_aura(&self) -> bool {
+        self.effect_apply_aura.contains(&78)
+    }
+
+    /// Does this spell apply `SPELL_AURA_MOD_SHAPESHIFT` (`EffectApplyAuraName` 36)?
+    /// `CancelShapeshiftForm()`'s half of the same question.
+    pub fn shapeshift_aura(&self) -> bool {
+        self.effect_apply_aura.contains(&36)
+    }
+
     /// `AttributesEx2` bit 19: `Stances` lists forms the spell may also be cast in, not forms it
     /// needs. The form gate `0x612480` and the tooltip's form line (`0x52f115`) both test it; no
     /// spell that truly needs a form (stances, druid forms, stealth openers) carries it.

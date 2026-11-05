@@ -338,6 +338,8 @@ fn seat_a_buff(s: &mut UiScript, spell_id: u32, name: &str, icon: &str) {
             until_cancelled: true,
             slot: 0,
             channeled: false,
+            mount: false,
+            shapeshift: false,
         }]),
     );
     s.fire_event("PLAYER_AURAS_CHANGED", vec![]);

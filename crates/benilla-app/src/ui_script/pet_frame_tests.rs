@@ -112,6 +112,8 @@ fn pet_buff(spell_id: u32, name: &str, count: u8) -> AuraState {
         cancelable: false,
         until_cancelled: false,
         channeled: false,
+        mount: false,
+        shapeshift: false,
     }
 }
 

@@ -47,6 +47,15 @@ pub struct AuraState {
     /// from the spell (`0x4e452e`-`0x4e45c5`), not from `expiration_time`, so it holds before any
     /// `SMSG_UPDATE_AURA_DURATION` and a permanent aura never shows a `0 s` timer.
     pub until_cancelled: bool,
+    /// Does this aura's spell apply `SPELL_AURA_MOUNTED` (78)? The one thing that identifies
+    /// *which* of the player's auras is the mount, which `Dismount()` has to cancel by spell id —
+    /// `CMSG_CANCEL_AURA` carries the id, and `UNIT_FIELD_MOUNTDISPLAYID` says only that there is
+    /// one. Derived from `effect_apply_aura`, as `channeled` is derived from `AttributesEx`.
+    pub mount: bool,
+    /// Does this aura's spell apply `SPELL_AURA_MOD_SHAPESHIFT` (36)? `CancelShapeshiftForm()`'s
+    /// half of the same question: the engine knows the form *index*
+    /// ([`crate::script::SelfMovement::shapeshift_form`]) and not the spell behind it.
+    pub shapeshift: bool,
     /// `AttributesEx & 0x4` (`SPELL_ATTR_EX_IS_CHANNELED`), [`cancel_authorized`]'s second arm.
     pub channeled: bool,
     /// The **raw wire slot**, `UNIT_FIELD_AURA`'s own index, 0-based: 0..31 helpful, 32..47
@@ -361,6 +370,8 @@ mod tests {
             cancelable,
             until_cancelled: false,
             channeled: false,
+            mount: false,
+            shapeshift: false,
         }
     }
 

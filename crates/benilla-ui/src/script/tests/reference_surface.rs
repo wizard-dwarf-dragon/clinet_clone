@@ -69,6 +69,16 @@ fn allowed_beyond_1_12() -> HashSet<&'static str> {
         "securecall",
         "issecure",
         "forceinsecure",
+        // ── the two actions 1.12 leaves to the buff frame's right-click ──
+        // Both cancel one aura by spell id, which is the only thing `CMSG_CANCEL_AURA` carries,
+        // and in 1.12 a player reaches that by right-clicking the buff. There is no verb for it
+        // because there was no need: the stock UI has the icon under the cursor. An addon that
+        // reacts to `ERR_CANT_INTERACT_SHAPESHIFTED` has no icon and no cursor, which is why every
+        // later client added these two and why our own pfUI port calls them —
+        // `pfUI/modules/autoshift.lua:45`, whose `attempt to call global 'Dismount'` is in grom's
+        // 2026-11-05 log. A 1.12 addon that feature-detects them finds a working pair.
+        "Dismount",
+        "CancelShapeshiftForm",
         // ── WoW API past 1.12 ──
         // Only `SubmitChatInput` is called from our UI files (`ScriptLogFrame.xml`'s slash
         // commands); each of the rest awaits its 1.12 equivalent, removal or a reason.

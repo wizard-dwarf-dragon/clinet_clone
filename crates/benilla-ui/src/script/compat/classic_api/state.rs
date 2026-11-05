@@ -12,10 +12,21 @@
 //! - `GetMirrorTimerInfo`, `GetMirrorTimerProgress`: benilla's mirror timers (breath, fatigue) are
 //!   event-driven only — `benilla-app`'s `ui_mirror.rs` fires `MIRROR_TIMER_START`/`_PAUSE`/`_STOP`
 //!   and keeps no queryable snapshot, which these two getters would need.
-//! - `Dismount`, `CancelShapeshiftForm`: actions, not getters. Vanilla cancels a form by re-casting
-//!   its own spell, so an honest `CancelShapeshiftForm` needs the active form's spell id (the
-//!   engine knows the form *index*, [`SelfMovement::shapeshift_form`], not the spell behind it);
-//!   `Dismount` has no stock verb here to reuse at all.
+//!
+//! `Dismount` and `CancelShapeshiftForm` are the two **actions** here, and they were on the list
+//! above until 2026-11-05 for a reason that turned out to be answerable: both needed the spell id
+//! behind a state the engine reports as a flag or an index, and the player's aura list carries
+//! spell ids and nothing about what each aura *is*. The missing half was one derivation —
+//! `EffectApplyAuraName` 78 (`SPELL_AURA_MOUNTED`) and 36 (`SPELL_AURA_MOD_SHAPESHIFT`), now on
+//! [`crate::script::AuraState`] beside `channeled`, which is derived the same way. With that, each
+//! verb is the aura it names cancelled by id, which is exactly what the reference's own right-click
+//! on the buff does.
+//!
+//! They were not optional: our own pfUI port calls both. `pfUI/modules/autoshift.lua:45` answers
+//! `ERR_CANT_INTERACT_SHAPESHIFTED` with `if IsMounted() then Dismount() else
+//! CancelShapeshiftForm() end`, and grom's 2026-11-05 log carries
+//! `attempt to call global 'Dismount' (a nil value)` from exactly there — a port written against
+//! verbs this client did not have.
 
 use mlua::Lua;
 
@@ -85,7 +96,51 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
+    // Dismount() — the mount aura cancelled by spell id. `CMSG_CANCEL_AURA` carries an id, which
+    // is why the aura has to be identified rather than merely known to exist.
+    //
+    // Not gated on [`crate::script::aura::cancel_authorized`], unlike `CancelPlayerBuff`: that
+    // gate is the reference's own check inside *that* verb, and this is not that verb. The server
+    // makes its own decision about a cancel it is sent, and a mount whose aura is not flagged
+    // `AFLAG_CANCELABLE` would otherwise be undismountable with no way to tell why.
+    g.set(
+        "Dismount",
+        lua.create_function(|lua, ()| {
+            queue_cancel(lua, |a| a.mount);
+            Ok(())
+        })?,
+    )?;
+
+    // CancelShapeshiftForm() — the same, for the form aura. Vanilla's own way out of a form is to
+    // re-cast its spell, which needs the *bar slot*; cancelling the aura needs only the id, and
+    // reaches a form the bar does not list.
+    g.set(
+        "CancelShapeshiftForm",
+        lua.create_function(|lua, ()| {
+            queue_cancel(lua, |a| a.shapeshift);
+            Ok(())
+        })?,
+    )?;
+
     Ok(())
+}
+
+/// Queue `CMSG_CANCEL_AURA` for the first of the player's auras that `want` accepts; a no-op when
+/// none does, as both verbs are when the player is neither mounted nor shifted.
+fn queue_cancel(lua: &Lua, want: impl Fn(&crate::script::AuraState) -> bool) {
+    let hit = {
+        let model = lua.app_data_ref::<Model>().expect("model app_data");
+        model
+            .auras
+            .get("player")
+            .and_then(|list| list.iter().find(|a| want(a)).map(|a| a.spell_id))
+    };
+    if let Some(id) = hit {
+        lua.app_data_mut::<Model>()
+            .expect("model app_data")
+            .cancel_aura_requests
+            .push(id);
+    }
 }
 
 #[cfg(test)]
@@ -144,6 +199,56 @@ mod tests {
                 .unwrap(),
             None,
             "not shapeshifted is nil, which is what a caller branches on"
+        );
+    }
+
+    /// `Dismount` and `CancelShapeshiftForm` each cancel the one aura that *is* the state, by
+    /// spell id, and neither can be confused for the other or for an ordinary buff. Our pfUI port
+    /// calls both from one `if`, which is why they have to be two different ids and not "the first
+    /// cancellable buff".
+    #[test]
+    fn dismount_and_cancel_form_each_cancel_their_own_aura_by_id() {
+        use crate::script::AuraState;
+
+        let aura = |spell_id: u32, mount: bool, shapeshift: bool| AuraState {
+            spell_id,
+            helpful: true,
+            cancelable: true,
+            count: 1,
+            mount,
+            shapeshift,
+            ..Default::default()
+        };
+        let mut s = UiScript::new().unwrap();
+
+        // Neither mounted nor shifted: both are silent no-ops, not errors.
+        s.set_auras("player", Some(vec![aura(1126, false, false)]));
+        s.run("Dismount() CancelShapeshiftForm()").unwrap();
+        assert!(
+            s.take_cancel_aura_requests().is_empty(),
+            "an ordinary buff is neither a mount nor a form"
+        );
+
+        // Mounted, in a form, and with a plain buff ahead of both in the list.
+        s.set_auras(
+            "player",
+            Some(vec![
+                aura(1126, false, false),
+                aura(768, false, true),
+                aura(458, true, false),
+            ]),
+        );
+        s.run("Dismount()").unwrap();
+        assert_eq!(
+            s.take_cancel_aura_requests(),
+            vec![458],
+            "the mount's spell id, past the buff and the form"
+        );
+        s.run("CancelShapeshiftForm()").unwrap();
+        assert_eq!(
+            s.take_cancel_aura_requests(),
+            vec![768],
+            "the form's own spell id"
         );
     }
 
