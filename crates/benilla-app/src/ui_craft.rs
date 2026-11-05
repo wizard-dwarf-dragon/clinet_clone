@@ -238,9 +238,23 @@ fn feed_craft(
                 .flat_map(|r| r.reagents.iter().map(|re| re.item)),
         );
     }
+    // As on the trade-skill side (`ui_tradeskill::feed_trade_skill`): the open fires one event
+    // per *open* (`0x4f6040`), so a different craft type while a window is up is a fresh
+    // `CRAFT_SHOW`, not an update. `CRAFT_UPDATE` is a change within one open window. The craft
+    // open has no empty-list guard — `0x4f601c` signals unconditionally, where the skill line's
+    // tests its count first.
+    let type_changed = last.as_ref().map(|f| f.craft_type) != fresh.as_ref().map(|f| f.craft_type);
     match (&*last, &fresh) {
         (None, Some(f)) => {
             debug!("ui_craft: window opens — {} recipe(s)", f.recipes.len());
+            script.fire_event("CRAFT_SHOW", vec![]);
+        }
+        (Some(_), Some(f)) if type_changed => {
+            debug!(
+                "ui_craft: window opens on craft type {} — {} recipe(s)",
+                f.craft_type,
+                f.recipes.len()
+            );
             script.fire_event("CRAFT_SHOW", vec![]);
         }
         (Some(_), Some(_)) => script.fire_event("CRAFT_UPDATE", vec![]),

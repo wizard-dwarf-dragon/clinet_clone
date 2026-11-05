@@ -145,17 +145,34 @@ fn open_trade_skill(
             .and_then(|s| s.catalog.get(spell_id))
             .and_then(|d| u32::try_from(d.effect_misc_value[0]).ok())
             .unwrap_or(0);
+        // The opener is the window's **toggle**: the open's own first test (`0x4fc918` for a
+        // skill line, `0x4f6000` for a craft) compares the request against what is open and
+        // closes on a match, firing `TRADE_SKILL_CLOSE` / `CRAFT_CLOSE` rather than reopening.
+        // Casting your own open profession a second time shuts the book. Advanced Trade Skill
+        // Window's side tab guards exactly this (`this.Name ~= <current>` before it casts), which
+        // is how the behaviour reads off an addon as well as off the binary. The craft side keys
+        // on the craft type, not the line, because `0xbdcfb8` is what it stores and compares.
         if craft_type != 0 {
+            if craft_open.craft_type == craft_type && craft_open.line.is_some() {
+                debug!("ui_tradeskill: opener {spell_id} re-cast on the open craft — closes");
+                craft_open.line = None;
+                craft_open.craft_type = 0;
+                continue;
+            }
             debug!(
                 "ui_tradeskill: opener {spell_id} opens the CraftFrame (line {line}, craft type {craft_type})"
             );
             craft_open.line = Some(line);
             craft_open.craft_type = craft_type;
         } else {
-            debug!("ui_tradeskill: opener {spell_id} opens skill line {line}");
-            if open.line != Some(line) {
+            if open.line == Some(line) {
+                debug!("ui_tradeskill: opener {spell_id} re-cast on open line {line} — closes");
+                open.line = None;
                 repeat.clear();
+                continue;
             }
+            debug!("ui_tradeskill: opener {spell_id} opens skill line {line}");
+            repeat.clear();
             open.line = Some(line);
         }
     }
@@ -318,6 +335,39 @@ fn resolve_recipe(
     })
 }
 
+/// Which event one feed step owes the VM, from the book it had against the book it now has.
+///
+/// The open (`0x4fc910`) fires one event per **open**, not one per change: a different line while
+/// a book is already open is a fresh `TRADE_SKILL_SHOW` (`0x4fc99f`), never an update.
+/// `TRADE_SKILL_UPDATE` is for a change *within* one open book — a filter, a fold, an item count.
+/// The client also withholds the show when the rebuilt list came back empty (`0x4fc997`, over the
+/// count at `0xbde04c`): the line is open and no window appears.
+///
+/// Advanced Trade Skill Window is the addon that tells the two apart. Its side tabs cast the other
+/// profession's opener (`CastSpellByName(this.Name)`) and it rebuilds on `TRADE_SKILL_SHOW` alone
+/// — its update arm increments a counter and does nothing else. With the update this used to send,
+/// a tab click swapped the book underneath it and redrew nothing, which is what "I can't switch to
+/// other professions" looked like.
+///
+/// The emptiness test is written over the list we are about to push rather than as the reference's
+/// literal count read, because ours can be a frame late where the reference builds its list inside
+/// the open call: a book that arrives empty and fills next frame still fires exactly one show, on
+/// the frame it fills.
+fn book_event(
+    last: &Option<TradeSkillState>,
+    fresh: &Option<TradeSkillState>,
+) -> Option<&'static str> {
+    let shown = |s: &Option<TradeSkillState>| s.as_ref().is_some_and(|f| !f.recipes.is_empty());
+    let line_of = |s: &Option<TradeSkillState>| s.as_ref().map(|f| f.line);
+    if fresh.is_none() {
+        return last.is_some().then_some("TRADE_SKILL_CLOSE");
+    }
+    if shown(fresh) && (!shown(last) || line_of(last) != line_of(fresh)) {
+        return Some("TRADE_SKILL_SHOW");
+    }
+    last.is_some().then_some("TRADE_SKILL_UPDATE")
+}
+
 /// Build the book: the known recipes of the open line, banded against the current rank.
 fn feed_trade_skill(
     script: Option<NonSendMut<UiScript>>,
@@ -406,23 +456,29 @@ fn feed_trade_skill(
             std::iter::once(r.product_item).chain(r.reagents.iter().map(|re| re.item))
         }));
     }
-    match (&*last, &fresh) {
-        (None, Some(f)) => {
-            debug!(
-                "ui_tradeskill: window opens — {} recipe(s), first group {:?}",
-                f.recipes.len(),
-                f.recipes.first().and_then(|r| r.group.clone())
-            );
+    match book_event(last, &fresh) {
+        Some("TRADE_SKILL_SHOW") => {
+            if let Some(f) = &fresh {
+                debug!(
+                    "ui_tradeskill: window opens on line {} — {} recipe(s), first group {:?}",
+                    f.line,
+                    f.recipes.len(),
+                    f.recipes.first().and_then(|r| r.group.clone())
+                );
+            }
             script.fire_event("TRADE_SKILL_SHOW", vec![]);
         }
-        (Some(_), Some(_)) => {
-            script.fire_event("TRADE_SKILL_UPDATE", vec![]);
+        Some("TRADE_SKILL_CLOSE") => {
+            debug!("ui_tradeskill: window closes");
+            script.fire_event("TRADE_SKILL_CLOSE", vec![]);
+        }
+        Some(other) => {
+            script.fire_event(other, vec![]);
             if repeat_changed {
                 script.fire_event("UPDATE_TRADESKILL_RECAST", vec![]);
             }
         }
-        (Some(_), None) => script.fire_event("TRADE_SKILL_CLOSE", vec![]),
-        (None, None) => {}
+        None => {}
     }
     *last = fresh;
 }
@@ -577,6 +633,112 @@ mod tests {
         // Template landed, `ItemDisplayInfo` missing: still nil.
         let d = recipe(SPELL_EFFECT_CREATE_ITEM, 777);
         assert_eq!(recipe_icon(&d, None, &deps.items, &deps.commands), None);
+    }
+
+    fn book(line: u32, recipes: usize) -> Option<TradeSkillState> {
+        Some(TradeSkillState {
+            line,
+            line_name: format!("Line {line}"),
+            rank: 1,
+            max_rank: 75,
+            recipes: (0..recipes)
+                .map(|i| TradeSkillRecipe {
+                    group: None,
+                    spell_id: 3000 + i as u32,
+                    name: format!("Recipe {i}"),
+                    difficulty: TradeSkillDifficulty::Optimal,
+                    num_available: 1,
+                    icon: None,
+                    min_made: 1,
+                    max_made: 1,
+                    cooldown_secs: None,
+                    product_item: 0,
+                    product_inv_type: 0,
+                    product_item_level: 0,
+                    reagents: Vec::new(),
+                    tools: Vec::new(),
+                })
+                .collect(),
+            repeat_count: 0,
+        })
+    }
+
+    /// The defect grom played: with the book open on one profession, clicking Advanced Trade
+    /// Skill Window's side tab for another casts that profession's opener, and the window used to
+    /// get `TRADE_SKILL_UPDATE` — which that addon counts and ignores. The reference signals an
+    /// open per open (`0x4fc99f`), so a changed line is a show.
+    #[test]
+    fn a_second_professions_opener_reopens_the_book_rather_than_updating_it() {
+        assert_eq!(
+            book_event(&book(164, 24), &book(185, 8)),
+            Some("TRADE_SKILL_SHOW"),
+            "Blacksmithing open, Cooking cast: a new book, so a new show",
+        );
+        assert_eq!(
+            book_event(&None, &book(164, 24)),
+            Some("TRADE_SKILL_SHOW"),
+            "the first open",
+        );
+        assert_eq!(
+            book_event(&book(164, 24), &book(164, 23)),
+            Some("TRADE_SKILL_UPDATE"),
+            "the same line with a changed list is a change within one open book",
+        );
+        assert_eq!(book_event(&book(164, 24), &None), Some("TRADE_SKILL_CLOSE"),);
+        assert_eq!(book_event(&None, &None), None);
+    }
+
+    /// `0x4fc997`: the show is signalled only when the rebuilt list came back non-empty — the
+    /// line is open either way. Ours can arrive a frame before the recipes do, so the show waits
+    /// for them rather than being skipped outright.
+    #[test]
+    fn an_empty_book_shows_nothing_until_it_fills() {
+        assert_eq!(book_event(&None, &book(164, 0)), None);
+        assert_eq!(
+            book_event(&book(164, 0), &book(164, 24)),
+            Some("TRADE_SKILL_SHOW"),
+            "one show, on the frame the list fills",
+        );
+        assert_eq!(
+            book_event(&book(164, 24), &book(164, 24)),
+            Some("TRADE_SKILL_UPDATE"),
+            "and not a second one",
+        );
+    }
+
+    /// `0x4fc918`, the open's own first test: the opener is the window's toggle, so casting the
+    /// profession that is already open shuts it. Advanced Trade Skill Window's side tab guards
+    /// exactly this before it casts (`this.Name ~= <current>`).
+    #[test]
+    fn the_open_professions_opener_closes_the_book() {
+        use bevy::ecs::system::RunSystemOnce;
+
+        let mut app = App::new();
+        app.insert_resource(SkillLines {
+            catalog: benilla_formats::SkillLineCatalog::from_spell_lines([(2018, 164)]),
+        });
+        app.init_resource::<TradeSkillOpens>()
+            .init_resource::<TradeSkillOpen>()
+            .init_resource::<crate::ui_craft::CraftOpen>()
+            .init_resource::<TradeSkillRepeat>();
+
+        app.world_mut()
+            .resource_mut::<TradeSkillOpens>()
+            .0
+            .push(2018);
+        app.world_mut().run_system_once(open_trade_skill).unwrap();
+        assert_eq!(app.world().resource::<TradeSkillOpen>().line, Some(164));
+
+        app.world_mut()
+            .resource_mut::<TradeSkillOpens>()
+            .0
+            .push(2018);
+        app.world_mut().run_system_once(open_trade_skill).unwrap();
+        assert_eq!(
+            app.world().resource::<TradeSkillOpen>().line,
+            None,
+            "the same opener a second time closes the book",
+        );
     }
 
     /// Driven through the real handler registration.
