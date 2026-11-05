@@ -164,6 +164,9 @@ fn arrow_wrapper(lua: &Lua, which: Arrow) -> mlua::Result<Option<Table>> {
 
 /// `UpdateWorldMapArrowFrames()` (`0x4a8d10`, `0x4a7c20`): re-centre each arrow and copy the
 /// camera-tracked object's facing, the player's; with no player the facing stays.
+///
+/// "No player" is `WorldMapState::player_facing_seen`, not "the player is on the map the window
+/// is showing" — see that field for the arrow this used to freeze.
 fn update(lua: &Lua) -> mlua::Result<()> {
     for which in [Arrow::World, Arrow::Mini] {
         let Some(wrapper) = arrow_wrapper(lua, which)? else {
@@ -173,7 +176,7 @@ fn update(lua: &Lua) -> mlua::Result<()> {
             let mut model = lua.app_data_mut::<Model>().expect("model app_data");
             (
                 model.worldmap.player_facing,
-                model.worldmap.player_uv.is_some(),
+                model.worldmap.player_facing_seen,
                 model.model_facts_for(ARROW_MODEL),
             )
         };
@@ -490,11 +493,39 @@ mod tests {
             (facing - 1.25).abs() < 1e-6,
             "the tracked object's facing: {facing}"
         );
+        // Off the displayed map, the heading still follows. `0x4a7c20` reads the camera-tracked
+        // object, which is the player wherever the window happens to be looking; this leg used to
+        // assert the opposite, because the "is there a player" test was `player_uv.is_some()` —
+        // `GetPlayerMapPosition` on the *displayed* map. A stitched continent view answers `None`
+        // there on every frame, so the arrow kept the heading it had when the map last sat on the
+        // player's own zone.
         s.set_world_map_feed(None, None, 2.0, None, Vec::new(), Vec::new());
         s.run("UpdateWorldMapArrowFrames()").unwrap();
         assert!(
-            (s.eval::<f32>("return arrow:GetFacing()").unwrap() - 1.25).abs() < 1e-6,
-            "no tracked object: the facing does not move"
+            (s.eval::<f32>("return arrow:GetFacing()").unwrap() - 2.0).abs() < 1e-6,
+            "the player is still the tracked object off the displayed map"
+        );
+    }
+
+    /// The other half of that rule: with no player at all — nothing has fed a facing yet, which
+    /// is the login screen and the loading screen — the arrow keeps whatever facing it has.
+    #[test]
+    fn a_world_map_arrow_keeps_its_facing_until_a_player_feeds_one() {
+        let mut s = vm();
+        arrow_facts(&mut s);
+        s.run("CreateWorldMapArrowFrame(WM)").unwrap();
+        s.run("arrow = ({WM:GetChildren()})[2]").unwrap();
+        s.run("arrow:SetFacing(0.75)").unwrap();
+        s.run("UpdateWorldMapArrowFrames()").unwrap();
+        assert!(
+            (s.eval::<f32>("return arrow:GetFacing()").unwrap() - 0.75).abs() < 1e-6,
+            "no feed has run: the facing is left alone"
+        );
+        s.set_world_map_feed(None, None, 2.0, None, Vec::new(), Vec::new());
+        s.run("UpdateWorldMapArrowFrames()").unwrap();
+        assert!(
+            (s.eval::<f32>("return arrow:GetFacing()").unwrap() - 2.0).abs() < 1e-6,
+            "once a player has fed one, it is the arrow's"
         );
     }
 }

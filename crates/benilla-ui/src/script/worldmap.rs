@@ -206,6 +206,17 @@ pub struct WorldMapState {
     pub raid_uv: Vec<Option<(f32, f32)>>,
     /// Radians, 0 north, counterclockwise-positive; `UpdateWorldMapArrowFrames` turns the arrows.
     pub player_facing: f32,
+    /// Whether [`Self::player_facing`] has ever been pushed, i.e. whether there is a player at
+    /// all. `UpdateWorldMapArrowFrames` (`0x4a7c20`) copies the camera-tracked object's facing and
+    /// leaves the arrow's alone when there is no such object — this is that test.
+    ///
+    /// It used to be [`Self::player_uv`]`.is_some()`, which is a different question: that is
+    /// `GetPlayerMapPosition` on the **displayed** map, so a view sitting on a continent, another
+    /// zone, or an addon's stitched world — anywhere the player is not — froze the arrow's
+    /// heading at whatever it was when the map last showed the player's own zone. The arrow was
+    /// in the right place and pointing the wrong way, which is half of "where it shows the arrow
+    /// is still incorrect".
+    pub player_facing_seen: bool,
     /// `GetCorpseMapPosition()` on the displayed map; `None` is no corpse or off the map.
     pub corpse_uv: Option<(f32, f32)>,
     /// `PLAYER_EXPLORED_ZONES_1`, 64 words, bit n being `AreaTable.dbc` exploreFlag n.
@@ -541,6 +552,7 @@ impl super::UiScript {
         model.worldmap.player_zone = player_zone;
         model.worldmap.player_uv = player_uv;
         model.worldmap.player_facing = player_facing;
+        model.worldmap.player_facing_seen = true;
         model.worldmap.corpse_uv = corpse_uv;
         model.worldmap.party_uv = party_uv;
         model.worldmap.raid_uv = raid_uv;
