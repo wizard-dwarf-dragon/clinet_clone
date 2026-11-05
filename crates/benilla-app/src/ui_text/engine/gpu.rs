@@ -98,7 +98,11 @@ fn publish_sheet(
             e.reset_pending = false;
             e.generation += 1;
             e.stats.resets += 1;
-            e.chars.clear();
+            // The cells only: `chars` holds pen metrics and the shaper's raster keys, nothing
+            // about the sheet, so clearing it made the frame after a reset re-*shape* every
+            // string on screen as well as re-rasterize it — a `Buffer` and a
+            // `shape_until_scroll` per character, the expensive half. It is bounded by the sizes
+            // and characters a session actually asks for ([`MAX_PPEM`] of them at most per face).
             e.cells.clear();
             e.sheet.reset();
         }

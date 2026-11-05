@@ -177,6 +177,53 @@ pub fn tga_to_rgba(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>)> {
     Ok((width, height, rgba))
 }
 
+/// The 26-byte TGA 2.0 footer: two zero offsets (no extension area, no developer directory) and
+/// the signature. Nothing in this client reads it — [`tga_to_rgba`] stops at the pixels and the
+/// reference's `0x5a3a30` never seeks the tail — but the masks already shipped in
+/// `OpenMapClassic/Media/Textures` carry it, because Pillow writes it (`scripts/soften-zone-masks.py`),
+/// so writing it keeps a baked mask and a softened one the same shape of file.
+const FOOTER: &[u8; 26] = b"\x00\x00\x00\x00\x00\x00\x00\x00TRUEVISION-XFILE.\x00";
+
+/// Encode RGBA8 `pixels`, rows **top-down** like [`tga_to_rgba`] returns them, as an uncompressed
+/// 32-bit TGA.
+///
+/// The byte layout is the one the shipped zone masks have, measured off
+/// `MapZoneDilate/1429.tga`: `imageType` 2, no colour map, `bpp` 32, descriptor `0x08` — eight
+/// alpha bits and TGA's default **bottom-left** origin, so the rows go out reversed. That is what
+/// Pillow writes, and the masks this sits beside are Pillow's output, so a re-bake drops into the
+/// same folder without the addon seeing two different files.
+pub fn rgba_to_tga(width: u32, height: u32, pixels: &[u8]) -> Result<Vec<u8>> {
+    if width == 0 || height == 0 {
+        bail!("TGA: cannot write a {width}x{height} image");
+    }
+    if width > 0xffff || height > 0xffff {
+        bail!("TGA: {width}x{height} does not fit the 16-bit header fields");
+    }
+    let need = (width as usize) * (height as usize) * 4;
+    if pixels.len() != need {
+        bail!(
+            "TGA: {width}x{height} wants {need} RGBA bytes, got {}",
+            pixels.len()
+        );
+    }
+
+    let mut out = Vec::with_capacity(18 + need + FOOTER.len());
+    out.extend_from_slice(&[0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    out.extend_from_slice(&(width as u16).to_le_bytes());
+    out.extend_from_slice(&(height as u16).to_le_bytes());
+    out.push(32);
+    out.push(0x08);
+    for y in (0..height as usize).rev() {
+        for x in 0..width as usize {
+            let s = (y * width as usize + x) * 4;
+            // BGRA, the order the decoder above swizzles back.
+            out.extend_from_slice(&[pixels[s + 2], pixels[s + 1], pixels[s], pixels[s + 3]]);
+        }
+    }
+    out.extend_from_slice(FOOTER);
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -303,5 +350,37 @@ mod tests {
         assert!(tga_to_rgba(&tga(1, 2, 2, 8, 0, &[0; 32])).is_err()); // colour-mapped, no map
         assert!(tga_to_rgba(&tga(2, 2, 2, 16, 0, &[0; 32])).is_err()); // 16-bit
         assert!(tga_to_rgba(&tga(2, 2, 2, 32, 0, &[0; 4])).is_err()); // truncated pixels
+    }
+
+    /// The writer's bytes are the shape the shipped masks have, and the decoder above reads back
+    /// exactly what was written — the pair that lets a baked mask be trusted without opening it in
+    /// another program.
+    #[test]
+    fn written_pixels_come_back_unchanged_through_the_decoder() {
+        // Asymmetric in both axes and in alpha, so a flipped row, a flipped column or a dropped
+        // alpha all fail rather than one of the three.
+        let w = 3u32;
+        let h = 2u32;
+        let src: Vec<u8> = vec![
+            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, //
+            13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24,
+        ];
+        let file = rgba_to_tga(w, h, &src).unwrap();
+        // Header: uncompressed true-colour, 32-bit, eight alpha bits and a bottom-left origin.
+        assert_eq!(file[2], 2);
+        assert_eq!(file[16], 32);
+        assert_eq!(file[17], 0x08);
+        assert_eq!(file.len(), 18 + (w * h * 4) as usize + 26);
+        assert_eq!(&file[file.len() - 18..], b"TRUEVISION-XFILE.\x00");
+
+        let (gw, gh, back) = tga_to_rgba(&file).unwrap();
+        assert_eq!((gw, gh), (w, h));
+        assert_eq!(back, src);
+    }
+
+    #[test]
+    fn a_pixel_count_that_does_not_match_the_header_is_refused() {
+        assert!(rgba_to_tga(2, 2, &[0u8; 12]).is_err());
+        assert!(rgba_to_tga(0, 4, &[]).is_err());
     }
 }

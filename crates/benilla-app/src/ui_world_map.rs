@@ -30,7 +30,7 @@ use benilla_world::world_map::CurrentMap;
 /// The app's copy of the pushed catalog's projection data (rects, world-sheet constants), in the
 /// engine's order: the indices must agree.
 #[derive(Resource)]
-pub(crate) struct WorldMapUiData {
+pub struct WorldMapUiData {
     continents: Vec<ContinentEntry>,
     /// The instance maps no continent owns, `0x4a5d00`'s third array in `WorldMapArea.dbc` file
     /// order, unsorted: what the `-2` direct-area selection resolves against.
@@ -182,7 +182,7 @@ fn map_row_view(
 
 /// The catalog off the patch chain, the pure half of [`seed_world_map_catalog`]; `None` when a
 /// DBC fails to load, which disables the map window.
-pub(crate) fn build_catalog(
+pub fn build_catalog(
     chain: &mut benilla_formats::Chain,
     areas: &benilla_formats::AreaTableCatalog,
     maps: &MapCatalogRes,
@@ -264,7 +264,23 @@ pub(crate) fn build_catalog(
                 .collect(),
             Err(e) => {
                 // The client tolerates a missing bitmap: hover and click are inert.
-                warn!("world map: no zone bitmap for {}: {e:#}", cont.name);
+                //
+                // A row with no placement of its own is not a continent anyone can look at, and
+                // the reference ships no bitmap for it either — `WorldMapArea` row 694 `World`
+                // is the one on this realm, an all-zero `loc` rect, and `Interface\WorldMap\`
+                // holds exactly `Azeroth.zmp`, `Kalimdor.zmp` and `Expansion01.zmp` across the
+                // whole 112,523-file chain. So that miss is the data agreeing with itself, not a
+                // gap, and warning about it every boot buries the misses that are real.
+                let placed = cont.loc_left != cont.loc_right && cont.loc_top != cont.loc_bottom;
+                if placed {
+                    warn!("world map: no zone bitmap for {}: {e:#}", cont.name);
+                } else {
+                    debug!(
+                        "world map: {} has no rectangle of its own and no zone bitmap, as the \
+                         reference has none for it: hover and click there are inert",
+                        cont.name
+                    );
+                }
                 Vec::new()
             }
         };
@@ -356,6 +372,16 @@ pub(crate) struct WorldMapCatalog(pub(crate) Vec<WorldMapContinentView>);
 /// `GetMapZones` at file scope (Astrolabe builds its zone table there), and the reference holds
 /// this DBC data from load.
 impl WorldMapUiData {
+    /// The orphan rows as the VM is handed them: `(WorldMapArea row id, view)` pairs, the shape
+    /// [`benilla_ui::script::uimap::build_graph`] takes as its `direct_areas` argument.
+    ///
+    /// A method rather than a public field because the entry carries the projection data beside
+    /// the view and only the view crosses into the VM; `seed_world_map_catalog` below is the
+    /// in-crate caller, so the push and any outside caller cannot build a different list.
+    pub fn direct_area_views(&self) -> Vec<(u32, WorldMapZoneView)> {
+        self.direct.iter().map(|d| (d.id, d.view.clone())).collect()
+    }
+
     /// The zone a world point falls in on `map_id`, as `(AreaTable id, mapX, mapY)` with the two
     /// fractions in **percent** — the shape ClassicAPI's `C_Map.GetAreaTriggerInfo` answers and
     /// pfQuest feeds straight into `pfMap:AddNode` (`database.lua:805-806`), whose coordinates are
@@ -396,12 +422,7 @@ pub(crate) fn seed_world_map_catalog(world: &mut World, script: &mut UiScript) {
     script.set_world_map_catalog(catalog.0.clone());
     // The instance maps, at the same edge: the reference fills both containers in one walk.
     if let Some(data) = world.get_resource::<WorldMapUiData>() {
-        script.set_world_map_direct_areas(
-            data.direct
-                .iter()
-                .map(|d| (d.id, d.view.clone()))
-                .collect::<Vec<_>>(),
-        );
+        script.set_world_map_direct_areas(data.direct_area_views());
     }
 }
 
@@ -1915,6 +1936,52 @@ mod direct_area_tests {
         Some(build_catalog(&mut chain, &areas, &maps).expect("the real catalog"))
     }
 
+    /// The `World` row is a continent by the one test the reference uses (`areaId == 0`), but it
+    /// has no rectangle and no `.zmp`, and the reference ships none for it either. So the zone
+    /// grid being empty there is the data agreeing with itself, and `build_catalog` says so at
+    /// `debug` rather than warning about it on every boot — see the `Err` arm above.
+    #[test]
+    fn the_unplaced_world_row_is_a_continent_with_no_rectangle_to_hover() {
+        let Some((views, _)) = real_catalog() else {
+            return;
+        };
+        // By art folder, not `name`: `name` is `Map.dbc`'s label, and this row names map 0, so
+        // it is labelled "Eastern Kingdoms" exactly like the real one beside it.
+        let unplaced: Vec<(&str, &str)> = views
+            .iter()
+            .filter(|c| c.zone_grid.is_empty())
+            .map(|c| (c.map_file.as_str(), c.name.as_str()))
+            .collect();
+        assert_eq!(
+            unplaced,
+            vec![("World", "Eastern Kingdoms")],
+            "exactly one continent row has no zone bitmap, and it is the one with no rectangle"
+        );
+        let degenerate: Vec<&str> = views
+            .iter()
+            .filter(|c| {
+                let (l, r, t, b) = c.loc_rect;
+                l == r || t == b
+            })
+            .map(|c| c.map_file.as_str())
+            .collect();
+        assert_eq!(
+            degenerate,
+            vec!["World"],
+            "and it is the same row: no rectangle is why there is no bitmap"
+        );
+        // Measured off this install: the `areaID == 0` rows are `13 Kalimdor` (map 1),
+        // `14 Azeroth` (map 0) and `694 World` (map 0, all-zero rect). Nothing the player sees
+        // carries the third — `uimap::build_graph` drops it by art folder, and the realm's own
+        // `Overrides.lua` pins `CONTINENTS_LENGTH = 2` — so this row reaching the catalog and
+        // getting an empty grid is the end of it, not a dropdown with Eastern Kingdoms twice.
+        assert_eq!(
+            views.len(),
+            3,
+            "the catalog keeps all three; the graph above it does not"
+        );
+    }
+
     #[test]
     fn the_real_dbc_carries_exactly_the_three_battleground_orphans() {
         let Some((views, data)) = real_catalog() else {
@@ -1981,12 +2048,7 @@ mod direct_area_tests {
 
         let mut script = UiScript::new().expect("a bare engine");
         script.set_world_map_catalog(views);
-        script.set_world_map_direct_areas(
-            data.direct
-                .iter()
-                .map(|d| (d.id, d.view.clone()))
-                .collect::<Vec<_>>(),
-        );
+        script.set_world_map_direct_areas(data.direct_area_views());
         // The engine's world-enter sync (`0x4947ac`).
         let (c, z) = player.zone.unwrap_or((0, 0));
         script.sync_world_map_to_player_zone(c, z, player.direct);

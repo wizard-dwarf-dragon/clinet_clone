@@ -10,6 +10,10 @@
 //! names (`UNIT_NAME_FONT`, em 32, string flag `0x80`), because the 32 px cap is a raster-memory
 //! budget that blurs big text on a modern display ([`super::FONTSTRING_EM_CAP`]).
 //!
+//! Deviation: a raster size past [`EXACT_PPEM`] is quantized to a [`RASTER_LADDER`] rung and the
+//! quad scales the cell ([`raster_ppem`] says why), where the reference needs no ladder: its 32 px
+//! cap means it only ever holds one size per face.
+//!
 //! Deviation: the reference flushes every glyph cache on a window resize (`0x5c2b50` →
 //! `0x5ca6f0`); this keeps the old cells, because nameplate meshes bake UVs and a flush would
 //! rebuild them every resize frame.
@@ -45,6 +49,59 @@ const MIN_PPEM: u16 = 2;
 /// reference's 32 px cap is applied in logical units, to UI text only ([`super::fontstring_em`]).
 const MAX_PPEM: u16 = 256;
 
+/// At or below this device size a glyph is rasterized at the exact size it draws at; above it,
+/// [`raster_ppem`] quantizes the raster. 64 device px is a 34-unit font on a 1440p screen, over
+/// the reference's own 32-unit one-to-one cap ([`super::FONTSTRING_EM_CAP`]), so nothing the
+/// interface draws at one-to-one is quantized on any screen up to ~1440 px tall.
+const EXACT_PPEM: u16 = 64;
+
+/// The rungs a raster size above [`EXACT_PPEM`] snaps to: third-octave steps (×2^⅓ ≈ 1.26) from
+/// [`EXACT_PPEM`] to [`MAX_PPEM`], so the whole band holds six raster sizes instead of 192.
+const RASTER_LADDER: [u16; 7] = [EXACT_PPEM, 81, 102, 128, 161, 203, MAX_PPEM];
+
+/// The size a glyph is rasterized at for a request of `ppem`: `ppem` itself at display sizes and
+/// below, else the nearest [`RASTER_LADDER`] rung, the quad scaling the cell by `ppem / rung`
+/// ([`TextEngine::cell`]).
+///
+/// Why: a 251 px glyph and a 257 px glyph are the same picture, and a canvas addon asks for a new
+/// size every frame of a zoom — `MapCanvas.lua`'s `WorldMapCanvas` scales its child, so every
+/// `FontString` under `WorldMapButton` gets `round(size · seam · canvasScale)` device px, a fresh
+/// one per easing frame. Each one took its own cells, a 15-letter string at ~200 px fills a
+/// quarter of the sheet, and the sheet is append-only ([`super::pack`]), so a glide exhausted it
+/// every ~20 frames: grom's 2026-11-04 session logged **27** `glyph sheet full` resets in four
+/// minutes, each dropping every cached glyph and re-rasterizing the whole interface next frame.
+/// Quantizing the *raster* alone is what keeps this invisible: the metrics stay keyed by the true
+/// `ppem` ([`TextEngine::chars`]), so no advance, pitch or measured extent moves by a texel.
+///
+/// Deviation from the reference, which does not need this: it caps every raster at 32 px
+/// (`0x5ca030` → `[CGxFont+0x24c]`) and magnifies, so a zoom never asked it for a new size at all.
+/// benilla rasterizes at the true size instead, because that cap is a raster-memory budget that
+/// blurs big text on a modern display; the ladder is that budget, re-drawn at modern sizes.
+fn raster_ppem(ppem: u16) -> u16 {
+    if ppem <= EXACT_PPEM {
+        return ppem;
+    }
+    let p = u32::from(ppem);
+    for rungs in RASTER_LADDER.windows(2) {
+        // The geometric midpoint of the two rungs, as an integer ratio test so no float rounding
+        // decides a rung: `p <= sqrt(lo·hi)` ⇔ `p² <= lo·hi`, and `p ≤ 256` keeps `p²` in `u32`.
+        if p * p <= u32::from(rungs[0]) * u32::from(rungs[1]) {
+            return rungs[0];
+        }
+    }
+    MAX_PPEM
+}
+
+/// A cell holding more than this fraction of the sheet's texels gets a line in the log naming the
+/// string that asked for it ([`TextEngine::note_loud_cell`]). 1/1024 is a 64×64 cell, which the
+/// client faces reach somewhere past 90 device px: one 13-glyph string there is over a hundredth
+/// of the sheet per raster rung, and a dozen regions' worth is the whole cache.
+///
+/// Tuned to fire rather than to stay quiet. A screen tall enough reaches it with the stock zone
+/// banner (`ZoneTextFont`, 32 units after the cap) and will say so once per face; that is the
+/// price of a log that answers "what asked for a 257 px glyph?" without a second session.
+const LOUD_CELL_SHARE: u64 = 1024;
+
 // ── The cache's own types ──
 
 struct Face {
@@ -59,7 +116,8 @@ struct Face {
     ascent_ratio: f32,
 }
 
-/// `(face, glyph, ppem, outline radius)`: one bitmap per exact device-pixel size.
+/// `(face, glyph, raster ppem, outline radius)`: one bitmap per rasterized device-pixel size,
+/// which is the requested size at display sizes and a [`RASTER_LADDER`] rung above them.
 type GlyphKey = (fontdb::ID, u16, u16, u8);
 
 /// One rasterized cell, all in physical px; the layout divides by [`TextEngine::dpi`].
@@ -127,8 +185,11 @@ pub(crate) struct TextEngine {
     dpi: f32,
     /// `(face, ppem, char)` to pen metrics; never touches the GPU, so the VM's measurer fills it.
     chars: HashMap<(usize, u16, char), CharCell>,
-    /// `(face, glyph, ppem, radius)` to cell; `None` for no ink or no room, so a miss is paid once.
+    /// [`GlyphKey`] to cell; `None` for no ink or no room, so a miss is paid once.
     cells: HashMap<GlyphKey, Option<GlyphInfo>>,
+    /// `(face, raster ppem, radius)` already reported by [`LOUD_CELL_SHARE`], so a display-size
+    /// string names itself once and not once per letter per frame.
+    loud_cells: HashSet<(fontdb::ID, u16, u8)>,
     sheet: Sheet,
     /// Bumped on a [reset][Sheet::reset], the only event that moves a UV, so it is what a
     /// cross-frame holder of glyph UVs ([`crate::nameplates`]) watches.
@@ -204,6 +265,7 @@ impl TextEngine {
             dpi,
             chars: HashMap::new(),
             cells: HashMap::new(),
+            loud_cells: HashSet::new(),
             sheet: Sheet::new(images),
             generation: 0,
             reset_pending: false,
@@ -320,7 +382,7 @@ impl TextEngine {
     /// `AllGlyphsCached` (`0x5c9fa0`) is not this: it gates geometry invalidation after eviction.
     pub(super) fn ensure_str(&mut self, face: usize, ppem: u16, radius: u8, text: &str) {
         for ch in text.chars() {
-            self.ensure_char(face, ppem, Some(radius), ch);
+            self.ensure_char(face, ppem, Some(radius), ch, text);
         }
     }
 
@@ -330,7 +392,7 @@ impl TextEngine {
     /// the step law reads only the advance, so skipping the bitmap changes no width.
     pub(super) fn ensure_metrics(&mut self, face: usize, ppem: u16, text: &str) {
         for ch in text.chars() {
-            self.ensure_char(face, ppem, None, ch);
+            self.ensure_char(face, ppem, None, ch, text);
         }
     }
 
@@ -344,7 +406,14 @@ impl TextEngine {
     /// One character: shape it alone into its [`CharCell`] and rasterize its glyphs at `radius`.
     /// Alone, so the width sum holds each face's own advance with no neighbour term (kerning is
     /// dropped, per the `ui_text` module doc) and one table answers a measure and a draw.
-    fn ensure_char(&mut self, face: usize, ppem: u16, radius: Option<u8>, ch: char) {
+    ///
+    /// `owner` is the whole string `ch` came out of, carried for the diagnostics below and read
+    /// nowhere else. A character alone does not say where it came from: two of these warnings are
+    /// about a character that should not be in a 1.12 string at all, and the string names the
+    /// producer where `U+FFFD` on its own named nothing for a whole session's log; the third
+    /// ([`LOUD_CELL_SHARE`]) is about a *size*, and there the string is the only thing that says
+    /// which region asked.
+    fn ensure_char(&mut self, face: usize, ppem: u16, radius: Option<u8>, ch: char, owner: &str) {
         if let Some(known) = self.chars.get(&(face, ppem, ch)) {
             let Some(radius) = radius else { return };
             // The pen metrics are cached; the cells for this radius may not be.
@@ -353,7 +422,7 @@ impl TextEngine {
                 return;
             };
             for g in &glyphs {
-                self.ensure_cell(id, ppem, radius, g);
+                self.ensure_cell(id, ppem, radius, g, ch, owner);
             }
             return;
         }
@@ -423,17 +492,21 @@ impl TextEngine {
                     .map_or_else(|| format!("{got:?}"), |i| i.post_script_name.clone());
                 let want = self.faces.get(face).map_or("?", |f| f.path.as_str());
                 warn!(
-                    "ui_text: '{want}' (weight {}, style {style:?}) has no glyph for {ch:?} — the \
-                     shaper fell back to {got_name}, so this character draws and measures in \
-                     another face",
-                    weight.0
+                    "ui_text: '{want}' (weight {}, style {style:?}) has no glyph for {ch:?} in \
+                     {} — the shaper fell back to {got_name}, so this character draws and \
+                     measures in another face",
+                    weight.0,
+                    owner_context(owner, ch)
                 );
             }
         }
         if glyphs.is_empty() {
             // No face shaped it: it draws and measures nothing, and warns once.
             if self.complained.insert(ch) {
-                warn!("ui_text: no glyph for {ch:?} in any registered face");
+                warn!(
+                    "ui_text: no glyph for {ch:?} in any registered face, in {}",
+                    owner_context(owner, ch)
+                );
             }
             // Cache the miss as an empty cell, or every frame's pre-warm shapes it again.
             self.chars.insert(
@@ -449,25 +522,43 @@ impl TextEngine {
         if let Some(radius) = radius {
             for g in &glyphs {
                 let g = *g;
-                self.ensure_cell(face_id, ppem, radius, &g);
+                self.ensure_cell(face_id, ppem, radius, &g, ch, owner);
             }
         }
         self.chars
             .insert((face, ppem, ch), CharCell { glyphs, floor_sum });
     }
 
-    /// Rasterize and pack one glyph's cell, unless it is already there.
-    fn ensure_cell(&mut self, face_id: fontdb::ID, ppem: u16, radius: u8, g: &GlyphRef) {
-        let key: GlyphKey = (face_id, g.glyph_id, ppem, radius);
+    /// Rasterize and pack one glyph's cell at [`raster_ppem`]`(ppem)`, unless it is already there.
+    /// `ch` and `owner` only name the producer in the [`LOUD_CELL_SHARE`] line.
+    fn ensure_cell(
+        &mut self,
+        face_id: fontdb::ID,
+        ppem: u16,
+        radius: u8,
+        g: &GlyphRef,
+        ch: char,
+        owner: &str,
+    ) {
+        let raster_px = raster_ppem(ppem);
+        let key: GlyphKey = (face_id, g.glyph_id, raster_px, radius);
         if self.cells.contains_key(&key) {
             return;
+        }
+        // `g.key` is the zero-phase raster key the shaper handed back at the *requested* size; a
+        // quantized raster asks swash for the same glyph of the same face at the rung's size
+        // instead, every other dimension of the key untouched. At a size the ladder does not
+        // touch the key is passed through, so the exact path is bit-for-bit what it always was.
+        let mut raster_key = g.key;
+        if raster_px != ppem {
+            raster_key.font_size_bits = f32::from(raster_px).to_bits();
         }
         let raster = {
             let Self {
                 swash, font_system, ..
             } = self;
             swash
-                .get_image(font_system, g.key)
+                .get_image(font_system, raster_key)
                 .as_ref()
                 .map(|i| (i.placement, i.data.clone()))
         };
@@ -483,7 +574,7 @@ impl TextEngine {
         }
         self.stats.cells_rasterized += 1;
         // An outlined cell grows by `pad` each side and its bearings move out; the advance stays.
-        let (uv, cw, ch, bx, bt) = if radius == 0 {
+        let (uv, cell_w, cell_h, bx, bt) = if radius == 0 {
             (
                 self.sheet.alloc(w, h, &Cell::Coverage(&cov)),
                 w,
@@ -501,14 +592,15 @@ impl TextEngine {
                 placement.top as f32 + pad as f32,
             )
         };
+        self.note_loud_cell(face_id, raster_px, radius, cell_w, cell_h, ppem, ch, owner);
         match uv {
             Some(uv) => {
                 self.cells.insert(
                     key,
                     Some(GlyphInfo {
                         uv,
-                        px_w: cw as f32,
-                        px_h: ch as f32,
+                        px_w: cell_w as f32,
+                        px_h: cell_h as f32,
                         bearing_x: bx,
                         bearing_top: bt,
                     }),
@@ -518,12 +610,66 @@ impl TextEngine {
         }
     }
 
+    /// One letter taking [`LOUD_CELL_SHARE`] of the whole glyph sheet, named with the string that
+    /// asked for it, once per `(face, raster size, radius)`.
+    ///
+    /// Why: the sheet filling says only *that* it filled. A whole session's log said it 27 times
+    /// and named nothing, and finding the producer meant reasoning backwards from a canvas scale
+    /// in another subsystem's trace to an addon's source. The string is what identifies it:
+    /// `"35.1, 63.9"` is Atlas-CFM's map cursor readout (`CFMAtlas/AtlasUI.lua:609`) and nothing
+    /// else, where "a 128 px cell" names every FontString in the interface at once.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "a diagnostic, and every term is in the line"
+    )]
+    fn note_loud_cell(
+        &mut self,
+        face_id: fontdb::ID,
+        raster_px: u16,
+        radius: u8,
+        cell_w: u32,
+        cell_h: u32,
+        ppem: u16,
+        ch: char,
+        owner: &str,
+    ) {
+        let (_, total) = self.sheet.occupancy();
+        let texels = u64::from(cell_w) * u64::from(cell_h);
+        if texels * LOUD_CELL_SHARE < total || !self.loud_cells.insert((face_id, raster_px, radius))
+        {
+            return;
+        }
+        let path = self
+            .faces
+            .iter()
+            .find(|f| f.id == face_id)
+            .map_or("?", |f| f.path.as_str());
+        let drawn = if raster_px == ppem {
+            String::new()
+        } else {
+            format!(", drawn at {ppem} px")
+        };
+        warn!(
+            "ui_text: a {raster_px} px cell for {ch:?} in '{path}' (outline radius {radius}) is \
+             {cell_w}×{cell_h} texels, 1/{} of the glyph sheet{drawn} — asked for by {}. \
+             Display-size text: a FontString inside a zoomed canvas, a SetTextHeight, or a large \
+             screen.",
+            total / texels.max(1),
+            owner_context(owner, ch)
+        );
+    }
+
     /// The sheet could not fit a cell: record it empty, so the glyph is missing for at most one
     /// frame, and ask for a reset at the frame boundary, not here, where glyphs already pushed this
     /// frame hold UVs into the sheet. Deviation: the reference evicts the least recently used glyph
     /// and repacks its hole (`0x5cad2b`, over `[CGxFont+0x64..0x6c]`); this drops every cell,
     /// because a shelf allocator cannot reclaim an interior cell and the sheet is far larger than
     /// the reference's 256×256 pages.
+    ///
+    /// It stays a `warn!`, and should stay rare: what used to fill the sheet was one zooming
+    /// canvas minting a new raster size per frame, which [`raster_ppem`] now folds into six, and
+    /// the line above it names any single cell big enough to matter ([`LOUD_CELL_SHARE`]). A reset
+    /// still costs the next frame every glyph on screen, so it is not an `info!`.
     fn note_exhausted(&mut self, key: GlyphKey) {
         self.cells.insert(key, None);
         if !self.reset_pending {
@@ -542,7 +688,15 @@ impl TextEngine {
         self.chars.get(&(face, ppem, ch))
     }
 
-    /// One glyph's cell; `None` for a zero-ink glyph, and for one frame after the sheet fills.
+    /// One glyph's cell, in the requested size's device px; `None` for a zero-ink glyph, and for
+    /// one frame after the sheet fills.
+    ///
+    /// Above [`EXACT_PPEM`] the cell was rasterized at a [`RASTER_LADDER`] rung, so every term of
+    /// the returned [`GlyphInfo`] — extent and both bearings — scales by `ppem / rung` here, and
+    /// no caller learns that the bitmap is another size: the quad lands on the same device pixels
+    /// and samples a cell at most a third of an octave off. The pen step is untouched, because it
+    /// comes off the shaper at the true `ppem` ([`CharCell`]), which is what keeps a measure, a
+    /// wrap and a drawn line in agreement through a zoom.
     pub(super) fn cell(
         &self,
         face: usize,
@@ -551,10 +705,23 @@ impl TextEngine {
         glyph_id: u16,
     ) -> Option<GlyphInfo> {
         let id = self.faces.get(face)?.id;
-        self.cells
-            .get(&(id, glyph_id, ppem, radius))
+        let raster_px = raster_ppem(ppem);
+        let info = self
+            .cells
+            .get(&(id, glyph_id, raster_px, radius))
             .copied()
-            .flatten()
+            .flatten()?;
+        if raster_px == ppem {
+            return Some(info);
+        }
+        let s = f32::from(ppem) / f32::from(raster_px);
+        Some(GlyphInfo {
+            uv: info.uv,
+            px_w: info.px_w * s,
+            px_h: info.px_h * s,
+            bearing_x: info.bearing_x * s,
+            bearing_top: info.bearing_top * s,
+        })
     }
 
     /// The one texture every glyph quad samples.
@@ -594,6 +761,35 @@ impl UiFontAtlas {
     pub(crate) fn image(&self) -> Handle<Image> {
         self.lock().sheet_image()
     }
+}
+
+/// How much of the owning string a glyph diagnostic prints, in characters.
+const OWNER_CONTEXT_CHARS: usize = 80;
+
+/// The string a warned-about character sits in, as a diagnostic phrase.
+///
+/// Why it exists: a session logged `'Fonts\FRIZQT__.TTF' … has no glyph for '\u{fffd}'` and that
+/// was the whole line. `U+FFFD` is *minted*, never typed — something decoded bytes that were not
+/// UTF-8 — and the character alone names neither the decoder nor the string, so the hunt had
+/// nowhere to start. Ruled out by hand, so the next log does not repeat the work: the realm's own
+/// FrameXML chain (297 `.lua`/`.xml`/`.toc` winners), all 155 `DBFilesClient` string blocks,
+/// every installed addon's sources and this player's whole `benilla-config` are each valid UTF-8
+/// end to end, and nothing on disk holds the `EF BF BD` bytes. So the producer builds its string
+/// at runtime — a `strsub` through the middle of a multi-byte sequence, a `\ddd` escape, or one of
+/// the engine's own lossy decodes (`protocol::wire::read_cstring`,
+/// `binding_abi::text_arg`) — and the string is the thing that identifies it.
+///
+/// `escape_debug` so a control byte or a `|c` colour code cannot forge log structure, and the
+/// character's own byte offset so a long string still says *where*.
+fn owner_context(owner: &str, ch: char) -> String {
+    let at = owner.find(ch).map(|b| b.to_string());
+    let head: String = owner.chars().take(OWNER_CONTEXT_CHARS).collect();
+    let elided = if head.len() < owner.len() { "…" } else { "" };
+    format!(
+        "\"{}{elided}\" (byte {})",
+        head.escape_debug(),
+        at.as_deref().unwrap_or("?")
+    )
 }
 
 /// Read one font path by the rule every by-path addon asset follows, chain first
@@ -644,6 +840,7 @@ pub(super) fn test_engine(dpi: f32) -> Option<TextEngine> {
         dpi,
         chars: HashMap::new(),
         cells: HashMap::new(),
+        loud_cells: HashSet::new(),
         sheet: Sheet::new(&Assets::<Image>::default()),
         generation: 0,
         reset_pending: false,
@@ -823,6 +1020,227 @@ mod ppem_tests {
                 None
             }
         }
+    }
+
+    /// A glyph warning has to carry the string, because the character cannot name its producer.
+    ///
+    /// The line that prompted this said only `has no glyph for '\u{fffd}'`. A replacement
+    /// character is minted by a lossy decode and the hunt for the decoder came up empty against
+    /// every file on disk (see [`owner_context`]), so the string it sits in is the next fact the
+    /// log can carry — escaped, so a `|c` colour code or a control byte cannot forge log
+    /// structure, and with the byte offset so a long string still says where.
+    #[test]
+    fn a_glyph_warning_carries_the_string_the_character_came_out_of() {
+        let ctx = owner_context("Level 60 J\u{fffd}ger", '\u{fffd}');
+        assert!(
+            ctx.contains("Level 60 J"),
+            "the string is what identifies the producer: {ctx}"
+        );
+        assert!(
+            ctx.contains("(byte 10)"),
+            "…and the offset says where in it: {ctx}"
+        );
+
+        // Escaped: a tab, a newline or a `|` sequence must not break the line into two.
+        let escaped = owner_context("a\tb\nc\u{fffd}", '\u{fffd}');
+        assert!(
+            !escaped.contains('\n') && !escaped.contains('\t'),
+            "a region's text is addon-controlled and must not forge log structure: {escaped}"
+        );
+
+        // Long strings are cut, and say so.
+        let long: String = std::iter::repeat_n('x', 200).chain(['\u{fffd}']).collect();
+        let cut = owner_context(&long, '\u{fffd}');
+        assert!(cut.contains('…'), "an elision marks the cut: {cut}");
+        assert!(
+            cut.len() < 140,
+            "a whole quest description per warning is the noise this replaced: {}",
+            cut.len()
+        );
+        assert!(
+            cut.contains("(byte 200)"),
+            "the offset is the real string's, not the excerpt's: {cut}"
+        );
+    }
+
+    /// The ladder's own arithmetic: exact where it matters, few rungs where it does not, and
+    /// never more than an eighth off the size it stands in for.
+    #[test]
+    fn the_raster_ladder_is_exact_below_display_sizes_and_coarse_above_them() {
+        for ppem in MIN_PPEM..=EXACT_PPEM {
+            assert_eq!(
+                raster_ppem(ppem),
+                ppem,
+                "{ppem} px is under the display-size floor and must be its own raster"
+            );
+        }
+        let band: HashSet<u16> = (EXACT_PPEM + 1..=MAX_PPEM).map(raster_ppem).collect();
+        assert!(
+            band.len() <= RASTER_LADDER.len(),
+            "the {} sizes above {EXACT_PPEM} px must fold into the ladder's rungs, not {band:?}",
+            MAX_PPEM - EXACT_PPEM
+        );
+        assert!(
+            band.iter().all(|r| RASTER_LADDER.contains(r)),
+            "every raster above the floor is a rung: {band:?}"
+        );
+        // What a canvas zoom actually walks: a scale glide of 1× to 4.8× on grom's 2560×1440
+        // screen is `round(32 · 1440/768 · 0.9 · s)`, which is 193 distinct device sizes.
+        let glide: HashSet<u16> = (100u16..=480)
+            .map(|hundredths| {
+                let px = 32.0 * (1440.0 / 768.0) * 0.9 * f32::from(hundredths) / 100.0;
+                (px.round() as u16).clamp(MIN_PPEM, MAX_PPEM)
+            })
+            .collect();
+        assert!(
+            glide.len() > 100,
+            "a glide is supposed to walk many sizes, else this proves nothing: {}",
+            glide.len()
+        );
+        // Only the display-size half is folded: below the floor the glide's sizes are their own
+        // rasters, and a 60 px cell is a thousandth of the sheet, so there is nothing to save.
+        let big: HashSet<u16> = glide.iter().copied().filter(|&p| p > EXACT_PPEM).collect();
+        let rasters: HashSet<u16> = big.iter().copied().map(raster_ppem).collect();
+        assert!(
+            big.len() > 100 && rasters.len() <= RASTER_LADDER.len(),
+            "{} display-size device sizes over one glide must share at most {} rasters, not {}",
+            big.len(),
+            RASTER_LADDER.len(),
+            rasters.len()
+        );
+        // The magnification or minification a quad pays for the rung it lands on.
+        for ppem in MIN_PPEM..=MAX_PPEM {
+            let r = f64::from(raster_ppem(ppem));
+            let p = f64::from(ppem);
+            let ratio = if p > r { p / r } else { r / p };
+            assert!(
+                ratio <= 1.13,
+                "{ppem} px draws off a {r} px cell, a {ratio:.3}× resample — the rungs are a \
+                 third of an octave apart, so half a step is the most a request can be off"
+            );
+        }
+    }
+
+    /// Two sizes a third of an octave apart share one cell, and the quad is still the size the
+    /// request asked for: the whole bargain of [`raster_ppem`].
+    #[test]
+    fn a_quantized_cell_is_shared_and_still_draws_at_the_requested_size() {
+        let Some(mut e) = engine_or_skip() else {
+            return;
+        };
+        let face = e.face_for(None);
+        // 203 is a rung; 190 and 215 sit either side of it and are not.
+        for ppem in [190u16, 203, 215] {
+            e.ensure_str(face, ppem, 0, "M");
+        }
+        let gid = |e: &TextEngine, ppem: u16| {
+            e.char_cell(face, ppem, 'M').expect("shaped").glyphs[0].glyph_id
+        };
+        let (g190, g215) = (gid(&e, 190), gid(&e, 215));
+        let a = e.cell(face, 190, 0, g190).expect("a cell at 190");
+        let b = e.cell(face, 215, 0, g215).expect("a cell at 215");
+        let rung = e.cell(face, 203, 0, gid(&e, 203)).expect("a cell at 203");
+        assert_eq!(a.uv, rung.uv, "190 px draws off the 203 px cell");
+        assert_eq!(b.uv, rung.uv, "…and so does 215 px: one bitmap, not three");
+
+        // The quad is the requested size, not the rung's: extent and both bearings scale.
+        let s = 190.0 / 203.0;
+        assert!(
+            (a.px_h - rung.px_h * s).abs() < 1e-3 && (a.px_w - rung.px_w * s).abs() < 1e-3,
+            "the quad scales the cell: {a:?} against {rung:?} × {s}"
+        );
+        assert!(
+            (a.bearing_top - rung.bearing_top * s).abs() < 1e-3,
+            "…bearings with it, or the ink sits off the baseline: {a:?}"
+        );
+        assert!(
+            a.px_h < rung.px_h && rung.px_h < b.px_h,
+            "and the three sizes still draw at three heights: {} {} {}",
+            a.px_h,
+            rung.px_h,
+            b.px_h
+        );
+
+        // The pen is untouched: it comes off the shaper at the true size, so a measure, a wrap
+        // and a drawn line still agree at every frame of a glide.
+        let step_at = |ppem: u16| e.char_cell(face, ppem, 'M').expect("shaped").floor_sum;
+        assert!(
+            step_at(190) < step_at(203) && step_at(203) < step_at(215),
+            "quantizing the raster must not quantize the advance: {} {} {}",
+            step_at(190),
+            step_at(203),
+            step_at(215)
+        );
+    }
+
+    /// The defect: a canvas zoom used to fill the sheet every ~20 frames, and each reset dropped
+    /// every cached glyph in the interface. grom's 2026-11-04 session logged 27 of them in four
+    /// minutes, clustered on the frames after each `world map art: … scale 3.68` line.
+    #[test]
+    fn a_whole_canvas_zoom_glide_no_longer_fills_the_glyph_sheet() {
+        let Some(mut e) = engine_or_skip() else {
+            return;
+        };
+        let face = e.face_for(None);
+        // A hovered zone name at `WorldMapTextFont`'s one-to-one size (102 units capped to 32,
+        // `super::super::fontstring_em`) through a 1× to 4.8× canvas scale, THICK as the font
+        // object declares it.
+        for hundredths in 100u16..=480 {
+            let px = 32.0 * (1440.0 / 768.0) * 0.9 * f32::from(hundredths) / 100.0;
+            let ppem = (px.round() as u16).clamp(MIN_PPEM, MAX_PPEM);
+            e.ensure_str(face, ppem, 2, "Dun Morogh");
+            assert!(
+                !e.reset_pending,
+                "the sheet filled at {ppem} px, {} cells in — a glide must not cost the \
+                 interface its whole glyph cache",
+                e.cells.len()
+            );
+        }
+        let (used, total) = e.sheet.occupancy();
+        assert!(
+            used * 2 < total,
+            "a zone name through a whole glide should leave the sheet half empty: {used}/{total}"
+        );
+    }
+
+    /// A single letter taking a 256th of the sheet names itself in the log; ordinary text does
+    /// not. The session this came from said `glyph sheet full` 27 times and named nothing.
+    #[test]
+    fn a_display_size_cell_is_reported_once_and_ordinary_text_is_not() {
+        let Some(mut e) = engine_or_skip() else {
+            return;
+        };
+        let face = e.face_for(None);
+        e.ensure_str(face, 14, 2, "Dun Morogh");
+        // `ZoneTextFont` at one-to-one on grom's 2560×1440 screen: 32 units capped, × 1440/768,
+        // × a 0.9 uiScale. The stock interface's largest text must not be mistaken for a defect.
+        e.ensure_str(face, 54, 2, "Dun Morogh");
+        assert!(
+            e.loud_cells.is_empty(),
+            "chat-size text and the stock zone banner must be silent: {:?}",
+            e.loud_cells
+        );
+        // Atlas-CFM's map cursor readout at the canvas scale a zoom glide reaches.
+        e.ensure_str(face, 128, 0, "35.1, 63.9");
+        assert_eq!(
+            e.loud_cells.len(),
+            1,
+            "one line per (face, raster size, radius), not one per letter: {:?}",
+            e.loud_cells
+        );
+        e.ensure_str(face, 135, 0, "41.7, 12.0");
+        assert_eq!(
+            e.loud_cells.len(),
+            1,
+            "135 px lands on the same rung, so it is the same report"
+        );
+        e.ensure_str(face, 203, 2, "Dun Morogh");
+        assert_eq!(
+            e.loud_cells.len(),
+            2,
+            "another rung with another radius is another report: {:?}",
+            e.loud_cells
+        );
     }
 
     #[test]

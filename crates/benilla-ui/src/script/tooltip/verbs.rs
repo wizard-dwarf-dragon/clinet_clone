@@ -4,36 +4,11 @@ use mlua::{Lua, Table, Value, Variadic};
 
 use crate::layout::{Anchor, Point};
 use crate::script::binding_abi::optional_string;
+use crate::script::caller_site;
 use crate::script::object::{frame_handle_of, frame_wrapper};
 use crate::script::region::region_handle_of;
 use crate::script::Model;
 use crate::widget::{KindState, TooltipAnchor, TOOLTIP_LINE_GAP, TOOLTIP_PAD};
-
-/// The Lua line that called the binding we are inside, as `debugstack` renders it, for a
-/// diagnostic that has to name its own caller.
-///
-/// `debugstack(2)` skips `debugstack` itself and this binding's frame, so its first line is the
-/// call site. Only that line is kept — a whole traceback per warning would bury the log, and the
-/// call site is the fact being hunted. An empty string reads as "unknown" rather than pretending.
-///
-/// Paid only on a diagnostic path. `debugstack` names frames from `lua_getinfo` alone (the
-/// reference's own walk, `0x703760`) and searches no table — unlike the traceback mlua used to
-/// build, which walked every global and is why `third_party/mlua-sys` is vendored.
-fn caller_site(lua: &Lua) -> String {
-    let Ok(f) = lua.globals().get::<mlua::Function>("debugstack") else {
-        return String::new();
-    };
-    let Ok(stack) = f.call::<Option<String>>(2) else {
-        return String::new();
-    };
-    stack
-        .unwrap_or_default()
-        .lines()
-        .next()
-        .unwrap_or("")
-        .trim()
-        .to_string()
-}
 
 use super::{
     append_line, bool_arg, clear_content, fire_cleared, full_alpha, hide_tooltip, now,
@@ -92,6 +67,19 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
                     // Resolved once: the placement and `GetAnchorType` both read this value. The
                     // warning on an unknown name is ours; the reference is silent, and Lua sees no
                     // difference.
+                    //
+                    // These nine are the **whole** set: the realm's own `WoW.exe` string pool
+                    // holds exactly `ANCHOR_BOTTOMLEFT`, `ANCHOR_BOTTOMRIGHT`, `ANCHOR_CURSOR`,
+                    // `ANCHOR_LEFT`, `ANCHOR_NONE`, `ANCHOR_PRESERVE`, `ANCHOR_RIGHT`,
+                    // `ANCHOR_TOPLEFT` and `ANCHOR_TOPRIGHT`, which is also the mode space the
+                    // core's own numbering fills (0..5 place a point, 6 cursor, 7 none, 8
+                    // preserve). There is no `ANCHOR_TOP` and no `ANCHOR_BOTTOM` — those arrive
+                    // in a later expansion — so a 1.12 client answers both with mode 0, and so
+                    // does this one. Five installed addons pass `ANCHOR_TOP` anyway (pfUI's
+                    // `modules/mapreveal.lua:44`, DoiteAuras, SuperCleveRoidMacros,
+                    // improvedguildwindow_oc, OpenMapClassic); their tooltips land on the owner's
+                    // left on the reference too. Adding a tenth name here would be a deviation,
+                    // not a fix.
                     let anchor = match anchor
                         .as_deref()
                         .map(str::to_ascii_uppercase)
@@ -601,6 +589,97 @@ mod tests {
         assert!(
             !s.take_warnings().join("\n").contains("unknown anchor"),
             "ANCHOR_BOTTOMRIGHT is a real 1.12 anchor"
+        );
+    }
+
+    /// The nine the reference knows, and the two it does not.
+    ///
+    /// The realm's own `WoW.exe` string pool holds exactly nine `ANCHOR_*` names, which is also
+    /// the mode space `SetOwner`'s core fills (`0x52fe90`: 0..5 place a point, 6 cursor, 7 none,
+    /// 8 preserve). `ANCHOR_TOP` and `ANCHOR_BOTTOM` are **later-expansion** names and are
+    /// absent, so the reference falls each of them to mode 0 with no error — and five installed
+    /// addons pass `ANCHOR_TOP` regardless (pfUI `modules/mapreveal.lua:44`, DoiteAuras,
+    /// SuperCleveRoidMacros, improvedguildwindow_oc, OpenMapClassic). A session's warning named
+    /// one of them, through Atlas-CFM's tooltip wrapper.
+    ///
+    /// So this is not a gap to close: it welds the set shut both ways. A name dropped from the
+    /// nine would silently place every tooltip on the owner's left; a tenth added would place a
+    /// tooltip where no 1.12 client places one.
+    #[test]
+    fn the_nine_reference_anchor_names_are_accepted_and_anchor_top_is_not_one_of_them() {
+        let mut s = UiScript::new().unwrap();
+        s.run(
+            r#"T = CreateFrame("GameTooltip", "AnchorSetTip", UIParent)
+               Host = CreateFrame("Frame", "AnchorSetHost", UIParent)"#,
+        )
+        .unwrap();
+        for name in [
+            "ANCHOR_LEFT",
+            "ANCHOR_RIGHT",
+            "ANCHOR_TOPLEFT",
+            "ANCHOR_TOPRIGHT",
+            "ANCHOR_BOTTOMLEFT",
+            "ANCHOR_BOTTOMRIGHT",
+            "ANCHOR_CURSOR",
+            "ANCHOR_NONE",
+            "ANCHOR_PRESERVE",
+        ] {
+            s.run(&format!(r#"T:SetOwner(Host, "{name}")"#)).unwrap();
+            assert_eq!(
+                s.eval::<String>("return T:GetAnchorType()").unwrap(),
+                name,
+                "{name} is one of the reference's nine and must round-trip"
+            );
+            assert!(
+                !s.take_warnings().join("\n").contains("unknown anchor"),
+                "{name} is in the realm's own string pool"
+            );
+        }
+        // The two later-expansion names, and a bare point name: mode 0, which `GetAnchorType`
+        // reports as ANCHOR_LEFT, exactly as the reference's un-matched local does.
+        for absent in ["ANCHOR_TOP", "ANCHOR_BOTTOM", "BOTTOMRIGHT"] {
+            s.run(&format!(r#"T:SetOwner(Host, "{absent}")"#)).unwrap();
+            assert_eq!(
+                s.eval::<String>("return T:GetAnchorType()").unwrap(),
+                "ANCHOR_LEFT",
+                "{absent} names no 1.12 anchor, so the mode stays 0"
+            );
+            assert!(
+                s.take_warnings()
+                    .join("\n")
+                    .contains(&format!("unknown anchor '{absent}'")),
+                "…and our own diagnostic says which name was ignored"
+            );
+        }
+    }
+
+    /// A pass-through wrapper must not be the last word on who passed the anchor.
+    ///
+    /// Atlas-CFM wraps every clearing tooltip method, `"SetOwner"` among them
+    /// (`CFMLoot\Core\Tooltip.lua:347`, list at `:403`), with a forwarder whose body is
+    /// `return originalMethod(self, arg1, …)`. One `debugstack` frame named that forwarder and
+    /// stopped, so a session's warning identified the addon that *relays* the call rather than
+    /// the one that chose `ANCHOR_TOP`. `caller_site`'s two frames carry the real caller too.
+    #[test]
+    fn an_unknown_anchor_through_a_forwarding_wrapper_still_names_the_real_caller() {
+        let mut s = UiScript::new().unwrap();
+        s.run(
+            r#"T = CreateFrame("GameTooltip", "WrappedTip", UIParent)
+               Host = CreateFrame("Frame", "WrappedHost", UIParent)
+               local original = T.SetOwner
+               T.SetOwner = function(self, a, b) return original(self, a, b) end
+               function TheRealCaller() T:SetOwner(Host, "ANCHOR_TOP") end
+               TheRealCaller()"#,
+        )
+        .unwrap();
+        let warnings = s.take_warnings().join("\n");
+        assert!(
+            warnings.contains("unknown anchor 'ANCHOR_TOP'"),
+            "the anchor must still be reported: {warnings}"
+        );
+        assert!(
+            warnings.contains("TheRealCaller"),
+            "the frame past the forwarder is the fact being hunted: {warnings}"
         );
     }
 }

@@ -82,6 +82,37 @@ pub fn load_into(
     loader.report
 }
 
+/// Whether a frame created as `kind` reads everything a template declared as `<tag>` carries.
+///
+/// The merge itself never drops anything: `framexml`'s `merge` keeps the template's whole attribute
+/// list and every child and lets only the instance's `tag` win, so the question is purely which of
+/// `decorate`'s steps run. The geometry, layers, backdrop, title region, nested frames and scripts
+/// are kind-blind; the per-kind steps (`apply_button`, `apply_slider`, `apply_statusbar`,
+/// `apply_editbox`, `apply_colorselect`, `apply_messageframe`, `apply_simplehtml`,
+/// `apply_minimap`) are each gated on the merged element's tag, which *is* `kind`. So a kind whose
+/// `IsObjectType` chain already contains the template's tag runs every step that tag would have
+/// run, and nothing is lost — which is also how the reference behaves, its `LoadXML` dispatching
+/// on the created object's own class rather than on the XML tag.
+///
+/// This is what the `'<tag>'-only parts … do not apply` warning is for, and why it is directional:
+/// a `Button` wearing a `<Frame>` template is a superset and silent, while a `Frame` wearing a
+/// `<Button>` template really does drop `<NormalTexture>`, `<PushedTexture>`, `<ButtonText>` and
+/// the rest, and says so.
+///
+/// An unknown tag (nothing [`crate::script::object::frame_kind_from_tag`] registers) subsumes
+/// nothing: a name the loader cannot place is reported rather than waved through.
+fn kind_subsumes(kind: &str, tag: &str) -> bool {
+    if kind.eq_ignore_ascii_case(tag) {
+        return true;
+    }
+    let Some(kind) = crate::script::object::frame_kind_from_tag(kind) else {
+        return false;
+    };
+    crate::script::object::frame_state::type_chain(kind)
+        .iter()
+        .any(|base| base.eq_ignore_ascii_case(tag))
+}
+
 /// Apply a template to an existing frame, `CreateFrame`'s fourth argument. Returns the warnings,
 /// then the errors. The frame always survives: an unknown name leaves it bare, as in the
 /// reference, and only virtual elements are registered. The frame's own name is the `$parent`
@@ -133,7 +164,7 @@ pub fn apply_template(lua: &mlua::Lua, wrapper: &Table, kind: &str, template: &s
                     "{dbg}: '{name}' is a <{tag}> REGION template, not a frame template; its \
                      frame-shaped content still applies, its region-only content cannot"
                 ));
-            } else if !tag.eq_ignore_ascii_case(kind) {
+            } else if !kind_subsumes(kind, tag) {
                 notes.push(format!(
                     "{dbg}: '{name}' is a <{tag}>, but a {kind} was created; the frame keeps the \
                      kind CreateFrame was given, so the <{tag}>-only parts of the template do not \

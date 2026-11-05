@@ -631,8 +631,11 @@ mod measure_fits_render {
             eprintln!("skipping: no install / font chain");
             return;
         };
-        for label in LABELS {
-            let s = spec(16.0 * ERA);
+        // Two regimes: an interface size, and one past the raster ladder's floor
+        // ([`super::super::engine`]), where the cell is a rung's bitmap scaled to the request.
+        // The pen never reads the cell, so the ink must still fit the measure there.
+        for (label, height) in LABELS.iter().flat_map(|l| [(l, 16.0 * ERA), (l, 60.0)]) {
+            let s = spec(height);
             let want = measure_text(&mut e, label, None, s).0 - 1.0; // less the headroom pixel
             let quads = layout_text_quads(
                 &mut e,
@@ -650,9 +653,9 @@ mod measure_fits_render {
             let ink = quads.iter().map(|q| q.rect.max.x).fold(0.0f32, f32::max);
             assert!(
                 ink <= want.ceil() + 1e-3,
-                "{label:?}: ink reaches {ink} but the measure promised {want}"
+                "{label:?} at {height}: ink reaches {ink} but the measure promised {want}"
             );
-            assert!(!quads.is_empty(), "{label:?} drew nothing");
+            assert!(!quads.is_empty(), "{label:?} at {height} drew nothing");
         }
     }
 

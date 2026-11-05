@@ -1874,3 +1874,81 @@ fn the_later_era_texture_dials_round_trip() {
         "one axis at a time"
     );
 }
+
+/// A Lua string is bytes, so `SetText` takes whatever it is handed — and names the line that cut
+/// a multi-byte character in half.
+///
+/// A session's log carried `'Fonts\FRIZQT__.TTF' … has no glyph for '\u{fffd}'` and nothing else:
+/// `U+FFFD` is minted by a lossy decode, never typed, and the character alone named neither the
+/// string nor the producer. The decode is [`crate::script::binding_abi::text_arg`]'s, the only
+/// one on the Lua side, so that is where the caller is named. The text still goes through — the
+/// reference draws the broken bytes rather than refusing the call — and the warning is host-only,
+/// because the producer is an addon's own byte slicing, not the player's to fix.
+#[test]
+fn text_that_is_not_utf8_still_sets_and_names_the_lua_line_that_cut_it() {
+    let mut s = script();
+    s.run(
+        r#"Holder = CreateFrame("Frame", "ByteHolder")
+           Label = Holder:CreateFontString("ByteLabel", "ARTWORK")
+           -- "Jäger" in UTF-8, truncated through the middle of the ä (C3 A4).
+           function CutAName() Label:SetText(strsub("J\195\164ger", 1, 2)) end
+           CutAName()"#,
+    )
+    .unwrap();
+    // The call goes through — the reference draws the broken bytes rather than refusing — but the
+    // region keeps a Rust `String`, so the lone 0xC3 is already the replacement character by the
+    // time `GetText` can answer. That is the deviation the warning exists to make visible: 1.12
+    // round-trips the bytes it was handed, and until `RegionData::text` is bytes this cannot.
+    assert_eq!(
+        s.eval::<String>("return Label:GetText()").unwrap(),
+        "J\u{fffd}",
+        "the text still sets, lossily — and 'lossily' is the fact being reported"
+    );
+    let warnings = s.take_warnings().join("\n");
+    assert!(
+        warnings.contains("not UTF-8 at byte 1 (C3)"),
+        "the offset and the offending byte must be in the line: {warnings}"
+    );
+    assert!(
+        warnings.contains("CutAName"),
+        "and the Lua line that produced it, which is the whole point: {warnings}"
+    );
+    assert!(
+        !s.diagnostics()
+            .into_iter()
+            .any(|d| d.message.contains("not UTF-8")),
+        "host-only: `/errors` is for faults in the player's own interface"
+    );
+
+    // Valid UTF-8 says nothing, so the check cannot start charging the path every SetText takes.
+    s.run(r#"Label:SetText("J\195\164ger")"#).unwrap();
+    assert!(
+        !s.take_warnings().join("\n").contains("not UTF-8"),
+        "a whole multi-byte character is ordinary text"
+    );
+
+    // One fault, many subjects: fifty cut names through one loop are ONE line, because the dedup
+    // key is the call site and the bad byte, not the quoted string — which the message carries
+    // precisely so it can vary. (Nine of the fifty are cut; `i >= 10` lands on a byte boundary.)
+    s.run(
+        r#"function CutMany()
+             for i = 1, 50 do Label:SetText(strsub("Name" .. i .. "\195\164x", 1, 6)) end
+           end
+           CutMany()"#,
+    )
+    .unwrap();
+    let repeats: Vec<String> = s
+        .take_warnings()
+        .into_iter()
+        .filter(|w| w.contains("not UTF-8"))
+        .collect();
+    assert_eq!(
+        repeats.len(),
+        1,
+        "nine cut strings through one site are one line, not nine: {repeats:#?}"
+    );
+    assert!(
+        repeats[0].contains("CutMany") && repeats[0].contains("\"Name1"),
+        "and it names the new producer, with one of its subjects: {repeats:#?}"
+    );
+}

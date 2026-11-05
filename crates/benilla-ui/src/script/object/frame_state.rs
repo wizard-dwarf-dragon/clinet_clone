@@ -10,6 +10,41 @@ use crate::widget::FrameKind;
 
 use super::{decode_id, draw_layer_from_str, frame_handle_of, frame_wrapper, strata_from_str};
 
+/// A widget class's `IsObjectType` chain, most derived first (`0x7a11d0`/`0x7a1290`).
+///
+/// Each class's chain is a fixed list in the reference, so a table here. `ScrollingMessageFrame`
+/// derives from `Frame`, not `MessageFrame` (`0x787940`); `SimpleHTML` keeps its capitals, unlike
+/// the `SimpleHtml` variant; there is no `Cooldown` type (the reference's is a `Model`).
+///
+/// Module-level and `pub(crate)` because the XML loader asks the same question of a template:
+/// `apply_template` needs to know whether a frame of one kind subsumes a template declared as
+/// another, and a second copy of this table would be a second answer.
+pub(crate) fn type_chain(kind: FrameKind) -> &'static [&'static str] {
+    match kind {
+        FrameKind::Frame => &["Frame", "Region"],
+        FrameKind::WorldFrame => &["Frame", "Region"],
+        FrameKind::Button => &["Button", "Frame", "Region"],
+        FrameKind::CheckButton => &["CheckButton", "Button", "Frame", "Region"],
+        // `CLootButton::IsObjectType` (`0x495af0`) prepends its name to `Button`'s chain.
+        FrameKind::LootButton => &["LootButton", "Button", "Frame", "Region"],
+        FrameKind::EditBox => &["EditBox", "Frame", "Region"],
+        FrameKind::StatusBar => &["StatusBar", "Frame", "Region"],
+        FrameKind::Slider => &["Slider", "Frame", "Region"],
+        FrameKind::ScrollFrame => &["ScrollFrame", "Frame", "Region"],
+        FrameKind::Model => &["Model", "Frame", "Region"],
+        FrameKind::PlayerModel => &["PlayerModel", "Model", "Frame", "Region"],
+        FrameKind::DressUpModel => &["DressUpModel", "PlayerModel", "Model", "Frame", "Region"],
+        FrameKind::TabardModel => &["TabardModel", "PlayerModel", "Model", "Frame", "Region"],
+        FrameKind::MessageFrame => &["MessageFrame", "Frame", "Region"],
+        FrameKind::ScrollingMessageFrame => &["ScrollingMessageFrame", "Frame", "Region"],
+        FrameKind::ColorSelect => &["ColorSelect", "Frame", "Region"],
+        FrameKind::SimpleHtml => &["SimpleHTML", "Frame", "Region"],
+        FrameKind::MovieFrame => &["MovieFrame", "Frame", "Region"],
+        FrameKind::GameTooltip => &["GameTooltip", "Frame", "Region"],
+        FrameKind::Minimap => &["Minimap", "Frame", "Region"],
+    }
+}
+
 /// Populate `m`'s visibility, hierarchy, strata, backdrop and input methods.
 pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
     // Show / Hide / visibility. No `SetShown`: no 1.12 method table registers it.
@@ -97,34 +132,7 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
     )?;
     // ── GetObjectType / IsObjectType, frame side (`0x7a11d0`/`0x7a1290`) ──
     //
-    // Each class's chain is a fixed list in the reference, so a table here. `ScrollingMessageFrame`
-    // derives from `Frame`, not `MessageFrame` (`0x787940`); `SimpleHTML` keeps its capitals,
-    // unlike the `SimpleHtml` variant; there is no `Cooldown` type (the reference's is a `Model`).
-    fn type_chain(kind: FrameKind) -> &'static [&'static str] {
-        match kind {
-            FrameKind::Frame => &["Frame", "Region"],
-            FrameKind::WorldFrame => &["Frame", "Region"],
-            FrameKind::Button => &["Button", "Frame", "Region"],
-            FrameKind::CheckButton => &["CheckButton", "Button", "Frame", "Region"],
-            // `CLootButton::IsObjectType` (`0x495af0`) prepends its name to `Button`'s chain.
-            FrameKind::LootButton => &["LootButton", "Button", "Frame", "Region"],
-            FrameKind::EditBox => &["EditBox", "Frame", "Region"],
-            FrameKind::StatusBar => &["StatusBar", "Frame", "Region"],
-            FrameKind::Slider => &["Slider", "Frame", "Region"],
-            FrameKind::ScrollFrame => &["ScrollFrame", "Frame", "Region"],
-            FrameKind::Model => &["Model", "Frame", "Region"],
-            FrameKind::PlayerModel => &["PlayerModel", "Model", "Frame", "Region"],
-            FrameKind::DressUpModel => &["DressUpModel", "PlayerModel", "Model", "Frame", "Region"],
-            FrameKind::TabardModel => &["TabardModel", "PlayerModel", "Model", "Frame", "Region"],
-            FrameKind::MessageFrame => &["MessageFrame", "Frame", "Region"],
-            FrameKind::ScrollingMessageFrame => &["ScrollingMessageFrame", "Frame", "Region"],
-            FrameKind::ColorSelect => &["ColorSelect", "Frame", "Region"],
-            FrameKind::SimpleHtml => &["SimpleHTML", "Frame", "Region"],
-            FrameKind::MovieFrame => &["MovieFrame", "Frame", "Region"],
-            FrameKind::GameTooltip => &["GameTooltip", "Frame", "Region"],
-            FrameKind::Minimap => &["Minimap", "Frame", "Region"],
-        }
-    }
+    // The per-class chain is `type_chain`, lifted to module level so the XML loader shares it.
     fn chain_of(lua: &Lua, this: &Table) -> mlua::Result<&'static [&'static str]> {
         let h = frame_handle_of(lua, this)?;
         let model = lua.app_data_ref::<Model>().expect("model");

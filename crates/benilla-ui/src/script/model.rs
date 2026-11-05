@@ -1761,6 +1761,16 @@ impl Model {
         }
     }
 
+    /// [`Self::warn_host_only_once`] with the dedup key given apart from the message, for a
+    /// diagnostic that quotes **data** — the subject varies while the fault is one fault, so the
+    /// message cannot be its own key without the set growing with the data. The non-UTF-8 text
+    /// warning is one: one producer, any number of distinct strings through it.
+    pub(crate) fn warn_host_only_once_keyed(&mut self, key: String, msg: String) {
+        if self.host_only_warned.insert(key) {
+            self.warnings.push(msg);
+        }
+    }
+
     /// A model pane's subject: the guid its `SetUnit` pinned ([`crate::widget::ModelState::unit_guid`]),
     /// else its token re-read, for a pane seated before its unit streamed in.
     ///

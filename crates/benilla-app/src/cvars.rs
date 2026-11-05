@@ -141,6 +141,15 @@ pub(crate) fn registered_pairs() -> impl Iterator<Item = (&'static str, &'static
 /// "0.125", read at `0x68fcb6`), `mapObjLightLOD` (`0x6886ec`, "0") and `SkyCloudLOD` (`0x6d1d33`,
 /// "0"). `DistCull` (`0x688570`) and `texLodBias` (`0x6885e2`, whose sink `0x672640` is `ret 4`)
 /// have no reader in the reference either. `maxLOD` is no 1.12 CVar.
+///
+/// Not registered because they name **no CVar this client has**, though OpenMapClassic writes all
+/// three: `worldMapShowPlayerCoords`, `worldMapShowCursorCoords` and `mapFade` are retail/Era
+/// names, absent from the realm's own `WoW.exe` string pool and from every file of its patch
+/// chain, over three world-map features 1.12 has not got. The addon writes each to `"0"` inside a
+/// `pcall` (`Map\Extras.lua:459`) to switch the *game's* version off in favour of its own, and the
+/// reference's answer is to raise `Couldn't find CVar named '%s'`, so an ignored write is the
+/// faithful one — `cvars::tests::the_three_retail_world_map_cvars_stay_unregistered_and_the_write_is_refused`
+/// carries the evidence and what a real `mapFade` would need.
 pub(crate) const REGISTERED: &[Registered] = &[
     // `realmName` (`0x83f2d0`): registered `""` (`0x882748`), help "Last realm connected to"
     // (`0x85d684`); the client builds its SavedVariables path from it (`0x5ab7d0`). Written from
@@ -5164,6 +5173,51 @@ mod tests {
                 !res::<crate::ui_cast_events::AuraCastFeed>(&app).enabled,
                 "{name} is not the aura-cast switch and must not move it"
             );
+        }
+    }
+
+    /// Three `unknown CVar '…' (not host-registered) — ignored` names that **stay** unregistered,
+    /// so the next reader of that warning does not register them by reflex.
+    ///
+    /// `worldMapShowPlayerCoords`, `worldMapShowCursorCoords` and `mapFade` are retail/Era CVars.
+    /// None of the three is in the realm's own `WoW.exe` string pool (checked against two copies
+    /// of the client), none appears in any of the 297 `.lua`/`.xml`/`.toc` winners of the realm's
+    /// own patch chain, and 1.12 has none of the three features: no map coordinate readouts and
+    /// no fade-while-moving. The reference's own answer to all three is to **raise**
+    /// `Couldn't find CVar named '%s'` (`0x842310`); ours is to warn once and ignore, which is the
+    /// deviation already documented on `script::cvars`.
+    ///
+    /// The sole writer is OpenMapClassic, and it writes each one to `"0"` through
+    /// `pcall`/`SetCVarSafe` (`Map\Extras.lua:28`, `:34`, `:459`) precisely because it expects
+    /// them to be absent: it is switching **the game's** coordinate labels and map fade off in
+    /// favour of its own. A registered row would answer `GetCVar`, so the addon's `HoldCVar`
+    /// would start keeping and restoring a value for a feature nothing here has — a knob with no
+    /// consumer, which is the trap `benilla-cvar-default-trap` is about, and a lie under the
+    /// no-hidden-settings rule the moment anyone wires one.
+    ///
+    /// What `mapFade` *would* need to become real: a consumer that drops `WorldMapFrame`'s alpha
+    /// while the player is moving and restores it when they stop, plus an Options row over it.
+    /// That is world-map work, not CVar work.
+    #[test]
+    fn the_three_retail_world_map_cvars_stay_unregistered_and_the_write_is_refused() {
+        let table: BTreeMap<&str, &str> = registered_pairs().collect();
+        let mut app = cvar_app();
+        for name in [
+            "worldMapShowPlayerCoords",
+            "worldMapShowCursorCoords",
+            "mapFade",
+        ] {
+            assert!(
+                !table.contains_key(name),
+                "{name} names no 1.12 or realm CVar — see this test's note before adding a row"
+            );
+            assert_eq!(
+                apply(&mut app, name, "0"),
+                SetOutcome::Unknown,
+                "{name} must stay unknown, so OpenMapClassic's pcall'd write is dropped as the \
+                 reference's raise drops it"
+            );
+            assert_eq!(res::<Cvars>(&app).get(name), None, "…and reads back as nil");
         }
     }
 

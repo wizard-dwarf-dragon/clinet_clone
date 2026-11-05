@@ -19,7 +19,7 @@ use crate::widget::{FrameHandle, FrameKind};
 // The frame method clusters, split out for size.
 pub(crate) mod anchor_args;
 mod events_regions;
-mod frame_state;
+pub(crate) mod frame_state;
 pub(crate) mod layout_methods;
 pub(crate) use layout_methods::eff_scale;
 pub(crate) mod movable;

@@ -84,13 +84,72 @@ pub(crate) fn optional_string(lua: &Lua, v: &Value) -> Option<String> {
     }
 }
 
+/// How much of the offending string [`text_arg`]'s non-UTF-8 warning quotes, in characters.
+const TEXT_WARN_CHARS: usize = 120;
+
 /// A free-text argument for the text sinks (`SetText`, `SetFormattedText`, `EditBox:Insert`):
 /// `Option<String>`'s conversion, except that a string that is not valid UTF-8 becomes lossy text
 /// instead of raising, as the reference takes bytes.
+///
+/// The lossy step is where a `U+FFFD` enters the client, and it is the only one on the Lua side:
+/// Lua itself cannot produce that character, so a shaper warning about one is always a decode that
+/// already happened. This names the Lua line responsible, once per distinct line, because a
+/// session's log carried the warning with no way to find the caller — see
+/// [`crate::script::caller_site`] and `ui_text::engine::owner_context`.
 pub(crate) fn text_arg(lua: &Lua, v: Option<Value>) -> mlua::Result<Option<String>> {
     match v {
         None | Some(Value::Nil) => Ok(None),
-        Some(Value::String(s)) => Ok(Some(s.to_string_lossy())),
+        Some(Value::String(s)) => {
+            // One walk of the bytes, the same one `to_string_lossy` makes, so the check is free
+            // on the path every `SetText` in the UI takes. The borrow ends here: `caller_site`
+            // re-enters Lua.
+            let (text, bad) = {
+                let bytes = s.as_bytes();
+                match std::str::from_utf8(&bytes) {
+                    Ok(text) => (text.to_string(), None),
+                    Err(e) => {
+                        let at = e.valid_up_to();
+                        let hex: Vec<String> = bytes[at..]
+                            .iter()
+                            .take(4)
+                            .map(|b| format!("{b:02X}"))
+                            .collect();
+                        (
+                            String::from_utf8_lossy(&bytes).into_owned(),
+                            Some((at, hex.join(" "))),
+                        )
+                    }
+                }
+            };
+            if let Some((at, hex)) = bad {
+                let site = crate::script::caller_site(lua);
+                let mut model = lua
+                    .app_data_mut::<crate::script::Model>()
+                    .expect("model app_data");
+                // Host-only: one line per producer, and the producer is nearly always an addon's
+                // own byte slicing, which the player cannot act on — so `/errors`, which is for
+                // faults in their own interface, is the wrong panel. The terminal and the session
+                // log carry it.
+                //
+                // Keyed on the call site and the bad bytes, never on the message: a truncating
+                // loop over a whole item list is one fault with a hundred subjects, and the
+                // message carries the subject so it can name it.
+                // The subject is quoted, cut and escaped: a region's text is addon-controlled, so
+                // a quest description must not become 4 KB of log and a `\n` must not forge a
+                // second line.
+                let head: String = text.chars().take(TEXT_WARN_CHARS).collect();
+                let elided = if head.len() < text.len() { "…" } else { "" };
+                model.warn_host_only_once_keyed(
+                    format!("text-not-utf8\u{1}{site}\u{1}{hex}"),
+                    format!(
+                        "text is not UTF-8 at byte {at} ({hex}) — those bytes become U+FFFD, \
+                         which draws and measures in a fallback face; from {site}: \"{}{elided}\"",
+                        head.escape_debug()
+                    ),
+                );
+            }
+            Ok(Some(text))
+        }
         Some(other) => mlua::FromLua::from_lua(other, lua).map(Some),
     }
 }

@@ -353,6 +353,109 @@ fn a_region_template_or_a_mismatched_kind_is_named_never_fatal() {
     );
 }
 
+/// The mismatch warning is **directional**: a derived kind wearing a base kind's template loses
+/// nothing, so it says nothing.
+///
+/// One session logged 22 of these, every one of them this shape: `CreateFrame("Button", …,
+/// "BackdropTemplate")` and `CreateFrame("Slider", …, "BackdropTemplate")` out of Ace3's own
+/// containers, and `CreateFrame("Button", "IGW_RankDropdown", …, "UIDropDownMenuTemplate")` out of
+/// improvedguildwindow_oc. All three templates are `<Frame>`s (ours in `CompatTemplates.xml`, the
+/// realm's in `Interface\FrameXML\UIDropDownMenuTemplates.xml:263`), and `Button` and `Slider`
+/// both have `Frame` in their `IsObjectType` chain, so every `decorate` step a `<Frame>` template
+/// can reach runs — the warning was claiming a loss that cannot happen, and the reference agrees
+/// because its `LoadXML` dispatches on the created object's class, not on the XML tag.
+///
+/// So: a Frame template on a Button is silent and complete, and the one direction that really
+/// drops content keeps its warning (`a_region_template_or_a_mismatched_kind_is_named_never_fatal`
+/// is the other half).
+#[test]
+fn a_frame_template_on_a_button_or_slider_loses_nothing_and_says_nothing() {
+    let mut s = script();
+    register(
+        &s,
+        r#"<Ui>
+             <!-- Ours: `BackdropTemplate` is correctly empty, since 1.12 has SetBackdrop as a
+                  real frame method. An empty template cannot lose a thing. -->
+             <Frame name="BareFrameTemplate" virtual="true"/>
+             <!-- The shape `UIDropDownMenuTemplate` has: a <Frame> carrying layers, a nested
+                  <Frames> button, a <Size> and an <OnLoad>. -->
+             <Frame name="DropDownLikeTemplate" virtual="true" enableMouse="true">
+               <Size><AbsDimension x="128" y="32"/></Size>
+               <Layers>
+                 <Layer level="ARTWORK">
+                   <Texture name="$parentLeft" file="Interface\Probe\Left"/>
+                 </Layer>
+               </Layers>
+               <Frames>
+                 <Button name="$parentButton">
+                   <Size><AbsDimension x="24" y="24"/></Size>
+                 </Button>
+               </Frames>
+               <Scripts>
+                 <OnLoad>DropDownLikeLoadedAs = self:GetName()</OnLoad>
+               </Scripts>
+             </Frame>
+           </Ui>"#,
+    );
+
+    // 1 · the empty one, both kinds the session logged.
+    s.run(
+        r#"BtnBare = CreateFrame("Button", "BtnBare", nil, "BareFrameTemplate")
+           SliderBare = CreateFrame("Slider", "SliderBare", nil, "BareFrameTemplate")"#,
+    )
+    .unwrap();
+    // The frames are real and keep the kind asked for, backdrop methods and all.
+    assert_eq!(
+        s.eval::<(String, String)>("return BtnBare:GetObjectType(), SliderBare:GetObjectType()")
+            .unwrap(),
+        ("Button".to_string(), "Slider".to_string())
+    );
+    assert!(
+        s.eval::<bool>("return BtnBare.SetBackdrop ~= nil and BtnBare.GetBackdrop ~= nil")
+            .unwrap(),
+        "the whole reason an addon inherits BackdropTemplate, and in 1.12 it is a plain method"
+    );
+    assert!(
+        s.take_warnings().is_empty(),
+        "an empty <Frame> template on a Button or a Slider cannot drop anything"
+    );
+
+    // 2 · a populated `<Frame>` template on a Button: every part of it arrived.
+    s.run(r#"IGW_RankLike = CreateFrame("Button", "IGW_RankLike", nil, "DropDownLikeTemplate")"#)
+        .unwrap();
+    assert_eq!(
+        s.eval::<(f32, f32)>("return IGW_RankLike:GetWidth(), IGW_RankLike:GetHeight()")
+            .unwrap(),
+        (128.0, 32.0),
+        "<Size>"
+    );
+    assert!(
+        s.eval::<bool>(r#"return getglobal("IGW_RankLikeLeft") ~= nil"#)
+            .unwrap(),
+        "<Layers>, named against the caller — UIDropDownMenu_* reads these by name"
+    );
+    assert!(
+        s.eval::<bool>(r#"return getglobal("IGW_RankLikeButton") ~= nil"#)
+            .unwrap(),
+        "<Frames>, which is the dropdown's own open button"
+    );
+    assert_eq!(
+        s.eval::<String>("return DropDownLikeLoadedAs").unwrap(),
+        "IGW_RankLike",
+        "<Scripts><OnLoad>, with the instance's name"
+    );
+    assert!(
+        s.eval::<bool>("return IGW_RankLike:IsMouseEnabled()")
+            .unwrap(),
+        "the template's attributes merged too"
+    );
+    assert!(s.take_errors().is_empty());
+    assert!(
+        s.take_warnings().is_empty(),
+        "a Button has Frame in its IsObjectType chain, so nothing was skipped to warn about"
+    );
+}
+
 /// `<ScrollChild>` builds its one child through the `<Frames>` path (`0x6ee280`) and stores it as
 /// the scroll child, which gives the frame its range.
 #[test]

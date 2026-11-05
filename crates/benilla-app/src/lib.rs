@@ -211,7 +211,9 @@ mod ui_trade;
 mod ui_tradeskill;
 mod ui_trainer;
 mod ui_unit;
-mod ui_world_map;
+/// Public for the `bake_zone_land` example, which reads the same catalog the map window is
+/// fed from so the masks it bakes are keyed to the maps this realm actually has.
+pub mod ui_world_map;
 mod video;
 mod vplates;
 mod weapon_trail;

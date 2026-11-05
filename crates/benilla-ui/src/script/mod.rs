@@ -162,7 +162,10 @@ mod trade;
 mod tradeskill;
 mod trainer;
 mod types;
-mod uimap;
+/// Public so a tool outside the VM can build the same uiMapID graph the VM publishes:
+/// `benilla-app`'s `bake_zone_land` example joins a node to its catalog row to name each
+/// baked land mask by uiMapID, which is the key the map addon looks it up under.
+pub mod uimap;
 mod unit;
 mod weapon_enchant;
 mod who_sort;
@@ -600,6 +603,43 @@ const RUNAWAY_REPEAT_SECS: f64 = 1.0;
 pub fn addon_chunk_name(folder: &str, file: &str) -> String {
     // `@` marks the chunk as a file, so a traceback prints the path plainly.
     format!("@Interface\\AddOns\\{folder}\\{}", file.replace('/', "\\"))
+}
+
+/// How many `debugstack` frames [`caller_site`] keeps. Two, not one: an addon that **wraps** a
+/// verb puts its own forwarding line in frame 1, so one frame names the wrapper and nothing else.
+/// `Atlas-CFM`'s `CFMLoot\Core\Tooltip.lua:347` builds exactly that — a generic
+/// `tooltip[methodName] = function(self, arg1, …) … return originalMethod(self, arg1, …) end` over
+/// a list that includes `"SetOwner"` (`:403`) — and a session's unknown-anchor warning read
+/// `from …Tooltip.lua:364: in function <…Tooltip.lua:351>`, which is the forwarder, not the
+/// caller. Frame 2 is the line that chose the argument. Beyond two, a whole traceback per warning
+/// buries the log, which is what these diagnostics replaced.
+const CALLER_FRAMES: usize = 2;
+
+/// The Lua line that called the binding we are inside, as `debugstack` renders it, for a
+/// diagnostic that has to name its own caller.
+///
+/// `debugstack(2)` skips `debugstack` itself and the binding's own frame, so its first line is the
+/// call site; [`CALLER_FRAMES`] lines are kept, joined by ` <- `. An empty string reads as
+/// "unknown" rather than pretending.
+///
+/// Paid only on a diagnostic path. `debugstack` names frames from `lua_getinfo` alone (the
+/// reference's own walk, `0x703760`) and searches no table — unlike the traceback mlua used to
+/// build, which walked every global and is why `third_party/mlua-sys` is vendored.
+pub(crate) fn caller_site(lua: &Lua) -> String {
+    let Ok(f) = lua.globals().get::<mlua::Function>("debugstack") else {
+        return String::new();
+    };
+    let Ok(stack) = f.call::<Option<String>>(2) else {
+        return String::new();
+    };
+    stack
+        .unwrap_or_default()
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .take(CALLER_FRAMES)
+        .collect::<Vec<_>>()
+        .join(" <- ")
 }
 
 impl UiScript {
