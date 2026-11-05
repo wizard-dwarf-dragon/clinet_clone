@@ -738,6 +738,16 @@ fn seat_raster_seam_for_load(world: &mut World, script: &mut UiScript) {
         // out yet.
         script.set_screen_size(w / s, h / s);
     }
+    // Built here if it is not built yet: the atlas's own `init` is an `Update` system inserting
+    // through `Commands`, and this runs on the `InWorld` transition, which comes first — see
+    // `ui_text::engine::gpu::ensure_font_atlas` for what a missing measurer costs the load.
+    if !crate::ui_text::ensure_font_atlas(world) {
+        warn!(
+            "ui_script: no font atlas at world entry — every GetStringWidth during this UI load \
+             will answer 0, and any `<OnLoad>` laying out from a label's width will be wrong"
+        );
+        return;
+    }
     let Some(atlas) = world.get_resource::<crate::ui_text::UiFontAtlas>() else {
         return;
     };

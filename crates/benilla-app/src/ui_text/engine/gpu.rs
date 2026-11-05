@@ -77,6 +77,50 @@ fn init(
     });
 }
 
+/// [`init`] for a caller that holds the world, which is how the UI load reaches it.
+///
+/// [`init`] is an `Update` system that inserts through `Commands`, so the resource appears at the
+/// next command flush — and the interface load runs on the `InWorld` state transition, which can
+/// and does come first. The cost of missing it is not cosmetic: with no atlas there is no text
+/// measurer, so for the whole of the UI load **every `GetStringWidth` and every FontString's
+/// `GetWidth` answers 0**, where the reference measures inline and always knows (`0x79e510` →
+/// `0x772890`). Every `<OnLoad>` in FrameXML and in every addon that lays something out from a
+/// label's width reads a zero — `AdvancedTradeSkillWindow2.lua:1642` puts its Name radio button
+/// `ATSWDifficultySortCheckboxText2:GetWidth() + 5` to the right of the Difficulty one and so
+/// stacked the two labels on top of each other, 5 px apart instead of 53.8.
+///
+/// Returns whether an atlas is in the world afterwards.
+pub(crate) fn ensure_font_atlas(world: &mut World) -> bool {
+    if world.contains_resource::<UiFontAtlas>() {
+        return true;
+    }
+    let scale_factor = {
+        let mut q = world.query_filtered::<&Window, With<PrimaryWindow>>();
+        match q.single(world) {
+            Ok(window) => window.scale_factor(),
+            Err(_) => return false,
+        }
+    };
+    let engine = {
+        let Some(world_assets) = world.get_resource::<WorldAssets>() else {
+            return false;
+        };
+        let Some(images) = world.get_resource::<Assets<Image>>() else {
+            return false;
+        };
+        match TextEngine::load(world_assets, images, scale_factor) {
+            Some(engine) => engine,
+            None => return false,
+        }
+    };
+    world.insert_resource(UiFontAtlas {
+        engine: Arc::new(Mutex::new(engine)),
+        generation: 0,
+        ellipsis: crate::ui_text::EllipsisMemo::default(),
+    });
+    true
+}
+
 /// The frame boundary: follow the window's DPI, carry out a pending reset, create the sheet's
 /// texture once, and hand this frame's cells to the render world. A reset waits for this boundary
 /// so no UV moves while quads that use it are still being pushed.
