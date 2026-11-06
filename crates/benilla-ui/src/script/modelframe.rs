@@ -76,9 +76,14 @@ impl Model {
 
     /// A size was authored on `h` (`SetWidth`, `SetHeight`, or XML `<Size>` through them): the
     /// implicit rect yields to it for good, as the reference's override does.
+    ///
+    /// A `GameTooltip`'s auto-size yields to it too, but only until the plate's content next
+    /// changes or it is `Show`n again ([`crate::widget::TooltipState::authored_size`]).
     pub(crate) fn note_authored_size(&mut self, h: FrameHandle) {
-        if let Some(KindState::Model(m)) = self.arena.frame_mut(h).map(|f| &mut f.kind_state) {
-            m.implicit_size = false;
+        match self.arena.frame_mut(h).map(|f| &mut f.kind_state) {
+            Some(KindState::Model(m)) => m.implicit_size = false,
+            Some(KindState::Tooltip(t)) => t.authored_size = true,
+            _ => {}
         }
     }
 

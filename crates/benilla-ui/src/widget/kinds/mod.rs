@@ -208,6 +208,17 @@ pub struct TooltipState {
     pub equipped_header_armed: bool,
     /// `SetPadding`: extra width past the content (`ItemRef.xml:40` sets 16 for the close button).
     pub padding: f32,
+    /// Lua sized this plate itself (`SetWidth`/`SetHeight`) since its content last changed, so
+    /// the auto-size yields to it until the content does change. The reference re-sizes a tooltip
+    /// only from its own content verbs and from `Show` — `0x530640` has six call sites
+    /// (`0x52ad59`, `0x52b029`, `0x52e5ae`, `0x52f869`, `0x530615`, `0x530aad`), all inside the
+    /// tooltip code and none in the frame pump — so a size written after that call stands.
+    /// benilla auto-sizes in a pre-pass of every `resolve` instead (the measures live there), and
+    /// without this flag that pre-pass overwrote the explicit size on the very next frame.
+    /// ATSW2's recipe tooltip is the case: it `Show()`s, then sizes the plate from its own line
+    /// count and column width (`AdvancedTradeSkillWindow2.lua:5913-5920`), and drew as a
+    /// one-line box with its right column on top of its left one.
+    pub authored_size: bool,
     /// Line 1 came from XML (`ShoppingTooltipTemplate`), so later lines clone the previous fonts.
     pub xml_declared_lines: bool,
     /// What this tooltip is currently showing, for ClassicAPI's `GetItem`/`GetSpell`/`Has*`

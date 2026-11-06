@@ -397,7 +397,11 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     m.set(
         "SetMinimumWidth",
         lua.create_function(|lua, (this, w): (Table, f32)| {
-            with_tip(lua, &this, |t| t.min_width = w.max(0.0))
+            with_tip(lua, &this, |t| {
+                t.min_width = w.max(0.0);
+                // An auto-size input: the plate goes back to auto-sizing, as it does on content.
+                t.authored_size = false;
+            })
         })?,
     )?;
     // SetPadding(w): extra auto-size width that survives a content clear (ItemRefTooltip's 16
@@ -405,7 +409,10 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     m.set(
         "SetPadding",
         lua.create_function(|lua, (this, w): (Table, f32)| {
-            with_tip(lua, &this, |t| t.padding = w.max(0.0))
+            with_tip(lua, &this, |t| {
+                t.padding = w.max(0.0);
+                t.authored_size = false;
+            })
         })?,
     )?;
     // FadeOut(): alpha ramps to 0 over `TOOLTIP_FADE_SECS`, then the full hide; new content or
@@ -433,7 +440,14 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
                 let mut model = lua.app_data_mut::<Model>().expect("model app_data");
                 full_alpha(&mut model, h);
                 tip_mut(&mut model, h)
-                    .map(|t| t.owner.is_some() && t.num_lines > 0)
+                    .map(|t| {
+                        // Show re-sizes from the content (`0x530aad` calls `0x530640`), so a size
+                        // authored before it is overwritten — which is what makes pfUI's
+                        // `GameTooltip:SetWidth(180)` ahead of its `Show` a no-op on the reference
+                        // too (`pfUI/modules/addons.lua:245`). One written after it stands.
+                        t.authored_size = false;
+                        t.owner.is_some() && t.num_lines > 0
+                    })
                     .unwrap_or(false)
             };
             match live {

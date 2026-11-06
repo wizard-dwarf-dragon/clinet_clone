@@ -312,6 +312,75 @@ fn unmeasured_lines_hold_declared_size() {
         .unwrap();
 }
 
+/// A size Lua writes once the plate is filled holds: the reference re-sizes a tooltip only from
+/// its own content verbs and from `Show` (`0x530640`, six call sites — `0x52ad59`, `0x52b029`,
+/// `0x52e5ae`, `0x52f869`, `0x530615`, `0x530aad` — all inside the tooltip code and none in the
+/// frame pump), so nothing runs again to take it back. ATSW2's recipe tooltip is the case: it
+/// `Show()`s and then sizes the plate from its own line count and column width
+/// (`AdvancedTradeSkillWindow2.lua:5913-5920`). benilla auto-sizes in a pre-pass of every
+/// `resolve`, which used to overwrite that on the very next frame — the plate drew one line tall
+/// and its right column landed on top of its left one.
+#[test]
+fn a_size_authored_after_the_content_holds_until_the_content_changes() {
+    let mut s = script();
+    s.set_screen_size(800.0, 600.0);
+    s.run(
+        r#"
+        local a = CreateFrame("Button", "A9"); a:SetPoint("TOPLEFT", 100, -100); a:SetWidth(10); a:SetHeight(10)
+        local tt = CreateFrame("GameTooltip", "TT9")
+        tt:SetOwner(a, "ANCHOR_RIGHT")
+        tt:AddLine("one")
+        tt:Show()
+        tt:SetHeight(170)
+        tt:SetWidth(350)
+    "#,
+    )
+    .unwrap();
+    measure_all(&mut s, &[("one", 20.0, 12.0)]);
+    s.run(
+        r#"
+        assert(TT9:GetWidth() == 350, "authored width holds, got " .. TT9:GetWidth())
+        assert(TT9:GetHeight() == 170, "authored height holds, got " .. TT9:GetHeight())
+    "#,
+    )
+    .unwrap();
+    // Fresh content takes the plate back, both dimensions: one 20x12 line ⇒ 40 x 32.
+    s.run(r#"TT9:AddLine("two")"#).unwrap();
+    measure_all(&mut s, &[("one", 20.0, 12.0), ("two", 20.0, 12.0)]);
+    s.run(
+        r#"
+        assert(TT9:GetWidth() == 40, "auto width is back, got " .. TT9:GetWidth())
+        assert(TT9:GetHeight() == 46, "auto height is back, got " .. TT9:GetHeight())
+    "#,
+    )
+    .unwrap();
+}
+
+/// The other half of that rule: a size written BEFORE `Show` is overwritten, because `Show` is
+/// itself one of the resize's call sites (`0x530aad`). That is what makes pfUI's
+/// `GameTooltip:SetWidth(180)` ahead of its `Show` (`pfUI/modules/addons.lua:245`) and pfQuest's
+/// `SetWidth(100)` (`pfQuest/config.lua:634`) no-ops on the reference too — freezing the shared
+/// `GameTooltip` at their width for every hover after would be the regression.
+#[test]
+fn a_size_authored_before_show_is_overwritten_by_the_auto_size() {
+    let mut s = script();
+    s.set_screen_size(800.0, 600.0);
+    s.run(
+        r#"
+        local a = CreateFrame("Button", "A10"); a:SetPoint("TOPLEFT", 100, -100); a:SetWidth(10); a:SetHeight(10)
+        local tt = CreateFrame("GameTooltip", "TT10")
+        tt:SetOwner(a, "ANCHOR_RIGHT")
+        tt:AddLine("one")
+        tt:SetWidth(180)
+        tt:Show()
+    "#,
+    )
+    .unwrap();
+    measure_all(&mut s, &[("one", 20.0, 12.0)]);
+    s.run(r#"assert(TT10:GetWidth() == 40, "auto width wins, got " .. TT10:GetWidth())"#)
+        .unwrap();
+}
+
 #[test]
 fn minimum_width_floors_autosize() {
     let mut s = script();

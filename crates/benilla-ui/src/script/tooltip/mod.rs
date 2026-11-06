@@ -271,6 +271,8 @@ pub(super) fn clear_content(model: &mut Model, h: FrameHandle) {
     if let Ok(t) = tip_mut(model, h) {
         t.num_lines = 0;
         t.min_width = 0.0;
+        // Fresh content: the auto-size takes the plate back from any Lua-authored size.
+        t.authored_size = false;
         t.unit_token = None;
         // The set-time guid goes with the token it was recorded beside: a cleared tooltip shows no
         // unit, so `GetUnitGUID` must stop answering for the one it used to show.
@@ -503,6 +505,7 @@ pub(super) fn append_line(
     }
     if let Ok(t) = tip_mut(&mut model, h) {
         t.num_lines = n;
+        t.authored_size = false;
     }
     cancel_fade(&mut model, h);
     Ok(())
@@ -594,17 +597,22 @@ pub(super) fn layout_tooltips(model: &mut Model) {
         if cursor_mode {
             cursor_anchor(model, h);
         }
-        let (num, lefts, rights, min_w, pad_w) = match model.arena.frame(h).map(|f| &f.kind_state) {
-            Some(KindState::Tooltip(t)) => (
-                t.num_lines,
-                t.left_lines.clone(),
-                t.right_lines.clone(),
-                t.min_width,
-                t.padding,
-            ),
-            _ => continue,
-        };
-        if num == 0 {
+        let (num, lefts, rights, min_w, pad_w, authored) =
+            match model.arena.frame(h).map(|f| &f.kind_state) {
+                Some(KindState::Tooltip(t)) => (
+                    t.num_lines,
+                    t.left_lines.clone(),
+                    t.right_lines.clone(),
+                    t.min_width,
+                    t.padding,
+                    t.authored_size,
+                ),
+                _ => continue,
+            };
+        // Lua sized this plate itself after its last content verb: leave it alone, size and right
+        // column both, until the content changes or it is `Show`n again. The reference's resize
+        // (`0x530640`) simply does not run again in between ([`TooltipState::authored_size`]).
+        if num == 0 || authored {
             continue;
         }
         let n = num.min(lefts.len()).min(rights.len());
