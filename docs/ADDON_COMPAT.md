@@ -4651,3 +4651,98 @@ a perfectly good trade-skill window was on screen — version 1's. `BENILLA_HOME
 `AddOns/` of symlinks to every folder but `AdvancedTradeSkillWindow`, and a `saved` symlink beside
 it for `WOW_CAPTURE_SAVED`, gives a deterministic version-2 run without touching the player's
 install.
+
+## A `<BarTexture name=…>` never reached `_G`, and it broke crafting
+
+grom, with the log and two screenshots: *"saw a bunch of errors when actually crafting"* and
+*"crafting in progress bar also didn't go away when completed."* One defect, ours, and the second
+symptom is a consequence of the first.
+
+The log carries the same raise once per craft, seven in a row three seconds apart:
+
+```
+ui_script: runtime error: ...AdvancedTradeSkillWindow2.lua:2673:
+    attempt to index global `ATSWProgressBarTexture' (a nil value)
+stack traceback:
+    ...AdvancedTradeSkillWindow2.lua:2691: in function 'ATSW_OnEvent'
+```
+
+### Where the name was lost
+
+`<BarTexture>` is a Texture element in the schema, and the reference's StatusBar `LoadXML`
+(`0x782ef0`) builds the fill through the shared texture constructor — which registers the name like
+any other region's. benilla instead built the fill from inside `SetStatusBarTexture` and read only
+`file=` and `<Color>` off the element, so `name=` was dropped on the floor. Four of the five
+`<BarTexture>` elements in this install declare one:
+
+```
+ATSWProgressBar      <BarTexture name="$parentTexture" …>   ATSWProgressBarTexture
+ATSWRankFrame        <BarTexture name="$parentBar" …>       ATSWRankFrameBar
+QuickHealHealingBar  <BarTexture name="QuickHealHealingBarTexture" …>
+QuickHealHealingBarPost …
+```
+
+Named now, both ways, as a Button's state textures already were: the region registry for
+`GetName()` and `_G` for `getglobal` and a sibling's `relativeTo`. A declared-but-paintless
+`<BarTexture name=…>` still builds its region, since the object exists in the reference whether or
+not it has art. No stock FrameXML status bar names its fill — `CastingBarFrame`, `MainMenuExpBar`,
+`ReputationWatchStatusBar`, the unit-frame health bars and `MirrorTimer1StatusBar` all answer
+`nil` — so nothing in the base interface gains or collides with a global.
+
+### Why one nil global stopped the progress bar
+
+ATSW2's `SPELLCAST_START` arm does four things in order
+(`AdvancedTradeSkillWindow2.lua:2641-2694`):
+
+```lua
+ATSW_InitializeProgressBar(Processing.Delay, Processing.Delay + CastTime)  -- shows it, Working = true
+ColorizeProgressBar()                 -- ATSWProgressBarTexture:SetVertexColor(R, G, B)  <- raised
+Processing.Delay = GetTime() - Processing.Delay
+ATSW_StartProcessing()                -- never ran
+```
+
+So the bar was *initialised and shown*, then the raise cut the frame before anything that drives or
+ends it. `ATSW_StartProcessing` never set `Processing.Active`, never registered
+`SPELLCAST_INTERRUPTED`; `ATSW_StopProcessing` — the only thing that clears `Working` and calls
+`ATSWProgressBar:Hide()` — was therefore never reached. The queued task sat at `00:21` with its
+Stop button, exactly as in the screenshot. And because the arm is guarded by
+`if arg1 == Processing.Recipe and not Processing.Active`, a false `Active` let every subsequent
+craft re-enter and re-raise: that is the seven log lines.
+
+The colour it was reaching for is ATSW2's smelting tint — the bar takes the ore's own colour, copper
+`0.72/0.45/0.20` through elementium `0.78/0.73/0.86`, and `1/0.82/0` for everything else.
+
+### The reagent names under the icons
+
+*"lets make the reagents text match the white so it is also readable."*
+
+`ATSWReagentFont` sets no colour, and the table in the previous section measured
+`ATSWReagent1Title` at `1/1/1` — correct, and misleading. A capture has no server and so no item
+links, and `ATSW_ShowRecipe` paints the title only inside `if RLink then`:
+
+```lua
+-- ButtonTitle:SetTextColor(R, G, B, A) -- Colored title
+ButtonTitle:SetTextColor(0, 0, 0, 1) -- Black title
+```
+
+(line 4575, the addon's own quality-coloured version commented out above it). In play the link is
+there, the line runs, and the name goes black like the rest of the pane. The same `SetTextColor`
+wrapper the tools line uses answers it wherever it is called from. The lesson is the one
+[`benilla-invented-fixture-hid-the-bug`] keeps teaching: a measurement taken with the server's half
+of the data missing can read as a clean pass on exactly the thing that is broken.
+
+### Measured after
+
+```
+ATSWProgressBarTexture     GetName() = ATSWProgressBarTexture   == ATSWProgressBar:GetStatusBarTexture()
+  SetVertexColor(0.72, 0.45, 0.20)   ->  GetVertexColor 0.72/0.45/0.20
+ATSWRankFrame fill name    = ATSWRankFrameBar
+ATSWReagent1Title          black -> 1/1/1     red stays 1/0/0
+ATSWTool1Text              black -> 1/1/1     red stays 1/0/0
+```
+
+A capture cannot open the trade-skill window without a server, so the rows, tool buttons and
+reagent buttons — which `ATSW_Show` builds behind an `InitializedOnShow` flag — have to be asked
+for directly: `pcall(ATSW_CreateListButtons)` from `WOW_CAPTURE_SETUP`. The skin's own
+`hooksecurefunc` on that function then applies the rest, which is the path the live client takes
+too.

@@ -11,7 +11,13 @@ use super::{
 impl Loader<'_> {
     /// `<StatusBar>` (`0x782ef0`): a reversed `minValue`/`maxValue` pair is swapped, as
     /// `SetMinMaxValues` also does; `drawLayer` is the bar texture's layer, ARTWORK by default.
-    pub(super) fn apply_statusbar(&mut self, el: &Element, wrapper: &Table, dbg: &str) {
+    pub(super) fn apply_statusbar(
+        &mut self,
+        el: &Element,
+        wrapper: &Table,
+        self_name: &str,
+        dbg: &str,
+    ) {
         if !el.tag.eq_ignore_ascii_case("StatusBar") {
             return;
         }
@@ -47,7 +53,19 @@ impl Loader<'_> {
                     (c[0], c[1], c[2], c[3]),
                     dbg,
                 );
+            } else {
+                // Neither paint: the object still exists, so `""` builds the region and paints
+                // nothing. Only a named one is worth building — nothing else can reach it.
+                if bar.name().is_some() {
+                    self.call(
+                        wrapper,
+                        "SetStatusBarTexture",
+                        (String::new(), layer.clone()),
+                        dbg,
+                    );
+                }
             }
+            self.name_bar_texture(bar, wrapper, self_name, dbg);
         }
         for bc in children_named(el, "BarColor") {
             let c = color_of(bc);
@@ -55,6 +73,41 @@ impl Loader<'_> {
         }
         if let Some(v) = parse("defaultValue") {
             self.call(wrapper, "SetValue", v, dbg);
+        }
+    }
+
+    /// Publish a `<BarTexture name=…>` under its name, both ways: the region registry for
+    /// `GetName()` and `_G` for `getglobal` and a sibling's `relativeTo`.
+    ///
+    /// `<BarTexture>` is a Texture element in the schema, and the reference's StatusBar `LoadXML`
+    /// (`0x782ef0`) builds the fill through the shared texture ctor, which registers the name like
+    /// any other region's. benilla created the fill from inside `SetStatusBarTexture` and dropped
+    /// the attribute, so the global was nil. ATSW2's progress bar is the case: it declares
+    /// `name="$parentTexture"` and tints the fill per ore through the global
+    /// `ATSWProgressBarTexture` on `SPELLCAST_START`
+    /// (`AdvancedTradeSkillWindow2.lua:2673`). The raise landed between
+    /// `ATSW_InitializeProgressBar` and `ATSW_StartProcessing`, so every craft left the bar
+    /// *shown and running* with nothing left to stop it — `Processing.Active` stayed false,
+    /// `SPELLCAST_INTERRUPTED` was never registered and `ATSW_StopProcessing` never ran.
+    fn name_bar_texture(&mut self, bar: &Element, wrapper: &Table, self_name: &str, dbg: &str) {
+        let Some(rname) = bar.name().map(|raw| framexml::resolve_name(raw, self_name)) else {
+            return;
+        };
+        let region: Table = match wrapper.call_method("GetStatusBarTexture", ()) {
+            Ok(Some(r)) => r,
+            Ok(None) => return,
+            Err(e) => {
+                self.report
+                    .errors
+                    .push(format!("{dbg}: GetStatusBarTexture: {e}"));
+                return;
+            }
+        };
+        crate::script::region::publish_region_name(self.lua(), &rname, &region);
+        if let Err(e) = self.lua().globals().set(rname.clone(), region) {
+            self.report
+                .warnings
+                .push(format!("{dbg}: bar-texture global '{rname}': {e}"));
         }
     }
 

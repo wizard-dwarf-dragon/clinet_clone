@@ -1207,6 +1207,50 @@ mod loader_tests {
         );
     }
 
+    /// A `<BarTexture name=…>` is a named region like any other: the reference builds the fill
+    /// through the shared texture ctor, so the name reaches `_G` and `GetName()`. ATSW2's progress
+    /// bar reads the global (`AdvancedTradeSkillWindow2.lua:2673`) and raised on every craft.
+    #[test]
+    fn a_named_bar_texture_publishes_its_name() {
+        let mut s = UiScript::new().unwrap();
+        s.set_screen_size(800.0, 600.0);
+        let doc = parse(
+            r#"<Ui>
+                <StatusBar name="NamedBar">
+                    <Size><AbsDimension x="100" y="10"/></Size>
+                    <Anchors><Anchor point="BOTTOMLEFT"/></Anchors>
+                    <BarTexture name="$parentTexture" file="Interface\PaperDollInfoFrame\UI-Character-Skills-Bar"/>
+                </StatusBar>
+                <StatusBar name="BareBar">
+                    <Size><AbsDimension x="100" y="10"/></Size>
+                    <Anchors><Anchor point="TOPLEFT"/></Anchors>
+                    <BarTexture file="Interface\TargetingFrame\UI-StatusBar"/>
+                </StatusBar>
+            </Ui>"#,
+        );
+        let report = load(&s, &doc, &no_files);
+        assert!(report.errors.is_empty(), "errors: {:?}", report.errors);
+
+        let ok: bool = s
+            .eval(
+                r#"
+            return NamedBarTexture ~= nil
+                and NamedBarTexture == NamedBar:GetStatusBarTexture()
+                and getglobal("NamedBarTexture"):GetName() == "NamedBarTexture"
+                and BareBar:GetStatusBarTexture() ~= nil
+        "#,
+            )
+            .unwrap();
+        assert!(
+            ok,
+            "$parentTexture reaches _G and GetName(); a nameless one still builds"
+        );
+
+        // The call that was raising: the fill takes a vertex colour through the global.
+        s.eval::<()>("NamedBarTexture:SetVertexColor(0.72, 0.45, 0.20)")
+            .expect("SetVertexColor on the named fill");
+    }
+
     /// An anchorless `<Texture>` gets `SetAllPoints` after its LoadXML (`0x7701c0`), so its
     /// `<Size>` goes unread: `StackSplitFrame.xml:10` authors 256×32 and draws 172×96.
     #[test]
