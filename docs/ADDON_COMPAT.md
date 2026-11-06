@@ -4746,3 +4746,247 @@ reagent buttons — which `ATSW_Show` builds behind an `InitializedOnShow` flag 
 for directly: `pcall(ATSW_CreateListButtons)` from `WOW_CAPTURE_SETUP`. The skin's own
 `hooksecurefunc` on that function then applies the rest, which is the path the live client takes
 too.
+
+## Re-measuring the three updated DLLs: nampower, UnitXP_SP3, ClassicAPI
+
+grom, 2026-11-06: *"just updated classicapi.dll, nampower, and unitxp, so make it so our client has
+all the up to date functions and cvars."* The three builds beside `WoW.exe` carry COFF
+`TimeDateStamp`s of 2026-08-22, 2026-08-15 and 2026-11-05. Re-measured rather than assumed, each
+against the thing with evidence behind it.
+
+### How each surface was read
+
+**nampower** publishes its own names in its string pool, and the `Usage:` line of every function
+that can be called wrongly:
+
+```sh
+strings -n 3 nampower.dll | grep -oE '^NP_[A-Za-z0-9]+$' | sort -u    # 49 CVars
+strings -n 6 nampower.dll | grep -i 'usage:' | sort -u                # the arities
+```
+
+Both sets came back **identical to what this tree already has**: 49 of 49 `NP_*` CVars registered
+in `cvars.rs`, and all 63 functions upstream's `SCRIPTS.md` lists already installed. Two names in
+the usage strings look new and are not — `GetItemCooldown` and `GetSpellCooldown` appear only
+*inside* the `Usage:` text of `GetItemIdCooldown`/`GetSpellIdCooldown`, never as standalone
+registration strings, so they are a stale spelling in an error message rather than a function.
+
+**UnitXP_SP3** is packed: `strings` on it returns three-character noise, and `dll-surface.py`
+finds zero pointed-at names, which is the signature of a compressed image rather than of a DLL
+with no API. Its surface therefore comes from the upstream wiki (konaka/allfoxwy) plus the one
+oracle that cannot be stale — the call sites in the installed addons:
+
+```
+21 distanceBetween   8 inSight   5 behind   3 target nearestEnemy   2 target mostHP
+ 2 target nextEnemyConsideringDistance   1 target worldBoss   1 target nextEnemyInCycle
+ 1 target previousEnemyInCycle   1 target previousEnemyConsideringDistance
+ 1 target nextMarkedEnemyInCycle   1 target previousMarkedEnemyInCycle   1 debug breakpoint
+```
+
+**ClassicAPI** turned out to carry its whole Lua half *inside the DLL*. `.rsrc` holds five gzip
+blobs, each a plain container: decimal byte lengths one per line, a blank line, then the files
+concatenated in the order their paths appear in the string pool (`!!!ClassicAPI\…`). 173 files for
+the main addon, 21 for `ClassicAPI_DebugTools`, 3 for `ClassicAPI_EventTrace`. That is the
+authoritative spec for *this exact build* — no guessing from a wiki — and it is what the ClassicAPI
+work below is transcribed from. The recipe is worth keeping: it is the same shape as
+`benilla-octo-exe-patches-are-readable`, and the extraction is forty lines of Python.
+
+### nampower: the four events that were missing
+
+Functions and CVars were already complete, so the gap was events. Of upstream `EVENTS.md`'s list,
+this tree fired all but five; `SPELL_DELAYED_OTHER` upstream documents as **never firing** (the
+server sends the pushback packet only to the affected player), so it needs no producer. The other
+four are now built:
+
+| event | where | note |
+|---|---|---|
+| `BUFF_ADDED_OTHER`, `BUFF_REMOVED_OTHER` | `ui_aura.rs`, `AuraEdge::OtherBuff` | the helpful half of every *other* unit |
+| `KEY_DOWN`, `KEY_UP` | `bindings.rs`, `key_event_code` | every key, before every ownership gate |
+
+The buff pair was previously argued *against* in this tree, on cost: diffing the helpful half of
+every streamed unit on every aura edge, for events nothing registered. That argument is answered
+rather than overruled — both are gated on `UiScript::has_listener`, the same lookup
+`GetFramesRegisteredForEvent` reads, which is also what upstream now recommends in place of its own
+`NP_Enable*Events` CVars ("registering the event is preferred"). With nothing registered the per-unit
+map is never filled and is dropped the moment the last listener goes; a later re-register seeds
+from first sight and fires nothing, like every other seed in that file.
+
+`KEY_DOWN`/`KEY_UP` fire **before** the typing gate, the eaten-key gate and the binding resolve,
+because the mod's producer is a raw keyboard hook: it reports a key a focused edit box is
+swallowing and the modifier keys themselves, neither of which reaches a binding. The code table was
+already in this tree — `bindings/chord.rs`'s `key_code`, transcribed from the reference's binding
+parser at `0x4886f0`, landed earlier with its own test and a comment saying it was *"the fact
+`KEY_DOWN`/`KEY_UP` were blocked on"*. The consumer is `SuperCleveRoidMacros`' `[keydown:X]`
+conditional, whose own table agrees with it everywhere it matters: `a=65 … z=90`, `0=48 … 9=57`,
+`space=32`, `escape=512`, `enter=513`, `f1=768 … f12=779`, and the modifier keys as 0/1/2.
+
+**One open question, written down rather than papered over.** That same consumer table has
+`tilde=256` and `numpad0=257 … numpad9=266`, where the parser puts `NUMPAD0` at `0x100` (=256) and
+has no `TILDE` at all — the client's key-name table at `0x846c20` contains `SPACE`, the five numpad
+operators, the specials and `CAPSLOCK`/`NUMPADEQUALS`/the wheel names, and no tilde. So either
+nampower numbers that one bank itself, or the addon's table was a guess. The traced client table is
+what ships, because it is the one with evidence; `[keydown:numpad3]` is the thing to re-measure if
+it ever matters.
+
+### UnitXP_SP3: the scan had to become synchronous, and that was a live bug
+
+Every `UnitXP("target", …)` mode this client built queued a `SelectionRequest` for the app to
+drain later in the frame. That is wrong for this verb, and the consumer shows exactly how:
+
+```lua
+-- SuperCleveRoidMacros/Core.lua:2884-2900, and Conditionals.lua:9670-9685
+for i = 1, 50 do
+    found = UnitXP("target", scanMode)
+    if not found then break end
+    local currentGuid = CleveRoids.GetGUID("target")     -- read back on the next line
+    if firstGuid == nil then firstGuid = currentGuid
+    elseif currentGuid == firstGuid then break end        -- "we have cycled" → stop
+    ...
+end
+```
+
+The mod selects **inside the call**, so that loop walks the whole cycle in one Lua frame. A queued
+selection answers a frame late, so every pass read the *same* unit, `currentGuid == firstGuid` hit
+on pass two and the scan reported one enemy however many were standing there — silently, with no
+error and a truthy return. `nearestEnemy` had shipped that way.
+
+The fix is the bargain `TargetByName` already strikes (`Model::named_targets`): the app publishes
+the pool, the VM picks from it, `"target"` is overridden for the rest of the Lua frame and the
+selection rides `SelectionRequest::ByGuid`, so the GUID answered and the GUID committed are the
+same by construction. `target::scan::feed_unitxp_scan` publishes the TAB scan's own enemy
+candidates — best first, on-screen tier then off-centre + distance with the fighting-me bonus, so
+"nearest" means here what it means for `TargetNearestEnemy` — as full `UnitState` snapshots built
+by `ui_unit`'s own builder, so a pooled unit and a token naming the same unit cannot disagree. It
+is gated on `Model::unitxp_scan_asked`, latched by the first call, so a client with no addon that
+uses it walks nothing.
+
+Every mode is now built, where four of nine were before:
+
+| sub-command | rule |
+|---|---|
+| `nearestEnemy` | the pool's first entry, which is `TargetNearestEnemy`'s own pick |
+| `mostHP` | the highest current health, ties by the pool's order |
+| `worldBoss` | a cycle over the rank-3 entries (`UnitClassification`'s `"worldboss"`) |
+| `nextEnemyInCycle` / `previous…` | a cycle in pool order |
+| `nextEnemyConsideringDistance` / `previous…` | banded 0–8, 8–25, 25–`farRange`, then pool order inside the band |
+| `nextMarkedEnemyInCycle` / `previous…` | **kept on the app queue**: its board is `GroupState::raid_targets`, which covers every streamed marked unit rather than only the attackable ones inside the scan's 41 yd, and nothing reads `"target"` back from it in the same frame |
+| `rangeCone` | stored, **not wired** — it narrows the mod's candidate cone, which here is the scan's own frustum pull, app-side and not a per-call knob |
+| `farRange` | stored and honoured by the banded cycle; the mod's own 26..=60 clamp, default 41, which is also this client's `TAB_RANGE` |
+| `disableInCombatFilter` | accepted; benilla's scan never had the rule it removes |
+
+The cycle steps from a cursor the VM keeps (`Model::unitxp_cycle`), **not** from the selection,
+because inside such a loop the selection is still a frame behind; a cursor whose unit has left the
+pool restarts the cycle, as the mod's does.
+
+The remaining commands landed with it:
+
+- **`behindThreshold("set", v)`** is real rather than stored, because the feed changed shape to
+  make it so: `UnitReach` published two *verdicts* (`player_at_its_back`, `at_player_back`) and now
+  publishes the two **angles**, with the comparison moved into the reader. π/2 — the mod's default
+  — is the rear hemisphere, which is what vmangos enforces for the abilities that care
+  (`!HasInArc(M_PI, attacker)`), so the unset value is the behaviour `[behind]` always had.
+- **`timer` arm/disarm/size** rides the one timer queue this VM has (`classic_api/timer.rs`,
+  drained by `UiScript::tick`) rather than growing a second: one queue, one drain, one place for a
+  scheduling bug. The callback is looked up **by name at fire time** and passed the timer id, which
+  is the mod's contract.
+- **`notify`** reaches winit's `request_user_attention` on the primary window
+  (`window_attention.rs`). Both of the mod's spellings reach that one request: it *is* the taskbar
+  flash on Windows, the dock bounce on macOS and the urgency hint on X11/Wayland, and there is no
+  portable system beep — a client that played a sound through its own mixer would be claiming to
+  have played the desktop's alert when it had not.
+- **`version`** answers the measured COFF stamp of the build this port tracks (`1786777259`,
+  2026-08-15) and a descriptive string; **`performanceProfile("get")`** a plain sentence, which is
+  all anything does with it; **`debug("breakpoint")`** nil, and the *not raising* is the contract —
+  the one call site in this corpus is a commented-out line kept for hand-editing
+  (`pfUI-addonskinner/skins/Clique.lua:49`) and an uncommented one would take the rest of that skin
+  with it.
+
+### ClassicAPI: the `Blizzard_SharedXML` utility layer
+
+With the DLL's own addon extracted, the gap is measurable rather than guessable. Of the 965 global
+names that addon defines, a live VM with the whole corpus loaded already answered all but 898 — and
+those 898 are overwhelmingly **one of two things**: a localization string (seven locale files, ~325
+names each), or a *subsystem* — scroll boxes, the menu system, pools, layout frames, secure state
+drivers, data providers, the interface-options panel. Those are hundreds of mixins over widget
+behaviour this client models differently, and a half-built one is worse than an absent one.
+
+What is left between those two is the part this round closes: the pure helpers that carry no engine
+state and are simply absent from 1.12. `compat/classic_api/shared_xml.rs` installs them as one
+chunk — **in 1.12's grammar**, which costs nothing here because ClassicAPI's own shipped source is
+already written that way (it is a vanilla addon: `arg` for varargs, no `select`, no
+`string.match`). The bodies are its, not a re-derivation.
+
+| group | names |
+|---|---|
+| MathUtil (the rest of the file `math_ext.rs` started) | `MathUtil`, `CreateCounter`, `ClampMod`, `ClampDegrees`, `Wrap`, `NegateIf`, `DeltaLerp`, `FrameDeltaLerp`, `RandomFloatInRange`, `RoundToSignificantDigits`, `RoundToNearestMultiple`, `Sign`, `WithinRange`, `WithinRangeExclusive`, `ApproximatelyEqual`, `CalculateDistanceSq`, `CalculateDistance`, `CalculateAngleBetween`, `AccumulatorMixin`, `CreateAccumulator`, `GetTickTime` |
+| TimeUtil | `SECONDS_PER_*`, `HOURS_MINUTES_SECONDS`, `MINUTES_SECONDS`, `SecondsToMinutes`, `MinutesToSeconds`, `ConvertSecondsToUnits`, `SecondsToClock` |
+| TableUtil | `CopyTable`, `CopyTableSafe`, `MergeTable`, `tIndexOf`, `SafePack`, `SafeUnpack`, `SafeLength` |
+| ColorUtil / Color | `COLOR_FORMAT_*`, `ExtractColorValueFromHex`, the four `CreateColorFrom*HexString`, `CreateColorFromBytes`, `AreColorsEqual`, `IsRGBAEqualToColor`, `GetClassColor`, `GetClassColorObj`, `GetClassColoredTextForUnit`, `RGBToColorCode`, `RGBTableToColorCode`, `WrapTextInColorCode`, `WrapTextInColor` |
+| TextureUtil | `TextureUtil`, `TextureKitConstants`, `GetTexCoordsByGrid`, `CreateTextureMarkup`, `CreateSimpleTextureMarkup`, `CreateAtlasMarkup` |
+| StringUtil / TypeUtil | `StringUtil`, `ConfirmationStringMatches`, `ConfirmationEditBoxMatches`, `UserInputNonEmpty`, `UserEditBoxNonEmpty`, `StringSplitIntoTable`, `StringContains`, `ValueToBoolean`, `StringToBoolean` |
+| EnvironmentUtil / ErrorUtil / FunctionUtil | `nop`, `InGlue`, `GetCallstackHeight`, `SetErrorCallstackHeight`, `CallErrorHandler`, `assertsafe`, `GenerateClosure`, `GenerateFlatClosure`, `GetValueOrCallFunction`, `ExecuteFrameScript`, `CallMethodOnNearestAncestor` |
+
+Three details that a reimplementation from the name alone would get wrong:
+
+- **`SafePack`/`SafeUnpack` exist because a plain `{...}` loses a nil.** The pair records `arg.n`
+  and reads it back, which is why they work in this VM at all without `select`.
+- **`StringContains` is a plain find, not a pattern one.** Upstream passes `plain = true`, so
+  `StringContains("a+b", "a+b")` is true and `StringContains("aab", "a+b")` is false.
+- **`GetClassColor` needs `RAID_CLASS_COLORS` to have been mixed in.** Upstream's `ColorUtil.lua`
+  opens with a `do` block that gives every entry `ColorMixin` and stamps its `colorStr`; without it
+  the fourth return — the `"ffc79c6e"` a caller concatenates — is nil and
+  `GetClassColorObj(...):WrapTextInColorCode(text)` has no method to call. Done lazily in the two
+  getters here, because that table does not exist when this chunk installs and because an addon
+  that assigns its own plain copy at file scope would strip a one-time pass anyway — which is why
+  upstream re-runs its own after every addon loads.
+
+**`tostringall` is deliberately absent**, though ClassicAPI provides it, for the reason
+`tests/stdlib.rs` pins it nil alongside `strrev`: it is a 2.0 name an addon can feature-detect the
+client era with, and un-nilling one of those is a 1.12-fidelity call for the whole corpus rather
+than a ClassicAPI one.
+
+`GetTickTime()` is new host state, not a helper: `__benilla_tick`, stamped by the tick with the
+frame's own elapsed seconds. 1.12 publishes no frame delta at all, and `FrameDeltaLerp` is a
+different curve without one.
+
+### The addon-load warnings in grom's own log, classified
+
+Twenty-three distinct lines across three sessions, and **none of them is a defect on this side**.
+Recorded because "check the logs" should not have to be re-done:
+
+| line | what it is |
+|---|---|
+| `BigWigs/Raids\Other\Nerubian.lua: not found` | the folder has `NerubianOverseer.lua`; BigWigs' own TOC names a file it does not ship |
+| `QuickHeal/libs\AceDB-2.0\…`, `…ItemBonusLib-1.0\Locales\*` | those directories are empty in the package |
+| `Gromissingcrafts/…\LibStub.lua` | the lib's XML sources a `LibStub.lua` it does not ship |
+| `unknown template 'QuickHealMeleeDPSListEntryTemplate'` | QuickHeal inherits a template it never defines — ten times |
+| `Couldn't find frame parent: QuickHealMTListEntryTemplate` | a `<GameTooltip parent=…>` naming a **virtual** template, which is not a frame |
+| `unknown template 'TitanPanelIconTemplate'`, `'TitanPanelComboTemplate'`, `'IB_BaseFrame'`, `'OutfitDisplayFrame'`, `TitanPanelWIMButtonIcon`, `InfoBarFrame` | optional dependencies (TitanPanel, InfoBar, OutfitDisplayFrame) the player does not have installed; each addon's TOC lists them under `## OptionalDeps` |
+| `BetterCharacterPanel: Couldn't find frame parent: InspectPaperDollFrame` (×45) | `Blizzard_InspectUI` is LoadOnDemand on a real 1.12 client too, so that frame does not exist when addons load. The reference behaves the same; `addons.rs` already collapses the run by shape for exactly this case |
+
+The one that *is* ours — `Turtle_ShopUI`'s `SetOwner: unknown anchor 'BOTTOMRIGHT'` — is a separate
+question (the reference's `SetOwner` takes `ANCHOR_*` names and the addon passes a bare point) and
+is left where it is: it logs, it does not raise, and nothing about the shop window misbehaves.
+
+### ClassicAPI's native half is mostly widget *methods*, and what of it the corpus calls
+
+The DLL's registration table — `(char* name, void* fn)` pairs scanned out of `.rdata`/`.data`,
+`scripts/dll-surface.py`'s own recipe — holds **308** names, and almost none of them is a global:
+they are the methods of the Animation system, Cooldown, MaskTexture, SecureTypes and ModelScene,
+plus a long tail of modern frame/region accessors. Probed against this client's own objects, the
+gap is 21 on Frame, 4 on Button, 5 on Texture, 10 on FontString, 8 on StatusBar, 6 on EditBox and
+3 on GameTooltip.
+
+Intersected with what grom's hundred addons actually call, that list collapses to four, and the
+counts are the whole argument:
+
+| name | sites | verdict |
+|---|---|---|
+| `SetResizeBounds` | 10 | **built** — over 1.12's own `SetMinResize`/`SetMaxResize`, so the clamp a resize obeys is unchanged. Every site is behind `if frame.SetResizeBounds then` (AceGUI's 10.0 feature test), so this is the branch they prefer when it is there |
+| `GetNormalFontObject` | 4 | **built** — and the real gap behind it was that 1.12's own `GetTextFontObject` (`0x7803b0`) was missing too, so that is what was implemented and the modern name aliases it |
+| `IsEquippedItem` | 2 | **built** as a bare global, aliased to the `C_Item` member that already existed |
+| `SetMotionScriptsWhileDisabled` | 2 | **deliberately not built** — both sites are behind `if frame.SetMotionScriptsWhileDisabled then`, so defining it without the hover behaviour behind it would send SoftSpoken down a path this client cannot honour. That is the guard doing its job |
+| `SetAtlas` / `GetAtlas` | 13 / 1 | **not built** — an atlas is a name for a *cell inside a sheet*, and the name→(file, texcoords) table is ClassicAPI's own data. Without it `SetAtlas` can only be a silent no-op that leaves a texture blank, which is worse than the nil method the callers already handle |
+
+`GetHighlightColor` looked like the biggest gap at 39 sites and is not a widget method at all:
+every one of them is `DBB2:GetHighlightColor()`, DifficultBulletinBoard's own method on its own
+table. Counting call sites without checking the receiver is how that kind of row gets written.

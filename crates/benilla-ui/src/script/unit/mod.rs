@@ -594,6 +594,28 @@ impl super::UiScript {
         self.model_mut().named_targets = resolved;
     }
 
+    /// Whether any script has asked for UnitXP_SP3's enemy scan yet, so the app can skip the
+    /// candidate walk entirely on a client with no addon that uses it.
+    pub fn unitxp_scan_asked(&self) -> bool {
+        self.model_ref().unitxp_scan_asked
+    }
+
+    /// Publish UnitXP_SP3's enemy candidate pool, best first, replacing the last push.
+    ///
+    /// This is what makes `UnitXP("target", …)` synchronous, as the mod's is: its readers loop
+    /// "step the cycle, read `"target"` back" within one Lua frame, which a queued-only selection
+    /// cannot serve. See [`crate::script::Model::unitxp_scan`].
+    pub fn set_unitxp_scan(&mut self, pool: Vec<UnitState>) {
+        self.model_mut().unitxp_scan = pool;
+    }
+
+    /// Drain `UnitXP("notify", …)`: each ask is `true` for the `systemSound` spelling and `false`
+    /// for `taskbarIcon`. Both reach one window-manager attention request
+    /// (`benilla-app`'s `window_attention`), which is why the app ignores the flag.
+    pub fn take_attention_requests(&mut self) -> Vec<bool> {
+        std::mem::take(&mut self.model_mut().attention_requests)
+    }
+
     /// Drain `ClearTarget()`: true if it fired with a live target; the app deselects (guid 0).
     pub fn take_target_clear(&mut self) -> bool {
         std::mem::take(&mut self.model_mut().target_clear)

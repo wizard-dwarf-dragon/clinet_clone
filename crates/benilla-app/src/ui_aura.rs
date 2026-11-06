@@ -287,6 +287,18 @@ struct AuraFeedMemory {
     /// Whether [`Self::own_buffs`] has been seeded. A first sight fires nothing, the same rule
     /// the other units' map states by having no entry yet.
     own_buffs_seeded: bool,
+    /// Every **other** unit's helpful half, the delta `BUFF_ADDED_OTHER`/`BUFF_REMOVED_OTHER` is
+    /// taken against — [`Self::debuffs`]'s mirror, and kept apart from it for the same reason
+    /// [`Self::own_buffs`] is: the halves fire different events and so must be diffed apart.
+    ///
+    /// **Only filled while something is listening.** Upstream's own CVar switches for these
+    /// families are now documented as deprecated in favour of registering the event, which is
+    /// exactly the test [`benilla_ui::script::UiScript::has_listener`] makes — so an install with
+    /// no addon reading this pair walks nothing and holds nothing, and the map is dropped the
+    /// moment the last listener unregisters. That is what makes the helpful half of every streamed
+    /// unit affordable at all, and it is why this pair could be built where the earlier note here
+    /// said it should not be.
+    other_buffs: bevy::ecs::entity::EntityHashMap<Vec<DebuffSlot>>,
 }
 
 /// The per-VM `UNIT_AURA` edge keys.
@@ -415,6 +427,7 @@ fn fire_debuff_edges(
                 AuraEdge::OwnBuff => script.fire_event("BUFF_REMOVED_SELF", a),
                 AuraEdge::OwnDebuff => script.fire_event("DEBUFF_REMOVED_SELF", a),
                 AuraEdge::OtherDebuff => script.fire_event("DEBUFF_REMOVED_OTHER", a),
+                AuraEdge::OtherBuff => script.fire_event("BUFF_REMOVED_OTHER", a),
             }
         }
     }
@@ -425,6 +438,7 @@ fn fire_debuff_edges(
                 AuraEdge::OwnBuff => script.fire_event("BUFF_ADDED_SELF", a),
                 AuraEdge::OwnDebuff => script.fire_event("DEBUFF_ADDED_SELF", a),
                 AuraEdge::OtherDebuff => script.fire_event("DEBUFF_ADDED_OTHER", a),
+                AuraEdge::OtherBuff => script.fire_event("BUFF_ADDED_OTHER", a),
             }
         }
     }
@@ -433,11 +447,12 @@ fn fire_debuff_edges(
 /// Which of nampower's aura-edge families one diff reports.
 ///
 /// Upstream `EVENTS.md` has **eight** — `BUFF_`/`DEBUFF_` by half, `_SELF`/`_OTHER` by whether the
-/// unit is the player. Three are produced here, and the missing pair is named rather than left to
-/// be noticed: `BUFF_ADDED_OTHER`/`BUFF_REMOVED_OTHER` would mean diffing the helpful half of
-/// **every streamed unit** on every aura edge, and no addon in this corpus registers either. A
-/// variant for them would be a dead arm firing events the gate then has to allow, which is worse
-/// than their absence. Add them the day something reads them.
+/// unit is the player — and all eight are produced here.
+///
+/// [`Self::OtherBuff`] is the expensive one, and it earns its keep by not running: diffing the
+/// helpful half of every streamed unit is only done while a frame is registered for one of its two
+/// events ([`benilla_ui::script::UiScript::has_listener`]), which is the same test upstream now
+/// recommends over its own deprecated `NP_Enable*Events` CVars.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum AuraEdge {
     /// The player's helpful half: `BUFF_ADDED_SELF` / `BUFF_REMOVED_SELF`.
@@ -446,6 +461,8 @@ enum AuraEdge {
     OwnDebuff,
     /// Any other unit's harmful half: `DEBUFF_ADDED_OTHER` / `DEBUFF_REMOVED_OTHER`.
     OtherDebuff,
+    /// Any other unit's helpful half: `BUFF_ADDED_OTHER` / `BUFF_REMOVED_OTHER`.
+    OtherBuff,
 }
 
 /// One unit's occupied debuff slots into `out`, reusing its allocation: the negative half of
@@ -1074,8 +1091,18 @@ fn feed_auras(
         debuff_scratch,
         own_buffs,
         own_buffs_seeded,
+        other_buffs,
         ..
     } = &mut *mem;
+    // The helpful half of every OTHER unit is only diffed while something reads its events. The
+    // map is dropped the moment the last listener goes, so an addon that unregisters stops costing
+    // anything and a later re-register starts from a clean seed rather than from a stale delta —
+    // a first sight fires nothing, which is the rule every other seed here follows.
+    let other_buffs_wanted =
+        script.has_listener("BUFF_ADDED_OTHER") || script.has_listener("BUFF_REMOVED_OTHER");
+    if !other_buffs_wanted && !other_buffs.is_empty() {
+        other_buffs.clear();
+    }
     // A unit streamed in mid-debuff raises no field edge — its aura ids arrive with the object —
     // so first sight **seeds** the memory and fires nothing. Those debuffs were not newly added,
     // nothing here watched them land, and the descriptor keeps no caster for them, so reporting
@@ -1146,6 +1173,30 @@ fn feed_auras(
                 *own_buffs_seeded = true;
             }
         }
+        // Any other unit's HELPFUL half, gated on a listener above. Before the harmful half for
+        // the same reason the player's is: one edge that moves both reports the buff first, which
+        // is the order a single ascending walk of the block would give.
+        if !own && other_buffs_wanted {
+            collect_aura_slots(store, debuff_scratch, false);
+            match other_buffs.get_mut(e) {
+                Some(prev) => {
+                    if prev != debuff_scratch {
+                        fire_debuff_edges(
+                            &mut script,
+                            guid.0,
+                            catalog,
+                            prev,
+                            debuff_scratch,
+                            AuraEdge::OtherBuff,
+                        );
+                        prev.clone_from(debuff_scratch);
+                    }
+                }
+                None => {
+                    other_buffs.insert(*e, debuff_scratch.clone());
+                }
+            }
+        }
         collect_debuff_slots(store, debuff_scratch);
         match debuffs.get_mut(e) {
             Some(prev) => {
@@ -1177,6 +1228,9 @@ fn feed_auras(
     // an idle frame never walks the map.
     if !due.is_empty() || !arrived.is_empty() {
         debuffs.retain(|e, _| watched.contains(*e));
+        if other_buffs_wanted {
+            other_buffs.retain(|e, _| watched.contains(*e));
+        }
     }
 }
 

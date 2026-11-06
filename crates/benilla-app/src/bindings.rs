@@ -28,7 +28,7 @@ use bevy::input::ButtonState;
 use bevy::prelude::*;
 
 use benilla_ui::script::keybind::{AddonBindingBody, KeybindCommand, KeybindRequest};
-use benilla_ui::script::UiScript;
+use benilla_ui::script::{ScriptValue, UiScript};
 
 use crate::char_select::InWorldGated;
 use crate::ui_script::{
@@ -174,6 +174,39 @@ impl Plugin for BindingsPlugin {
                 ),
             );
     }
+}
+
+/// nampower's `KEY_DOWN`/`KEY_UP` `arg1`: the client's own key code, or the mod's own 0/1/2 for
+/// the three modifier keys, which have no binding code of their own.
+///
+/// The codes come from [`chord::key_code`], transcribed from the reference's binding parser
+/// (`0x4886f0`) — ASCII in bank 0, numpad in `0x100`, specials in `0x200`, function keys in
+/// `0x300`. Every value a macro conditional is realistically written against agrees with the
+/// consumer's own table: SuperCleveRoidMacros publishes `a=65 … z=90`, `0=48 … 9=57`,
+/// `space=32`, `escape=512`, `enter=513`, `f1=768 … f12=779`
+/// (`SuperCleveRoidMacros/Utility.lua:675-692`).
+///
+/// **One bank disagrees and is written down rather than papered over.** That table also carries
+/// `tilde=256` and `numpad0=257 … numpad9=266`, where the parser puts `NUMPAD0` at `0x100` (=256)
+/// and has no `TILDE` name at all — the client's key-name table (`0x846c20`) does not contain one.
+/// So either nampower numbers its own enum differently in that bank, or the consumer's table was
+/// written from a guess. The traced client table is what ships here because it is the one with
+/// evidence behind it; `docs/ADDON_COMPAT.md` records the open question, and a `[keydown:numpad3]`
+/// conditional is the thing to re-measure if it ever matters.
+///
+/// A key the parser has no code for (CapsLock, the mouse wheel names, a key winit reports and
+/// 1.12 never had) fires nothing: a fabricated number would be worse than silence.
+fn key_event_code(key: bevy::input::keyboard::KeyCode) -> Option<i32> {
+    use bevy::input::keyboard::KeyCode;
+    // Upstream numbers the modifier keys themselves 0/1/2, outside every bank — the consumer
+    // skips exactly those three by number (`CleveRoids.Frame:KEY_DOWN`).
+    match key {
+        KeyCode::ShiftLeft | KeyCode::ShiftRight => return Some(0),
+        KeyCode::ControlLeft | KeyCode::ControlRight => return Some(1),
+        KeyCode::AltLeft | KeyCode::AltRight => return Some(2),
+        _ => {}
+    }
+    chord::key_code(chord::key_token(chord::normalize_key(key))?)
 }
 
 /// The registry as the engine table's registration payload, for the boot seed and the capture
@@ -492,6 +525,43 @@ fn latch_and_dispatch(
     // ── Keyboard ── press edges latch or fire, gated on ownership and the capture arm; release
     // edges unlatch and fire the `runOnUp` up-half.
     let typing = capture.typing;
+    // nampower's `KEY_DOWN`/`KEY_UP`, fired before every ownership gate below because the mod's
+    // producer is a raw keyboard hook: it reports a key a focused edit box is swallowing, a key a
+    // keyboard frame ate, and the modifiers themselves, none of which reach a binding
+    // ([`fire_key_events`], whose doc carries the code table and its one open question).
+    //
+    // Gated on a listener, which is also what upstream now recommends over its deprecated
+    // per-family CVars: with nothing registered this is one hash lookup per frame that has key
+    // messages at all.
+    let key_events = script
+        .as_ref()
+        .is_some_and(|s| s.has_listener("KEY_DOWN") || s.has_listener("KEY_UP"));
+    if key_events {
+        let mut pending: Vec<(bool, i32, bool)> = Vec::new();
+        for ev in keyboard.read() {
+            let code = key_event_code(ev.key_code);
+            let repeat = ev.state == ButtonState::Pressed
+                && state.down.contains(&chord::normalize_key(ev.key_code));
+            if let Some(code) = code {
+                pending.push((ev.state == ButtonState::Pressed, code, repeat));
+            }
+        }
+        if let Some(script) = script.as_mut() {
+            let meta = i64::from(shift) | (i64::from(ctrl) << 1) | (i64::from(alt) << 2);
+            let now = script.now();
+            for (down, code, repeat) in pending {
+                script.fire_event(
+                    if down { "KEY_DOWN" } else { "KEY_UP" },
+                    vec![
+                        ScriptValue::Int(i64::from(code)),
+                        ScriptValue::Int(meta),
+                        ScriptValue::Int(i64::from(repeat)),
+                        ScriptValue::Number(now),
+                    ],
+                );
+            }
+        }
+    }
     for ev in keyboard.read() {
         let key = chord::normalize_key(ev.key_code);
         match ev.state {

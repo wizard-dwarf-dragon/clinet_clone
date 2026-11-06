@@ -345,8 +345,8 @@ use std::collections::HashMap;
 fn reach(d2: f64) -> benilla_ui::script::UnitReach {
     benilla_ui::script::UnitReach {
         in_sight: true,
-        player_at_its_back: false,
-        at_player_back: false,
+        player_behind_angle: 0.0,
+        unit_behind_angle: 0.0,
         dist_sq: d2,
         inspectable: true,
     }

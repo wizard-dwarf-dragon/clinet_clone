@@ -38,7 +38,7 @@
 //!   `SetColorTexture`, `SetDesaturation`/`GetDesaturation`, `SetRotation`, and the EditBox
 //!   cursor/highlight/history getters: each plausible, none traced this pass.
 
-use mlua::{Lua, MultiValue, Table, Value};
+use mlua::{Lua, MultiValue, ObjectLike, Table, Value};
 
 use crate::script::object::frame_handle_of;
 use crate::script::{
@@ -529,6 +529,40 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         let existing: Value = b.get("SetTextFontObject")?;
         b.set("SetNormalFontObject", existing)?;
     }
+
+    // `GetNormalFontObject`, the getter the rename above left without a partner. 1.12's own
+    // spelling is `GetTextFontObject` (`0x7803b0`), so this is the same aliasing trick and the
+    // same reason: one function value, two names, no drift. Ace3's button widget reads it back
+    // after setting it (`AceGUIWidget-Button.lua`), which is a nil-method raise in the middle of
+    // building a frame.
+    {
+        let b: Table = lua.named_registry_value(crate::script::button::REG_BUTTON_METHODS)?;
+        let existing: Value = b.get("GetTextFontObject")?;
+        b.set("GetNormalFontObject", existing)?;
+    }
+
+    // `SetResizeBounds(minWidth, minHeight [, maxWidth, maxHeight])`: 10.0's single verb for the
+    // pair 1.12 already has. Written over `SetMinResize`/`SetMaxResize` rather than reaching into
+    // the arena, so the clamp a resize actually obeys is the one this client has always obeyed,
+    // and the usage errors stay theirs.
+    //
+    // Omitting the maximum means **no** maximum, which is upstream's own reading — so it clears
+    // the pair rather than leaving a stale one behind. AceGUI's resizable containers are the
+    // consumers, and both call it behind `if frame.SetResizeBounds then` (the 10.0 feature test),
+    // so this is the branch they prefer when it is there.
+    m.set(
+        "SetResizeBounds",
+        lua.create_function(
+            |_, (this, min_w, min_h, max_w, max_h): (Table, Value, Value, Value, Value)| {
+                this.call_method::<()>("SetMinResize", (min_w, min_h))?;
+                let (max_w, max_h) = match (&max_w, &max_h) {
+                    (Value::Nil, _) | (_, Value::Nil) => (Value::Integer(0), Value::Integer(0)),
+                    _ => (max_w, max_h),
+                };
+                this.call_method::<()>("SetMaxResize", (max_w, max_h))
+            },
+        )?,
+    )?;
 
     // `RegisterUnitEvent(event, unit1 [, unit2])`: the stock registration, narrowed to the units
     // whose fire the frame wants. Everything about the dispatch stays the reference's — the frame

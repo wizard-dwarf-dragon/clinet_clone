@@ -1587,6 +1587,46 @@ pub(crate) struct Model {
     /// re-read `prevTarget` as the mob — so the restore never fires and the scan keeps your
     /// target. That is the "unitscan steals my target" report, and it is this field's whole job.
     pub(crate) target_override: Option<UnitState>,
+    /// Whether a script has ever asked for UnitXP_SP3's enemy scan, so the app only pays for
+    /// the walk on a client whose addons use it ([`Self::unitxp_scan`]). Latching rather than
+    /// per-frame: the asking call needs the pool *in the same frame*, so the first ask is always
+    /// a miss and every later one a hit — exactly `by_name_asked`'s bargain.
+    pub(crate) unitxp_scan_asked: bool,
+    /// UnitXP_SP3's enemy candidate pool, best first, pushed once per frame by the app
+    /// (`benilla-app`'s `target::scan::feed_unitxp_scan`) and **not** written here.
+    ///
+    /// `UnitXP("target", …)` has to select **inside the call**: its readers target, then read
+    /// `UnitExists("target")` and the new target's GUID on the next line, in a loop that walks the
+    /// whole cycle in one Lua frame (`SuperCleveRoidMacros/Core.lua:2884-2900`,
+    /// `Conditionals.lua:9670-9685`). A queued request answers a frame late, so such a loop reads
+    /// the same unit every pass and gives up after one. With the pool in hand the pick is made
+    /// here, `"target"` is overridden for the rest of the frame ([`Self::target_override`]) and
+    /// the selection rides `SelectionRequest::ByGuid` — the same bargain `TargetByName` already
+    /// strikes, and for the same reason.
+    pub(crate) unitxp_scan: Vec<UnitState>,
+    /// The cycle cursor for `nextEnemyInCycle` and friends: the guid the last step landed on.
+    ///
+    /// Not the selection, because the selection is one frame behind inside such a loop; and not
+    /// cleared per tick, because the cycle is meant to persist across presses. A guid that has
+    /// left the pool restarts the cycle, as the mod's does.
+    pub(crate) unitxp_cycle: Option<u64>,
+    /// UnitXP_SP3's `UnitXP("target", "farRange", n)`: the outer band of the distance-banded
+    /// cycle, the mod's own 26..=60 clamp with its 41 default — which is also benilla's own
+    /// `TAB_RANGE`, so the unset value changes nothing.
+    pub(crate) unitxp_far_range: f32,
+    /// `UnitXP("target", "rangeCone", n)`: stored and reported, **not wired**
+    /// (`docs/ADDON_COMPAT.md`). It narrows the mod's candidate cone, which here is the scan's own
+    /// frustum pull, app-side and not a per-call knob.
+    pub(crate) unitxp_range_cone: f32,
+    /// `UnitXP("behindThreshold", "set", v)`: the back-arc half-angle in radians, the mod's own
+    /// 0..=π clamp. π/2 is its default and ours, which is the rear **hemisphere** — the rule this
+    /// realm's server already enforces for Backstab and friends, so the unset value cannot
+    /// disagree with the game.
+    pub(crate) unitxp_behind_threshold: f32,
+    /// `UnitXP("notify", …)`: ask the host window for the window manager's attention. `true` is
+    /// the `systemSound` spelling, `false` `taskbarIcon`; drained by the app, which owns the
+    /// window (`benilla-app`'s `window_attention`).
+    pub(crate) attention_requests: Vec<bool>,
     /// ClassicAPI's `FocusUnit(unit)`/`ClearFocus()` (`compat/classic_api/focus.rs`): the focus
     /// unit's GUID, the persistent secondary selection 1.12 has no verb and no token for. Stored
     /// as a GUID for the same reason [`Self::mouseover_override`] is — the `"focus"` token must
@@ -2345,6 +2385,13 @@ impl Model {
             by_name_asked: std::collections::BTreeSet::new(),
             named_targets: HashMap::new(),
             target_override: None,
+            unitxp_scan_asked: false,
+            unitxp_scan: Vec::new(),
+            unitxp_cycle: None,
+            unitxp_far_range: 41.0,
+            unitxp_range_cone: 2.5,
+            unitxp_behind_threshold: std::f32::consts::FRAC_PI_2,
+            attention_requests: Vec::new(),
             focus_guid: None,
             clickthrough_corpses: false,
             race_info: std::collections::BTreeMap::new(),

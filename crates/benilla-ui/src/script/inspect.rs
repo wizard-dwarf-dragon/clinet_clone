@@ -48,11 +48,16 @@ pub struct UnitReach {
     /// unit. The same body-layer ray the nameplate occlusion casts (`vplates::camera_can_see`),
     /// from the player's chest instead of the camera's eye.
     pub in_sight: bool,
-    /// `UnitXP("behind", "player", unit)`: the **player** stands in this unit's rear arc — the
-    /// backstab condition, and the one `[behind]` asks for.
-    pub player_at_its_back: bool,
-    /// `UnitXP("behind", unit, "player")`: this unit stands in the **player's** rear arc.
-    pub at_player_back: bool,
+    /// `UnitXP("behind", "player", unit)`: the angle in radians between **this unit's** facing
+    /// and the direction to the player — the backstab geometry, and the one `[behind]` asks for.
+    ///
+    /// An angle rather than a verdict, because `UnitXP("behindThreshold", "set", v)` moves the
+    /// line and the mod's own default (π/2, the rear hemisphere) is only the default. A unit with
+    /// no separation from the player answers 0, which no threshold calls behind.
+    pub player_behind_angle: f32,
+    /// `UnitXP("behind", unit, "player")`: the same angle the other way round — between the
+    /// **player's** facing and the direction to this unit.
+    pub unit_behind_angle: f32,
 }
 
 /// What the app has resolved for the unit currently being inspected.

@@ -438,6 +438,122 @@ fn allowed_beyond_1_12() -> HashSet<&'static str> {
         // ClassicAPI's tInvert (script/compat/classic_api/lua_ext.rs): value->key table flip, a
         // Blizzard utility 1.12 has no counterpart for.
         "tInvert",
+        // ClassicAPI's bare `IsEquippedItem` (script/compat/classic_api/item.rs), 2.0's spelling
+        // of the question `C_Item.IsEquippedItem` answers — the same function value, so the two
+        // names cannot come to disagree about one bag. 1.12 has no spelling for it at all; the
+        // nearest is walking `GetInventoryItemLink` over nineteen slots, and addons call the bare
+        // name unguarded.
+        "IsEquippedItem",
+        // ── ClassicAPI's Blizzard_SharedXML utility layer ──
+        // (script/compat/classic_api/shared_xml.rs). `ClassicAPI.dll` ships these as a real addon
+        // in its resource section and extracts it at load; benilla loads no DLL, so without this
+        // chunk a client that *says* it is ClassicAPI — and pfUI gates its whole load on
+        // `CLASSIC_API_VERSION` — answers nil for `CopyTable`. The feature test passes and the
+        // call raises, which is strictly worse than claiming neither.
+        //
+        // Every name here is a pure function of its arguments with one possible reading, taken
+        // from the shipped addon's own source. The half that is a *subsystem* — scroll boxes, the
+        // menu system, pools, layout frames, secure state drivers, the interface-options panel —
+        // is deliberately absent, because a half-built subsystem is worse than none
+        // (`docs/ADDON_COMPAT.md` carries that list).
+        // MathUtil, the rest of the file math_ext.rs started:
+        "MathUtil",
+        "CreateCounter",
+        "ClampMod",
+        "ClampDegrees",
+        "Wrap",
+        "NegateIf",
+        "DeltaLerp",
+        "FrameDeltaLerp",
+        "RandomFloatInRange",
+        "RoundToSignificantDigits",
+        "RoundToNearestMultiple",
+        "Sign",
+        "WithinRange",
+        "WithinRangeExclusive",
+        "ApproximatelyEqual",
+        "CalculateDistanceSq",
+        "CalculateDistance",
+        "CalculateAngleBetween",
+        "AccumulatorMixin",
+        "CreateAccumulator",
+        // `GetTickTime`: the frame's own elapsed seconds, stamped by the tick. 1.12 publishes no
+        // frame delta at all, and `FrameDeltaLerp` is a different curve without one.
+        "GetTickTime",
+        // TimeUtil, and the two clock formats it prints through:
+        "SECONDS_PER_MIN",
+        "SECONDS_PER_HOUR",
+        "SECONDS_PER_DAY",
+        "SECONDS_PER_MONTH",
+        "SECONDS_PER_YEAR",
+        "HOURS_MINUTES_SECONDS",
+        "MINUTES_SECONDS",
+        "SecondsToMinutes",
+        "MinutesToSeconds",
+        "ConvertSecondsToUnits",
+        "SecondsToClock",
+        // TableUtil. `SafePack`/`SafeUnpack` are the pair that keeps nils inside a varargs list,
+        // which a plain `{...}` loses — the reason they exist at all.
+        "CopyTable",
+        "CopyTableSafe",
+        "MergeTable",
+        "tIndexOf",
+        "SafePack",
+        "SafeUnpack",
+        "SafeLength",
+        // ColorUtil / Color, over the `ColorMixin` and `C_ColorUtil` this tree already has:
+        "COLOR_FORMAT_RGBA",
+        "COLOR_FORMAT_RGB",
+        "COLOR_FORMAT_ARGB",
+        "ExtractColorValueFromHex",
+        "CreateColorFromHexString",
+        "CreateColorFromRGBAHexString",
+        "CreateColorFromRGBHexString",
+        "CreateColorFromBestRGBHexString",
+        "CreateColorFromBytes",
+        "AreColorsEqual",
+        "IsRGBAEqualToColor",
+        "GetClassColor",
+        "GetClassColorObj",
+        "GetClassColoredTextForUnit",
+        "RGBToColorCode",
+        "RGBTableToColorCode",
+        "WrapTextInColorCode",
+        "WrapTextInColor",
+        // TextureUtil: the inline-texture markup builders. 1.12 understands `|T…|t` in a string
+        // and simply has no helper that writes one.
+        "TextureUtil",
+        "TextureKitConstants",
+        "GetTexCoordsByGrid",
+        "CreateTextureMarkup",
+        "CreateSimpleTextureMarkup",
+        "CreateAtlasMarkup",
+        // StringUtil / TypeUtil:
+        "StringUtil",
+        "ConfirmationStringMatches",
+        "ConfirmationEditBoxMatches",
+        "UserInputNonEmpty",
+        "UserEditBoxNonEmpty",
+        "StringSplitIntoTable",
+        "StringContains",
+        "ValueToBoolean",
+        "StringToBoolean",
+        // EnvironmentUtil: `nop` is the no-op every modern default handler is written as.
+        "nop",
+        "InGlue",
+        // ErrorUtil. The two callstack-height setters are no-ops here — 1.12 has no such control —
+        // and are present because upstream's own `CallErrorHandler` brackets its handler with them,
+        // so an addon that copies that shape finds them.
+        "GetCallstackHeight",
+        "SetErrorCallstackHeight",
+        "CallErrorHandler",
+        "assertsafe",
+        // FunctionUtil: the closure builders modern handler code is written with.
+        "GenerateClosure",
+        "GenerateFlatClosure",
+        "GetValueOrCallFunction",
+        "ExecuteFrameScript",
+        "CallMethodOnNearestAncestor",
         // ClassicAPI's token -> display-name class tables (script/class_info.rs), published from
         // the same `ChrClasses` columns `C_CreatureInfo.GetClassInfo` answers from. The pair this
         // tree's `tInvert` exists to flip: pfUI inverts the male one to key its class colours.

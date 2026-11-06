@@ -628,6 +628,25 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             Ok(())
         })?,
     )?;
+    // `GetTextFontObject()` (`0x7803b0`): the font object the Normal state's label wears, as the
+    // Font **object**, not its name — the reference answers the object and a caller hands it
+    // straight to another widget's `SetFontObject`. Stored by name here, so this is a lookup in
+    // `_G`, where a font object created by `CreateFont` or declared in XML lives.
+    //
+    // Nil when nothing was set, which is also the answer for a button whose label font came from
+    // its template rather than from this setter: the reference distinguishes those two and this
+    // does not, and the one consumer in the corpus (Ace3's button widget, which reads it back
+    // after setting it) only ever sees a value it put there itself.
+    m.set(
+        "GetTextFontObject",
+        lua.create_function(|lua, this: Table| {
+            let name = with_button(lua, &this, |bs| bs.normal_font.clone())?;
+            match name {
+                Some(n) => lua.globals().get::<Value>(n.as_str()),
+                None => Ok(Value::Nil),
+            }
+        })?,
+    )?;
     m.set(
         "SetHighlightFontObject",
         lua.create_function(|lua, (this, font): (Table, Value)| {

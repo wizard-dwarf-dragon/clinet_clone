@@ -32,6 +32,10 @@ bevy = { version = "0.18.1", default-features = false, features = [
 ] }
 # For the `WOW_GPU_MS` meter's query set, which bevy 0.18 does not wrap; must match bevy's wgpu.
 wgpu = "27"
+# For `UnitXP("notify", …)`'s window-manager attention request, which `bevy_winit` does not
+# re-export (`window_attention.rs`); must match bevy_winit's winit, or the `WinitWindows` handle
+# would belong to a different crate version.
+winit = { version = "0.30", default-features = false }
 clap = { version = "4.6.1", features = ["derive"] }
 sha1 = "0.10.6"
 

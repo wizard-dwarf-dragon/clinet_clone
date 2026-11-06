@@ -866,8 +866,8 @@ fn feed_unit_reach(
                             tf.translation,
                         )
                     }),
-                    player_at_its_back: in_rear_arc(tf, self_tf.translation),
-                    at_player_back: in_rear_arc(self_tf, tf.translation),
+                    player_behind_angle: rear_angle(tf, self_tf.translation),
+                    unit_behind_angle: rear_angle(self_tf, tf.translation),
                 },
             );
         }
@@ -875,25 +875,33 @@ fn feed_unit_reach(
     script.set_unit_reach(reach);
 }
 
-/// Whether `other` stands in `subject`'s **rear arc**: UnitXP_SP3's `behind`.
+/// The angle in radians between `subject`'s facing and the direction to `other`: UnitXP_SP3's
+/// `behind` geometry, 0 dead ahead and π dead astern.
 ///
-/// The rear **hemisphere**, which is what this realm's own server means by behind: vmangos tests
-/// it as `!target->HasInArc(M_PI, attacker)` — a π arc centred on the facing, so anything outside
-/// it is behind — and that is the rule the server already enforces for the abilities that care
-/// (Backstab's "You must be behind your target"). The mod publishes no arc of its own, so matching
-/// the authority that will accept or refuse the cast is the one choice that cannot disagree with
-/// the game.
+/// The **angle**, not a verdict, because `UnitXP("behindThreshold", "set", v)` moves the line at
+/// runtime (`compat/unitxp.rs`). The default threshold on both sides is π/2, which makes behind
+/// the rear **hemisphere** — what this realm's own server means by it: vmangos tests
+/// `!target->HasInArc(M_PI, attacker)`, a π arc centred on the facing, and that is the rule it
+/// already enforces for the abilities that care (Backstab's "You must be behind your target"). The
+/// mod publishes no arc of its own, so matching the authority that will accept or refuse the cast
+/// is the one choice that cannot disagree with the game.
 ///
-/// Flat: the dot is taken in the horizontal plane, so standing on a ledge above a mob is not
-/// "behind" it. A unit exactly beside the subject (dot 0) is **not** behind, as the strict
-/// inequality in the server's own test is not.
-fn in_rear_arc(subject: &Transform, other: Vec3) -> bool {
-    let facing = subject.forward().as_vec3();
-    let to_other = other - subject.translation;
+/// Flat: taken in the horizontal plane, so standing on a ledge above a mob is not "behind" it. A
+/// zero-length separation (the two at one point) answers 0, which no threshold calls behind — and
+/// a unit exactly beside the subject answers exactly π/2, which the strict `>` in the reader
+/// refuses, as the strict inequality in the server's own test does.
+fn rear_angle(subject: &Transform, other: Vec3) -> f32 {
     let flat = |v: Vec3| Vec3::new(v.x, 0.0, v.z);
-    let (facing, to_other) = (flat(facing), flat(to_other));
-    // A zero-length separation (the subject and the other at one point) is not behind.
-    to_other.length_squared() > 0.0 && facing.dot(to_other) < 0.0
+    let facing = flat(subject.forward().as_vec3());
+    let to_other = flat(other - subject.translation);
+    if to_other.length_squared() == 0.0 || facing.length_squared() == 0.0 {
+        return 0.0;
+    }
+    facing
+        .normalize()
+        .dot(to_other.normalize())
+        .clamp(-1.0, 1.0)
+        .acos()
 }
 
 /// [`feed_units`]' stores and change tracking, grouped to stay under Bevy's 16-parameter limit.
@@ -3470,8 +3478,15 @@ mod tests {
     /// The rear **hemisphere**, which is what this realm's server means by behind
     /// (`!HasInArc(M_PI, ...)`), taken flat and strictly: beside is not behind, and above is not
     /// behind either.
+    ///
+    /// The feed publishes the angle and the reader compares it against UnitXP_SP3's threshold
+    /// (`compat/unitxp.rs`), so this asserts through that same comparison at the mod's default,
+    /// π/2 — which is the hemisphere.
     #[test]
     fn the_rear_arc_is_the_servers_own_half_circle() {
+        let in_rear_arc = |subject: &Transform, other: Vec3| {
+            rear_angle(subject, other) > std::f32::consts::FRAC_PI_2
+        };
         // A unit at the origin facing north. Bevy's identity rotation looks down −Z, and WoW's
         // north is −Z here too, so "in front" is −Z and "behind" is +Z.
         let facing_north = Transform::from_xyz(0.0, 0.0, 0.0);

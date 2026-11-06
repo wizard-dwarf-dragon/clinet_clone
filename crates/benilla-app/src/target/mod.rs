@@ -309,7 +309,7 @@ impl Plugin for TargetPlugin {
             // `every_vm_holder_in_update_declares_its_side_of_the_tick`).
             .add_systems(
                 Update,
-                by_name::feed_named_targets
+                (by_name::feed_named_targets, scan::feed_unitxp_scan)
                     .in_set(crate::ui_unit::UnitFeed)
                     .before(crate::ui_unit::UnitFeedDispatch),
             )

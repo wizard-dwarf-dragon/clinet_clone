@@ -840,6 +840,21 @@ pub(super) fn install_globals(lua: &Lua) -> mlua::Result<()> {
     g.set("INVSLOT_FIRST_EQUIPPED", INVSLOT_FIRST_EQUIPPED)?;
     g.set("INVSLOT_LAST_EQUIPPED", INVSLOT_LAST_EQUIPPED)?;
 
+    // `IsEquippedItem(itemID|itemName|itemLink)` as a **bare** global, which is how 2.0 spells
+    // the question `C_Item.IsEquippedItem` answers above. Aliased to that same function value
+    // rather than reimplemented, so the two names cannot come to disagree about one bag.
+    //
+    // 1.12 has no spelling for it at all — the nearest is walking `GetInventoryItemLink` over
+    // nineteen slots — and addons call the bare name unguarded.
+    //
+    // Read back off the global `C_Item` the namespace install already published, so this runs
+    // after it (`classic_api/mod.rs`'s ordered call list) and there is exactly one body.
+    {
+        let c_item: Table = g.get("C_Item")?;
+        let f: Value = c_item.get("IsEquippedItem")?;
+        g.set("IsEquippedItem", f)?;
+    }
+
     // `GetInventoryItemDurability(slot)` → `(current, maximum)`. 1.12 has the whole
     // `GetInventoryItem*` family but not this one (`reference/1.12-globals.tsv` lists Broken,
     // Cooldown, Count, Link, Quality and Texture, and stops) — it answers the *predicate*

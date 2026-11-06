@@ -4,6 +4,7 @@
     scripts/dll-surface.py                 # the report
     scripts/dll-surface.py --names         # + every name per DLL
     scripts/dll-surface.py --wanted        # + only the names grom's addon corpus calls
+    scripts/dll-surface.py --unpack DLL DIR  # write out an addon the DLL carries in .rsrc
 
 benilla loads no DLLs: it reimplements what they add (`docs/ADDON_COMPAT.md`). The problem that
 creates is knowing *what* they add, and the answer is not their export tables — every one of these
@@ -24,6 +25,14 @@ the addon corpus calling it, or the DLL's own docs.
 
 Reading the DLL's code for one name is `benilla-octo-exe-patches-are-readable`'s recipe, which is
 how the `.octoql` and `.tdata` patches in `WoW.exe` were read.
+
+**`--unpack` is the better question for ClassicAPI**, and the answer the registration scan cannot
+give: that DLL carries its whole `!!!ClassicAPI` addon — 173 Lua/XML files — gzipped in `.rsrc`,
+and extracts it into `Interface/AddOns` at load. The decompressed blob is a plain container (decimal
+byte lengths, one per line, a blank line, then the files concatenated) and the paths are the
+`!!!ClassicAPI\…` strings in the pool, in the same order. So the authoritative spec for the build
+sitting beside the client is on disk already; see `docs/ADDON_COMPAT.md`. Nothing else in this
+bundle ships resources this way, so `--unpack` on another DLL simply finds none.
 """
 
 import argparse
@@ -131,11 +140,101 @@ def addon_calls(root: Path) -> set[str]:
     return called
 
 
+def unpack(dll: Path, out: Path) -> None:
+    """Write out the addon a DLL carries in `.rsrc`, one file per path in its string pool."""
+    import gzip
+    import os
+
+    image = dll.read_bytes()
+    pe = struct.unpack_from("<I", image, 0x3C)[0]
+    nsec = struct.unpack_from("<H", image, pe + 6)[0]
+    opt = struct.unpack_from("<H", image, pe + 20)[0]
+    base = pe + 24 + opt
+    rsrc = None
+    for i in range(nsec):
+        off = base + 40 * i
+        name = image[off : off + 8].rstrip(b"\0").decode("latin1")
+        vsize, va, rsize, raw = struct.unpack_from("<IIII", image, off + 8)
+        if name == ".rsrc":
+            rsrc = (va, raw, rsize)
+    if rsrc is None:
+        sys.exit(f"{dll.name}: no .rsrc section")
+    rva, raw, rsize = rsrc
+    blob = image[raw : raw + rsize]
+
+    entries: list[bytes] = []
+
+    def walk(off: int) -> None:
+        nnamed, nid = struct.unpack_from("<HH", blob, off + 12)
+        for i in range(nnamed + nid):
+            _, dataoff = struct.unpack_from("<II", blob, off + 16 + 8 * i)
+            if dataoff & 0x80000000:
+                walk(dataoff & 0x7FFFFFFF)
+            else:
+                drva, dsize = struct.unpack_from("<II", blob, dataoff)
+                start = raw + (drva - rva)
+                entries.append(image[start : start + dsize])
+
+    walk(0)
+    # The paths, in the order the pool holds them — which is the order the files inside one blob
+    # are concatenated. Grouped by top-level folder, because each blob is one addon and the pool
+    # also holds paths that belong to none of them (`Interface\\FrameXML\\Bindings.xml`, the
+    # SavedVariables templates). A blob is matched to the group whose file count it equals, which
+    # is unambiguous here and refuses rather than guesses when it is not.
+    groups: dict[str, list[str]] = {}
+    for m in re.finditer(rb"[A-Za-z!][\w!.-]*\\[^\x00\n]*?\.(?:lua|xml|toc|tga|blp)", image):
+        path = m.group(0).decode("latin1").replace("\\", "/")
+        if "%" in path or path.startswith(("Interface/", "WTF/")):
+            continue
+        groups.setdefault(path.split("/", 1)[0], []).append(path)
+
+    written = 0
+    for data in entries:
+        if data[:2] != b"\x1f\x8b":
+            continue
+        body = gzip.decompress(data)
+        nl = body.find(b"\n\n")
+        if nl < 0:
+            continue
+        try:
+            sizes = [int(x) for x in body[:nl].split(b"\n")]
+        except ValueError:
+            continue
+        files = body[nl + 2 :]
+        if sum(sizes) != len(files):
+            continue
+        hits = [k for k, v in groups.items() if len(v) == len(sizes)]
+        if len(hits) != 1:
+            print(f"  skipped a {len(sizes)}-file blob: {len(hits)} folders match that count")
+            continue
+        paths, pos = groups.pop(hits[0]), 0
+        for path, size in zip(paths, sizes):
+            dst = out / path
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            dst.write_bytes(files[pos : pos + size])
+            pos += size
+            written += 1
+    if written == 0:
+        sys.exit(f"{dll.name}: no packed addon found in .rsrc")
+    print(f"{dll.name}: wrote {written} files to {out}")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--names", action="store_true", help="list every candidate per DLL")
     ap.add_argument("--wanted", action="store_true", help="list only what the addon corpus calls")
+    ap.add_argument(
+        "--unpack",
+        nargs=2,
+        metavar=("DLL", "DIR"),
+        help="write out the addon a DLL carries in .rsrc (ClassicAPI.dll) and exit",
+    )
     args = ap.parse_args()
+
+    if args.unpack:
+        dll = Path(args.unpack[0])
+        unpack(dll if dll.exists() else CLIENT / args.unpack[0], Path(args.unpack[1]))
+        return
 
     vanilla = census(REPO / "reference" / "1.12-globals.tsv")
     have = ours()

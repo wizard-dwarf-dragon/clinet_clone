@@ -185,7 +185,11 @@ impl super::UiScript {
         let clock = {
             let g = self.lua.globals();
             let now: f64 = g.get("__benilla_now").unwrap_or(0.0);
-            g.set("__benilla_now", now + f64::from(elapsed))
+            // `GetTickTime()`'s source (`compat/classic_api/shared_xml.rs`): how long the frame
+            // this tick belongs to took. ClassicAPI's `FrameDeltaLerp` is the consumer, and a
+            // frame-rate-independent lerp with a frozen delta is simply a different curve.
+            g.set("__benilla_tick", f64::from(elapsed))
+                .and_then(|()| g.set("__benilla_now", now + f64::from(elapsed)))
         };
         if let Err(e) = clock {
             self.push_error(e);

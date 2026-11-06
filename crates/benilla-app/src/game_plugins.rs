@@ -115,6 +115,8 @@ impl PluginGroup for GamePlugins {
             .add(benilla_world::liquid::WaterDepthPlugin)
             .add(BowstringPlugin)
             .add(crate::weapon_trail::WeaponTrailPlugin)
+            // UnitXP_SP3's `UnitXP("notify", …)`, one drain over the primary window.
+            .add(crate::window_attention::WindowAttentionPlugin)
             .add(FishingLinePlugin)
             .add(QuestMarkersPlugin)
             .add(crate::pipe_warm::plugin)
@@ -916,7 +918,27 @@ pub(crate) mod schedule_tests {
     /// process: this one is `run_if(capture_ui_active)`, and a capture has no roster identity, so
     /// `load_camera_pose` returns at its first line. Were they ever both live, the order would
     /// decide only which frame the synthetic snapshot first carries the restored position.
-    const UPDATE_ACTIONABLE_CEILING: usize = 4_956;
+    ///
+    /// 4,956 → 4,966 (addon compat, `docs/ADDON_COMPAT.md`, UnitXP_SP3's enemy scan and
+    /// `UnitXP("notify", …)`): **exactly ten**, read off the dump, and the two systems are
+    /// different cases.
+    ///
+    /// Nine are `target::scan::feed_unitxp_scan`, which publishes the TAB scan's enemy pool into
+    /// the VM so `UnitXP("target", …)` can pick inside the call. It takes the existing
+    /// `TargetScan`, whose `units` query reads `Transform` **without** `With<Guid>` (it must:
+    /// the camera's own transform is one of its inputs), so it pairs with the nine transform
+    /// writers on non-networked lanes — the booth billboards, the portrait syncs, the quest-marker
+    /// seat scale, the world-camera gate and the four transport riders. None of them moves a
+    /// streamed unit, so the pool they could perturb is one the scan never builds from; and a
+    /// unit's position read a frame early or late is the same one-frame-stale tolerance the TAB
+    /// scan itself has always had. Its sibling `scan::target_nearest_enemy` pays 37 for the same
+    /// `TargetScan` shape (the row above), so this is a cheaper instance of an accepted cost.
+    ///
+    /// The tenth is `window_attention::drain_attention_requests` against
+    /// `terrain_stream::collider::finish_colliders`, over the non-Send `WinitWindows` both reach.
+    /// Neither writes it — one asks the window manager for attention, the other reads window
+    /// state — so the order decides nothing at all.
+    const UPDATE_ACTIONABLE_CEILING: usize = 4_966;
     const UPDATE_ACTIONABLE_SLACK: usize = 40;
 
     fn ratchet(what: &str, n: usize, ceiling: usize, slack: usize) {

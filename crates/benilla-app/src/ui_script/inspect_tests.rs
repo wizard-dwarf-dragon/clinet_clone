@@ -14,8 +14,8 @@ use benilla_ui::script::{
 fn reach(dist_sq: f64) -> UnitReach {
     UnitReach {
         in_sight: true,
-        player_at_its_back: false,
-        at_player_back: false,
+        player_behind_angle: 0.0,
+        unit_behind_angle: 0.0,
         dist_sq,
         inspectable: true,
     }

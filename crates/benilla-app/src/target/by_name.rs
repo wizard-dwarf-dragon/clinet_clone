@@ -388,15 +388,15 @@ fn scan_units<'a>(
 /// disagree.
 #[derive(SystemParam)]
 pub(crate) struct NamedSnapshot<'w, 's> {
-    names: Res<'w, NameCache>,
-    commands: Res<'w, crate::net::NetCommands>,
-    factions: Option<Res<'w, super::Factions>>,
-    reputations: Res<'w, crate::net::Reputations>,
-    self_q: Query<'w, 's, &'static ObjectStore, With<SelfPlayer>>,
-    classes: Option<Res<'w, crate::chr_classes::ChrClassTable>>,
-    group: Res<'w, crate::ui_party::GroupState>,
-    stores: Query<'w, 's, &'static ObjectStore>,
-    positions: Query<'w, 's, &'static Transform, With<Guid>>,
+    pub(super) names: Res<'w, NameCache>,
+    pub(super) commands: Res<'w, crate::net::NetCommands>,
+    pub(super) factions: Option<Res<'w, super::Factions>>,
+    pub(super) reputations: Res<'w, crate::net::Reputations>,
+    pub(super) self_q: Query<'w, 's, &'static ObjectStore, With<SelfPlayer>>,
+    pub(super) classes: Option<Res<'w, crate::chr_classes::ChrClassTable>>,
+    pub(super) group: Res<'w, crate::ui_party::GroupState>,
+    pub(super) stores: Query<'w, 's, &'static ObjectStore>,
+    pub(super) positions: Query<'w, 's, &'static Transform, With<Guid>>,
 }
 
 /// Keep every `TargetByName` query a script has asked for resolved **a frame ahead**, so the

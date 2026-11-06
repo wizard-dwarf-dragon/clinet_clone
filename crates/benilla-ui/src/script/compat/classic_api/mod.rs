@@ -80,6 +80,7 @@ mod player_util;
 mod pools;
 mod quest_log;
 mod secure;
+mod shared_xml;
 mod spell;
 mod spellbook;
 mod state;
@@ -88,7 +89,7 @@ mod string_methods;
 mod string_trim;
 mod table_util;
 mod taxi_map;
-mod timer;
+pub(in crate::script) mod timer;
 mod tooltip;
 mod totem;
 mod unit;
@@ -214,6 +215,10 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     // After `string_methods`: `string.trim` is reached as `("x"):trim()` through that metatable.
     string_trim::install(lua)?;
     table_util::install(lua)?;
+    // After `math_ext`, `color_mixin` and `lua_ext`: the chunk calls `Lerp`, `Saturate`, `Round`,
+    // `CreateColor` and `CreateAndInitFromMixin` at *run* time, but `MathUtil` and
+    // `TextureKitConstants` are seeded with `or`, so an earlier definition keeps its own table.
+    shared_xml::install(lua)?;
     // After `item::install`: the mixin's `IsValid` calls `C_Item.DoesItemExist`. Only at *call*
     // time, as `color_mixin.rs` explains for `CreateColor`, so the order is for the reader rather
     // than for correctness.

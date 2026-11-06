@@ -217,6 +217,7 @@ pub mod ui_world_map;
 mod video;
 mod vplates;
 mod weapon_trail;
+mod window_attention;
 mod world_backdrop;
 mod world_shadow;
 mod world_state;

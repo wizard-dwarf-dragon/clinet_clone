@@ -99,11 +99,6 @@ const NOT_YET_ANSWERED: &[(&str, &str, &str)] = &[
         "the same family",
     ),
     (
-        "GetTextFontObject",
-        "Button CheckButton LootButton",
-        "the same family",
-    ),
-    (
         "GetPushedTextOffset",
         "Button CheckButton LootButton",
         "the same family",
@@ -280,6 +275,13 @@ const ALLOWED_BEYOND: &[(&str, &str, &str)] = &[
         "ClassicAPI: chains a handler after whatever GetScript answers, through the stock SetScript",
     ),
     (
+        "SetResizeBounds",
+        "Button CheckButton ColorSelect DressUpModel EditBox Frame GameTooltip LootButton MessageFrame Minimap Model MovieFrame PlayerModel ScrollFrame ScrollingMessageFrame SimpleHTML Slider StatusBar TabardModel WorldFrame",
+        "ClassicAPI: 10.0's single verb for 1.12's SetMinResize/SetMaxResize pair, written over \
+         them so the clamp a resize obeys is unchanged. AceGUI's resizable containers call it \
+         behind `if frame.SetResizeBounds then`, so it is the branch they prefer when present",
+    ),
+    (
         "IsEventRegistered",
         "Button CheckButton ColorSelect DressUpModel EditBox Frame GameTooltip LootButton MessageFrame Minimap Model MovieFrame PlayerModel ScrollFrame ScrollingMessageFrame SimpleHTML Slider StatusBar TabardModel WorldFrame",
         "ClassicAPI: reads the frame_events set RegisterEvent already fills; all-events mode answers for anything",
@@ -419,6 +421,12 @@ const ALLOWED_BEYOND: &[(&str, &str, &str)] = &[
          SetDisabledFontObject (0x780580) are 1.12's own. Hands out the same function value, so \
          the two spellings cannot drift. Ace3 calls it unguarded on every button it builds \
          (AceConfigDialog-3.0.lua:586)",
+    ),
+    (
+        "GetNormalFontObject",
+        "Button CheckButton LootButton",
+        "ClassicAPI: the getter its setter above was renamed without — 1.12 spells it \
+         GetTextFontObject (0x7803b0), and this hands out the same function value",
     ),
     (
         "IsMouseOver",

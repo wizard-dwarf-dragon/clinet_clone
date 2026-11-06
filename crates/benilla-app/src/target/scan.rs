@@ -757,6 +757,52 @@ pub(crate) struct AttackTargetRequest;
 #[derive(Message)]
 pub(crate) struct TargetNearestRequest;
 
+/// Publish UnitXP_SP3's enemy candidate pool into the VM, best first, so `UnitXP("target", …)`
+/// can pick **inside the call** (`compat/unitxp.rs`, whose `target_command` carries the why).
+///
+/// The same bargain [`super::by_name::feed_named_targets`] strikes, in the same set and for the
+/// same reason: the readers of these commands step a cycle and read `"target"` back on the next
+/// line, inside one Lua frame, and a queued-only selection answers a frame late.
+///
+/// Gated on a script having asked at least once, so a client whose addons never call it walks
+/// nothing. The snapshot builder is `ui_unit`'s own, so a pooled unit and a token naming the same
+/// unit cannot disagree.
+pub(super) fn feed_unitxp_scan(
+    script: Option<NonSendMut<benilla_ui::script::UiScript>>,
+    scan: TargetScan,
+    ctx: super::by_name::NamedSnapshot,
+) {
+    let Some(mut script) = script else {
+        return;
+    };
+    if !script.unitxp_scan_asked() {
+        return;
+    }
+    let snap = crate::ui_unit::SnapshotCtx {
+        names: &ctx.names,
+        commands: &ctx.commands,
+        factions: ctx.factions.as_deref(),
+        reputations: &ctx.reputations,
+        self_store: ctx.self_q.single().ok(),
+        classes: ctx.classes.as_deref().map(|t| &t.0),
+        group: &ctx.group,
+    };
+    let pool = scan
+        .build(ScanSide::Enemy)
+        .into_iter()
+        .filter_map(|c| {
+            let store = ctx.stores.get(c.entity).ok()?;
+            let position = ctx
+                .positions
+                .get(c.entity)
+                .ok()
+                .map(|tf| (tf.translation.x, tf.translation.y, tf.translation.z));
+            Some(snap.full(c.guid, store, position))
+        })
+        .collect();
+    script.set_unitxp_scan(pool);
+}
+
 /// Commit the scan's best enemy as the selection, attacking nothing. Nothing eligible is a silent
 /// no-op, as the mod's own "returns TRUE if successful" implies: no error line, just no change.
 pub(super) fn target_nearest_enemy(

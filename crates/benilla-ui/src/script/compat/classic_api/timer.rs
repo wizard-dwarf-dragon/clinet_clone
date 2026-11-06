@@ -86,6 +86,49 @@ fn handle(lua: &Lua, id: u64) -> mlua::Result<Table> {
     Ok(t)
 }
 
+/// Arm a row whose callback is a **global looked up by name at fire time**, passed the row's own
+/// id — UnitXP_SP3's `UnitXP("timer", "arm", …)` contract (`compat/unitxp.rs`). On this queue
+/// rather than a second one, for the reason `RunNextFrame` is.
+pub(in crate::script) fn arm_named(
+    lua: &Lua,
+    seconds: f64,
+    interval: Option<f64>,
+    name: &str,
+) -> mlua::Result<u64> {
+    let name = name.to_string();
+    // The id is only known after `arm`, so the closure reads it out of a cell the arm fills.
+    let id_cell = std::rc::Rc::new(std::cell::Cell::new(0u64));
+    let seen = id_cell.clone();
+    let callback = lua.create_function(move |lua, ()| {
+        let f: Option<Function> = lua.globals().get(name.as_str())?;
+        match f {
+            Some(f) => f.call::<()>(seen.get()),
+            // A name that no longer names a function is a silent no-op, as the mod's is: the
+            // timer keeps running, since the addon may define it later.
+            None => Ok(()),
+        }
+    })?;
+    let id = arm(lua, seconds, callback, interval, None)?;
+    id_cell.set(id);
+    Ok(id)
+}
+
+/// Flag a row cancelled by id, both where the drain can see it and where it cannot — the same
+/// two places [`handle`]'s `Cancel` writes, and for the same reason.
+pub(in crate::script) fn cancel(lua: &Lua, id: u64) {
+    let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+    match model.timers.iter_mut().find(|r| r.id == id) {
+        Some(row) => row.cancelled = true,
+        None => model.timers_cancelled.push(id),
+    }
+}
+
+/// How many rows are armed and not cancelled: `UnitXP("timer", "size")`.
+pub(in crate::script) fn live_count(lua: &Lua) -> i64 {
+    let model = lua.app_data_ref::<Model>().expect("model app_data");
+    model.timers.iter().filter(|r| !r.cancelled).count() as i64
+}
+
 pub(super) fn install(lua: &Lua) -> mlua::Result<Table> {
     let t = lua.create_table()?;
     t.set(
