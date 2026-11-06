@@ -4499,3 +4499,38 @@ Verified end to end offline, which `$WOW_CAPTURE_SPELLS` is what made possible: 
 with 24 recipes, `ATSWFrameTab3:Click()`, and the window comes back `title=Cooking line=Cooking
 rows=9` with the check moved to tab 3. Before the fix the same click left the title on
 Blacksmithing.
+
+### Skin parity with version 1, measured rather than eyeballed
+
+grom, once the tabs worked: *"Tho skin hasn't applied like it did the same for atsw1 and its
+missing all of the queue buttons."*
+
+**The queue buttons are not missing — version 2 does not have them.** Version 1 carries *Queue All
+/ Create All / Queue / Process Queue / Empty Queue*; version 2 replaced the whole queue with a
+**task list**, and its own README says so: *"Selected recipe can be placed into the task list for
+later craft by clicking on the 'Task' button."* Its bottom bar is four buttons — Reagents, Amount,
+Task, Create — in the upstream screenshot too. Driven offline (select a recipe, `ATSWTaskButton:Click()`
+twice) the rows, their counts and their delete buttons all appear where they should. Its options are
+`/atsw config`, not a button.
+
+**The skin gaps were real, and a probe named them instead of a comparison by eye.** Walk every
+visible region under `ATSWFrame` and report any texture still pointing at stock art: pfUI's
+`StripTextures` sets each region's texture to nil, so anything left either was never visited or was
+re-set afterwards. Fifteen before, ten after, and the five that went were the gaps:
+
+| leftover | what it looked like |
+|---|---|
+| `ATSWTaskScrollFrameBackground` ×2 `UI-ClassTrainer-ScrollBar` | two outlined boxes floating at the window's right edge, over the world. A **second** ScrollFrame that exists only to hold the task list's scrollbar art; stripping `ATSWTaskScrollFrame` does not reach it |
+| `ATSWAttributesButton` Up/Down/Highlight | the one stock checkbox among pfUI's, never skinned |
+
+The five that stayed are all intentional: the profession background art (upstream has it, and the
+addon re-sets it on every open), the radio dots and the list highlight (version 1 keeps both), the
+category `+`/`-` (the addon's own icon slot, shared with the recipe icon — a skin cannot tell them
+apart without overriding `SetTexture` on a region the addon also *reads*), and a profession tab icon.
+
+Two more from reading version 1's skin beside this one: the **rank bar**, which unskinned is a
+637x17 slab pinned under the title because the window's own art covers all but its right end —
+version 1 answers that by resizing it to a 12 px pfUI bar with its own backdrop, so this does the
+same with version 2's geometry — and the **task delete buttons**, which inherit `UIPanelCloseButton`
+and therefore want `SkinCloseButton`, not `SkinButton`: the latter leaves a correct but empty box
+where the addon draws a red X.
