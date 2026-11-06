@@ -488,6 +488,16 @@ mod tests {
     /// `.lua` and `.xml` found only valid `ANCHOR_*` strings, and the addon harness has never
     /// reproduced it. Whatever reaches it does so by a path source search cannot see, so the
     /// warning must identify itself.
+    ///
+    /// **It did.** The call site the warning printed is the realm's own FrameXML, not an addon,
+    /// which is why no addon scan could find it: `Shop_ProcessEntries`
+    /// (`Interface\FrameXML\Turtle_ShopUI\Turtle_ShopUI.lua:530`) runs
+    /// `ShopFrameScanTooltip:SetOwner(WorldFrame, "BOTTOMRIGHT")` once per shop entry before
+    /// `SetHyperlink`, to force each item into the cache. The anchor is dead weight there --
+    /// the tooltip is a hidden scanner that is never positioned for a player to read -- so the
+    /// reference's own fallback to mode 0 / `ANCHOR_LEFT` is all the realm ever got from it
+    /// either, and the warning is a true report of sloppy realm code, not a gap here. The count
+    /// is one per entry in the shop list.
     #[test]
     fn an_unknown_anchor_warning_names_the_lua_line_that_passed_it() {
         let mut s = UiScript::new().unwrap();

@@ -18,6 +18,60 @@
         -- A `seq`, not an index: indices shift when the cap evicts.
         BenillaScriptLogSelected = nil
 
+        -- Of the three kinds, two are things the player can act on: `error` (code raised) and
+        -- `load` (an addon is not running). A `warn` is a **note**: a call this client accepted
+        -- and quietly did nothing with, and almost every one is a document naming a frame,
+        -- template or CVar this installation has not got -- a TitanPanel plugin with no
+        -- TitanPanel, an `inherits=` on an optional dependency's template, OpenMapClassic
+        -- switching off a map CVar 1.12 never had. The reference's answer to each of those is a
+        -- severity-2 line in FrameXML.log or a raise inside the addon's own `pcall`, so the
+        -- player is shown none of them; counting them as problems made this window read as a
+        -- list of client faults when it was a list of addons the player does not own. They are
+        -- one checkbox away, and the log still carries every one.
+        BenillaScriptLogShowNotes = false
+
+        -- Engine row indices, in order, for the rows this view shows.
+        BenillaScriptLogView = {}
+
+        function BenillaScriptLog_IsNote(kind)
+            return kind == "warn"
+        end
+
+        -- Rebuilds `BenillaScriptLogView`; returns the problem and note counts over every
+        -- retained row, shown or not.
+        function BenillaScriptLog_Rebuild()
+            local retained = BenillaGetNumScriptErrors()
+            local view, problems, notes = {}, 0, 0
+            for i = 1, retained do
+                local _, kind = BenillaGetScriptErrorInfo(i)
+                if BenillaScriptLog_IsNote(kind) then
+                    notes = notes + 1
+                    if BenillaScriptLogShowNotes then table.insert(view, i) end
+                else
+                    problems = problems + 1
+                    table.insert(view, i)
+                end
+            end
+            BenillaScriptLogView = view
+            return problems, notes
+        end
+
+        function BenillaScriptLog_SetShowNotes(show)
+            BenillaScriptLogShowNotes = (show and true) or false
+            -- A note read in the detail pane under a list that no longer lists it reads as a
+            -- stuck window, so turning them off lets the selection go with them.
+            if not BenillaScriptLogShowNotes and BenillaScriptLogSelected then
+                for i = 1, BenillaGetNumScriptErrors() do
+                    local seq, kind = BenillaGetScriptErrorInfo(i)
+                    if seq == BenillaScriptLogSelected and BenillaScriptLog_IsNote(kind) then
+                        BenillaScriptLogSelected = nil
+                        break
+                    end
+                end
+            end
+            BenillaScriptLog_Update()
+        end
+
         -- `strsub` counts bytes, so the cut backs up over UTF-8 continuation bytes (0x80..0xBF).
         function BenillaScriptLog_RowText(message)
             local cut = strfind(message, "\n", 1, 1)
@@ -45,30 +99,46 @@
 
         function BenillaScriptLog_Update()
             local shown, total = BenillaGetNumScriptErrors()
+            local problems, notes = BenillaScriptLog_Rebuild()
+            local rows = table.getn(BenillaScriptLogView)
 
-            -- "Problems", because two of the three kinds are not errors.
+            getglobal("BenillaScriptLogNotesCheck"):SetChecked(BenillaScriptLogShowNotes)
+
+            -- "Problems", because `load` is not an error either; the notes are counted beside
+            -- them rather than among them, so the window never reports a TitanPanel plugin with
+            -- no TitanPanel as a fault of this client's.
             local summary
-            if total == 0 then
-                summary = "No problems this session."
-            elseif total > shown then
-                summary = format("%d problems (%d older not kept)", total, total - shown)
-            elseif total == 1 then
+            if problems == 1 then
                 summary = "1 problem"
+            elseif problems > 0 then
+                summary = format("%d problems", problems)
             else
-                summary = format("%d problems", total)
+                summary = "No problems"
+            end
+            if notes == 1 then
+                summary = summary .. ", 1 note"
+            elseif notes > 0 then
+                summary = summary .. format(", %d notes", notes)
+            end
+            if problems == 0 and notes == 0 then
+                summary = "No problems this session."
+            end
+            if total > shown then
+                summary = summary .. format(" (%d older not kept)", total - shown)
             end
             getglobal("BenillaScriptLogSummary"):SetText(summary)
 
             local scrollFrame = getglobal("BenillaScriptLogListScrollFrame")
-            FauxScrollFrame_Update(scrollFrame, shown, BENILLA_SCRIPTLOG_ROWS, BENILLA_SCRIPTLOG_ROW_HEIGHT)
+            FauxScrollFrame_Update(scrollFrame, rows, BENILLA_SCRIPTLOG_ROWS, BENILLA_SCRIPTLOG_ROW_HEIGHT)
             BenillaScrollTrough_Follow("BenillaScriptLogListScrollFrame")
             local offset = FauxScrollFrame_GetOffset(scrollFrame)
 
             local selectedRow = nil
             for i = 1, BENILLA_SCRIPTLOG_ROWS do
                 local button = getglobal("BenillaScriptLogRow" .. i)
-                local index = offset + i
-                local seq, kind, message, count = BenillaGetScriptErrorInfo(index)
+                local index = BenillaScriptLogView[offset + i]
+                local seq, kind, message, count
+                if index then seq, kind, message, count = BenillaGetScriptErrorInfo(index) end
                 if seq then
                     button.seq = seq
                     button.message = message
@@ -220,6 +290,22 @@
             <Button name="BenillaScriptLogCloseButton" inherits="UIPanelCloseButton">
                 <Anchors><Anchor point="TOPRIGHT"><Offset><AbsDimension x="-29" y="-8"/></Offset></Anchor></Anchors>
             </Button>
+
+            <!-- The notes toggle, on the summary row and right-aligned with the list. Its label
+                 is re-anchored to the left so it stays inside the 293-wide list column. -->
+            <CheckButton name="BenillaScriptLogNotesCheck" inherits="UICheckButtonTemplate">
+                <Size><AbsDimension x="20" y="20"/></Size>
+                <Anchors><Anchor point="TOPRIGHT" relativePoint="TOPRIGHT"><Offset><AbsDimension x="-69" y="-72"/></Offset></Anchor></Anchors>
+                <Scripts>
+                    <OnLoad>
+                        local label = getglobal(self:GetName() .. "Text")
+                        label:ClearAllPoints()
+                        label:SetPoint("RIGHT", self, "LEFT", -2, 1)
+                        label:SetText("Show notes")
+                    </OnLoad>
+                    <OnClick>BenillaScriptLog_SetShowNotes(self:GetChecked())</OnClick>
+                </Scripts>
+            </CheckButton>
 
             <!-- Declared before the rows so their text draws over the glow. -->
             <Frame name="BenillaScriptLogHighlightFrame" hidden="true">
