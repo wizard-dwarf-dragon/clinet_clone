@@ -138,6 +138,9 @@ pub(super) fn fire_visibility_changes(lua: &Lua, changed: Vec<FrameHandle>) {
         let notified = super::button::hover_notify_runs(&model, hidden_hover);
         if let Some(m) = hidden_hover {
             model.mouseover = None;
+            // The leave carries its half of the highlight with it: the layer must not stay enabled
+            // on a frame that is no longer under the cursor, or it comes back lit on the next show.
+            super::button::hover_highlight(&mut model, Some(m), false);
             if model.drag.as_ref().is_some_and(|d| d.source == m) {
                 model.drag = None;
             }

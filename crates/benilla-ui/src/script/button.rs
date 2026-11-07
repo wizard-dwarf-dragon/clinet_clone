@@ -13,7 +13,7 @@ use crate::justify::Justify;
 use crate::order::DrawLayer;
 use crate::widget::{
     ButtonFont, ButtonState, ButtonVisualState, FrameHandle, FrameKind, KindState, RegionHandle,
-    RegionKind,
+    RegionKind, HIGHLIGHT_OFF,
 };
 
 pub(in crate::script) const REG_BUTTON_METHODS: &str = "__benilla_button_methods";
@@ -192,27 +192,70 @@ fn with_button<T>(
     }
 }
 
+/// Draw layer 4, HIGHLIGHT, as a whole -- not only the region `SetHighlightTexture` made.
+///
+/// The reference keeps the highlight *state* in that layer's own enabled flag
+/// (`[frame+0x198] + 4*4`), which is why `0x77983c` reads it to decide whether a Button's label
+/// takes the highlight font object. Everything that can highlight a frame therefore moves the
+/// layer, and anything an addon left in it moves with them. See [`HIGHLIGHT_OFF`].
+pub(super) fn set_highlight_layer(model: &mut Model, h: FrameHandle, on: bool) {
+    if let Some(frame) = model.arena.frame_mut(h) {
+        if on {
+            frame.disabled_layers &= !HIGHLIGHT_OFF;
+        } else {
+            frame.disabled_layers |= HIGHLIGHT_OFF;
+        }
+    }
+}
+
+/// Whether `LockHighlight()` is holding the layer on for `h`. Only a Button has the method, so
+/// anything else answers false.
+fn highlight_locked(model: &Model, h: FrameHandle) -> bool {
+    matches!(
+        model.arena.frame(h).map(|f| &f.kind_state),
+        Some(KindState::Button(bs)) if bs.locked_highlight
+    )
+}
+
+/// The highlight half of a hover edge: `OnEnter` (`0x76b6a0`) enables the layer and `OnLeave`
+/// (`0x76b6f0`) disables it, each after `test [frame+0xf8]` skips it while `LockHighlight` holds.
+/// A disabled Button reaches neither notify (`0x779490`/`0x7794e0` guard on `[+0x328]`), so the
+/// layer does not move there either -- and it is already off, from `Disable()`.
+pub(super) fn hover_highlight(model: &mut Model, h: Option<FrameHandle>, entering: bool) {
+    let Some(h) = h else { return };
+    if !hover_notify_runs(model, Some(h)) || highlight_locked(model, h) {
+        return;
+    }
+    set_highlight_layer(model, h, entering);
+}
+
 /// `Enable()`/`Disable()`. `Disable` (`0x77ffd0`) reaches `SetEnabled` (`0x779160`), which also
 /// turns draw layer 4, HIGHLIGHT, off (`0x7791bb`) in the array `DisableDrawLayer` writes, so every
-/// region in that layer goes dark, not only the HighlightTexture. `Enable()` here turns it back
-/// on; the reference restores it only on a hovered button, by re-running its `<OnEnter>`
-/// (`0x779183`), and never while `LockHighlight` holds (`[frame+0xf8]`).
+/// region in that layer goes dark, not only the HighlightTexture. `Enable()` restores it only on a
+/// hovered button, by re-running its `<OnEnter>` (`0x779183`), and never while `LockHighlight`
+/// holds (`[frame+0xf8]`) -- a button enabled under the cursor lights up, one enabled anywhere
+/// else does not.
 fn set_enabled(lua: &Lua, this: &Table, on: bool) -> mlua::Result<()> {
     let h = frame_handle_of(lua, this)?;
     let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+    let hovered = model.mouseover == Some(h);
     let frame = model
         .arena
         .frame_mut(h)
         .ok_or_else(|| mlua::Error::runtime("stale frame handle"))?;
-    match &mut frame.kind_state {
-        KindState::Button(bs) => bs.set_enabled(on),
+    let locked = match &mut frame.kind_state {
+        KindState::Button(bs) => {
+            bs.set_enabled(on);
+            bs.locked_highlight
+        }
         _ => return Err(mlua::Error::runtime("not a Button")),
     };
-    let bit = 1u8 << DrawLayer::Highlight.index();
     if on {
-        frame.disabled_layers &= !bit;
+        if hovered || locked {
+            frame.disabled_layers &= !HIGHLIGHT_OFF;
+        }
     } else {
-        frame.disabled_layers |= bit;
+        frame.disabled_layers |= HIGHLIGHT_OFF;
     }
     Ok(())
 }
@@ -796,17 +839,30 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         )?,
     )?;
 
-    // LockHighlight (`0x782840`) and UnlockHighlight: the highlight shows regardless of hover.
+    // LockHighlight (`0x782840`) and UnlockHighlight (`0x782920`), both through `0x76c2e0`: the
+    // highlight shows regardless of hover. That function writes `[frame+0xf8]` and then moves draw
+    // layer 4 with it -- enabling it on a lock, and on an unlock disabling it *unless this frame is
+    // the mouse focus* (`cmp [root+0x7c], ecx`), so unlocking under the cursor leaves it lit.
     m.set(
         "LockHighlight",
         lua.create_function(|lua, this: Table| {
-            with_button(lua, &this, |bs| bs.locked_highlight = true)
+            let h = frame_handle_of(lua, &this)?;
+            with_button(lua, &this, |bs| bs.locked_highlight = true)?;
+            let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+            set_highlight_layer(&mut model, h, true);
+            Ok(())
         })?,
     )?;
     m.set(
         "UnlockHighlight",
         lua.create_function(|lua, this: Table| {
-            with_button(lua, &this, |bs| bs.locked_highlight = false)
+            let h = frame_handle_of(lua, &this)?;
+            with_button(lua, &this, |bs| bs.locked_highlight = false)?;
+            let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+            if model.mouseover != Some(h) {
+                set_highlight_layer(&mut model, h, false);
+            }
+            Ok(())
         })?,
     )?;
 

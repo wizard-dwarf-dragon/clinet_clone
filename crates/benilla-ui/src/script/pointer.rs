@@ -237,6 +237,10 @@ impl UiScript {
                 // is still the hover: the reference moves `[root+0x7c]` before either notify.
                 let old_id = old_id.filter(|_| button::hover_notify_runs(&model, old_handle));
                 let enter_id = new_id.filter(|_| button::hover_notify_runs(&model, new_handle));
+                // Both notifies move draw layer 4, HIGHLIGHT, before the Lua handler runs, so an
+                // `<OnEnter>` that reads the frame already sees the highlighted state.
+                button::hover_highlight(&mut model, old_handle, false);
+                button::hover_highlight(&mut model, new_handle, true);
                 (old_id, drag_start, enter_id, slider_change, color_change)
             }
         };

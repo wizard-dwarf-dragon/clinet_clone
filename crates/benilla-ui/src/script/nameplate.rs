@@ -893,6 +893,11 @@ impl Plate {
             model.region_data.entry(name).or_default().vertex_color = Some(c);
             // The glow really shows, as addons read mouseover from it; it only paints nothing.
             model.region_data.entry(glow).or_default().hidden = !state.hovered;
+            // The glow lives in draw layer 4, HIGHLIGHT, which is off until something highlights
+            // the frame. The plate's own `OnEnter` override chains back into the base notify
+            // (`0x7cb8a5` -> `0x76b6a0`), so the hover that shows the region enables the layer
+            // under it; the region's shown flag alone would leave it dark.
+            super::button::set_highlight_layer(model, frame, state.hovered);
         }
 
         if last.as_ref().is_none_or(|l| {

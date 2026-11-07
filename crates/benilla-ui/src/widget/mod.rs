@@ -136,6 +136,20 @@ pub use kinds::{
 
 // ── Frame and Region nodes ───────────────────────────────────────────────────────────────────
 
+/// [`Frame::disabled_layers`] with layer 4, HIGHLIGHT, off: a frame's resting state.
+///
+/// In the reference that layer is the highlight state itself, not merely where highlight art
+/// lives. The base hover notifies toggle the whole layer -- `OnEnter` (`0x76b6a0`) enables it
+/// (`0x76a710`), `OnLeave` (`0x76b6f0`) disables it (`0x76a730`), both skipped while
+/// `LockHighlight` holds (`[frame+0xf8]`) -- `LockHighlight` drives it directly (`0x76c2e0`), and
+/// `SetEnabled(false)` turns it off outright (`0x7791bb`). A Button even picks its label's font
+/// instance by reading the layer's own flag: `0x77983c` tests `[frame+0x1a8]`, which is
+/// `[frame+0x198] + 4*4`, and takes the highlight font object at `+0x3b8` when it is set.
+///
+/// So it has to start off. An addon writing `CreateTexture(nil, "HIGHLIGHT")` is relying on that
+/// -- a hand-built column header or list row puts its hover art there and never hides it itself.
+pub const HIGHLIGHT_OFF: u8 = 1 << DrawLayer::Highlight.index();
+
 /// A frame node, the modelled subset of `CSimpleFrame`. The `effective_*` fields and the tree
 /// links belong to the [`WidgetArena`] mutators: change state through them so it propagates.
 #[derive(Clone, Debug, PartialEq)]
@@ -144,6 +158,9 @@ pub struct Frame {
     /// Layers switched off by `DisableDrawLayer` (`0x775680`) and back on by `EnableDrawLayer`
     /// (`0x7755b0`), bit `n` for [`DrawLayer::index`] `n`: a frame-level mask, so each region
     /// keeps its own shown state underneath.
+    ///
+    /// Layer 4, HIGHLIGHT, starts here set -- that layer is the client's highlight *state*, not a
+    /// place to put art that is always on. See [`HIGHLIGHT_OFF`].
     pub disabled_layers: u8,
     /// The global name, which a later duplicate carries without owning ([`WidgetArena::lookup`]).
     pub name: Option<String>,
@@ -468,7 +485,7 @@ impl WidgetArena {
         let effective_alpha = alpha;
 
         let frame = Frame {
-            disabled_layers: 0,
+            disabled_layers: HIGHLIGHT_OFF,
             kind,
             name: name.clone(),
             parent,

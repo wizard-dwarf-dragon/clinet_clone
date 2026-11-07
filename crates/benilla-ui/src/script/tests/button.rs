@@ -223,6 +223,164 @@ fn disabling_a_button_takes_its_whole_highlight_layer() {
     assert!(s.errors().is_empty(), "{:?}", s.errors());
 }
 
+/// Draw layer 4, HIGHLIGHT, is the highlight *state*, not a place for art that is always on: the
+/// base hover notifies toggle the whole layer (`0x76b6a0` enables, `0x76b6f0` disables), which is
+/// why a Button picks its highlight font by reading the layer's own flag (`0x77983c` tests
+/// `[frame+0x1a8]`). So it starts off, and a region an addon creates in it stays dark until the
+/// cursor arrives. Hand-built column headers and list rows all over the addon world depend on it:
+/// EGM's guild market puts `UI-Character-Tab-Highlight` there and never hides it itself.
+#[test]
+fn a_highlight_layer_region_is_dark_until_the_cursor_is_on_the_frame() {
+    let mut s = script();
+    s.set_screen_size(800.0, 600.0);
+    s.run(
+        r#"
+        local f = CreateFrame("Frame", "HiLayer")
+        f:SetPoint("BOTTOMLEFT", 0, 0); f:SetWidth(100); f:SetHeight(100)
+        f:EnableMouse(true)
+        local base = f:CreateTexture(nil, "ARTWORK")
+        base:SetAllPoints(f); base:SetTexture("Interface\\Base.blp")
+        local hi = f:CreateTexture(nil, "HIGHLIGHT")
+        hi:SetAllPoints(f); hi:SetTexture("Interface\\Hi.blp")
+    "#,
+    )
+    .unwrap();
+    s.resolve();
+
+    let art = |s: &UiScript| -> Vec<String> {
+        s.extract()
+            .iter()
+            .filter(|q| s.quad_owner_name(q.target).as_deref() == Some("HiLayer"))
+            .filter_map(|q| match &q.content {
+                QuadContent::Texture { path: Some(p), .. } => Some(p.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+
+    s.mouse_move(400.0, 400.0);
+    assert_eq!(
+        art(&s),
+        vec!["Interface\\Base.blp".to_string()],
+        "the layer is off at rest, so only the ARTWORK region draws"
+    );
+    assert_eq!(
+        s.eval::<i64>(r#"return HiLayer:IsShown()"#).unwrap(),
+        1,
+        "the frame itself is shown; it is the layer that is off"
+    );
+
+    s.mouse_move(50.0, 50.0);
+    let v = art(&s);
+    assert!(
+        v.contains(&"Interface\\Hi.blp".to_string()),
+        "the cursor on the frame enables the layer: {v:?}"
+    );
+
+    s.mouse_move(400.0, 400.0);
+    assert_eq!(
+        art(&s),
+        vec!["Interface\\Base.blp".to_string()],
+        "and leaving disables it again"
+    );
+    assert!(s.errors().is_empty(), "{:?}", s.errors());
+}
+
+/// `LockHighlight`/`UnlockHighlight` (`0x782840`/`0x782920`) both reach `0x76c2e0`, which writes
+/// `[frame+0xf8]` and then moves layer 4 with it -- enabling it on a lock, and on an unlock
+/// disabling it *unless this frame is the mouse focus* (`cmp [root+0x7c], ecx`). That last branch
+/// is what keeps a selected trade-skill row lit when the cursor happens to be on it.
+#[test]
+fn lock_highlight_drives_the_layer_and_unlocking_under_the_cursor_leaves_it_lit() {
+    let mut s = script();
+    s.set_screen_size(800.0, 600.0);
+    s.run(
+        r#"
+        local b = CreateFrame("Button", "LockBtn")
+        b:SetPoint("BOTTOMLEFT", 0, 0); b:SetWidth(100); b:SetHeight(100)
+        local hi = b:CreateTexture(nil, "HIGHLIGHT")
+        hi:SetAllPoints(b); hi:SetTexture("Interface\\Hi.blp")
+    "#,
+    )
+    .unwrap();
+    s.resolve();
+
+    let lit = |s: &UiScript| -> bool {
+        s.extract()
+            .iter()
+            .filter(|q| s.quad_owner_name(q.target).as_deref() == Some("LockBtn"))
+            .any(|q| {
+                matches!(&q.content, QuadContent::Texture { path: Some(p), .. }
+                    if p == "Interface\\Hi.blp")
+            })
+    };
+
+    s.mouse_move(400.0, 400.0);
+    assert!(!lit(&s), "off at rest");
+
+    s.run("LockBtn:LockHighlight()").unwrap();
+    assert!(lit(&s), "a lock lights it with the cursor elsewhere");
+
+    s.mouse_move(50.0, 50.0);
+    s.run("LockBtn:UnlockHighlight()").unwrap();
+    assert!(
+        lit(&s),
+        "unlocking under the cursor leaves it lit: the hover owns it now"
+    );
+
+    s.mouse_move(400.0, 400.0);
+    assert!(!lit(&s), "and leaving finally takes it");
+
+    s.run("LockBtn:LockHighlight() LockBtn:UnlockHighlight()")
+        .unwrap();
+    assert!(!lit(&s), "unlocking away from the cursor disables it");
+    assert!(s.errors().is_empty(), "{:?}", s.errors());
+}
+
+/// `Enable()` does not light a button on its own: the reference restores the layer only by
+/// re-running `<OnEnter>` on a hovered button (`0x779183`), so a form that enables its Submit
+/// button when the fields are filled does not leave it glowing from across the screen.
+#[test]
+fn enable_lights_the_highlight_only_under_the_cursor() {
+    let mut s = script();
+    s.set_screen_size(800.0, 600.0);
+    s.run(
+        r#"
+        local b = CreateFrame("Button", "EnBtn")
+        b:SetPoint("BOTTOMLEFT", 0, 0); b:SetWidth(100); b:SetHeight(100)
+        local hi = b:CreateTexture(nil, "HIGHLIGHT")
+        hi:SetAllPoints(b); hi:SetTexture("Interface\\Hi.blp")
+        b:Disable()
+    "#,
+    )
+    .unwrap();
+    s.resolve();
+
+    let lit = |s: &UiScript| -> bool {
+        s.extract()
+            .iter()
+            .filter(|q| s.quad_owner_name(q.target).as_deref() == Some("EnBtn"))
+            .any(|q| {
+                matches!(&q.content, QuadContent::Texture { path: Some(p), .. }
+                    if p == "Interface\\Hi.blp")
+            })
+    };
+
+    s.mouse_move(400.0, 400.0);
+    s.run("EnBtn:Enable()").unwrap();
+    assert!(!lit(&s), "enabled away from the cursor stays dark");
+
+    s.mouse_move(50.0, 50.0);
+    assert!(lit(&s), "and the cursor arriving lights it");
+
+    s.run("EnBtn:Disable() EnBtn:Enable()").unwrap();
+    assert!(
+        lit(&s),
+        "enabled under the cursor comes back lit, as the re-run OnEnter would"
+    );
+    assert!(s.errors().is_empty(), "{:?}", s.errors());
+}
+
 /// `CButton::OnMouseDown` shows the pushed texture when the button is registered for that mouse
 /// button, up or down (`0x77924b`: `[this+0x330] & (m | m << 8)`), whether or not a click fires.
 #[test]
