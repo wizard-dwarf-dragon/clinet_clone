@@ -269,7 +269,7 @@ impl super::UiScript {
 /// file is dirtied, as the reference's minimap `set_zoom` (`0x6da8e0`) also `CVar::Set`s
 /// `minimapZoom`/`minimapInsideZoom`. An unregistered name is a silent no-op (a bare VM).
 pub(super) fn set_from_engine(model: &mut Model, name: &str, value: String) {
-    store(model, &name.to_ascii_lowercase(), value);
+    store(model, &name.to_ascii_lowercase(), value, None);
 }
 
 /// The one store every write goes through; returns the registered spelling when the value moved
@@ -294,7 +294,7 @@ fn is_sound_reenable(key: &str, was: &str, now: &str) -> bool {
     is_master_sound_enable(key) && num(was) == 0.0 && num(now) != 0.0
 }
 
-fn store(model: &mut Model, key: &str, value: String) -> Option<String> {
+fn store(model: &mut Model, key: &str, value: String, owner: Option<String>) -> Option<String> {
     let slot = model.cvars.get_mut(key)?;
     // Decided here, where both the old and the new value are in hand, and queued below onto the
     // *sound* queue rather than left to the `CvarChanged` observer — see
@@ -322,7 +322,7 @@ fn store(model: &mut Model, key: &str, value: String) -> Option<String> {
     if reenabled {
         model
             .sound_queue
-            .push(super::sound::SoundRequest::CutEffects);
+            .push(super::sound::SoundRequest::CutEffects { owner });
     }
     Some(registered)
 }
@@ -335,12 +335,26 @@ pub(in crate::script) fn write_cvar(
     value: String,
     token: Option<String>,
 ) -> bool {
+    write_cvar_owned(model, name, value, token, None)
+}
+
+/// [`write_cvar`], plus the addon whose file wrote it, for the one CVar whose effect depends on
+/// who asked: `MasterSoundEffects`, whose re-enabling edge stops playing sound. Only the
+/// `SetCVar` binding passes an owner; every other writer is the host or the options window, and
+/// `None` there means "not an addon", which is exactly right.
+pub(in crate::script) fn write_cvar_owned(
+    model: &mut Model,
+    name: &str,
+    value: String,
+    token: Option<String>,
+    owner: Option<String>,
+) -> bool {
     let key = name.to_ascii_lowercase();
     if !model.cvars.contains_key(&key) {
         warn_unknown(model, name);
         return false;
     }
-    if store(model, &key, value.clone()).is_some() {
+    if store(model, &key, value.clone(), owner).is_some() {
         if let Some(token) = token {
             model.pending_events.push((
                 "CVAR_UPDATE".to_string(),
@@ -549,8 +563,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             // "STATUS_BAR_TEXT" (`UIOptionsFrame.lua` l.335, `OptionsFrame.lua` l.192), which is
             // how `UIOptionsFrame_OnEvent` finds its row.
             let token = it.next().and_then(value_to_string);
+            // Before the app-data borrow: the stack walk re-enters Lua.
+            let owner = super::calling_addon(lua);
             let mut model = lua.app_data_mut::<Model>().expect("model app_data");
-            write_cvar(&mut model, &name, value, token);
+            write_cvar_owned(&mut model, &name, value, token, owner);
             Ok(())
         })?,
     )?;

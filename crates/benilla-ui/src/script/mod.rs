@@ -615,6 +615,51 @@ pub fn addon_chunk_name(folder: &str, file: &str) -> String {
 /// buries the log, which is what these diagnostics replaced.
 const CALLER_FRAMES: usize = 2;
 
+/// How deep [`calling_addon`] looks for a file it can name. An addon that calls a binding through
+/// two or three helpers of its own is ordinary; past that the frames belong to a library, and a
+/// library's folder is a worse answer than none.
+const ADDON_SCAN_DEPTH: usize = 8;
+
+/// Which addon's file the running Lua call came from, or `None` for FrameXML, a `/script` line,
+/// a string chunk or the host.
+///
+/// Attribution by chunk name: an addon's files are loaded as `@Interface\AddOns\<Name>\<file>`,
+/// so the first stack frame carrying that prefix names the addon. A call that reaches a binding
+/// through a library in *another* addon's folder is attributed to the library, which is the
+/// honest answer — that is whose code is running.
+///
+/// Paid only where a binding has to tell two addons apart. The only such place today is the
+/// `MasterSoundEffects` cut ([`sound::SoundRequest::CutEffects`]), where one addon's stop was
+/// silencing another addon's voice line.
+pub(crate) fn calling_addon(lua: &Lua) -> Option<String> {
+    for level in 1..=ADDON_SCAN_DEPTH {
+        let frame = lua.inspect_stack(level, |d| d.source().source.as_deref().map(str::to_owned));
+        match frame {
+            // Past the top of the stack: nothing more to look at.
+            None => return None,
+            // A C function or a chunk with no name: keep walking.
+            Some(None) => continue,
+            Some(Some(src)) => {
+                if let Some(name) = addon_of(&src) {
+                    return Some(name);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// The addon folder inside a chunk name, case-insensitively: `@Interface\AddOns\pfUI\x.lua`
+/// is `pfUI`. Both separators are accepted because a `.toc` may spell either and the loader keeps
+/// what it was given.
+fn addon_of(source: &str) -> Option<String> {
+    let path = source.strip_prefix('@').unwrap_or(source);
+    let lower = path.to_ascii_lowercase().replace('/', "\\");
+    let rest = &path[lower.find("interface\\addons\\")? + "interface\\addons\\".len()..];
+    let end = rest.find(['\\', '/'])?;
+    Some(rest[..end].to_string())
+}
+
 /// The Lua line that called the binding we are inside, as `debugstack` renders it, for a
 /// diagnostic that has to name its own caller.
 ///

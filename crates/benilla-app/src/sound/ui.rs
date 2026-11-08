@@ -48,13 +48,13 @@ pub(super) fn drain_ui_sounds(
     let mut dropped = 0usize;
     for req in requests {
         let kit_ref = match &req {
-            SoundRequest::CutEffects => {
-                kit::cut_effects_in_order(&mut out);
+            SoundRequest::CutEffects { owner } => {
+                kit::cut_effects_in_order(&mut out, owner.as_deref());
                 continue;
             }
             SoundRequest::KitId(id) => KitRef::Id(*id),
             SoundRequest::KitName(name) => KitRef::Name(name),
-            SoundRequest::File(path) => {
+            SoundRequest::File { path, owner } => {
                 let Some((kits, assets)) = catalog.as_mut() else {
                     dropped += 1;
                     continue;
@@ -67,6 +67,7 @@ pub(super) fn drain_ui_sounds(
                     &config,
                     path,
                     kit::SoundCategory::Sfx,
+                    owner.clone(),
                 ) {
                     debug!("sound(ui): {req:?} — {e:#}");
                 }

@@ -23,8 +23,10 @@ pub enum SoundRequest {
     KitId(u32),
     /// `PlaySound("name")`: a kit name, the 1.12 form.
     KitName(String),
-    /// `PlaySoundFile("path")`: a file path, no kit.
-    File(String),
+    /// `PlaySoundFile("path")`: a file path, no kit, and the addon whose file called it
+    /// ([`super::calling_addon`]) so that [`Self::CutEffects`] can tell one addon's audio from
+    /// another's.
+    File { path: String, owner: Option<String> },
     /// The enabling edge of `MasterSoundEffects` (and its two later-era spellings): stop every
     /// playing effect, the reference's `0x457500` -> `0x7a6570` -> `0x7a67a0`.
     ///
@@ -36,7 +38,25 @@ pub enum SoundRequest {
     /// flush after the Lua pass, by which time the drain has already started the new clip, and a
     /// cut there kills the very thing the toggle was spent to make room for. Riding this queue
     /// puts the cut and the play in one stream, in the order the addon wrote them.
-    CutEffects,
+    ///
+    /// `owner` is the addon whose file wrote the toggle. **Deviation, and a deliberate one.** The
+    /// reference's stop is indiscriminate: `0x7a67a0` walks the live instance list and stops
+    /// every node in it, whoever started them. That is fine while one addon at a time uses the
+    /// toggle, and this install has two who use it for opposite ends:
+    ///
+    /// - SoftSpoken spends it to stop **its own** clip before replaying it, and to duck the
+    ///   game's own NPC bark while it reads.
+    /// - unitscan spends it to free a channel so its horn is certain to play
+    ///   (`unitscan.lua:55-59`: the pair, then `PlaySoundFile`).
+    ///
+    /// With the reference's rule, unitscan's horn cuts whatever SoftSpoken is in the middle of
+    /// reading. grom, 2026-11-08: *"unitscan sound will interupt softspoken reading something,
+    /// this is really annoying, I still want the unitscan sound but for softspoken to not be
+    /// silenced."* Nothing in the toggle itself separates the two uses, so the caller does: a cut
+    /// still stops every kit-played bark, and among `PlaySoundFile` audio it stops only the
+    /// calling addon's own. An addon stopping its own clip is unaffected; an addon stopping
+    /// somebody else's never has a reason to.
+    CutEffects { owner: Option<String> },
 }
 
 /// One queued `PlayMusic` or `StopMusic`, for the app's Lua music slot.
@@ -78,8 +98,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 return Err(mlua::Error::runtime("Usage: PlaySoundFile(\"filePath\")"));
             };
             let path = s.to_str()?.to_owned();
+            // Before the app-data borrow: the stack walk re-enters Lua.
+            let owner = super::calling_addon(lua);
             let mut model = lua.app_data_mut::<Model>().expect("model app_data");
-            model.sound_queue.push(SoundRequest::File(path));
+            model.sound_queue.push(SoundRequest::File { path, owner });
             drop(model);
             Ok((true, Value::Nil))
         })?,
@@ -166,10 +188,75 @@ mod tests {
                 SoundRequest::KitId(1234),
                 SoundRequest::KitId(841),
                 SoundRequest::KitName("GAMEOBJECT_DOOROPEN".into()),
-                SoundRequest::File("Sound\\Doodad\\BellTollHorde.wav".into()),
+                SoundRequest::File {
+                    path: "Sound\\Doodad\\BellTollHorde.wav".into(),
+                    owner: None,
+                },
             ]
         );
         assert!(s.take_sounds().is_empty());
+    }
+
+    /// The toggle and the play both carry the addon whose file made the call, which is the only
+    /// thing that separates unitscan freeing itself a channel from SoftSpoken stopping its own
+    /// clip — the two write the identical pair of lines.
+    ///
+    /// The chunks run under the names the loader gives an addon file
+    /// ([`crate::script::addon_chunk_name`]), because that name is the whole attribution.
+    #[test]
+    fn the_cut_and_the_file_carry_the_addon_that_called_them() {
+        let mut s = UiScript::new().unwrap();
+        s.register_cvars([("MasterSoundEffects", "1")]);
+
+        // unitscan.lua:55-59, verbatim in shape.
+        s.run_chunk_named(
+            b"SetCVar('MasterSoundEffects', 0)\n\
+              SetCVar('MasterSoundEffects', 1)\n\
+              PlaySoundFile[[Interface\\AddOns\\unitscan-turtle-hc\\horn.ogg]]",
+            &crate::script::addon_chunk_name("unitscan-turtle-hc", "unitscan.lua"),
+        )
+        .unwrap();
+
+        assert_eq!(
+            s.take_sounds(),
+            vec![
+                SoundRequest::CutEffects {
+                    owner: Some("unitscan-turtle-hc".into())
+                },
+                SoundRequest::File {
+                    path: "Interface\\AddOns\\unitscan-turtle-hc\\horn.ogg".into(),
+                    owner: Some("unitscan-turtle-hc".into()),
+                },
+            ]
+        );
+
+        // A call made through a function the addon installed is still the addon's: the function's
+        // chunk is the addon file it was defined in, however it is reached.
+        s.run_chunk_named(
+            b"SoftSpokenPlay = function() \
+               PlaySoundFile[[Interface\\AddOns\\SoftSpoken\\line.mp3]] end",
+            &crate::script::addon_chunk_name("SoftSpoken", "Sound/Utils.lua"),
+        )
+        .unwrap();
+        s.run("SoftSpokenPlay()").unwrap();
+        assert_eq!(
+            s.take_sounds(),
+            vec![SoundRequest::File {
+                path: "Interface\\AddOns\\SoftSpoken\\line.mp3".into(),
+                owner: Some("SoftSpoken".into()),
+            }]
+        );
+
+        // The options window, a `/script` line and the host itself own nothing.
+        s.run(r#"PlaySoundFile("Sound\\Doodad\\BellTollHorde.wav")"#)
+            .unwrap();
+        assert_eq!(
+            s.take_sounds(),
+            vec![SoundRequest::File {
+                path: "Sound\\Doodad\\BellTollHorde.wav".into(),
+                owner: None,
+            }]
+        );
     }
 
     /// `SetCVar("MasterSoundEffects", 0)` then `..., 1)` is the only way a 1.12 addon can stop a
@@ -193,8 +280,11 @@ mod tests {
         assert_eq!(
             s.take_sounds(),
             vec![
-                SoundRequest::CutEffects,
-                SoundRequest::File("Interface\\AddOns\\SpokenZonesAudio\\Sounds\\dm.mp3".into()),
+                SoundRequest::CutEffects { owner: None },
+                SoundRequest::File {
+                    path: "Interface\\AddOns\\SpokenZonesAudio\\Sounds\\dm.mp3".into(),
+                    owner: None,
+                },
             ],
             "the stop keeps its place ahead of the play"
         );
@@ -211,7 +301,7 @@ mod tests {
         s.run("SetCVar(\"MasterSoundEffects\", 1)").unwrap();
         assert_eq!(
             s.take_sounds(),
-            vec![SoundRequest::CutEffects],
+            vec![SoundRequest::CutEffects { owner: None }],
             "one cut for the edge, none for the re-assert"
         );
     }

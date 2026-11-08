@@ -80,6 +80,10 @@ impl SoundKits {
 /// One playing channel the pump owns, the client's channel struct.
 pub(crate) struct ActiveChannel {
     pub(crate) kit: u32,
+    /// For a `PlaySoundFile` channel (`kit == 0`), the addon whose file called it; `None` for
+    /// everything the client plays itself. Read only by [`stopped_by_reenable`], and only to
+    /// keep one addon's `MasterSoundEffects` toggle from cutting another addon's voice line.
+    owner: Option<String>,
     /// The entity this channel belongs to; [`Latch`] says whether it also holds a latch, which
     /// the pump's reap releases when the sound stops.
     source: Option<Entity>,
@@ -544,6 +548,8 @@ pub(super) fn play_kit_ext(
     }
     out.channels.push(ActiveChannel {
         kit: id,
+        // A kit play is the client's own; only `PlaySoundFile` has an addon behind it.
+        owner: None,
         source,
         tracked: looping && source.is_some(),
         handle,
@@ -683,6 +689,7 @@ pub(crate) fn play_file(
     config: &SoundConfig,
     path: &str,
     category: SoundCategory,
+    owner: Option<String>,
 ) -> Result<()> {
     // The loading-screen hold, as in [`play_kit_ext`].
     if config.world_hold {
@@ -704,6 +711,7 @@ pub(crate) fn play_file(
     }
     out.channels.push(ActiveChannel {
         kit: 0,
+        owner,
         source: None,
         tracked: false,
         handle,
@@ -929,6 +937,7 @@ pub(super) fn apply_kit_debug(
             &config,
             &query,
             SoundCategory::Sfx,
+            None,
         ) {
             Ok(()) => info!("sound debug: file \"{query}\" played"),
             Err(e) => warn!("sound debug: file \"{query}\" — {e:#}"),
@@ -1026,19 +1035,40 @@ pub(super) fn arms_effect_cut(was: bool, now: bool) -> bool {
 /// Which of the reference's two flag classes a streamed file falls in is not settled here;
 /// `0x4000008`'s meaning is unreversed. What is settled is the ordering, and the ordering is what
 /// decides whether stopping a file is a stop or a self-inflicted silence.
-fn stopped_by_reenable(kit: u32, category: SoundCategory, files: bool) -> bool {
-    matches!(category, SoundCategory::Sfx) && (files || kit != 0)
+///
+/// `cutter` and `owner` are the third exclusion, and the only one that is **not** the
+/// reference's. The reference stops every live node whoever started it; this spares a
+/// `PlaySoundFile` channel that a *different* addon started. See
+/// [`benilla_ui::script::SoundRequest::CutEffects`] for the pair of addons that made it
+/// necessary — one spends the toggle to stop its own clip, the other to free a channel, and with
+/// the reference's rule the second silences the first. A kit bark is still cut by anyone: that is
+/// the game's own audio, which is what an addon ducking "the sound" means by it.
+fn stopped_by_reenable(
+    kit: u32,
+    category: SoundCategory,
+    files: bool,
+    cutter: Option<&str>,
+    owner: Option<&str>,
+) -> bool {
+    if !matches!(category, SoundCategory::Sfx) {
+        return false;
+    }
+    if kit != 0 {
+        return true;
+    }
+    // A file, so only the in-order cut reaches it at all, and then only its own addon's.
+    files && cutter.is_some() && cutter == owner
 }
 
 /// Stop every playing effect and say what went, shared by the two cut paths.
-fn cut_effects(out: &mut SoundOutput, files: bool, how: &str) {
+fn cut_effects(out: &mut SoundOutput, files: bool, cutter: Option<&str>, how: &str) {
     let before = out.channels.len();
     // Named, not merely counted: which kits a toggle cuts is the only evidence separating "the
     // bark died, as intended" from "we cut the line the addon was about to speak".
     let mut stopped: Vec<u32> = Vec::new();
     let mut spared_files = 0usize;
     out.channels.retain_mut(|c| {
-        if !stopped_by_reenable(c.kit, c.category, files) {
+        if !stopped_by_reenable(c.kit, c.category, files, cutter, c.owner.as_deref()) {
             spared_files += usize::from(c.kit == 0 && c.category == SoundCategory::Sfx);
             return true;
         }
@@ -1060,8 +1090,16 @@ fn cut_effects(out: &mut SoundOutput, files: bool, how: &str) {
 /// the same queue as the plays, so a toggle the addon wrote before a `PlaySoundFile` is spent
 /// before that file starts — which is where the reference's own stop lands (`0x457500`, inside
 /// the `SetCVar`). This is the path that lets a voice addon stop its own clip.
-pub(super) fn cut_effects_in_order(out: &mut SoundOutput) {
-    cut_effects(out, true, "in order with the addon's own calls");
+pub(super) fn cut_effects_in_order(out: &mut SoundOutput, cutter: Option<&str>) {
+    cut_effects(
+        out,
+        true,
+        cutter,
+        &format!(
+            "in order with the addon's own calls, from {}",
+            cutter.unwrap_or("outside any addon")
+        ),
+    );
 }
 
 /// Spend an armed `MasterSoundEffects` enabling edge: stop every playing effect, as the
@@ -1098,7 +1136,7 @@ pub(super) fn cut_effects_on_reenable(
     if !std::mem::take(&mut armed.0) {
         return;
     }
-    cut_effects(&mut out, false, "deferred, from the CVar observer");
+    cut_effects(&mut out, false, None, "deferred, from the CVar observer");
 }
 
 /// Registration hook for [`super::SoundPlugin`].
@@ -1179,14 +1217,20 @@ mod tests {
     fn the_reenabling_edge_spares_music_and_ambience() {
         for files in [false, true] {
             assert!(
-                stopped_by_reenable(1, SoundCategory::Sfx, files),
+                stopped_by_reenable(1, SoundCategory::Sfx, files, Some("unitscan"), None),
                 "a kit-played effect is the bark the toggle exists to cut"
             );
             assert!(
-                !stopped_by_reenable(1, SoundCategory::Music, files),
+                !stopped_by_reenable(1, SoundCategory::Music, files, Some("unitscan"), None),
                 "music is the reference's mute-not-stop class (`flags & 0x4000008`, `0x7a65a0`)"
             );
-            assert!(!stopped_by_reenable(1, SoundCategory::Ambience, files));
+            assert!(!stopped_by_reenable(
+                1,
+                SoundCategory::Ambience,
+                files,
+                Some("unitscan"),
+                None
+            ));
         }
     }
 
@@ -1206,15 +1250,80 @@ mod tests {
     #[test]
     fn only_the_in_order_cut_reaches_an_addons_own_file() {
         assert!(
-            stopped_by_reenable(0, SoundCategory::Sfx, true),
+            stopped_by_reenable(
+                0,
+                SoundCategory::Sfx,
+                true,
+                Some("SoftSpoken"),
+                Some("SoftSpoken")
+            ),
             "in order: the stop the addon wrote BEFORE its play, so the file it stops is the \
              old clip and not the new one"
         );
         assert!(
-            !stopped_by_reenable(0, SoundCategory::Sfx, false),
+            !stopped_by_reenable(
+                0,
+                SoundCategory::Sfx,
+                false,
+                Some("SoftSpoken"),
+                Some("SoftSpoken")
+            ),
             "a frame late: kit 0 is `play_file`'s marker, and the only file alive by then is \
              the one the toggle was spent to make room for"
         );
+    }
+
+    /// The deviation, and the report that bought it. unitscan's alert is
+    /// `SetCVar('MasterSoundEffects', 0)` / `1` and then `PlaySoundFile` — the toggle is how it
+    /// makes sure of a channel, not something it means at anybody. On the reference that stop is
+    /// indiscriminate, so it also killed whatever SoftSpoken was reading. grom, 2026-11-08:
+    /// *"I still want the unitscan sound but for softspoken to not be silenced."*
+    ///
+    /// So a cut still takes every kit bark, and among `PlaySoundFile` audio only the cutter's
+    /// own. SoftSpoken's two uses of the toggle both survive intact: stopping its own clip is
+    /// cutter == owner, and ducking the game's NPC dialogue is a kit.
+    #[test]
+    fn a_cut_spares_another_addons_voice_line_and_still_takes_the_game_s_barks() {
+        assert!(
+            !stopped_by_reenable(
+                0,
+                SoundCategory::Sfx,
+                true,
+                Some("unitscan-turtle-hc"),
+                Some("SoftSpoken")
+            ),
+            "unitscan freeing itself a channel must not cut the line SoftSpoken is reading"
+        );
+        assert!(
+            stopped_by_reenable(
+                0,
+                SoundCategory::Sfx,
+                true,
+                Some("unitscan-turtle-hc"),
+                Some("unitscan-turtle-hc")
+            ),
+            "its own previous horn is still its to stop"
+        );
+        assert!(
+            stopped_by_reenable(
+                1,
+                SoundCategory::Sfx,
+                true,
+                Some("unitscan-turtle-hc"),
+                None
+            ),
+            "and the game's own barks are cut by anyone — that is what ducking the sound means"
+        );
+        // A toggle from outside any addon (the options window, the host) owns no file audio, so
+        // it takes the barks and leaves every addon's voice alone.
+        assert!(!stopped_by_reenable(
+            0,
+            SoundCategory::Sfx,
+            true,
+            None,
+            None
+        ));
+        assert!(stopped_by_reenable(1, SoundCategory::Sfx, true, None, None));
     }
 
     /// Pinned as the 13 dwords at `.data` `0x87ce60`.
