@@ -66,6 +66,17 @@ impl Plugin for NetPlugin {
         crate::query_cache::register::<crate::names::NameCache>(app);
         crate::query_cache::register::<crate::go_templates::GameObjectTemplates>(app);
         crate::query_cache::register::<crate::items::Items>(app);
+        // And the one cache that re-asks: an item template nobody answers leaves the item blank
+        // in the player's bag for the whole session.
+        // After the release, not merely beside it: entering the world forgets every in-flight
+        // ask, and a sweep that ran first would re-send queries the very next statement drops.
+        app.add_systems(
+            Update,
+            crate::items::retry_unanswered_templates
+                .in_set(benilla_world::schedule::WorldStage::Net)
+                .after(apply_net_updates)
+                .after(crate::query_cache::release_on_enter::<crate::items::Items>),
+        );
         let handles = io::spawn_net(self.connect);
         if !self.connect {
             app.insert_resource(NetOffline);
