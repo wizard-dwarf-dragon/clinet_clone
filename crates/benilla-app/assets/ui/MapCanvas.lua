@@ -2123,9 +2123,26 @@ local function BuildCanvas()
 	-- read off the binary, and the realm's minimize is the thing that spends it. Here it is one
 	-- window's own declared stratum restored after the code that drops it, on the same hook that
 	-- already re-seats the levels for the same reason.
+	--
+	-- Restoring the window's stratum is not free: `SetFrameStrata` forces the whole subtree
+	-- (`0x76a470`), and `WorldMapTooltip` is **a child of this window with a stratum of its own**
+	-- -- `WorldMapFrame.xml:748` declares `frameStrata="TOOLTIP"`. The realm knows it: both
+	-- `WorldMapFrame_Minimize` (`WorldMapFrame.lua:210`) and `_Maximize` (`:284`) re-assert that
+	-- TOOLTIP on the line after their reparent. This hook runs after them, so the re-assert above
+	-- took the tooltip back down with it -- to FULLSCREEN, level 1, under `WorldMapDetailFrame`
+	-- at level 3.
+	--
+	-- What that looks like is grom's report: a pfQuest node tooltip whose text and dark fill stop
+	-- dead at the map art's edge while its border, on pfUI's `backdrop_border` child at level 3,
+	-- carries on across it. Only in the windowed map, because `_Maximize` reparents to `nil` and
+	-- leaves the stratum alone, so the guard below never fires there.
 	local function SeatLevels()
 		if map:GetFrameStrata() ~= MAP_STRATA then
 			map:SetFrameStrata(MAP_STRATA)
+			-- Put back what that just took, exactly as the realm's own two callers do.
+			if WorldMapTooltip then
+				WorldMapTooltip:SetFrameStrata("TOOLTIP")
+			end
 		end
 		local base = map:GetFrameLevel() or 0
 		sc:SetFrameLevel(base + 1)

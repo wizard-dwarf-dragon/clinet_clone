@@ -434,6 +434,31 @@ fn the_windowed_scale_does_not_reach_the_detail_frames_own_units() {
     );
 }
 
+/// `WorldMapTooltip` is a child of `WorldMapFrame` that declares a stratum of its own
+/// (`WorldMapFrame.xml:748`, `frameStrata="TOOLTIP"`), and `SetFrameStrata` forces the whole
+/// subtree. So the canvas's own `SeatLevels`, which exists to put the window's FULLSCREEN back
+/// after the realm's `WorldMapFrame:SetParent(UIParent)` drops it, used to take the tooltip down
+/// with it — to FULLSCREEN level 1, under `WorldMapDetailFrame` at level 3.
+///
+/// grom saw that as a pfQuest node tooltip whose text and dark fill stop at the map art's edge
+/// while pfUI's `backdrop_border` child, at level 3, draws across it. Windowed only: `_Maximize`
+/// reparents to `nil` and leaves the stratum alone, so the re-assert never runs there.
+#[test]
+fn the_map_tooltip_keeps_its_own_stratum_through_both_window_modes() {
+    let Some(mut s) = harness() else { return };
+    for call in ["WorldMapFrame_Minimize()", "WorldMapFrame_Maximize()"] {
+        s.run(call).expect("the stock mode switch runs");
+        s.resolve();
+        let strata: String = s
+            .eval("return WorldMapTooltip:GetFrameStrata()")
+            .expect("the tooltip answers a stratum");
+        assert_eq!(
+            strata, "TOOLTIP",
+            "{call} left the map tooltip in {strata}, so the map art draws over it"
+        );
+    }
+}
+
 /// 1.12 lays its map art out twice, once per window mode, and the canvas container has to be
 /// where that art would have been — `WorldMapFrame_Minimize` insets the detail frame 15,-33
 /// inside a 720x521 window at scale 0.7 (701x468 of art: 15 left, 4 right, 33 top, 20 bottom),
