@@ -337,3 +337,64 @@ screen (131 characters, tested):
 
 With his world position a scenario goes exactly there, and a still either shows
 the wash or proves it needs motion — which is itself the answer.
+
+### 2026-11-09, round three: the wash is the MIST VEIL, and it was indoors
+
+His pins came back, and with them the answer. The pin he gave for the wash
+(`-8451 579 94 Stormwind City|Dwarven District`) is an outdoor street, and a
+still there shows **almost nothing**: style 0 vs style 1 at that spot is RMSE
+0.0098 normalised, and a 360-degree pan burst over eight yaws never exceeds
+0.0106. The earlier 0.0524 at the same pin was a 960x540 run that had not
+settled; it is not evidence and it is retired here.
+
+What his two SCREENSHOTS show, though, is that he was **inside a building** both
+times — the Deeprun Tram arch and the inn — and that is the whole thing. An
+interior scenario reproduces it at once:
+
+| scene | style 0 vs style 1 | mean |
+| --- | --- | --- |
+| `grom-fog` (his pin, outdoors) | 0.0098 | +0.4 |
+| `stormwind-cathedral-interior` | 0.0010 | +0.0 |
+| **`volfog-inn`** | **0.0846** | **+16.7** |
+
+Bisected with his own levers at `volfog-inn`, every run at age 900 so it settles:
+
+| run | vs reference |
+| --- | --- |
+| style 1, everything on | 0.0846 |
+| `WOW_PREVIEW=0` | 0.0031 |
+| `WOW_PREVIEW_GLOW=0` | 0.0846 |
+| the underwater family off (`window tint shafts waterline caustics`) | 0.0843 |
+| `WOW_PREVIEW_GRADE=0` | 0.0843 |
+| **`WOW_PREVIEW_MIST=0`** | **0.0036** |
+
+So: not the glow (the round-two lead, now dead), not the underwater combine, not
+the grade. It is **WX-2, the mist veil** (`preview_rows.rs`'s `veil_on` →
+`ffx_glow.wgsl`'s `fs_combine_veil`).
+
+**Why a veil over open water fills a room.** `veil_apply` integrates an
+exponential mist layer (scale height 2.5 yd) along the ray **from the eye to
+whatever the pixel shows**, with the layer's base at the elected mirror plane and
+the eye's height above it as `e0`. Nothing in it asks where the eye is standing.
+Its own log at `volfog-inn` prints the trap:
+
+```
+veil true: mirror plane 57.7 strength 1.00, in water false, indoors false, mist true
+```
+
+The pond outside the Goldshire inn elects a mirror plane at y 57.7; the inn's
+floor is at 58.8. The eye is **1.1 yards above the pond's surface**, so
+`exp(-e0/2.5)` is 0.64 — nearly the layer's full density — and the veil lays the
+pond's dawn mist across the room, posts, hearth and all.
+
+**The fix** is the gate the sun shafts already use for the same reason
+(`volumetric_light`: *"Interiors (the camera in a WMO room) take no shafts"*):
+`CameraInteriorClaim`. A room's air is the room's. One line in `veil_on`, and
+the log now reads `indoors true → veil false`.
+
+Measured after: `volfog-inn` style 1 vs the reference lane **0.0034** (mean
+−0.15), against 0.0036 for `mist` switched off entirely — i.e. the veil is the
+whole of it, and nothing else of his mist was lost.
+
+Still open from this round: the rain's missing impact rings (above), and the
+invisible-roof report, which is a precipitation question rather than a water one.

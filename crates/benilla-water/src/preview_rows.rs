@@ -246,6 +246,9 @@ fn drive_under_lanes(
     shadow: (Res<WaterShadow>, Res<WaterShadowWindow>),
     mut lanes: ResMut<PreviewLanes>,
     ffx: Option<ResMut<FfxUnderwater>>,
+    // The room the eye is in, if any -- the veil's outdoor gate below. `Option` because a headless
+    // test app carries no `WmoPortalPlugin`.
+    interior: Option<Res<benilla_world::wmo_portal::CameraInteriorClaim>>,
 ) {
     let dry = dry.map(|d| *d).unwrap_or_default();
     let mut u = [0.0f32; 64];
@@ -360,14 +363,23 @@ fn drive_under_lanes(
     let pv_falls = at(PV_FALLS);
     let mist_on = lever::on(lever::MIST) && reflect(1) > 0.0;
     let falls_on = lever::on(lever::FALLS) && (0..4).any(|i| lanes.0[pv_falls + 8 * i + 7] > 0.0);
-    let veil_on = style.is_stylised() && !in_water && (mist_on || falls_on);
+    // **Not from inside a building.** The veil is a layer lying on the elected mirror plane and it
+    // is laid over the whole frame, which is right outdoors and wrong in a room: `veil_apply`
+    // integrates from the eye to whatever the pixel shows, so standing in an inn whose floor is
+    // near the pond's surface outside fills the room with the pond's dawn mist (grom, 2026-11-09:
+    // *"well im in the inn having the improved water on seems to be messing with our volumetric
+    // fog"*; measured at `volfog-inn`, RMSE 0.0846 against the reference lane, 0.0036 with `mist`
+    // off). The same gate and the same reason as the sun shafts' (`volumetric_light`): a room's
+    // air is the room's, and the water outside does not reach into it.
+    let indoors = interior.is_some_and(|c| c.0.is_some());
+    let veil_on = style.is_stylised() && !in_water && !indoors && (mist_on || falls_on);
     // `$WOW_PREVIEW_FALLS_LOG=1`: the veil's arming, logged when it changes.
     static VEIL_LOG: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     if *VEIL_LOG.get_or_init(|| lever::number("FALLS_LOG", 0.0, 0.0, 1.0) > 0.5) {
         static VEIL_SEEN: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
         let text = format!(
-            "veil {veil_on}: mirror plane {:.1} strength {:.2}, in water {in_water}, mist {mist_on}, \
-             falls {falls_on}",
+            "veil {veil_on}: mirror plane {:.1} strength {:.2}, in water {in_water}, indoors \
+             {indoors}, mist {mist_on}, falls {falls_on}",
             reflect(0),
             reflect(1)
         );

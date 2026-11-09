@@ -1337,6 +1337,42 @@ pub(super) const ON_DEMAND: &[Scenario] = &[
         minute: 720,
         ui: None,
     },
+    // grom's own two pins, read off his client with `UnitPosition("player")` while the fault was
+    // on screen (2026-11-09): the washed "fog" in the Dwarven District, and the rain stopping
+    // short of the ground in The Canals. Eye two yards over the feet, and each pin gets a look
+    // both ways along the street because his facing was not captured.
+    Scenario {
+        name: "grom-fog",
+        map: Some(MAP_AZEROTH),
+        eye: [-8451.0, 579.0, 96.0],
+        look: [-8574.0, 536.0, 94.0],
+        minute: 720,
+        ui: None,
+    },
+    Scenario {
+        name: "grom-fog-back",
+        map: Some(MAP_AZEROTH),
+        eye: [-8451.0, 579.0, 96.0],
+        look: [-8331.0, 622.0, 94.0],
+        minute: 720,
+        ui: None,
+    },
+    Scenario {
+        name: "grom-rain",
+        map: Some(MAP_AZEROTH),
+        eye: [-8574.0, 536.0, 103.0],
+        look: [-8694.0, 493.0, 101.0],
+        minute: 720,
+        ui: None,
+    },
+    Scenario {
+        name: "grom-rain-back",
+        map: Some(MAP_AZEROTH),
+        eye: [-8574.0, 536.0, 103.0],
+        look: [-8454.0, 579.0, 101.0],
+        minute: 720,
+        ui: None,
+    },
     // Ironforge's magma, filling the frame: the static nibble-2 pool in group g061, whose own
     // extent is x -4891..-4803, y -938..-851 at z 421.2 (the census in `liquid::surface`'s tests
     // places all eleven). `ironforge-forge` above is a lighting shot and has no liquid in it;
