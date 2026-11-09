@@ -1365,6 +1365,18 @@ pub(super) const ON_DEMAND: &[Scenario] = &[
         minute: 720,
         ui: None,
     },
+    // The same stand, down the open street with sky above it: the view the rain's cut-off shows
+    // in (`grom-rain`'s own look stares into a pillar). Shot 1 of a six-yaw pan burst from
+    // `grom-rain`, kept as a scene of its own so a burst here is all one pose and a difference
+    // between two of its shots is the RAIN and nothing else.
+    Scenario {
+        name: "grom-rain-street",
+        map: Some(MAP_AZEROTH),
+        eye: [-8574.0, 536.0, 103.0],
+        look: [-8617.0, 656.0, 101.0],
+        minute: 720,
+        ui: None,
+    },
     Scenario {
         name: "grom-rain-back",
         map: Some(MAP_AZEROTH),

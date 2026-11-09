@@ -171,6 +171,53 @@ impl HeightCache {
     pub(super) fn key(x: f32, z: f32) -> (i32, i32) {
         ((x / CELL).floor() as i32, (z / CELL).floor() as i32)
     }
+
+    /// One line of what the oracle is answering, for the 1 Hz weather log.
+    ///
+    /// **`sealed` is the one to read.** A cell whose ray begins INSIDE a collider comes back at
+    /// distance 0 (`cast_ray`'s `solid`), so its ground is the cast plane itself, and every drop
+    /// born in that column dies at birth on `land_y >= spawn.y`. Over a city the cast plane is
+    /// `cam + 37.5` yd, which is wall and roof height, so a sealed count that is a large share of
+    /// the cache is the column of rain the frame is missing -- which is what
+    /// *"in lots of the city rain doesn't fall all the way to the ground"* looks like from inside.
+    pub(super) fn census(&self, cam_y: f32, cam_cell: (i32, i32)) -> String {
+        let n = self.cells.len();
+        if n == 0 {
+            return "ground oracle: no cells".into();
+        }
+        let sealed = self
+            .cells
+            .values()
+            .filter(|&&y| y >= self.cast_y - 0.01)
+            .count();
+        let above_eye = self.cells.values().filter(|&&y| y >= cam_y).count();
+        let mut ys: Vec<f32> = self.cells.values().copied().collect();
+        ys.sort_by(f32::total_cmp);
+        // Where the hits CLUSTER, in 1-yd bins relative to the eye: one big share at one height is
+        // a single slab lying over the area; a spread is real roofs.
+        let mut bins: HashMap<i32, usize> = HashMap::new();
+        for &y in self.cells.values() {
+            *bins.entry((y - cam_y).floor() as i32).or_insert(0) += 1;
+        }
+        let mut top: Vec<(i32, usize)> = bins.into_iter().collect();
+        top.sort_by_key(|&(_, c)| std::cmp::Reverse(c));
+        let modes = top
+            .iter()
+            .take(4)
+            .map(|(b, c)| format!("{b:+}yd {:.0}%", 100.0 * *c as f32 / n as f32))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let cam_cell_y = self.cells.get(&cam_cell).map_or(f32::NAN, |&y| y - cam_y);
+        format!(
+            "ground oracle: {n} cells, cast plane {:+.1} over the eye; ground - eye min {:+.1} median {:+.1} max {:+.1}; {sealed} sealed ({:.0}%), {above_eye} at or over the eye ({:.0}%); cam cell {cam_cell_y:+.1}; modes {modes}",
+            self.cast_y - cam_y,
+            ys[0] - cam_y,
+            ys[n / 2] - cam_y,
+            ys[n - 1] - cam_y,
+            100.0 * sealed as f32 / n as f32,
+            100.0 * above_eye as f32 / n as f32,
+        )
+    }
 }
 
 /// The per-frame record count, `fistp(min(space, quota) − 0.5)` under x87 round-to-nearest-even

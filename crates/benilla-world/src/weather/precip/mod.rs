@@ -24,7 +24,7 @@ mod render;
 mod wind;
 use census::{census, profile};
 use mist::{push_mist, run_mist, Mist};
-use pool::{run_kind, HeightCache, Pool};
+use pool::{run_kind, spawn_box, HeightCache, Pool};
 use render::{push_flakes, push_patters, push_streaks, FlakeView};
 pub(crate) use wind::{wow_azimuth_to_bevy, WeatherWind};
 
@@ -228,6 +228,23 @@ fn setup_precip(
     });
 }
 
+/// What the 1 Hz weather census asks the world: the terrain leg under the eye, and the collider
+/// the ground oracle's own ray stops on over it.
+#[derive(bevy::ecs::system::SystemParam)]
+struct OracleProbe<'w, 's> {
+    streamer: Res<'w, crate::terrain_stream::TerrainStreamer>,
+    adt_tiles: Res<'w, Assets<benilla_assets::AdtTile>>,
+    names: Query<'w, 's, &'static Name>,
+    colliders: Query<
+        'w,
+        's,
+        (
+            &'static avian3d::prelude::ColliderAabb,
+            Option<&'static avian3d::prelude::CollisionLayers>,
+        ),
+    >,
+}
+
 /// Per frame: wind, spawn budgets, integrate, land; [`push_precip`] draws in `PostUpdate`.
 fn simulate_precip(
     time: Res<Time>,
@@ -244,6 +261,8 @@ fn simulate_precip(
     mut last_cut: Local<u32>,
     // Frames since the previous census line.
     mut census_frames: Local<u32>,
+    // Everything the 1 Hz census asks about the ground under and over the eye.
+    oracle: OracleProbe,
 ) {
     let Some(precip) = precip.as_deref_mut() else {
         return;
@@ -345,6 +364,57 @@ fn simulate_precip(
             if let Some(p) = profile(&pool.drops, cam_pos, fade_in) {
                 debug!("weather column ({name}): {p}");
             }
+        }
+        let terrain_y = crate::terrain_stream::terrain_height_under(
+            &oracle.streamer,
+            &oracle.adt_tiles,
+            cam_pos,
+        );
+        debug!(
+            "weather {}; terrain under the eye {}",
+            heights.census(cam_pos.y, HeightCache::key(cam_pos.x, cam_pos.z)),
+            terrain_y.map_or("none".into(), |z| format!("{:+.1}", z - cam_pos.y)),
+        );
+        // And WHAT the oracle stops on over the eye: the same ray the cache casts for the camera's
+        // own cell, with the collider it hit named by its layer membership and its extent.
+        //
+        // 2026-11-09, grom: *"in lots of the city rain doesn't fall all the way to the ground,
+        // almost like it hits an invisible roof"*. This line is what answered it: in a Stormwind
+        // street the ray stops **11.5 yd over the eye**, on a collider whose membership is
+        // `Walk`(2) and whose box is 988 x 289 x 996 yd -- Stormwind's own WMO walking trimesh --
+        // while the terrain leg above reports ground 43.5 yd BELOW the eye. So the drops are
+        // neither landing on the ground nor on anything the frame draws; they are landing on a
+        // face of the city's walk collision that is 11 yd above the street, and the census's
+        // modes say 47% of the whole 130 x 130 yd box reports that same yard of height.
+        let plane = cam_pos.y + spawn_box(WeatherKind::Rain).1;
+        if let Some(hit) = spatial.cast_ray(
+            Vec3::new(cam_pos.x, plane, cam_pos.z),
+            Dir3::NEG_Y,
+            300.0,
+            true,
+            &filter,
+        ) {
+            let what = oracle.colliders.get(hit.entity).map_or_else(
+                |_| "no collider row".to_string(),
+                |(aabb, layers)| {
+                    format!(
+                        "layers {:?}, box {:.0} x {:.0} x {:.0} yd",
+                        layers.map(|l| l.memberships.0),
+                        aabb.max.x - aabb.min.x,
+                        aabb.max.y - aabb.min.y,
+                        aabb.max.z - aabb.min.z,
+                    )
+                },
+            );
+            debug!(
+                "weather oracle stops at {:+.1} yd over the eye on {:?} ({}); {what}",
+                plane - hit.distance - cam_pos.y,
+                hit.entity,
+                oracle
+                    .names
+                    .get(hit.entity)
+                    .map_or("unnamed".to_string(), std::string::ToString::to_string),
+            );
         }
         *census_frames = 0;
     }
