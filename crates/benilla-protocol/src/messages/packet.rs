@@ -622,8 +622,12 @@ pub enum ServerPacket {
     ChannelUpdate {
         remaining_ms: u32,
     },
-    /// `SMSG_UPDATE_AURA_DURATION` (self-only, never for a permanent aura): one aura slot's time
-    /// left. It arrives before the delta naming the slot's spell, so buffer it by slot.
+    /// `SMSG_UPDATE_AURA_DURATION` (self-only): one aura slot's time left, four bytes of signed
+    /// milliseconds. It arrives before the delta naming the slot's spell, so buffer it by slot.
+    ///
+    /// A permanent aura is supposed to get no packet at all. OctoWoW sends one anyway, carrying
+    /// the core's own `-1`, so the consumer treats a negative span as "no duration" rather than
+    /// as the 49.71 days it reads as unsigned.
     UpdateAuraDuration {
         slot: u8,
         remaining_ms: u32,

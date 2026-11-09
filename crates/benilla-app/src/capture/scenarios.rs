@@ -1318,6 +1318,19 @@ pub(super) const ON_DEMAND: &[Scenario] = &[
         minute: 720,
         ui: None,
     },
+    // Ironforge's magma, filling the frame: the static nibble-2 pool in group g061, whose own
+    // extent is x -4891..-4803, y -938..-851 at z 421.2 (the census in `liquid::surface`'s tests
+    // places all eleven). `ironforge-forge` above is a lighting shot and has no liquid in it;
+    // this is the one to look at when the question is what magma itself looks like, and its
+    // outdoor opposite number is `lava-searing-river`.
+    Scenario {
+        name: "ironforge-lava",
+        map: Some(MAP_AZEROTH),
+        eye: [-4847.0, -895.0, 432.0],
+        look: [-4815.0, -905.0, 421.0],
+        minute: 720,
+        ui: None,
+    },
     // Ironforge: the Great Forge (lava, fire light, a huge interior).
     Scenario {
         name: "ironforge-forge",

@@ -43,13 +43,30 @@ struct DurationStamp {
 
 impl AuraDurations {
     /// Records one `SMSG_UPDATE_AURA_DURATION`.
+    ///
+    /// The field is four bytes of **signed** milliseconds, and a core sends `-1` for an aura that
+    /// does not run out (vmangos `SpellAuraHolder::GetAuraDuration` on a permanent holder). Read
+    /// unsigned that is `0xFFFFFFFF`, which is 4 294 967 seconds, which is 49.71 days: grom's
+    /// mount carried a `50d` countdown in pfUI's buff frame, whose own formatter is
+    /// `round(remaining / 86400) .. "d"` (`pfUI/api/api.lua:1689`). Nothing in the chain's
+    /// `SpellDuration.dbc` is anywhere near it — the one infinite row, 21, is the usual `-1`.
+    ///
+    /// So a negative span is the "no duration" sentinel and leaves the slot unstamped, which is
+    /// what `join_duration` already answers `(0, 0)` for and what `GetPlayerBuffTimeLeft` then
+    /// returns 0 from. The packet's own doc comment said this never arrives for a permanent aura;
+    /// on this realm it does. Zero is left alone: an expiring aura's last update is a real 0 and
+    /// has always stamped an expiry of now.
     pub(crate) fn set(&mut self, slot: u8, remaining_ms: u32, now: f64) {
-        let total = f64::from(remaining_ms) / 1000.0;
         if trace_period().is_some() {
             info!(
                 "aura trace: SMSG_UPDATE_AURA_DURATION slot {slot} = {remaining_ms} ms @ {now:.2}"
             );
         }
+        if (remaining_ms as i32) < 0 {
+            self.by_slot.remove(&slot);
+            return;
+        }
+        let total = f64::from(remaining_ms) / 1000.0;
         self.by_slot.insert(
             slot,
             DurationStamp {
@@ -1518,6 +1535,34 @@ mod tests {
         );
         // No stamp: a permanent aura, which gets no packet.
         assert_eq!(join_duration(None, 200.0, 200.0, 5000.0), (0.0, 0.0));
+    }
+
+    /// `-1` milliseconds is "this one does not run out", not 49.71 days.
+    ///
+    /// grom's mount buff showed `50d` in pfUI's frame, which formats with
+    /// `round(remaining / 86400) .. "d"` — so the span behind it was 4 294 967 seconds, which is
+    /// `0xFFFFFFFF` milliseconds read unsigned. The chain's `SpellDuration.dbc` has no row within
+    /// three orders of magnitude of it.
+    #[test]
+    fn a_negative_duration_is_the_permanent_sentinel_and_leaves_no_stamp() {
+        let mut durations = AuraDurations::default();
+        durations.set(3, 300_000, 10.0);
+        assert!(durations.by_slot.contains_key(&3), "a real span stamps");
+
+        durations.set(3, u32::MAX, 11.0);
+        assert!(
+            !durations.by_slot.contains_key(&3),
+            "-1 ms means permanent, so the slot keeps no expiry at all"
+        );
+        assert_eq!(
+            join_duration(durations.by_slot.get(&3), 11.0, 11.0, 900.0),
+            (0.0, 0.0),
+            "and GetPlayerBuffTimeLeft answers 0 from it, which is no countdown"
+        );
+
+        // Zero is a real last update from an aura that is going, and still stamps.
+        durations.set(4, 0, 12.0);
+        assert!(durations.by_slot.contains_key(&4));
     }
 
     /// The duration packet arrives about a frame before the delta that fills its slot.
