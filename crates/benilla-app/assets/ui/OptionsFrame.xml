@@ -1521,6 +1521,8 @@
                 "RowRenderScale",
                 -- GFX (field of view): the lens, appended so the rows above keep their indices.
                 "RowFieldOfView",
+                -- The water look: benilla's own row, appended for the same reason.
+                "RowWaterStyle",
             },
             -- MONKEY (advanced graphics): the dynamic light + shadow system's own page. Order is
             -- the preset first (it writes the rest), then the SUN lanes, then the ROOM lane and
@@ -3613,10 +3615,10 @@
                                                 OptionsSliderRow_Setup(self, 40, 70, 1, "raw")
                                             </OnLoad></Scripts>
                                         </Frame>
-                                        <Frame name="$parentRowWaterStyle" inherits="BenillaOptionsCheckboxRowTemplate">
+                                        <Frame name="$parentRowWaterStyle" inherits="OptionsCheckboxRowTemplate">
                                             <Anchors>
-                                                <Anchor point="TOPLEFT" relativeTo="$parentRowRenderScale" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
-                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowRenderScale" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                                <Anchor point="TOPLEFT" relativeTo="$parentRowFieldOfView" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowFieldOfView" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
                                             </Anchors>
                                             <Scripts><OnLoad>
                                                 -- Improved Water: benilla's own row, with no 1.12
@@ -3624,7 +3626,7 @@
                                                 -- reference water and the default. Not deferred:
                                                 -- the look is one uniform lane on the shared
                                                 -- materials, so it lands on the click.
-                                                BenillaOptionsRow_OnLoad(this, "waterStyle", "Improved Water",
+                                                OptionsRow_OnLoad(self, "waterStyle", "Improved Water",
                                                     "BENILLA_TOOLTIP_WATER_STYLE")
                                             </OnLoad></Scripts>
                                         </Frame>

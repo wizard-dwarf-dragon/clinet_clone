@@ -1568,19 +1568,16 @@ mod tests {
         let src = include_str!("shaders/liquid.wgsl");
         let law = liquid_function("fn fog_law(");
         let apply = liquid_function("fn apply_fog(");
-        let denom = "let denom = max(fog_span.y - fog_span.x, 0.001);";
+        // This fork routes every receiver's fog through `fog_hook.wgsl`, so "one law" is checked
+        // as "both go through the hook" rather than as two copies of the same arithmetic. The
+        // hook's own `fog_linear` is the 1.12 expression, bit-identical.
         assert!(
-            law.contains(denom) && apply.contains(denom),
-            "the fog's span differs"
-        );
-        let factor = "clamp((fog_span.y - eye_z) / denom, 0.0, 1.0)";
-        assert!(
-            law.contains(&format!("return {factor};")),
-            "fog_law lost the law"
+            law.contains("fog_hook::fog_linear(eye_z, fog_span)"),
+            "fog_law must take the shared linear law, not a copy of it"
         );
         assert!(
-            apply.contains(&format!("let factor = {factor};")),
-            "apply_fog's law moved: fog_law must follow it"
+            apply.contains("fog_hook::apply_fog("),
+            "apply_fog must take the shared fog, not a copy of it"
         );
         // The same eye Z, colour, span and WMO room gate as `apply_fog`.
         let eye_z = liquid_function("fn water_eye_z(");

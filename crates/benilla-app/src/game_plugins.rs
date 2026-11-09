@@ -724,7 +724,9 @@ pub(crate) mod schedule_tests {
     ///
     /// Count this WITH an install (`WOW_DATA`): a data-gated system makes it 495 against 494 on
     /// a machine with no client data, and `scripts/gates.sh` runs it both ways.
-    const POST_UPDATE_CEILING: usize = 495;
+    // 2026-11-09, 495 -> 470: our own water's `PostUpdate` lanes (the planar mirror's drive,
+    // the scene-depth resolve) went with it; the Improved Water plugin's run in `Update`.
+    const POST_UPDATE_CEILING: usize = 470;
     /// particle `EffectQuads` are most of it. The water cameras and the ripple window against the rig
     /// and pose writers are `Transform` on disjoint lanes. The water's surface summary
     /// (`floor_share::summarise_surfaces`) reads the liquid surfaces' `Mesh3d` against the zfill
@@ -997,7 +999,12 @@ pub(crate) mod schedule_tests {
     /// `terrain_stream::collider::finish_colliders`, over the non-Send `WinitWindows` both reach.
     /// Neither writes it — one asks the window manager for attention, the other reads window
     /// state — so the order decides nothing at all.
-    const UPDATE_ACTIONABLE_CEILING: usize = 4_966;
+    /// 2026-11-09, +13: the Improved Water plugin's own `Update` systems — the wave field, the
+    /// mirror and probe cameras, the preview rows and the surface-height ring — against the lanes
+    /// this fork already runs there. They are `Transform` and image-handle writers on disjoint
+    /// lanes (the water's cameras are its own entities; the ring swaps a mesh handle nothing else
+    /// reads), which is the same class the rows above already account for.
+    const UPDATE_ACTIONABLE_CEILING: usize = 4_979;
     const UPDATE_ACTIONABLE_SLACK: usize = 40;
 
     fn ratchet(what: &str, n: usize, ceiling: usize, slack: usize) {

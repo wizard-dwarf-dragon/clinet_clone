@@ -179,16 +179,11 @@ pub fn liquid_frame_array(frames: Vec<BlpMipChain>, normalize_dc: bool) -> (Imag
         ..default()
     });
     // The liquid sheets take the process filter policy (`0x68abab`, applyGlobal 1), as ground does.
-    let filter = crate::tex_filter::tex_filter();
-    image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
-        address_mode_u: ImageAddressMode::Repeat,
-        address_mode_v: ImageAddressMode::Repeat,
-        mag_filter: ImageFilterMode::Linear,
-        min_filter: ImageFilterMode::Linear,
-        mipmap_filter: filter.mipmap_filter(),
-        anisotropy_clamp: filter.anisotropy_clamp(),
-        ..default()
-    });
+    // Through `descriptor()` and not an inline one: the live `textureFilteringMode` refresh walks
+    // every sampler the policy built and only recognises its own, so a hand-rolled twin here would
+    // be the one liquid sheet a filter change never reached.
+    image.sampler =
+        ImageSampler::Descriptor(crate::tex_filter::tex_filter().descriptor(true, true));
     (image, mean_alpha)
 }
 

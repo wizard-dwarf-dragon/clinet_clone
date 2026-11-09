@@ -177,11 +177,16 @@ mod tests {
             .init_resource::<MoonShadowStrength>()
             .init_resource::<LavaLightGain>()
             .init_resource::<EmissiveTier>()
+            // The two water knobs the bridge drives; the liquid plugin owns them in a real app.
+            .init_resource::<benilla_world::liquid::WaterQuality>()
+            .init_resource::<benilla_world::liquid::WaterStyle>()
             .add_plugins(DynamicInteriorPlugin);
         use benilla_world::liquid::WaterQuality;
+        // Before the first bridge run the tier is the liquid plugin's own default, not the
+        // video row's: the two meet on the update below.
         assert_eq!(
             *app.world().resource::<WaterQuality>(),
-            WaterQuality::from_cvar(f32::from(VideoConfig::default().water_quality))
+            WaterQuality::default()
         );
         assert_eq!(
             app.world().resource::<LavaLightGain>().0,

@@ -3909,10 +3909,8 @@ fn every_row_tooltip_key_resolves_in_the_real_global_strings() {
     // GFX (froxel volumetrics): the shadowed-air dial beside the haze tier. 138 -> 139.
     // GFX (foliage distance): the ground-clutter horizon. 139 -> 140.
     // The world map's fade-while-moving dial. 140 -> 141; its motion-smoothing dial, 141 -> 142.
-    assert_eq!(checked, 142, "every tipped row carries a live key");
-    // 85 rows less the three untipped below; five of the 82 carry a `BENILLA_` key, and a dropdown
-    // row is checked on the key it wears at rest.
-    assert_eq!(checked, 82, "every tipped row carries a live key");
+    // The Improved Water checkbox, benilla's own row on the Graphics page. 142 -> 143.
+    assert_eq!(checked, 143, "every tipped row carries a live key");
     assert_eq!(
         untipped,
         vec![
@@ -4021,9 +4019,8 @@ fn every_flavor_of_row_raises_its_plate_from_the_page_it_lives_on() {
     // GFX (shadow rig): the five Advanced Graphics shadow rows. 119 -> 124.
     // GFX (interior rig): the ten interior-lighting rows. 124 -> 134.
     // GFX (auto-exposure): the tier and its blend. 134 -> 136.
-    assert_eq!(raised, 142, "every row but Auto Loot raises a description");
-    // Every tipped row: the same 82 the key census counts.
-    assert_eq!(raised, 82, "every row but Auto Loot raises a description");
+    // The Improved Water checkbox: the same 143 the key census counts. 142 -> 143.
+    assert_eq!(raised, 143, "every row but Auto Loot raises a description");
 }
 
 /// 1.12's AdvancedOptionsCombatText box as saved-global rows: a click writes the global, never a

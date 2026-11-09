@@ -4487,8 +4487,10 @@ fn water_eye_z(p: vec3<f32>) -> f32 {
 /// [`apply_fog`]'s GL_LINEAR law: the share of a colour that stays at eye Z `eye_z` under the
 /// fog's start and end `fog_span`.
 fn fog_law(eye_z: f32, fog_span: vec2<f32>) -> f32 {
-    let denom = max(fog_span.y - fog_span.x, 0.001);
-    return clamp((fog_span.y - eye_z) / denom, 0.0, 1.0);
+    // MONKEY (p0 fog hook): the shared linear law, so the stylised terms and `apply_fog` cannot
+    // drift apart on it. They are still not the same fog under the **Modern** model
+    // (`fogModel 1`), which `apply_fog` applies and these terms do not — see docs/WATER_PORT.md.
+    return fog_hook::fog_linear(eye_z, fog_span);
 }
 
 /// The fog on a surface point: `g` its colour (gamma), `f` the share of the surface that stays.
