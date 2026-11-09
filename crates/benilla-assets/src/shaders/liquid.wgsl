@@ -4501,6 +4501,13 @@ struct WaterFog {
 
 /// The fog [`apply_fog`] lays on the surface point `world_pos`: the scene's, or a WMO room's haze
 /// under the room gate; `f` 1 with the fog off.
+///
+/// MONKEY (p0 fog hook): through `fog_sample`, the same call `apply_fog` makes, so the water's
+/// own terms fog **by the model the rest of the scene is using** — colour and survival both.
+/// They took the 1.12 linear law before, which is the same thing at `fogModel 0` and a visibly
+/// different haze at `fogModel 1` (which every graphics preset above the lowest turns on): the
+/// water and its reflections sat in one fog while the world behind them sat in another. grom,
+/// 2026-11-09: *"if that means updating his fog to ours then so be it"*.
 fn water_fog(world_pos: vec3<f32>, room_fog: u32) -> WaterFog {
     var colour = wow_light.fog_color;
     var span = wow_light.fog_params.xy;
@@ -4508,7 +4515,12 @@ fn water_fog(world_pos: vec3<f32>, room_fog: u32) -> WaterFog {
         colour = wow_light.wmo_fog_color;
         span = wow_light.wmo_fog_params.xy;
     }
-    return WaterFog(colour.rgb, select(1.0, fog_law(water_eye_z(world_pos), span), colour.w > 0.5));
+    if (colour.w <= 0.5) {
+        return WaterFog(colour.rgb, 1.0);
+    }
+    let f = fog_hook::fog_sample(colour.rgb, span, water_eye_z(world_pos), world_pos,
+        view.world_position.xyz, true, wow_light.monkey);
+    return WaterFog(f.rgb, f.w);
 }
 
 /// A linear radiance `c` fogged as 1.12 fogs a surface: [`apply_fog`]'s mix in gamma, at the share
