@@ -506,6 +506,61 @@ fn the_canvas_container_is_the_windows_content_area_in_both_map_modes() {
     }
 }
 
+/// The windowed art starts below the continent and zone dropdowns when something has made them
+/// visible, and stays at 1.12's own 33 when nothing has.
+///
+/// 1.12 anchors both dropdowns to `WorldMapPositioningGuide` at `TOP, -80, -35`, and
+/// `WorldMapFrame_Minimize` pins that guide to the window's own corners
+/// (`WorldMapFrame.lua:201-203`) -- so windowed they sit 34 to 66 below the window's top, under
+/// art that starts at 33. The realm hides them three lines later for exactly that reason.
+///
+/// pfUI un-hides them: `SkinDropDown` runs over both and the window it sizes is `WorldMapButton`
+/// plus 15x55 of chrome, which is less than their anchor wants. Measured on grom's chain, 31 of
+/// their 32 points were under `WorldMapDetailFrame` -- level 3 against their 1 -- so what was
+/// left on screen was a one-point sliver of each and a click on it reached the map.
+#[test]
+fn a_visible_map_dropdown_gets_the_windowed_art_out_from_under_it() {
+    let Some(mut s) = harness() else { return };
+    s.run("WorldMapFrame_Minimize()")
+        .expect("the stock mode switch runs");
+    s.resolve();
+
+    // Stock: the realm hid them, so the band is 1.12's own and the map is as it was.
+    let (map_top, art_top): (f64, f64) = s
+        .eval(
+            "WorldMapScrollContainer:GetLeft() \
+             return WorldMapFrame:GetTop(), WorldMapScrollContainer:GetTop()",
+        )
+        .unwrap();
+    assert!(
+        (map_top - art_top - 33.0).abs() < 1.0,
+        "hidden dropdowns must leave 1.12's own 33-point band, got {}",
+        map_top - art_top
+    );
+
+    // What pfUI does, in its own order: un-hide both, then size the window to the art plus its
+    // chrome. The resize is what re-seats the container.
+    s.run(
+        "WorldMapContinentDropDown:SetAlpha(1) WorldMapZoneDropDown:SetAlpha(1) \
+         WorldMapFrame:SetWidth(1017) WorldMapFrame:SetHeight(723)",
+    )
+    .expect("an addon may resize the map window and show its dropdowns");
+    s.resolve();
+
+    let (art_top, dd_bottom): (f64, f64) = s
+        .eval(
+            "WorldMapScrollContainer:GetLeft() \
+             return WorldMapScrollContainer:GetTop(), WorldMapContinentDropDown:GetBottom()",
+        )
+        .unwrap();
+    assert!(
+        art_top <= dd_bottom,
+        "the art starts at {art_top} and the dropdown ends at {dd_bottom}, so {} points of it \
+         are buried",
+        art_top - dd_bottom
+    );
+}
+
 /// A wheel notch steps from where the view is **heading**, so notches accumulate while the
 /// smooth zoom is still easing toward the last one.
 ///

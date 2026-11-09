@@ -968,11 +968,69 @@ end
 local WINDOWED_INSET = { l = 15, t = 33, r = 4, b = 20 }
 local MAXIMIZED_INSET = { l = 10, t = 69, r = 12, b = 31 }
 
+-- The windowed top inset has one thing it has to clear that 33 does not cover: the continent and
+-- zone dropdowns, when something has made them visible again.
+--
+-- 1.12 anchors both to `WorldMapPositioningGuide` at `TOP, -80, -35`, and `WorldMapFrame_Minimize`
+-- pins that guide to the window's own corners (`WorldMapFrame.lua:201-203`) -- so in windowed mode
+-- they sit 34 to 66 below the window's top, under art that starts at 33. The realm knows: three
+-- lines further on the same function sets their alpha to 0 and takes the mouse off them, because
+-- a 720x521 window has nowhere else to put them.
+--
+-- pfUI puts them back. `SkinDropDown` runs over both (`pfUI/modules/map.lua:154`), and the window
+-- it sizes them into is `WorldMapButton` plus 15x55 of chrome -- room for a title bar, except
+-- that the dropdowns' own anchor wants 66 of it. So they return at full alpha into a band the art
+-- is using, 31 of their 32 points under `WorldMapDetailFrame`, which draws at level 3 against
+-- their 1. grom, 2026-11-09: *"I can't see/click the dropdowns at the top"* -- what is left of
+-- them is a one-point sliver, and a click on it lands on the map.
+--
+-- That is the reference's behaviour too, art and all; what is ours is that our art fills the
+-- window the addon sized instead of staying a 701x468 patch in the corner of it, which is what
+-- makes the burial total. So: when they are visible, the art starts below them. When they are
+-- hidden -- which is stock, and every chain without a map addon -- the inset is 1.12's own 33 and
+-- the windowed map is pixel-identical to what it was.
+local DROPDOWN_CLEARANCE = 4
+local windowedInset = { l = 15, t = 33, r = 4, b = 20 }
+
+local function WindowedInset()
+	local map = WorldMapFrame
+	windowedInset.l, windowedInset.r = WINDOWED_INSET.l, WINDOWED_INSET.r
+	windowedInset.b, windowedInset.t = WINDOWED_INSET.b, WINDOWED_INSET.t
+	if not map then
+		return windowedInset
+	end
+	local ms = map:GetEffectiveScale()
+	local top = map:GetTop()
+	if not ms or ms <= 0 or not top then
+		return windowedInset
+	end
+	top = top * ms
+	local list = { WorldMapContinentDropDown, WorldMapZoneDropDown }
+	local i
+	for i = 1, 2 do
+		local dd = list[i]
+		if dd and dd:IsShown() and (dd:GetAlpha() or 0) > 0.01 then
+			dd:GetLeft()
+			local ds, bottom = dd:GetEffectiveScale(), dd:GetBottom()
+			if ds and ds > 0 and bottom then
+				local below = (top - bottom * ds) / ms + DROPDOWN_CLEARANCE
+				-- A dropdown above the window's top, or one somewhere past the middle of it, is
+				-- not a title bar and is not this rule's business.
+				local limit = (map:GetHeight() or 0) * 0.5
+				if below > windowedInset.t and below < limit then
+					windowedInset.t = below
+				end
+			end
+		end
+	end
+	return windowedInset
+end
+
 -- `(host, inset)` for the current mode: the frame the content area is measured in, and how far
 -- inside it the art sits.
 local function ContentHost()
 	if WORLDMAP_WINDOWED == 1 then
-		return WorldMapFrame, WINDOWED_INSET
+		return WorldMapFrame, WindowedInset()
 	end
 	return WorldMapPositioningGuide or WorldMapFrame, MAXIMIZED_INSET
 end
