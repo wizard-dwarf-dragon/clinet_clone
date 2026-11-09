@@ -248,3 +248,56 @@ authority are the other three things that can take a spawned surface off screen.
 3. `cargo test --workspace` — not run yet on the branch.
 4. The static_gx prepass: it compiles and is wired to this fork's four bind
    groups, but nothing has yet confirmed the Hi-Z march reads real depth from it.
+
+---
+
+## 2026-11-09, grom's two clips: the washed frames
+
+grom, with Improved Water on: *"seems to be messing with our volumetric fog, that
+is terrible and needs to be fixed"* — in the Thunderbrew Distillery, and again
+across Stormwind. The frames carry a pale flat wash with straight edges over the
+scene; the canal water itself and its reflections he calls good.
+
+**Not reproduced.** Everything below was tried and the two styles came out
+byte-identical, or clean:
+
+| tried | result |
+| --- | --- |
+| `volfog-inn`, `inn-interior`, `inn-noon`, style 0 vs 1 | RMSE 0 |
+| the same three with **grom's own `config.toml`** (`WOW_CAPTURE_CVARS`) | RMSE 0 |
+| `water-canal-dusk` with his config, three runs | clean frames, no wash |
+| `stormwind-canal-near`, `water-ocean`, `water-lake` | no wash |
+| `volumetricFog=3` + `fogModel=1` + `waterQuality=3` explicitly | no wash |
+
+So it is **not** a property of a settled frame. Both clips show it while moving,
+and both reach it after a zone change. That shape — invisible when still, visible
+in motion — points at something frame-accumulated. The froxel volume
+(`volumetricFog 3`, which grom runs) is the only temporally reprojected lane in
+this client, and the water adds a per-frame glow accumulator of its own
+(`benilla-water/src/glow_acc.rs`) that feeds our FFX glow.
+
+Checked and cleared by reading: the glow accumulator is sized for 8K and cleared
+per view before the water draws; `FroxelView` is stamped on `WorldCamera` alone,
+and his mirror camera is explicitly never `WorldCamera`, so the froxel history is
+not shared with it.
+
+**The one question that would settle it**, with the wash on screen, in this order:
+
+```
+/console volumetricFog 1      -- the froxel volume off, the cheap haze on
+/console ffxGlow 0            -- the FFX glow pass off
+/console bloom 0
+/console waterQuality 1       -- his mirrors and probes down a tier
+```
+
+Whichever one makes it go is the lane. Without that, the next step is a scripted
+fly-through capture rather than a still, which the harness cannot do today.
+
+### Done in the same pass
+
+* `water_fog` now goes through `fog_hook::fog_sample`, so the water's body,
+  glints, foam and reflected sky fog by **our** model and not by its own copy of
+  1.12's linear law. At `fogModel 1` those were two different hazes. Measured:
+  `fogModel` 0 vs 1 with the water on now moves the frame by RMSE 428; it moved
+  the water's own pixels by nothing before.
+* Ironforge's lava is fitted to the building's own art — see the commit.
