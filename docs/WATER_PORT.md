@@ -144,6 +144,58 @@ reaching 30. A silent collision there is what that ladder exists to prevent.
 
 ---
 
+## Where it stands, 2026-11-09 (end of day)
+
+**It works.** On branch `water-port`, six commits.
+
+| gate | |
+| --- | --- |
+| `cargo fmt --all -- --check` | clean |
+| `cargo clippy --workspace --all-targets -- -D warnings` | clean |
+| `cargo test --workspace` | **12 failures, all of them this fork's pre-existing data-half goldens** — the same 12 main carries |
+| the look | reference vs Improved Water over `water-elwynn-falls`: RMSE 7492 (0.114) |
+| the CVar path | `waterStyle` written at runtime, the path the checkbox takes: RMSE 7268 |
+
+The **Improved Water** checkbox is on the Graphics page, under Field of View,
+with `waterStyle` behind it and `waterQuality` registered beside it.
+
+### The one fault that hid everything
+
+A block of ours survived the merge at the top of `liquid.wgsl`'s fragment entry:
+
+```wgsl
+if water_active() { ... return enhanced_water(...); }
+```
+
+It returns before a line of his code runs, and the module it called was deleted
+with the rest of our water. Every liquid surface came out invisible — the
+Stormwind canal drew dry while 253 surfaces were view-visible in that frame,
+which is why this looked like a culling or render-layer fault. The render-layer
+lead recorded above was **wrong**, and measuring it is what proved it: the world
+camera carries layers [0, 30, 31] and the surfaces carry [31].
+
+Lesson for the next graft of this shape: when two forks both rewrote the same
+shader entry point, the auto-merge keeps *both* preludes and the first `return`
+wins silently. Grep the merged entry point for the losing side's symbols before
+trusting a frame.
+
+### Known gaps
+
+1. **Fog.** `fog_law` and `apply_fog` share the linear law through `fog_hook`,
+   but the stylised terms do not take the **Modern** model (`fogModel 1`, which
+   every graphics preset above the lowest turns on) — `apply_fog` applies it and
+   they do not. Threading the model through his terms is real work and is not
+   done.
+2. **The quality dropdown.** The existing **Water Quality** row was kept and
+   re-pointed at his three tiers rather than deleted as the plan said, because
+   deleting it would leave his tier knob reachable only from the console.
+3. **The static_gx prepass** compiles and is wired to this fork's four bind
+   groups, but nothing has confirmed the Hi-Z march reads real depth from it.
+4. His probe cache writes to `benilla-config/Cache/`; untested across a map
+   change here.
+
+### Superseded
+
 ## Where it stands, 2026-11-09
 
 The graft is on branch `water-port`, in three commits. It **builds, runs and
