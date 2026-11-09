@@ -141,3 +141,58 @@ reaching 30. A silent collision there is what that ladder exists to prevent.
 5. The options row, the CVar, the `benilla-config/Cache/` classification pass, the debug panel's
    Water section.
 6. Re-capture the water scenarios and re-record whatever goldens move.
+
+---
+
+## Where it stands, 2026-11-09
+
+The graft is on branch `water-port`, in three commits. It **builds, runs and
+lints clean** (`cargo clippy --workspace --all-targets -- -D warnings`): the
+Improved Water plugin comes up, its map classifier runs (Azeroth in 5.1 s, 240
+probe spots), 5 water frame sets load, the stylised liquid pipeline compiles
+with its own shader defs, and the bind-group budget is comfortable (51 sampled
+textures of 8 388 606).
+
+What is **not** done is the look. The water is not visible.
+
+### What the measurement says
+
+| | |
+| --- | --- |
+| liquid surfaces spawned in the Stormwind canal scene | **25** |
+| of them on screen | **0** |
+| material lookups that failed | **0** (probed on both spawn paths) |
+| `$WOW_WATER_STYLE` 0 vs 1 over `water-ocean` | byte-identical |
+
+The ocean that *is* visible in `water-ocean` is the WDL horizon mesh, not a
+liquid surface — which is why the style A/B over it is byte-identical and why
+the toggle looked dead. It is not dead: `WATER_STYLISED` appears in the liquid
+pipeline's defs at 1 and not at 0.
+
+So the fault is not the shader, not the materials and not the classifier: the
+surfaces exist and nothing draws them.
+
+### The lead
+
+`liquid/hooks.rs` puts every liquid surface on **render layer 31** and stamps
+the world camera with `world_camera_layers()` from an `Added<WorldCamera>`
+query. If this fork's camera is spawned before that system runs — or if anything
+re-inserts `RenderLayers` on it afterwards — the water is drawn into a layer no
+camera renders, which is exactly this symptom. Check that before reading a line
+of WGSL.
+
+After it: `hide_liquid_surfaces`, the exterior cull and his own visibility
+authority are the other three things that can take a spawned surface off screen.
+
+### Then
+
+1. The look, scene by scene, against his goldens (`scenarios::water_scene_names`).
+2. The **Improved Water** options row (the CVars `waterStyle` and `waterQuality`
+   are registered and bridged; nothing in the UI writes them yet). Note the
+   departure from the plan: the existing **Water Quality** dropdown was kept and
+   re-pointed at his three tiers rather than deleted, because deleting it would
+   have left his tier knob reachable only from the console, which this project
+   does not do with graphics settings.
+3. `cargo test --workspace` — not run yet on the branch.
+4. The static_gx prepass: it compiles and is wired to this fork's four bind
+   groups, but nothing has yet confirmed the Hi-Z march reads real depth from it.
