@@ -513,6 +513,8 @@ pub(super) fn spawn_loaded_placements(
                                 &p.transform,
                                 m.group_bounds.get(gi),
                             ),
+                            // The building's own id, which picks its magma palette.
+                            m.wmo_id,
                             // The root's MOMT diffColor table: an interior pool's body colour.
                             &m.material_diff_color,
                             &mut ents,

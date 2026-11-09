@@ -48,6 +48,8 @@ struct LiquidParams {
     // y = frame count; z = scroll flag (WMO magma/slime only, liquid nibbles 6/7); w = clock
     // enable (0 on a deterministic run).
     anim: vec4<f32>,
+    // rgb multiplies the magma/slime body before fog; white everywhere 1.12 is left alone.
+    tint: vec4<f32>,
 };
 @group(#{MATERIAL_BIND_GROUP}) @binding(102) var<uniform> w: LiquidParams;
 
@@ -243,10 +245,14 @@ fn fragment(in: LiquidVsOut) -> @location(0) vec4<f32> {
     // Magma/slime: the sheet is the opaque body, unmodulated (the ADT vertex has no colour, the WMO
     // one is `0xffffffff`) and unlit (lighting off on both paths), but fogged.
     if (w.kind.x > 0.5) {
+        // The per-zone palette, applied to the body before fog and before the emissive boost, so
+        // a tinted pool's glow is its own colour and not the sheet's. White leaves the sheet
+        // exactly as the reference draws it.
+        let body = detail.rgb * w.tint.rgb;
         // MONKEY (post): distant magma keeps some authored body and crosses 1.0 for bloom.
-        let fogged = apply_fog(detail.rgb, in.world_position.xyz, in.room_fog);
+        let fogged = apply_fog(body, in.world_position.xyz, in.room_fog);
         let hot = emissive_hook::emissive_boost(
-            detail.rgb, emissive_hook::EMISSIVE_MAGMA, wow_light.light_diffuse.w, 1.0);
+            body, emissive_hook::EMISSIVE_MAGMA, wow_light.light_diffuse.w, 1.0);
         return vec4<f32>(mix(fogged, hot,
             emissive_hook::magma_fog_resist(wow_light.light_diffuse.w)), 1.0);
     }

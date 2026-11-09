@@ -473,6 +473,11 @@ pub struct LiquidExt {
     /// `y` = frame count, `z` = scroll flag, `w` = clock enable.
     #[uniform(102)]
     pub anim: Vec4,
+    /// `rgb` multiplies the magma/slime body before fog; `w` unread. White on everything 1.12
+    /// draws its own way — see `benilla_world::liquid::surface::MagmaTone`, the one deliberate
+    /// departure from the shipped palette.
+    #[uniform(102)]
+    pub tint: Vec4,
     /// GFX (planar water): the mirrored view of the world
     /// (`benilla_world::liquid::reflect`), filtered, at half the viewport. Sampled only where the
     /// screen-space march missed and only when `water.mirror.x` says the target was rendered for
