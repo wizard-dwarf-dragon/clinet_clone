@@ -103,9 +103,23 @@ pub(crate) enum MagmaTone {
     /// The shipped frames, untouched. Every liquid in the world but the list below.
     #[default]
     AsShipped,
-    /// Ironforge (`wmoID` 208). Red down, green up: the body goes deeper and crustier and the
-    /// pour above it becomes the brightest thing in the room, which is what a forge should look
-    /// like. Measured over the `ironforge-lava` frame, mean RGB (202, 23, 0) -> (160, 36, 0).
+    /// Ironforge (`wmoID` 208). Red down, green up hard: the body stays deep and crusted while
+    /// the hot seams go gold, which is the forge's own look rather than a lava lake's.
+    ///
+    /// The green factor is **measured against the building's own art**, not chosen. The Great
+    /// Forge is built out of `DUNGEONS\\TEXTURES\\LAVA\\MM_MOLTEN_01.BLP` — the one lava
+    /// texture Ironforge's WMO names — whose hot pixels (R > 180) average `(216, 121, 20)` and
+    /// whose white-hot cores average `(245, 201, 45)`. The shipped `lava` sheet's hot pixels
+    /// average `(214, 40, 0)`: the same red, a third of the green. The factor is fitted on the
+    /// **ratio** rather than on the raw green, because the emissive boost lifts red to its
+    /// ceiling on a hot seam either way: the forge's hot mean is `G/R = 121/216 = 0.56`, and ×2.6
+    /// renders at `141/251 = 0.56`. ×3 overshot it to 0.65, which reads as brass rather than
+    /// molten iron. grom, 2026-11-09: *"lets make it so that zone matches almost the same
+    /// colour as the lava flowing from the forge"*.
+    ///
+    /// Blue cannot follow: the shipped sheet's blue channel is **zero everywhere** (maxima
+    /// `(255, 134, 0)`), and a multiply has nothing to scale. The forge's 20-45 of blue at that
+    /// brightness is not a difference an eye finds.
     Ironforge,
 }
 
@@ -122,7 +136,7 @@ impl MagmaTone {
     fn tint(self) -> Vec4 {
         match self {
             Self::AsShipped => Vec4::ONE,
-            Self::Ironforge => Vec4::new(0.82, 1.6, 1.0, 1.0),
+            Self::Ironforge => Vec4::new(0.82, 2.6, 1.0, 1.0),
         }
     }
 
