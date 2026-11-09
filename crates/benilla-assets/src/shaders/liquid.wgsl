@@ -32,8 +32,6 @@
     },
     mesh_view_bindings::{view, globals},
 }
-// MONKEY (enhanced water): the optional water module - see enhanced_water.wgsl and WATER.md.
-#import benilla::enhanced_water::{water_active, water_swell, enhanced_water, WaterFragment}
 // MONKEY (p0 MonkeyFrame): the programme block's struct, mirrored after the point table.
 #import benilla::monkey_frame
 // MONKEY (p0 fog hook): the one distance-fog law every receiver calls.
@@ -9394,9 +9392,6 @@ fn vertex(in: LiquidVertex) -> LiquidVsOut {
     let world_from_local = mesh_functions::get_world_from_local(in.instance_index);
     out.world_position =
         mesh_functions::mesh_position_local_to_world(world_from_local, vec4<f32>(in.position, 1.0));
-    out.source_xz = out.world_position.xz;
-    // MONKEY (enhanced water): ocean Gerstner displacement; zero on Classic/other surfaces.
-    out.world_position += vec4<f32>(water_swell(out.source_xz, in.uv_b.x, in.uv_b.y), 0.0);
     out.clip_position = position_world_to_clip(out.world_position.xyz);
     out.world_normal = mesh_functions::mesh_normal_local_to_world(in.normal, in.instance_index);
 #ifdef LIQUID_SURFACE_NORMAL
@@ -9529,23 +9524,6 @@ fn fragment(in: LiquidVsOut) -> @location(0) vec4<f32> {
         }
     }
 
-    // MONKEY (enhanced water): the optional module takes the whole surface; Classic falls through.
-    if water_active() {
-        var shallow_enhanced = wow_light.water_river[0];
-        var deep_enhanced = wow_light.water_river[1];
-        if w.kind.y > 0.5 && w.path.x < 0.5 {
-            shallow_enhanced = wow_light.water_ocean[0];
-            deep_enhanced = wow_light.water_ocean[1];
-        }
-        // Returned as-is: the module fogs its own surface terms (the scene it shows through is
-        // already fogged).
-        return enhanced_water(
-            // MONKEY (water): the enhanced interior arm consumes the MOMT colour already carried
-            // by the reference fragment interface; exterior/ADT vertices supply white.
-            WaterFragment(in.clip_position, in.world_position, in.source_xz, in.depth, in.vcolor,
-                in.room_fog),
-            shallow_enhanced, deep_enhanced);
-    }
 
     // Animated frame. For water/ocean this is the DETAIL ripple (RGB ≈ near-black, ALPHA = ripple);
     // for magma/slime it is the OPAQUE BODY texture.
