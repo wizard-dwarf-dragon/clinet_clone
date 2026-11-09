@@ -24,6 +24,7 @@ use bevy::render::render_asset::RenderAssets;
 use bevy::render::render_graph::{
     NodeRunError, RenderGraphContext, RenderGraphExt, RenderLabel, ViewNode, ViewNodeRunner,
 };
+use bevy::render::render_phase::TrackedRenderPass;
 use bevy::render::render_resource::binding_types::{
     sampler, storage_buffer_read_only_sized, texture_2d_array, uniform_buffer_sized,
 };
@@ -84,16 +85,30 @@ pub(crate) struct GxCellDraw {
     pub sets: Vec<std::sync::Arc<[u16]>>,
 }
 
-/// Marks the world camera, the one view the pass draws into, so no portrait-booth view gets
-/// world cells.
+/// Marks the views the retained pass draws into: the world camera, the water's mirrors and the
+/// probe's faces, so no portrait-booth view gets world cells. The mirrors and faces draw the world
+/// camera's cull list (the probe cull widens it around the capture point).
 #[derive(Component, Clone, Copy, Default, ExtractComponent)]
 pub(crate) struct StaticGxView;
 
-/// Mark the world camera, again whenever it respawns.
-fn mark_world_camera(
-    mut commands: Commands,
-    cam: Query<Entity, (With<crate::view::WorldCamera>, Without<StaticGxView>)>,
-) {
+/// The views that take the retained pass, before they are marked: the world camera, the water's
+/// mirrors and the probe's faces.
+type UnmarkedPassViews<'w, 's> = Query<
+    'w,
+    's,
+    Entity,
+    (
+        Or<(
+            With<crate::view::WorldCamera>,
+            With<crate::liquid::ReflectionCamera>,
+            With<crate::liquid::ProbeFace>,
+        )>,
+        Without<StaticGxView>,
+    ),
+>;
+
+/// Mark the views that take the pass, again whenever one respawns.
+fn mark_world_camera(mut commands: Commands, cam: UnmarkedPassViews) {
     for e in &cam {
         commands.entity(e).insert(StaticGxView);
     }
@@ -218,6 +233,36 @@ struct GxGpuCache {
     props: HashMap<Entity, GxCellGpu>,
 }
 
+/// What a view decides about a pipeline: its sample count and its main texture's format. The world
+/// camera multisamples at `gxMultisample`; the mirrors and probe faces never do
+/// ([`crate::liquid::mirror_view_shape`]), so with MSAA on the pass draws under two keys a frame.
+type GxPipeKey = (u32, TextureFormat);
+
+/// The key of the view a pass draws into: the sample count its colour and depth attachments carry
+/// and the format of its colour target (`ViewTarget::main_texture_format`).
+fn pipe_key(msaa: &Msaa, format: TextureFormat) -> GxPipeKey {
+    (msaa.samples(), format)
+}
+
+/// The pipeline set a view draws with: its own key's, and none until that key is served.
+fn view_set<'a, Id>(
+    sets: &'a HashMap<GxPipeKey, GxPipelineSet<Id>>,
+    msaa: &Msaa,
+    format: TextureFormat,
+) -> Option<&'a GxPipelineSet<Id>> {
+    sets.get(&pipe_key(msaa, format))
+}
+
+/// The pass's pipelines for one view key.
+struct GxPipelineSet<Id = CachedRenderPipelineId> {
+    /// Keyed `(cutout, two_sided)`.
+    colour: HashMap<(bool, bool), Id>,
+    /// The same four, depth-only, for the depth prepass — see [`StaticGxPrepassNode`]. Separate
+    /// rather than a flag on the above because they differ in the two things a pipeline cannot
+    /// branch on: no colour target, and a fragment that only discards.
+    depth: HashMap<(bool, bool), Id>,
+}
+
 #[derive(Resource)]
 struct GxPipelines {
     view_layout: BindGroupLayoutDescriptor,
@@ -228,14 +273,18 @@ struct GxPipelines {
     torch_layout: BindGroupLayoutDescriptor,
     sampler: Sampler,
     sampler_clamp: Sampler,
-    /// Keyed `(cutout, two_sided)`, re-specialized if the world view's (samples, format) changes.
-    pipelines: HashMap<(bool, bool), CachedRenderPipelineId>,
-    /// MONKEY (sun shadow perf): the key now carries the live `shadowFilter` too — the PCF branch
-    /// is a shader DEF, so a change has to re-specialize the family. Once per CHANGE, not per
-    /// frame: exactly the posture the (samples, format) pair beside it already has, and the same
-    /// caveat (a flip re-queues four pipelines rather than reviving the previous four — a cvar
-    /// A/B costs a shader build, a rendered frame costs nothing).
-    specialized_for: Option<(u32, TextureFormat, bool)>,
+    /// One set per view key the pass has drawn into — the world camera's, and the water's mirror
+    /// and probe faces, which carry their own sample count and colour format. A pipeline
+    /// specialised for one of those is not valid for another, and a set stays once served: a
+    /// probe face renders only while a capture runs, and rebuilding its eight shaders every time
+    /// it woke would stutter the frame that woke it.
+    ///
+    /// MONKEY (sun shadow perf): the live `shadowFilter` is a shader DEF, so it cannot join the
+    /// key without multiplying every view's set. It sits beside the map instead and a flip clears
+    /// the lot — the posture it already had: once per CHANGE, not per frame, and a cvar A/B costs
+    /// a shader build while a rendered frame costs nothing.
+    sets: HashMap<GxPipeKey, GxPipelineSet>,
+    gaussian: Option<bool>,
 }
 
 fn init_pipelines(
@@ -336,18 +385,13 @@ fn init_pipelines(
         torch_layout,
         sampler: make(GX_SAMPLER_REPEAT, AddressMode::Repeat),
         sampler_clamp: make(GX_SAMPLER_CLAMP, AddressMode::ClampToEdge),
-        pipelines: HashMap::default(),
-        specialized_for: None,
+        sets: HashMap::default(),
+        gaussian: None,
     });
 }
 
-/// The world view's pipeline-key inputs.
-type GxViewKey = (
-    &'static ExtractedView,
-    &'static Msaa,
-    &'static ViewTarget,
-    &'static StaticGxView,
-);
+/// A pass view's pipeline-key inputs.
+type GxViewKey = (&'static Msaa, &'static ViewTarget, &'static StaticGxView);
 
 /// The bake's interleaved vertex layout, in the attribute-id order Bevy interleaves by: position,
 /// normal, uv, colour, then the word and anchor (988_101, 988_102). Keep in sync with `bake_cell`
@@ -494,89 +538,120 @@ fn prepare_static_gx(
             &render_device,
         );
     }
-    let Some((view, msaa, _, _)) = views.iter().next() else {
-        return;
-    };
-    let format = if view.hdr {
-        ViewTarget::TEXTURE_FORMAT_HDR
-    } else {
-        TextureFormat::bevy_default()
-    };
-    let key = (msaa.samples(), format, shadow_gaussian);
-    if pipes.specialized_for != Some(key) {
-        pipes.view_layout = mesh_pipeline
-            .get_view_layout(MeshPipelineViewLayoutKey::from(*msaa))
-            .main_layout
-            .clone();
+    // A shader-def change invalidates every view's set at once; the def is not in the key.
+    if pipes.gaussian != Some(shadow_gaussian) {
+        pipes.sets.clear();
+        pipes.gaussian = Some(shadow_gaussian);
+    }
+    // Every view the pass draws into, not just the world camera's.
+    let unserved: Vec<(GxPipeKey, Msaa)> = views
+        .iter()
+        .map(|(msaa, target, _)| (pipe_key(msaa, target.main_texture_format()), *msaa))
+        .filter(|(key, _)| !pipes.sets.contains_key(key))
+        .collect();
+    if !unserved.is_empty() {
         let shader: Handle<Shader> =
             asset_server.load("embedded://benilla_world/shaders/static_gx.wgsl");
-        pipes.pipelines.clear();
-        for cutout in [false, true] {
-            for two_sided in [false, true] {
-                let mut defs = vec![];
-                // The retained pipeline is custom, so it must opt into the same PCF branch the
-                // world camera's `ShadowFilteringMethod` gives every Bevy-material receiver;
-                // otherwise `shadows::fetch_directional_shadow` falls back to a constant 1.0.
-                // MONKEY (sun shadow perf): that method is now the live `shadowFilter` cvar, so the
-                // def follows it — the ground and the buildings standing on it must filter alike.
-                defs.push(ShaderDefVal::from(if shadow_gaussian {
-                    "SHADOW_FILTER_METHOD_GAUSSIAN"
-                } else {
-                    "SHADOW_FILTER_METHOD_HARDWARE_2X2"
-                }));
-                // MONKEY (torch shadows Phase 1): arm the shader's group-3 torch-map code. Set on
-                // EVERY static_gx pipeline so the group-3 bindings (always bound by the node) match.
-                defs.push(ShaderDefVal::from("TORCH_SHADOWS"));
-                if cutout {
-                    defs.push(ShaderDefVal::from("GX_CUTOUT"));
+        for (key, msaa) in unserved {
+            let (samples, format) = key;
+            pipes.view_layout = mesh_pipeline
+                .get_view_layout(MeshPipelineViewLayoutKey::from(msaa))
+                .main_layout
+                .clone();
+            let mut set = GxPipelineSet {
+                colour: HashMap::default(),
+                depth: HashMap::default(),
+            };
+            for cutout in [false, true] {
+                for two_sided in [false, true] {
+                    let mut defs = vec![];
+                    // The retained pipeline is custom, so it must opt into the same PCF branch the
+                    // world camera's `ShadowFilteringMethod` gives every Bevy-material receiver;
+                    // otherwise `shadows::fetch_directional_shadow` falls back to a constant 1.0.
+                    // MONKEY (sun shadow perf): that method is the live `shadowFilter` cvar, so the
+                    // def follows it — the ground and the buildings on it must filter alike.
+                    defs.push(ShaderDefVal::from(if shadow_gaussian {
+                        "SHADOW_FILTER_METHOD_GAUSSIAN"
+                    } else {
+                        "SHADOW_FILTER_METHOD_HARDWARE_2X2"
+                    }));
+                    // MONKEY (torch shadows Phase 1): arm the shader's group-3 torch-map code. Set
+                    // on EVERY static_gx pipeline so the group-3 bindings (always bound by the
+                    // node) match.
+                    defs.push(ShaderDefVal::from("TORCH_SHADOWS"));
+                    if cutout {
+                        defs.push(ShaderDefVal::from("GX_CUTOUT"));
+                    }
+                    // The depth-only twin is the same vertex stage with no colour target and a
+                    // fragment that only discards, which is what the prepass the water's Hi-Z
+                    // march reads needs; it cannot be a flag on the colour pipeline, because a
+                    // pipeline branches on neither of those.
+                    for depth_only in [false, true] {
+                        let id = pipeline_cache.queue_render_pipeline(RenderPipelineDescriptor {
+                            label: Some(
+                                format!(
+                                    "static_gx c{} t{}{} {}x {:?}",
+                                    u8::from(cutout),
+                                    u8::from(two_sided),
+                                    if depth_only { " depth" } else { "" },
+                                    samples,
+                                    format
+                                )
+                                .into(),
+                            ),
+                            layout: vec![
+                                pipes.view_layout.clone(),
+                                pipes.cell_layout.clone(),
+                                pipes.light_layout.clone(),
+                                pipes.torch_layout.clone(),
+                            ],
+                            vertex: VertexState {
+                                shader: shader.clone(),
+                                shader_defs: defs.clone(),
+                                entry_point: Some("vertex".into()),
+                                buffers: vec![vertex_layout()],
+                            },
+                            fragment: Some(FragmentState {
+                                shader: shader.clone(),
+                                shader_defs: defs.clone(),
+                                entry_point: Some("fragment".into()),
+                                targets: if depth_only {
+                                    vec![]
+                                } else {
+                                    vec![Some(ColorTargetState {
+                                        format,
+                                        blend: None,
+                                        write_mask: ColorWrites::ALL,
+                                    })]
+                                },
+                            }),
+                            primitive: PrimitiveState {
+                                cull_mode: (!two_sided).then_some(Face::Back),
+                                ..Default::default()
+                            },
+                            depth_stencil: Some(DepthStencilState {
+                                format: CORE_3D_DEPTH_FORMAT,
+                                depth_write_enabled: true,
+                                depth_compare: CompareFunction::GreaterEqual,
+                                stencil: StencilState::default(),
+                                bias: DepthBiasState::default(),
+                            }),
+                            multisample: MultisampleState {
+                                count: samples,
+                                ..Default::default()
+                            },
+                            ..default()
+                        });
+                        if depth_only {
+                            set.depth.insert((cutout, two_sided), id);
+                        } else {
+                            set.colour.insert((cutout, two_sided), id);
+                        }
+                    }
                 }
-                let id = pipeline_cache.queue_render_pipeline(RenderPipelineDescriptor {
-                    label: Some(
-                        format!("static_gx c{} t{}", u8::from(cutout), u8::from(two_sided)).into(),
-                    ),
-                    layout: vec![
-                        pipes.view_layout.clone(),
-                        pipes.cell_layout.clone(),
-                        pipes.light_layout.clone(),
-                        pipes.torch_layout.clone(),
-                    ],
-                    vertex: VertexState {
-                        shader: shader.clone(),
-                        shader_defs: defs.clone(),
-                        entry_point: Some("vertex".into()),
-                        buffers: vec![vertex_layout()],
-                    },
-                    fragment: Some(FragmentState {
-                        shader: shader.clone(),
-                        shader_defs: defs,
-                        entry_point: Some("fragment".into()),
-                        targets: vec![Some(ColorTargetState {
-                            format,
-                            blend: None,
-                            write_mask: ColorWrites::ALL,
-                        })],
-                    }),
-                    primitive: PrimitiveState {
-                        cull_mode: (!two_sided).then_some(Face::Back),
-                        ..Default::default()
-                    },
-                    depth_stencil: Some(DepthStencilState {
-                        format: CORE_3D_DEPTH_FORMAT,
-                        depth_write_enabled: true,
-                        depth_compare: CompareFunction::GreaterEqual,
-                        stencil: StencilState::default(),
-                        bias: DepthBiasState::default(),
-                    }),
-                    multisample: MultisampleState {
-                        count: msaa.samples(),
-                        ..Default::default()
-                    },
-                    ..default()
-                });
-                pipes.pipelines.insert((cutout, two_sided), id);
             }
+            pipes.sets.insert(key, set);
         }
-        pipes.specialized_for = Some(key);
     }
 
     // Every published map empty is a map change (`StaticGx::clear`): reset the pool and cache.
@@ -1074,6 +1149,234 @@ fn build_torch_bind(
 #[derive(Debug, Hash, PartialEq, Eq, Clone, RenderLabel)]
 struct StaticGxLabel;
 
+/// The frame's draw list: WMO regions first, then the doodad phase — the real client's own drain
+/// order (1429), and the buildings are the frame's best early-z occluders for the doodads behind
+/// them. Shared by the colour pass and the depth prepass so both draw the same set.
+fn resolve_static_gx<'w>(
+    gx: &'w GxWorld,
+    cache: &'w GxGpuCache,
+) -> Vec<(&'w GxCellGpu, &'w GxCellDraw, Option<&'w GxSel>)> {
+    let mut resolved: Vec<(&GxCellGpu, &GxCellDraw, Option<&GxSel>)> = Vec::new();
+    for (entity, sel) in &gx.visible_wmos {
+        if let (Some(gpu), Some(draw)) = (cache.wmos.get(entity), gx.wmos.get(entity)) {
+            resolved.push((gpu, draw, Some(sel)));
+        }
+    }
+    for vis in &gx.visible {
+        match vis {
+            GxDoodadVis::Cell(cell) => {
+                if let (Some(gpu), Some(draw)) = (cache.cells.get(cell), gx.cells.get(cell)) {
+                    resolved.push((gpu, draw, None));
+                }
+            }
+            GxDoodadVis::Prop(entity, sel) => {
+                if let (Some(gpu), Some(draw)) = (cache.props.get(entity), gx.props.get(entity)) {
+                    resolved.push((gpu, draw, Some(sel)));
+                }
+            }
+        }
+    }
+    resolved
+}
+
+/// Issue the retained draws into an already-open pass.
+///
+/// Shared by the colour pass and the depth prepass so the two cannot drift: same resolution, same
+/// order, same runs, same vertex stage — only the pipeline map differs. The prepass must write the
+/// depth the colour pass then tests `GreaterEqual` against, and the surest way to guarantee that is
+/// for there to be one description of what gets drawn.
+fn record_static_gx<'w>(
+    pass: &mut TrackedRenderPass<'w>,
+    resolved: &[(&'w GxCellGpu, &'w GxCellDraw, Option<&'w GxSel>)],
+    meshes: &'w RenderAssets<RenderMesh>,
+    allocator: &'w MeshAllocator,
+    light_bind: &'w GxLightBind,
+    torch_bind: &'w GxTorchBind,
+    ready: &HashMap<(bool, bool), &'w RenderPipeline>,
+) {
+    for (gpu, draw, sel) in resolved {
+        let Some(mesh) = meshes.get(draw.mesh.id()) else {
+            continue;
+        };
+        let (Some(vslice), Some(islice)) = (
+            allocator.mesh_vertex_slice(&draw.mesh.id()),
+            allocator.mesh_index_slice(&draw.mesh.id()),
+        ) else {
+            continue;
+        };
+        let index_format = match &mesh.buffer_info {
+            bevy::render::mesh::RenderMeshBufferInfo::Indexed { index_format, .. } => *index_format,
+            bevy::render::mesh::RenderMeshBufferInfo::NonIndexed => continue,
+        };
+        pass.set_vertex_buffer(0, vslice.buffer.slice(..));
+        pass.set_index_buffer(islice.buffer.slice(..), index_format);
+        for run in &gpu.runs {
+            // The PVS range selection (1429's collapse): a WMO run draws iff its group's
+            // admission bit is set this frame; a cell run always draws.
+            if let (Some(sel), Some(group)) = (sel, run.group) {
+                if !sel.drawn.get(usize::from(group)).copied().unwrap_or(false) {
+                    continue;
+                }
+            }
+            pass.set_render_pipeline(ready[&(run.cutout, run.two_sided)]);
+            pass.set_bind_group(1, &gpu.bind_groups[run.slot].1, &[]);
+            pass.set_bind_group(2, &light_bind.0, &[]);
+            pass.set_bind_group(3, &torch_bind.group, &[]);
+            pass.draw_indexed(
+                (islice.range.start + run.index_range.start)
+                    ..(islice.range.start + run.index_range.end),
+                i32::try_from(vslice.range.start).unwrap_or(0),
+                0..1,
+            );
+        }
+    }
+}
+
+/// `$WOW_GX_PREPASS=0` — skip the static world's depth prepass.
+///
+/// The A/B lever for a pass that costs a second traversal of every visible static region. Read
+/// once, at startup; the pass is already inert whenever no depth prepass is attached, and no camera
+/// attaches one (`benilla_water::depth`).
+fn gx_prepass_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("WOW_GX_PREPASS").as_deref() != Ok("0"))
+}
+
+/// The static world's **depth prepass** — the same geometry as [`StaticGxNode`], depth only.
+///
+/// This lane draws from retained buffers in a custom node rather than through bevy_pbr (decision
+/// 1429), which means it was in no depth prepass at all: opting a *material* into the prepass, as
+/// `WowModelExt` now does, reaches the entity path and not this one. Everything that reads the
+/// opaque scene's depth was therefore missing the static world — the trees and buildings — and the
+/// one that noticed was the stylised water's screen-space reflection march, which could not reflect
+/// a tree because no tree was in the depth it traces.
+///
+/// It writes into the same `ViewDepthTexture` Bevy's own prepass writes and the main pass then
+/// tests against, so the ordering is the whole contract: after the prepass, before the main pass.
+/// The depth it writes is the depth [`StaticGxNode`] would write, because both go through
+/// [`record_static_gx`] over the same vertex stage — the colour pass's `GreaterEqual` then sees
+/// equality rather than a disagreement.
+#[derive(Debug, Hash, PartialEq, Eq, Clone, RenderLabel)]
+struct StaticGxPrepassLabel;
+
+#[derive(Default)]
+struct StaticGxPrepassNode;
+
+impl ViewNode for StaticGxPrepassNode {
+    type ViewQuery = (
+        &'static ViewDepthTexture,
+        &'static ViewUniformOffset,
+        &'static ViewLightsUniformOffset,
+        &'static ViewFogUniformOffset,
+        &'static ViewLightProbesUniformOffset,
+        &'static ViewScreenSpaceReflectionsUniformOffset,
+        &'static ViewEnvironmentMapUniformOffset,
+        Option<&'static OrderIndependentTransparencySettingsOffset>,
+        &'static MeshViewBindGroup,
+        &'static StaticGxView,
+        // Only when a depth prepass is actually attached: drawing depth nobody asked for is a pass
+        // for nothing.
+        &'static bevy::core_pipeline::prepass::ViewPrepassTextures,
+        &'static Msaa,
+        &'static ViewTarget,
+    );
+
+    fn run<'w>(
+        &self,
+        _graph: &mut RenderGraphContext,
+        render_context: &mut RenderContext<'w>,
+        (
+            depth,
+            view_offset,
+            view_lights,
+            view_fog,
+            view_light_probes,
+            view_ssr,
+            view_environment_map,
+            maybe_oit,
+            view_bind,
+            _marker,
+            prepass,
+            msaa,
+            target,
+        ): QueryItem<'w, '_, Self::ViewQuery>,
+        world: &'w World,
+    ) -> Result<(), NodeRunError> {
+        if prepass.depth.is_none() || !gx_prepass_on() {
+            return Ok(());
+        }
+        let gx = world.resource::<GxWorld>();
+        if gx.visible.is_empty() && gx.visible_wmos.is_empty() {
+            return Ok(());
+        }
+        let cache = world.resource::<GxGpuCache>();
+        let pipes = world.resource::<GxPipelines>();
+        let pipeline_cache = world.resource::<PipelineCache>();
+        let (Some(light_bind), Some(torch_bind)) = (
+            world.get_resource::<GxLightBind>(),
+            world.get_resource::<GxTorchBind>(),
+        ) else {
+            return Ok(());
+        };
+        let meshes = world.resource::<RenderAssets<RenderMesh>>();
+        let allocator = world.resource::<MeshAllocator>();
+        let resolved = resolve_static_gx(gx, cache);
+        if resolved.is_empty() {
+            return Ok(());
+        }
+        let Some(set) = view_set(&pipes.sets, msaa, target.main_texture_format()) else {
+            return Ok(());
+        };
+        // All-or-none, exactly as the colour pass requires it: a half-compiled set would write a
+        // partial silhouette into the depth every other consumer trusts.
+        let mut ready: HashMap<(bool, bool), &RenderPipeline> = HashMap::default();
+        for (k, id) in &set.depth {
+            match pipeline_cache.get_render_pipeline(*id) {
+                Some(p) => {
+                    ready.insert(*k, p);
+                }
+                None => return Ok(()),
+            }
+        }
+        // `render/static_gx_prepass/elapsed_gpu`: the perf journal's `gpu_other`, beside Bevy's
+        // `early_prepass`.
+        let diagnostics = render_context.diagnostic_recorder();
+        // Load, never clear: Bevy's prepass has already written the entity path's depth into this
+        // texture and this adds to it.
+        let mut pass = render_context.begin_tracked_render_pass(RenderPassDescriptor {
+            label: Some("static_gx_prepass"),
+            color_attachments: &[],
+            depth_stencil_attachment: Some(depth.get_attachment(StoreOp::Store)),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+        });
+        let span = diagnostics.pass_span(&mut pass, "static_gx_prepass");
+        let mut view_offsets = vec![
+            view_offset.offset,
+            view_lights.offset,
+            view_fog.offset,
+            **view_light_probes,
+            **view_ssr,
+            **view_environment_map,
+        ];
+        if let Some(oit) = maybe_oit {
+            view_offsets.push(oit.offset);
+        }
+        pass.set_bind_group(0, &view_bind.main, &view_offsets);
+        record_static_gx(
+            &mut pass,
+            &resolved,
+            meshes,
+            allocator,
+            light_bind,
+            torch_bind,
+            &ready,
+        );
+        span.end(&mut pass);
+        Ok(())
+    }
+}
+
 #[derive(Default)]
 struct StaticGxNode;
 
@@ -1091,6 +1394,7 @@ impl ViewNode for StaticGxNode {
         &'static MeshViewBindGroup,
         // The world camera only — a booth bake must never receive world cells (see the marker).
         &'static StaticGxView,
+        &'static Msaa,
     );
 
     fn run<'w>(
@@ -1109,6 +1413,7 @@ impl ViewNode for StaticGxNode {
             maybe_oit,
             view_bind,
             _marker,
+            msaa,
         ): QueryItem<'w, '_, Self::ViewQuery>,
         world: &'w World,
     ) -> Result<(), NodeRunError> {
@@ -1133,34 +1438,18 @@ impl ViewNode for StaticGxNode {
         let allocator = world.resource::<MeshAllocator>();
         // WMO regions first, then the doodad phase near-first, the 1.12 client's WMO-then-doodad
         // drain order. Cells draw whole; a region draws only its admitted runs.
-        let mut resolved: Vec<(&GxCellGpu, &GxCellDraw, Option<&GxSel>)> = Vec::new();
-        for (entity, sel) in &gx.visible_wmos {
-            if let (Some(gpu), Some(draw)) = (cache.wmos.get(entity), gx.wmos.get(entity)) {
-                resolved.push((gpu, draw, Some(sel)));
-            }
-        }
-        for vis in &gx.visible {
-            match vis {
-                GxDoodadVis::Cell(cell) => {
-                    if let (Some(gpu), Some(draw)) = (cache.cells.get(cell), gx.cells.get(cell)) {
-                        resolved.push((gpu, draw, None));
-                    }
-                }
-                GxDoodadVis::Prop(entity, sel) => {
-                    if let (Some(gpu), Some(draw)) = (cache.props.get(entity), gx.props.get(entity))
-                    {
-                        resolved.push((gpu, draw, Some(sel)));
-                    }
-                }
-            }
-        }
+        let resolved = resolve_static_gx(gx, cache);
         if resolved.is_empty() {
             return Ok(());
         }
+        // The set of this view's own key: the world camera may multisample, its mirrors never do.
+        let Some(set) = view_set(&pipes.sets, msaa, target.main_texture_format()) else {
+            return Ok(());
+        };
         // All four pipelines or none: a region drawing only its opaque half would flash its
         // cutout content off for a frame.
         let mut ready: HashMap<(bool, bool), &RenderPipeline> = HashMap::default();
-        for (k, id) in &pipes.pipelines {
+        for (k, id) in &set.colour {
             match pipeline_cache.get_render_pipeline(*id) {
                 Some(p) => {
                     ready.insert(*k, p);
@@ -1264,6 +1553,7 @@ pub(super) fn build(app: &mut App) {
                 prepare_torch_bind.in_set(RenderSystems::PrepareBindGroups),
             ),
         )
+        .add_render_graph_node::<ViewNodeRunner<StaticGxPrepassNode>>(Core3d, StaticGxPrepassLabel)
         .add_render_graph_node::<ViewNodeRunner<StaticGxNode>>(Core3d, StaticGxLabel)
         // Before bevy's opaque pass, as early-z occluders for terrain. This pass takes the depth
         // and colour clear (attachments clear on first use); with nothing visible it returns
@@ -1271,6 +1561,17 @@ pub(super) fn build(app: &mut App) {
         .add_render_graph_edges(
             Core3d,
             (Node3d::StartMainPass, StaticGxLabel, Node3d::MainOpaquePass),
+        )
+        .add_render_graph_edges(
+            Core3d,
+            // **Before** Bevy's prepass, not after, and the reason is a copy. That node writes
+            // depth into the view's depth texture and then, as its last act, copies it into the
+            // separate texture `prepass_depth` samples. Anything drawn after it lands in the view
+            // depth — correctly, for the main pass — and is invisible to every shader reading the
+            // prepass, which is the entire point of this node. Running first puts the static world
+            // in before the copy is taken; the depth attachment clears on its first use of the
+            // frame and loads thereafter, so Bevy's prepass adds to this rather than wiping it.
+            (StaticGxPrepassLabel, Node3d::EarlyPrepass),
         );
 }
 
@@ -1348,5 +1649,78 @@ mod tests {
         assert_eq!(runs[1].index_range, 6..9);
         // Kill everything: nothing is submitted.
         assert!(build_runs(&draws, &slots, &[0b11111u64]).is_empty());
+    }
+
+    /// Each view the pass draws into gets the pipelines of its own key, through the lookup both
+    /// nodes draw with ([`view_set`]): with `gxMultisample` 4 the world camera multisamples and its
+    /// mirrors and probe faces do not, and a pipeline whose sample count is not its pass's is a
+    /// validation error that aborts the client.
+    #[test]
+    fn every_pass_view_looks_up_pipelines_of_its_own_sample_count() {
+        let mut world = World::new();
+        let mirror = world.spawn(crate::liquid::mirror_view_shape()).id();
+        let hdr = ViewTarget::TEXTURE_FORMAT_HDR;
+        // Each view as the render world holds it: its Msaa and its target's format.
+        let mirror_view = (*world.get::<Msaa>(mirror).unwrap(), hdr);
+        let world_view = |samples| (crate::view::MsaaSetting { samples }.level(), hdr);
+        let key = |(msaa, format): (Msaa, TextureFormat)| pipe_key(&msaa, format);
+        assert_ne!(
+            key(world_view(4)),
+            key(mirror_view),
+            "MSAA 4 draws the pass under two keys a frame"
+        );
+        assert_eq!(
+            key(world_view(1)),
+            key(mirror_view),
+            "MSAA off draws it under one"
+        );
+
+        let layout = [
+            BindGroupLayoutDescriptor::new("view", &[]),
+            BindGroupLayoutDescriptor::new("cell", &[]),
+        ];
+        let shader = Handle::<Shader>::default();
+        let views_4x = [
+            // The query's order is the render world's: either view may come first.
+            [world_view(4), mirror_view, mirror_view],
+            [mirror_view, mirror_view, world_view(4)],
+        ];
+        for (views, distinct) in views_4x
+            .into_iter()
+            .map(|v| (v, 2))
+            .chain([([world_view(1), mirror_view, mirror_view], 1)])
+        {
+            let mut sets = HashMap::default();
+            let mut queued = 0;
+            serve_view_keys(&mut sets, views.map(key), &shader, &layout, |d| {
+                queued += 1;
+                d
+            });
+            assert_eq!(queued, 8 * distinct, "eight pipelines per distinct key");
+            // Each view draws with the set the nodes look up for it.
+            for (msaa, format) in views {
+                let samples = msaa.samples();
+                let set = view_set(&sets, &msaa, format).expect("every view's key is served");
+                assert_eq!((set.colour.len(), set.depth.len()), (4, 4));
+                for d in set.colour.values().chain(set.depth.values()) {
+                    assert_eq!(d.multisample.count, samples, "{:?}", d.label);
+                }
+                for d in set.colour.values() {
+                    let targets = &d.fragment.as_ref().unwrap().targets;
+                    assert_eq!(targets.len(), 1, "{:?}", d.label);
+                    assert_eq!(targets[0].as_ref().unwrap().format, format, "{:?}", d.label);
+                }
+                for d in set.depth.values() {
+                    assert!(d.fragment.as_ref().unwrap().targets.is_empty());
+                }
+            }
+            // A view that comes back, a probe face between captures, queues nothing.
+            let mut again = 0;
+            serve_view_keys(&mut sets, views.map(key), &shader, &layout, |d| {
+                again += 1;
+                d
+            });
+            assert_eq!(again, 0);
+        }
     }
 }

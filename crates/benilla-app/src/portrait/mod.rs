@@ -139,14 +139,19 @@ pub(crate) const MINIMAP_COMPOSITE_LAYER: usize = WARM_ORTHO_LAYER + 1;
 /// The UI model tiles' layer (`crate::ui_models`): every `<Model>` widget's M2 renders into one
 /// atlas through one camera on it.
 pub(crate) const UI_MODELS_LAYER: usize = MINIMAP_COMPOSITE_LAYER + 1;
+/// The pipe_warm warm mirror's layer, next past the UI model tiles'.
+pub(crate) const WARM_MIRROR_LAYER: usize = UI_MODELS_LAYER + 1;
 /// The first perspective model pane layer: a `<Model>` framed by its own camera needs a camera,
 /// and so a layer, of its own.
 pub(crate) const UI_MODEL_CAM_LAYER_BASE: usize = UI_MODELS_LAYER + 1;
 /// How many perspective model panes draw at once; a ninth draws nothing.
 pub(crate) const UI_MODEL_CAM_LAYERS: usize = 8;
 /// The first dynamic unit-pane booth layer ([`UnitPaneBooths`]). The block tops the ladder so it
-/// can widen.
-const UNIT_PANE_LAYER_BASE: usize = UI_MODEL_CAM_LAYER_BASE + UI_MODEL_CAM_LAYERS;
+/// can widen, and it starts **past the liquid render layers**: the water claims 30 and 31 (see
+/// `benilla_world::liquid::hooks`), and a booth sharing one would draw lakes into a portrait and
+/// take the water out of the mirror's exclusion at the same time. The assert below is the whole
+/// reason this ladder is written as constants.
+const UNIT_PANE_LAYER_BASE: usize = benilla_world::liquid::WATER_RENDER_LAYER + 1;
 
 // A booth camera's layer is its identity, for rendering and for the emitter-to-camera match.
 const _: () = assert!(
@@ -178,6 +183,17 @@ const _: () = assert!(
 const _: () = assert!(
     PAPERDOLL_LAYER > PORTRAIT_LAYER_BASE + SLOTS.len() - 1,
     "booth layers must not overlap the per-slot portrait layers"
+);
+// The liquid render layers sit between this ladder's fixed block and the growing pane block, and
+// must stay there: a booth on water's layer would draw lakes into a portrait and take water out of
+// the mirror's exclusion, and the world camera would draw the booth.
+const _: () = assert!(
+    UI_MODEL_CAM_LAYER_BASE + UI_MODEL_CAM_LAYERS - 1
+        < benilla_world::liquid::UNMIRRORED_RENDER_LAYER
+        && benilla_world::liquid::UNMIRRORED_RENDER_LAYER
+            < benilla_world::liquid::WATER_RENDER_LAYER
+        && UNIT_PANE_LAYER_BASE > benilla_world::liquid::WATER_RENDER_LAYER,
+    "the booth ladder must stay clear of the liquid render layers"
 );
 /// The round portraits' bake size, square (the reference bakes 64²); `ui_quad.wgsl`'s `circular`
 /// cuts the circle at draw time.

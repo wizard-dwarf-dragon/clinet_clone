@@ -141,6 +141,12 @@ run pass-span-lint scripts/pass-span-lint.py
 # capture harness and probes, so it fails when any other code names one of them.
 run player-build cargo build -p benilla --no-default-features
 
+# player-clippy: the player build's own lints, which no other gate sees -- `clippy` runs the dev
+# feature set, and player-tests compiles under `cfg(test)`, where test code names items the shipped
+# library does not. It ships the Improved Water plugin, so that is linted without `dev` too.
+run player-clippy cargo clippy -p benilla -p benilla-app --no-default-features \
+    --features improved-water -- -D warnings
+
 # player-tests: the unit tests of the `cfg(not(feature = "dev"))` code (the resolver skips the
 # source tree; the state folder sits beside the binary), which no other gate runs. WOW_DATA, which
 # a player build reads too, goes in for the shipped-UI tests that read FrameXML off the install; no

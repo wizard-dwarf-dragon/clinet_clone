@@ -17,7 +17,27 @@
 //! draw order among coplanar equal-depth batches follows spawn order, which follows thread-pool
 //! load completion. It is a renderer defect the harness reports; waiting longer cannot gate it
 //! away. `creature-indoor-front` is one: two runs of one build differ at MAE 4.518, confined to
-//! the subject's brightness, so a 4.518 there is the flake, not the change under test.
+//! the subject's brightness, so a 4.518 there is the flake, not the change under test. Each golden
+//! water scene's own two-state patches are in the first comment of its region file,
+//! `scripts/water_regions/<scene>.toml`.
+//!
+//! ## Bursts
+//! `$WOW_CAPTURE_BURST=<n>` writes `n` shots after the age instead of one, `<stem>-000.png`,
+//! `<stem>-001.png`, … beside `$WOW_CAPTURE_OUT`, spaced `$WOW_CAPTURE_BURST_EVERY` fixed steps
+//! apart ([`BURST_EVERY`]). The clock is held while each shot is saved and released for exactly
+//! that many steps between two, so shot `i` stands `i·every` steps after shot 0 on any machine:
+//! at [`age_frames`] `+ i·every` steps on a scene, and `i·every` steps past the fixture's own age on
+//! a fixture viewer (`fxview`, `waterfx`). The log gives each shot's clock (a fixture's own age),
+//! and the capture fails unless every shot's file is written: a run first removes the files an
+//! earlier capture to the same path left ([`clear_old_shots`]). A single shot has no time in it; a
+//! rate is measured across a burst.
+//!
+//! A scene's burst writes `<stem>.poses.csv` beside its shots, each shot's camera eye and look-at
+//! in raw WoW coords. `$WOW_CAPTURE_PAN=<yaw>[,<pitch>]`, or a scene's own pan
+//! ([`scenarios::scene_pan`]), sweeps the view that many degrees either side of the scene's over
+//! the burst ([`pan_pose`]), the eye fixed. A dive scene ([`scenarios::scene_dive`]) stands its eye
+//! on the water surface found under it in the loaded liquid, and its burst sweeps the eye's height
+//! over that surface ([`shot_pose`]).
 //!
 //! ## Running one capture by hand
 //! Run through Cargo, never a bare `target/debug/benilla`, which may be stale:
@@ -214,8 +234,10 @@ pub(crate) struct FxViewState {
     /// Set once the scene has settled; the fixture spawns only then, so its age is the one asked.
     pub(crate) armed: bool,
     pub(crate) root: Option<Entity>,
-    /// `time.elapsed_secs()` when the visuals attached: the age clock's zero.
-    pub(crate) attached_at: Option<f32>,
+    /// `time.elapsed()` when the visuals attached: the age clock's zero. Exact, so a shot's clock
+    /// past it ([`shot_clock`]) is the same on every run; the age checks compare
+    /// `attached_at.as_secs_f32()`, the `elapsed_secs()` of that frame.
+    pub(crate) attached_at: Option<Duration>,
     /// The root was reaped after one sequence pass, as the game reaps a discrete kit;
     /// `WOW_FX_HOLD=1` disables the reap.
     pub(crate) expired: bool,
@@ -230,8 +252,15 @@ pub(crate) const FXVIEW_POS: [f32; 3] = [-8960.0, -145.0, 90.0];
 const VISTA_EYE_HEIGHT: f32 = 2.0;
 
 /// Print the baseline scenario names, one per line, for `WOW_CAPTURE=list`; `scripts/visual.sh`
-/// reads its sweep from this. On-demand fixtures are not listed.
+/// reads its sweep from this. On-demand fixtures are not listed, except that
+/// `WOW_CAPTURE_LIST=water` prints the golden water scenes `scripts/water-shots.sh` sweeps.
 pub(crate) fn print_scenario_names() {
+    if std::env::var("WOW_CAPTURE_LIST").as_deref() == Ok("water") {
+        for name in scenarios::water_scene_names() {
+            println!("{name}");
+        }
+        return;
+    }
     for s in SCENARIOS {
         println!("{}", s.name);
     }
@@ -256,86 +285,74 @@ fn late_cvar_script() -> Option<String> {
 /// arriving changes the image or does not affect the shot. `$WOW_CAPTURE_STABLE` overrides it.
 const STABLE_FRAMES: u32 = 30;
 
-/// `$WOW_MIRROR_DUMP=1`: write the planar mirror's own render target beside the capture image,
-/// as `<out>.mirror.png`.
-///
-/// The mirror is a second render of the world that nothing on screen shows directly — the water
-/// reads it through a fresnel weight, a rippled UV, a plane-match band and an SSR march that
-/// paints over it — so from the outside a broken mirror and a broken water shader look exactly
-/// alike. Telling them apart by reasoning cost a whole session; this writes what the mirror
-/// camera actually drew.
-fn mirror_dump() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("WOW_MIRROR_DUMP").is_some())
-}
+/// The golden water scenes' settle ([`scenarios::water_scene_names`]): they stream in slowly, and
+/// [`STABLE_FRAMES`] pass on the one-colour clear frame before the world arrives.
+const WATER_STABLE_FRAMES: u32 = 300;
 
-/// Save an `Rgba16Float` readback as an 8-bit PNG.
-///
-/// Bevy's own [`save_to_disk`] cannot: `try_into_dynamic` knows four 8-bit formats and answers
-/// `UnsupportedFormat` for this one, which logs and writes no file at all. The conversion is a
-/// plain clamp and scale and NOT an sRGB encode, because the world is drawn in gamma values
-/// already (`docs/GRAPHICS.md`: the post chain is display-referred) — the float target holds the
-/// same numbers an 8-bit one would.
-fn save_mirror(path: String) -> impl FnMut(On<ScreenshotCaptured>) {
-    move |shot: On<ScreenshotCaptured>| {
-        let img = &shot.image;
-        let (w, h) = (
-            img.texture_descriptor.size.width,
-            img.texture_descriptor.size.height,
-        );
-        let Some(data) = img.data.as_ref() else {
-            error!("mirror dump: the readback carried no data");
-            return;
-        };
-        let want = (w as usize) * (h as usize) * 8;
-        if data.len() < want {
-            error!(
-                "mirror dump: {} bytes for {w}x{h} Rgba16Float, want {want}",
-                data.len()
-            );
-            return;
-        }
-        let mut rgb = Vec::with_capacity((w as usize) * (h as usize) * 3);
-        for px in data[..want].as_chunks::<8>().0 {
-            for c in 0..3 {
-                let v = half::f16::from_bits(u16::from_le_bytes([px[c * 2], px[c * 2 + 1]]));
-                rgb.push((v.to_f32().clamp(0.0, 1.0) * 255.0).round() as u8);
-            }
-        }
-        match image::RgbImage::from_raw(w, h, rgb) {
-            Some(buf) => match buf.save(&path) {
-                Ok(()) => info!("mirror dump: wrote {path} ({w}x{h})"),
-                Err(e) => error!("mirror dump: {path}: {e}"),
-            },
-            None => error!("mirror dump: {w}x{h} buffer rejected by the encoder"),
-        }
-    }
-}
-
-/// Spawn the mirror readback alongside the capture's own screenshot, when asked for.
-fn dump_mirror_beside(
-    commands: &mut Commands,
-    out: &str,
-    mirror: &benilla_assets::WaterReflectionImage,
-) {
-    if !mirror_dump() {
-        return;
-    }
-    commands
-        .spawn(Screenshot::image(mirror.0.clone()))
-        .observe(save_mirror(format!("{out}.mirror.png")));
-}
-
-fn stable_frames() -> u32 {
+/// The stable run `scene` waits for: `$WOW_CAPTURE_STABLE`, else its own settle.
+fn stable_frames(scene: &str) -> u32 {
     std::env::var("WOW_CAPTURE_STABLE")
         .ok()
         .and_then(|s| s.parse().ok())
-        .unwrap_or(STABLE_FRAMES)
+        .unwrap_or_else(|| {
+            if scenarios::water_scene_names().any(|n| n == scene) {
+                WATER_STABLE_FRAMES
+            } else {
+                STABLE_FRAMES
+            }
+        })
 }
 
-/// Cap on held frames waiting for [`STABLE_FRAMES`], so a scene that never settles (a live UI
-/// animation) shoots anyway, with a warning that the shot is not reproducible.
+/// Held frames a scene may take to build before its stable run, so a scene that never settles (a
+/// live UI animation) shoots anyway, with a warning that the shot is not reproducible.
 const BUILD_CAP_FRAMES: u32 = 1800;
+
+/// The cap on the held build: [`BUILD_CAP_FRAMES`] plus the stable run the shutter waits for, so a
+/// longer `$WOW_CAPTURE_STABLE` does not eat into the frames the scene has to build, plus
+/// `flat_credit`, the stable runs a golden water scene spent on its clear colour
+/// ([`CaptureCtx::flat_credit`]), which are no part of the build.
+fn build_cap_frames(scene: &str, flat_credit: u32) -> u32 {
+    BUILD_CAP_FRAMES + stable_frames(scene) + flat_credit
+}
+
+/// The cap credit after another stable run of `run` frames on the clear colour, at most
+/// [`BUILD_CAP_FRAMES`].
+fn credit_clear_run(credit: u32, run: u32) -> u32 {
+    (credit + run).min(BUILD_CAP_FRAMES)
+}
+
+/// What a build that has settled, or reached its cap, does with its last frame ([`settle_verdict`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Settle {
+    /// Go on to the shot: the frame shows something, or it is a fixture viewer's, whose subject
+    /// arms only after the settle.
+    Shoot,
+    /// A golden water scene still shows its clear colour: the run is credited to the cap
+    /// ([`credit_clear_run`]) and the build goes on.
+    BuildOn,
+    /// One colour on a scene that does not wait for its world: the shot goes on, logged FLAT.
+    Flat,
+    /// A golden water scene reached its cap on its clear colour: logged FLAT, exit nonzero.
+    Failed,
+}
+
+/// The verdict on a settled or capped build's last frame: `flat`, every pixel one colour; `waits`,
+/// a golden water scene, which builds on until its world is in (its map can show the clear colour
+/// for longer than the whole settle: the Kalimdor scenes do); `capped`, the build reached
+/// [`build_cap_frames`]; `fixture`, a fixture viewer (`fxview`, `waterfx`).
+fn settle_verdict(flat: bool, waits: bool, capped: bool, fixture: bool) -> Settle {
+    if !flat {
+        Settle::Shoot
+    } else if waits && !capped {
+        Settle::BuildOn
+    } else if fixture {
+        Settle::Shoot
+    } else if waits {
+        Settle::Failed
+    } else {
+        Settle::Flat
+    }
+}
 
 /// Wall-clock ceiling on a capture run, past which it exits with an error. The other bounds count
 /// frames, and macOS can stop granting drawables to a window it is not compositing (about 1 s per
@@ -356,17 +373,220 @@ fn capture_deadline() -> Option<Duration> {
 /// lifetime. `$WOW_CAPTURE_AGE` overrides it for a scene that fills slowly (snow wants ~660).
 const AGE_FRAMES: u32 = 150;
 
-fn age_frames() -> u32 {
+/// The golden water scenes' age ([`scenarios::water_scene_names`]): the water probe takes its
+/// first cubes 2 s into the age and a slot at a time after that, so a 2.5 s shot races them; at
+/// 1000 steps (16.7 s) every cube is in and the shot repeats byte for byte outside the scene's
+/// two-state patches (its region file's first comment, `scripts/water_regions/<scene>.toml`).
+const WATER_AGE_FRAMES: u32 = 1000;
+
+/// The age `scene` runs: `$WOW_CAPTURE_AGE`, else its own.
+fn age_frames(scene: &str) -> u32 {
     std::env::var("WOW_CAPTURE_AGE")
         .ok()
         .and_then(|s| s.parse().ok())
-        .unwrap_or(AGE_FRAMES)
+        .unwrap_or_else(|| {
+            if scenarios::water_scene_names().any(|n| n == scene) {
+                WATER_AGE_FRAMES
+            } else {
+                AGE_FRAMES
+            }
+        })
 }
 
 /// The frozen clock's step, 1/60 s per capture frame, so everything integrated in seconds reaches
 /// the shutter in the same state every run. On a live clock two runs of one build differ by up to
 /// MAE 0.009, as much as a real render change.
 const CAPTURE_FRAME_DT: Duration = Duration::from_nanos(16_666_667);
+
+/// Fixed clock steps between two burst shots, 1/30 s: `$WOW_CAPTURE_BURST_EVERY` overrides it.
+const BURST_EVERY: u32 = 2;
+
+/// `$WOW_CAPTURE_BURST`: shots written after the age, 0 for the one shot at `$WOW_CAPTURE_OUT`.
+fn burst_shots() -> u32 {
+    std::env::var("WOW_CAPTURE_BURST")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0)
+}
+
+/// `$WOW_CAPTURE_BURST_EVERY`, at least one step, since the clock runs at least one between shots.
+fn burst_every() -> u32 {
+    std::env::var("WOW_CAPTURE_BURST_EVERY")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(BURST_EVERY)
+        .max(1)
+}
+
+/// A burst's pan, `[yaw, pitch]` degrees either side of the view: `$WOW_CAPTURE_PAN=<yaw>[,<pitch>]`,
+/// else the scene's own ([`scenarios::scene_pan`]).
+fn burst_pan(scene: &str) -> Option<[f32; 2]> {
+    std::env::var("WOW_CAPTURE_PAN")
+        .ok()
+        .and_then(|v| {
+            let c: Vec<f32> = v.split(',').filter_map(|p| p.trim().parse().ok()).collect();
+            match c.as_slice() {
+                [yaw] => Some([*yaw, 0.0]),
+                [yaw, pitch] => Some([*yaw, *pitch]),
+                _ => None,
+            }
+        })
+        .or_else(|| scenarios::scene_pan(scene))
+}
+
+/// Burst shot `shot` of `shots` on a pan: the look-at point turned about the fixed eye, its
+/// heading and elevation swept linearly from `−pan` to `+pan` degrees over the burst, at the same
+/// distance. Raw WoW coords (Z up, headings counter-clockwise from +X). Without a pan, or for a
+/// single shot, the scene's own `look`.
+fn pan_pose(
+    eye: [f32; 3],
+    look: [f32; 3],
+    pan: Option<[f32; 2]>,
+    shot: u32,
+    shots: u32,
+) -> [f32; 3] {
+    let Some([yaw, pitch]) = pan.filter(|_| shots > 1) else {
+        return look;
+    };
+    let s = 2.0 * shot as f32 / (shots - 1) as f32 - 1.0;
+    let d = Vec3::from(look) - Vec3::from(eye);
+    let len = d.length();
+    let heading = d.y.atan2(d.x) + (s * yaw).to_radians();
+    let elev = (d.z / len).clamp(-1.0, 1.0).asin() + (s * pitch).to_radians();
+    let dir = Vec3::new(
+        elev.cos() * heading.cos(),
+        elev.cos() * heading.sin(),
+        elev.sin(),
+    );
+    (Vec3::from(eye) + dir * len).to_array()
+}
+
+/// Burst shot `shot` of `shots`: the camera's eye and look-at, raw WoW coords. A dive scene's eye
+/// stands its [`scenarios::scene_dive`] height over the water `surface` under it, swept linearly
+/// from the first to the last over a burst, and the look-at moves with it, so the view keeps its
+/// direction; until the surface is found, the scene's own eye. Then the pan ([`pan_pose`]).
+fn shot_pose(
+    scenario: &Scenario,
+    pan: Option<[f32; 2]>,
+    dive: Option<[f32; 2]>,
+    surface: Option<f32>,
+    shot: u32,
+    shots: u32,
+) -> ([f32; 3], [f32; 3]) {
+    let (mut eye, mut look) = (scenario.eye, scenario.look);
+    if let (Some([first, last]), Some(z)) = (dive, surface) {
+        let s = if shots > 1 {
+            shot as f32 / (shots - 1) as f32
+        } else {
+            0.0
+        };
+        let dz = z + first + (last - first) * s - eye[2];
+        eye[2] += dz;
+        look[2] += dz;
+    }
+    (eye, pan_pose(eye, look, pan, shot, shots))
+}
+
+/// A dive scene's water surface: the loaded liquid's height under its eye
+/// ([`benilla_world::world_point::WorldPoint::water_surface_at`]), read each frame until a surface answers, then kept. Logged
+/// once, so the capture's log says where the eye stood.
+fn find_dive_surface(mut ctx: ResMut<CaptureCtx>, world: benilla_world::world_point::WorldPoint) {
+    let (Some(scenario), Some([first, last]), None) = (ctx.scenario, ctx.dive, ctx.surface) else {
+        return;
+    };
+    let Some(z) = world.water_surface_at(benilla_world::world_point::Subject::Eye, scenario.eye)
+    else {
+        return;
+    };
+    info!(
+        "capture: {}: the water surface at ({:.1}, {:.1}) is z {z:.3}; the eye stands {first:+} \
+         to {last:+} yd over it",
+        scenario.name, scenario.eye[0], scenario.eye[1],
+    );
+    ctx.surface = Some(z);
+}
+
+/// `<stem>.poses.csv` beside a burst's shots: `shot,ex,ey,ez,lx,ly,lz`, each shot's camera eye and
+/// look-at in raw WoW coords, which the pan rows of `scripts/water_metrics.py` reproject through.
+fn write_poses(ctx: &CaptureCtx, scenario: &Scenario) -> std::io::Result<()> {
+    let mut csv = String::from("shot,ex,ey,ez,lx,ly,lz\n");
+    for shot in 0..ctx.burst {
+        let (e, l) = shot_pose(scenario, ctx.pan, ctx.dive, ctx.surface, shot, ctx.burst);
+        csv.push_str(&format!(
+            "{shot},{:.3},{:.3},{:.3},{:.3},{:.3},{:.3}\n",
+            e[0], e[1], e[2], l[0], l[1], l[2]
+        ));
+    }
+    std::fs::write(Path::new(&ctx.out).with_extension("poses.csv"), csv)
+}
+
+/// Whether `name` is a burst shot of `stem`: `<stem>-NNN.<ext>`, three digits or more.
+fn is_burst_shot(name: &str, stem: &str, ext: &str) -> bool {
+    name.strip_prefix(stem)
+        .and_then(|r| r.strip_prefix('-'))
+        .and_then(|r| r.strip_suffix(ext))
+        .and_then(|r| r.strip_suffix('.'))
+        .is_some_and(|n| n.len() >= 3 && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Remove what an earlier capture to `out` left, so the exit's check that every shot was written
+/// and a reader of the series see this run's files alone: the shot at `out`, or for a burst every
+/// `<stem>-NNN` shot beside it, however long that burst was, and its poses. A still leaves a burst
+/// of the same stem in place, and a burst a still.
+fn clear_old_shots(out: &str, burst: u32) -> std::io::Result<()> {
+    let gone = |p: &Path| match std::fs::remove_file(p) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    };
+    let path = Path::new(out);
+    if burst == 0 {
+        return gone(path);
+    }
+    gone(&path.with_extension("poses.csv"))?;
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    let ext = path
+        .extension()
+        .unwrap_or(std::ffi::OsStr::new("png"))
+        .to_string_lossy();
+    let dir = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        if entry
+            .file_name()
+            .to_str()
+            .is_some_and(|n| is_burst_shot(n, &stem, &ext))
+        {
+            gone(&entry.path())?;
+        }
+    }
+    Ok(())
+}
+
+/// A shot's clock for the log: a fixture's age, the virtual clock past the moment its visuals
+/// attached, which is the same on every run; else the virtual clock, which the frozen build makes
+/// the scene's age.
+fn shot_clock(game_time: &Time, fx: Option<&FxViewState>) -> f64 {
+    let now = game_time.elapsed();
+    fx.and_then(|s| s.attached_at)
+        .map_or(now, |t0| now.saturating_sub(t0))
+        .as_secs_f64()
+}
+
+/// Burst shot `shot`'s file: `<stem>-NNN.<ext>` beside `out`.
+fn burst_path(out: &str, shot: u32) -> String {
+    let path = Path::new(out);
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    let ext = path
+        .extension()
+        .unwrap_or(std::ffi::OsStr::new("png"))
+        .to_string_lossy();
+    path.with_file_name(format!("{stem}-{shot:03}.{ext}"))
+        .to_string_lossy()
+        .into_owned()
+}
 
 /// Cap on frames waiting for the screenshot save, so a capture never hangs.
 const SAVE_TIMEOUT_FRAMES: u32 = 120;
@@ -419,6 +639,8 @@ enum Phase {
     Probing(u32),
     /// Screenshot requested; waiting for the async save's `Capturing` marker to appear and clear.
     Saving { frames: u32, seen: bool },
+    /// Burst only: clock released between two shots, running [`CaptureCtx::burst_every`] steps.
+    Stepping(u32),
     /// Save done; a few grace frames, then `AppExit`.
     Done(u32),
 }
@@ -430,6 +652,23 @@ struct CaptureCtx {
     /// The scenario's name, for the output path and the probe line.
     name: &'static str,
     out: String,
+    /// [`burst_shots`]: shots after the age, 0 for the one shot at `out`.
+    burst: u32,
+    /// [`burst_every`]: fixed clock steps between two burst shots.
+    burst_every: u32,
+    /// [`burst_pan`] on a burst, else `None`.
+    pan: Option<[f32; 2]>,
+    /// [`scenarios::scene_dive`]: the eye's height over the water surface, first and last shot.
+    dive: Option<[f32; 2]>,
+    /// A dive scene's water surface under its eye, WoW Z, once [`find_dive_surface`] finds it.
+    surface: Option<f32>,
+    /// A golden water scene's settle met a one-colour frame and built on (logged once).
+    waited_flat: bool,
+    /// The frames of the stable runs a golden water scene spent on its clear colour, which extend
+    /// its build cap ([`build_cap_frames`]), up to [`BUILD_CAP_FRAMES`] of them.
+    flat_credit: u32,
+    /// The burst shot being taken, `0..burst`.
+    shot: u32,
     phase: Phase,
     /// The UI fixture is seeded ([`seed_ui_fixture`]).
     ui_seeded: bool,
@@ -444,7 +683,11 @@ struct CaptureCtx {
     resized: bool,
     /// `$WOW_CVAR_LATE` is applied (once, at first settle).
     late_cvars: bool,
+    /// [`quality_switches`]: the tiers still to switch to, one per settle, in order.
+    quality_switches: Vec<benilla_world::liquid::WaterQuality>,
     probe_samples: Vec<f32>,
+    /// The `$WOW_GPU_MS=1` meter's GPU milliseconds over the window; empty when it is off.
+    gpu_samples: Vec<f32>,
     /// Process CPU seconds at the first sample, the baseline for the probe line's `cpu_ms`.
     probe_cpu_start: Option<f64>,
     /// Wall-clock start of the run ([`capture_deadline`]). A real [`Instant`]: under the frozen
@@ -457,12 +700,46 @@ struct CaptureCtx {
     bailed: bool,
 }
 
+impl CaptureCtx {
+    /// Where the shot being taken goes: `out`, or the burst shot's [`burst_path`].
+    fn shot_path(&self) -> String {
+        if self.burst == 0 {
+            self.out.clone()
+        } else {
+            burst_path(&self.out, self.shot)
+        }
+    }
+
+    /// Every file the capture writes, in shot order: `out`, or each burst shot's [`burst_path`].
+    fn shot_paths(&self) -> Vec<String> {
+        if self.burst == 0 {
+            vec![self.out.clone()]
+        } else {
+            (0..self.burst).map(|i| burst_path(&self.out, i)).collect()
+        }
+    }
+}
+
 /// `$WOW_RESIZE=WxH`: resize the window (logical px) once the image first settles, then settle
 /// again before shooting.
 fn resize_request() -> Option<(u32, u32)> {
     let v = std::env::var("WOW_RESIZE").ok()?;
     let (w, h) = v.split_once('x')?;
     Some((w.parse().ok()?, h.parse().ok()?))
+}
+
+/// `$WOW_WATER_QUALITY_SWITCH=<tier>[,<tier>…]`: each time the image settles, set `waterQuality`
+/// to the next tier (a number or a name, [`benilla_world::liquid::WaterQuality::parse`]) as
+/// `/console waterQuality` would, then settle again; the shot is taken at the last. The boot tier
+/// is `$WOW_WATER_QUALITY`'s.
+fn quality_switches() -> Vec<benilla_world::liquid::WaterQuality> {
+    std::env::var("WOW_WATER_QUALITY_SWITCH")
+        .map(|v| {
+            v.split(',')
+                .filter_map(benilla_world::liquid::WaterQuality::parse)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// The present mode a perf probe uncaps to, shared with the live probe.
@@ -719,6 +996,16 @@ impl Plugin for CapturePlugin {
         if let Some(m) = scenario.as_ref().and_then(|s| s.map) {
             std::env::set_var("WOW_MAP", m.to_string());
         }
+        // A scene's forced weather rides `WOW_WEATHER`, which the weather tick reads once; a
+        // script already in the environment wins.
+        if let Some(w) = scenario
+            .as_ref()
+            .and_then(|s| scenarios::scene_weather(s.name))
+        {
+            if std::env::var_os("WOW_WEATHER").is_none() {
+                std::env::set_var("WOW_WEATHER", w);
+            }
+        }
         let shot_name = scenario.map(|s| s.name).or(glue.map(|g| g.name)).unwrap();
         let out = std::env::var("WOW_CAPTURE_OUT")
             .unwrap_or_else(|_| format!("target/visual/{shot_name}.png"));
@@ -735,6 +1022,13 @@ impl Plugin for CapturePlugin {
             .ok()
             .and_then(|v| v.parse().ok())
             .unwrap_or(0);
+        // A perf probe writes no image, so it leaves the files at `out` alone.
+        if probe_frames == 0 {
+            if let Err(e) = clear_old_shots(&out, burst_shots()) {
+                eprintln!("capture: cannot remove an earlier capture's shots at {out}: {e}");
+                std::process::exit(2);
+            }
+        }
         // The frozen clock for every run; a probe switches back to `Automatic` before its first
         // sample, or it would measure a constant 16.67 ms ([`CaptureCtx::frozen_clock`]).
         app.insert_resource(TimeUpdateStrategy::ManualDuration(CAPTURE_FRAME_DT))
@@ -753,20 +1047,37 @@ impl Plugin for CapturePlugin {
                 scenario,
                 name: shot_name,
                 out,
+                burst: burst_shots(),
+                burst_every: burst_every(),
+                pan: burst_pan(shot_name).filter(|_| burst_shots() > 1),
+                dive: scenario.and_then(|s| scenarios::scene_dive(s.name)),
+                surface: None,
+                waited_flat: false,
+                flat_credit: 0,
+                shot: 0,
                 phase: Phase::Building(0),
                 ui_seeded: false,
                 probe_frames,
                 frozen_clock: true,
                 resized: false,
                 late_cvars: false,
+                quality_switches: quality_switches(),
                 probe_samples: Vec::new(),
+                gpu_samples: Vec::new(),
                 probe_cpu_start: None,
                 started: Instant::now(),
                 deadline: capture_deadline(),
                 frames: 0,
                 bailed: false,
             })
-            .add_systems(Update, pin_scene.in_set(WorldStage::Present))
+            // A dive scene's eye stands on the surface its probe finds,
+            // so the probe runs ahead of the pin.
+            .add_systems(
+                Update,
+                (find_dive_surface, pin_scene)
+                    .chain()
+                    .in_set(WorldStage::Present),
+            )
             .add_systems(Update, seed_wind_player)
             // MONKEY (perf): the probe crowd (`WOW_PERF_CROWD`).
             .add_systems(Update, seed_perf_crowd)
@@ -830,7 +1141,17 @@ fn pin_scene(
                 * Quat::from_rotation_x(-req.el_deg.to_radians());
             (look + orbit * (Vec3::Z * req.dist), look)
         }
-        _ => (wow_to_bevy(scenario.eye), wow_to_bevy(scenario.look)),
+        _ => {
+            let (eye, look) = shot_pose(
+                &scenario,
+                ctx.pan,
+                ctx.dive,
+                ctx.surface,
+                ctx.shot,
+                ctx.burst,
+            );
+            (wow_to_bevy(eye), wow_to_bevy(look))
+        }
     };
     for mut t in &mut cam {
         *t = Transform::from_translation(eye).looking_at(look, Vec3::Y);
@@ -930,7 +1251,11 @@ fn drive_capture(
     mut exit: MessageWriter<AppExit>,
     // `ResMut` to re-anchor the clock at the probe's release (`Phase::Aging`).
     mut time: ResMut<Time<bevy::time::Real>>,
-    mut windows: Query<&mut Window, With<bevy::window::PrimaryWindow>>,
+    // `Cvars` for `$WOW_WATER_QUALITY_SWITCH`.
+    (mut windows, mut cvars): (
+        Query<&mut Window, With<bevy::window::PrimaryWindow>>,
+        Option<ResMut<crate::cvars::Cvars>>,
+    ),
     census: ProbeCensus,
     fx_req: Option<Res<FxViewRequest>>,
     wfx_req: Option<Res<waterfx::WaterFxView>>,
@@ -944,7 +1269,10 @@ fn drive_capture(
     mut time_strategy: ResMut<TimeUpdateStrategy>,
     // `None` on a glue-screen capture, which builds no composite lane.
     backdrop: Option<Res<crate::world_backdrop::WorldBackdrop>>,
-    mut late: LateCapture,
+    // Nested, not two more elements: a system takes at most 16 parameters and this one is full.
+    // `$WOW_GPU_MS=1`'s whole-frame GPU clock is `None` when the meter is off, because nothing
+    // registers then; see [`CaptureCtx::gpu_samples`] for why a vista probe needs it at all.
+    (mut late, gpu): (LateCapture, Option<Res<crate::perf::GpuMsShared>>),
 ) {
     // The wall-clock ceiling covers every phase: a fixture may never attach, a readback may never
     // land ([`capture_deadline`]).
@@ -983,7 +1311,8 @@ fn drive_capture(
                     .spawn((Screenshot::primary_window(), StabilityShot))
                     .observe(watch_frame);
             }
-            let capped = n + 1 >= BUILD_CAP_FRAMES;
+            let stable = stable_frames(ctx.name);
+            let capped = n + 1 >= build_cap_frames(ctx.name, ctx.flat_credit);
             if capped {
                 warn!(
                     "capture: the image never settled in {} frames ({} stable); the shot is not \
@@ -992,24 +1321,51 @@ fn drive_capture(
                     watch.stable,
                 );
             }
-            // Stability does not prove content: a lane that renders nothing is stable too. Color
-            // channels only, since alpha is opaque even on a black frame.
-            if watch.stable >= stable_frames() || capped {
-                if let Some(px) = watch.prev.as_deref() {
-                    if px
-                        .as_chunks::<4>()
-                        .0
-                        .iter()
-                        .all(|p| p[0] == 0 && p[1] == 0 && p[2] == 0)
-                    {
+            // Stability does not prove content: a lane that renders nothing is stable too, and so
+            // is the clear colour a world scene shows before it streams in. Color channels only,
+            // since alpha is opaque even on a black frame.
+            if watch.stable >= stable || capped {
+                if let Some((first, rest)) = watch
+                    .prev
+                    .as_deref()
+                    .and_then(|px| px.as_chunks::<4>().0.split_first())
+                {
+                    let flat = rest.iter().all(|p| p[..3] == first[..3]);
+                    let waits = scenarios::water_scene_names().any(|s| s == ctx.name);
+                    let verdict = settle_verdict(flat, waits, capped, fixture_age.is_some());
+                    if verdict == Settle::BuildOn {
+                        if !ctx.waited_flat {
+                            ctx.waited_flat = true;
+                            info!(
+                                "capture: {} stable frames of one colour {:?}; the world is not \
+                                 in yet, building on",
+                                watch.stable,
+                                &first[..3],
+                            );
+                        }
+                        // The clear colour is no part of the build: its run extends the cap.
+                        ctx.flat_credit = credit_clear_run(ctx.flat_credit, watch.stable);
+                        watch.stable = 0;
+                    } else if matches!(verdict, Settle::Flat | Settle::Failed) {
                         error!(
-                            "capture: settled image is EMPTY — every color channel is zero; the \
-                             scene rendered nothing"
+                            "capture: settled image is FLAT — every pixel is {:?} in the \
+                             readback's channel order; the scene rendered nothing",
+                            &first[..3],
                         );
+                        if verdict == Settle::Failed {
+                            error!(
+                                "capture: FAILED — {} never left its clear colour; exiting \
+                                 nonzero",
+                                ctx.name
+                            );
+                            ctx.bailed = true;
+                            exit.write(AppExit::error());
+                            return;
+                        }
                     }
                 }
             }
-            if watch.stable < stable_frames() && !capped {
+            if watch.stable < stable && !capped {
                 Phase::Building(n + 1)
             } else if let Some((rw, rh)) = resize_request().filter(|_| !ctx.resized) {
                 // `$WOW_RESIZE`: resize after the UI was built and measured at the boot size, the
@@ -1036,6 +1392,22 @@ fn drive_capture(
                 watch.stable = 0;
                 info!("capture: late CVars written, re-settling");
                 Phase::Building(0)
+            } else if !ctx.quality_switches.is_empty() {
+                // `$WOW_WATER_QUALITY_SWITCH`: through the CVar, so the switch takes the player's
+                // path from the observer to the materials' pipeline key.
+                let tier = ctx.quality_switches.remove(0);
+                match cvars.as_deref_mut() {
+                    Some(cvars) => {
+                        cvars.set("waterQuality", tier.cvar());
+                    }
+                    None => warn!("capture: no CVar registry, so waterQuality cannot switch"),
+                }
+                watch.stable = 0;
+                info!(
+                    "capture: waterQuality {} ({tier:?}), re-settling",
+                    tier.cvar()
+                );
+                Phase::Building(0)
             } else if fixture_age.is_some() {
                 if let Some(state) = fx_state.as_deref_mut() {
                     state.armed = true; // the fixture spawns now, its age clock clean
@@ -1046,7 +1418,7 @@ fn drive_capture(
                 info!(
                     "capture: image settled after {} frames, aging {}",
                     n + 1,
-                    age_frames()
+                    age_frames(ctx.name)
                 );
                 Phase::Aging(0)
             }
@@ -1055,15 +1427,25 @@ fn drive_capture(
             let aged = match (fixture_age, &fx_state) {
                 (Some(age), Some(state)) => state
                     .attached_at
-                    .is_some_and(|t0| game_time.elapsed_secs() - t0 >= age),
+                    .is_some_and(|t0| game_time.elapsed_secs() - t0.as_secs_f32() >= age),
                 _ => true,
             };
             if aged {
+                let path = ctx.shot_path();
                 commands
                     .spawn(Screenshot::primary_window())
-                    .observe(save_to_disk(ctx.out.clone()));
-                dump_mirror_beside(&mut commands, &ctx.out, &late.mirror);
-                info!("capture: effect aged, writing {}", ctx.out);
+                    .observe(save_to_disk(path.clone()));
+                if ctx.burst > 0 {
+                    info!(
+                        "capture: effect aged, burst of {} shots {} steps apart; shot 0 at {:.6} \
+                         s, writing {path}",
+                        ctx.burst,
+                        ctx.burst_every,
+                        shot_clock(&game_time, fx_state.as_deref()),
+                    );
+                } else {
+                    info!("capture: effect aged, writing {path}");
+                }
                 Phase::Saving {
                     frames: 0,
                     seen: false,
@@ -1077,7 +1459,7 @@ fn drive_capture(
                 capture_lua("WOW_CAPTURE_SETUP", "setup", late.script.take());
             }
             // No restart on late arrivals: the image already stopped changing before release.
-            if n + 1 < age_frames() {
+            if n + 1 < age_frames(ctx.name) {
                 Phase::Aging(n + 1)
             } else if ctx.probe_frames > 0 {
                 // Hand the clock back to real time before the first sample, or `Probing` would
@@ -1097,19 +1479,74 @@ fn drive_capture(
                         w.present_mode = probe_uncap_mode();
                     }
                 }
+                // An instrumented run opens unfocused (`benilla_world::bgwin`), and bevy's default
+                // `WinitSettings::game()` updates an unfocused window at 60 Hz whatever the present
+                // mode: the probe runs the loop continuously, so the frame rate is the frame cost.
+                commands.insert_resource(bevy::winit::WinitSettings::continuous());
                 info!(
                     "probe: scene aged {} frames; vsync {}, warming {PROBE_WARMUP_FRAMES} frames",
-                    age_frames(),
+                    age_frames(ctx.name),
                     if keep_vsync { "KEPT ON" } else { "off" }
                 );
                 Phase::ProbeWarmup(0)
             } else {
                 capture_lua("WOW_CAPTURE_EVAL", "eval", late.script.take());
+                // A dive's eye stands on its surface: without one the shot shows the wrong place.
+                if ctx.dive.is_some() && ctx.surface.is_none() {
+                    error!(
+                        "capture: FAILED — {} found no water surface under its eye; no image \
+                         written",
+                        ctx.name
+                    );
+                    ctx.bailed = true;
+                    exit.write(AppExit::error());
+                    return;
+                }
+                let path = ctx.shot_path();
                 commands
                     .spawn(Screenshot::primary_window())
-                    .observe(save_to_disk(ctx.out.clone()));
-                dump_mirror_beside(&mut commands, &ctx.out, &late.mirror);
-                info!("capture: scene aged, writing {}", ctx.out);
+                    .observe(save_to_disk(path.clone()));
+                if ctx.burst > 0 {
+                    if let Some(scenario) = ctx.scenario {
+                        if let Err(e) = write_poses(&ctx, &scenario) {
+                            error!(
+                                "capture: cannot write the burst's poses beside {}: {e}",
+                                ctx.out
+                            );
+                        }
+                    }
+                    let pan = ctx.pan.map_or(String::new(), |[yaw, pitch]| {
+                        format!(", panning ±{yaw}° heading and ±{pitch}° elevation")
+                    });
+                    info!(
+                        "capture: scene aged, burst of {} shots {} steps apart{pan}; shot 0 at \
+                         {:.6} s, writing {path}",
+                        ctx.burst,
+                        ctx.burst_every,
+                        game_time.elapsed_secs_f64(),
+                    );
+                } else {
+                    info!("capture: scene aged, writing {path}");
+                }
+                Phase::Saving {
+                    frames: 0,
+                    seen: false,
+                }
+            }
+        }
+        Phase::Stepping(n) => {
+            if n + 1 < ctx.burst_every {
+                Phase::Stepping(n + 1)
+            } else {
+                let path = ctx.shot_path();
+                commands
+                    .spawn(Screenshot::primary_window())
+                    .observe(save_to_disk(path.clone()));
+                info!(
+                    "capture: burst shot {} at {:.6} s, writing {path}",
+                    ctx.shot,
+                    shot_clock(&game_time, fx_state.as_deref()),
+                );
                 Phase::Saving {
                     frames: 0,
                     seen: false,
@@ -1127,6 +1564,13 @@ fn drive_capture(
         Phase::Probing(n) => {
             let ms = time.delta_secs() * 1000.0;
             ctx.probe_samples.push(ms);
+            // The meter reads zero until its first delta lands; a zero is "not yet" and is dropped.
+            if let Some(gpu) = gpu.as_ref() {
+                let ns = gpu.0.load(std::sync::atomic::Ordering::Relaxed);
+                if ns > 0 {
+                    ctx.gpu_samples.push(ns as f32 / 1.0e6);
+                }
+            }
             // `==`, not `>=`: `AppExit` takes a frame or two to drain, and `>=` would print twice.
             if n + 1 == ctx.probe_frames {
                 let mut v = ctx.probe_samples.clone();
@@ -1170,9 +1614,26 @@ fn drive_capture(
                     .single()
                     .map(|w| format!(" present={:?}", w.present_mode))
                     .unwrap_or_default();
+                // The GPU meter's percentiles over the window (`$WOW_GPU_MS=1`), empty when it is off.
+                let gpu_line = if ctx.gpu_samples.is_empty() {
+                    String::new()
+                } else {
+                    let mut g = ctx.gpu_samples.clone();
+                    g.sort_by(f32::total_cmp);
+                    let gat = |q: f32| g[(((g.len() - 1) as f32) * q).round() as usize];
+                    let gmean = g.iter().sum::<f32>() / g.len() as f32;
+                    format!(
+                        " gpu_n={} gpu_mean={gmean:.2} gpu_p50={:.2} gpu_p95={:.2} gpu_p99={:.2} gpu_max={:.2}",
+                        g.len(),
+                        gat(0.50),
+                        gat(0.95),
+                        gat(0.99),
+                        g[g.len() - 1],
+                    )
+                };
                 // One greppable line on stdout, clear of log filtering.
                 println!(
-                    "FPS_PROBE scenario={} frames={} mean_ms={mean:.2} p50_ms={:.2} p95_ms={:.2} p99_ms={:.2} max_ms={:.2} fps={:.1} emitters={emitters} active={active} particles={live} submeshes={submeshes} drawn={drawn} entities={entity_count} px={}x{}{world_px}{cpu}{present}",
+                    "FPS_PROBE scenario={} frames={} mean_ms={mean:.2} p50_ms={:.2} p95_ms={:.2} p99_ms={:.2} max_ms={:.2} fps={:.1} emitters={emitters} active={active} particles={live} submeshes={submeshes} drawn={drawn} entities={entity_count} px={}x{}{world_px}{cpu}{present}{gpu_line}",
                     ctx.name,
                     v.len(),
                     at(0.50),
@@ -1191,7 +1652,12 @@ fn drive_capture(
             let busy = !capturing.is_empty();
             let seen = seen || busy;
             if (seen && !busy) || frames + 1 >= SAVE_TIMEOUT_FRAMES {
-                Phase::Done(0)
+                if ctx.shot + 1 < ctx.burst {
+                    ctx.shot += 1;
+                    Phase::Stepping(0)
+                } else {
+                    Phase::Done(0)
+                }
             } else {
                 Phase::Saving {
                     frames: frames + 1,
@@ -1202,14 +1668,20 @@ fn drive_capture(
         Phase::Done(n) => {
             if n + 1 >= EXIT_GRACE_FRAMES {
                 // Exit on what is on disk: a save that timed out without a file is a failed
-                // capture, so `scripts/visual.sh`'s `set -e` stops the sweep at it.
-                if Path::new(&ctx.out).is_file() {
-                    info!("capture: saved {}, exiting", ctx.out);
+                // capture, so `scripts/visual.sh`'s `set -e` stops the sweep at it. A burst needs
+                // every shot, since a gap would shift every rate read across the series.
+                let missing: Vec<String> = ctx
+                    .shot_paths()
+                    .into_iter()
+                    .filter(|p| !Path::new(p).is_file())
+                    .collect();
+                if missing.is_empty() {
+                    info!("capture: saved {}, exiting", ctx.shot_path());
                     exit.write(AppExit::Success);
                 } else {
                     error!(
                         "capture: FAILED — no file at {} after the save window; exiting nonzero",
-                        ctx.out
+                        missing.join(", ")
                     );
                     exit.write(AppExit::error());
                 }
@@ -1220,7 +1692,7 @@ fn drive_capture(
         }
     };
     // The clock runs only once the image has stopped changing ([`hold_clock`]): held while
-    // building and while saving, running while aging.
+    // building and while saving, running while aging and between burst shots.
     if ctx.frozen_clock {
         let held = match ctx.phase {
             Phase::Building(_) => true,
@@ -1234,5 +1706,438 @@ fn drive_capture(
             (true, false) => clock.pause(),
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::local_state::test_env::{EnvGuard, ENV_LOCK};
+
+    /// A capture run's systems initialize in the client's own world, so a parameter that overlaps
+    /// the VM turn's call host fails here and not at the first capture's schedule build.
+    #[test]
+    fn every_capture_system_initializes_in_the_client() {
+        let _l = ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _c = EnvGuard::set("WOW_CAPTURE", "ui-trainer");
+        let mut app = crate::game_plugins::schedule_tests::headless_client_with(|app| {
+            app.add_plugins(super::CapturePlugin);
+        });
+        let world = app.world_mut();
+        let labels: Vec<_> = world
+            .resource::<bevy::ecs::schedule::Schedules>()
+            .iter()
+            .map(|(_, s)| s.label())
+            .collect();
+        let mut seen = false;
+        for label in labels {
+            world.schedule_scope(label, |world, schedule| {
+                schedule.graph_mut().systems.initialize(world);
+                seen |=
+                    schedule.graph().systems.iter().any(|(_, system, _)| {
+                        system.name().to_string().contains("seed_ui_fixture")
+                    });
+            });
+        }
+        assert!(
+            seen,
+            "the census reads the capture seed among the client's systems"
+        );
+    }
+    /// The combo-points fixture's rogue banks its points on the wolf it selects, so the getter
+    /// the dots read answers four through the host, as in game (`0x51a1f3`-`0x51a20d`).
+    #[test]
+    fn the_combo_fixture_banks_its_points_on_its_target() {
+        use bevy::ecs::system::RunSystemOnce;
+        let _l = ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _c = EnvGuard::set("WOW_CAPTURE", "ui-combopoints");
+        let mut app = crate::game_plugins::schedule_tests::headless_client_with(|app| {
+            app.add_plugins(super::CapturePlugin);
+        });
+        let world = app.world_mut();
+        {
+            let mut progress = world.resource_mut::<super::WorldLoadProgress>();
+            progress.ready = 1;
+            progress.total = 1;
+        }
+        world.insert_non_send_resource(benilla_ui::script::UiScript::new().unwrap());
+        world.init_resource::<crate::player::Player>();
+        world.init_resource::<crate::loading_screen::LoadingScreen>();
+        world.init_resource::<crate::ui_quest::QuestGiver>();
+        world.init_resource::<crate::ui_loot::LootState>();
+        world.init_resource::<crate::net::HomeBind>();
+        world
+            .run_system_once(super::fixtures::seed_ui_fixture)
+            .unwrap();
+        world.flush();
+        let read = crate::script_calls::with_hosted_vm(world, |s| {
+            s.expect("a VM")
+                .eval::<(i64, Option<i64>)>("return GetComboPoints(), UnitExists('target')")
+                .unwrap()
+        });
+        assert_eq!(read, (4, Some(1)));
+    }
+    /// The character fixture's doll, by number: once its seed's spawns land, the worn slots'
+    /// texture getters answer through the host, and the window opened over them shows those
+    /// textures on the doll's buttons and the buffed stamina green.
+    #[test]
+    fn the_char_fixture_fills_the_doll() {
+        use bevy::ecs::system::RunSystemOnce;
+        let _data = benilla_formats::wow_data_or_skip!();
+        let _l = ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _c = EnvGuard::set("WOW_CAPTURE", "ui-char");
+        let mut app = crate::game_plugins::schedule_tests::headless_client_with(|app| {
+            app.add_plugins(super::CapturePlugin);
+        });
+        let world = app.world_mut();
+        {
+            let mut progress = world.resource_mut::<super::WorldLoadProgress>();
+            progress.ready = 1;
+            progress.total = 1;
+        }
+        let script = benilla_ui::script::UiScript::new().unwrap();
+        for f in crate::ui_script::test_ui::CHARACTER_UI {
+            crate::ui_script::test_ui::load_ui_strict(&script, f);
+        }
+        world.insert_non_send_resource(script);
+        world.init_resource::<crate::player::Player>();
+        world.init_resource::<crate::loading_screen::LoadingScreen>();
+        world.init_resource::<crate::ui_quest::QuestGiver>();
+        world.init_resource::<crate::ui_loot::LootState>();
+        world.init_resource::<crate::net::HomeBind>();
+        // The level line's race and class names.
+        let tables = crate::ui_unit::TestNames::english();
+        world.insert_resource(crate::chr_classes::ChrRaceTable(tables.races));
+        world.insert_resource(crate::chr_classes::ChrClassTable(tables.classes));
+        // The fixture's displays (sword, shield, hearthstone), each with its own icon.
+        let icon = |name: &str| benilla_formats::ItemDisplay {
+            icon: Some(name.into()),
+            ..Default::default()
+        };
+        world.insert_resource(crate::entities::ItemDisplays::icons_for_tests(
+            benilla_formats::ItemDisplayCatalog::from_displays(std::collections::HashMap::from([
+                (1542, icon("SWORD")),
+                (18730, icon("SHIELD")),
+                (6418, icon("STONE")),
+            ])),
+        ));
+        world
+            .run_system_once(super::fixtures::seed_ui_fixture)
+            .unwrap();
+        world.flush();
+        // Chest, main hand, ranged and ammo: the getters, then the buttons the window drew.
+        let read = crate::script_calls::with_hosted_vm(world, |s| {
+            s.expect("a VM")
+                .eval::<Vec<String>>(
+                    r#"local t = {}
+                    for i, slot in ipairs({5, 16, 18, 0}) do
+                        t[i] = GetInventoryItemTexture("player", slot) or "none"
+                    end
+                    for i, name in ipairs({"Chest", "MainHand", "Ranged", "Ammo"}) do
+                        local tex = getglobal("Character" .. name .. "SlotIconTexture")
+                        t[4 + i] = tex:GetTexture() or "none"
+                    end
+                    t[9] = CharacterStatFrame3StatText:GetText() or "none"
+                    t[10] = CharacterFrame:IsVisible() and "shown" or "hidden"
+                    return t"#,
+                )
+                .unwrap()
+        });
+        let errors = world
+            .non_send_resource::<benilla_ui::script::UiScript>()
+            .errors();
+        assert!(errors.is_empty(), "the open runs clean: {errors:?}");
+        assert_eq!(read[9], "shown");
+        let icons = ["SHIELD", "SWORD", "STONE", "STONE"];
+        let shown = |t: &str, icon: &str| t.to_ascii_uppercase().ends_with(icon);
+        for (i, icon) in icons.iter().enumerate() {
+            assert!(shown(&read[i], icon), "the getter, slot {i}: {read:?}");
+            assert!(shown(&read[4 + i], icon), "the button, slot {i}: {read:?}");
+        }
+        assert!(
+            read[8].starts_with("|cff20ff20"),
+            "the stamina line: {read:?}"
+        );
+    }
+
+    /// The vendor and trainer fixtures open through the lists' own opens, so each queues its
+    /// window's `MERCHANT_SHOW` or `TRAINER_SHOW` as a list does.
+    #[test]
+    fn the_window_fixtures_queue_their_show() {
+        use bevy::ecs::system::RunSystemOnce;
+        for scenario in ["ui-merchant", "ui-trainer"] {
+            let _l = ENV_LOCK
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _c = EnvGuard::set("WOW_CAPTURE", scenario);
+            let mut app = crate::game_plugins::schedule_tests::headless_client_with(|app| {
+                app.add_plugins(super::CapturePlugin);
+            });
+            let world = app.world_mut();
+            {
+                let mut progress = world.resource_mut::<super::WorldLoadProgress>();
+                progress.ready = 1;
+                progress.total = 1;
+            }
+            world.insert_non_send_resource(benilla_ui::script::UiScript::new().unwrap());
+            world.init_resource::<crate::player::Player>();
+            world.init_resource::<crate::loading_screen::LoadingScreen>();
+            world.init_resource::<crate::ui_bank::BankOpen>();
+            world.init_resource::<crate::ui_quest::QuestGiver>();
+            world.init_resource::<crate::ui_loot::LootState>();
+            world.init_resource::<crate::net::HomeBind>();
+            world
+                .run_system_once(super::fixtures::seed_ui_fixture)
+                .unwrap();
+            world.flush();
+            let shows = world
+                .resource::<crate::ui_merchant::MerchantLane>()
+                .stamped()
+                .len()
+                + world
+                    .resource::<crate::ui_trainer::TrainerLane>()
+                    .stamped()
+                    .len();
+            assert_eq!(shows, 1, "{scenario}");
+        }
+    }
+    /// A golden water scene settles on its own stable run and runs its own age; every other scene
+    /// takes the defaults.
+    #[test]
+    fn a_golden_water_scene_carries_its_own_settle_and_age() {
+        use crate::local_state::test_env::{EnvGuard, ENV_LOCK};
+        let _l = ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _s = EnvGuard::unset("WOW_CAPTURE_STABLE");
+        let _a = EnvGuard::unset("WOW_CAPTURE_AGE");
+        for name in scenarios::water_scene_names() {
+            assert_eq!(stable_frames(name), WATER_STABLE_FRAMES, "{name}");
+            assert_eq!(age_frames(name), WATER_AGE_FRAMES, "{name}");
+        }
+        assert_eq!(stable_frames("water-noon"), STABLE_FRAMES);
+        assert_eq!(age_frames("water-noon"), AGE_FRAMES);
+        let _s = EnvGuard::set("WOW_CAPTURE_STABLE", "45");
+        let _a = EnvGuard::set("WOW_CAPTURE_AGE", "150");
+        assert_eq!(
+            stable_frames("water-loch-modan"),
+            45,
+            "the env var still wins"
+        );
+        assert_eq!(
+            age_frames("water-loch-modan"),
+            150,
+            "the env var still wins"
+        );
+    }
+
+    /// A pan turns the look-at point about the eye from −pan to +pan over the burst, at the
+    /// scene's distance; the middle shot of an odd burst is the scene's own view.
+    #[test]
+    fn a_pan_sweeps_the_view_either_side_of_the_scene() {
+        let eye = [10.0, 20.0, 5.0];
+        let look = [110.0, 20.0, 5.0]; // heading 0, level, 100 yd
+        let heading = |l: [f32; 3]| (l[1] - eye[1]).atan2(l[0] - eye[0]).to_degrees();
+        let elev = |l: [f32; 3]| {
+            let d = Vec3::from(l) - Vec3::from(eye);
+            (d.z / d.length()).asin().to_degrees()
+        };
+        let dist = |l: [f32; 3]| (Vec3::from(l) - Vec3::from(eye)).length();
+        assert_eq!(pan_pose(eye, look, None, 3, 9), look, "no pan");
+        assert_eq!(
+            pan_pose(eye, look, Some([20.0, 10.0]), 0, 1),
+            look,
+            "a still"
+        );
+        let pan = Some([20.0, 10.0]);
+        let first = pan_pose(eye, look, pan, 0, 9);
+        let mid = pan_pose(eye, look, pan, 4, 9);
+        let last = pan_pose(eye, look, pan, 8, 9);
+        assert!((heading(first) + 20.0).abs() < 1e-3, "{}", heading(first));
+        assert!((elev(first) + 10.0).abs() < 1e-3, "{}", elev(first));
+        assert!((heading(last) - 20.0).abs() < 1e-3, "{}", heading(last));
+        assert!((elev(last) - 10.0).abs() < 1e-3, "{}", elev(last));
+        assert!((Vec3::from(mid) - Vec3::from(look)).length() < 1e-3);
+        for l in [first, mid, last] {
+            assert!((dist(l) - 100.0).abs() < 1e-2, "{}", dist(l));
+        }
+        // A quarter of the way along: a quarter of the sweep, −20° to −10°.
+        let q = pan_pose(eye, look, pan, 2, 9);
+        assert!((heading(q) + 10.0).abs() < 1e-3, "{}", heading(q));
+    }
+
+    /// A dive stands the eye on the surface found, at its first height for a still, swept to its
+    /// last over a burst, the look-at moved with it; before the surface is found, the scene's own.
+    #[test]
+    fn a_dive_stands_the_eye_on_the_surface_and_sweeps_its_height() {
+        let scenario = Scenario {
+            name: "dive",
+            map: None,
+            eye: [10.0, 20.0, 5.0],
+            look: [110.0, 20.0, 15.0],
+            minute: 720,
+            ui: None,
+        };
+        let dive = Some([2.0, -3.0]);
+        let pose = |surface, shot, shots| shot_pose(&scenario, None, dive, surface, shot, shots);
+        assert_eq!(
+            pose(None, 3, 6),
+            (scenario.eye, scenario.look),
+            "no surface yet"
+        );
+        assert_eq!(
+            pose(Some(-1.0), 0, 0),
+            ([10.0, 20.0, 1.0], [110.0, 20.0, 11.0]),
+            "a still"
+        );
+        assert_eq!(pose(Some(-1.0), 0, 6).0[2], 1.0);
+        assert_eq!(pose(Some(-1.0), 2, 6).0[2], -1.0);
+        let (eye, look) = pose(Some(-1.0), 5, 6);
+        assert_eq!((eye[2], look[2]), (-4.0, 6.0));
+        assert_eq!(
+            shot_pose(&scenario, None, None, Some(-1.0), 5, 6),
+            (scenario.eye, scenario.look),
+            "not a dive"
+        );
+    }
+
+    /// A run removes the files an earlier capture to its path left: a still its own shot, a burst
+    /// every numbered shot of its stem, a longer burst's included, and its poses. Neither touches
+    /// the other's files nor another stem's.
+    #[test]
+    fn a_capture_starts_without_an_earlier_runs_shots() {
+        let dir =
+            std::env::temp_dir().join(format!("benilla-capture-clear-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let files = [
+            "s.png",
+            "s-000.png",
+            "s-059.png",
+            "s-1200.png",
+            "s.poses.csv",
+            "s-ref.png",
+            "s@fresnel-000.png",
+            "s-00.png",
+            "s-000.txt",
+            "t-000.png",
+        ];
+        let fill = || {
+            for f in files {
+                std::fs::write(dir.join(f), b"x").unwrap();
+            }
+        };
+        let left = || {
+            let mut v: Vec<String> = std::fs::read_dir(&dir)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .collect();
+            v.sort();
+            v
+        };
+        let out = dir.join("s.png").to_string_lossy().into_owned();
+        fill();
+        clear_old_shots(&out, 3).unwrap();
+        assert_eq!(
+            left(),
+            [
+                "s-00.png",
+                "s-000.txt",
+                "s-ref.png",
+                "s.png",
+                "s@fresnel-000.png",
+                "t-000.png"
+            ]
+        );
+        fill();
+        clear_old_shots(&out, 0).unwrap();
+        assert!(!dir.join("s.png").exists());
+        assert_eq!(
+            left().len(),
+            files.len() - 1,
+            "a still removes its shot alone"
+        );
+        clear_old_shots(&out, 0).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The clear colour's stable runs extend a golden water scene's build cap, not its build.
+    #[test]
+    fn the_clear_colours_wait_does_not_count_against_the_build() {
+        use crate::local_state::test_env::{EnvGuard, ENV_LOCK};
+        let _l = ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _s = EnvGuard::unset("WOW_CAPTURE_STABLE");
+        let base = build_cap_frames("water-loch-modan", 0);
+        assert_eq!(base, BUILD_CAP_FRAMES + WATER_STABLE_FRAMES);
+        assert_eq!(build_cap_frames("water-loch-modan", 600), base + 600);
+        // Each run on the clear colour adds its length, up to one whole build.
+        let credit = credit_clear_run(credit_clear_run(0, 300), 300);
+        assert_eq!(credit, 600);
+        assert_eq!(credit_clear_run(1700, 300), BUILD_CAP_FRAMES);
+        assert_eq!(credit_clear_run(BUILD_CAP_FRAMES, 300), BUILD_CAP_FRAMES);
+    }
+
+    /// The four verdicts on a settled build's last frame: a frame that shows something is shot; a
+    /// golden water scene on its clear colour builds on until its cap, then fails; any other scene
+    /// shoots its one colour, logged FLAT; a fixture viewer's one colour is no verdict, since its
+    /// subject arms after the settle.
+    #[test]
+    fn a_settled_frame_is_shot_built_on_flagged_or_failed() {
+        for waits in [false, true] {
+            for capped in [false, true] {
+                for fixture in [false, true] {
+                    let v = settle_verdict(false, waits, capped, fixture);
+                    assert_eq!(v, Settle::Shoot, "{waits} {capped} {fixture}");
+                }
+            }
+        }
+        assert_eq!(settle_verdict(true, true, false, false), Settle::BuildOn);
+        assert_eq!(settle_verdict(true, true, true, false), Settle::Failed);
+        assert_eq!(settle_verdict(true, false, false, false), Settle::Flat);
+        assert_eq!(settle_verdict(true, false, true, false), Settle::Flat);
+        assert_eq!(settle_verdict(true, false, false, true), Settle::Shoot);
+        assert_eq!(settle_verdict(true, false, true, true), Settle::Shoot);
+    }
+
+    /// A fixture's shot clock is its age to the nanosecond, whatever frame it attached on, so two
+    /// runs of one fixture log the same times.
+    #[test]
+    fn a_fixtures_shot_clock_does_not_depend_on_when_it_attached() {
+        let aged = CAPTURE_FRAME_DT * 90;
+        for attach in [1_u32, 97, 1571, 1974, 4000] {
+            let mut time = Time::<()>::default();
+            time.advance_by(CAPTURE_FRAME_DT * attach);
+            let fx = FxViewState {
+                attached_at: Some(time.elapsed()),
+                ..Default::default()
+            };
+            time.advance_by(aged);
+            assert_eq!(
+                shot_clock(&time, Some(&fx)),
+                aged.as_secs_f64(),
+                "attached at {attach}"
+            );
+        }
+    }
+
+    /// Burst shots sit beside the single shot's path, numbered from 000, keeping its extension.
+    #[test]
+    fn burst_shots_are_numbered_beside_the_output() {
+        assert_eq!(
+            burst_path("/data/scratch/golden/water-canal.png", 0),
+            "/data/scratch/golden/water-canal-000.png"
+        );
+        assert_eq!(burst_path("shot.png", 7), "shot-007.png");
+        assert_eq!(
+            burst_path("target/visual/a.b.png", 12),
+            "target/visual/a.b-012.png"
+        );
     }
 }

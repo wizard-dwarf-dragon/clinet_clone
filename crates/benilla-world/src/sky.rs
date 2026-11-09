@@ -299,6 +299,27 @@ fn apply_sky_visibility(
     }
 }
 
+/// The dome's seven uniform rows (`sky0..sky4`, `fog`, `warp`): the dome material's, and the water
+/// march's for its sky hits, which agree with the dome only on the same bytes.
+pub fn dome_uniforms(light: &WowLighting) -> [Vec4; 7] {
+    // Quantized to bytes: Light.dbc stops are byte colours.
+    let sky = light.sky.map(|c| col(benilla_assets::quant255(c)));
+    let f = benilla_assets::quant255(light.fog_color);
+    // `fog.w` is unused by the shader.
+    let fog = Vec4::new(f[0], f[1], f[2], 0.0);
+    // Dawn/dusk warp: strength S and the sun's azimuth `atan2(z, x)`, quantized to 1/4096; S = 0
+    // (midday, or a `highlightSky` 0 zone) leaves the gradient untouched.
+    let s = light.celestial_dir;
+    let sun_az = s.z.atan2(s.x);
+    let warp = Vec4::new(
+        benilla_assets::quantize(light.sky_warp, 4096.0),
+        benilla_assets::quantize(sun_az, 4096.0),
+        0.0,
+        0.0,
+    );
+    [sky[0], sky[1], sky[2], sky[3], sky[4], fog, warp]
+}
+
 /// Push the time-of-day sky stops and fog colour (`WowLighting`) into the dome material.
 #[allow(clippy::too_many_arguments)]
 fn update_sky_colors(
@@ -314,26 +335,12 @@ fn update_sky_colors(
     let Ok(handle) = dome.single() else {
         return;
     };
-    // Quantized to bytes (Light.dbc stops are byte colours) and write-gated, since a `get_mut`
-    // alone re-uploads the material.
-    let sky: Vec<Vec4> = light
-        .sky
-        .iter()
-        .map(|c| col(benilla_assets::quant255(*c)))
-        .collect();
-    let f = benilla_assets::quant255(light.fog_color);
-    // `fog.w` is unused by the shader.
-    let fog = Vec4::new(f[0], f[1], f[2], 0.0);
-    // Dawn/dusk warp: strength S and the sun's azimuth `atan2(z, x)`, quantized to 1/4096; S = 0
-    // (midday, or a `highlightSky` 0 zone) leaves the gradient untouched.
-    let s = light.celestial_dir;
-    let sun_az = s.z.atan2(s.x);
-    let warp = Vec4::new(
-        benilla_assets::quantize(light.sky_warp, 4096.0),
-        benilla_assets::quantize(sun_az, 4096.0),
-        0.0,
-        0.0,
-    );
+    // Write-gated, since a `get_mut` alone re-uploads the material. The seven dome rows come from
+    // `dome_uniforms`, the one function the water march also reads them through: the march asks
+    // the dome for the sky along a reflected ray, and that is only the sky on screen if both run
+    // the same law on the same bytes.
+    let [sky0, sky1, sky2, sky3, sky4, fog, warp] = dome_uniforms(&light);
+    let sky = [sky0, sky1, sky2, sky3, sky4];
     // MONKEY (sky): the Enhanced/High inputs; all zero at Classic so the write gate stays quiet.
     let (fx, sun_v, glow) = sky_fx_inputs(&light, *quality, &clouds);
     // MONKEY (fog): rows B-D as packed for the light buffer; clock lanes are not read here.
@@ -405,4 +412,43 @@ fn sky_fx_inputs(
         Vec4::new(q(sun.x), q(sun.y), q(sun.z), 0.0),
         Vec4::new(q(glow.x), q(glow.y), q(glow.z), 0.0),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    /// The text between the dome-law markers of one shader.
+    fn dome_law(wgsl: &str) -> &str {
+        let begin = wgsl
+            .find("// ---- dome law: begin")
+            .expect("the dome-law begin marker");
+        let end = wgsl[begin..]
+            .find("// ---- dome law: end")
+            .map(|e| begin + e)
+            .expect("the dome-law end marker");
+        &wgsl[begin..end]
+    }
+
+    /// **The water's sky hits and the dome must be one law.** The march asks `dome_color` for the
+    /// sky along a reflected ray instead of reading the colour buffer, and that is only the sky on
+    /// screen if both shaders run the same function on the same bytes (`dome_uniforms`). The
+    /// function is duplicated rather than imported — no WGSL in this tree shares code across crates,
+    /// and the one attempt to (the model prepass twin) broke the model lane — so this is what keeps
+    /// the copies from drifting: edit one, and this fails until the other matches.
+    #[test]
+    fn the_dome_law_is_shared_verbatim() {
+        let sky = include_str!("shaders/sky.wgsl");
+        let liquid = include_str!("../../benilla-assets/src/shaders/liquid.wgsl");
+        let lut = include_str!("../../benilla-water/src/shaders/sky_lut.wgsl");
+        assert_eq!(
+            dome_law(sky),
+            dome_law(liquid),
+            "sky.wgsl and liquid.wgsl carry different dome laws — copy the edited one across"
+        );
+        assert_eq!(
+            dome_law(sky),
+            dome_law(lut),
+            "sky.wgsl and sky_lut.wgsl carry different dome laws — copy the edited one across"
+        );
+        assert!(dome_law(sky).contains("fn dome_color(c: DomeColors, dir: vec3<f32>)"));
+    }
 }

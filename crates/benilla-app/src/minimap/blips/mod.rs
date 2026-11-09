@@ -31,7 +31,9 @@
 
 mod dots;
 
-pub(super) use dots::{emit_party_dots, emit_quest_dots, emit_tracking_dots, SelfTracking};
+pub(super) use dots::{
+    emit_party_dots, emit_probe_dots, emit_quest_dots, emit_tracking_dots, SelfTracking,
+};
 
 /// VanillaHelpers' `SetUnitBlip`/`SetObjectTypeBlip` art overrides (`docs/ADDON_COMPAT.md`), keyed
 /// as the call named them: a unit by GUID, a landmark by its `AreaPOI` icon id. Not 1.12 state —
@@ -221,9 +223,15 @@ pub(super) type BlipInputs<'w, 's> = (
     Res<'w, crate::poi_marker::PoiMarker>,
     Option<Res<'w, crate::area_poi::AreaPoiRes>>,
     ResMut<'w, super::MinimapPing>,
-    // Nested, not two more elements: a `SystemParam` tuple caps at 16, and this one is full.
-    // The VM handle and VanillaHelpers' blip-art overrides (`drain_blip_overrides`) ride together.
-    (Option<NonSendMut<'w, UiScript>>, Res<'w, BlipOverrides>),
+    // Nested, not four more elements: a `SystemParam` tuple caps at 16, and this one is full.
+    // The VM handle, VanillaHelpers' blip-art overrides (`drain_blip_overrides`), the debug
+    // panel's toggle and the water's reflection probes ride together.
+    (
+        Option<NonSendMut<'w, UiScript>>,
+        Res<'w, BlipOverrides>,
+        Res<'w, benilla_world::dev_state::DebugState>,
+        Res<'w, benilla_world::liquid::ProbeMarks>,
+    ),
 );
 
 /// Every streamed object the classifier considers; our own avatar is the arrow, never a dot.

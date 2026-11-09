@@ -20,7 +20,7 @@
 //! `WOW_AO_GAIN/RADIUS/BIAS/STRENGTH` tune it, and `WOW_AO_GI`/`WOW_AO_THICKNESS` the tier-3
 //! pair.
 use crate::video::VideoConfig;
-use benilla_world::{liquid::WaterDepthLabel, view::WorldCamera};
+use benilla_world::view::WorldCamera;
 use bevy::{
     core_pipeline::{
         core_3d::graph::{Core3d, Node3d},
@@ -178,7 +178,7 @@ impl Plugin for AmbientOcclusionPlugin {
             )
             .add_render_graph_node::<ViewNodeRunner<AoNode>>(Core3d, AoLabel)
             // After every solid path (static_gx precedes MainOpaquePass), before the water copy.
-            .add_render_graph_edges(Core3d, (Node3d::MainOpaquePass, AoLabel, WaterDepthLabel));
+            .add_render_graph_edges(Core3d, (Node3d::MainOpaquePass, AoLabel));
     }
 }
 

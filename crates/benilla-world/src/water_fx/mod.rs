@@ -14,8 +14,7 @@
 //! reference also lays foam at the MCLQ height, with only a depth bias (`0x68fd0f`):
 //! `0.125 × [0x810390]`, D3D `DEPTHBIAS` −1/8192.
 
-mod bob;
-mod params;
+pub mod params;
 
 use bevy::asset::RenderAssetUsages;
 use bevy::ecs::entity::EntityHashMap;
@@ -35,8 +34,7 @@ use crate::view::WorldCamera;
 use crate::world_unit::{ViewerUnit, WorldUnit};
 use benilla_assets::{AssetSet, WorldAssets};
 
-use params::{foam_gain, swim_ramp, tread_params, FoamLook, TREAD_INTERVAL};
-use params::{foam_params, foam_uv, rand01, record_alpha, record_size, WadeState};
+use params::{foam_params, foam_uv, rand01, record_alpha, record_size, wave_push, WadeState};
 use params::{wake_cooldown, RING_INTERVAL};
 
 /// The ring and wake stencils, loaded raw: the alpha is the shape and the near-black RGB the
@@ -93,11 +91,6 @@ struct UnitFoam {
     ready: f32,
     /// Step-in latch: currently deeper than the one-shot threshold.
     wading: bool,
-    /// MONKEY (swim waves) — the treading ring's OWN deadline, deliberately not the shared cell
-    /// above. The reference's one cooldown is a faithful detail (a ring delays a wake and vice
-    /// versa); a record the reference does not have must not reach into it, or the Enhanced ring
-    /// would start eating the wakes the same pass exists to make more visible.
-    tread_ready: f32,
     rng: u32,
     /// Fed this frame; an unfed unit's state retires.
     active: bool,
@@ -110,7 +103,6 @@ impl UnitFoam {
             last_yaw: None,
             ready: 0.0,
             wading: false,
-            tread_ready: 0.0,
             rng: seed | 1,
             active: false,
         }
@@ -175,7 +167,8 @@ fn setup_water_fx(
     commands.insert_resource(FoamAssets { ring, wake });
 }
 
-/// Decodes a foam stencil with its authored RGBA verbatim, as raw gamma bytes.
+/// Decodes a foam stencil with its authored RGBA verbatim, as raw gamma bytes, from the archives
+/// alone: `0x68f8b0`'s `TextureCreate` call passes file flag 0 (`0x68f90f`).
 fn foam_image(
     world_assets: &mut WorldAssets,
     path: &str,
@@ -252,51 +245,7 @@ fn build_patch(
     }
 }
 
-/// Build one record's static patch and hand it to the pool — the tail every emission shares.
-///
-/// Extracted whole (MONKEY (swim waves)) when the treading ring became a second emitter on the
-/// same frame: two copies of the candidate walk is two places for the patch clip to drift apart,
-/// and the clip is what keeps foam off dry sand.
-fn emit_record(
-    alloc: &mut dyn FnMut(FoamRecord),
-    index: &WaterIndex,
-    water: &Query<(Entity, &WaterChunkInfo, &FoamPatch)>,
-    center: [f32; 2],
-    p: &params::FoamParams,
-    heading: f32,
-    now: f32,
-) {
-    let final_size = p.size0 + p.growth * p.lifetime;
-    // Candidates for the patch box only — resolved here, on the EMISSION path (past the depth
-    // gate and the cooldown), never on the every-frame classify above. `over_box` unions the
-    // 1–4 cells a final-size box touches, so the set `build_patch` filters with `overlaps` is
-    // the same one the full walk offered it.
-    let candidates: Vec<_> = index
-        .over_box(
-            [center[0] - final_size, center[1] - final_size],
-            [center[0] + final_size, center[1] + final_size],
-        )
-        .into_iter()
-        .filter_map(|e| water.get(e).ok())
-        .collect();
-    if let Some((verts, chunk)) = build_patch(center, final_size, &candidates) {
-        alloc(FoamRecord {
-            center,
-            heading,
-            size0: p.size0,
-            growth: p.growth,
-            lifetime: p.lifetime,
-            peak: p.peak,
-            born: now,
-            ring: p.ring,
-            verts,
-            chunk,
-        });
-    }
-}
-
-/// Classify + gate + emit for one unit this frame (the driver `0x5fa760`, once per unit per
-/// frame; emission paced by the unit's shared cooldown cell).
+/// The driver (`0x5fa760`) for one unit this frame: classify, gate and emit, paced by its cooldown.
 fn drive_unit(
     foam_state: &mut UnitFoam,
     alloc: &mut dyn FnMut(FoamRecord),
@@ -308,9 +257,8 @@ fn drive_unit(
     water: &Query<(Entity, &WaterChunkInfo, &FoamPatch)>,
     index: &WaterIndex,
     now: f32,
-    // MONKEY (swim waves) — `WaterQuality >= 1`. The ONE gate on the readability pass; at `false`
-    // every line it touches below is the reference's.
-    enhanced: bool,
+    // True on the stylised lane, whose wave field draws a moving unit's wake where it pushes.
+    wave_field: bool,
 ) {
     let gate = (GATE_DEPTH_FRAC * h).max(1.0);
     foam_state.active = true;
@@ -333,59 +281,51 @@ fn drive_unit(
     let oneshot = wading_now != foam_state.wading;
     foam_state.wading = wading_now;
 
-    // MONKEY (swim waves) — how this record should READ (Enhanced only; `FoamLook::CLASSIC`
-    // reproduces the reference exactly). The swim half is the depth law evaluated here rather
-    // than a movement flag, because a streamed murloc's flags never reach this crate.
-    // Spelled as the constant on the Classic arm rather than as `enhanced: false`: Classic IS the
-    // reference look, and stating it that way is what makes "byte-identical" a thing the type
-    // says instead of a thing a comment claims. It also keeps the depth law off the Classic
-    // frame's hot path entirely — nothing reads it there.
-    let look = if enhanced {
-        FoamLook {
-            enhanced: true,
-            swimming: swim_ramp(depth, h) > 0.5,
-        }
-    } else {
-        FoamLook::CLASSIC
-    };
-
-    // The treading ring, BEFORE the shared cooldown's early return and on its own cell: a body
-    // hanging in deep water is the state the reference's driver renders almost invisible, and it
-    // is exactly the state the owner's murloc will be in. Classic touches nothing here — not the
-    // timer, not the RNG stream.
-    if look.enhanced
-        && look.swimming
-        && !matches!(state, WadeState::Translating { .. })
-        && now >= foam_state.tread_ready
-    {
-        foam_state.tread_ready = now + TREAD_INTERVAL;
-        if let Some(p) = tread_params(look, scale, &mut foam_state.rng) {
-            let heading = rand01(&mut foam_state.rng) * std::f32::consts::TAU;
-            emit_record(alloc, index, water, [wow[0], wow[1]], &p, heading, now);
-        }
-    }
-
     if !oneshot && now < foam_state.ready {
         return;
     }
-    let Some(p) = foam_params(
-        state,
-        oneshot,
-        scale,
-        gate,
-        depth,
-        look,
-        &mut foam_state.rng,
-    ) else {
+    // A moving unit deep enough for the stylised lane's wave field: the wake is the field's.
+    if wave_field
+        && !oneshot
+        && matches!(state, WadeState::Translating { .. })
+        && wave_push(h, depth).is_some()
+    {
+        return;
+    }
+    let Some(p) = foam_params(state, oneshot, scale, gate, depth, &mut foam_state.rng) else {
         return;
     };
     let heading = match (p.ring, state) {
         (false, WadeState::Translating { heading, .. }) => heading,
         _ => rand01(&mut foam_state.rng) * std::f32::consts::TAU,
     };
-    emit_record(alloc, index, water, [wow[0], wow[1]], &p, heading, now);
-    // The shared cooldown cell: the one-shot resets it; a ring pulses on the 400+U[0,50) ms law;
-    // a wake re-arms on the distance law (one decal per ~0.625 yd of travel).
+    let final_size = p.size0 + p.growth * p.lifetime;
+    let center = [wow[0], wow[1]];
+    // Patch candidates resolve only here, past the gate and the cooldown, over the final box.
+    let candidates: Vec<_> = index
+        .over_box(
+            [center[0] - final_size, center[1] - final_size],
+            [center[0] + final_size, center[1] + final_size],
+        )
+        .into_iter()
+        .filter_map(|e| water.get(e).ok())
+        .collect();
+    if let Some((verts, chunk)) = build_patch(center, final_size, &candidates) {
+        alloc(FoamRecord {
+            center,
+            heading,
+            size0: p.size0,
+            growth: p.growth,
+            lifetime: p.lifetime,
+            peak: p.peak,
+            born: now,
+            ring: p.ring,
+            verts,
+            chunk,
+        });
+    }
+    // The shared cooldown: the one-shot resets it, a ring re-arms in 400 + U[0, 50) ms, and a
+    // wake after about 0.625 yd of travel.
     let mut uni = |a: f32, b: f32| a + (b - a) * rand01(&mut foam_state.rng);
     foam_state.ready = if oneshot {
         now
@@ -403,7 +343,10 @@ fn drive_unit(
 /// Runs the driver for the avatar on its movement flags, and for streamed units on the proxies.
 fn emit_water_foam(
     time: Res<Time>,
-    quality: Res<benilla_assets::WaterQuality>,
+    // Optional: this module's own tests drive the emitter without the liquid plugin, and the
+    // absent resource means the same as its default — the reference look, where these decals ARE
+    // the wake.
+    style: Option<Res<crate::liquid::WaterStyle>>,
     materials: Option<Res<FoamAssets>>,
     mut foam: ResMut<WaterFoam>,
     viewer: Res<crate::view::Viewer>,
@@ -411,14 +354,19 @@ fn emit_water_foam(
     units: Query<(Entity, &Transform, &WorldUnit), Without<ViewerUnit>>,
     water: Query<(Entity, &WaterChunkInfo, &FoamPatch)>,
     index: Res<WaterIndex>,
+    ripples: Option<Res<WaterRipples>>,
 ) {
     if materials.is_none() {
         return;
     }
+    // `0x68bda3`: the emitter makes no record while `waterRipples` is 0.
+    let emits = ripples.is_none_or(|r| r.0 != 0);
+    // The stylised lane's wave field (`benilla_water`'s `ripple_sim`) draws a moving unit's wake
+    // from ankle depth to the gate (`params::wave_push`), so there the decal wake stays off; the
+    // rings, the step-in splash and the wake in shallower water are the reference's on both lanes.
+    let wave_field = style.is_some_and(|s| s.is_stylised());
     let now = time.elapsed_secs();
     let dt = time.delta_secs().max(1.0e-4);
-    // MONKEY (swim waves): Enhanced water gets a readable wake; Classic keeps the reference's.
-    let enhanced = quality.0 >= 1;
 
     for uf in foam.units.values_mut() {
         uf.active = false;
@@ -455,10 +403,12 @@ fn emit_water_foam(
             } = &mut *foam;
             let uf = units.get_mut(&Entity::PLACEHOLDER).expect("inserted above");
             let mut alloc = |rec: FoamRecord| {
-                pool[alloc_slot(self_cursor, 0, SELF_SLOTS)] = Some(rec);
+                if emits {
+                    pool[alloc_slot(self_cursor, 0, SELF_SLOTS)] = Some(rec);
+                }
             };
             drive_unit(
-                uf, &mut alloc, body, state, scale, h, &water, &index, now, enhanced,
+                uf, &mut alloc, body, state, scale, h, &water, &index, now, wave_field,
             );
         }
 
@@ -508,10 +458,12 @@ fn emit_water_foam(
             } = &mut *foam;
             let uf = units.get_mut(&entity).expect("inserted above");
             let mut alloc = |rec: FoamRecord| {
-                pool[alloc_slot(other_cursor, SELF_SLOTS, POOL_SIZE - SELF_SLOTS)] = Some(rec);
+                if emits {
+                    pool[alloc_slot(other_cursor, SELF_SLOTS, POOL_SIZE - SELF_SLOTS)] = Some(rec);
+                }
             };
             drive_unit(
-                uf, &mut alloc, pos, state, unit.scale, h, &water, &index, now, enhanced,
+                uf, &mut alloc, pos, state, unit.scale, h, &water, &index, now, wave_field,
             );
         }
     }
@@ -524,7 +476,6 @@ fn emit_water_foam(
 /// positions, the texgen at `size(t)` and white times the alpha ramp.
 fn push_water_foam(
     time: Res<Time>,
-    quality: Res<benilla_assets::WaterQuality>,
     assets: Option<Res<FoamAssets>>,
     cam: Query<Entity, With<WorldCamera>>,
     mut foam: ResMut<WaterFoam>,
@@ -534,11 +485,6 @@ fn push_water_foam(
     let Some(assets) = assets else { return };
     let Ok(cam) = cam.single() else { return };
     let now = time.elapsed_secs();
-    // MONKEY (swim waves) — the Enhanced readability gain, on the VERTEX COLOUR (see
-    // [`params::foam_gain`] for why it cannot be on the alpha). `1.0` in Classic, so that path's
-    // vertex stream is `[1, 1, 1, alpha]` exactly as it has always been.
-    let enhanced = quality.0 >= 1;
-    let gain = foam_gain(enhanced);
 
     for slot in &mut foam.pool {
         if slot.as_ref().is_some_and(|r| now - r.born >= r.lifetime) {
@@ -568,7 +514,7 @@ fn push_water_foam(
                 quads.verts.push(EffectVertex {
                     pos: v.to_array(),
                     uv: foam_uv(rec.center, rec.heading, size, [wow[0], wow[1]]),
-                    color: [gain, gain, gain, alpha],
+                    color: [1.0, 1.0, 1.0, alpha],
                 });
                 centroid += *v;
                 n += 1;
@@ -589,21 +535,8 @@ fn push_water_foam(
                 blend: EffectBlend::Add,
                 // The reference's foam render sets fog off (`0x68fcd0`, `0x68fcd2`, `0x68fcd7`).
                 fog: EffectFog::Off,
-                // The reference's foam render is its own additive path (`0x68fae0`), not the
-                // M2 batch state producer — no GL_LIGHTING on it. Classic keeps that verbatim.
-                //
-                // MONKEY (swim waves): Enhanced takes the SCENE term instead, and it is the gain
-                // above that makes it necessary. At the authored colour the foam is dark enough
-                // that an unlit draw is invisible at night anyway; at 3.5× it would be a bright
-                // white wake under a midnight sky — the environment-sheet failure mode this lane
-                // was built for (`EffectLighting::Scene`'s own doc: the Zul'Gurub waterfall foam
-                // as a full-white cutout against shaded terrain). So the two changes ship as one:
-                // brighter, and tinted by the world that lights everything around it.
-                lighting: if enhanced {
-                    crate::particles::buffer::EffectLighting::Scene
-                } else {
-                    crate::particles::buffer::EffectLighting::None
-                },
+                // The foam's own additive path (`0x68fae0`) sets no GL_LIGHTING.
+                lighting: crate::particles::buffer::EffectLighting::None,
                 anchor: centroid / n as f32,
                 bias: FOAM_BIAS,
                 // A few ULPs and no slope, as the patch already ties the water. The nonzero
@@ -626,6 +559,17 @@ fn push_water_foam(
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct WaterFoamSet;
 
+/// `waterRipples` (`0x673750`, `[0x86a03c]`, initialised 1): the emitter (`0x68bda0`) returns at
+/// once for 0 (`0x68bda3`), so no record is made; live records age out as before.
+#[derive(Resource, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WaterRipples(pub i32);
+
+impl Default for WaterRipples {
+    fn default() -> Self {
+        Self(1)
+    }
+}
+
 /// The water foam plugin.
 pub(crate) struct WaterFxPlugin;
 
@@ -640,10 +584,6 @@ impl Plugin for WaterFxPlugin {
             )
             // The push runs after the frame's clear; emission ran in Update.
             .add_systems(PostUpdate, push_water_foam.after(begin_effect_frame));
-        // MONKEY (swim waves) — the bodies' half: bobbing on the ocean's vertex swell. It shares
-        // this module's water lookup shape and its depth law but nothing else (it emits no
-        // records and draws nothing), so it registers itself rather than being threaded in here.
-        bob::register(app);
     }
 }
 
@@ -654,13 +594,21 @@ mod tests {
     /// An empty or stale index means no foam anywhere, which no helper-level test catches.
     #[test]
     fn the_emitter_finds_its_water_through_the_index() {
+        assert_eq!(emitted(WaterRipples::default()).len(), 1);
+    }
+
+    /// `waterRipples 0` makes the emitter return before any record (`0x68bda3`).
+    #[test]
+    fn water_ripples_zero_emits_nothing() {
+        assert!(emitted(WaterRipples(0)).is_empty());
+        assert_eq!(emitted(WaterRipples(-3)).len(), 1, "any nonzero emits");
+    }
+
+    /// The live pool slots after one frame of a wader stepping in, and a dry control.
+    fn emitted(ripples: WaterRipples) -> Vec<usize> {
         let mut app = App::new();
-        app
-            // CLASSIC deliberately: this fence pins the REFERENCE emitter's record count, and
-            // MONKEY (swim waves)'s Enhanced pass adds a second record (the treading ring) for
-            // exactly the body this fixture spawns. The Enhanced count has its own test below.
-            .insert_resource(benilla_assets::WaterQuality(0))
-            .init_resource::<Time>()
+        app.insert_resource(ripples);
+        app.init_resource::<Time>()
             .init_resource::<WaterIndex>()
             .init_resource::<WaterFoam>()
             .init_resource::<crate::view::Viewer>()
@@ -714,26 +662,29 @@ mod tests {
             .enumerate()
             .filter_map(|(i, r)| r.as_ref().map(|_| i))
             .collect();
-        assert_eq!(live.len(), 1, "one record: the wader's, not the dry unit's");
         assert!(
-            live[0] >= SELF_SLOTS,
+            live.len() <= 1,
+            "one record at most: the wader's, not the dry unit's"
+        );
+        assert!(
+            live.iter().all(|&i| i >= SELF_SLOTS),
             "a streamed unit allocates from the other partition"
         );
+        live
     }
 
-    /// MONKEY (swim waves) — **Enhanced adds the treading ring, and Classic does not.** Same
-    /// world, same body, same seed: the only difference is [`benilla_assets::WaterQuality`], and
-    /// the swimmer that emits one reference record at 0 emits that record plus a ring at 1.
-    ///
-    /// The ring has to come out of a live emitter and not just [`params::tread_params`], because
-    /// what it actually has to clear is the shared-cooldown early return the reference's driver
-    /// takes on almost every frame — the whole reason it carries its own cadence cell.
+    /// The stylised look keeps the reference's rings and step-in splash, and leaves a moving unit's
+    /// wake to its wave field (`benilla_water`'s `ripple_sim`) wherever that pushes
+    /// (`params::wave_push`); in water under its ankle-deep floor the decal wake stays. The fence
+    /// matters because every failure is invisible from the code: silenced decals leave idle and
+    /// shallow water glassy, and a painted wake over the simulated one is two wakes.
     #[test]
-    fn enhanced_adds_a_treading_ring_for_a_swimmer() {
-        let live = |quality: u8| {
+    fn the_stylised_look_leaves_the_wake_to_the_wave_field_where_it_pushes() {
+        use crate::liquid::WaterStyle::{self, Reference, Stylised};
+        // (rings, wakes) from a unit (h = 2) whose feet visit `path` (WoW xyz) 0.5 s apart.
+        let records = |style: Option<WaterStyle>, path: &[[f32; 3]]| {
             let mut app = App::new();
-            app.insert_resource(benilla_assets::WaterQuality(quality))
-                .init_resource::<Time>()
+            app.init_resource::<Time>()
                 .init_resource::<WaterIndex>()
                 .init_resource::<WaterFoam>()
                 .init_resource::<crate::view::Viewer>()
@@ -745,6 +696,9 @@ mod tests {
                     Update,
                     (crate::liquid::maintain_water_index, emit_water_foam).chain(),
                 );
+            if let Some(style) = style {
+                app.insert_resource(style);
+            }
             let mut positions = Vec::new();
             for j in 0..3 {
                 for i in 0..3 {
@@ -754,38 +708,79 @@ mod tests {
             app.world_mut().spawn((
                 WaterChunkInfo::new(
                     crate::liquid::LiquidSource::AdtChunk,
-                    benilla_formats::LiquidKind::Ocean,
+                    benilla_formats::LiquidKind::Still,
                     [3, 3],
                     positions,
                     vec![true; 4],
                 ),
                 FoamPatch,
             ));
-            // Feet 1.6 yd under a 2.0-yd body: past the 0.78·h band top, so it is SWIMMING, and
-            // standing still, so it is treading. Inside the 2·h = 4 yd emission gate either way.
-            app.world_mut().spawn((
-                Transform::from_translation(wow_to_bevy([2.0, 2.0, 3.4])),
-                WorldUnit {
-                    wades: true,
-                    scale: 1.0,
-                    height: 2.0,
-                    bound: None,
-                },
-            ));
+            let unit = app
+                .world_mut()
+                .spawn((
+                    Transform::from_translation(wow_to_bevy(path[0])),
+                    WorldUnit {
+                        wades: true,
+                        scale: 1.0,
+                        height: 2.0,
+                        bound: None,
+                    },
+                ))
+                .id();
             app.update();
-            app.world()
-                .resource::<WaterFoam>()
-                .pool
-                .iter()
-                .filter(|r| r.is_some())
-                .count()
+            for &at in &path[1..] {
+                app.world_mut()
+                    .resource_mut::<Time>()
+                    .advance_by(std::time::Duration::from_millis(500));
+                app.world_mut()
+                    .get_mut::<Transform>(unit)
+                    .expect("spawned above")
+                    .translation = wow_to_bevy(at);
+                app.update();
+            }
+            let foam = app.world().resource::<WaterFoam>();
+            let rings = foam.pool.iter().flatten().filter(|r| r.ring).count();
+            (rings, foam.pool.iter().flatten().count() - rings)
         };
-        assert_eq!(live(0), 1, "Classic: the reference's step-in ring, alone");
-        assert_eq!(live(1), 2, "Enhanced: + the treading ring");
+        // Arrives `depth` under the z = 5 surface, stands 0.5 s, then walks 2 yd in 0.5 s. Past the
+        // 0.8-yd step-in line the first ring is the one-shot.
+        let wade = |style: Option<WaterStyle>, depth: f32| {
+            let z = 5.0 - depth;
+            records(style, &[[2.0, 2.0, z], [2.0, 2.0, z], [4.0, 2.0, z]])
+        };
+        // Drops from a yard above the surface to 1.5 yd under while moving 2 yd: it arrives
+        // translating past the step-in line.
+        let jump = |style: Option<WaterStyle>| records(style, &[[2.0, 2.0, 6.0], [4.0, 2.0, 3.5]]);
+        for style in [Some(Reference), None] {
+            for depth in [0.33, 0.37, 1.5] {
+                assert_eq!(
+                    wade(style, depth),
+                    (2, 1),
+                    "the reference look is what these decals ARE (no resource is its default), \
+                     {depth} yd"
+                );
+            }
+            assert_eq!(jump(style), (1, 0), "the reference step-in one-shot");
+        }
+        assert_eq!(
+            wade(Some(Stylised), 0.33),
+            (2, 1),
+            "under the wave field's 0.35-yd floor the stylised look keeps the decal wake"
+        );
+        for depth in [0.37, 0.5, 1.5] {
+            assert_eq!(
+                wade(Some(Stylised), depth),
+                (2, 0),
+                "the rings stay and the wake is the wave field's, {depth} yd"
+            );
+        }
+        assert_eq!(
+            jump(Some(Stylised)),
+            (1, 0),
+            "a unit arriving translating in deep water still gets its step-in one-shot"
+        );
     }
 
-    /// Pool partitioning: the self cursor wraps within [0, 32), others within [32, 128) —
-    /// eviction replaces the oldest of the same partition, never crosses it.
     #[test]
     fn pool_partitions_and_evicts() {
         let mut foam = WaterFoam::default();

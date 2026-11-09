@@ -400,7 +400,7 @@ fn emit_minimap(
         poi_marker,
         pois,
         mut ping,
-        (script, blip_overrides),
+        (script, blip_overrides, dev, probe_marks),
     ) = blip_inputs;
     // Hover resets every frame; the blip pass re-establishes it while the map draws.
     *blip_hover = blips::MinimapBlipHover::None;
@@ -787,6 +787,11 @@ fn emit_minimap(
                 &mut quads,
                 &blip_overrides,
             );
+            // The water's reflection probes, over everything: a debug overlay, off by default, and
+            // when it is on it is the thing being looked at.
+            if dev.water.probe_minimap {
+                blips::emit_probe_dots(ctx, &probe_marks, &mut quads);
+            }
         }
     }
     *blip_hover = hover;

@@ -112,7 +112,6 @@ impl PluginGroup for GamePlugins {
         PluginGroupBuilder::start::<Self>()
             // The game's own WGSL, compiled in, before anything that could ask for one.
             .add(crate::shaders::plugin)
-            .add(benilla_world::liquid::WaterDepthPlugin)
             .add(BowstringPlugin)
             .add(crate::weapon_trail::WeaponTrailPlugin)
             // UnitXP_SP3's `UnitXP("notify", …)`, one drain over the primary window.
@@ -342,6 +341,9 @@ pub(crate) mod schedule_tests {
             connect: false,
             start: crate::char_select::ClientState::Login,
         });
+        #[cfg(feature = "improved-water")]
+        app.add_plugins(benilla_water::ImprovedWaterPlugin { cache_dir: None });
+        more(&mut app);
         app.finish();
         app.cleanup();
         app
@@ -724,6 +726,20 @@ pub(crate) mod schedule_tests {
     /// Count this WITH an install (`WOW_DATA`): a data-gated system makes it 495 against 494 on
     /// a machine with no client data, and `scripts/gates.sh` runs it both ways.
     const POST_UPDATE_CEILING: usize = 495;
+    /// particle `EffectQuads` are most of it. The water cameras and the ripple window against the rig
+    /// and pose writers are `Transform` on disjoint lanes. The water's surface summary
+    /// (`floor_share::summarise_surfaces`) reads the liquid surfaces' `Mesh3d` against the zfill
+    /// and straddle twin writers, which set it only on their twins, and Bevy's mesh change marker,
+    /// which only flags it changed. The Improved Water preview's wake rows read the swimmers'
+    /// `Transform` against the conform and rig writers, its falls' rows the props' materials
+    /// against the straddle twins, and the sun's glint visibility the camera's `GlobalTransform`
+    /// against the nameplate, raid-mark and model-particle placers: each a frame late at worst.
+    /// The glue booth's `seat_on_stage_bones` writes its stage models' `Transform` beside the
+    /// mirror, probe and ripple cameras' drivers (disjoint entities), and the loading screen's
+    /// `hand_back_the_pointer` sets the `Window`'s cursor while the mirror driver's look rows
+    /// read it.
+    /// `WOW_AMBIGUITY_DUMP=1` prints every pair after `Update`'s.
+    const POST_UPDATE_CEILING: usize = 396;
     const POST_UPDATE_SLACK: usize = 20;
     /// The actionable pairs in `Update`: conflicting access, no declared order, and nothing
     /// [`Classes`] explains, so the executor orders them however the graph falls. The count may
@@ -762,6 +778,51 @@ pub(crate) mod schedule_tests {
     ///   this feed, but `Transform` is written by enough movement/animation/physics systems that
     ///   `With<Guid>` (network-synced objects only, not UI/particles) still leaves +30 pairs no
     ///   narrower filter resolves without declaring an order against each one individually.
+    /// - Click to Move's steer (`player::approach::steer_approach`) against what `steer_follow`
+    ///   already pairs with: the steer is chained after follow's and writes the same `Player`
+    ///   fields;
+    /// - the terrain stream's spawn half (`terrain_stream::spawn_streamed_tiles`) against the
+    ///   readers of `TerrainStreamer`, `Placements` and the asset stores its request half
+    ///   (`stream_terrain`) already pairs with: the inner-window wait sits between the two, so a
+    ///   pair the one system carried now counts on both; and `attach_inner_colliders` against the
+    ///   other users of `PendingCollider`, `StreamActivity` and `TerrainStreamer`: it attaches
+    ///   only the held inner tiles' terrain builds, and the others never touch those;
+    /// - the missile arrival's log leg (`combat_log::on_missile_miss`) against nine `Transform`
+    ///   writers, the disjoint-lane kind: `portrait::booth::face_booth_billboards`,
+    ///   `portrait::glue_booth::sync_glue_booth` and `sync_glue_scene`,
+    ///   `portrait::panes::sync_panes`, `portrait::sync_portraits`,
+    ///   `portrait::test_bake::sync_test_portraits`,
+    ///   `sound::emitter_pool::pump_emitters`, `sound::liquid_loop::drive_liquid_loops` and
+    ///   `quest_markers::bake_seat_scale`. It reads its two units' poses for the display range;
+    ///   those move booth, emitter and marker-seat entities, never a unit;
+    /// - the lanes' drain (`lanes::fire_in_order`), exclusive as the handler table's drain is,
+    ///   against the 80 world systems no declared order places against it, which bevy lists with
+    ///   no component. What they meet of the drain's (its lanes' firings, the VM with the call host,
+    ///   and the unit edits it applies in place: every component a change writes, the cast events,
+    ///   the precast tail's loot release) is the name cache alone, a pure cache;
+    ///   `lanes::guard_tests` checks that it stays so, and that no exclusive system is among them. Commands a firing defers, which the drain applies after
+    ///   it, are outside that model;
+    /// - the input records' dispatch (`ui_script::input::dispatch_input_records`), exclusive as
+    ///   each record's binding runs the click's legs in its calls before the next record, against
+    ///   the 72 world systems no declared order places against it, which bevy lists with no
+    ///   component: every one of them the net drain (`net::apply::apply_net_updates`), exclusive
+    ///   too, meets the same way, none a host;
+    /// - the minimap's draw (`minimap::emit_minimap`), which reads `QuestGiver`'s dialog statuses,
+    ///   against `ui_panes::feed_character_panes`, which lends the call host, whose quest verbs
+    ///   write that window's cell and panel latches and never a status;
+    /// - the water's style switch, ripple anisotropy, bindable view depth, layer stamp, world-view
+    ///   marker and probe gizmos against `apply_net_updates`, `finish_colliders`, the lanes' drain
+    ///   and the input records' dispatch over the world, as `drift::setup_drift`: they touch only
+    ///   water and cameras (the ripple map's sampler and the liquid materials, which neither
+    ///   creates); the gizmos read `DebugState` a frame late at worst;
+    /// - the Improved Water preview's dry sky and haze (`lighting::resolve::update_dry_sky`,
+    ///   `ffx_glow::sync_haze`, `ffx_glow::sync_gain`) against `publish_viewer` and the glue
+    ///   booth's FFX sync: they read the viewer and the glue's gain a frame late at worst;
+    /// - the surface height's fine ring swap (`liquid::surface::swap_fine_liquids`, 7 pairs; it
+    ///   runs after `WorldStage::Present`, so after the drains that write the style and the tier)
+    ///   against the `Mesh3d` writers (collider construction, the glue booth, the rig reaper and
+    ///   the part parker) and the `DebugState` writers: it swaps the mesh of ADT liquid surfaces
+    ///   only, which no other system meshes, and reads the debug switch a frame late at worst.
     ///
     /// Raising the ceiling is a claim that a new undeclared order is acceptable: make it with the
     /// reason read off the dump, or declare the order (`.after`, a set, a `chain`). A resource
@@ -958,6 +1019,36 @@ pub(crate) mod schedule_tests {
         );
     }
 
+    /// Print each pair by name, sorted and in canonical order within the pair, so two dumps diff
+    /// by text.
+    fn dump<'a>(
+        c: &Census,
+        pairs: impl Iterator<Item = (SystemKey, SystemKey, &'a [ComponentId])>,
+    ) {
+        let mut rows: Vec<String> = pairs
+            .map(|(a, b, what)| {
+                let (x, y) = if c.name(a) <= c.name(b) {
+                    (a, b)
+                } else {
+                    (b, a)
+                };
+                format!(
+                    "  {}  <->  {}\n      on {}",
+                    c.name(x),
+                    c.name(y),
+                    what.iter()
+                        .map(|id| c.component(*id))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            })
+            .collect();
+        rows.sort();
+        for r in rows {
+            eprintln!("{r}");
+        }
+    }
+
     /// The ratchet. Ids, not names, so it runs in the player build too; prints the class
     /// census beside the number it holds.
     #[test]
@@ -991,30 +1082,19 @@ pub(crate) mod schedule_tests {
             actionable.len(),
         );
         if std::env::var_os("WOW_AMBIGUITY_DUMP").is_some() {
-            let mut rows: Vec<String> = actionable
-                .iter()
-                .map(|(a, b, what)| {
-                    // Canonical order within the pair, so two dumps diff by text.
-                    let (x, y) = if update.name(*a) <= update.name(*b) {
-                        (*a, *b)
-                    } else {
-                        (*b, *a)
-                    };
-                    format!(
-                        "  {}  <->  {}\n      on {}",
-                        update.name(x),
-                        update.name(y),
-                        what.iter()
-                            .map(|id| update.component(*id))
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    )
-                })
-                .collect();
-            rows.sort();
-            for r in rows {
-                eprintln!("{r}");
-            }
+            dump(
+                &update,
+                actionable
+                    .iter()
+                    .map(|(a, b, what)| (*a, *b, what.as_slice())),
+            );
+            eprintln!("PostUpdate:");
+            dump(
+                &post,
+                post.conflicts
+                    .iter()
+                    .map(|(a, b, what)| (*a, *b, what.as_slice())),
+            );
         }
         // MONKEY (lighting): the `PostUpdate` half of the dump, which upstream's `Update`-only
         // lever had no equivalent of — and without which `POST_UPDATE_CEILING` could only ever be

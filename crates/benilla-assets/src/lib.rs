@@ -15,12 +15,17 @@ use bevy::prelude::*;
 
 pub mod column_grid;
 pub mod coords;
+pub mod dev_shaders;
+/// The Improved Water composite's blend algebra, mirrored on the CPU for its tests.
+#[cfg(test)]
+mod liquid_composite;
 pub mod materials;
 mod water_depth;
 pub use water_depth::{
     WaterColourImage, WaterDepthImage, WaterQuality, WaterReflectionImage, WaterUniform,
 };
 pub mod minimap_grid;
+pub mod preview;
 mod spatial_cache;
 pub mod trace;
 
@@ -39,6 +44,8 @@ pub use model::{
     ATTRIBUTE_WOW_JOINT_WEIGHT, ATTRIBUTE_WOW_MERGED_SLOT,
 };
 mod adt;
+mod water_hook;
+pub use water_hook::{classify_liquids, set_water_classifier, WaterClassifier};
 mod terrain;
 mod wdt;
 pub use adt::{chunk_to_mesh, chunks_to_mesh, AdtLoader, AdtTile, ChunkShading};
@@ -218,6 +225,9 @@ fn strip_sampler_marker(path: &str) -> Option<String> {
 /// `AssetPlugin` builds (before `DefaultPlugins`), which reads the sources.
 pub fn register_mpq_source(app: &mut App, data_dir: &Path) -> Result<()> {
     let reader = MpqAssetReader::open(data_dir)?;
+    // The water's map classifier reads the chain directly (`water_hook`), off the render thread
+    // and outside the asset server: it walks every ADT of a map once, which is not a load.
+    water_hook::set_chain(reader.chain.clone());
     app.register_asset_source(
         MPQ_SOURCE,
         AssetSourceBuilder::new(move || -> Box<dyn ErasedAssetReader> { Box::new(reader.clone()) }),
