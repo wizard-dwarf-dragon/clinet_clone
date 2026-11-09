@@ -444,7 +444,7 @@ mod tests {
             ),
             (
                 "liquid frame array",
-                crate::liquid_frame_array(vec![chain(4, 4)], false),
+                crate::liquid_frame_array(vec![chain(4, 4)], false).0,
             ),
         ];
         for (what, image) in &governed {

@@ -1174,13 +1174,6 @@ fn preview_combine<'w>(
     )
 }
 
-/// Whether a combine reads the blur: only through `w` (`x`), the haze (`z`) and the preview's water
-/// glow weight (`wave.z`), so with all zero the three filter passes (Box4, Gauss4 H and V) do not
-/// run.
-fn blur_read(uniform: &[f32; 8]) -> bool {
-    uniform[0] != 0.0 || uniform[2] != 0.0 || uniform[6] != 0.0
-}
-
 /// One view's combine uniform and whether its underwater entry is armed, for both combine nodes.
 fn live_combine(world: &World, glow: &FfxGlow) -> ([f32; 8], bool) {
     let death = world.resource::<FfxDeathFade>().0;
@@ -1396,7 +1389,9 @@ pub struct FfxGlowPlugin;
 /// master, and the two passes read their own beside it -- `CFFXGlow` (`0x6cc5a0`) reads `ffxGlow`
 /// (`0x6cc5a8`), `CFFXDeath` (`0x6cded0`) reads `ffxDeath` (`0x6cdf10`). A pass that does not run
 /// is not replaced by the other one: the slot holds one.
-#[derive(Resource, Clone, Copy, PartialEq, Eq, Debug, bevy::render::extract_resource::ExtractResource)]
+#[derive(
+    Resource, Clone, Copy, PartialEq, Eq, Debug, bevy::render::extract_resource::ExtractResource,
+)]
 pub struct FfxSwitches {
     /// `ffx`, the master.
     pub master: bool,

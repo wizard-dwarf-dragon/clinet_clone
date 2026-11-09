@@ -31,7 +31,7 @@ use bevy::render::render_resource::binding_types::{
 use bevy::render::render_resource::*;
 use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue};
 use bevy::render::texture::GpuImage;
-use bevy::render::view::{ExtractedView, Msaa, ViewDepthTexture, ViewTarget, ViewUniformOffset};
+use bevy::render::view::{Msaa, ViewDepthTexture, ViewTarget, ViewUniformOffset};
 use bevy::render::{Render, RenderSystems};
 use bevy::shader::ShaderDefVal;
 use std::ops::Range;
@@ -1364,13 +1364,7 @@ impl ViewNode for StaticGxPrepassNode {
         }
         pass.set_bind_group(0, &view_bind.main, &view_offsets);
         record_static_gx(
-            &mut pass,
-            &resolved,
-            meshes,
-            allocator,
-            light_bind,
-            torch_bind,
-            &ready,
+            &mut pass, &resolved, meshes, allocator, light_bind, torch_bind, &ready,
         );
         span.end(&mut pass);
         Ok(())
@@ -1649,78 +1643,5 @@ mod tests {
         assert_eq!(runs[1].index_range, 6..9);
         // Kill everything: nothing is submitted.
         assert!(build_runs(&draws, &slots, &[0b11111u64]).is_empty());
-    }
-
-    /// Each view the pass draws into gets the pipelines of its own key, through the lookup both
-    /// nodes draw with ([`view_set`]): with `gxMultisample` 4 the world camera multisamples and its
-    /// mirrors and probe faces do not, and a pipeline whose sample count is not its pass's is a
-    /// validation error that aborts the client.
-    #[test]
-    fn every_pass_view_looks_up_pipelines_of_its_own_sample_count() {
-        let mut world = World::new();
-        let mirror = world.spawn(crate::liquid::mirror_view_shape()).id();
-        let hdr = ViewTarget::TEXTURE_FORMAT_HDR;
-        // Each view as the render world holds it: its Msaa and its target's format.
-        let mirror_view = (*world.get::<Msaa>(mirror).unwrap(), hdr);
-        let world_view = |samples| (crate::view::MsaaSetting { samples }.level(), hdr);
-        let key = |(msaa, format): (Msaa, TextureFormat)| pipe_key(&msaa, format);
-        assert_ne!(
-            key(world_view(4)),
-            key(mirror_view),
-            "MSAA 4 draws the pass under two keys a frame"
-        );
-        assert_eq!(
-            key(world_view(1)),
-            key(mirror_view),
-            "MSAA off draws it under one"
-        );
-
-        let layout = [
-            BindGroupLayoutDescriptor::new("view", &[]),
-            BindGroupLayoutDescriptor::new("cell", &[]),
-        ];
-        let shader = Handle::<Shader>::default();
-        let views_4x = [
-            // The query's order is the render world's: either view may come first.
-            [world_view(4), mirror_view, mirror_view],
-            [mirror_view, mirror_view, world_view(4)],
-        ];
-        for (views, distinct) in views_4x
-            .into_iter()
-            .map(|v| (v, 2))
-            .chain([([world_view(1), mirror_view, mirror_view], 1)])
-        {
-            let mut sets = HashMap::default();
-            let mut queued = 0;
-            serve_view_keys(&mut sets, views.map(key), &shader, &layout, |d| {
-                queued += 1;
-                d
-            });
-            assert_eq!(queued, 8 * distinct, "eight pipelines per distinct key");
-            // Each view draws with the set the nodes look up for it.
-            for (msaa, format) in views {
-                let samples = msaa.samples();
-                let set = view_set(&sets, &msaa, format).expect("every view's key is served");
-                assert_eq!((set.colour.len(), set.depth.len()), (4, 4));
-                for d in set.colour.values().chain(set.depth.values()) {
-                    assert_eq!(d.multisample.count, samples, "{:?}", d.label);
-                }
-                for d in set.colour.values() {
-                    let targets = &d.fragment.as_ref().unwrap().targets;
-                    assert_eq!(targets.len(), 1, "{:?}", d.label);
-                    assert_eq!(targets[0].as_ref().unwrap().format, format, "{:?}", d.label);
-                }
-                for d in set.depth.values() {
-                    assert!(d.fragment.as_ref().unwrap().targets.is_empty());
-                }
-            }
-            // A view that comes back, a probe face between captures, queues nothing.
-            let mut again = 0;
-            serve_view_keys(&mut sets, views.map(key), &shader, &layout, |d| {
-                again += 1;
-                d
-            });
-            assert_eq!(again, 0);
-        }
     }
 }

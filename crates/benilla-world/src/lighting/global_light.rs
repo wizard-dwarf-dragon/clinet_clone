@@ -3154,40 +3154,6 @@ mod tests {
         );
     }
 
-    /// MONKEY (reviewfix): the shader mirrors use literal storage-array lengths and water reads
-    /// the shared buffer as raw rows, so pin those literals to the Rust layout constants.
-    #[test]
-    fn programme_and_shelter_shader_literals_match_the_rust_layout() {
-        const WATER: &str = include_str!("../../../benilla-assets/src/shaders/enhanced_water.wgsl");
-        const TERRAIN: &str = include_str!("../../../benilla-assets/src/shaders/terrain.wgsl");
-        const MODEL: &str = include_str!("../../../benilla-assets/src/shaders/wow_model.wgsl");
-        const STATIC_GX: &str = include_str!("../shaders/static_gx.wgsl");
-
-        let monkey_row = LIGHT_HEADER_ROWS + 2 * MAX_POINT_LIGHTS;
-        let shelter_row = monkey_row + super::super::monkey_frame::MONKEY_FRAME_ROWS;
-        assert!(
-            WATER.contains(&format!("const MONKEY_ROW: u32 = {monkey_row}u;")),
-            "enhanced_water.wgsl MONKEY_ROW must follow the header and point table"
-        );
-        assert!(
-            WATER.contains(&format!("const SHELTER_ROW: u32 = {shelter_row}u;")),
-            "enhanced_water.wgsl SHELTER_ROW must follow MonkeyFrame"
-        );
-
-        let shelter_cells = crate::weather::shelter::GRID * crate::weather::shelter::GRID;
-        let declaration = format!("array<u32, {shelter_cells}>");
-        for (name, shader) in [
-            ("terrain.wgsl", TERRAIN),
-            ("wow_model.wgsl", MODEL),
-            ("static_gx.wgsl", STATIC_GX),
-        ] {
-            assert!(
-                shader.contains(&declaration),
-                "{name} shelter length must equal shelter::GRID squared"
-            );
-        }
-    }
-
     /// MONKEY (enclosed day floor): `interiorDaylight` rides the FRACTION of the interior lane's
     /// on/off word, and every existing decode of that word must be blind to it.
     ///

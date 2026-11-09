@@ -343,7 +343,6 @@ pub(crate) mod schedule_tests {
         });
         #[cfg(feature = "improved-water")]
         app.add_plugins(benilla_water::ImprovedWaterPlugin { cache_dir: None });
-        more(&mut app);
         app.finish();
         app.cleanup();
         app
@@ -739,7 +738,6 @@ pub(crate) mod schedule_tests {
     /// `hand_back_the_pointer` sets the `Window`'s cursor while the mirror driver's look rows
     /// read it.
     /// `WOW_AMBIGUITY_DUMP=1` prints every pair after `Update`'s.
-    const POST_UPDATE_CEILING: usize = 396;
     const POST_UPDATE_SLACK: usize = 20;
     /// The actionable pairs in `Update`: conflicting access, no declared order, and nothing
     /// [`Classes`] explains, so the executor orders them however the graph falls. The count may

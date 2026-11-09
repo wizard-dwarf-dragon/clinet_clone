@@ -39,7 +39,6 @@ struct DomeColors {
     mf_fog_c: vec4<f32>,
     mf_fog_d: vec4<f32>,
 };
-@group(#{MATERIAL_BIND_GROUP}) @binding(100) var<uniform> sky: SkyColors;
 // MONKEY (polish): x = the sky clock (s, wrapped at a day), written per frame outside the material.
 @group(#{MATERIAL_BIND_GROUP}) @binding(101) var<storage, read> sky_clock: vec4<f32>;
 

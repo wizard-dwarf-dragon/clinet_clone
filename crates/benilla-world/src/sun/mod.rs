@@ -78,19 +78,6 @@ impl Default for SunGlare {
     }
 }
 
-/// A map load re-arms both glares, as `InitSky`'s glare setup does (`0x6d1e8a`, `0x6d1f8a`).
-fn rearm_glare_on_map_load(
-    changes: &mut MessageReader<crate::world_map::MapChange>,
-    glare: Option<&mut ResMut<SunGlare>>,
-) {
-    if changes.read().count() == 0 {
-        return;
-    }
-    if let Some(glare) = glare.filter(|g| !g.enabled) {
-        glare.enabled = true;
-    }
-}
-
 /// **How much of the sun actually reaches the world this frame**, in `[0, 1]`.
 ///
 /// The sun's day/night curve × the below-horizon smoothstep × the cloud coverage over its sky point

@@ -125,6 +125,10 @@ pub(crate) struct VideoConfig {
     /// Water tier: 0 Classic, 1 Enhanced (default), 2 High with opt-in mirror reflections.
     /// Published to the water renderer by `dynamic_interior::bridge`.
     pub(crate) water_quality: u8,
+    /// `waterStyle`: `0` the reference's water, `1` benilla's Improved Water
+    /// ([`benilla_world::liquid::WaterStyle`]). The knob reaches the look through
+    /// [`crate::dynamic_interior::bridge`], like every other live graphics dial here.
+    pub(crate) water_style: u8,
     // MONKEY (volumetric fog): live camera raymarch tier: 0 Off, 1 Low, 2 High.
     pub(crate) volumetric_fog: u8,
     /// GFX (froxel volumetrics): how hard tier 3 darkens haze that stands in shadow. 1 is the
@@ -414,6 +418,7 @@ impl Default for VideoConfig {
             spell_light_gain: 1.0,
             // GFX (water): High — the scenery reflection, measured free (`cvars::REGISTERED`).
             water_quality: 2,
+            water_style: 1,
             // MONKEY (volumetric fog): default to the inexpensive atmosphere.
             volumetric_fog: 1,
             volumetric_fog_shadow: 1.0,
@@ -530,6 +535,7 @@ pub(crate) fn on_cvar(
         // MONKEY (lampfog): the two atmospheric tiers bring the defaults weld to 34 pairs.
         // GFX (planar water): 3 is Ultra, the planar mirror (`liquid::reflect::MIRROR_TIER`).
         "waterquality" => cfg.water_quality = v.clamp(0.0, 3.0) as u8,
+        "waterstyle" => cfg.water_style = v.clamp(0.0, 1.0) as u8,
         // MONKEY (volumetric fog): constrain UI/console writes to supported tiers.
         "volumetricfog" => {
             cfg.volumetric_fog = v.clamp(0.0, f32::from(crate::froxel::FROXEL_TIER)) as u8

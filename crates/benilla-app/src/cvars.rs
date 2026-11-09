@@ -1087,11 +1087,22 @@ pub(crate) const REGISTERED: &[Registered] = &[
     // tier 2 is free because it reads a depth buffer the frame already drew; the mirror at tier 3
     // is a second scene draw, +0.49 ms on a Lake Everstill frame, and this renderer is bound on
     // the main thread. So it ladders in at `Ultra` alone and the default stays 2.
+    // benilla's own: which water look draws. `0` is the 1.12 client's; `1` is Improved Water --
+    // the stylised surface, planar mirrors over flat water and fixed cube probes over falls and
+    // small pools. The knob is [`benilla_world::liquid::WaterStyle`] and `$WOW_WATER_STYLE`
+    // overrides it for one session.
+    ours(
+        "waterStyle",
+        "1",
+        "benilla's own: which water draws, 0 the 1.12 client's / 1 Improved Water",
+    ),
+    // benilla's own: how much Improved Water spends, `0` Low / `1` Medium / `2` High. The knob is
+    // [`benilla_world::liquid::WaterQuality`]; the reference look never reads it.
+    // `$WOW_WATER_QUALITY` overrides it for one session.
     ours(
         "waterQuality",
         "2",
-        "benilla's own: water quality, 0 Classic / 1 Enhanced (sky only) / 2 High (the scenery \
-         reflects too) / 3 Ultra (a planar mirror fills in what the screen cannot show)",
+        "benilla's own: how much Improved Water spends, 0 Low / 1 Medium / 2 High",
     ),
     ours(
         "lavaLightGain",

@@ -24,7 +24,6 @@
 //! and the Off/Low presets reach.
 //!
 //! Water quality and lava glow use the same guarded bridge into their renderer resources.
-use benilla_assets::WaterQuality;
 use benilla_world::lighting::{
     DynamicInteriors, EmissiveTier, FireLightGain, LavaLightGain, MoonShadowStrength,
     SpellLightGain,
@@ -61,7 +60,10 @@ fn bridge(
     // MONKEY (moon shadows): the night lane's shadow darkness, on the same bridge and for the same
     // reasons as the two gains above it — one live `f32`, one benilla-world resource, one guard.
     mut moon: ResMut<MoonShadowStrength>,
-    mut water: ResMut<WaterQuality>,
+    // The water look and how much it spends, both live: the Improved Water plugin reads them
+    // every frame and rebuilds nothing until one moves.
+    mut water: ResMut<benilla_world::liquid::WaterQuality>,
+    mut water_style: ResMut<benilla_world::liquid::WaterStyle>,
     mut lava: ResMut<LavaLightGain>,
     // MONKEY (post): bloom also arms the HDR source hooks through the shared light blob.
     mut emissive: ResMut<EmissiveTier>,
@@ -73,8 +75,18 @@ fn bridge(
             moon_light.0 = video.moon_light;
         }
     }
-    if water.0 != video.water_quality {
-        water.0 = video.water_quality;
+    let tier = benilla_world::liquid::WaterQuality::from_cvar(f32::from(video.water_quality));
+    if *water != tier {
+        *water = tier;
+    }
+    // `$WOW_WATER_STYLE` is a session override and wins over the saved CVar for the whole run --
+    // the lever captures and the world viewer use, and a bridge that re-asserted the row every
+    // frame would quietly defeat it.
+    if std::env::var_os("WOW_WATER_STYLE").is_none() {
+        let style = benilla_world::liquid::WaterStyle::from_cvar(f32::from(video.water_style));
+        if *water_style != style {
+            *water_style = style;
+        }
     }
     if lava.0 != video.lava_light_gain {
         lava.0 = video.lava_light_gain;
@@ -163,27 +175,30 @@ mod tests {
             .init_resource::<FireLightGain>()
             .init_resource::<SpellLightGain>()
             .init_resource::<MoonShadowStrength>()
-            .init_resource::<WaterQuality>()
             .init_resource::<LavaLightGain>()
             .init_resource::<EmissiveTier>()
             .add_plugins(DynamicInteriorPlugin);
+        use benilla_world::liquid::WaterQuality;
         assert_eq!(
-            app.world().resource::<WaterQuality>().0,
-            VideoConfig::default().water_quality
+            *app.world().resource::<WaterQuality>(),
+            WaterQuality::from_cvar(f32::from(VideoConfig::default().water_quality))
         );
         assert_eq!(
             app.world().resource::<LavaLightGain>().0,
             VideoConfig::default().lava_light_gain
         );
         app.update();
-        for (water, lava) in [(0, 0.0), (2, 3.25), (1, 1.0)] {
+        for (water, lava) in [(0u8, 0.0), (2, 3.25), (1, 1.0)] {
             {
                 let mut video = app.world_mut().resource_mut::<VideoConfig>();
                 video.water_quality = water;
                 video.lava_light_gain = lava;
             }
             app.world_mut().run_schedule(Update);
-            assert_eq!(app.world().resource::<WaterQuality>().0, water);
+            assert_eq!(
+                *app.world().resource::<WaterQuality>(),
+                WaterQuality::from_cvar(f32::from(water))
+            );
             assert_eq!(app.world().resource::<LavaLightGain>().0, lava);
             app.world_mut().clear_trackers();
             app.world_mut().run_schedule(Update);

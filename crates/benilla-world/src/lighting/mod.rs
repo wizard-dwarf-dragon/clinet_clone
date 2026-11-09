@@ -29,6 +29,7 @@ pub use blob::LightBlob;
 // calls now -- daylight seeds and interior<->interior doorway seeds share the per-placement budget,
 // so neither can be ranked without the other. `BleedFixture`/`BleedSeed` are the doorway lane's own
 // two types; the fixture itself still wears `DaylightFixture`.
+// The two sun directions, read by the water's body optics (`benilla_water`).
 pub use daylight::set_window_split; // MONKEY (fix-daylight)
 pub use daylight::{
     bleed_seeds,
@@ -51,6 +52,7 @@ pub use daylight::{
     BLEED_K,
     MAX_DAYLIGHT_PER_PLACEMENT,
 };
+pub use daynight::{celestial_sun_direction, sun_direction};
 // MONKEY (flame flicker): the component + the one route rule, so every spawn lane files a flame
 // the same way and the packer has a single function to evaluate.
 pub use flicker::{flame_kind_for, flicker_seed, FlameFlicker, FlameKind, FlickerMod};
