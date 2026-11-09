@@ -301,3 +301,39 @@ fly-through capture rather than a still, which the harness cannot do today.
   `fogModel` 0 vs 1 with the water on now moves the frame by RMSE 428; it moved
   the water's own pixels by nothing before.
 * Ironforge's lava is fitted to the building's own art — see the commit.
+
+### 2026-11-09, round two on the washed frames
+
+grom tried the four console lines: **none of them killed it**, and `ffxGlow` is
+not a CVar this fork registers at all. He also reported a second symptom —
+*"in lots of the city rain doesn't fall all the way to the ground, almost like
+it hits an invisible roof"*.
+
+Four more theories raised and killed by measurement, so nobody re-runs them:
+
+| theory | how it died |
+| --- | --- |
+| a stray liquid surface at a wrong height, which the rain would land on and the fog would terminate at | a census of every `LiquidSurface` in the Stormwind canal scene: **764 of them, the highest at y 144.5, none wider than 33 yd**. No plane over the city. |
+| liquid colliders catching the raindrops | liquid rides `CollisionLayer::Liquid`; the precip ground oracle filters to `Default \| Walk`, which cannot see it |
+| the shared light buffer's rows shifted, so the fog model and the shelter map read the wrong words | the merged `WowLight` is row-for-row what it was: 0-19, `point_count` at 20, `points` 21-532, `monkey` after |
+| grom's resolution (2560x1440) breaking a half-res pass | A/B at 2560x1440: clean, RMSE 4424 between the lanes and no wash in either |
+
+**One thing did reproduce**, and it is worth chasing on its own: with rain
+forced on (`WOW_WEATHER=1,0.9`) over `water-canal-dusk`, the two lanes differ by
+RMSE 877, and in the stylised frame the **rain's impact rings on the water are
+gone** while the reference lane shows them. His own preview levers list `rings`
+and `rain`, so they are meant to be there.
+
+Still not reproduced in a still: the wash itself. Both clips show it in motion
+and after a zone change — a capture loads one map and never changes it, and the
+harness cannot fly a path.
+
+**What would settle it**, and all it costs grom is one line while the wash is on
+screen (131 characters, tested):
+
+```
+/script local x,y,z=UnitPosition("player") ChatFrame1:AddMessage(format("%d %d %d %s|%s",x,y,z,GetRealZoneText(),GetSubZoneText()))
+```
+
+With his world position a scenario goes exactly there, and a still either shows
+the wash or proves it needs motion — which is itself the answer.
