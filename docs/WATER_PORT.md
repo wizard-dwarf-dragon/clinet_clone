@@ -78,6 +78,45 @@ crates/benilla-world/src/liquid/lod.rs
 with `WaterQuality`, the `waterReflection` CVar and every call site. `water_fx/` stays: it is
 upstream's and both forks changed it, which is why it carries the most conflicts.
 
+## The shape grom chose
+
+2026-11-09, asked with the numbers above in front of him: **full swap, drop the extras.**
+
+| | |
+| --- | --- |
+| deleted | our five water files; `water_fx/bob.rs`, the swimmer bob; the **Water Quality** dropdown |
+| added | his **Improved Water** checkbox, and the `waterStyle` / `waterQuality` CVars behind it |
+| kept | the Ironforge magma palette, and our shader hooks (`emissive_hook`, `fog_hook`, `moonlight_hook`, `shadow_hook`, `wet_hook`, `wind_hook`) |
+
+The bob rode our vertex swell (`liquid/waves.rs`, `query.rs`'s `has_vertex_swell`), which goes
+with the rest; his water has its own wave field (`benilla-water/src/ripple_sim.rs`, a real
+surface height) to hang it back on if it is ever wanted.
+
+## Where the three DU files route
+
+We deleted what he changed, so these three are hand-placed rather than merged:
+
+| his file | what he adds | where it goes here |
+| --- | --- | --- |
+| `cvars/table.rs` | the `waterStyle` and `waterQuality` rows | `crates/benilla-app/src/cvars.rs`, the `REGISTERED` table (line ~153) |
+| `cvars/mod.rs` | their observers | the same file |
+| `portrait/panes.rs` | `PANE_LAYER_BASE` must start **past** `WATER_RENDER_LAYER` (31) | `crates/benilla-app/src/portrait/mod.rs:149`, `UNIT_PANE_LAYER_BASE` |
+
+The layer one is not cosmetic: `hooks.rs` claims layer 31 for liquid and 30 for the unmirrored
+labels, and our booth ladder currently grows from `UI_MODELS_LAYER + 1` with nothing stopping it
+reaching 30. A silent collision there is what that ladder exists to prevent.
+
+## Resolution log
+
+| file | verdict |
+| --- | --- |
+| `.gitignore`, `README.md`, `tests/cover_input_wall.rs` | **ours** — his side is his own workflow and upstream drift past our squash base, not water |
+| the other 31 | open |
+
+`liquid/surface.rs` is the one to be careful in: his `liquid_bevy_mesh` takes four more arguments
+(lattice, planar, coarse/fine, shoreline) and his WMO spawn collects a batch, so hunk 4 drops our
+`let tone = MagmaTone::for_wmo(wmo_id)` if taken wholesale. Both sides are wanted there.
+
 ## Two decisions taken, not asked
 
 1. **Ours goes, his stays.** That is what "replace" means, and keeping both would leave two
