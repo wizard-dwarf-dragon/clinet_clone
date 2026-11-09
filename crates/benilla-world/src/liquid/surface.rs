@@ -132,11 +132,16 @@ impl MagmaTone {
         }
     }
 
-    /// The multiplier on the body, `rgb` in the shader's gamma space.
+    /// The multiplier on the body, `rgb` in the shader's gamma space; `w` is the green **ratio
+    /// floor** the shader lifts the body's green to (see `liquid.wgsl`'s magma arm). 0 is no floor.
+    ///
+    /// `$WOW_LAVA_TONE=<r>,<g>,<b>,<floor>` overrides Ironforge's row on a capture run, which is
+    /// how the two numbers below were fitted; it is read once and ignored outside a capture, so it
+    /// cannot reach a session grom plays (the same door `interiorDaylight`'s override uses).
     fn tint(self) -> Vec4 {
         match self {
-            Self::AsShipped => Vec4::ONE,
-            Self::Ironforge => Vec4::new(0.82, 2.6, 1.0, 1.0),
+            Self::AsShipped => Vec4::new(1.0, 1.0, 1.0, 0.0),
+            Self::Ironforge => capture_tone().unwrap_or(Vec4::new(0.82, 2.6, 1.0, 0.45)),
         }
     }
 
@@ -148,6 +153,23 @@ impl MagmaTone {
             &[Self::AsShipped]
         }
     }
+}
+
+/// `$WOW_LAVA_TONE=<r>,<g>,<b>,<floor>`, the capture-only fit lever for [`MagmaTone::Ironforge`].
+///
+/// Read once and only on a capture run, so a play session takes the fitted row and nothing else.
+fn capture_tone() -> Option<Vec4> {
+    static V: std::sync::OnceLock<Option<Vec4>> = std::sync::OnceLock::new();
+    *V.get_or_init(|| {
+        std::env::var_os("WOW_CAPTURE")?;
+        let raw = std::env::var("WOW_LAVA_TONE").ok()?;
+        let v: Vec<f32> = raw
+            .split(',')
+            .filter_map(|p| p.trim().parse::<f32>().ok())
+            .filter(|f| f.is_finite())
+            .collect();
+        (v.len() == 4).then(|| Vec4::new(v[0], v[1], v[2], v[3]))
+    })
 }
 
 /// Which shared material a surface takes. The scroll is per nibble and per path, which

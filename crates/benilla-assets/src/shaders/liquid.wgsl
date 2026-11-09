@@ -452,6 +452,9 @@ struct LiquidParams {
     // (WMO magma/slime only, liquid nibbles 6/7); w = clock enable (0 on a deterministic run).
     anim: vec4<f32>,
     // rgb multiplies the magma/slime body before fog; white everywhere 1.12 is left alone.
+    // w is that palette's **green ratio floor**: the body's green is lifted to at least `w` of its
+    // own red (and its blue to `LAVA_BLUE_SHARE` of that), which colours the crust without touching
+    // a seam already hotter than the floor. 0 leaves the body exactly as the multiply left it.
     tint: vec4<f32>,
 };
 @group(#{MATERIAL_BIND_GROUP}) @binding(102) var<uniform> w: LiquidParams;
@@ -921,6 +924,12 @@ const WAKE_BODY_DEPTH: f32 = 0.22;
 /// them is most of what makes the plates read as solid.
 const LAVA_CRUST: f32 = 0.45;
 const LAVA_GLOW: f32 = 2.6;
+/// The per-zone palette's blue floor as a share of its green one ([`LiquidParams::tint`]`.w`).
+///
+/// Measured off grom's own Great Forge shot (2026-11-09): over the pour's unclipped body the ratios
+/// run `G/R` 0.45..0.67 and `B/R` 0.09..0.16, so blue sits at about a fifth of green all the way
+/// up. One number in the uniform then carries both floors.
+const LAVA_BLUE_SHARE: f32 = 0.2;
 /// Plate size in yards, and the finer break laid across it.
 const LAVA_PLATE_YD: f32 = 19.0;
 const LAVA_BREAK_YD: f32 = 5.5;
@@ -9573,7 +9582,20 @@ fn fragment(in: LiquidVsOut) -> @location(0) vec4<f32> {
         // boost both work on the tinted sheet rather than on the shipped one: a tinted pool's
         // crust, seam and glow are all its own colour. White leaves the sheet exactly as the
         // reference draws it (`benilla_world::liquid::surface::MagmaTone`).
-        let body = detail.rgb * w.tint.rgb;
+        //
+        // The multiply alone could not reach the forge: it scales what the sheet has, and the
+        // sheet's CRUST is very nearly pure red (`G/R` about 0.08), so the pool kept reading red
+        // between its seams however hard green was driven, while the seams -- already clipped at
+        // white -- took the whole of the lift. grom, 2026-11-09: *"id still like the IF lava to
+        // look more golden orange like the flow ... they should be pretty much the same color"*.
+        // The floor fixes exactly that half: it raises green toward red where the body is dark and
+        // leaves a seam whose green is already above the floor alone.
+        let tinted = detail.rgb * w.tint.rgb;
+        let body = vec3<f32>(
+            tinted.r,
+            max(tinted.g, tinted.r * w.tint.w),
+            max(tinted.b, tinted.r * w.tint.w * LAVA_BLUE_SHARE),
+        );
         let graded = stylised_lava(body, in.world_position.xz, anim_time());
         let full = select(body, graded, w.path.y > 0.5 && w.path.z > 0.5);
         // MONKEY (post): distant magma keeps some authored body and crosses 1.0 for bloom.
