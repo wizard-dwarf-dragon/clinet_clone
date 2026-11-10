@@ -21,6 +21,7 @@
 - **benilla-srp** (no Bevy) — WoW 1.12.1 (build 5875) SRP6 client and world-header crypto
 - **benilla-ui** (no Bevy) — Engine-free WoW UI engine core: TOC and FrameXML parsing, templates, anchors, z-order
 - **benilla-visual** (no Bevy) — Perceptual image diff for the visual A/B render harness
+- **benilla-water** (Bevy) — Improved Water: planar mirrors, fixed cube probes, the screen-space march and the wave simulation, plugged into the engine's liquid seam; the reference water needs none of it
 - **benilla-wdt** (no Bevy) — WDT map tile-table reader and tile/world coordinates for WoW 1.12.1 (build 5875)
 - **benilla-wmo** (no Bevy) — WMO (root and group) reader for WoW 1.12.1 (build 5875)
 - **benilla-world** (Bevy) — The world renderer: terrain, water, sky, weather, models, lighting, collision and the frame ladder; everything needed to put something in a world and ask the world about itself, with no game attached
@@ -35,6 +36,7 @@
 - DevToolsPlugin
 - FpsJournalPlugin
 - GamePlugins
+- ImprovedWaterPlugin
 - DevProbesPlugin
 
 ### Behind the `dev` feature (`crates/benilla-app/src/dev.rs` — compiled out by `--no-default-features`)
@@ -102,16 +104,17 @@
 ## Modules (top-level, per crate)
 
 - **benilla-adt** (lib.rs): combined_alpha 
-- **benilla-app** (lib.rs): addon_harness area area_poi area_trigger asset_churn aura_visual bindings blob_shadow bowstring camera_shake capture character_shadow char_create char_select chat_bubble chr_classes cinematic combat_log combat_text console crash creature_anim cursor cvars death debug_panel dev doodad_events dynamic_interior entities fishing_line footprints game_plugins game_tip glue glue_strings go_anim go_templates hover_log items loading_screen local_state login minimap monkey_gfx name_persist nameplates names net npc_text opaque2d pending_item_ops perf pipe_warm player poi_marker portrait post preflight probe_shield query_cache quest_markers raid_marks ranged_flex realmlist realm_select run_mode screen_fade screenshot shaders shadow_core shutdown sky_quality smart_rect sound spell ssao swing_refusal target test_support text_filter textinput text_reshape torch_shadow transport tutorial ui_action ui_auction ui_aura ui_bank ui_battlefield ui_battlefield_positions ui_battlefield_score ui_bind_confirm ui_binder ui_cast ui_cast_events ui_char ui_chat ui_chr_classes ui_chr_races ui_craft ui_dialog_verbs ui_dressup ui_duel ui_follow ui_gamma ui_gm_ticket ui_gossip ui_guild ui_hide ui_honor ui_inspect ui_instance ui_items ui_item_text ui_layout ui_logout ui_loot ui_loot_roll ui_macro ui_mail ui_merchant ui_mirror ui_models ui_net ui_party ui_pass ui_pet ui_pet_book ui_pet_doll ui_petition ui_pet_stats ui_quest ui_quest_log ui_quest_share ui_reputation ui_saved ui_script ui_session ui_shapeshift ui_social ui_spellbook ui_stable ui_summon ui_tabard ui_talent ui_talent_wipe ui_taxi ui_text ui_tooltip ui_trade ui_tradeskill ui_trainer ui_unit ui_world_map video volumetric_fog volumetric_light vplates weapon_trail world_backdrop world_shadow world_state world_state_ui zone_skybox 
-- **benilla-assets** (lib.rs): adt anim_rng blp column_grid coords gpu_blp m2 materials minimap_grid model spatial_cache terrain tex_filter trace water_depth wdt wmo world_assets 
-- **benilla-formats** (lib.rs): anim_data area_poi area_sound area_table area_trigger auction_house bank_bag_slot_prices camera_shakes cfg_categories chain characters chat_channels chr_classes chr_races cinematics creature_families creatures creature_sound creature_types dbc death_thud durability elevators emit_timing emotes emote_text environmental_damage exhaustion factions fire_light footsteps gameobjects game_tips garble gm_ticket_category ground_effects install itembagfamily itemclass item_random_properties items itemsets item_sounds itemsubclass item_visuals languages light liquid loading_screen lock lock_type macro_icons maps material minimap_translate models monkey_zone_grade npc_greeting page_text_material particles pet_stats quest_headers quest_info race_pvp_team race_sound ribbons room_claim server_messages sheathe skill_lines sound_entries sound_provider sound_water spell_focus spell_mechanic spells spell_visual stable_slot_prices stationery talents taxi taxi_nodes taxi_path terrain text_filter_lists tga transport_period transports unit_blood value_track vocal_ui_sounds wdl weapon_impact weapon_swing wmo_area world_map_area world_map_continent world_map_overlay world_state_ui wow_ini zone_map 
+- **benilla-app** (lib.rs): addon_harness area area_poi area_trigger asset_churn aura_visual autologin bindings blob_shadow bowstring camera_shake capture challenges character_shadow char_create char_select chat_bubble chr_classes cinematic combat_log combat_text console crash creature_anim credential cursor cvars death debug_panel dev doodad_events dynamic_interior entities fishing_line footprints froxel game_plugins game_tip glue glue_strings go_anim go_templates gpu_errors hardware hover_log item_persist items loading_screen local_state login minimap monkey_gfx name_persist nameplates names net no_install npc_text opaque2d pending_item_ops perf pipe_warm player poi_marker portrait post preflight probe_shield query_cache quest_markers raid_marks ranged_flex realmlist realm_select run_mode screen_fade screenshot shaders shadow_core shutdown sky_quality smart_rect sound spell ssao swing_refusal target test_support text_filter textinput text_reshape torch_shadow transport tutorial ui_action ui_auction ui_aura ui_bank ui_battlefield ui_battlefield_positions ui_battlefield_score ui_bind_confirm ui_binder ui_cast ui_cast_events ui_char ui_chat ui_chr_classes ui_chr_races ui_craft ui_dialog_verbs ui_dressup ui_duel ui_follow ui_gamma ui_gm_ticket ui_gossip ui_guild ui_hide ui_honor ui_inspect ui_instance ui_items ui_item_text ui_layout ui_logout ui_loot ui_loot_roll ui_macro ui_mail ui_merchant ui_mirror ui_models ui_net ui_np_events ui_party ui_pass ui_pet ui_pet_book ui_pet_doll ui_petition ui_pet_stats ui_quest ui_quest_log ui_quest_share ui_reputation ui_saved ui_script ui_self_cast ui_session ui_shapeshift ui_social ui_spellbook ui_stable ui_summon ui_tabard ui_talent ui_talent_wipe ui_taxi ui_text ui_tooltip ui_trade ui_tradeskill ui_trainer ui_unit ui_world_map video volumetric_fog volumetric_light vplates weapon_trail window_attention world_backdrop world_shadow world_state world_state_ui zone_skybox 
+- **benilla-assets** (lib.rs): adt anim_rng blp column_grid coords dev_shaders gpu_blp liquid_composite m2 materials minimap_grid model preview spatial_cache terrain tex_filter trace water_depth water_hook wdt wmo world_assets 
+- **benilla-formats** (lib.rs): anim_data area_poi area_sound area_table area_trigger auction_house bank_bag_slot_prices camera_shakes cfg_categories chain characters chat_channels chr_classes chr_races cinematics creature_families creatures creature_sound creature_types dbc death_thud durability elevators emit_timing emotes emote_text environmental_damage exhaustion factions fire_light footsteps gameobjects game_tips garble gm_ticket_category ground_effects install itembagfamily itemclass item_random_properties items itemsets item_sounds itemsubclass item_visuals languages light liquid loading_screen lock lock_type macro_icons maps material minimap_translate models monkey_zone_grade npc_greeting page_text_material particles pet_stats quest_headers quest_info race_pvp_team race_sound ribbons room_claim server_messages sheathe skill_lines sound_entries sound_provider sound_water spell_focus spell_mechanic spells spell_visual stable_slot_prices stationery talents taxi taxi_nodes taxi_path terrain text_filter_lists tga transport_period transports unit_blood value_track vocal_ui_sounds water_classes wdl weapon_impact weapon_swing wmo_area world_map_area world_map_continent world_map_overlay world_state_ui wow_ini zone_map 
 - **benilla-m2** (lib.rs): error model skin tests track 
 - **benilla-mpq** (lib.rs): crypto 
 - **benilla-protocol** (lib.rs): auth events guid messages wire world 
 - **benilla-srp** (lib.rs): vanilla_header 
 - **benilla-ui** (lib.rs): bindings_xml civil framexml justify layout loader markup messages order script source strings toc widget 
 - **benilla-visual** (lib.rs): relight 
-- **benilla-world** (lib.rs): art_scope assets bgwin billboard boot build_id clouds clutter collision decal dev_state doodad_anim entity_shade exterior_cull ffx_glow final_pass frame_pace ground_fx instance_tint interact interior lighting liquid log_ring mac_quit map_proj mat_anim_table mesh_tag model_fade model_forms model_render modkeys particles ribbons ride_frame rig_anim rig_palette rig_rider schedule shaders sky skybox skybox_anim sky_fx sky_order static_gx static_merge straddle sun surface sys_timing terrain_stream thread_qos view vis_chain water_fx wdl weather wind wmo_portal world_census world_map world_plugins world_point world_unit worldview zfill 
+- **benilla-water** (lib.rs): body clock depth floor_share flow glow_acc hiz liquid_planar look mcsh mirror_chain preview preview_rows probe reflect ripple_sim scene_color sky_lut surface2 water_compute water_map world_view 
+- **benilla-world** (lib.rs): art_scope assets bgwin billboard boot build_id clouds clutter collision decal dev_state doodad_anim entity_shade exterior_cull ffx_glow final_pass frame_pace ground_fx instance_tint interact interior lighting liquid log_ring mac_quit map_proj mat_anim_table mesh_tag model_fade model_forms model_render modkeys particles ribbons ride_frame rig_anim rig_palette rig_rider schedule shaders sky skybox skybox_anim sky_fx sky_order static_gx static_merge straddle sun surface sys_timing terrain_stream tex_filter_live thread_qos view vis_chain water_fx wdl weather wind wmo_portal world_census world_map world_plugins world_point world_unit worldview zfill 
 
 ## CLI binaries
 
@@ -132,7 +135,6 @@
 - `embedded://benilla_app/shaders/ui_quad.wgsl`
 - `embedded://benilla_app/shaders/ui_slice_gamma.wgsl`
 - `embedded://benilla_assets/shaders/emissive_hook.wgsl`
-- `embedded://benilla_assets/shaders/enhanced_water.wgsl`
 - `embedded://benilla_assets/shaders/fog_hook.wgsl`
 - `embedded://benilla_assets/shaders/liquid.wgsl`
 - `embedded://benilla_assets/shaders/monkey_frame.wgsl`
@@ -143,6 +145,14 @@
 - `embedded://benilla_assets/shaders/wet_hook.wgsl`
 - `embedded://benilla_assets/shaders/wind_hook.wgsl`
 - `embedded://benilla_assets/shaders/wow_model.wgsl`
+- `embedded://benilla_water/shaders/hiz_reduce.wgsl`
+- `embedded://benilla_water/shaders/hiz_seed.wgsl`
+- `embedded://benilla_water/shaders/mirror_chain.wgsl`
+- `embedded://benilla_water/shaders/probe_face.wgsl`
+- `embedded://benilla_water/shaders/probe_filter.wgsl`
+- `embedded://benilla_water/shaders/scene_snapshot.wgsl`
+- `embedded://benilla_water/shaders/sky_lut.wgsl`
+- `embedded://benilla_water/shaders/water_compute.wgsl`
 - `embedded://benilla_world/shaders/celestial.wgsl`
 - `embedded://benilla_world/shaders/cloud.wgsl`
 - `embedded://benilla_world/shaders/ffx_glow.wgsl`
@@ -191,21 +201,35 @@
 - `WOW_BUBBLE_TRACE` — benilla-app/src/chat_bubble.rs
 - `WOW_CAM_CHANGED` — benilla-app/src/perf/mod.rs
 - `WOW_CAM_DUMP` — benilla-app/src/player/camera.rs
+- `WOW_CAPTURE_ADDONS` — benilla-app/src/ui_script/addons.rs
 - `WOW_CAPTURE_AGE` — benilla-app/src/capture/mod.rs
-- `WOW_CAPTURE` — benilla-app/src/capture/mod.rs, benilla-app/src/capture/scenarios.rs, benilla-app/src/char_select/addons.rs, benilla-app/src/cvars.rs, benilla-app/src/dynamic_interior.rs, benilla-app/src/lib.rs, benilla-app/src/local_state.rs, benilla-app/src/login/mod.rs, benilla-app/src/name_persist.rs, benilla-app/src/net.rs, benilla-app/src/player/camera_saved.rs, benilla-app/src/run_mode.rs, benilla-app/src/sound/mod.rs, benilla-app/src/ui_chat/settings.rs, benilla-app/src/ui_chat/tests.rs, benilla-app/src/ui_macro/tests.rs, benilla-app/src/ui_saved.rs, benilla-app/src/ui_script/addons.rs, benilla-app/src/ui_script/mod.rs, benilla-app/src/ui_script/world_entry_tests.rs, benilla-app/src/video.rs, benilla-app/src/volumetric_fog.rs, benilla-app/src/volumetric_light.rs, benilla-world/src/bgwin.rs, benilla-world/src/clouds/mod.rs, benilla-world/src/dev_state.rs, benilla-world/src/liquid/surface.rs, benilla-world/src/sky_fx.rs, benilla-world/src/terrain_stream/queries.rs, benilla-world/src/wind/mod.rs
+- `WOW_CAPTURE` — benilla-app/src/autologin.rs, benilla-app/src/capture/mod.rs, benilla-app/src/capture/scenarios.rs, benilla-app/src/char_select/addons.rs, benilla-app/src/credential.rs, benilla-app/src/cvars.rs, benilla-app/src/dynamic_interior.rs, benilla-app/src/froxel.rs, benilla-app/src/lib.rs, benilla-app/src/local_state.rs, benilla-app/src/login/mod.rs, benilla-app/src/name_persist.rs, benilla-app/src/net.rs, benilla-app/src/player/camera_saved.rs, benilla-app/src/run_mode.rs, benilla-app/src/sound/mod.rs, benilla-app/src/ui_chat/settings.rs, benilla-app/src/ui_chat/tests.rs, benilla-app/src/ui_macro/tests.rs, benilla-app/src/ui_saved.rs, benilla-app/src/ui_script/addons.rs, benilla-app/src/ui_script/lifecycle.rs, benilla-app/src/ui_script/mod.rs, benilla-app/src/ui_script/world_entry_tests.rs, benilla-app/src/video.rs, benilla-app/src/volumetric_fog.rs, benilla-app/src/volumetric_light.rs, benilla-water/src/preview_rows.rs, benilla-world/src/bgwin.rs, benilla-world/src/clouds/mod.rs, benilla-world/src/dev_state.rs, benilla-world/src/liquid/surface.rs, benilla-world/src/sky_fx.rs, benilla-world/src/terrain_stream/queries.rs, benilla-world/src/wind/mod.rs
+- `WOW_CAPTURE_BURST` — benilla-app/src/capture/mod.rs
+- `WOW_CAPTURE_BURST_EVERY` — benilla-app/src/capture/mod.rs
 - `WOW_CAPTURE_CVARS` — benilla-app/src/cvars.rs
 - `WOW_CAPTURE_DEADLINE` — benilla-app/src/capture/mod.rs
+- `WOW_CAPTURE_EVAL` — benilla-app/src/capture/mod.rs
+- `WOW_CAPTURE_EXPLORED` — benilla-app/src/capture/fixtures.rs
+- `WOW_CAPTURE_LIST` — benilla-app/src/capture/mod.rs
+- `WOW_CAPTURE_MAP_AT` — benilla-app/src/capture/fixtures.rs
+- `WOW_CAPTURE_MAP_ZOOM` — benilla-app/src/capture/fixtures.rs
 - `WOW_CAPTURE_OUT` — benilla-app/src/capture/mod.rs
+- `WOW_CAPTURE_PAN` — benilla-app/src/capture/mod.rs
 - `WOW_CAPTURE_REHOVER` — benilla-app/src/ui_script/mod.rs
+- `WOW_CAPTURE_SAVED` — benilla-app/src/local_state.rs
+- `WOW_CAPTURE_SETUP` — benilla-app/src/capture/mod.rs
 - `WOW_CAPTURE_SKY_T` — benilla-world/src/sky_fx.rs
+- `WOW_CAPTURE_SPELLS` — benilla-app/src/capture/fixtures.rs
 - `WOW_CAPTURE_STABLE` — benilla-app/src/capture/mod.rs
 - `WOW_CAPTURE_UI` — benilla-app/src/capture/scenarios.rs, benilla-app/src/ui_script/mod.rs, benilla-app/src/video.rs
-- `WOW_CAPTURE_WATER_T` — benilla-world/src/liquid/surface.rs, benilla-world/src/liquid/waves.rs
 - `WOW_CAPTURE_WIND_T` — benilla-world/src/wind/mod.rs
 - `WOW_CAST_TRACE` — benilla-app/src/net.rs
 - `WOW_CENSUS_PLACE` — benilla-world/src/lighting/daylight/census.rs
 - `WOW_CENSUS_WMO` — benilla-world/src/lighting/daylight/census.rs
+- `WOW_CHAIN_DEMOTE` — benilla-formats/src/chain.rs
 - `WOW_CHAR` — benilla-app/src/capture/probe_mail.rs, benilla-app/src/char_select/mod.rs, benilla-app/src/cvars.rs, benilla-app/src/login/mod.rs, benilla-app/src/net.rs, benilla-app/src/realm_select/smoke.rs, benilla-app/src/run_mode.rs
+- `WOW_CHARCREATE_CHALLENGES` — benilla-app/src/char_create/mod.rs
+- `WOW_CHARCREATE_CHALLENGES_HOVER` — benilla-app/src/char_create/refresh.rs
 - `WOW_CHARCREATE_DIALS` — benilla-app/src/char_create/mod.rs
 - `WOW_CHARCREATE_NAME` — benilla-app/src/char_create/mod.rs
 - `WOW_CHARCREATE_PICK` — benilla-app/src/capture/mod.rs, benilla-app/src/char_create/mod.rs
@@ -235,7 +259,9 @@
 - `WOW_CULLDUMP` — benilla-world/src/wmo_portal/mod.rs
 - `WOW_CULL_TRACE` — benilla-world/src/exterior_cull.rs
 - `WOW_CURSOR_TRACE` — benilla-app/src/cursor.rs
-- `WOW_DATA` — benilla-app/src/local_state.rs, benilla-formats/src/install.rs, benilla-formats/tests/wow_data_env.rs, benilla-formats/tests/wow_data_none.rs, benilla-world/src/lighting/daylight/census.rs
+- `WOW_CVAR` — benilla-app/src/cvars.rs
+- `WOW_CVAR_LATE` — benilla-app/src/capture/mod.rs
+- `WOW_DATA` — benilla-app/src/local_state.rs, benilla-app/src/no_install.rs, benilla-formats/src/install.rs, benilla-formats/tests/wow_data_env.rs, benilla-formats/tests/wow_data_none.rs, benilla-mpq/src/lib.rs, benilla-world/src/lighting/daylight/census.rs
 - `WOW_DAYLIGHT` — benilla-world/src/lighting/daylight.rs
 - `WOW_DAYLIGHT_SEAM_EPS` — benilla-world/src/lighting/daylight.rs
 - `WOW_DEMO_BOTTOM_BARS` — benilla-app/src/ui_script/mod.rs
@@ -244,6 +270,7 @@
 - `WOW_DEPTH` — benilla-app/src/capture/depth_probe.rs, benilla-app/src/dev.rs, benilla-world/src/bgwin.rs
 - `WOW_DEPTH_COUNT` — benilla-app/src/capture/depth_probe.rs
 - `WOW_DEPTH_QUADS` — benilla-app/src/capture/depth_probe.rs, benilla-app/src/dev.rs
+- `WOW_DEV_SHADERS` — benilla-assets/src/dev_shaders.rs
 - `WOW_DITHER` — benilla-world/src/ffx_glow.rs
 - `WOW_DPI` — benilla-app/src/video.rs
 - `WOW_DRESS_CENSUS` — benilla-app/src/capture/probes/dress_census.rs, benilla-app/src/dev.rs
@@ -259,6 +286,8 @@
 - `WOW_FEED_GATE_CHECK` — benilla-app/src/ui_script/gate.rs, benilla-world/src/bgwin.rs
 - `WOW_FEED_GATE_TRACE` — benilla-app/src/ui_script/gate.rs, benilla-world/src/bgwin.rs
 - `WOW_FIXED_DT` — benilla-world/src/frame_pace.rs
+- `WOW_FLASH_CHURN` — benilla-app/src/ui_script/flash_trace.rs
+- `WOW_FLASH_TRACE` — benilla-app/src/perf/stats.rs, benilla-app/src/portrait/mod.rs
 - `WOW_FOG_DUMP` — benilla-world/src/lighting/resolve.rs, benilla-world/src/liquid/query.rs
 - `WOW_FOGMODEL` — benilla-world/src/lighting/fog_model.rs
 - `WOW_FOLIAGE_WIND` — benilla-world/src/wind/mod.rs
@@ -268,7 +297,14 @@
 - `WOW_FPS_JOURNAL` — benilla-app/src/perf/journal.rs
 - `WOW_FPS_PROBE` — benilla-app/src/capture/mod.rs
 - `WOW_FRAME_PHASES` — benilla-app/src/perf/phases.rs
+- `WOW_FRAMEXML_TAIL` — benilla-app/src/ui_script/reference_ui.rs
 - `WOW_FREEZE_UI_MESH` — benilla-app/src/ui_pass.rs
+- `WOW_FROXEL_BLEND` — benilla-app/src/froxel.rs
+- `WOW_FROXEL_DEBUG` — benilla-app/src/froxel.rs
+- `WOW_FROXEL_DENSITY` — benilla-app/src/froxel.rs
+- `WOW_FROXEL_FLOOR` — benilla-app/src/froxel.rs
+- `WOW_FROXEL_SLICES` — benilla-app/src/froxel.rs
+- `WOW_FROXEL_XY` — benilla-app/src/froxel.rs
 - `WOW_FX_AGE` — benilla-app/src/capture/mod.rs
 - `WOW_FX_AT` — benilla-app/src/capture/mod.rs
 - `WOW_FX_AZ` — benilla-app/src/capture/mod.rs
@@ -297,9 +333,11 @@
 - `WOW_GPU_PASSES` — benilla-app/src/perf/journal.rs
 - `WOW_GROUND_CENSUS` — benilla-app/src/capture/probes/ground_census.rs, benilla-app/src/dev.rs
 - `WOW_GROUND_CENSUS_RADIUS` — benilla-app/src/capture/probes/ground_census.rs
+- `WOW_GX_BAKE_MS` — benilla-world/src/static_gx/bake.rs
 - `WOW_GX_CENSUS` — benilla-world/src/static_gx/cull.rs
 - `WOW_GX_FADE_TRACE` — benilla-world/src/static_gx/cull.rs
 - `WOW_GX_PERF` — benilla-world/src/static_gx/mod.rs
+- `WOW_GX_PREPASS` — benilla-world/src/static_gx/render.rs
 - `WOW_HIT_COST` — benilla-app/src/ui_script/input.rs
 - `WOW_HOST` — benilla-app/src/cvars.rs, benilla-app/src/realmlist.rs
 - `WOW_HOVER_LOG` — benilla-app/src/hover_log.rs
@@ -314,6 +352,7 @@
 - `WOW_JITTER_RAW` — benilla-app/src/capture/probes/jitter.rs
 - `WOW_LAMPFOG` — benilla-app/src/volumetric_fog.rs
 - `WOW_LAMP_SCAN` — benilla-world/src/lighting/daylight/census.rs
+- `WOW_LAVA_TONE` — benilla-world/src/liquid/surface.rs
 - `WOW_LAYOUT_DERIVE_TRACE` — benilla-ui/src/script/model.rs
 - `WOW_LAYOUT_PROF` — benilla-ui/src/script/layout.rs
 - `WOW_LAYOUT_TOUCH_TRACE` — benilla-ui/src/script/model.rs
@@ -321,7 +360,10 @@
 - `WOW_LIFT_CENSUS` — benilla-app/src/capture/probes/lift_census.rs, benilla-app/src/dev.rs
 - `WOW_LIGHT_AT` — benilla-world/src/wmo_portal/audit/light_probe.rs
 - `WOW_LIGHT_DUMP` — benilla-world/src/lighting/global_light.rs, benilla-world/src/lighting/resolve.rs
+- `WOW_LIGHT_FADE_IN` — benilla-world/src/lighting/global_light.rs
+- `WOW_LIGHT_FADE_RANKS` — benilla-world/src/lighting/global_light.rs
 - `WOW_LIGHT_GRID` — benilla-world/src/wmo_portal/audit/light_probe.rs
+- `WOW_LIQUID_CLOCK` — benilla-world/src/liquid/surface.rs
 - `WOW_LIQUID_DC` — benilla-assets/src/world_assets/images.rs
 - `WOW_LIVE_` — benilla-world/src/bgwin.rs
 - `WOW_LIVE_FPS_AT` — benilla-app/src/capture/probes/live_fps.rs
@@ -331,11 +373,14 @@
 - `WOW_LIVE_SHOT` — benilla-app/src/capture/live_shot.rs, benilla-app/src/dev.rs
 - `WOW_LIVE_SHOT_COUNT` — benilla-app/src/capture/live_shot.rs
 - `WOW_LIVE_SHOT_EVERY` — benilla-app/src/capture/live_shot.rs
+- `WOW_LOCK_TRACE` — benilla-assets/src/world_assets/mod.rs
 - `WOW_LOGIN_SHOT` — benilla-world/src/bgwin.rs
 - `WOW_LOGIN_SHOT_OUT` — benilla-app/src/login/screen.rs
 - `WOW_LOGIN_SMOKE` — benilla-app/src/char_select/mod.rs, benilla-app/src/login/mod.rs, benilla-app/src/login/smoke.rs, benilla-world/src/bgwin.rs
 - `WOW_LOGIN_SMOKE_HOLD` — benilla-app/src/login/smoke.rs
 - `WOW_LOGOUT_SMOKE` — benilla-app/src/char_select/mod.rs, benilla-world/src/bgwin.rs
+- `WOW_LUA_CACHE` — benilla-app/examples/addon_harness.rs
+- `WOW_LUA_RUNAWAY` — benilla-app/src/ui_script/lifecycle.rs
 - `WOW_MAP` — benilla-app/src/capture/mod.rs, benilla-world/src/world_map.rs
 - `WOW_MATANIM_DUTY` — benilla-world/src/doodad_anim/mat_anim.rs
 - `WOW_MATANIM_LIVE` — benilla-world/src/doodad_anim/mat_anim.rs
@@ -347,6 +392,9 @@
 - `WOW_MESH_EVENTS` — benilla-app/src/perf/mod.rs
 - `WOW_MESH_HOLDERS` — benilla-app/src/perf/mod.rs
 - `WOW_MESH_TOUCH` — benilla-app/src/perf/mod.rs
+- `WOW_MIRROR_DUMP` — benilla-assets/src/water_depth.rs
+- `WOW_MIRROR_SHOW` — benilla-water/src/reflect.rs
+- `WOW_MIRROR_TRACE` — benilla-water/src/reflect.rs
 - `WOW_MIX_TAP` — benilla-app/src/sound/mix_tap.rs
 - `WOW_MM_BLIP_PROBE` — benilla-app/src/minimap/mod.rs, benilla-world/src/bgwin.rs
 - `WOW_MM_PROBE` — benilla-app/src/capture/mod.rs, benilla-app/src/minimap/mod.rs, benilla-world/src/bgwin.rs
@@ -378,9 +426,11 @@
 - `WOW_NO_MOUNT_TILT` — benilla-app/src/entities/conform.rs
 - `WOW_NO_PARTICLES` — benilla-world/src/liquid/drift.rs, benilla-world/src/particles.rs, benilla-world/src/ribbons.rs
 - `WOW_NOPORTALCULL` — benilla-world/src/dev_state.rs
+- `WOW_NO_REFLECT` — benilla-water/src/reflect.rs
 - `WOW_NO_RIDE_FRAME` — benilla-world/src/ride_frame.rs
 - `WOW_NO_RIG_REBASE` — benilla-world/src/rig_palette.rs
 - `WOW_NO_ROOM_LOD` — benilla-app/src/creature_anim/lod.rs
+- `WOW_NOSKYDOME` — benilla-world/src/dev_state.rs
 - `WOW_NOSOUND` — benilla-app/src/sound/mod.rs
 - `WOW_NO_TILE_CELLS` — benilla-world/src/terrain_stream/furnish.rs
 - `WOW_NO_TILE_DROP` — benilla-world/src/terrain_stream.rs
@@ -420,10 +470,15 @@
 - `WOW_PIPE_TRACE` — benilla-app/src/pipe_warm/mod.rs
 - `WOW_POINTS_DUMP` — benilla-world/src/lighting/daylight.rs, benilla-world/src/lighting/global_light.rs, benilla-world/src/lighting/lava_light.rs
 - `WOW_PORTRAIT_TEST` — benilla-app/src/portrait/mod.rs, benilla-app/src/portrait/test_bake.rs, benilla-world/src/bgwin.rs
+- `WOW_PORTRAIT_TEST_GATE` — benilla-app/src/portrait/mod.rs
 - `WOW_PORTRAIT_TEST_SKIN` — benilla-app/src/portrait/test_bake.rs
+- `WOW_PRESENT_MODE` — benilla-app/src/video.rs
+- `WOW_PREVIEW` — benilla-assets/src/preview.rs
+- `WOW_PREVIEW_CAUSTICS_GAIN` — benilla-world/src/dev_state.rs
+- `WOW_PREVIEW_SURFACE2` — benilla-world/src/dev_state.rs
 - `WOW_PROBE_AUCTION` — benilla-app/src/dev.rs
 - `WOW_PROBE_BANK` — benilla-app/src/dev.rs
-- `WOW_PROBE` — benilla-app/src/dev.rs, benilla-app/src/lib.rs, benilla-world/src/bgwin.rs
+- `WOW_PROBE` — benilla-app/src/dev.rs, benilla-app/src/lib.rs, benilla-water/src/probe.rs, benilla-world/src/bgwin.rs
 - `WOW_PROBE_BG` — benilla-app/src/capture/probe_bg.rs, benilla-app/src/dev.rs
 - `WOW_PROBE_BG_LEAVE` — benilla-app/src/capture/probe_bg.rs
 - `WOW_PROBE_BGQUEUE` — benilla-app/src/dev.rs
@@ -431,6 +486,7 @@
 - `WOW_PROBE_BINDER` — benilla-app/src/dev.rs
 - `WOW_PROBE_BOOK` — benilla-app/src/dev.rs
 - `WOW_PROBE_CAM` — benilla-app/src/capture/probe_cam.rs
+- `WOW_PROBE_CAP` — benilla-world/src/lighting/prop_probes.rs
 - `WOW_PROBE_CHARCREATE` — benilla-app/src/capture/probe_charcreate.rs, benilla-app/src/dev.rs
 - `WOW_PROBE_CHARCREATE_KEEP` — benilla-app/src/capture/probe_charcreate.rs
 - `WOW_PROBE_CHARTER` — benilla-app/src/dev.rs
@@ -439,6 +495,7 @@
 - `WOW_PROBE_CHAT_EVERY` — benilla-app/src/capture/probes/act.rs
 - `WOW_PROBE_CHEST` — benilla-app/src/capture/probe_chest.rs, benilla-app/src/dev.rs
 - `WOW_PROBE_CLAM` — benilla-app/src/capture/probe_clam.rs, benilla-app/src/dev.rs
+- `WOW_PROBE_CUBE` — benilla-water/src/probe.rs
 - `WOW_PROBE_DOCK` — benilla-app/src/capture/probe_crossing.rs
 - `WOW_PROBE_DRAG_AT` — benilla-app/src/capture/probes/act.rs
 - `WOW_PROBE_DRAG` — benilla-app/src/capture/probes/act.rs, benilla-app/src/dev.rs
@@ -453,11 +510,13 @@
 - `WOW_PROBE_HOVER_JITTER` — benilla-app/src/capture/probes/act.rs
 - `WOW_PROBE_HOVER_STEP` — benilla-app/src/capture/probes/act.rs
 - `WOW_PROBE_KEY` — benilla-app/src/capture/probes/act.rs, benilla-app/src/dev.rs
+- `WOW_PROBE_KEY_STEP` — benilla-world/src/lighting/prop_probes.rs
 - `WOW_PROBE_LOOK` — benilla-app/src/capture/probe_look.rs
 - `WOW_PROBE_LUA_AGAIN` — benilla-app/src/capture/probes/act.rs
 - `WOW_PROBE_LUA_AT` — benilla-app/src/capture/probes/act.rs
 - `WOW_PROBE_LUA` — benilla-app/src/capture/probes/act.rs, benilla-app/src/dev.rs
 - `WOW_PROBE_MAIL` — benilla-app/src/dev.rs
+- `WOW_PROBE_MARKS` — benilla-world/src/dev_state.rs
 - `WOW_PROBE_MODEL_CAMERA` — benilla-app/src/dev.rs
 - `WOW_PROBE_NAME_TRACE` — benilla-app/src/nameplates.rs
 - `WOW_PROBE_PARK` — benilla-app/src/capture/probes/run.rs
@@ -465,7 +524,9 @@
 - `WOW_PROBE_RESIZE` — benilla-app/src/capture/probes/run.rs, benilla-app/src/dev.rs
 - `WOW_PROBE_SERVICE` — benilla-app/src/dev.rs
 - `WOW_PROBE_SHARED_SKIN` — benilla-app/src/entities/attach/char_skin.rs
+- `WOW_PROBE_SHOW` — benilla-water/src/probe.rs
 - `WOW_PROBE_STONE` — benilla-app/src/capture/probe_stone.rs, benilla-app/src/dev.rs
+- `WOW_PROBE_TRACE` — benilla-water/src/probe.rs
 - `WOW_PROBE_UI_ONE_TEX` — benilla-app/src/ui_pass.rs
 - `WOW_PROBE_UNCAP` — benilla-app/src/capture/mod.rs
 - `WOW_PROBE_VENDOR_SWAP` — benilla-app/src/dev.rs
@@ -473,14 +534,17 @@
 - `WOW_RAIN_SURFACES` — benilla-world/src/weather/wetness.rs
 - `WOW_REALM` — benilla-app/src/realm_select/mod.rs
 - `WOW_REALM_SMOKE` — benilla-app/src/realm_select/smoke.rs
+- `WOW_REFLECT_PLANE` — benilla-water/src/reflect.rs
 - `WOW_REFUSE_LOGIN` — benilla-app/src/net/io.rs
 - `WOW_REMOTE_FLAT` — benilla-app/src/net/motion/remote.rs
 - `WOW_REMOTE_IDLE_GATE` — benilla-app/src/net/motion/remote.rs
 - `WOW_REMOTE_SNAP` — benilla-app/src/net/motion/remote.rs
+- `WOW_RENDER_MS` — benilla-app/src/perf/render_stage.rs
 - `WOW_RENDER_SCALE` — benilla-app/src/cvars.rs, benilla-app/src/world_backdrop.rs
 - `WOW_RES_CENSUS` — benilla-app/src/perf/census.rs
 - `WOW_RESIZE` — benilla-app/src/capture/mod.rs
 - `WOW_REVEAL` — benilla-app/src/capture/probes/reveal.rs, benilla-app/src/dev.rs
+- `WOW_RIDER_TRACE` — benilla-app/src/entities/attach/preview.rs
 - `WOW_RIG` — benilla-app/src/capture/probe_rig.rs, benilla-app/src/dev.rs, benilla-app/src/login/mod.rs, benilla-app/src/net.rs, benilla-app/src/probe_shield.rs, benilla-app/src/realm_select/smoke.rs, benilla-app/src/run_mode.rs, benilla-world/src/bgwin.rs
 - `WOW_RIG_CENSUS` — benilla-world/src/rig_palette.rs
 - `WOW_RIG_COST` — benilla-world/src/rig_palette.rs
@@ -496,9 +560,11 @@
 - `WOW_SKY_QUALITY` — benilla-world/src/sky_fx.rs
 - `WOW_SOUND_PROBE` — benilla-app/src/sound/probe.rs
 - `WOW_SPELL_LIGHT` — benilla-app/src/entities/spell_fx/lifecycle.rs
+- `WOW_SPRITE_TRACE` — benilla-assets/src/world_assets/mod.rs
 - `WOW_STAGE1` — benilla-assets/src/materials.rs
 - `WOW_STALL` — benilla-app/src/capture/probes/stall.rs, benilla-app/src/dev.rs
 - `WOW_STALL_INJECT` — benilla-app/src/perf/stall.rs
+- `WOW_STALL_MS` — benilla-world/src/sys_timing.rs
 - `WOW_STALL_SAMPLE` — benilla-app/src/perf/stall.rs
 - `WOW_STATIC_GX` — benilla-world/src/static_gx/mod.rs
 - `WOW_STATIC_GX_FADE` — benilla-world/src/static_gx/mod.rs
@@ -523,8 +589,10 @@
 - `WOW_TWIST_GAP` — benilla-app/src/player/body_pose.rs
 - `WOW_UI_COST` — benilla-app/src/ui_script/extract/mod.rs
 - `WOW_UI_DIFF` — benilla-app/src/ui_pass.rs, benilla-app/src/ui_script/extract/mod.rs
+- `WOW_UI_EVENTS` — benilla-ui/src/script/event_prof.rs
 - `WOW_UI_GATE` — benilla-app/src/ui_script/extract/mod.rs
 - `WOW_UI_HANDLERS` — benilla-ui/src/script/handler_prof.rs
+- `WOW_UI_PHASES` — benilla-app/src/ui_script/cost_report.rs
 - `WOW_UI_PICK` — benilla-app/src/ui_script/extract/mod.rs
 - `WOW_UI_PROBE` — benilla-app/src/ui_pass.rs
 - `WOW_UI_RAISES` — benilla-ui/src/script/raise_prof.rs
@@ -532,6 +600,7 @@
 - `WOW_UISCRIPT_DUMP` — benilla-app/tests/ui_script_wall.rs
 - `WOW_UI_SPLICE_VERIFY` — benilla-app/src/ui_script/extract/mod.rs
 - `WOW_UI_TICK` — benilla-ui/src/script/tick_prof.rs
+- `WOW_UI_VERBS` — benilla-ui/src/script/verb_prof.rs
 - `WOW_UNATTENDED` — benilla-app/src/login/mod.rs, benilla-app/src/net.rs, benilla-app/src/run_mode.rs, benilla-world/src/bgwin.rs
 - `WOW_UNIT_VISUALS` — benilla-app/src/capture/probes/visual_census.rs, benilla-app/src/dev.rs
 - `WOW_UNIT_VISUALS_RADIUS` — benilla-app/src/capture/probes/visual_census.rs
@@ -551,12 +620,40 @@
 - `WOW_VOLLIGHT_GAIN` — benilla-app/src/volumetric_light.rs
 - `WOW_VOLLIGHT_HEIGHT` — benilla-app/src/volumetric_light.rs
 - `WOW_VPLATE_TRACE` — benilla-app/src/vplates.rs
+- `WOW_WAKE_COST` — benilla-water/src/ripple_sim.rs
 - `WOW_WARM_SLICE` — benilla-app/src/pipe_warm/mod.rs
-- `WOW_WATER` — benilla-world/src/liquid/scene_depth.rs
+- `WOW_WATCH_STRATA` — benilla-ui/src/script/object/frame_state.rs
+- `WOW_WATER_AF` — benilla-water/src/look.rs
+- `WOW_WATER_BAND_PUSH` — benilla-water/src/look.rs
+- `WOW_WATER_BRIGHTNESS` — benilla-world/src/dev_state.rs
+- `WOW_WATER_CLARITY` — benilla-world/src/dev_state.rs
 - `WOW_WATER_CLIP` — benilla-assets/src/materials.rs
-- `WOW_WATER_PROBE` — benilla-world/src/liquid/surface.rs
+- `WOW_WATER_CREST_SHADE` — benilla-world/src/dev_state.rs
+- `WOW_WATER_DEEP_CEILING` — benilla-water/src/look.rs
+- `WOW_WATER_DEPTH_FALLOFF` — benilla-world/src/dev_state.rs
+- `WOW_WATER_FADE` — benilla-water/src/look.rs
+- `WOW_WATER_FLOOR_OCC` — benilla-water/src/look.rs
+- `WOW_WATER_FLOOR_REFOG` — benilla-water/src/look.rs
+- `WOW_WATER_GLINT` — benilla-water/src/look.rs
+- `WOW_WATER_GLOSS` — benilla-water/src/look.rs
+- `WOW_WATER_GRADE` — benilla-water/src/look.rs
+- `WOW_WATER_GRAZE` — benilla-water/src/look.rs
+- `WOW_WATER_LIVELY` — benilla-world/src/dev_state.rs
+- `WOW_WATER_PROBE_REFOG` — benilla-water/src/look.rs
+- `WOW_WATER_QUALITY` — benilla-world/src/liquid/mod.rs
+- `WOW_WATER_QUALITY_SWITCH` — benilla-app/src/capture/mod.rs
+- `WOW_WATER_REFLECT_WAVES` — benilla-world/src/dev_state.rs
+- `WOW_WATER_REFRACT` — benilla-water/src/look.rs
+- `WOW_WATER_SATURATION` — benilla-world/src/dev_state.rs
+- `WOW_WATER_SKY_WAVES` — benilla-world/src/dev_state.rs
+- `WOW_WATER_SOFT_SHORE` — benilla-world/src/dev_state.rs
+- `WOW_WATER_STYLE` — benilla-app/src/dynamic_interior.rs, benilla-world/src/liquid/mod.rs
+- `WOW_WATER_SURFACE_HEIGHT` — benilla-world/src/dev_state.rs
+- `WOW_WATER_TRANSPARENCY` — benilla-world/src/dev_state.rs
+- `WOW_WATER_TURB` — benilla-water/src/look.rs
+- `WOW_WATER_VIEW` — benilla-world/src/dev_state.rs
 - `WOW_WAVE_DUMP` — benilla-world/src/ffx_glow.rs
-- `WOW_WEATHER` — benilla-world/src/weather/mod.rs
+- `WOW_WEATHER` — benilla-app/src/capture/mod.rs, benilla-world/src/weather/mod.rs
 - `WOW_WEATHER_DUMP` — benilla-world/src/weather/mod.rs
 - `WOW_WETNESS` — benilla-world/src/weather/wetness.rs
 - `WOW_WET_T` — benilla-world/src/weather/wetness.rs
@@ -569,11 +666,13 @@
 - `WOW_WFX_HEAD` — benilla-app/src/capture/mod.rs
 - `WOW_WFX_MODE` — benilla-app/src/capture/mod.rs
 - `WOW_WFX_SPEED` — benilla-app/src/capture/mod.rs
+- `WOW_WGPU_FATAL` — benilla-app/src/gpu_errors.rs
 - `WOW_WIN` — benilla-app/src/video.rs, benilla-world/src/worldview.rs
 - `WOW_WMO_BIAS` — benilla-world/src/model_render.rs, benilla-world/src/static_gx/mod.rs
 - `WOW_WORLDVIEW_AT` — benilla-world/src/worldview.rs
 - `WOW_WORLDVIEW_` — benilla-world/src/bgwin.rs
 - `WOW_WORLDVIEW_CHECK` — benilla-world/src/bgwin.rs, benilla-world/src/worldview.rs
+- `WOW_WORLDVIEW_LOOK` — benilla-world/src/worldview.rs
 - `WOW_WORLDVIEW_SHOT_AT` — benilla-world/src/worldview.rs
 - `WOW_WORLDVIEW_SHOT` — benilla-world/src/worldview.rs
 - `WOW_WORLDVIEW_SURVEY` — benilla-world/src/worldview.rs
@@ -581,15 +680,23 @@
 
 ## Scripts (`scripts/`)
 
+- `clip-zone-masks-to-coast.py` — Clip OpenMapClassic's per-zone sheet masks to the continent's own coastline.
+- `dll-surface.py` — What Lua surface the injected DLLs beside the client publish, and how much of it benilla has.
 - `doc-links.py` — Fail on a doc link whose target is declared nowhere in the workspace.
 - `gen-message-catalog.py` — Generate `crates/benilla-ui/src/messages/catalog.rs` from `reference/1.12-message-catalog.tsv`.
 - `gen-reference-events.py` — Regenerate `reference/1.12-events.tsv`: each 1.12 FrameScript event and the arguments it carries.
 - `gen-reference-globals.py` — Regenerate `reference/1.12-globals.tsv`: the 1.12.1 client's global namespace, by origin.
 - `gen-reference-verb-events.py` — Regenerate `reference/1.12-verb-events.tsv`: the events 1.12 Lua verbs fire, keyed by verb.
+- `make-map-feather.py` — Generate OpenMapClassic's edge-feather masks.
 - `mixsum.py` — Read a `$WOW_MIX_TAP` capture and say, in numbers, what the mix was doing when.
+- `overlay-land-index.py` — Write OpenMapClassic's `Data/OverlayLand.lua` from the baked `MapOverlayLand` masks.
 - `pass-span-lint.py` — Refuse a second open `pass_span` on the same render pass (a wgpu validation error on Vulkan).
+- `soften-zone-masks.py` — Soften OpenMapClassic's per-zone land masks, so neighbouring sheets blend instead of butting.
 - `soundprobe.py` — Read back a `$WOW_SOUND_PROBE` capture and name the mechanism behind a speaker-breaking sound.
 - `vplsum.py` — Read a `vpl`/`bub` overlay trace and say where the motion came from: projection, solve or snap.
+- `water_baseline.py` — The water baseline: the golden sweeps it is captured from, its table, and the checks on it.
+- `water_metrics.py` — Water image metrics: the numbers the water gates are judged on, measured on captures.
+- `water_perf.py` — Water perf (INS-4): the cost of each golden water scene, read from a `water-shots.sh` perf run.
 - `api-coverage.sh` — Addon-API coverage: how much of the 1.12.1 client's global surface benilla's UI VM presents.
 - `check.sh` — The in-loop verify: fmt everywhere, clippy and test on the changed crates and their dependents.
 - `cine.sh` — Play one cinematic on the probe and print what happened, as a timeline.
@@ -602,4 +709,6 @@
 - `soundprobe.sh` — Start the client in sound measuring mode: record the mix before and after the output limiter.
 - `summon-live.sh` — Two-client live summon probe: a second account summons this checkout's character, which accepts.
 - `visual.sh` — Visual A/B harness: capture deterministic screenshots and diff them against a baseline.
+- `water-port-merge.sh` — Rebuild the three-way merge for the Improved Water port, from scratch, into $1 (default ./water-port-merge).
+- `water-shots.sh` — Golden water scenes: capture the `water-*` scenarios (`capture/scenarios.rs`), one client process per shot, like visual.sh. Opens a real window. Captu…
 
