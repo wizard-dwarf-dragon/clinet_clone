@@ -147,6 +147,19 @@ mod tests {
         assert!(!tiles.contains(&(34, 44)));
     }
 
+    /// The streamer's unchanged-frame skip compares whole windows for this: a walk inside one
+    /// tile changes what is wanted, so the focus tile alone is no key for "nothing to do".
+    #[test]
+    fn one_focus_tile_holds_windows_that_want_different_rows() {
+        let (near, far) = (
+            at_chunk(777.0, (32, 44), (5, 7)),
+            at_chunk(777.0, (32, 44), (6, 7)),
+        );
+        assert_eq!(near.focus_tile(), far.focus_tile());
+        assert_ne!(near.wanted_tiles(), far.wanted_tiles());
+        assert_ne!(near, far);
+    }
+
     /// At 350 the outer window is 13 chunks (433 yd): a 2×2 to 3×3 block.
     #[test]
     fn a_shorter_view_distance_wants_fewer_tiles() {

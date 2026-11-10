@@ -80,6 +80,10 @@ pub struct TerrainStreamer {
     /// The map's WDT tile index: ADT requests wait for it and consult its `MAIN` grid.
     wdt: Option<Handle<WdtIndex>>,
     /// The WDT failed to load: stream every tile ungated rather than show no world.
+    /// The window last streamed around, the unchanged-frame skip's key. The focus chunk and not
+    /// its tile: the wanted set moves on chunk lines, so a tile key requested a far row only when
+    /// the viewer next changed tile, up to a tile late.
+    window: Option<StreamWindow>,
     wdt_ungated: bool,
     /// This WMO-only map's one building is registered as a placement.
     global_wmo: bool,
@@ -579,7 +583,7 @@ fn stream_terrain(
     let center = focus.resolve(camera.single().ok().map(|c| c.translation));
     let window = StreamWindow::at(view.farclip, center[0], center[1]);
     let (cx, cy) = window.focus_tile();
-    let same_window = state.focus == (cx, cy) && state.reach == Some((window.inner, window.outer));
+    let same_window = state.window == Some(window);
     // Skip an unchanged frame only in a paced, complete, presentable world, since the tail it
     // bypasses releases a load; even then the undrawn count stays fresh, so a rebake un-skips it.
     if same_window
@@ -609,6 +613,7 @@ fn stream_terrain(
     }
 
     // Every tile the outer window touches on the 64×64 grid, less those the WDT's `MAIN` bit 0
+    state.window = Some(window);
     // says do not exist, as the reference tests (`0x69863c`).
     let mut desired = window.wanted_tiles();
     if let Some(w) = wdt_index {
