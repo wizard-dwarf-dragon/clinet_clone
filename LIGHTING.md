@@ -75,11 +75,55 @@ room and torch lanes, moon shadows, `waterQuality`, `volumetricFog`, `bloom`, `s
 | `zoneSkyboxes` | 0 | 0 | 1 | 1 | 1 |
 | `lampFog` | 0 | 0 | 1 | 2 | 2 |
 
+(The table in `cvars.rs` is the authority; it also carries `sharpening`, `volumetricLight`,
+`moonLight`, `anisotropic` and `autoExposure`, and `ambientOcclusion` reaches 3 on Ultra.)
+
 What the lighting rungs set, beyond Off (everything off, gains 1.0) and High (the registered
-defaults): Low = character shadows only at a 1024 map, no torch or moon shadows, bloom Low;
+defaults): Low = character shadows only, no torch or moon shadows, bloom Low;
 Medium = both sun lanes, indoor torch shadows (6 resident / 2 moving), moon shadows, bloom Low,
-no sun shafts or colour grading; Ultra = High with a 4096 sun map, 16 / 8 torch maps, High water
-and High volumetric fog. No rung decides `shadowDistance` or `interiorShadowSoft`.
+no sun shafts or colour grading; Ultra = High with 16 / 8 torch maps, High water
+and High volumetric fog. Every rung that casts a sun shadow does it on a 1024 map
+(`shadowMapSize`; 2048 and 4096 are a player's to pick, and read Custom), and every rung but Off
+carries the same look values: `nightGain` 0.3, `interiorGain` 0.75, `fireFlicker` 0.3,
+`spellLightGain` 0.25. No rung decides `shadowDistance`, `foliageDistance`, `gxMultisample` or
+`interiorShadowSoft`.
+
+### First boot: the hardware grade
+
+GFX (first boot). `benilla-app/src/hardware.rs` grades the GPU into a rung from its adapter NAME
+(`RenderAdapterInfo`), which is all wgpu reports that separates one card from another — the
+reference's `hwDetect` (`DetectHardware`, `0x641260`) matched vendor/device ids against a table
+shipped in 2004. The grammar reads the family and model number (`RTX 4070`, `RX 7900 XTX`,
+`Arc A770`, Apple `M2 Pro`, the integrated families), takes one rung off a mobile part, falls
+back to the device type for a name it does not know (discrete = High, integrated = Low, software
+= Classic), and caps the answer at Medium on a CPU of four threads or fewer. The top grade is the
+owner's own configuration, row for row (`cvars::tests::the_top_grade_is_the_owners_configuration`).
+
+The grade is published as the descriptive cvar `graphicsRecommended` (never saved) and used twice:
+
+- **On a first boot** — a `config.toml` carrying no graphics row at all (`Cvars::first_boot`) —
+  `Cvars::seed_hardware` writes the graded rung's column plus the three **machine rows** below.
+  Every later boot is the ordinary High seed / saved-preset path: applying a rung saves its name
+  (or, for High, the rows that leave their registered default), so a first boot marks itself and
+  an existing player is never re-graded.
+- **Graphics Preset → Recommended (rung)** applies the same thing on request. It is a verb, not
+  a state: the label re-derives to the rung's own name on the next frame.
+
+| machine row (`MACHINE_ROWS`) | Classic | Low | Medium | High | Ultra |
+|---|---|---|---|---|---|
+| `gxMultisample` | 1 | 1 | 2 | 4 | 8 |
+| `shadowDistance` (yd) | 80 | 80 | 80 | 120 | 200 |
+| `foliageDistance` (yd) | 70 | 70 | 100 | 150 | 300 |
+
+The machine rows are in no rung: picking Ultra by name does not move them, and moving them does
+not show Custom. Only the hardware grade writes them. `gxMultisample` is latched, so Recommended
+commits that one row host-side (`Cvars::set_now`) rather than waiting for Apply; the camera reads
+it at spawn, so on a first boot it is live at once and from the options page it lands at the next
+launch, as the Multisampling row's tooltip says.
+
+Rows that cost a machine nothing ship at the owner's values as REGISTERED defaults instead
+(`autoExposureStrength` 0.2, `foliageWindStrength` 0.5, `interiorShadowSoft` 1, and the four look
+values above), so they hold on every grade, in captures and in tests.
 
 **Default: High.** A player whose `config.toml` names no `graphicsQuality` is seeded to the High
 column at startup (`Cvars::seed_graphics_preset`) on every row the file does not carry; the rows'

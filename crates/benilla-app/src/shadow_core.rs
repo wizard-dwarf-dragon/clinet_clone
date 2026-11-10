@@ -72,7 +72,7 @@ pub(crate) const DEFAULT_SHADOW_DISTANCE: f32 = 80.0;
 /// The `shadowDistance` slider range (yd). Min keeps a useful near shadow; max is bounded because
 /// the ONE shadow map spreads thinner (softer) over a larger area and the caster-collection cost
 /// grows with distance. (The map's edge is no longer the fixed 4096 this note was written against —
-/// it is `shadowMapSize`, default 2048 — which makes the softening at long range twice as quick.)
+/// it is `shadowMapSize`, default 1024 — which makes the softening at long range four times as quick.)
 pub(crate) const SHADOW_DISTANCE_RANGE: std::ops::RangeInclusive<f32> = 40.0..=200.0;
 
 /// How far the camera may drift before a cached caster-collection pass must refresh. The collection
@@ -96,11 +96,14 @@ pub(crate) const STATIC_REBUILD_STEP: f32 = 16.0;
 /// (and larger) map than the one the user typed.
 pub(crate) const SHADOW_MAP_SIZES: [u32; 3] = [1024, 2048, 4096];
 
-/// The shipped shadow-map edge. **2048**, down from the rig's original 4096 literal: the pass is
-/// quadratic in this, and over ONE 80 yd cascade 2048 is ~26 texels/yd — finer than the Gaussian
-/// receiver kernel resolves. The softer edge is the accepted trade; `shadowMapSize 4096` restores
-/// the old crispness at the old price.
-pub(crate) const DEFAULT_SHADOW_MAP_SIZE: u32 = 2048;
+/// The shipped shadow-map edge. **1024**, the ladder's floor and the owner's running value, on
+/// every rung of the lighting ladder: the pass is quadratic in this, so it is a quarter of 2048's
+/// fill and depth texture (4 MB of D32 against 16) and a sixteenth of the rig's original 4096
+/// literal. Over one 80 yd cascade it is ~13 texels/yd, and ~5 at the 200 yd the top hardware
+/// grade runs — coarser than the Gaussian receiver kernel resolves, so an edge reads soft rather
+/// than stepped. That softness is the accepted trade; `shadowMapSize 2048` and `4096` buy the
+/// crispness back at their price, and neither is on a preset.
+pub(crate) const DEFAULT_SHADOW_MAP_SIZE: u32 = 1024;
 
 /// `shadowFilter` default: **1 = Gaussian**, the look the rig has always had. The cheap arm (0 =
 /// Hardware2x2) is one comparison sample instead of nine and is where the receiver-side win is,
@@ -356,7 +359,7 @@ impl Material for ShadowCasterMaterial {
 
 impl Plugin for ShadowCorePlugin {
     fn build(&self, app: &mut App) {
-        // MONKEY (sun shadow perf): the shipped edge is now 2048, and it is a LIVE cvar
+        // MONKEY (sun shadow perf): the shipped edge is now 1024, and it is a LIVE cvar
         // (`apply_shadow_quality` writes this resource) rather than the 4096 boot literal this
         // line used to be. Bevy re-extracts the resource on change and `prepare_lights` re-keys
         // the texture cache with the new descriptor, so the map is genuinely re-created.

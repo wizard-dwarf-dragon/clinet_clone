@@ -2822,8 +2822,8 @@ fn the_advanced_graphics_page_reads_the_lighting_cvars_on_select() {
     for (row, text) in [
         ("RowShadowDistance", "80 yd"),
         ("RowMoonShadows", "35%"),
-        ("RowFireFlicker", "100%"),
-        ("RowSpellLights", "100%"),
+        ("RowFireFlicker", "30%"),
+        ("RowSpellLights", "25%"),
         ("RowLavaGlow", "100%"),
     ] {
         assert_eq!(
@@ -2895,6 +2895,64 @@ fn the_lighting_quality_row_writes_one_cvar_and_leaves_the_members_to_the_host()
     assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
 }
 
+/// **"Recommended" is a verb the host answers, and the row says which rung it will be.** The
+/// entry's label is rebuilt from `graphicsRecommended` — the grade `hardware.rs` publishes after
+/// this file has loaded — and picking it writes the one word `Recommended`; the rows, the three
+/// machine rows with them, are the host's to move (`cvars::apply_graphics_preset`). Once the
+/// host has re-derived the rung, the capsule reads that rung's own name, so the row never rests
+/// on a value that is not a state.
+#[test]
+fn the_recommended_entry_names_the_graded_rung_and_writes_one_word() {
+    benilla_formats::wow_data_or_skip!();
+    let mut s = harness_on(audio_harness());
+    s.run("ShowUIPanel(BenillaOptionsFrame)").unwrap();
+    s.run("BenillaOptionsFrameCategoryListRowAdvancedGraphics:Click()")
+        .unwrap();
+    let label = |s: &UiScript| {
+        s.eval::<String>(&format!(
+            "local row = {ADVGFX}RowGraphicsQuality \
+             row.rebuild(row) \
+             return row.entries[1].value .. '=' .. row.entries[1].text"
+        ))
+        .unwrap()
+    };
+    assert_eq!(
+        label(&s),
+        "Recommended=Recommended (High)",
+        "the registered grade"
+    );
+    s.set_cvar_host("graphicsRecommended", "Ultra");
+    assert_eq!(
+        label(&s),
+        "Recommended=Recommended (Ultra)",
+        "the published grade"
+    );
+    let _ = s.take_cvar_changes();
+
+    s.run(&format!(
+        "OptionsRow_Set({ADVGFX}RowGraphicsQuality, \"Recommended\") \
+         OptionsDropdown_ShowValue({ADVGFX}RowGraphicsQuality)"
+    ))
+    .unwrap();
+    assert_eq!(
+        s.take_cvar_changes(),
+        vec![("graphicsQuality".to_string(), "Recommended".to_string())],
+        "one write: the rung's rows and the machine rows are the host's"
+    );
+    let capsule = |s: &UiScript| {
+        s.eval::<String>(&format!(
+            "return {ADVGFX}RowGraphicsQualityDropdownText:GetText()"
+        ))
+        .unwrap()
+    };
+    assert_eq!(capsule(&s), "Recommended (Ultra)", "until the host answers");
+    // The host's per-frame derive (`cvars::lighting_quality`) mirrors the rung it now reads.
+    s.set_cvar_host("graphicsQuality", "Ultra");
+    s.run("OptionsPage_Refresh(\"AdvancedGraphics\")").unwrap();
+    assert_eq!(capsule(&s), "Ultra");
+    assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
+}
+
 /// **The two darkness dials read backwards, and that is the bug this row shape exists to avoid.**
 /// Their store is a GAIN — `nightGain` 0.2..1.5, where 0.2 is the darkest — while the rows are
 /// named for the darkness. Left is darker either way; without the `darkness` readout the NUMBER
@@ -2907,13 +2965,13 @@ fn the_darkness_sliders_read_out_so_that_left_is_darker() {
     s.run("BenillaOptionsFrameCategoryListRowAdvancedGraphics:Click()")
         .unwrap();
 
-    // The registered default, 0.45 of 0.2..1.5, is (1.5 − 0.45) / 1.3 = 81 % of the way dark.
+    // The registered default, 0.3 of 0.2..1.5, is (1.5 − 0.3) / 1.3 = 92 % of the way dark.
     assert_eq!(
         s.eval::<String>(&format!(
             "return {ADVGFX}RowNightDarknessControlValue:GetText()"
         ))
         .unwrap(),
-        "81%"
+        "92%"
     );
     // The darkest gain reads 100 %, the brightest 0 %; the reference night is gain 1.0.
     for (value, text) in [
@@ -2946,8 +3004,8 @@ fn the_darkness_sliders_read_out_so_that_left_is_darker() {
             "return {ADVGFX}RowInteriorDarknessControlValue:GetText()"
         ))
         .unwrap(),
-        "77%",
-        "interiorGain 0.5 of 0.2..1.5"
+        "58%",
+        "interiorGain 0.75 of 0.2..1.5"
     );
     assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
 }

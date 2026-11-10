@@ -931,6 +931,16 @@ pub(crate) const REGISTERED: &[Registered] = &[
          / Ultra, or Custom when the rows match none of them; the reference's options have no \
          such preset",
     ),
+    // GFX (first boot): the rung `crate::hardware::grade` gives this machine, for the Graphics
+    // Preset dropdown to name in its "Recommended" entry. Descriptive like `gxApi` above — pushed
+    // at the load, owned by the session, never persisted — and "High" headless, where there is no
+    // adapter to grade.
+    ours(
+        "graphicsRecommended",
+        "High",
+        "benilla's own, descriptive: the Graphics Preset rung this machine's GPU is graded for \
+         (`graphicsQuality Recommended` applies it); never persisted",
+    ),
     // GFX (foliage distance): the ground-clutter horizon in yards. The registered default IS the
     // reference's own hardcoded 70 (`clutter::DETAIL_DOODAD_FADE_FAR`, `[0x867958]`), so a fresh
     // install and every preset render exactly what they rendered before this row existed; the
@@ -985,10 +995,12 @@ pub(crate) const REGISTERED: &[Registered] = &[
         "benilla's own: screen-metered brightening of dark scenes, 0 Off / 1 2x ceiling / 2 4x \
          ceiling (it never darkens a bright one)",
     ),
+    // GFX (first boot): 0.2, the owner's running value — a fifth of the metered gain, which with
+    // `interiorGain` at 0.75 lifts a dark room without the metering being seen to work.
     ours(
         "autoExposureStrength",
-        "1",
-        "benilla's own: blend from no gain to the fully metered one, 0..1 (1 = default)",
+        "0.2",
+        "benilla's own: blend from no gain to the fully metered one, 0..1 (1 = the full gain)",
     ),
     // GFX (sharpening): RCAS, FSR 1.0's sharpening half taken on its own — it does not resample,
     // so it needs none of the upscaler's motion vectors or history. Off at the registered default,
@@ -1042,10 +1054,11 @@ pub(crate) const REGISTERED: &[Registered] = &[
         "benilla's own: foliage wind, 0 Off / 1 Grass / 2 Grass + trees",
     ),
     // MONKEY (fix-wind): the sway strength slider under Foliage Wind; not on the preset ladder.
+    // GFX (first boot): 0.5, the owner's running value — half the authored sway.
     ours(
         "foliageWindStrength",
-        "1",
-        "benilla's own: foliage wind strength, a gain on the sway, 0.25..3 (1 = the shipped tuning)",
+        "0.5",
+        "benilla's own: foliage wind strength, a gain on the sway, 0.25..3 (1 = the authored sway)",
     ),
     // MONKEY (fog): the distance-fog model. 0 = the 1.12 linear fog (byte-identical), 1 = Modern
     // (exponential, sun/horizon colour, end-fog shift, fog end decoupled from farclip past 777).
@@ -1146,7 +1159,7 @@ pub(crate) const REGISTERED: &[Registered] = &[
     // split each one takes; every row is LIVE, so the whole set A/Bs from one chat line.
     ours(
         "shadowMapSize",
-        "2048",
+        "1024",
         "benilla's own: directional shadow-map edge in texels, 1024/2048/4096 (cost is quadratic)",
     ),
     ours(
@@ -1281,9 +1294,10 @@ pub(crate) const REGISTERED: &[Registered] = &[
     // MONKEY (torch caster selection): the PCF tap radius on the torch maps. Candle clusters read
     // very hard-edged at 1 (a half-texel box on a 512² face); 2 is a visible softening for four
     // extra texel-neighbourhood taps' worth of cache pressure, no extra samples.
+    // GFX (first boot): 1, the owner's running value.
     ours(
         "interiorShadowSoft",
-        "1.5",
+        "1",
         "benilla's own: torch-shadow edge softness — the PCF tap radius scale at a CONTACT, 0.5..3",
     ),
     // MONKEY (shadow floor): how BLACK a torch shadow is allowed to get. The lane's shadows were
@@ -1309,15 +1323,18 @@ pub(crate) const REGISTERED: &[Registered] = &[
     //
     // Night gain leaves fire lights alone; interior gain also scales interior fixtures,
     // including their candlelight. Outdoor fires retain their brightness under both dials.
+    //
+    // GFX (first boot): 0.3 and 0.75 are the owner's running values — a darker night than the
+    // 0.45 these shipped at and a brighter room than the 0.5. Both are free: a multiply at pack.
     ours(
         "nightGain",
-        "0.45",
+        "0.3",
         "benilla's own: exterior night brightness, 0.2..1.5 (1 = the reference's own night)",
     ),
     // MONKEY (lighting debug panel): weaker fresh interiors; persisted gains still win at boot.
     ours(
         "interiorGain",
-        "0.5",
+        "0.75",
         "benilla's own: WMO interior brightness, 0.2..1.5 (1 = the pre-dial fixture-lit room)",
     ),
     // MONKEY (enclosed day floor): the daylight a room INSIDE A BUILDING gets by day, for the
@@ -1363,9 +1380,11 @@ pub(crate) const REGISTERED: &[Registered] = &[
     // this one tunes COMBAT (how hard does a fight flash the room), and a spell light carries both
     // markers, so one dial over both would mean dimming the world's hearths to calm a fireball.
     // `0` is this lane's kill switch and reaches nothing else.
+    // GFX (first boot): 0.25, the owner's running value — a fight tints the room, it does not
+    // flash it.
     ours(
         "spellLightGain",
-        "1",
+        "0.25",
         "benilla's own: brightness of spell, missile and impact lights (0 = off)",
     ),
     // MONKEY (flame flicker): how hard every FLAME breathes — candles fast and shallow, bonfires
@@ -1373,10 +1392,13 @@ pub(crate) const REGISTERED: &[Registered] = &[
     // it, and `0` restores the steady constants every fire had before the feature, which is the
     // escape hatch this needs precisely because "subtle" is a judgement call and a flicker that
     // reads as a strobe is worse than none.
+    // GFX (first boot): 0.3, the owner's running value — under a third of the authored
+    // amplitudes, which is where "subtle" landed after a week of play.
     ours(
         "fireFlicker",
-        "1",
-        "benilla's own: how strongly fire lights flicker — 0 steady, 1 default, 2 pronounced",
+        "0.3",
+        "benilla's own: how strongly fire lights flicker — 0 steady, 1 the authored amplitudes, 2 \
+         pronounced",
     ),
     // `gxWindow` (`0x63a889`): "0" on enUS; zhCN registers "1", as it does `gxMaximize`
     // (`0x63a8e0`), and koKR `AutoInteract` (`0x603390`). The knob is
@@ -2081,6 +2103,9 @@ pub(crate) struct Cvars {
     /// A change since the last save; `last_change` drives the one-quiet-second debounce.
     dirty: bool,
     last_change: Option<Instant>,
+    /// GFX (first boot): the rung [`GRAPHICS_RECOMMENDED`] resolves to — this machine's hardware
+    /// grade ([`Cvars::set_recommended`]), or [`GRAPHICS_DEFAULT`] where nothing graded it.
+    recommended: &'static str,
 }
 
 impl Default for Cvars {
@@ -2094,6 +2119,7 @@ impl Default for Cvars {
             outbox: Vec::new(),
             dirty: false,
             last_change: None,
+            recommended: GRAPHICS_DEFAULT,
         };
         for r in REGISTERED {
             cvars.insert_row(Row {
@@ -2267,6 +2293,99 @@ impl Cvars {
             }
         }
         moved
+    }
+
+    /// GFX (first boot): record the machine's hardware grade — what [`GRAPHICS_RECOMMENDED`]
+    /// resolves to from here on, and what `graphicsRecommended` answers. Moves no graphics row.
+    pub(crate) fn set_recommended(&mut self, tier: crate::hardware::Tier) {
+        self.recommended = tier.rung();
+        self.own_for_session("graphicsRecommended", Some(tier.rung()));
+    }
+
+    /// GFX (first boot): whether the file says nothing about graphics at all — no preset name, no
+    /// governed row, no lighting member, no machine row. That is a new install, and the one boot
+    /// [`Cvars::seed_hardware`] may speak on.
+    ///
+    /// It needs no marker of its own, because the answer is self-clearing: every rung but High
+    /// saves its own name, and High saves `farclip` and `anisotropic`, which it holds off their
+    /// registered defaults ([`SEEDED_DEVIATIONS`]). So a second boot always finds a graphics row,
+    /// and so does every player from before there was a grade — they keep what they had.
+    pub(crate) fn first_boot(&self) -> bool {
+        let graphics = ["graphicsQuality", "lightingQuality"]
+            .into_iter()
+            .chain(GRAPHICS_PRESETS.iter().map(|(k, _)| *k))
+            .chain(MACHINE_ROWS.iter().map(|(k, _)| *k))
+            .chain(
+                LIGHTING_PRESETS
+                    .iter()
+                    .flat_map(|(_, members)| members.iter().map(|(k, _)| *k)),
+            )
+            .collect::<Vec<_>>();
+        !self
+            .file
+            .keys()
+            .any(|f| graphics.iter().any(|k| f.eq_ignore_ascii_case(k)))
+    }
+
+    /// GFX (first boot): **write the recommended rung and its machine rows** — the whole
+    /// Graphics Preset column, the lighting rung's members, and [`MACHINE_ROWS`]' column — over
+    /// every row the session does not own. The caller has asked [`Cvars::first_boot`]; this is
+    /// [`Cvars::seed_graphics_preset`]'s job on a new install, with the rung chosen by the
+    /// hardware instead of fixed at High. Returns how many rows moved.
+    pub(crate) fn seed_hardware(&mut self) -> usize {
+        let col = graphics_column(self.recommended).expect("the recommended rung is a rung");
+        let lighting = GRAPHICS_PRESETS
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("lightingQuality"))
+            .map_or(LIGHTING_CUSTOM, |(_, values)| values[col]);
+        let members = LIGHTING_PRESETS
+            .iter()
+            .find(|(n, _)| n.eq_ignore_ascii_case(lighting))
+            .map_or(&[][..], |(_, members)| *members);
+        let rows = GRAPHICS_PRESETS
+            .iter()
+            .chain(MACHINE_ROWS)
+            .filter(|(k, _)| !k.eq_ignore_ascii_case("lightingQuality"))
+            .map(|(k, values)| (*k, values[col]))
+            .chain(members.iter().copied());
+        let mut moved = 0;
+        for (k, v) in rows {
+            if self.is_session_owned(k) {
+                continue;
+            }
+            if self.set_now(k, v) == SetOutcome::Changed {
+                moved += 1;
+            }
+        }
+        moved
+    }
+
+    /// A host write that crosses a latched row's boundary itself: [`Cvars::set`], and where that
+    /// only staged the value (`gxMultisample`), the commit of that one row. For a writer that IS
+    /// the boundary — the boot seed, which runs before the device reads anything, and the
+    /// Recommended preset, whose rows have no Apply button to press. Other rows' stages are left
+    /// staged, which [`Cvars::commit_latched`] would not do.
+    pub(crate) fn set_now(&mut self, name: &str, value: &str) -> SetOutcome {
+        let outcome = self.set(name, value);
+        if outcome != SetOutcome::Staged {
+            return outcome;
+        }
+        let Some(i) = self.slot(name) else {
+            return outcome;
+        };
+        let row = &mut self.rows[i];
+        let Some(staged) = row.pending.take() else {
+            return outcome;
+        };
+        let old = std::mem::replace(&mut row.value, staged.clone());
+        self.events.push(CvarChanged {
+            name: row.name.clone(),
+            old,
+            new: staged.clone(),
+        });
+        self.outbox.push((row.name.clone(), staged));
+        self.touch();
+        SetOutcome::Changed
     }
 
     /// MONKEY (followups): **re-apply the saved presets to rows the file does not carry.** A saved
@@ -2629,7 +2748,7 @@ pub(crate) const LIGHTING_PRESETS: &[(&str, &[(&str, &str)])] = &[
             ("interiorLight", "1"),
             ("interiorShadows", "0"),
             ("exteriorShadows", "0"),
-            ("spellLightGain", "1"),
+            ("spellLightGain", "0.25"),
             ("waterQuality", "1"),
             // MONKEY (volumetric fog): preset atmosphere uses the default cheap tier.
             ("volumetricFog", "1"),
@@ -2639,10 +2758,10 @@ pub(crate) const LIGHTING_PRESETS: &[(&str, &[(&str, &str)])] = &[
             ("colorGrading", "0"),
             ("lavaLightGain", "1"),
             ("fireLightGain", "1"),
-            ("nightGain", "0.45"),
-            ("interiorGain", "0.5"),
+            ("nightGain", "0.3"),
+            ("interiorGain", "0.75"),
             ("moonShadowStrength", "0"),
-            ("fireFlicker", "1"),
+            ("fireFlicker", "0.3"),
             // MONKEY (wind): Low animates the denser grass lane only.
             ("foliageWind", "1"),
         ],
@@ -2655,13 +2774,13 @@ pub(crate) const LIGHTING_PRESETS: &[(&str, &[(&str, &str)])] = &[
         &[
             ("characterShadows", "1"),
             ("worldShadows", "1"),
-            ("shadowMapSize", "2048"),
+            ("shadowMapSize", "1024"),
             ("interiorLight", "1"),
             ("interiorShadows", "1"),
             ("interiorShadowCasters", "6"),
             ("interiorShadowDynamic", "2"),
             ("exteriorShadows", "0"),
-            ("spellLightGain", "1"),
+            ("spellLightGain", "0.25"),
             ("waterQuality", "1"),
             // MONKEY (volumetric fog): preset atmosphere uses the default cheap tier.
             ("volumetricFog", "1"),
@@ -2671,10 +2790,10 @@ pub(crate) const LIGHTING_PRESETS: &[(&str, &[(&str, &str)])] = &[
             ("colorGrading", "0"),
             ("lavaLightGain", "1"),
             ("fireLightGain", "1"),
-            ("nightGain", "0.45"),
-            ("interiorGain", "0.5"),
+            ("nightGain", "0.3"),
+            ("interiorGain", "0.75"),
             ("moonShadowStrength", "0.35"),
-            ("fireFlicker", "1"),
+            ("fireFlicker", "0.3"),
             // MONKEY (wind): Medium and High include classified trees.
             ("foliageWind", "2"),
         ],
@@ -2687,13 +2806,13 @@ pub(crate) const LIGHTING_PRESETS: &[(&str, &[(&str, &str)])] = &[
         &[
             ("characterShadows", "1"),
             ("worldShadows", "1"),
-            ("shadowMapSize", "2048"),
+            ("shadowMapSize", "1024"),
             ("interiorLight", "1"),
             ("interiorShadows", "1"),
             ("interiorShadowCasters", "12"),
             ("interiorShadowDynamic", "4"),
             ("exteriorShadows", "1"),
-            ("spellLightGain", "1"),
+            ("spellLightGain", "0.25"),
             // GFX (water): measured, which is what this line waited for. Scenery reflection
             // (`enhanced_water.wgsl`'s depth-marched SSR) costs **nothing detectable**: over 300
             // frames, Lake Everstill runs 1.91 / 1.84 / 1.90 ms at Classic / Enhanced / High and
@@ -2711,10 +2830,10 @@ pub(crate) const LIGHTING_PRESETS: &[(&str, &[(&str, &str)])] = &[
             ("colorGrading", "1"),
             ("lavaLightGain", "1"),
             ("fireLightGain", "1"),
-            ("nightGain", "0.45"),
-            ("interiorGain", "0.5"),
+            ("nightGain", "0.3"),
+            ("interiorGain", "0.75"),
             ("moonShadowStrength", "0.35"),
-            ("fireFlicker", "1"),
+            ("fireFlicker", "0.3"),
             // MONKEY (wind): High preset = grass plus classified trees.
             ("foliageWind", "2"),
         ],
@@ -2727,13 +2846,13 @@ pub(crate) const LIGHTING_PRESETS: &[(&str, &[(&str, &str)])] = &[
         &[
             ("characterShadows", "1"),
             ("worldShadows", "1"),
-            ("shadowMapSize", "4096"),
+            ("shadowMapSize", "1024"),
             ("interiorLight", "1"),
             ("interiorShadows", "1"),
             ("interiorShadowCasters", "16"),
             ("interiorShadowDynamic", "8"),
             ("exteriorShadows", "1"),
-            ("spellLightGain", "1"),
+            ("spellLightGain", "0.25"),
             // GFX (planar water): the one rung the mirror turns on at — the only `waterQuality`
             // step that costs a second scene draw, which is what `Ultra` is for.
             ("waterQuality", "3"),
@@ -2746,10 +2865,10 @@ pub(crate) const LIGHTING_PRESETS: &[(&str, &[(&str, &str)])] = &[
             ("colorGrading", "1"),
             ("lavaLightGain", "1"),
             ("fireLightGain", "1"),
-            ("nightGain", "0.45"),
-            ("interiorGain", "0.5"),
+            ("nightGain", "0.3"),
+            ("interiorGain", "0.75"),
             ("moonShadowStrength", "0.35"),
-            ("fireFlicker", "1"),
+            ("fireFlicker", "0.3"),
             ("foliageWind", "2"),
         ],
     ),
@@ -2901,16 +3020,47 @@ pub(crate) const GRAPHICS_PRESETS: &[(&str, [&str; 5])] = &[
     // `benilla_world::tex_filter_live` re-samples the resident textures rather than waiting for
     // a relaunch, which is what the reference's "enabled upon restart" was about.
     ("anisotropic",          ["1",    "1",   "4",      "16",   "16"]),
-    // GFX (auto-exposure): the same shape the other post lanes take (off below Medium, the cheap
-    // tier at Medium, the full one above), and for the same reason — it is one pass over the
+    // GFX (auto-exposure): off below Medium, the 2x ceiling from there up — one pass over the
     // finished frame, measured at **+0.08 ms of GPU** on the Elwynn vista and nothing on the main
-    // thread. What it buys is not subtle: the Goldshire inn's kitchen renders with **94.5% of its
-    // pixels under 32/255** and a median of 12.8, which is a black screen, and Full takes that to
-    // 40.3% and 35.8. The daylight exterior does NOT move — the lane only brightens, and it aims
-    // at the exterior's own measured level, so the vista's median goes 87.6 -> 87.5 (`docs/
-    // GRAPHICS.md`). Classic keeps it off, as the reference has no metering at all.
-    ("autoExposure",         ["0",    "0",   "1",      "2",    "2"]),
+    // thread. The daylight exterior does NOT move — the lane only brightens, and it aims at the
+    // exterior's own measured level, so the vista's median goes 87.6 -> 87.5 (`docs/GRAPHICS.md`).
+    // Classic keeps it off, as the reference has no metering at all.
+    //
+    // High and Ultra used to take the 4x ceiling at full strength, which was calibrated against a
+    // room at `interiorGain` 0.5 (the Goldshire inn's kitchen, 94.5% of its pixels under 32/255).
+    // The owner's running configuration is the other way round — the room itself brighter
+    // (`interiorGain` 0.75) and the metering a light touch (the 2x ceiling at
+    // `autoExposureStrength` 0.2) — and that is what the rungs and the registered defaults are
+    // now; the 4x ceiling stays on the dropdown.
+    ("autoExposure",         ["0",    "0",   "1",      "1",    "1"]),
 ];
+
+/// GFX (first boot): **the machine rows** — settings that are a judgement about a machine and
+/// not a quality tier, so no rung of the ladder above governs them: picking High in the dropdown
+/// leaves a player's anti-aliasing, shadow reach and grass horizon where they put them, and
+/// moving one never turns the label Custom. One value per [`GRAPHICS_PRESET_NAMES`] column, for
+/// the two writers that DO judge the machine: the first boot ([`Cvars::seed_hardware`]) and the
+/// dropdown's [`GRAPHICS_RECOMMENDED`] entry.
+///
+/// The Ultra column is the owner's own running configuration on the card that defines that grade
+/// (`crate::hardware`); `the_top_grade_is_the_owners_configuration` holds this table, the ladder
+/// and the registered defaults to it together. The columns under it step down what each row
+/// spends: `gxMultisample` is fill and bandwidth (and a count the GPU does not offer is clamped
+/// to one it does, `video::on_cvar`), `shadowDistance` is caster collection on the main thread
+/// plus a thinner map, `foliageDistance` is main thread per chunk of grass. Classic and Low are
+/// the registered defaults, which are the reference's own.
+#[rustfmt::skip]
+pub(crate) const MACHINE_ROWS: &[(&str, [&str; 5])] = &[
+    //                        Classic  Low    Medium    High    Ultra
+    ("gxMultisample",        ["1",    "1",   "2",      "4",    "8"]),
+    ("shadowDistance",       ["80",   "80",  "80",     "120",  "200"]),
+    ("foliageDistance",      ["70",   "70",  "100",    "150",  "300"]),
+];
+
+/// GFX (first boot): the Graphics Preset name that is not a rung but a request — "whichever rung
+/// this machine is graded for, and its [`MACHINE_ROWS`]". [`apply_graphics_preset`] resolves it;
+/// the label [`derive_graphics_quality`] writes back the next frame is the rung's own name.
+pub(crate) const GRAPHICS_RECOMMENDED: &str = "Recommended";
 
 /// The column of a rung, matched case-insensitively; `None` for `Custom` or anything else.
 fn graphics_column(name: &str) -> Option<usize> {
@@ -2937,12 +3087,22 @@ pub(crate) fn derive_graphics_quality(cvars: &Cvars) -> &'static str {
 
 /// Write one rung's column through [`Cvars::set`]; `false` (and nothing written) for an unknown
 /// name, `Custom` included.
+///
+/// [`GRAPHICS_RECOMMENDED`] is the machine's graded rung plus its [`MACHINE_ROWS`], which are
+/// written through the latch: the request names anti-aliasing, and there is no Apply to press.
 pub(crate) fn apply_graphics_preset(cvars: &mut Cvars, name: &str) -> bool {
-    let Some(col) = graphics_column(name) else {
+    let recommended = name.eq_ignore_ascii_case(GRAPHICS_RECOMMENDED);
+    let rung = if recommended { cvars.recommended } else { name };
+    let Some(col) = graphics_column(rung) else {
         return false;
     };
     for (k, values) in GRAPHICS_PRESETS {
         cvars.set(k, values[col]);
+    }
+    if recommended {
+        for (k, values) in MACHINE_ROWS {
+            cvars.set_now(k, values[col]);
+        }
     }
     true
 }
@@ -3022,6 +3182,16 @@ fn load_config(world: &mut World) {
         StoredConfig::Table(_) => StoredKind::Table,
         StoredConfig::Bad(_) => StoredKind::Bad,
     };
+    // GFX (first boot): absent headless and in every test, where nothing is graded.
+    let graded = world
+        .get_resource::<bevy::render::renderer::RenderAdapterInfo>()
+        .map(|a| {
+            let threads = std::thread::available_parallelism().map_or(usize::MAX, usize::from);
+            (
+                crate::hardware::grade(&a.name, a.device_type, threads),
+                a.name.clone(),
+            )
+        });
     let events = {
         let mut cvars = world.resource_mut::<Cvars>();
         for (name, value) in session {
@@ -3043,10 +3213,24 @@ fn load_config(world: &mut World) {
                 cvars.reapply_saved_presets();
             }
         }
+        // GFX (first boot): the hardware grade, which "Recommended" resolves to all session.
+        if let Some((tier, gpu)) = &graded {
+            cvars.set_recommended(*tier);
+            info!("hardware: {gpu} — graded {}", tier.rung());
+        }
         // MONKEY (presets): a player's own run (never a capture, never a malformed file) boots
-        // into the default Graphics Preset over whatever its file leaves unsaid.
+        // into the default Graphics Preset over whatever its file leaves unsaid — and a new
+        // install, whose file says nothing about graphics at all, into its hardware's.
         if seeds_graphics_preset(&stored_kind) {
-            cvars.seed_graphics_preset();
+            if graded.is_some() && cvars.first_boot() {
+                let moved = cvars.seed_hardware();
+                info!(
+                    "hardware: first boot — the {} preset applied ({moved} settings)",
+                    cvars.recommended
+                );
+            } else {
+                cvars.seed_graphics_preset();
+            }
         }
         // Last, so it beats the file and the preset both: the one way to reproduce a player's
         // setting in a capture, which is otherwise hermetic and boots on the registered defaults.
@@ -3776,11 +3960,17 @@ mod tests {
         // Three of them are CALIBRATED rather than chosen, so the weld alone is not enough — it
         // would pass just as happily if a tuning session left the struct's literal wherever it was
         // last dragged in the debug panel. These pin the measured numbers themselves.
-        assert_eq!(d["interiorGain"], 0.5, "MONKEY (lighting debug panel)");
+        assert_eq!(
+            d["interiorGain"], 0.75,
+            "GFX (first boot): the owner's room"
+        );
         // MONKEY (bake floor): the inn's black door band measured up to 0.108 x tex with
         // candle-lit surfaces moving under +10 % — only true at this number.
         assert_eq!(d["interiorBakeFloor"], 0.12);
-        assert_eq!(d["spellLightGain"], 1.0, "the spell lane ships neutral");
+        assert_eq!(
+            d["spellLightGain"], 0.25,
+            "GFX (first boot): a fight tints the room"
+        );
         // GFX (water): the scenery reflection ships ON. It was held opt-in pending a measurement
         // of its cost, and the measurement is nothing — the lake runs 1.91 / 1.84 / 1.90 ms over
         // 300 frames across the three tiers, the ocean 1.89 / 1.88 / 1.89, all inside the
@@ -3886,7 +4076,7 @@ mod tests {
 
         let mut cvars = fresh_registry();
         let before = cvars.get("interiorGain").map(str::to_string);
-        assert_eq!(before.as_deref(), Some("0.5"), "the registered default");
+        assert_eq!(before.as_deref(), Some("0.75"), "the registered default");
         {
             let _c = crate::local_state::test_env::EnvGuard::set(
                 "WOW_CVAR",
@@ -3909,7 +4099,7 @@ mod tests {
         }
         assert_eq!(
             noisy.get("interiorGain"),
-            Some("0.5"),
+            Some("0.75"),
             "a malformed step changes nothing"
         );
     }
@@ -4036,7 +4226,7 @@ mod tests {
         let mut cvars = fresh_registry();
         apply_lighting_preset(&mut cvars, "High");
         for spelling in ["1.0", "1.00", "1"] {
-            cvars.set("spellLightGain", spelling);
+            cvars.set("fireLightGain", spelling);
             assert_eq!(derive_lighting_quality(&cvars), "High", "{spelling}");
         }
         cvars.set("moonShadowStrength", "0.350");
@@ -4216,6 +4406,226 @@ mod tests {
         assert_eq!(again.get("graphicsQuality"), Some("High"));
     }
 
+    // ─── GFX (first boot): the hardware grade ────────────────────────────────────────────────
+
+    const TIERS: [crate::hardware::Tier; 5] = [
+        crate::hardware::Tier::Classic,
+        crate::hardware::Tier::Low,
+        crate::hardware::Tier::Medium,
+        crate::hardware::Tier::High,
+        crate::hardware::Tier::Ultra,
+    ];
+
+    /// **The top grade is the owner's own configuration**, row for row: what "Recommended" writes
+    /// on the card that defines Ultra is every graphics row of the `config.toml` this build was
+    /// tuned on. Three tables have to agree for that — the ladder's Ultra column, the lighting
+    /// ladder's Ultra rung, [`MACHINE_ROWS`] — plus the registered default of every row none of
+    /// them writes, so this is the one place a change to any of the four is held to the target.
+    ///
+    /// The rows of that file which are not graphics judgements are left out: `uiScale`,
+    /// `gxWindow`, `gxVSync`, `WorldDetail` and `fpsJournal` are a desk, a monitor and a habit.
+    #[test]
+    fn the_top_grade_is_the_owners_configuration() {
+        const OWNERS: &[(&str, &str)] = &[
+            ("ambientOcclusion", "3"),
+            ("anisotropic", "16"),
+            ("autoExposure", "1"),
+            ("autoExposureStrength", "0.2"),
+            ("bloom", "2"),
+            ("characterShadowRate", "30"),
+            ("characterShadows", "1"),
+            ("colorGrading", "1"),
+            ("daylightWindowSplit", "1"),
+            ("exteriorShadows", "1"),
+            ("farclip", "1497"),
+            ("fieldOfView", "45"),
+            ("fireFlicker", "0.3"),
+            ("fireLightGain", "1"),
+            ("fogModel", "1"),
+            ("foliageDistance", "300"),
+            ("foliageWind", "2"),
+            ("foliageWindStrength", "0.5"),
+            ("gxMultisample", "8"),
+            ("interiorAmbient", "0.015"),
+            ("interiorAttenScale", "1.6"),
+            ("interiorBakeFloor", "0.12"),
+            ("interiorDaylight", "0.0"),
+            ("interiorExposure", "2.5"),
+            ("interiorFill", "0.08"),
+            ("interiorGain", "0.75"),
+            ("interiorLight", "1"),
+            ("interiorRoomGate", "1"),
+            ("interiorShadowCasters", "16"),
+            ("interiorShadowDynamic", "8"),
+            ("interiorShadowEntityRate", "30"),
+            ("interiorShadowSoft", "1"),
+            ("interiorShadows", "1"),
+            ("lampFog", "2"),
+            ("lavaLightGain", "1"),
+            ("moonLight", "1"),
+            ("moonShadowStrength", "0.35"),
+            ("nightGain", "0.3"),
+            ("rainSurfaces", "1"),
+            ("renderScale", "1"),
+            ("shadowCasterReach", "1"),
+            ("shadowDistance", "200"),
+            ("shadowFilter", "1"),
+            ("shadowMapSize", "1024"),
+            ("sharpening", "2"),
+            ("skyDither", "1"),
+            ("skyQuality", "2"),
+            ("spellLightGain", "0.25"),
+            ("sunShafts", "1"),
+            ("torchShadowStrength", "0.7"),
+            ("torchTerrainShadows", "1"),
+            ("trilinear", "1"),
+            ("volumetricFog", "3"),
+            ("volumetricFogShadow", "1"),
+            ("volumetricLight", "2"),
+            ("volumetricLightStrength", "1"),
+            ("waterQuality", "3"),
+            ("waterStyle", "1"),
+            ("weatherDensity", "3"),
+            ("worldShadowRate", "30"),
+            ("worldShadows", "1"),
+            ("zoneSkyboxes", "1"),
+        ];
+        // Both writers reach it: the first boot's seed, and the dropdown's Recommended entry.
+        let mut seeded = fresh_registry();
+        seeded.set_recommended(crate::hardware::Tier::Ultra);
+        seeded.seed_hardware();
+        let mut picked = fresh_registry();
+        picked.set_recommended(crate::hardware::Tier::Ultra);
+        picked.set("graphicsQuality", GRAPHICS_RECOMMENDED);
+        for (writer, cvars) in [("the seed", &mut seeded), ("Recommended", &mut picked)] {
+            for (k, v) in OWNERS {
+                let live = cvars
+                    .get(k)
+                    .unwrap_or_else(|| panic!("{k}: not registered"));
+                assert!(
+                    same_value(live, v),
+                    "{writer}: {k} is {live}, the owner runs {v}"
+                );
+            }
+            lighting_quality(cvars);
+            assert_eq!(cvars.get("graphicsQuality"), Some("Ultra"), "{writer}");
+            assert_eq!(cvars.get("lightingQuality"), Some("Ultra"), "{writer}");
+        }
+    }
+
+    /// **Each grade seeds its own rung, whole**: the label derives back to the rung (so the page
+    /// never opens on Custom), the machine rows hold that rung's column, and the latched
+    /// anti-aliasing row is APPLIED — the camera reads it at spawn, and a staged value would sit
+    /// unread until an Apply nobody was asked to press.
+    #[test]
+    fn a_first_boot_seeds_the_graded_rung_and_its_machine_rows() {
+        for (col, tier) in TIERS.into_iter().enumerate() {
+            let mut cvars = fresh_registry();
+            assert!(cvars.first_boot(), "no file is a first boot");
+            cvars.set_recommended(tier);
+            assert_eq!(cvars.get("graphicsRecommended"), Some(tier.rung()));
+            cvars.seed_hardware();
+            lighting_quality(&mut cvars);
+            assert_eq!(cvars.get("graphicsQuality"), Some(tier.rung()));
+            for (k, values) in MACHINE_ROWS {
+                let row = cvars.row(k).expect("a registered machine row");
+                assert!(same_value(&row.value, values[col]), "{k} on {tier:?}");
+                assert_eq!(row.pending, None, "{k} on {tier:?}: applied, not staged");
+            }
+            // The grade itself is a fact about the machine and never reaches the file…
+            let saved = cvars.compose();
+            assert!(!saved.contains_key("graphicsRecommended"));
+            // …and what does reach it is enough that the next boot is not a first one.
+            let mut again = fresh_registry();
+            again.load_file(saved);
+            assert!(!again.first_boot(), "{tier:?}: the seed marks itself");
+        }
+    }
+
+    /// **Only a file with no graphics row at all is a first boot.** A player from before the
+    /// grade has at least the High seed's `farclip`; one who only ever moved a look dial has
+    /// that. Neither is re-graded. A file of nothing but window and sound rows is a new install.
+    #[test]
+    fn any_saved_graphics_row_ends_the_first_boot() {
+        let boot = |rows: &[(&str, &str)]| {
+            let mut cvars = fresh_registry();
+            cvars.load_file(
+                rows.iter()
+                    .map(|(k, v)| (k.to_string(), v.to_string()))
+                    .collect(),
+            );
+            cvars.first_boot()
+        };
+        assert!(boot(&[("gxVSync", "0"), ("uiScale", "0.9")]));
+        assert!(!boot(&[("farclip", "777")]), "a governed row");
+        assert!(!boot(&[("FARCLIP", "777")]), "in any spelling");
+        assert!(!boot(&[("graphicsQuality", "Low")]), "a rung name");
+        assert!(!boot(&[("lightingQuality", "Off")]), "the lighting rung");
+        assert!(!boot(&[("nightGain", "0.6")]), "a lighting member");
+        assert!(!boot(&[("gxMultisample", "4")]), "a machine row");
+    }
+
+    /// **A rung is not a judgement about the machine**: picking one leaves the machine rows where
+    /// the player put them and never reads Custom on their account. Recommended is the one entry
+    /// that moves them — through the latch, and through that row's latch only.
+    #[test]
+    fn only_recommended_moves_the_machine_rows() {
+        let mut cvars = fresh_registry();
+        cvars.set("shadowDistance", "160");
+        cvars.set("foliageDistance", "220");
+        cvars.set("graphicsQuality", "Low");
+        lighting_quality(&mut cvars);
+        assert_eq!(cvars.get("graphicsQuality"), Some("Low"));
+        assert_eq!(cvars.get("shadowDistance"), Some("160"));
+        assert_eq!(cvars.get("foliageDistance"), Some("220"));
+
+        // An unrelated latched row the player staged stays staged.
+        assert_eq!(cvars.set("gxVSync", "0"), SetOutcome::Staged);
+        cvars.set_recommended(crate::hardware::Tier::Medium);
+        cvars.set("graphicsQuality", GRAPHICS_RECOMMENDED);
+        lighting_quality(&mut cvars);
+        assert_eq!(cvars.get("graphicsQuality"), Some("Medium"));
+        assert_eq!(cvars.get("shadowDistance"), Some("80"));
+        assert_eq!(cvars.get("foliageDistance"), Some("100"));
+        assert_eq!(
+            cvars.get("gxMultisample"),
+            Some("2"),
+            "applied through the latch"
+        );
+        assert_eq!(
+            cvars.row("gxVSync").expect("registered").pending.as_deref(),
+            Some("0")
+        );
+        assert_eq!(cvars.get("gxVSync"), Some("1"));
+    }
+
+    /// The machine rows sit beside the ladder, not on it — a row on both would be written by a
+    /// rung after all — and every value is one its row accepts.
+    #[test]
+    fn the_machine_rows_are_registered_and_off_the_ladder() {
+        let cvars = fresh_registry();
+        for (k, values) in MACHINE_ROWS {
+            assert!(cvars.row(k).is_some(), "{k}: not registered");
+            assert!(
+                !GRAPHICS_PRESETS.iter().any(|(g, _)| g == k),
+                "{k}: governed by the ladder too"
+            );
+            assert!(
+                !LIGHTING_PRESETS
+                    .iter()
+                    .any(|(_, members)| members.iter().any(|(m, _)| m == k)),
+                "{k}: a lighting member too"
+            );
+            // Classic and Low judge nothing: they are the registered defaults.
+            for value in &values[..2] {
+                assert!(same_value(value, cvars.default_of(k).expect("registered")));
+            }
+            // A dearer rung never asks for less.
+            let nums: Vec<f32> = values.iter().map(|v| v.parse().expect("numeric")).collect();
+            assert!(nums.windows(2).all(|w| w[0] <= w[1]), "{k}: not monotonic");
+        }
+    }
+
     /// MONKEY (followups): a saved Graphics rung fills the governed rows the file lacks (a row
     /// registered after the save) with the rung's value; rows the file carries stay; Custom and
     /// no saved name write nothing.
@@ -4237,7 +4647,7 @@ mod tests {
         assert_eq!(cvars.get("farclip"), Some("1497"));
         assert_eq!(cvars.get("zoneSkyboxes"), Some("0"), "a saved row stays");
         // The lighting members follow Ultra too.
-        assert_eq!(cvars.get("shadowMapSize"), Some("4096"));
+        assert_eq!(cvars.get("interiorShadowDynamic"), Some("8"));
         // GFX (froxel volumetrics): Ultra's haze rung is tier 3, the solved air volume.
         assert_eq!(cvars.get("volumetricFog"), Some("3"));
 
@@ -4290,7 +4700,7 @@ mod tests {
             ("volumetricFog".to_string(), "1".to_string()),
         ]));
         assert!(cvars.reapply_saved_presets() > 0);
-        assert_eq!(cvars.get("shadowMapSize"), Some("4096"));
+        assert_eq!(cvars.get("interiorShadowDynamic"), Some("8"));
         assert_eq!(cvars.get("interiorShadowCasters"), Some("16"));
         assert_eq!(
             cvars.get("volumetricFog"),
@@ -5444,6 +5854,7 @@ mod tests {
                 "NP_FelguardAutocastData",
                 "NP_InfernalAutocastData",
                 "graphicsQuality",
+                "graphicsRecommended",
                 "gxApi",
                 "gxResolution",
                 "lightingQuality",
@@ -5726,6 +6137,12 @@ mod tests {
     fn every_registered_row_has_a_reader_in_the_source() {
         /// Rows whose only reader is the stock interface.
         const LUA_ONLY: &[(&str, &str)] = &[
+            // GFX (first boot): descriptive, written by `Cvars::set_recommended` in this file.
+            (
+                "graphicsRecommended",
+                "OptionsFrame.xml's Graphics Preset row, which names the rung in its Recommended \
+                 entry",
+            ),
             // SuperWoW's four stored-only rows (`docs/ADDON_COMPAT.md`): SuperAPI's own options
             // panel is the reader for three of them, and nothing reads the fourth. Each row's
             // registration comment says what wiring it would cost; none is a claim of behaviour.

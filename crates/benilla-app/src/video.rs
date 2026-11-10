@@ -177,11 +177,12 @@ pub(crate) struct VideoConfig {
     /// cascade range + caster reach. Clamped to `shadow_core::SHADOW_DISTANCE_RANGE`.
     pub(crate) shadow_distance: f32,
     /// MONKEY (sun shadow perf): the directional shadow map's edge in texels (`shadowMapSize`;
-    /// 1024/2048/4096, default 2048). The rig shipped a 4096 literal, and at 1080p the two sun
+    /// 1024/2048/4096, default 1024). The rig shipped a 4096 literal, and at 1080p the two sun
     /// lanes measured ~5 ms/frame together — a shadow map is quadratic in this number, so halving
     /// the edge quarters the pass's fill AND the depth texture (4096² D32 = 64 MB, 2048² = 16 MB).
     /// 2048 over one 80 yd cascade is ~26 texels/yd, still finer than the receivers' Gaussian
-    /// kernel resolves. Applied to Bevy's `DirectionalLightShadowMap` resource, which
+    /// kernel resolves; the default is the step below it, 1024, which is what the owner runs under
+    /// a 200 yd cascade (`shadow_core::DEFAULT_SHADOW_MAP_SIZE`). Applied to Bevy's `DirectionalLightShadowMap` resource, which
     /// `extract_lights` re-publishes on change and `prepare_lights` re-keys the texture cache with
     /// — so the map is genuinely re-created, live, with no restart.
     pub(crate) shadow_map_size: u32,
@@ -287,7 +288,8 @@ pub(crate) struct VideoConfig {
     /// blocker search grows the kernel with the receiver's distance from its caster and clamps at
     /// 4x this. So this dial sets how sharp the sharpest edge in the scene is, and 1 (the old
     /// default) now reads sharper at a contact than it used to read anywhere; 1.5 restores the
-    /// shipped softness at a contact and lets the penumbra open up from there.
+    /// old softness at a contact and lets the penumbra open up from there. The registered default
+    /// is 1 again — the owner's running value, the sharper contact kept on purpose.
     pub(crate) interior_shadow_soft: f32,
     /// MONKEY (shadow floor): how much of the DIRECT term a torch shadow removes
     /// (`torchShadowStrength`, 0..1, default **0.7**). A torch map is the only occlusion the
@@ -310,13 +312,13 @@ pub(crate) struct VideoConfig {
     /// MONKEY (interior debug): the interior-lane diagnostic overlay (`interiorDebug`, 0..4). See
     /// [`benilla_world::lighting::DynamicInteriors::debug`].
     pub(crate) interior_debug: u32,
-    /// MONKEY (darkness gains): the exterior night dim (`nightGain`, 0.2..1.5, default **0.45** =
-    /// nights 55 % darker). Bridged to `DynamicInteriors::night_gain`, which the light packer folds
+    /// MONKEY (darkness gains): the exterior night dim (`nightGain`, 0.2..1.5, default **0.3** =
+    /// nights 70 % darker). Bridged to `DynamicInteriors::night_gain`, which the light packer folds
     /// into the packed ambient/diffuse/specular rows on a `mix(1, gain, night_w)` ramp — so it is
     /// exactly inert while the sun is up and live the frame it changes after dark.
     pub(crate) night_gain: f32,
-    /// MONKEY (lighting debug panel): the interior dim (`interiorGain`, 0.2..1.5, default **0.5** =
-    /// room inputs 50 % weaker). Bridged to `DynamicInteriors::interior_gain`, which scales the room
+    /// MONKEY (lighting debug panel): the interior dim (`interiorGain`, 0.2..1.5, default **0.75** =
+    /// room inputs 25 % weaker). Bridged to `DynamicInteriors::interior_gain`, which scales the room
     /// lane's INPUTS (base ambient, per-fixture fill, every interior fixture's colour) and not
     /// `interiorExposure` — that stays the user's own dial, and this composes with it.
     pub(crate) interior_gain: f32,
@@ -370,7 +372,7 @@ impl Default for VideoConfig {
             world_shadows: true,
             character_shadows: true,
             shadow_distance: crate::shadow_core::DEFAULT_SHADOW_DISTANCE,
-            // MONKEY (sun shadow perf): 2048, not the rig's old 4096 literal — see the field docs.
+            // MONKEY (sun shadow perf): 1024 — see `shadow_core::DEFAULT_SHADOW_MAP_SIZE`.
             shadow_map_size: crate::shadow_core::DEFAULT_SHADOW_MAP_SIZE,
             shadow_filter: crate::shadow_core::DEFAULT_SHADOW_FILTER,
             character_shadow_rate: crate::shadow_core::DEFAULT_SHADOW_RATE,
@@ -395,17 +397,18 @@ impl Default for VideoConfig {
             interior_shadow_dynamic: 4,
             // MONKEY (torch lane perf): 30 Hz - see the field doc.
             interior_shadow_entity_rate: 30,
-            // MONKEY (pcss): 1.5 — see the field doc; `soft` is now the CONTACT radius.
-            interior_shadow_soft: 1.5,
+            // MONKEY (pcss): `soft` is the CONTACT radius — see the field doc. 1, the owner's value.
+            interior_shadow_soft: 1.0,
             // MONKEY (shadow floor): 0.7 — a shadow takes 70 % of the direct term, not all of it.
             torch_shadow_strength: 0.7,
             // MONKEY (room gate): on — without it a building's fixtures light through its own
             // floors and walls.
             interior_room_gate: true,
             interior_debug: 0,
-            // MONKEY (lighting debug panel): nights 20 % darker, interior inputs 50 % weaker.
-            night_gain: 0.45,
-            interior_gain: 0.5,
+            // GFX (first boot): the owner's running values — nights at 0.3 of the reference's,
+            // interior inputs at 0.75.
+            night_gain: 0.3,
+            interior_gain: 0.75,
             // MONKEY (enclosed day floor): calibrated so the Goldshire inn's entry floor reads
             // ~50 % of the sunlit threshold beside it — see `lighting::DAYLIGHT_LANE_SCALE`.
             interior_daylight: 0.0,
@@ -415,7 +418,7 @@ impl Default for VideoConfig {
             // under 10 % (see `lighting::DynamicInteriors::bake_floor`).
             interior_bake_floor: 0.12,
             fire_light_gain: 1.0,
-            spell_light_gain: 1.0,
+            spell_light_gain: 0.25,
             // GFX (water): High — the scenery reflection, measured free (`cvars::REGISTERED`).
             water_quality: 2,
             water_style: 1,
@@ -437,12 +440,12 @@ impl Default for VideoConfig {
             volumetric_light: 0,
             volumetric_light_strength: 1.0,
             auto_exposure: 0,
-            auto_exposure_strength: 1.0,
+            auto_exposure_strength: 0.2,
             // GFX (sharpening): opt-in; the Graphics Preset takes it from Medium up.
             sharpening: 0,
             moon_light: 0.0,
             lava_light_gain: 1.0,
-            fire_flicker: 1.0,
+            fire_flicker: 0.3,
             display: if windowed_env() {
                 DisplayMode::Windowed
             } else {

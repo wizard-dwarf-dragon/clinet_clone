@@ -622,8 +622,9 @@ pub struct SpellFxLight;
 pub struct SpellLightGain(pub f32);
 
 impl Default for SpellLightGain {
+    /// The app's registered `spellLightGain`.
     fn default() -> Self {
-        Self(1.0)
+        Self(0.25)
     }
 }
 
@@ -1261,11 +1262,12 @@ impl Default for DynamicInteriors {
             // its own floors and walls.
             room_gate: true,
             debug: 0,
-            // MONKEY (flame flicker): on at the authored amplitudes.
-            flicker: 1.0,
-            // MONKEY (darkness gains): the director's call — nights 20 % darker, interiors 30 %.
-            night_gain: 0.45,
-            interior_gain: 0.5,
+            // MONKEY (flame flicker): on, under a third of the authored amplitudes — the app's
+            // registered `fireFlicker`.
+            flicker: 0.3,
+            // MONKEY (darkness gains): the app's registered `nightGain` / `interiorGain`.
+            night_gain: 0.3,
+            interior_gain: 0.75,
             // MONKEY (enclosed day floor): calibrated, not chosen — see [`DAYLIGHT_LANE_SCALE`]
             // for the arithmetic that lands the Goldshire inn's entry floor at ~half the sunlit
             // threshold beside it instead of at the near-black `interiorAmbient`.
@@ -3309,8 +3311,8 @@ mod tests {
         assert_eq!(night.rows[5][2], 0.0, "below the horizon: night_w is 1");
         let g = DynamicInteriors::default().night_gain;
         assert_eq!(
-            g, 0.45,
-            "the shipped default is the director's pick (2026-09-11: 0.45)"
+            g, 0.3,
+            "the shipped default is the owner's running value (2026-11-09: 0.3, was 0.45)"
         );
         for c in 0..3 {
             assert_eq!(

@@ -83,6 +83,7 @@ mod glue_strings;
 mod go_anim;
 mod go_templates;
 mod gpu_errors;
+mod hardware;
 #[cfg(feature = "dev")]
 mod hover_log;
 mod items;

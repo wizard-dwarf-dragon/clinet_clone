@@ -547,6 +547,9 @@
                 renderDistance = "Render Distance",
                 pClassic = "Classic",
                 qUltra = "Ultra",
+                -- GFX (first boot): the entry that applies this machine's graded rung; %s is
+                -- that rung's own name.
+                pRecommended = "Recommended (%s)",
                 -- MONKEY (volumetric fog): localised atmospheric quality row.
                 volumetricFog = "Volumetric Fog",
                 -- GFX (froxel volumetrics): the row's fourth tier. Named for what it is rather
@@ -651,12 +654,16 @@
                         .. "Render Distance, Sky Quality, Sky Dithering, Modern Fog, Wet Surfaces in Rain, "
                         .. "Terrain Blocks Torchlight, the daylight through city windows, Ambient Occlusion, Lamp Fog, "
                         .. "Zone Skyboxes, Volumetric Light and Moonlight.\n\n"
+                        .. "Recommended is the preset this computer's graphics card is graded for. It alone "
+                        .. "also sets Multisampling, Shadow Distance and Foliage Distance to suit the card; "
+                        .. "a new Multisampling level takes effect the next time you start the game.\n\n"
                         .. "Classic is the original client: every enhancement off and the original 350 yd "
                         .. "view distance. Low and Medium add the enhancements that cost almost nothing; High "
-                        .. "is the recommended look; Ultra raises every quality to its maximum and the view "
-                        .. "distance to 1497 yd, and costs the most.\n\n"
-                        .. "Shadow Distance and Torch Shadow Softness stay as you set them. Changing any "
-                        .. "setting the preset sets shows Custom.",
+                        .. "is the full modern look; Ultra adds the most expensive qualities and raises the "
+                        .. "view distance to 1497 yd.\n\n"
+                        .. "Picking a preset by name leaves Multisampling, Shadow Distance, Foliage Distance "
+                        .. "and Torch Shadow Softness as you set them. Changing any setting the preset sets "
+                        .. "shows Custom.",
                     RENDER_DISTANCE =
                         "How far the detailed world is drawn, in yards: the same setting as Terrain "
                         .. "Distance on the Graphics page, with a longer reach. Past 777 yd, the original "
@@ -1017,6 +1024,7 @@
                 renderDistance = "Дальность прорисовки",
                 pClassic = "Классика",
                 qUltra = "Ультра",
+                pRecommended = "Рекомендуемое (%s)",
                 -- MONKEY (post): Russian HDR excess + halo quality row.
                 bloom = "Свечение",
                 sunShafts = "Солнечные лучи",
@@ -1116,12 +1124,16 @@
                         .. "дальность прорисовки, качество неба, дизеринг неба, современный туман, мокрые "
                         .. "поверхности в дождь, заслонение огней рельефом, дневной свет в окнах городов, "
                         .. "затенение окружения, свечение фонарей в тумане, небосводы зон, объёмный свет и лунный свет.\n\n"
+                        .. "«Рекомендуемое» — набор, подобранный под видеокарту этого компьютера. Только он "
+                        .. "задаёт ещё и «Multisampling», дальность теней и дальность травы под эту карту; "
+                        .. "новый уровень «Multisampling» вступает в силу при следующем запуске игры.\n\n"
                         .. "«Классика» — оригинальный клиент: все улучшения выключены, дальность обзора "
                         .. "прежние 350 ярдов. «Низкое» и «Среднее» добавляют почти бесплатные улучшения; "
-                        .. "«Высокое» — рекомендуемый вид; «Ультра» поднимает всё качество до максимума, а "
-                        .. "дальность — до 1497 ярдов, и стоит дороже всего.\n\n"
-                        .. "Дальность теней и мягкость теней от огня сохраняют ваши значения. Изменение "
-                        .. "любой настройки набора показывает «Своё».",
+                        .. "«Высокое» — полный современный вид; «Ультра» добавляет самые дорогие улучшения "
+                        .. "и поднимает дальность до 1497 ярдов.\n\n"
+                        .. "Выбор набора по имени не меняет «Multisampling», дальность теней, дальность "
+                        .. "травы и мягкость теней от огня. Изменение любой настройки набора показывает "
+                        .. "«Своё».",
                     RENDER_DISTANCE =
                         "Как далеко рисуется подробный мир, в ярдах: та же настройка, что «Дальность "
                         .. "обзора» на странице «Графика», но с большим пределом. Дальше 777 ярдов, предела "
@@ -1825,6 +1837,21 @@
                 table.insert(entries, { text = text, value = tostring((i - 1) / 3 + 1) })
             end
             row.entries = entries
+        end
+
+        -- GFX (first boot): the Graphics Preset's first entry applies the rung this machine's GPU
+        -- is graded for (`hardware.rs`; the host publishes it as `graphicsRecommended`) and says
+        -- which rung that is. A rebuild because the grade is pushed after this file loads.
+        function OptionsGraphicsPresetRow_Rebuild(row)
+            local names = {
+                Classic = BENILLA_ADVGFX.pClassic,
+                Low = BENILLA_ADVGFX.qLow,
+                Medium = BENILLA_ADVGFX.qMedium,
+                High = BENILLA_ADVGFX.qHigh,
+                Ultra = BENILLA_ADVGFX.qUltra,
+            }
+            local rung = GetCVar("graphicsRecommended") or "High"
+            row.entries[1].text = string.format(BENILLA_ADVGFX.pRecommended, names[rung] or rung)
         end
 
         function OptionsDropdownRow_InitMenu()
@@ -3685,7 +3712,12 @@
                                                     BENILLA_ADVGFX.graphicsQuality,
                                                     "BENILLA_TOOLTIP_GRAPHICS_QUALITY")
                                                 self.preset = 1
+                                                -- GFX (first boot): "Recommended" is a verb, not a
+                                                -- state: the host applies the graded rung and the
+                                                -- row then reads that rung's own name.
+                                                self.rebuild = OptionsGraphicsPresetRow_Rebuild
                                                 OptionsDropdownRow_Setup(self, {
+                                                    { text = BENILLA_ADVGFX.pRecommended, value = "Recommended" },
                                                     { text = BENILLA_ADVGFX.pClassic, value = "Classic" },
                                                     { text = BENILLA_ADVGFX.qLow, value = "Low" },
                                                     { text = BENILLA_ADVGFX.qMedium, value = "Medium" },
@@ -3693,6 +3725,7 @@
                                                     { text = BENILLA_ADVGFX.qUltra, value = "Ultra" },
                                                     { text = BENILLA_ADVGFX.qCustom, value = "Custom" },
                                                 })
+                                                OptionsGraphicsPresetRow_Rebuild(self)
                                             </OnLoad></Scripts>
                                         </Frame>
                                         <!-- MONKEY (presets): `farclip`, the Graphics page's Terrain

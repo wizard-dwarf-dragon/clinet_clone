@@ -100,7 +100,7 @@ impl FoliageWindStrength {
     pub const MIN: f32 = 0.25;
     pub const MAX: f32 = 3.0;
     /// The registered default.
-    pub const REGISTERED: f32 = 1.0;
+    pub const REGISTERED: f32 = 0.5;
 
     /// A CVar value into the slider's range (non-finite reads as the default).
     pub fn from_cvar(v: f32) -> Self {
@@ -405,7 +405,11 @@ mod tests {
                 .advance_by(Duration::from_millis(500));
             world.run_system_once(update_wind).unwrap();
             let rows = world.resource::<MonkeyFrame>().pack(0.5, 0.0);
-            assert_eq!(rows[5][1..], [1.0, 1.0, 1.0], "sway, grass, tree strength");
+            assert_eq!(
+                rows[5][1..],
+                [FoliageWindStrength::REGISTERED, 1.0, 1.0],
+                "sway, grass, tree strength"
+            );
             travel.push(rows[5][0]);
         }
         assert!(travel[0] < travel[1] && travel[1] < travel[2], "{travel:?}");
@@ -433,8 +437,8 @@ mod tests {
     fn strength_clamps_to_the_slider_range() {
         assert_eq!(FoliageWindStrength::from_cvar(0.0).0, 0.25);
         assert_eq!(FoliageWindStrength::from_cvar(9.0).0, 3.0);
-        assert_eq!(FoliageWindStrength::from_cvar(f32::NAN).0, 1.0);
-        assert_eq!(FoliageWindStrength::default().0, 1.0);
+        assert_eq!(FoliageWindStrength::from_cvar(f32::NAN).0, 0.5);
+        assert_eq!(FoliageWindStrength::default().0, 0.5);
     }
 
     #[test]
