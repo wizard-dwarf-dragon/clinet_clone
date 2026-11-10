@@ -11,11 +11,14 @@
 //! pixel, full resolution, 0 where nothing was drawn. That is what the water measures its column
 //! against; it is published as `WaterPassImages::scene_depth`. Texels outside this frame's
 //! rectangle keep whatever an earlier frame wrote there, or 0 where none has since the image was
-//! made (at boot or a resize).
+//! made (at boot or a resize) -- so **a reader of the whole frame must say so**
+//! ([`WaterDepthEverywhere`]), and the seed then writes the whole target. The veil did not, once,
+//! and painted its mist from the stale texels.
 //!
-//! **Only while stylised water is on screen.** The seed runs on the frames the rectangle is
-//! visible. With no pyramid reader it covers only the rectangle's texels and writes the linear
-//! depth alone, and the reduce chain does not run.
+//! **Only while stylised water is on screen, or a full-screen reader is up.** The seed runs on the
+//! frames the rectangle is visible. With no pyramid reader it covers only the rectangle's texels
+//! and writes the linear depth alone, and the reduce chain does not run. Under
+//! [`WaterDepthEverywhere`] it runs with no water on screen too, for the linear depth alone.
 //!
 //! **Built once, bound every frame.** The level views and the seed's and the reduce's bind groups
 //! live in [`HizBindings`], rebuilt only when a texture or buffer they bind changes: a steady frame
@@ -74,7 +77,8 @@ use bevy::render::{Render, RenderApp, RenderSystems};
 use bevy::shader::ShaderDefVal;
 
 use super::world_view::{
-    serves_world_view, water_on_screen, Visit, WaterScreenRect, WaterWorldView,
+    linear_depth_wanted, serves_world_view, Visit, WaterDepthEverywhere, WaterScreenRect,
+    WaterWorldView,
 };
 use super::{WaterPassImages, WaterStyle};
 
@@ -617,13 +621,16 @@ fn init_hiz_pipelines(
 /// Render world, before the graph: queue the seed for the world view's sample count if it is new,
 /// and write this frame's `SeedParams` — the view's size and near plane, the pyramid's size, the
 /// water's rectangle, and the tiles to dispatch. Nothing is written, and the node skips the frame,
-/// unless the look is armed and water is on screen.
+/// unless the look is armed and water is on screen or [`WaterDepthEverywhere`] is up.
 #[allow(clippy::too_many_arguments)]
 fn prepare_hiz_seed(
     pipes: Option<ResMut<HizPipelines>>,
     cache: Res<PipelineCache>,
     hiz: Option<Res<WaterHiz>>,
-    rect: Option<Res<WaterScreenRect>>,
+    (rect, everywhere): (
+        Option<Res<WaterScreenRect>>,
+        Option<Res<WaterDepthEverywhere>>,
+    ),
     consumers: Option<Res<WaterHizConsumers>>,
     views: Query<(&ExtractedView, &ExtractedCamera, &Msaa), With<WaterWorldView>>,
     mut params: ResMut<HizSeedParams>,
@@ -640,15 +647,21 @@ fn prepare_hiz_seed(
     let (Some(src), true) = (camera.physical_target_size, hiz.is_some_and(|h| h.armed)) else {
         return;
     };
-    let Some(rect) = rect.filter(|r| r.visible) else {
-        return;
+    // The water's rectangle, or the whole target while a full-screen reader (the veil) is up --
+    // with no water on screen too, when the linear depth is all this frame writes.
+    let rect = rect.filter(|r| r.visible);
+    let (lin_min, lin_max) = match (everywhere.is_some_and(|e| e.0), rect.as_deref()) {
+        (true, _) => (UVec2::ZERO, src),
+        (false, Some(rect)) => (rect.min.min(src), rect.max.min(src)),
+        (false, None) => return,
     };
-    let (lin_min, lin_max) = (rect.min.min(src), rect.max.min(src));
     if lin_min.cmpge(lin_max).any() {
         return;
     }
     let dst = pyramid_size(src);
-    let pyramid = consumers.is_some_and(|c| c.any());
+    // The pyramids are the water's own (the floor occlusion, the sun's visibility): none on screen,
+    // none built.
+    let pyramid = rect.is_some() && consumers.is_some_and(|c| c.any());
     let (tile_origin, tiles) = if pyramid {
         (UVec2::ZERO, dst)
     } else {
@@ -681,13 +694,13 @@ impl Node for WaterHizNode {
         render_context: &mut RenderContext,
         world: &World,
     ) -> Result<(), NodeRunError> {
-        // **Only while the look is armed and water is on screen, and only for the view the water
-        // is drawn in.** Core3d runs for every 3D view: the mirrors and the probe's cube faces too.
+        // **Only while the look is armed and water is on screen (or the veil reads the depth under
+        // every pixel, `WaterDepthEverywhere`), and only for the view the water is drawn in.** Core3d runs for every 3D view: the mirrors and the probe's cube faces too.
         let Some(hiz) = world.get_resource::<WaterHiz>() else {
             return Ok(());
         };
         if !(hiz.armed
-            && water_on_screen(world)
+            && linear_depth_wanted(world)
             && serves_world_view(world, graph.view_entity(), Visit::Pyramid))
         {
             return Ok(());

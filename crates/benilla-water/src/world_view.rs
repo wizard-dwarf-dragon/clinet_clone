@@ -9,10 +9,12 @@
 //!
 //! [`WaterViewCheck`] counts each node's visits to the marked view; a frame in which the passes are
 //! armed, water is on screen and a marked view rendered must count exactly one of each, and any
-//! other frame none.
+//! other frame none -- but for the pyramid node's one visit on a frame [`WaterDepthEverywhere`]
+//! asks for the linear depth with no water on screen.
 //!
 //! [`WaterScreenRect`] is the world view's rectangle around every visible water surface, grown by
-//! a margin: what only the water reads (the linear depth) is written inside it alone, and the
+//! a margin: what only the water reads (the linear depth) is written inside it alone (the whole
+//! target while a full-screen reader has [`WaterDepthEverywhere`] up), and the
 //! passes over the world view's frame (the depth pyramid, the snapshot, the sky cube and the floor
 //! occlusion) skip a frame with no water on screen, and the mirror cameras go idle a second after
 //! it leaves (`reflect`'s `idle_mirrors_off_screen`). The probe's faces are views of their own and
@@ -72,6 +74,33 @@ pub(crate) fn water_on_screen(world: &World) -> bool {
         .is_some_and(|r| r.visible)
 }
 
+/// The linear depth is read under **every** pixel of the world view this frame, water on screen or
+/// not: the veil (`ffx_glow.wgsl`'s `fs_combine_veil`) integrates the mist from the eye to whatever
+/// each pixel shows, over the whole frame. Extracted; while it is up the seed writes the linear
+/// depth over the whole target and runs with no water on screen.
+///
+/// Its own flag, not a whole-target [`WaterScreenRect`]: the rectangle also says whether the
+/// mirrors render, how much of the frame the snapshot copies and where the quarter-res compute
+/// runs, and the veil is armed by the mirror's elected plane -- a rectangle the veil held open
+/// would keep alive the mirror that arms it.
+///
+/// **Why it exists** (grom, 2026-11-09: *"its like it freezes where the fog was at on screen and
+/// then there's a still ghost of it"*): the veil read a depth that was this frame's only inside
+/// the water's rectangle. Outside it every texel kept the last value the rectangle had left there
+/// -- an earlier frame's silhouettes, or zero, which the veil reads as the far plane and mists
+/// fully -- and with the water turned off screen the whole image froze.
+#[derive(Resource, Clone, Copy, Default, PartialEq, Eq, ExtractResource)]
+pub(crate) struct WaterDepthEverywhere(pub(crate) bool);
+
+/// Whether the seed owes the world view a linear depth this frame: water on screen, or a
+/// full-screen reader ([`WaterDepthEverywhere`]).
+pub(crate) fn linear_depth_wanted(world: &World) -> bool {
+    water_on_screen(world)
+        || world
+            .get_resource::<WaterDepthEverywhere>()
+            .is_some_and(|e| e.0)
+}
+
 /// Whether `view` is the world view; a visit to it is counted for `pass`. Every water node that
 /// serves the world view asks this once it is armed.
 pub(crate) fn serves_world_view(world: &World, view: Entity, pass: Visit) -> bool {
@@ -88,14 +117,24 @@ pub(crate) fn serves_world_view(world: &World, view: Entity, pass: Visit) -> boo
     true
 }
 
-/// The verdict on one frame's visits: armed (the look on and water on screen) with a marked view
-/// rendered, each pass served it exactly once; unarmed, neither ran; `None` when armed and no
-/// marked view rendered, which owes nothing.
-fn served_once(armed: bool, rendered: bool, visits: (u32, u32)) -> Option<bool> {
-    if armed {
-        rendered.then_some(visits == (1, 1))
-    } else {
+/// The visits `(pyramid, snapshot)` a frame owes the marked view: with the look on, one of each
+/// while water is on screen, and the pyramid node's alone (it writes the linear depth) while only
+/// a full-screen reader wants the depth.
+fn owed_visits(armed: bool, visible: bool, everywhere: bool) -> (u32, u32) {
+    (
+        u32::from(armed && (visible || everywhere)),
+        u32::from(armed && visible),
+    )
+}
+
+/// The verdict on one frame's visits: owing any with a marked view rendered, each pass served it
+/// exactly as owed; owing none, neither ran; `None` when visits are owed and no marked view
+/// rendered, which owes nothing.
+fn served_once(owed: (u32, u32), rendered: bool, visits: (u32, u32)) -> Option<bool> {
+    if owed == (0, 0) {
         Some(visits == (0, 0))
+    } else {
+        rendered.then_some(visits == owed)
     }
 }
 
@@ -108,27 +147,32 @@ type RenderedWorldView = (
 );
 
 /// Cleanup: while the passes are armed, water is on screen and a marked view rendered this frame,
-/// the pyramid and the snapshot each served it exactly once; otherwise neither ran.
+/// the pyramid and the snapshot each served it exactly once; otherwise neither ran, but for the
+/// pyramid node's visit under [`WaterDepthEverywhere`] ([`owed_visits`]).
 /// `RUST_LOG=benilla_water::world_view=trace` logs the counts every frame.
 fn check_world_view(
     check: Res<WaterViewCheck>,
     hiz: Option<Res<super::hiz::WaterHiz>>,
     rect: Option<Res<WaterScreenRect>>,
+    everywhere: Option<Res<WaterDepthEverywhere>>,
     views: Query<(), RenderedWorldView>,
 ) {
     let visits = (
         check.pyramid.swap(0, Ordering::Relaxed),
         check.snapshot.swap(0, Ordering::Relaxed),
     );
-    let armed = hiz.is_some_and(|h| h.armed) && rect.is_some_and(|r| r.visible);
+    let owed = owed_visits(
+        hiz.is_some_and(|h| h.armed),
+        rect.is_some_and(|r| r.visible),
+        everywhere.is_some_and(|e| e.0),
+    );
     let rendered = !views.is_empty();
     trace!(
-        "world view visits: pyramid {} snapshot {} (armed {armed}, rendered {rendered})",
+        "world view visits: pyramid {} snapshot {} (owed {owed:?}, rendered {rendered})",
         visits.0,
         visits.1
     );
-    if served_once(armed, rendered, visits) == Some(false) {
-        let owed = if armed { (1, 1) } else { (0, 0) };
+    if served_once(owed, rendered, visits) == Some(false) {
         debug_assert_eq!(
             visits, owed,
             "water: the world view was served (pyramid, snapshot) {visits:?} times, not {owed:?}"
@@ -286,6 +330,8 @@ pub(super) fn register(app: &mut App) {
     app.add_plugins(ExtractComponentPlugin::<WaterWorldView>::default())
         .add_plugins(ExtractResourcePlugin::<WaterScreenRect>::default())
         .init_resource::<WaterScreenRect>()
+        .add_plugins(ExtractResourcePlugin::<WaterDepthEverywhere>::default())
+        .init_resource::<WaterDepthEverywhere>()
         .add_systems(Update, mark_world_view)
         .add_systems(
             PostUpdate,
@@ -326,13 +372,32 @@ mod tests {
     /// water on screen), none; armed with no marked view rendered, nothing owed.
     #[test]
     fn the_world_view_is_served_once_by_each_pass() {
-        assert_eq!(served_once(true, true, (1, 1)), Some(true));
-        assert_eq!(served_once(true, true, (0, 1)), Some(false));
-        assert_eq!(served_once(true, true, (1, 2)), Some(false));
-        assert_eq!(served_once(false, true, (0, 0)), Some(true));
-        assert_eq!(served_once(false, true, (1, 1)), Some(false));
-        assert_eq!(served_once(false, false, (0, 1)), Some(false));
-        assert_eq!(served_once(true, false, (0, 0)), None);
+        let (both, none) = (
+            owed_visits(true, true, false),
+            owed_visits(true, false, false),
+        );
+        assert_eq!((both, none), ((1, 1), (0, 0)));
+        assert_eq!(owed_visits(false, true, true), (0, 0), "the look off");
+        assert_eq!(served_once(both, true, (1, 1)), Some(true));
+        assert_eq!(served_once(both, true, (0, 1)), Some(false));
+        assert_eq!(served_once(both, true, (1, 2)), Some(false));
+        assert_eq!(served_once(none, true, (0, 0)), Some(true));
+        assert_eq!(served_once(none, true, (1, 1)), Some(false));
+        assert_eq!(served_once(none, false, (0, 1)), Some(false));
+        assert_eq!(served_once(both, false, (0, 0)), None);
+    }
+
+    /// A full-screen reader with no water on screen owes the pyramid node's visit (the linear
+    /// depth) and no snapshot; with water on screen it changes nothing.
+    #[test]
+    fn a_full_screen_reader_owes_the_depth_alone() {
+        let depth = owed_visits(true, false, true);
+        assert_eq!(depth, (1, 0));
+        assert_eq!(owed_visits(true, true, true), (1, 1));
+        assert_eq!(served_once(depth, true, (1, 0)), Some(true));
+        assert_eq!(served_once(depth, true, (0, 0)), Some(false));
+        assert_eq!(served_once(depth, true, (1, 1)), Some(false));
+        assert_eq!(served_once(depth, false, (0, 0)), None);
     }
 
     fn camera(size: UVec2) -> (Mat4, f32) {

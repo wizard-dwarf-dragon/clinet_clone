@@ -398,3 +398,53 @@ whole of it, and nothing else of his mist was lost.
 
 Still open from this round: the rain's missing impact rings (above), and the
 invisible-roof report, which is a precipitation question rather than a water one.
+
+### 2026-11-09, round four: the frozen "fog ghost" was the veil's DEPTH
+
+grom, after a snowy evening in Dun Morogh: *"saw the weird fog effect again from
+the improved water, it was happening a lot actually, seemingly when I change
+camera angle, its like it freezes where the fog was at on screen and then
+there's a still ghost of it"*. His screenshots show milky rectangles with
+straight edges and tree silhouettes that are not where any tree is.
+
+**The veil shades every pixel of the frame; its depth was this frame's only
+inside the water's rectangle.** `fs_combine_veil` integrates the mist from the
+eye to whatever each pixel shows, and takes that distance from `uw_depth` — the
+water's own linear depth, `WaterPassImages::scene_depth`. `hiz.rs`'s seed writes
+that image inside `WaterScreenRect` alone (the projected boxes of the visible
+water plus 32 px), because until the veil nothing read it anywhere else, and
+not at all on a frame with no water on screen. So outside the rectangle the
+veil read whatever an earlier frame's rectangle had left there, or zero, which
+it takes for the far plane and mists fully:
+
+* a rectangle's edge where this frame's depth met an older frame's;
+* the silhouettes of trees that stood there at an earlier camera angle;
+* and, with the pond turned off screen, the whole image frozen as it last was.
+
+A snowstorm is when it shows, because the storm is what makes the mist dense
+(`0.6·storm`), and Kharanos' pond elects a plane (y 394.3) at the height of the
+road.
+
+**The fix: a reader of the whole frame says so.** `WaterDepthEverywhere`
+(`world_view.rs`) is raised by `drive_under_lanes` while the veil is armed;
+under it the seed writes the linear depth over the whole target and runs with
+no water on screen (for the depth alone — no pyramid, no snapshot). It is its
+own flag rather than a whole-target `WaterScreenRect` because the rectangle
+also decides whether the mirrors render, and the veil is armed by the mirror's
+elected plane: a rectangle the veil held open would keep alive the mirror that
+arms it.
+
+Proved at `grom-ghost-road` under his own CVars (`WOW_CAPTURE_CVARS`),
+`WOW_WEATHER=2,0.8`, age 5000: the rectangles and the ghost silhouettes are in
+every frame before, still or panned, and in none after.
+
+**Two traps on the way, both mine.** The veil's log line is printed on change,
+and the first one (at boot, before the terrain and its plane load) says `veil
+false`; I read only that one and "refuted" the right diagnosis for an hour. And
+a pan-vs-still difference is no instrument here: a still camera's own frames
+differ by a median of nine levels shot to shot at that pin, the Classic water's
+too.
+
+**Left as designed, and worth knowing:** the mist lies on an infinite plane at
+the elected water's height, so in a storm the ground at that height carries a
+low mist even far from the pond, and it leaves when the plane's election does.

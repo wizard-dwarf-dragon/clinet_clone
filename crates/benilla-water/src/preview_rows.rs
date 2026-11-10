@@ -246,6 +246,7 @@ fn drive_under_lanes(
     shadow: (Res<WaterShadow>, Res<WaterShadowWindow>),
     mut lanes: ResMut<PreviewLanes>,
     ffx: Option<ResMut<FfxUnderwater>>,
+    mut depth_everywhere: ResMut<super::world_view::WaterDepthEverywhere>,
     // The room the eye is in, if any -- the veil's outdoor gate below. `Option` because a headless
     // test app carries no `WmoPortalPlugin`.
     interior: Option<Res<benilla_world::wmo_portal::CameraInteriorClaim>>,
@@ -390,6 +391,10 @@ fn drive_under_lanes(
             }
         }
     }
+    // The veil shades every pixel of the frame from the linear depth, so the seed owes it the
+    // whole target, water on screen or not (`WaterDepthEverywhere` has what the rectangle's
+    // depth alone did to it).
+    depth_everywhere.set_if_neq(super::world_view::WaterDepthEverywhere(veil_on));
     let flag = |b: bool| if b { 1.0 } else { 0.0 };
     row(
         14,

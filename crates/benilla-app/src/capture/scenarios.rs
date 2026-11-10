@@ -1397,6 +1397,39 @@ pub(super) const ON_DEMAND: &[Scenario] = &[
         minute: 720,
         ui: None,
     },
+    // grom's three pins for the frozen "fog ghost" in Dun Morogh's snow (2026-11-09), read off his
+    // fps journal at the seconds his screenshots were taken: Kharanos, the road east of it, and the
+    // bend past the lanterns. His facing was not recorded, so each is run as a pan burst
+    // (`$WOW_CAPTURE_PAN=90`) under `WOW_WEATHER=2,0.8` and `WOW_CAPTURE_AGE=5000` (in this fog
+    // the stability detector settles on the unloaded scene). The fault was the veil shading the
+    // whole frame from a linear depth that is this frame's only inside the water's rectangle
+    // (`benilla_water`'s `WaterDepthEverywhere`); a still shot showed it too, as milky rectangles
+    // with straight edges. Read the frames, not a pan-vs-still difference: a still camera's own
+    // frames differ by a median of nine levels shot to shot here, the Classic water's too.
+    Scenario {
+        name: "grom-ghost",
+        map: Some(MAP_AZEROTH),
+        eye: [-5530.0, -538.8, 406.1],
+        look: [-5450.0, -620.0, 402.0],
+        minute: 1260,
+        ui: None,
+    },
+    Scenario {
+        name: "grom-ghost-road",
+        map: Some(MAP_AZEROTH),
+        eye: [-5450.5, -707.5, 400.0],
+        look: [-5400.0, -810.0, 394.0],
+        minute: 1260,
+        ui: None,
+    },
+    Scenario {
+        name: "grom-ghost-bend",
+        map: Some(MAP_AZEROTH),
+        eye: [-5387.7, -890.2, 395.2],
+        look: [-5450.0, -960.0, 394.0],
+        minute: 1260,
+        ui: None,
+    },
     // Ironforge's magma, filling the frame: the static nibble-2 pool in group g061, whose own
     // extent is x -4891..-4803, y -938..-851 at z 421.2 (the census in `liquid::surface`'s tests
     // places all eleven). `ironforge-forge` above is a lighting shot and has no liquid in it;
