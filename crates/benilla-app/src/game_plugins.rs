@@ -1004,7 +1004,13 @@ pub(crate) mod schedule_tests {
     /// this fork already runs there. They are `Transform` and image-handle writers on disjoint
     /// lanes (the water's cameras are its own entities; the ring swaps a mesh handle nothing else
     /// reads), which is the same class the rows above already account for.
-    const UPDATE_ACTIONABLE_CEILING: usize = 4_979;
+    /// 2026-11-10, +6: `weather::precip::simulate_precip` against the six writers of
+    /// `TerrainStreamer` (`stream_terrain`, `release_world`, `furnish_tile_cells`,
+    /// `rescatter_clutter`, `flush_static_merge`, `flush_hull_welds`). The rain reads the streamer
+    /// only inside its 1 Hz debug census, to print the terrain height under the eye; a frame-old
+    /// answer there changes a log line and nothing drawn. The read came in with the census's
+    /// ground-oracle row and this ceiling was not moved with it.
+    const UPDATE_ACTIONABLE_CEILING: usize = 4_985;
     const UPDATE_ACTIONABLE_SLACK: usize = 40;
 
     fn ratchet(what: &str, n: usize, ceiling: usize, slack: usize) {
