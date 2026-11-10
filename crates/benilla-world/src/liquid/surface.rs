@@ -307,8 +307,17 @@ struct BuiltSurface {
 pub(crate) struct LiquidBuild {
     lattice: Option<Arc<WetLattice>>,
     shoreline: Option<Arc<Shoreline>>,
-    /// One per liquid, in the order they were given.
-    surfaces: Vec<BuiltSurface>,
+    /// One per liquid, in the order they were given, less the [`Self::spawned`] already taken.
+    surfaces: std::vec::IntoIter<BuiltSurface>,
+    /// The liquids whose surface [`spawn_built_liquids`] has taken.
+    spawned: usize,
+}
+
+impl LiquidBuild {
+    /// Every surface has spawned.
+    pub(crate) fn is_spent(&self) -> bool {
+        self.surfaces.len() == 0
+    }
 }
 
 /// Build a tile's liquid surfaces from all of its liquids at once.
@@ -324,7 +333,7 @@ fn build_liquids(
     // One lattice for the whole tile: a chunk cannot tell where its water ends from itself alone.
     let lattice = WetLattice::build(batch.iter().copied()).map(Arc::new);
     let shoreline = Shoreline::build(batch, chunks).map(Arc::new);
-    let surfaces = batch
+    let surfaces: Vec<_> = batch
         .iter()
         .map(|lq| BuiltSurface {
             mesh: liquid_bevy_mesh(
@@ -343,7 +352,8 @@ fn build_liquids(
     LiquidBuild {
         lattice,
         shoreline,
-        surfaces,
+        surfaces: surfaces.into_iter(),
+        spawned: 0,
     }
 }
 
@@ -363,28 +373,35 @@ pub(crate) fn build_liquids_task(
 }
 
 /// Spawn an ADT tile's built liquid surfaces into `entities`, to despawn with the tile.
-/// `liquids` are the ones `built` was made from, in the same order.
+/// `liquids` are the ones `built` was made from, in the same order. At most `cap` spawn in one
+/// call and the rest stay in `built` for the next ([`LiquidBuild::is_spent`]); returns the count.
 pub(crate) fn spawn_built_liquids<'a>(
     commands: &mut Commands,
     liquids: impl Iterator<Item = &'a LiquidMesh>,
-    built: LiquidBuild,
+    built: &mut LiquidBuild,
     planar: Option<&Arc<dyn WaterClasses>>,
     liquid: &LiquidAssets,
     meshes: &mut Assets<Mesh>,
     entities: &mut Vec<Entity>,
-) {
-    let LiquidBuild {
-        lattice,
-        shoreline,
-        surfaces,
-    } = built;
-    for (lq, surface) in liquids.zip(surfaces) {
+    cap: usize,
+) -> usize {
+    let (lattice, shoreline) = (built.lattice.clone(), built.shoreline.clone());
+    let mut liquids = liquids.skip(built.spawned);
+    let mut spawned = 0;
+    while spawned < cap {
+        let (Some(lq), Some(surface)) = (liquids.next(), built.surfaces.next()) else {
+            // Out of either: nothing is left to pair, so the build is spent.
+            built.surfaces = Vec::new().into_iter();
+            break;
+        };
+        built.spawned += 1;
         // The scene fog (the ADT passes submit none and draw under the scene submit `0x66ff20`),
         // and never a scroll, though ADT magma is nibble 6: its kernel zeroes the v-translate.
         let Some(material) = liquid.material(lq.kind, LiquidPath::Adt, false, MagmaTone::AsShipped)
         else {
             continue; // this kind's frames failed to load (warned at setup)
         };
+        spawned += 1;
         let foam = !lq.kind.is_fullbright(); // white surf is a water thing
         let coarse = meshes.add(surface.mesh);
         let fine = (!lq.kind.is_fullbright())
@@ -432,6 +449,7 @@ pub(crate) fn spawn_built_liquids<'a>(
                 .insert((collider, RigidBody::Static, liquid_layers()));
         }
     }
+    spawned
 }
 
 /// The fine ring's open cells are split this many ways a side for the Improved Water's surface
@@ -1210,92 +1228,163 @@ pub fn warm_liquid_mesh(body_color: bool) -> Mesh {
     liquid_bevy_mesh(&lq, body_color.then_some([1.0; 3]), None, None, false, None)
 }
 
-/// Spawn a WMO group's liquid surfaces at the building's placement `transform`, pushed onto
-/// `entities` to despawn with the placement. `interior` is the group's `MOGI & 0x48 == 0` class,
-/// which picks the renderer and the fog block; `pool` scopes each surface to its room and floor.
-pub(crate) fn spawn_wmo_liquids<'a>(
+/// One WMO group's liquid surface in the root's model space.
+struct WmoBuiltSurface {
+    mesh: Mesh,
+    /// The camera's waterline, model-local under a placement's `transform`.
+    collider: Option<Collider>,
+}
+
+/// A WMO root's liquid surfaces, built ahead of any placement of it. Nothing about a pool's mesh
+/// is the placement's (the entity's `Transform` carries that), and the lattice and the meshes
+/// are the whole cost of a wet building (1.5-15 ms, a cave's three pools 5), so a root builds
+/// them once, off the main thread ([`build_wmo_liquids`]), and its placements share them
+/// ([`WmoLiquids`]).
+pub(crate) struct WmoLiquidBuild {
+    /// The whole root's mirror classes: a WMO's liquid is not one grid.
+    planar: Option<Arc<dyn WaterClasses>>,
+    /// One per group, `None` for a dry one.
+    surfaces: Vec<Option<WmoBuiltSurface>>,
+}
+
+/// A [`WmoLiquidBuild`] with its meshes in the asset store: what each placement of the root
+/// spawns its pools on. The meshes live as long as this does or a placement draws them.
+pub(crate) struct WmoLiquids {
+    planar: Option<Arc<dyn WaterClasses>>,
+    /// One per group: the surface's mesh and the camera's waterline.
+    surfaces: Vec<Option<(Handle<Mesh>, Option<Collider>)>>,
+}
+
+impl WmoLiquidBuild {
+    /// Hand the built meshes to the asset store.
+    pub(crate) fn land(self, meshes: &mut Assets<Mesh>) -> WmoLiquids {
+        WmoLiquids {
+            planar: self.planar,
+            surfaces: self
+                .surfaces
+                .into_iter()
+                .map(|s| s.map(|s| (meshes.add(s.mesh), s.collider)))
+                .collect(),
+        }
+    }
+}
+
+/// Build a WMO root's liquid surfaces from all of its groups' liquid at once.
+pub(crate) fn build_wmo_liquids(
+    group_liquids: &[Option<LiquidMesh>],
+    // Each group's `MOGI & 0x48 == 0` class, which picks the renderer ([`LiquidPath::wmo`]).
+    interior: impl Fn(usize) -> bool,
+    // The root's MOMT `diffColor` table: MOMT lives in the root, not the group file.
+    material_diff_color: &[[f32; 3]],
+) -> WmoLiquidBuild {
+    let model_liquids: Vec<&LiquidMesh> = group_liquids.iter().flatten().collect();
+    // **The whole root's** wet lattice, not each group's — see [`WetLattice`]. A pool needs a
+    // lattice at all because its builder fills a single flat depth for the whole surface, which
+    // leaves the depth-field half of the shore distance with nothing to find; it needs the WHOLE
+    // model's because a WMO's liquid is not one grid, and a group's boundary with the next must
+    // not read as a shore.
+    let lattice = WetLattice::build(model_liquids.iter().copied());
+    let planar = benilla_assets::classify_liquids(&model_liquids);
+    let surfaces = group_liquids
+        .iter()
+        .enumerate()
+        .map(|(gi, lq)| {
+            let lq = lq.as_ref()?;
+            let path = LiquidPath::wmo(interior(gi));
+            // The interior arm's body colour via the pool's MLIQ `materialId`; none when
+            // fullbright.
+            let body_color = (path.takes_material_body_color() && !lq.kind.is_fullbright())
+                .then(|| {
+                    lq.material_id
+                        .and_then(|id| material_diff_color.get(usize::from(id)))
+                        .copied()
+                })
+                .flatten();
+            Some(WmoBuiltSurface {
+                mesh: liquid_bevy_mesh(
+                    lq,
+                    body_color,
+                    lattice.as_ref(),
+                    planar.as_deref(),
+                    false,
+                    None,
+                ),
+                collider: liquid_collider(lq),
+            })
+        })
+        .collect();
+    WmoLiquidBuild { planar, surfaces }
+}
+
+/// Spawn WMO group `group`'s liquid surface `lq` at the building's placement `transform`, pushed
+/// onto `entities` to despawn with the placement. `built` is the root's [`WmoLiquids`].
+/// `interior` is the group's `MOGI & 0x48 == 0` class, which picks the renderer and the fog
+/// block; `pool` scopes the surface to its room and floor.
+pub(crate) fn spawn_wmo_liquid(
     commands: &mut Commands,
-    liquids: impl Iterator<Item = &'a LiquidMesh>,
+    group: usize,
+    lq: &LiquidMesh,
+    built: &WmoLiquids,
     liquid_assets: Option<&LiquidAssets>,
-    meshes: &mut Assets<Mesh>,
     transform: Transform,
     interior: bool,
     pool: WmoPool,
-    // The owning root's MOMT `diffColor` table: MOMT lives in the root, not the group file.
     // The owning root's `MOHD.wmoID`, which picks the magma palette (`MagmaTone`).
     wmo_id: u32,
-    material_diff_color: &[[f32; 3]],
-    // **The whole placement's** wet lattice, not this group's — see [`WetLattice`] and the note on
-    // the caller. A pool needs a lattice at all because its builder fills a single flat depth for
-    // the whole surface, which leaves the depth-field half of the shore distance with nothing to
-    // find; it needs the WHOLE model's because a WMO's liquid is not one grid.
-    lattice: Option<&WetLattice>,
-    // The whole placement's mirror classes, for the same reason as the lattice.
-    planar: Option<&dyn WaterClasses>,
     entities: &mut Vec<Entity>,
 ) {
     let Some(liquid) = liquid_assets else {
         return;
     };
+    let Some((mesh, collider)) = built.surfaces.get(group).and_then(Option::as_ref) else {
+        return;
+    };
     let path = LiquidPath::wmo(interior);
     let tone = MagmaTone::for_wmo(wmo_id);
-    let batch: Vec<&LiquidMesh> = liquids.collect();
-    for lq in batch {
-        // The one path that can scroll, decided by the nibble, not the kind (`scrolls`).
-        let scroll = scrolls(lq.sound_nibble);
-        // The interior arm's body colour via the pool's MLIQ `materialId`; none when fullbright.
-        let body_color = (path.takes_material_body_color() && !lq.kind.is_fullbright())
-            .then(|| {
-                lq.material_id
-                    .and_then(|id| material_diff_color.get(usize::from(id)))
-                    .copied()
-            })
-            .flatten();
-        let Some(material) = liquid.material(lq.kind, path, scroll, tone) else {
-            continue; // this kind's frames failed to load (warned at setup)
-        };
-        if scroll {
-            debug!(
-                "liquid: {:?} nibble {} takes the scroll lane",
-                lq.kind, lq.sound_nibble
-            );
-        }
-        let surface = commands
-            .spawn((
-                Mesh3d(meshes.add(liquid_bevy_mesh(
-                    lq, body_color, lattice, planar, false, None,
-                ))),
-                MeshMaterial3d(material),
-                transform,
-                LiquidSurface,
-                RenderLayers::layer(super::WATER_RENDER_LAYER),
-                NO_LIQUID_SHADOW,
-                // Bit 30 is the interior-fog lane (`liquid.wgsl`'s `room_fog`), written each frame
-                // by the `Visibility` authority off the pool's room; spawned clear.
-                bevy::mesh::MeshTag(0),
-                // Every kind, the lava and slime hum too.
-                LiquidSoundSource {
-                    nibble: lq.sound_nibble,
-                },
-            ))
-            .id();
-        // Every kind carries the swim grid, so lava and slime swim; their damage is not modelled.
-        // The planes are voted in the pool's model space; the election reads world heights.
-        commands.entity(surface).insert(
-            wet_footprint(lq, &transform, LiquidSource::WmoGroup(pool))
-                .with_planes(planar.map(|p| world_planes(lq, &transform, p.planes(lq)))),
+    // The one path that can scroll, decided by the nibble, not the kind (`scrolls`).
+    let scroll = scrolls(lq.sound_nibble);
+    let Some(material) = liquid.material(lq.kind, path, scroll, tone) else {
+        return; // this kind's frames failed to load (warned at setup)
+    };
+    if scroll {
+        debug!(
+            "liquid: {:?} nibble {} takes the scroll lane",
+            lq.kind, lq.sound_nibble
         );
-        if !lq.kind.is_fullbright() {
-            commands.entity(surface).insert(FoamPatch);
-        }
-        // The camera's waterline, model-local under the entity's placement `transform`.
-        if let Some(collider) = liquid_collider(lq) {
-            commands
-                .entity(surface)
-                .insert((collider, RigidBody::Static, liquid_layers()));
-        }
-        entities.push(surface);
     }
+    let planar = built.planar.as_deref();
+    let entity = commands
+        .spawn((
+            Mesh3d(mesh.clone()),
+            MeshMaterial3d(material),
+            transform,
+            LiquidSurface,
+            RenderLayers::layer(super::WATER_RENDER_LAYER),
+            NO_LIQUID_SHADOW,
+            // Bit 30 is the interior-fog lane (`liquid.wgsl`'s `room_fog`), written each frame
+            // by the `Visibility` authority off the pool's room; spawned clear.
+            bevy::mesh::MeshTag(0),
+            // Every kind, the lava and slime hum too.
+            LiquidSoundSource {
+                nibble: lq.sound_nibble,
+            },
+        ))
+        .id();
+    // Every kind carries the swim grid, so lava and slime swim; their damage is not modelled.
+    // The planes are voted in the pool's model space; the election reads world heights.
+    commands.entity(entity).insert(
+        wet_footprint(lq, &transform, LiquidSource::WmoGroup(pool))
+            .with_planes(planar.map(|p| world_planes(lq, &transform, p.planes(lq)))),
+    );
+    if !lq.kind.is_fullbright() {
+        commands.entity(entity).insert(FoamPatch);
+    }
+    if let Some(collider) = collider.clone() {
+        commands
+            .entity(entity)
+            .insert((collider, RigidBody::Static, liquid_layers()));
+    }
+    entities.push(entity);
 }
 
 /// Each kind's frames, `XTextures\<dir>\<stem>.<1..=count>.blp`, as `(kind, dir, stem, count)`.
@@ -1762,11 +1851,12 @@ mod tests {
                     spawn_built_liquids(
                         &mut commands,
                         sheets.iter(),
-                        build_liquids(&batch, &[], None),
+                        &mut build_liquids(&batch, &[], None),
                         None,
                         &assets,
                         &mut meshes,
                         &mut ents,
+                        usize::MAX,
                     );
                     ents
                 },
@@ -1788,6 +1878,141 @@ mod tests {
         assert!(!e.contains::<crate::model_render::ModelPart>());
         assert!(!e.contains::<crate::wmo_portal::WmoGroupVis>());
         assert!(!e.contains::<crate::world_unit::WorldUnit>());
+    }
+
+    /// A paced tile lands `cap` surfaces a call, in the liquids' order, and its build is spent
+    /// only once every one is up: `furnish` holds the tile unresident until then.
+    #[test]
+    fn a_capped_spawn_leaves_the_rest_for_the_next_call() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut app = App::new();
+        app.add_plugins(bevy::asset::AssetPlugin::default())
+            .init_asset::<Mesh>()
+            .init_asset::<LiquidMaterial>();
+        let sheets = [
+            one_sheet([100.0, 100.0, 5.0]),
+            one_sheet([200.0, 100.0, 5.0]),
+            one_sheet([300.0, 100.0, 5.0]),
+        ];
+        let assets = adt_assets();
+        let (calls, ents) = app
+            .world_mut()
+            .run_system_once(
+                move |mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>| {
+                    let mut ents = Vec::new();
+                    let batch: Vec<&LiquidMesh> = sheets.iter().collect();
+                    let mut built = build_liquids(&batch, &[], None);
+                    let mut calls = Vec::new();
+                    for _ in 0..3 {
+                        let spawned = spawn_built_liquids(
+                            &mut commands,
+                            sheets.iter(),
+                            &mut built,
+                            None,
+                            &assets,
+                            &mut meshes,
+                            &mut ents,
+                            2,
+                        );
+                        calls.push((spawned, built.is_spent()));
+                    }
+                    (calls, ents)
+                },
+            )
+            .expect("the spawn system ran");
+        assert_eq!(
+            calls,
+            vec![(2, false), (1, true), (0, true)],
+            "two, then the third, then nothing: (spawned, spent) per call"
+        );
+        // Each surface took its own liquid, not the first one again.
+        use bevy::camera::primitives::MeshAabb;
+        let meshes = app.world().resource::<Assets<Mesh>>();
+        let at: Vec<Vec3> = ents
+            .iter()
+            .map(|e| {
+                let mesh = app.world().entity(*e).get::<Mesh3d>().expect("a mesh");
+                let mesh = meshes.get(&mesh.0).expect("in the store");
+                mesh.compute_aabb()
+                    .expect("a sheet has extent")
+                    .center
+                    .into()
+            })
+            .collect();
+        assert_eq!(at.len(), 3);
+        assert!(at[0] != at[1] && at[1] != at[2] && at[0] != at[2], "{at:?}");
+    }
+
+    /// Every placement of a WMO root draws the root's one mesh per pool: the build is the
+    /// root's, and a second cave adds no mesh for the renderer to take.
+    #[test]
+    fn two_placements_of_a_root_share_its_pool_meshes() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut app = App::new();
+        app.add_plugins(bevy::asset::AssetPlugin::default())
+            .init_asset::<Mesh>()
+            .init_asset::<LiquidMaterial>();
+        let groups = [None, Some(one_sheet([0.0, 0.0, 5.0]))];
+        let assets = LiquidAssets {
+            materials: HashMap::from([(
+                LiquidKey {
+                    kind: LiquidKind::Still,
+                    path: LiquidPath::wmo(false),
+                    tone: MagmaTone::for_wmo(0),
+                    scroll: false,
+                },
+                LiquidEntry {
+                    material: Handle::default(),
+                },
+            )]),
+        };
+        let ents = app
+            .world_mut()
+            .run_system_once(
+                move |mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>| {
+                    let built = build_wmo_liquids(&groups, |_| false, &[]).land(&mut meshes);
+                    let mut ents = Vec::new();
+                    for at in [Vec3::ZERO, Vec3::new(500.0, 0.0, 0.0)] {
+                        let transform = Transform::from_translation(at);
+                        for (gi, lq) in groups.iter().enumerate() {
+                            let Some(lq) = lq else { continue };
+                            spawn_wmo_liquid(
+                                &mut commands,
+                                gi,
+                                lq,
+                                &built,
+                                Some(&assets),
+                                transform,
+                                false,
+                                WmoPool::new(None, &transform, None),
+                                0,
+                                &mut ents,
+                            );
+                        }
+                    }
+                    ents
+                },
+            )
+            .expect("the spawn system ran");
+        assert_eq!(ents.len(), 2, "one pool per placement");
+        let mesh = |e: Entity| {
+            app.world()
+                .entity(e)
+                .get::<Mesh3d>()
+                .expect("a mesh")
+                .0
+                .id()
+        };
+        assert_eq!(mesh(ents[0]), mesh(ents[1]), "the root's mesh, twice");
+        assert_eq!(app.world().resource::<Assets<Mesh>>().len(), 1);
+        let at = |e: Entity| {
+            app.world()
+                .entity(e)
+                .get::<Transform>()
+                .expect("placed")
+                .translation
+        };
+        assert_eq!(at(ents[1]).x, 500.0, "each at its own placement");
     }
 
     /// The warm pass's stand-in carries every liquid surface's attributes, and the vertex colour

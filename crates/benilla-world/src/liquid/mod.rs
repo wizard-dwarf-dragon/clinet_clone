@@ -203,8 +203,8 @@ pub use ripple::{RippleStats, SIZE as RIPPLE_SIZE};
 pub(crate) use spatial::maintain_water_index;
 pub use spatial::WaterIndex;
 pub(crate) use surface::{
-    build_liquids_task, spawn_built_liquids, spawn_wmo_liquids, LiquidAssets, LiquidBuild,
-    LiquidSoundSource, WetLattice,
+    build_liquids_task, build_wmo_liquids, spawn_built_liquids, spawn_wmo_liquid, LiquidAssets,
+    LiquidBuild, LiquidSoundSource, WmoLiquidBuild, WmoLiquids,
 };
 pub use surface::{warm_liquid_mesh, LiquidSurface, RippleMap, WaterMapRef};
 

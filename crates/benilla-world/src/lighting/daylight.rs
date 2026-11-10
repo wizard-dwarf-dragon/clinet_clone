@@ -812,6 +812,11 @@ pub fn set_window_split(on: bool) {
     WINDOW_SPLIT.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// The `daylightWindowSplit` in force: a selection kept past its placement is kept under it.
+pub(crate) fn window_split() -> bool {
+    WINDOW_SPLIT.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// separate panes between pillars, so the batch's vertices fall into separate clusters at the
 /// plan linkage of [`plan_clusters`], and each window-sized cluster is an aperture.
 ///

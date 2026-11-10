@@ -2,9 +2,11 @@
 
 mod assemble;
 mod fx;
+mod prebuild;
 pub(crate) mod prop_light;
 
 pub use assemble::{spawn_model_entities, SpawnedModel};
+pub(crate) use prebuild::WmoPrebuilds;
 // MONKEY (GO room claims): `carried_light_claims` is the placed lanes' claim rule reached from
 // the app side, for a light a WMO's own tables never named (a brazier GameObject).
 pub use fx::{carried_light_claims, point_light, CarriedClaimSet};
@@ -28,7 +30,7 @@ use crate::doodad_anim::wants_rig;
 use crate::interact::WorldObject;
 use crate::lighting::SharedLightBuffer;
 use crate::lighting::{PropProbeSlot, PropProbes};
-use crate::liquid::{spawn_wmo_liquids, LiquidAssets};
+use crate::liquid::{spawn_wmo_liquid, LiquidAssets};
 use crate::model_forms::{FormSlices, ModelForms, ModelKey, WANT_SKINNED, WANT_STATIC};
 use crate::model_render::ModelKind;
 use crate::model_render::ShadeSel;
@@ -64,6 +66,7 @@ type SpawnTables<'w> = (
     // MONKEY (torch shadows Phase 3A): the shared torch bindings every spawned material takes
     // (nested here for the same 16-param reason as the rest of the tuple).
     crate::static_gx::TorchShared<'w>,
+    ResMut<'w, WmoPrebuilds>,
 );
 
 pub(super) fn spawn_loaded_placements(
@@ -86,8 +89,17 @@ pub(super) fn spawn_loaded_placements(
     mut anim_table: ResMut<crate::mat_anim_table::MatAnimTable>,
     tables: SpawnTables,
 ) {
-    let (mut probes, mut activity, focus, mut forms, mut welds, mut merge, mut staticgx, torch) =
-        tables;
+    let (
+        mut probes,
+        mut activity,
+        focus,
+        mut forms,
+        mut welds,
+        mut merge,
+        mut staticgx,
+        torch,
+        mut prebuilds,
+    ) = tables;
     let Some(shared_light) = shared_light else {
         return;
     };
@@ -102,6 +114,7 @@ pub(super) fn spawn_loaded_placements(
         return;
     }
     let t0 = Instant::now();
+    prebuilds.sweep(&wmos);
     // The count cap bounds the render-side wave a time budget misses; off until the focus is
     // paced, as the loading cover absorbs the burst and a cap would only lengthen the reveal.
     let count_cap = if focus.paced {
@@ -326,9 +339,15 @@ pub(super) fn spawn_loaded_placements(
                     // Static forms only: WMO group geometry never skins.
                     let key = ModelKey::from(h);
                     let prio = placement_priority(&streamer, p.transform.translation);
+                    // Asked for before the forms are, so the two builds overlap.
+                    let prebuilt = prebuilds.require(h.id(), m, focus.paced, &mut meshes);
                     if !forms.require(key, WANT_STATIC, prio) {
                         continue;
                     }
+                    // Its liquid surfaces and its openings, built once per root off this thread.
+                    let Some(prebuilt) = prebuilt else {
+                        continue;
+                    };
                     let has_portals = !m.portal_refs.is_empty() && !m.portal_infos.is_empty();
                     // No authored bounds, so a WMO never size-fades; the far clip bounds it.
                     let fade = emitter_fade(p.transform, (f32::INFINITY, Vec3::ZERO), None, None);
@@ -495,20 +514,17 @@ pub(super) fn spawn_loaded_placements(
                         ents.push(instance); // despawns with the placement
                     }
                     // The embedded MLIQ liquid, spawned a group at a time so each surface takes its
-                    // room's cull key: a culled room's lava goes with it. One wet lattice for the
-                    // whole placement, so a group's boundary with the next is not read as a shore.
-                    let model_liquids: Vec<&_> = m.group_liquids.iter().flatten().collect();
-                    let water_lattice =
-                        crate::liquid::WetLattice::build(model_liquids.iter().copied());
-                    let water_planar = benilla_assets::classify_liquids(&model_liquids);
+                    // room's cull key: a culled room's lava goes with it. The meshes are the root's,
+                    // built once (`prebuild`).
                     for (gi, lq) in m.group_liquids.iter().enumerate() {
                         let Some(lq) = lq else { continue };
                         let first = ents.len();
-                        spawn_wmo_liquids(
+                        spawn_wmo_liquid(
                             &mut commands,
-                            std::iter::once(lq),
+                            gi,
+                            lq,
+                            &prebuilt.liquids,
                             liquid_assets.as_deref(),
-                            &mut meshes,
                             p.transform,
                             // Interior (`MOGI & 0x48 == 0`): the pool takes the room's fog.
                             m.group_bounds.get(gi).is_some_and(|g| g.interior),
@@ -522,10 +538,6 @@ pub(super) fn spawn_loaded_placements(
                             ),
                             // The building's own id, which picks its magma palette.
                             m.wmo_id,
-                            // The root's MOMT diffColor table: an interior pool's body colour.
-                            &m.material_diff_color,
-                            water_lattice.as_ref(),
-                            water_planar.as_deref(),
                             &mut ents,
                         );
                         // Another building's pool is exterior scene like its walls (`0x6856c0`),
@@ -627,7 +639,9 @@ pub(super) fn spawn_loaded_placements(
                     // meeting the sky-lit doorway with a hard line (`lighting::daylight`).
                     fx::spawn_daylight_fixtures_for(
                         &mut commands,
-                        m,
+                        &m.group_bounds,
+                        &prebuilt.day,
+                        &prebuilt.bleed,
                         benilla_formats::PortalGraph {
                             vertices: &m.portal_vertices,
                             infos: &m.portal_infos,

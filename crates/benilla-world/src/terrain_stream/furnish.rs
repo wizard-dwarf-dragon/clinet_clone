@@ -177,9 +177,9 @@ mod tests {
                 placements: Vec::new(),
                 liquid: Vec::new(),
                 // A build that never answers.
-                liquid_build: Some(
+                liquid_build: Some(crate::terrain_stream::LiquidStage::Building(
                     AsyncComputeTaskPool::get_or_init(TaskPool::new).spawn(std::future::pending()),
-                ),
+                )),
                 wall: None,
                 clutter: Vec::new(),
                 welds: Vec::new(),

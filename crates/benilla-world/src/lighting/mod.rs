@@ -31,6 +31,7 @@ pub use blob::LightBlob;
 // two types; the fixture itself still wears `DaylightFixture`.
 // The two sun directions, read by the water's body optics (`benilla_water`).
 pub use daylight::set_window_split; // MONKEY (fix-daylight)
+pub(crate) use daylight::window_split;
 pub use daylight::{
     bleed_seeds,
     daylight_claims,

@@ -3,7 +3,7 @@
 use benilla_assets::coords::{bevy_to_wow, wow_to_bevy};
 use benilla_assets::{ModelEmitter, ModelLight, WmoModel};
 use benilla_formats::room_claim::{self, PortalGraph};
-use benilla_formats::{WmoBatchClass, WmoGroupInfo, WmoLight};
+use benilla_formats::{WmoGroupInfo, WmoLight};
 use bevy::prelude::*;
 
 use crate::lighting::WorldPointLight;
@@ -558,7 +558,11 @@ pub(super) fn spawn_wmo_lights_for(
 /// exactly as the MOLT lane drops its own claims there.
 pub(super) fn spawn_daylight_fixtures_for(
     commands: &mut Commands,
-    model: &WmoModel,
+    groups: &[WmoGroupInfo],
+    // The root's openings, selected once per root (`prebuild`): `day` take the sun, `bleed` the
+    // room next door.
+    day: &[crate::lighting::DaylightSeed],
+    bleed: &[crate::lighting::BleedSeed],
     portals: PortalGraph<'_>,
     instance: Option<Entity>,
     transform: Transform,
@@ -567,28 +571,9 @@ pub(super) fn spawn_daylight_fixtures_for(
     let Some(instance) = instance else {
         return;
     };
-    // The APERTURE seed's input: every render batch of the root as `(group, EXT-class?, points)`,
-    // borrowed straight off the loaded asset's two parallel arrays. The selection rule consumes it
-    // lazily, so a root whose groups are all exterior walks the batches once and allocates nothing.
-    let batches = model
-        .submeshes
-        .iter()
-        .zip(model.submesh_group.iter())
-        .map(|(s, g)| {
-            (
-                *g,
-                matches!(s.wmo_batch, Some(WmoBatchClass::Ext)),
-                &s.geometry.positions[..],
-            )
-        });
-    // MONKEY (portal bleed): one selection call for both lanes -- the exterior-facing openings that
-    // get the SUN and the interior<->interior doorways that get the ROOM NEXT DOOR -- ranked by area
-    // against each other, so the eight slots go to this building's biggest openings whichever kind
-    // they are.
-    let (day, bleed) = crate::lighting::placement_openings(&model.group_bounds, portals, batches);
-    for seed in day {
+    for &seed in day {
         let fixture = seed.fixture(instance);
-        let claims = crate::lighting::daylight_claims(&model.group_bounds, portals, &seed);
+        let claims = crate::lighting::daylight_claims(groups, portals, &seed);
         let e = commands
             .spawn((
                 Transform::from_translation(transform.transform_point(wow_to_bevy(seed.pos))),
@@ -607,9 +592,9 @@ pub(super) fn spawn_daylight_fixtures_for(
     // plane it is calibrated at (in WORLD space: the per-frame evaluation has world positions and no
     // placement matrix). Its visibility gate takes BOTH rooms, not one. The `PointLight` is again NOT
     // spawned here -- a doorway between two unlit rooms never gets one at all.
-    for seed in bleed {
+    for &seed in bleed {
         let fixture = seed.fixture(instance);
-        let claims = seed.claims(&model.group_bounds, portals);
+        let claims = seed.claims(groups, portals);
         let world = transform.transform_point(wow_to_bevy(seed.pos));
         let e = commands
             .spawn((

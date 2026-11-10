@@ -112,6 +112,21 @@ impl TerrainStreamer {
     }
 }
 
+/// Where a landed tile's liquid surfaces are.
+enum LiquidStage {
+    /// Building on the compute pool.
+    Building(Task<LiquidBuild>),
+    /// Built, and spawning [`LIQUID_SPAWN_CAP`] a frame.
+    Landing(LiquidBuild),
+}
+
+/// Liquid surfaces spawned per paced frame, over every landing tile. A surface is a mesh of its
+/// own, and a new mesh costs the render thread about 0.08 ms whatever its size (two staging
+/// writes), which the next frame then waits out: an ocean tile's 256 spawned together were a
+/// 17-21 ms frame, and a row's tiles answer a frame or two apart. At this rate a tile's water is
+/// up in eight frames, out at the window's edge.
+const LIQUID_SPAWN_CAP: usize = 32;
+
 /// One loaded tile and everything it owns.
 struct TileState {
     handle: Handle<AdtTile>,
@@ -126,9 +141,9 @@ struct TileState {
     /// The uniqueIds of the placements this tile references, released when it unloads.
     placements: Vec<u32>,
     liquid: Vec<Entity>,
-    /// The tile's liquid surfaces being built, started as it lands; `liquid` fills when this
-    /// answers, and the tile is not `furnished` before. `None` on a dry tile and once spawned.
-    liquid_build: Option<Task<LiquidBuild>>,
+    /// The tile's liquid surfaces on their way, started as it lands; `liquid` fills from this,
+    /// and the tile is not `furnished` before. `None` on a dry tile and once all are spawned.
+    liquid_build: Option<LiquidStage>,
     /// The impassable-chunk wall collider, a body of its own since its audience differs.
     wall: Option<Entity>,
     /// The per-chunk `ClutterChunk`s, whose meshes are children and despawn with them.
@@ -407,6 +422,7 @@ impl Plugin for TerrainPlugin {
             .init_resource::<StreamActivity>()
             .init_resource::<Placements>()
             .init_resource::<HullWelds>()
+            .init_resource::<spawn::WmoPrebuilds>()
             .init_resource::<StaticMerge>()
             .init_resource::<crate::model_forms::ModelForms>()
             .init_resource::<CurrentArea>()
@@ -812,7 +828,8 @@ fn stream_terrain(
         // apart made half a second of long frames. Without the materials nothing would spawn,
         // so nothing builds.
         if liquid_assets.is_some() {
-            tile.liquid_build = build_liquids_task(&adt.chunks, adt.planar.as_ref());
+            tile.liquid_build =
+                build_liquids_task(&adt.chunks, adt.planar.as_ref()).map(LiquidStage::Building);
         }
 
         // Ground clutter per chunk, meshed lazily within ~70 yd by `stream_chunk_clutter`.
@@ -836,31 +853,45 @@ fn stream_terrain(
         }
     }
 
-    // Spawn the liquid surfaces whose build has answered. Unpaced (the loading cover, a capture)
-    // every build is waited for here, the frame's landings building side by side: nothing is on
-    // screen to hitch, and a tile's water is up in the frame its ground is, as it was when the
-    // landing built it.
+    // Spawn the liquid surfaces whose build has answered, a few a frame. Unpaced (the loading
+    // cover, a capture) every build is waited for here, the frame's landings building side by
+    // side, and spawns whole: nothing is on screen to hitch, and a tile's water is up in the
+    // frame its ground is, as it was when the landing built it.
+    let mut liquid_cap = if focus.paced {
+        LIQUID_SPAWN_CAP
+    } else {
+        usize::MAX
+    };
     for tile in state.tiles.values_mut() {
-        let Some(built) = tile.liquid_build.as_mut().and_then(|task| {
-            if focus.paced {
+        if let Some(LiquidStage::Building(task)) = tile.liquid_build.as_mut() {
+            let built = if focus.paced {
                 block_on(future::poll_once(task))
             } else {
                 Some(block_on(task))
+            };
+            if let Some(built) = built {
+                tile.liquid_build = Some(LiquidStage::Landing(built));
             }
-        }) else {
+        }
+        let Some(LiquidStage::Landing(built)) = tile.liquid_build.as_mut() else {
             continue;
         };
-        tile.liquid_build = None;
-        if let (Some(adt), Some(liquid)) = (tiles.get(&tile.handle), liquid_assets.as_deref()) {
-            spawn_built_liquids(
-                &mut commands,
-                adt.chunks.iter().flat_map(|c| c.liquids.iter()),
-                built,
-                adt.planar.as_ref(),
-                liquid,
-                &mut meshes,
-                &mut tile.liquid,
-            );
+        let (Some(adt), Some(liquid)) = (tiles.get(&tile.handle), liquid_assets.as_deref()) else {
+            tile.liquid_build = None;
+            continue;
+        };
+        liquid_cap -= spawn_built_liquids(
+            &mut commands,
+            adt.chunks.iter().flat_map(|c| c.liquids.iter()),
+            built,
+            adt.planar.as_ref(),
+            liquid,
+            &mut meshes,
+            &mut tile.liquid,
+            liquid_cap,
+        );
+        if built.is_spent() {
+            tile.liquid_build = None;
         }
     }
 
