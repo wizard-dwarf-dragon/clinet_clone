@@ -23,8 +23,40 @@ struct GxPoolClass {
     pending: Vec<(Texture, u32)>,
 }
 
-/// A key's first capacity; each sibling opens at four times the largest, up to the layer limit.
+/// A key's first capacity; each sibling opens at twice the largest, up to [`POOL_CLASS_BYTES`]
+/// and the layer limit.
 const POOL_BASE_CAPACITY: u32 = 8;
+
+/// The most a sibling holds at capacity, unless the base capacity is already over it. An array is
+/// resident whole from its first layer, so an open sibling's free layers are VRAM nothing reads:
+/// at four times the largest and no ceiling, Stormwind held 892 MiB of arrays for 396 MiB of
+/// textures, and a key's fifth sibling would have been 2048 layers (1.3 GiB of 1024² DXT1).
+const POOL_CLASS_BYTES: u64 = 32 << 20;
+
+/// One layer of `key` in bytes: whole blocks, ×4/3 with a mip chain.
+fn layer_bytes(key: (Extent3d, TextureFormat, u32)) -> u64 {
+    let (block_w, block_h) = key.1.block_dimensions();
+    let block = u64::from(key.1.block_copy_size(None).unwrap_or(4));
+    let base = u64::from(key.0.width.div_ceil(block_w))
+        * u64::from(key.0.height.div_ceil(block_h))
+        * block;
+    if key.2 > 1 {
+        base * 4 / 3
+    } else {
+        base
+    }
+}
+
+/// The capacity a key's next sibling opens at, given its `largest` one so far.
+fn sibling_capacity(largest: Option<u32>, layer_bytes: u64, max_layers: u32) -> u32 {
+    let ceiling = u32::try_from(POOL_CLASS_BYTES / layer_bytes.max(1))
+        .unwrap_or(u32::MAX)
+        .max(POOL_BASE_CAPACITY);
+    largest
+        .map_or(POOL_BASE_CAPACITY, |c| c.saturating_mul(2))
+        .min(ceiling)
+        .min(max_layers)
+}
 
 /// The render-world pool: a texture id keeps its (class, layer) until the map clears.
 #[derive(bevy::prelude::Resource, Default)]
@@ -125,30 +157,20 @@ impl GxTexturePool {
         {
             return ci;
         }
-        let capacity = self
+        let largest = self
             .classes
             .iter()
             .filter(|c| (c.size, c.format, c.mips) == key)
             .map(|c| c.capacity)
-            .max()
-            .map_or(POOL_BASE_CAPACITY, |c| c.saturating_mul(4))
-            .min(max_layers);
-        // `GX_VRAM`: the array at capacity, BC at block rate else 4 B/texel, ×4/3 with mips.
+            .max();
+        let per_layer = layer_bytes(key);
+        let capacity = sibling_capacity(largest, per_layer, max_layers);
+        // `GX_VRAM`: the array at capacity.
         if super::gx_perf_enabled() {
-            let per_layer = match key.1 {
-                TextureFormat::Bc1RgbaUnorm | TextureFormat::Bc1RgbaUnormSrgb => {
-                    u64::from(key.0.width) * u64::from(key.0.height) / 2
-                }
-                TextureFormat::Bc2RgbaUnorm
-                | TextureFormat::Bc2RgbaUnormSrgb
-                | TextureFormat::Bc3RgbaUnorm
-                | TextureFormat::Bc3RgbaUnormSrgb => {
-                    u64::from(key.0.width) * u64::from(key.0.height)
-                }
-                _ => u64::from(key.0.width) * u64::from(key.0.height) * 4,
-            };
-            let bytes = per_layer * u64::from(capacity) * if key.2 > 1 { 4 } else { 3 } / 3;
-            super::GX_VRAM.fetch_add(bytes, std::sync::atomic::Ordering::Relaxed);
+            super::GX_VRAM.fetch_add(
+                per_layer * u64::from(capacity),
+                std::sync::atomic::Ordering::Relaxed,
+            );
         }
         let array = render_device.create_texture(&TextureDescriptor {
             label: Some("static_gx_pool_array"),
@@ -219,5 +241,62 @@ impl GxTexturePool {
             }
         }
         render_queue.submit([encoder.finish()]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key(edge: u32, format: TextureFormat, mips: u32) -> (Extent3d, TextureFormat, u32) {
+        let size = Extent3d {
+            width: edge,
+            height: edge,
+            depth_or_array_layers: 1,
+        };
+        (size, format, mips)
+    }
+
+    /// A layer is priced in whole blocks, and a chain adds a third.
+    #[test]
+    fn a_layer_is_priced_in_blocks() {
+        assert_eq!(
+            layer_bytes(key(1024, TextureFormat::Bc1RgbaUnorm, 10)),
+            699_050
+        );
+        assert_eq!(
+            layer_bytes(key(1024, TextureFormat::Bc3RgbaUnorm, 1)),
+            1 << 20
+        );
+        assert_eq!(layer_bytes(key(1, TextureFormat::Rgba8UnormSrgb, 1)), 4);
+        // A 2x2 mip is still one whole block.
+        assert_eq!(layer_bytes(key(2, TextureFormat::Bc1RgbaUnorm, 1)), 8);
+    }
+
+    /// However many textures a key collects, no sibling holds more than the ceiling, so the free
+    /// layers of its open one are bounded by it.
+    #[test]
+    fn no_sibling_outgrows_the_ceiling() {
+        let per_layer = layer_bytes(key(1024, TextureFormat::Bc1RgbaUnorm, 10));
+        let mut largest = None;
+        let mut capacities = Vec::new();
+        for _ in 0..8 {
+            let c = sibling_capacity(largest, per_layer, 2048);
+            assert!(u64::from(c) * per_layer <= POOL_CLASS_BYTES);
+            largest = Some(largest.map_or(c, |l: u32| l.max(c)));
+            capacities.push(c);
+        }
+        assert_eq!(capacities, [8, 16, 32, 48, 48, 48, 48, 48]);
+    }
+
+    /// A small texture's siblings keep doubling up to the device's layer limit; a layer too big
+    /// for the ceiling still gets the base capacity.
+    #[test]
+    fn the_ceiling_bends_to_the_base_and_the_layer_limit() {
+        assert_eq!(sibling_capacity(Some(1024), 4, 2048), 2048);
+        assert_eq!(sibling_capacity(Some(2048), 4, 2048), 2048);
+        let huge = layer_bytes(key(4096, TextureFormat::Rgba8Unorm, 13));
+        assert_eq!(sibling_capacity(None, huge, 2048), POOL_BASE_CAPACITY);
+        assert_eq!(sibling_capacity(Some(8), huge, 2048), POOL_BASE_CAPACITY);
     }
 }
