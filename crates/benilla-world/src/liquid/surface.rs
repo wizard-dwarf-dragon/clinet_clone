@@ -1214,7 +1214,12 @@ fn liquid_bevy_mesh_sub(
     if let Some([red, green, blue]) = body_color {
         mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, vec![[red, green, blue, 1.0]; n]);
     }
-    mesh.insert_indices(Indices::U32(indices));
+    // Sixteen-bit while they fit, which a chunk's surface always does (64 cells of at most 81
+    // vertices): the indices are a fifth of a waterline cell's bytes at thirty-two.
+    mesh.insert_indices(match u16::try_from(n.saturating_sub(1)) {
+        Ok(_) => Indices::U16(indices.iter().map(|&i| i as u16).collect()),
+        Err(_) => Indices::U32(indices),
+    });
     mesh
 }
 
