@@ -2,6 +2,10 @@
 //! Bevy wraps every system in (`function_system.rs`). A measuring lever only — the layer is always
 //! installed beside [`crate::log_ring`] and does nothing unless the variable is set.
 //!
+//! `WOW_SYSTEM_TIMING=<ms>` (above 1) also names each run that long as it ends, `[sys-spike]`,
+//! so a long frame's own log line has its systems beside it: the table's `worst` column says a
+//! system was slow once in the second, not which frame, and three worsts need not have met.
+//!
 //! Systems are timed on span enter/exit, so a system's time is its own wall time (which for a
 //! parallel system may overlap another's). Sorted costliest-first, with the run count beside the
 //! per-run cost, so a crowded-frame hotspot names itself without a profiler.
@@ -112,11 +116,17 @@ pub struct SystemTiming {
     /// What each thread is inside, for the watchdog.
     slots: Arc<Vec<Slot>>,
     next_slot: AtomicUsize,
+    /// A single run this long is named as it ends (`WOW_SYSTEM_TIMING=<ms>`).
+    spike_ms: Option<f64>,
 }
 
 impl SystemTiming {
     pub fn new() -> Self {
         let on = std::env::var_os("WOW_SYSTEM_TIMING").is_some();
+        let spike_ms = std::env::var("WOW_SYSTEM_TIMING")
+            .ok()
+            .and_then(|v| v.parse::<f64>().ok())
+            .filter(|ms| *ms > 1.0);
         let names = Arc::new(Mutex::new(HashMap::new()));
         let slots: Arc<Vec<Slot>> = Arc::new((0..SLOTS).map(|_| Slot::default()).collect());
         epoch();
@@ -131,6 +141,7 @@ impl SystemTiming {
             last: Mutex::new(Instant::now()),
             slots,
             next_slot: AtomicUsize::new(0),
+            spike_ms,
         }
     }
 
@@ -243,12 +254,18 @@ impl SystemTiming {
 
 impl<S: Subscriber> Layer<S> for SystemTiming {
     fn on_new_span(&self, attrs: &Attributes<'_>, id: &Id, _ctx: Context<'_, S>) {
-        if !self.on || attrs.metadata().name() != "system" {
+        // A system's deferred commands are applied under a span of their own, at the next sync
+        // point: a spawner that costs 0.5 ms to run can cost ten times that to apply.
+        let commands = attrs.metadata().name() == "system_commands";
+        if !self.on || !(commands || attrs.metadata().name() == "system") {
             return;
         }
         let mut name = String::new();
         attrs.record(&mut NameVisitor(&mut name));
         if !name.is_empty() {
+            if commands {
+                name.insert_str(0, "commands of ");
+            }
             self.names
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -316,6 +333,12 @@ impl<S: Subscriber> Layer<S> for SystemTiming {
             entry.0 += ms;
             entry.1 += 1;
             entry.2 = entry.2.max(ms);
+            if self.spike_ms.is_some_and(|spike| ms >= spike) {
+                let names = self.names.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(name) = names.get(&raw) {
+                    eprintln!("[sys-spike] {ms:7.1} ms  {name}");
+                }
+            }
             // Republish the enclosing span, so the watchdog keeps seeing something true rather
             // than an idle slot in the middle of a long parent.
             if let Some(slot) = self.slots.get(local.slot) {
@@ -610,6 +633,7 @@ mod tests {
             last: Mutex::new(Instant::now()),
             slots: Arc::new((0..SLOTS).map(|_| Slot::default()).collect()),
             next_slot: AtomicUsize::new(0),
+            spike_ms: None,
         })
     }
 
