@@ -379,6 +379,12 @@ pub(super) fn feed_item_stats(
 
     pending.extend(items.take_fresh());
     pending.extend(script.take_item_stat_asks());
+    // An entry the server answered as unknown never becomes a view, and only `ready` is removed
+    // below -- so without this it sits in `pending` for the rest of the session and is walked
+    // again every frame. An addon that sweeps ids (a loot browser, a transmog list) asks about
+    // plenty the realm does not have. A reconnect releases the ask-once latch
+    // (`Items::clear_pending`), and an addon that still wants one asks again.
+    pending.retain(|&id| !items.template_answered_unknown(id));
     if pending.is_empty() {
         return;
     }
