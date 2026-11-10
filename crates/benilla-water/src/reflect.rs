@@ -625,6 +625,12 @@ fn plane_near(
     let mut seen = Prominence::default();
     let trace_on = trace_surfaces();
     let mut nearest: Option<(f32, f32)> = None; // (distance² to a wet sample, plane)
+                                                // The wider of the two views, which contains the other: what misses it is on neither screen.
+    let outer = FrameBounds::new(if wide.tan_v >= frame.tan_v {
+        &wide
+    } else {
+        &frame
+    });
     for chunk in chunks {
         // The cheap reject first, on the footprint alone: everything below samples the grid.
         let Some([[min_x, min_y], [max_x, max_y]]) = chunk.xy_bounds() else {
@@ -641,6 +647,19 @@ fn plane_near(
             continue;
         }
         let near = foot_d2 <= REFLECT_RADIUS * REFLECT_RADIUS;
+        // A surface past the fallback's radius matters only through its share of a view, so one
+        // whose whole box misses both views is done here, before its grid is read. Most of a
+        // far clip's water is behind the camera, and this walk runs every frame.
+        if !near && !trace_on {
+            let (z_lo, z_hi) = chunk.planar_z_span();
+            let (a, b) = (
+                wow_to_bevy([min_x, min_y, z_lo - BOX_MARGIN]),
+                wow_to_bevy([max_x, max_y, z_hi + BOX_MARGIN]),
+            );
+            if outer.misses(a.min(b) - eye, a.max(b) - eye) {
+                continue;
+            }
+        }
         let Some((z, d2)) = wet_height_near(chunk, x, y, near) else {
             continue; // a footprint with no wet cell in reach
         };
@@ -915,6 +934,37 @@ struct Frame {
     /// Tangents of the half angles: vertical, then horizontal.
     tan_v: f32,
     tan_h: f32,
+}
+
+/// How far outside a view a surface's box must sit before [`FrameBounds::misses`] says so, in
+/// yards: far above float rounding at world magnitudes, so a box it rejects is one
+/// [`Frame::footprint_share`] clips to nothing.
+const BOX_MARGIN: f32 = 0.25;
+
+/// A [`Frame`]'s five clip half-spaces — near, left, right, bottom, top — as `(normal, least kept
+/// value)` over eye-relative points: the same tests [`Frame::footprint_share`] clips by, each
+/// pulled out by [`BOX_MARGIN`].
+struct FrameBounds([(Vec3, f32); 5]);
+
+impl FrameBounds {
+    fn new(frame: &Frame) -> Self {
+        let side = |n: Vec3| (n, -BOX_MARGIN * n.length());
+        Self([
+            (frame.forward, MIN_DEPTH - BOX_MARGIN),
+            side(frame.right + frame.forward * frame.tan_h),
+            side(frame.forward * frame.tan_h - frame.right),
+            side(frame.up + frame.forward * frame.tan_v),
+            side(frame.forward * frame.tan_v - frame.up),
+        ])
+    }
+
+    /// Is the eye-relative box `lo..hi` wholly outside one of the half-spaces? Its corner
+    /// furthest along the normal decides, so a `false` may still be off screen past a corner.
+    fn misses(&self, lo: Vec3, hi: Vec3) -> bool {
+        self.0
+            .iter()
+            .any(|(n, least)| Vec3::select(n.cmpge(Vec3::ZERO), hi, lo).dot(*n) < *least)
+    }
 }
 
 /// The nearest depth a footprint vertex may keep, in yards. Anything closer is trimmed away by
@@ -1708,6 +1758,61 @@ mod tests {
             wow_to_bevy([x + h, y + h, z]),
             wow_to_bevy([x - h, y + h, z]),
         ]
+    }
+
+    /// A box [`FrameBounds::misses`] rejects is one [`Frame::footprint_share`] gives no share at
+    /// any height inside it — in that frame and in every narrower one, which is what lets the plane
+    /// election skip the surface unread. Random poses, lenses and boxes; the count guards against a
+    /// test that never rejects.
+    #[test]
+    fn a_box_that_misses_the_frame_has_no_footprint_in_it() {
+        let mut seed = 0x2545_f491_u32;
+        let mut unit = move || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 8) as f32 / (1 << 24) as f32
+        };
+        let (mut missed, mut kept) = (0, 0);
+        for _ in 0..20_000 {
+            let (yaw, pitch) = (unit() * std::f32::consts::TAU, (unit() - 0.5) * 3.0);
+            let forward = Vec3::new(
+                yaw.cos() * pitch.cos(),
+                pitch.sin(),
+                yaw.sin() * pitch.cos(),
+            );
+            let (fov, aspect) = (0.4 + unit() * 1.4, 1.0 + unit() * 1.5);
+            let narrow = Frame::new(forward, Vec3::Y, fov, aspect);
+            let wide = Frame::new(forward, Vec3::Y, (fov * SECOND_FOV_SCALE).min(3.0), aspect);
+            let eye = wow_to_bevy([
+                (unit() - 0.5) * 30_000.0,
+                (unit() - 0.5) * 30_000.0,
+                unit() * 400.0,
+            ]);
+            let [ex, ey, ez] = bevy_to_wow(eye);
+            let (x, y) = (ex + (unit() - 0.5) * 3000.0, ey + (unit() - 0.5) * 3000.0);
+            let (side, z_lo) = (4.0 + unit() * 120.0, ez + (unit() - 0.5) * 300.0);
+            let z_hi = z_lo + unit() * 20.0;
+            let (a, b) = (
+                wow_to_bevy([x - side * 0.5, y - side * 0.5, z_lo - BOX_MARGIN]),
+                wow_to_bevy([x + side * 0.5, y + side * 0.5, z_hi + BOX_MARGIN]),
+            );
+            if !FrameBounds::new(&wide).misses(a.min(b) - eye, a.max(b) - eye) {
+                kept += 1;
+                continue;
+            }
+            missed += 1;
+            for z in [z_lo, (z_lo + z_hi) * 0.5, z_hi] {
+                for frame in [&wide, &narrow] {
+                    assert!(
+                        frame.footprint_share(eye, patch(x, y, z, side)).is_none(),
+                        "a rejected box at {x} {y} {z} side {side} has a footprint"
+                    );
+                }
+            }
+        }
+        assert!(
+            missed > 5000 && kept > 500,
+            "both outcomes are exercised: {missed} missed, {kept} kept"
+        );
     }
 
     /// **The ocean regression, as arithmetic.** A camera 12 yd above sea level, 400 yd up the

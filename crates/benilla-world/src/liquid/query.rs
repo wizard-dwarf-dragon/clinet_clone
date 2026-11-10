@@ -166,6 +166,13 @@ pub struct WaterChunkInfo {
     /// Per cell, the mirror plane it votes for, its section's height (`liquid::planar`), NaN on
     /// probe water; empty when every cell votes its own surface.
     planes: Vec<f32>,
+    /// What the mirror's plane election asks of every surface every frame, answered once here:
+    /// the grid and the planes never change after construction ([`Self::tally_votes`]).
+    votes_any: bool,
+    votes_partly: bool,
+    /// `(lowest, highest)` height [`Self::planar_z_at`] can answer; lowest above highest when it
+    /// answers nothing.
+    plane_span: (f32, f32),
 }
 
 /// A surface's vertex grid in world WoW space and its lattice basis. A MODF placement is affine, so
@@ -284,6 +291,9 @@ impl WaterChunkInfo {
                     fallback_z: f32::MIN,
                 },
                 planes: Vec::new(),
+                votes_any: true,
+                votes_partly: false,
+                plane_span: (f32::MAX, f32::MIN),
             };
         }
         let (mut min_x, mut max_x) = (f32::MAX, f32::MIN);
@@ -330,7 +340,32 @@ impl WaterChunkInfo {
                 fallback_z,
             },
             planes: Vec::new(),
+            votes_any: true,
+            votes_partly: false,
+            plane_span: (f32::MAX, f32::MIN),
         }
+        .tally_votes()
+    }
+
+    /// Fills the cached vote answers and the height span from the grid and the planes.
+    fn tally_votes(mut self) -> Self {
+        let wet = || self.planes.iter().zip(&self.grid.wet).filter(|(_, w)| **w);
+        let votes = wet().any(|(p, _)| !p.is_nan());
+        let partly = votes && wet().any(|(p, _)| p.is_nan());
+        let span = if self.planes.is_empty() {
+            // Every cell votes its own surface: a bilinear inside the wet corners' range.
+            self.grid.wet_z_range()
+        } else {
+            wet()
+                .filter(|(p, _)| !p.is_nan())
+                .fold((f32::MAX, f32::MIN), |(lo, hi), (p, _)| {
+                    (lo.min(*p), hi.max(*p))
+                })
+        };
+        self.votes_any = self.planes.is_empty() || votes;
+        self.votes_partly = partly;
+        self.plane_span = span;
+        self
     }
 
     /// The mirror plane each cell votes for, NaN where it does not; `None` lets every cell vote
@@ -339,23 +374,23 @@ impl WaterChunkInfo {
         if let Some(p) = planes.filter(|p| p.len() == self.grid.wet.len()) {
             self.planes = p;
         }
-        self
+        self.tally_votes()
     }
 
     /// Does any wet cell of this surface vote for a mirror plane?
     pub fn votes_any(&self) -> bool {
-        self.planes.is_empty()
-            || self
-                .planes
-                .iter()
-                .zip(&self.grid.wet)
-                .any(|(p, w)| !p.is_nan() && *w)
+        self.votes_any
     }
 
     /// Do some wet cells vote for a mirror plane and others not?
     pub fn votes_partly(&self) -> bool {
-        let mut wet = self.planes.iter().zip(&self.grid.wet).filter(|(_, w)| **w);
-        wet.clone().any(|(p, _)| !p.is_nan()) && wet.any(|(p, _)| p.is_nan())
+        self.votes_partly
+    }
+
+    /// The `(lowest, highest)` height [`Self::planar_z_at`] can answer anywhere on this surface,
+    /// to float rounding of the bilinear; lowest above highest when it answers nothing.
+    pub fn planar_z_span(&self) -> (f32, f32) {
+        self.plane_span
     }
 
     /// The mirror plane the cell under WoW `(x, y)` votes for — its section's height — or `None`
@@ -1104,6 +1139,39 @@ mod tests {
             );
         }
         assert!(world_planes(&flat_quad(1.0), &Transform::IDENTITY, vec![f32::NAN])[0].is_nan());
+    }
+
+    /// The vote answers and the height span are tallied at construction and again when planes
+    /// arrive: a surface with no planes votes its own wet corners, one with planes only the
+    /// heights its wet cells vote for, and a NaN beside a vote makes it partly voting.
+    #[test]
+    fn the_vote_tally_follows_the_planes() {
+        // Two cells along +x, corners at 3 and 5 yd; the second cell is dry.
+        let positions = (0..2)
+            .flat_map(|j| (0..3).map(move |i| [i as f32, j as f32, 3.0 + 2.0 * i as f32]))
+            .collect::<Vec<_>>();
+        let grid = |wet: Vec<bool>| {
+            WaterChunkInfo::new(
+                LiquidSource::AdtChunk,
+                LiquidKind::Still,
+                [3, 2],
+                positions.clone(),
+                wet,
+            )
+        };
+        let own = grid(vec![true, false]);
+        assert!(own.votes_any() && !own.votes_partly());
+        assert_eq!(own.planar_z_span(), (3.0, 5.0));
+
+        let voted = grid(vec![true, true]).with_planes(Some(vec![40.0, f32::NAN]));
+        assert!(voted.votes_any() && voted.votes_partly());
+        assert_eq!(voted.planar_z_span(), (40.0, 40.0));
+
+        // The only vote sits on the dry cell: nothing votes, and the span is empty.
+        let silent = grid(vec![true, false]).with_planes(Some(vec![f32::NAN, 40.0]));
+        assert!(!silent.votes_any() && !silent.votes_partly());
+        let (lo, hi) = silent.planar_z_span();
+        assert!(lo > hi);
     }
 
     /// The surface at an XY is the bilinear of its cell's corners, never the grid's highest vertex.
