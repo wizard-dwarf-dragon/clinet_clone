@@ -108,7 +108,8 @@ struct FogView {
     mf_fog2: Vec4,
     mf_fog3: Vec4,
     // MONKEY (lampfog): count + strength, followed by 32 resolved point-table rows. Colour already
-    // includes intensity, flame flicker and (for synthesised fire) fireLightGain.
+    // includes intensity, flame flicker and (for synthesised fire) fireLightGain. `z` is 1 when
+    // the sun's map holds no world caster ([`open_sky`]); `w` is the sea-plane flag.
     lamp_meta: Vec4,
     // GFX (froxel volumetrics): x = the volume's near bound (yd), y = its far bound, z = how dark
     // fully shadowed air leaves the haze colour, w = 1 when a volume is bound and solved.
@@ -379,7 +380,12 @@ fn update_fog(
             mf_fog1: Vec4::from_array(rows[1]),
             mf_fog2: Vec4::from_array(rows[2]),
             mf_fog3: Vec4::from_array(rows[3]),
-            lamp_meta: Vec4::new(lamps.count as f32, lamp_strength, 0.0, sea),
+            lamp_meta: Vec4::new(
+                lamps.count as f32,
+                lamp_strength,
+                if open_sky(&video) { 1.0 } else { 0.0 },
+                sea,
+            ),
             air: crate::froxel::haze_terms(
                 tier == crate::froxel::FROXEL_TIER,
                 // The player's dial, unless a dev capture is sweeping the floor directly.
@@ -413,6 +419,19 @@ fn update_fog(
             direction_steps: sun.extend(if tier == 1 { 24.0 } else { 64.0 }),
         });
     }
+}
+
+/// Whether the sun's shadow map holds no WORLD caster — the world lane is off, so all that is in
+/// it is the character lane's bodies. The shaft march then has nothing to find: a body's shadow
+/// volume is a yard wide against steps of up to six, so the 24 compares a pixel bought either the
+/// open-sky answer or one stray sample of a passer-by. The shader takes the march's own limit
+/// instead, in closed form.
+///
+/// This is the Low rung as shipped (`worldShadows` 0, `volumetricLight` 0, `volumetricFog` 1),
+/// and the march was the largest single thing in its frame: with the GPU saturated (6400x3600 in
+/// Stormwind) Low drew in 4.50 ms against Classic's 1.27, and 1.9 ms of the difference was this.
+fn open_sky(video: &VideoConfig) -> bool {
+    !video.world_shadows
 }
 
 #[derive(Resource)]
@@ -871,6 +890,14 @@ fn fragment(@builtin(position) pixel: vec4<f32>) -> @location(0) vec4<f32> {
             var scatter = 0.0;
             for (var light_index = 0u; light_index < lights.n_directional_lights; light_index += 1u) {
                 if ((lights.directional_lights[light_index].flags & 3u) != 3u) { continue; }
+                // No world caster in the map (`open_sky`): every sample would read lit, and the
+                // sum below is then the midpoint rule over `density * exp(-density * path)` — whose
+                // integral is exactly the haze's own opacity before the sky gate, because
+                // `fog_path` IS the integral of the density ramp.
+                if (fog.lamp_meta.z > 0.5) {
+                    scatter += 1.0 - exp(-optical_depth);
+                    continue;
+                }
                 // MONKEY (visualfix): a sample past the cascade (beyond shadowDistance) takes the
                 // mean of this ray's covered samples, not 0: a hard 0 cut the sun lobe into rings
                 // of the far-bound step. A ray that starts in a dark room stays dark.
@@ -990,6 +1017,10 @@ mod tests {
         app.update();
         let low = *app.world().get::<FogView>(camera).unwrap();
         assert_eq!(low.direction_steps.w, 24.0);
+        assert_eq!(
+            low.lamp_meta.z, 0.0,
+            "world casters are in the map: march it"
+        );
         assert!(app.world().get::<FogView>(preview).is_none());
         assert!(app.world().get::<VolumetricLight>(sun).is_some());
         app.world_mut().resource_mut::<VideoConfig>().volumetric_fog = 2;
@@ -1019,5 +1050,44 @@ mod tests {
         app.world_mut().resource_mut::<FogOverride>().fog = None;
         app.update();
         assert!(app.world().get::<FogView>(camera).is_some());
+        // The world lane off leaves only bodies in the map: the shafts take the closed form.
+        app.world_mut().resource_mut::<VideoConfig>().world_shadows = false;
+        app.update();
+        let open = *app.world().get::<FogView>(camera).unwrap();
+        assert_eq!(open.lamp_meta.z, 1.0);
+    }
+
+    /// The shader's closed form is the limit of the sum it replaces: the 24-step midpoint rule
+    /// over `density * exp(-density * path)` with every sample lit, against `1 - exp(-density *
+    /// path(distance))`. Mirrored here in Rust, at the densities and distances the pass draws.
+    #[test]
+    fn the_open_sky_shafts_are_the_limit_of_the_march() {
+        fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
+            let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
+        }
+        fn fog_path(distance: f32) -> f32 {
+            let d = distance.clamp(10.0, 150.0);
+            let u = ((d - 10.0) / 20.0).clamp(0.0, 1.0);
+            20.0 * (u * u * u - 0.5 * u * u * u * u) + (d - 30.0).max(0.0)
+        }
+        let noon = density(720.0, 0.0, false);
+        let dawn = density(390.0, 1.0, false);
+        for sigma in [noon, dawn, dawn * 1.6] {
+            for distance in [12.0_f32, 25.0, 40.0, 80.0, 150.0] {
+                let step = (distance - 10.0) / 24.0;
+                let march: f32 = (0..24)
+                    .map(|i| {
+                        let t = 10.0 + (i as f32 + 0.5) * step;
+                        (-sigma * fog_path(t)).exp() * sigma * smoothstep(10.0, 30.0, t) * step
+                    })
+                    .sum();
+                let closed = 1.0 - (-sigma * fog_path(distance)).exp();
+                assert!(
+                    (march - closed).abs() < 0.004,
+                    "sigma {sigma} at {distance} yd: march {march}, closed {closed}"
+                );
+            }
+        }
     }
 }
