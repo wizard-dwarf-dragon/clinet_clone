@@ -35,6 +35,14 @@ impl Default for RainSurfaces {
 const WET_UP_S: f32 = 90.0;
 /// Seconds from soaked to dry once the rain stops.
 const DRY_S: f32 = 240.0;
+/// A step no player can take in one frame: past it the ground under the eye is not the ground the
+/// rain fell on, so the wetness starts over rather than drying for four minutes in the new place.
+///
+/// A hearthstone out of a wet Stormwind put puddles on Dun Morogh's snow, which never rains.
+/// Distance alone, not the map: Stormwind and Ironforge are both map 0, so a map change misses it.
+/// The fastest thing in 1.12 is a taxi at ~32 yd/s, and the frame would have to hang 6 s to walk
+/// this far — and a hang that long has a loading screen over it, which is the other way here.
+const TELEPORT_YD: f32 = 200.0;
 /// The ripple clock's wrap. The shader's ring rates are multiples of 1/`RIPPLE_WRAP_S`, so every
 /// ring's phase is continuous across the wrap.
 pub const RIPPLE_WRAP_S: f32 = 1000.0;
@@ -44,9 +52,23 @@ pub const RIPPLE_WRAP_S: f32 = 1000.0;
 pub struct Wetness {
     pub wetness: f32,
     pub ripple_time_s: f32,
+    /// Where the eye was last step, to tell a walk from a teleport ([`TELEPORT_YD`]).
+    last_eye: Option<Vec3>,
 }
 
 impl Wetness {
+    /// Where the eye is now. A jump past [`TELEPORT_YD`] is a new place: the wetness it carried
+    /// belongs to the old one, so it is dropped rather than dried.
+    fn eye_at(&mut self, eye: Vec3) {
+        if self
+            .last_eye
+            .replace(eye)
+            .is_some_and(|p| p.distance(eye) > TELEPORT_YD)
+        {
+            self.wetness = 0.0;
+        }
+    }
+
     /// One real-time step. `rain` is the rain rate 0..1 (0 when not raining).
     fn step(&mut self, rain: f32, dt: f32) {
         if rain > 0.0 {
@@ -89,10 +111,14 @@ pub(super) fn wetness_tick(
     time: Res<Time<Real>>,
     state: Res<WeatherState>,
     cvar: Res<RainSurfaces>,
+    cam: Query<&GlobalTransform, With<crate::view::WorldCamera>>,
     mut wet: ResMut<Wetness>,
     mut frame: ResMut<MonkeyFrame>,
 ) {
     let env = env_overrides();
+    if let Ok(t) = cam.single() {
+        wet.eye_at(t.translation());
+    }
     let rain = if state.effect_kind == WeatherKind::Rain {
         state.effect_density.clamp(0.0, 1.0)
     } else {
@@ -138,6 +164,27 @@ pub(super) fn register(app: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Hearthing out of a wet city does not carry its puddles to the next zone — grom landed in
+    /// Dun Morogh, where it only ever snows, and watched them dry for a minute.
+    #[test]
+    fn a_teleport_drops_the_wetness_it_was_carrying() {
+        let mut w = Wetness::default();
+        w.eye_at(Vec3::new(-8900.0, 100.0, 500.0));
+        for _ in 0..(90 * 10) {
+            w.step(1.0, 0.1);
+        }
+        let soaked = w.wetness;
+        assert!(soaked > 0.9, "soaked first: {soaked}");
+
+        // A walked step keeps it.
+        w.eye_at(Vec3::new(-8900.0, 100.0, 505.0));
+        assert_eq!(w.wetness, soaked, "five yards is a walk");
+
+        // Ironforge is the same map, so only the distance can tell.
+        w.eye_at(Vec3::new(-5000.0, 400.0, -800.0));
+        assert_eq!(w.wetness, 0.0, "the new place starts dry");
+    }
 
     #[test]
     fn full_rain_soaks_in_about_ninety_seconds_and_dries_in_four_minutes() {
