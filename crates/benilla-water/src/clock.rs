@@ -267,8 +267,8 @@ mod tests {
 
     /// **Only the authored sheet runs on the clock that wraps.** In the whole of `liquid.wgsl`,
     /// `globals.time`, which wraps at 3600 s, is read by `anim_time` alone, and `anim_time` by the
-    /// sheet's flip and scroll and by the magma grade's one line in `fragment`. No other function,
-    /// the stylised lane's included, reads either.
+    /// sheet's flip and scroll and by the magma grade's lines in `fragment` (the grade, and the
+    /// forge's own melt and grade). No other function, the stylised lane's included, reads either.
     #[test]
     fn only_the_authored_sheet_reads_the_wrapped_clock() {
         let code = wgsl_code();
@@ -280,7 +280,9 @@ mod tests {
             match name {
                 "frame_layer" | "apply_scroll" => {}
                 "fragment" => assert!(
-                    line.contains("stylised_lava("),
+                    ["stylised_lava(", "forge_melt(", "forge_grade("]
+                        .iter()
+                        .any(|grade| line.contains(grade)),
                     "`fragment` reads `anim_time()` outside the magma grade: {line}"
                 ),
                 _ => panic!("`{name}` reads `anim_time()`, which wraps at 3600 s: {line}"),

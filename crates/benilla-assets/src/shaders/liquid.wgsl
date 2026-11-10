@@ -1069,7 +1069,12 @@ fn stylised_lava(sheet: vec3<f32>, world_xz: vec2<f32>, t: f32) -> vec3<f32> {
 /// `textureSampleGrad`, with the gradients of the *unbent* coordinate: the bend is a few percent
 /// of a tile and would only add noise to the level choice, and an explicit gradient is legal
 /// under the kind branch where an implicit one is not (see [`lava_field`]).
+///
+/// `t` is the authored sheet's clock, which wraps at 3600 s: each sheet's slide is a whole number
+/// of tiles an hour (`FORGE_SLIDE_A`, `FORGE_SLIDE_B`), so the wrap moves neither.
 const FORGE_TILE_YD: f32 = 12.0;
+const FORGE_SLIDE_A: vec2<f32> = vec2<f32>(40.0, 22.0) / 3600.0;
+const FORGE_SLIDE_B: vec2<f32> = vec2<f32>(-25.0, 32.0) / 3600.0;
 fn forge_melt(world_xz: vec2<f32>, t: f32) -> vec3<f32> {
     let p = world_xz / FORGE_TILE_YD;
     let gx = dpdx(p);
@@ -1079,10 +1084,10 @@ fn forge_melt(world_xz: vec2<f32>, t: f32) -> vec3<f32> {
         lava_field(world_xz.yx, 17.0, vec2<f32>(-0.0023, 0.0029), t),
     ) - 0.5;
     let a = textureSampleGrad(
-        frames, frames_samp, p + bend * 0.12 + vec2<f32>(0.011, 0.006) * t, 0, gx, gy).rgb;
+        frames, frames_samp, p + bend * 0.12 + FORGE_SLIDE_A * t, 0, gx, gy).rgb;
     let b = textureSampleGrad(
         frames, frames_samp,
-        p * 0.71 + vec2<f32>(0.37, 0.11) - bend * 0.16 + vec2<f32>(-0.007, 0.009) * t,
+        p * 0.71 + vec2<f32>(0.37, 0.11) - bend * 0.16 + FORGE_SLIDE_B * t,
         0, gx * 0.71, gy * 0.71).rgb;
     let which = lava_field(world_xz, 31.0, vec2<f32>(0.0017, 0.0026), t);
     return mix(a, b, smoothstep(0.38, 0.62, which));
