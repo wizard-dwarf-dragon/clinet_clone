@@ -51,8 +51,8 @@ pub(crate) fn on_cvar(ev: On<crate::cvars::CvarChanged>, mut journal: ResMut<Fps
 /// So they are armed for a run that will read them, not for every player: `fpsJournal` as
 /// `config.toml` holds it at boot ([`crate::cvars::boot_cvar`]), the `WOW_FPS_JOURNAL` harness
 /// lever, or a `tracy` build, whose whole point is the zones. A player who turns the CVar on
-/// mid-session still gets every CPU column; the GPU split joins from the next launch, which
-/// [`journal_fps`] says in the log the once.
+/// mid-session still gets every CPU column; the GPU split joins from the next launch, which the
+/// file's own `#` header says ("gpu_spans off") rather than leaving the cells unexplained.
 fn gpu_spans_wanted() -> bool {
     cfg!(feature = "tracy")
         || std::env::var_os("WOW_FPS_JOURNAL").is_some_and(|v| !v.is_empty())
