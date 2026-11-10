@@ -11,8 +11,14 @@
 //! lane is untouched.
 //!
 //! Cadence: the static world doesn't move, so its solid + cutout casters rebuild only on camera
-//! drift ([`STATIC_REBUILD_STEP`]); the environment-entity caster (doodads fade in/out, gameobjects
-//! spawn) is collected fresh every frame like the character lane.
+//! drift ([`STATIC_REBUILD_STEP`]) and when the casters within reach change; the
+//! environment-entity caster (doodads fade in/out, gameobjects spawn) is collected at
+//! `worldShadowRate`.
+//!
+//! A static rebuild is 350k triangles in a city: 5-9 ms of vertex work. While the view is settled
+//! it runs on a task from a main-thread snapshot ([`StaticGx::shadow_sources`]) and lands a frame
+//! or two later; under the loading cover and in a capture it runs inline, so a still is built from
+//! the scene it shows.
 
 use bevy::asset::AssetId;
 use bevy::camera::visibility::{NoFrustumCulling, RenderLayers};
@@ -27,6 +33,8 @@ use bevy::render::render_resource::{
     AsBindGroup, RenderPipelineDescriptor, SpecializedMeshPipelineError,
 };
 use bevy::shader::ShaderRef;
+use bevy::tasks::futures_lite::future;
+use bevy::tasks::{block_on, AsyncComputeTaskPool, Task};
 
 use benilla_assets::materials::WowModelMaterial;
 use benilla_world::billboard::BillboardCard;
@@ -34,7 +42,8 @@ use benilla_world::interact::PickMesh;
 use benilla_world::lighting::WorldShadowActive;
 use benilla_world::model_render::{ModelPart, ShadowOccluder};
 use benilla_world::rig_palette::{RigPalettes, RigPart, RigSkin};
-use benilla_world::static_gx::StaticGx;
+use benilla_world::static_gx::{ShadowCasters, StaticGx};
+use benilla_world::terrain_stream::ViewFocus;
 
 use crate::shadow_core::{
     collect_entity_geometry, empty_cutout_mesh, empty_shadow_mesh, restore_mesh_buffers,
@@ -66,9 +75,15 @@ impl Plugin for WorldShadowPlugin {
     }
 }
 
+/// How often a settled view asks whether a residency change touched its casters. A tile arriving
+/// moves the generation on every frame of its arrival, and the question is a walk of every
+/// resident batch; a tree that streams in within reach casts this much later at worst.
+const RESIDENCY_CHECK_SECS: f32 = 0.25;
+
 /// MONKEY (followups): the static caster rebuilds on 16 yd of camera drift, so a standing camera
-/// never picks up trees and doodads that stream in later. Invalidate it whenever the retained
-/// scene's residency changes, while world shadows are on (Classic has them off, so it is inert).
+/// never picks up trees and doodads that stream in later. Flag it whenever the retained scene's
+/// residency changes, while world shadows are on (Classic has them off, so it is inert); the lane
+/// then asks whether any of the change was within reach ([`WorldLane::residency_dirty`]).
 fn refresh_streamed_shadows(
     video: Res<VideoConfig>,
     gx: Option<Res<StaticGx>>,
@@ -82,7 +97,7 @@ fn refresh_streamed_shadows(
     let Some(gx) = gx else { return };
     let generation = gx.torch_residency_generation();
     if *seen != Some(generation) {
-        lane.invalidate_static();
+        lane.residency_dirty = true;
         *seen = Some(generation);
     }
 }
@@ -147,6 +162,17 @@ pub(crate) struct WorldLane {
     static_caster: Option<Entity>,
     static_mesh: Option<Handle<Mesh>>,
     static_rebuilt_at: Option<Vec3>,
+    /// The reach and source key ([`StaticGx::shadow_source_key`]) the standing mesh was built at.
+    static_reach: f32,
+    static_key: u64,
+    /// A rebuild on its way (see [`StaticBuild`]).
+    static_build: Option<StaticBuild>,
+    /// The retained scene's residency moved since the standing mesh was last compared with it.
+    /// Most such moves are a tile landing at the streaming edge, far outside the shadow's reach,
+    /// so the lane compares source keys rather than rebuilding on the flag.
+    residency_dirty: bool,
+    /// `Time::elapsed_secs` of the last such comparison ([`RESIDENCY_CHECK_SECS`]).
+    residency_checked_at: f32,
     /// The alpha-tested foliage casters — one per distinct leaf texture.
     cutout: bevy::platform::collections::HashMap<AssetId<Image>, CutoutCaster>,
     /// The per-frame ENTITY-resident environment caster (gameobjects, faded doodads, WMO props).
@@ -158,11 +184,13 @@ pub(crate) struct WorldLane {
     env_rate: RebuildRate,
 }
 
-// MONKEY (followups): `refresh_streamed_shadows` decides when streamed geometry needs a fresh map.
-impl WorldLane {
-    pub(crate) fn invalidate_static(&mut self) {
-        self.static_rebuilt_at = None;
-    }
+/// A static-caster rebuild running off the main thread: where its sources were snapshotted, and
+/// the casters it is building from them.
+struct StaticBuild {
+    at: Vec3,
+    reach: f32,
+    key: u64,
+    task: Task<ShadowCasters>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -194,6 +222,7 @@ fn update_world_shadows(
     >,
     rigs: Query<&RigSkin>,
     palettes: Res<RigPalettes>,
+    focus: Res<ViewFocus>,
 ) {
     // Declare demand so the shared rig stays up while this lane is on (rig reads it next frame).
     demand.0 = demand.0 || video.world_shadows;
@@ -282,40 +311,104 @@ fn update_world_shadows(
         lane.static_mesh = Some(mesh);
         lane.static_rebuilt_at = None;
     }
-    let due = lane
+    let paced = focus.paced();
+    // A build that has finished lands; one overtaken by a loading cover is dropped, and the
+    // inline build below answers for the scene as it now stands.
+    if let Some(mut build) = lane.static_build.take() {
+        if let Some(casters) = block_on(future::poll_once(&mut build.task)) {
+            let facts = (build.at, build.reach, build.key);
+            install_static(
+                &mut lane,
+                &mut commands,
+                &mut meshes,
+                &mut cutout_materials,
+                casters,
+                facts,
+            );
+        } else if paced {
+            lane.static_build = Some(build);
+            return;
+        } else {
+            // Whatever asked for it still wants it, and the gates below may not remember why.
+            lane.static_rebuilt_at = None;
+        }
+    }
+    let mut due = lane
         .static_rebuilt_at
         .is_none_or(|at| at.distance(frame.light_position) > STATIC_REBUILD_STEP);
+    // Residency moved: did any of it move the casters this mesh was built from? A rebuild that is
+    // due anyway leaves the flag standing, and the question is asked of the mesh it lands.
+    let now = time.elapsed_secs();
+    if !due
+        && lane.residency_dirty
+        && (!paced || (now - lane.residency_checked_at).abs() >= RESIDENCY_CHECK_SECS)
+    {
+        lane.residency_dirty = false;
+        lane.residency_checked_at = now;
+        due = lane
+            .static_rebuilt_at
+            .is_some_and(|at| gx.shadow_source_key(at, lane.static_reach) != lane.static_key);
+    }
     if !due {
         return;
     }
 
+    let sources = gx.shadow_sources(frame.light_position, frame.tall_reach);
+    let facts = (frame.light_position, frame.tall_reach, sources.key);
+    if paced {
+        lane.static_build = Some(StaticBuild {
+            at: facts.0,
+            reach: facts.1,
+            key: facts.2,
+            task: AsyncComputeTaskPool::get().spawn(async move { sources.build() }),
+        });
+        return;
+    }
+    install_static(
+        &mut lane,
+        &mut commands,
+        &mut meshes,
+        &mut cutout_materials,
+        sources.build(),
+        facts,
+    );
+}
+
+/// Put a built caster set on the lane's meshes: the solid list on the static caster, each leaf
+/// bucket on the caster of its sheet (made here on first sight, despawned when its sheet leaves
+/// the reach). `(at, reach, key)` are the snapshot's facts, which the drift and residency gates
+/// then measure against.
+fn install_static(
+    lane: &mut WorldLane,
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    cutout_materials: &mut Assets<CutoutShadowCasterMaterial>,
+    casters: ShadowCasters,
+    (at, reach, key): (Vec3, f32, u64),
+) {
     // Solid pass — the retained world's opaque geometry (minus the cutout foliage it skips).
-    if let Some(handle) = lane.static_mesh.clone() {
-        if let Some(mesh) = meshes.get_mut(&handle) {
-            let (mut positions, mut indices) = take_mesh_buffers(mesh);
-            gx.append_shadow_triangles(
-                frame.light_position,
-                frame.tall_reach,
-                &mut positions,
-                &mut indices,
-            );
-            let tris = (indices.len() / 3) as u32;
-            restore_mesh_buffers(mesh, positions, indices);
-            lane.static_rebuilt_at = Some(frame.light_position);
-            if shadow_trace() {
-                info!(
-                    "shadow-trace: static rebuild — {} tris within {:.0}yd",
-                    tris, frame.tall_reach
-                );
-            }
-        }
+    let tris = (casters.indices.len() / 3) as u32;
+    if let Some(mesh) = lane
+        .static_mesh
+        .clone()
+        .and_then(|handle| meshes.get_mut(&handle))
+    {
+        restore_mesh_buffers(mesh, casters.positions, casters.indices);
+    }
+    lane.static_rebuilt_at = Some(at);
+    lane.static_reach = reach;
+    lane.static_key = key;
+    if shadow_trace() {
+        info!(
+            "shadow-trace: static rebuild — {} tris within {:.0}yd",
+            tris, reach
+        );
     }
 
     // Alpha-tested foliage pass — the cutout leaf cards, grouped one caster per leaf texture.
-    let buckets = gx.collect_cutout_shadow_triangles(frame.light_position, frame.tall_reach);
     let mut seen: HashSet<AssetId<Image>> = HashSet::new();
     let mut cutout_tris = 0u32;
-    for bucket in buckets {
+    for bucket in casters.cutout {
         seen.insert(bucket.texture_id);
         cutout_tris += (bucket.indices.len() / 3) as u32;
         if !lane.cutout.contains_key(&bucket.texture_id) {
@@ -388,6 +481,7 @@ fn teardown(
         meshes.remove(handle.id());
     }
     lane.static_rebuilt_at = None;
+    lane.static_build = None;
     for (_texture, caster) in lane.cutout.drain() {
         commands.entity(caster.entity).despawn();
         meshes.remove(caster.mesh.id());
@@ -407,6 +501,145 @@ fn teardown(
 #[cfg(test)]
 mod streamed_refresh_tests {
     use super::*;
+
+    /// The lane alone, live, over an empty retained world.
+    fn lane_app(paced: bool) -> App {
+        AsyncComputeTaskPool::get_or_init(bevy::tasks::TaskPool::new);
+        let mut app = App::new();
+        let mut focus = ViewFocus::camera();
+        focus.set_paced(paced);
+        app.insert_resource(VideoConfig {
+            world_shadows: true,
+            ..Default::default()
+        })
+        .insert_resource(focus)
+        .insert_resource(ShadowFrame {
+            active: true,
+            tall_reach: 200.0,
+            material: Some(Handle::default()),
+            ..Default::default()
+        })
+        .init_resource::<Time>()
+        .init_resource::<ShadowDemand>()
+        .init_resource::<WorldShadowActive>()
+        .init_resource::<StaticGx>()
+        .init_resource::<RigPalettes>()
+        .init_resource::<WorldLane>()
+        .init_resource::<Assets<Mesh>>()
+        .init_resource::<Assets<CutoutShadowCasterMaterial>>()
+        .add_systems(Update, update_world_shadows);
+        app
+    }
+
+    fn light_to(app: &mut App, x: f32) {
+        app.world_mut().resource_mut::<ShadowFrame>().light_position = Vec3::new(x, 0.0, 0.0);
+    }
+
+    /// Run frames until the build in flight lands.
+    fn land(app: &mut App) {
+        for _ in 0..10_000 {
+            app.world_mut().run_schedule(Update);
+            if app.world().resource::<WorldLane>().static_build.is_none() {
+                return;
+            }
+            std::thread::yield_now();
+        }
+        panic!("the build never landed");
+    }
+
+    fn built_at(app: &App) -> Option<Vec3> {
+        app.world().resource::<WorldLane>().static_rebuilt_at
+    }
+
+    /// Under the cover (and in a capture) the mesh is the scene's on the frame that asked.
+    #[test]
+    fn an_unsettled_view_builds_its_static_caster_inline() {
+        let mut app = lane_app(false);
+        app.world_mut().run_schedule(Update);
+        let lane = app.world().resource::<WorldLane>();
+        assert!(lane.static_build.is_none());
+        assert_eq!(lane.static_rebuilt_at, Some(Vec3::ZERO));
+    }
+
+    /// A settled view never pays the vertex work on its own frame: the build is a task, the old
+    /// mesh stands until it lands, and nothing else starts meanwhile.
+    #[test]
+    fn a_settled_view_builds_its_static_caster_on_a_task() {
+        let mut app = lane_app(true);
+        app.world_mut().run_schedule(Update);
+        assert!(app.world().resource::<WorldLane>().static_build.is_some());
+        assert_eq!(built_at(&app), None, "nothing has landed yet");
+        land(&mut app);
+        assert_eq!(built_at(&app), Some(Vec3::ZERO));
+
+        // Drift under the step asks for nothing; past it, for a build collected where it stands.
+        light_to(&mut app, STATIC_REBUILD_STEP - 1.0);
+        app.world_mut().run_schedule(Update);
+        assert!(app.world().resource::<WorldLane>().static_build.is_none());
+        light_to(&mut app, STATIC_REBUILD_STEP + 1.0);
+        app.world_mut().run_schedule(Update);
+        assert!(app.world().resource::<WorldLane>().static_build.is_some());
+        land(&mut app);
+        assert_eq!(
+            built_at(&app),
+            Some(Vec3::new(STATIC_REBUILD_STEP + 1.0, 0.0, 0.0))
+        );
+    }
+
+    /// A residency change that moved none of this mesh's casters — a tile landing at the streaming
+    /// edge — is answered by the key and costs no rebuild.
+    #[test]
+    fn a_residency_change_out_of_reach_rebuilds_nothing() {
+        let mut app = lane_app(false);
+        app.world_mut().run_schedule(Update);
+        light_to(&mut app, 5.0);
+        app.world_mut().resource_mut::<WorldLane>().residency_dirty = true;
+        app.world_mut().run_schedule(Update);
+        let lane = app.world().resource::<WorldLane>();
+        assert!(!lane.residency_dirty, "asked and answered");
+        assert_eq!(lane.static_rebuilt_at, Some(Vec3::ZERO), "the mesh stands");
+
+        // …and one that did is a rebuild where the light now is.
+        app.world_mut().resource_mut::<WorldLane>().static_key = 1;
+        app.world_mut().resource_mut::<WorldLane>().residency_dirty = true;
+        app.world_mut().run_schedule(Update);
+        assert_eq!(built_at(&app), Some(Vec3::new(5.0, 0.0, 0.0)));
+    }
+
+    /// A loading cover overtaking a build in flight: the task is dropped and the inline build
+    /// answers on that frame, whatever had asked for the dropped one.
+    #[test]
+    fn a_cover_drops_the_build_in_flight_and_builds_inline() {
+        let mut app = lane_app(true);
+        app.world_mut().run_schedule(Update);
+        land(&mut app);
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        {
+            let mut lane = app.world_mut().resource_mut::<WorldLane>();
+            // A build that cannot finish while `tx` lives.
+            lane.static_build = Some(StaticBuild {
+                at: Vec3::ZERO,
+                reach: 200.0,
+                key: 0,
+                task: AsyncComputeTaskPool::get().spawn(async move {
+                    let _ = rx.recv();
+                    StaticGx::default().shadow_sources(Vec3::ZERO, 1.0).build()
+                }),
+            });
+        }
+        light_to(&mut app, 3.0);
+        app.world_mut().run_schedule(Update);
+        assert!(
+            app.world().resource::<WorldLane>().static_build.is_some(),
+            "settled: it waits"
+        );
+        app.world_mut().resource_mut::<ViewFocus>().set_paced(false);
+        app.world_mut().run_schedule(Update);
+        let lane = app.world().resource::<WorldLane>();
+        assert!(lane.static_build.is_none());
+        assert_eq!(lane.static_rebuilt_at, Some(Vec3::new(3.0, 0.0, 0.0)));
+        drop(tx);
+    }
 
     #[test]
     fn shadow_cache_refresh_runs_without_volumetric_fog_and_is_quiet_when_unchanged() {

@@ -24,7 +24,8 @@ mod pool;
 mod render;
 mod shadow; // MONKEY (world shadows): CPU triangle collection for the static-world shadow caster
 mod torch_depth; // MONKEY (torch shadows Phase 1): the per-fixture depth-map render + its targets
-pub use shadow::CutoutBucket; // MONKEY (world shadows): per-leaf-texture alpha-cutout caster group
+                 // MONKEY (world shadows): the snapshot the app's shadow lane builds its caster meshes from.
+pub use shadow::{CutoutBucket, ShadowCasters, ShadowSources};
 pub use torch_depth::TorchShadowViews; // MONKEY (torch shadows Phase 1): the app→render publication
                                        // MONKEY (torch owner exclusion): the light→caster ownership key, written at the light spawn
                                        // sites (`terrain_stream::spawn`, `benilla_app::entities::carried_light`) and read by both

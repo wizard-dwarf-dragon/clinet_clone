@@ -1272,7 +1272,7 @@ fn torch_bound_contains(
     )
 }
 
-/// The proximity half of [`torch_item_is_emitter`], split out exactly as `torch_bound_in_range`
+/// The proximity half of [`torch_item_is_emitter`], split out exactly as `bound_in_range`
 /// is: the transformed bounding sphere lies WHOLLY inside `radius` of the fixture. `radius <= 0`
 /// contains nothing.
 fn torch_bound_contained(
@@ -1295,7 +1295,7 @@ fn torch_bound_contained(
 fn torch_item_in_range(item: &super::GxItem, center: Vec3, reach: f32) -> bool {
     !item.cutout
         && item.local_aabb.is_none_or(|aabb| {
-            torch_bound_in_range(
+            bound_in_range(
                 &item.transform,
                 aabb.center.into(),
                 aabb.half_extents.into(),
@@ -1305,7 +1305,7 @@ fn torch_item_in_range(item: &super::GxItem, center: Vec3, reach: f32) -> bool {
         })
 }
 
-fn torch_bound_in_range(
+pub(super) fn bound_in_range(
     transform: &Transform,
     local_center: Vec3,
     half_extents: Vec3,
@@ -1432,14 +1432,14 @@ mod tests {
     #[test]
     fn torch_bounds_include_remote_building_batches() {
         let transform = Transform::from_xyz(200.0, 0.0, 0.0).with_scale(Vec3::splat(2.0));
-        assert!(torch_bound_in_range(
+        assert!(bound_in_range(
             &transform,
             Vec3::new(-100.0, 0.0, 0.0),
             Vec3::splat(10.0),
             Vec3::ZERO,
             48.0
         ));
-        assert!(!torch_bound_in_range(
+        assert!(!bound_in_range(
             &transform,
             Vec3::ZERO,
             Vec3::splat(10.0),
@@ -1508,7 +1508,7 @@ mod tests {
         assert!(!excluded(0.0, 30.0, 2.5));
         // The INTERIOR lane passes 0 and excludes nothing at all - its gather is untouched.
         assert!(!excluded(0.0, 0.1, 0.0));
-        // Scale is applied to the extents, exactly as `torch_bound_in_range` applies it.
+        // Scale is applied to the extents, exactly as `bound_in_range` applies it.
         let scaled = Transform::from_xyz(0.0, 0.0, 0.0).with_scale(Vec3::splat(4.0));
         assert!(!torch_bound_contained(
             &scaled,
