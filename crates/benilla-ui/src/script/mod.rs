@@ -559,6 +559,10 @@ pub struct UiScript {
     /// Every runaway-frame bound [`UiScript::set_runaway_limit`] has tripped, written by the hook
     /// itself so [`UiScript::take_runaway_reports`] can hand the host a line no `pcall` can eat.
     runaways: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    /// Nanoseconds spent in [`UiScript::fire_event`] since the last
+    /// [`UiScript::take_fired_nanos`]; `None` until something asks, so an unread clock is never
+    /// wound.
+    fired_ns: Option<u64>,
     session: u64,
 }
 
@@ -811,6 +815,7 @@ impl UiScript {
             instructions: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
             vm_entry: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(mono_nanos())),
             runaways: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+            fired_ns: None,
             session: NEXT_SESSION.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         };
         Ok(s)

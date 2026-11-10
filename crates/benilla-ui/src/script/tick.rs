@@ -57,7 +57,16 @@ impl UiScript {
     /// handler that unregisters itself does not skip its successor. Deviation: a handler that
     /// unregisters the saved next ends the dispatch, because the reference then reads a freed node.
     pub fn fire_event(&mut self, event: &str, args: Vec<ScriptValue>) {
-        fire_event_into(&self.lua, event, args);
+        self.fire_event_reach(event, args);
+    }
+
+    /// Nanoseconds the host spent inside [`Self::fire_event`] since the last call, and the reset:
+    /// the handlers' share of a frame that no [`Self::tick`] timer sees, because the host fires
+    /// from its own systems. The first call starts the clock, so a run nobody reads pays nothing.
+    /// An event Lua fires from inside a handler is not the host's and is already inside whichever
+    /// timer covers that handler.
+    pub fn take_fired_nanos(&mut self) -> u64 {
+        self.fired_ns.replace(0).unwrap_or(0)
     }
 
     /// Whether any frame is registered for `event`.
@@ -80,7 +89,13 @@ impl UiScript {
     /// the fire changes; the number is simply kept rather than dropped, for the one caller that
     /// has to explain a silent event afterwards (`benilla-app`'s `area::feed_zone_events`).
     pub fn fire_event_reach(&mut self, event: &str, args: Vec<ScriptValue>) -> EventReach {
-        fire_event_into(&self.lua, event, args)
+        let Some(spent) = self.fired_ns else {
+            return fire_event_into(&self.lua, event, args);
+        };
+        let started = std::time::Instant::now();
+        let reach = fire_event_into(&self.lua, event, args);
+        self.fired_ns = Some(spent + started.elapsed().as_nanos() as u64);
+        reach
     }
 }
 

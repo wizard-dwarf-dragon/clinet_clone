@@ -32,6 +32,7 @@ mod gpu;
 #[cfg(feature = "dev")]
 mod hud;
 mod journal;
+mod journal_split;
 #[cfg(feature = "dev")]
 mod main_split;
 #[cfg(feature = "dev")]

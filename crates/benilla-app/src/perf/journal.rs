@@ -11,6 +11,10 @@
 //! reduce, the colour snapshot and the water's compute pass (the sky cube and the floor
 //! occlusion). The probe cubes' face blits and filter passes carry no span and land in no column,
 //! `gpu_ms` included; the water's own shading is in `gpu_transp`.
+//!
+//! After the GPU cells come the frame's own split ([`super::journal_split`]): wall ms per main
+//! schedule (`w_*`) and the interface's share (`ui_*`), then how many animated rigs exist and how
+//! many of them the animation LOD has parked.
 
 use std::path::PathBuf;
 use std::time::Instant;
@@ -30,12 +34,36 @@ pub(crate) struct FpsJournalPlugin;
 #[derive(Resource, Default)]
 pub(crate) struct FpsJournalSetting(pub(crate) bool);
 
-/// The column order, written once into a fresh file after the `#` adapter line. Columns only
-/// ever grow at the end, so an older journal still parses against its own header.
+/// The column order up to the GPU cells; [`header_line`] is the whole of it, written once into
+/// a fresh file after the `#` adapter line. Columns only ever grow at the end, so an older
+/// journal still parses against its own header, and a session that writes more cells than that
+/// header names says so first ([`stale_header_note`]).
 const JOURNAL_HEADER: &str = "t,x,y,z,mean_ms,p95_ms,streamed,entities,cpu_ms,mats,meshes,images,\
                               m2,uv,tint,pmat,emat,skin,cmat,tex,cgeo,evicted,fx,fy,fz,main_ms,\
                               gpu_ms,gpu_opaque,gpu_static,gpu_transp,gpu_glow,gpu_post,gpu_ui,\
-                              gpu_other,gpu_water\n";
+                              gpu_other,gpu_water";
+
+/// The whole header line: [`JOURNAL_HEADER`], the frame split's cells, then the rig counts.
+fn header_line() -> String {
+    format!(
+        "{JOURNAL_HEADER},{},rigs,rigs_parked\n",
+        super::journal_split::HEADER
+    )
+}
+
+/// What a session appends before its first row when the file's own header is an older build's:
+/// the current columns as a `#` line, so the longer rows that follow are named in the file
+/// itself. `None` when the header is current, or the file cannot be read.
+fn stale_header_note(path: &std::path::Path) -> Option<String> {
+    use std::io::BufRead;
+    let file = std::fs::File::open(path).ok()?;
+    let current = header_line();
+    let header = std::io::BufReader::new(file)
+        .lines()
+        .map_while(Result::ok)
+        .find(|l| !l.starts_with('#'))?;
+    (header != current.trim_end()).then(|| format!("# columns from here: {current}"))
+}
 
 /// The `fpsJournal` change callback: a flag, int-parsed and `!= 0`.
 pub(crate) fn on_cvar(ev: On<crate::cvars::CvarChanged>, mut journal: ResMut<FpsJournalSetting>) {
@@ -54,8 +82,14 @@ pub(crate) fn on_cvar(ev: On<crate::cvars::CvarChanged>, mut journal: ResMut<Fps
 /// mid-session still gets every CPU column; the GPU split joins from the next launch, which the
 /// file's own `#` header says ("gpu_spans off") rather than leaving the cells unexplained.
 fn gpu_spans_wanted() -> bool {
-    cfg!(feature = "tracy")
-        || std::env::var_os("WOW_FPS_JOURNAL").is_some_and(|v| !v.is_empty())
+    cfg!(feature = "tracy") || journal_wanted_at_boot()
+}
+
+/// Whether this run journals from its first frame: the `WOW_FPS_JOURNAL` harness lever, or
+/// `fpsJournal` as `config.toml` holds it at boot. What arms the instruments only a journal
+/// reads.
+pub(super) fn journal_wanted_at_boot() -> bool {
+    std::env::var_os("WOW_FPS_JOURNAL").is_some_and(|v| !v.is_empty())
         || crate::cvars::boot_cvar("fpsJournal").is_some_and(|v| v.trim().parse::<i64>() != Ok(0))
 }
 
@@ -65,6 +99,9 @@ impl Plugin for FpsJournalPlugin {
             // Bevy's per-pass render diagnostics, the source of the GPU columns and of Tracy's
             // GPU zones.
             app.add_plugins(RenderDiagnosticsPlugin);
+        }
+        if journal_wanted_at_boot() {
+            super::journal_split::arm(app);
         }
         app.init_resource::<FpsJournalSetting>()
             .add_observer(on_cvar)
@@ -288,6 +325,19 @@ struct JournalResidency<'w> {
     scope: Res<'w, benilla_world::art_scope::ArtScopeState>,
 }
 
+/// The frame split, present on a run that armed it, and the rig census: every animated rig and
+/// whether the animation LOD has it parked.
+#[derive(bevy::ecs::system::SystemParam)]
+struct JournalSplit<'w, 's> {
+    frame: Option<ResMut<'w, super::journal_split::FrameSplit>>,
+    rigs: Query<
+        'w,
+        's,
+        Has<benilla_world::rig_anim::AnimParked>,
+        With<benilla_world::rig_anim::RigPose>,
+    >,
+}
+
 /// The diagnostics store and the preamble's adapter and device; all absent without a renderer.
 #[derive(bevy::ecs::system::SystemParam)]
 struct JournalGpu<'w> {
@@ -307,6 +357,7 @@ fn journal_fps(
     entities: Query<()>,
     residency: JournalResidency,
     gpu: JournalGpu,
+    mut split: JournalSplit,
 ) {
     let now = time.elapsed_secs();
     // Read every frame: turning on opens the file and restarts every baseline; turning off
@@ -332,12 +383,18 @@ fn journal_fps(
             // The header goes in once, at creation; rows append across runs.
             if !path.exists() {
                 let head = format!(
-                    "{}{JOURNAL_HEADER}",
-                    preamble(gpu.adapter.as_deref(), gpu.device.as_deref())
+                    "{}{}",
+                    preamble(gpu.adapter.as_deref(), gpu.device.as_deref()),
+                    header_line()
                 );
                 if let Err(e) = crate::local_state::write_atomic(&path, &head) {
                     warn!("fps journal: cannot create {}: {e}", path.display());
                     return;
+                }
+            } else if let Some(note) = stale_header_note(&path) {
+                use std::io::Write;
+                if let Ok(mut f) = std::fs::OpenOptions::new().append(true).open(&path) {
+                    let _ = f.write_all(note.as_bytes());
                 }
             }
             info!("fps journal: writing {}", path.display());
@@ -350,6 +407,9 @@ fn journal_fps(
                 ..GpuAccum::default()
             };
             journal.path = Some(path);
+            if let Some(split) = split.frame.as_deref_mut() {
+                split.restart();
+            }
         }
         (true, true) => {}
     }
@@ -413,7 +473,12 @@ fn journal_fps(
     journal.main_at_flush = main_now;
     let gpu_cells = journal.gpu.columns();
     line.push_str(&gpu_cells);
-    line.push('\n');
+    match split.frame.as_deref_mut() {
+        Some(frame) => line.push_str(&frame.columns()),
+        None => line.push_str(&super::journal_split::empty_columns()),
+    }
+    let parked = split.rigs.iter().filter(|parked| *parked).count();
+    line.push_str(&format!(",{},{parked}\n", split.rigs.iter().len()));
     use std::io::Write;
     let Some(path) = journal.path.as_ref() else {
         return;
@@ -552,6 +617,28 @@ mod tests {
             GpuAccum::default().columns().matches(',').count(),
             gpu.len()
         );
+    }
+
+    #[test]
+    fn the_header_line_ends_with_the_split_and_the_rig_counts() {
+        let line = header_line();
+        assert!(line.starts_with(JOURNAL_HEADER));
+        assert!(line.ends_with(",w_out,w_first,w_pre,w_fixed,w_update,w_post,w_last,ui_tick,ui_paint,ui_events,rigs,rigs_parked\n"));
+    }
+
+    #[test]
+    fn an_older_file_gets_the_current_columns_named_once_per_session() {
+        let dir = std::env::temp_dir().join(format!("benilla-journal-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("old.csv");
+        std::fs::write(&path, format!("# adapter\n{JOURNAL_HEADER}\n1.0,2\n")).unwrap();
+        let note = stale_header_note(&path).expect("an older header is stale");
+        assert_eq!(note, format!("# columns from here: {}", header_line()));
+        // A current file needs no note, and a missing one has nothing to annotate.
+        std::fs::write(&path, format!("# adapter\n{}", header_line())).unwrap();
+        assert_eq!(stale_header_note(&path), None);
+        assert_eq!(stale_header_note(&dir.join("absent.csv")), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
