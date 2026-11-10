@@ -76,16 +76,27 @@ fn split_pieces(pieces: &[ColorRun], at: usize) -> (Vec<ColorRun>, Vec<ColorRun>
     (head, tail)
 }
 
-/// Split a markup line's runs into [`WrapWord`]s; whitespace leading the line rides the first
-/// word's `lead` and drops at emit. Only whitespace ends a word: a colour or link boundary splits
-/// [pieces](WrapWord::pieces), never words, so `[Chipped Claw]x2.` never wraps before the `x`.
+/// Split a markup line's runs into [`WrapWord`]s. Only whitespace ends a word: a colour or link
+/// boundary splits [pieces](WrapWord::pieces), never words, so `[Chipped Claw]x2.` never wraps
+/// before the `x`.
+///
+/// A `lead` is the separator *between* two words, and the one at a break drops with it
+/// ([`words_to_runs`]). The whitespace before the line's first word is not a separator — it is the
+/// author's own indent, and the reference draws it: 1.12's own quest log indents a row under its
+/// header with `"  "..title` (`QuestLog_Update`), and the addon corpus pads a title the same way
+/// to open a gutter for an icon it then anchors into. Dropped, those rows drew flush left and
+/// every such icon sat on the first word. So the indent rides the first word's *pieces*, where it
+/// is measured and drawn, and never `lead`, where a line start eats it.
 pub(super) fn tokenize_words(line: &[ColorRun]) -> Vec<WrapWord> {
     let mut words: Vec<WrapWord> = Vec::new();
     let mut cur: Vec<ColorRun> = Vec::new();
     let mut lead = String::new();
+    // Whether this line has opened a word yet: until it has, whitespace is the indent, not a
+    // separator. `cur.is_empty()` cannot answer it — it is empty again after every word.
+    let mut started = false;
     for run in line {
         for ch in run.text.chars() {
-            if ch.is_whitespace() {
+            if ch.is_whitespace() && started {
                 if !cur.is_empty() {
                     words.push(WrapWord {
                         pieces: std::mem::take(&mut cur),
@@ -94,6 +105,7 @@ pub(super) fn tokenize_words(line: &[ColorRun]) -> Vec<WrapWord> {
                 }
                 lead.push(ch);
             } else {
+                started = started || !ch.is_whitespace();
                 push_char(&mut cur, ch, run);
             }
         }
@@ -324,6 +336,47 @@ mod wrap_tests {
         assert_eq!(ws[1].lead, "  ", "the double space is kept verbatim");
         assert_eq!(ws[2].text(), "again");
         assert_eq!(ws[2].lead, " ");
+    }
+
+    /// The quest log's own indent (`"  "..title`) and every addon gutter built the same way: the
+    /// whitespace before the first word is drawn, never eaten as a break separator.
+    #[test]
+    fn a_lines_own_indent_rides_the_first_word() {
+        let line = vec![ColorRun {
+            text: "        [2+] A Threat Within".to_string(),
+            color: WHITE,
+            link: None,
+        }];
+        let ws = tokenize_words(&line);
+        assert_eq!(
+            ws[0].text(),
+            "        [2+]",
+            "the indent is part of the first word"
+        );
+        assert_eq!(
+            ws[0].lead, "",
+            "and not a separator, which a line start drops"
+        );
+
+        // And it survives the pack, which is what the gutter is for.
+        let lines = greedy_pack(tokenize_words(&line), 100.0, char_measure);
+        assert_eq!(line_text(&lines[0]), "        [2+] A Threat Within");
+    }
+
+    /// The indent is only the *line's* own: a separator at a break still drops, so a wrapped
+    /// paragraph does not grow a ragged left edge.
+    #[test]
+    fn a_break_separator_still_drops() {
+        let line = vec![ColorRun {
+            text: "  Hello World".to_string(),
+            color: WHITE,
+            link: None,
+        }];
+        // Width 7 fits "  Hello" (7) but not " World" after it.
+        let lines = greedy_pack(tokenize_words(&line), 7.0, char_measure);
+        assert_eq!(lines.len(), 2);
+        assert_eq!(line_text(&lines[0]), "  Hello", "the indent is kept");
+        assert_eq!(line_text(&lines[1]), "World", "the break separator is not");
     }
 
     #[test]
