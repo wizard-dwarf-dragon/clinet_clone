@@ -131,6 +131,7 @@ pub(super) fn spawn_loaded_placements(
         by_id,
         materials: mat_cache,
         pending_spawns,
+        wmos_changed,
     } = placements.into_inner();
 
     // At most `SPAWN_BUDGET` per frame, resumed next frame through the `spawned` flags; the check
@@ -331,6 +332,7 @@ pub(super) fn spawn_loaded_placements(
                                 "placement {unique_id}: its WMO failed to load — spawning nothing"
                             );
                             p.spawned = true;
+                            *wmos_changed = true;
                             *pending_spawns -= 1;
                             activity.placements_spawned += 1;
                         }
@@ -658,6 +660,7 @@ pub(super) fn spawn_loaded_placements(
                 }
             };
             p.spawned = true;
+            *wmos_changed |= matches!(p.model, ModelHandle::Wmo(_));
             p.entities = entities;
             // The model landed; a WMO's just-resolved props join the pending count.
             *pending_spawns += p.doodads.iter().filter(|d| !d.spawned).count();

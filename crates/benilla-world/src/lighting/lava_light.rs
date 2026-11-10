@@ -174,21 +174,15 @@ fn reconcile(
     let old_len = cache.candidates.len();
     cache.candidates.retain(|e, _| surfaces.contains(*e));
     cache.dirty |= old_len != cache.candidates.len();
-    // MONKEY (lava light): the census the "lava not really glowing" report had no line for. One
-    // `info!` per REBUILD (a rare event — surfaces streaming or the gain's on/off edge), never per
-    // frame, so a run log answers "were there magma surfaces, how many candidates, how many kept"
-    // without a debugger. `nibbles` is the raw liquid sound class of every live surface: that is
-    // the number the `& 3 == 2` predicate is decided on.
-    let mut nibbles: HashMap<u8, usize> = HashMap::new();
-    for (_, _, sound) in &surfaces {
-        *nibbles.entry(sound.nibble).or_default() += 1;
-    }
-    let surfaces_seen = surfaces.iter().count();
     for (surface, info, sound) in &surfaces {
         // Both spawn paths publish the same sound class: nibble & 3 == 2 is magma.
         // Water (0/1) and slime (3) NEVER enter the emitting set, including fullbright slime.
         if sound.nibble & 3 != 2 {
-            cache.dirty |= cache.candidates.remove(&surface).is_some();
+            // A candidate can only have stopped being magma on a frame its sound class changed:
+            // a far clip holds thousands of water surfaces, and this walk runs every frame.
+            if sound.is_changed() {
+                cache.dirty |= cache.candidates.remove(&surface).is_some();
+            }
         } else if info.is_changed()
             || sound.is_changed()
             || !cache.candidates.contains_key(&surface)
@@ -218,8 +212,17 @@ fn reconcile(
         Vec::new()
     };
     cache.dirty = false;
-    // MONKEY (lava light): the rebuild census — see the note by `nibbles` above.
+    // MONKEY (lava light): the census the "lava not really glowing" report had no line for. One
+    // `info!` per REBUILD (a rare event — surfaces streaming or the gain's on/off edge), never per
+    // frame, so a run log answers "were there magma surfaces, how many candidates, how many kept"
+    // without a debugger. `nibbles` is the raw liquid sound class of every live surface: that is
+    // the number the `& 3 == 2` predicate is decided on.
     {
+        let mut nibbles: HashMap<u8, usize> = HashMap::new();
+        for (_, _, sound) in &surfaces {
+            *nibbles.entry(sound.nibble).or_default() += 1;
+        }
+        let surfaces_seen = surfaces.iter().count();
         let cam = camera.single().map(|t| t.translation()).ok();
         let magma = cache.candidates.len();
         let points: usize = cache.candidates.values().map(Vec::len).sum();
