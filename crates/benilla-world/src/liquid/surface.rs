@@ -341,6 +341,7 @@ pub(crate) fn spawn_liquids<'a>(
                     LiquidSurface,
                     // Liquid rides its own layer, so the stylised look's mirrors can leave it out.
                     RenderLayers::layer(super::WATER_RENDER_LAYER),
+                    NO_LIQUID_SHADOW,
                     // Exterior scene: the ADT liquid producer `0x683ab0` is called only from the
                     // per-window populate `0x682fa0`, like ADT terrain (`0x683bf0`) and doodads
                     // (`0x683700`), one entity per MCNK layer. The exterior cull is its only
@@ -1118,6 +1119,18 @@ fn liquid_bevy_mesh_sub(
     mesh
 }
 
+/// No liquid surface is drawn into the sun's shadow map.
+///
+/// It was, by accident: the water's layer and the app's shadow-proxy layer are both 31, so the
+/// shadow sun saw every surface, and the engine draws a blended material into a shadow map as an
+/// alpha-tested one. Measured on the `water-lake` capture at its default settings: the lake shaded
+/// its own bed (the shallows read 82 against 93 of 255 over 66,681 pixels, enough to hide the
+/// caustics), and a `pbr_prepass_pipeline` for the liquid's shader variant compiled live the first
+/// time a surface came into the sun's view. The frame time did not move, and a lava pool rendered
+/// byte-identical either way. The reference casts nothing
+/// from a liquid; what darkens a lake bed there is the liquid's own fog.
+const NO_LIQUID_SHADOW: bevy::light::NotShadowCaster = bevy::light::NotShadowCaster;
+
 /// One wet cell through [`liquid_bevy_mesh`], so it carries every liquid surface's vertex layout,
 /// with an interior pool's vertex colour when `body_color`: the pipeline warm pass's stand-in.
 pub fn warm_liquid_mesh(body_color: bool) -> Mesh {
@@ -1200,6 +1213,7 @@ pub(crate) fn spawn_wmo_liquids<'a>(
                 transform,
                 LiquidSurface,
                 RenderLayers::layer(super::WATER_RENDER_LAYER),
+                NO_LIQUID_SHADOW,
                 // Bit 30 is the interior-fog lane (`liquid.wgsl`'s `room_fog`), written each frame
                 // by the `Visibility` authority off the pool's room; spawned clear.
                 bevy::mesh::MeshTag(0),
