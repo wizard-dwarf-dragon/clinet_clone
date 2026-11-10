@@ -455,6 +455,8 @@ struct LiquidParams {
     // w is that palette's **green ratio floor**: the body's green is lifted to at least `w` of its
     // own red (and its blue to `LAVA_BLUE_SHARE` of that), which colours the crust without touching
     // a seam already hotter than the floor. 0 leaves the body exactly as the multiply left it.
+    // A NEGATIVE w is the forge mode: `frames` holds one still sheet of the surface's own (not an
+    // animation), which `forge_melt` flows procedurally; no floor is applied and no knee boost.
     tint: vec4<f32>,
 };
 @group(#{MATERIAL_BIND_GROUP}) @binding(102) var<uniform> w: LiquidParams;
@@ -1047,6 +1049,62 @@ fn stylised_lava(sheet: vec3<f32>, world_xz: vec2<f32>, t: f32) -> vec3<f32> {
     let lum = dot(sheet, vec3<f32>(0.299, 0.587, 0.114));
     let molten = saturate(max(seam, smoothstep(0.35, 0.85, lum)));
     return sheet * mix(LAVA_CRUST, LAVA_GLOW, molten);
+}
+
+/// The Great Forge's pools: the building's own molten sheet, given the motion a still texture
+/// lacks (`MagmaTone::Ironforge`; the material's frame array is that one sheet when `tint.w < 0`).
+///
+/// The pour beside these pools is a doodad, `FORGELAVAA`/`B.M2`, skinned in the Deadmines melting
+/// pot's `MOLTONSTEEL01` (read off the models' own texture tables — the building's `MM_MOLTEN_01`
+/// is a dark ember sheet and is *not* it). The pools used to be the shipped lava loop pushed
+/// toward its hue — the right colour on the wrong substance, a black crust beside a bright melt. grom, 2026-11-09: *"can we not use like the same texture as the
+/// flowing stuff for IF?"*. So this is that texture.
+///
+/// One sheet translated across a pool reads as a conveyor belt, so it is laid down **twice**, at
+/// two scales drifting on different headings, each bent by a slow field off the ripple map, and
+/// the two are cross-faded by a third: cells swell, slide under one another and dissolve instead
+/// of marching. Nothing is recoloured — every term is the sheet — so the pool cannot drift from
+/// the pour it stands next to.
+///
+/// `textureSampleGrad`, with the gradients of the *unbent* coordinate: the bend is a few percent
+/// of a tile and would only add noise to the level choice, and an explicit gradient is legal
+/// under the kind branch where an implicit one is not (see [`lava_field`]).
+const FORGE_TILE_YD: f32 = 12.0;
+fn forge_melt(world_xz: vec2<f32>, t: f32) -> vec3<f32> {
+    let p = world_xz / FORGE_TILE_YD;
+    let gx = dpdx(p);
+    let gy = dpdy(p);
+    let bend = vec2<f32>(
+        lava_field(world_xz, 23.0, vec2<f32>(0.0031, -0.0019), t),
+        lava_field(world_xz.yx, 17.0, vec2<f32>(-0.0023, 0.0029), t),
+    ) - 0.5;
+    let a = textureSampleGrad(
+        frames, frames_samp, p + bend * 0.12 + vec2<f32>(0.011, 0.006) * t, 0, gx, gy).rgb;
+    let b = textureSampleGrad(
+        frames, frames_samp,
+        p * 0.71 + vec2<f32>(0.37, 0.11) - bend * 0.16 + vec2<f32>(-0.007, 0.009) * t,
+        0, gx * 0.71, gy * 0.71).rgb;
+    let which = lava_field(world_xz, 31.0, vec2<f32>(0.0017, 0.0026), t);
+    return mix(a, b, smoothstep(0.38, 0.62, which));
+}
+
+/// The forge pools' share of the stylised grade: a slow swell of heat, and no crust.
+///
+/// [`stylised_lava`] cannot be used here — it reads the sheet's luminance as "already molten", and
+/// this sheet is molten everywhere, so it would lift the whole pool to [`LAVA_GLOW`] and bloom it
+/// to white. The pour has no crust either. What the pool keeps is the breathing: the same plate
+/// field, as a gentle gain **at or below 1** — the sheet's own brights are already at the clamp
+/// (`(247, 236, 60)`), so anything above 1 only flattens them.
+///
+/// The gain is a colour, and most of its travel is in green: a cooler patch goes *orange*, the
+/// way the sheet's own darker cells do (`(216, 111, 8)` against `(252, 201, 27)`), where an equal
+/// cut on all three made it olive. The two ends are fitted so the pool's mean lands on the
+/// pour's as grom's screenshot has it — `(225, 154, 35)`, which is `(0.94, 0.83)` of the sheet.
+const FORGE_COOL: vec3<f32> = vec3<f32>(0.90, 0.70, 0.80);
+const FORGE_WARM: vec3<f32> = vec3<f32>(0.98, 0.96, 1.00);
+fn forge_grade(sheet: vec3<f32>, world_xz: vec2<f32>, t: f32) -> vec3<f32> {
+    let heat = lava_field(world_xz, LAVA_PLATE_YD, vec2<f32>(0.0041, 0.0024), t);
+    return sheet * mix(FORGE_COOL, FORGE_WARM, smoothstep(0.3, 0.7, heat));
 }
 
 #ifdef WATER_STYLISED
@@ -9590,18 +9648,37 @@ fn fragment(in: LiquidVsOut) -> @location(0) vec4<f32> {
         // look more golden orange like the flow ... they should be pretty much the same color"*.
         // The floor fixes exactly that half: it raises green toward red where the body is dark and
         // leaves a seam whose green is already above the floor alone.
-        let tinted = detail.rgb * w.tint.rgb;
+        //
+        // A negative floor is the other mode: the frame array is the building's own still sheet
+        // and [`forge_melt`] is what moves it. `select` again, for the reason above; the taps a
+        // pool that does not want them pays are the same rounding error.
+        let own = w.tint.w < 0.0;
+        let floor = max(w.tint.w, 0.0);
+        let melt = forge_melt(in.world_position.xz, anim_time());
+        let tinted = select(detail.rgb, melt, own) * w.tint.rgb;
         let body = vec3<f32>(
             tinted.r,
-            max(tinted.g, tinted.r * w.tint.w),
-            max(tinted.b, tinted.r * w.tint.w * LAVA_BLUE_SHARE),
+            max(tinted.g, tinted.r * floor),
+            max(tinted.b, tinted.r * floor * LAVA_BLUE_SHARE),
         );
-        let graded = stylised_lava(body, in.world_position.xz, anim_time());
-        let full = select(body, graded, w.path.y > 0.5 && w.path.z > 0.5);
+        let graded = select(
+            stylised_lava(body, in.world_position.xz, anim_time()),
+            forge_grade(body, in.world_position.xz, anim_time()),
+            own,
+        );
+        // The forge sheet is graded on both water styles: the grade is the fit to the pour, and
+        // the pour draws the same on both.
+        let full = select(body, graded, own || (w.path.y > 0.5 && w.path.z > 0.5));
         // MONKEY (post): distant magma keeps some authored body and crosses 1.0 for bloom.
         let fogged = apply_fog(full, in.world_position.xyz, in.room_fog);
-        let hot = emissive_hook::emissive_boost(
+        // The forge sheet takes no boost. The knee in `emissive_boost` is a 4x slope above 0.6,
+        // built for a sheet that is mostly crust: on one that sits at 0.7-0.95 everywhere it
+        // clips red and green together and the pool goes flat yellow, where the pour beside it —
+        // the same texture on an unboosted doodad — measures 0.93 of the sheet (grom's own
+        // screenshot, luminance quantiles `(206, 92, 21)` .. `(233, 190, 65)`).
+        let boosted = emissive_hook::emissive_boost(
             full, emissive_hook::EMISSIVE_MAGMA, wow_light.light_diffuse.w, 1.0);
+        let hot = select(boosted, full, own);
         return vec4<f32>(mix(fogged, hot,
             emissive_hook::magma_fog_resist(wow_light.light_diffuse.w)), 1.0);
     }

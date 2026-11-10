@@ -809,9 +809,11 @@ pub struct LiquidExt {
     /// `0.25·detail.a` lift), `y` = frame count, `z` = scroll flag, `w` = clock enable.
     #[uniform(102)]
     pub anim: Vec4,
-    /// `rgb` multiplies the magma/slime body before fog; `w` unread. White on everything 1.12
-    /// draws its own way — see `benilla_world::liquid::surface::MagmaTone`, the one deliberate
-    /// departure from the shipped palette.
+    /// `rgb` multiplies the magma/slime body before fog; `w` is the palette's green ratio floor
+    /// (0 = none), and a NEGATIVE `w` says the frame array is one still sheet of the surface's
+    /// own, flowed in the shader (Ironforge's pools, in the forge pour's texture). White on
+    /// everything 1.12 draws its own way — see `benilla_world::liquid::surface::MagmaTone`, the
+    /// one deliberate departure from the shipped palette.
     #[uniform(102)]
     pub tint: Vec4,
     /// The shared global light, read in both stages (the vertex stage evaluates the sun sheen).

@@ -120,7 +120,42 @@ pub(crate) enum MagmaTone {
     /// Blue cannot follow: the shipped sheet's blue channel is **zero everywhere** (maxima
     /// `(255, 134, 0)`), and a multiply has nothing to scale. The forge's 20-45 of blue at that
     /// brightness is not a difference an eye finds.
+    ///
+    /// **That multiply is now only the fallback.** Fitting the shipped sheet toward the pour got
+    /// the hue and never the look: the sheet is a black crust with seams in it and the pour is a
+    /// bright cellular melt, so however the palette was pushed the pool read as a different
+    /// substance standing next to it. grom, 2026-11-09: *"can we not use like the same texture as
+    /// the flowing stuff for IF?"*. So the pools draw [`FORGE_SHEET`] itself, moved by the shader
+    /// ([`MagmaTone::tint`]'s negative `w`), and the fitted row above is what a client without
+    /// that texture falls back to.
     Ironforge,
+}
+
+/// The texture the Great Forge's pour is skinned in, and so what its pools draw
+/// ([`MagmaTone::Ironforge`]). One still sheet, not a 30-frame loop; the shader gives it its
+/// motion.
+///
+/// The pour is not part of the building: it is the doodads `FORGELAVAA.M2` and `FORGELAVAB.M2`,
+/// and their texture tables name the Deadmines melting pot's steel. The building's own
+/// `DUNGEONS\TEXTURES\LAVA\MM_MOLTEN_01.BLP` reads like the obvious candidate and is a dark
+/// ember sheet (mean `(56, 14, 3)` against this one's `(239, 185, 19)`) — the first cut of this
+/// bound it and drew the black crust all over again.
+const FORGE_SHEET: &str =
+    "WORLD\\AZEROTH\\DEADMINES\\PASSIVEDOODADS\\GOBLINMELTINGPOT\\MOLTONSTEEL01.BLP";
+
+/// [`FORGE_SHEET`] as a one-layer frame array, or `None` where the chain has no such file (or a
+/// non-square one, which the array builder cannot take) and the pools keep the shipped frames.
+fn load_forge_sheet(
+    world_assets: &mut WorldAssets,
+    images: &mut Assets<Image>,
+) -> Option<Handle<Image>> {
+    let chain = read_texture_mip_chain(&mut world_assets.chain.lock_recover(), FORGE_SHEET).ok()?;
+    if chain.width != chain.height {
+        return None;
+    }
+    // Its own mean, as the shipped magma keeps its: nothing flips here for a mip to flicker on.
+    let (array, _) = liquid_frame_array(vec![chain], false);
+    Some(images.add(array))
 }
 
 impl MagmaTone {
@@ -135,12 +170,20 @@ impl MagmaTone {
     /// The multiplier on the body, `rgb` in the shader's gamma space; `w` is the green **ratio
     /// floor** the shader lifts the body's green to (see `liquid.wgsl`'s magma arm). 0 is no floor.
     ///
+    /// **A negative `w` is the other mode**: the material's frame array is the building's own
+    /// still sheet (`own_sheet`, [`FORGE_SHEET`]) rather than the shipped loop, and the shader
+    /// moves it itself (`forge_melt`) instead of flipping frames. No floor applies there -- the
+    /// sheet already is the colour the floor was reaching for.
+    ///
     /// `$WOW_LAVA_TONE=<r>,<g>,<b>,<floor>` overrides Ironforge's row on a capture run, which is
-    /// how the two numbers below were fitted; it is read once and ignored outside a capture, so it
+    /// how the numbers below were fitted; it is read once and ignored outside a capture, so it
     /// cannot reach a session grom plays (the same door `interiorDaylight`'s override uses).
-    fn tint(self) -> Vec4 {
+    fn tint(self, own_sheet: bool) -> Vec4 {
         match self {
             Self::AsShipped => Vec4::new(1.0, 1.0, 1.0, 0.0),
+            Self::Ironforge if own_sheet => {
+                capture_tone().unwrap_or(Vec4::new(1.0, 1.0, 1.0, -1.0))
+            }
             Self::Ironforge => capture_tone().unwrap_or(Vec4::new(0.82, 2.6, 1.0, 0.45)),
         }
     }
@@ -1240,6 +1283,10 @@ pub(super) fn setup_liquid(
     // for the same reason the map above is: the binding cannot be conditional, so the toggle stays
     // a uniform write rather than a material rebuild.
     let wake = pass.wake.clone();
+    let forge_sheet = load_forge_sheet(&mut world_assets, &mut images);
+    if forge_sheet.is_none() {
+        warn!("liquid: no {FORGE_SHEET} — Ironforge's pools keep the shipped lava frames");
+    }
     for &(kind, dir, stem, count) in FRAME_SETS {
         let Some((frames, frame_count, mean_alpha)) =
             load_frame_array(&mut world_assets, &mut images, kind, dir, stem, count)
@@ -1276,6 +1323,14 @@ pub(super) fn setup_liquid(
         {
             let (path, &scroll) = path_scroll;
             let tone = *tone;
+            // A building that brings its own sheet draws that one layer instead of the loop.
+            let own_sheet = (tone == MagmaTone::Ironforge)
+                .then_some(forge_sheet.as_ref())
+                .flatten();
+            let (sheet, sheet_frames) = match own_sheet {
+                Some(own) => (own.clone(), 1),
+                None => (frames.clone(), frame_count),
+            };
             let material = materials.add(ExtendedMaterial {
                 base: StandardMaterial {
                     // The shader does the WoW lighting.
@@ -1293,7 +1348,7 @@ pub(super) fn setup_liquid(
                     ..default()
                 },
                 extension: LiquidExt {
-                    frames: frames.clone(),
+                    frames: sheet,
                     ripples: ripples.clone(),
                     reflection: pass.reflection.clone(),
                     reflection2: pass.reflection2.clone(),
@@ -1335,11 +1390,16 @@ pub(super) fn setup_liquid(
                     ),
                     // x = the sheet's mean alpha, the stylised lane's lift; y = frame count;
                     // z = scroll; w = clock enable (0 on a deterministic run: frame 0, scroll 0).
+                    // `$WOW_LIQUID_CLOCK` leaves it running on a capture, which is the only way
+                    // to *look* at a liquid's motion offline: two shots at different
+                    // `WOW_CAPTURE_AGE`s are then two moments, and no longer reproducible.
                     anim: Vec4::new(
                         mean_alpha,
-                        frame_count as f32,
+                        sheet_frames as f32,
                         if scroll { 1.0 } else { 0.0 },
-                        if crate::dev_state::deterministic_run() {
+                        if crate::dev_state::deterministic_run()
+                            && std::env::var_os("WOW_LIQUID_CLOCK").is_none()
+                        {
                             0.0
                         } else {
                             1.0
@@ -1347,7 +1407,7 @@ pub(super) fn setup_liquid(
                     ),
                     light_buf: world_assets.shared_light.clone(),
                     // The per-building magma palette; `Vec4::ONE` for everything else.
-                    tint: tone.tint(),
+                    tint: tone.tint(own_sheet.is_some()),
                 },
             });
             assets.materials.insert(
