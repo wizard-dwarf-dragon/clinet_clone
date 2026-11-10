@@ -427,13 +427,17 @@ pub(super) fn spawn_menagerie(
     let liquid_mesh = meshes.add(benilla_world::liquid::warm_liquid_mesh(false));
     let liquid_color_mesh = meshes.add(benilla_world::liquid::warm_liquid_mesh(true));
     // MONKEY (fix-wind): clutter meshes carry POS + NORMAL + UV_0 + UV_1 (wind) + COLOR, a layout
-    // (and `VERTEX_UVS_B`) the model quads lack; the liquid colour quad has exactly that set.
+    // (and `VERTEX_UVS_B`) the model quads lack. The production builder's own mesh, because the
+    // pipeline is keyed on the whole buffer: the liquid colour quad reads the same five slots
+    // out of a 100-byte vertex, and the tufts' 56-byte one compiled live on the first grass seen.
+    // The mirror draws the tufts too, at its own sample count.
+    let clutter_mesh = meshes.add(benilla_world::clutter::warm_clutter_mesh());
     for mat in &clutter_mats {
-        spawn_lane_rig(
+        spawn_lane_rig_both(
             commands,
             cam,
-            None,
-            &liquid_color_mesh,
+            warm_mirror,
+            &clutter_mesh,
             None,
             mat.clone(),
             &mut count,

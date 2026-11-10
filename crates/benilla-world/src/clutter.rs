@@ -385,19 +385,7 @@ fn build_chunk_clutter(
                 }
                 indices.extend(sub.indices.iter().map(|idx| base + idx));
             }
-            let mut mesh = Mesh::new(
-                PrimitiveTopology::TriangleList,
-                RenderAssetUsages::default(),
-            );
-            mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
-            mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
-            // MONKEY (wind): second UV set enables VERTEX_UVS_B only for clutter meshes.
-            mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, wind);
-            mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
-            // The MCSH tint, under the `VERTEX_COLORS` def the shader's clutter path reads.
-            mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
-            mesh.insert_indices(Indices::U32(indices));
-            let mesh = meshes.add(mesh);
+            let mesh = meshes.add(clutter_mesh(positions, uvs, wind, normals, colors, indices));
             // The detail-doodad pass owns the render state, never the batch: the reference sets one
             // for every tuft (`0x6b2b80`: alpha blend, ALPHAREF `detailDoodadAlpha`, cull off,
             // depth write on), and its per-slot draw `0x6b2d60` binds only the texture.
@@ -460,6 +448,44 @@ fn frustum_corner_reach(fov_y: f32, aspect: f32) -> f32 {
     let tan_v = (fov_y * 0.5).tan();
     let tan_h = tan_v * aspect;
     (1.0 + tan_v * tan_v + tan_h * tan_h).sqrt()
+}
+
+/// A clutter batch's mesh: every tuft of one submesh in one chunk. The one place the lane's vertex
+/// layout is decided, because a pipeline is keyed on the whole layout and not on what the shader
+/// reads, so the warm pass has to draw this exact attribute set.
+fn clutter_mesh(
+    positions: Vec<[f32; 3]>,
+    uvs: Vec<[f32; 2]>,
+    wind: Vec<[f32; 2]>,
+    normals: Vec<[f32; 3]>,
+    colors: Vec<[f32; 4]>,
+    indices: Vec<u32>,
+) -> Mesh {
+    let mut mesh = Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::default(),
+    );
+    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
+    // MONKEY (wind): second UV set enables VERTEX_UVS_B only for clutter meshes.
+    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, wind);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
+    // The MCSH tint, under the `VERTEX_COLORS` def the shader's clutter path reads.
+    mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
+    mesh.insert_indices(Indices::U32(indices));
+    mesh
+}
+
+/// One triangle through [`clutter_mesh`]: the pipeline warm pass's stand-in for the lane.
+pub fn warm_clutter_mesh() -> Mesh {
+    clutter_mesh(
+        vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+        vec![[0.0, 0.0]; 3],
+        vec![[0.0, 0.0]; 3],
+        vec![[0.0, 1.0, 0.0]; 3],
+        vec![[1.0; 4]; 3],
+        vec![0, 1, 2],
+    )
 }
 
 /// Build a chunk's clutter when its box comes within the fade reach, and tear it down past it,
