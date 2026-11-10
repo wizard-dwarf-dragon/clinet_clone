@@ -7,7 +7,7 @@ use crate::column_grid::ColumnGrid;
 use std::sync::Arc;
 
 use benilla_formats::{
-    accumulate_wmo_group_camera_collision, accumulate_wmo_group_camera_only_collision,
+    accumulate_wmo_group_camera_collision_split, accumulate_wmo_group_camera_only_collision,
     accumulate_wmo_group_collision, parse_wmo_lights, parse_wmo_root, wmo_group_doodad_refs,
     wmo_group_footprint_tris, wmo_group_header, wmo_group_light_refs, wmo_group_liquid_mesh,
     wmo_group_submeshes, CollisionMesh, FootprintTris, LiquidMesh, WmoDoodad, WmoDoodadSet, WmoFog,
@@ -72,8 +72,15 @@ pub struct WmoModel {
     pub collision_bounds: Option<([f32; 3], [f32; 3])>,
     /// Walking collision across all groups in WMO-local coords, DETAIL faces excluded.
     pub collision: Option<CollisionMesh>,
-    /// Camera and line-of-sight collision: DETAIL kept, NOCAMCOLLIDE dropped.
+    /// Camera and line-of-sight collision: DETAIL kept, NOCAMCOLLIDE dropped — the half that is
+    /// **drawn**, which is every surface the eye sees: streets, roofs, awnings, railings.
     pub collision_camera: Option<CollisionMesh>,
+    /// The camera set's **collision-only sheets** (MOPY `COLLISION`, `0x08`): faces that stop a
+    /// body and are never drawn — invisible walls, and the lids over a city's streets. Held apart
+    /// from [`Self::collision_camera`] so the weather's ground oracle can ask what a raindrop
+    /// would land ON rather than what would stop one
+    /// (`benilla_formats::accumulate_wmo_group_camera_collision_split`).
+    pub collision_camera_hidden: Option<CollisionMesh>,
     /// The root's MODD doodads in WMO model space, spawned by doodad set.
     pub doodads: Vec<WmoDoodad>,
     /// The MODS ranges into [`Self::doodads`]: set 0 always, plus the one a placement picks.
@@ -407,6 +414,8 @@ impl AssetLoader for WmoModelLoader {
             vec![Vec::new(); root.group_count() as usize];
         let mut col_pos: Vec<[f32; 3]> = Vec::new();
         let mut col_idx: Vec<u32> = Vec::new();
+        let mut hid_pos: Vec<[f32; 3]> = Vec::new();
+        let mut hid_idx: Vec<u32> = Vec::new();
         let mut cam_pos: Vec<[f32; 3]> = Vec::new();
         let mut cam_idx: Vec<u32> = Vec::new();
         let mut group_doodad_refs: Vec<Vec<u16>> = vec![Vec::new(); root.group_count() as usize];
@@ -448,7 +457,22 @@ impl AssetLoader for WmoModelLoader {
             let base = col_pos.len() as u32;
             col_pos.extend_from_slice(&gpos);
             col_idx.extend(gidx.iter().map(|i| i + base));
-            accumulate_wmo_group_camera_collision(&gbytes, &mut cam_pos, &mut cam_idx);
+            // The camera gather splits: what is drawn, and the collision-only sheets. Their
+            // union is the set it always was, and the weather's ground oracle takes the drawn
+            // half alone.
+            let (mut dcam_pos, mut dcam_idx): (Vec<[f32; 3]>, Vec<u32>) = (Vec::new(), Vec::new());
+            let (mut hcam_pos, mut hcam_idx): (Vec<[f32; 3]>, Vec<u32>) = (Vec::new(), Vec::new());
+            accumulate_wmo_group_camera_collision_split(
+                &gbytes,
+                (&mut dcam_pos, &mut dcam_idx),
+                (&mut hcam_pos, &mut hcam_idx),
+            );
+            let cbase = cam_pos.len() as u32;
+            cam_pos.extend_from_slice(&dcam_pos);
+            cam_idx.extend(dcam_idx.iter().map(|i| i + cbase));
+            let hbase = hid_pos.len() as u32;
+            hid_pos.extend_from_slice(&hcam_pos);
+            hid_idx.extend(hcam_idx.iter().map(|i| i + hbase));
             let (mut dpos, mut didx): (Vec<[f32; 3]>, Vec<u32>) = (Vec::new(), Vec::new());
             accumulate_wmo_group_camera_only_collision(&gbytes, &mut dpos, &mut didx);
             if let Some(tris) = group_camera_only_tris.get_mut(gi as usize) {
@@ -543,6 +567,10 @@ impl AssetLoader for WmoModelLoader {
             positions: col_pos,
             indices: col_idx,
         });
+        let collision_camera_hidden = (!hid_idx.is_empty()).then_some(CollisionMesh {
+            positions: hid_pos,
+            indices: hid_idx,
+        });
         let collision_camera = (!cam_idx.is_empty()).then_some(CollisionMesh {
             positions: cam_pos,
             indices: cam_idx,
@@ -571,6 +599,7 @@ impl AssetLoader for WmoModelLoader {
             collision_bounds,
             collision,
             collision_camera,
+            collision_camera_hidden,
             doodads: root.doodads().to_vec(),
             doodad_sets: root.doodad_sets().to_vec(),
             lights: parse_wmo_lights(&bytes),

@@ -4,8 +4,10 @@
 //! (`wet_hook.wgsl`) keeps ground and walls under porches, bridges and roofs dry.
 //!
 //! Source: CPU vertical rays against the collision world, the same `SpatialQuery` and
-//! [`WorldCollision::body_filter`](crate::collision::WorldCollision::body_filter) the precip
-//! ground oracle lands drops on roofs with (`precip/pool.rs`, `HeightCache`). It is the cheapest
+//! [`WorldCollision::weather_filter`](crate::collision::WorldCollision::weather_filter) the precip
+//! ground oracle lands drops on roofs with (`precip/pool.rs`, `HeightCache`) — the body's world
+//! minus the collision-only sheets, so a street is not shaded dry by a lid nobody can see. It is
+//! the cheapest
 //! robust source: the colliders already exist (terrain, WMO groups, collidable doodads), cost
 //! nothing to build, and see exactly the roofs the rain itself sees. Each cell casts down from
 //! [`LIFT`] yd above the camera: the first hit is the top surface; then it keeps casting from just
@@ -465,7 +467,7 @@ fn tick_shelter(
     let cam = cam.unwrap_or_default();
     grid.active = true;
     grid.follow(cam);
-    let filter = crate::collision::WorldCollision::body_filter();
+    let filter = crate::collision::WorldCollision::weather_filter();
     let x0 = grid.cast_y;
     grid.step(|xz| cast_column(&spatial, &filter, xz, x0));
     let header = grid.header();

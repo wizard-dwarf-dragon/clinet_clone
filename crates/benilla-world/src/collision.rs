@@ -33,6 +33,11 @@ pub(crate) enum CollisionLayer {
     /// collision queries (`0x50e5ec`), and `0x69cc13` reads that nibble to gate the chunk's four
     /// MCLQ slots (`0x10000` river/lake, `0x20000` ocean, `0x40000` magma, `0x80000` slime).
     Liquid,
+    /// A WMO's **collision-only** camera faces (MOPY `COLLISION`): the half of the camera/LOS
+    /// collider that is never drawn — invisible walls, and the lids over a city's streets. Its own
+    /// layer so the camera can take it and the weather's ray can leave it
+    /// ([`WorldCollision::weather_filter`]); declared last so no existing layer's bit moves.
+    CameraHidden,
 }
 
 /// The camera probe's radius (yd) against the solid world. Deviation: the reference's camera
@@ -43,6 +48,12 @@ pub const CAMERA_PROBE_RADIUS: f32 = 0.3;
 /// `CollisionLayers` for a WMO's walking collider, which the camera query never hits.
 pub(crate) fn walk_layers() -> CollisionLayers {
     CollisionLayers::new(CollisionLayer::Walk, LayerMask::ALL)
+}
+
+/// `CollisionLayers` for the camera collider's collision-only half, which the weather's ground
+/// oracle leaves out ([`WorldCollision::weather_filter`]).
+pub(crate) fn camera_hidden_layers() -> CollisionLayers {
+    CollisionLayers::new(CollisionLayer::CameraHidden, LayerMask::ALL)
 }
 
 /// `CollisionLayers` for a WMO's camera/LOS collider, which the body query never hits.
@@ -127,12 +138,36 @@ impl WorldCollision<'_, '_> {
         ))
     }
 
+    /// What a **raindrop** lands on: the DRAWN world, and nothing else.
+    ///
+    /// The camera's faces minus its collision-only sheets ([`CollisionLayer::CameraHidden`]), plus
+    /// the default layer's terrain and doodads. Not the body's world, for two reasons measured on
+    /// one Stormwind street (2026-11-09):
+    ///
+    /// * The body's set keeps `COLLISION` sheets, so drops were dying 11.5 yd above the pavement
+    ///   on an invisible lid with open sky drawn overhead — grom: *"in lots of the city rain
+    ///   doesn't fall all the way to the ground, almost like it hits an invisible roof"*.
+    /// * The body's set also DROPS `DETAIL`, which in a vanilla WMO is the drawn world: strip the
+    ///   sheets from it and the street goes too, and the drops fall 43 yd through the pavement to
+    ///   the canal floor. The camera's set keeps `DETAIL`, so its drawn half is every surface the
+    ///   eye sees.
+    ///
+    /// The reference draws the same line: its BSP ray walk rejects `0x08` where its walking box
+    /// query keeps it (`benilla_formats`'s `accumulate_wmo_group_camera_collision_split`).
+    pub fn weather_filter() -> SpatialQueryFilter {
+        SpatialQueryFilter::from_mask(LayerMask(
+            CollisionLayer::Default.to_bits() | CollisionLayer::Camera.to_bits(),
+        ))
+    }
+
     /// What the camera collides with: the default layer and the WMO camera/LOS colliders, so it
     /// hits DETAIL faces the body passes and passes NOCAMCOLLIDE faces the body stands on. The
     /// solid world only: the waterline rides [`waterline_ray`](Self::waterline_ray).
     pub(crate) fn camera_filter() -> SpatialQueryFilter {
         SpatialQueryFilter::from_mask(LayerMask(
-            CollisionLayer::Default.to_bits() | CollisionLayer::Camera.to_bits(),
+            CollisionLayer::Default.to_bits()
+                | CollisionLayer::Camera.to_bits()
+                | CollisionLayer::CameraHidden.to_bits(),
         ))
     }
 

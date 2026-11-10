@@ -287,7 +287,7 @@ fn simulate_precip(
         });
     wind.update(wind_pos, facing, viewer.planar_speed, dt);
 
-    let filter = crate::collision::WorldCollision::body_filter();
+    let filter = crate::collision::WorldCollision::weather_filter();
     let Precip {
         rain,
         snow,

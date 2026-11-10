@@ -272,13 +272,14 @@ mod value_track;
 pub use value_track::{TrackValue, ValueTrack};
 mod models;
 pub use models::{
-    accumulate_wmo_group_camera_collision, accumulate_wmo_group_camera_only_collision,
-    accumulate_wmo_group_collision, authored_half_height, batch_footprint, glue_art_extent,
-    hand_grip_finger_poses, load_m2_animation_summary, load_m2_bone_spins, load_m2_bounds,
-    load_m2_collision_hull, load_m2_mesh, load_m2_mesh_skinned, load_object_model, load_wmo,
-    load_wmo_collision_tris, m2_bone_spins, m2_owner_reach, m2_ribbon_emitter_count,
-    m2_sequence_visible_textures, m2_texture_transform_count, non_separable_billboard_bones,
-    owner_last_rung, owner_last_rung_bucket, parse_m2_animation_lookup, parse_m2_animation_summary,
+    accumulate_wmo_group_camera_collision, accumulate_wmo_group_camera_collision_split,
+    accumulate_wmo_group_camera_only_collision, accumulate_wmo_group_collision,
+    authored_half_height, batch_footprint, glue_art_extent, hand_grip_finger_poses,
+    load_m2_animation_summary, load_m2_bone_spins, load_m2_bounds, load_m2_collision_hull,
+    load_m2_mesh, load_m2_mesh_skinned, load_object_model, load_wmo, load_wmo_collision_tris,
+    m2_bone_spins, m2_owner_reach, m2_ribbon_emitter_count, m2_sequence_visible_textures,
+    m2_texture_transform_count, non_separable_billboard_bones, owner_last_rung,
+    owner_last_rung_bucket, parse_m2_animation_lookup, parse_m2_animation_summary,
     parse_m2_animations, parse_m2_attachments, parse_m2_bounds, parse_m2_camera,
     parse_m2_cch_marker, parse_m2_collision_hull, parse_m2_event_markers,
     parse_m2_global_sequence_bones, parse_m2_lights, parse_m2_pane_cameras,

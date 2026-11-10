@@ -1377,6 +1377,18 @@ pub(super) const ON_DEMAND: &[Scenario] = &[
         minute: 720,
         ui: None,
     },
+    // Straight up from `grom-rain-street`'s stand. The ground oracle stops a raindrop 11.5 yd
+    // over this eye (`weather::precip`'s census); this scene asks whether anything is DRAWN
+    // there, which is the whole question -- a face that collides and is not rendered is an
+    // invisible roof, and a visible one means the rain is landing where it should.
+    Scenario {
+        name: "grom-rain-up",
+        map: Some(MAP_AZEROTH),
+        eye: [-8574.0, 536.0, 103.0],
+        look: [-8573.0, 537.0, 160.0],
+        minute: 720,
+        ui: None,
+    },
     Scenario {
         name: "grom-rain-back",
         map: Some(MAP_AZEROTH),

@@ -21,7 +21,9 @@ use benilla_formats::{world_to_tile, M2Bounds};
 use bevy::camera::primitives::Aabb;
 use bevy::prelude::*;
 
-use crate::collision::{camera_layers, walk_layers, GroundDecalSurface, PickOccluder};
+use crate::collision::{
+    camera_hidden_layers, camera_layers, walk_layers, GroundDecalSurface, PickOccluder,
+};
 use crate::doodad_anim::wants_rig;
 use crate::interact::WorldObject;
 use crate::lighting::SharedLightBuffer;
@@ -576,6 +578,23 @@ pub(super) fn spawn_loaded_placements(
                                 .spawn(PendingCollider::new(
                                     build_collider_task(verts, tris),
                                     Some(camera_layers()),
+                                    true,
+                                ))
+                                .id(),
+                        );
+                    }
+                    // The camera faces' collision-only half, on its own layer: the camera takes it
+                    // (`camera_filter`) and the weather's ground oracle does not, so a raindrop
+                    // falls through the lids over a city's streets and still lands on every
+                    // surface the eye can see.
+                    if let Some((verts, tris)) =
+                        placement_collider_data(m.collision_camera_hidden.as_ref(), &p.transform)
+                    {
+                        ents.push(
+                            commands
+                                .spawn(PendingCollider::new(
+                                    build_collider_task(verts, tris),
+                                    Some(camera_hidden_layers()),
                                     true,
                                 ))
                                 .id(),

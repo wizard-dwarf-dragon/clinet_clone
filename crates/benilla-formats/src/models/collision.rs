@@ -80,6 +80,14 @@ pub fn parse_m2_collision_hull(bytes: &[u8]) -> Result<CollisionMesh> {
 const MOPY_DETAIL: u8 = 0x04;
 /// MOPY `NOCAMCOLLIDE`, the face bit the camera and line-of-sight gather skips.
 const MOPY_NOCAMCOLLIDE: u8 = 0x02;
+/// MOPY `COLLISION`, a **collision-only sheet**: a face that stops a body and is never drawn.
+///
+/// The reference draws a line here that a body and a ray fall on opposite sides of, and
+/// `models/wmo/group.rs`'s `FOOTPRINT_REJECT` already records it: its BSP ray walk
+/// (`0x6b92b0`/`0x6bc370`) rejects `0x08`, *"so of a floor's coplanar render and collision sheets
+/// only the render one is sampled"*, while the walking box query (`0x6bca50`, mask `0x84`) keeps
+/// it, because an invisible wall must still stop the player.
+const MOPY_COLLISION: u8 = 0x08;
 
 /// A WMO's walking-collidable triangles across every group file, in raw WMO-local coordinates: a
 /// face collides unless it is `DETAIL` ([`MOPY_DETAIL`]). Wider than the vmangos vmap rule
@@ -114,6 +122,65 @@ pub fn accumulate_wmo_group_collision(
     indices: &mut Vec<u32>,
 ) {
     accumulate_wmo_group_faces(group_bytes, MOPY_DETAIL, 0, positions, indices);
+}
+
+/// One group's camera/line-of-sight faces in one parse, split into the ones that are **drawn** and
+/// the **collision-only sheets** ([`MOPY_COLLISION`]). Their union is exactly
+/// [`accumulate_wmo_group_camera_collision`]'s set, so a consumer that queries both collides with
+/// what it always did; a consumer that queries only the drawn half passes through the invisible
+/// ones.
+///
+/// **The camera set and not the walking one, and that is the whole point.** A vanilla WMO draws
+/// its world with `DETAIL` faces and collides it with `COLLISION` sheets — in `stormwind.wmo`,
+/// `DETAIL|RENDER` is the largest class at 327,700 faces, and 63,583 more carry `COLLISION` with
+/// no `RENDER`. The walking gather drops `DETAIL`, so the floor a player stands on is in it only
+/// as its collision sheet: split THAT and a raindrop falls through the pavement. The camera
+/// gather keeps `DETAIL`, so its drawn half is the surface you can actually see — streets, roofs,
+/// awnings, railings — which is what a drop should land on.
+///
+/// Measured both ways (2026-11-09): rain over a Stormwind street was dying 11.5 yd up on an
+/// invisible lid; splitting the walking set moved the ground to 43.5 yd DOWN, the canal floor
+/// under the city, because the street itself had gone with it.
+pub fn accumulate_wmo_group_camera_collision_split(
+    group_bytes: &[u8],
+    drawn: (&mut Vec<[f32; 3]>, &mut Vec<u32>),
+    hidden: (&mut Vec<[f32; 3]>, &mut Vec<u32>),
+) {
+    let Ok(ParsedWmo::Group(group)) = parse_wmo(&mut Cursor::new(group_bytes)) else {
+        return;
+    };
+    let (drawn_pos, drawn_idx) = drawn;
+    let (hidden_pos, hidden_idx) = hidden;
+    // One remap per output: the same source vertex can land in both halves, as two vertices.
+    let (mut drawn_map, mut hidden_map): (HashMap<u16, u32>, HashMap<u16, u32>) =
+        (HashMap::new(), HashMap::new());
+    let n_tri = group.vertex_indices.len() / 3;
+    for t in 0..n_tri {
+        let Some(mopy) = group.material_info.get(t) else {
+            continue;
+        };
+        if mopy.flags & MOPY_NOCAMCOLLIDE != 0 {
+            continue;
+        }
+        let (positions, indices, map) = if mopy.flags & MOPY_COLLISION == 0 {
+            (&mut *drawn_pos, &mut *drawn_idx, &mut drawn_map)
+        } else {
+            (&mut *hidden_pos, &mut *hidden_idx, &mut hidden_map)
+        };
+        for k in 0..3 {
+            let Some(&vidx) = group.vertex_indices.get(t * 3 + k) else {
+                continue;
+            };
+            let Some(p) = group.vertex_positions.get(vidx as usize) else {
+                continue;
+            };
+            let global = *map.entry(vidx).or_insert_with(|| {
+                positions.push([p.x, p.y, p.z]);
+                (positions.len() - 1) as u32
+            });
+            indices.push(global);
+        }
+    }
 }
 
 /// Append one WMO group file's camera and line-of-sight triangles: every face but `NOCAMCOLLIDE`,
