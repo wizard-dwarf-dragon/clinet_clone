@@ -35,7 +35,9 @@ pub use torch_depth::{torch_flame_inside_bounds, LightOwner};
 // their startup constructor, the one-param main-world accessor, and the always-on wiring — used by
 // the asset foundation (`crate::assets`) and every material-building site; NOT gated on `enabled()`.
 pub(crate) use torch_depth::register_shared as register_torch_shared;
-pub use torch_depth::{new_torch_shared, SharedTorchBuffer, TorchDepthImage, TorchShared};
+pub use torch_depth::{
+    new_torch_shared, SharedTorchBuffer, TorchDepthImage, TorchDepthWanted, TorchShared,
+};
 
 /// The doodad spatial cell, a quarter ADT tile (133⅓ yd), as `terrain_stream::merge::CELL`.
 const CELL: f32 = 533.333_3 / 4.0;

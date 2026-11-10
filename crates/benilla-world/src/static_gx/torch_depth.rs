@@ -60,6 +60,9 @@ use bevy::math::Affine3A;
 /// MONKEY (live bank rank): each 512-square Depth32 face is 1 MiB. Sixteen static cubes plus
 /// eight compact live overlays cost 144 MiB; 384-square faces would cost 81 MiB.
 const TORCH_MAP_EDGE: u32 = 512;
+/// The array's edge while no torch-shadow lane is switched on ([`TorchDepthWanted`]): every
+/// material still binds it and nothing samples it, so it keeps its layers and gives up its texels.
+const TORCH_IDLE_EDGE: u32 = 1;
 pub(crate) const MAX_TORCH_MAPS: usize = 16;
 const MAX_TORCH_DYNAMIC: usize = 8;
 /// MONKEY (moving fixture): how many slots may be FULLY DYNAMIC in one frame - re-rendered from
@@ -282,13 +285,20 @@ impl Default for TorchShadowViews {
 /// MONKEY (live bank rank): 512×512×144-layer `Image` asset (render, sample, copy-src/dst),
 /// no CPU data) whose sampler descriptor carries `compare: Some(GreaterEqual)`, so its `GpuImage`
 /// sampler is a real comparison sampler and its default view is a `D2Array` over all 144 layers
-/// (wgpu's default view dimension for a multi-layer 2D texture). Created ONCE at startup by
-/// [`new_torch_shared`] (always — regardless of the interior-shadow cvars — because every model
-/// material binds it; a missing image would stall every material's bind group), inserted in the
-/// main world so material construction can clone the handle, and cloned into the render world so
-/// the depth node and static_gx's group-3 prepare can look its `GpuImage` up.
+/// (wgpu's default view dimension for a multi-layer 2D texture). The HANDLE is created once at
+/// startup by [`new_torch_shared`] (always — regardless of the interior-shadow cvars — because
+/// every model material binds it; a missing image would stall every material's bind group),
+/// inserted in the main world so material construction can clone the handle, and cloned into the
+/// render world so the depth node and static_gx's group-3 prepare can look its `GpuImage` up. The
+/// image under it is 1×1 a layer until a shadow lane is switched on ([`size_torch_depth`]).
 #[derive(Resource, Clone, ExtractResource)]
 pub struct TorchDepthImage(pub Handle<Image>);
+
+/// Whether a torch-shadow lane is switched on at all: the cvars, not the moment. The app lane
+/// writes it; [`size_torch_depth`] holds the array at [`TORCH_MAP_EDGE`] while it is set and at
+/// [`TORCH_IDLE_EDGE`] while it is not, which is 144 MiB of VRAM on the rungs that never cast one.
+#[derive(Resource, Default)]
+pub struct TorchDepthWanted(pub bool);
 
 /// MONKEY (torch shadows Phase 3A): the shared 16-fixture torch TABLE buffer — 6416 bytes of
 /// [`TorchTableUniform`] (`STORAGE | COPY_DST`), the entity receiver's `torch_table` at material
@@ -320,19 +330,34 @@ impl TorchShared<'_> {
 
 /// Create the shared torch depth image + table buffer (main world, `Startup` — `RenderDevice` and
 /// `Assets<Image>` are both live there). Called by the asset foundation next to the shared light
-/// buffer so the pair exists before any material is built, whatever the cvars say.
+/// buffer so the pair exists before any material is built, whatever the cvars say. The image is
+/// born idle; [`size_torch_depth`] grows it.
 pub fn new_torch_shared(
     device: &RenderDevice,
     images: &mut Assets<Image>,
 ) -> (TorchDepthImage, SharedTorchBuffer) {
-    let image = Image {
+    let buffer = device.create_buffer(&BufferDescriptor {
+        label: Some("wow_shared_torch_table"),
+        size: TORCH_TABLE_BYTES,
+        usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    (
+        TorchDepthImage(images.add(torch_image(TORCH_IDLE_EDGE))),
+        SharedTorchBuffer(buffer),
+    )
+}
+
+/// The shared depth array at `edge`² a layer.
+fn torch_image(edge: u32) -> Image {
+    Image {
         // A pure GPU render target: no CPU pixels, ever.
         data: None,
         texture_descriptor: TextureDescriptor {
             label: Some("torch_depth"),
             size: Extent3d {
-                width: TORCH_MAP_EDGE,
-                height: TORCH_MAP_EDGE,
+                width: edge,
+                height: edge,
                 depth_or_array_layers: TORCH_TEXTURE_LAYERS as u32,
             },
             mip_level_count: 1,
@@ -365,17 +390,38 @@ pub fn new_torch_shared(
         texture_view_descriptor: None,
         asset_usage: RenderAssetUsages::RENDER_WORLD,
         ..Default::default()
+    }
+}
+
+/// Resizes the shared array when [`TorchDepthWanted`] flips. Bevy rebuilds a material's bind
+/// group when the material changes, not when an image it binds does, so every material holding
+/// the handle is touched in the same frame; the retained pass and the depth node key on the
+/// texture's identity and follow by themselves.
+fn size_torch_depth(
+    wanted: Res<TorchDepthWanted>,
+    image: Option<Res<TorchDepthImage>>,
+    mut full: Local<bool>,
+    mut images: ResMut<Assets<Image>>,
+    mut models: ResMut<Assets<benilla_assets::materials::WowModelMaterial>>,
+    mut terrain: ResMut<Assets<benilla_assets::materials::TerrainMaterial>>,
+) {
+    let Some(image) = image else {
+        return;
     };
-    let buffer = device.create_buffer(&BufferDescriptor {
-        label: Some("wow_shared_torch_table"),
-        size: TORCH_TABLE_BYTES,
-        usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
-        mapped_at_creation: false,
-    });
-    (
-        TorchDepthImage(images.add(image)),
-        SharedTorchBuffer(buffer),
-    )
+    if wanted.0 == *full {
+        return;
+    }
+    let edge = if wanted.0 {
+        TORCH_MAP_EDGE
+    } else {
+        TORCH_IDLE_EDGE
+    };
+    if images.insert(image.0.id(), torch_image(edge)).is_err() {
+        return;
+    }
+    *full = wanted.0;
+    for _ in models.iter_mut() {}
+    for _ in terrain.iter_mut() {}
 }
 
 /// MONKEY (static torch cache): byte-identical std140/std430 table in BOTH receiver shaders.
@@ -666,6 +712,11 @@ fn prepare_torch_depth(
     // MONKEY (static torch cache): attachment views are allocated once per texture identity.
     let gpu_image = image.as_ref().and_then(|h| images.get(&h.0));
     match gpu_image {
+        // Idle, or a frame behind a resize: nothing here is a `TORCH_MAP_EDGE` target.
+        Some(gpu) if gpu.texture.width() != TORCH_MAP_EDGE => {
+            layers.views.clear();
+            layers.texture = None;
+        }
         Some(gpu) if layers.texture != Some(gpu.texture.id()) => {
             *cache.0.lock().unwrap() = [None; MAX_TORCH_MAPS];
             layers.views = (0..TORCH_TEXTURE_LAYERS as u32)
@@ -931,7 +982,13 @@ pub(crate) fn register_shared(app: &mut App) {
     app.add_plugins((
         ExtractResourcePlugin::<TorchDepthImage>::default(),
         ExtractResourcePlugin::<SharedTorchBuffer>::default(),
-    ));
+    ))
+    .init_resource::<TorchDepthWanted>()
+    // `Last`, where the app lane publishes the flag: the resize is extracted the frame it is asked.
+    .add_systems(
+        Last,
+        size_torch_depth.run_if(resource_changed::<TorchDepthWanted>),
+    );
     if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
         render_app.add_systems(
             Render,

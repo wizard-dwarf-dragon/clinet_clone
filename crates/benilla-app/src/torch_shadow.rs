@@ -70,7 +70,9 @@ use bevy::camera::primitives::Aabb;
 use crate::entities::{CarriedLightMotion, HeldLight};
 use benilla_world::model_render::{ModelKind, ModelPart, ShadowOccluder};
 use benilla_world::rig_palette::{RigPalettes, RigPart, RigSkin};
-use benilla_world::static_gx::{torch_flame_inside_bounds, LightOwner, StaticGx, TorchShadowViews};
+use benilla_world::static_gx::{
+    torch_flame_inside_bounds, LightOwner, StaticGx, TorchDepthWanted, TorchShadowViews,
+};
 use benilla_world::view::WorldCamera;
 
 use crate::char_select::ClientState;
@@ -203,7 +205,24 @@ impl Plugin for TorchShadowPlugin {
             .init_resource::<TorchShadowViews>()
             // The render world reads the published fixtures/caster through this.
             .add_plugins(ExtractResourcePlugin::<TorchShadowViews>::default())
-            .add_systems(Last, update_torch_shadows.in_set(ShadowSet::Lanes));
+            .add_systems(Last, update_torch_shadows.in_set(ShadowSet::Lanes))
+            .add_systems(
+                Last,
+                want_torch_depth.run_if(
+                    resource_exists::<TorchDepthWanted>
+                        .and(resource_exists_and_changed::<VideoConfig>),
+                ),
+            );
+    }
+}
+
+/// Publishes whether either shadow lane is switched on, which is what sizes the shared depth
+/// array. The cvars and not the sun: a resize touches every material, so it happens on a settings
+/// change and never at dusk.
+fn want_torch_depth(video: Res<VideoConfig>, mut wanted: ResMut<TorchDepthWanted>) {
+    let on = interior_shadows_on(&video) || video.exterior_shadows;
+    if wanted.0 != on {
+        wanted.0 = on;
     }
 }
 
