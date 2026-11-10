@@ -203,7 +203,8 @@ pub use ripple::{RippleStats, SIZE as RIPPLE_SIZE};
 pub(crate) use spatial::maintain_water_index;
 pub use spatial::WaterIndex;
 pub(crate) use surface::{
-    spawn_liquids, spawn_wmo_liquids, LiquidAssets, LiquidSoundSource, WetLattice,
+    build_liquids_task, spawn_built_liquids, spawn_wmo_liquids, LiquidAssets, LiquidBuild,
+    LiquidSoundSource, WetLattice,
 };
 pub use surface::{warm_liquid_mesh, LiquidSurface, RippleMap, WaterMapRef};
 
@@ -247,7 +248,8 @@ fn force_submersion(mut underwater: ResMut<Underwater>, mut frame: Local<u32>) {
 pub(crate) struct SubmersionVerdict;
 
 /// The liquid subsystem: the shared materials at startup, the submersion verdict and the drift
-/// cloud each frame. The terrain streamer spawns the surfaces with their tile ([`spawn_liquids`]).
+/// cloud each frame. The terrain streamer builds the surfaces on a task as their tile lands and spawns them when it
+/// answers ([`build_liquids_task`], [`spawn_built_liquids`]).
 pub(crate) struct LiquidPlugin;
 
 impl Plugin for LiquidPlugin {

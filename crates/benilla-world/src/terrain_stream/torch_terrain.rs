@@ -53,7 +53,7 @@ pub fn append_terrain_torch_triangles(
         let Some(adt) = adt_tiles.get(&ts.handle) else {
             continue;
         };
-        for chunk in &adt.chunks {
+        for chunk in adt.chunks.iter() {
             let Some((lo, hi)) = chunk_box(chunk) else {
                 continue;
             };

@@ -12,8 +12,9 @@ use bevy::camera::visibility::RenderLayers;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::pbr::ExtendedMaterial;
 use bevy::prelude::*;
+use bevy::tasks::{AsyncComputeTaskPool, Task};
 
-use super::query::{wet_footprint, world_planes, FoamPatch, LiquidSource, WmoPool};
+use super::query::{wet_footprint, world_planes, FoamPatch, LiquidSource, WaterChunkInfo, WmoPool};
 use super::{ripple, WaterStyle};
 use crate::collision::liquid_layers;
 use crate::lighting::WATER_SHININESS;
@@ -291,45 +292,101 @@ pub(crate) struct LiquidSoundSource {
     pub(crate) nibble: u8,
 }
 
-/// Spawn an ADT tile's liquid surfaces into `entities`, to despawn with the tile.
-pub(crate) fn spawn_liquids<'a>(
-    commands: &mut Commands,
-    liquids: impl Iterator<Item = &'a LiquidMesh>,
+/// One ADT liquid surface's share of a [`LiquidBuild`]: all of it that needs no world.
+struct BuiltSurface {
+    mesh: Mesh,
+    info: WaterChunkInfo,
+    /// The waterline for the camera sweep under `cameraWaterCollision`; nothing else queries it.
+    collider: Option<Collider>,
+}
+
+/// An ADT tile's liquid surfaces, built ahead of their spawn. The lattice, the shoreline and the
+/// meshes are the whole cost of a wet tile (43-100 ms on an ocean one, against under a
+/// millisecond to spawn them), so a tile streamed in mid-play builds them on a task
+/// ([`build_liquids_task`]) and the frame it lands in pays only [`spawn_built_liquids`].
+pub(crate) struct LiquidBuild {
+    lattice: Option<Arc<WetLattice>>,
+    shoreline: Option<Arc<Shoreline>>,
+    /// One per liquid, in the order they were given.
+    surfaces: Vec<BuiltSurface>,
+}
+
+/// Build a tile's liquid surfaces from all of its liquids at once.
+fn build_liquids(
+    batch: &[&LiquidMesh],
     // The owning tile's terrain, for the shore foam: the waterline on a coast is where the ground
     // rises through the water plane, and nothing in the liquid data alone records it
     // ([`shore_distances`]).
     chunks: &[ChunkMesh],
     // The map's water classification: which water the mirrors serve, where the probes stand.
-    planar: Option<&std::sync::Arc<dyn WaterClasses>>,
-    liquid_assets: Option<&LiquidAssets>,
+    planar: Option<&Arc<dyn WaterClasses>>,
+) -> LiquidBuild {
+    // One lattice for the whole tile: a chunk cannot tell where its water ends from itself alone.
+    let lattice = WetLattice::build(batch.iter().copied()).map(Arc::new);
+    let shoreline = Shoreline::build(batch, chunks).map(Arc::new);
+    let surfaces = batch
+        .iter()
+        .map(|lq| BuiltSurface {
+            mesh: liquid_bevy_mesh(
+                lq,
+                None,
+                lattice.as_deref(),
+                planar.map(|p| &**p),
+                true,
+                shoreline.as_deref(),
+            ),
+            info: wet_footprint(lq, &Transform::IDENTITY, LiquidSource::AdtChunk)
+                .with_planes(planar.map(|p| p.planes(lq))),
+            collider: liquid_collider(lq),
+        })
+        .collect();
+    LiquidBuild {
+        lattice,
+        shoreline,
+        surfaces,
+    }
+}
+
+/// [`build_liquids`] for a whole tile on the compute pool, `None` for a dry one. The spawn must
+/// hand [`spawn_built_liquids`] the same liquids in the same order: the tile's chunks, in turn.
+pub(crate) fn build_liquids_task(
+    chunks: &Arc<Vec<ChunkMesh>>,
+    planar: Option<&Arc<dyn WaterClasses>>,
+) -> Option<Task<LiquidBuild>> {
+    chunks.iter().any(|c| !c.liquids.is_empty()).then(|| {
+        let (chunks, planar) = (chunks.clone(), planar.cloned());
+        AsyncComputeTaskPool::get().spawn(async move {
+            let batch: Vec<&LiquidMesh> = chunks.iter().flat_map(|c| c.liquids.iter()).collect();
+            build_liquids(&batch, &chunks, planar.as_ref())
+        })
+    })
+}
+
+/// Spawn an ADT tile's built liquid surfaces into `entities`, to despawn with the tile.
+/// `liquids` are the ones `built` was made from, in the same order.
+pub(crate) fn spawn_built_liquids<'a>(
+    commands: &mut Commands,
+    liquids: impl Iterator<Item = &'a LiquidMesh>,
+    built: LiquidBuild,
+    planar: Option<&Arc<dyn WaterClasses>>,
+    liquid: &LiquidAssets,
     meshes: &mut Assets<Mesh>,
     entities: &mut Vec<Entity>,
 ) {
-    let Some(liquid) = liquid_assets else {
-        return;
-    };
-    // One lattice for the whole tile: a chunk cannot tell where its water ends from itself alone.
-    let batch: Vec<&LiquidMesh> = liquids.collect();
-    let lattice = WetLattice::build(batch.iter().copied()).map(Arc::new);
-    let shoreline = Shoreline::build(&batch, chunks).map(Arc::new);
-    for lq in batch {
+    let LiquidBuild {
+        lattice,
+        shoreline,
+        surfaces,
+    } = built;
+    for (lq, surface) in liquids.zip(surfaces) {
         // The scene fog (the ADT passes submit none and draw under the scene submit `0x66ff20`),
         // and never a scroll, though ADT magma is nibble 6: its kernel zeroes the v-translate.
         let Some(material) = liquid.material(lq.kind, LiquidPath::Adt, false, MagmaTone::AsShipped)
         else {
             continue; // this kind's frames failed to load (warned at setup)
         };
-        let info = wet_footprint(lq, &Transform::IDENTITY, LiquidSource::AdtChunk)
-            .with_planes(planar.map(|p| p.planes(lq)));
         let foam = !lq.kind.is_fullbright(); // white surf is a water thing
-        let coarse = meshes.add(liquid_bevy_mesh(
-            lq,
-            None,
-            lattice.as_deref(),
-            planar.map(|p| &**p),
-            true,
-            shoreline.as_deref(),
-        ));
+        let coarse = meshes.add(surface.mesh);
         let fine = (!lq.kind.is_fullbright())
             .then(|| LiquidFine::new(lq, coarse.clone(), &lattice, &shoreline, planar));
         entities.push(
@@ -347,7 +404,7 @@ pub(crate) fn spawn_liquids<'a>(
                     // (`0x683700`), one entity per MCNK layer. The exterior cull is its only
                     // `Visibility` writer.
                     crate::exterior_cull::ExteriorScene,
-                    info,
+                    surface.info,
                     LiquidSoundSource {
                         nibble: lq.sound_nibble,
                     },
@@ -369,8 +426,7 @@ pub(crate) fn spawn_liquids<'a>(
                 .entity(*entities.last().expect("just pushed"))
                 .insert(WaterMapRef(p.clone()));
         }
-        // The waterline for the camera sweep under `cameraWaterCollision`; nothing else queries it.
-        if let Some(collider) = liquid_collider(lq) {
+        if let Some(collider) = surface.collider {
             commands
                 .entity(*entities.last().expect("just pushed"))
                 .insert((collider, RigidBody::Static, liquid_layers()));
@@ -523,7 +579,7 @@ fn liquid_collider(lq: &LiquidMesh) -> Option<Collider> {
 /// ends gives the wrong answer at every chunk border, because a chunk whose water runs straight into
 /// the next one looks, from the inside, exactly like a chunk whose water stops there — and drawing
 /// foam on that reading would put a line across open sea every 33 yards. The tile streamer hands
-/// [`spawn_liquids`] every chunk of a tile at once, so the lattice is built from all of them
+/// [`build_liquids`] every chunk of a tile at once, so the lattice is built from all of them
 /// together and each surface measures against the whole.
 ///
 /// `known` is the union of the batch's grids — the ground this batch can actually speak for. A cell
@@ -1647,7 +1703,7 @@ mod tests {
         }
     }
 
-    /// The smallest MCLQ sheet `spawn_liquids` builds: 2×2 vertices at `at`.
+    /// The smallest MCLQ sheet `build_liquids` builds: 2×2 vertices at `at`.
     fn one_sheet(at: [f32; 3]) -> LiquidMesh {
         let [x, y, z] = at;
         LiquidMesh {
@@ -1669,7 +1725,7 @@ mod tests {
         }
     }
 
-    /// Only the ADT still-water material, without which `spawn_liquids` spawns nothing.
+    /// Only the ADT still-water material, without which `spawn_built_liquids` spawns nothing.
     fn adt_assets() -> LiquidAssets {
         LiquidAssets {
             materials: HashMap::from([(
@@ -1702,12 +1758,13 @@ mod tests {
             .run_system_once(
                 move |mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>| {
                     let mut ents = Vec::new();
-                    spawn_liquids(
+                    let batch: Vec<&LiquidMesh> = sheets.iter().collect();
+                    spawn_built_liquids(
                         &mut commands,
                         sheets.iter(),
-                        &[],
+                        build_liquids(&batch, &[], None),
                         None,
-                        Some(&assets),
+                        &assets,
                         &mut meshes,
                         &mut ents,
                     );

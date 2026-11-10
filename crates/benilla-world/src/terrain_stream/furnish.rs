@@ -108,7 +108,8 @@ pub(super) fn furnish_tile_cells(
             });
             built += 1;
         }
-        tile.furnished = true;
+        // Its water too: a tile is resident with all of it up, so the cover and a capture wait.
+        tile.furnished = tile.liquid_build.is_none();
     }
     activity.cells_spawned += built as u32;
     activity.furnish_ms += t0.elapsed().as_secs_f32() * 1000.0;
@@ -132,5 +133,75 @@ mod tests {
             frames <= 30,
             "a 5-tile row must land within ~half a second at 60 Hz, got {frames} frames"
         );
+    }
+
+    /// A tile whose water is still building is not resident, however many cells are up: the
+    /// loading cover and a capture count `furnished`, and would otherwise show a dry sea.
+    #[test]
+    fn a_tile_waits_for_its_liquid_build_to_be_furnished() {
+        use crate::terrain_stream::{StreamActivity, TerrainStreamer, TileState, ViewFocus};
+        use benilla_assets::AdtTile;
+        use bevy::prelude::*;
+        use bevy::tasks::{AsyncComputeTaskPool, TaskPool};
+
+        let mut app = App::new();
+        app.add_plugins(bevy::asset::AssetPlugin::default())
+            .init_asset::<AdtTile>()
+            .init_asset::<Mesh>()
+            .init_resource::<StreamActivity>()
+            .insert_resource(ViewFocus::camera())
+            .add_systems(Update, super::furnish_tile_cells);
+        let handle = app
+            .world_mut()
+            .resource_mut::<Assets<AdtTile>>()
+            .add(AdtTile {
+                shading: Vec::new(),
+                layer_array: Handle::default(),
+                alpha_array: Handle::default(),
+                shadow_array: Handle::default(),
+                doodads: Vec::new(),
+                wmos: Vec::new(),
+                chunks: Default::default(),
+                planar: None,
+            });
+        let root = app.world_mut().spawn_empty().id();
+        let mut streamer = TerrainStreamer::default();
+        streamer.tiles.insert(
+            (32, 48),
+            TileState {
+                handle,
+                entity: Some(root),
+                material: Some(Handle::default()),
+                next_cell: 0,
+                furnished: false,
+                placements: Vec::new(),
+                liquid: Vec::new(),
+                // A build that never answers.
+                liquid_build: Some(
+                    AsyncComputeTaskPool::get_or_init(TaskPool::new).spawn(std::future::pending()),
+                ),
+                wall: None,
+                clutter: Vec::new(),
+                welds: Vec::new(),
+                merged: Vec::new(),
+            },
+        );
+        app.insert_resource(streamer);
+        let furnished =
+            |app: &App| app.world().resource::<TerrainStreamer>().tiles[&(32, 48)].furnished;
+
+        app.update();
+        assert!(
+            !furnished(&app),
+            "every cell is walked, the water is not up"
+        );
+        app.world_mut()
+            .resource_mut::<TerrainStreamer>()
+            .tiles
+            .get_mut(&(32, 48))
+            .expect("the tile")
+            .liquid_build = None;
+        app.update();
+        assert!(furnished(&app), "the build answered: the tile is resident");
     }
 }

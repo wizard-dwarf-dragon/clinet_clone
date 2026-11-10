@@ -794,7 +794,7 @@ mod tests {
     }
 
     /// One MCNK liquid layer's world box at `at`: a flat 33.333 yd sheet, the granularity
-    /// `spawn_liquids` produces (one entity per `LiquidMesh`).
+    /// `spawn_built_liquids` produces (one entity per `LiquidMesh`).
     fn lake(at: Vec3) -> Aabb {
         const CELL: f32 = 33.333 / 2.0;
         Aabb::from_min_max(

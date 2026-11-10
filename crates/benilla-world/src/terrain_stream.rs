@@ -5,6 +5,9 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
+use bevy::tasks::futures_lite::future;
+use bevy::tasks::{block_on, Task};
+
 use benilla_assets::coords::{bevy_to_wow, placement_rotation, wow_to_bevy};
 use benilla_assets::{AdtTile, M2Model, WdtIndex, WmoModel};
 use benilla_formats::{Doodad, WmoInstance};
@@ -16,7 +19,7 @@ use crate::clutter::{scatter_tile_clutter, ClutterConfig, GroundClutter};
 use crate::collision::{walk_layers, GroundDecalSurface, PickOccluder};
 use crate::interior::WmoResidency;
 use crate::lighting::SharedLightBuffer;
-use crate::liquid::{spawn_liquids, LiquidAssets};
+use crate::liquid::{build_liquids_task, spawn_built_liquids, LiquidAssets, LiquidBuild};
 use crate::model_render::MaterialCache;
 use crate::schedule::WorldStage;
 use crate::view::WorldCamera;
@@ -77,13 +80,13 @@ pub struct TerrainStreamer {
     focus: (i32, i32),
     /// The window's `(inner, outer)` half-widths last frame, logged once per change.
     reach: Option<(i32, i32)>,
-    /// The map's WDT tile index: ADT requests wait for it and consult its `MAIN` grid.
-    wdt: Option<Handle<WdtIndex>>,
-    /// The WDT failed to load: stream every tile ungated rather than show no world.
     /// The window last streamed around, the unchanged-frame skip's key. The focus chunk and not
     /// its tile: the wanted set moves on chunk lines, so a tile key requested a far row only when
     /// the viewer next changed tile, up to a tile late.
     window: Option<StreamWindow>,
+    /// The map's WDT tile index: ADT requests wait for it and consult its `MAIN` grid.
+    wdt: Option<Handle<WdtIndex>>,
+    /// The WDT failed to load: stream every tile ungated rather than show no world.
     wdt_ungated: bool,
     /// This WMO-only map's one building is registered as a placement.
     global_wmo: bool,
@@ -123,6 +126,9 @@ struct TileState {
     /// The uniqueIds of the placements this tile references, released when it unloads.
     placements: Vec<u32>,
     liquid: Vec<Entity>,
+    /// The tile's liquid surfaces being built, started as it lands; `liquid` fills when this
+    /// answers, and the tile is not `furnished` before. `None` on a dry tile and once spawned.
+    liquid_build: Option<Task<LiquidBuild>>,
     /// The impassable-chunk wall collider, a body of its own since its audience differs.
     wall: Option<Entity>,
     /// The per-chunk `ClutterChunk`s, whose meshes are children and despawn with them.
@@ -601,6 +607,7 @@ fn stream_terrain(
         return;
     }
     state.focus = (cx, cy);
+    state.window = Some(window);
     if state.reach != Some((window.inner, window.outer)) {
         state.reach = Some((window.inner, window.outer));
         info!(
@@ -613,7 +620,6 @@ fn stream_terrain(
     }
 
     // Every tile the outer window touches on the 64×64 grid, less those the WDT's `MAIN` bit 0
-    state.window = Some(window);
     // says do not exist, as the reference tests (`0x69863c`).
     let mut desired = window.wanted_tiles();
     if let Some(w) = wdt_index {
@@ -712,6 +718,7 @@ fn stream_terrain(
                     furnished: false,
                     placements: Vec::new(),
                     liquid: Vec::new(),
+                    liquid_build: None,
                     wall: None,
                     clutter: Vec::new(),
                     welds: Vec::new(),
@@ -789,17 +796,13 @@ fn stream_terrain(
             tile.placements.push(w.unique_id);
         }
 
-        let mut liquid_ents = Vec::new();
-        spawn_liquids(
-            &mut commands,
-            adt.chunks.iter().flat_map(|c| c.liquids.iter()),
-            &adt.chunks,
-            adt.planar.as_ref(),
-            liquid_assets.as_deref(),
-            &mut meshes,
-            &mut liquid_ents,
-        );
-        tile.liquid = liquid_ents;
+        // The liquid surfaces build off this thread and spawn below: an ocean tile's lattice,
+        // shoreline and meshes are 43-100 ms, which six tiles of a fresh row landing a frame
+        // apart made half a second of long frames. Without the materials nothing would spawn,
+        // so nothing builds.
+        if liquid_assets.is_some() {
+            tile.liquid_build = build_liquids_task(&adt.chunks, adt.planar.as_ref());
+        }
 
         // Ground clutter per chunk, meshed lazily within ~70 yd by `stream_chunk_clutter`.
         if let (Some(clutter), Some(clutter_cfg)) = (clutter.as_ref(), clutter_cfg.as_ref()) {
@@ -819,6 +822,34 @@ fn stream_terrain(
         // Past the budget the rest waits a frame; the `entity` guard above makes this re-entrant.
         if Instant::now() >= tile_deadline {
             break;
+        }
+    }
+
+    // Spawn the liquid surfaces whose build has answered. Unpaced (the loading cover, a capture)
+    // every build is waited for here, the frame's landings building side by side: nothing is on
+    // screen to hitch, and a tile's water is up in the frame its ground is, as it was when the
+    // landing built it.
+    for tile in state.tiles.values_mut() {
+        let Some(built) = tile.liquid_build.as_mut().and_then(|task| {
+            if focus.paced {
+                block_on(future::poll_once(task))
+            } else {
+                Some(block_on(task))
+            }
+        }) else {
+            continue;
+        };
+        tile.liquid_build = None;
+        if let (Some(adt), Some(liquid)) = (tiles.get(&tile.handle), liquid_assets.as_deref()) {
+            spawn_built_liquids(
+                &mut commands,
+                adt.chunks.iter().flat_map(|c| c.liquids.iter()),
+                built,
+                adt.planar.as_ref(),
+                liquid,
+                &mut meshes,
+                &mut tile.liquid,
+            );
         }
     }
 
@@ -1352,6 +1383,7 @@ mod straddler_tests {
             furnished: false,
             placements: uids.to_vec(),
             liquid: Vec::new(),
+            liquid_build: None,
             wall: None,
             clutter: Vec::new(),
             welds: Vec::new(),

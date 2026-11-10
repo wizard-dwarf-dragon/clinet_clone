@@ -195,6 +195,7 @@ mod tests {
             furnished: false,
             placements: Vec::new(),
             liquid: Vec::new(),
+            liquid_build: None,
             wall: None,
             clutter: Vec::new(),
             welds: Vec::new(),
