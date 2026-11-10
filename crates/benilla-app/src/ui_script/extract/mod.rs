@@ -26,6 +26,15 @@ fn gate_log_enabled() -> bool {
     *ON.get_or_init(|| std::env::var("WOW_UI_GATE").as_deref() == Ok("1"))
 }
 
+/// `WOW_CAPTURE_UI_GATE=1`: a capture keeps the extract gate and the splice, the two paths a
+/// played frame takes. A capture otherwise converts in full every frame, so the image never
+/// depends on what an earlier frame left behind -- and so prices an interface at several times
+/// what the player pays for it. For pricing only: a held payload's cursor icon goes stale.
+fn capture_keeps_gate() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("WOW_CAPTURE_UI_GATE").as_deref() == Ok("1"))
+}
+
 /// `WOW_UI_DIFF=1`: name the first base-lane quad that changed; it pins the full conversion.
 fn ui_diff_enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -718,7 +727,9 @@ pub(super) fn paint_script(
     // sweep runs only there, and a refused pane would otherwise sit empty until something else
     // in the UI happened to change.
     let pool_handover = booths.unit_panes.take_handover();
-    let settled = capture.is_none()
+    // Whether this frame converts in full because it is a capture's.
+    let capture_full = capture.is_some() && !capture_keeps_gate();
+    let settled = !capture_full
         && !pool_handover
         && prev.dims == Some(dims)
         && prev.generation == generation
@@ -782,7 +793,7 @@ pub(super) fn paint_script(
                 break 'splice;
             }};
         }
-        if capture.is_some() {
+        if capture_full {
             no_splice!("capture mode");
         }
         if pool_handover {

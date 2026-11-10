@@ -222,6 +222,7 @@
 - `WOW_CAPTURE_SPELLS` — benilla-app/src/capture/fixtures.rs
 - `WOW_CAPTURE_STABLE` — benilla-app/src/capture/mod.rs
 - `WOW_CAPTURE_UI` — benilla-app/src/capture/scenarios.rs, benilla-app/src/ui_script/mod.rs, benilla-app/src/video.rs
+- `WOW_CAPTURE_UI_GATE` — benilla-app/src/ui_script/extract/mod.rs
 - `WOW_CAPTURE_WIND_T` — benilla-world/src/wind/mod.rs
 - `WOW_CAST_TRACE` — benilla-app/src/net.rs
 - `WOW_CENSUS_PLACE` — benilla-world/src/lighting/daylight/census.rs
