@@ -69,4 +69,16 @@ pub fn tuned_default_plugins(primary_window: Window) -> PluginGroupBuilder {
         .disable::<bevy::anti_alias::AntiAliasPlugin>()
         // No gamepad input; 1.12's bindings are keyboard/mouse.
         .disable::<bevy::gilrs::GilrsPlugin>()
+        // wgpu's default hint reserves device memory in 128-512 MiB blocks and rounds every
+        // allocation under 32 MiB up to a power of two. Parked in Stormwind the smaller blocks
+        // hold 185 MiB less VRAM and 423 MiB less host-visible memory, at the same frame time
+        // parked and riding.
+        .set(bevy::render::RenderPlugin {
+            render_creation: bevy::render::settings::WgpuSettings {
+                memory_hints: bevy::render::settings::MemoryHints::MemoryUsage,
+                ..default()
+            }
+            .into(),
+            ..default()
+        })
 }
