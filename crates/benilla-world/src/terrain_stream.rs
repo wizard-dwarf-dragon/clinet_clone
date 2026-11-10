@@ -271,6 +271,12 @@ impl ViewFocus {
         }
     }
 
+    /// Paces a focus that has no avatar: a capture's travelling camera
+    /// (`WOW_PROBE_TRAVEL`), which streams a settled world the way a walking player does.
+    pub fn set_paced(&mut self, paced: bool) {
+        self.paced = paced;
+    }
+
     /// The stream follows the body's own ground, so residency is a fact about the player; a
     /// detached eye streams wherever the camera went.
     pub fn follows_body(&self) -> bool {

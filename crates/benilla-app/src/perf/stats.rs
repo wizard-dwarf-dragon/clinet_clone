@@ -111,6 +111,7 @@ pub(super) fn sample_frame_time(
     _pin: bevy::ecs::system::NonSendMarker,
     time: Res<Time<Real>>,
     mut stats: ResMut<FrameStats>,
+    split: Option<Res<super::journal_split::FrameSplit>>,
 ) {
     let wall_ms = time.delta_secs() * 1000.0;
     stats.wall.push(wall_ms);
@@ -128,7 +129,13 @@ pub(super) fn sample_frame_time(
 
     // The first frame's delta is the startup gap, not a hitch.
     if wall_ms > HITCH_LOG_MS && stats.wall.len() > 1 {
-        warn!("frame hitch: {wall_ms:.0} ms (main thread blocked this long)");
+        // A run that journals names the schedule it was spent in; the same line without.
+        match split.and_then(|s| s.worst_recent()) {
+            Some(split) => {
+                warn!("frame hitch: {wall_ms:.0} ms (main thread blocked this long): {split}")
+            }
+            None => warn!("frame hitch: {wall_ms:.0} ms (main thread blocked this long)"),
+        }
     }
 }
 

@@ -31,7 +31,7 @@ pub(crate) mod camera;
 mod camera_channel;
 pub(crate) mod camera_dynamics;
 mod controller;
-mod world_focus;
+pub(crate) mod world_focus;
 // The remembered camera pose, inside `player/` to read the rig's `pub(super)` fields.
 mod camera_saved;
 mod camera_water;

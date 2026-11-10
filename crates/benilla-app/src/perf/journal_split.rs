@@ -15,6 +15,9 @@
 //!   fired at the VM outside its tick. The first two fall inside `w_update`; `ui_events` falls
 //!   wherever the firing system ran.
 //!
+//! The same marks keep the last few frames whole ([`FrameSplit::worst_recent`]), so a hitch's
+//! warning and a travel probe's long frame name the schedule they were spent in.
+//!
 //! Armed at boot for a run that journals ([`super::journal::journal_wanted_at_boot`]); a journal
 //! switched on mid-session leaves the cells empty, not zero.
 
@@ -37,9 +40,13 @@ const UI_CELLS: usize = 3;
 #[derive(ScheduleLabel, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct SplitMark(u8);
 
+/// The frames kept whole behind the one in progress. A frame clock's delta trails the frame it
+/// measures by one or two, so a reader takes the costliest of these and not the newest.
+const RECENT: usize = 3;
+
 /// One journal second's sums.
 #[derive(Resource, Default)]
-pub(super) struct FrameSplit {
+pub(crate) struct FrameSplit {
     /// The previous mark, whichever it was.
     last: Option<Instant>,
     /// Seconds per span, and how many times each closed: the journal flushes from inside
@@ -49,6 +56,10 @@ pub(super) struct FrameSplit {
     /// Microseconds per interface cell, and the frames they were summed over.
     ui: [u64; UI_CELLS],
     ui_frames: u32,
+    /// The frame in progress, ms per header cell, and the [`RECENT`] before it, newest first. A
+    /// frame here runs from `First` to the next frame's, so its `w_out` is the gap after it.
+    cur: [f32; SPANS + UI_CELLS],
+    recent: [[f32; SPANS + UI_CELLS]; RECENT],
 }
 
 impl FrameSplit {
@@ -56,8 +67,40 @@ impl FrameSplit {
     pub(super) fn restart(&mut self) {
         *self = Self {
             last: self.last,
+            cur: self.cur,
+            recent: self.recent,
             ..Self::default()
         };
+    }
+
+    /// The costliest of the last few frames, cell by cell: `out 1.2 first 0.1 ... events 0.0`.
+    /// `None` before a frame has closed.
+    pub(crate) fn worst_recent(&self) -> Option<String> {
+        let wall = |f: &[f32; SPANS + UI_CELLS]| f[..SPANS].iter().sum::<f32>();
+        let worst = self
+            .recent
+            .iter()
+            .max_by(|a, b| wall(a).total_cmp(&wall(b)))
+            .filter(|f| wall(f) > 0.0)?;
+        Some(
+            HEADER
+                .split(',')
+                .zip(worst)
+                .map(|(cell, ms)| format!("{} {ms:.1}", cell.trim_start_matches("w_")))
+                .collect::<Vec<_>>()
+                .join(" "),
+        )
+    }
+
+    /// Close span `i` at `secs`; the opening mark's close ends the frame.
+    fn close(&mut self, i: usize, secs: f64) {
+        self.sum[i] += secs;
+        self.closed[i] += 1;
+        self.cur[i] = (secs * 1000.0) as f32;
+        if i == 0 {
+            self.recent.rotate_right(1);
+            self.recent[0] = std::mem::take(&mut self.cur);
+        }
     }
 
     /// The row's cells, `,<one per header cell>`, and the reset.
@@ -114,8 +157,7 @@ pub(super) fn arm(app: &mut App) {
         app.add_systems(label, move |mut split: ResMut<FrameSplit>| {
             let now = Instant::now();
             if let Some(prev) = split.last.replace(now) {
-                split.sum[i] += (now - prev).as_secs_f64();
-                split.closed[i] += 1;
+                split.close(i, (now - prev).as_secs_f64());
             }
         });
         // One system: the parallel executor's task scope would be the mark's whole cost.
@@ -139,17 +181,21 @@ fn meter_ui(
     script: Option<NonSendMut<benilla_ui::script::UiScript>>,
 ) {
     split.ui_frames += 1;
+    let mut us = [0u64; UI_CELLS];
     // `stamped`, or the previous frame's phases count twice (`UiFrameCost::stamped`).
     if let Some(cost) = cost.filter(|c| c.stamped) {
-        split.ui[0] += cost.tick as u64;
-        split.ui[1] +=
-            (cost.resolve + cost.measure + cost.extract + cost.convert + cost.diff) as u64;
+        us[0] += cost.tick as u64;
+        us[1] += (cost.resolve + cost.measure + cost.extract + cost.convert + cost.diff) as u64;
     }
     if let Some(mesh) = mesh.filter(|m| m.rebuilt) {
-        split.ui[1] += mesh.total as u64;
+        us[1] += mesh.total as u64;
     }
     if let Some(mut script) = script {
-        split.ui[2] += script.take_fired_nanos() / 1000;
+        us[2] += script.take_fired_nanos() / 1000;
+    }
+    for (k, us) in us.into_iter().enumerate() {
+        split.ui[k] += us;
+        split.cur[SPANS + k] = us as f32 / 1000.0;
     }
 }
 
@@ -190,5 +236,33 @@ mod tests {
         // The first frame's opening mark has no predecessor; every other mark closed twice.
         assert_eq!(split.closed, [1, 2, 2, 2, 2, 2, 2]);
         assert_eq!(split.ui_frames, 2);
+    }
+
+    /// A hitch is named by the costliest frame still held, whichever of them it was, and the
+    /// journal's flush each second does not forget it.
+    #[test]
+    fn the_costliest_recent_frame_is_the_one_named() {
+        let mut split = FrameSplit::default();
+        assert_eq!(split.worst_recent(), None, "no frame has closed");
+        for update_ms in [4.0, 280.0, 5.0] {
+            split.close(4, update_ms / 1000.0);
+            split.cur[SPANS] = update_ms as f32 / 2.0;
+            split.close(0, 0.001);
+        }
+        split.restart();
+        assert_eq!(
+            split.worst_recent().as_deref(),
+            Some(
+                "out 1.0 first 0.0 pre 0.0 fixed 0.0 update 280.0 post 0.0 last 0.0 \
+                 ui_tick 140.0 ui_paint 0.0 ui_events 0.0"
+            )
+        );
+        // Three frames on, it has left the window.
+        for _ in 0..RECENT {
+            split.close(0, 0.001);
+        }
+        assert!(split
+            .worst_recent()
+            .is_some_and(|s| s.contains("update 0.0")));
     }
 }

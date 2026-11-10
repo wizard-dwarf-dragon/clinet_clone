@@ -273,6 +273,13 @@ pub(crate) const PROBE_VARS: &[ProbeVar] = &[
         purpose: "x,y,z[,map] — the dock `WOW_PROBE=crossing` boards from (map defaults to 0 and must be sent)",
         wall_clock: false,
     },
+    ProbeVar {
+        name: "WOW_PROBE_TRAVEL",
+        purpose: "<yd/s> — a `WOW_FPS_PROBE` camera travels along its level heading from a finished load, the stream paced as in play, and names each frame of 20 ms or more",
+        // The journey reads real time, but it rides `WOW_FPS_PROBE`, whose window already runs
+        // continuously.
+        wall_clock: false,
+    },
     // ── The character-select probe: advances on wire replies, not on a clock ───────────────
     ProbeVar {
         name: "WOW_PROBE_CHARCREATE",

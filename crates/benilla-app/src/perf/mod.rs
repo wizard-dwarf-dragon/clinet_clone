@@ -34,6 +34,8 @@ mod hud;
 mod journal;
 mod journal_split;
 #[cfg(feature = "dev")]
+pub(crate) use journal_split::FrameSplit;
+#[cfg(feature = "dev")]
 mod main_split;
 #[cfg(feature = "dev")]
 mod phases;

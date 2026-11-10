@@ -51,7 +51,7 @@ pub(super) fn publish_viewer(
 
 /// Tells the world where to stream from each frame, before the stream stage; a cinematic, which
 /// streams from the camera, also puts the body on the settle hold.
-pub(super) fn publish_view_focus(
+pub(crate) fn publish_view_focus(
     mut focus: ResMut<ViewFocus>,
     mut player: Option<ResMut<Player>>,
     roster: Option<Res<crate::char_select::Roster>>,

@@ -321,6 +321,19 @@ fn credit_clear_run(credit: u32, run: u32) -> u32 {
     (credit + run).min(BUILD_CAP_FRAMES)
 }
 
+/// How long a world scene's settle waits on its load ([`world_is_loading`]) before it settles on
+/// the image alone, as every scene did.
+const WORLD_WAIT: Duration = Duration::from_secs(60);
+
+/// A world scene's load is still running: its settle has not begun. The settle and its caps count
+/// frames and the load runs on the wall clock, so a window drawing 450 frames a second (focused,
+/// unsynced: the owner's settings) spent a 30-frame settle, and a golden water scene's whole cap,
+/// on the clear colour before the first tile landed, and a vista shot whatever had arrived.
+/// `complete` is `WorldLoadProgress::complete`, `None` with no world plugin.
+fn world_is_loading(world_scene: bool, complete: Option<bool>, waited: Duration) -> bool {
+    world_scene && complete == Some(false) && waited < WORLD_WAIT
+}
+
 /// What a build that has settled, or reached its cap, does with its last frame ([`settle_verdict`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Settle {
@@ -690,6 +703,8 @@ struct CaptureCtx {
     gpu_samples: Vec<f32>,
     /// Process CPU seconds at the first sample, the baseline for the probe line's `cpu_ms`.
     probe_cpu_start: Option<f64>,
+    /// [`probe_travel`]: when the probe's camera set off, at its first sample.
+    travel_from: Option<Instant>,
     /// Wall-clock start of the run ([`capture_deadline`]). A real [`Instant`]: under the frozen
     /// clock `Time<Real>` is itself manual and would only count frames.
     started: Instant,
@@ -1065,6 +1080,7 @@ impl Plugin for CapturePlugin {
                 probe_samples: Vec::new(),
                 gpu_samples: Vec::new(),
                 probe_cpu_start: None,
+                travel_from: None,
                 started: Instant::now(),
                 deadline: capture_deadline(),
                 frames: 0,
@@ -1086,6 +1102,16 @@ impl Plugin for CapturePlugin {
             .add_systems(Update, seed_ui_fixture.before(crate::ui_unit::UnitFeed))
             .add_systems(Update, realm_list::seed_realm_list)
             .add_systems(Last, drive_capture);
+        // Registered only for a travelling probe: a system that returns on its first line still
+        // moves a frame.
+        if probe_frames > 0 && probe_travel().is_some() {
+            app.add_systems(
+                Update,
+                pace_travel
+                    .after(crate::player::world_focus::publish_view_focus)
+                    .before(WorldStage::Stream),
+            );
+        }
     }
 }
 
@@ -1150,11 +1176,48 @@ fn pin_scene(
                 ctx.shot,
                 ctx.burst,
             );
-            (wow_to_bevy(eye), wow_to_bevy(look))
+            let by = travel_offset(eye, look, ctx.travel_from);
+            (
+                wow_to_bevy([eye[0] + by[0], eye[1] + by[1], eye[2]]),
+                wow_to_bevy([look[0] + by[0], look[1] + by[1], look[2]]),
+            )
         }
     };
     for mut t in &mut cam {
         *t = Transform::from_translation(eye).looking_at(look, Vec3::Y);
+    }
+}
+
+/// `WOW_PROBE_TRAVEL=<yd/s>`: a perf probe's camera travels along its heading at this speed while
+/// it samples, level, with the stream paced as a settled player's is. A parked probe prices a
+/// frame; this one prices arriving tiles, which is where a played session's long frames are (a
+/// run is 7 yd/s, a mount 11.2 or 14). Off without the probe.
+fn probe_travel() -> Option<f32> {
+    static SPEED: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
+    *SPEED.get_or_init(|| {
+        std::env::var("WOW_PROBE_TRAVEL")
+            .ok()
+            .and_then(|v| v.parse::<f32>().ok())
+            .filter(|s| s.is_finite() && *s != 0.0)
+    })
+}
+
+/// How far a travelling probe has come from its scene's pose, WoW X and Y: wall-clock seconds
+/// since `from` at [`probe_travel`], along the eye's level heading. Zero for a parked probe, and
+/// for a view straight down, which has no heading.
+fn travel_offset(eye: [f32; 3], look: [f32; 3], from: Option<Instant>) -> [f32; 2] {
+    let (Some(speed), Some(from)) = (probe_travel(), from) else {
+        return [0.0; 2];
+    };
+    let heading = Vec2::new(look[0] - eye[0], look[1] - eye[1]).normalize_or_zero();
+    (heading * speed * from.elapsed().as_secs_f32()).to_array()
+}
+
+/// A travelling probe's stream is paced: a capture has no avatar, so its focus is the camera's
+/// and unpaced, which spawns a whole arriving tile in one frame as an entry under the cover does.
+fn pace_travel(ctx: Res<CaptureCtx>, mut focus: ResMut<benilla_world::terrain_stream::ViewFocus>) {
+    if ctx.travel_from.is_some() {
+        focus.set_paced(true);
     }
 }
 
@@ -1174,7 +1237,31 @@ pub(crate) struct ProbeCensus<'w, 's> {
     particles: Query<'w, 's, &'static benilla_world::particles::ParticleEmitter>,
     parts: Query<'w, 's, &'static ViewVisibility, With<benilla_world::model_render::ModelPart>>,
     entities: Query<'w, 's, ()>,
+    /// A travelling probe sets off from a finished load ([`travel_may_start`]).
+    progress: Option<Res<'w, benilla_world::terrain_stream::WorldLoadProgress>>,
+    /// The frame's split by schedule, in a run that journals: a long frame names where it went.
+    split: Option<Res<'w, crate::perf::FrameSplit>>,
 }
+
+/// A travelling probe's warm-up cap: frames to wait on the load's own tail before setting off
+/// regardless, so a scene that never reads complete still measures.
+const TRAVEL_SETTLE_CAP: u32 = 6000;
+
+/// Whether a travelling probe may set off after `warmed` warm-up frames: the load has to be
+/// complete, since the image settles before the far rings do and their arrival would be charged
+/// to the journey. A parked probe never waits.
+fn travel_may_start(
+    progress: Option<&benilla_world::terrain_stream::WorldLoadProgress>,
+    warmed: u32,
+) -> bool {
+    probe_travel().is_none()
+        || warmed >= TRAVEL_SETTLE_CAP
+        || progress.is_some_and(|p| p.complete && p.presentable())
+}
+
+/// A travelling probe names each frame at or past this, as it happens: the per-system report's
+/// `worst` column is a second wide, and a line between two of its windows says which.
+const TRAVEL_LONG_MS: f32 = 20.0;
 
 /// Drive the capture lifecycle: settle, age, screenshot or probe, exit.
 /// The driver's last two parameters, bundled: Bevy caps a system at sixteen and `drive_capture`
@@ -1305,6 +1392,17 @@ fn drive_capture(
                     .spawn((Screenshot::primary_window(), StabilityShot))
                     .observe(watch_frame);
             }
+            // A world still loading holds the settle at its first frame.
+            let n = if world_is_loading(
+                ctx.scenario.is_some() && fixture_age.is_none(),
+                census.progress.as_deref().map(|p| p.complete),
+                ctx.started.elapsed(),
+            ) {
+                watch.stable = 0;
+                0
+            } else {
+                n
+            };
             let stable = stable_frames(ctx.name);
             let capped = n + 1 >= build_cap_frames(ctx.name, ctx.flat_credit);
             if capped {
@@ -1545,8 +1643,15 @@ fn drive_capture(
             }
         }
         Phase::ProbeWarmup(n) => {
-            if n + 1 >= PROBE_WARMUP_FRAMES {
+            if n + 1 >= PROBE_WARMUP_FRAMES && travel_may_start(census.progress.as_deref(), n) {
                 ctx.probe_cpu_start = crate::perf::process_cpu_secs();
+                if let Some(speed) = probe_travel() {
+                    ctx.travel_from = Some(Instant::now());
+                    eprintln!(
+                        "FPS_PROBE_TRAVEL start speed={speed} warmed={n} complete={}",
+                        census.progress.as_deref().is_some_and(|p| p.complete)
+                    );
+                }
                 Phase::Probing(0)
             } else {
                 Phase::ProbeWarmup(n + 1)
@@ -1555,6 +1660,18 @@ fn drive_capture(
         Phase::Probing(n) => {
             let ms = time.delta_secs() * 1000.0;
             ctx.probe_samples.push(ms);
+            if let Some(from) = ctx.travel_from.filter(|_| ms >= TRAVEL_LONG_MS) {
+                eprintln!(
+                    "FPS_PROBE_LONG frame={n} ms={ms:.1} at={:.2}s entities={} {}",
+                    from.elapsed().as_secs_f32(),
+                    census.entities.iter().len(),
+                    census
+                        .split
+                        .as_ref()
+                        .and_then(|s| s.worst_recent())
+                        .unwrap_or_default()
+                );
+            }
             // The meter reads zero until its first delta lands; a zero is "not yet" and is dropped.
             if let Some(gpu) = gpu.as_ref() {
                 let ns = gpu.0.load(std::sync::atomic::Ordering::Relaxed);
@@ -1697,5 +1814,24 @@ fn drive_capture(
             (true, false) => clock.pause(),
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{world_is_loading, WORLD_WAIT};
+    use std::time::Duration;
+
+    /// A world scene holds its settle for a load in progress and for nothing else: a finished
+    /// load, a glue screen or fixture viewer, a run with no world plugin, and a load that has
+    /// outlived the wait all settle on the image, as they always did.
+    #[test]
+    fn only_a_world_scene_mid_load_holds_its_settle() {
+        let early = Duration::from_secs(2);
+        assert!(world_is_loading(true, Some(false), early));
+        assert!(!world_is_loading(true, Some(true), early));
+        assert!(!world_is_loading(false, Some(false), early));
+        assert!(!world_is_loading(true, None, early));
+        assert!(!world_is_loading(true, Some(false), WORLD_WAIT));
     }
 }
