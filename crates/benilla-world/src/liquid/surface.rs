@@ -15,6 +15,7 @@ use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, Task};
 
 use super::query::{wet_footprint, world_planes, FoamPatch, LiquidSource, WaterChunkInfo, WmoPool};
+use super::tiers::{mesh_tiers, LiquidTierGeometry, SurfaceTiers, TierGeometry};
 use super::{ripple, WaterStyle};
 use crate::collision::liquid_layers;
 use crate::lighting::WATER_SHININESS;
@@ -295,6 +296,8 @@ pub(crate) struct LiquidSoundSource {
 /// One ADT liquid surface's share of a [`LiquidBuild`]: all of it that needs no world.
 struct BuiltSurface {
     mesh: Mesh,
+    /// The mesh's summary for the reflection tiers, read off it here: it is render-world only.
+    tiers: Option<SurfaceTiers>,
     info: WaterChunkInfo,
     /// The waterline for the camera sweep under `cameraWaterCollision`; nothing else queries it.
     collider: Option<Collider>,
@@ -335,18 +338,23 @@ fn build_liquids(
     let shoreline = Shoreline::build(batch, chunks).map(Arc::new);
     let surfaces: Vec<_> = batch
         .iter()
-        .map(|lq| BuiltSurface {
-            mesh: liquid_bevy_mesh(
+        .map(|lq| {
+            let mesh = liquid_bevy_mesh(
                 lq,
                 None,
                 lattice.as_deref(),
                 planar.map(|p| &**p),
                 true,
                 shoreline.as_deref(),
-            ),
-            info: wet_footprint(lq, &Transform::IDENTITY, LiquidSource::AdtChunk)
-                .with_planes(planar.map(|p| p.planes(lq))),
-            collider: liquid_collider(lq),
+            );
+            BuiltSurface {
+                // Absolute coordinates: the surface spawns at the identity.
+                tiers: mesh_tiers(&mesh, &GlobalTransform::IDENTITY),
+                mesh,
+                info: wet_footprint(lq, &Transform::IDENTITY, LiquidSource::AdtChunk)
+                    .with_planes(planar.map(|p| p.planes(lq))),
+                collider: liquid_collider(lq),
+            }
         })
         .collect();
     LiquidBuild {
@@ -437,6 +445,11 @@ pub(crate) fn spawn_built_liquids<'a>(
             commands
                 .entity(*entities.last().expect("just pushed"))
                 .insert(fine);
+        }
+        if let Some(tiers) = surface.tiers {
+            commands
+                .entity(*entities.last().expect("just pushed"))
+                .insert(tiers);
         }
         if let Some(p) = planar {
             commands
@@ -1161,8 +1174,8 @@ fn liquid_bevy_mesh_sub(
     }
 
     let n = positions.len();
-    // Grown by `push`, each holds up to twice what it uses, and the mesh keeps its main-world
-    // copy for the surface's life: a far clip's shore cells are ~300 MiB of these.
+    // Grown by `push`, each holds up to twice what it uses: a far clip's shore cells are
+    // ~300 MiB of these on their way to the GPU.
     positions.shrink_to_fit();
     uvs.shrink_to_fit();
     uv1.shrink_to_fit();
@@ -1171,9 +1184,11 @@ fn liquid_bevy_mesh_sub(
     planar_w.shrink_to_fit();
     flows.shrink_to_fit();
     indices.shrink_to_fit();
+    // Render-world only: the vertices leave the main world the frame the mesh is added. What the
+    // main world asks of a surface is answered before that ([`super::tiers`], the swim grid).
     let mut mesh = Mesh::new(
         PrimitiveTopology::TriangleList,
-        RenderAssetUsages::default(),
+        RenderAssetUsages::RENDER_WORLD,
     );
     mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
     // WoW up (0, 0, 1) is Bevy up (0, 1, 0).
@@ -1241,6 +1256,8 @@ pub fn warm_liquid_mesh(body_color: bool) -> Mesh {
 /// One WMO group's liquid surface in the root's model space.
 struct WmoBuiltSurface {
     mesh: Mesh,
+    /// The lanes of the mesh a placement's summary reads; the mesh is render-world only.
+    tiers: Option<Arc<TierGeometry>>,
     /// The camera's waterline, model-local under a placement's `transform`.
     collider: Option<Collider>,
 }
@@ -1261,9 +1278,13 @@ pub(crate) struct WmoLiquidBuild {
 /// spawns its pools on. The meshes live as long as this does or a placement draws them.
 pub(crate) struct WmoLiquids {
     planar: Option<Arc<dyn WaterClasses>>,
-    /// One per group: the surface's mesh and the camera's waterline.
-    surfaces: Vec<Option<(Handle<Mesh>, Option<Collider>)>>,
+    /// One per group: the surface's mesh, the lanes its summary reads and the camera's
+    /// waterline.
+    surfaces: Vec<Option<WmoPoolParts>>,
 }
+
+/// One WMO pool's share of a [`WmoLiquids`].
+type WmoPoolParts = (Handle<Mesh>, Option<Arc<TierGeometry>>, Option<Collider>);
 
 impl WmoLiquidBuild {
     /// Hand the built meshes to the asset store.
@@ -1273,7 +1294,7 @@ impl WmoLiquidBuild {
             surfaces: self
                 .surfaces
                 .into_iter()
-                .map(|s| s.map(|s| (meshes.add(s.mesh), s.collider)))
+                .map(|s| s.map(|s| (meshes.add(s.mesh), s.tiers, s.collider)))
                 .collect(),
         }
     }
@@ -1310,15 +1331,17 @@ pub(crate) fn build_wmo_liquids(
                         .copied()
                 })
                 .flatten();
+            let mesh = liquid_bevy_mesh(
+                lq,
+                body_color,
+                lattice.as_ref(),
+                planar.as_deref(),
+                false,
+                None,
+            );
             Some(WmoBuiltSurface {
-                mesh: liquid_bevy_mesh(
-                    lq,
-                    body_color,
-                    lattice.as_ref(),
-                    planar.as_deref(),
-                    false,
-                    None,
-                ),
+                tiers: TierGeometry::of(&mesh).map(Arc::new),
+                mesh,
                 collider: liquid_collider(lq),
             })
         })
@@ -1346,7 +1369,7 @@ pub(crate) fn spawn_wmo_liquid(
     let Some(liquid) = liquid_assets else {
         return;
     };
-    let Some((mesh, collider)) = built.surfaces.get(group).and_then(Option::as_ref) else {
+    let Some((mesh, tiers, collider)) = built.surfaces.get(group).and_then(Option::as_ref) else {
         return;
     };
     let path = LiquidPath::wmo(interior);
@@ -1388,6 +1411,11 @@ pub(crate) fn spawn_wmo_liquid(
     );
     if !lq.kind.is_fullbright() {
         commands.entity(entity).insert(FoamPatch);
+    }
+    if let Some(tiers) = tiers {
+        commands
+            .entity(entity)
+            .insert(LiquidTierGeometry(tiers.clone()));
     }
     if let Some(collider) = collider.clone() {
         commands
