@@ -27,20 +27,7 @@ struct DomeColors {
     sky4: vec4<f32>, // 1.8°
     fog: vec4<f32>,  // horizon (0°) and below: LightIntBand row 7
     warp: vec4<f32>, // x = dawn/dusk warp strength S (0 = off), y = sun azimuth (rad), zw reserved
-    // MONKEY (sky): x = skyQuality (0 Classic), y = reserved, z = night-sky alpha, w = glow
-    // strength.
-    fx: vec4<f32>,
-    // MONKEY (sky): xyz = camera to the visible sun, w unused.
-    sun: vec4<f32>,
-    // MONKEY (sky): rgb = glow colour (gamma), w unused.
-    glow: vec4<f32>,
-    // MONKEY (fog): MonkeyFrame rows B-D (all zero = Classic).
-    mf_fog_b: vec4<f32>,
-    mf_fog_c: vec4<f32>,
-    mf_fog_d: vec4<f32>,
 };
-// MONKEY (polish): x = the sky clock (s, wrapped at a day), written per frame outside the material.
-@group(#{MATERIAL_BIND_GROUP}) @binding(101) var<storage, read> sky_clock: vec4<f32>;
 
 // Glow `g` for a sun-relative azimuth phase, sampled linearly like `0x6d0f50` from the reference's
 // six-keyframe wrap-around table at `0xce9af8` (written by `0x6ce210`); 0.125 is the sun bearing.
@@ -110,25 +97,75 @@ fn dome_color(c: DomeColors, dir: vec3<f32>) -> vec3<f32> {
 
 // ---- dome law: end ---------------------------------------------------------------------------------
 
-@group(#{MATERIAL_BIND_GROUP}) @binding(100) var<uniform> sky: DomeColors;
+// The dome's material: the law's seven rows first, so the water's copies of the law read the same
+// bytes, then this fork's own rows. They sit OUTSIDE the law because the water's shaders bind only
+// the seven (the test compares the law's text across all three).
+struct SkyDome {
+    dome: DomeColors,
+    // MONKEY (sky): x = skyQuality (0 Classic), y = reserved, z = night-sky alpha, w = glow
+    // strength.
+    fx: vec4<f32>,
+    // MONKEY (sky): xyz = camera to the visible sun, w unused.
+    sun: vec4<f32>,
+    // MONKEY (sky): rgb = glow colour (gamma), w unused.
+    glow: vec4<f32>,
+    // MONKEY (fog): MonkeyFrame rows B-D (all zero = Classic).
+    mf_fog_b: vec4<f32>,
+    mf_fog_c: vec4<f32>,
+    mf_fog_d: vec4<f32>,
+};
+@group(#{MATERIAL_BIND_GROUP}) @binding(100) var<uniform> sky: SkyDome;
+// MONKEY (polish): x = the sky clock (s, wrapped at a day), written per frame outside the material.
+@group(#{MATERIAL_BIND_GROUP}) @binding(101) var<storage, read> sky_clock: vec4<f32>;
+
+#ifdef SKY_FX
+// MONKEY (sky): the four mid rings as the law warps them along `dir`, for the Enhanced gradient.
+// The law keeps them as locals of `dome_color` (the water asks it for a colour and nothing else),
+// so this repeats its warp: the same calls on the same arguments, in the same order.
+struct DomeRings {
+    s1: vec3<f32>,
+    s2c: vec3<f32>,
+    s3: vec3<f32>,
+    s4: vec3<f32>,
+};
+fn dome_rings(c: DomeColors, dir: vec3<f32>) -> DomeRings {
+    var r = DomeRings(c.sky1.rgb, c.sky2.rgb, c.sky3.rgb, c.sky4.rgb);
+    let warp_s = c.warp.x;
+    if (warp_s > 0.0) {
+        let az = fract((atan2(dir.z, dir.x) - c.warp.y) / 6.2831853 + 0.125);
+        let seg = az * 24.0;
+        let s0 = floor(seg);
+        let f = seg - s0;
+        let g0 = azimuth_glow(s0 / 24.0);
+        let g1 = azimuth_glow((s0 + 1.0) / 24.0);
+        r.s1 = mix(warp_one(c, c.sky1.rgb, g0, warp_s), warp_one(c, c.sky1.rgb, g1, warp_s), f);
+        r.s2c = mix(warp_one(c, c.sky2.rgb, g0, warp_s), warp_one(c, c.sky2.rgb, g1, warp_s), f);
+        r.s3 = mix(warp_one(c, c.sky3.rgb, g0, warp_s), warp_one(c, c.sky3.rgb, g1, warp_s), f);
+        r.s4 = mix(warp_one(c, c.sky4.rgb, g0, warp_s), warp_one(c, c.sky4.rgb, g1, warp_s), f);
+    }
+    return r;
+}
+#endif
 
 @fragment
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     // Direction from the camera to this dome fragment; the colour is the dome law's along it.
     let dir = normalize(in.world_position.xyz - view.world_position.xyz);
-    let col = dome_color(sky, dir);
+    let col = dome_color(sky.dome, dir);
 
     // MONKEY (sky): Enhanced/High. The same stops through a monotone cubic in linear light, then
     // the sun glow and the night sky added in linear light, back to gamma, dithered.
 #ifdef SKY_FX
     if (sky.fx.x >= 0.5) {
+        let rings = dome_rings(sky.dome, dir);
+        let elev = degrees(asin(clamp(dir.y, -1.0, 1.0)));
         let stops = array<vec3<f32>, 6>(
-            sky_fx::srgb_to_linear(sky.fog.rgb),
-            sky_fx::srgb_to_linear(s4),
-            sky_fx::srgb_to_linear(s3),
-            sky_fx::srgb_to_linear(s2c),
-            sky_fx::srgb_to_linear(s1),
-            sky_fx::srgb_to_linear(sky.sky0.rgb),
+            sky_fx::srgb_to_linear(sky.dome.fog.rgb),
+            sky_fx::srgb_to_linear(rings.s4),
+            sky_fx::srgb_to_linear(rings.s3),
+            sky_fx::srgb_to_linear(rings.s2c),
+            sky_fx::srgb_to_linear(rings.s1),
+            sky_fx::srgb_to_linear(sky.dome.sky0.rgb),
         );
         var lin = sky_fx::smooth_gradient(elev, stops);
         // MONKEY (fix-sky): the Modern fog horizon goes into the gradient, in linear light, BEFORE
@@ -136,7 +173,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         // not erased at 0° (the Classic tail below applies it to `col` instead).
         if (fog_hook::fog_is_modern(sky.mf_fog_d)) {
             let far = fog_hook::fog_modern_colour(
-                sky.fog.rgb, dir, 1.0e9, sky.mf_fog_b, sky.mf_fog_c, sky.mf_fog_d,
+                sky.dome.fog.rgb, dir, 1.0e9, sky.mf_fog_b, sky.mf_fog_c, sky.mf_fog_d,
             );
             let w = 1.0 - smoothstep(0.0, 0.26179939, asin(clamp(dir.y, -1.0, 1.0)));
             lin = mix(lin, sky_fx::srgb_to_linear(far), w);
@@ -170,7 +207,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     // MONKEY (fog): Modern eases the low band into the world's far fog colour after the Classic
     // gradient (Enhanced/High mixes it in above); Classic fog returns `col` unchanged.
     let rgb = fog_hook::fog_sky_horizon(
-        col, sky.fog.rgb, dir, sky.mf_fog_b, sky.mf_fog_c, sky.mf_fog_d,
+        col, sky.dome.fog.rgb, dir, sky.mf_fog_b, sky.mf_fog_c, sky.mf_fog_d,
     );
     return vec4<f32>(rgb, 1.0);
 }
