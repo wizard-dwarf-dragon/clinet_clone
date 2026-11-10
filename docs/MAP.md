@@ -528,6 +528,7 @@
 - `WOW_PROBE_SHOW` — benilla-water/src/probe.rs
 - `WOW_PROBE_STONE` — benilla-app/src/capture/probe_stone.rs, benilla-app/src/dev.rs
 - `WOW_PROBE_TRACE` — benilla-water/src/probe.rs
+- `WOW_PROBE_TRAVEL` — benilla-app/src/capture/mod.rs
 - `WOW_PROBE_UI_ONE_TEX` — benilla-app/src/ui_pass.rs
 - `WOW_PROBE_UNCAP` — benilla-app/src/capture/mod.rs
 - `WOW_PROBE_VENDOR_SWAP` — benilla-app/src/dev.rs
