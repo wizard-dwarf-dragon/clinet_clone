@@ -424,6 +424,7 @@ pub fn run(build: BuildId) -> AppExit {
     // cost and the GPU's per-pass split to `benilla-config/Diagnostics/fps-journal.csv`;
     // `WOW_FPS_JOURNAL=<csv>` is the harness lever.
     .add_plugins(perf::FpsJournalPlugin)
+    .add_plugins(perf::heap_plugin)
     // The game as one group on top of the engine; `game_plugins.rs` has its members, its
     // load-bearing ordering edges and the test that builds it headless.
     .add_plugins(game_plugins::GamePlugins {

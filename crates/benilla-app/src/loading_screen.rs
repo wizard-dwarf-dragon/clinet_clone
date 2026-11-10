@@ -557,6 +557,9 @@ fn drive_loading_screen(
             screen.ready_frames += 1;
             if screen.ready_frames >= CLEAR_AFTER_READY_FRAMES {
                 screen.dismiss();
+                // A load's decode buffers are all freed by now, and none of them is back with
+                // the kernel.
+                crate::perf::release_freed_pages();
                 info!(
                     "loading screen: cleared ({}/{} resident, {:.1}s)",
                     progress.ready,

@@ -11,9 +11,10 @@
 //! - [`trace`] / [`journal`]: the CSV instruments (`WOW_STREAM_TRACE`, `WOW_FPS_JOURNAL`); the
 //!   journal also answers the `fpsJournal` CVar, in every build,
 //! - [`stall`]: the stuck-main-thread self-sampler (`sample` on macOS, `/proc` on Linux),
-//! - [`census`]: the env-gated premise counters.
+//! - [`census`]: the env-gated premise counters,
+//! - [`heap`]: the allocator's freed pages, handed back to the kernel.
 //!
-//! `clock` and `journal` compile in the player build; everything else is
+//! `clock`, `journal` and `heap` compile in the player build; everything else is
 //! `#[cfg(feature = "dev")]`, and the journal depends on nothing on the dev side.
 //!
 //! Apple GPUs lack `TIMESTAMP_QUERY_INSIDE_PASSES`, so bevy's render diagnostics carry CPU spans
@@ -29,6 +30,7 @@ mod clock;
 mod crash_inject;
 #[cfg(feature = "dev")]
 mod gpu;
+mod heap;
 #[cfg(feature = "dev")]
 mod hud;
 mod journal;
@@ -59,6 +61,7 @@ pub(crate) use blend_check::BlendMismatchShared;
 pub(crate) use clock::{process_cpu_secs, process_faults, system_cpu_ticks, thread_cpu_table};
 #[cfg(feature = "dev")]
 pub(crate) use gpu::{GpuMsShared, WgpuCensusShared};
+pub(crate) use heap::{plugin as heap_plugin, release_freed_pages};
 #[cfg(feature = "dev")]
 pub(crate) use hud::PerfHud;
 pub(crate) use journal::FpsJournalPlugin;
