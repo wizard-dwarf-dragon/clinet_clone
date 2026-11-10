@@ -1161,6 +1161,16 @@ fn liquid_bevy_mesh_sub(
     }
 
     let n = positions.len();
+    // Grown by `push`, each holds up to twice what it uses, and the mesh keeps its main-world
+    // copy for the surface's life: a far clip's shore cells are ~300 MiB of these.
+    positions.shrink_to_fit();
+    uvs.shrink_to_fit();
+    uv1.shrink_to_fit();
+    shore_offsets.shrink_to_fit();
+    normals.shrink_to_fit();
+    planar_w.shrink_to_fit();
+    flows.shrink_to_fit();
+    indices.shrink_to_fit();
     let mut mesh = Mesh::new(
         PrimitiveTopology::TriangleList,
         RenderAssetUsages::default(),

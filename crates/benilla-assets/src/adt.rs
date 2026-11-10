@@ -39,7 +39,8 @@ pub struct AdtTile {
     /// WMO building placements (raw WoW coords).
     pub wmos: Vec<WmoInstance>,
     /// The decoded MCNK chunks, kept resident: the app derives the collider, the MCLQ liquids and
-    /// the ground clutter from them. Shared, so a task can build from them ([`Arc`]).
+    /// the ground clutter from them. Shared, so a task can build from them ([`Arc`]). Without
+    /// their alpha maps, which moved into [`Self::alpha_array`].
     pub chunks: Arc<Vec<ChunkMesh>>,
     /// The map's whole water classification — which water the planar mirrors serve and where the
     /// probes stand — shared by all its tiles; `None` on a dry tile.
@@ -147,7 +148,7 @@ impl AssetLoader for AdtLoader {
         let mut bytes = Vec::new();
         reader.read_to_end(&mut bytes).await?;
         let to_io = |e: anyhow::Error| std::io::Error::other(format!("{e:#}"));
-        let tile = adt_to_tile_mesh(&bytes).map_err(to_io)?;
+        let mut tile = adt_to_tile_mesh(&bytes).map_err(to_io)?;
 
         // Layer array: a solid-green fallback at index 0, then each unique layer texture, packed
         // once the whole tile is read.
@@ -161,7 +162,10 @@ impl AssetLoader for AdtLoader {
 
         let mut shading: Vec<ChunkShading> = Vec::with_capacity(tile.chunks.len());
 
-        for chunk in tile.chunks.iter() {
+        for chunk in tile.chunks.iter_mut() {
+            // The array below is the alpha map's only reader, and the chunks stay resident for
+            // the tile's life: 16 KiB a chunk, ~4 MiB a tile, kept for nothing.
+            let alpha_map = chunk.alpha_map.take();
             // A hole-emptied chunk takes no alpha or shadow slot either.
             if chunk.indices.len() < 3 {
                 shading.push(ChunkShading::default());
@@ -186,7 +190,7 @@ impl AssetLoader for AdtLoader {
                 li[slot] = li[0];
             }
 
-            let ai = match &chunk.alpha_map {
+            let ai = match &alpha_map {
                 Some(rgba) => {
                     alpha_buf.extend_from_slice(rgba);
                     alpha_count += 1;
