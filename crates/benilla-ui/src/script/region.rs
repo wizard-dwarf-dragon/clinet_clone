@@ -496,7 +496,9 @@ pub(crate) fn implicit_creation_anchor(model: &mut Model, rh: RegionHandle) {
         }
         RegionKind::Title => return,
     }
-    model.touch_layout();
+    // The region's first anchors, so its entry onto the roster: every target is the owner.
+    let targets = vec![owner_id; data.anchors.len()];
+    model.touch_layout_retarget_region(rh, &[], &targets);
 }
 
 /// The middle-row point a justify word selects, as the FontString post-step (`0x771480`) and the
@@ -525,7 +527,7 @@ pub(crate) fn anchor_unanchored_at(
         return;
     }
     data.anchors = vec![Anchor::new(point, owner_id, point, 0.0, 0.0)];
-    model.touch_layout();
+    model.touch_layout_retarget_region(rh, &[], &[owner_id]);
 }
 
 /// [`implicit_creation_anchor`] for the loader, which holds region wrappers.

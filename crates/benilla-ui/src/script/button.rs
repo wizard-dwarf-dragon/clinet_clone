@@ -341,12 +341,14 @@ fn ensure_slot(lua: &Lua, this: &Table, slot: Slot) -> mlua::Result<u32> {
                     ..Default::default()
                 },
             );
-            model.touch_layout(); // a region entered the layout gate's read set
             if let Some(frame) = model.arena.frame_mut(h) {
                 if let KindState::Button(bs) = &mut frame.kind_state {
                     slot.set(bs, Some(rh));
                 }
             }
+            // Minted before its anchor, so the anchor appends it to the cached graph as a leaf: a
+            // button an addon builds at runtime is a `CreateFrame` and three of these.
+            let _ = model.region_id(rh);
             // Only a new region gets an implicit anchor: a state texture fills the button
             // (`0x778f9d`/`0x7790db`), a label goes to the adopter (`0x778dc0` → `0x778d20`).
             match slot {
@@ -375,8 +377,8 @@ fn swap_slot(
         return Err(mlua::Error::runtime("not a Button"));
     };
     let outgoing = slot.get(bs).filter(|old| Some(*old) != rh);
+    // No layout touch: which region a slot names is paint state, and no rect reads it.
     slot.set(bs, rh);
-    model.touch_layout();
     Ok(outgoing)
 }
 
@@ -531,8 +533,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let id = ensure_slot(lua, &this, Slot::Text)?;
             let mut model = lua.app_data_mut::<Model>().expect("model app_data");
             let rh = *model.id_to_region.get(&id).expect("text region id");
-            model.region_data.entry(rh).or_default().text = Some(text);
-            model.touch_measure(rh);
+            model.write_text(rh, Some(text));
             Ok(())
         })?,
     )?;

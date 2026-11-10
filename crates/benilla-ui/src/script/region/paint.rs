@@ -809,7 +809,16 @@ impl crate::script::UiScript {
     /// as `CSimpleTexture::GetWidth` (`0x770720`) falls back to the texels; without one such a
     /// region stays where it was.
     pub fn set_texture_size_probe(&mut self, probe: crate::script::TextureSizeProbe) {
-        self.model_mut().texture_size_probe = Some(probe);
+        let mut model = self.model_mut();
+        model.texture_size_probe = Some(probe);
+        // Every art-sized region's span just changed its answer, and neither the node hashes nor
+        // the gate's fingerprint read the probe: forget both, so the next resolve derives in full
+        // scope. The live client installs this before the interface loads; a harness that
+        // installs it after (`tick_bench`) left 48 art-sized textures rectless, which
+        // `WOW_LAYOUT_VERIFY` reported as a red at HEAD for three weeks.
+        model.touch_layout();
+        model.layout_fingerprint = None;
+        model.layout_scope.invalidate();
     }
 }
 

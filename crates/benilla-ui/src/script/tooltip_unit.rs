@@ -496,17 +496,9 @@ impl super::UiScript {
         {
             let mut model = self.model_mut();
             clear_content(&mut model, h);
-            let input = model.layout_inputs.entry(h).or_default();
             // Anchor only: the frame's own clamp flag (`Frame::clamped_to_screen`, G flags bit 4)
             // slides a plate near the window edge back on screen.
-            let new = Anchor::new(Point::Bottom, root_id, Point::BottomLeft, ui_x, ui_y);
-            // Compare-then-touch, so a still cursor does not dirty the layout.
-            let same =
-                input.anchors.len() == 1 && super::object::anchor_bits_eq(&input.anchors[0], &new);
-            if !same {
-                input.anchors = vec![new];
-                model.touch_layout();
-            }
+            seat_on_cursor(&mut model, h, root_id, ui_x, ui_y);
         }
         fire_cleared(&self.lua, h);
         // A cross-interior entry's `|cffb0b0b0` wrap modulates the gold: faint gold, not grey.
@@ -608,27 +600,26 @@ impl super::UiScript {
 /// Returns without touching anything when the pointer has not moved, as before.
 fn seat_on_cursor(model: &mut Model, h: FrameHandle, root_id: u32, ui_x: f32, ui_y: f32) {
     let new = Anchor::new(Point::Bottom, root_id, Point::BottomLeft, ui_x, ui_y);
-    let value_only = {
-        let input = model.layout_inputs.entry(h).or_default();
-        let verdict = match &input.anchors[..] {
-            // A still pointer never re-layouts.
-            [only] if super::object::anchor_bits_eq(only, &new) => return,
-            [only] => {
-                only.point == new.point
-                    && only.relative_to == new.relative_to
-                    && only.relative_point == new.relative_point
-            }
-            // Seated by another arm, or not seated at all: the roster changes, so the graph has
-            // to be derived in full. This is the raise, which happens once per hover.
-            _ => false,
-        };
-        input.anchors = vec![new];
-        verdict
+    let input = model.layout_inputs.entry(h).or_default();
+    let value_only = match &input.anchors[..] {
+        // A still pointer never re-layouts.
+        [only] if super::object::anchor_bits_eq(only, &new) => return,
+        [only] => {
+            only.point == new.point
+                && only.relative_to == new.relative_to
+                && only.relative_point == new.relative_point
+        }
+        // Seated by another arm, or not seated at all. This is the raise, once per hover.
+        _ => false,
     };
+    // The raise re-points the plate's edges like any `SetPoint` that changes its target; it used
+    // to derive the whole graph, a hitch on every signpost and minimap dot the pointer crossed.
+    let old: Vec<u32> = input.anchors.iter().map(|a| a.relative_to).collect();
+    input.anchors = vec![new];
     if value_only {
         model.touch_layout_frame(h);
     } else {
-        model.touch_layout();
+        model.touch_layout_retarget_frame(h, &old, &[root_id]);
     }
 }
 

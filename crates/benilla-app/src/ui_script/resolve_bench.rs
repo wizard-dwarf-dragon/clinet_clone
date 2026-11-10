@@ -383,17 +383,25 @@ fn a_region_moving_every_frame_costs_no_graph_derivation_on_the_shipped_ui() {
     )
     .unwrap();
 
-    // Positive control: a birth moves the roster, so it must derive.
+    // Positive control: a write the per-node ledger cannot describe must derive. It used to be the
+    // birth above, until a new frame and a new texture learned to join the cached graph as leaves.
     let born_at = s.layout_derivations();
+    s.run(
+        r#"
+        BenchSlider2 = CreateFrame("Slider", "BenchSlider2", UIParent)
+        BenchSlider2:SetThumbTexture("Interface\\Buttons\\UI-SliderBar-Button-Horizontal")
+        "#,
+    )
+    .unwrap();
     for _ in 0..6 {
         s.run("bench_spark2_frame()").unwrap();
         app_frame_ticked(&mut s, 1.0 / 144.0);
     }
     assert!(
         s.layout_derivations() > born_at,
-        "creating a frame and a texture must derive the graph — a birth moves the roster, which \
-         is the one thing the per-node ledger cannot describe. Reading zero here means \
-         `layout_derivations` never moves and the assertion below is vacuous."
+        "a slider's first thumb must derive the graph — its rect is the one a leaf cannot carry, \
+         so that write site still gives up naming. Reading zero here means `layout_derivations` never moves and the \
+         assertion below is vacuous."
     );
 
     let derives_before = s.layout_derivations();

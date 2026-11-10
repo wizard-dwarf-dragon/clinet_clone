@@ -632,6 +632,10 @@ pub(crate) struct Model {
     /// the last sweep, which asks only these; `None` walks all. A site that forgets to name its
     /// region is caught by `WOW_LAYOUT_VERIFY`, on for every test here, which panics on the miss.
     pub(crate) measure_dirty: Option<Vec<crate::widget::RegionHandle>>,
+    /// FontStrings whose text has gone to or from empty an odd number of times since the last
+    /// resolve, which names them and empties this. Even is a round trip: a tooltip cleared and
+    /// rebuilt with the same lines every hover frame must leave the layout epoch alone.
+    pub(crate) text_flips: HashSet<crate::widget::RegionHandle>,
     /// Per message frame, `(lines_gen, env hash)` at its last request-free sweep; a match skips it.
     /// A destroyed frame's entry is inert: generational handles never match again.
     pub(crate) msg_swept: std::collections::HashMap<crate::widget::FrameHandle, (u64, u64)>,
@@ -2023,6 +2027,7 @@ impl Model {
             layout_epoch: 0,
             layout_touched: None,
             measure_dirty: None,
+            text_flips: HashSet::new(),
             msg_swept: std::collections::HashMap::new(),
             msg_lines_hashed: 0,
             layout_verify_recheck: false,
@@ -2546,6 +2551,7 @@ impl Model {
     }
 
     /// Mint (or fetch) the stable id of a region handle.
+    #[track_caller]
     pub(crate) fn region_id(&mut self, h: RegionHandle) -> u32 {
         if let Some(&id) = self.region_to_id.get(&h) {
             return id;
@@ -2554,9 +2560,84 @@ impl Model {
         self.next_id += 1;
         self.region_to_id.insert(h, id);
         self.id_to_region.insert(id, h);
-        // A new region can join the resolve's external set, so it opens the gate too.
-        self.touch_layout();
+        // A new id is a node the cached graph has never heard of. It used to cost a whole-graph
+        // derivation on the spot, which is what every `CreateTexture` and `CreateFontString` paid:
+        // 64 of the 132 derivations in grom's 2026-11-10 session were this line, ~15 ms each.
+        if !(self.layout_touched.is_some() && self.enter_minted_region(h, id)) {
+            self.touch_layout();
+        }
         id
+    }
+
+    /// Whether `rh` is outside the layout roster by rule: no anchors, and not a Slider's thumb
+    /// (which its slider places, see `derive_layout_graph`). Such a region has no rect and feeds
+    /// nothing to the change gate, so a write to it is not a layout write.
+    fn region_is_off_roster(&self, rh: RegionHandle) -> bool {
+        let anchored = self
+            .region_data
+            .get(&rh)
+            .is_some_and(|d| !d.anchors.is_empty());
+        !anchored && !self.region_is_slider_thumb(rh)
+    }
+
+    fn region_is_slider_thumb(&self, rh: RegionHandle) -> bool {
+        matches!(
+            self.arena
+                .region(rh)
+                .and_then(|r| self.arena.frame(r.owner))
+                .map(|f| &f.kind_state),
+            Some(crate::widget::KindState::Slider(sl)) if sl.thumb == Some(rh)
+        )
+    }
+
+    /// Bring the just-minted region `id` into the cached graph without deriving it again. `false`
+    /// means the caller gives up naming.
+    ///
+    /// An anchor-less region is not on the roster at all, so all it needs is a slot for the edges
+    /// later anchors will point at it. An anchored one (a tooltip line built in Rust, whose
+    /// anchors are written before anything asks for its wrapper) is appended as a leaf.
+    fn enter_minted_region(&mut self, rh: RegionHandle, id: u32) -> bool {
+        if self.arena.region(rh).is_none() {
+            return false;
+        }
+        if self.region_is_off_roster(rh) {
+            return self.layout_scope.reserve_slot(id);
+        }
+        self.append_region_leaf(rh, id)
+    }
+
+    /// Append the live, anchored region `rh` to the cached graph and name it, for a region that
+    /// was off the roster when the graph was derived. `false` when the scope refuses.
+    fn append_region_leaf(&mut self, rh: RegionHandle, id: u32) -> bool {
+        let Some((owner, is_fontstring)) = self.arena.region(rh).map(|r| {
+            let is_fontstring = matches!(r.kind, crate::widget::RegionKind::FontString);
+            (r.owner, is_fontstring)
+        }) else {
+            return false;
+        };
+        // A thumb's hash carries its slider's fraction; leave that one to the derivation.
+        if self.region_is_slider_thumb(rh) {
+            return false;
+        }
+        let Some(data) = self.region_data.get(&rh).filter(|d| !d.anchors.is_empty()) else {
+            return false;
+        };
+        let hash = crate::script::layout::region_leaf_hash(data);
+        let targets: Vec<u32> = data.anchors.iter().map(|a| a.relative_to).collect();
+        let owner_id = self.frame_to_id.get(&owner).copied();
+        if !self.layout_scope.append_region_leaf(
+            rh,
+            id,
+            owner,
+            owner_id,
+            is_fontstring,
+            hash,
+            &targets,
+        ) {
+            return false;
+        }
+        self.touch_layout_node(id);
+        true
     }
 
     /// A layout write that names no node. The resolve's tooltip pre-pass must not call this, or
@@ -2570,14 +2651,20 @@ impl Model {
 
     /// A write that moved one region's offsets, size or measured extent, not its targets or
     /// liveness; a region missing from the cached graph falls back to `touch_layout`.
+    ///
+    /// A region off the roster by rule is not a layout input, so its write is dropped here: the
+    /// `SetWidth` between a `CreateTexture` and its first `SetPoint` moves no rect.
+    #[track_caller]
     pub(crate) fn touch_layout_region(&mut self, rh: RegionHandle) {
         match self.region_to_id.get(&rh) {
-            Some(&id) => self.touch_layout_node(id),
-            None => self.touch_layout(),
+            Some(&id) if self.layout_scope.has_node(id) => self.touch_layout_node(id),
+            _ if self.region_is_off_roster(rh) => {}
+            _ => self.touch_layout(),
         }
     }
 
     /// The same for a frame: an anchor offset or size, nothing that moves an edge or the roster.
+    #[track_caller]
     pub(crate) fn touch_layout_frame(&mut self, h: FrameHandle) {
         match self.frame_to_id.get(&h) {
             Some(&id) => self.touch_layout_node(id),
@@ -2635,6 +2722,7 @@ impl Model {
 
     /// A write changed frame `h`'s anchor targets; `old` and `new` are its full target lists, so
     /// the cached edges are re-pointed. Falls back to `touch_layout` when the scope refuses.
+    #[track_caller]
     pub(crate) fn touch_layout_retarget_frame(&mut self, h: FrameHandle, old: &[u32], new: &[u32]) {
         match self.frame_to_id.get(&h).copied() {
             // Already conservative: the next resolve rebuilds every edge, so patching is wasted.
@@ -2647,7 +2735,9 @@ impl Model {
         }
     }
 
-    /// `touch_layout_retarget_frame` for a region.
+    /// `touch_layout_retarget_frame` for a region. A region's **first** anchors (`old` empty) are
+    /// what put it on the roster, so there the node is appended rather than re-pointed.
+    #[track_caller]
     pub(crate) fn touch_layout_retarget_region(
         &mut self,
         rh: RegionHandle,
@@ -2660,7 +2750,47 @@ impl Model {
             {
                 self.touch_layout_node(id);
             }
+            Some(id)
+                if self.layout_touched.is_some()
+                    && old.is_empty()
+                    && self.append_region_leaf(rh, id) => {}
             _ => self.touch_layout(),
+        }
+    }
+
+    /// Write a FontString's text, naming it on the measure ledger and — when the write takes the
+    /// text to or from empty — noting it for the layout's, which the next resolve names it on.
+    ///
+    /// The second half is the one that was missing. A text write does not move the layout until
+    /// its measure lands, and the measure names the node when it does; but empty text is never
+    /// measured, and neither is a string whose measure is still cached. So `SetText("")` left an
+    /// auto-sized FontString holding its old box, and whatever was anchored to its far edge
+    /// standing where the old string ended, until something else derived the whole graph. That
+    /// used to be every `CreateTexture`; it no longer is.
+    ///
+    /// The naming waits for the resolve because a flip is usually half of a round trip: the stock
+    /// item buttons clear and rebuild the tooltip every frame the cursor rests on them, and naming
+    /// each half would bump the epoch per frame and cost the hover tier 1.
+    pub(crate) fn write_text(&mut self, rh: RegionHandle, text: Option<String>) {
+        let empty = |t: &Option<String>| t.as_deref().is_none_or(str::is_empty);
+        let data = self.region_data.entry(rh).or_default();
+        let flipped = data.measured.is_some() && empty(&data.text) != empty(&text);
+        data.text = text;
+        self.touch_measure(rh);
+        if flipped && !self.text_flips.remove(&rh) {
+            self.text_flips.insert(rh);
+        }
+    }
+
+    /// Names every FontString [`Self::write_text`] left on the other side of empty; a resolve
+    /// calls it before it reads the epoch.
+    pub(crate) fn name_text_flips(&mut self) {
+        if self.text_flips.is_empty() {
+            return;
+        }
+        let flips: Vec<RegionHandle> = self.text_flips.drain().collect();
+        for rh in flips {
+            self.touch_layout_region(rh);
         }
     }
 

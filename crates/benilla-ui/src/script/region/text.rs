@@ -17,13 +17,12 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
             let text = crate::script::binding_abi::text_arg(lua, text)?;
             let rh = region_handle_of(lua, &this)?;
             let mut model = lua.app_data_mut::<Model>().expect("model");
-            let data = model.region_data.entry(rh).or_default();
-            data.text = text;
             // Fresh text draws whole: an armed write-on gradient belongs to the old string.
-            data.alpha_gradient = None;
+            model.region_data.entry(rh).or_default().alpha_gradient = None;
             // SetText must not touch the layout, since the extent has not moved yet; it names
-            // itself on the measure ledger.
-            model.touch_measure(rh);
+            // itself on the measure ledger. The one write that does move the extent now is the
+            // one to or from empty, which `write_text` names.
+            model.write_text(rh, text);
             Ok(())
         })?,
     )?;

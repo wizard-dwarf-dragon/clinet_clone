@@ -133,7 +133,7 @@ fn region_node_hash(data: &RegionData, thumb: Option<(bool, f32)>) -> u64 {
         }
         None => node.feed(u64::MAX),
     }
-    match data.measured {
+    match data.effective_measure() {
         Some(m) => {
             node.f32(m.w);
             node.f32(m.h);
@@ -155,6 +155,11 @@ fn region_node_hash(data: &RegionData, thumb: Option<(bool, f32)>) -> u64 {
         }
     }
     node.finish()
+}
+
+/// [`region_node_hash`] for a region that is not a Slider's thumb, for [`Model`]'s leaf append.
+pub(crate) fn region_leaf_hash(data: &RegionData) -> u64 {
+    region_node_hash(data, None)
 }
 
 /// A texture's content-derived span in FrameXML units. `CSimpleTexture::GetWidth` (`0x770720`,
@@ -548,6 +553,79 @@ impl LayoutScope {
         true
     }
 
+    /// Give `id` a slot in the per-id arrays, so an edge pointed at it is recorded rather than
+    /// dropped (see [`Self::edge`]). `false` when there is no cached graph to keep whole.
+    ///
+    /// A full derivation sizes the arrays past every id it can mint, but an id minted *between*
+    /// two resolves can land beyond them, and an anchor written onto it before the next
+    /// derivation would then leave no edge — its reader would never learn the target moved.
+    pub(crate) fn reserve_slot(&mut self, id: u32) -> bool {
+        if self.last.is_empty() || self.node_of.is_empty() {
+            return false;
+        }
+        let i = id as usize;
+        if i >= self.node_of.len() {
+            self.last.resize(i + 1, NO_NODE);
+            self.now.resize(i + 1, NO_NODE);
+            self.node_of.resize(i + 1, u32::MAX);
+            self.dep_head.resize(i + 1, u32::MAX);
+            self.dirty.resize(i + 1, false);
+        }
+        true
+    }
+
+    /// [`Self::append_frame_leaf`] for a region that was off the roster when the graph was derived
+    /// — anchor-less then, or not yet created — and has just been given anchors. `false` means the
+    /// caller must give up naming after all.
+    ///
+    /// Unlike a just-minted frame, the region's id may be old, so other nodes can already be
+    /// anchored to it. Their edges are in the lists all the same: [`Self::edge`] records an edge
+    /// onto any id with a slot, node or not, and [`Self::reserve_slot`] gives every id minted
+    /// since the derivation one. So appending the node is all it takes for its first rect to
+    /// reach whatever was waiting on it.
+    ///
+    /// The caller is every `CreateTexture`/`CreateFontString` followed by a `SetPoint` or
+    /// `SetAllPoints`: an addon building one more row for a list it has outgrown.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn append_region_leaf(
+        &mut self,
+        rh: RegionHandle,
+        id: u32,
+        owner: FrameHandle,
+        owner_id: Option<u32>,
+        is_fontstring: bool,
+        hash: u64,
+        targets: &[u32],
+    ) -> bool {
+        if !self.reserve_slot(id) {
+            return false;
+        }
+        let i = id as usize;
+        // Already a node, or a slot `last` remembers: not a fresh leaf, so this is not our case.
+        if self.node_of[i] != u32::MAX || self.last[i] != NO_NODE {
+            return false;
+        }
+        #[allow(clippy::cast_possible_truncation)]
+        {
+            self.node_of[i] = self.regions.len() as u32 | REGION_TAG;
+        }
+        self.regions.push(RegionRow {
+            rh,
+            id,
+            owner,
+            is_fontstring,
+        });
+        self.now[i] = hash;
+        // A region reads its anchor targets' rects and its owner's scale, as in the derivation.
+        for &to in targets {
+            self.edge(id, to);
+        }
+        if let Some(owner_id) = owner_id {
+            self.edge(id, owner_id);
+        }
+        true
+    }
+
     /// Forget the memory, so the next resolve derives the graph in full scope.
     pub(crate) fn invalidate(&mut self) {
         self.last_count = 0;
@@ -675,6 +753,100 @@ fn queue_size_changes(
     }
 }
 
+/// The first few rects a failed [`layout_verify_enabled`] recheck disagrees on, by owner name — the
+/// counts alone say how many, and it is the owners that name the write site that went unnamed.
+/// Only ever built on the way into the panic.
+fn verify_disagreement(
+    model: &Model,
+    frames: &HashMap<FrameHandle, Rect>,
+    regions: &HashMap<RegionHandle, Rect>,
+) -> String {
+    const SHOWN: usize = 12;
+    let frame_name = |h: FrameHandle| -> String {
+        let mut at = Some(h);
+        let mut depth = 0;
+        while let Some(f) = at {
+            if let Some(name) = model.arena.frame(f).and_then(|fr| fr.name.clone()) {
+                return if depth == 0 {
+                    name
+                } else {
+                    format!("{name}+{depth}")
+                };
+            }
+            at = model.arena.frame(f).and_then(|fr| fr.parent);
+            depth += 1;
+        }
+        format!("{h:?}")
+    };
+    let rect = |r: Option<&Rect>| match r {
+        Some(r) => format!(
+            "[{:.1},{:.1} {:.1},{:.1}]",
+            r.left, r.bottom, r.right, r.top
+        ),
+        None => "none".to_owned(),
+    };
+    let mut out = String::new();
+    let mut shown = 0;
+    let mut frame_keys: Vec<FrameHandle> = frames
+        .keys()
+        .chain(model.resolved.keys())
+        .copied()
+        .collect();
+    frame_keys.sort_unstable_by_key(|h| format!("{h:?}"));
+    frame_keys.dedup();
+    for h in frame_keys {
+        let (was, now) = (frames.get(&h), model.resolved.get(&h));
+        if was == now {
+            continue;
+        }
+        if shown == SHOWN {
+            break;
+        }
+        shown += 1;
+        out.push_str(&format!(
+            "\n  frame {}: incremental {} full {}",
+            frame_name(h),
+            rect(was),
+            rect(now)
+        ));
+    }
+    let mut region_keys: Vec<RegionHandle> = regions
+        .keys()
+        .chain(model.region_resolved.keys())
+        .copied()
+        .collect();
+    region_keys.sort_unstable_by_key(|h| format!("{h:?}"));
+    region_keys.dedup();
+    let mut shown = 0;
+    for rh in region_keys {
+        let (was, now) = (regions.get(&rh), model.region_resolved.get(&rh));
+        if was == now {
+            continue;
+        }
+        if shown == SHOWN {
+            break;
+        }
+        shown += 1;
+        let (owner, kind) = model
+            .arena
+            .region(rh)
+            .map(|r| (frame_name(r.owner), format!("{:?}", r.kind)))
+            .unwrap_or_else(|| ("dead".to_owned(), "?".to_owned()));
+        let data = model.region_data.get(&rh);
+        out.push_str(&format!(
+            "\n  region {kind} of {owner} ({} anchors, text {:?}, texture {:?}): incremental {} \
+             full {}",
+            data.map_or(0, |d| d.anchors.len()),
+            data.and_then(|d| d.text.as_deref())
+                .map(|t| t.chars().take(24).collect::<String>()),
+            data.and_then(|d| d.texture.as_deref()),
+            rect(was),
+            rect(now)
+        ));
+    }
+    out
+}
+
 impl UiScript {
     /// [`UiScript::resolve`]'s body on a bare `Model`, so a Lua binding can force a fresh resolve,
     /// as `UpdateScrollChildRect` must report a range reflecting a same-tick `SetHeight`.
@@ -716,11 +888,12 @@ impl UiScript {
             "WOW_LAYOUT_VERIFY: an INCREMENTAL layout pass disagreed with a full derivation of \
              the same frame — a write site named the wrong node, named one while changing an \
              anchor's target, or moved layout inputs without naming any. \
-             frames {} -> {}, regions {} -> {}",
+             frames {} -> {}, regions {} -> {}{}",
             before.0.len(),
             model.resolved.len(),
             before.1.len(),
             model.region_resolved.len(),
+            verify_disagreement(model, &before.0, &before.1),
         );
     }
 
@@ -729,6 +902,7 @@ impl UiScript {
         // No layout touch since the last converged resolve: nothing the fingerprint reads moved,
         // so skip everything. Under verify, fall through so tier 2 checks the claim.
         let verify = layout_verify_enabled();
+        model.name_text_flips();
         let tier1_clean = model.layout_epoch_resolved == Some(model.layout_epoch);
         if tier1_clean && !verify {
             return;
@@ -1049,9 +1223,7 @@ impl UiScript {
                 // reference sizes a zero width to the unwrapped line. The measure is used without
                 // a key check, so changed text keeps its last box while the re-measure is in
                 // flight; empty text is never measured, so it counts as zero, never a stale box.
-                let measured = data
-                    .measured
-                    .filter(|_| data.text.as_deref().is_some_and(|t| !t.is_empty()));
+                let measured = data.effective_measure();
                 let mut height = data.size.map_or(0.0, |s| s.1);
                 let mut width = data.size.map_or(0.0, |s| s.0);
                 if let Some(m) = &measured {
@@ -1353,7 +1525,7 @@ impl UiScript {
                 }
                 None => fp.feed(u64::MAX),
             }
-            match data.measured {
+            match data.effective_measure() {
                 Some(m) => {
                     fp.f32(m.w);
                     fp.f32(m.h);

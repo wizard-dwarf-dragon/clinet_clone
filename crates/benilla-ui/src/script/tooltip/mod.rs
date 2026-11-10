@@ -173,8 +173,11 @@ fn ensure_lines(lua: &Lua, this: &Table, n: usize) -> mlua::Result<()> {
                 }];
                 model.region_data.insert(left, d);
                 model.touch_measure(left); // an adopted cell can arrive text-in-hand
-                model.touch_layout(); // a line row entered the layout graph
+                if adopted_left.is_some() {
+                    model.touch_layout(); // a declared cell's anchors were replaced
+                }
             }
+            // A created cell is minted here with its anchors in hand, which enters it as a leaf.
             let left_id = model.region_id(left);
 
             let adopted_right = declared(&model, "Right");
@@ -201,7 +204,9 @@ fn ensure_lines(lua: &Lua, this: &Table, n: usize) -> mlua::Result<()> {
                 d.anchors = vec![Anchor::new(Point::Right, left_id, Point::Right, 0.0, 0.0)];
                 model.region_data.insert(right, d);
                 model.touch_measure(right); // an adopted cell can arrive text-in-hand
-                model.touch_layout(); // a line row entered the layout graph
+                if adopted_right.is_some() {
+                    model.touch_layout();
+                }
             }
             let right_id = model.region_id(right);
 
@@ -242,13 +247,12 @@ pub(super) fn write_cell(
     color: [f32; 4],
 ) {
     let d = model.region_data.entry(rh).or_default();
-    d.text = Some(text.to_string());
     d.vertex_color = Some(color);
     // The line's own colour, as if set by `SetTextColor`: a later
     // `GameTooltipText:SetTextColor` must not repaint it.
     d.font_explicit.color = true;
     d.hidden = false;
-    model.touch_measure(rh);
+    model.write_text(rh, Some(text.to_string()));
 }
 
 /// Hides and blanks every line cell and resets the counters; the caller fires `OnTooltipCleared`
@@ -260,12 +264,13 @@ pub(super) fn clear_content(model: &mut Model, h: FrameHandle) {
     };
     for rh in lefts.into_iter().chain(rights) {
         if let Some(d) = model.region_data.get_mut(&rh) {
-            d.text = None;
             d.hidden = true;
             // `measured` and the wrap pin (`size`) stay: the measure cache is keyed by content
             // ([`RegionData::measure_key`]) and `append_line` rewrites the pin, so the hover
             // loop's per-frame clear and rebuild (`ContainerFrameItemButton_OnUpdate`) re-measures
-            // and re-lays out nothing.
+            // nothing, and re-lays out nothing either: the cell is named for going empty and named
+            // again for the rewrite, and by the resolve its hash is back where it was.
+            model.write_text(rh, None);
         }
     }
     if let Ok(t) = tip_mut(model, h) {

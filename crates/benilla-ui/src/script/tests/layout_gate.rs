@@ -512,15 +512,16 @@ fn a_derivation_names_the_write_site_and_not_the_bookkeeper() {
         s.take_layout_derive_sites().is_empty(),
         "unarmed, the tally has nothing to say"
     );
-    // A **region** mint, which still gives up naming: a new region can join the resolve's
-    // external set. Creating a *frame* no longer does — a just-minted frame is appended to the
-    // cached graph as a leaf (`LayoutScope::append_frame_leaf`), which is the whole point of that
-    // change — so a frame mint is no longer a write that can exercise this tally.
+    // A slider's thumb, which still gives up naming, and on purpose: the layout pass places it
+    // from the slider's value rather than from anchors, so it is not a leaf any edge describes.
+    // Creating a frame or a region no longer gives up — both are appended to the cached graph as
+    // leaves (`LayoutScope::append_frame_leaf`, `append_region_leaf`) — and neither does a clamp
+    // or a button's state texture, so none of those can exercise this tally any more.
     s.run(
         r#"
-        f = CreateFrame("Frame", "Named", nil); f:SetWidth(10); f:SetHeight(10)
+        f = CreateFrame("Slider", "Named", nil); f:SetWidth(100); f:SetHeight(10)
         f:SetPoint("TOPLEFT", nil, "TOPLEFT", 0, 0)
-        art = f:CreateTexture(nil, "ARTWORK"); art:SetAllPoints()
+        f:SetThumbTexture("Interface\\Buttons\\UI-SliderBar-Button-Horizontal")
         "#,
     )
     .expect("setup");
@@ -528,7 +529,7 @@ fn a_derivation_names_the_write_site_and_not_the_bookkeeper() {
     let rows = s.take_layout_derive_sites();
     assert!(
         !rows.is_empty(),
-        "a region mint gives up naming — if this is empty the tally is not being written, and \
+        "a slider thumb gives up naming — if this is empty the tally is not being written, and \
          every reading taken from it is a false negative"
     );
     for (site, n) in &rows {
@@ -552,14 +553,18 @@ fn a_derivation_names_the_write_site_and_not_the_bookkeeper() {
     // And the assertion that catches the failure the doc above describes. A missing
     // `#[track_caller]` anywhere in the chain does not empty the tally — it collapses every row
     // onto `give_up_naming`'s own line, so the tally looks healthy and says nothing. Two triggers
-    // that give up naming from two different lines must therefore read as two rows: minting a
-    // region id and a region's first anchor — which joins it to the graph — are different writes
-    // and the report has to tell them apart. (Minting a *frame* id used to be one of the pair; it
-    // appends a leaf now and names it, which is why the frame step below is only scaffolding.)
+    // that give up naming from two different lines must therefore read as two rows: a slider
+    // thumb entering the graph and a state texture leaving it (the slot hands its old region back
+    // to be freed, and removing a node is not something a leaf append can express) are different
+    // writes and the report has to tell them apart. The first two steps are scaffolding: they
+    // append leaves and name them.
     for step in [
-        r#"g = CreateFrame("Frame", "Another", nil)"#,
-        r#"fs = Another:CreateFontString(nil, "ARTWORK")"#,
-        r#"fs:SetPoint("TOPLEFT", nil, "TOPLEFT", 1, -1)"#,
+        r#"g = CreateFrame("Button", "Another", nil)
+           g:SetNormalTexture("Interface\\Buttons\\UI-Panel-Button-Up")
+           g:SetPushedTexture("Interface\\Buttons\\UI-Panel-Button-Down")"#,
+        r#"sl = CreateFrame("Slider", "AnotherSlider", nil)"#,
+        r#"sl:SetThumbTexture("Interface\\Buttons\\UI-SliderBar-Button-Horizontal")"#,
+        r#"g:SetNormalTexture(g:GetPushedTexture())"#,
     ] {
         s.run(step).expect("trigger");
         s.resolve();
@@ -690,6 +695,149 @@ fn minting_a_frame_appends_a_leaf_rather_than_deriving_the_graph() {
         left_of(&s, anchored),
         Some(130.0),
         "without the appended edge this would still read 110"
+    );
+}
+
+/// **A new texture or font string joins the cached graph as a leaf**, from its mint to its first
+/// anchors, instead of deriving the graph twice over.
+///
+/// `[ui-phases]`' site tally for grom's 2026-11-10 session put 64 of 132 whole-graph derivations
+/// on the region mint and 29 more on `SetAllPoints` — an addon growing a list by one row, a
+/// tooltip gaining a line — and each was a fixed ~15 ms frame on his interface, the recurring
+/// worst frame of nearly every five-second window. Three writes used to give up naming in turn:
+/// the mint (`CreateTexture`), the size write on a region the graph did not hold (`SetWidth`),
+/// and the first anchor (`SetPoint`/`SetAllPoints`).
+///
+/// The rects are checked by `WOW_LAYOUT_VERIFY`, forced on in this crate's tests: every
+/// `resolve()` below is re-derived from scratch and compared. The assertions here own the other
+/// half — that no derivation was asked for — and the one thing verify cannot see in a single
+/// frame: that an edge onto the region, recorded while it had no rect, is live once it has one.
+/// A button built at runtime (every buff, bag and action button an addon makes is a `CreateFrame`
+/// and a state texture or three) and a frame clamped to the screen as it is built. Each of those
+/// writes used to give up naming, so a bag addon opening its window derived the graph per slot.
+#[test]
+fn a_runtime_button_and_a_clamp_name_their_nodes_and_do_not_derive_the_graph() {
+    let mut s = script();
+    s.set_screen_size(800.0, 600.0);
+    setup(&s);
+    s.resolve();
+    s.resolve(); // settle: a ledger is live, and the gate is closed
+    let _ = s.take_layout_derive_sites(); // the first take is what arms the tally
+    let was_derives = derives(&s);
+
+    for step in [
+        r#"btn = CreateFrame("Button", "Btn", Parent)
+           btn:SetWidth(20); btn:SetHeight(20)
+           btn:SetPoint("TOPLEFT", Parent, "TOPLEFT", 2, -2)"#,
+        r#"btn:SetNormalTexture("Interface\\Buttons\\UI-Quickslot2")"#,
+        r#"btn:SetHighlightTexture("Interface\\Buttons\\ButtonHilight-Square")
+           btn:SetPushedTexture("Interface\\Buttons\\UI-Quickslot-Depress")"#,
+        r#"Child:ClearAllPoints(); Child:SetPoint("TOPLEFT", UIParent, "TOPLEFT", -50, 0)"#,
+        r#"Child:SetClampedToScreen(true)"#,
+    ] {
+        s.run(step).expect("step");
+        s.resolve();
+    }
+    assert_eq!(
+        s.take_layout_derive_sites(),
+        Vec::<(String, u64)>::new(),
+        "a row here names the line that gave up"
+    );
+    assert_eq!(derives(&s), was_derives);
+    // Not vacuous: the state texture fills the button, and the clamp moved the frame on screen.
+    // (`GetWidth` on a texture is its authored size, so the span is read off the rect.)
+    assert_eq!(
+        s.eval::<f64>("local t = Btn:GetHighlightTexture(); return t:GetRight() - t:GetLeft()")
+            .expect("highlight"),
+        20.0
+    );
+    assert_eq!(s.eval::<f64>("return Child:GetLeft()").expect("child"), 0.0);
+    s.run("Child:SetClampedToScreen(false)").expect("unclamp");
+    assert_eq!(
+        s.eval::<f64>("return Child:GetLeft()").expect("child"),
+        -50.0
+    );
+    assert_eq!(derives(&s), was_derives);
+}
+
+#[test]
+fn a_new_region_joins_the_graph_as_a_leaf_and_does_not_derive_it() {
+    let mut s = script();
+    s.set_screen_size(800.0, 600.0);
+    setup(&s);
+    s.resolve();
+    s.resolve(); // settle: a ledger is live, and the gate is closed
+    let _ = s.take_layout_derive_sites(); // the first take is what arms the tally
+    let was_derives = derives(&s);
+
+    // The addon shape: mint, size, anchor — one texture by `SetPoint`, one by `SetAllPoints`, and
+    // a font string, each resolved in between as a `GetLeft` in the same handler would.
+    for step in [
+        r#"art = Parent:CreateTexture("Art", "ARTWORK")"#,
+        r#"art:SetWidth(8); art:SetHeight(8)"#,
+        r#"art:SetPoint("TOPLEFT", Parent, "TOPLEFT", 4, -4)"#,
+        r#"fill = Child:CreateTexture("Fill", "BACKGROUND"); fill:SetAllPoints(Child)"#,
+        r#"label = Child:CreateFontString("Label", "ARTWORK")
+           label:SetPoint("LEFT", art, "RIGHT", 2, 0)"#,
+    ] {
+        s.run(step).expect("step");
+        s.resolve();
+    }
+    assert_eq!(
+        derives(&s),
+        was_derives,
+        "creating and anchoring a region should append a leaf, not derive the graph"
+    );
+    assert!(
+        s.take_layout_derive_sites().is_empty(),
+        "and the site tally should have nothing to report — a row here names the line that gave up"
+    );
+    // Not vacuous: the leaves have rects, so they were swept.
+    assert_eq!(s.eval::<f64>("return Art:GetLeft()").expect("art"), 14.0);
+    assert_eq!(
+        s.eval::<f64>("return Fill:GetRight()").expect("fill"),
+        130.0
+    );
+    assert_eq!(
+        s.eval::<f64>("return Label:GetLeft()").expect("label"),
+        24.0
+    );
+
+    // An anchor onto a region with no rect yet, then the anchors that give it one: the frame was
+    // waiting on an id that was no node, and has to move when the node arrives.
+    s.run(
+        r#"
+        late = Parent:CreateTexture("Late", "ARTWORK"); late:SetWidth(6); late:SetHeight(6)
+        follower = CreateFrame("Frame", "Follower", Parent)
+        follower:SetWidth(5); follower:SetHeight(5)
+        follower:SetPoint("TOPLEFT", late, "TOPRIGHT", 0, 0)
+        "#,
+    )
+    .expect("a frame anchored to an unanchored region");
+    s.resolve();
+    s.run(r#"late:SetPoint("TOPLEFT", Parent, "TOPLEFT", 50, 0)"#)
+        .expect("the region's first anchor");
+    s.resolve();
+    assert_eq!(
+        s.eval::<f64>("return Follower:GetLeft()")
+            .expect("follower"),
+        66.0,
+        "Parent's left 10 + 50 + the region's width 6: the edge recorded onto a rect-less region \
+         has to carry its first rect"
+    );
+    // And the leaf is an ordinary node afterwards: moving it moves its reader.
+    s.run(r#"late:SetPoint("TOPLEFT", Parent, "TOPLEFT", 70, 0)"#)
+        .expect("move the region");
+    s.resolve();
+    assert_eq!(
+        s.eval::<f64>("return Follower:GetLeft()")
+            .expect("follower"),
+        86.0
+    );
+    assert_eq!(
+        derives(&s),
+        was_derives,
+        "none of which should have derived the graph"
     );
 }
 

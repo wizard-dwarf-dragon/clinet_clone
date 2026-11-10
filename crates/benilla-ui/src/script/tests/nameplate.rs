@@ -63,6 +63,65 @@ fn drive(s: &mut UiScript, states: &[PlateFeed]) {
     s.resolve();
 }
 
+/// A plate the pool grows by joins the cached layout graph node by node. Its frame, its bar and
+/// its seven regions are each minted as they are built and anchored afterwards, so none of it
+/// gives up naming: a pull that brings ten new plates on screen used to derive the whole graph
+/// twenty times, once for the plate at its first lay-out and once for its bar at its first paint.
+///
+/// The rects are `WOW_LAYOUT_VERIFY`'s to check, forced on in this crate's tests.
+#[test]
+fn a_plate_the_pool_grows_by_does_not_derive_the_layout_graph() {
+    let derives = |s: &UiScript| {
+        s.lua()
+            .app_data_ref::<crate::script::Model>()
+            .expect("model app_data")
+            .layout_derives
+    };
+    let mut s = vm();
+    drive(&mut s, &[plate("Boar", 50.0, 100.0)]);
+    s.resolve(); // settle: a ledger is live, and the gate is closed
+    let _ = s.take_layout_derive_sites(); // the first take is what arms the tally
+    let was = derives(&s);
+
+    drive(
+        &mut s,
+        &[plate("Boar", 50.0, 100.0), plate("Wolf", 80.0, 100.0)],
+    );
+    // An addon's `NAME_PLATE_CREATED` handler fetches every wrapper and reads the rects.
+    let (bar_w, name_bottom, plate_bottom) = s
+        .eval::<(f64, f64, f64)>(
+            r#"local _, p = WorldFrame:GetChildren()
+               local _, _, name = p:GetRegions()
+               return p:GetChildren():GetWidth(), name:GetBottom(), p:GetBottom()"#,
+        )
+        .unwrap();
+    s.resolve();
+    assert_eq!(
+        s.take_layout_derive_sites(),
+        Vec::<(String, u64)>::new(),
+        "a row here names the line that gave up"
+    );
+    assert_eq!(derives(&s), was);
+    // Not vacuous: the new plate's bar has its size, and its name sits on the plate's centre.
+    assert_eq!(bar_w, 103.0);
+    assert_eq!(name_bottom, plate_bottom + 16.0);
+
+    // A geometry change (a window resize) re-points the same edges and still names its nodes.
+    let mut wide = geometry();
+    wide.bar_width = 120.0;
+    s.sync_nameplates(
+        wide,
+        &[plate("Boar", 50.0, 100.0), plate("Wolf", 80.0, 100.0)],
+    );
+    s.resolve();
+    assert!(s.take_layout_derive_sites().is_empty());
+    assert_eq!(
+        s.eval::<f64>("local _, p = WorldFrame:GetChildren() return p:GetChildren():GetWidth()")
+            .unwrap(),
+        120.0
+    );
+}
+
 /// pfUI and ShaguTweaks walk only the children past a count they never reset, so the list must not
 /// shrink or reorder: a retired plate keeps its slot.
 #[test]

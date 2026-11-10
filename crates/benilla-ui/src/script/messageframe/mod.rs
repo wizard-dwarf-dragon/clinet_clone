@@ -175,7 +175,8 @@ pub(super) fn ensure_font_region(
     let mut data = crate::script::RegionData::default();
     data.justify.set_h(JustifyH::Left);
     model.region_data.insert(rh, data);
-    model.touch_layout();
+    // Anchor-less, so it is off the layout roster: the mint gives it a slot and derives nothing.
+    let _ = model.region_id(rh);
     Some(rh)
 }
 

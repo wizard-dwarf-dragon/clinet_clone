@@ -708,7 +708,17 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
             let changed = model.arena.is_clamped_to_screen(h) != clamp;
             model.arena.set_clamped_to_screen(h, clamp);
             if changed {
-                model.touch_layout();
+                // The derivation's own sync, done here so the write names one node. A frame an
+                // addon clamps as it builds it is the common shape, and each used to cost a
+                // whole-graph derivation.
+                let screen = model.screen;
+                let input = model.layout_inputs.entry(h).or_default();
+                input.clamp = clamp;
+                if clamp {
+                    input.extent_x = screen.right;
+                    input.extent_y = screen.top;
+                }
+                model.touch_layout_frame(h);
             }
             Ok(())
         })?,

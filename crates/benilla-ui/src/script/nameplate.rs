@@ -629,6 +629,13 @@ impl Plate {
             .unwrap_or_default();
         model.arena.set_frame_strata(frame, strata);
         model.arena.set_frame_level(frame, PLATE_LEVEL, true);
+        // Every id is minted as its node is built, here and in `texture`/`font_string`: a frame
+        // minted bare joins the cached graph as a leaf, and a region minted before its first
+        // anchor is appended by that anchor (`lay_out`). Minting the plate after its six regions
+        // exist, which is what `lay_out` used to do, cannot be appended and derived the whole
+        // graph, and the bar's own mint at its first paint derived it again: two ~15 ms frames
+        // for every plate the pool ever grew by, on a pull, where they are least wanted.
+        let _ = model.frame_id(frame);
         // Mouse-enabled from birth by `CSimpleButton`'s ctor (`0x7786a3`), and registered for
         // both buttons on the up edge (`RegisterForClicks(0x500)`, `0x7cb637`); the arena's
         // Button default is the left alone.
@@ -679,6 +686,7 @@ impl Plate {
         let bar = model.arena.create(FrameKind::StatusBar, None, Some(frame));
         model.arena.set_frame_strata(bar, strata);
         model.arena.set_frame_level(bar, BAR_LEVEL, true);
+        let _ = model.frame_id(bar);
         let fill = model
             .arena
             .create_region(bar, RegionKind::Texture, DrawLayer::Artwork, 0)
@@ -687,6 +695,7 @@ impl Plate {
         fill_data.texture = Some(BAR_FILL_TEXTURE.to_string());
         // The fill keeps `CSimpleTexture`'s default BLEND (`0x76fc40`), written out as a fact.
         fill_data.blend = BlendMode::Blend;
+        let _ = model.region_id(fill);
         if let Some(KindState::StatusBar(sb)) =
             model.arena.frame_mut(bar).map(|f| &mut f.kind_state)
         {
@@ -733,6 +742,21 @@ impl Plate {
         let (border, glow, name, level, skull, raid) =
             (p.border, p.glow, p.name, p.level, p.skull, p.raid);
         let plate_id = model.frame_id(frame);
+
+        // What each node read before this write, for the edge re-point at the end. Empty on the
+        // first lay-out, where the regions join the graph as leaves.
+        let regions = [border, glow, name, level, skull, raid];
+        let was_regions = regions.map(|rh| {
+            model.region_data.get(&rh).map_or_else(Vec::new, |d| {
+                d.anchors
+                    .iter()
+                    .map(|a| a.relative_to)
+                    .collect::<Vec<u32>>()
+            })
+        });
+        let was_bar: Vec<u32> = model.layout_inputs.get(&bar).map_or_else(Vec::new, |i| {
+            i.anchors.iter().map(|a| a.relative_to).collect()
+        });
 
         // The plate's size; its position is per-frame, in `drive`.
         let input = model.layout_inputs.entry(frame).or_default();
@@ -801,8 +825,16 @@ impl Plate {
         raid_data.anchors = vec![Anchor::new(Point::Right, plate_id, Point::Left, 0.0, 0.0)];
         raid_data.size = Some((g.raid_size, g.raid_size));
 
-        // The first lay-out adds anchor targets, so the full touch; once per geometry change.
-        model.touch_layout();
+        // Every node written above, named: the plate and its bar by their size and anchor, each
+        // region by its new edges. A geometry change re-points the same edges at the same plate.
+        model.touch_layout_frame(frame);
+        model.touch_layout_retarget_frame(bar, &was_bar, &[plate_id]);
+        for (rh, was) in regions.into_iter().zip(was_regions) {
+            let now: Vec<u32> = model.region_data.get(&rh).map_or_else(Vec::new, |d| {
+                d.anchors.iter().map(|a| a.relative_to).collect()
+            });
+            model.touch_layout_retarget_region(rh, &was, &now);
+        }
         model.nameplates.plates[i].laid_out = Some(g);
     }
 
@@ -971,6 +1003,7 @@ fn texture(
     let data = model.region_data.entry(rh).or_default();
     data.texture = Some(path.to_string());
     data.blend = blend;
+    let _ = model.region_id(rh);
     rh
 }
 
@@ -986,6 +1019,7 @@ fn font_string(model: &mut Model, frame: FrameHandle, justify_v: JustifyV) -> Re
     data.font_path = Some(PLATE_FONT.to_string());
     data.font_explicit.face = true;
     data.justify.set_v(justify_v);
+    let _ = model.region_id(rh);
     rh
 }
 

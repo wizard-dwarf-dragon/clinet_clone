@@ -647,6 +647,15 @@ impl MeasuredText {
 }
 
 impl RegionData {
+    /// The measure the layout sizes this region by: the stored one, unless the text is empty.
+    /// Empty text is never measured, so its stored measure is the last non-empty string's and
+    /// counts as nothing — the solver, the node hash and the gate's fingerprint all read this one
+    /// answer, so a text going empty moves all three together.
+    pub(crate) fn effective_measure(&self) -> Option<MeasuredText> {
+        self.measured
+            .filter(|_| self.text.as_deref().is_some_and(|t| !t.is_empty()))
+    }
+
     /// The measure-cache key of the text, font, wrap width, outline and owner scale. A Lua metric
     /// read treats a measure under another key as absent; the layout keeps the old box until the
     /// new one lands, except for empty text, which is never measured.
