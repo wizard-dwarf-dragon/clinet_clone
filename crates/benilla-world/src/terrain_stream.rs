@@ -277,6 +277,11 @@ impl ViewFocus {
         self.paced = paced;
     }
 
+    /// The focus is settled and the world on screen, so work that can wait is spread over frames.
+    pub fn paced(&self) -> bool {
+        self.paced
+    }
+
     /// The stream follows the body's own ground, so residency is a fact about the player; a
     /// detached eye streams wherever the camera went.
     pub fn follows_body(&self) -> bool {

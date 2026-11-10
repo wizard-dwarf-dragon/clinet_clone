@@ -2043,6 +2043,7 @@ pub fn classify_light_lanes(
     instances: Query<&crate::wmo_portal::WmoPortalInstance>,
     streamer: Res<crate::terrain_stream::TerrainStreamer>,
     adt_tiles: Res<Assets<benilla_assets::AdtTile>>,
+    focus: Option<Res<crate::terrain_stream::ViewFocus>>,
     lights: Query<
         (
             Entity,
@@ -2058,42 +2059,72 @@ pub fn classify_light_lanes(
     >,
 ) {
     let generation = residency.generation();
-    // Collected once per frame that has work; the ray walk borrows it per light. An empty world
-    // (no placement yet) still short-circuits below on the `settled` check for every light.
-    let mut instance_list: Option<Vec<&crate::wmo_portal::WmoPortalInstance>> = None;
-    for (light, gt, rooms, lane) in &lights {
-        if lane.is_some_and(|l| l.generation == generation || l.generation == LightLane::SETTLED) {
-            continue; // settled — no ray, no archetype write
-        }
-        let instances = instance_list.get_or_insert_with(|| instances.iter().collect());
+    // The lights to ask, a new one (no lane to stand on) first, then the oldest verdict: a
+    // generation that moves again mid-pass must not keep the same lights waiting.
+    let mut stale: Vec<(u64, Entity, Vec3, bool, Option<LightLane>)> = lights
+        .iter()
+        .filter(|(.., lane)| {
+            !lane.is_some_and(|l| l.generation == generation || l.generation == LightLane::SETTLED)
+        })
+        .map(|(light, gt, rooms, lane)| {
+            (
+                lane.map_or(0, |l| u64::from(l.generation) + 1),
+                light,
+                gt.translation(),
+                rooms.is_some(),
+                lane.copied(),
+            )
+        })
+        .collect();
+    if stale.is_empty() {
+        return; // settled — no ray, no archetype write
+    }
+    // Paced (a settled view), a pass is spread over frames: a city holds thousands of static
+    // lights and every building that streams in or out re-asks them all, 9 ms in one frame in
+    // Ironforge. A waiting light keeps the lane it had. Unpaced, the cover absorbs the whole pass.
+    let deadline = focus
+        .is_some_and(|f| f.paced)
+        .then(|| std::time::Instant::now() + LANE_BUDGET);
+    if deadline.is_some() {
+        stale.sort_unstable_by_key(|&(age, ..)| age);
+    }
+    let instances: Vec<&crate::wmo_portal::WmoPortalInstance> = instances.iter().collect();
+    for (_, light, at, has_rooms, lane) in stale {
         let (verdict, _) = crate::wmo_portal::indoor_verdict_at(
             &wmos,
             instances.iter().map(|i| ((), *i)),
             &streamer,
             &adt_tiles,
-            gt.translation(),
+            at,
             crate::wmo_portal::LightAttach::DownRay,
         );
         // MONKEY (review fixes): `Outdoors` alone conflates terrain winning the ray with no
         // resident surface at all. Reuse its terrain probe only on that ambiguous arm; the
         // winning WMO verdicts already carry all the information the lane needs. Terrain above
         // the anchor is not a DOWN-ray hit (the same buried-terrain rule as down_ray_claim).
-        let probe = gt.translation() + Vec3::Y * crate::wmo_portal::POSITION_PROBE_LIFT;
+        let probe = at + Vec3::Y * crate::wmo_portal::POSITION_PROBE_LIFT;
         let terrain_hit = matches!(verdict, crate::wmo_portal::IndoorVerdict::Outdoors)
             && crate::terrain_stream::terrain_height_under(&streamer, &adt_tiles, probe)
                 .is_some_and(|height| height <= probe.y);
-        let interior = light_verdict_interior(&verdict, terrain_hit, rooms.is_some());
+        let interior = light_verdict_interior(&verdict, terrain_hit, has_rooms);
         let want = LightLane {
             interior,
             generation,
         };
         // Always re-stamped when the generation moved, even if the verdict didn't — the stamp is
         // what stops the next frame re-raying the same light.
-        if lane != Some(&want) {
+        if lane != Some(want) {
             commands.entity(light).insert(want);
+        }
+        // Checked after the ray, so every frame with work moves the pass on.
+        if deadline.is_some_and(|d| std::time::Instant::now() >= d) {
+            break;
         }
     }
 }
+
+/// Wall clock a paced frame gives [`classify_light_lanes`] (a ray costs a few microseconds).
+const LANE_BUDGET: std::time::Duration = std::time::Duration::from_millis(1);
 
 // MONKEY (review fixes): room references are a fallback for an unresolved ray, never a veto on
 // resolved outdoor geometry. Keep this decision explicit so both outdoor arms stay covered.

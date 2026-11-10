@@ -193,6 +193,16 @@ impl Plugin for WorldFoundation {
         {
             app.insert_resource(bevy::time::Time::<bevy::time::Fixed>::from_hz(hz));
         }
+        // The collider trees are optimised on the stepping thread. Avian's default hands each
+        // tree to the async compute pool and then waits for it inside the same step, which buys
+        // time only for a narrow phase and a solver, and this world runs neither: the wait is the
+        // whole of it, and the pool is where streamed tiles decode and their colliders build.
+        // Measured walking into Ironforge, a row's 300 new colliders (a reinsertion in an
+        // 8000-node tree) waited 46-69 ms behind them in one step, against 0.4 ms done here.
+        app.insert_resource(avian3d::collider_tree::ColliderTreeOptimization {
+            use_async_tasks: false,
+            ..Default::default()
+        });
         // Static transform tracking always on: movers are 1–3% of the world, so the adaptive
         // check's two full scans a frame could only ever conclude "track".
         app.insert_resource(bevy::transform::systems::StaticTransformOptimizations::enabled());
