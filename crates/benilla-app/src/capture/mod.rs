@@ -705,6 +705,8 @@ struct CaptureCtx {
     probe_cpu_start: Option<f64>,
     /// [`probe_travel`]: when the probe's camera set off, at its first sample.
     travel_from: Option<Instant>,
+    /// [`vista_via`]: how many of its stops the camera has left, and when it left the last.
+    via_left: (usize, Option<Instant>),
     /// Wall-clock start of the run ([`capture_deadline`]). A real [`Instant`]: under the frozen
     /// clock `Time<Real>` is itself manual and would only count frames.
     started: Instant,
@@ -927,6 +929,7 @@ impl Plugin for CapturePlugin {
                 // `WOW_VISTA_AT` is the player's feet (the eye sits `VISTA_EYE_HEIGHT` above),
                 // `WOW_VISTA_FACE` the debug panel's facing in degrees (0 = +X, counter-clockwise),
                 // `WOW_VISTA_PITCH` degrees up (0), `WOW_VISTA_MIN` the game minute (720).
+                // `WOW_VISTA_VIA` settles elsewhere on the map first ([`vista_via`]).
                 // `WOW_FARCLIP` matches a player's far-clip slider.
                 let knob = |k: &str, d: f32| {
                     std::env::var(k)
@@ -1081,6 +1084,7 @@ impl Plugin for CapturePlugin {
                 gpu_samples: Vec::new(),
                 probe_cpu_start: None,
                 travel_from: None,
+                via_left: (0, None),
                 started: Instant::now(),
                 deadline: capture_deadline(),
                 frames: 0,
@@ -1177,6 +1181,9 @@ fn pin_scene(
                 ctx.burst,
             );
             let by = travel_offset(eye, look, ctx.travel_from);
+            let via = via_offset(scenario.eye, ctx.via_left.0);
+            let eye = [eye[0] + via[0], eye[1] + via[1], eye[2] + via[2]];
+            let look = [look[0] + via[0], look[1] + via[1], look[2] + via[2]];
             (
                 wow_to_bevy([eye[0] + by[0], eye[1] + by[1], eye[2]]),
                 wow_to_bevy([look[0] + by[0], look[1] + by[1], look[2]]),
@@ -1185,6 +1192,45 @@ fn pin_scene(
     };
     for mut t in &mut cam {
         *t = Transform::from_translation(eye).looking_at(look, Vec3::Y);
+    }
+}
+
+/// `WOW_VISTA_VIA=<x,y,z>[;<x,y,z>...]`: a vista settles at these feet first, each stop in turn,
+/// then moves to its own pose on the same map and shoots. After the first it stands [`VIA_HOLD`]
+/// at every place before settling. The shot is then of a world that streamed in over another's
+/// leavings (its released tiles, its swept art, the retained pass's recycled texture layers),
+/// which a fresh boot at the pose never shows; it has to match the fresh boot's. Two stops, so
+/// the first's leavings are gone before the pose loads over them.
+fn vista_via() -> &'static [[f32; 3]] {
+    static VIA: std::sync::OnceLock<Vec<[f32; 3]>> = std::sync::OnceLock::new();
+    VIA.get_or_init(|| {
+        let v = std::env::var("WOW_VISTA_VIA").unwrap_or_default();
+        v.split(';')
+            .filter_map(|stop| {
+                let c: Vec<f32> = stop
+                    .split(',')
+                    .filter_map(|p| p.trim().parse().ok())
+                    .collect();
+                (c.len() == 3).then(|| [c[0], c[1], c[2]])
+            })
+            .collect()
+    })
+}
+
+/// How long a [`vista_via`] shot stands at a place it moved to before it may settle there: past
+/// the spatial cache's 30 s dwell floor, so what the last place loaded has been dropped, and the
+/// sweeps that follow a drop.
+const VIA_HOLD: Duration = Duration::from_secs(45);
+
+/// The eye's offset while a [`vista_via`] shot has left `left` of its stops.
+fn via_offset(eye: [f32; 3], left: usize) -> [f32; 3] {
+    match vista_via().get(left) {
+        Some(via) => [
+            via[0] - eye[0],
+            via[1] - eye[1],
+            via[2] + VISTA_EYE_HEIGHT - eye[2],
+        ],
+        None => [0.0; 3],
     }
 }
 
@@ -1392,12 +1438,14 @@ fn drive_capture(
                     .spawn((Screenshot::primary_window(), StabilityShot))
                     .observe(watch_frame);
             }
-            // A world still loading holds the settle at its first frame.
+            // A world still loading holds the settle at its first frame, and so does a
+            // `WOW_VISTA_VIA` shot's stand at its pose.
             let n = if world_is_loading(
                 ctx.scenario.is_some() && fixture_age.is_none(),
                 census.progress.as_deref().map(|p| p.complete),
-                ctx.started.elapsed(),
-            ) {
+                ctx.via_left.1.unwrap_or(ctx.started).elapsed(),
+            ) || ctx.via_left.1.is_some_and(|left| left.elapsed() < VIA_HOLD)
+            {
                 watch.stable = 0;
                 0
             } else {
@@ -1459,6 +1507,17 @@ fn drive_capture(
             }
             if watch.stable < stable && !capped {
                 Phase::Building(n + 1)
+            } else if ctx.via_left.0 < vista_via().len() {
+                ctx.via_left = (ctx.via_left.0 + 1, Some(Instant::now()));
+                watch.stable = 0;
+                info!(
+                    "capture: settled at WOW_VISTA_VIA stop {} after {} frames; moving on, \
+                     holding {}s",
+                    ctx.via_left.0,
+                    n + 1,
+                    VIA_HOLD.as_secs()
+                );
+                Phase::Building(0)
             } else if let Some((rw, rh)) = resize_request().filter(|_| !ctx.resized) {
                 // `$WOW_RESIZE`: resize after the UI was built and measured at the boot size, the
                 // fullscreen-toggle flow a fresh boot at the target size cannot exercise.

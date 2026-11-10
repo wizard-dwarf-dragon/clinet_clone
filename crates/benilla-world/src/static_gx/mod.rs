@@ -23,6 +23,7 @@ mod pick;
 mod pool;
 mod render;
 mod shadow; // MONKEY (world shadows): CPU triangle collection for the static-world shadow caster
+pub use render::GxPoolAdopt;
 mod torch_depth; // MONKEY (torch shadows Phase 1): the per-fixture depth-map render + its targets
                  // MONKEY (world shadows): the snapshot the app's shadow lane builds its caster meshes from.
 pub use shadow::{CutoutBucket, ShadowCasters, ShadowSources};
@@ -118,8 +119,12 @@ pub(crate) fn gx_perf_enabled() -> bool {
     *ON.get_or_init(|| std::env::var_os("WOW_GX_PERF").is_some())
 }
 
-/// Lifetime bytes of texture-array VRAM the pool has allocated, never decremented.
+/// Bytes of texture-array VRAM the pool holds: each array at capacity, counted under
+/// `WOW_GX_PERF=1`.
 pub(crate) static GX_VRAM: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Bytes of the pool's layers a texture holds now, counted under `WOW_GX_PERF=1`.
+pub(crate) static GX_POOL_LIVE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Nanosecond accumulators: flush, cull, publish, prepare, node.
 pub(crate) static GX_PERF: [std::sync::atomic::AtomicU64; 5] = [
@@ -300,6 +305,10 @@ pub struct StaticGx {
     fade_events: [u32; 3],
     /// [`StaticGx::flush_now`]'s request, cleared by the next flush.
     flush_now: bool,
+    /// The accepted textures the render world has yet to hear of.
+    announce: pool::GxPoolAnnounce,
+    /// Counts [`StaticGx::clear`]s: the render world's pool resets when it moves.
+    epoch: u32,
 }
 
 /// The divert hook's per-call facts, gathered at `assemble.rs`'s gate.
@@ -584,13 +593,14 @@ impl StaticGx {
                 entry.settled = None;
             }
         }
+        let texture = b.texture.as_ref().map(Handle::id);
         entry.items.push(GxItem {
             geometry: b.geometry.clone(),
             transform: b.transform,
             object: b.object.clone(),
             local_aabb: b.aabb,
             owner: b.owner,
-            texture: b.texture.as_ref().map(Handle::id),
+            texture,
             texture_handle: b.texture,
             cutout: b.blend == ModelBlend::AlphaTest && !crate::model_render::alphatest_disabled(),
             two_sided: b.two_sided,
@@ -611,6 +621,9 @@ impl StaticGx {
         entry.dirty = true;
         entry.last_change = self.frame;
         self.accepted += 1;
+        if let Some(texture) = texture {
+            self.announce.name(texture);
+        }
         true
     }
 
@@ -691,6 +704,8 @@ impl StaticGx {
         self.world.props.clear();
         self.world.visible.clear();
         self.world.visible_wmos.clear();
+        self.epoch = self.epoch.wrapping_add(1);
+        self.announce.clear();
         // The census counts this world only; carried across a map change it reads as a leak.
         self.declined = [0; 5];
         self.declined_logged = [0; 5];

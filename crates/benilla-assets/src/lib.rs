@@ -40,8 +40,8 @@ pub use model::{
     bone_target_id, merged_static_mesh_faded, submesh_to_skinned_mesh, submesh_to_static_mesh,
     AnimClip, BillboardInfo, ClipEvent, GlobalBone, GlobalSeqChannel, ModelAnimations,
     ModelAttachment, ModelJoint, ModelMarker, ModelSkeleton, ModelSubmesh, PoseBone, PoseClip,
-    PoseNode, PoseSource, PoseTrack, ATTRIBUTE_WOW_FADE_SPHERE, ATTRIBUTE_WOW_JOINT_INDEX,
-    ATTRIBUTE_WOW_JOINT_WEIGHT, ATTRIBUTE_WOW_MERGED_SLOT,
+    PoseNode, PoseSource, PoseTrack, WorldTextureNotes, ATTRIBUTE_WOW_FADE_SPHERE,
+    ATTRIBUTE_WOW_JOINT_INDEX, ATTRIBUTE_WOW_JOINT_WEIGHT, ATTRIBUTE_WOW_MERGED_SLOT,
 };
 mod adt;
 mod water_hook;
@@ -244,8 +244,14 @@ pub fn register_asset_loaders(app: &mut App) {
     // A plugin: whether the device takes DXT blocks is known only after `RenderPlugin::finish`.
     app.add_plugins(BlpGpuSupportPlugin);
     app.register_asset_loader(BlpImageLoader);
-    app.register_asset_loader(M2ModelLoader);
-    app.register_asset_loader(WmoModelLoader);
+    let notes = WorldTextureNotes::default();
+    app.register_asset_loader(M2ModelLoader {
+        notes: notes.clone(),
+    });
+    app.register_asset_loader(WmoModelLoader {
+        notes: notes.clone(),
+    });
+    app.insert_resource(notes);
     app.register_asset_loader(AdtLoader);
     app.register_asset_loader(WdtIndexLoader);
     // The materials' WGSL, compiled in; it too needs `AssetPlugin` first.

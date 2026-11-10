@@ -20,6 +20,38 @@ mod pose;
 pub use anims::{AnimClip, ClipEvent, ModelAnimations};
 pub use pose::{PoseBone, PoseClip, PoseNode, PoseSource, PoseTrack};
 
+/// The batch textures the model loaders have asked for since [`WorldTextureNotes::take`], named
+/// before any of them has loaded. The retained pass reads it to give a texture its pool layer the
+/// frame it uploads (`benilla_world::static_gx`); a texture that waits for its placement to
+/// assemble has by then been resident for frames, and so has everything loaded beside it.
+#[derive(Resource, Clone, Default)]
+pub struct WorldTextureNotes(std::sync::Arc<std::sync::Mutex<Vec<AssetId<Image>>>>);
+
+impl WorldTextureNotes {
+    /// Past this nobody is reading (a headless app): a note is a hint, and dropping one is safe.
+    const UNREAD: usize = 1 << 16;
+
+    pub(crate) fn note(&self, id: AssetId<Image>) {
+        let mut notes = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if notes.len() < Self::UNREAD {
+            notes.push(id);
+        }
+    }
+
+    /// The textures noted since the last call, repeats included.
+    pub fn take(&self) -> Vec<AssetId<Image>> {
+        std::mem::take(
+            &mut *self
+                .0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        )
+    }
+}
+
 /// A billboarded batch's card in Bevy space; its mesh is centred on `pivot` (model-local).
 #[derive(Clone)]
 pub struct BillboardInfo {

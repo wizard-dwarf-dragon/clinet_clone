@@ -18,7 +18,7 @@ use bevy::asset::{Asset, AssetLoader, LoadContext};
 use bevy::prelude::*;
 use bevy::reflect::TypePath;
 
-use crate::model::ModelSubmesh;
+use crate::model::{ModelSubmesh, WorldTextureNotes};
 
 /// One WMO group's portal-cull data: MOGP flags (the flood defers on EXTERIOR `0x8`), the MOGI box
 /// and its slice of [`WmoModel::portal_refs`]; an unreadable group never floods.
@@ -359,7 +359,10 @@ fn resolve_doodad_bases(
 
 /// Loads a WMO root and its group files into a [`WmoModel`].
 #[derive(Default, TypePath)]
-pub struct WmoModelLoader;
+pub struct WmoModelLoader {
+    /// Told of each batch texture as it is asked for; see [`WorldTextureNotes`].
+    pub(crate) notes: WorldTextureNotes,
+}
 
 impl AssetLoader for WmoModelLoader {
     type Asset = WmoModel;
@@ -521,6 +524,9 @@ impl AssetLoader for WmoModelLoader {
                     .texture
                     .as_deref()
                     .map(|t| ctx.load::<Image>(crate::texture_url(t, (true, true))));
+                if let Some(texture) = &texture {
+                    self.notes.note(texture.id());
+                }
                 submeshes.push(ModelSubmesh {
                     texture,
                     skin_slot: sub.skin_slot,

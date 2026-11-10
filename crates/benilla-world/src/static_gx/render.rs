@@ -148,6 +148,110 @@ pub(crate) struct GxWorld {
 
 use super::pool::GxTexturePool;
 
+/// The render-world step that gives named textures their pool layer. A material that binds one
+/// of the world's textures prepares after it, so its bind group holds the layer.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct GxPoolAdopt;
+
+/// Named textures whose `GpuImage` has not landed, each with the frames it has waited.
+#[derive(Resource, Default)]
+struct GxPoolWaiting {
+    ids: HashMap<bevy::asset::AssetId<Image>, u16>,
+    /// The collector's [`super::StaticGx::clear`] count as last extracted.
+    epoch: u32,
+    /// The count moved: the pool and the assembled regions go before anything else is assigned.
+    reset: bool,
+}
+
+/// A named texture whose upload has not shown in this many frames never will (a failed load); a
+/// late one still takes its layer when its region assembles.
+const POOL_WAIT_FRAMES: u16 = 4096;
+
+/// How often [`adopt_pool_textures`] looks for layers to hand back.
+const POOL_SWEEP_FRAMES: u32 = 128;
+
+/// Gather the textures named since the last frame: by the model loaders as they ask for one
+/// ([`benilla_assets::WorldTextureNotes`]), which is ahead of its upload, and by the collector as
+/// it accepts one, which catches whatever the loaders' note missed.
+fn extract_pool_announce(
+    gx: bevy::render::Extract<Option<Res<super::StaticGx>>>,
+    notes: bevy::render::Extract<Option<Res<benilla_assets::WorldTextureNotes>>>,
+    mut waiting: ResMut<GxPoolWaiting>,
+) {
+    let noted = notes.as_ref().map(|n| n.take()).unwrap_or_default();
+    let Some(gx) = gx.as_ref() else {
+        return;
+    };
+    if gx.epoch != waiting.epoch {
+        waiting.epoch = gx.epoch;
+        waiting.reset = true;
+    }
+    for id in gx.announce.take().into_iter().chain(noted) {
+        waiting.ids.entry(id).or_insert(0);
+    }
+}
+
+/// Give each named texture its layer the frame its `GpuImage` lands, and re-point the `GpuImage`
+/// at it ([`GxTexturePool::assign`]), ahead of the materials that bind it.
+fn adopt_pool_textures(
+    mut waiting: ResMut<GxPoolWaiting>,
+    mut pool: ResMut<GxTexturePool>,
+    mut cache: ResMut<GxGpuCache>,
+    mut images: ResMut<RenderAssets<GpuImage>>,
+    adapter: Res<bevy::render::renderer::RenderAdapterInfo>,
+    render_device: Res<RenderDevice>,
+    render_queue: Res<RenderQueue>,
+    mut graded: Local<bool>,
+    mut frame: Local<u32>,
+) {
+    if !*graded {
+        *graded = true;
+        // By name: the crate does not link wgpu's own enum.
+        pool.set_adopts(matches!(
+            adapter.backend.to_str(),
+            "vulkan" | "metal" | "dx12"
+        ));
+    }
+    if waiting.reset {
+        waiting.reset = false;
+        pool.reset(|id| images.get(id).is_some());
+        cache.cells.clear();
+        cache.wmos.clear();
+        cache.props.clear();
+    }
+    *frame = frame.wrapping_add(1);
+    if frame.is_multiple_of(POOL_SWEEP_FRAMES) {
+        // Before this frame's textures take a layer, so one handed back is theirs to take.
+        pool.sweep(
+            |id| images.get(id).is_some(),
+            || {
+                let regions = cache.cells.values();
+                let regions = regions.chain(cache.wmos.values());
+                let regions = regions.chain(cache.props.values());
+                regions.flat_map(|gpu| gpu.layers.iter().copied()).collect()
+            },
+        );
+    }
+    if waiting.ids.is_empty() {
+        return;
+    }
+    if !pool.adopts() {
+        waiting.ids.clear();
+        return;
+    }
+    let images = images.bypass_change_detection();
+    waiting.ids.retain(|id, age| {
+        let Some(g) = images.get_mut(*id) else {
+            *age += 1;
+            return *age < POOL_WAIT_FRAMES;
+        };
+        pool.assign(*id, g, &render_device);
+        false
+    });
+    // Now, not with the regions: a material prepared this frame samples the layer.
+    pool.drain_pending(&render_device, &render_queue);
+}
+
 /// Record column w, bit 14: the item's interior fog lane, read by `static_gx.wgsl`. Bit 0 is the
 /// kill bit and bits 1..=13 the probe slot.
 const RECORD_FOG_BIT: u32 = 1 << 14;
@@ -218,6 +322,9 @@ struct GxCellGpu {
     cell_uniform: Buffer,
     /// Per item, its index into `bind_groups`, kept for kill-driven run rebuilds.
     item_slot: Vec<u16>,
+    /// Each pool (class, layer) the region draws from, once: what keeps a layer from going back
+    /// to its class ([`GxTexturePool::sweep`]) while this region is assembled.
+    layers: Vec<(u16, u16)>,
     runs: Vec<GxRun>,
     /// CPU copy of the record table, which the kill and fog syncs rewrite and re-upload.
     records: Vec<[u32; 4]>,
@@ -515,7 +622,7 @@ fn prepare_static_gx(
     render_queue: Res<RenderQueue>,
     asset_server: Res<AssetServer>,
     mesh_pipeline: Res<MeshPipeline>,
-    images: Res<RenderAssets<GpuImage>>,
+    mut images: ResMut<RenderAssets<GpuImage>>,
     views: Query<GxViewKey>,
     // MONKEY (sun shadow perf): the live `shadowFilter`, extracted from the main world. `Option`
     // because `ExtractResourcePlugin` only publishes it while the lighting plugin is in the app
@@ -654,11 +761,9 @@ fn prepare_static_gx(
         }
     }
 
-    // Every published map empty is a map change (`StaticGx::clear`): reset the pool and cache.
+    // Nothing published: nothing to assemble. The pool stays (`adopt_pool_textures` resets it with
+    // the map): textures named ahead of the first bake already live in it.
     if gx.cells.is_empty() && gx.wmos.is_empty() && gx.props.is_empty() {
-        if !pool.is_empty() {
-            *pool = GxTexturePool::default();
-        }
         cache.cells.clear();
         cache.wmos.clear();
         cache.props.clear();
@@ -693,7 +798,7 @@ fn prepare_static_gx(
                     &pipeline_cache,
                     &render_device,
                     &render_queue,
-                    &images,
+                    images.bypass_change_detection(),
                 ) {
                     cache.cells.insert(*cell, gpu);
                 }
@@ -713,7 +818,7 @@ fn prepare_static_gx(
                     &pipeline_cache,
                     &render_device,
                     &render_queue,
-                    &images,
+                    images.bypass_change_detection(),
                 ) {
                     cache.props.insert(*entity, gpu);
                 }
@@ -735,7 +840,7 @@ fn prepare_static_gx(
             &pipeline_cache,
             &render_device,
             &render_queue,
-            &images,
+            images.bypass_change_detection(),
         ) {
             cache.wmos.insert(*entity, gpu);
         }
@@ -806,7 +911,7 @@ fn assemble_region(
     pipeline_cache: &PipelineCache,
     render_device: &RenderDevice,
     render_queue: &RenderQueue,
-    images: &RenderAssets<GpuImage>,
+    images: &mut RenderAssets<GpuImage>,
 ) -> Option<GxCellGpu> {
     // Resolve every item to a pool (class, layer) — deduped globally by texture id (many
     // items share one texture: Stormwind's region carries 3,042 items over a few hundred
@@ -820,7 +925,7 @@ fn assemble_region(
     let mut item_class_layer: Vec<(u16, u16)> = Vec::with_capacity(draw.draws.len());
     for item in &draw.draws {
         item_class_layer.push(match item.texture {
-            Some(tex) => pool.assign(tex, images.get(tex)?, render_device),
+            Some(tex) => pool.assign(tex, images.get_mut(tex)?, render_device),
             None => {
                 let w = *white.get_or_insert_with(|| pool.white(render_device, render_queue));
                 (w, 0)
@@ -911,12 +1016,16 @@ fn assemble_region(
         item_slot.push(u16::try_from(slot).expect("gx region under u16 slots"));
     }
     let runs = build_runs(&draw.draws, &item_slot, &draw.killed);
+    let mut layers = item_class_layer;
+    layers.sort_unstable();
+    layers.dedup();
     Some(GxCellGpu {
         mesh: draw.mesh.id(),
         bind_groups,
         record_table,
         cell_uniform,
         item_slot,
+        layers,
         runs,
         records,
         killed_applied: draw.killed_rev,
@@ -1536,10 +1645,24 @@ pub(super) fn build(app: &mut App) {
     render_app
         .init_resource::<GxGpuCache>()
         .init_resource::<GxTexturePool>()
+        .init_resource::<GxPoolWaiting>()
         .add_systems(bevy::render::RenderStartup, init_pipelines)
+        .add_systems(ExtractSchedule, extract_pool_announce)
+        .configure_sets(
+            Render,
+            GxPoolAdopt
+                .in_set(RenderSystems::PrepareAssets)
+                .after(bevy::render::render_asset::prepare_assets::<GpuImage>)
+                .before(
+                    bevy::render::erased_render_asset::prepare_erased_assets::<
+                        MeshMaterial3d<benilla_assets::materials::WowModelMaterial>,
+                    >,
+                ),
+        )
         .add_systems(
             Render,
             (
+                adopt_pool_textures.in_set(GxPoolAdopt),
                 prepare_static_gx.in_set(RenderSystems::PrepareResources),
                 // MONKEY (room gate): before the bind groups, beside the shared light's upload.
                 prepare_room_claims.in_set(RenderSystems::PrepareResources),

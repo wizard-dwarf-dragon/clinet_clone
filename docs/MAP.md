@@ -338,6 +338,7 @@
 - `WOW_GX_CENSUS` — benilla-world/src/static_gx/cull.rs
 - `WOW_GX_FADE_TRACE` — benilla-world/src/static_gx/cull.rs
 - `WOW_GX_PERF` — benilla-world/src/static_gx/mod.rs
+- `WOW_GX_POOL_VIEWS` — benilla-world/src/static_gx/pool.rs
 - `WOW_GX_PREPASS` — benilla-world/src/static_gx/render.rs
 - `WOW_HIT_COST` — benilla-app/src/ui_script/input.rs
 - `WOW_HOST` — benilla-app/src/cvars.rs, benilla-app/src/realmlist.rs
@@ -613,6 +614,7 @@
 - `WOW_VISTA_FACE` — benilla-app/src/capture/mod.rs
 - `WOW_VISTA_MIN` — benilla-app/src/capture/mod.rs
 - `WOW_VISTA_PITCH` — benilla-app/src/capture/mod.rs
+- `WOW_VISTA_VIA` — benilla-app/src/capture/mod.rs
 - `WOW_VIS_TRACE` — benilla-world/src/model_render/visibility.rs
 - `WOW_VOLFOG` — benilla-app/src/volumetric_fog.rs
 - `WOW_VOLFOG_SHAFT_GAIN` — benilla-app/src/volumetric_fog.rs

@@ -24,6 +24,7 @@ use crate::model::{
     arm_subtree_roots, billboard_info, build_animation_clip, build_attachments, build_global_bones,
     build_grip_clip, build_skeleton, finger_subtree_roots, in_subtree, skeleton_pivots,
     upper_subtree_root, AnimClip, ModelAnimations, ModelAttachment, ModelSkeleton, ModelSubmesh,
+    WorldTextureNotes,
 };
 
 /// A loaded M2: its batches, bounds, collision hull, rig, animations, effects and cameras.
@@ -275,7 +276,10 @@ pub struct SpellLightInfo {
 
 /// Bevy [`AssetLoader`] decoding `*.m2` → [`M2Model`].
 #[derive(Default, TypePath)]
-pub struct M2ModelLoader;
+pub struct M2ModelLoader {
+    /// Told of each batch texture as it is asked for; see [`WorldTextureNotes`].
+    pub(crate) notes: WorldTextureNotes,
+}
 
 impl AssetLoader for M2ModelLoader {
     type Asset = M2Model;
@@ -321,6 +325,9 @@ impl AssetLoader for M2ModelLoader {
                 .texture
                 .as_deref()
                 .map(|t| ctx.load::<Image>(crate::texture_url(t, (sub.wrap_x, sub.wrap_y))));
+            if let Some(texture) = &texture {
+                self.notes.note(texture.id());
+            }
             submeshes.push(ModelSubmesh {
                 texture,
                 skin_slot: sub.skin_slot,

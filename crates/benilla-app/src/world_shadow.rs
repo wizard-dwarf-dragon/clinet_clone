@@ -72,6 +72,18 @@ impl Plugin for WorldShadowPlugin {
             // This used to live in the volumetric-fog plugin and so only ran with that cvar on.
             .add_systems(Last, refresh_streamed_shadows.before(ShadowSet::Lanes))
             .add_systems(Last, update_world_shadows.in_set(ShadowSet::Lanes));
+        // The leaf sheet this material binds is one of the retained pass's pooled textures: bound
+        // after the pool has taken it, the bind group holds the layer and not the upload beside it.
+        if let Some(render_app) = app.get_sub_app_mut(bevy::render::RenderApp) {
+            render_app.configure_sets(
+                bevy::render::Render,
+                benilla_world::static_gx::GxPoolAdopt.before(
+                    bevy::render::erased_render_asset::prepare_erased_assets::<
+                        MeshMaterial3d<CutoutShadowCasterMaterial>,
+                    >,
+                ),
+            );
+        }
     }
 }
 
