@@ -106,7 +106,7 @@ pub enum MergeSite<'a> {
     Prop {
         uid: u32,
         groups: &'a Arc<[u16]>,
-        slot: Option<u16>,
+        seat: crate::mesh_tag::PropSeat,
     },
 }
 
@@ -236,7 +236,13 @@ impl StaticMerge {
                         last_add: frame,
                     })
             }
-            MergeSite::Prop { uid, groups, slot } => {
+            MergeSite::Prop { uid, groups, seat } => {
+                // A prop the probe table refused stays its own entity: a blob bakes one slot per
+                // part, and a slotless part among probed ones leaves that list short — the bake
+                // then indexes past it. It also keeps its matte tag, which a blob has no bit for.
+                if matches!(seat, crate::mesh_tag::PropSeat::Matte) {
+                    return false;
+                }
                 let acc = self
                     .props
                     .entry((*uid, Arc::clone(groups), mat.clone()))
@@ -250,8 +256,8 @@ impl StaticMerge {
                         kind,
                         last_add: frame,
                     });
-                if let Some(slot) = slot {
-                    acc.slots.push(u32::from(*slot));
+                if let Some(slot) = seat.slot() {
+                    acc.slots.push(u32::from(slot));
                 }
                 // A key is all interior or all exterior; a ragged slot list misindexes the bake.
                 debug_assert!(acc.slots.is_empty() || acc.slots.len() == acc.parts.len() + 1);
@@ -734,6 +740,39 @@ mod tests {
         assert!(merge.doodads.is_empty() && merge.props.is_empty());
     }
 
+    /// A prop the probe table refused must not join a blob of probed ones: the blob bakes a slot
+    /// per part, and a part without one left the list a part short — an out-of-bounds index in the
+    /// bake, in a room whose table had just filled.
+    #[test]
+    fn a_matte_prop_stays_out_of_its_rooms_blob() {
+        use crate::mesh_tag::PropSeat;
+        let mut merge = StaticMerge::default();
+        let mat = Handle::<WowModelMaterial>::default();
+        let rooms: Arc<[u16]> = Arc::from([3u16].as_slice());
+        let mut divert = |seat| {
+            merge.divert(
+                &MergeSite::Prop {
+                    uid: 7,
+                    groups: &rooms,
+                    seat,
+                },
+                0,
+                &mat,
+                &geometry(3),
+                Transform::IDENTITY,
+                Vec4::new(0.0, 0.0, 0.0, f32::INFINITY),
+                ModelBlend::Opaque,
+                ModelKind::Doodad,
+                &object(),
+            )
+        };
+        assert!(divert(PropSeat::Probe(11)));
+        assert!(!divert(PropSeat::Matte), "the caller spawns it itself");
+        assert!(divert(PropSeat::Probe(12)));
+        let acc = merge.props.values().next().expect("the room's blob");
+        assert_eq!((acc.parts.len(), acc.slots.len()), (2, 2));
+    }
+
     fn blank_placement(portal_instance: Option<Entity>) -> Placement {
         Placement {
             model: ModelHandle::M2(Default::default()),
@@ -767,7 +806,7 @@ mod tests {
                     &MergeSite::Prop {
                         uid: 7,
                         groups: &rooms,
-                        slot: Some(slot),
+                        seat: crate::mesh_tag::PropSeat::Probe(slot),
                     },
                     0,
                     &mat,
@@ -821,7 +860,7 @@ mod tests {
                 &MergeSite::Prop {
                     uid: 9,
                     groups: &rooms,
-                    slot: None,
+                    seat: crate::mesh_tag::PropSeat::Exterior,
                 },
                 0,
                 &mat,

@@ -32,7 +32,33 @@ pub const MAX_PROP_PROBES: usize = 8192;
 /// and every step from 1/128 up to a deliberately absurd 1.0 — which collapses the scene to 13
 /// probes — renders **byte-identical** to exact keying. 1/32 is well inside that, and leaves the
 /// table ~1.5× further from saturation.
+///
+/// It still saturates: the Great Forge under a long far clip asks for ~8,900 distinct probes at
+/// this step (6,099 at 1/16, 334 at 1/2). What a *refused* prop costs is not the storeroom's 14/255
+/// — in the dark forge the fallback law renders it ~2.5× brighter than its neighbours, and which
+/// props were refused followed the spawn order, so the same view came out one of two ways. Hence
+/// [`COARSE_STEPS`]: a full table shares harder instead of refusing.
 const PROBE_KEY_STEP: f32 = 1.0 / 32.0;
+
+/// The steps a **filling** table re-keys a probe at, as multiples of [`PROBE_KEY_STEP`], finest
+/// first: a probe joins a live one in the same coarser cell rather than take one of the last
+/// slots, and a full table refuses only a probe with no neighbour in any cell.
+///
+/// Level `l` opens once the shared slots are `1 - 2^-(l+2)` taken — 3/4, 7/8, 15/16, 31/32 — so
+/// the table tightens as it fills instead of falling off the end. Opening only at *full* was
+/// measured and is not enough: the Great Forge still refused 19–40 probes a load, the ones whose
+/// coarse cell had no member seated before the last slot went. Kept back like this, the slots that
+/// remain go to the probes that are actually unlike anything live. Below 3/4 nothing here is
+/// consulted, and a scene that fits is lit exactly as before.
+///
+/// The last level (a half-unit cell) is the absurd end of the measured range, and still rendered
+/// the Great Forge byte-identical to the exact table.
+const COARSE_STEPS: [f32; 4] = [2.0, 4.0, 8.0, 16.0];
+
+/// Slots a shared prop probe may not take, kept for the owned (unit) probes: a city's props can
+/// fill the table in one frame, and a unit that then walks indoors has nothing to share — its
+/// probe moves with it. A unit refused a slot is lit matte.
+const OWNED_RESERVE: usize = 512;
 
 /// A probe's rows, quantized to [`PROBE_KEY_STEP`]: probes that agree to within one step share a
 /// slot, which keeps the **first claimer's exact rows** — the quantization decides who shares, it
@@ -42,7 +68,12 @@ struct ProbeKey([[i32; 4]; 7]);
 
 impl ProbeKey {
     fn of(coeffs: &[Vec4; 7]) -> Self {
-        let inv = 1.0 / probe_key_step();
+        Self::at(coeffs, 1.0)
+    }
+
+    /// The key at `mult` steps: `1.0` is the sharing key, a [`COARSE_STEPS`] entry a coarser cell.
+    fn at(coeffs: &[Vec4; 7], mult: f32) -> Self {
+        let inv = 1.0 / (probe_key_step() * mult);
         Self(coeffs.map(|v| v.to_array().map(|c| (c * inv).round() as i32)))
     }
 }
@@ -59,6 +90,11 @@ fn probe_cap() -> usize {
             .filter(|&n| n <= MAX_PROP_PROBES)
             .unwrap_or(MAX_PROP_PROBES)
     })
+}
+
+/// [`OWNED_RESERVE`], scaled down with a shrunken table so `WOW_PROBE_CAP=0` still seats nothing.
+fn owned_reserve() -> usize {
+    OWNED_RESERVE.min(probe_cap() / 4)
 }
 
 /// [`PROBE_KEY_STEP`], overridable for a measurement.
@@ -83,6 +119,9 @@ pub struct PropProbes {
     high: usize,
     /// Probe bits to live slot, for as long as the slot's refcount lasts.
     by_key: HashMap<ProbeKey, u16>,
+    /// Per [`COARSE_STEPS`] level, one live keyed slot per coarse cell: the first to claim it.
+    /// Read only once the table has filled to that level's threshold.
+    coarse: [HashMap<ProbeKey, u16>; COARSE_STEPS.len()],
     /// Per slot `(refcount, key)`, `None` when free; a `None` key marks an owned, unshared slot.
     slots: Vec<Option<(u32, Option<ProbeKey>)>>,
     /// Bumped on every write; the render-world upload watches it.
@@ -95,6 +134,8 @@ pub struct PropProbes {
     /// far past capacity the demand actually ran. That number is the whole question when the table
     /// saturates: a small overflow is answered by sharing harder, a large one only by more slots.
     overflow: HashSet<ProbeKey>,
+    /// Claims a filling table answered out of a coarser cell, ever.
+    coarse_shares: u64,
 }
 
 impl Default for PropProbes {
@@ -104,18 +145,21 @@ impl Default for PropProbes {
             free: Vec::new(),
             high: 0,
             by_key: HashMap::new(),
+            coarse: Default::default(),
             slots: vec![None; MAX_PROP_PROBES],
             generation: 0,
             peak: 0,
             dirty: None,
             overflow: HashSet::new(),
+            coarse_shares: 0,
         }
     }
 }
 
 impl PropProbes {
-    /// Claims a slot, sharing a live identical probe's; `None` when the table is full of distinct
-    /// probes, and the caller then lights the prop as exterior.
+    /// Claims a slot, sharing a live identical probe's. A filling table shares the live probe of
+    /// the finest open [`COARSE_STEPS`] cell that has one; `None` only when the table is full and
+    /// no level does, and the caller then lights the prop matte.
     pub fn alloc(&mut self, coeffs: [Vec4; 7]) -> Option<u16> {
         let key = ProbeKey::of(&coeffs);
         if let Some(&slot) = self.by_key.get(&key) {
@@ -124,12 +168,30 @@ impl PropProbes {
                 return Some(slot);
             }
         }
-        let Some(slot) = self.take_free_slot() else {
+        let live = self.high - self.free.len();
+        let cap = probe_cap().saturating_sub(owned_reserve());
+        for (level, (map, mult)) in self.coarse.iter().zip(COARSE_STEPS).enumerate() {
+            if live < cap - (cap >> (level + 2)) {
+                break;
+            }
+            let Some(&slot) = map.get(&ProbeKey::at(&coeffs, mult)) else {
+                continue;
+            };
+            if let Some(Some((refs, _))) = self.slots.get_mut(slot as usize) {
+                *refs += 1;
+                self.coarse_shares += 1;
+                return Some(slot);
+            }
+        }
+        let Some(slot) = self.take_free_slot(owned_reserve()) else {
             self.overflow.insert(key);
             return None;
         };
         Arc::make_mut(&mut self.rows)[slot as usize] = coeffs.map(|v| v.to_array());
         self.by_key.insert(key.clone(), slot);
+        for (map, mult) in self.coarse.iter_mut().zip(COARSE_STEPS) {
+            map.entry(ProbeKey::at(&coeffs, mult)).or_insert(slot);
+        }
         self.slots[slot as usize] = Some((1, Some(key)));
         self.touch(slot);
         self.peak = self.peak.max(self.high - self.free.len());
@@ -139,7 +201,7 @@ impl PropProbes {
     /// Claims an owned slot for a moving entity's probe, never shared, since two units in one room
     /// ramp independently; the holder rewrites it with [`Self::update_owned`].
     pub(crate) fn alloc_owned(&mut self, coeffs: [Vec4; 7]) -> Option<u16> {
-        let slot = self.take_free_slot()?;
+        let slot = self.take_free_slot(0)?;
         Arc::make_mut(&mut self.rows)[slot as usize] = coeffs.map(|v| v.to_array());
         self.slots[slot as usize] = Some((1, None));
         self.touch(slot);
@@ -167,7 +229,11 @@ impl PropProbes {
         self.generation += 1;
     }
 
-    fn take_free_slot(&mut self) -> Option<u16> {
+    /// A free slot, unless that would leave fewer than `reserve` of the table unclaimed.
+    fn take_free_slot(&mut self, reserve: usize) -> Option<u16> {
+        if self.high - self.free.len() >= probe_cap().saturating_sub(reserve) {
+            return None;
+        }
         match self.free.pop() {
             Some(s) => Some(s),
             None if self.high < probe_cap() => {
@@ -188,6 +254,11 @@ impl PropProbes {
         self.overflow.len()
     }
 
+    /// How many claims a filling table answered with a coarser cell's probe.
+    pub fn coarse_shares(&self) -> u64 {
+        self.coarse_shares
+    }
+
     /// Drops one reference, freeing at zero; besides the [`PropProbeSlot`] hook, the interior
     /// classifier calls it for a slot whose anchor was despawned before its component landed.
     pub(crate) fn release(&mut self, slot: u16) {
@@ -206,6 +277,17 @@ impl PropProbes {
         };
         if let Some(key) = key {
             self.by_key.remove(&key);
+            // Its coarse cells too, where it is the one they name: the rows are still its own.
+            let coeffs = self.rows[slot as usize].map(Vec4::from_array);
+            for (map, mult) in self.coarse.iter_mut().zip(COARSE_STEPS) {
+                if let std::collections::hash_map::Entry::Occupied(e) =
+                    map.entry(ProbeKey::at(&coeffs, mult))
+                {
+                    if *e.get() == slot {
+                        e.remove();
+                    }
+                }
+            }
         }
         // Zeroed, so a stale `MeshTag` in a frame of despawn skew reads black.
         Arc::make_mut(&mut self.rows)[slot as usize] = [[0.0; 4]; 7];
@@ -314,6 +396,89 @@ fn free_prop_probe_slot(mut world: DeferredWorld, ctx: HookContext) {
 mod tests {
     use super::*;
 
+    /// The slots a shared prop probe may fill before the owned reserve stops it.
+    fn shared_cap() -> usize {
+        MAX_PROP_PROBES - owned_reserve()
+    }
+
+    /// A full table does not refuse a probe that has a near neighbour: it joins the live probe of
+    /// the finest coarser cell holding one, and reads that probe's exact rows. Refusing instead put
+    /// the prop on the day/night law — in the Great Forge, ~2.5× brighter than the props beside it,
+    /// on whichever props the spawn order left for last.
+    #[test]
+    fn a_full_table_shares_the_finest_coarser_cell() {
+        let mut t = PropProbes::default();
+        let live: Vec<u16> = (0..shared_cap())
+            .map(|i| t.alloc([Vec4::splat(i as f32); 7]).expect("room"))
+            .collect();
+        // A step and a half off probe 5: a different key, a different ×2 cell, the same ×4 cell.
+        let near = [Vec4::splat(5.0 + PROBE_KEY_STEP * 1.5); 7];
+        assert!(ProbeKey::of(&near) != ProbeKey::of(&[Vec4::splat(5.0); 7]));
+        let shared = t.alloc(near).expect("a full table shares a coarser cell");
+        assert_eq!(shared, live[5]);
+        assert_eq!(t.rows[shared as usize], [[5.0; 4]; 7], "the claimer's rows");
+        assert_eq!((t.overflow(), t.coarse_shares()), (0, 1));
+
+        // The sharer holds a reference: the slot outlives its first claimer.
+        t.release(live[5]);
+        assert_ne!(t.rows[shared as usize], [[0.0; 4]; 7]);
+        t.release(shared);
+        assert_eq!(t.rows[shared as usize], [[0.0; 4]; 7]);
+
+        // Freed, its coarse cells name nothing: a stranger that recycles the slot must not be
+        // handed to probe 5's old neighbours.
+        assert_eq!(t.alloc([Vec4::splat(-50.0); 7]), Some(live[5]));
+        assert_eq!(t.alloc(near), None, "no live probe is near any more");
+    }
+
+    /// The coarse cells open one level at a time as the table fills, so the last slots are left
+    /// for probes unlike anything live: below three quarters a near neighbour still gets its own
+    /// slot, past it the same probe shares.
+    #[test]
+    fn coarse_sharing_opens_by_level_as_the_table_fills() {
+        let mut t = PropProbes::default();
+        let half_step = |v: f32| [Vec4::splat(v + PROBE_KEY_STEP * 0.5); 7]; // same ×2 cell
+        let open = shared_cap() - (shared_cap() >> 2);
+        let mut seated = 0usize;
+        let mut fill = |t: &mut PropProbes, to: usize| {
+            while seated < to {
+                t.alloc([Vec4::splat(seated as f32); 7]).expect("room");
+                seated += 1;
+            }
+        };
+        fill(&mut t, open - 2);
+        let own = t.alloc(half_step(5.0)).expect("room");
+        assert!(own as usize >= open - 2, "below the threshold it is seated");
+        assert_eq!(t.coarse_shares(), 0);
+
+        fill(&mut t, open - 1); // with `own`, the table is now at the first threshold
+        let first = t.alloc([Vec4::splat(7.0); 7]).expect("live");
+        assert_eq!(t.alloc(half_step(7.0)), Some(first), "the ×2 cell is open");
+        // The ×4 cell is not, yet: a step and a half off is still its own probe.
+        let wide = t
+            .alloc([Vec4::splat(9.0 + PROBE_KEY_STEP * 1.5); 7])
+            .unwrap();
+        assert!(wide as usize >= open, "a fresh slot");
+        assert_eq!(t.coarse_shares(), 1);
+    }
+
+    /// A city's props fill the table in one frame; a unit walking indoors afterwards still gets a
+    /// slot of its own, because the shared claims stop short of the reserve.
+    #[test]
+    fn owned_probes_keep_a_reserve_the_shared_ones_cannot_take() {
+        let mut t = PropProbes::default();
+        let mut shared = 0;
+        while t.alloc([Vec4::splat(shared as f32); 7]).is_some() {
+            shared += 1;
+            assert!(shared <= MAX_PROP_PROBES, "the shared claims never stop");
+        }
+        assert_eq!(shared, MAX_PROP_PROBES - OWNED_RESERVE);
+        for i in 0..OWNED_RESERVE {
+            assert!(t.alloc_owned([Vec4::ONE; 7]).is_some(), "owned {i}");
+        }
+        assert!(t.alloc_owned([Vec4::ONE; 7]).is_none(), "the table is full");
+    }
+
     /// The step decides who shares; it never reaches the rows the shader reads. A prop that
     /// joins another's slot takes the **first claimer's exact** light, not a rounded one — which
     /// is why quantizing the key is safe where quantizing the fold's inputs would not be.
@@ -342,14 +507,14 @@ mod tests {
     #[test]
     fn a_full_table_counts_the_distinct_probes_it_refused() {
         let mut t = PropProbes::default();
-        // Fill it: each probe is more than a step from the last, so none share.
-        for i in 0..MAX_PROP_PROBES {
-            let v = (i as f32) * PROBE_KEY_STEP * 2.0;
-            assert!(t.alloc([Vec4::splat(v); 7]).is_some(), "slot {i}");
+        // Fill it: each probe is a whole unit from the last, so none share at any level.
+        for i in 0..shared_cap() {
+            assert!(t.alloc([Vec4::splat(i as f32); 7]).is_some(), "slot {i}");
         }
         assert_eq!(t.overflow(), 0, "a table that fits refuses nothing");
 
-        let past = |k: usize| [Vec4::splat((MAX_PROP_PROBES + k) as f32 * PROBE_KEY_STEP * 2.0); 7];
+        // Far from every live probe: no coarser cell answers either.
+        let past = |k: usize| [Vec4::splat(-10.0 - k as f32); 7];
         assert!(t.alloc(past(1)).is_none(), "the table is full");
         assert!(t.alloc(past(1)).is_none());
         assert_eq!(t.overflow(), 1, "the same refused probe counts once");
@@ -421,7 +586,7 @@ mod tests {
     #[test]
     fn alloc_fails_gracefully_at_capacity() {
         let mut t = PropProbes::default();
-        for i in 0..MAX_PROP_PROBES {
+        for i in 0..shared_cap() {
             let unique = [Vec4::splat(i as f32 + 1.0); 7];
             assert!(t.alloc(unique).is_some());
         }

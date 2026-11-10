@@ -825,7 +825,7 @@ pub(super) fn spawn_loaded_placements(
                     MergeSite::Prop {
                         uid: unique_id,
                         groups: &d.groups,
-                        slot: seat.slot(),
+                        seat,
                     },
                 )),
                 // The retained-pass region is the building's instance, its PVS key and lifetime;
