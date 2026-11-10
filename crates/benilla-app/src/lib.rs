@@ -310,8 +310,9 @@ pub fn run(build: BuildId) -> AppExit {
             std::env::set_var("WOW_CLUTTER_DENSITY", "0");
         }
         // Anim-LOD park/wake (`creature_anim::lod::gate_rig_animation`) hangs on asset-load timing,
-        // which the frozen clock does not control, so captures turn it off unless overridden. A rig
-        // in frame should never be parked, so the shot keeps its subject.
+        // which the frozen clock does not control, so captures turn it off unless overridden
+        // (`WOW_NO_ANIM_LOD=0` keeps the gate, for pricing a parked crowd). A rig in frame should
+        // never be parked, so the shot keeps its subject.
         if std::env::var("WOW_NO_ANIM_LOD").is_err() {
             std::env::set_var("WOW_NO_ANIM_LOD", "1");
         }

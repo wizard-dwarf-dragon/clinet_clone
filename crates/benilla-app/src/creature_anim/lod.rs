@@ -74,7 +74,10 @@ pub(super) fn gate_rig_animation(
     mut no_room: Local<Option<bool>>,
     mut commands: Commands,
 ) {
-    let disabled = *disabled.get_or_insert_with(|| std::env::var_os("WOW_NO_ANIM_LOD").is_some());
+    // `WOW_NO_ANIM_LOD=0` is the override a capture needs: `lib.rs` sets the lever for every
+    // capture, so "set" alone cannot mean "off" or no capture could ever measure a parked rig.
+    let disabled = *disabled
+        .get_or_insert_with(|| std::env::var_os("WOW_NO_ANIM_LOD").is_some_and(|v| v != "0"));
     // `WOW_ANIM_PARK_ALL` parks every rig, visible ones too: the pose lane's cost floor, as
     // `WOW_NO_ANIM_LOD` is its ceiling. A measuring lever only.
     let park_all = *park_all.get_or_insert_with(|| std::env::var_os("WOW_ANIM_PARK_ALL").is_some());
