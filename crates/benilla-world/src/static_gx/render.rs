@@ -149,9 +149,10 @@ pub(crate) struct GxWorld {
 use super::pool::GxTexturePool;
 
 /// The render-world step that gives named textures their pool layer. A material that binds one
-/// of the world's textures prepares after it, so its bind group holds the layer.
+/// of the world's textures prepares after it, so its bind group holds the layer: the model
+/// material by the order set here, and whatever else binds one by following the model material.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
-pub struct GxPoolAdopt;
+struct GxPoolAdopt;
 
 /// Named textures whose `GpuImage` has not landed, each with the frames it has waited.
 #[derive(Resource, Default)]

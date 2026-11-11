@@ -23,7 +23,6 @@ mod pick;
 mod pool;
 mod render;
 mod shadow; // MONKEY (world shadows): CPU triangle collection for the static-world shadow caster
-pub use render::GxPoolAdopt;
 mod torch_depth; // MONKEY (torch shadows Phase 1): the per-fixture depth-map render + its targets
                  // MONKEY (world shadows): the snapshot the app's shadow lane builds its caster meshes from.
 pub use shadow::{CutoutBucket, ShadowCasters, ShadowSources};

@@ -74,18 +74,24 @@ impl Plugin for WorldShadowPlugin {
             .add_systems(Last, update_world_shadows.in_set(ShadowSet::Lanes));
         // The leaf sheet this material binds is one of the retained pass's pooled textures: bound
         // after the pool has taken it, the bind group holds the layer and not the upload beside it.
+        // The world runs that step ahead of the model material's prepare, so this one follows the
+        // model material's and is behind the pool with it.
         if let Some(render_app) = app.get_sub_app_mut(bevy::render::RenderApp) {
+            use bevy::render::erased_render_asset::prepare_erased_assets;
             render_app.configure_sets(
                 bevy::render::Render,
-                benilla_world::static_gx::GxPoolAdopt.before(
-                    bevy::render::erased_render_asset::prepare_erased_assets::<
-                        MeshMaterial3d<CutoutShadowCasterMaterial>,
-                    >,
-                ),
+                AfterModelMaterial
+                    .after(prepare_erased_assets::<MeshMaterial3d<WowModelMaterial>>)
+                    .before(prepare_erased_assets::<MeshMaterial3d<CutoutShadowCasterMaterial>>),
             );
         }
     }
 }
+
+/// Holds nothing: a system's own set cannot be configured, and an empty set between two carries
+/// the order from the one to the other.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+struct AfterModelMaterial;
 
 /// How often a settled view asks whether a residency change touched its casters. A tile arriving
 /// moves the generation on every frame of its arrival, and the question is a walk of every
@@ -674,5 +680,39 @@ mod streamed_refresh_tests {
         app.world_mut().clear_trackers();
         app.world_mut().run_schedule(Update);
         assert!(!app.world().resource_ref::<WorldLane>().is_changed());
+    }
+}
+
+#[cfg(test)]
+mod prepare_order_tests {
+    use super::*;
+
+    #[derive(Resource, Default)]
+    struct Ran(Vec<&'static str>);
+
+    fn model_prepare(mut ran: ResMut<Ran>) {
+        ran.0.push("model");
+    }
+
+    fn caster_prepare(mut ran: ResMut<Ran>) {
+        ran.0.push("caster");
+    }
+
+    /// The caster material's prepare is ordered through a set no system is in. Left to themselves
+    /// these two run caster first (take the `configure_sets` out and this fails), so the order
+    /// asserted is the set's doing.
+    #[test]
+    fn a_set_with_no_system_in_it_orders_the_systems_either_side() {
+        let mut world = World::new();
+        world.init_resource::<Ran>();
+        let mut schedule = Schedule::default();
+        schedule.add_systems((model_prepare, caster_prepare));
+        schedule.configure_sets(
+            AfterModelMaterial
+                .after(model_prepare)
+                .before(caster_prepare),
+        );
+        schedule.run(&mut world);
+        assert_eq!(world.resource::<Ran>().0, ["model", "caster"]);
     }
 }
