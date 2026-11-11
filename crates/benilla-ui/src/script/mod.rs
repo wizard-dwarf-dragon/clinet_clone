@@ -237,7 +237,7 @@ pub use worldmap_arrow::ARROW_MODEL;
 
 pub(crate) use button::{set_label_font_justify_h_lua, LabelFont};
 pub use inspect::{InspectView, UnitReach};
-pub use item_stats::{item_usable, ItemSetView, ItemTemplateView, PlayerReqState};
+pub use item_stats::{item_usable, ItemSetView, ItemSpellView, ItemTemplateView, PlayerReqState};
 pub use item_text::ItemTextState;
 pub use layout_cache::{FrameLayout, LayoutPoint};
 pub use loot::{LootRow, LootState};

@@ -230,6 +230,7 @@ fn resolve_buyback(
     items: &Items,
     icons: Option<&ItemDisplays>,
     commands: &NetCommands,
+    rolls: crate::items::RollCatalogs,
 ) -> MerchantItem {
     let guid = store.player_buyback_slot(idx).unwrap_or(0);
     let obj = objects.object(guid);
@@ -262,9 +263,22 @@ fn resolve_buyback(
         num_available: 0,
         item_id: entry,
         stats,
-        // No link: 1.12 has no `GetBuybackItemLink`, and the buyback click is a bare
+        // ClassicAPI's `GetBuybackItemLink`: the sold instance's own link, with its permanent
+        // enchant and its roll. Stock never asks: the buyback click is a bare
         // `BuybackItem(this:GetID())` (`MerchantFrame.lua:358-361`).
-        link: None,
+        link: template.map(|t| {
+            let roll = obj.map_or(0, |o| o.item_random_properties_id());
+            crate::ui_items::item_link_full(
+                entry,
+                obj.and_then(|o| o.item_enchant(0))
+                    .and_then(|e| u32::try_from(e).ok())
+                    .unwrap_or(0),
+                roll,
+                0,
+                &rolls.name(&t.name, roll),
+                t.quality,
+            )
+        }),
         // No max stack: `GetMerchantItemMaxStack` indexes the merchant list, and a buyback row
         // is bought whole.
         max_stack: None,
@@ -469,13 +483,14 @@ fn snapshot(
     commands: &NetCommands,
     player: Option<&benilla_protocol::ObjectFields>,
     vendor_npc_flags: u32,
+    rolls: crate::items::RollCatalogs,
 ) -> Option<MerchantState> {
     open.vendor?;
     let buyback = player
         .map(|store| {
             buyback_order(store)
                 .into_iter()
-                .map(|idx| resolve_buyback(idx, store, objects, items, icons, commands))
+                .map(|idx| resolve_buyback(idx, store, objects, items, icons, commands, rolls))
                 .collect()
         })
         .unwrap_or_default();
@@ -492,12 +507,18 @@ fn snapshot(
 
 /// Push the merchant into the VM and fire its events on a change; show the refusals and push the
 /// purse.
+#[allow(clippy::type_complexity)] // the catalog tuple that keeps the system inside Bevy's arity
 fn feed_merchant(
     script: Option<NonSendMut<UiScript>>,
     open: Res<MerchantOpen>,
     objects: Objects,
     items: Res<Items>,
-    icons: Option<Res<ItemDisplays>>,
+    // The icon catalog, and the random-suffix catalogs a buyback row's link is named from.
+    (icons, props, enchants): (
+        Option<Res<ItemDisplays>>,
+        Option<Res<crate::items::RandomProperties>>,
+        Option<Res<crate::items::Enchants>>,
+    ),
     commands: Res<NetCommands>,
     self_q: Query<&ObjectStore, With<SelfPlayer>>,
     units: Query<(&Guid, &ObjectStore), Without<SelfPlayer>>,
@@ -552,6 +573,10 @@ fn feed_merchant(
         &commands,
         player,
         vendor_npc_flags(&open, &units),
+        crate::items::RollCatalogs {
+            props: props.as_deref(),
+            enchants: enchants.as_deref(),
+        },
     );
     // The vendor's name rides `MERCHANT_SHOW` and `MERCHANT_UPDATE` as arg1, and its landing alone
     // re-fires `MERCHANT_UPDATE`; the reference fires both bare (`0x4fad92`, `0x4facaa`), and

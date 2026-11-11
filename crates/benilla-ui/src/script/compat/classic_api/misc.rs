@@ -35,25 +35,142 @@ use mlua::{Lua, Table, Value};
 
 use crate::script::Model;
 
-/// `C_CurrencyInfo`. Only `GetCoinTextureString`, and it delegates: 1.12 defines that function in
-/// FrameXML's own `MoneyFrame.lua`, loaded off the player's patch chain *after* this installs, so
-/// the real one is the authority and a Rust copy would be both a second source of truth and dead
-/// (FrameXML's would overwrite a bare global of the same name anyway). This reads the global at
-/// call time and answers nil before FrameXML has loaded.
+/// The most copper a `u32` money field holds; both formatters clamp to it.
+const MAX_COPPER: f64 = 4_294_967_295.0;
+
+/// The inline coin icon after a count: one cell of the `UI-MoneyIcons` sheet (four cells across),
+/// sized by the two `%d`s. `cell` is 0 gold, 1 silver, 2 copper.
+fn coin_icon_format(cell: u32) -> String {
+    format!(
+        "%d|TInterface\\MoneyFrame\\UI-MoneyIcons:%d:%d:2:0:4:1:{}:{}:0:1|t",
+        cell,
+        cell + 1
+    )
+}
+
+/// One coin part: the localized global format string `global` when the locale layer defines one,
+/// `fallback` otherwise, run through Lua's own `string.format` so an override may use any
+/// directive the VM takes.
+fn coin_part(lua: &Lua, global: &str, fallback: &str, args: &[i64]) -> mlua::Result<String> {
+    let fmt = match lua.globals().get::<Value>(global)? {
+        Value::String(s) => s.to_string_lossy(),
+        _ => fallback.to_string(),
+    };
+    let format: mlua::Function = lua.globals().get::<Table>("string")?.get("format")?;
+    let mut call = mlua::MultiValue::new();
+    call.push_back(Value::String(lua.create_string(&fmt)?));
+    for a in args {
+        call.push_back(Value::Integer(*a));
+    }
+    format.call::<String>(call)
+}
+
+fn split_coins(copper: u64) -> [i64; 3] {
+    [
+        (copper / 10_000) as i64,
+        (copper / 100 % 100) as i64,
+        (copper % 100) as i64,
+    ]
+}
+
+fn number_arg(v: &Value) -> Option<f64> {
+    match v {
+        Value::Integer(i) => Some(*i as f64),
+        Value::Number(n) => Some(*n),
+        _ => None,
+    }
+}
+
+/// `GetCoinText(amount [, separator])`: the nonzero coin parts in words, gold first, joined by
+/// `separator` (`", "`); the empty string for nothing. Fractions of a copper are dropped.
+fn coin_text(lua: &Lua, (amount, separator): (Value, Value)) -> mlua::Result<String> {
+    let Some(amount) = number_arg(&amount) else {
+        return Err(mlua::Error::runtime(
+            "Usage: GetCoinText(amount [,separator])",
+        ));
+    };
+    let separator = match &separator {
+        Value::String(s) => s.to_string_lossy(),
+        Value::Integer(i) => i.to_string(),
+        Value::Number(n) => n.to_string(),
+        _ => ", ".to_string(),
+    };
+    let copper = if amount.is_nan() {
+        0
+    } else {
+        amount.clamp(0.0, MAX_COPPER) as u64
+    };
+    let names = [
+        ("GOLD_AMOUNT", "%d Gold"),
+        ("SILVER_AMOUNT", "%d Silver"),
+        ("COPPER_AMOUNT", "%d Copper"),
+    ];
+    let mut parts = Vec::new();
+    for (count, (global, fallback)) in split_coins(copper).into_iter().zip(names) {
+        if count != 0 {
+            parts.push(coin_part(lua, global, fallback, &[count])?);
+        }
+    }
+    Ok(parts.join(&separator))
+}
+
+/// `GetCoinTextureString(amount [, fontHeight])`: the nonzero coin parts as counts with inline
+/// coin icons, space-separated; nothing at all is `0` and a copper icon. The amount is rounded to
+/// the nearest copper and the icon height defaults to 14.
+fn coin_texture_string(lua: &Lua, (amount, height): (Value, Value)) -> mlua::Result<String> {
+    let Some(amount) = number_arg(&amount) else {
+        return Err(mlua::Error::runtime(
+            "Usage: GetCoinTextureString(amount [, fontHeight])",
+        ));
+    };
+    let copper = if amount.is_nan() {
+        0
+    } else {
+        amount.round().clamp(0.0, MAX_COPPER) as u64
+    };
+    let height = number_arg(&height).map_or(14, |h| h.clamp(-1.0e6, 1.0e6) as i64);
+    let names = [
+        "GOLD_AMOUNT_TEXTURE",
+        "SILVER_AMOUNT_TEXTURE",
+        "COPPER_AMOUNT_TEXTURE",
+    ];
+    let mut parts = Vec::new();
+    for (cell, (count, global)) in split_coins(copper).into_iter().zip(names).enumerate() {
+        // Copper is the part that stands in for an amount of nothing.
+        if count != 0 || (copper == 0 && cell == 2) {
+            let fallback = coin_icon_format(cell as u32);
+            parts.push(coin_part(lua, global, &fallback, &[count, height, height])?);
+        }
+    }
+    Ok(parts.join(" "))
+}
+
+/// `C_CurrencyInfo`, and the same two formatters as bare globals: each pair is one function under
+/// two names. 1.12's FrameXML defines neither, so these are the only copies.
 fn currency_info(lua: &Lua) -> mlua::Result<Table> {
     let t = lua.create_table()?;
-    t.set(
-        "GetCoinTextureString",
-        lua.create_function(|lua, (amount, font_height): (Value, Option<Value>)| {
-            let Ok(f) = lua.globals().get::<mlua::Function>("GetCoinTextureString") else {
-                return Ok(Value::Nil);
-            };
-            match font_height {
-                Some(h) => f.call::<Value>((amount, h)),
-                None => f.call::<Value>(amount),
-            }
-        })?,
-    )?;
+    let g = lua.globals();
+    let text = lua.create_function(coin_text)?;
+    let texture = lua.create_function(coin_texture_string)?;
+    t.set("GetCoinText", text.clone())?;
+    t.set("GetCoinTextureString", texture.clone())?;
+    g.set("GetCoinText", text)?;
+    g.set("GetCoinTextureString", texture)?;
+
+    // `Constants.MoneyFormattingConstants`: the gold count above which a money string that asks
+    // for it drops its copper. `Constants` is shared with other sections, so an existing table is
+    // added to.
+    let constants = match g.get::<Value>("Constants")? {
+        Value::Table(t) => t,
+        _ => {
+            let t = lua.create_table()?;
+            g.set("Constants", t.clone())?;
+            t
+        }
+    };
+    let money = lua.create_table()?;
+    money.set("GOLD_REWARD_THRESHOLD_TO_HIDE_COPPER", 10)?;
+    constants.set("MoneyFormattingConstants", money)?;
     Ok(t)
 }
 
@@ -315,32 +432,85 @@ mod tests {
         assert!(!s.eval::<bool>("return InCombatLockdown()").unwrap());
     }
 
-    /// Before FrameXML publishes its own `GetCoinTextureString`, the delegate answers nil rather
-    /// than a second, drifting implementation.
     #[test]
-    fn coin_texture_string_delegates_to_framexml() {
+    fn coin_text_names_the_nonzero_coins_and_honours_the_locale_strings() {
         let s = UiScript::new().unwrap();
         assert_eq!(
-            s.eval::<Option<String>>("return C_CurrencyInfo.GetCoinTextureString(100)")
-                .unwrap(),
-            None
+            s.eval::<Vec<String>>(
+                r#"return { GetCoinText(123456), GetCoinText(123456, " "), GetCoinText(5),
+                            GetCoinText(0), GetCoinText(-5), GetCoinText(10001),
+                            GetCoinText(99.9), GetCoinText(1e12),
+                            C_CurrencyInfo.GetCoinText(100) }"#
+            )
+            .unwrap(),
+            vec![
+                "12 Gold, 34 Silver, 56 Copper",
+                "12 Gold 34 Silver 56 Copper",
+                "5 Copper",
+                "",
+                "",
+                "1 Gold, 1 Copper",
+                "99 Copper",
+                "429496 Gold, 72 Silver, 95 Copper",
+                "1 Silver",
+            ]
         );
-        // Stand in for FrameXML's own, and confirm the delegate reaches it and passes arguments.
-        s.run(
-            "function GetCoinTextureString(amount, h) return \
-             tostring(amount) .. '/' .. tostring(h) end",
-        )
-        .unwrap();
+        assert!(s
+            .eval::<bool>("return GetCoinText == C_CurrencyInfo.GetCoinText")
+            .unwrap());
+        assert!(s
+            .eval::<String>(
+                r#"local ok, err = pcall(GetCoinText, "x") return tostring(ok) .. tostring(err)"#
+            )
+            .unwrap()
+            .contains("Usage: GetCoinText(amount [,separator])"));
+        s.run(r#"GOLD_AMOUNT = "%dg""#).unwrap();
+        assert_eq!(s.eval::<String>("return GetCoinText(20000)").unwrap(), "2g");
+    }
+
+    #[test]
+    fn coin_texture_string_is_counts_with_inline_icons() {
+        let s = UiScript::new().unwrap();
+        let icon = |h: u32, cell: u32| {
+            format!(
+                "|TInterface\\MoneyFrame\\UI-MoneyIcons:{h}:{h}:2:0:4:1:{cell}:{}:0:1|t",
+                cell + 1
+            )
+        };
         assert_eq!(
-            s.eval::<String>("return C_CurrencyInfo.GetCoinTextureString(250)")
+            s.eval::<String>("return GetCoinTextureString(123456)")
                 .unwrap(),
-            "250/nil"
+            format!("12{} 34{} 56{}", icon(14, 0), icon(14, 1), icon(14, 2))
         );
         assert_eq!(
-            s.eval::<String>("return C_CurrencyInfo.GetCoinTextureString(250, 12)")
-                .unwrap(),
-            "250/12",
-            "the optional font height is forwarded"
+            s.eval::<Vec<String>>(
+                "return { GetCoinTextureString(0), GetCoinTextureString(-3), \
+                          GetCoinTextureString(100, 10), GetCoinTextureString(0.6), \
+                          C_CurrencyInfo.GetCoinTextureString(10001) }"
+            )
+            .unwrap(),
+            vec![
+                format!("0{}", icon(14, 2)),
+                format!("0{}", icon(14, 2)),
+                format!("1{}", icon(10, 1)),
+                format!("1{}", icon(14, 2)),
+                format!("1{} 1{}", icon(14, 0), icon(14, 2)),
+            ]
+        );
+        assert!(!s
+            .eval::<bool>("return (pcall(GetCoinTextureString, nil))")
+            .unwrap());
+        s.run(r#"COPPER_AMOUNT_TEXTURE = "%dc""#).unwrap();
+        assert_eq!(
+            s.eval::<String>("return GetCoinTextureString(7)").unwrap(),
+            "7c"
+        );
+        assert_eq!(
+            s.eval::<i64>(
+                "return Constants.MoneyFormattingConstants.GOLD_REWARD_THRESHOLD_TO_HIDE_COPPER"
+            )
+            .unwrap(),
+            10
         );
     }
 }

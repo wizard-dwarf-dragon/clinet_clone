@@ -247,6 +247,7 @@ impl PluginGroup for GamePlugins {
             .add(UiSpellbookPlugin)
             // After UiSpellbookPlugin: a macro's spell resolves against the book it pushes.
             .add(crate::ui_macro::UiMacroPlugin)
+            .add(crate::ui_equipment_sets::UiEquipmentSetsPlugin)
             // After UiActionPlugin, whose `Spells` catalog it shares.
             .add(UiTalentPlugin)
             .add(UiTalentWipePlugin)
@@ -1010,7 +1011,15 @@ pub(crate) mod schedule_tests {
     /// only inside its 1 Hz debug census, to print the terrain height under the eye; a frame-old
     /// answer there changes a log line and nothing drawn. The read came in with the census's
     /// ground-oracle row and this ceiling was not moved with it.
-    const UPDATE_ACTIONABLE_CEILING: usize = 4_985;
+    /// 2026-11-11, +7: the equipment-set file's two systems (`ui_equipment_sets`), which are
+    /// `ui_macro`'s `load_macros` and `save_dirty_macros` over another per-character file and
+    /// pair with exactly what those pair with. Six are `load_equipment_sets` reading `Roster`
+    /// against its six writers on the glue screens (`create_result`, `apply_roster_policy`, the
+    /// three `back_on_*`, `debug_logout_smoke`): the load is `InWorldGated` and latches on the
+    /// roster's login pick, which none of them moves while a character is in the world. The
+    /// seventh is `save_dirty_equipment_sets` against the collider finisher, the exclusive
+    /// `&mut World` shape described above.
+    const UPDATE_ACTIONABLE_CEILING: usize = 4_992;
     const UPDATE_ACTIONABLE_SLACK: usize = 40;
 
     fn ratchet(what: &str, n: usize, ceiling: usize, slack: usize) {
@@ -1573,6 +1582,8 @@ pub(crate) mod schedule_tests {
          "the query is sent once per VM (`asked: VmMemo<bool>`), so the entry VM re-asks and the reply lands after the UI is up"),
         ("ui_duel.rs", "feed_duel", Because::PlayerRoundTrip,
          "a duel exists only after someone's Duel cast, and the server ends any duel at logout; FINISHED/bounds ride `VmMemo<FedDuel>` (another player's act: coincidence-only residual)"),
+        ("ui_equipment_sets.rs", "load_equipment_sets", Because::MemoLatched,
+         "`EquipmentSetFile.identity` is a `VmMemo`, so a new session re-reads the file and re-fires EQUIPMENT_SETS_CHANGED; also `InWorldGated`"),
         ("ui_follow.rs", "feed_follow", Because::MemoLatched,
          "`feed.vm: VmMemo<FollowFeedMemo>`; a fresh VM re-fires BEGIN for a follow in progress"),
         ("ui_gm_ticket.rs", "feed_gm_ticket", Because::MemoLatched,

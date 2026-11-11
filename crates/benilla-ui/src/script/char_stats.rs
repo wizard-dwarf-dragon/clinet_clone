@@ -122,6 +122,10 @@ pub struct UnitCombatStats {
     pub dodge_percent: f32,
     pub parry_percent: f32,
     pub block_percent: f32,
+    /// Melee and ranged crit chance, percents on the wire likewise (`PLAYER_CRIT_PERCENTAGE` and
+    /// the field after it).
+    pub crit_percent: f32,
+    pub ranged_crit_percent: f32,
 }
 
 /// The engine's own base attack time, in ms: what a unit with no weapon swings at, and the
@@ -191,6 +195,8 @@ impl Default for UnitCombatStats {
             dodge_percent: 0.0,
             parry_percent: 0.0,
             block_percent: 0.0,
+            crit_percent: 0.0,
+            ranged_crit_percent: 0.0,
         }
     }
 }
@@ -201,6 +207,10 @@ impl Default for UnitCombatStats {
 pub struct InvSlotView {
     /// The item's template entry (`GetInventoryItemID`).
     pub item_id: u32,
+    /// The item object's own guid, 0 where the feeder has none (an inspected player's record
+    /// carries entries only). Identifies this *copy* wherever it is stored, which is what
+    /// ClassicAPI's `C_Item.GetItemGUID` reports and its equipment sets remember.
+    pub guid: u64,
     /// Whether the item may go on an action bar, by the same filter as a bag slot's.
     pub bar_placeable: bool,
     /// Icon texture path (`Interface\Icons\…`); `None` while the template answer is in flight.
@@ -292,7 +302,7 @@ pub type BankBagSlots = [Option<InvSlotView>; BANK_BAG_SLOT_COUNT];
 
 /// `PaperDollItemFrame.dbc`'s 36 rows as `(SlotName, SlotID, art suffix)`. The texture column
 /// shares strings between rows, so `BackSlot` shows the Chest art and `AmmoSlot` the Ranged.
-const SLOT_INFO: [(&str, i64, &str); 36] = [
+pub(in crate::script) const SLOT_INFO: [(&str, i64, &str); 36] = [
     ("AmmoSlot", 0, "Ranged"),
     ("HeadSlot", 1, "Head"),
     ("NeckSlot", 2, "Neck"),
@@ -813,10 +823,14 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
 
     // GetDodgeChance(), GetParryChance(), GetBlockChance() → one number each, no unit argument
     // (`0x516f00`, `0x516fc0`, `0x516f60`); 0 before the field streams.
+    // GetCritChance() and GetRangedCritChance() are ClassicAPI's, read off the next two fields
+    // the same way.
     for (name, pick) in [
         ("GetDodgeChance", 0usize),
         ("GetParryChance", 1),
         ("GetBlockChance", 2),
+        ("GetCritChance", 3),
+        ("GetRangedCritChance", 4),
     ] {
         g.set(
             name,
@@ -828,7 +842,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     .map_or(0.0, |s| match pick {
                         0 => f64::from(s.dodge_percent),
                         1 => f64::from(s.parry_percent),
-                        _ => f64::from(s.block_percent),
+                        2 => f64::from(s.block_percent),
+                        3 => f64::from(s.crit_percent),
+                        _ => f64::from(s.ranged_crit_percent),
                     }))
             })?,
         )?;
@@ -1091,6 +1107,8 @@ mod tests {
             dodge_percent: 0.0,
             parry_percent: 0.0,
             block_percent: 0.0,
+            crit_percent: 0.0,
+            ranged_crit_percent: 0.0,
         }
     }
 
@@ -1144,11 +1162,15 @@ mod tests {
             dodge_percent: 5.25,
             parry_percent: 3.5,
             block_percent: 2.75,
+            crit_percent: 4.5,
+            ranged_crit_percent: 1.25,
             ..stats()
         }));
         assert_eq!(s.eval::<f64>("return GetDodgeChance()").unwrap(), 5.25);
         assert_eq!(s.eval::<f64>("return GetParryChance()").unwrap(), 3.5);
         assert_eq!(s.eval::<f64>("return GetBlockChance()").unwrap(), 2.75);
+        assert_eq!(s.eval::<f64>("return GetCritChance()").unwrap(), 4.5);
+        assert_eq!(s.eval::<f64>("return GetRangedCritChance()").unwrap(), 1.25);
         // One return, and a unit argument is ignored.
         assert_eq!(
             s.eval::<i64>("local a, b = GetDodgeChance() return b == nil and 1 or 2")

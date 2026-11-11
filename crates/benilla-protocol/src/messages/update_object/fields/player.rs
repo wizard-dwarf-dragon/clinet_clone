@@ -223,6 +223,10 @@ impl ObjectFields {
     pub fn player_crit_percentage(&self) -> Option<f32> {
         self.get_f32(FIELD_PLAYER_CRIT_PERCENTAGE)
     }
+    /// `PLAYER_RANGED_CRIT_PERCENTAGE`: ranged crit chance, already a percent.
+    pub fn player_ranged_crit_percentage(&self) -> Option<f32> {
+        self.get_f32(FIELD_PLAYER_RANGED_CRIT_PERCENTAGE)
+    }
     /// `PLAYER_FIELD_POSSTAT0 + i`: stat `i`'s positive buff total from gear, enchants and
     /// auras; an int on the wire, narrowed from the server's float (`BuildValuesUpdate`).
     pub fn player_posstat(&self, i: u8) -> Option<i32> {

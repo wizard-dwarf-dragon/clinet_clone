@@ -785,10 +785,46 @@ fn allowed_beyond_1_12() -> HashSet<&'static str> {
         "SetObjectTypeBlip",
         // ClassicAPI's pure-logic namespaces (script/compat/classic_api/): `C_ColorUtil` colour
         // maths and `|c` escape builders, `C_ClassColor` over FrameXML's own `RAID_CLASS_COLORS`,
-        // `C_CurrencyInfo` delegating to FrameXML's `GetCoinTextureString`, and `C_EventUtils`
+        // `C_CurrencyInfo`'s two money formatters (also bare, with `Constants` for their one
+        // threshold), and `C_EventUtils`
         // (empty — `IsEventValid` has no valid-event set to answer from, see `misc.rs`).
         "C_ColorUtil",
         "C_ClassColor",
+        "GetCoinText",
+        "GetCoinTextureString",
+        "Constants",
+        // `C_Container.GetItemCooldown` under its bare name: the item-id form of the cooldown read.
+        "GetItemCooldown",
+        // ClassicAPI's item, container and paper-doll section (`classic_api/item.rs`,
+        // `paper_doll.rs`, `item_sources.rs`, `equipment_set.rs` and the Lua half's
+        // `container.lua` / `item.lua` / `itemutil.lua`). The bare predicates are the 1/nil
+        // spellings of `C_Item` members; the `Get*ItemID` names are the id companions of 1.12's
+        // own link getters; `C_Loot` carries the two scan readers and none of the looting verbs.
+        "GetItemIcon",
+        "IsConsumableItem",
+        "IsEquippableItem",
+        "IsUsableItem",
+        "IsDressableItem",
+        "IsEquippedItemType",
+        "ItemHasRange",
+        "CanDualWield",
+        "IsDualWielding",
+        "GetCritChance",
+        "GetRangedCritChance",
+        "GetAverageItemLevel",
+        "GetInventoryItemsForSlot",
+        "C_PaperDollInfo",
+        "C_Loot",
+        "GetBuybackItemLink",
+        "GetAuctionSellItemID",
+        "GetAuctionItemID",
+        "GetTradePlayerItemID",
+        "GetTradeTargetItemID",
+        "CanCancelAuction",
+        "NUM_TOTAL_BAG_FRAMES",
+        "ContainerFrame_GetContainerNumSlots",
+        "CursorHasMacro",
+        "ItemUtil",
         "C_CurrencyInfo",
         "C_EventUtils",
         // ClassicAPI's `Expansion` namespace: era feature-detection constants, vanilla == 0.

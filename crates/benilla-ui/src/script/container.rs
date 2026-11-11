@@ -31,6 +31,13 @@ pub struct ContainerSlot {
     pub quality: Option<u32>,
     /// The item's template entry; 0 while unresolved.
     pub item_id: u32,
+    /// The item object's own guid, 0 until its create lands: the identity of this *copy*, which
+    /// stays with it across every move (`C_Item.GetItemGUID`, ClassicAPI's equipment sets).
+    pub guid: u64,
+    /// The raw enchant and suffix numbers beside the resolved [`Self::enchants`] lines, as the
+    /// doll's slots carry them: `C_Item.GetItemTempEnchantInfo` reports the temporary slot's id
+    /// whether or not `SpellItemEnchantment` names it.
+    pub raw: super::ItemRawFields,
     /// An `|Hitem:…|h[Name]|h` link once the name is known.
     pub link: Option<String>,
     pub locked: bool,
@@ -744,6 +751,8 @@ mod tests {
         slots.insert(
             1,
             ContainerSlot {
+                guid: 0,
+                raw: Default::default(),
                 cooldown_legs: Default::default(),
                 use_spell_id: 0,
                 duration_ms: None,
@@ -989,6 +998,8 @@ mod tests {
         state.slots.insert(
             5,
             ContainerSlot {
+                guid: 0,
+                raw: Default::default(),
                 cooldown_legs: Default::default(),
                 use_spell_id: 0,
                 duration_ms: None,

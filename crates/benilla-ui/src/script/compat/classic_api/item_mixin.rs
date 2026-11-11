@@ -7,8 +7,13 @@
 //! harness reports as pfQuest's one **load** error.
 //!
 //! A Lua chunk over the existing `CreateFromMixins`, exactly as `item_location.rs` is, and every
-//! accessor delegates to the `C_Item.*ByID` verbs that already exist — so there is one item cache
-//! and one source of truth, and this file adds no new knowledge about items at all.
+//! accessor delegates to the `C_Item` verbs that already exist — so there is one item cache
+//! and one source of truth, and this file adds no new knowledge about items at all. An object
+//! names its item by id, by location or by instance guid; the last two are read through at every
+//! call, so an object made for a bag slot describes whatever that slot holds when it is asked.
+//!
+//! One departure from the documented contract: a load that never completes is documented to call
+//! back with `success` nil, and here the callback is simply never run (see below).
 //!
 //! ## `ContinueOnItemLoad`, and the honest part
 //!
@@ -40,56 +45,111 @@ const POLL_TICKS: u32 = 600;
 const ITEM_MIXIN: &str = r#"
 ItemMixin = {}
 
+-- An item object names its item one of three ways, and holds exactly one of them: a bare id (the
+-- id and link constructors), a location (bag slot or worn slot), or an instance guid. The last two
+-- follow whatever is in that place at the moment of the read, so their id is looked up, not stored.
 function ItemMixin:SetItemID(itemID)
+    self:Clear()
     self.itemID = itemID
 end
 
-function ItemMixin:GetItemID()
-    return self.itemID
+function ItemMixin:SetItemLocation(itemLocation)
+    self:Clear()
+    self.itemLocation = itemLocation
+end
+
+function ItemMixin:SetItemGUID(itemGUID)
+    self:Clear()
+    self.itemGUID = itemGUID
 end
 
 function ItemMixin:Clear()
     self.itemID = nil
+    self.itemLocation = nil
+    self.itemGUID = nil
 end
 
--- Upstream calls an object with no item set "empty"; every accessor below guards on it, so a
--- cleared object answers nil rather than reaching the C_Item verbs with a nil id.
+-- The carried instance this object stands for, in a form every `C_Item` location reader takes: the
+-- location table, or the guid string. nil for an object made from a bare id.
+function ItemMixin:GetItemLocation()
+    return self.itemLocation or self.itemGUID
+end
+
+function ItemMixin:HasItemLocation()
+    return self:GetItemLocation() ~= nil
+end
+
+function ItemMixin:GetItemGUID()
+    if self.itemGUID then return self.itemGUID end
+    if self.itemLocation then return C_Item.GetItemGUID(self.itemLocation) end
+end
+
+function ItemMixin:GetItemID()
+    if self.itemID then return self.itemID end
+    local where = self:GetItemLocation()
+    if where then return C_Item.GetItemID(where) end
+end
+
+-- "Empty" is an object that names no item: no id set, or a place with nothing in it. Every
+-- accessor below guards on it, so an empty object answers nil rather than reaching the C_Item
+-- verbs with a nil id.
 function ItemMixin:IsItemEmpty()
-    return self.itemID == nil
+    return self:GetItemID() == nil
 end
 
 function ItemMixin:IsItemDataCached()
-    if self:IsItemEmpty() then return false end
-    return C_Item.IsItemDataCachedByID(self.itemID) and true or false
+    local id = self:GetItemID()
+    if not id then return false end
+    return C_Item.IsItemDataCachedByID(id) and true or false
 end
 
 function ItemMixin:GetItemName()
-    if self:IsItemEmpty() then return nil end
-    return C_Item.GetItemNameByID(self.itemID)
+    local id = self:GetItemID()
+    if not id then return nil end
+    return C_Item.GetItemNameByID(id)
 end
 
+-- A carried instance answers its own link (suffix and enchant included); a bare id answers the
+-- plain link of its template, which is the second value of `C_Item.GetItemInfo`.
 function ItemMixin:GetItemLink()
-    if self:IsItemEmpty() then return nil end
-    return C_Item.GetItemLink(self.itemID)
+    local where = self:GetItemLocation()
+    if where then return C_Item.GetItemLink(where) end
+    if not self.itemID then return nil end
+    local _, link = C_Item.GetItemInfo(self.itemID)
+    return link
 end
 
 function ItemMixin:GetItemIcon()
-    if self:IsItemEmpty() then return nil end
-    return C_Item.GetItemIconByID(self.itemID)
+    local id = self:GetItemID()
+    if not id then return nil end
+    return C_Item.GetItemIconByID(id)
 end
 
 function ItemMixin:GetItemQuality()
-    if self:IsItemEmpty() then return nil end
-    return C_Item.GetItemQualityByID(self.itemID)
+    local id = self:GetItemID()
+    if not id then return nil end
+    return C_Item.GetItemQualityByID(id)
+end
+
+-- The stack at the object's place. An object made from a bare id stands for no stack.
+function ItemMixin:GetStackCount()
+    local where = self:GetItemLocation()
+    if not where then return nil end
+    return C_Item.GetStackCount(where)
 end
 
 -- Runs `callback` once the item's data is cached. Immediate and synchronous when it already is,
 -- which is upstream's behaviour for that case; otherwise a bounded poll, because 1.12 has no
--- `GET_ITEM_INFO_RECEIVED` edge to wait on. See this module's header.
+-- `GET_ITEM_INFO_RECEIVED` edge to wait on. See this module's header. The callback is handed
+-- `(itemID, 1)`; an empty object has nothing to wait for and raises, as upstream's does.
 function ItemMixin:ContinueOnItemLoad(callback)
     if not callback then return end
+    local itemID = self:GetItemID()
+    if not itemID then
+        error("Usage: NonEmptyItem:ContinueOnItemLoad(callbackFunction)", 2)
+    end
     if self:IsItemDataCached() then
-        callback()
+        callback(itemID, 1)
         return
     end
     -- **Ask, then poll.** Upstream's `Item:CreateFromItemID(id) … :ContinueOnItemLoad(cb)` is how
@@ -124,7 +184,7 @@ function ItemMixin:ContinueOnItemLoad(callback)
         if item:IsItemDataCached() then
             done = true
             ticker:Cancel()
-            callback()
+            callback(itemID, 1)
         elseif left <= 0 then
             -- Give up quietly: upstream's contract allows a callback that never fires, and an
             -- unbounded poll on an id the server never answers for would run all session.
@@ -137,17 +197,35 @@ end
 -- Same wait, but hands back a canceller so a caller whose frame went away can stop it.
 function ItemMixin:ContinueWithCancelOnItemLoad(callback)
     local cancelled = false
-    self:ContinueOnItemLoad(function()
-        if not cancelled then callback() end
+    self:ContinueOnItemLoad(function(itemID, success)
+        if not cancelled then callback(itemID, success) end
     end)
     return function() cancelled = true end
 end
 
 -- `Item` is the class table, holding the static constructors; the per-item objects are mixins of
--- `ItemMixin`. `CreateFromItemLocation` is still not built: nothing installed calls it, and the
--- bag/slot form would need the mixin to key on a location that moves under it rather than on a
--- stable id.
+-- `ItemMixin`.
 Item = {}
+
+function Item:CreateFromItemLocation(itemLocation)
+    local item = CreateFromMixins(ItemMixin)
+    item:SetItemLocation(itemLocation)
+    return item
+end
+
+function Item:CreateFromBagAndSlot(bagID, slotIndex)
+    return Item:CreateFromItemLocation(ItemLocation:CreateFromBagAndSlot(bagID, slotIndex))
+end
+
+function Item:CreateFromEquipmentSlot(equipmentSlotIndex)
+    return Item:CreateFromItemLocation(ItemLocation:CreateFromEquipmentSlot(equipmentSlotIndex))
+end
+
+function Item:CreateFromItemGUID(itemGUID)
+    local item = CreateFromMixins(ItemMixin)
+    item:SetItemGUID(itemGUID)
+    return item
+end
 
 function Item:CreateFromItemID(itemID)
     local item = CreateFromMixins(ItemMixin)
@@ -155,10 +233,9 @@ function Item:CreateFromItemID(itemID)
     return item
 end
 
--- The hyperlink form. Keyed on the id *inside* the link rather than on the link itself, which is
--- the same object here: every `ItemMixin` getter above reads a `C_Item.*ByID`, and a 1.12 link
--- carries nothing per-item beyond the id — no bonus ids, no modifiers, no level scaling. The two
--- forms therefore cannot disagree about anything this mixin exposes.
+-- The hyperlink form. Keyed on the id *inside* the link rather than on the link itself: every
+-- getter of an id-made object reads the template, so the link form and the id form cannot disagree
+-- about anything this mixin exposes.
 --
 -- A link that names no item (nil, a spell or enchant link, a malformed string) yields an **empty**
 -- item rather than an error, because the caller's own guard is `if item and not item:IsItemEmpty()`
@@ -414,5 +491,131 @@ mod tests {
                    and a:IsItemDataCached() == b:IsItemDataCached()"
             )
             .unwrap());
+    }
+
+    #[test]
+    fn a_location_made_item_reads_through_to_whatever_the_slot_holds() {
+        use crate::script::{ContainerSlot, ContainerState, InvSlotView, ItemTemplateView};
+        let mut s = UiScript::new().unwrap();
+        s.set_item_template(
+            25,
+            ItemTemplateView {
+                name: "Worn Shortsword".into(),
+                quality: 1,
+                icon: Some("Interface\\Icons\\INV_Sword_04".into()),
+                ..Default::default()
+            },
+        );
+        let mut slots = std::collections::HashMap::new();
+        slots.insert(
+            1,
+            ContainerSlot {
+                item_id: 25,
+                count: 4,
+                guid: 0xAB,
+                link: Some("|cffffffff|Hitem:25:0:0:0|h[Worn Shortsword]|h|r".into()),
+                ..Default::default()
+            },
+        );
+        s.set_container(
+            0,
+            Some(ContainerState {
+                name: None,
+                num_slots: 16,
+                slots,
+            }),
+        );
+        let mut worn: [Option<InvSlotView>; 24] = Default::default();
+        worn[16] = Some(InvSlotView {
+            item_id: 25,
+            count: 1,
+            ..Default::default()
+        });
+        s.set_inventory_slots(worn);
+
+        assert_eq!(
+            s.eval::<(i64, String, i64, i64, String)>(
+                "local i = Item:CreateFromBagAndSlot(0, 1) \
+                 return i:GetItemID(), i:GetItemName(), i:GetStackCount(), i:GetItemQuality(), \
+                        i:GetItemLink()"
+            )
+            .unwrap(),
+            (
+                25,
+                "Worn Shortsword".to_string(),
+                4,
+                1,
+                "|cffffffff|Hitem:25:0:0:0|h[Worn Shortsword]|h|r".to_string()
+            )
+        );
+        assert_eq!(
+            s.eval::<(i64, i64, i64, String)>(
+                r#"local a = Item:CreateFromEquipmentSlot(16)
+                   local b = Item:CreateFromItemLocation(ItemLocation:CreateFromBagAndSlot(0, 1))
+                   local c = Item:CreateFromItemGUID("0x00000000000000AB")
+                   return a:GetItemID(), b:GetItemID(), c:GetStackCount(), c:GetItemGUID()"#
+            )
+            .unwrap(),
+            (25, 25, 4, "0x00000000000000AB".to_string())
+        );
+        // The id form names a template, not a stack: its link is the plain one.
+        assert_eq!(
+            s.eval::<(String, bool)>(
+                "local i = Item:CreateFromItemID(25) return i:GetItemLink(), i:GetStackCount() == nil"
+            )
+            .unwrap(),
+            (
+                "|cffffffff|Hitem:25:0:0:0|h[Worn Shortsword]|h|r".to_string(),
+                true
+            )
+        );
+        // An empty place is an empty item, and waiting on one raises.
+        assert_eq!(
+            s.eval::<(bool, bool, bool)>(
+                r#"local e = Item:CreateFromBagAndSlot(0, 2)
+                   local ok = pcall(e.ContinueOnItemLoad, e, function() end)
+                   return e:IsItemEmpty(), ok,
+                          Item:CreateFromItemGUID("0x0000000000000001"):IsItemEmpty()"#
+            )
+            .unwrap(),
+            (true, false, true)
+        );
+    }
+
+    #[test]
+    fn the_load_callback_is_handed_the_id_and_a_success_flag() {
+        let mut s = UiScript::new().unwrap();
+        s.set_item_template(
+            25,
+            crate::script::ItemTemplateView {
+                name: "Worn Shortsword".into(),
+                ..Default::default()
+            },
+        );
+        s.run(
+            r#"got = {}
+               local function note(id, ok) table.insert(got, id .. ":" .. tostring(ok)) end
+               Item:CreateFromItemID(25):ContinueOnItemLoad(note)
+               Item:CreateFromItemID(26):ContinueWithCancelOnItemLoad(note)
+               local cancel = Item:CreateFromItemID(27):ContinueWithCancelOnItemLoad(note)
+               cancel()"#,
+        )
+        .unwrap();
+        for id in [26, 27] {
+            s.set_item_template(
+                id,
+                crate::script::ItemTemplateView {
+                    name: "Late".into(),
+                    ..Default::default()
+                },
+            );
+        }
+        s.tick(0.016);
+        s.tick(0.016);
+        assert_eq!(
+            s.eval::<String>("return table.concat(got, ',')").unwrap(),
+            "25:1,26:1",
+            "the cached one at once, the late one when it lands, the cancelled one never"
+        );
     }
 }

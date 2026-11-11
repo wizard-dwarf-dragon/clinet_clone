@@ -1259,6 +1259,8 @@ mod bind_confirm_tests {
         slots.insert(
             1,
             ContainerSlot {
+                guid: 0,
+                raw: Default::default(),
                 cooldown_legs: Default::default(),
                 use_spell_id: 0,
                 charges: 0,

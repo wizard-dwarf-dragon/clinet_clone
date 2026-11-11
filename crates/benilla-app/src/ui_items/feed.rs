@@ -227,6 +227,27 @@ fn template_view(
         sell_price: t.sell_price,
         item_set: t.item_set,
         random_property: t.random_property,
+        bag_family: t.bag_family,
+        ammo_type: t.ammo_type,
+        ranged_mod_range: t.ranged_mod_range,
+        page_material: t.page_material,
+        language_id: t.language_id,
+        material: t.material,
+        sheath: t.sheath,
+        area: t.area,
+        map: t.map,
+        item_spells: t
+            .spells
+            .iter()
+            .map(|s| benilla_ui::script::ItemSpellView {
+                spell_id: s.spell_id,
+                trigger: s.trigger,
+                charges: s.charges,
+                cooldown_ms: s.cooldown_ms,
+                category: s.category,
+                category_cooldown_ms: s.category_cooldown_ms,
+            })
+            .collect(),
     }
 }
 
@@ -570,50 +591,81 @@ fn resolve_slot(
     let enchant_ms: [Option<u64>; crate::items::ENCHANT_SLOTS] =
         std::array::from_fn(|s| countdowns.and_then(|c| c.enchant_remaining_display_ms(s as u32)));
     let duration_ms = countdowns.and_then(|c| c.lifetime_remaining_display_ms());
-    let (entry, count, durability, readable, creator, flags, already_bound, roll, enchant_lines) =
-        match objects.object(guid) {
-            Some(fields) => (
-                fields.object_entry().unwrap_or(0),
-                fields.item_stack_count().unwrap_or(1),
-                // Max 0 is indestructible: no line.
-                fields
-                    .item_durability()
-                    .zip(fields.item_max_durability())
-                    .filter(|&(_, max)| max > 0),
-                // Letter text on the instance, which the hover magnifier keys off; a template
-                // `PageText` book does not set it.
-                fields.item_text_id().is_some_and(|id| id != 0),
-                // The creator's name for "<Made by %s>" and "Written by %s", `None` until the
-                // name query answers.
-                fields
-                    .item_creator()
-                    .filter(|&g| g != 0)
-                    .and_then(|g| names.resolve(g, commands).map(str::to_string)),
-                // The tooltip's unlocked (0x4) and wrapped (0x8) bits.
-                fields.item_flags().unwrap_or(0),
-                // `0x5da2c0`: soulbound, or carrying a binding enchant, off the raw descriptor.
-                crate::items::already_bound(fields, rolls.enchants),
-                // The roll behind the name's suffix; its enchants are already in slots 2..6.
-                fields.item_random_properties_id(),
-                // All seven enchant slots with charges and countdowns: our own items stream whole,
-                // where others' carry two slots.
-                crate::items::enchant_lines(
-                    (0..7).map(|s| {
-                        (
-                            s,
-                            fields.item_enchant(s).unwrap_or(0),
-                            fields.item_enchant_charges(s),
-                            enchant_ms[usize::from(s)],
-                        )
-                    }),
-                    rolls.enchants,
-                ),
+    let (
+        entry,
+        count,
+        durability,
+        readable,
+        creator,
+        flags,
+        already_bound,
+        roll,
+        enchant_lines,
+        raw,
+    ) = match objects.object(guid) {
+        Some(fields) => (
+            fields.object_entry().unwrap_or(0),
+            fields.item_stack_count().unwrap_or(1),
+            // Max 0 is indestructible: no line.
+            fields
+                .item_durability()
+                .zip(fields.item_max_durability())
+                .filter(|&(_, max)| max > 0),
+            // Letter text on the instance, which the hover magnifier keys off; a template
+            // `PageText` book does not set it.
+            fields.item_text_id().is_some_and(|id| id != 0),
+            // The creator's name for "<Made by %s>" and "Written by %s", `None` until the
+            // name query answers.
+            fields
+                .item_creator()
+                .filter(|&g| g != 0)
+                .and_then(|g| names.resolve(g, commands).map(str::to_string)),
+            // The tooltip's unlocked (0x4) and wrapped (0x8) bits.
+            fields.item_flags().unwrap_or(0),
+            // `0x5da2c0`: soulbound, or carrying a binding enchant, off the raw descriptor.
+            crate::items::already_bound(fields, rolls.enchants),
+            // The roll behind the name's suffix; its enchants are already in slots 2..6.
+            fields.item_random_properties_id(),
+            // All seven enchant slots with charges and countdowns: our own items stream whole,
+            // where others' carry two slots.
+            crate::items::enchant_lines(
+                (0..7).map(|s| {
+                    (
+                        s,
+                        fields.item_enchant(s).unwrap_or(0),
+                        fields.item_enchant_charges(s),
+                        enchant_ms[usize::from(s)],
+                    )
+                }),
+                rolls.enchants,
             ),
-            // A guid whose create has not landed: occupied, unresolved.
-            None => return Some(ContainerSlot::default()),
-        };
+            // The same slots' raw ids, for the readers that want the number rather than the
+            // tooltip's line (the doll's slots carry the identical block).
+            benilla_ui::script::ItemRawFields {
+                enchant_ids: std::array::from_fn(|s| {
+                    fields
+                        .item_enchant(u8::try_from(s).unwrap_or(0))
+                        .unwrap_or(0)
+                }),
+                temp_enchant_charges: fields.item_enchant_charges(1),
+                temp_enchant_remaining_ms: enchant_ms[1],
+                random_properties_id: fields.item_random_properties_id(),
+                spell_charges: fields.item_spell_charges(0).unwrap_or(0),
+            },
+        ),
+        // A guid whose create has not landed: occupied, unresolved.
+        None => {
+            return Some(ContainerSlot {
+                guid,
+                ..Default::default()
+            })
+        }
+    };
     if entry == 0 {
-        return Some(ContainerSlot::default());
+        return Some(ContainerSlot {
+            guid,
+            ..Default::default()
+        });
     }
     let template: Option<ItemInfo> = items.template(entry, guid, commands).cloned();
     let Some(t) = template else {
@@ -621,6 +673,8 @@ fn resolve_slot(
         return Some(ContainerSlot {
             durability: None,
             item_id: entry,
+            guid,
+            raw,
             count,
             readable,
             creator,
@@ -651,6 +705,8 @@ fn resolve_slot(
         durability,
         quality: Some(t.quality),
         item_id: entry,
+        guid,
+        raw,
         // The link carries the roll in `randomPropertyId` and in the suffixed name (`0x5d8b00`);
         // the tooltip reads its name back off it.
         link: Some(crate::ui_items::item_link_full(

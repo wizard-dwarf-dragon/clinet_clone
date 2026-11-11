@@ -5336,3 +5336,26 @@ delivered twice.
 
 Lua-made coroutines are bound by the same runaway-script limit as the main thread: the limit is
 a *global* hook, because a per-thread hook does not follow `coroutine.create`.
+
+## ClassicAPI items, containers, equipment sets: brought to the DLL's shapes
+
+Re-measured against v1.20.2's spec, function by function, and fixed where ours differed.
+
+| area | what changed |
+|---|---|
+| `C_Item` | every getter takes an id, a name, a link, an `ItemLocation` or an item guid; `{equipmentSlotIndex=N}` reads slot N (it read N-1); `GetItemInfo` answers the spec's 18 values; `RequestLoadItemData(ByID)` fires `ITEM_DATA_LOAD_RESULT`; `Item:CreateFrom{ItemLocation,BagAndSlot,EquipmentSlot,ItemGUID}`; item guids are carried from the feed |
+| `C_Container` | `GetContainerItemInfo`'s field set and its `buf` argument, free-slot and durability shapes, `GetItemCooldown` by link |
+| currency | `GetCoinTextureString` (answered nil for every input), `GetCoinText`, `Constants.MoneyFormattingConstants` |
+| paper doll | `C_PaperDollInfo.*`, `GetAverageItemLevel`, `GetCritChance`, `GetRangedCritChance` |
+| `C_EquipmentSet` | real: sets are held per character in `benilla-config/equipment-sets/<realm>-<character>.txt`, and equipping one queues the same bag-to-doll moves a drag does, so the server's refusals and the soulbind prompt apply unchanged |
+| loot / merchant / auction | `GetBuybackItemLink`, `GetAuctionSellItemID`, `C_AuctionHouse.CanCancelAuction`, the two read-only `C_Loot` getters |
+| Lua half | `ItemUtil` (17 members), the bare `IsConsumableItem`/`IsEquippableItem`/`IsUsableItem`/`IsEquippedItemType`/`CanDualWield`/`IsDualWielding`, `C_Item.ItemHasRange`/`IsItemInRange`/`PickupItem`, `Enum.BagIndex` |
+
+Left out on purpose, because they automate a send the stock UI never makes and this is a
+hardcore build: `C_AuctionHouse.PostItem`, `C_Loot.LootUnit`/`LootUnitItem`/`ScanNearbyLoot`/
+`LootAllCorpses`, item `UseAtCursor`/`UseAtUnit`, and a real `SortBags` (installed as a no-op).
+
+Left out for want of data: `GetItemStats`/`GetItemStatDelta`, `GetItemClassInfo`/
+`GetItemSubClassInfo`, `C_Item.GetEnchantInfo` (each needs a DBC read the UI side has no route
+to yet), `IsCurrentItem`, `IsHelpfulItem`/`IsHarmfulItem`, `GetSpellBonusHealing`,
+`PickupEquipmentSet`, the item lock writers, the bag portrait setters.

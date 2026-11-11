@@ -111,6 +111,44 @@ pub struct ItemTemplateView {
     /// `RandomProperty` (template `+0x1b8`): the item can roll a suffix, so a template tooltip
     /// prints `<Random enchantment>` (`0x52cc33`).
     pub random_property: u32,
+    /// `BagFamily`, the template's raw id (1 quiver, 2 ammo pouch, 3 soul bag, …; 0 none) — an
+    /// enum on this client. ClassicAPI reports it as the mask `1 << (id - 1)`.
+    pub bag_family: u32,
+    /// The projectile a ranged weapon consumes (0 none, 2 arrow, 3 bullet).
+    pub ammo_type: u32,
+    /// A ranged weapon's range multiplier.
+    pub ranged_mod_range: f32,
+    /// `PageTextMaterial.dbc` id of a readable item's page.
+    pub page_material: u32,
+    /// `Languages.dbc` id a readable item's text is written in.
+    pub language_id: u32,
+    /// `Material.dbc` id, the item's sound family.
+    pub material: u32,
+    /// The sheath style.
+    pub sheath: u32,
+    /// `AreaTable.dbc` zone the item is confined to; 0 for anywhere.
+    pub area: u32,
+    /// `Map.dbc` map the item is confined to; 0 for anywhere.
+    pub map: u32,
+    /// Every template spell block in wire order, raw: [`Self::spell_triggers`] keeps only the
+    /// blocks whose tooltip text resolved, and none of the numbers.
+    pub item_spells: Vec<ItemSpellView>,
+}
+
+/// One template spell block as the wire carries it (`ItemPrototype::_ItemSpell`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ItemSpellView {
+    pub spell_id: u32,
+    /// 0 on use, 1 on equip, 2 chance on hit, 5 a second use form, 6 a taught spell.
+    pub trigger: u32,
+    /// Signed as the template is: negative consumes the item when the pool empties, positive
+    /// leaves it, 0 and -1 are no pool.
+    pub charges: i32,
+    /// Ms; negative means the spell's own recovery time.
+    pub cooldown_ms: i32,
+    pub category: u32,
+    /// Ms; negative means the spell's own category recovery time.
+    pub category_cooldown_ms: i32,
 }
 
 /// The player state the tooltip's red lines and the usable gate compare against.
@@ -233,6 +271,7 @@ impl super::UiScript {
         let mut model = self.model_mut();
         model.item_stat_asks.remove(&item_id);
         model.item_templates.insert(item_id, view);
+        model.item_template_landed(item_id);
     }
 
     /// Asks for the templates of `ids` the store lacks, for the trade-skill and craft lists,

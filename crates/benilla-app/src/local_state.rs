@@ -180,6 +180,13 @@ pub(crate) fn camera_character_path(realm: &str, character: &str) -> Option<Path
     home().map(|h| h.join("camera").join(format!("{key}.txt")))
 }
 
+/// `benilla-config/equipment-sets/<realm>-<character>.txt`: the character's `C_EquipmentSet`
+/// sets, which the DLL this surface comes from keeps in a per-character file of its own.
+pub(crate) fn equipment_sets_character_path(realm: &str, character: &str) -> Option<PathBuf> {
+    let key = format!("{}-{}", file_token(realm), file_token(character));
+    home().map(|h| h.join("equipment-sets").join(format!("{key}.txt")))
+}
+
 /// `benilla-config/account`: the account name the login screen remembers
 /// (`GetSavedAccountName`/`SetSavedAccountName`; the reference's is `Config.wtf`'s `accountName`).
 pub(crate) fn saved_account_path() -> Option<PathBuf> {

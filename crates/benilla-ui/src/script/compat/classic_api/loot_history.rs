@@ -24,7 +24,7 @@
 //! `name, class, rollType, roll` from `GetPlayerInfo`, and those readings are the only evidence
 //! for them. Building the log would make that guess load-bearing; answering an empty one does not.
 
-use mlua::{Lua, MultiValue, Table, Value};
+use mlua::{Lua, MultiValue, Table};
 
 pub(super) fn install(lua: &Lua) -> mlua::Result<Table> {
     let t = lua.create_table()?;
@@ -44,7 +44,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<Table> {
 
     // The window's Clear button (`loothistory.lua:87`), the one member reached today. A no-op
     // that answers nothing: there is nothing to clear, and it must not raise.
-    t.set("Clear", lua.create_function(|_, ()| Ok(Value::Nil))?)?;
+    t.set("Clear", lua.create_function(|_, ()| Ok(()))?)?;
 
     Ok(t)
 }
@@ -63,6 +63,7 @@ mod tests {
             0
         );
         s.run("C_LootHistory.Clear()").unwrap();
+        assert_eq!(s.arity("C_LootHistory.Clear()").unwrap(), 0);
         assert_eq!(
             s.eval::<i64>(
                 r#"local n = 0

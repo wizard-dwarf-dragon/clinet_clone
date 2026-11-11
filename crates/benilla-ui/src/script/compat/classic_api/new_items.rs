@@ -35,14 +35,14 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<Table> {
     // shape a `== false` comparison could tell apart.
     t.set(
         "IsNewItem",
-        lua.create_function(|_, (_bag, _slot): (Option<i64>, Option<i64>)| Ok(false))?,
+        lua.create_function(|_, _: mlua::MultiValue| Ok(false))?,
     )?;
 
     // Both are "forget this marker". With nothing marked they are honest no-ops rather than
     // stubs — there is no state they could fail to clear.
     t.set(
         "RemoveNewItem",
-        lua.create_function(|_, (_bag, _slot): (Option<i64>, Option<i64>)| Ok(()))?,
+        lua.create_function(|_, _: mlua::MultiValue| Ok(()))?,
     )?;
     t.set("ClearAll", lua.create_function(|_, ()| Ok(()))?)?;
 
@@ -86,6 +86,10 @@ mod tests {
         );
         assert!(s
             .eval::<bool>("return C_NewItems.IsNewItem(0, 1) == false")
+            .unwrap());
+        // Arguments that are not numbers are a `false` too, never a raise.
+        assert!(s
+            .eval::<bool>(r#"return C_NewItems.IsNewItem("x", 1) == false and C_NewItems.IsNewItem() == false"#)
             .unwrap());
     }
 }

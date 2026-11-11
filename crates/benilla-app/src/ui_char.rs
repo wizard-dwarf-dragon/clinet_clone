@@ -555,6 +555,8 @@ pub(crate) fn unit_combat_stats(store: &ObjectStore) -> UnitCombatStats {
         dodge_percent: 0.0,
         parry_percent: 0.0,
         block_percent: 0.0,
+        crit_percent: 0.0,
+        ranged_crit_percent: 0.0,
     }
 }
 
@@ -595,6 +597,9 @@ fn combat_stats(
         dodge_percent: store.0.player_dodge_percentage().unwrap_or(0.0),
         parry_percent: store.0.player_parry_percentage().unwrap_or(0.0),
         block_percent: store.0.player_block_percentage().unwrap_or(0.0),
+        // `GetCritChance`/`GetRangedCritChance`: the two fields after them.
+        crit_percent: store.0.player_crit_percentage().unwrap_or(0.0),
+        ranged_crit_percent: store.0.player_ranged_crit_percentage().unwrap_or(0.0),
         ..unit_combat_stats(store)
     }
 }
@@ -722,6 +727,7 @@ fn slot_view(
         .and_then(|d| d.icon.clone());
     Some(InvSlotView {
         item_id: entry,
+        guid,
         icon,
         count,
         contents_count,
@@ -853,6 +859,8 @@ fn inventory_slots(
             // Ammo has no item object, only its template, so there is no bind to read.
             already_bound: false,
             item_id: ammo_id,
+            // No item object stands behind the ammo slot, so no guid either.
+            guid: 0,
             icon,
             count: ammo_count(store, objects, ammo_id),
             // `GetInventoryItemCount`'s `PLAYER_AMMO_ID` leg, before the container fork.

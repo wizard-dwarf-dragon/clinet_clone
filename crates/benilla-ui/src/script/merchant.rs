@@ -31,8 +31,8 @@ pub struct MerchantItem {
     pub item_id: u32,
     /// The hover tooltip's stat head; `None` while the template is in flight.
     pub stats: Option<ItemStatsHead>,
-    /// `GetMerchantItemLink`'s answer; `None` while in flight and on a buyback row, as 1.12 has no
-    /// `GetBuybackItemLink` and the buyback click takes no modifier (`MerchantFrame.lua:358-361`).
+    /// `GetMerchantItemLink`'s answer on a vendor row and ClassicAPI's `GetBuybackItemLink`'s on
+    /// a buyback row (1.12 has no link getter for one); `None` while the template is in flight.
     pub link: Option<String>,
     /// The template's `stackable`, `GetMerchantItemMaxStack`'s answer for a row sold singly;
     /// `None` while in flight and on a buyback row.
@@ -1061,16 +1061,18 @@ mod tests {
         s.set_merchant(Some(stock()));
 
         s.run("PickupMerchantItem(1)").unwrap();
-        // Mode 5 is invisible to Lua: every stock `CursorHasItem()` gate stays closed.
+        // Mode 5 is invisible to 1.12's own verbs: every stock `CursorHasItem()` gate stays closed.
         assert!(
             s.eval::<bool>("return not CursorHasItem()").unwrap(),
             "CursorHasItem is nil for mode 5"
         );
         assert!(s.eval::<bool>("return not CursorHasSpell()").unwrap());
-        assert!(
-            s.eval::<bool>("return GetCursorInfo() == nil").unwrap(),
-            "GetCursorInfo reports nothing — no binding exposes mode 5"
+        assert_eq!(
+            s.eval::<(String, i64)>("return GetCursorInfo()").unwrap(),
+            ("merchant".to_string(), 1),
+            "the backported GetCursorInfo names the 1-based vendor row"
         );
+        assert_eq!(s.arity("GetCursorInfo()").unwrap(), 2);
 
         // Yet it is held: a second call toggles it off (`0x4fb818`), a third re-grabs.
         s.run("PickupMerchantItem(1)").unwrap();

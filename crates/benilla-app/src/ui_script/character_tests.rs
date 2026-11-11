@@ -52,6 +52,7 @@ fn combat_stats() -> UnitCombatStats {
 fn inventory_with_head_item() -> InventorySlots {
     let mut slots: InventorySlots = Default::default();
     slots[1] = Some(InvSlotView {
+        guid: 0,
         cooldown: None,
         cooldown_legs: Default::default(),
         use_spell_id: 0,
@@ -83,6 +84,8 @@ fn backpack_with_fitting_helm() -> benilla_ui::script::ContainerState {
     slots.insert(
         1,
         benilla_ui::script::ContainerSlot {
+            guid: 0,
+            raw: Default::default(),
             cooldown_legs: Default::default(),
             use_spell_id: 0,
             charges: 0,

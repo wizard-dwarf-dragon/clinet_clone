@@ -10,9 +10,9 @@
 //! split and says it relies on it, so routing through the one gate is not merely convenient — a
 //! second implementation that disagreed would red-tint bag slots whose tooltip is black.
 //!
-//! This is therefore the same function value `C_Item.IsUsableItem` answers from (`item.rs`), under
-//! the name upstream puts it under too. Both spellings exist upstream and addons use both; giving
-//! them one body means they cannot drift.
+//! `C_Item.IsUsableItem` (`item.rs`) is a different question — can the player use the copy they
+//! are carrying right now — and answers `false` for an item not in the bags, where this one
+//! judges any id.
 //!
 //! The namespace's other nine (`GUIDIsPlayer`/`GUIDIsCreature`/`GUIDIsPet`/`GUIDIsGameObject`,
 //! `GetName`, `GetClass`, `GetRace`, `GetSex`, `IsConnected`) are **not** built: nothing installed
@@ -61,19 +61,18 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<Table> {
 mod tests {
     use crate::script::UiScript;
 
-    /// The two spellings must answer together, because pfUI's bag tint reads one and its tooltip
-    /// red lines come from the other.
+    /// With no template cached and no player requirement state pushed the gate declines to
+    /// judge, which reads as usable. `C_Item.IsUsableItem` is about a carried copy and so answers
+    /// false for the same id.
     #[test]
-    fn can_use_item_agrees_with_c_item_is_usable_item() {
+    fn can_use_item_judges_requirements_where_is_usable_item_wants_the_item_carried() {
         let s = UiScript::new().unwrap();
-        // No template cached and no player requirement state pushed: the gate's "declines to
-        // judge" leg, which both names must take identically.
         assert_eq!(
             s.eval::<(bool, bool)>(
-                "return C_PlayerInfo.CanUseItem(6948), C_Item.IsUsableItem(6948)"
+                "return C_PlayerInfo.CanUseItem(6948), (C_Item.IsUsableItem(6948))"
             )
             .unwrap(),
-            (true, true)
+            (true, false)
         );
     }
 

@@ -18,8 +18,8 @@
 //! Sell Grey Items button enabled itself off a truthful `GetNumJunkItems` and then did nothing
 //! when clicked — the worst of the three possible answers.
 //!
-//! `IsSellAllJunkEnabled` still answers `false`: it gates the *stock* later-client vendor button,
-//! which this client does not draw, and nothing in the installed set reads it.
+//! `IsSellAllJunkEnabled` answers `true`, always: the sale works at every vendor, and that is all
+//! the documented function says.
 
 use mlua::{Lua, Table, Value};
 
@@ -184,7 +184,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<Table> {
 
     t.set(
         "IsSellAllJunkEnabled",
-        lua.create_function(|_, ()| Ok(false))?,
+        lua.create_function(|_, ()| Ok(true))?,
     )?;
     // SellAllJunkItems(): queue every grey stack in the carried bags for sale, by the same rule
     // `GetNumJunkItems` counts them with — the two must not be able to disagree, or a button
@@ -559,9 +559,7 @@ mod tests {
                 .unwrap(),
             2
         );
-        // `IsSellAllJunkEnabled` gates the *stock* later-client vendor button, which this
-        // client does not draw; the sale itself is built regardless (below).
-        assert!(!s
+        assert!(s
             .eval::<bool>("return C_MerchantFrame.IsSellAllJunkEnabled()")
             .unwrap());
         assert!(!s

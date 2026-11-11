@@ -1157,13 +1157,17 @@ pub(crate) struct Model {
     pub(crate) container_cooldowns: HashMap<(i64, u32), (f64, f64, bool)>,
     /// `HasKey()`: a keys-family item in equipment, bags, bank or keyring; gates the keyring UI.
     pub(crate) has_key: bool,
-    /// ClassicAPI's bag-sort preference toggles (`compat/classic_api/container.rs`): 1.12 has no
-    /// bag-sort feature at all, so these are stored preferences with nothing downstream reading
-    /// them yet — a real `SortBags`/`SortBankBags` would need a sort algorithm this client doesn't
-    /// have, not just a flag.
-    pub(crate) bag_sort_right_to_left: bool,
-    pub(crate) backpack_autosort_disabled: bool,
-    pub(crate) bank_autosort_disabled: bool,
+    /// ClassicAPI's equipment sets: the character's saved sets and the session's save mask
+    /// (`compat/classic_api/equipment_set.rs`).
+    pub(crate) equipment_sets: super::compat::classic_api::equipment_set::EquipmentSets,
+    /// Item ids `C_Item.RequestLoadItemData*` asked for while uncached; each is answered with
+    /// `ITEM_DATA_LOAD_RESULT` when its template lands.
+    pub(crate) item_load_waits: std::collections::HashSet<u32>,
+    /// `GetAverageItemLevel`'s last complete answer and the ids an incomplete one is waiting on
+    /// (`compat/classic_api/paper_doll.rs`).
+    pub(crate) avg_item_level: super::compat::classic_api::paper_doll::AverageItemLevel,
+    /// ClassicAPI's bag search (`C_Container.SetItemSearch`), lower-cased; empty for no search.
+    pub(crate) item_search: String,
     /// What the cursor carries; nothing moves locally, the server's updates settle the bags.
     pub(crate) cursor: Option<cursor::CursorPayload>,
     /// The action bar's drop grid: shown on the cursor's empty-to-held edge for any payload but a
@@ -2251,9 +2255,10 @@ impl Model {
             container_uses: Vec::new(),
             container_cooldowns: HashMap::new(),
             has_key: false,
-            bag_sort_right_to_left: false,
-            backpack_autosort_disabled: false,
-            bank_autosort_disabled: false,
+            equipment_sets: Default::default(),
+            item_load_waits: Default::default(),
+            avg_item_level: Default::default(),
+            item_search: String::new(),
             cursor: None,
             cursor_grid_shown: false,
             pet_grid_shown: false,

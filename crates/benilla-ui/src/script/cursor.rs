@@ -456,60 +456,44 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     }
 
     // `GetCursorInfo()` is not a 1.12 verb. It answers ("item", id, link), ("spell", book slot,
-    // book, spell id), ("action", slot), ("macro", index) or ("petaction", slot), padded with nil
-    // to four values; any other payload, or none, is four nils.
+    // book, spell id), ("action", slot), ("macro", index), ("petaction", slot), ("money", copper),
+    // ("merchant", 1-based vendor row) or ("pet", stable index), and no values at all for an empty
+    // cursor.
     g.set(
         "GetCursorInfo",
         lua.create_function(|lua, ()| {
             let model = lua.app_data_ref::<Model>().expect("model app_data");
-            let str_or_nil = |lua: &Lua, s: &Option<String>| -> mlua::Result<Value> {
-                match s {
-                    Some(s) => Ok(Value::String(lua.create_string(s)?)),
-                    None => Ok(Value::Nil),
-                }
-            };
-            match &model.cursor {
-                Some(CursorPayload::Item(c)) => Ok((
-                    Value::String(lua.create_string("item")?),
-                    Value::Integer(i64::from(c.item_id)),
-                    str_or_nil(lua, &c.link)?,
-                    Value::Nil,
-                )),
-                Some(CursorPayload::Spell(s)) => Ok((
-                    Value::String(lua.create_string("spell")?),
-                    Value::Integer(i64::from(s.book_slot)),
+            let kind =
+                |k: &str| -> mlua::Result<Value> { Ok(Value::String(lua.create_string(k)?)) };
+            let int = |n: i64| Value::Integer(n);
+            let out: Vec<Value> = match &model.cursor {
+                Some(CursorPayload::Item(c)) => vec![
+                    kind("item")?,
+                    int(i64::from(c.item_id)),
+                    match &c.link {
+                        Some(s) => Value::String(lua.create_string(s)?),
+                        None => Value::Nil,
+                    },
+                ],
+                Some(CursorPayload::Spell(s)) => vec![
+                    kind("spell")?,
+                    int(i64::from(s.book_slot)),
                     Value::String(lua.create_string(&s.book_type)?),
-                    Value::Integer(i64::from(s.spell_id)),
-                )),
-                Some(CursorPayload::Action(a)) => Ok((
-                    Value::String(lua.create_string("action")?),
-                    Value::Integer(i64::from(a.src_slot)),
-                    Value::Nil,
-                    Value::Nil,
-                )),
-                Some(CursorPayload::Macro(m)) => Ok((
-                    Value::String(lua.create_string("macro")?),
-                    Value::Integer(i64::from(m.index)),
-                    Value::Nil,
-                    Value::Nil,
-                )),
-                Some(CursorPayload::PetAction(p)) => Ok((
-                    Value::String(lua.create_string("petaction")?),
-                    Value::Integer(i64::from(p.src_slot)),
-                    Value::Nil,
-                    Value::Nil,
-                )),
-                Some(CursorPayload::StablePet(_)) => {
-                    Ok((Value::Nil, Value::Nil, Value::Nil, Value::Nil))
+                    int(i64::from(s.spell_id)),
+                ],
+                Some(CursorPayload::Action(a)) => vec![kind("action")?, int(i64::from(a.src_slot))],
+                Some(CursorPayload::Macro(m)) => vec![kind("macro")?, int(i64::from(m.index))],
+                Some(CursorPayload::PetAction(p)) => {
+                    vec![kind("petaction")?, int(i64::from(p.src_slot))]
                 }
-                Some(CursorPayload::Money(_)) => {
-                    Ok((Value::Nil, Value::Nil, Value::Nil, Value::Nil))
+                Some(CursorPayload::StablePet(p)) => vec![kind("pet")?, int(i64::from(p.slot))],
+                Some(CursorPayload::Money(m)) => vec![kind("money")?, int(i64::from(m.copper))],
+                Some(CursorPayload::Merchant(m)) => {
+                    vec![kind("merchant")?, int(i64::from(m.row) + 1)]
                 }
-                Some(CursorPayload::Merchant(_)) => {
-                    Ok((Value::Nil, Value::Nil, Value::Nil, Value::Nil))
-                }
-                None => Ok((Value::Nil, Value::Nil, Value::Nil, Value::Nil)),
-            }
+                None => Vec::new(),
+            };
+            Ok(mlua::MultiValue::from_iter(out))
         })?,
     )?;
 
@@ -572,6 +556,8 @@ mod tests {
         slots.insert(
             1,
             crate::script::container::ContainerSlot {
+                guid: 0,
+                raw: Default::default(),
                 cooldown_legs: Default::default(),
                 use_spell_id: 0,
                 duration_ms: None,
@@ -661,6 +647,18 @@ mod tests {
         assert!(s
             .eval::<bool>("local k = GetCursorInfo() return k == nil")
             .unwrap());
+        assert_eq!(
+            s.arity("GetCursorInfo()").unwrap(),
+            0,
+            "an empty cursor is no values, not a row of nils"
+        );
+        s.set_cursor_for_test(CursorPayload::Money(super::CursorMoney { copper: 500 }));
+        assert_eq!(
+            s.eval::<(String, i64)>("return GetCursorInfo()").unwrap(),
+            ("money".to_string(), 500)
+        );
+        assert_eq!(s.arity("GetCursorInfo()").unwrap(), 2);
+        s.run("ClearCursor()").unwrap();
         assert!(!s.eval::<bool>("return CursorHasItem()").unwrap());
         assert!(!s.eval::<bool>("return CursorHasSpell()").unwrap());
 

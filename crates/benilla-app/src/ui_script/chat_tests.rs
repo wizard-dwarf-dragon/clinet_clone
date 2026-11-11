@@ -312,6 +312,8 @@ fn chat_click_dismisses_a_stuck_spell_but_not_an_item() {
     slots.insert(
         1,
         ContainerSlot {
+            guid: 0,
+            raw: Default::default(),
             cooldown_legs: Default::default(),
             use_spell_id: 0,
             charges: 0,
