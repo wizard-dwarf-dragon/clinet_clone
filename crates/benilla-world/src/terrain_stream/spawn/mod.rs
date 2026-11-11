@@ -45,7 +45,8 @@ use super::collider::{
 use super::merge::{MergeSite, StaticMerge};
 use super::weld::{hull_weld_disabled, HullWelds};
 use super::{
-    doodad_ground_shade, ModelHandle, Placements, ShadeResolve, TerrainStreamer, SPAWN_BUDGET,
+    doodad_ground_shade, queries::ground_tile_awaited, ModelHandle, Placements, ShadeResolve,
+    TerrainStreamer, SPAWN_BUDGET,
 };
 use prop_light::{fold_interior_probe, PropLight, PropLobeLight, WmoDoodadInst};
 
@@ -131,6 +132,7 @@ pub(super) fn spawn_loaded_placements(
         by_id,
         materials: mat_cache,
         pending_spawns,
+        awaiting_ground,
         wmos_changed,
     } = placements.into_inner();
 
@@ -139,6 +141,9 @@ pub(super) fn spawn_loaded_placements(
     let deadline = Instant::now() + SPAWN_BUDGET;
 
     'placements: for (&unique_id, p) in by_id.iter_mut() {
+        if p.awaits_ground {
+            continue;
+        }
         // 1. The model's own geometry, once; a WMO also resolves its doodad props for step 2.
         if !p.spawned {
             let entities = match &p.model {
@@ -161,6 +166,15 @@ pub(super) fn spawn_loaded_placements(
                         }
                         continue; // model still loading — try next frame
                     };
+                    // Standing on ground the window has not reached: past the far clip. Held,
+                    // forms unbuilt, until the tile is requested, so its shade is the MCSH's
+                    // whatever order the tiles came in.
+                    if ground_tile_awaited(&streamer, p.transform.translation) {
+                        p.awaits_ground = true;
+                        *awaiting_ground += 1;
+                        *pending_spawns -= 1;
+                        continue;
+                    }
                     let key = ModelKey::from(h);
                     let kinds = WANT_STATIC | if wants_rig(m) { WANT_SKINNED } else { 0 };
                     if !forms.require(
@@ -697,7 +711,9 @@ pub(super) fn spawn_loaded_placements(
         // (a `Res`), never the placement, so it survives the `&mut p.doodads` below — which is
         // exactly why `p.transform` and the fixture list are copied out here instead.
         let wmo: Option<&WmoModel> = match &p.model {
-            ModelHandle::Wmo(h) if p.doodads.iter().any(|d| !d.spawned) => wmos.get(h),
+            ModelHandle::Wmo(h) if p.doodads.iter().any(|d| !d.spawned && !d.awaits_ground) => {
+                wmos.get(h)
+            }
             _ => None,
         };
         let placement = p.transform;
@@ -716,7 +732,7 @@ pub(super) fn spawn_loaded_placements(
             .zip(portal_instance)
             .map(|(w, instance)| fx::PropClaims::new(w, &slices, placement, instance));
         for d in &mut p.doodads {
-            if d.spawned {
+            if d.spawned || d.awaits_ground {
                 continue;
             }
             let Some(m) = m2s.get(&d.handle) else {
@@ -733,6 +749,16 @@ pub(super) fn spawn_loaded_placements(
                 }
                 continue; // this prop's M2 still loading
             };
+            // An exterior prop on ground the window has not reached is held like a map doodad;
+            // an interior one never reads the ground.
+            if !matches!(d.light, PropLight::Interior { .. })
+                && ground_tile_awaited(&streamer, d.transform.translation)
+            {
+                d.awaits_ground = true;
+                *awaiting_ground += 1;
+                *pending_spawns -= 1;
+                continue;
+            }
             let key = ModelKey::from(&d.handle);
             let kinds = WANT_STATIC | if wants_rig(m) { WANT_SKINNED } else { 0 };
             if !forms.require(
@@ -1030,6 +1056,7 @@ fn resolve_wmo_doodads(
                 groups: wmo.doodad_groups.get(di).cloned().unwrap_or_default(),
                 light,
                 spawned: false,
+                awaits_ground: false,
             });
         }
     }

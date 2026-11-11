@@ -88,6 +88,8 @@ pub struct TerrainStreamer {
     wdt: Option<Handle<WdtIndex>>,
     /// The WDT failed to load: stream every tile ungated rather than show no world.
     wdt_ungated: bool,
+    /// The WDT's `MAIN` grid, a row of tile-x bits per tile y; `None` until the WDT answers.
+    on_map: Option<Box<[u64; 64]>>,
     /// This WMO-only map's one building is registered as a placement.
     global_wmo: bool,
     /// [`ViewFocus::paced`] last frame: the residency latch re-arms on the edge into a load, since
@@ -154,6 +156,19 @@ struct TileState {
     merged: Vec<Entity>,
 }
 
+impl TerrainStreamer {
+    /// Whether the map authors a tile here. `false` while the WDT is unknown, and everywhere on a
+    /// WMO-only map.
+    fn tile_on_map(&self, tile_x: u32, tile_y: u32) -> bool {
+        self.on_map.as_ref().is_some_and(|rows| {
+            tile_x < 64
+                && rows
+                    .get(tile_y as usize)
+                    .is_some_and(|r| r >> tile_x & 1 == 1)
+        })
+    }
+}
+
 /// Doodad and WMO placements, spawned once and refcounted across the tiles that list them.
 #[derive(Resource, Default)]
 pub(crate) struct Placements {
@@ -164,6 +179,10 @@ pub(crate) struct Placements {
     /// Placements awaiting their model plus WMO props awaiting their M2s; at zero the spawner skips
     /// its [`Self::by_id`] walk. Every register, handoff, release and spawn site keeps it.
     pending_spawns: usize,
+    /// M2 placements and exterior WMO props held unspawned because their ground tile is outside
+    /// the loaded set (`queries::ground_tile_awaited`). Off the pending count, so the spawner
+    /// still idles; [`resume_awaited`] returns them as their tiles are requested.
+    awaiting_ground: usize,
     /// The spawned WMO set may have changed: a WMO placement spawned, or was dropped. Kept by
     /// those sites and taken by [`sync_interior_volumes`], which walks [`Self::by_id`] only then.
     wmos_changed: bool,
@@ -187,6 +206,8 @@ struct Placement {
     entities: Vec<Entity>,
     /// Spawned, or found to have nothing to spawn.
     spawned: bool,
+    /// An M2 doodad counted in [`Placements::awaiting_ground`].
+    awaits_ground: bool,
     /// The MODF doodad set shown beside set 0 (WMOs only).
     doodad_set: u16,
     /// The MODF name set (WMOs only): the placement's `WMOAreaTable.NameSetID`.
@@ -575,9 +596,19 @@ fn stream_terrain(
         state.map_dir = Some(dir.clone());
         state.wdt = Some(asset_server.load(format!("mpq://World/Maps/{dir}/{dir}.wdt")));
         state.wdt_ungated = false;
+        state.on_map = None;
     }
     // A failed WDT falls back to ungated probing, warned once per map, never to no world.
     let wdt_index = state.wdt.as_ref().and_then(|h| wdts.get(h));
+    if let (None, Some(w)) = (&state.on_map, wdt_index) {
+        let mut rows = Box::new([0u64; 64]);
+        for (ty, row) in rows.iter_mut().enumerate() {
+            for tx in (0..64u32).filter(|&tx| w.has_tile(tx, ty as u32)) {
+                *row |= 1 << tx;
+            }
+        }
+        state.on_map = Some(rows);
+    }
     if wdt_index.is_none() && !state.wdt_ungated {
         if let Some(h) = &state.wdt {
             if matches!(
@@ -734,6 +765,9 @@ fn stream_terrain(
         if live && fresh.len() > 1 {
             fresh.sort_by_key(|&(tx, ty)| (tx - cx).abs().max((ty - cy).abs()));
             fresh.truncate(1);
+        }
+        if !fresh_empty && placements.awaiting_ground > 0 {
+            resume_awaited(placements, &fresh);
         }
         for (tx, ty) in fresh {
             activity.tiles_requested += 1;
@@ -956,7 +990,10 @@ fn stream_terrain(
                         Some(t) if t.furnished => {
                             for uid in &t.placements {
                                 if let Some(pl) = placements.by_id.get(uid) {
-                                    let up = pl.spawned && pl.doodads.iter().all(|d| d.spawned);
+                                    // One awaiting far ground is past the far clip: not
+                                    // something a reveal can show bare.
+                                    let up = (pl.spawned || pl.awaits_ground)
+                                        && pl.doodads.iter().all(|d| d.spawned || d.awaits_ground);
                                     p.total += 1;
                                     p.ready += usize::from(up);
                                     near_pending += usize::from(!up);
@@ -1031,6 +1068,7 @@ fn register_doodad(
             },
             entities: Vec::new(),
             spawned: false,
+            awaits_ground: false,
             doodad_set: 0, // M2 doodads carry no doodad set
             name_set: 0,
             doodads: Vec::new(),
@@ -1060,6 +1098,7 @@ fn register_wmo(placements: &mut Placements, asset_server: &AssetServer, w: &Wmo
             },
             entities: Vec::new(),
             spawned: false,
+            awaits_ground: false,
             doodad_set: w.doodad_set,
             name_set: w.name_set,
             doodads: Vec::new(),
@@ -1151,6 +1190,7 @@ fn release_world(
     state.map_dir = None;
     state.wdt = None;
     state.wdt_ungated = false;
+    state.on_map = None;
     // Reset residency, or the next entry could clear its cover on this world's counts.
     if let Some(p) = progress.as_mut() {
         **p = WorldLoadProgress::default();
@@ -1335,6 +1375,32 @@ fn handoff_straddlers(
     }
 }
 
+/// Return to the pending count every placement and prop that was awaiting one of these
+/// just-requested ground tiles; the spawner then holds each on the tile's decode and reads its
+/// real MCSH.
+fn resume_awaited(placements: &mut Placements, fresh: &[(i32, i32)]) {
+    let arrived = |at: Vec3| {
+        let wow = bevy_to_wow(at);
+        let (tx, ty) = benilla_formats::world_to_tile(wow[0], wow[1]);
+        fresh.contains(&(tx as i32, ty as i32))
+    };
+    let mut resumed = 0usize;
+    for p in placements.by_id.values_mut() {
+        if p.awaits_ground && arrived(p.transform.translation) {
+            p.awaits_ground = false;
+            resumed += 1;
+        }
+        for d in p.doodads.iter_mut().filter(|d| d.awaits_ground) {
+            if arrived(d.transform.translation) {
+                d.awaits_ground = false;
+                resumed += 1;
+            }
+        }
+    }
+    placements.awaiting_ground -= resumed;
+    placements.pending_spawns += resumed;
+}
+
 /// Drop one ref of a placement, despawning its entities, collider included, at zero.
 fn release_placement(
     commands: &mut Commands,
@@ -1352,9 +1418,13 @@ fn release_placement(
     if drop_it {
         if let Some(p) = placements.by_id.remove(&uid) {
             placements.wmos_changed |= matches!(p.model, ModelHandle::Wmo(_));
-            // Its unspawned model and props leave the pending count with it.
-            placements.pending_spawns -=
-                usize::from(!p.spawned) + p.doodads.iter().filter(|d| !d.spawned).count();
+            // Its unspawned model and props leave the pending count with it, or the awaiting one.
+            let awaiting =
+                usize::from(p.awaits_ground) + p.doodads.iter().filter(|d| d.awaits_ground).count();
+            placements.awaiting_ground -= awaiting;
+            placements.pending_spawns -= usize::from(!p.spawned)
+                + p.doodads.iter().filter(|d| !d.spawned).count()
+                - awaiting;
             activity.placements_dropped += 1;
             activity.placement_entities_dropped += p.entities.len() as u32;
             for e in p.entities {
@@ -1456,6 +1526,7 @@ mod straddler_tests {
             transform: Transform::IDENTITY,
             entities,
             spawned: true,
+            awaits_ground: false,
             doodad_set: 0,
             name_set: 0,
             doodads: Vec::new(),
@@ -1545,5 +1616,91 @@ mod straddler_tests {
         assert!(!p8.spawned);
         assert!(world.get_entity(e1).is_ok());
         assert!(world.get_entity(e2).is_err());
+    }
+
+    /// Where a placement stands and the tile under it, in the streamer's own keying.
+    fn standing_at(wow_x: f32, wow_y: f32) -> (Vec3, (i32, i32)) {
+        let (tx, ty) = benilla_formats::world_to_tile(wow_x, wow_y);
+        (wow_to_bevy([wow_x, wow_y, 0.0]), (tx as i32, ty as i32))
+    }
+
+    fn map_with(tiles: &[(i32, i32)]) -> TerrainStreamer {
+        let mut rows = Box::new([0u64; 64]);
+        for &(tx, ty) in tiles {
+            rows[ty as usize] |= 1 << tx;
+        }
+        TerrainStreamer {
+            on_map: Some(rows),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn ground_is_awaited_only_where_the_map_has_a_tile_the_window_has_not_reached() {
+        let (at, tile) = standing_at(-8805.0, 647.0);
+        let mut streamer = map_with(&[tile]);
+        assert!(queries::ground_tile_awaited(&streamer, at));
+        streamer.tiles.insert(tile, tile_listing(&[]));
+        assert!(
+            !queries::ground_tile_awaited(&streamer, at),
+            "a requested tile is the decode's to wait for"
+        );
+        // A hole in the grid, a WMO-only map and an unanswered WDT never load ground: such a
+        // placement must spawn on the null tile's "lit", or it would wait for ever.
+        let (hole, _) = standing_at(-3000.0, 4000.0);
+        assert!(!queries::ground_tile_awaited(&streamer, hole));
+        assert!(!queries::ground_tile_awaited(&map_with(&[]), at));
+        assert!(!queries::ground_tile_awaited(
+            &TerrainStreamer::default(),
+            at
+        ));
+    }
+
+    #[test]
+    fn a_requested_tile_resumes_what_awaited_it_and_a_release_balances_both_counts() {
+        let (near, near_tile) = standing_at(-8805.0, 647.0);
+        let (far, far_tile) = standing_at(-10900.0, 2000.0);
+        assert_ne!(near_tile, far_tile);
+        let awaiting = |at: Vec3| Placement {
+            transform: Transform::from_translation(at),
+            spawned: false,
+            awaits_ground: true,
+            ..straddler((0, 0), Vec::new())
+        };
+        let mut placements = Placements::default();
+        placements.by_id.insert(1, awaiting(near));
+        placements.by_id.insert(2, awaiting(far));
+        placements.awaiting_ground = 2;
+        // One more placement, mid-load, is all the spawner has to walk for.
+        placements.pending_spawns = 1;
+
+        resume_awaited(&mut placements, &[near_tile]);
+        assert!(!placements.by_id[&1].awaits_ground);
+        assert!(placements.by_id[&2].awaits_ground);
+        assert_eq!(
+            (placements.awaiting_ground, placements.pending_spawns),
+            (1, 2)
+        );
+
+        let mut world = World::new();
+        world.insert_resource(placements);
+        world
+            .run_system_once(
+                |mut commands: Commands, mut placements: ResMut<Placements>| {
+                    let mut activity = StreamActivity::default();
+                    // The awaiting one leaves the awaiting count alone, the resumed one the pending.
+                    release_placement(&mut commands, &mut placements, 2, &mut activity);
+                    assert_eq!(
+                        (placements.awaiting_ground, placements.pending_spawns),
+                        (0, 2)
+                    );
+                    release_placement(&mut commands, &mut placements, 1, &mut activity);
+                    assert_eq!(
+                        (placements.awaiting_ground, placements.pending_spawns),
+                        (0, 1)
+                    );
+                },
+            )
+            .unwrap();
     }
 }

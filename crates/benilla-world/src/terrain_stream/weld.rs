@@ -209,6 +209,7 @@ mod tests {
             transform: Transform::IDENTITY,
             entities: Vec::new(),
             spawned: true,
+            awaits_ground: false,
             doodad_set: 0,
             name_set: 0,
             doodads: Vec::new(),

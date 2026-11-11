@@ -15,6 +15,9 @@ pub(crate) struct WmoDoodadInst {
     pub(crate) groups: Arc<[u16]>,
     pub(crate) light: PropLight,
     pub(crate) spawned: bool,
+    /// Held unspawned off the pending count until its ground tile joins the loaded set
+    /// (`Placements::awaiting_ground`).
+    pub(crate) awaits_ground: bool,
 }
 
 /// A WMO prop's lighting, its MOLR lights already in world space for the spawn-time fold.

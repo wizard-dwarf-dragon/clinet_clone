@@ -77,6 +77,16 @@ pub fn doodad_ground_shade(
     }
 }
 
+/// Whether the ground tile under a Bevy-space position exists on the map but stands outside the
+/// loaded set. Such ground is past the residency window, so past the far clip: a placement on it
+/// cannot be seen yet, and one spawned now would bake [`doodad_ground_shade`]'s null-tile "lit"
+/// for as long as it lives, where the reference re-samples every frame (`0x698c50`).
+pub(crate) fn ground_tile_awaited(streamer: &TerrainStreamer, bevy_pos: Vec3) -> bool {
+    let wow = bevy_to_wow(bevy_pos);
+    let (tx, ty) = world_to_tile(wow[0], wow[1]);
+    streamer.tile_on_map(tx, ty) && !streamer.tiles.contains_key(&(tx as i32, ty as i32))
+}
+
 /// The MCNK `areaId` under a Bevy-space position: the outdoor leg of the reference's `GetAreaID`
 /// (`0x670250`), for any unit, with no interior claim. An `areaId` of 0 (unassigned) is a miss.
 pub fn area_id_under(
