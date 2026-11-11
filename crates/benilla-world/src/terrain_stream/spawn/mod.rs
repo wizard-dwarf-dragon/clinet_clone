@@ -31,7 +31,7 @@ use crate::interact::WorldObject;
 use crate::lighting::SharedLightBuffer;
 use crate::lighting::{PropProbeSlot, PropProbes};
 use crate::liquid::{spawn_wmo_liquid, LiquidAssets};
-use crate::model_forms::{FormSlices, ModelForms, ModelKey, WANT_SKINNED, WANT_STATIC};
+use crate::model_forms::{FormSlices, ModelForms, ModelKey, WANT_SKINNED, WANT_SLOTS, WANT_STATIC};
 use crate::model_render::ModelKind;
 use crate::model_render::ShadeSel;
 use crate::wmo_portal::{WmoGroupVis, WmoPortalInstance, WmoRoom};
@@ -343,14 +343,22 @@ pub(super) fn spawn_loaded_placements(
                     let prio = placement_priority(&streamer, p.transform.translation);
                     // Asked for before the forms are, so the two builds overlap.
                     let prebuilt = prebuilds.require(h.id(), m, focus.paced, &mut meshes);
-                    if !forms.require(key, WANT_STATIC, prio) {
+                    let has_portals = !m.portal_refs.is_empty() && !m.portal_infos.is_empty();
+                    // The retained pass keys a region on the portal-cull instance, below.
+                    let takes_instance = has_portals || m.wmo_id != 0;
+                    // A batch the retained pass takes draws from its bake, never from a mesh:
+                    // ask for bare slots, and fill the few it refuses once they have spawned.
+                    let retained = takes_instance
+                        && staticgx.is_some()
+                        && !crate::static_gx::wmo_lane_disabled();
+                    let kinds = if retained { WANT_SLOTS } else { WANT_STATIC };
+                    if !forms.require(key, kinds, prio) {
                         continue;
                     }
                     // Its liquid surfaces and its openings, built once per root off this thread.
                     let Some(prebuilt) = prebuilt else {
                         continue;
                     };
-                    let has_portals = !m.portal_refs.is_empty() && !m.portal_infos.is_empty();
                     // No authored bounds, so a WMO never size-fades; the far clip bounds it.
                     let fade = emitter_fade(p.transform, (f32::INFINITY, Vec3::ZERO), None, None);
                     let object = Arc::new(WorldObject {
@@ -385,7 +393,7 @@ pub(super) fn spawn_loaded_placements(
                                 )
                             }),
                     );
-                    let instance = (has_portals || m.wmo_id != 0).then(|| {
+                    let instance = takes_instance.then(|| {
                         commands
                             .spawn(WmoPortalInstance {
                                 handle: h.clone(),
@@ -467,6 +475,9 @@ pub(super) fn spawn_loaded_placements(
                             })
                         }),
                     );
+                    for (idx, _) in by_batch.iter().enumerate().filter(|(_, e)| e.is_some()) {
+                        forms.fill_static(key, idx, &m.submeshes, &mut meshes);
+                    }
                     if let Some((target, r)) = fade_near_target() {
                         let pos = p.transform.translation;
                         let d = bevy::math::Vec2::new(pos.x, pos.z).distance(target);
