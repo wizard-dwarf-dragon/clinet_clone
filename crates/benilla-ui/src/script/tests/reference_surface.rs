@@ -696,20 +696,69 @@ fn allowed_beyond_1_12() -> HashSet<&'static str> {
         "TexturePoolMixin",
         "CreateTexturePool",
         "TexturePool_HideAndClearAnchors",
-        // ClassicAPI's Totem namespace (script/compat/classic_api/totem.rs): the slot constants
-        // and a `GetTotemInfo` that honestly answers "no totem". 1.12 has no totem bar and no
+        // ClassicAPI's Totem group (script/compat/classic_api/totem.rs): the slot constants, the
+        // two priority orders and the three getters. 1.12 has no totem bar and no
         // `PLAYER_TOTEM_UPDATE` — the whole concept arrived in 2.0 — so none of these is a 1.12
-        // name. Built because pfUI keys a table with the four constants at *module scope* and
-        // `pfUI.lua:391` loops its modules with no `pcall`, so a nil among them aborted every
-        // module after `totems` and the whole skins pass. The constants are marked inferred in
-        // `docs/ADDON_COMPAT.md`; `GetTotemInfo` is a floor, not a getter, until benilla tracks
-        // totems.
+        // name. pfUI keys a table with the four constants at *module scope* and `pfUI.lua:391`
+        // loops its modules with no `pcall`, so a nil among them aborts every module after
+        // `totems` and the whole skins pass.
         "EARTH_TOTEM_SLOT",
         "FIRE_TOTEM_SLOT",
         "WATER_TOTEM_SLOT",
         "AIR_TOTEM_SLOT",
         "MAX_TOTEMS",
         "GetTotemInfo",
+        "GetTotemTimeLeft",
+        "GetTotemDuration",
+        "STANDARD_TOTEM_PRIORITIES",
+        "SHAMAN_TOTEM_PRIORITIES",
+        // ClassicAPI's spell section (`classic_api/spell.rs`, `spell_ext.rs`, `spellbook.rs`):
+        // the bare spellings of `C_Spell` / `C_SpellBook` members, each taking a spell id, name
+        // or link where 1.12 has only `(slot, bookType)` getters, plus the two cast verbs that
+        // name a spell by id and the buff cancel by name. `C_SpellActivationOverlay` is the
+        // proc-glow query namespace; `IsSpellOverlayed` is its bare predicate.
+        "GetSpellLink",
+        "GetSpellRadius",
+        "GetSpellSchool",
+        "GetSpellBaseCooldown",
+        "GetSpellRequiredTargetLevel",
+        "IsPlayerSpell",
+        "IsUsableSpell",
+        "IsAttackSpell",
+        "IsAutoRepeatSpell",
+        "IsConsumableSpell",
+        "IsHarmfulSpell",
+        "IsHelpfulSpell",
+        "SpellHasRange",
+        "FindSpellBookSlotByID",
+        "CastSpellByID",
+        "CancelSpellByName",
+        "C_SpellActivationOverlay",
+        "IsSpellOverlayed",
+        // The item twins of `IsHelpfulSpell` / `IsHarmfulSpell` (`classic_api/item.rs`): the
+        // same rule applied to an item's use spell, 1/nil.
+        "IsHelpfulItem",
+        "IsHarmfulItem",
+        // ClassicAPI's tracking list (`classic_api/tracking.rs`). 1.12 knows the active tracker
+        // only (`GetTrackingTexture`); these enumerate and switch the ones in the book.
+        "GetNumTrackingTypes",
+        "GetTrackingInfo",
+        "SetTracking",
+        // ClassicAPI's talent ids (`classic_api/talent.rs`): the spell and the `Talent.dbc` row
+        // behind `GetTalentInfo`'s `(tab, index)`.
+        "GetTalentSpellID",
+        "GetTalentIDByIndex",
+        // ClassicAPI's trade-skill, craft and trainer additions (`classic_api/tradeskill.rs`):
+        // the recipe spell as a link, a description and an id, where 1.12 answers the product.
+        "GetTradeSkillRecipeLink",
+        "GetTradeSkillDescription",
+        "IsTradeSkillLinked",
+        "IsCraftLinked",
+        "GetCraftSpellID",
+        "GetTrainerServiceItemLink",
+        // ClassicAPI's cast spans as duration objects (the Lua half's `cast_duration.lua`).
+        "UnitCastingDuration",
+        "UnitChannelDuration",
         // ClassicAPI's EventRegistry (script/compat/classic_api/callback_registry.rs): the one
         // shared CallbackRegistryMixin instance, and the bridge from real frame events into the
         // callback bus. 1.12 has only frame events and no registry of any kind.

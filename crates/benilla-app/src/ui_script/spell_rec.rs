@@ -33,11 +33,11 @@ fn int(v: impl Into<i64>) -> Option<RecValue> {
 /// `GetSpellRec`'s table is built in.
 ///
 /// **What is deliberately absent**, each a column `SpellDisplay` does not parse and no consumer
-/// asks for: `attributesEx4`, `targetCreatureType`, `procFlags`, `procCharges`,
+/// asks for: `targetCreatureType`, `procFlags`, `procCharges`,
 /// `manaPerSecondPerLevel`, `stackAmount`'s neighbours `maxTargetLevel` and `maxAffectedTargets`,
 /// `dmgClass`, `spellPriority`, `spellVisual2`, `minFactionId`, `minReputation`,
 /// `requiredAuraVision`, `effectPointsPerComboPoint` and `dmgMultiplier`. Adding them would mean
-/// fifteen more `u32`s on a struct the spell catalog holds one of per row, for a name nothing
+/// fourteen more `u32`s on a struct the spell catalog holds one of per row, for a name nothing
 /// reads — `GetSpellRecField` answering nil for a name upstream answers is the honest cost, and
 /// it is written here rather than left to be discovered.
 pub(crate) const FIELDS: &[&str] = &[
@@ -53,6 +53,7 @@ pub(crate) const FIELDS: &[&str] = &[
     "attributesEx",
     "attributesEx2",
     "attributesEx3",
+    "attributesEx4",
     "stances",
     "stancesNot",
     "targets",
@@ -132,6 +133,7 @@ pub(crate) fn field(d: &SpellDisplay, name: &str) -> Option<RecValue> {
         "attributesEx" => return int(d.attributes_ex),
         "attributesEx2" => return int(d.attributes_ex2),
         "attributesEx3" => return int(d.attributes_ex3),
+        "attributesEx4" => return int(d.attributes_ex4),
         "stances" => return int(d.stances),
         "stancesNot" => return int(d.stances_not),
         "targets" => return int(d.targets),

@@ -86,16 +86,21 @@ mod quest_log;
 mod secure;
 mod shared_xml;
 mod spell;
+mod spell_data;
+mod spell_ext;
 mod spellbook;
 mod state;
 mod stdlib_backport;
 mod string_methods;
 mod string_trim;
 mod table_util;
+mod talent;
 mod taxi_map;
 pub(in crate::script) mod timer;
 mod tooltip;
 mod totem;
+mod tracking;
+mod tradeskill;
 mod unit;
 mod unit_auras;
 mod unit_extra;
@@ -130,6 +135,14 @@ const CLASSIC_API_VERSION: i64 = 11800;
 /// value a 1.12 `.toc` carries. Unrelated to [`CLASSIC_API_VERSION`] despite living beside it.
 const INTERFACE_VERSION: i64 = 11200;
 
+/// The once-a-frame upkeep of state this layer derives rather than is fed: which spells the
+/// activation overlay lights, and which totem slots have run out. Both fire their events from
+/// here, so a handler sees them ahead of the frame's `OnUpdate`s.
+pub(in crate::script) fn tick(lua: &Lua) {
+    spell_ext::refresh_overlay(lua);
+    totem::expire(lua);
+}
+
 pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     unit::install(lua)?;
     unit_menu::install(lua)?;
@@ -161,6 +174,8 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     // namespaced and bare spellings cannot drift — hence the table before the globals.
     let c_spell = spell::install(lua)?;
     spell::install_globals(lua, &c_spell)?;
+    spell_ext::install(lua, &c_spell)?;
+    spell_ext::install_overlay(lua)?;
     g.set("C_Spell", c_spell)?;
     g.set("C_SpellBook", spellbook::install(lua)?)?;
     g.set("C_UnitAuras", unit_auras::install(lua)?)?;
@@ -205,6 +220,9 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     pixel_util::install(lua)?;
     pools::install(lua)?;
     totem::install(lua)?;
+    tracking::install(lua)?;
+    talent::install(lua)?;
+    tradeskill::install(lua)?;
     timer::install_globals(lua)?;
     callback_registry::install(lua)?;
     color_mixin::install(lua)?;

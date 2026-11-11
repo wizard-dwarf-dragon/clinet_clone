@@ -34,6 +34,7 @@ fn one_tab_state() -> TalentUiState {
                     next_spell: 11071,
                     req_lines: Vec::new(),
                     learnable: true,
+                    ..Default::default()
                 },
                 TalentView {
                     name: "Ignite".into(),
@@ -53,6 +54,7 @@ fn one_tab_state() -> TalentUiState {
                     next_spell: 0,
                     req_lines: vec!["Requires 5 points in Improved Fireball".into()],
                     learnable: false,
+                    ..Default::default()
                 },
             ],
             Vec::new(),

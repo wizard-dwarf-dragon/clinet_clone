@@ -62,6 +62,7 @@ fn fixture(points_spent: u32) -> TalentUiState {
         next_spell: 0,
         req_lines: Vec::new(),
         learnable: false,
+        ..Default::default()
     };
     let deep_wounds = TalentView {
         name: "Deep Wounds".into(),
@@ -81,6 +82,7 @@ fn fixture(points_spent: u32) -> TalentUiState {
         next_spell: 0,
         req_lines: Vec::new(),
         learnable: true,
+        ..Default::default()
     };
     TalentUiState {
         tabs: vec![TalentTabView {

@@ -880,6 +880,12 @@ pub(crate) fn drain_cast_edges(
         for event in row.edge.token_events(folded, row.duration_ms) {
             script.fire_unit_spellcast(event, row.caster, named);
         }
+        // ClassicAPI's totem slots: a totem is known only by the player's own summon landing,
+        // so each completed cast of theirs is offered and the VM keeps the ones that are totems.
+        // Last, behind the cast events, as `PLAYER_TOTEM_UPDATE` follows the cast that caused it.
+        if row.edge == CastEdge::Cast && row.spell_id != 0 && Some(row.caster) == self_guid.0 {
+            script.note_player_cast(row.spell_id);
+        }
     }
     // nampower's aura events last, behind the two cast families. The three are independent hooks
     // in a real install, so no addon can observe an order between them; what *is* observable is

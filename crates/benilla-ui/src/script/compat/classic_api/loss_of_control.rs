@@ -43,9 +43,23 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<Table> {
     // One entry's data table. Nil rather than an empty table: upstream answers nil past the end
     // of the list, every field a caller reads (`locType`, `lockoutSchool`, `timeRemaining`) would
     // be nil out of an empty table anyway, and a table would make `if d then` pass on nothing.
+    //
+    // An index that is not a number is the caller's mistake and raises, as upstream's does.
     t.set(
         "GetActiveLossOfControlData",
-        lua.create_function(|_, _index: Value| Ok(Value::Nil))?,
+        lua.create_function(|_, index: Value| match index {
+            Value::Integer(_) | Value::Number(_) => Ok(Value::Nil),
+            _ => Err(mlua::Error::runtime(
+                "Usage: C_LossOfControl.GetActiveLossOfControlData(index)",
+            )),
+        })?,
+    )?;
+
+    // `GetSchoolLockout([filterMask])` -> `lockedMask, secondsRemaining`. With no lockout the
+    // mask is 0 and there is no second value, which is the only answer this module gives.
+    t.set(
+        "GetSchoolLockout",
+        lua.create_function(|_, _filter: Value| Ok(0i64))?,
     )?;
 
     Ok(t)
@@ -93,5 +107,28 @@ mod tests {
                 .unwrap(),
             0
         );
+    }
+
+    #[test]
+    fn the_direct_lockout_read_is_a_zero_mask_and_a_bad_index_raises() {
+        let s = UiScript::new().unwrap();
+        assert_eq!(
+            s.eval::<(i64, i64, bool)>(
+                "local mask, left = C_LossOfControl.GetSchoolLockout(4) \
+                 return select('#', C_LossOfControl.GetSchoolLockout()), mask, left == nil"
+            )
+            .unwrap(),
+            (1, 0, true)
+        );
+        for call in [
+            "C_LossOfControl.GetActiveLossOfControlData('x')",
+            "C_LossOfControl.GetActiveLossOfControlData()",
+        ] {
+            let error = s.run(call).unwrap_err().to_string();
+            assert!(
+                error.contains("Usage: C_LossOfControl.GetActiveLossOfControlData(index)"),
+                "{call}: {error}"
+            );
+        }
     }
 }

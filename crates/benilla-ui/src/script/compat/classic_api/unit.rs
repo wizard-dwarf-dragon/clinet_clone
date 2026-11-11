@@ -66,23 +66,6 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         )?,
     )?;
 
-    // `CastSpellNoToggle(spellId)`: cast without the stock toggle-off, for a spell whose aura is
-    // already up. The toggle lives in the client's cast path (`0x6e5100`'s autorepeat and aura
-    // tests), and benilla's cast queue does not toggle anything — a press is a send — so this is
-    // the plain cast by id, which is exactly what the caller asked for. Same reasoning as
-    // nampower's `CastSpellNoQueue` pair (`compat/nampower.rs`), and the same queue, so a cast
-    // from here and one from a bar are one send.
-    g.set(
-        "CastSpellNoToggle",
-        lua.create_function(|lua, spell_id: Option<u32>| {
-            if let Some(spell_id) = spell_id.filter(|&id| id != 0) {
-                let mut model = lua.app_data_mut::<Model>().expect("model app_data");
-                model.spell_casts.push(spell_id);
-            }
-            Ok(())
-        })?,
-    )?;
-
     // UnitGUID(unit): reuses SuperWoW's own `guid_token`/`Model::unit` plumbing, so a GUID from
     // either round-trips through both.
     g.set(

@@ -262,6 +262,9 @@ pub use model::{
     SpellRangeProbe, SpellRecFieldProbe, SpellRecordProbe,
 };
 pub(crate) use model::{Model, PendingTimer};
+pub use model::{
+    SkillLineNameProbe, SpellDescriptionProbe, SpellDetail, SpellDetailProbe, TotemState,
+};
 pub use party::{PartyMemberInfo, PartyRequest, PartyState, RaidMemberInfo, SavedInstanceInfo};
 pub use pet::{PetActionView, PetStats};
 pub use pvp::{HonorState, InspectHonorData};

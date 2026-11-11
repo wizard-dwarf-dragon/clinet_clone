@@ -905,11 +905,14 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     // reading the same descriptor pair a second time. They are one number under two mods' names —
     // `SuperCleveRoidMacros` says so itself ("Reads the same client field nampower's
     // `GetSpellPower` does", `ClassicAPI.lua:272`) — and delegating is the only way to guarantee
-    // they cannot drift. Off-range answers 0 rather than raising, which is that verb's documented
-    // shape and what pfUI's `GetSpellBonusDamage(i) or 0` already assumes.
+    // they cannot drift. A school outside 1..7 answers 0 here, nampower's shape, where the
+    // ClassicAPI spelling raises its usage error; the range is checked before delegating.
     lua.globals().set(
         "GetSpellPower",
         lua.create_function(|lua, school: Option<i64>| {
+            let Some(school) = school.filter(|s| (1..=7).contains(s)) else {
+                return Ok(0);
+            };
             let bonus: mlua::Function = lua.globals().get("GetSpellBonusDamage")?;
             bonus.call::<i64>(school)
         })?,
@@ -1443,26 +1446,6 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
                 Some((i, book)) => (Some(i), Some(book)),
                 None => (None, None),
             })
-        })?,
-    )?;
-
-    // `IsPassiveSpell(index, bookType)` -> 1 or nil, indexed the way `GetSpellName` is rather
-    // than by id (DoiteAuras passes the pair straight through from its book walk, and notes in
-    // its own comment that it is unsure of the signature — this is the one it calls with). 1.12
-    // has no such global of its own; the passive bit is `SPELL_ATTR_PASSIVE`, already carried on
-    // every book slot for the grayed name the spellbook draws.
-    lua.globals().set(
-        "IsPassiveSpell",
-        lua.create_function(|lua, (index, book): (Option<usize>, Option<String>)| {
-            let model = lua
-                .app_data_ref::<crate::script::Model>()
-                .expect("model app_data");
-            let want = book.unwrap_or_else(|| "spell".to_string());
-            let passive = index.is_some_and(|index| {
-                book_slots(&model)
-                    .any(|(i, b, s)| i == index && b.eq_ignore_ascii_case(&want) && s.passive)
-            });
-            Ok(passive.then_some(1u32))
         })?,
     )?;
 
@@ -3411,29 +3394,6 @@ mod tests {
             .unwrap());
     }
 
-    /// `IsPassiveSpell` is indexed like `GetSpellName`, not by id, and answers 1 or nil.
-    #[test]
-    fn passive_is_answered_by_book_index_not_by_id() {
-        let mut s = UiScript::new().unwrap();
-        s.set_spellbook(book());
-        assert_eq!(
-            s.eval::<u32>("return IsPassiveSpell(4, \"spell\")")
-                .unwrap(),
-            1
-        );
-        assert!(s
-            .eval::<bool>("return IsPassiveSpell(1, \"spell\") == nil")
-            .unwrap());
-        // The book name is part of the key: slot 4 of the pet book is not slot 4 of the player's.
-        assert!(s
-            .eval::<bool>("return IsPassiveSpell(4, \"pet\") == nil")
-            .unwrap());
-        // Out of range is nil, never a panic on the index.
-        assert!(s
-            .eval::<bool>("return IsPassiveSpell(99, \"spell\") == nil")
-            .unwrap());
-    }
-
     /// `GetUnitField`, in the shape its two consumers read. pfUI's `GetDebuffSlotMap`
     /// (`libs/libdebuff.lua:353-380`) is transcribed here, because a slot-keyed table is only
     /// correct relative to the loop that walks it: debuffs at **1-based 33..48**, and the stack
@@ -3802,14 +3762,14 @@ mod tests {
         let mut s = UiScript::new().unwrap();
 
         // `GetSpellPower` IS `GetSpellBonusDamage`, which is the point: asserted as equality
-        // across all seven schools and the off-range values, so the two cannot drift.
+        // across all seven schools, so the two cannot drift.
         s.set_player_combat_stats(Some(crate::script::UnitCombatStats {
             // [0] physical, then holy, fire, nature, frost, shadow, arcane.
             damage_bonus_pos: [12, 0, 90, 0, 45, 90, 90],
             damage_bonus_neg: [0, 0, -10, 0, 0, 0, 0],
             ..Default::default()
         }));
-        for school in [0i64, 1, 2, 3, 4, 5, 6, 7, 8, -1] {
+        for school in 1i64..=7 {
             assert_eq!(
                 s.eval::<i64>(&format!("return GetSpellPower({school})"))
                     .unwrap(),
@@ -3824,9 +3784,12 @@ mod tests {
             "fire: the pos and neg fields summed, as `UnitDamage` sums them for physical"
         );
         assert_eq!(
-            s.eval::<i64>("return GetSpellPower(8)").unwrap(),
-            0,
-            "off-range is 0, not a raise — pfUI's `or 0` never has to catch one"
+            s.eval::<(i64, i64, i64, i64)>(
+                "return GetSpellPower(8), GetSpellPower(0), GetSpellPower(-1), GetSpellPower()"
+            )
+            .unwrap(),
+            (0, 0, 0, 0),
+            "off-range is 0 under this name, where the ClassicAPI spelling raises"
         );
 
         // `GetRaidTargets`: the board, with an empty mark **absent** rather than a zero GUID.

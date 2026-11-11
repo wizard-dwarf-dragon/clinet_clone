@@ -21,6 +21,10 @@ const CHUNKS: &[(&str, &str)] = &[
         "benilla:classic_api/itemutil.lua",
         include_str!("lua/itemutil.lua"),
     ),
+    (
+        "benilla:classic_api/cast_duration.lua",
+        include_str!("lua/cast_duration.lua"),
+    ),
 ];
 
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
@@ -33,8 +37,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
 #[cfg(test)]
 mod tests {
     use crate::script::{
-        ContainerSlot, ContainerState, InvSlotView, ItemSpellView, ItemTemplateView, PlayerRecord,
-        RecValue, UiScript,
+        ContainerSlot, ContainerState, InvSlotView, ItemSpellView, ItemTemplateView, RecValue,
+        UiScript,
     };
     use std::collections::HashMap;
 
@@ -233,9 +237,9 @@ mod tests {
         };
         hold(&mut s, SWORD, "Worn Shortsword");
         assert!(s.eval::<bool>("return IsDualWielding() == false").unwrap());
-        s.set_player_record(PlayerRecord {
-            name: "Grom".into(),
-            class: Some(("Rogue".into(), "ROGUE".into())),
+        // The skill is the learned Dual Wield spell, not the class.
+        s.set_player_req_state(crate::script::PlayerReqState {
+            can_dual_wield: true,
             ..Default::default()
         });
         assert!(s.eval::<bool>("return IsDualWielding() == true").unwrap());
@@ -492,5 +496,57 @@ mod tests {
         assert!(s
             .eval::<bool>("return TIP.suppressAutomaticCompareItem == true")
             .unwrap());
+    }
+
+    #[test]
+    fn a_cast_duration_spans_what_the_info_call_reports_and_is_nothing_while_idle() {
+        let s = UiScript::new().unwrap();
+        // Idle, and with no duration constructor installed: nothing either way.
+        assert_eq!(
+            s.eval::<(i64, i64)>(
+                "return select('#', UnitCastingDuration('player')), \
+                        select('#', UnitChannelDuration('player'))"
+            )
+            .unwrap(),
+            (0, 0)
+        );
+        for call in ["UnitCastingDuration()", "UnitChannelDuration(5)"] {
+            let err = s.run(call).unwrap_err().to_string();
+            assert!(
+                err.contains(&format!("Usage: {}(unit)", &call[..19])),
+                "{err}"
+            );
+        }
+        s.run(
+            "C_DurationUtil = { CreateDuration = function() \
+               return { SetTimeFromStart = function(self, a, b) self.a = a self.b = b end } \
+             end } \
+             C_Spell.UnitCastingInfo = function(u) \
+               if u == 'target' then return 'Fireball', '', 'tex', 10000, 13500 end \
+             end \
+             C_Spell.UnitChannelInfo = function(u) \
+               if u == 'target' then return 'Blizzard', '', 'tex', 2000, 10000 end \
+               if u == 'focus' then return 'Blizzard', '', 'tex', nil, nil end \
+             end",
+        )
+        .unwrap();
+        assert_eq!(
+            s.eval::<(f64, f64, f64, f64)>(
+                "local c, h = UnitCastingDuration('target'), UnitChannelDuration('target') \
+                 return c.a, c.b, h.a, h.b"
+            )
+            .unwrap(),
+            (10.0, 3.5, 2.0, 8.0)
+        );
+        // A channel whose start was not seen has no times, so no span; each call is a new object.
+        assert_eq!(
+            s.eval::<(i64, i64, bool)>(
+                "return select('#', UnitChannelDuration('focus')), \
+                        select('#', UnitCastingDuration('player')), \
+                        UnitCastingDuration('target') ~= UnitCastingDuration('target')"
+            )
+            .unwrap(),
+            (0, 0, true)
+        );
     }
 }

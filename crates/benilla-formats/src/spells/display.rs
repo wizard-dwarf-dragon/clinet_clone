@@ -39,6 +39,9 @@ pub struct SpellDisplay {
     /// `AttributesEx3` (column 9). Bits `0x400` and `0x1000000` limit the equipped-item search to
     /// the main or the off hand (`0x5f0c50`).
     pub attributes_ex3: u32,
+    /// `AttributesEx4` (column 10). Bit `0x200` marks the reactive abilities the client retests
+    /// on a target, combo-point or aura-state change (Overpower, Revenge, Execute).
+    pub attributes_ex4: u32,
     /// `SpellFamilyName` (column 160): `GetSpellModifiers` (`0x6e6b30`) applies nothing unless it
     /// is nonzero and equals the local player's class family (`[0xcecaac]`, `0x6e6b46`).
     pub spell_family: u32,
@@ -208,6 +211,7 @@ impl Default for SpellDisplay {
             modal_next_spell: 0,
             stack_amount: 0,
             attributes_ex3: 0,
+            attributes_ex4: 0,
             spell_family: 0,
             spell_family_flags: 0,
             prevention_type: 0,
@@ -401,6 +405,14 @@ impl SpellDisplay {
     /// shot-timer cooldown.
     pub fn do_not_reset_combat_timers(&self) -> bool {
         self.attributes_ex2 & ATTR_EX2_DO_NOT_RESET_COMBAT_TIMERS != 0
+    }
+
+    /// Whether casting this restarts the melee swing timer: the cast is one movement interrupts
+    /// (`InterruptFlags & 0x08`) and the spell does not carry
+    /// [`Self::do_not_reset_combat_timers`]. An instant such as Heroic Strike has no interrupt
+    /// flags and rides the swing; Slam carries the exemption.
+    pub fn resets_melee_swing(&self) -> bool {
+        self.interrupt_flags & 0x08 != 0 && !self.do_not_reset_combat_timers()
     }
 
     /// The spellbook's add gate (`AddSpell` `0x5e9c20`, `0x4b25b0`): a spell stays out for

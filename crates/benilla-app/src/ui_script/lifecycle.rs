@@ -189,10 +189,9 @@ pub(crate) fn install_spell_probe(script: &mut UiScript, catalog: &benilla_forma
                 // predicate or named bit, so the VM never sees an attribute word to test itself.
                 on_next_swing: d.on_next_swing(),
                 auto_repeat: d.auto_repeat(),
-                // "Casting this resets the swing timer": the DO_NOT_RESET_COMBAT_TIMERS bit
-                // clear, and not an on-next-swing ability — one of those rides the swing rather
-                // than restarting it, so it does not reset the timer either.
-                resets_melee_swing: !d.do_not_reset_combat_timers() && !d.on_next_swing(),
+                // "Casting this resets the swing timer": a cast movement interrupts, without
+                // the DO_NOT_RESET_COMBAT_TIMERS exemption.
+                resets_melee_swing: d.resets_melee_swing(),
             })
     }));
 }
@@ -455,7 +454,87 @@ fn install_spell_catalog_probe(world: &World, script: &mut UiScript) {
                 .get_resource::<crate::ui_action::SpellMechanics>()
                 .map(|m| m.catalog.clone()),
         );
+        install_spell_detail_probes(
+            script,
+            &spells.catalog,
+            SpellDetailTables {
+                cast_times: spells.cast_times.clone(),
+                radii: spells.radii.clone(),
+                durations: spells.durations.clone(),
+                skill_lines: world
+                    .get_resource::<crate::ui_spellbook::SkillLines>()
+                    .map(|l| l.catalog.clone()),
+            },
+        );
     }
+}
+
+/// The side tables a spell row only indexes, copied for the probes
+/// [`install_spell_detail_probes`] installs. Static DBC data, so a copy at VM build is right.
+pub(crate) struct SpellDetailTables {
+    pub(crate) cast_times: benilla_formats::SpellCastTimeCatalog,
+    pub(crate) radii: benilla_formats::SpellRadiusCatalog,
+    pub(crate) durations: benilla_formats::SpellDurationCatalog,
+    /// `None` when `SkillLine.dbc` did not load: the skill-line answers go quiet, nothing else.
+    pub(crate) skill_lines: Option<benilla_formats::SkillLineCatalog>,
+}
+
+/// The joins ClassicAPI's spell getters read through a second table: the cast time and radius
+/// rows, the skill line that teaches a spell, a line's name, and the description with its `$`
+/// tokens filled in. Installed the same way for the live VM and the addon survey, for the reason
+/// [`install_spell_extras_probes`] gives.
+pub(crate) fn install_spell_detail_probes(
+    script: &mut UiScript,
+    catalog: &benilla_formats::SpellCatalog,
+    tables: SpellDetailTables,
+) {
+    let SpellDetailTables {
+        cast_times,
+        radii,
+        durations,
+        skill_lines,
+    } = tables;
+    {
+        let displays = catalog.displays_shared();
+        let radii = radii.clone();
+        let lines = skill_lines.clone();
+        script.set_spell_detail_probe(Box::new(move |spell_id, level| {
+            let d = displays.get(&spell_id)?;
+            Some(benilla_ui::script::SpellDetail {
+                cast_time_ms: cast_times
+                    .get(d.casting_time_index)
+                    .map_or(0, |row| row.resolved_ms(level, d.base_level)),
+                radius: d
+                    .effect_radius_index
+                    .iter()
+                    .filter_map(|&index| radii.get(index))
+                    .map(|row| row.radius)
+                    .fold(0.0, f32::max),
+                skill_line: lines.as_ref().and_then(|lines| {
+                    let line = lines.ability(spell_id)?.skill_id;
+                    Some((line, lines.line(line)?.name.clone()))
+                }),
+            })
+        }));
+    }
+    if let Some(lines) = skill_lines {
+        script.set_skill_line_name_probe(Box::new(move |line| {
+            lines.line(line).map(|l| l.name.clone())
+        }));
+    }
+    let displays = catalog.displays_shared();
+    script.set_spell_description_probe(Box::new(move |spell_id, text| {
+        let d = displays.get(&spell_id)?;
+        let description = d.description.as_deref()?;
+        let ctx = benilla_formats::TokenContext {
+            durations: &durations,
+            radii: &radii,
+            lookup: &|id| displays.get(&id),
+            home_area: None,
+            text,
+        };
+        Some(benilla_formats::substitute(description, d, &ctx))
+    }));
 }
 
 /// The extra `Spell.dbc` columns, installed the same way for the live VM and the addon survey.

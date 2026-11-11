@@ -169,6 +169,22 @@ impl super::UiScript {
         self.model_mut().spell_range_probe = Some(probe);
     }
 
+    /// Install the joins behind ClassicAPI's cast time, radius and skill-line getters
+    /// ([`super::SpellDetailProbe`]).
+    pub fn set_spell_detail_probe(&mut self, probe: super::SpellDetailProbe) {
+        self.model_mut().spell_detail_probe = Some(probe);
+    }
+
+    /// Install the `$`-token description reader ([`super::SpellDescriptionProbe`]).
+    pub fn set_spell_description_probe(&mut self, probe: super::SpellDescriptionProbe) {
+        self.model_mut().spell_description_probe = Some(probe);
+    }
+
+    /// Install the `SkillLine.dbc` name reader ([`super::SkillLineNameProbe`]).
+    pub fn set_skill_line_name_probe(&mut self, probe: super::SkillLineNameProbe) {
+        self.model_mut().skill_line_name_probe = Some(probe);
+    }
+
     pub fn set_spell_rec_probes(
         &mut self,
         field: super::SpellRecFieldProbe,
@@ -434,7 +450,7 @@ pub fn resolve_spell_by_name<'a>(
 
 /// `Name(Subtext)` or `Name (Subtext)` to `("Name", Some("Subtext"))`; without a closing
 /// parenthesis after the opening one, the whole string is the name.
-fn split_subtext(query: &str) -> (&str, Option<&str>) {
+pub(crate) fn split_subtext(query: &str) -> (&str, Option<&str>) {
     let q = query.trim();
     let Some(open) = q.find('(') else {
         return (q, None);
@@ -450,7 +466,7 @@ fn split_subtext(query: &str) -> (&str, Option<&str>) {
 
 /// The rank in a `NameSubtext` (`"Rank 8"` is 8) by the reference's parse, the first digit run;
 /// a subtext without digits, or none, reads 0.
-fn rank_number(subtext: Option<&str>) -> u32 {
+pub(crate) fn rank_number(subtext: Option<&str>) -> u32 {
     subtext
         .unwrap_or("")
         .chars()

@@ -509,9 +509,9 @@ mod lifecycle;
 mod spell_rec;
 pub(crate) mod unit_rec;
 pub(crate) use lifecycle::{
-    end_ui_session, ingame_ui_up, install_spell_extras_probes, install_spell_probe,
-    run_pending_reload, setup_script, AddOnIdentity, LeavingWorldArmed, PendingEntryUiLoad,
-    ReloadUiPending,
+    end_ui_session, ingame_ui_up, install_spell_detail_probes, install_spell_extras_probes,
+    install_spell_probe, run_pending_reload, setup_script, AddOnIdentity, LeavingWorldArmed,
+    PendingEntryUiLoad, ReloadUiPending, SpellDetailTables,
 };
 // Test-only: other modules' tests consume these, and a plain re-export would warn unused.
 #[cfg(test)]

@@ -23,8 +23,7 @@
 //!   server's answer. A script writing it would fight that owner. `IsLocked` reads it.
 //! - **`UseAtCursor`, `UseAtUnit`**: item use aimed at a ground point or a unit is a send no
 //!   stock path here makes with those arguments.
-//! - **`IsCurrentItem`, `IsHelpfulItem`, `IsHarmfulItem`**: the item being cast and a use
-//!   spell's targeting are not in the model.
+//! - **`IsCurrentItem`**: the item being cast is not in the model.
 //! - **`IsConsumableItem`'s reagent leg**: a use spell that costs reagents is not recognised;
 //!   ammo, thrown weapons and draining charges are.
 //! - **`GetItemCount`'s reagent leg**: `includeUses` sums charges; it does not turn a use
@@ -561,6 +560,12 @@ fn item_data_table(lua: &Lua, item_id: u32, v: &ItemTemplateView) -> mlua::Resul
     t.set("area", v.area)?;
     t.set("map", v.map)?;
     Ok(t)
+}
+
+/// How many of an item the player carries (worn and in the bags, the bank excluded): the stock
+/// a spell's reagent cost is paid from.
+pub(super) fn carried_count(model: &Model, item_id: u32) -> u32 {
+    item_count(model, &Want::Id(item_id), false, false)
 }
 
 /// How many of what `want` names the player has: worn, the worn bags themselves, the backpack,
@@ -1442,6 +1447,27 @@ pub(super) fn install_globals(lua: &Lua) -> mlua::Result<()> {
         // `GetItemIcon(itemID)`, the bare spelling of `C_Item.GetItemIconByID`: one body.
         let icon: Value = c_item.get("GetItemIconByID")?;
         g.set("GetItemIcon", icon)?;
+    }
+
+    // `IsHelpfulItem(item)` / `IsHarmfulItem(item)` → 1/nil: whether the item's use spell aims
+    // at a friend or at an enemy, by the rule `IsHelpfulSpell` / `IsHarmfulSpell` apply to that
+    // spell. nil from both for an item with no use effect and for one the cache does not hold;
+    // neither asks for a load.
+    type Aim = fn(&Model, u32) -> bool;
+    for (name, aim) in [
+        ("IsHarmfulItem", super::spell_ext::harmful as Aim),
+        ("IsHelpfulItem", super::spell_ext::helpful as Aim),
+    ] {
+        g.set(
+            name,
+            lua.create_function(move |lua, v: Value| {
+                let model = lua.app_data_ref::<Model>().expect("model app_data");
+                let spell = item_info_ref(&model, &v)
+                    .and_then(|id| model.item_templates.get(&id))
+                    .map_or(0, use_spell);
+                Ok((spell != 0 && aim(&model, spell)).then_some(1))
+            })?,
+        )?;
     }
 
     // `IsDressableItem(item)` → 1/nil: the dressing room can show it. An item that goes in an
@@ -2600,6 +2626,45 @@ mod tests {
                 "trigger {trigger} is not the on-use spell"
             );
         }
+    }
+
+    #[test]
+    fn an_items_aim_is_its_use_spells_aim_and_one_or_nil() {
+        let mut s = with_sword_in_backpack();
+        // The sword's use spell 1234 aims at an enemy (target 6); item 118's use spell 439 at
+        // the caster (target 1).
+        s.set_spell_rec_probes(
+            Box::new(|id, field| match (id, field) {
+                (1234, "effectImplicitTargetA") => {
+                    Some(crate::script::RecValue::Ints(vec![6, 0, 0]))
+                }
+                (439, "effectImplicitTargetA") => {
+                    Some(crate::script::RecValue::Ints(vec![1, 0, 0]))
+                }
+                _ => None,
+            }),
+            Box::new(|_| None),
+        );
+        let mut potion = sword();
+        potion.name = "Minor Healing Potion".into();
+        potion.spell_triggers = vec![(0, 439, "Use: Restores health.".into())];
+        s.set_item_template(118, potion);
+        // An equip effect only: no use spell to aim.
+        let mut ring = sword();
+        ring.name = "Ring".into();
+        ring.spell_triggers = vec![(1, 439, "Equip: Something".into())];
+        s.set_item_template(119, ring);
+        assert!(s
+            .eval::<bool>(
+                r#"return IsHarmfulItem(25) == 1 and IsHelpfulItem(25) == nil
+                    and IsHelpfulItem(118) == 1 and IsHarmfulItem(118) == nil
+                    and IsHelpfulItem("Minor Healing Potion") == 1
+                    and IsHelpfulItem("item:118:0:0:0") == 1
+                    and IsHelpfulItem(119) == nil and IsHarmfulItem(119) == nil
+                    and IsHelpfulItem(999) == nil and IsHarmfulItem(999) == nil
+                    and IsHelpfulItem() == nil and select('#', IsHarmfulItem(999)) == 1"#
+            )
+            .unwrap());
     }
 
     #[test]

@@ -1185,6 +1185,11 @@ fn seat_a_session(script: &mut UiScript) {
             spell_durations().cloned().unwrap_or_default(),
             spell_mechanics().cloned(),
         );
+        // The second-table joins behind `GetSpellInfo`'s cast time, `GetSpellRadius`,
+        // `GetSpellDescription` and the skill-line getters, for the same reason.
+        if let Some(tables) = spell_detail_tables() {
+            crate::ui_script::install_spell_detail_probes(script, catalog, tables);
+        }
     }
     // A display: `GetScreenResolutions()` empty and `GetCurrentResolution()` 0 is no state the 1.12
     // client can be in (`CT_Viewport` indexes its screen size by it at load). One mode, the
@@ -1623,6 +1628,35 @@ fn spell_durations() -> Option<&'static benilla_formats::SpellDurationCatalog> {
         benilla_formats::load_spell_durations(&mut chain).ok()
     })
     .as_ref()
+}
+
+/// The cast-time, radius and skill-line tables behind the spell detail probes, read once per
+/// process and copied per VM. A table the chain lacks is empty, and its answers go quiet.
+fn spell_detail_tables() -> Option<crate::ui_script::SpellDetailTables> {
+    use std::sync::OnceLock;
+    type Tables = (
+        benilla_formats::SpellCastTimeCatalog,
+        benilla_formats::SpellRadiusCatalog,
+        Option<benilla_formats::SkillLineCatalog>,
+    );
+    static ROWS: OnceLock<Option<Tables>> = OnceLock::new();
+    let (cast_times, radii, skill_lines) = ROWS
+        .get_or_init(|| {
+            let data = benilla_formats::wow_data()?;
+            let mut chain = benilla_formats::open_chain(&data).ok()?;
+            Some((
+                benilla_formats::load_spell_cast_times(&mut chain).unwrap_or_default(),
+                benilla_formats::load_spell_radii(&mut chain).unwrap_or_default(),
+                benilla_formats::load_skill_line_catalog(&mut chain).ok(),
+            ))
+        })
+        .as_ref()?;
+    Some(crate::ui_script::SpellDetailTables {
+        cast_times: cast_times.clone(),
+        radii: radii.clone(),
+        durations: spell_durations().cloned().unwrap_or_default(),
+        skill_lines: skill_lines.clone(),
+    })
 }
 
 /// `SpellMechanic.dbc`, behind `C_Spell.GetSpellMechanicByID`'s name.

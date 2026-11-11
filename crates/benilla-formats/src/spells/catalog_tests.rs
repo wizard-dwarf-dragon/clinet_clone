@@ -1453,3 +1453,31 @@ fn real_spell_family_columns_carry_the_modifier_gate() {
         assert_eq!(set, bits, "{id} {:?} family bits", d.name);
     }
 }
+
+/// `AttributesEx4` bit `0x200` is the reactive-ability mark the activation overlay keys on, and
+/// the two columns `resets_melee_swing` reads tell Slam from an ordinary cast.
+#[test]
+fn real_spell_catalog_reads_the_reactive_and_swing_reset_bits() {
+    let data = crate::wow_data_or_skip!();
+    let mut chain = crate::open_chain(&data).expect("open chain");
+    let cat = load_spell_catalog(&mut chain).expect("load Spell/SpellIcon");
+    for (id, name) in [
+        (7384, "Overpower"),
+        (6572, "Revenge"),
+        (5308, "Execute"),
+        (14251, "Riposte"),
+        (24275, "Hammer of Wrath"),
+    ] {
+        assert_ne!(cat.get(id).unwrap().attributes_ex4 & 0x200, 0, "{name}");
+    }
+    for (id, name) in [
+        (78, "Heroic Strike"),
+        (133, "Fireball"),
+        (686, "Shadow Bolt"),
+    ] {
+        assert_eq!(cat.get(id).unwrap().attributes_ex4 & 0x200, 0, "{name}");
+    }
+    assert!(cat.get(133).unwrap().resets_melee_swing(), "Fireball");
+    assert!(!cat.get(1464).unwrap().resets_melee_swing(), "Slam");
+    assert!(!cat.get(78).unwrap().resets_melee_swing(), "Heroic Strike");
+}

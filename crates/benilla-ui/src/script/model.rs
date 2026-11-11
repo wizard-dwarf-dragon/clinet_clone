@@ -252,6 +252,47 @@ pub type SpellModifierProbe = Box<dyn Fn(u32, u8) -> Option<(i32, i32)>>;
 /// is nil for an invalid spell ID", `SuperCleveRoidMacros/ClassicAPI.lua:252-255`).
 pub type SpellMechanicProbe = Box<dyn Fn(u32) -> Option<SpellDbcExtras>>;
 
+/// What ClassicAPI's spell getters need that lives in a *second* DBC behind a `Spell.dbc` index
+/// column: the cast time (`SpellCastTimes.dbc`), the area radius (`SpellRadius.dbc`) and the
+/// owning skill line (`SkillLineAbility.dbc` and `SkillLine.dbc`).
+///
+/// The `Spell.dbc` columns themselves are read through [`SpellRecFieldProbe`]; this carries only
+/// the joins, resolved where the catalogs live.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SpellDetail {
+    /// The cast-time row resolved for the asked level, in ms; 0 for an instant.
+    pub cast_time_ms: u32,
+    /// The largest base radius among the three effects, in yards; 0 for a spell with no area.
+    pub radius: f32,
+    /// `(SkillLine.dbc id, enUS name)` of the line that teaches the spell.
+    pub skill_line: Option<(u32, String)>,
+}
+
+/// [`SpellDetail`] by `(spell id, caster level)`; `None` for an id no spell owns.
+pub type SpellDetailProbe = Box<dyn Fn(u32, u32) -> Option<SpellDetail>>;
+
+/// A spell's description with its `$` tokens resolved, by spell id. The second argument resolves
+/// a `GlobalStrings` key and fills its integer holes, which the token grammar needs and only the
+/// VM holds; `None` for an id no spell owns and for a spell with no description.
+pub type SpellDescriptionProbe =
+    Box<dyn Fn(u32, &dyn Fn(&str, &[i64]) -> Option<String>) -> Option<String>>;
+
+/// A `SkillLine.dbc` row's enUS name by its id, for `C_SpellBook.GetSkillLineName`.
+pub type SkillLineNameProbe = Box<dyn Fn(u32) -> Option<String>>;
+
+/// One of the shaman's four totems, as `GetTotemInfo` reports it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TotemState {
+    /// The summoning spell.
+    pub spell_id: u32,
+    pub name: String,
+    pub icon: Option<String>,
+    /// When it was dropped, on the `GetTime()` clock, in seconds.
+    pub start: f64,
+    /// Its lifetime in seconds.
+    pub duration: f64,
+}
+
 /// The `Spell.dbc` columns ClassicAPI exposes that a spellbook slot does not carry.
 ///
 /// One probe for the set rather than one each: they come from the same row, the same two catalogs
@@ -992,6 +1033,14 @@ pub(crate) struct Model {
     pub(crate) spell_rec_field_probe: Option<SpellRecFieldProbe>,
     pub(crate) spell_record_probe: Option<SpellRecordProbe>,
     pub(crate) spell_range_probe: Option<SpellRangeProbe>,
+    pub(crate) spell_detail_probe: Option<SpellDetailProbe>,
+    pub(crate) spell_description_probe: Option<SpellDescriptionProbe>,
+    pub(crate) skill_line_name_probe: Option<SkillLineNameProbe>,
+    /// The four totem slots, index 0 being slot 1 (fire); `None` is an empty slot.
+    pub(crate) totems: [Option<TotemState>; 4],
+    /// The spell ids ClassicAPI's activation overlay reports as glowing, as last published
+    /// through `SPELL_ACTIVATION_OVERLAY_GLOW_SHOW`.
+    pub(crate) overlay_glow: std::collections::BTreeSet<u32>,
     pub(crate) custom_files: Option<CustomFileAccess>,
     pub(crate) password_encrypt_probe: Option<PasswordEncryptProbe>,
     /// `DisenchantAll` calls, drained by `benilla-app`'s `drain_spell_casts`.
@@ -2021,6 +2070,11 @@ impl Model {
             spell_rec_field_probe: None,
             spell_record_probe: None,
             spell_range_probe: None,
+            spell_detail_probe: None,
+            spell_description_probe: None,
+            skill_line_name_probe: None,
+            totems: [None, None, None, None],
+            overlay_glow: std::collections::BTreeSet::new(),
             custom_files: None,
             password_encrypt_probe: None,
             credential_logins: Vec::new(),

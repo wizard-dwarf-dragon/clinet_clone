@@ -704,16 +704,21 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // carries the number without needing a stat the wire does not have.
     //
     // The school is 1-based as everywhere else in the API — 1 physical, 2 holy, 3 fire, 4
-    // nature, 5 frost, 6 shadow, 7 arcane — and anything off that range answers 0 rather than
-    // raising, which is what pfUI's `GetSpellBonusDamage(i) or 0` already assumes
-    // (`modules/player.lua:92`, polled from a 0.25s OnUpdate on every class).
+    // nature, 5 frost, 6 shadow, 7 arcane. A missing or out-of-range school is the usage error
+    // upstream raises; pfUI's poll (`modules/player.lua:92`) walks the seven real schools.
     g.set(
         "GetSpellBonusDamage",
-        lua.create_function(|lua, school: Option<i64>| {
-            let slot = school
-                .and_then(|s| usize::try_from(s - 1).ok())
-                .filter(|&i| i < 7);
-            let Some(i) = slot else { return Ok(0i64) };
+        lua.create_function(|lua, school: Value| {
+            let slot = match school {
+                Value::Integer(i) => Some(i as f64),
+                Value::Number(n) => Some(n),
+                _ => None,
+            }
+            .filter(|n| (1.0..8.0).contains(n))
+            .map(|n| n as usize - 1);
+            let Some(i) = slot else {
+                return Err(mlua::Error::runtime("Usage: GetSpellBonusDamage(school)"));
+            };
             Ok(with_unit_stats(lua, &Some("player".to_string()), |s| {
                 i64::from(s.damage_bonus_pos[i] + s.damage_bonus_neg[i])
             }))
@@ -1335,20 +1340,25 @@ mod tests {
         );
     }
 
-    /// The shape pfUI relies on: `GetSpellBonusDamage(i) or 0` never has to catch a raise, and
-    /// a school off the end is 0, not an error and not the next school along.
+    /// A school off either end, or none at all, is the usage error and never the next school
+    /// along.
     #[test]
-    fn get_spell_bonus_damage_answers_zero_outside_the_schools() {
+    fn get_spell_bonus_damage_raises_its_usage_outside_the_schools() {
         let mut s = UiScript::new().unwrap();
         s.set_player_combat_stats(Some(stats()));
-        assert_eq!(
-            s.eval::<Vec<i64>>(
-                "return {GetSpellBonusDamage(0), GetSpellBonusDamage(8), \
-                 GetSpellBonusDamage(-1), GetSpellBonusDamage()}"
-            )
-            .unwrap(),
-            vec![0, 0, 0, 0]
-        );
+        for call in [
+            "GetSpellBonusDamage(0)",
+            "GetSpellBonusDamage(8)",
+            "GetSpellBonusDamage(-1)",
+            "GetSpellBonusDamage()",
+            "GetSpellBonusDamage('fire')",
+        ] {
+            let err = s.run(call).unwrap_err().to_string();
+            assert!(
+                err.contains("Usage: GetSpellBonusDamage(school)"),
+                "{call}: {err}"
+            );
+        }
     }
 
     /// Before the first snapshot there is nothing to read, and it still must not raise: this is

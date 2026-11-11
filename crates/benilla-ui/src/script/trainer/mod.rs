@@ -355,7 +355,7 @@ fn rows(model: &Model) -> (Vec<Row>, usize) {
 
 /// The service at a 1-based row index; `None` for a header. `GameTooltip:SetTrainerService`
 /// resolves its index through this too, never through a raw `services` position.
-pub(super) fn service(model: &Model, index: usize) -> Option<&TrainerService> {
+pub(in crate::script) fn service(model: &Model, index: usize) -> Option<&TrainerService> {
     let n = index.checked_sub(1)?;
     match rows(model).0.get(n)? {
         Row::Service(si) => model.trainer.as_ref()?.services.get(*si),

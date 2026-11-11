@@ -788,6 +788,30 @@ pub(crate) const REGISTERED: &[Registered] = &[
         "SuperWoW addon-compat, stored only: a UI-sound bus level; benilla mixes UI sounds on the \
          master bus and has no second fader — see crate::sound::SoundConfig",
     ),
+    // ClassicAPI's three cast conveniences: stand, dismount or leave a form when that alone is
+    // what blocks a cast. Registered and stored only, each `0` — the DLL's own default and this
+    // client's behaviour, which never does any of the three for the player. Acting on a `1`
+    // means sending a stand, a dismount or a form cancel the player did not press, which is a
+    // gameplay action this client does not take on a script's say-so; registering is what lets
+    // an options panel round-trip the rows instead of raising on an unknown CVar.
+    ours(
+        "autoStand",
+        "0",
+        "ClassicAPI addon-compat, stored only: 0 is this client's behaviour, a cast while seated \
+         fails as 1.12's does — see crate::spell",
+    ),
+    ours(
+        "autoDismount",
+        "0",
+        "ClassicAPI addon-compat, stored only: 0 is this client's behaviour, a cast while \
+         mounted fails as 1.12's does — see crate::spell",
+    ),
+    ours(
+        "autoUnshift",
+        "0",
+        "ClassicAPI addon-compat, stored only: 0 is this client's behaviour, a cast refused for \
+         the form fails as 1.12's does — see crate::spell",
+    ),
     // SuperWoW's `NameplateMotion`: 0 Overlap, 1 Default spread, 2 Smart spread, 3 Compact
     // spread — the four SuperAPI's own panel offers (`SuperAPIOptions.lua:20-25`), which is where
     // the meanings come from, the DLL publishing only the name. Default `1`: the reference spreads
@@ -6164,6 +6188,20 @@ mod tests {
             (
                 "InterfaceVolume",
                 "nothing reads it, here or in any installed addon; benilla has no UI-sound bus",
+            ),
+            // ClassicAPI's three stored-only cast conveniences: an addon's options panel is the
+            // reader; the client never stands, dismounts or unshifts for the player.
+            (
+                "autoStand",
+                "addon options panels; the client sends no stand of its own",
+            ),
+            (
+                "autoDismount",
+                "addon options panels; the client sends no dismount of its own",
+            ),
+            (
+                "autoUnshift",
+                "addon options panels; the client cancels no form of its own",
             ),
             (
                 "statusBarText",

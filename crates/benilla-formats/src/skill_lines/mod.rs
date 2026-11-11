@@ -158,6 +158,9 @@ pub struct SlaInfo {
 }
 
 /// The skill tables joined: a spell's line, a line's display, and the per-race/class routing.
+///
+/// `Clone` so a Lua probe can own one, as [`crate::SpellDurationCatalog`] is.
+#[derive(Clone)]
 pub struct SkillLineCatalog {
     lines: HashMap<u32, SkillLineInfo>,
     abilities: HashMap<u32, SlaInfo>,

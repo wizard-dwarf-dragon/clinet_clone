@@ -256,6 +256,8 @@ pub(crate) fn build_pages(
             // frame's gold, green and gray come from the stock Lua.
             let learnable = rank < max_rank && points.0 > 0;
             views.push(TalentView {
+                id: t.id,
+                rank_spells: t.ranks.iter().copied().take_while(|&s| s != 0).collect(),
                 name: d.map(|d| d.name.clone()).unwrap_or_default(),
                 texture: d.and_then(|d| d.icon.clone()),
                 tier: t.row + 1,

@@ -241,6 +241,8 @@ impl super::UiScript {
             }
             self.fire_event(&event, args);
         }
+        // ClassicAPI's derived state (overlay glows, totem expiry) and the events it raises.
+        super::compat::classic_api::tick(&self.lua);
         split.mark(Phase::Events);
         let ids: Vec<u32> = {
             let mut model = self.model_mut();

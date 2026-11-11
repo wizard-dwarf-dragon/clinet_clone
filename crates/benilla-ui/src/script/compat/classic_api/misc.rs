@@ -21,15 +21,8 @@
 //!   has not built either yet. Registering them from `compat/` would put a stock gap in the wrong
 //!   layer and hide it from the reference-surface accounting; they belong beside the other combat
 //!   verbs when the attack-request plumbing lands.
-//! - `Totem`'s `GetTotemTimeLeft`/`GetTotemDuration`/`TargetTotem`: no totem state exists in the
-//!   model at all — 1.12's own totem bar is unbuilt, so there is nothing to wrap. **`GetTotemInfo`
-//!   and the slot constants have since moved to `totem.rs`**, not because the data appeared but
-//!   because the absence turned out to cost most of pfUI's UI (it keys a table with the constants
-//!   at module scope, and pfUI loops its modules with no `pcall`). That file explains the trade;
-//!   the three above stay unbuilt because nothing reaches them at load time.
-//! - `Tracking` (`GetNumTrackingTypes`/`GetTrackingInfo`/`SetTracking`): `Model::tracking` is the
-//!   one *active* tracking aura (behind the stock `GetTrackingTexture`), not the enumerable list of
-//!   known tracking spells these three index into.
+//! - `TargetTotem`: `totem.rs` holds a slot's summon spell, not the creature it spawned, so there
+//!   is no guid to target.
 
 use mlua::{Lua, Table, Value};
 

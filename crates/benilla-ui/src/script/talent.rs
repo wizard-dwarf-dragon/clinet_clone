@@ -40,6 +40,10 @@ pub struct TalentPrereqView {
 /// One talent button: `GetTalentInfo`'s source and the tooltip's context.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TalentView {
+    /// The `Talent.dbc` row id.
+    pub id: u32,
+    /// The spell each rank teaches, rank 1 first; `max_rank` entries.
+    pub rank_spells: Vec<u32>,
     pub name: String,
     pub texture: Option<String>,
     pub tier: u32,

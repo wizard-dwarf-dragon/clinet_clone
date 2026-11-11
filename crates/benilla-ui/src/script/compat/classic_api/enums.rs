@@ -1,11 +1,13 @@
 //! ClassicAPI's `Enum` namespace: the modern client's named constants, backported so an addon can
 //! write `Enum.PowerType.Mana` instead of a bare `0`.
 //!
-//! Pure data — no client state is read, so these are const tables built once at boot. Only the
-//! three groups the installed addons actually index are built (`PowerType`, `ItemQuality`,
-//! `ItemClass`); the modern `Enum` has well over a hundred groups, and the rest are listed as
-//! unbuilt in `docs/ADDON_COMPAT.md` rather than guessed at — a constant with the wrong number is
-//! the worst kind of wrong, because it fails silently at whatever call site consumes it.
+//! Pure data — no client state is read, so these are const tables built once at boot. The groups
+//! built are the ones an addon indexes (`PowerType`, `ItemQuality`, `ItemClass`, `UIMapType`) and
+//! the ones a function of this layer takes or returns (`SpellBookSpellBank`, `SpellBookItemType`,
+//! `ScreenLocationType`); the modern `Enum` has well over a hundred groups, and the rest are
+//! listed as unbuilt in `docs/ADDON_COMPAT.md` rather than guessed at — a constant with the wrong
+//! number is the worst kind of wrong, because it fails silently at whatever call site consumes
+//! it.
 //!
 //! **The values are the modern ones, deliberately**, because that is what ClassicAPI backports and
 //! what an addon written against it compares against. For the three groups here that is mostly
@@ -123,12 +125,45 @@ const UI_MAP_TYPE: &[(&str, i64)] = &[
     ("Orphan", 6),
 ];
 
+/// `Enum.SpellBookSpellBank`: which book a `C_SpellBook` slot query reads.
+const SPELL_BOOK_SPELL_BANK: &[(&str, i64)] = &[("Player", 0), ("Pet", 1)];
+
+/// `Enum.SpellBookItemType`: what a book slot holds. `C_SpellBook.GetSpellBookItemInfo` answers
+/// `Spell` or `PetAction`; the rest never occur in a 1.12 book and exist so a comparison against
+/// them is a comparison against a number.
+const SPELL_BOOK_ITEM_TYPE: &[(&str, i64)] = &[
+    ("None", 0),
+    ("Spell", 1),
+    ("FutureSpell", 2),
+    ("PetAction", 3),
+    ("Flyout", 4),
+];
+
+/// `Enum.ScreenLocationType`: where a spell-activation alert sits around the character.
+const SCREEN_LOCATION_TYPE: &[(&str, i64)] = &[
+    ("Center", 0),
+    ("Left", 1),
+    ("Right", 2),
+    ("Top", 3),
+    ("Bottom", 4),
+    ("TopLeft", 5),
+    ("TopRight", 6),
+    ("LeftOutside", 7),
+    ("RightOutside", 8),
+    ("LeftRight", 9),
+    ("TopBottom", 10),
+    ("LeftRightOutside", 11),
+];
+
 pub(super) fn install(lua: &Lua) -> mlua::Result<Table> {
     let t = lua.create_table()?;
     t.set("UIMapType", group(lua, UI_MAP_TYPE)?)?;
     t.set("PowerType", group(lua, POWER_TYPE)?)?;
     t.set("ItemQuality", group(lua, ITEM_QUALITY)?)?;
     t.set("ItemClass", group(lua, ITEM_CLASS)?)?;
+    t.set("SpellBookSpellBank", group(lua, SPELL_BOOK_SPELL_BANK)?)?;
+    t.set("SpellBookItemType", group(lua, SPELL_BOOK_ITEM_TYPE)?)?;
+    t.set("ScreenLocationType", group(lua, SCREEN_LOCATION_TYPE)?)?;
     Ok(t)
 }
 
@@ -208,6 +243,21 @@ mod tests {
         assert_eq!(
             s.eval::<Option<i64>>("return Enum.ItemBind and 1").unwrap(),
             None
+        );
+    }
+
+    #[test]
+    fn the_spell_book_and_overlay_groups_carry_their_documented_numbers() {
+        let s = UiScript::new().unwrap();
+        assert_eq!(
+            s.eval::<Vec<i64>>(
+                "local b, t, l = Enum.SpellBookSpellBank, Enum.SpellBookItemType, \
+                                 Enum.ScreenLocationType \
+                 return {b.Player, b.Pet, t.None, t.Spell, t.FutureSpell, t.PetAction, t.Flyout, \
+                         l.Center, l.Bottom, l.TopRight, l.LeftRightOutside}"
+            )
+            .unwrap(),
+            vec![0, 1, 0, 1, 2, 3, 4, 0, 4, 6, 11]
         );
     }
 }
