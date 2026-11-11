@@ -12,28 +12,25 @@ use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 use bevy::winit::WinitWindows;
 
-use benilla_ui::script::UiScript;
+use crate::ui_script::AttentionAsks;
 
-/// Drain the VM's `UnitXP("notify", …)` asks onto the primary window.
+/// Answer the frame's `UnitXP("notify", …)` asks on the primary window.
 ///
 /// `Informational` rather than `Critical`: the mod's own notify is "something happened while you
 /// were alt-tabbed", not a demand, and `Critical` keeps bouncing until the window is focused on
 /// macOS. A request made while the window already has focus is dropped by winit itself, which is
 /// the mod's own "only takes effect when the game is in the background".
 pub(crate) fn drain_attention_requests(
-    script: Option<NonSendMut<UiScript>>,
+    asks: Option<ResMut<AttentionAsks>>,
     // `Option`: a headless run (`$WOW_CAPTURE`, the test harness) has no winit at all, and a
     // required `NonSend` there is a hard panic rather than a missing alert.
     windows: Option<NonSend<WinitWindows>>,
     primary: Query<Entity, With<PrimaryWindow>>,
 ) {
-    let Some(mut script) = script else {
+    let Some(mut asks) = asks.filter(|asks| asks.0 > 0) else {
         return;
     };
-    let asks = script.take_attention_requests();
-    if asks.is_empty() {
-        return;
-    }
+    asks.0 = 0;
     let (Some(windows), Ok(entity)) = (windows, primary.single()) else {
         return;
     };
@@ -43,8 +40,8 @@ pub(crate) fn drain_attention_requests(
     window.request_user_attention(Some(winit::window::UserAttentionType::Informational));
 }
 
-/// The one system this module adds, after the tick: the requests are Lua's own, queued by handlers
-/// the tick dispatched, and an alert must not wait a frame.
+/// The one system this module adds, after the tick, which counts the asks its handlers made: an
+/// alert must not wait a frame.
 pub(crate) struct WindowAttentionPlugin;
 
 impl Plugin for WindowAttentionPlugin {

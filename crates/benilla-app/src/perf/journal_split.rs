@@ -169,7 +169,8 @@ pub(super) fn arm(app: &mut App) {
     app.world_mut()
         .resource_mut::<crate::ui_script::UiCostWanted>()
         .0 = true;
-    app.add_systems(Last, meter_ui);
+    app.init_resource::<crate::ui_script::UiFiredCost>();
+    app.add_systems(Last, (crate::ui_script::take_fired_cost, meter_ui).chain());
 }
 
 /// Fold this frame's interface cost in. Both producers are optional: the split must not be the
@@ -178,7 +179,7 @@ fn meter_ui(
     mut split: ResMut<FrameSplit>,
     cost: Option<Res<crate::ui_script::UiFrameCost>>,
     mesh: Option<Res<crate::ui_pass::UiMeshCost>>,
-    script: Option<NonSendMut<benilla_ui::script::UiScript>>,
+    fired: Option<Res<crate::ui_script::UiFiredCost>>,
 ) {
     split.ui_frames += 1;
     let mut us = [0u64; UI_CELLS];
@@ -190,8 +191,8 @@ fn meter_ui(
     if let Some(mesh) = mesh.filter(|m| m.rebuilt) {
         us[1] += mesh.total as u64;
     }
-    if let Some(mut script) = script {
-        us[2] += script.take_fired_nanos() / 1000;
+    if let Some(fired) = fired {
+        us[2] += fired.0;
     }
     for (k, us) in us.into_iter().enumerate() {
         split.ui[k] += us;

@@ -95,6 +95,25 @@ pub(crate) struct UiFrameCost {
 #[derive(Resource, Default)]
 pub(crate) struct UiCostWanted(pub(crate) bool);
 
+/// `UnitXP("notify", …)` asks, for `window_attention` to answer; the reader zeroes it. Both of the
+/// mod's spellings reach one window-manager request, so the count is all that is kept.
+/// [`extract::tick_script`] fills it from the VM's queue once its handlers have run.
+#[derive(Resource, Default)]
+pub(crate) struct AttentionAsks(pub(crate) usize);
+
+/// Microseconds the host spent firing events into the VM since [`take_fired_cost`] last ran.
+#[derive(Resource, Default)]
+pub(crate) struct UiFiredCost(pub(crate) u64);
+
+/// Read the VM's fired-event clock into [`UiFiredCost`]. Added by whoever wants the number (the
+/// fps journal's split): the first read starts the clock, and a run nobody reads pays nothing.
+pub(crate) fn take_fired_cost(
+    script: Option<NonSendMut<benilla_ui::script::UiScript>>,
+    mut cost: ResMut<UiFiredCost>,
+) {
+    cost.0 = script.map_or(0, |mut script| script.take_fired_nanos() / 1000);
+}
+
 /// The mouse-enabled player-UI frame under the cursor; world pick and camera look yield to it.
 #[derive(Resource, Default)]
 pub(crate) struct PlayerUiHover(pub(crate) Option<u32>);
@@ -349,6 +368,7 @@ impl Plugin for UiScriptPlugin {
             .add_plugins(cost_report::plugin)
             .init_resource::<crate::bindings::WheelNotches>()
             .init_resource::<UiCostWanted>()
+            .init_resource::<UiFiredCost>()
             .init_resource::<PointerOverUi>()
             .init_resource::<SyntheticPointer>()
             .insert_resource(CapturePointerPinned(
@@ -412,6 +432,7 @@ impl Plugin for UiScriptPlugin {
             // store. In the feed phase with every other drain; it writes a file, so it must not
             // run twice for one call, which taking the queue guarantees.
             .add_systems(Update, drain_credential_logins.in_set(UiFeed))
+            .init_resource::<AttentionAsks>()
             // `WOW_FLASH_CHURN=1` only; a no-op otherwise. After the tick, because what it
             // watches is the visibility the frame's handlers just produced — a reading taken
             // before them would miss the very edges it exists to count.

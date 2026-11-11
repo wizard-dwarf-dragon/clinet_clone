@@ -441,6 +441,8 @@ pub(super) fn tick_script(
     ui_scale: Res<super::UiScaleCvar>,
     mut ui_cost: ResMut<super::UiFrameCost>,
     mut pass: ResMut<super::UiPassState>,
+    // `Option`: the pass's test rigs seat only what they assert on.
+    attention: Option<ResMut<super::AttentionAsks>>,
 ) {
     pass.live = false;
     let Some(mut script) = script else {
@@ -513,6 +515,11 @@ pub(super) fn tick_script(
             super::manifest::on_screen_resized(&script);
         }
         script.tick(time.delta_secs());
+        // `UnitXP("notify", …)` from the handlers that just ran, so the alert goes out this frame.
+        let asked = script.take_attention_requests().len();
+        if let Some(mut attention) = attention.filter(|_| asked > 0) {
+            attention.0 += asked;
+        }
     }
     // The VM's clock anchored at `Time<Real>`'s last update, whose deltas it accumulates; every
     // `Instant` to `GetTime` conversion goes through this pair, never `Instant::now()`.
