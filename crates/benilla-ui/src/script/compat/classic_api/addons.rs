@@ -8,12 +8,9 @@
 //! by one implementation. A caller cannot get a different answer from `C_AddOns.IsAddOnLoaded` than
 //! from `IsAddOnLoaded`.
 //!
-//! Not built, with the reason: **`GetAddOnLocalTable`** returns the addon's own private `...`
-//! second-vararg table, which modern WoW gives every addon file as a load-time argument. 1.12
-//! passes addon files no arguments at all (`script/addon.rs`'s loader runs each as a bare chunk),
-//! so there is no such table in existence to hand back — providing one would mean inventing a
-//! per-addon table that nothing populates, which an addon would then read as "my saved locals are
-//! empty" rather than "this client has no such feature".
+//! `GetAddOnLocalTable` hands out the namespace table an addon's own files receive as the second
+//! value of `...` (`script/mod.rs`'s `addon_chunk_args`), and only to a caller the addon opted in
+//! for with `## AllowAddOnTableAccess: 1`.
 
 use mlua::{Function, Lua, MultiValue, Table, Value};
 
@@ -35,6 +32,9 @@ fn info_field(lua: &Lua, key: Value, n: usize) -> mlua::Result<Value> {
 const SECURITY_SECURE: i64 = 0;
 const SECURITY_INSECURE: i64 = 1;
 const SECURITY_NOT_AVAILABLE: i64 = 3;
+
+/// This client's interface version, what `GetBuildInfo`'s fourth value reads.
+const CLIENT_INTERFACE: i64 = 11200;
 
 pub(super) fn install(lua: &Lua) -> mlua::Result<Table> {
     let t = lua.create_table()?;
@@ -167,6 +167,61 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<Table> {
     t.set(
         "GetAddOnOptionalDependencies",
         lua.create_function(|_, _key: Value| Ok(MultiValue::new()))?,
+    )?;
+
+    // `GetAddOnInterfaceVersion(indexOrName)`: the `## Interface` line as a number. A comma list
+    // (a multi-flavour toc) answers its largest entry that this client's own version reaches, so
+    // an addon reads the build it was actually loaded as; nil when the line is absent, holds no
+    // number, or lists only later clients.
+    t.set(
+        "GetAddOnInterfaceVersion",
+        lua.create_function(|lua, key: Value| {
+            let f: Function = lua.globals().get("GetAddOnMetadata")?;
+            let Value::String(raw) = f.call::<Value>((key, "Interface"))? else {
+                return Ok(None);
+            };
+            let raw = raw.to_str()?.to_string();
+            let mut values = raw.split(',').filter_map(|v| v.trim().parse::<i64>().ok());
+            Ok(if raw.contains(',') {
+                values.filter(|v| *v <= CLIENT_INTERFACE).max()
+            } else {
+                values.next()
+            })
+        })?,
+    )?;
+
+    // `GetAddOnLocalTable(name)`: by name only (one addon refers to another by name, not by load
+    // order), for a loaded addon whose toc opted in. Everything else is nil, including an addon
+    // that opted in but whose files never ran, which has no table yet.
+    t.set(
+        "GetAddOnLocalTable",
+        lua.create_function(|lua, name: Value| {
+            let Value::String(name) = name else {
+                return Ok(Value::Nil);
+            };
+            let name = name.to_str()?.to_string();
+            let allowed = {
+                let model = lua.app_data_ref::<crate::script::Model>().expect("model");
+                model
+                    .addons
+                    .iter()
+                    .find(|a| a.name.eq_ignore_ascii_case(&name))
+                    .is_some_and(|a| {
+                        a.loaded
+                            && a.directives.iter().any(|(k, v)| {
+                                k.eq_ignore_ascii_case("AllowAddOnTableAccess") && v.trim() == "1"
+                            })
+                    })
+            };
+            if !allowed {
+                return Ok(Value::Nil);
+            }
+            let key = format!("__benilla_addon_ns.{}", name.to_lowercase());
+            Ok(match lua.named_registry_value::<Value>(&key)? {
+                Value::Table(t) => Value::Table(t),
+                _ => Value::Nil,
+            })
+        })?,
     )?;
 
     Ok(t)
@@ -355,5 +410,71 @@ mod tests {
             0,
             "no returns at all — not an empty table, which `getn` would read as a real answer"
         );
+    }
+
+    fn with_directives(directives: &[(&str, &str)]) -> UiScript {
+        let mut s = UiScript::new().unwrap();
+        s.register_addons(
+            vec![AddOnInfo {
+                name: "Gamma".into(),
+                enabled: true,
+                loaded: true,
+                directives: directives
+                    .iter()
+                    .map(|(k, v)| (k.to_string(), v.to_string()))
+                    .collect(),
+                ..Default::default()
+            }],
+            None,
+            None,
+            None,
+        );
+        s.note_addon_info_reply(&[]);
+        s
+    }
+
+    #[test]
+    fn interface_version_reads_the_toc_line_and_picks_this_clients_entry_from_a_list() {
+        let s = with_directives(&[("Interface", "11200")]);
+        assert_eq!(
+            s.eval::<i64>(r#"return C_AddOns.GetAddOnInterfaceVersion("Gamma")"#)
+                .unwrap(),
+            11200
+        );
+        let s = with_directives(&[("Interface", "11200, 11507, 40402")]);
+        assert_eq!(
+            s.eval::<i64>(r#"return C_AddOns.GetAddOnInterfaceVersion("Gamma")"#)
+                .unwrap(),
+            11200
+        );
+        let s = with_directives(&[("Interface", "11507, 40402")]);
+        assert!(s
+            .eval::<Option<i64>>(r#"return C_AddOns.GetAddOnInterfaceVersion("Gamma")"#)
+            .unwrap()
+            .is_none());
+        let s = with_directives(&[]);
+        assert!(s
+            .eval::<Option<i64>>(r#"return C_AddOns.GetAddOnInterfaceVersion("Gamma")"#)
+            .unwrap()
+            .is_none());
+    }
+
+    #[test]
+    fn local_table_is_nil_without_the_opt_in_and_before_the_addon_has_a_namespace() {
+        // No opt-in: nil whatever the registry holds.
+        let s = with_directives(&[]);
+        s.run(r#"T = C_AddOns.GetAddOnLocalTable("Gamma")"#)
+            .unwrap();
+        assert!(s.eval::<bool>("return T == nil").unwrap());
+        // Opted in, but none of its files ran, so there is no table to hand out; and a
+        // non-string argument is nil rather than a raise.
+        let s = with_directives(&[("AllowAddOnTableAccess", "1")]);
+        assert!(s
+            .eval::<bool>(
+                r#"return C_AddOns.GetAddOnLocalTable("Gamma") == nil
+                    and C_AddOns.GetAddOnLocalTable(1) == nil
+                    and C_AddOns.GetAddOnLocalTable("Nobody") == nil"#
+            )
+            .unwrap());
     }
 }

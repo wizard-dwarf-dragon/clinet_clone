@@ -22,6 +22,10 @@ pub struct FriendInfo {
     pub connected: bool,
     /// The away tag the friends-list template takes: `""`, `"<AFK>"` or `"<DND>"`.
     pub status: String,
+    /// The friend's guid, the list's own key; 0 only in a row built without one.
+    pub guid: u64,
+    /// The class file token (`"MAGE"`), empty wherever `class` is.
+    pub class_file: String,
 }
 
 /// One `/who` row in `GetWhoInfo`'s order, names localized; race comes before class, where the
@@ -44,6 +48,9 @@ pub struct SocialState {
     /// The selected friend, 1-based, 0 for none (`0x5ad260` returns the stored slot + 1).
     pub selected_friend: u32,
     pub ignores: Vec<String>,
+    /// The ignored players' guids, row for row with `ignores`: the list's own key, so a guid
+    /// probe answers for a player whose name has not resolved yet.
+    pub ignore_guids: Vec<u64>,
     /// The selected ignore, on the same scale.
     pub selected_ignore: u32,
     /// The last `/who` answer's rows, at most 49.

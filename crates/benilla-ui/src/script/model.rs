@@ -865,6 +865,12 @@ pub(crate) struct Model {
     pub(crate) raid_selection: i64,
     /// The current map's `Map.dbc` `InstanceType`, all `IsInInstance()` reads; `None` for no row.
     pub(crate) instance_type: Option<u32>,
+    /// The current map's `Map.dbc` id and localized name, `GetInstanceInfo`'s two values the type
+    /// word cannot give; `None` outside the world.
+    pub(crate) instance_map: Option<(u32, String)>,
+    /// The `CHAT_MSG_*` events being dispatched, innermost last, each with the arguments it was
+    /// fired with: what `GetCurrentChatEvent` reads back whatever a hook did to `arg1`.
+    pub(crate) chat_events: Vec<(String, Vec<ScriptValue>)>,
     /// `CanShowResetInstances()`, the reference's four-term predicate (`0x495c90`), app-computed.
     pub(crate) can_reset_instances: bool,
     /// `ResetInstances()` calls queued.
@@ -1082,6 +1088,11 @@ pub(crate) struct Model {
     /// a *resolved* spell have a row; "casts nothing" and "casts something unknown" are both
     /// absence, because `GetMacroSpell` has one way to say either.
     pub(crate) macro_bound_spells: std::collections::HashMap<u32, u32>,
+    /// 1-based macro index to the item id that macro's button shows, the item twin of
+    /// `macro_bound_spells`, behind ClassicAPI's `GetMacroItem`. Fed by the app from the same
+    /// evaluation that feeds the action bar
+    /// ([`UiScript::set_macro_bound_items`](crate::script::UiScript::set_macro_bound_items)).
+    pub(crate) macro_bound_items: std::collections::HashMap<u32, u32>,
     /// Spell ids `CastSpell` queued.
     pub(crate) spell_casts: Vec<u32>,
     /// SuperWoW: `CastSpellByName(name, "CLICK")` ids, cast at the `"mouseover"` unit instead of
@@ -1781,6 +1792,10 @@ pub(crate) struct Model {
     pub(crate) framerate: f64,
     /// `(shift, ctrl, alt)` for `Is*KeyDown`, pushed before the frame's mouse events.
     pub(crate) modifiers: (bool, bool, bool),
+    /// The mouse button behind each click handler running right now, innermost last, which
+    /// `GetMouseButtonClicked` reads the top of. Empty outside `OnMouseDown`, `OnMouseUp`,
+    /// `PreClick`, `OnClick`, `PostClick` and `OnDoubleClick`.
+    pub(crate) click_stack: Vec<&'static str>,
     /// Which mouse buttons are physically down, in the order
     /// `[Left, Right, Middle, Button4, Button5]`, fed per frame by
     /// [`crate::script::UiScript::set_mouse_buttons`] from the host's own button state.
@@ -2173,6 +2188,8 @@ impl Model {
             saved_instances: Vec::new(),
             raid_selection: 0,
             instance_type: None,
+            instance_map: None,
+            chat_events: Vec::new(),
             can_reset_instances: false,
             reset_instance_asks: 0,
             social: social::SocialState::default(),
@@ -2254,6 +2271,7 @@ impl Model {
             macro_icons: Vec::new(),
             macro_icon_buckets: (Vec::new(), Vec::new()),
             macro_bound_spells: std::collections::HashMap::new(),
+            macro_bound_items: std::collections::HashMap::new(),
             spell_casts: Vec::new(),
             no_queue_spell_casts: Vec::new(),
             mouseover_spell_casts: Vec::new(),
@@ -2502,6 +2520,7 @@ impl Model {
             summon_confirms: 0,
             framerate: 0.0,
             modifiers: (false, false, false),
+            click_stack: Vec::new(),
             mouse_buttons: [false; 5],
             money: 0,
             net_latency_ms: 0,

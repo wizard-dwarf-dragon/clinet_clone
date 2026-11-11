@@ -165,6 +165,66 @@ const PLAYER_SWING_TYPE: &[(&str, i64)] = &[("MainHand", 0), ("OffHand", 1), ("R
 /// `Enum.SelfResurrectOptionType`: whether a self-resurrection comes from a spell or an item.
 const SELF_RESURRECT_OPTION_TYPE: &[(&str, i64)] = &[("Spell", 0), ("Item", 1)];
 
+/// `Enum.AddOnSecurityStatus`, what `C_AddOns.GetAddOnSecurity` answers in.
+const ADDON_SECURITY_STATUS: &[(&str, i64)] = &[
+    ("Secure", 0),
+    ("Insecure", 1),
+    ("Banned", 2),
+    ("NotAvailable", 3),
+];
+
+/// `Enum.QuestFrequency`. Every quest here is `Default`; the rest exist so a comparison against
+/// them is a comparison against a number.
+const QUEST_FREQUENCY: &[(&str, i64)] = &[
+    ("Default", 0),
+    ("Daily", 1),
+    ("Weekly", 2),
+    ("ResetByScheduler", 3),
+];
+
+/// `Enum.QuestClassification`. Every quest here is `Normal`.
+const QUEST_CLASSIFICATION: &[(&str, i64)] = &[
+    ("Important", 0),
+    ("Legendary", 1),
+    ("Campaign", 2),
+    ("Calling", 3),
+    ("Meta", 4),
+    ("Recurring", 5),
+    ("Questline", 6),
+    ("Normal", 7),
+    ("BonusObjective", 8),
+    ("Threat", 9),
+    ("WorldQuest", 10),
+];
+
+/// `Enum.ActionBarSet`, the slot sets `C_ActionBar.FindSpellActionButtons` searches. All 120
+/// slots are in `Mkb`; none is in `Gamepad`.
+const ACTION_BAR_SET: &[(&str, i64)] = &[("None", 0), ("Mkb", 1), ("Gamepad", 2), ("All", 3)];
+
+/// `Enum.AutoCompleteEntryFlag`, the bits of a name `C_AutoComplete` knows.
+const AUTO_COMPLETE_ENTRY_FLAG: &[(&str, i64)] = &[
+    ("InGroup", 1),
+    ("InGuild", 2),
+    ("Friend", 4),
+    ("Bnet", 8),
+    ("InteractedWith", 16),
+    ("Online", 32),
+    ("InAOI", 64),
+    ("AccountCharacter", 128),
+    ("RecentPlayer", 256),
+];
+
+/// `Enum.AutoCompletePriority`, an entry's closest tie to the player.
+const AUTO_COMPLETE_PRIORITY: &[(&str, i64)] = &[
+    ("Other", 0),
+    ("Interacted", 1),
+    ("InGroup", 2),
+    ("Guild", 3),
+    ("Friend", 4),
+    ("AccountCharacter", 5),
+    ("AccountCharacterSameRealm", 6),
+];
+
 pub(super) fn install(lua: &Lua) -> mlua::Result<Table> {
     let t = lua.create_table()?;
     t.set("UIMapType", group(lua, UI_MAP_TYPE)?)?;
@@ -180,6 +240,15 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<Table> {
         "SelfResurrectOptionType",
         group(lua, SELF_RESURRECT_OPTION_TYPE)?,
     )?;
+    t.set("AddOnSecurityStatus", group(lua, ADDON_SECURITY_STATUS)?)?;
+    t.set("QuestFrequency", group(lua, QUEST_FREQUENCY)?)?;
+    t.set("QuestClassification", group(lua, QUEST_CLASSIFICATION)?)?;
+    t.set("ActionBarSet", group(lua, ACTION_BAR_SET)?)?;
+    t.set(
+        "AutoCompleteEntryFlag",
+        group(lua, AUTO_COMPLETE_ENTRY_FLAG)?,
+    )?;
+    t.set("AutoCompletePriority", group(lua, AUTO_COMPLETE_PRIORITY)?)?;
     Ok(t)
 }
 

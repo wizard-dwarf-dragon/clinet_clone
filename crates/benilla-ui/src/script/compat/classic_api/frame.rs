@@ -21,12 +21,13 @@
 //!   in. Each needs a render-path feature first, not a binding.
 //! - The **secure-template** family (`RegisterStateDriver`, `UnregisterStateDriver`,
 //!   `RegisterAttributeDriver`, `UnregisterAttributeDriver`, `RegisterUnitWatch`,
-//!   `UnregisterUnitWatch`, `UnitWatchRegistered`, `SecureCmdOptionParse`, `GetClickFrame`,
-//!   `SecureButton_GetAttribute`, `SecureButton_GetUnit`): modern WoW's restricted-execution
-//!   subsystem, which 1.12 has no equivalent of at all. `SetAttribute`/`GetAttribute` below ARE
-//!   built, because stripped of secure semantics they are a per-frame key/value store and that
-//!   much is honest; the drivers that *watch* attributes and re-evaluate macro conditionals are
-//!   the actual subsystem and are not.
+//!   `UnregisterUnitWatch`, `UnitWatchRegistered`, `SecureButton_GetAttribute`,
+//!   `SecureButton_GetUnit`): modern WoW's restricted-execution subsystem, which 1.12 has no
+//!   equivalent of at all. `SetAttribute`/`GetAttribute` below ARE built, because stripped of
+//!   secure semantics they are a per-frame key/value store and that much is honest; the drivers
+//!   that *watch* attributes and re-evaluate macro conditionals are the actual subsystem and are
+//!   not. The conditional parser itself (`SecureCmdOptionParse`) and `GetClickFrame` are built,
+//!   in `macro_run.rs` and `script/button.rs`.
 //! - The **per-line** text-measurement getters (`GetNumLines`, `GetUnboundedStringWidth`,
 //!   `GetWrappedWidth`, `GetLineHeight`, `IsTruncated`, `SetMaxLines`, `GetMaxLines`): these need
 //!   per-line layout facts the host measurer is not asked for today (`script/measure.rs` answers a
@@ -34,7 +35,7 @@
 //!   question, not a read of something already known. **`GetStringHeight` was on this list and
 //!   should not have been**: the whole-string height is the other half of the number
 //!   `GetStringWidth` already reads, so it is built below.
-//! - `IsMouseOver`, `GetMouseFoci`, `IsDragging`, `SetResizeBounds`, `RegisterUnitEvent`,
+//! - `IsMouseOver`, `IsDragging`, `SetResizeBounds`, `RegisterUnitEvent`,
 //!   `SetColorTexture`, `SetDesaturation`/`GetDesaturation`, `SetRotation`, and the EditBox
 //!   cursor/highlight/history getters: each plausible, none traced this pass.
 

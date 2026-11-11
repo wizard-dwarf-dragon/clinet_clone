@@ -4,17 +4,21 @@
 //! repo's own `docs/API.md`.
 //!
 //! Not built, and why:
-//! - `SetFriendNotes` / `SetFriendNotesByIndex` — friend notes are a 2.x feature. 1.12's friends
-//!   list is names only (`SMSG_FRIEND_LIST` carries no note field and `FriendInfo` has nowhere to
-//!   put one), so there is no note to set or read back. Registered nowhere rather than accepting a
-//!   note and silently dropping it, which would make a notes UI look like it worked.
-//! - `IsFriend(guid)` / `IsIgnoredByGuid(guid)` — both key on a GUID, and the social lists hold
-//!   **names** only: the app resolves a guid to a name before pushing, and keeps no reverse map.
-//!   `IsIgnored(token)`, the name/token-keyed sibling, IS built.
+//! - `SetFriendNotes` / `SetFriendNotesByIndex`, and so the `notes` field — a friend note is
+//!   upstream's own addition, kept in a per-character file beside the saved variables. 1.12's
+//!   list has no note (`SMSG_FRIEND_LIST` carries none) and this client keeps no such file, so
+//!   the setters are registered nowhere rather than taking a note that is gone at logout, and
+//!   `notes` reads nil, which is the field's "no note" answer.
 
 use mlua::{Lua, Table, Value};
 
+use super::item::{guid_string, parse_guid};
 use crate::script::Model;
+
+/// Is `token` a guid string naming a player on the ignore list?
+fn ignored_guid(model: &Model, token: &str) -> bool {
+    parse_guid(token).is_some_and(|g| model.social.ignore_guids.contains(&g))
+}
 
 pub(super) fn install(lua: &Lua) -> mlua::Result<Table> {
     let t = lua.create_table()?;
@@ -37,20 +41,27 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<Table> {
 
     // GetFriendInfoByIndex(index) / GetFriendInfo(name): the same `FriendInfo` table, found two
     // ways. The modern shape is a table where the stock `GetFriendInfo(index)` returns a
-    // positional run; `notes` is absent rather than empty-string, since 1.12 has no notes at all
-    // (this file's header).
+    // positional run. `className`, `classFilename` and `area` are absent while unknown (an
+    // offline friend has neither on the wire); `notes` is always absent (this file's header).
     let friend_table = |lua: &Lua, f: &crate::script::FriendInfo| -> mlua::Result<Table> {
+        let known = |s: &str| (!s.is_empty()).then(|| s.to_string());
         let t = lua.create_table()?;
         t.set("name", f.name.as_str())?;
         t.set("level", f.level)?;
-        t.set("className", f.class.as_str())?;
-        t.set("area", f.area.as_str())?;
+        t.set("className", known(&f.class))?;
+        t.set("classFilename", known(&f.class_file))?;
+        t.set("area", known(&f.area))?;
         t.set("connected", f.connected)?;
+        t.set("guid", guid_string(f.guid))?;
         // The stock away tag is `""`, `"<AFK>"` or `"<DND>"`; expose both the raw tag and the two
         // booleans a modern caller branches on.
         t.set("afk", f.status == "<AFK>")?;
         t.set("dnd", f.status == "<DND>")?;
         t.set("status", f.status.as_str())?;
+        // No mobile app, no Recruit-A-Friend: the documented constants.
+        t.set("mobile", false)?;
+        t.set("referAFriend", false)?;
+        t.set("rafLinkType", 0)?;
         Ok(t)
     };
 
@@ -84,19 +95,47 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<Table> {
         })?,
     )?;
 
-    // IsIgnored(token): name-keyed, matched case-insensitively as every name compare here is.
+    // IsIgnored(token): a character name, matched case-insensitively as every name compare here
+    // is, or a guid string, matched against the list's own keys.
     t.set(
         "IsIgnored",
-        lua.create_function(|lua, name: Option<String>| {
-            let Some(name) = name else {
+        lua.create_function(|lua, token: Option<String>| {
+            let Some(token) = token else {
                 return Ok(false);
             };
             let model = lua.app_data_ref::<Model>().expect("model app_data");
-            Ok(model
-                .social
-                .ignores
-                .iter()
-                .any(|i| i.eq_ignore_ascii_case(&name)))
+            Ok(ignored_guid(&model, &token)
+                || model
+                    .social
+                    .ignores
+                    .iter()
+                    .any(|i| i.eq_ignore_ascii_case(&token)))
+        })?,
+    )?;
+
+    // IsIgnoredByGuid(guid): the guid half alone, which answers for an ignored player whose name
+    // the client has never resolved.
+    t.set(
+        "IsIgnoredByGuid",
+        lua.create_function(|lua, guid: Option<String>| {
+            let model = lua.app_data_ref::<Model>().expect("model app_data");
+            Ok(guid.is_some_and(|g| ignored_guid(&model, &g)))
+        })?,
+    )?;
+
+    // IsFriend(token): on the friends list by guid string or by name.
+    t.set(
+        "IsFriend",
+        lua.create_function(|lua, token: Option<String>| {
+            let Some(token) = token else {
+                return Ok(false);
+            };
+            let model = lua.app_data_ref::<Model>().expect("model app_data");
+            let by_guid = parse_guid(&token);
+            Ok(model.social.friends.iter().any(|f| {
+                by_guid.is_some_and(|g| f.guid == g)
+                    || (!f.name.is_empty() && f.name.eq_ignore_ascii_case(&token))
+            }))
         })?,
     )?;
 
@@ -172,6 +211,8 @@ mod tests {
                     area: "Ironforge".into(),
                     connected: true,
                     status: "<AFK>".into(),
+                    guid: 0x3B9C_B7BF,
+                    class_file: "WARRIOR".into(),
                 },
                 FriendInfo {
                     name: "Erdrin".into(),
@@ -180,9 +221,12 @@ mod tests {
                     area: String::new(),
                     connected: false,
                     status: String::new(),
+                    guid: 0x77,
+                    class_file: String::new(),
                 },
             ],
             ignores: vec!["Spammer".into()],
+            ignore_guids: vec![0xABCDE],
             who: vec![WhoInfo {
                 name: "Onewarrior".into(),
                 guild: "Guild".into(),
@@ -303,5 +347,49 @@ mod tests {
             format!("{queued:?}").contains("Thrall"),
             "carrying the asked name: {queued:?}"
         );
+    }
+
+    #[test]
+    fn friend_and_ignore_probes_take_a_guid() {
+        let s = seeded();
+        assert!(s
+            .eval::<bool>(
+                r#"local g = C_FriendList.GetFriendInfoByIndex(1).guid
+                   return type(g) == "string" and C_FriendList.IsFriend(g) == true"#
+            )
+            .unwrap());
+        assert!(s
+            .eval::<bool>(
+                r#"return C_FriendList.IsFriend("galas") == true
+                    and C_FriendList.IsFriend("nonsense") == false
+                    and C_FriendList.IsFriend(nil) == false"#
+            )
+            .unwrap());
+        let info = "C_FriendList.GetFriendInfoByIndex";
+        assert_eq!(
+            s.eval::<String>(&format!("return {info}(1).classFilename"))
+                .unwrap(),
+            "WARRIOR"
+        );
+        assert!(s
+            .eval::<bool>(&format!(
+                "local t = {info}(2) return t.area == nil and t.classFilename == nil \
+                 and t.mobile == false and t.referAFriend == false and t.rafLinkType == 0"
+            ))
+            .unwrap());
+        assert!(s
+            .eval::<bool>(
+                r#"return C_FriendList.IsIgnored("Spammer") == true
+                    and C_FriendList.IsIgnored("Galas") == false
+                    and C_FriendList.IsIgnoredByGuid("nonsense") == false"#
+            )
+            .unwrap());
+        let ignored = crate::script::compat::classic_api::item::guid_string(0xABCDE);
+        assert!(s
+            .eval::<bool>(&format!(
+                r#"return C_FriendList.IsIgnoredByGuid("{ignored}") == true
+                    and C_FriendList.IsIgnored("{ignored}") == true"#
+            ))
+            .unwrap());
     }
 }

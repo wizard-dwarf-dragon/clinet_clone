@@ -15,28 +15,21 @@
 //! leaves this one unqualified, and both installed call sites call it bare. It lives in this file
 //! because it is macro state, not because it is in that table.
 //!
-//! **It reverses this file's earlier "not built" note, and the note was wrong about the client,
-//! not about the standard.** That note said resolving a body's first `/cast` line needed a
-//! rank-aware spellbook lookup that did not exist. Both halves do exist and are already load-
-//! bearing: `benilla-app`'s `ui_macro::run` is a traced reimplementation of the reference's own
-//! macro→spell derivation (`0x4efe00` writing `[rec+0x564]`, reading the `SLASH_CAST%d` aliases
-//! as Lua globals exactly as `0x703bf0` does, with a `CastSpellByName(` arm), and it resolves
-//! through `script/spellbook.rs`'s `resolve_spell_by_name`, the same resolver `CastSpellByName`
-//! and so `/cast` use. The action bar has been reading that result for a macro slot's cooldown,
-//! usability and range all along. So this getter is not new derivation — it is the existing
-//! derivation, fed in as `Model::macro_bound_spells` and read back by id. Nothing about
-//! `#showtooltip` changed: 1.12 has no such directive, and none is parsed.
+//! `GetMacroSpell` and `GetMacroItem` read what the macro's button shows, which the app derives
+//! once and feeds in (`Model::macro_bound_spells`, `Model::macro_bound_items`): the macro
+//! language's reading of the body (`macro_run.rs`: `#showtooltip`, `#show`, the action lines,
+//! `SetMacroSpell`/`SetMacroItem`/`C_Macro.SetMacroDisplay`), and behind it `benilla-app`'s
+//! `ui_macro::run`, a traced reimplementation of the reference's own macro→spell derivation
+//! (`0x4efe00` writing `[rec+0x564]`). The action bar reads the same result for a macro slot's
+//! cooldown, usability and range, so a getter here and the bar cannot disagree.
 //!
-//! Not built, each for a stated reason rather than a guess (`docs/ADDON_COMPAT.md` carries the
-//! same list):
-//! - `GetMacroItem`: answers for a `/use <item>` line, which `ui_macro::run` does not derive —
-//!   the reference's macro record binds a *spell* (`[rec+0x564]`) and has no item counterpart, so
-//!   there is no traced derivation to feed and no item-name index to resolve against.
-//! - `StopMacro`: stops the macro body *running right now*, and benilla executes no macro bodies
-//!   at all (there is no `RunMacro`, no depth counter, nothing to stop).
-//! - `C_Macro.SetMacroDisplay`: hands the action button an override for what a macro is about.
-//!   Nothing here tracks a per-macro display override, and the action-button texture path reads
-//!   the macro's own icon, so there is no slot for one.
+//! `StopMacro`, `RunMacroText`, `GetRunningMacro`, `GetRunningMacroButton`, `SetMacroSpell`,
+//! `SetMacroItem` and `C_Macro.SetMacroDisplay` are the macro language's and live with it
+//! (`lua/macros.lua`).
+//!
+//! Not built: `C_Macro.GetMacroIcon` answers the macro's own stored icon, where upstream answers
+//! the shown spell's or item's when that icon is the question mark. The action button draws the
+//! macro's own icon here too, so the getter and the button agree.
 //!
 //! `GetMacroIcons`/`GetMacroItemIcons`/`GetLooseMacroIcons`/`GetLooseMacroItemIcons` **are** built,
 //! in `macro_icons.rs` beside the `IconDataProviderMixin` that is their only consumer — they are
@@ -48,48 +41,37 @@
 
 use mlua::{Lua, MultiValue, Table, Value};
 
-use crate::script::macros::{create_macro, edit_macro};
+use crate::script::macros::{create_macro, edit_macro, macro_index_arg};
 use crate::script::Model;
 
 /// `Interface\Icons\`, the prefix the upstream strips on write and re-adds on read.
 const ICON_PREFIX: &str = "Interface\\Icons\\";
 
-/// An `iconTexture` argument as the basename the table stores: a full path loses its prefix, a
-/// bare basename is kept, and a number is *not* an icon here (the upstream is explicit that these
+/// An `iconTexture` argument as the path the table stores and `GetMacroInfo` answers: a bare
+/// basename gains the prefix, a full path is cut back to its basename first so either spelling
+/// lands as one shape, and a number is *not* an icon here (the upstream is explicit that these
 /// two read a number as no-icon/no-change, pointing numeric callers at the legacy globals).
-fn icon_basename(v: Option<&Value>) -> Option<String> {
+fn icon_texture(v: Option<&Value>) -> Option<String> {
     let Some(Value::String(s)) = v else {
         return None;
     };
     let path = s.to_string_lossy();
     let cut = path.rfind('\\').map(|i| i + 1).unwrap_or(0);
-    Some(path[cut..].to_string())
+    Some(format!("{ICON_PREFIX}{}", &path[cut..]))
 }
 
-/// A `macroSlot`-or-name argument as a 1-based index; a name goes through the same lookup the
-/// stock `GetMacroIndexByName` uses, and 0 from it means no such macro.
+/// A `macroSlot`-or-name argument as a 1-based index, read as the stock macro globals read
+/// theirs: a number or numeric string is an index, other text a macro name.
 fn slot_of(model: &Model, v: Option<&Value>) -> Option<usize> {
-    match v {
-        Some(Value::String(name)) => {
-            let i = model.macros.index_by_name(&name.to_string_lossy());
-            (i > 0).then_some(i)
-        }
-        Some(v) => usize::try_from(v.as_integer()?).ok().filter(|&i| i > 0),
-        None => None,
-    }
+    macro_index_arg(model, v)
 }
 
 pub(super) fn install(lua: &Lua) -> mlua::Result<Table> {
     let t = lua.create_table()?;
 
-    // GetMacroIcon(macroSlot) → the icon as a full `Interface\Icons\<name>` path, nothing for an
-    // empty slot or a macro with no icon set.
-    //
-    // Deviation, stated because it is the one thing this cannot do: upstream answers the icon the
-    // macro *shows* — the resolved spell's or item's when a `#showtooltip` resolved and the
-    // macro's own icon is the question mark. benilla resolves no directive (see this file's
-    // header), so this is always the macro's own stored icon, which is upstream's documented
-    // fallback and exactly what `GetMacroInfo` reports.
+    // GetMacroIcon(macroSlot) → the macro's own icon as a full `Interface\Icons\<name>` path,
+    // nothing for an empty slot or a macro with no icon set. See the header for the one case
+    // where upstream answers a different icon.
     t.set(
         "GetMacroIcon",
         lua.create_function(|lua, slot: Value| {
@@ -120,7 +102,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<Table> {
                 return Ok(None); // the name is required
             };
             let name = name.to_string_lossy();
-            let texture = icon_basename(a.get(1));
+            let texture = icon_texture(a.get(1));
             let body = match a.get(2) {
                 Some(Value::String(s)) => s.to_string_lossy(),
                 _ => String::new(), // a nil body sets an empty one
@@ -156,7 +138,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<Table> {
             };
             // `Some(None)` would clear the icon; a nil argument here means "keep", so only a
             // string reaches the table at all.
-            let texture = icon_basename(a.get(2)).map(Some);
+            let texture = icon_texture(a.get(2)).map(Some);
             let body = match a.get(3) {
                 Some(Value::String(s)) => Some(s.to_string_lossy()),
                 _ => None,
@@ -172,27 +154,22 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<Table> {
 pub(super) fn install_globals(lua: &Lua) -> mlua::Result<()> {
     let g = lua.globals();
 
-    // `GetMacroSpell(macroSlot)` → `(name, rank)` for the spell the macro casts, nothing at all
+    // `GetMacroSpell(macroSlot)` → `(name, rank, spellID)` for the spell the macro shows, nothing at all
     // for a macro that casts nothing, casts something this character does not know, or does not
     // exist. Not a 1.12 name: 1.12 keeps the bound spell on the macro record but hands Lua only
     // `GetMacroInfo`'s name/texture/body.
     //
-    // Two values, and only two. The shape is pinned by the installed call sites rather than by
-    // memory of which client generation returns what: pfUI reads `effect, rank = GetMacroSpell(id)`
-    // (`libs/libpredict.lua:1027`) and `name = GetMacroSpell(id)` then compares `name` to a spell
-    // name (`modules/swingtimer.lua:430`). A bare spell id — what the *newest* clients return
-    // instead — would fail both. The id is deliberately **not** appended as a third value:
-    // nothing available here says whether upstream has one or where, and a value in the wrong
-    // position is the failure this layer exists to avoid.
+    // `(name, rank, spellID)`. The first two are what the installed call sites read: pfUI reads
+    // `effect, rank = GetMacroSpell(id)` (`libs/libpredict.lua:1027`) and compares the first to
+    // a spell name (`modules/swingtimer.lua:430`).
     //
     // The rank is a string, `""` for a rankless spell, never nil — the rule the stock
     // `GetSpellName` already keeps (`script/spellbook.rs`'s rankless test: a nil rank breaks a
     // caller's table key and its `string.find` argument, and pfUI concatenates this one).
     //
-    // Latency, stated: the bound map is recomputed by the app's `rebind_macro_spells` on the
-    // macro table's generation, so a macro edited by `EditMacro` *this* frame answers its old
-    // spell until the next. The action bar reads the identical map with the identical delay —
-    // one source, one staleness, rather than a second resolver that could disagree with the bar.
+    // Latency, stated: the map is recomputed by the app's `rebind_macro_spells`, so a macro
+    // edited by `EditMacro` *this* frame answers its old spell until the next. The action bar
+    // reads the identical map with the identical delay.
     g.set(
         "GetMacroSpell",
         lua.create_function(|lua, slot: Value| {
@@ -211,7 +188,43 @@ pub(super) fn install_globals(lua: &Lua) -> mlua::Result<()> {
             Ok(MultiValue::from_vec(vec![
                 Value::String(lua.create_string(&d.name)?),
                 Value::String(lua.create_string(d.rank.as_deref().unwrap_or(""))?),
+                Value::Integer(i64::from(*id)),
             ]))
+        })?,
+    )?;
+
+    // `GetMacroItem(macroSlot)` → `(name, link)` for the item the macro shows, nothing for a
+    // macro that shows no item, an item whose template is not cached, or no macro.
+    g.set(
+        "GetMacroItem",
+        lua.create_function(|lua, slot: Value| {
+            let model = lua.app_data_ref::<Model>().expect("model app_data");
+            let Some((id, t)) = slot_of(&model, Some(&slot))
+                .and_then(|i| u32::try_from(i).ok())
+                .and_then(|i| model.macro_bound_items.get(&i))
+                .and_then(|id| Some((*id, model.item_templates.get(id)?)))
+            else {
+                return Ok(MultiValue::new());
+            };
+            Ok(MultiValue::from_vec(vec![
+                Value::String(lua.create_string(&t.name)?),
+                Value::String(
+                    lua.create_string(crate::script::item_stats::item_link(
+                        id, &t.name, t.quality,
+                    ))?,
+                ),
+            ]))
+        })?,
+    )?;
+
+    // `GetMacroBody(macroSlot)` → the body text, nil for no macro.
+    g.set(
+        "GetMacroBody",
+        lua.create_function(|lua, slot: Value| {
+            let model = lua.app_data_ref::<Model>().expect("model app_data");
+            Ok(slot_of(&model, Some(&slot))
+                .and_then(|i| model.macros.get(i))
+                .map(|m| m.body.clone()))
         })?,
     )?;
 
@@ -264,7 +277,7 @@ mod tests {
     }
 
     /// `GetMacroSpell` reads the *app's* derivation of the reference's `[rec+0x564]`, by index or
-    /// by macro name, and answers `(name, rank)` through the same display read `C_Spell` uses — so
+    /// by macro name, and answers `(name, rank, id)` through the same display read `C_Spell` uses — so
     /// it can never name a spell differently from the bar drawing that spell's cooldown.
     #[test]
     fn get_macro_spell_answers_the_name_and_rank_of_the_fed_bound_spell() {
@@ -317,10 +330,11 @@ mod tests {
             .unwrap();
         assert_eq!(name, "Attack");
         assert_eq!(rank, "");
+        assert_eq!(s.arity("GetMacroSpell(2)").unwrap(), 3);
         assert_eq!(
-            s.arity("GetMacroSpell(2)").unwrap(),
-            2,
-            "two values, and only two: a third in the wrong place is the failure to avoid"
+            s.eval::<i64>("return select(3, GetMacroSpell(2))").unwrap(),
+            6603,
+            "the spell id rides third"
         );
 
         // A macro with no cast line, and an index with no macro, both answer nothing.
@@ -394,5 +408,80 @@ mod tests {
             None,
             "a nil icon sets none, so there is none to report"
         );
+    }
+
+    /// The stock macro globals take a macro name wherever they take an index, and `EditMacro`
+    /// answers where a new macro would go for a name no macro carries.
+    #[test]
+    fn the_stock_macro_globals_take_a_name_for_an_index() {
+        let s = UiScript::new().unwrap();
+        s.run(r#"CreateMacro("First", 1, "/say one", 1)"#).unwrap();
+        s.run(r#"CreateMacro("Second", 1, "/say two", 1)"#).unwrap();
+        assert_eq!(
+            s.eval::<String>(r#"return select(3, GetMacroInfo("Second"))"#)
+                .unwrap(),
+            "/say two"
+        );
+        assert_eq!(
+            s.eval::<String>(r#"return GetMacroBody("Second")"#)
+                .unwrap(),
+            "/say two"
+        );
+        assert_eq!(
+            s.eval::<String>("return GetMacroBody(1)").unwrap(),
+            "/say one"
+        );
+        assert_eq!(
+            s.eval::<Option<String>>("return GetMacroBody(9)").unwrap(),
+            None
+        );
+        assert_eq!(
+            s.eval::<i64>(r#"return EditMacro("Nobody", "x", nil, "/y")"#)
+                .unwrap(),
+            3,
+            "the first empty slot, and nothing edited"
+        );
+        assert_eq!(s.eval::<i64>("return GetNumMacros()").unwrap(), 2);
+        s.run(r#"DeleteMacro("First")"#).unwrap();
+        assert_eq!(
+            s.eval::<String>("return GetMacroInfo(1)").unwrap(),
+            "Second"
+        );
+    }
+
+    /// `C_Macro` stores an icon as the full path `GetMacroInfo` answers.
+    #[test]
+    fn a_c_macro_icon_reads_back_as_a_full_path_from_get_macro_info() {
+        let s = UiScript::new().unwrap();
+        s.run(r#"C_Macro.CreateMacro("Bag", "INV_Misc_Bag_08", "/say hi")"#)
+            .unwrap();
+        assert_eq!(
+            s.eval::<String>("return select(2, GetMacroInfo(1))")
+                .unwrap(),
+            "Interface\\Icons\\INV_Misc_Bag_08"
+        );
+    }
+
+    #[test]
+    fn get_macro_item_answers_the_name_and_link_of_the_fed_item() {
+        let mut s = UiScript::new().unwrap();
+        s.run(r#"C_Macro.CreateMacro("Pot", "INV_Potion_51", "/use Minor Healing Potion")"#)
+            .unwrap();
+        assert_eq!(s.arity("GetMacroItem(1)").unwrap(), 0);
+        s.set_item_template(
+            118,
+            crate::script::ItemTemplateView {
+                name: "Minor Healing Potion".into(),
+                quality: 1,
+                ..Default::default()
+            },
+        );
+        s.set_macro_bound_items([(1u32, 118u32)].into_iter().collect());
+        let (name, link) = s
+            .eval::<(String, String)>("return GetMacroItem(1)")
+            .unwrap();
+        assert_eq!(name, "Minor Healing Potion");
+        assert!(link.contains("item:118:"), "{link}");
+        assert_eq!(s.arity("GetMacroItem(2)").unwrap(), 0);
     }
 }

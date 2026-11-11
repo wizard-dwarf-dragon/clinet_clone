@@ -13,10 +13,6 @@
 //!   `reference/1.12-events.tsv`, a test fixture that is not compiled in. Answering `true` for
 //!   everything would make the getter a lie an addon branches on; answering from a half-known set
 //!   would be worse.
-//! - `GetInstanceInfo()`: `script/instance.rs` feeds only the instance *type* (`IsInInstance`'s
-//!   second return). The modern tuple additionally wants the instance name, a difficulty index and
-//!   name, and the max-player count — none of which this client tracks, and the first of which
-//!   would have to be guessed from zone text.
 //! - `StartAttack`/`StopAttack`: these are 1.12's own verbs, not ClassicAPI additions, and benilla
 //!   has not built either yet. Registering them from `compat/` would put a stock gap in the wrong
 //!   layer and hide it from the reference-surface accounting; they belong beside the other combat
@@ -275,52 +271,6 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 Some((short, _realm)) if !short.is_empty() => short.to_string(),
                 _ => n,
             }))
-        })?,
-    )?;
-
-    // `IsModifiedClick(action)`: whether the modifiers held match the binding for one of the
-    // named click actions (`CHATLINK`, `SELFCAST`, `COMPAREITEMS`, …).
-    //
-    // 1.12 has the *bindings* — they are `SetModifiedClick`/`GetModifiedClick` over a handful of
-    // CVar-backed rows, and its own FrameXML reads them with `GetModifiedClick("CHATLINK")` then
-    // tests the key itself — but it registers no predicate that does both steps. So this is the
-    // composition of two verbs this client already answers, not new state: the bound modifier
-    // name for the action, then that modifier's own key test.
-    //
-    // An unknown action answers false rather than raising: every caller guards the name
-    // (`Map/Nav.lua:161` is `IsModifiedClick and IsModifiedClick("CHATLINK")`) and a raise inside
-    // a click handler would take the click's whole path with it.
-    g.set(
-        "IsModifiedClick",
-        lua.create_function(|lua, action: Option<String>| {
-            let Some(action) = action else {
-                return Ok(false);
-            };
-            let g = lua.globals();
-            let get: Option<mlua::Function> = g.get("GetModifiedClick")?;
-            let Some(get) = get else {
-                return Ok(false);
-            };
-            let bound: Option<String> = get.call(action.as_str())?;
-            let Some(bound) = bound else {
-                return Ok(false);
-            };
-            let down = |name: &str| -> mlua::Result<bool> {
-                let f: Option<mlua::Function> = g.get(name)?;
-                Ok(match f {
-                    Some(f) => !matches!(f.call::<Value>(())?, Value::Nil | Value::Boolean(false)),
-                    None => false,
-                })
-            };
-            Ok(match bound.to_ascii_uppercase().as_str() {
-                "SHIFT" => down("IsShiftKeyDown")?,
-                "CTRL" => down("IsControlKeyDown")?,
-                "ALT" => down("IsAltKeyDown")?,
-                // `NONE`, and anything the table does not spell: no modifier is required, so a
-                // plain click already is the modified click.
-                "NONE" => true,
-                _ => false,
-            })
         })?,
     )?;
 

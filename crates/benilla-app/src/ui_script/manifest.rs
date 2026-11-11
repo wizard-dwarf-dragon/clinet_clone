@@ -71,6 +71,12 @@ fn bootstrap_positions(script: &UiScript) -> Vec<String> {
         error!("ui_script: focus slash commands: {e}");
         return vec![format!("focus slash commands: {e}")];
     }
+    // The macro language's commands (`/use`, `/castsequence`, a `[condition]` on `/cast`), for
+    // the same reason the focus pair is installed here: `ChatFrame.lua` assigns `SlashCmdList`.
+    if let Err(e) = script.install_macro_commands() {
+        error!("ui_script: macro commands: {e}");
+        return vec![format!("macro commands: {e}")];
+    }
     if let Err(e) = install_font_colour_objects(script) {
         error!("ui_script: font colour objects: {e}");
         return vec![format!("font colour objects: {e}")];

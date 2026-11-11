@@ -1,112 +1,239 @@
 //! The override-binding globals: `SetOverrideBinding` and its four typed siblings, and
 //! `ClearOverrideBindings`.
 //!
-//! These are 2.0's secure-binding layer, not 1.12's. The reference binding table this client does
-//! model (`script/keybind.rs`) is the *saved* one — one command per chord, persisted under
-//! `benilla-config/bindings/` and repainted onto the action bar through `UPDATE_BINDINGS`. An
-//! override is the other thing entirely: a second, unsaved table a frame owns, which outranks the
-//! saved one while that frame wants it and is dropped whole by `ClearOverrideBindings(owner)`.
-//! Nothing here implements that second table, so:
+//! An override is a second, unsaved binding table a frame owns. It outranks the saved table
+//! (`script/keybind.rs`) while it stands: for one key the newest priority override wins, then the
+//! newest normal one, then the saved binding, and removing an override uncovers the one beneath.
+//! `ClearOverrideBindings(owner)` drops everything one frame set. Nothing is written to the
+//! binding files, and the table dies with the VM, which is what a reload is.
 //!
-//! - **The five setters are no-ops that say so**, once each, through the script warning channel.
-//!   Silence was the alternative and it is the worse one: a setter that quietly binds nothing is
-//!   the same class of fault as a hook that quietly arms nothing, and the caller has no way to
-//!   find out. `Cinematic/Camera.lua:461` is the shipped caller — hold a key during a camera shot
-//!   and it should recast — so the warning names a feature that is off, not a mystery.
-//! - **`ClearOverrideBindings(owner)` is a plain no-op and does not warn.** Dropping a table that
-//!   was never filled *is* nothing; warning there would fire on every `ClearRecast()` the addon
-//!   makes while the player is doing nothing unusual. Before this it was absent outright, and the
-//!   raise it threw (`attempt to call global 'ClearOverrideBindings' (a nil value)`) was the one
-//!   line of this family that reached grom's chat.
+//! The table lives in the keybind state so one generation counter covers both layers: any change
+//! here makes the app rebuild its dispatch map and fire `UPDATE_BINDINGS`, exactly as a saved
+//! rebind does. An override's command is either a registered command's name or one of the four
+//! direct actions (`SPELL name`, `ITEM name`, `MACRO name`, `CLICK button:mouse`); the typed
+//! setters only spell that command for the caller.
 //!
-//! What a real layer needs, so the next pass starts from the measurement rather than the idea: an
-//! override table keyed by owner in `Model`, a generation bump so `bindings.rs`'s `sync_dispatch`
-//! rebuilds, an override arm in `BindingDispatch::map` that wins over the saved chord, and a
-//! `Bound::Click` that calls a named button's `Click` — plus the `SecureHandler*` half
-//! (`compat/classic_api/secure.rs`'s `SetBindingClick` and friends), which is the same table seen
-//! from inside a snippet and is no-op for exactly the same reason.
+//! The `SecureHandler*` half (`compat/classic_api/secure.rs`'s `SetBindingClick` and friends) is
+//! the same table seen from inside a snippet and stays a no-op: there are no snippets to run.
 
-use mlua::{Lua, MultiValue, Value};
+use mlua::{Lua, Table, Value};
 
+use crate::script::keybind::{click_command, text_arg};
+use crate::script::object::decode_id;
 use crate::script::Model;
 
-/// A setter that does nothing and records why, the first time it is called.
-///
-/// Per-function `Cell`, not one shared set: five calls to five different setters are five
-/// different missing features and each deserves its own line, while five calls to the same one
-/// are one.
-fn warned_noop(lua: &Lua, name: &'static str) -> mlua::Result<mlua::Function> {
-    let fired = std::cell::Cell::new(false);
-    lua.create_function(move |lua, _: MultiValue| {
-        if !fired.replace(true) {
-            if let Some(mut model) = lua.app_data_mut::<Model>() {
-                model.record_warning(format!(
-                    "{name}: this client has no override-binding layer, so the key is left bound \
-                     as it was — the call is ignored (docs/ADDON_COMPAT.md)"
-                ));
-            }
-        }
-        Ok(Value::Nil)
-    })
+/// The owning frame's id; a usage error names the verb when the first argument is not a frame.
+fn owner_id(owner: &Value, usage: &'static str) -> mlua::Result<u32> {
+    match owner {
+        Value::Table(t) => decode_id(t).map_err(|_| mlua::Error::runtime(usage)),
+        _ => Err(mlua::Error::runtime(usage)),
+    }
+}
+
+fn truthy(v: &Value) -> bool {
+    !matches!(v, Value::Nil | Value::Boolean(false))
+}
+
+/// Store or remove one override and answer nothing, as every setter of the family does.
+fn store(
+    lua: &Lua,
+    owner: u32,
+    priority: bool,
+    key: &str,
+    command: Option<String>,
+) -> mlua::Result<()> {
+    let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+    model
+        .keybinds
+        .set_override(owner, priority, key, command.as_deref());
+    Ok(())
 }
 
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     let g = lua.globals();
-    for name in [
+    g.set(
         "SetOverrideBinding",
-        "SetOverrideBindingClick",
-        "SetOverrideBindingSpell",
-        "SetOverrideBindingItem",
-        "SetOverrideBindingMacro",
+        lua.create_function(
+            |lua, (owner, priority, key, command): (Value, Value, Value, Value)| {
+                const USAGE: &str =
+                    "Usage: SetOverrideBinding(owner, isPriority, \"KEY\" [, \"COMMAND\"])";
+                let owner = owner_id(&owner, USAGE)?;
+                let key = text_arg(&key).ok_or_else(|| mlua::Error::runtime(USAGE))?;
+                store(lua, owner, truthy(&priority), &key, text_arg(&command))
+            },
+        )?,
+    )?;
+    for (name, prefix, usage) in [
+        (
+            "SetOverrideBindingSpell",
+            "SPELL",
+            "Usage: SetOverrideBindingSpell(owner, isPriority, \"KEY\" [, \"spellname\"])",
+        ),
+        (
+            "SetOverrideBindingItem",
+            "ITEM",
+            "Usage: SetOverrideBindingItem(owner, isPriority, \"KEY\" [, \"itemname\"])",
+        ),
+        (
+            "SetOverrideBindingMacro",
+            "MACRO",
+            "Usage: SetOverrideBindingMacro(owner, isPriority, \"KEY\" [, \"macroname\"|macroId])",
+        ),
     ] {
-        g.set(name, warned_noop(lua, name)?)?;
+        g.set(
+            name,
+            lua.create_function(
+                move |lua, (owner, priority, key, what): (Value, Value, Value, Value)| {
+                    let owner = owner_id(&owner, usage)?;
+                    let key = text_arg(&key).ok_or_else(|| mlua::Error::runtime(usage))?;
+                    let command = text_arg(&what)
+                        .filter(|w| !w.is_empty())
+                        .map(|w| format!("{prefix} {w}"));
+                    store(lua, owner, truthy(&priority), &key, command)
+                },
+            )?,
+        )?;
     }
-    // No warning: see the module header.
+    g.set(
+        "SetOverrideBindingClick",
+        lua.create_function(
+            |lua, (owner, priority, key, button, mouse): (Value, Value, Value, Value, Value)| {
+                const USAGE: &str = "Usage: SetOverrideBindingClick(owner, isPriority, \"KEY\" [, \"buttonName\" [, \"mouseButton\"]])";
+                let owner = owner_id(&owner, USAGE)?;
+                let key = text_arg(&key).ok_or_else(|| mlua::Error::runtime(USAGE))?;
+                let command = text_arg(&button)
+                    .filter(|b| !b.is_empty())
+                    .map(|b| click_command(&b, text_arg(&mouse)));
+                store(lua, owner, truthy(&priority), &key, command)
+            },
+        )?,
+    )?;
     g.set(
         "ClearOverrideBindings",
-        lua.create_function(|_, _: MultiValue| Ok(Value::Nil))?,
+        lua.create_function(|lua, owner: Table| {
+            let Ok(owner) = decode_id(&owner) else {
+                return Err(mlua::Error::runtime("Usage: ClearOverrideBindings(owner)"));
+            };
+            let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+            model.keybinds.clear_overrides(owner);
+            Ok(())
+        })?,
     )?;
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
+    use crate::script::keybind::KeybindCommand;
     use crate::script::UiScript;
 
-    #[test]
-    fn a_setter_warns_once_and_the_clear_is_quiet() {
+    fn script() -> UiScript {
         let mut s = UiScript::new().unwrap();
-        s.run(r#"SetOverrideBindingClick(UIParent, true, "T", "SomeButton")"#)
+        s.register_bindings(&[
+            KeybindCommand {
+                name: "JUMP",
+                category: "BINDING_HEADER_MOVEMENT",
+                run_on_up: false,
+                default1: Some("SPACE"),
+                default2: None,
+            },
+            KeybindCommand {
+                name: "TOGGLESHEATH",
+                category: "BINDING_HEADER_MISC",
+                run_on_up: false,
+                default1: Some("Z"),
+                default2: None,
+            },
+        ]);
+        s.run(r#"A = CreateFrame("Frame") B = CreateFrame("Frame")"#)
             .unwrap();
-        s.run(r#"SetOverrideBindingClick(UIParent, true, "Y", "SomeButton")"#)
+        s
+    }
+
+    #[test]
+    fn an_override_outranks_the_saved_binding_until_it_is_removed() {
+        let s = script();
+        s.run(r#"SetOverrideBinding(A, false, "space", "TOGGLESHEATH")"#)
             .unwrap();
-        s.run(r#"ClearOverrideBindings(UIParent)"#).unwrap();
-        s.run(r#"ClearOverrideBindings(UIParent)"#).unwrap();
-        let warns = s.take_warnings();
-        assert_eq!(warns.len(), 1, "warn-once per setter: {warns:?}");
-        assert!(
-            warns[0].contains("SetOverrideBindingClick"),
-            "the warning names the verb: {warns:?}"
+        // The saved layer is untouched; the layered read sees the override.
+        assert_eq!(
+            s.eval::<String>(r#"return GetBindingAction("SPACE")"#)
+                .unwrap(),
+            "JUMP"
         );
+        assert_eq!(
+            s.eval::<String>(r#"return GetBindingAction("SPACE", true)"#)
+                .unwrap(),
+            "TOGGLESHEATH"
+        );
+        assert_eq!(
+            s.eval::<String>(r#"return GetBindingByKey("SPACE")"#)
+                .unwrap(),
+            "TOGGLESHEATH"
+        );
+        assert_eq!(
+            s.keybind_layered(),
+            vec![("SPACE".to_owned(), "TOGGLESHEATH".to_owned())]
+        );
+        s.run(r#"SetOverrideBinding(A, false, "SPACE", nil)"#)
+            .unwrap();
+        assert_eq!(
+            s.eval::<String>(r#"return GetBindingAction("SPACE", true)"#)
+                .unwrap(),
+            "JUMP"
+        );
+        assert!(s.keybind_layered().is_empty());
     }
 
     #[test]
-    fn each_setter_gets_its_own_line() {
-        let mut s = UiScript::new().unwrap();
-        s.run(r#"SetOverrideBinding(UIParent, true, "T", "JUMP")"#)
-            .unwrap();
-        s.run(r#"SetOverrideBindingSpell(UIParent, true, "Y", "Fireball")"#)
-            .unwrap();
-        assert_eq!(s.take_warnings().len(), 2);
+    fn the_newest_priority_override_wins_then_the_newest_normal_one() {
+        let mut s = script();
+        s.run(
+            r#"
+            SetOverrideBindingSpell(A, true, "T", "Frostbolt")
+            SetOverrideBindingItem(B, false, "T", "Hearthstone")
+            SetOverrideBindingClick(B, false, "Y", "SomeButton")
+            SetOverrideBindingMacro(B, false, "U", "Burst")
+        "#,
+        )
+        .unwrap();
+        let at = |s: &mut UiScript, key: &str| {
+            s.eval::<String>(&format!(r#"return GetBindingAction("{key}", true)"#))
+                .unwrap()
+        };
+        assert_eq!(at(&mut s, "T"), "SPELL Frostbolt");
+        assert_eq!(at(&mut s, "Y"), "CLICK SomeButton:LeftButton");
+        assert_eq!(at(&mut s, "U"), "MACRO Burst");
+        // Clearing one owner uncovers the other's.
+        s.run("ClearOverrideBindings(A)").unwrap();
+        assert_eq!(at(&mut s, "T"), "ITEM Hearthstone");
+        s.run("ClearOverrideBindings(B)").unwrap();
+        assert_eq!(at(&mut s, "T"), "");
+        assert_eq!(s.take_errors(), Vec::<String>::new());
     }
 
     #[test]
-    fn the_clear_the_camera_calls_no_longer_raises() {
-        let mut s = UiScript::new().unwrap();
-        // `Cinematic/Camera.lua:470`, which raised `attempt to call global
-        // `ClearOverrideBindings' (a nil value)` on every camera shot that ended.
-        s.run(r#"ClearOverrideBindings(CreateFrame("Button"))"#)
+    fn every_change_moves_the_generation_the_dispatch_watches() {
+        let s = script();
+        let before = s.keybinds_generation();
+        s.run(r#"SetOverrideBinding(A, true, "F5", "JUMP")"#)
             .unwrap();
-        assert!(s.take_warnings().is_empty());
+        let set = s.keybinds_generation();
+        assert!(set > before);
+        s.run("ClearOverrideBindings(A)").unwrap();
+        assert!(s.keybinds_generation() > set);
+        // Clearing an owner with nothing set is not a change.
+        let idle = s.keybinds_generation();
+        s.run("ClearOverrideBindings(A)").unwrap();
+        assert_eq!(s.keybinds_generation(), idle);
+    }
+
+    #[test]
+    fn an_owner_that_is_not_a_frame_is_a_usage_error() {
+        let s = script();
+        let err: String = s
+            .eval(r#"local ok, e = pcall(SetOverrideBinding, "A", true, "T", "JUMP") return tostring(e)"#)
+            .unwrap();
+        assert!(err.contains("Usage: SetOverrideBinding"), "{err}");
     }
 }

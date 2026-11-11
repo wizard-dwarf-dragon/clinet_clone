@@ -45,6 +45,26 @@ const CHUNKS: &[(&str, &str)] = &[
         "benilla:classic_api/unit_misc.lua",
         include_str!("lua/unit_misc.lua"),
     ),
+    (
+        "benilla:classic_api/action_bar.lua",
+        include_str!("lua/action_bar.lua"),
+    ),
+    (
+        "benilla:classic_api/input.lua",
+        include_str!("lua/input.lua"),
+    ),
+    (
+        "benilla:classic_api/social.lua",
+        include_str!("lua/social.lua"),
+    ),
+    (
+        "benilla:classic_api/quest.lua",
+        include_str!("lua/quest.lua"),
+    ),
+    (
+        "benilla:classic_api/autocomplete.lua",
+        include_str!("lua/autocomplete.lua"),
+    ),
 ];
 
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
@@ -1080,5 +1100,346 @@ mod tests {
                       and UnitIsInMyGuild("zoe") == 1 and UnitIsInMyGuild("Nobody") == nil"#
             )
             .unwrap());
+    }
+
+    /// Runs a block of Lua assertions; a failed `assert` is the test's failure, with its line.
+    fn holds(s: &UiScript, body: &str) {
+        s.run(body).unwrap();
+    }
+
+    #[test]
+    fn action_bar_reads_follow_the_slot_kind() {
+        use crate::script::action::{ACTION_KIND_ITEM, ACTION_KIND_MACRO, ACTION_KIND_SPELL};
+        use crate::script::ActionSlot;
+
+        let mut s = UiScript::new().unwrap();
+        let slot = |kind, action| {
+            Some(ActionSlot {
+                kind,
+                action,
+                ..Default::default()
+            })
+        };
+        s.set_action(1, slot(ACTION_KIND_SPELL, 100));
+        s.set_action(7, slot(ACTION_KIND_ITEM, BANDAGE));
+        s.set_action(8, slot(ACTION_KIND_ITEM, SWORD));
+        s.set_action(9, slot(ACTION_KIND_MACRO, 1));
+        s.set_action(40, slot(ACTION_KIND_SPELL, 100));
+        s.set_item_template(
+            BANDAGE,
+            ItemTemplateView {
+                name: "Linen Bandage".into(),
+                stackable: 20,
+                item_spells: vec![uses(746, 0)],
+                ..Default::default()
+            },
+        );
+        s.set_item_template(
+            SWORD,
+            ItemTemplateView {
+                name: "Worn Shortsword".into(),
+                stackable: 1,
+                ..Default::default()
+            },
+        );
+        s.set_macro_bound_spells([(1u32, 2687u32)].into_iter().collect());
+        s.set_macro_bound_items([(1u32, BANDAGE)].into_iter().collect());
+        holds(
+            &s,
+            r##"local function count(...) return select("#", ...) end
+            assert(IsItemAction(7) == 1 and IsItemAction(1) == nil and IsItemAction(2) == nil)
+            assert(IsItemAction(0) == nil and IsItemAction(121) == nil and count(IsItemAction(1)) == 1)
+            local ok, err = pcall(IsItemAction, "x")
+            assert(not ok and tostring(err) == "Usage: IsItemAction(slot)")
+            assert(HasBonusActionBar() == nil and count(HasBonusActionBar()) == 1)
+            assert(C_ActionBar.ShouldShowKeyring() == true)
+            -- A stack of bandages stacks, a sword does not, and a macro answers for what it shows.
+            assert(IsStackableAction(7) == 1 and C_ActionBar.IsStackableAction(7) == true)
+            assert(IsStackableAction(8) == nil and C_ActionBar.IsStackableAction(8) == false)
+            assert(IsStackableAction(9) == 1 and C_ActionBar.IsStackableAction(9) == true)
+            assert(IsStackableAction(1) == nil and C_ActionBar.IsStackableAction(500) == false)
+            assert(not pcall(IsStackableAction) and not pcall(C_ActionBar.IsStackableAction, "1"))
+            -- GetSpell: the spell, the macro's shown spell, the item's use spell, else 0.
+            assert(C_ActionBar.GetSpell(1) == 100 and C_ActionBar.GetSpell(7) == 746)
+            assert(C_ActionBar.GetSpell(8) == 0 and C_ActionBar.GetSpell(2) == 0)
+            assert(C_ActionBar.GetSpell(500) == 0 and not pcall(C_ActionBar.GetSpell))"##,
+        );
+    }
+
+    #[test]
+    fn spell_buttons_are_found_by_id_link_or_book_name_and_only_as_the_spell_itself() {
+        use crate::script::action::{ACTION_KIND_MACRO, ACTION_KIND_SPELL};
+        use crate::script::ActionSlot;
+
+        let mut s = UiScript::new().unwrap();
+        let slot = |kind, action| {
+            Some(ActionSlot {
+                kind,
+                action,
+                ..Default::default()
+            })
+        };
+        s.set_action(1, slot(ACTION_KIND_SPELL, 100));
+        s.set_action(9, slot(ACTION_KIND_MACRO, 1));
+        s.set_action(40, slot(ACTION_KIND_SPELL, 100));
+        s.set_macro_bound_spells([(1u32, 100u32)].into_iter().collect());
+        holds(
+            &s,
+            r##"local function count(...) return select("#", ...) end
+            -- The book: Charge rank 1 is spell 100, Bear Form is 5487, Growl is the pet's 2649.
+            local book = { ["charge"] = 100, ["charge(rank 1)"] = 100, ["bear form"] = 5487,
+                           ["growl"] = 2649 }
+            local names = { [100] = "Charge", [5487] = "Bear Form", [2649] = "Growl" }
+            GetSpellInfo = function(spell)
+                local id = tonumber(spell) or book[string.lower(spell)]
+                if not names[id] then return nil end
+                return names[id], "", "tex", 0, 0, 0, 0, 0, 0, id
+            end
+            local t = C_ActionBar.FindSpellActionButtons(100)
+            assert(table.getn(t) == 2 and t[1] == 1 and t[2] == 40)
+            assert(count(C_ActionBar.FindSpellActionButtons(99999)) == 0)
+            assert(count(C_ActionBar.FindSpellActionButtons(nil)) == 0)
+            assert(C_ActionBar.FindSpellActionButtons(100, Enum.ActionBarSet.Gamepad) == nil)
+            assert(C_ActionBar.FindSpellActionButtons(100, Enum.ActionBarSet.Mkb)[1] == 1)
+            assert(C_ActionBar.FindSpellActionButtons(100, Enum.ActionBarSet.All)[2] == 40)
+            assert(C_ActionBar.FindSpellActionButtons("Charge")[1] == 1)
+            assert(C_ActionBar.FindSpellActionButtons("charge(rank 1)")[1] == 1)
+            assert(C_ActionBar.FindSpellActionButtons("Charge(Rank 2)") == nil)
+            assert(C_ActionBar.HasSpellActionButtons(100) == true)
+            assert(C_ActionBar.HasSpellActionButtons(101) == false)
+            assert(C_ActionBar.HasSpellActionButtons(100, 2) == false)
+            -- The other two bars carry names: a form on the shapeshift bar, a spell on the pet's.
+            assert(C_ActionBar.IsOnBarOrSpecialBar("Charge") == true)
+            assert(C_ActionBar.IsOnBarOrSpecialBar(nil) == false)
+            assert(C_ActionBar.IsOnBarOrSpecialBar(5487) == false)
+            GetNumShapeshiftForms = function() return 1 end
+            GetShapeshiftFormInfo = function() return "tex", "Bear Form", nil, 1 end
+            assert(C_ActionBar.IsOnBarOrSpecialBar(5487) == true)
+            assert(C_ActionBar.IsOnBarOrSpecialBar("Growl") == false)
+            PetHasActionBar = function() return 1 end
+            GetPetActionInfo = function(i)
+                if i == 1 then return "PET_ACTION_ATTACK", nil, "tex", 1 end
+                if i == 4 then return "Growl", "Rank 1", "tex" end
+            end
+            assert(C_ActionBar.IsOnBarOrSpecialBar("Growl") == true)
+            assert(C_ActionBar.IsOnBarOrSpecialBar(2649, Enum.ActionBarSet.Gamepad) == true)
+            -- #showtooltip is a line of its own; #show alone, or the word mid-line, is not it.
+            local bodies = { "#showtooltip Charge\n/cast Charge", "/cast Charge\n# showtooltip",
+                             "#show Charge\n/cast Charge", "/cast Charge\r\n  #ShowTooltip" }
+            local expect = { true, false, false, true }
+            for i = 1, 4 do
+                GetMacroInfo = function() return "m", "tex", bodies[i] end
+                assert(C_ActionBar.IsMacroActionWithShowTooltip(9) == expect[i], i)
+            end
+            assert(C_ActionBar.IsMacroActionWithShowTooltip(1) == false)
+            assert(C_ActionBar.IsMacroActionWithShowTooltip(500) == false)"##,
+        );
+    }
+
+    #[test]
+    fn mouse_names_and_protected_calls() {
+        let s = UiScript::new().unwrap();
+        holds(
+            &s,
+            r##"local function count(...) return select("#", ...) end
+            assert(GetMouseButtonName(1) == "LeftButton" and GetMouseButtonName(2) == "RightButton")
+            assert(GetMouseButtonName(3) == "MiddleButton" and GetMouseButtonName(5) == "Button5")
+            assert(GetMouseButtonName(9) == "UNKNOWN" and GetMouseButtonName(0) == "UNKNOWN")
+            assert(GetMouseButtonName("Foo") == "Foo" and GetMouseButtonName(nil) == nil)
+            assert(GetMouseButtonName({}) == nil)
+            local foci = GetMouseFoci()
+            assert(type(foci) == "table" and foci[1] == GetMouseFocus())
+            local seen
+            local old = geterrorhandler()
+            seterrorhandler(function(e) seen = tostring(e) end)
+            local o = { m = function(self, a, b) return self, a, b, nil end,
+                        bad = function() error("boom", 0) end }
+            local a, b, c = securecallmethod(o, "m", 1, 2)
+            assert(count(securecallmethod(o, "m", 1, 2)) == 4 and a == o and b == 1 and c == 2)
+            assert(count(securecallmethod(o, "bad")) == 0 and seen == "boom")
+            seen = nil
+            assert(count(securecallmethod(o, "missing")) == 0 and seen ~= nil)
+            seen = nil
+            assert(count(securecallmethod(5, "x")) == 0 and seen ~= nil)
+            -- A method reached only through a metatable is not found.
+            local mo = setmetatable({}, { __index = { m = function() return 1 end } })
+            seen = nil
+            assert(count(securecallmethod(mo, "m")) == 0 and seen ~= nil)
+            local sum, calls = 0, 0
+            seen = nil
+            assert(count(secureexecuterange({ a = 1, b = 2, c = 3 }, function(k, v, extra)
+                calls = calls + 1
+                if k == "b" then error("mid", 0) end
+                sum = sum + v + extra
+            end, 10)) == 0)
+            assert(calls == 3 and sum == 24 and seen == "mid")
+            assert(count(secureexecuterange(nil, function() end)) == 0)
+            seterrorhandler(old)"##,
+        );
+    }
+
+    #[test]
+    fn away_flags_friend_toggle_gossip_counts_and_header_sweeps() {
+        let s = UiScript::new().unwrap();
+        holds(
+            &s,
+            r##"local function count(...) return select("#", ...) end
+            assert(IsChatAFK() == false and IsChatDND() == false)
+            UnitIsAFK = function(u) return u == "player" and 1 or nil end
+            assert(IsChatAFK() == true and IsChatDND() == false)
+            assert(GetNumGossipOptions() == 0 and GetNumGossipAvailableQuests() == 0)
+            assert(GetNumGossipActiveQuests() == 0 and count(GetNumGossipOptions()) == 1)
+
+            local list = { "Sarahnity", "Bob" }
+            local added, removed = {}, {}
+            GetNumFriends = function() return table.getn(list) end
+            GetFriendInfo = function(i) return list[i], 60, "Druid", "Stratholme", 1 end
+            AddFriend = function(n) table.insert(added, n) end
+            RemoveFriend = function(n) table.insert(removed, n) end
+            assert(count(AddOrRemoveFriend("bob")) == 0)
+            assert(removed[1] == "Bob" and table.getn(added) == 0)
+            AddOrRemoveFriend("Carl", "tank")
+            assert(added[1] == "Carl" and table.getn(removed) == 1)
+            AddOrRemoveFriend(nil) AddOrRemoveFriend({}) AddOrRemoveFriend(7)
+            assert(table.getn(added) == 1 and table.getn(removed) == 1)
+
+            -- The real list is empty here: neither sweep raises.
+            ExpandAllFactionHeaders() CollapseAllFactionHeaders()
+            local rows = {
+                { "Alliance", true, { "Stormwind", "Ironforge" } },
+                { "Other", false, { "Ravenholdt" } },
+            }
+            local function flat()
+                local out = {}
+                for _, h in ipairs(rows) do
+                    table.insert(out, { h[1], true, h[2], h })
+                    if not h[2] then
+                        for _, c in ipairs(h[3]) do table.insert(out, { c, false, false }) end
+                    end
+                end
+                return out
+            end
+            GetNumFactions = function() return table.getn(flat()) end
+            GetFactionInfo = function(i)
+                local r = flat()[i]
+                if not r then return end
+                return r[1], "", 4, 0, 1, 0, nil, nil, r[2] and 1 or nil, r[3] and 1 or nil
+            end
+            ExpandFactionHeader = function(i) flat()[i][4][2] = false end
+            CollapseFactionHeader = function(i) flat()[i][4][2] = true end
+            ExpandAllFactionHeaders()
+            assert(GetNumFactions() == 5 and not rows[1][2] and not rows[2][2])
+            CollapseAllFactionHeaders()
+            assert(GetNumFactions() == 2 and rows[1][2] and rows[2][2])
+            assert(count(CollapseAllFactionHeaders()) == 0)"##,
+        );
+    }
+
+    #[test]
+    fn completion_text_is_the_objectives_paragraph_of_a_loaded_quest_row() {
+        let s = UiScript::new().unwrap();
+        holds(
+            &s,
+            r##"local function count(...) return select("#", ...) end
+            assert(count(GetQuestLogCompletionText(1)) == 0 and count(GetQuestLogCompletionText()) == 0)
+            -- Row 1 a header, row 2 quest 62 with its text, row 3 quest 63 without.
+            local ids = { 0, 62, 63 }
+            local selected = 0
+            C_QuestLog.GetQuestIDForLogIndex = function(i) return ids[i] end
+            C_QuestLog.GetQuestDetails = function(id)
+                if id == 62 then return { objectives = "Explore the mine." } end
+                if id == 63 then return { objectives = "" } end
+            end
+            GetQuestLogSelection = function() return selected end
+            assert(GetQuestLogCompletionText(2) == "Explore the mine.")
+            assert(count(GetQuestLogCompletionText(1)) == 0 and count(GetQuestLogCompletionText(3)) == 0)
+            assert(count(GetQuestLogCompletionText(99)) == 0 and count(GetQuestLogCompletionText()) == 0)
+            selected = 2
+            assert(GetQuestLogCompletionText() == "Explore the mine.")"##,
+        );
+    }
+
+    #[test]
+    fn autocomplete_merges_the_lists_filters_by_flag_and_orders_by_recency_then_name() {
+        use crate::script::ScriptValue;
+
+        let mut s = UiScript::new().unwrap();
+        holds(
+            &s,
+            r##"ALL = 0xFFFF
+            assert(table.getn(C_AutoComplete.GetAutoCompleteResults("a", 10, 1, false, ALL, 0)) == 0)
+            assert(C_AutoComplete.IsRecognizedName("Nobody", ALL, 0) == false)
+            assert(select("#", C_AutoComplete.GetAutoCompletePresenceID("x")) == 1)
+            assert(C_AutoComplete.GetAutoCompletePresenceID("x") == nil)
+            assert(next(C_AutoComplete.GetAutoCompleteRealms()) == nil)
+            local ok, err = pcall(C_AutoComplete.GetAutoCompleteResults, "a", 1, 1, false, nil, 0)
+            assert(not ok and string.find(tostring(err), "^Usage: C_AutoComplete.GetAutoCompleteResults"))
+            assert(not pcall(C_AutoComplete.IsRecognizedName, "a"))
+
+            local friends = { { "Anna", 1 }, { "Bert", nil }, { "Loader", 1 } }
+            local guild = { { "Anna", nil }, { "Andy", 1 }, { "Zed", nil } }
+            GetNumFriends = function() return table.getn(friends) end
+            GetFriendInfo = function(i) local f = friends[i] return f[1], 60, "Mage", "Zone", f[2] end
+            IsInGuild = function() return 1 end
+            GetNumGuildMembers = function() return table.getn(guild) end
+            GetGuildRosterInfo = function(i)
+                local m = guild[i]
+                return m[1], "Rank", 1, 60, "Mage", "Zone", "", "", m[2]
+            end
+            GetNumPartyMembers = function() return 1 end
+            GetNumRaidMembers = function() return 0 end
+            UnitName = function(u) return u == "party1" and "Anton" or "Loader" end
+            UnitIsConnected = function(u) return u == "party1" and 1 or nil end
+            local switches = {}
+            GetCVar = function(name) return switches[name] end
+            function Switch(name, value) switches[name] = value end
+            function Names(t)
+                local out = ""
+                for _, e in ipairs(t) do out = out .. e.name .. ":" .. e.priority .. " " end
+                return out
+            end"##,
+        );
+        // Two whisper partners this session: Amy, then Andy, who is therefore the more recent.
+        let whisper = |text: &str, who: &str| {
+            vec![
+                ScriptValue::Str(text.to_string()),
+                ScriptValue::Str(who.to_string()),
+            ]
+        };
+        s.fire_event("CHAT_MSG_WHISPER", whisper("hi", "Amy"));
+        s.fire_event("CHAT_MSG_WHISPER_INFORM", whisper("hello", "Andy"));
+        holds(
+            &s,
+            r##"local F = Enum.AutoCompleteEntryFlag
+            local Results = C_AutoComplete.GetAutoCompleteResults
+            -- Recency first, then by name; the player's own name is never offered.
+            local r = Results("an", 0, 2, false, ALL, 0)
+            assert(Names(r) == "Andy:3 Anna:4 Anton:2 ", Names(r))
+            assert(r[1].bnetID == 0)
+            assert(Names(Results("a", 2, 1, false, ALL, 0)) == "Andy:3 Amy:1 ")
+            Switch("autoCompleteResortNamesOnRecency", "0")
+            assert(Names(Results("a", 0, 1, false, ALL, 0)) == "Amy:1 Andy:3 Anna:4 Anton:2 ")
+            Switch("autoCompleteResortNamesOnRecency", "1")
+            assert(Names(Results("", 0, 0, true, F.Friend, 0)) == "Anna:4 Bert:4 ")
+            assert(Names(Results("", 0, 0, true, F.Online, 0)) == "Andy:3 Amy:1 Anna:4 Anton:2 ")
+            assert(Names(Results("", 0, 0, true, ALL, F.InGuild)) == "Amy:1 Anton:2 Bert:4 ")
+            -- A listed player who is offline carries no Online flag.
+            assert(C_AutoComplete.IsRecognizedName("zed", F.Online, 0) == false)
+            assert(C_AutoComplete.IsRecognizedName("ZED", F.InGuild, 0) == true)
+            assert(C_AutoComplete.IsRecognizedName("Loader", ALL, 0) == false)
+            Switch("autoCompleteUseContext", "0")
+            assert(C_AutoComplete.IsRecognizedName("zed", F.Online, 0) == true)
+            Switch("autoCompleteUseContext", "1")
+            -- A name typed in full is dropped unless the caller allows it.
+            assert(Names(Results("anna", 0, 4, false, ALL, 0)) == "")
+            assert(Names(Results("anna", 0, 4, true, ALL, 0)) == "Anna:4 ")
+            -- With the cursor inside the text, what follows it may sit anywhere later in the name.
+            assert(Names(Results("ay", 0, 1, false, ALL, 0)) == "Andy:3 Amy:1 ")
+            assert(Names(Results("ad", 0, 1, false, ALL, 0)) == "Andy:3 ")
+            assert(Names(Results("ay", 0, 2, false, ALL, 0)) == "")
+            Switch("autoCompleteWhenEditingFromCenter", "0")
+            assert(Names(Results("ay", 0, 1, false, ALL, 0)) == "")"##,
+        );
+        assert!(s.take_errors().is_empty());
     }
 }

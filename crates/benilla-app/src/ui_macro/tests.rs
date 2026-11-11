@@ -94,7 +94,7 @@ fn running_a_macro_runs_its_lines_through_the_references_edit_box() {
         character: Vec::new(),
     });
 
-    assert!(super::run_macro(&mut s, 1));
+    assert!(super::run_macro(&mut s, 1, None));
     let sends = s.take_chat_sends();
     assert_eq!(
         sends
@@ -120,8 +120,8 @@ fn running_a_macro_runs_its_lines_through_the_references_edit_box() {
         account: vec![macro_view("Blank", "   \n\n")],
         character: Vec::new(),
     });
-    assert!(!super::run_macro(&mut s, 1));
-    assert!(!super::run_macro(&mut s, 7));
+    assert!(!super::run_macro(&mut s, 1, None));
+    assert!(!super::run_macro(&mut s, 7, None));
     assert!(s.take_chat_sends().is_empty());
 }
 
@@ -134,7 +134,7 @@ fn a_character_macro_runs_by_its_own_index() {
         account: Vec::new(),
         character: vec![macro_view("Charge", "/say Charge")],
     });
-    assert!(super::run_macro(&mut s, 19));
+    assert!(super::run_macro(&mut s, 19, None));
     assert_eq!(
         s.take_chat_sends()
             .iter()
@@ -200,7 +200,7 @@ fn a_registered_frame_sees_every_macro_line_as_an_event() {
         character: Vec::new(),
     });
 
-    assert!(super::run_macro(&mut s, 1));
+    assert!(super::run_macro(&mut s, 1, None));
     assert_eq!(
         s.eval::<(String, String, i64)>(
             "return MacroSpy.seen[1], MacroSpy.seen[2], table.getn(MacroSpy.seen)"
@@ -230,7 +230,7 @@ fn either_line_ending_splits_a_body() {
         account: vec![macro_view("Mixed", "/say Charge\r/say a\r\n/say b")],
         character: Vec::new(),
     });
-    assert!(super::run_macro(&mut s, 1));
+    assert!(super::run_macro(&mut s, 1, None));
     assert_eq!(
         s.take_chat_sends()
             .iter()
@@ -436,5 +436,42 @@ fn the_rebind_feeds_the_vm_the_same_bound_spell_the_action_bar_reads() {
             .unwrap(),
         "Slam",
         "a relog meets a fresh VM, and its map has to be filled too"
+    );
+}
+
+/// The macro language's commands reach the stock `SlashCmdList` the real `ChatFrame.lua` builds:
+/// a `#` directive is not run, a `[condition]` picks the clause, and `/stopmacro` ends the body.
+#[test]
+fn a_conditional_macro_runs_through_the_stock_command_table() {
+    benilla_formats::wow_data_or_skip!();
+    let mut s = ui();
+    s.set_spellbook(benilla_ui::script::SpellBookState {
+        tabs: Vec::new(),
+        slots: vec![benilla_ui::script::SpellSlotView {
+            spell_id: 133,
+            name: "Fireball".into(),
+            rank: Some("Rank 1".into()),
+            ..Default::default()
+        }],
+    });
+    s.set_macros(MacroState {
+        account: vec![macro_view(
+            "Nuke",
+            "#showtooltip\n/cast [combat] Pyroblast; Fireball\n/stopmacro\n/say never",
+        )],
+        character: Vec::new(),
+    });
+    assert!(s.has_slash_command("castsequence"));
+    assert!(super::run_macro(&mut s, 1, None));
+    assert_eq!(s.take_spell_casts(), vec![133]);
+    assert!(
+        s.take_chat_sends().is_empty(),
+        "neither the directive nor a line past /stopmacro is sent"
+    );
+    assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
+    assert_eq!(
+        s.macro_shown(1),
+        benilla_ui::script::MacroShown::Spell(133),
+        "the button follows the clause that would run"
     );
 }

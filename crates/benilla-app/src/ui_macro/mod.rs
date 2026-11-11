@@ -4,7 +4,7 @@
 
 use bevy::prelude::*;
 
-use benilla_ui::script::{MacroState, ScriptValue, UiScript};
+use benilla_ui::script::{MacroShown, MacroState, UiScript};
 
 use crate::char_select::InWorldGated;
 use benilla_assets::{LockRecover, WorldAssets};
@@ -25,8 +25,9 @@ pub(crate) struct MacroFiles {
     identity: crate::ui_script::VmMemo<Option<(String, String)>>,
 }
 
-/// Macro index to its bound spell, the reference's `[rec+0x564]` (read by `0x4e5ba0`), which an
-/// action-bar macro slot's state reads through. A missing entry names no macro, which `0x4e5030`
+/// Macro index to what its button follows, the reference's `[rec+0x564]` (read by `0x4e5ba0`)
+/// widened by the item a macro-language line names, which an action-bar macro slot's state reads
+/// through. A missing entry names no macro, which `0x4e5030`
 /// greys, unlike a macro that casts nothing.
 #[derive(Resource, Default)]
 pub(crate) struct MacroBoundSpells(pub(crate) std::collections::HashMap<u32, BoundSpell>);
@@ -178,44 +179,83 @@ fn save_dirty_macros(script: Option<NonSendMut<UiScript>>, files: Res<MacroFiles
     }
 }
 
-/// Recompute every macro's bound spell when the macro table or the spell book changes: gated on
-/// the engine's macro generation and on change detection over the action store.
+/// How often a macro whose body carries a condition is read again: what `[mod:shift]` or
+/// `[harm]` picks moves with state no event of ours names, and a fifth of a second is under what
+/// a player reads as lag on an icon's cooldown swirl.
+const CONDITION_REBIND: std::time::Duration = std::time::Duration::from_millis(200);
+
+/// What [`rebind_macro_spells`] remembers of its last read of one VM's macros.
+#[derive(Default)]
+struct RebindMemo {
+    /// The macro generation that read saw.
+    generation: Option<u64>,
+    /// Whether some body carried a condition, which arms the timed re-read.
+    conditional: bool,
+    last_read: Option<std::time::Instant>,
+}
+
+/// Recompute what every macro's button follows. The macro language answers first
+/// (`UiScript::macro_shown`: conditions, `#showtooltip`, `SetMacroSpell` and its kin); a body it
+/// has nothing to say about falls to the reference's own derivation ([`run::bound_spell`]).
 ///
-/// The same map is pushed into the VM, where ClassicAPI's `GetMacroSpell` reads it
-/// (`benilla_ui::script::UiScript::set_macro_bound_spells`). One derivation feeds both readers, so
-/// an addon asking what a macro casts and the bar drawing that spell's cooldown can never
-/// disagree — and both share this system's one-frame staleness after an edit.
+/// Gated on the engine's macro generation, on change detection over the action store, on a script
+/// having changed a macro's display, and, while some body carries a condition, on
+/// [`CONDITION_REBIND`].
+///
+/// The same map is pushed into the VM, where ClassicAPI's `GetMacroSpell` and `GetMacroItem` read
+/// it. One derivation feeds both readers, so an addon asking what a macro casts and the bar
+/// drawing that spell's cooldown can never disagree — and both share this system's staleness.
 fn rebind_macro_spells(
     script: Option<NonSendMut<UiScript>>,
     actions: Res<crate::ui_action::PlayerActions>,
     table: Option<Res<crate::ui_chat::commands::SlashCommands>>,
     mut bound: ResMut<MacroBoundSpells>,
-    mut last_generation: Local<crate::ui_script::VmMemo<Option<u64>>>,
+    mut memo: Local<crate::ui_script::VmMemo<RebindMemo>>,
 ) {
     let (Some(mut script), Some(table)) = (script, table) else {
         return;
     };
     // Per VM: a fresh VM restarts its generation at 0, which a bare memo would gate off for good.
-    let last_generation = last_generation.get(&script);
+    let RebindMemo {
+        generation: last_generation,
+        conditional,
+        last_read,
+    } = memo.get(&script);
     let generation = script.macros_generation();
-    if *last_generation == Some(generation) && !actions.is_changed() {
+    let edited = *last_generation != Some(generation) || actions.is_changed();
+    let scripted = script.take_macro_display_dirty();
+    let due = *conditional && last_read.is_none_or(|at| at.elapsed() >= CONDITION_REBIND);
+    if !(edited || scripted || due) {
         return;
     }
     *last_generation = Some(generation);
+    *last_read = Some(std::time::Instant::now());
 
-    let (macros, book) = (script.macros(), script.spellbook());
+    let (macros, book) = (script.macros(), script.spellbook().clone());
     let mut fresh = std::collections::HashMap::new();
+    *conditional = false;
     for index in 1..=(benilla_ui::script::MAX_MACROS as u32 * 2) {
         let Some(m) = macros.get(index as usize) else {
             continue;
         };
-        fresh.insert(index, run::bound_spell(&table, &m.body, &book));
+        *conditional |= m.body.contains('[');
+        let shown = match script.macro_shown(index) {
+            MacroShown::Defer => run::bound_spell(&table, &m.body, &book),
+            MacroShown::Own => BoundSpell::None,
+            MacroShown::Unresolved => BoundSpell::Unresolved,
+            MacroShown::Spell(id) => BoundSpell::Spell(id),
+            MacroShown::Item(id) => BoundSpell::Item(id),
+        };
+        fresh.insert(index, shown);
     }
-    // Pushed on every recompute, not only on a change: a relog meets a fresh VM whose map starts
-    // empty while this resource still holds the previous one, and the diff below would then skip
-    // the push for good. The recompute is already gated, so this is not per-frame work.
-    //
-    // Only `Spell(_)` rows cross: `GetMacroSpell` has one way to say "no spell", and both
+    // The timed read of a conditional body mostly finds nothing moved, and a push the VM cannot
+    // tell from the last one is skipped. Every other trigger pushes regardless: a relog meets a
+    // fresh VM whose map starts empty while this resource still holds the previous one, and a
+    // diff alone would then skip the push for good.
+    if !(edited || scripted) && fresh == bound.0 {
+        return;
+    }
+    // Only resolved rows cross: `GetMacroSpell` has one way to say "no spell", and both
     // `BoundSpell::None` (no cast line) and `BoundSpell::Unresolved` (a `/cast` naming something
     // unknown) are that. The bar needs the two apart — it greys one and not the other — Lua does
     // not, and inventing a Lua-visible difference would be inventing API.
@@ -224,6 +264,15 @@ fn rebind_macro_spells(
             .iter()
             .filter_map(|(&i, b)| match b {
                 BoundSpell::Spell(id) => Some((i, *id)),
+                _ => None,
+            })
+            .collect(),
+    );
+    script.set_macro_bound_items(
+        fresh
+            .iter()
+            .filter_map(|(&i, b)| match b {
+                BoundSpell::Item(id) => Some((i, *id)),
                 _ => None,
             })
             .collect(),
@@ -241,25 +290,17 @@ fn rebind_macro_spells(
     }
 }
 
-/// The event each macro line is fired as: id `0x188`, whose registry slot `0xbe17b8` is written
-/// once, at `0x51b4ff`, with the string at `0x852470`.
-const EXECUTE_CHAT_LINE: &str = "EXECUTE_CHAT_LINE";
-
 /// Run a macro by its 1-based index; returns whether anything ran. Like the reference's runner
-/// (`0x4f14e0`, reached only from `UseAction` at `0x4e6098`), it fires `EXECUTE_CHAT_LINE` per
-/// non-empty line and nothing else: the stock `ChatFrame1` sends each through its edit box
-/// (`ChatFrame.lua:1343`), and an addon registered for the event sees every macro line.
-pub(crate) fn run_macro(script: &mut UiScript, index: u32) -> bool {
-    let Some(body) = script.macros().get(index as usize).map(|m| m.body.clone()) else {
-        return false;
-    };
-    let lines: Vec<String> = run::macro_lines(&body).map(str::to_string).collect();
-    if lines.is_empty() {
-        return false;
+/// (`0x4f14e0`, reached only from `UseAction` at `0x4e6098`), each runnable line is fired as
+/// `EXECUTE_CHAT_LINE` (id `0x188`, string at `0x852470`) and nothing else: the stock `ChatFrame1`
+/// sends each through its edit box (`ChatFrame.lua:1343`), and an addon registered for the event
+/// sees every macro line. The line walk is the macro language's
+/// (`benilla_ui::script::UiScript::run_macro`), which skips `#` directives and stops at
+/// `/stopmacro`; `mouse` is the mouse button behind the press, for a `[button:…]` condition.
+pub(crate) fn run_macro(script: &mut UiScript, index: u32, mouse: Option<&str>) -> bool {
+    let ran = script.run_macro(index, None, mouse);
+    if ran {
+        debug!("ui_macro: ran macro {index}");
     }
-    debug!("ui_macro: running macro {index} ({} line(s))", lines.len());
-    for line in lines {
-        script.fire_event(EXECUTE_CHAT_LINE, vec![ScriptValue::Str(line)]);
-    }
-    true
+    ran
 }

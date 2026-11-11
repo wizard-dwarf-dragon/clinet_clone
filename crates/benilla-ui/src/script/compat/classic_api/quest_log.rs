@@ -5,21 +5,20 @@
 //! verbs don't return it — so an addon can only key by a log index that shifts whenever the log
 //! changes. Signatures from the upstream repo's own `docs/API.md`.
 //!
-//! Not built, and why:
-//! - `RequestLoadQuestByID` / `IsQuestDataCachedByID` / `GetTitleForQuestID` — all three are
-//!   probes of a *standalone quest static-info cache* keyed by questID, populated by
-//!   `CMSG_QUEST_QUERY`/`SMSG_QUEST_QUERY_RESPONSE` for quests the player need not have. benilla
-//!   has no such cache: `QuestLogEntryView::detail` is per-log-row, so nothing is knowable about
-//!   a quest that is not in the log, and `RequestLoadQuestByID`'s `QUEST_DATA_LOAD_RESULT` event
-//!   has no sender. A cache plus its query is app-side plumbing, not a binding.
-//! - `GetNumQuestObjectives(questID)` IS built, because objectives live on the log row — but only
-//!   for a quest in the log, which is the honest subset. So, now, are `GetQuestDetails` and the
-//!   bare `GetQuestLogLeaderBoardID`; both carry their own reasoning at their registrations below,
-//!   including why the earlier refusals were wrong rather than merely outvoted.
+//! The three questID probes (`GetTitleForQuestID`, `IsQuestDataCachedByID`,
+//! `RequestLoadQuestByID`) answer for **a quest in the log only**. Upstream reads a standalone
+//! static-info cache that `CMSG_QUEST_QUERY` fills for any quest id; benilla keeps quest text on
+//! the log row (`QuestLogEntryView::detail`) and sends that query for nothing an addon names, so a
+//! quest outside the log is "not cached" and a request for it does nothing: no packet goes out
+//! because a script asked. A quest in the log is cached by definition, and its request answers
+//! with `QUEST_DATA_LOAD_RESULT` at once, which is what upstream does for a cached quest.
+//!
+//! `GetNumQuestObjectives`, `GetQuestDetails` and the bare `GetQuestLogLeaderBoardID` are the
+//! same subset for the same reason; each carries its reasoning at its registration below.
 
 use mlua::{Lua, Table, Value};
 
-use crate::script::Model;
+use crate::script::{Model, ScriptValue};
 
 /// The 1-based log index of `quest_id` among the pushed rows, headers included (so it can be
 /// handed straight to the stock index-keyed verbs), or `None` when the quest is not in the log.
@@ -51,8 +50,8 @@ fn quest_info(lua: &Lua, model: &Model, index: usize) -> mlua::Result<Option<Tab
     t.set("difficultyLevel", e.level)?;
     // Upstream: always 0 / Default / Normal / true — the server does not send them.
     t.set("suggestedGroup", 0)?;
-    t.set("frequency", 1)?; // Enum.QuestFrequency.Default
-    t.set("questClassification", 0)?; // Enum.QuestClassification.Normal
+    t.set("frequency", 0)?; // Enum.QuestFrequency.Default
+    t.set("questClassification", 7)?; // Enum.QuestClassification.Normal
     t.set("readyForTranslation", true)?;
     t.set("isHeader", e.is_header)?;
     t.set("isCollapsed", e.collapsed)?;
@@ -68,10 +67,26 @@ fn quest_info(lua: &Lua, model: &Model, index: usize) -> mlua::Result<Option<Tab
         "isAutoComplete",
         "startEvent",
         "isInternalOnly",
+        "useMinimalHeader",
+        "sortAsNormalQuest",
+        "overridesSortOrder",
+        "isAbandonOnDisable",
     ] {
         t.set(k, false)?;
     }
     Ok(Some(t))
+}
+
+/// A questID argument: a positive whole number, or a string that reads as one. Anything else is
+/// "no such quest" rather than a raise, so a probe handed a nil stays a probe.
+fn quest_id_arg(v: &Value) -> Option<u32> {
+    let n = match v {
+        Value::Integer(i) => *i,
+        Value::Number(n) if n.fract() == 0.0 => *n as i64,
+        Value::String(s) => s.to_str().ok()?.trim().parse().ok()?,
+        _ => return None,
+    };
+    u32::try_from(n).ok().filter(|id| *id != 0)
 }
 
 pub(super) fn install(lua: &Lua) -> mlua::Result<Table> {
@@ -108,7 +123,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<Table> {
                 Value::Boolean(e.is_header),
                 Value::Boolean(e.collapsed),
                 complete,
-                Value::Integer(1), // frequency: Default
+                Value::Integer(0), // frequency: Default
                 Value::Integer(i64::from(e.quest_id)),
             ];
             // `startEvent` and everything after `questID`: always false, per upstream.
@@ -194,6 +209,51 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<Table> {
             Ok(log_index_of(&model, quest_id).map_or(0, |at| {
                 model.quest_log.entries[at - 1].objectives.len() as i64
             }))
+        })?,
+    )?;
+
+    // GetTitleForQuestID(questID): the row's title, nil for a quest that is not in the log (see
+    // the header on why the log is the whole cache). A quest folded under a collapsed header has
+    // no row and so no title to give.
+    t.set(
+        "GetTitleForQuestID",
+        lua.create_function(|lua, quest_id: Value| {
+            let model = lua.app_data_ref::<Model>().expect("model app_data");
+            let Some(at) = quest_id_arg(&quest_id).and_then(|id| log_index_of(&model, id)) else {
+                return Ok(None);
+            };
+            Ok(Some(
+                lua.create_string(&model.quest_log.entries[at - 1].title)?,
+            ))
+        })?,
+    )?;
+
+    // IsQuestDataCachedByID(questID): false for anything that is not a quest id, as upstream
+    // answers a bad argument rather than raising.
+    t.set(
+        "IsQuestDataCachedByID",
+        lua.create_function(|lua, quest_id: Value| {
+            let model = lua.app_data_ref::<Model>().expect("model app_data");
+            Ok(quest_id_arg(&quest_id).is_some_and(|id| log_index_of(&model, id).is_some()))
+        })?,
+    )?;
+
+    // RequestLoadQuestByID(questID): `QUEST_DATA_LOAD_RESULT(questID, 1)` for a quest in the log,
+    // queued for the next dispatch. Nothing for any other id: the event's failure half belongs to
+    // a server answer this client never asks for.
+    t.set(
+        "RequestLoadQuestByID",
+        lua.create_function(|lua, quest_id: Value| {
+            let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+            let Some(id) = quest_id_arg(&quest_id).filter(|id| log_index_of(&model, *id).is_some())
+            else {
+                return Ok(());
+            };
+            model.pending_events.push((
+                "QUEST_DATA_LOAD_RESULT".into(),
+                vec![ScriptValue::Int(i64::from(id)), ScriptValue::Int(1)],
+            ));
+            Ok(())
         })?,
     )?;
 
@@ -696,5 +756,42 @@ mod tests {
             0,
             "a quest not in the log has no readable objectives here"
         );
+    }
+
+    #[test]
+    fn the_quest_data_probes_answer_for_quests_in_the_log_only() {
+        let mut s = seeded();
+        assert_eq!(
+            s.eval::<String>("return C_QuestLog.GetTitleForQuestID(215)")
+                .unwrap(),
+            "Jungle Secrets"
+        );
+        assert!(s
+            .eval::<bool>(
+                r#"return C_QuestLog.GetTitleForQuestID(4040) == nil
+                    and C_QuestLog.GetTitleForQuestID("x") == nil
+                    and C_QuestLog.IsQuestDataCachedByID(215) == true
+                    and C_QuestLog.IsQuestDataCachedByID(4040) == false"#
+            )
+            .unwrap());
+        s.run(
+            r#"SEEN = {}
+               local f = CreateFrame("Frame")
+               f:RegisterEvent("QUEST_DATA_LOAD_RESULT")
+               f:SetScript("OnEvent", function()
+                   table.insert(SEEN, arg1 .. "=" .. tostring(arg2))
+               end)
+               C_QuestLog.RequestLoadQuestByID(215)
+               C_QuestLog.RequestLoadQuestByID(4040)"#,
+        )
+        .unwrap();
+        s.tick(0.0);
+        // The quest in the log answers at once; one that is not is never asked for, so it
+        // never answers.
+        assert_eq!(
+            s.eval::<String>("return table.concat(SEEN, ' ')").unwrap(),
+            "215=1"
+        );
+        assert!(s.take_errors().is_empty());
     }
 }

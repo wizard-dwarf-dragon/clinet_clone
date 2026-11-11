@@ -5429,3 +5429,43 @@ id on the UI side), `UnitHasIncomingResurrection`, `UnitSpellTargetName`, `GetPV
 `C_SwingTimer`, and an aura's caster: `sourceUnit` is nil and a `PLAYER` filter matches nothing.
 `UnitTokenFromName` searches the tokens the frames are fed (player, pet, target, party, raid and
 their targets), not every unit in view; a mirror timer's `spellID` is 0.
+
+## ClassicAPI action bars, macros, bindings, chat, quests, combat log: brought to the DLL's shapes
+
+Measured against v1.20.2's spec, function by function. Nothing here sends a packet of its own:
+a macro line, a direct binding and an action-bar verb each end in the request the stock slash
+command or button click already makes.
+
+| area | what is there |
+|---|---|
+| macro language | `SecureCmdOptionParse` and the `[options]` grammar (`@unit`/`target=`, `mod`, `button`, `combat`, `harm`/`help`, `exists`, `dead`, `party`, `raid`, `group`, `stance`/`form`, `stealth`, `mounted`, `swimming`, `indoors`/`outdoors`, `pet`, `equipped`/`worn`, `channeling`, `actionbar`/`bar`, `bonusbar`, `cursor`, `spec`, `known`, `no` prefixes, `/` alternatives); `RunMacroText`, `StopMacro`, `GetRunningMacro`, `GetRunningMacroButton`. The commands: `/cast`, `/spell`, `/use`, `/castrandom`, `/userandom`, `/castsequence` (with `reset=`), `/stopcasting`, `/stopmacro`, `/cancelaura`, `/cancelform`, `/dismount`, `/equip`, `/equipslot`, `/click`, `/changeactionbar`, `/swapactionbar`, `/cleartarget`, the `/target…` family, the `/pet…` family. A macro on a bar button and one typed in chat run through the same runner |
+| macro display | `#showtooltip` and `#show`, `SetMacroSpell`, `SetMacroItem`, `GetMacroSpell`, `GetMacroItem`, `GetMacroBody`, `C_Macro.SetMacroDisplay`; a macro's button follows the spell or item its first passing line names, re-read five times a second while a body carries a condition. `GetMacroInfo` and its siblings take a name as well as an index |
+| action bar | `C_ActionBar` (`GetSpell`, `FindSpellActionButtons`, `HasSpellActionButtons`, `IsOnBarOrSpecialBar`, `IsMacroActionWithShowTooltip`, `IsStackableAction`, `ShouldShowKeyring`, the range-check registration and `ACTION_RANGE_CHECK_UPDATE`), `GetActionInfo`, `GetActionBarPage`, `HasBonusActionBar`, `IsItemAction`, `IsStackableAction` |
+| bindings | `SetBinding` to `SPELL name`, `ITEM name`, `MACRO name` and `CLICK button:mouse`, the four `SetBinding*` wrappers, `GetBindingByKey`, `GetBindingAction(key, checkOverride)`, the override layer (`SetOverrideBinding*`, `ClearOverrideBindings`, priority owners), and two focus rows on the key-binding screen. A direct action acts on the key's release, through the macro runner |
+| modified clicks | `IsModifiedClick`, `GetModifiedClick`, `SetModifiedClick`, `GetNumModifiedClickActions`, `GetModifiedClickAction` over one table seeded with the stock pairs |
+| pointer | `GetMouseButtonClicked`, `GetMouseButtonName`, `GetMouseFoci`, `GetClickFrame`, `GetCurrentKeyBoardFocus`, `securecallmethod`, `secureexecuterange` |
+| chat | `GetCurrentChatEvent`, `GetCurrentChatGUID`, `SendSystemMessage` (a local system line), `IsChatAFK`/`IsChatDND`, `C_AutoComplete` over the friends, guild and group names with the three `autoComplete*` CVars |
+| social and quests | `AddOrRemoveFriend`, the `C_FriendList` shapes, `GetNumGossipOptions`/`AvailableQuests`/`ActiveQuests`, `C_QuestLog` readers over the log, `GetQuestLogCompletionText`, `ExpandAllFactionHeaders`/`CollapseAllFactionHeaders`, `GetInstanceInfo`, `IsActiveBattlefieldArena` |
+| combat log | `COMBAT_LOG_EVENT_UNFILTERED` and `COMBAT_LOG_EVENT`, `CombatLogGetCurrentEventInfo`, the filter list (`CombatLogAddFilter`, `CombatLogResetFilter`, `CombatLog_Object_IsA`), the kept entries and their cursor, the retention pair with the `combatLogRetentionTime` CVar, and the `COMBATLOG_OBJECT_*`/`COMBATLOG_FILTER_*` constants. Fired from the packets the chat combat log already words: `SWING_DAMAGE`/`SWING_MISSED`, `SPELL_DAMAGE`/`SPELL_MISSED`, `SPELL_PERIODIC_DAMAGE`/`_MISSED`/`_HEAL`/`_ENERGIZE`/`_LEECH`/`_DRAIN`, `SPELL_HEAL`, `SPELL_ENERGIZE`, `DAMAGE_SPLIT`, `DAMAGE_SHIELD`, `SPELL_INSTAKILL`, `PARTY_KILL`, `ENVIRONMENTAL_DAMAGE`. An entry is not held to the chat log's display ranges or its periodic switch |
+
+Left out on purpose: `/startattack`, `/stopattack` and `StartAttack`/`StopAttack` (no stock path
+starts an attack without a click on the unit), using an item at a unit or placing a ground spell
+from a macro, and a macro `/use` or `/equip` while a merchant or bank window is open or the
+repair cursor is up (the bag-click path it rides would sell, deposit or repair the item instead;
+the line does nothing there). Direct bindings and modified-click changes last for the session and are not
+written to the bindings file. `ActionButtonUseKeyDown` is stored and read back; the bar acts on
+the release whatever it holds. `SetBinding` to a command no `Bindings.xml` declares still
+answers nil. A `SecureHandler`'s binding methods stay no-ops.
+
+Left out for want of data: the combat-log subevents with no decoded packet or no packet field
+behind them (`SPELL_CAST_*`, `SPELL_AURA_*`, `UNIT_DIED`/`UNIT_DESTROYED`, `SPELL_SUMMON`,
+`SPELL_CREATE`, `SPELL_INTERRUPT`, `SPELL_DISPEL`/`_FAILED`, `SPELL_EXTRA_ATTACKS`,
+`DAMAGE_SHIELD_MISSED`, `RANGE_*`: a ranged shot reads `SPELL_*`), a damage shield's spell
+(`spellId` 0, `spellName` nil), a caster for `SPELL_INSTAKILL`, and overkill and overhealing
+(always 0). Combat-log entries and filters do not survive a UI reload, and the list holds at
+most 20,000 entries. Also absent: a chat event's `arg11`/`arg12`, friend notes
+(`SetFriendNotes`; `AddOrRemoveFriend` drops its note), `GetLastStandingChange`, the gossip
+point-of-interest readers, the completed-quest family (the server's answer is not kept), a
+quest probe for a quest outside the log, and `GetInstanceInfo`'s name and map id outside an
+instance. `C_AutoComplete` folds case over A–Z only. `GetMouseFoci` answers the one frame under
+the pointer.

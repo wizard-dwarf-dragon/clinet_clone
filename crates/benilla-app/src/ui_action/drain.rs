@@ -360,7 +360,7 @@ pub(super) fn drain_action_uses(
             // The macro arm (`0x4e5ee0` calls `0x4f1460`): each body line goes through the chat
             // input, as if typed.
             Some(b) if b.kind == ACTION_KIND_MACRO => {
-                if !crate::ui_macro::run_macro(&mut script, b.action) {
+                if !crate::ui_macro::run_macro(&mut script, b.action, press.button) {
                     debug!(
                         "ui_action: macro action {action} (macro {}) is empty",
                         b.action

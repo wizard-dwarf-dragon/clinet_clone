@@ -37,7 +37,7 @@ pub(crate) struct ChatCtx<'a> {
 }
 
 impl ChatCtx<'_> {
-    fn classify(&self, guid: u64, stores: &Query<&mut ObjectStore>) -> UnitClass {
+    pub(super) fn classify(&self, guid: u64, stores: &Query<&mut ObjectStore>) -> UnitClass {
         combat::classify(
             guid,
             self.self_guid,
@@ -69,7 +69,7 @@ impl ChatCtx<'_> {
     ///
     /// A spell the catalog does not know is not gated: the line still carries its numbers, as the
     /// reference degrades through `GetObjectName`'s `"UKNOWNOBJECT"` tail.
-    fn spell_name(&self, spell_id: u32) -> Option<String> {
+    pub(super) fn spell_name(&self, spell_id: u32) -> Option<String> {
         let Some(display) = self.spells.and_then(|s| s.catalog.get(spell_id)) else {
             return Some(String::new());
         };
@@ -925,7 +925,7 @@ fn power_divisor(power: u32) -> i64 {
 
 /// The figure a `POWERGAIN` line words: the wire amount on the display scale, as the reference's
 /// handlers divide it once for both chat and `COMBAT_TEXT_UPDATE` (`0x5e8af3`, `0x627087`).
-fn power_gain(power: u32, amount: u32) -> i64 {
+pub(super) fn power_gain(power: u32, amount: u32) -> i64 {
     i64::from(amount) / power_divisor(power)
 }
 
@@ -941,10 +941,16 @@ fn periodic_subject(tick: &PeriodicTick, caster: UnitClass, target: UnitClass) -
     }
 }
 
+/// Whether a drain's multiplier is real, so the caster gained from it: the reference's own
+/// comparison, where equality is a leech.
+pub(super) fn is_leech(multiplier: f32) -> bool {
+    multiplier.abs() >= LEECH_EPSILON
+}
+
 /// Arm 5 of `0x627930`: a real multiplier means the caster gained what the target lost.
 /// `0x6279ff` compares `|multiplier|` with `[0x8029d4]` = `2^-22`, and equality is a leech.
 fn leech_family(multiplier: f32) -> Family {
-    if multiplier.abs() >= LEECH_EPSILON {
+    if is_leech(multiplier) {
         combat::SPELLPOWERLEECH
     } else {
         combat::SPELLPOWERDRAIN
@@ -954,7 +960,7 @@ fn leech_family(multiplier: f32) -> Family {
 /// The `(drained, gained)` pair a leech or drain sentence words, or `None` when the line drops.
 /// `drained` is an integer divide of the wire amount (`0x627ad9 idiv`), and zero drops the line
 /// (`0x627ae3`); `gained` is [`rounded_product`] divided the same way.
-fn leech_figures(power: u32, amount: u32, multiplier: f32) -> Option<(i64, i64)> {
+pub(super) fn leech_figures(power: u32, amount: u32, multiplier: f32) -> Option<(i64, i64)> {
     let div = power_divisor(power);
     let drained = i64::from(amount) / div;
     (drained != 0).then(|| {

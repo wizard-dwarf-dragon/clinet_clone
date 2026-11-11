@@ -1060,11 +1060,15 @@ fn allowed_beyond_1_12() -> HashSet<&'static str> {
         // to that function rather than a copy of its table, so the colours are whatever the
         // player's own chain says and the two spellings cannot drift.
         "GetQuestDifficultyColor",
-        // 2.0's predicate over 1.12's own modified-click *bindings*: 1.12 has
-        // `GetModifiedClick`/`SetModifiedClick` and its FrameXML tests the key itself, but
-        // registers nothing that does both steps. So this composes two verbs this client already
-        // answers rather than adding state.
+        // 2.0's modified-click bindings (script/compat/classic_api/modified_click.rs): a named
+        // action (`CHATLINK`, `DRESSUP`, ...) mapped to a modifier-and-button, which 1.12's
+        // FrameXML spells as a bare `IsShiftKeyDown()` at each site. The predicate, the two
+        // accessors and the two enumerators share one table, seeded with the stock pairs.
         "IsModifiedClick",
+        "GetModifiedClick",
+        "SetModifiedClick",
+        "GetNumModifiedClickActions",
+        "GetModifiedClickAction",
         // ClassicAPI's object pools, the frame and font-string halves beside the texture pool
         // already here (`compat/classic_api/pools.rs`): a canvas map pools a frame per pin and a
         // FontString per label, and calls both at file scope the way pfUI calls
@@ -1175,6 +1179,129 @@ fn allowed_beyond_1_12() -> HashSet<&'static str> {
         // ui_quest_log.rs's line builders already had in hand (ReqCreatureOrGOId, ReqItemId) and
         // were discarding after formatting the sentence.
         "GetQuestLogLeaderBoardID",
+        // ClassicAPI's macro language (script/compat/classic_api/macro_run.rs and lua/macros.lua):
+        // the conditional-option parser, the text runner and the running-macro readers. 1.12 runs
+        // a macro body as chat lines and knows no `[options]`; every command a line resolves to
+        // goes out through the verb the stock slash command already calls.
+        "SecureCmdOptionParse",
+        "RunMacroText",
+        "StopMacro",
+        "GetRunningMacro",
+        "GetRunningMacroButton",
+        "GetMacroBody",
+        "GetMacroItem",
+        "SetMacroSpell",
+        "SetMacroItem",
+        // ClassicAPI's action-bar readers (classic_api/action.rs, lua/action_bar.lua): the modern
+        // namespace and the bare predicates beside 1.12's own `HasAction`/`IsConsumableAction`.
+        "C_ActionBar",
+        "GetActionBarPage",
+        "HasBonusActionBar",
+        "IsItemAction",
+        "IsStackableAction",
+        // ClassicAPI's binding extensions (script/keybind.rs, classic_api/keybind.rs): a key bound
+        // straight to a spell, item, macro or button click, and the reverse lookup. 1.12 binds a
+        // key only to a command a Bindings.xml declares.
+        "SetBindingSpell",
+        "SetBindingItem",
+        "SetBindingMacro",
+        "SetBindingClick",
+        "GetBindingByKey",
+        // The labels of the two focus binding rows (lua/input.lua); 1.12 has no focus and so no
+        // strings for them.
+        "BINDING_NAME_FOCUSTARGET",
+        "BINDING_NAME_TARGETFOCUS",
+        // ClassicAPI's pointer and click readers (script/pointer.rs, script/button.rs,
+        // lua/input.lua): what 1.12 hands a handler only as `arg1` and `this`.
+        "GetMouseButtonClicked",
+        "GetMouseButtonName",
+        "GetMouseFoci",
+        "GetClickFrame",
+        "GetCurrentKeyBoardFocus",
+        // The two protected-call helpers modern FrameXML-derived code calls (lua/input.lua).
+        // Nothing is tainted here, so each is a plain protected call.
+        "securecallmethod",
+        "secureexecuterange",
+        // ClassicAPI's chat readers (classic_api/chat_ext.rs, lua/social.lua): the event and
+        // sender of the chat line being handled, the player's own away flags, a system line
+        // printed locally, and the name completions.
+        "GetCurrentChatEvent",
+        "GetCurrentChatGUID",
+        "SendSystemMessage",
+        "IsChatAFK",
+        "IsChatDND",
+        "C_AutoComplete",
+        // ClassicAPI's social and reputation conveniences (lua/social.lua): each composes 1.12's
+        // own verbs (`AddFriend`/`RemoveFriend`, `ExpandFactionHeader`/`CollapseFactionHeader`).
+        "AddOrRemoveFriend",
+        "ExpandAllFactionHeaders",
+        "CollapseAllFactionHeaders",
+        // ClassicAPI's quest and gossip counts (lua/quest.lua, classic_api/quest_log.rs):
+        // 1.12 answers the gossip lists only as flat tuples a caller has to count.
+        "GetNumGossipOptions",
+        "GetNumGossipAvailableQuests",
+        "GetNumGossipActiveQuests",
+        "GetQuestLogCompletionText",
+        // ClassicAPI's instance readers (classic_api/instance_info.rs): 1.12 has `IsInInstance`
+        // and nothing that names the instance.
+        "GetInstanceInfo",
+        "IsActiveBattlefieldArena",
+        // ClassicAPI's structured combat log (classic_api/combat_log.rs): the entry store, its
+        // filter and cursor verbs, and the unit-flag constants an entry's flags are tested
+        // against. 1.12 delivers combat only as the worded `CHAT_MSG_COMBAT_*` lines.
+        "CombatLogGetCurrentEventInfo",
+        "CombatLog_Object_IsA",
+        "CombatLogAddFilter",
+        "CombatLogResetFilter",
+        "CombatLogGetRetentionTime",
+        "CombatLogSetRetentionTime",
+        "CombatLogGetNumEntries",
+        "CombatLogSetCurrentEntry",
+        "CombatLogAdvanceEntry",
+        "CombatLogGetCurrentEntry",
+        "CombatLogClearEntries",
+        "COMBATLOG_OBJECT_AFFILIATION_MINE",
+        "COMBATLOG_OBJECT_AFFILIATION_PARTY",
+        "COMBATLOG_OBJECT_AFFILIATION_RAID",
+        "COMBATLOG_OBJECT_AFFILIATION_OUTSIDER",
+        "COMBATLOG_OBJECT_AFFILIATION_MASK",
+        "COMBATLOG_OBJECT_REACTION_FRIENDLY",
+        "COMBATLOG_OBJECT_REACTION_NEUTRAL",
+        "COMBATLOG_OBJECT_REACTION_HOSTILE",
+        "COMBATLOG_OBJECT_REACTION_MASK",
+        "COMBATLOG_OBJECT_CONTROL_PLAYER",
+        "COMBATLOG_OBJECT_CONTROL_NPC",
+        "COMBATLOG_OBJECT_CONTROL_MASK",
+        "COMBATLOG_OBJECT_TYPE_PLAYER",
+        "COMBATLOG_OBJECT_TYPE_NPC",
+        "COMBATLOG_OBJECT_TYPE_PET",
+        "COMBATLOG_OBJECT_TYPE_GUARDIAN",
+        "COMBATLOG_OBJECT_TYPE_OBJECT",
+        "COMBATLOG_OBJECT_TYPE_MASK",
+        "COMBATLOG_OBJECT_TARGET",
+        "COMBATLOG_OBJECT_FOCUS",
+        "COMBATLOG_OBJECT_MAINTANK",
+        "COMBATLOG_OBJECT_MAINASSIST",
+        "COMBATLOG_OBJECT_RAIDTARGET1",
+        "COMBATLOG_OBJECT_RAIDTARGET2",
+        "COMBATLOG_OBJECT_RAIDTARGET3",
+        "COMBATLOG_OBJECT_RAIDTARGET4",
+        "COMBATLOG_OBJECT_RAIDTARGET5",
+        "COMBATLOG_OBJECT_RAIDTARGET6",
+        "COMBATLOG_OBJECT_RAIDTARGET7",
+        "COMBATLOG_OBJECT_RAIDTARGET8",
+        "COMBATLOG_OBJECT_RAIDTARGET_MASK",
+        "COMBATLOG_OBJECT_NONE",
+        "COMBATLOG_OBJECT_SPECIAL_MASK",
+        "COMBATLOG_FILTER_ME",
+        "COMBATLOG_FILTER_MINE",
+        "COMBATLOG_FILTER_MY_PET",
+        "COMBATLOG_FILTER_FRIENDLY_UNITS",
+        "COMBATLOG_FILTER_HOSTILE_PLAYERS",
+        "COMBATLOG_FILTER_HOSTILE_UNITS",
+        "COMBATLOG_FILTER_NEUTRAL_UNITS",
+        "COMBATLOG_FILTER_UNKNOWN_UNITS",
+        "COMBATLOG_FILTER_EVERYTHING",
     ]
     .into_iter()
     .collect()

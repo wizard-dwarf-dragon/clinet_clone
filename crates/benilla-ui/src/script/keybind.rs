@@ -154,6 +154,86 @@ pub(crate) struct KeybindState {
     requests: Vec<KeybindRequest>,
     /// Set by `BenillaBindCapture`: the host swallows raw input and hands the page the chord.
     capture_armed: bool,
+    /// The saved layer's direct-action rows, `(key, command)`: a `SPELL name`, `ITEM name`,
+    /// `MACRO name` or `CLICK button:mouse` command names no registered row, so it cannot sit in
+    /// an [`Entry`]'s key list. They live for the session: the binding files hold registered
+    /// commands only.
+    direct: Vec<(String, String)>,
+    /// The override layer, oldest first: unsaved bindings a frame owns, which outrank the saved
+    /// table while they stand.
+    overrides: Vec<OverrideBinding>,
+}
+
+/// One override binding: the owning frame's id, whether it is a priority override, the key and
+/// the command (a registered name or a direct action).
+#[derive(Clone, Debug)]
+struct OverrideBinding {
+    owner: u32,
+    priority: bool,
+    key: String,
+    command: String,
+}
+
+/// Whether `command` is one of the four direct actions rather than a registered command's name.
+pub fn is_direct_action(command: &str) -> bool {
+    ["SPELL ", "ITEM ", "MACRO ", "CLICK "].iter().any(|p| {
+        command
+            .get(..p.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(p))
+    })
+}
+
+/// The keys a press of `key` tries, in order: the key itself, then the same base key with fewer
+/// modifiers, dropping `ALT` first, then `CTRL`, then `SHIFT`, larger sets before smaller ones.
+fn modifier_reductions(key: &str) -> Vec<String> {
+    let mut rest = key;
+    let (mut alt, mut ctrl, mut shift) = (false, false, false);
+    loop {
+        if let Some(r) = rest.strip_prefix("ALT-") {
+            alt = true;
+            rest = r;
+        } else if let Some(r) = rest.strip_prefix("CTRL-") {
+            ctrl = true;
+            rest = r;
+        } else if let Some(r) = rest.strip_prefix("SHIFT-") {
+            shift = true;
+            rest = r;
+        } else {
+            break;
+        }
+    }
+    // Every subset of the held modifiers, most modifiers first; among equals the one that keeps
+    // `SHIFT` and then `CTRL` comes first, which is the documented order.
+    let mut sets: Vec<(bool, bool, bool)> = Vec::new();
+    for a in [true, false] {
+        for c in [true, false] {
+            for h in [true, false] {
+                if (a && !alt) || (c && !ctrl) || (h && !shift) {
+                    continue;
+                }
+                sets.push((a, c, h));
+            }
+        }
+    }
+    let count = |s: &(bool, bool, bool)| u8::from(s.0) + u8::from(s.1) + u8::from(s.2);
+    let rank = |s: &(bool, bool, bool)| u8::from(s.2) * 4 + u8::from(s.1) * 2 + u8::from(s.0);
+    sets.sort_by(|x, y| count(y).cmp(&count(x)).then(rank(y).cmp(&rank(x))));
+    sets.into_iter()
+        .map(|(a, c, h)| {
+            let mut out = String::new();
+            if a {
+                out.push_str("ALT-");
+            }
+            if c {
+                out.push_str("CTRL-");
+            }
+            if h {
+                out.push_str("SHIFT-");
+            }
+            out.push_str(rest);
+            out
+        })
+        .collect()
 }
 
 impl KeybindState {
@@ -171,8 +251,15 @@ impl KeybindState {
         let Some(key) = normalize_binding_key(key) else {
             return false;
         };
-        // Deviation: an unregistered command answers nil where the reference stores the string
-        // and answers 1, because this table only holds key lists of registered commands.
+        // A direct action names no registered row and is kept beside the table.
+        if let Some(action) = command.filter(|c| is_direct_action(c)) {
+            self.unbind(&key);
+            self.direct.push((key, action.to_owned()));
+            self.generation += 1;
+            return true;
+        }
+        // Deviation: any other unregistered command answers nil where the reference stores the
+        // string and answers 1, because this table only holds key lists of registered commands.
         let cmd_idx = match command {
             Some(name) => match self.by_name.get(&name.to_ascii_uppercase()) {
                 Some(&i) => Some(i),
@@ -180,14 +267,105 @@ impl KeybindState {
             },
             None => None,
         };
-        for e in &mut self.entries {
-            e.keys.retain(|k| k != &key);
-        }
+        self.unbind(&key);
         if let Some(i) = cmd_idx {
             self.entries[i].keys.push(key);
         }
         self.generation += 1;
         true
+    }
+
+    /// Drop `key` from the saved layer, registered rows and direct actions alike.
+    fn unbind(&mut self, key: &str) {
+        for e in &mut self.entries {
+            e.keys.retain(|k| k != key);
+        }
+        self.direct.retain(|(k, _)| k != key);
+    }
+
+    /// The saved layer's command on exactly `key`.
+    fn saved_command(&self, key: &str) -> Option<&str> {
+        self.entries
+            .iter()
+            .find(|e| e.keys.iter().any(|k| k == key))
+            .map(|e| e.name.as_str())
+            .or_else(|| {
+                self.direct
+                    .iter()
+                    .find(|(k, _)| k == key)
+                    .map(|(_, c)| c.as_str())
+            })
+    }
+
+    /// The override standing on exactly `key`: the newest priority one, else the newest normal one.
+    fn override_command(&self, key: &str) -> Option<&str> {
+        let newest = |priority: bool| {
+            self.overrides
+                .iter()
+                .rev()
+                .find(|o| o.key == key && o.priority == priority)
+                .map(|o| o.command.as_str())
+        };
+        newest(true).or_else(|| newest(false))
+    }
+
+    /// Whether a press can run `command`: a registered row or a direct action.
+    fn runnable(&self, command: &str) -> bool {
+        is_direct_action(command) || self.by_name.contains_key(&command.to_ascii_uppercase())
+    }
+
+    /// What a press of `key` runs: for the key and then each smaller modifier set, the override
+    /// before the saved binding, skipping a command nothing can run.
+    fn command_for_press(&self, key: &str) -> Option<&str> {
+        for candidate in modifier_reductions(key) {
+            for found in [
+                self.override_command(&candidate),
+                self.saved_command(&candidate),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                if self.runnable(found) {
+                    return Some(found);
+                }
+            }
+        }
+        None
+    }
+
+    /// `SetOverrideBinding(owner, isPriority, key, command)`: replace the owner's override on
+    /// `key`, or remove it when `command` is empty. `false` for a key no binding can hold.
+    pub(crate) fn set_override(
+        &mut self,
+        owner: u32,
+        priority: bool,
+        key: &str,
+        command: Option<&str>,
+    ) -> bool {
+        let Some(key) = normalize_binding_key(&key.to_ascii_uppercase()) else {
+            return false;
+        };
+        self.overrides
+            .retain(|o| !(o.owner == owner && o.key == key));
+        if let Some(command) = command.filter(|c| !c.is_empty()) {
+            self.overrides.push(OverrideBinding {
+                owner,
+                priority,
+                key,
+                command: command.to_owned(),
+            });
+        }
+        self.generation += 1;
+        true
+    }
+
+    /// `ClearOverrideBindings(owner)`: drop every override the frame owns.
+    pub(crate) fn clear_overrides(&mut self, owner: u32) {
+        let before = self.overrides.len();
+        self.overrides.retain(|o| o.owner != owner);
+        if self.overrides.len() != before {
+            self.generation += 1;
+        }
     }
 
     /// The live key lists in entry order, as a stored set holds them.
@@ -202,6 +380,10 @@ impl KeybindState {
                 e.keys = keys.clone();
             }
         }
+        // A chord the loaded set gives a registered command is no longer a direct action's.
+        let entries = &self.entries;
+        self.direct
+            .retain(|(key, _)| !entries.iter().any(|e| e.keys.contains(key)));
         self.generation += 1;
     }
 
@@ -406,6 +588,72 @@ impl super::UiScript {
             .collect()
     }
 
+    /// The chords the registered rows' key lists do not cover, as `(key, command)` for dispatch:
+    /// every direct action of the saved layer, then the standing override of each overridden key.
+    /// Later rows outrank earlier ones and all of them outrank [`Self::keybind_snapshot`].
+    pub fn keybind_layered(&self) -> Vec<(String, String)> {
+        let model = self.model_mut();
+        let kb = &model.keybinds;
+        let mut out = kb.direct.clone();
+        let mut seen: Vec<&str> = Vec::new();
+        for o in &kb.overrides {
+            if seen.contains(&o.key.as_str()) {
+                continue;
+            }
+            seen.push(&o.key);
+            if let Some(command) = kb.override_command(&o.key) {
+                out.push((o.key.clone(), command.to_owned()));
+            }
+        }
+        out
+    }
+
+    /// Run a direct-action binding's command, each through the verb its stock counterpart is:
+    /// `SPELL` is `CastSpellByName`, `ITEM` a `/use` macro line, `MACRO` the macro run an action
+    /// button does, `CLICK` the named button's own `Click`. Anything else is ignored.
+    pub fn run_direct_binding(&mut self, command: &str) {
+        let Some((kind, rest)) = command.split_once(' ') else {
+            return;
+        };
+        let rest = rest.trim();
+        let ran: mlua::Result<()> = match kind.to_ascii_uppercase().as_str() {
+            "SPELL" => self
+                .lua
+                .load("local f = CastSpellByName if f then f(...) end")
+                .call(rest),
+            "ITEM" => self
+                .lua
+                .load("local f = RunMacroText if f then f(\"/use \" .. (...)) end")
+                .call(rest),
+            "MACRO" => {
+                // A macro is named, or given by its index.
+                let index = rest.parse::<u32>().unwrap_or_else(|_| {
+                    self.lua
+                        .load("return GetMacroIndexByName(...) or 0")
+                        .call::<u32>(rest)
+                        .unwrap_or(0)
+                });
+                if index > 0 {
+                    self.run_macro(index, Some("LeftButton"), None);
+                }
+                Ok(())
+            }
+            "CLICK" => {
+                let (name, mouse) = rest.split_once(':').unwrap_or((rest, "LeftButton"));
+                self.lua
+                    .load(
+                        "local name, mouse = ... local b = getglobal(name) \
+                         if type(b) == \"table\" and type(b.Click) == \"function\" then b:Click(mouse) end",
+                    )
+                    .call((name, mouse))
+            }
+            _ => Ok(()),
+        };
+        if let Err(e) = ran {
+            self.push_error(e);
+        }
+    }
+
     /// Bumped by every table change; re-derive dispatch when it moves.
     pub fn keybinds_generation(&self) -> u64 {
         self.model_mut().keybinds.generation
@@ -439,6 +687,24 @@ pub(crate) fn register_addon_bindings(lua: &Lua, addon: &str, bindings: &[AddonB
         .expect("model app_data")
         .keybinds
         .register_addon(addon, bindings);
+}
+
+/// A string argument, or a number read as its text; `None` for anything else.
+pub(crate) fn text_arg(v: &Value) -> Option<String> {
+    match v {
+        Value::String(s) => Some(s.to_string_lossy()),
+        Value::Integer(n) => Some(n.to_string()),
+        Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    }
+}
+
+/// The `CLICK` command for a named button; the mouse button defaults to the left one.
+pub(crate) fn click_command(button: &str, mouse: Option<String>) -> String {
+    format!(
+        "CLICK {button}:{}",
+        mouse.as_deref().unwrap_or("LeftButton")
+    )
 }
 
 /// The binding globals. `GetBinding` returns command, category, key1, key2, which is not 1.12's
@@ -507,19 +773,80 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             Ok(MultiValue::from_iter(out))
         })?,
     )?;
+    // `GetBindingAction(key [, checkOverride])`: the saved layer's command on exactly `key`, or
+    // with `checkOverride` the standing override first. `""` when the key is free.
     lua.globals().set(
         "GetBindingAction",
-        lua.create_function(|lua, key: String| {
+        lua.create_function(|lua, (key, check_override): (String, Option<Value>)| {
             let model = lua.app_data_mut::<Model>().expect("model app_data");
             let key = key.to_ascii_uppercase();
-            let name = model
-                .keybinds
-                .entries
-                .iter()
-                .find(|e| e.keys.iter().any(|k| k == &key))
-                .map(|e| e.name.as_str())
+            let kb = &model.keybinds;
+            let layered = matches!(check_override, Some(v) if !matches!(v, Value::Nil | Value::Boolean(false)));
+            let name = layered
+                .then(|| kb.override_command(&key))
+                .flatten()
+                .or_else(|| kb.saved_command(&key))
                 .unwrap_or("");
             lua.create_string(name)
+        })?,
+    )?;
+    // `GetBindingByKey(key)`: what a press of `key` runs, overrides and the smaller modifier sets
+    // included; nil when nothing would.
+    lua.globals().set(
+        "GetBindingByKey",
+        lua.create_function(|lua, key: String| {
+            let model = lua.app_data_mut::<Model>().expect("model app_data");
+            match model.keybinds.command_for_press(&key.to_ascii_uppercase()) {
+                Some(command) => Ok(Value::String(lua.create_string(command)?)),
+                None => Ok(Value::Nil),
+            }
+        })?,
+    )?;
+    // The four typed setters: `SetBinding` with the direct-action command spelled for the caller.
+    for (name, prefix, usage) in [
+        (
+            "SetBindingSpell",
+            "SPELL",
+            "Usage: SetBindingSpell(\"KEY\", \"spellname\")",
+        ),
+        (
+            "SetBindingItem",
+            "ITEM",
+            "Usage: SetBindingItem(\"KEY\", \"itemname\")",
+        ),
+        (
+            "SetBindingMacro",
+            "MACRO",
+            "Usage: SetBindingMacro(\"KEY\", \"macroname\"|macroId)",
+        ),
+    ] {
+        lua.globals().set(
+            name,
+            lua.create_function(move |lua, (key, what): (Value, Value)| {
+                let (Some(key), Some(what)) = (text_arg(&key), text_arg(&what)) else {
+                    return Err(mlua::Error::runtime(usage));
+                };
+                let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+                let ok = model
+                    .keybinds
+                    .set_binding(&key, Some(&format!("{prefix} {what}")));
+                Ok(ok.then_some(1))
+            })?,
+        )?;
+    }
+    lua.globals().set(
+        "SetBindingClick",
+        lua.create_function(|lua, (key, button, mouse): (Value, Value, Value)| {
+            let (Some(key), Some(button)) = (text_arg(&key), text_arg(&button)) else {
+                return Err(mlua::Error::runtime(
+                    "Usage: SetBindingClick(\"KEY\", \"buttonName\" [, \"mouseButton\"])",
+                ));
+            };
+            let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+            let ok = model
+                .keybinds
+                .set_binding(&key, Some(&click_command(&button, text_arg(&mouse))));
+            Ok(ok.then_some(1))
         })?,
     )?;
     lua.globals().set(
@@ -594,6 +921,150 @@ mod tests {
             },
         ]);
         s
+    }
+
+    #[test]
+    fn a_direct_action_binds_beside_the_table_and_steals_like_any_binding() {
+        let s = script();
+        assert_eq!(
+            s.eval::<i64>(r#"return SetBindingSpell("SPACE", "Frostbolt")"#)
+                .unwrap(),
+            1
+        );
+        // The key left JUMP, and the saved layer answers the action.
+        assert_eq!(
+            s.eval::<String>(r#"return GetBindingKey("JUMP")"#).unwrap(),
+            "NUMPAD0"
+        );
+        assert_eq!(
+            s.eval::<String>(r#"return GetBindingAction("SPACE")"#)
+                .unwrap(),
+            "SPELL Frostbolt"
+        );
+        assert_eq!(
+            s.keybind_layered(),
+            vec![("SPACE".to_owned(), "SPELL Frostbolt".to_owned())]
+        );
+        assert_eq!(
+            s.eval::<i64>(r#"return SetBindingItem("F1", "Hearthstone")"#)
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            s.eval::<i64>(r#"return SetBindingMacro("F2", "Burst")"#)
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            s.eval::<i64>(r#"return SetBindingClick("F3", "SomeButton")"#)
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            s.eval::<String>(r#"return SetBindingClick("F4", "SomeButton", "RightButton") and GetBindingAction("F4")"#)
+                .unwrap(),
+            "CLICK SomeButton:RightButton"
+        );
+        assert_eq!(
+            s.eval::<String>(r#"return GetBindingAction("F1")"#)
+                .unwrap(),
+            "ITEM Hearthstone"
+        );
+        assert_eq!(
+            s.eval::<String>(r#"return GetBindingAction("F2")"#)
+                .unwrap(),
+            "MACRO Burst"
+        );
+        assert_eq!(
+            s.eval::<String>(r#"return GetBindingAction("F3")"#)
+                .unwrap(),
+            "CLICK SomeButton:LeftButton"
+        );
+        // A registered command takes the key back, and an unbind frees it.
+        assert_eq!(
+            s.eval::<i64>(r#"return SetBinding("SPACE", "JUMP")"#)
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            s.eval::<String>(r#"return GetBindingAction("SPACE")"#)
+                .unwrap(),
+            "JUMP"
+        );
+        assert_eq!(s.eval::<i64>(r#"return SetBinding("F1")"#).unwrap(), 1);
+        assert_eq!(
+            s.eval::<String>(r#"return GetBindingAction("F1")"#)
+                .unwrap(),
+            ""
+        );
+        // An invalid key and a missing name.
+        assert!(s
+            .eval::<bool>(r#"return SetBindingSpell("NOTAKEY", "Frostbolt") == nil"#)
+            .unwrap());
+        assert!(!s
+            .eval::<bool>(r#"return (pcall(SetBindingSpell, "F5"))"#)
+            .unwrap());
+    }
+
+    #[test]
+    fn get_binding_by_key_tries_smaller_modifier_sets_in_order() {
+        assert_eq!(
+            super::modifier_reductions("ALT-CTRL-SHIFT-1"),
+            [
+                "ALT-CTRL-SHIFT-1",
+                "CTRL-SHIFT-1",
+                "ALT-SHIFT-1",
+                "ALT-CTRL-1",
+                "SHIFT-1",
+                "CTRL-1",
+                "ALT-1",
+                "1"
+            ]
+        );
+        assert_eq!(
+            super::modifier_reductions("ALT-SHIFT-1"),
+            ["ALT-SHIFT-1", "SHIFT-1", "ALT-1", "1"]
+        );
+        let s = script();
+        assert_eq!(
+            s.eval::<String>(r#"return GetBindingByKey("alt-shift-space")"#)
+                .unwrap(),
+            "JUMP"
+        );
+        assert!(s
+            .eval::<bool>(r#"return GetBindingByKey("F9") == nil"#)
+            .unwrap());
+        s.run(r#"SetBindingSpell("SHIFT-SPACE", "Blink")"#).unwrap();
+        assert_eq!(
+            s.eval::<String>(r#"return GetBindingByKey("ALT-SHIFT-SPACE")"#)
+                .unwrap(),
+            "SPELL Blink"
+        );
+    }
+
+    #[test]
+    fn a_direct_binding_runs_through_the_stock_verb() {
+        let mut s = script();
+        s.run(
+            r#"
+            ran = {}
+            CastSpellByName = function(name) table.insert(ran, "cast:" .. name) end
+            local b = CreateFrame("Button", "DirectProbeButton", UIParent)
+            b:SetScript("OnClick", function() table.insert(ran, "click:" .. arg1) end)
+        "#,
+        )
+        .unwrap();
+        s.run_direct_binding("SPELL Frostbolt");
+        s.run_direct_binding("CLICK DirectProbeButton:RightButton");
+        s.run_direct_binding("CLICK NoSuchButton:LeftButton");
+        s.run_direct_binding("MACRO NoSuchMacro");
+        s.run_direct_binding("JUMP");
+        assert_eq!(
+            s.eval::<String>(r#"return table.concat(ran, ",")"#)
+                .unwrap(),
+            "cast:Frostbolt,click:RightButton"
+        );
+        assert_eq!(s.take_errors(), Vec::<String>::new());
     }
 
     #[test]

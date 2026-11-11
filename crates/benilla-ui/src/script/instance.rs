@@ -28,6 +28,19 @@ impl super::UiScript {
         }
     }
 
+    /// Push the current map's `Map.dbc` id and localized name, `None` outside the world.
+    pub fn set_instance_map(&mut self, map: Option<(u32, &str)>) {
+        let mut model = self.model_mut();
+        let same = match (&model.instance_map, map) {
+            (Some((id, name)), Some((new_id, new_name))) => *id == new_id && name == new_name,
+            (None, None) => true,
+            _ => false,
+        };
+        if !same {
+            model.instance_map = map.map(|(id, name)| (id, name.to_string()));
+        }
+    }
+
     /// Push `CanShowResetInstances()`'s answer; the app owns its terms (the ownership latch, the
     /// last dungeon, its age and the current map).
     pub fn set_can_reset_instances(&mut self, can: bool) {

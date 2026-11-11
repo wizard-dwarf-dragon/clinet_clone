@@ -1052,6 +1052,43 @@ pub(super) fn wants_press_visual(model: &Model, h: FrameHandle, button: &str) ->
 /// 1, the mouse `0x779280`/`0x7793a4` pass 0): a LootButton then does nothing at all, not even its
 /// `OnClick` (`0x4c182b`); every other kind ignores it.
 pub(super) fn click_button(lua: &Lua, id: u32, button: &str, down: bool, scripted: bool) {
+    with_click(lua, button, || {
+        click_button_handlers(lua, id, button, down, scripted)
+    });
+}
+
+/// The name `GetMouseButtonClicked` answers for a handler's button: the five device names as they
+/// are, anything else `"UNKNOWN"`.
+pub(super) fn clicked_name(button: &str) -> &'static str {
+    match button {
+        "LeftButton" => "LeftButton",
+        "RightButton" => "RightButton",
+        "MiddleButton" => "MiddleButton",
+        "Button4" => "Button4",
+        "Button5" => "Button5",
+        _ => "UNKNOWN",
+    }
+}
+
+/// Run `f` with `button` as the click `GetMouseButtonClicked` reports, restoring the outer click
+/// afterwards: a handler that clicks a second button sees that one until its handler ends.
+pub(super) fn with_click<R>(lua: &Lua, button: &str, f: impl FnOnce() -> R) -> R {
+    let depth = {
+        let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+        model.click_stack.push(clicked_name(button));
+        model.click_stack.len() - 1
+    };
+    let out = f();
+    // Truncate rather than pop: a handler that raised through a nested click must not leave
+    // that click's entry behind.
+    lua.app_data_mut::<Model>()
+        .expect("model app_data")
+        .click_stack
+        .truncate(depth);
+    out
+}
+
+fn click_button_handlers(lua: &Lua, id: u32, button: &str, down: bool, scripted: bool) {
     let mut take_loot = None;
     let fire = {
         let mut model = lua.app_data_mut::<Model>().expect("model app_data");

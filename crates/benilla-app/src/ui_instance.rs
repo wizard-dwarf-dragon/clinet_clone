@@ -419,6 +419,9 @@ fn feed_instance(
     }
 
     script.set_instance_type(here.and_then(|m| maps.as_ref().and_then(|c| c.0.instance_type(m))));
+    // `GetInstanceInfo`'s name and id: the row's own name, empty for a map with none.
+    let here_name = here.and_then(|m| maps.as_ref().and_then(|c| c.0.name(m)));
+    script.set_instance_map(here.map(|m| (m, here_name.unwrap_or(""))));
     let party_dungeon = |m: u32| maps.as_ref().is_some_and(|c| c.0.is_party_dungeon(m));
     script.set_can_reset_instances(state.can_reset(here, &party_dungeon, now));
 }

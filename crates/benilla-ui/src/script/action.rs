@@ -72,6 +72,9 @@ pub struct ActionUse {
     /// `UseAction`'s third argument, which only the self-cast bindings (`SELFACTIONBUTTON1`-`12`)
     /// pass, through `ActionButtonUp(id, 1)`.
     pub on_self: bool,
+    /// The mouse button of the click handler `UseAction` was called from, `None` from a key
+    /// binding or any other caller. A macro in the slot reads it for its `[button:N]` conditions.
+    pub button: Option<&'static str>,
 }
 
 impl super::UiScript {
@@ -214,7 +217,12 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             if check_cursor && model.cursor.is_some() {
                 super::cursor::place_action(&mut model, action);
             } else {
-                model.action_uses.push(ActionUse { action, on_self });
+                let button = model.click_stack.last().copied();
+                model.action_uses.push(ActionUse {
+                    action,
+                    on_self,
+                    button,
+                });
             }
             Ok(())
         })?,

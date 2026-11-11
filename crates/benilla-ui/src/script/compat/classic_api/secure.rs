@@ -19,10 +19,10 @@
 //! - The per-header **shared table** a snippet writes a bare global into (`held = false` in
 //!   `Cinematic/MenuWheel.lua:484`): correct, and per header, via `setfenv` onto one table per
 //!   frame whose `__index` is `_G` so the rest of the API still resolves.
-//! - The **binding** half (`ClearBindings`, `SetBindingClick`, …): **no-ops**, because this client
-//!   has no override-binding layer for them to write into. A wheel opened with the mouse works; the
-//!   hold-a-key-and-release path does not, and that is the one piece of those two files still
-//!   missing. Named here rather than silently absent so the next pass knows where to start.
+//! - The **binding** half (`ClearBindings`, `SetBindingClick`, …): **no-ops**. The override
+//!   layer they would write into exists (`override_bindings.rs`), but these methods are not
+//!   wired to it. A wheel opened with the mouse works; the hold-a-key-and-release path does not,
+//!   and that is the one piece of those two files still missing.
 //! - The attribute-driven snippets (`_onshow`, `_onhide`, `_onattributechanged`): **not run**.
 //!   `SetAttribute` is a plain store here, so nothing drives them. The only shipped use in this
 //!   corpus is the `_onhide` above, whose body is the two lines already covered by the bullet

@@ -322,6 +322,36 @@ pub(crate) const REGISTERED: &[Registered] = &[
     // is its name string): a friendly cast that binds nothing falls back to the caster.
     // `TOGGLEAUTOSELFCAST` toggles it.
     same("autoSelfCast", "0"),
+    ours(
+        "ActionButtonUseKeyDown",
+        "0",
+        "the later-era switch between using an action on the key's press and on its release; \
+         registered at the release default, which is what the action bar and the direct-action \
+         bindings do, so a reader gets an answer. Writing 1 is stored and changes nothing",
+    ),
+    // `C_AutoComplete`'s three switches, read by the name-completion list itself.
+    ours(
+        "autoCompleteResortNamesOnRecency",
+        "1",
+        "whether the chat name completions list this session's whisper partners first, newest \
+         first, ahead of the alphabetical rest",
+    ),
+    ours(
+        "autoCompleteWhenEditingFromCenter",
+        "1",
+        "whether a name completion with the cursor inside the typed text matches what follows \
+         the cursor anywhere later in the name",
+    ),
+    ours(
+        "autoCompleteUseContext",
+        "1",
+        "whether the chat name completions honour the caller's include and exclude flags",
+    ),
+    ours(
+        "combatLogRetentionTime",
+        "300",
+        "how many seconds the structured combat log keeps an entry",
+    ),
     // The five saved camera views and the live index, at the reference's names and default strings;
     // owned by [`crate::player::camera_view`]. Registered so a `SaveView` persists.
     same(
@@ -6188,6 +6218,27 @@ mod tests {
             (
                 "InterfaceVolume",
                 "nothing reads it, here or in any installed addon; benilla has no UI-sound bus",
+            ),
+            (
+                "autoCompleteResortNamesOnRecency",
+                "`C_AutoComplete.GetAutoCompleteResults` (classic_api/lua/autocomplete.lua)",
+            ),
+            (
+                "autoCompleteWhenEditingFromCenter",
+                "`C_AutoComplete.GetAutoCompleteResults` (classic_api/lua/autocomplete.lua)",
+            ),
+            (
+                "autoCompleteUseContext",
+                "`C_AutoComplete`'s flag filter (classic_api/lua/autocomplete.lua)",
+            ),
+            (
+                "combatLogRetentionTime",
+                "`CombatLogGetRetentionTime` and the entry store's trim (classic_api/combat_log.rs)",
+            ),
+            (
+                "ActionButtonUseKeyDown",
+                "an addon's `GetCVarBool` (Cinematic/Camera.lua); the action bar and the \
+                 direct-action bindings act on the release whatever it holds",
             ),
             // ClassicAPI's three stored-only cast conveniences: an addon's options panel is the
             // reader; the client never stands, dismounts or unshifts for the player.

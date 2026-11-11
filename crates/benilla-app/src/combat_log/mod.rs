@@ -4,6 +4,9 @@
 //! `COMBAT_TEXT_UPDATE`); they run in that order. The two legs have different CVar gates and
 //! classification rules.
 //!
+//! A third consumer, [`record`], keeps the same outcome as the structured entry
+//! `COMBAT_LOG_EVENT_UNFILTERED` carries; it has no gate of its own.
+//!
 //! The completed swing and the environmental-damage log also drive animation; those handlers
 //! ([`crate::creature_anim::net`]) register after these, so the line runs before the animation.
 
@@ -22,6 +25,7 @@ use crate::ui_chat::ChatLog;
 use crate::ui_unit::{CombatTextEvent, UnitCombatFeedback};
 
 pub(crate) mod chat;
+pub(crate) mod record;
 pub(crate) mod text;
 
 /// The chat line's read-only inputs, built into a [`chat::ChatCtx`] per packet.
@@ -103,6 +107,7 @@ fn on_attacker_state(In(ev): In<SessionEvent>, c: Ctx, mut l: Sinks) {
     if let SessionEvent::AttackerState(s) = ev {
         let ctx = c.ctx();
         chat::attacker_state(s, &ctx, &l.stores, &l.poses, &mut l.log);
+        record::attacker_state(&s, &ctx, &l.stores, &mut l.log);
     }
 }
 
@@ -110,6 +115,7 @@ fn on_spell_damage_log(In(ev): In<SessionEvent>, c: Ctx, mut l: Sinks) {
     if let SessionEvent::SpellDamageLog(s) = ev {
         let ctx = c.ctx();
         chat::spell_damage_log(s, &ctx, &l.stores, &l.poses, &mut l.log);
+        record::spell_damage_log(&s, &ctx, &l.stores, &mut l.log);
         text::spell_damage_log(
             s,
             &c.index,
@@ -129,10 +135,12 @@ fn on_spell_damage_log(In(ev): In<SessionEvent>, c: Ctx, mut l: Sinks) {
 /// (`0x626dee`) and a zero jumps to the epilogue `0x6271b4`, so no line, number or word.
 fn on_periodic_aura_log(In(ev): In<SessionEvent>, c: Ctx, mut l: Sinks) {
     if let SessionEvent::PeriodicAuraLog(s) = ev {
+        let ctx = c.ctx();
+        // The structured entry is not a display, so the display gate below does not hold it.
+        record::periodic_aura_log(&s, &ctx, &l.stores, &mut l.log);
         if !c.periodic.0 {
             return;
         }
-        let ctx = c.ctx();
         chat::periodic_aura_log(&s, &ctx, &l.stores, &l.poses, &mut l.log);
         text::periodic_aura_log(
             s,
@@ -154,6 +162,7 @@ fn on_spell_heal_log(In(ev): In<SessionEvent>, c: Ctx, mut l: Sinks) {
     if let SessionEvent::SpellHealLog(s) = ev {
         let ctx = c.ctx();
         chat::spell_heal_log(s, &ctx, &l.stores, &l.poses, &mut l.log);
+        record::spell_heal_log(&s, &ctx, &l.stores, &mut l.log);
         text::spell_heal_log(
             s,
             &c.index,
@@ -170,6 +179,7 @@ fn on_spell_energize_log(In(ev): In<SessionEvent>, c: Ctx, mut l: Sinks) {
     if let SessionEvent::SpellEnergizeLog(s) = ev {
         let ctx = c.ctx();
         chat::spell_energize_log(s, &ctx, &l.stores, &l.poses, &mut l.log);
+        record::spell_energize_log(&s, &ctx, &l.stores, &mut l.log);
         text::spell_energize_log(s, &c.self_guid, &mut l.center);
     }
 }
@@ -178,6 +188,7 @@ fn on_damage_shield(In(ev): In<SessionEvent>, c: Ctx, mut l: Sinks) {
     if let SessionEvent::DamageShield(s) = ev {
         let ctx = c.ctx();
         chat::damage_shield(s, &ctx, &l.stores, &l.poses, &mut l.log);
+        record::damage_shield(&s, &ctx, &l.stores, &mut l.log);
         text::damage_shield(
             s,
             &c.index,
@@ -194,6 +205,7 @@ fn on_spell_log_miss(In(ev): In<SessionEvent>, c: Ctx, mut l: Sinks) {
     if let SessionEvent::SpellLogMiss(s) = ev {
         let ctx = c.ctx();
         chat::spell_log_miss(&s, &ctx, &l.stores, &l.poses, &mut l.log);
+        record::spell_log_miss(&s, &ctx, &l.stores, &mut l.log);
         text::spell_log_miss(
             s,
             &c.index,
@@ -214,6 +226,7 @@ fn on_party_kill_log(In(ev): In<SessionEvent>, c: Ctx, mut l: Sinks) {
     if let SessionEvent::PartyKillLog(k) = ev {
         let ctx = c.ctx();
         chat::party_kill_log(k, &ctx, &l.stores, &l.poses, &mut l.log);
+        record::party_kill_log(&k, &ctx, &l.stores, &mut l.log);
     }
 }
 
@@ -221,6 +234,7 @@ fn on_spell_insta_kill_log(In(ev): In<SessionEvent>, c: Ctx, mut l: Sinks) {
     if let SessionEvent::SpellInstaKillLog(k) = ev {
         let ctx = c.ctx();
         chat::spell_insta_kill_log(k, &ctx, &l.stores, &l.poses, &mut l.log);
+        record::spell_insta_kill_log(&k, &ctx, &l.stores, &mut l.log);
     }
 }
 
@@ -232,6 +246,7 @@ fn on_spell_outcome_log(In(ev): In<SessionEvent>, c: Ctx, mut l: Sinks) {
     };
     let ctx = c.ctx();
     chat::spell_outcome_log(o, immune, &ctx, &l.stores, &l.poses, &mut l.log);
+    record::spell_outcome_log(&o, immune, &ctx, &l.stores, &mut l.log);
 }
 
 fn on_spell_dispel_log(In(ev): In<SessionEvent>, c: Ctx, mut l: Sinks) {
@@ -266,6 +281,7 @@ fn on_environmental_damage_log(In(ev): In<SessionEvent>, c: Ctx, mut l: Sinks) {
     if let SessionEvent::EnvironmentalDamageLog(e) = ev {
         let ctx = c.ctx();
         chat::environmental_damage_log(e, &ctx, &l.stores, &l.poses, &mut l.log);
+        record::environmental_damage_log(&e, &ctx, &l.stores, &mut l.log);
     }
 }
 

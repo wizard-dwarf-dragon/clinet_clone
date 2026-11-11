@@ -8,6 +8,10 @@
 //!
 //! `[rec+0x568]` is the book the spell resolved from, 0 the player's and 1 the pet's. benilla
 //! resolves against the player's book only, so a macro that casts a pet spell binds nothing.
+//!
+//! That derivation is the fallback. The macro language (`benilla_ui`'s `lua/macros.lua`) reads the
+//! body first, with its conditions, `#showtooltip`/`#show` and a script's `SetMacroSpell`; this
+//! file answers for the bodies it has nothing to say about, a `CastSpellByName(` call among them.
 
 use benilla_ui::script::{resolve_spell_by_name, SpellBookState};
 
@@ -36,6 +40,10 @@ pub(crate) enum BoundSpell {
     Unresolved,
     /// A spell id: the slot shows that spell's state.
     Spell(u32),
+    /// An item id: the slot shows that item's state. The reference has no such record; it is
+    /// what a `/use` or `/equip` line, `#showtooltip <item>` or `SetMacroItem` binds
+    /// (`benilla_ui::script::MacroShown::Item`).
+    Item(u32),
 }
 
 /// A macro body's runnable lines: the reference's tokenizer (`0x64ae50`) splits on either `\r` or

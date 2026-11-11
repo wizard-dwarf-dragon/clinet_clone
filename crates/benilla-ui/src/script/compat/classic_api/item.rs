@@ -313,6 +313,42 @@ fn find_in_bags(model: &Model, want: &Want) -> Option<ItemLoc> {
         .find(|loc| inst(model, loc).is_some_and(|i| want.matches(model, &i)))
 }
 
+/// What a macro line's item word resolved to ([`named_item`]).
+pub(super) struct NamedItem {
+    pub(super) loc: ItemLoc,
+    pub(super) item_id: u32,
+    /// Whether the item goes in an equipment slot, per its cached template; `false` while the
+    /// template is not cached.
+    pub(super) equippable: bool,
+}
+
+/// The item a macro line names by `item:N`, a link or a name: a worn one first, lowest slot
+/// first, then the carried bags. A bare number is not an item here; the macro language reads
+/// numbers as slots and spell ids before it asks.
+pub(super) fn named_item(model: &Model, v: &Value) -> Option<NamedItem> {
+    let Value::String(text) = v else {
+        return None;
+    };
+    if text.to_str().ok()?.trim().parse::<f64>().is_ok() {
+        return None;
+    }
+    let want = Want::parse(v)?;
+    let loc = (INVSLOT_FIRST_EQUIPPED as usize..=INVSLOT_LAST_EQUIPPED as usize)
+        .map(|slot| ItemLoc::Equipment { slot })
+        .find(|loc| inst(model, loc).is_some_and(|i| want.matches(model, &i)))
+        .or_else(|| find_in_bags(model, &want))?;
+    let item_id = inst(model, &loc)?.item_id;
+    let equippable = model
+        .item_templates
+        .get(&item_id)
+        .is_some_and(|t| t.inventory_type != 0);
+    Some(NamedItem {
+        loc,
+        item_id,
+        equippable,
+    })
+}
+
 /// The cached template for an item reference, or `None` while the query is still in flight. A miss
 /// records the ask the app turns into `CMSG_ITEM_QUERY`, exactly as the stock `GetItemInfo` does —
 /// so a modern caller warms the same cache rather than a parallel one.
@@ -652,6 +688,13 @@ fn opt_str(lua: &Lua, s: Option<&str>) -> mlua::Result<Value> {
         Some(s) => str_value(lua, s),
         None => Ok(Value::Nil),
     }
+}
+
+/// Whether a queued bag-slot use would be something other than a use: the app's drain sells the
+/// stack at an open merchant, moves it at an open bank, and repairs it under the repair cursor.
+/// A by-name verb asks for a use and nothing else, so it queues nothing while one of those holds.
+fn bag_use_is_not_a_use(model: &Model) -> bool {
+    model.merchant.is_some() || model.bank.is_some() || model.repair_mode
 }
 
 pub(super) fn install(lua: &Lua) -> mlua::Result<Table> {
@@ -1198,10 +1241,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<Table> {
                 carried_target(&model, &v)
             };
             if let Some(ItemLoc::Bag { bag, slot }) = found {
-                lua.app_data_mut::<Model>()
-                    .expect("model app_data")
-                    .container_uses
-                    .push((bag, slot));
+                let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+                if !bag_use_is_not_a_use(&model) {
+                    model.container_uses.push((bag, slot));
+                }
             }
             Ok(())
         })?,
@@ -1232,7 +1275,11 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<Table> {
             };
             let mut model = lua.app_data_mut::<Model>().expect("model app_data");
             match (found, dst) {
-                (Some(ItemLoc::Bag { bag, slot }), None) => model.container_uses.push((bag, slot)),
+                (Some(ItemLoc::Bag { bag, slot }), None) => {
+                    if !bag_use_is_not_a_use(&model) {
+                        model.container_uses.push((bag, slot));
+                    }
+                }
                 (Some(ItemLoc::Bag { bag, slot }), Some(dst_slot)) => {
                     model.container_moves.push(ContainerMove {
                         src_bag: bag,
@@ -2193,6 +2240,20 @@ mod tests {
                 .unwrap(),
             (1, 19)
         );
+    }
+
+    /// The app's drain turns a queued bag-slot use into a sale at an open merchant; a by-name
+    /// use must never be what sells an item.
+    #[test]
+    fn use_and_equip_by_name_queue_nothing_while_a_merchant_is_open() {
+        let mut s = with_sword_in_backpack();
+        s.set_merchant(Some(crate::script::merchant::MerchantState::default()));
+        s.run(r#"C_Item.UseItemByName("worn shortsword") C_Item.EquipItemByName(25)"#)
+            .unwrap();
+        assert!(s.take_container_uses().is_empty());
+        s.set_merchant(None);
+        s.run(r#"C_Item.UseItemByName("worn shortsword")"#).unwrap();
+        assert_eq!(s.take_container_uses(), vec![(0, 1)]);
     }
 
     #[test]

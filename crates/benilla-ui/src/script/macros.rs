@@ -280,6 +280,36 @@ fn pickup_macro(model: &mut Model, index: usize) -> bool {
     true
 }
 
+/// A macro argument as a 1-based index: a number or a numeric string is the index itself, any
+/// other string is a macro name looked up as `GetMacroIndexByName` does. `None` for a name no
+/// macro carries and for anything that is neither, which every caller treats as an index with no
+/// macro behind it.
+pub(in crate::script) fn macro_index_arg(model: &Model, v: Option<&Value>) -> Option<usize> {
+    match v? {
+        Value::String(s) => {
+            let text = s.to_string_lossy();
+            if let Ok(n) = text.trim().parse::<f64>() {
+                return (n >= 1.0).then_some(n as usize);
+            }
+            let i = model.macros.index_by_name(&text);
+            (i > 0).then_some(i)
+        }
+        v => usize::try_from(v.as_integer()?).ok().filter(|&i| i > 0),
+    }
+}
+
+/// The first index with no macro in it, the account tab before the character tab; 0 when both
+/// are full. `EditMacro` answers this for a name no macro carries.
+fn first_empty_slot(model: &Model) -> usize {
+    if model.macros.account.len() < MAX_MACROS {
+        model.macros.account.len() + 1
+    } else if model.macros.character.len() < MAX_MACROS {
+        MAX_MACROS + model.macros.character.len() + 1
+    } else {
+        0
+    }
+}
+
 fn opt_string(v: Option<&Value>) -> Option<String> {
     match v {
         Some(Value::String(s)) => Some(s.to_string_lossy()),
@@ -311,10 +341,12 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
 
     g.set(
         "GetMacroInfo",
-        lua.create_function(|lua, index: usize| {
+        lua.create_function(|lua, index: Value| {
             let model = lua.app_data_ref::<Model>().expect("model app_data");
-            let Some(m) = model.macros.get(index) else {
-                return Ok(MultiValue::from_vec(vec![Value::Nil]));
+            let Some(m) = macro_index_arg(&model, Some(&index)).and_then(|i| model.macros.get(i))
+            else {
+                // Four values on every path, as the reference pushes them.
+                return Ok(MultiValue::from_vec(vec![Value::Nil; 4]));
             };
             // Never nil. A macro with no icon reads as the engine's own default, because this
             // realm's `Blizzard_MacroUI.lua:84-85` takes `GetMacroInfo`'s texture straight into
@@ -399,10 +431,14 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "EditMacro",
         lua.create_function(|lua, args: MultiValue| {
             let a: Vec<Value> = args.into_iter().collect();
-            let Some(index) = a.first().and_then(|v| v.as_integer()).map(|i| i as usize) else {
-                return Ok(Value::Nil);
-            };
             let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+            let Some(index) = macro_index_arg(&model, a.first()) else {
+                // A name no macro carries edits nothing and answers where a new macro would go.
+                return Ok(match a.first() {
+                    Some(Value::String(_)) => Value::Integer(first_empty_slot(&model) as i64),
+                    _ => Value::Nil,
+                });
+            };
             // A nil icon leaves the icon alone: `MacroFrame_SaveMacro` passes nil on every save.
             let texture = match a.get(2) {
                 None | Some(Value::Nil) => None,
@@ -425,16 +461,22 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
 
     g.set(
         "DeleteMacro",
-        lua.create_function(|lua, index: usize| {
+        lua.create_function(|lua, index: Value| {
             let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+            let Some(index) = macro_index_arg(&model, Some(&index)) else {
+                return Ok(false);
+            };
             Ok(delete_macro(&mut model, index))
         })?,
     )?;
 
     g.set(
         "PickupMacro",
-        lua.create_function(|lua, index: usize| {
+        lua.create_function(|lua, index: Value| {
             let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+            let Some(index) = macro_index_arg(&model, Some(&index)) else {
+                return Ok(false);
+            };
             Ok(pickup_macro(&mut model, index))
         })?,
     )?;

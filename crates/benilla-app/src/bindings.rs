@@ -51,6 +51,9 @@ enum Bound {
     Spec(Cmd),
     /// An addon-declared binding, an index into [`BindingDispatch::addons`].
     Addon(u16),
+    /// A direct action (`SPELL name`, `ITEM name`, `MACRO name`, `CLICK button:mouse`), an index
+    /// into [`BindingDispatch::directs`].
+    Direct(u16),
 }
 
 /// The chord-to-binding map, rebuilt whenever the engine table's generation moves. Probe it
@@ -61,6 +64,8 @@ struct BindingDispatch {
     /// The addon bindings [`Bound::Addon`] indexes, in registration order; snapshotted with the
     /// map so the two agree on what an index means.
     addons: Vec<AddonBindingBody>,
+    /// The direct-action commands [`Bound::Direct`] indexes, snapshotted with the map.
+    directs: Vec<String>,
     /// The engine table's generation this map was built from, keyed per VM: a fresh VM restarts
     /// its counter at 0.
     seen_generation: crate::ui_script::VmMemo<Option<u64>>,
@@ -234,6 +239,25 @@ pub(crate) fn registry_commands() -> Vec<KeybindCommand> {
 /// registers it later.
 pub(crate) fn seed_bindings_for_vm(world: &mut World, script: &mut UiScript) {
     script.register_bindings(&registry_commands());
+    // The two focus commands the ClassicAPI client adds to the targeting section, unbound by
+    // default. Not `SPECS` rows, which are the 1.12 file's own and nothing else: they register
+    // as addon rows do, a Lua body each, so they list after the stock commands.
+    let focus =
+        |name: &str, body: &str, header: Option<&str>| benilla_ui::bindings_xml::AddonBinding {
+            name: name.to_owned(),
+            header: header.map(str::to_owned),
+            run_on_up: false,
+            hidden: false,
+            platform: None,
+            body: body.to_owned(),
+        };
+    script.register_addon_bindings(
+        "ClassicAPI",
+        &[
+            focus("FOCUSTARGET", r#"FocusUnit("target")"#, Some("TARGETING")),
+            focus("TARGETFOCUS", r#"TargetUnit("focus")"#, None),
+        ],
+    );
     let account = crate::local_state::bindings_account_path();
     let overrides = read_diff(&account).unwrap_or_default();
     script.seed_binding_set(1, Some(store::resolve(&overrides)));
@@ -380,6 +404,31 @@ fn sync_dispatch(script: Option<NonSendMut<UiScript>>, mut dispatch: ResMut<Bind
             }
         }
     }
+    // The direct actions and the override layer, after the saved rows so they replace a saved
+    // chord. An override naming a command nothing implements leaves the saved chord standing.
+    let mut directs: Vec<String> = Vec::new();
+    for (key, command) in script.keybind_layered() {
+        let bound = if benilla_ui::script::keybind::is_direct_action(&command) {
+            let Ok(i) = u16::try_from(directs.len()) else {
+                break;
+            };
+            directs.push(command);
+            Bound::Direct(i)
+        } else {
+            match by_name
+                .get(command.to_ascii_uppercase().as_str())
+                .or_else(|| by_name.get(command.as_str()))
+            {
+                Some(&bound) => bound,
+                None => continue,
+            }
+        };
+        if let Some(ch) = Chord::parse(&key) {
+            dispatch.map.insert(ch, bound);
+        }
+    }
+    drop(by_name);
+    dispatch.directs = directs;
     dispatch.addons = addons;
     script.fire_event("UPDATE_BINDINGS", vec![]);
 }
@@ -752,6 +801,7 @@ impl BindingDispatch {
         Self {
             map,
             addons: Vec::new(),
+            directs: Vec::new(),
             seen_generation: crate::ui_script::VmMemo::default(),
         }
     }
@@ -795,6 +845,16 @@ fn press(
                 if a.run_on_up {
                     state.latched.push((key, bound));
                 }
+            }
+            return;
+        }
+        // A direct action runs on the release, so the press only latches; the wheel has no
+        // release and runs at once.
+        Bound::Direct(i) => {
+            if matches!(key, BindKey::WheelUp | BindKey::WheelDown) {
+                run_direct(script, dispatch, i);
+            } else {
+                state.latched.push((key, bound));
             }
             return;
         }
@@ -846,10 +906,18 @@ fn release(
                         run_addon(script, a, "up");
                     }
                 }
+                Bound::Direct(i) => run_direct(script, dispatch, i),
             }
         } else {
             i += 1;
         }
+    }
+}
+
+/// Run a direct-action binding through the VM, which sends each kind down its stock verb.
+fn run_direct(script: &mut Option<NonSendMut<UiScript>>, dispatch: &BindingDispatch, index: u16) {
+    if let (Some(s), Some(command)) = (script.as_mut(), dispatch.directs.get(index as usize)) {
+        s.run_direct_binding(command);
     }
 }
 

@@ -17,10 +17,9 @@
 //! pushed per frame beside the modifiers (`ui_script/input.rs`), which is the device rather than
 //! the UI.
 //!
-//! Not built, for want of state rather than by choice:
-//! - `GetMouseButtonClicked()`: wants the button that triggered the handler currently running.
-//!   Handler dispatch (`script/event.rs`) passes the button to `OnClick` as an argument and keeps
-//!   no ambient "current event's button", which this getter would read.
+//! `GetMouseButtonClicked()` reads `Model::click_stack`, which the click dispatch
+//! (`script/button.rs`'s `with_click`) pushes around each of the six handlers that have a button
+//! behind them.
 
 use mlua::Lua;
 
@@ -93,12 +92,64 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
+    // `GetMouseButtonClicked()` → the button behind the click handler running right now, nil
+    // outside one. A helper the handler calls reads it too, which is the point: `arg1` is not in
+    // scope there.
+    g.set(
+        "GetMouseButtonClicked",
+        lua.create_function(|lua, ()| {
+            let model = lua.app_data_ref::<Model>().expect("model app_data");
+            Ok(model.click_stack.last().copied())
+        })?,
+    )?;
+
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use crate::script::UiScript;
+
+    /// The button is ambient only while one of the six click handlers runs, a nested `Click()`
+    /// shadows the outer one until it ends, and a name no device has reads `"UNKNOWN"`.
+    #[test]
+    fn get_mouse_button_clicked_follows_the_running_click_handler() {
+        let s = UiScript::new().unwrap();
+        assert_eq!(s.arity("GetMouseButtonClicked()").unwrap(), 1);
+        assert!(s
+            .eval::<bool>("return GetMouseButtonClicked() == nil")
+            .unwrap());
+        s.run(
+            r#"
+            seen = {}
+            local function helper() return GetMouseButtonClicked() end
+            inner = CreateFrame("Button", "ClickProbeInner", UIParent)
+            inner:SetScript("OnClick", function() table.insert(seen, "inner:" .. helper()) end)
+            outer = CreateFrame("Button", "ClickProbeOuter", UIParent)
+            outer:SetScript("PreClick", function() table.insert(seen, "pre:" .. helper()) end)
+            outer:SetScript("OnClick", function()
+                table.insert(seen, "on:" .. helper())
+                inner:Click("Wheel")
+                table.insert(seen, "back:" .. helper())
+            end)
+            outer:SetScript("PostClick", function() table.insert(seen, "post:" .. helper()) end)
+            outer:Click("RightButton")
+            inner:Click()
+            "#,
+        )
+        .unwrap();
+        assert_eq!(
+            s.eval::<String>(r#"return table.concat(seen, " ")"#)
+                .unwrap(),
+            "pre:RightButton on:RightButton inner:UNKNOWN back:RightButton post:RightButton \
+             inner:LeftButton"
+        );
+        assert!(
+            s.eval::<bool>("return GetMouseButtonClicked() == nil")
+                .unwrap(),
+            "nothing is left behind once the handlers end"
+        );
+    }
 
     /// The device's buttons, not the UI's presses: a right-drag begun on the world is what
     /// `Cinematic/Camera.lua:612` asks about, and `Model::mouse_down_on` — the map the pointer

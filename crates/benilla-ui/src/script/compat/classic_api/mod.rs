@@ -35,10 +35,12 @@ mod addons;
 mod animation;
 mod callback_registry;
 mod chat_bubbles;
+mod chat_ext;
 mod chat_info;
 mod class_color;
 mod color_mixin;
 mod color_util;
+pub(in crate::script) mod combat_log;
 mod container;
 mod creature_info;
 mod cvar;
@@ -56,6 +58,7 @@ mod friend_list;
 mod gossip;
 mod hooks;
 mod input;
+mod instance_info;
 mod item;
 mod item_location;
 mod item_mixin;
@@ -67,10 +70,12 @@ mod lua_ext;
 mod lua_half;
 mod macro_ext;
 mod macro_icons;
+pub(in crate::script) mod macro_run;
 mod map;
 mod math_ext;
 mod merchant_frame;
 mod misc;
+mod modified_click;
 mod uimap;
 // `pub(in …compat)` for its `plate_frame`, which SuperWoW's `UnitNameplate` shares.
 pub(in crate::script::compat) mod nameplate;
@@ -137,11 +142,13 @@ const CLASSIC_API_VERSION: i64 = 11800;
 const INTERFACE_VERSION: i64 = 11200;
 
 /// The once-a-frame upkeep of state this layer derives rather than is fed: which spells the
-/// activation overlay lights, and which totem slots have run out. Both fire their events from
+/// activation overlay lights, and which totem slots have run out, and which
+/// watched action slots changed range. All fire their events from
 /// here, so a handler sees them ahead of the frame's `OnUpdate`s.
 pub(in crate::script) fn tick(lua: &Lua) {
     spell_ext::refresh_overlay(lua);
     totem::expire(lua);
+    action::poll_range_checks(lua);
 }
 
 pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
@@ -169,6 +176,7 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set("C_NamePlate", nameplate::install(lua)?)?;
     g.set("C_NewItems", new_items::install(lua)?)?;
     override_bindings::install(lua)?;
+    modified_click::install(lua)?;
     g.set("C_Macro", macro_ext::install(lua)?)?;
     g.set("C_Item", item::install(lua)?)?;
     g.set("C_AddOns", addons::install(lua)?)?;
@@ -214,6 +222,9 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     event_util::install(lua)?;
     expansion::install(lua)?;
     input::install(lua)?;
+    chat_ext::install(lua)?;
+    instance_info::install(lua)?;
+    combat_log::install(lua)?;
     lua_ext::install(lua)?;
     // After the frame and addon surfaces it probes (`CreateFrame`, `IsAddOnLoaded`).
     lua51_probe_fallout::install(lua)?;
@@ -262,5 +273,7 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     macro_icons::install(lua)?;
     // Last: its files read the tables everything above installed.
     lua_half::install(lua)?;
+    // After the Lua half: the macro language calls names both halves define.
+    macro_run::install(lua)?;
     Ok(())
 }

@@ -101,6 +101,12 @@ enum Pending {
     /// One combat-log line, classified at the packet, waiting on its two endpoint names; the
     /// reference's deferred queue (`0xc4e208`) waits only on an item name.
     Combat(Box<super::combat::PendingCombat>),
+    /// One structured combat-log entry ([`crate::combat_log::record`]), built at the packet and
+    /// waiting on the same two names.
+    Record {
+        entry: Box<benilla_ui::script::CombatLogEntry>,
+        tries: u16,
+    },
     /// A ready event (client-composed lines; name-carrying notices).
     Event(ChatEvent),
 }
@@ -195,6 +201,14 @@ impl ChatLog {
     /// Queue one combat-log line, classified at the packet by [`super::combat`], for its names.
     pub(crate) fn push_combat(&mut self, line: super::combat::PendingCombat) {
         self.pending.push(Pending::Combat(Box::new(line)));
+    }
+
+    /// Queue one structured combat-log entry for its names.
+    pub(crate) fn push_combat_record(&mut self, entry: benilla_ui::script::CombatLogEntry) {
+        self.pending.push(Pending::Record {
+            entry: Box::new(entry),
+            tries: 0,
+        });
     }
 
     /// Queue a decoded `SMSG_CHANNEL_NOTIFY`; a guid tail waits for its names.
@@ -1015,6 +1029,34 @@ pub(super) fn feed_chat(
                 // No sentence is a real outcome: `/sit` prints nothing.
                 let Some(event) = event else { continue };
                 route(&mut script, &mut windows, &event);
+            }
+            Pending::Record { mut entry, tries } => {
+                // A name the cache has not answered yet is asked for and waited on; one that
+                // never comes leaves the entry to go out with the stock unknown word.
+                let mut wait = false;
+                for unit in [entry.source.as_mut(), entry.dest.as_mut()]
+                    .into_iter()
+                    .flatten()
+                {
+                    if unit.name.is_some() {
+                        continue;
+                    }
+                    unit.name = super::combat::object_name(
+                        unit.guid,
+                        guids.0.get(&unit.guid).and_then(|e| stores.get(*e).ok()),
+                        &names,
+                        &commands,
+                    );
+                    wait |= unit.name.is_none();
+                }
+                if wait && tries < NAME_MAX_TRIES {
+                    still.push(Pending::Record {
+                        entry,
+                        tries: tries + 1,
+                    });
+                    continue;
+                }
+                script.push_combat_log_entry(*entry);
             }
             Pending::Combat(mut line) => {
                 // Both names, ask-once within `tries`; guid 0 is already filled (`/chattest`).

@@ -236,6 +236,10 @@ pub use tabard::{
 pub use worldmap_arrow::ARROW_MODEL;
 
 pub(crate) use button::{set_label_font_justify_h_lua, LabelFont};
+pub use compat::classic_api::combat_log::{
+    CombatLogDamage, CombatLogEntry, CombatLogPrefix, CombatLogSuffix, CombatLogUnit,
+};
+pub use compat::classic_api::macro_run::MacroShown;
 pub use inspect::{InspectView, UnitReach};
 pub use item_stats::{item_usable, ItemSetView, ItemSpellView, ItemTemplateView, PlayerReqState};
 pub use item_text::ItemTextState;
