@@ -2,15 +2,13 @@
 //! carries. Kept apart from `unit.rs` (the GUID pair) only because that file is about GUIDs and
 //! these are not.
 //!
-//! Scope is what the installed addons actually call — `UnitClassBase` alone appears 33 times in
-//! pfUI, where it stops the load at file scope. Functions needing data no feed supplies
-//! (`UnitInRange`, `UnitInLineOfSight`, `GetUnitSpeed`, `UnitSpellHaste`, `UnitCreatedBySpell`)
-//! are listed in `docs/ADDON_COMPAT.md` rather than guessed at: a wrong range or speed is worse
-//! than an absent one, because a caller cannot tell it is wrong.
+//! These are the resolved-snapshot readers — `UnitClassBase` alone appears 33 times in pfUI,
+//! where it stops the load at file scope. The ones that read a raw descriptor column, a distance
+//! or a creature template are in `unit_fields.rs`.
 
 use mlua::Lua;
 
-use crate::script::binding_abi::flag;
+use super::unit_fields::{int_field, num_field};
 use crate::script::Model;
 
 /// Read one field off a unit token's snapshot, `None` for a token naming nothing live.
@@ -26,45 +24,82 @@ fn with_unit<T>(
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     let g = lua.globals();
 
-    // UnitSpellHaste(unit) → the unit's spell haste as a percentage.
+    // UnitSpellHaste(unit) → the unit's spell haste as a percentage, off `UNIT_MOD_CAST_SPEED`:
+    // the cast-time multiplier is 1.0 unhasted, so the percentage is `(1 / multiplier - 1) * 100`.
     //
-    // **0 is the answer, not a stub.** 1.12 has no haste stat: no `UNIT_FIELD` carries one, no
-    // item grants one, and no spell modifies cast speed by a percentage — so every unit on this
-    // realm genuinely has 0% spell haste, and that is what the real `ClassicAPI.dll` has to
-    // report too, there being nothing in the client for it to read. Returning it is strictly
-    // better than the absence this used to be: pfUI's player module calls it unguarded
-    // (`modules/player.lua:87`) whenever its haste readout is switched on, so a nil global raised
-    // once per 0.25s tick and took the whole "+N SP" line down with it.
+    // 0 for a unit that does not resolve and for one whose column is absent or not positive —
+    // the unhasted answer, which on 1.12 is nearly every unit: no item grants haste, and only a
+    // handful of auras (Curse of Tongues, Mind-numbing Poison) move the multiplier at all.
     //
-    // Listed in ClassicAPI's own surface (`docs/classic-api-functions.md`), which is why this is
-    // built rather than declined on 1.12 grounds — the realm ships that DLL, and an addon written
-    // against it is entitled to the function existing.
+    // pfUI's player module calls it unguarded into a `string.format("%.1f%%")`
+    // (`modules/player.lua:87`), so the answer is always a number.
     g.set(
         "UnitSpellHaste",
         lua.create_function(|lua, token: Option<String>| {
-            let model = lua.app_data_ref::<Model>().expect("model app_data");
-            // Gated on the unit resolving at all, so an unknown token answers nil as every other
-            // unit verb here does rather than claiming 0% for a unit that is not there.
-            let Some(token) = token else { return Ok(None) };
-            Ok(model.unit(&token).map(|_| 0.0f64))
+            let speed = with_unit(lua, &token, |u| num_field(u, "modCastSpeed")).flatten();
+            Ok(match speed {
+                Some(m) if m > 0.0 => (1.0 / m - 1.0) * 100.0,
+                _ => 0.0,
+            })
         })?,
     )?;
 
-    // UnitClassBase(unit) → the uppercase class token ("WARRIOR"), i.e. the second value stock
-    // `UnitClass` already returns. Players only: a creature has no class row, and answering one
-    // would make `UnitClassBase(unit)` a truthy class for every mob.
+    // UnitClassBase(unit) → classFile, classID: the uppercase class token ("WARRIOR"), stock
+    // `UnitClass`'s second value, and the `ChrClasses.dbc` row. Players only: a creature has no
+    // class row, and answering one would make `UnitClassBase(unit)` a truthy class for every mob.
+    // Two nils for a unit with no class; a missing argument raises, as `UnitClass` does.
     g.set(
         "UnitClassBase",
         lua.create_function(|lua, token: Option<String>| {
-            Ok(with_unit(lua, &token, |u| u.class_file.clone()).flatten())
+            if token.is_none() {
+                return Err(mlua::Error::runtime(r#"Usage: UnitClassBase("unit")"#));
+            }
+            let model = lua.app_data_ref::<Model>().expect("model app_data");
+            let Some(u) = token.as_deref().and_then(|t| model.unit(t)) else {
+                return Ok((None, None));
+            };
+            let Some(file) = u.class_file.clone() else {
+                return Ok((None, None));
+            };
+            // The class byte of `UNIT_FIELD_BYTES_0` when the raw block is there; a snapshot
+            // built without one (an out-of-range roster member) finds the row by its token.
+            let id = int_field(u, "bytes0")
+                .map(|b| (b >> 8) & 0xFF)
+                .filter(|id| *id != 0)
+                .or_else(|| {
+                    model
+                        .class_info
+                        .iter()
+                        .find(|(_, c)| c.class_file.eq_ignore_ascii_case(&file))
+                        .map(|(id, _)| i64::from(*id))
+                });
+            Ok((Some(file), id))
         })?,
     )?;
 
-    // UnitRaceBase(unit) → the race file token ("NightElf"), stock `UnitRace`'s second value.
+    // UnitRaceBase(unit) → raceFile, raceID: the race file token ("NightElf"), stock `UnitRace`'s
+    // second value, and the `ChrRaces.dbc` row. Two nils for a unit with no race.
     g.set(
         "UnitRaceBase",
         lua.create_function(|lua, token: Option<String>| {
-            Ok(with_unit(lua, &token, |u| u.race_file.clone()).flatten())
+            let model = lua.app_data_ref::<Model>().expect("model app_data");
+            let Some(u) = token.as_deref().and_then(|t| model.unit(t)) else {
+                return Ok((None, None));
+            };
+            let Some(file) = u.race_file.clone() else {
+                return Ok((None, None));
+            };
+            let id = int_field(u, "bytes0")
+                .map(|b| b & 0xFF)
+                .filter(|id| *id != 0)
+                .or_else(|| {
+                    model
+                        .race_info
+                        .iter()
+                        .find(|(_, r)| r.client_file_string.eq_ignore_ascii_case(&file))
+                        .map(|(id, _)| i64::from(*id))
+                });
+            Ok((Some(file), id))
         })?,
     )?;
 
@@ -77,25 +112,13 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // UnitIsMinion(unit): a unit owned by someone — `UNIT_FIELD_SUMMONEDBY`/charmer/creator,
-    // which `UnitState::owner` already resolves for the `"<token>owner"` grammar.
-    g.set(
-        "UnitIsMinion",
-        lua.create_function(|lua, token: Option<String>| {
-            Ok(flag(
-                with_unit(lua, &token, |u| u.owner != 0).unwrap_or(false),
-            ))
-        })?,
-    )?;
-
     // UnitIsFeignDeath(unit): `UNIT_DYNAMIC_FLAGS` bit 0x20, the hunter feign. Players only in
     // practice, but the flag is read raw rather than gated, as the reference's own tests are.
+    // A boolean; false for a token naming nothing.
     g.set(
         "UnitIsFeignDeath",
         lua.create_function(|lua, token: Option<String>| {
-            Ok(flag(
-                with_unit(lua, &token, |u| u.dynamic_flags & 0x20 != 0).unwrap_or(false),
-            ))
+            Ok(with_unit(lua, &token, |u| u.dynamic_flags & 0x20 != 0).unwrap_or(false))
         })?,
     )?;
 
@@ -112,56 +135,115 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // plate's styling partway, which is what made styled nameplates come out misaligned rather than
     // simply unstyled.
     //
-    // nil for a unit with no cached creature template, and for a player (who has no creature type
-    // at all) — the same absence stock `UnitCreatureType` reports as nil.
+    // nil for a unit with no cached creature template. A player is 7, Humanoid: every playable
+    // race is one, which is what the reference's own type resolver answers for a player.
     g.set(
         "UnitCreatureTypeID",
         lua.create_function(|lua, token: Option<String>| {
-            Ok(with_unit(lua, &token, |u| u.creature_type_id).flatten())
+            Ok(with_unit(lua, &token, |u| {
+                if u.is_player {
+                    Some(HUMANOID)
+                } else {
+                    u.creature_type_id
+                }
+            })
+            .flatten())
         })?,
     )?;
 
-    // UnitPower(unit[, powerType]) / UnitPowerMax(unit[, powerType]) → the later-client getters
+    // UnitPower(unit[, powerType[, unmodified]]) / UnitPowerMax(…) → the later-client getters
     // stock 1.12 spells `UnitMana`/`UnitManaMax`. With no `powerType` they answer the unit's
     // *active* slot, exactly as the stock pair does. The optional second argument is the whole
     // reason the verb exists: it reads a slot the unit is not currently on, which is how pfUI draws
     // a shapeshifted druid's mana (`api/unitframes.lua:1601`'s own comment says so) while the
     // active slot is energy or rage.
     //
-    // An out-of-range `powerType` answers 0, not nil: upstream's return is a number, and pfUI's
-    // `UnitPower(unitstr, powerType) or 0` shows a caller treating it as one.
-    g.set(
-        "UnitPower",
-        lua.create_function(|lua, (token, power_type): (Option<String>, Option<i64>)| {
-            Ok(with_unit(lua, &token, |u| slot(power_type, u.power, &u.powers)).unwrap_or(0))
-        })?,
-    )?;
-    g.set(
-        "UnitPowerMax",
-        lua.create_function(|lua, (token, power_type): (Option<String>, Option<i64>)| {
-            Ok(with_unit(lua, &token, |u| {
-                slot(power_type, u.max_power, &u.max_powers)
-            })
-            .unwrap_or(0))
-        })?,
-    )?;
+    // Always a number: 0 for a unit that does not resolve, which pfUI's
+    // `UnitPower(unitstr, powerType) or 0` shows a caller assuming.
+    //
+    // UnitPowerMissing(…) is the pair's difference, floored at 0.
+    for (name, which) in [
+        ("UnitPower", Which::Current),
+        ("UnitPowerMax", Which::Max),
+        ("UnitPowerMissing", Which::Missing),
+    ] {
+        g.set(
+            name,
+            lua.create_function(
+                move |lua, (token, power_type, raw): (Option<String>, mlua::Value, mlua::Value)| {
+                    let power_type = match power_type {
+                        mlua::Value::Integer(i) => Some(i),
+                        mlua::Value::Number(n) => Some(n as i64),
+                        _ => None,
+                    };
+                    let raw = !matches!(raw, mlua::Value::Nil | mlua::Value::Boolean(false));
+                    Ok(with_unit(lua, &token, |u| {
+                        let (cur, max) = power_pair(u, power_type, raw);
+                        match which {
+                            Which::Current => cur,
+                            Which::Max => max,
+                            Which::Missing => max.saturating_sub(cur),
+                        }
+                    })
+                    .unwrap_or(0))
+                },
+            )?,
+        )?;
+    }
 
     Ok(())
 }
 
-/// Pick the power slot a `UnitPower`-family call asked for: the active value when the argument is
-/// absent, otherwise the indexed slot. A negative or past-the-end index reads 0 rather than
-/// panicking or wrapping — `Enum.PowerType.None` is -1 and `HealthCost` is -2, so a caller really
-/// can pass one.
-fn slot(power_type: Option<i64>, active: u32, slots: &[u32; 5]) -> u32 {
-    match power_type {
-        None => active,
-        Some(i) => usize::try_from(i)
-            .ok()
-            .and_then(|i| slots.get(i))
-            .copied()
-            .unwrap_or(0),
+/// `CreatureType.dbc` row 7, the type of every playable race.
+const HUMANOID: u32 = 7;
+
+/// Which of the three `UnitPower`-family answers a binding gives.
+#[derive(Clone, Copy)]
+enum Which {
+    Current,
+    Max,
+    Missing,
+}
+
+/// What divides a raw power column into the number Lua shows: rage is stored tenfold, happiness
+/// a thousandfold (`0x86f978`, the table `UnitMana` divides by).
+const POWER_DIVISOR: [u32; 5] = [1, 10, 1, 1, 1000];
+
+/// The `(current, max)` a `UnitPower`-family call asked for.
+///
+/// The slot is `power_type` when it names one of the five descriptor slots; `5` and `6` (runes,
+/// runic power) are real enum values with no slot and read 0; anything else — absent, negative
+/// (`Enum.PowerType.None` is -1, `HealthCost` -2) or past the enum — is the unit's primary power.
+///
+/// `raw` skips the display divisor: the descriptor's own column when the snapshot carries the raw
+/// block, otherwise the shown value scaled back up.
+fn power_pair(u: &crate::script::UnitState, power_type: Option<i64>, raw: bool) -> (u32, u32) {
+    let slot = match power_type {
+        Some(i @ 0..=4) => i as usize,
+        Some(5 | 6) => return (0, 0),
+        _ => usize::from(u.power_type),
+    };
+    let primary = slot == usize::from(u.power_type);
+    let shown = |active: u32, slots: &[u32; 5]| -> u32 {
+        // The active slot is carried apart from the five, so a snapshot that fills only it still
+        // answers its own primary.
+        match slots.get(slot) {
+            Some(v) if !primary || *v != 0 => *v,
+            _ if primary => active,
+            _ => 0,
+        }
+    };
+    let (cur, max) = (shown(u.power, &u.powers), shown(u.max_power, &u.max_powers));
+    if !raw {
+        return (cur, max);
     }
+    let divisor = POWER_DIVISOR.get(slot).copied().unwrap_or(1);
+    let column = |prefix: &str, shown: u32| -> u32 {
+        int_field(u, &format!("{prefix}{}", slot + 1))
+            .and_then(|v| u32::try_from(v).ok())
+            .unwrap_or_else(|| shown.saturating_mul(divisor))
+    };
+    (column("power", cur), column("maxPower", max))
 }
 
 #[cfg(test)]
@@ -169,7 +251,9 @@ mod tests {
     use crate::script::{UiScript, UnitState};
 
     #[test]
-    fn class_and_race_base_answer_the_token_halves() {
+    fn class_and_race_base_answer_the_token_and_the_row_id() {
+        use crate::script::RecValue;
+
         let mut s = UiScript::new().unwrap();
         s.set_unit(
             "target",
@@ -179,19 +263,21 @@ mod tests {
                 class_file: Some("WARRIOR".into()),
                 race: Some("Night Elf".into()),
                 race_file: Some("NightElf".into()),
+                // Race 4 (Night Elf), class 1 (Warrior), the two low bytes.
+                fields: vec![("bytes0", RecValue::Int(0x0104))],
                 ..Default::default()
             }),
         );
         assert_eq!(
-            s.eval::<String>(r#"return UnitClassBase("target")"#)
+            s.eval::<(String, i64)>(r#"return UnitClassBase("target")"#)
                 .unwrap(),
-            "WARRIOR",
-            "the uppercase token, not the localized name"
+            ("WARRIOR".to_string(), 1),
+            "the uppercase token, not the localized name, then the class row"
         );
         assert_eq!(
-            s.eval::<String>(r#"return UnitRaceBase("target")"#)
+            s.eval::<(String, i64)>(r#"return UnitRaceBase("target")"#)
                 .unwrap(),
-            "NightElf"
+            ("NightElf".to_string(), 4)
         );
         // A creature carries no class row; answering one would make every mob truthy.
         s.set_unit(
@@ -202,42 +288,92 @@ mod tests {
             }),
         );
         assert_eq!(
-            s.eval::<Option<String>>(r#"return UnitClassBase("npc")"#)
+            s.eval::<i64>(r##"return select("#", UnitClassBase("npc"))"##)
                 .unwrap(),
-            None
+            2,
+            "two nils, not one and not none"
+        );
+        assert!(s
+            .eval::<bool>(
+                r#"local a, b = UnitClassBase("npc")
+                   local c, d = UnitRaceBase("nobody")
+                   return a == nil and b == nil and c == nil and d == nil"#
+            )
+            .unwrap());
+        assert!(
+            s.run("UnitClassBase()").is_err(),
+            "a missing unit raises, as UnitClass does"
+        );
+    }
+
+    /// A snapshot with no raw descriptor block — a roster member out of range — still names its
+    /// row, through the fed `ChrClasses`/`ChrRaces` tokens.
+    #[test]
+    fn the_row_id_falls_back_to_the_fed_class_and_race_tables() {
+        use crate::script::{ClassInfo, RaceInfo};
+
+        let mut s = UiScript::new().unwrap();
+        s.set_class_info(
+            [(
+                8,
+                ClassInfo {
+                    name: "Mage".into(),
+                    class_file: "MAGE".into(),
+                },
+            )]
+            .into_iter()
+            .collect(),
+        );
+        s.set_race_info(
+            [(
+                7,
+                RaceInfo {
+                    name: "Gnome".into(),
+                    client_file_string: "Gnome".into(),
+                    faction_group: Some("Alliance".into()),
+                },
+            )]
+            .into_iter()
+            .collect(),
+        );
+        s.set_unit(
+            "party1",
+            Some(UnitState {
+                exists: true,
+                class_file: Some("MAGE".into()),
+                race_file: Some("Gnome".into()),
+                ..Default::default()
+            }),
+        );
+        assert_eq!(
+            s.eval::<(String, i64)>(r#"return UnitClassBase("party1")"#)
+                .unwrap(),
+            ("MAGE".to_string(), 8)
+        );
+        assert_eq!(
+            s.eval::<(String, i64)>(r#"return UnitRaceBase("party1")"#)
+                .unwrap(),
+            ("Gnome".to_string(), 7)
         );
     }
 
     #[test]
-    fn minion_and_feign_read_their_own_fields_as_one_or_nil() {
+    fn feign_death_is_a_boolean_and_false_for_nobody() {
         let mut s = UiScript::new().unwrap();
-        s.set_unit(
-            "pet",
-            Some(UnitState {
-                exists: true,
-                owner: 42,
-                dynamic_flags: 0x20,
-                ..Default::default()
-            }),
-        );
         s.set_unit(
             "target",
             Some(UnitState {
                 exists: true,
+                dynamic_flags: 0x20,
                 ..Default::default()
             }),
         );
-        assert_eq!(s.eval::<i64>(r#"return UnitIsMinion("pet")"#).unwrap(), 1);
-        assert_eq!(
-            s.eval::<i64>(r#"return UnitIsFeignDeath("pet")"#).unwrap(),
-            1
-        );
-        assert_eq!(
-            s.eval::<Option<i64>>(r#"return UnitIsMinion("target")"#)
-                .unwrap(),
-            None,
-            "nil, not 0 — the 1.12 predicate shape"
-        );
+        assert!(s
+            .eval::<bool>(r#"return UnitIsFeignDeath("target") == true"#)
+            .unwrap());
+        assert!(s
+            .eval::<bool>(r#"return UnitIsFeignDeath("nobody") == false"#)
+            .unwrap());
     }
 
     /// A cat-form druid: energy is the active slot, mana is still sitting in slot 0. The state every
@@ -296,23 +432,76 @@ mod tests {
     }
 
     /// `Enum.PowerType.None` is -1 and `HealthCost` is -2, so a negative index is a real call, not
-    /// a hypothetical. It must answer the number 0 — upstream's return is a number, and pfUI's own
-    /// `UnitPower(unitstr, powerType) or 0` shows a caller assuming one.
+    /// a hypothetical: it means "the primary power", as does any value past the enum. Only 5 and
+    /// 6, the two enum values with no descriptor slot, read 0.
     #[test]
-    fn an_out_of_range_power_type_is_zero_not_nil_or_a_panic() {
+    fn a_power_type_outside_the_five_slots_is_the_primary_or_zero_never_nil() {
         let mut s = UiScript::new().unwrap();
         s.set_unit("player", Some(shapeshifted_druid()));
-        for bad in ["-1", "-2", "5", "99"] {
+        for primary in ["-1", "-2", "99", "nil"] {
             assert_eq!(
-                s.eval::<i64>(&format!(r#"return UnitPower("player", {bad})"#))
+                s.eval::<i64>(&format!(r#"return UnitPower("player", {primary})"#))
                     .unwrap(),
-                0,
-                "UnitPower(player, {bad})"
+                60,
+                "UnitPower(player, {primary})"
             );
         }
-        // A token naming nothing is 0 too, for the same reason.
+        for slotless in ["5", "6"] {
+            assert_eq!(
+                s.eval::<i64>(&format!(r#"return UnitPower("player", {slotless})"#))
+                    .unwrap(),
+                0,
+                "UnitPower(player, {slotless})"
+            );
+        }
+        // A token naming nothing is 0, a number a caller can do arithmetic on.
         assert_eq!(
             s.eval::<i64>(r#"return UnitPower("nobody", 0)"#).unwrap(),
+            0
+        );
+    }
+
+    /// The third argument skips the display divisor: rage is stored tenfold. The deficit is taken
+    /// between the two shown values, so 1000/55 raw is 100 - 5 = 95, not (1000 - 55) / 10.
+    #[test]
+    fn unmodified_reads_the_raw_column_and_missing_is_the_shown_difference() {
+        use crate::script::RecValue;
+
+        let mut s = UiScript::new().unwrap();
+        s.set_unit(
+            "player",
+            Some(UnitState {
+                exists: true,
+                power_type: 1,
+                power: 5,
+                max_power: 100,
+                powers: [0, 5, 0, 0, 0],
+                max_powers: [0, 100, 0, 0, 0],
+                fields: vec![
+                    ("power2", RecValue::Int(55)),
+                    ("maxPower2", RecValue::Int(1000)),
+                ],
+                ..Default::default()
+            }),
+        );
+        assert_eq!(
+            s.eval::<(i64, i64)>(
+                r#"return UnitPower("player", 1, true), UnitPowerMax("player", 1, true)"#
+            )
+            .unwrap(),
+            (55, 1000)
+        );
+        assert_eq!(
+            s.eval::<(i64, i64, i64)>(
+                r#"return UnitPowerMissing("player"), UnitPowerMissing("player", 1),
+                          UnitPowerMissing("player", 1, true)"#
+            )
+            .unwrap(),
+            (95, 95, 945)
+        );
+        assert_eq!(
+            s.eval::<i64>(r#"return UnitPowerMissing("nobody")"#)
+                .unwrap(),
             0
         );
     }
@@ -352,10 +541,10 @@ mod tests {
         );
     }
 
-    /// A unit with no cached creature template — and a player, who has no creature type at all —
-    /// answers nil, the same absence stock `UnitCreatureType` reports.
+    /// A unit with no cached creature template answers nil, the same absence stock
+    /// `UnitCreatureType` reports; a player is a Humanoid.
     #[test]
-    fn a_unit_with_no_creature_template_answers_nil_rather_than_zero() {
+    fn a_unit_with_no_creature_template_answers_nil_and_a_player_is_humanoid() {
         let mut s = UiScript::new().unwrap();
         s.set_unit(
             "player",
@@ -365,8 +554,20 @@ mod tests {
                 ..Default::default()
             }),
         );
+        s.set_unit(
+            "target",
+            Some(UnitState {
+                exists: true,
+                ..Default::default()
+            }),
+        );
         assert_eq!(
-            s.eval::<Option<i64>>(r#"return UnitCreatureTypeID("player")"#)
+            s.eval::<i64>(r#"return UnitCreatureTypeID("player")"#)
+                .unwrap(),
+            7
+        );
+        assert_eq!(
+            s.eval::<Option<i64>>(r#"return UnitCreatureTypeID("target")"#)
                 .unwrap(),
             None,
             "zero would read as a real creature type"
@@ -397,19 +598,28 @@ mod tests {
         );
     }
 
-    /// A token naming nobody answers nil, as every other unit verb in this module does, rather
-    /// than claiming 0% for a unit that is not there.
+    /// The percentage is the inverse of the cast-time multiplier: half the cast time is 100%
+    /// haste, a slowing curse is negative, and a unit that does not resolve is unhasted.
     #[test]
-    fn spell_haste_is_nil_for_a_unit_that_does_not_resolve() {
-        let s = UiScript::new().unwrap();
-        assert_eq!(
-            s.eval::<Option<f64>>(r#"return UnitSpellHaste("nobody")"#)
-                .unwrap(),
-            None
+    fn spell_haste_inverts_the_cast_speed_multiplier() {
+        use crate::script::RecValue;
+
+        let mut s = UiScript::new().unwrap();
+        let unit = |m: f64| UnitState {
+            exists: true,
+            fields: vec![("modCastSpeed", RecValue::Num(m))],
+            ..Default::default()
+        };
+        s.set_unit("player", Some(unit(0.5)));
+        s.set_unit("target", Some(unit(1.6)));
+        assert!(
+            (s.eval::<f64>(r#"return UnitSpellHaste("player")"#).unwrap() - 100.0).abs() < 1e-9
         );
+        assert!((s.eval::<f64>(r#"return UnitSpellHaste("target")"#).unwrap() + 37.5).abs() < 1e-9);
         assert_eq!(
-            s.eval::<Option<f64>>("return UnitSpellHaste()").unwrap(),
-            None
+            s.eval::<f64>(r#"return UnitSpellHaste("nobody")"#).unwrap(),
+            0.0
         );
+        assert_eq!(s.eval::<f64>("return UnitSpellHaste()").unwrap(), 0.0);
     }
 }

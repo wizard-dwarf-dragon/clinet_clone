@@ -10,6 +10,7 @@ use super::super::Model;
 use super::{
     check_unit_token, classification_word, grey_band, guid_token, level_reads_unknown,
     pick_unit_token, unit_predicate, unknownobject, with_unit, PlayerRecord, SelectionRequest,
+    TargetCycle, TargetCycleSide,
 };
 
 /// The `"player"` fast path of `UnitName`, `UnitRace`, `UnitClass` and `UnitSex`, never
@@ -645,7 +646,9 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     )?;
 
     // The party frame's status predicates. `UnitIsAFK` and `UnitIsDND` do not exist in the 1.12
-    // client, which has no unit AFK or DND predicate; benilla adds them beyond the 1.12 surface.
+    // client, which has no unit AFK or DND predicate; they are ClassicAPI's, and answer its
+    // `true`/`false` rather than the stock predicates' 1/nil — `false` for an NPC and for a token
+    // naming nobody.
     g.set(
         "UnitIsConnected",
         lua.create_function(|lua, token: Value| {
@@ -660,13 +663,13 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "UnitIsAFK",
         lua.create_function(|lua, token: Option<String>| {
-            unit_predicate(lua, &token, |u| u.is_afk)
+            with_unit(lua, &token, false, |u| u.is_afk)
         })?,
     )?;
     g.set(
         "UnitIsDND",
         lua.create_function(|lua, token: Option<String>| {
-            unit_predicate(lua, &token, |u| u.is_dnd)
+            with_unit(lua, &token, false, |u| u.is_dnd)
         })?,
     )?;
     g.set(
@@ -872,7 +875,13 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
                 r#"Usage: UnitPowerType("unit")"#,
             )?);
             let ty = with_unit(lua, &token, 0u8, |u| u.power_type)?;
-            Ok(i64::from(ty))
+            // ClassicAPI's second value: the type's token, the key `PowerBarColor` is indexed by.
+            let name = match ty {
+                5 => "RUNES",
+                6 => "RUNIC_POWER",
+                _ => super::power_token(ty),
+            };
+            Ok((i64::from(ty), name))
         })?,
     )?;
 
@@ -1115,24 +1124,40 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // TargetNearestFriend([reverse]) (`0x489aa0`): the Tab cycler `0x493f60` in mode 2 (enemy is
-    // 1), whose filter (`0x493eca`) wants `CanAssist` and health above 0. Argument 1 reverses
+    // The `TargetNearest*([reverse])` shims (`0x489a80` enemy, `0x489aa0` friend, `0x489ac0` party
+    // member, `0x489ae0` raid member): each is the Tab cycler `0x493f60(reverse, mode)` with its
+    // own mode, which reaches only the per-candidate filter (`0x493e40`). Argument 1 reverses
     // (`0x6f1c10`, absent is 0); stock `Bindings.xml` says "1 (or "true")", so a number or a
-    // boolean reverses.
-    g.set(
-        "TargetNearestFriend",
-        lua.create_function(|lua, reverse: Option<Value>| {
-            let reverse = match reverse {
-                None | Some(Value::Nil) | Some(Value::Boolean(false)) => false,
-                Some(Value::Integer(n)) => n != 0,
-                Some(Value::Number(n)) => n != 0.0,
-                Some(_) => true,
-            };
-            let mut model = lua.app_data_mut::<Model>().expect("model app_data");
-            model.target_nearest_friend_requests.push(reverse);
-            Ok(())
-        })?,
-    )?;
+    // boolean reverses. They change the selection and nothing else: no swing, no cast.
+    //
+    // The last three are ClassicAPI's additions to the same cycler (`docs/ADDON_COMPAT.md`):
+    // any unit, enemy players only, friendly players only.
+    for (name, side) in [
+        ("TargetNearestEnemy", TargetCycleSide::Enemy),
+        ("TargetNearestFriend", TargetCycleSide::Friend),
+        ("TargetNearestPartyMember", TargetCycleSide::PartyMember),
+        ("TargetNearestRaidMember", TargetCycleSide::RaidMember),
+        ("TargetNearest", TargetCycleSide::Any),
+        ("TargetNearestEnemyPlayer", TargetCycleSide::EnemyPlayer),
+        ("TargetNearestFriendPlayer", TargetCycleSide::FriendPlayer),
+    ] {
+        g.set(
+            name,
+            lua.create_function(move |lua, reverse: Option<Value>| {
+                let reverse = match reverse {
+                    None | Some(Value::Nil) | Some(Value::Boolean(false)) => false,
+                    Some(Value::Integer(n)) => n != 0,
+                    Some(Value::Number(n)) => n != 0.0,
+                    Some(_) => true,
+                };
+                let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+                model
+                    .target_cycle_requests
+                    .push(TargetCycle { side, reverse });
+                Ok(())
+            })?,
+        )?;
+    }
 
     // TargetByName(name [, exactMatch]) (`0x489d60`, resolver `0x493aa0`, shared with `/target`): a
     // case-insensitive whole-name match wins, else without `exactMatch` the longest common prefix,

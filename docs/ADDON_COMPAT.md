@@ -5395,3 +5395,37 @@ its duration ends and its creature name, talent ids for a class other than the p
 haste in a cast time, the per-level and percent terms of a power cost, and loss-of-control
 detection itself. `GetTotemDuration` and the two cast-duration functions answer nothing until
 `C_DurationUtil.CreateDuration` exists.
+
+## ClassicAPI units, targeting, auras, group, player info, class, state: brought to the DLL's shapes
+
+Measured against v1.20.2's spec, function by function. A unit token that names nobody answers
+the spec's miss for that function (nil, false or nothing), never a raise.
+
+| area | what is there |
+|---|---|
+| `C_UnitAuras` | an aura table carries the spec's field set (`applications`, `dispelName`, `isHelpful`/`isHarmful`, `charges`, `timeMod`, the boolean flags as `false` rather than nil, `auraInstanceID`); the positional forms answer one nil on a miss; filters take `HELPFUL`, `HARMFUL`, `CANCELABLE`, `NOT_CANCELABLE`, `RAID`, `PLAYER` and a `!TOKEN` negation of each; `GetAuraSlots` pages with `maxSlots` and a continuation token; `GetAuraDataByAuraInstanceID`, `GetUnitAuras`, `UnitAuraBySlot`. An instance id is minted when an aura is first read and holds while the same spell sits in the same slot |
+| targeting | `TargetNearestEnemy`/`Friend`/`PartyMember`/`RaidMember`, `TargetNearest`, `TargetNearestEnemyPlayer`, `TargetNearestFriendPlayer`: each queues on the scan Tab already drives and takes the optional `reverse`. None starts an attack |
+| unit reads | `UnitCreatureID`, `UnitCreatureFamilyID`, `UnitIsPet`, `UnitIsOtherPlayersPet`, `UnitIsPossessed`, `UnitOwnerGUID`, `UnitCreatedBySpell`, `UnitStandState`, `UnitHealthMissing`, `UnitPowerMissing`, `UnitInRange`, `UnitDistanceSquared`, `UnitInLineOfSight`, `UnitFacing`, `GetUnitSpeed` (current, run, swim), `UnitTokenFromName`, `UnitSelectionType`/`UnitSelectionColor`, `CanBeRaidTarget`, `UnitIsInMyGuild`. `UnitPowerType` answers `(powerType, powerToken)`. The predicates answer booleans where the spec says boolean and `1`/nil where 1.12 does |
+| names | `C_PlayerCache` and `UnitNameFromGUID` over the names the session has seen; `C_PlayerInfo.GUIDIsPlayer`/`Creature`/`Pet`/`GameObject`, `GetName`/`GetClass`/`GetRace`/`GetSex`/`IsConnected` over a `{unit=}` or `{guid=}` location; `C_PlayerInfo.CanUseItem` takes an id, a numeric string or a link |
+| class and race | `C_CreatureInfo.GetRaceInfo`/`GetClassInfo`/`GetFactionInfo` answer nil for an argument that names no row; `C_ClassColor.GetClassColor` hands out one object per class that reads the live `RAID_CLASS_COLORS` row, so an addon's recolour shows; `FillLocalizedClassList` |
+| group | `InviteUnit`, `UninviteUnit`, `PromoteToLeader` over the by-name verbs 1.12 already has |
+| player state | `GetShapeshiftForm`, `GetShapeshiftFormID` (0 in no form), `IsStealthed`, `GetSheathState`, `GetPVPDesired`, `IsPetAttackAction`, `IsAtStableMaster`, `GetMirrorTimerInfo`/`GetMirrorTimerProgress` (kept from the `MIRROR_TIMER_*` events) |
+
+`UnitPosition` stays SuperWoW's `(x, y, z)`. ClassicAPI defines the same name as
+`(posY, posX, posZ, mapID)`; the realm's addons that call it are written against SuperWoW.
+
+Left out on purpose: `StartAttack`/`StopAttack`, `InteractUnit` and
+`C_PlayerInteractionManager.InteractUnit`, `C_DeathInfo.UseSelfResurrectOption` (each acts on the
+world without the click the stock UI waits for, and this is a hardcore build), `SetPVP` (the
+wire carries a toggle, not a state, so two calls ahead of the server's answer would flip twice),
+`SetUnitCursorTexture`, and the character-order pair, which belongs to the login screen's VM.
+
+Left out for want of data: `C_CreatureInfo.GetCreatureInfoByID` and the creature family and type
+tables, all of `C_GameObjectInfo`, `ClosestUnitPosition`/`ClosestGameObjectPosition` (no
+entry-indexed creature or object table reaches the UI side), `C_PlayerInfo.UnitPosition` (no map
+id on the UI side), `UnitHasIncomingResurrection`, `UnitSpellTargetName`, `GetPVPTimer`/
+`IsPVPTimerRunning`, `IsAssistingRitual`, `IsLoggingOut`/`IsPlayerInWorld`,
+`TargetDirectionEnemy`/`Friend`/`Finished`, `IsTargetLoose` and the soft-target tokens,
+`C_SwingTimer`, and an aura's caster: `sourceUnit` is nil and a `PLAYER` filter matches nothing.
+`UnitTokenFromName` searches the tokens the frames are fed (player, pet, target, party, raid and
+their targets), not every unit in view; a mirror timer's `spellID` is 0.

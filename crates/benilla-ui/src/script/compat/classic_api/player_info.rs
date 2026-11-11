@@ -1,4 +1,4 @@
-//! ClassicAPI's `C_PlayerInfo`, the one member of it anything installed calls: `CanUseItem`.
+//! ClassicAPI's `C_PlayerInfo`: `CanUseItem`, the member that needs the item gate.
 //!
 //! `CanUseItem(itemID)` is the "would the tooltip print this item's requirement lines in red"
 //! gate, and that gate already exists here as exactly one function —
@@ -14,12 +14,9 @@
 //! are carrying right now — and answers `false` for an item not in the bags, where this one
 //! judges any id.
 //!
-//! The namespace's other nine (`GUIDIsPlayer`/`GUIDIsCreature`/`GUIDIsPet`/`GUIDIsGameObject`,
-//! `GetName`, `GetClass`, `GetRace`, `GetSex`, `IsConnected`) are **not** built: nothing installed
-//! calls one, and the five getters take a modern `PlayerLocation` object this client has no source
-//! for — a `PlayerLocation` is built from a guid or a chat-lineID, and the facts behind it
-//! (another player's class by guid, their connected state) are a name-cache this VM is not fed.
-//! `docs/ADDON_COMPAT.md` carries that as a row rather than this file carrying a guess.
+//! The namespace's other nine — the four `GUIDIs…` tests and the `PlayerLocation` readers
+//! `GetName`, `GetClass`, `GetRace`, `GetSex` and `IsConnected` — are Lua over the stock unit
+//! verbs (`lua/player_info.lua`).
 
 use mlua::{Lua, Table, Value};
 
@@ -29,7 +26,8 @@ use crate::script::Model;
 pub(super) fn install(lua: &Lua) -> mlua::Result<Table> {
     let t = lua.create_table()?;
 
-    // `CanUseItem(itemID)` → bool. An unparseable argument answers **false** rather than raising,
+    // `CanUseItem(itemID)` → bool; the id may also arrive as an item link or an `item:N` string.
+    // An unparseable argument answers **false** rather than raising,
     // the rule every modern entry point in `item.rs` states: the modern functions answer for a bad
     // reference where 1.12's `GetItemInfo` raises a usage error, and these are the modern ones.
     //
@@ -40,12 +38,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<Table> {
     t.set(
         "CanUseItem",
         lua.create_function(|lua, v: Value| {
-            let id = match &v {
-                Value::Integer(i) => u32::try_from(*i).ok(),
-                Value::Number(n) => (*n >= 0.0).then_some(*n as u32),
-                Value::String(s) => s.to_str().ok().and_then(|s| s.trim().parse().ok()),
-                _ => None,
-            };
+            let id = super::item::item_ref(&v);
             let Some(id) = id.filter(|id| *id != 0) else {
                 return Ok(false);
             };
@@ -108,5 +101,35 @@ mod tests {
         )
         .unwrap();
         assert_eq!(s.eval::<i64>("return tinted").unwrap(), 0);
+    }
+
+    /// An item link names the same item its id does.
+    #[test]
+    fn an_item_link_is_read_as_its_id() {
+        use crate::script::{ItemTemplateView, PlayerReqState};
+        let mut s = UiScript::new().unwrap();
+        s.set_item_template(
+            12640,
+            ItemTemplateView {
+                name: "Lionheart Helm".into(),
+                required_level: 56,
+                ..Default::default()
+            },
+        );
+        s.set_player_req_state(PlayerReqState {
+            level: 20,
+            ..Default::default()
+        });
+        for arg in [
+            "12640",
+            r#""item:12640:0:0:0""#,
+            r#""|cffa335ee|Hitem:12640:0:0:0|h[Lionheart Helm]|h|r""#,
+        ] {
+            assert!(
+                !s.eval::<bool>(&format!("return C_PlayerInfo.CanUseItem({arg})"))
+                    .unwrap(),
+                "{arg}"
+            );
+        }
     }
 }

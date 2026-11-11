@@ -840,8 +840,8 @@ pub(crate) struct Model {
     /// `TargetUnit`, `AssistUnit` and `TargetLastEnemy` calls in call order, one queue as the
     /// reference routes all three through one helper; an unresolvable one is a no-op, as there.
     pub(crate) selection_requests: Vec<super::SelectionRequest>,
-    /// `TargetNearestFriend` calls, `true` for the reverse cycle.
-    pub(crate) target_nearest_friend_requests: Vec<bool>,
+    /// `TargetNearest*` calls in call order: which filter, and whether the cycle runs backwards.
+    pub(crate) target_cycle_requests: Vec<super::TargetCycle>,
     /// `TargetByName(name, exactMatch)` calls, for the app's by-name resolver.
     pub(crate) target_by_name_requests: Vec<(String, bool)>,
     /// `ClearTarget()` fired with a live target, the last step of `ToggleGameMenu`'s ESC chain.
@@ -941,6 +941,9 @@ pub(crate) struct Model {
     pub(crate) session_requests: Vec<session::SessionRequest>,
     /// `TogglePVP` calls, a count because `CMSG_TOGGLE_PVP` has no body.
     pub(crate) pvp_toggles: u32,
+    /// The player's PvP *preference* (`PLAYER_FLAGS`' desired bit), not the flag `UnitIsPVP`
+    /// reads: `GetPVPDesired`'s source.
+    pub(crate) pvp_desired: bool,
     /// The player's private honor fields; before the first push the six self getters read zeros.
     pub(crate) honor: Option<pvp::HonorState>,
     /// The last `MSG_INSPECT_HONOR_STATS` reply; its presence is `HasInspectHonorData`'s answer.
@@ -2158,7 +2161,7 @@ impl Model {
             cancel_aura_requests: Vec::new(),
             tracking: None,
             selection_requests: Vec::new(),
-            target_nearest_friend_requests: Vec::new(),
+            target_cycle_requests: Vec::new(),
             target_by_name_requests: Vec::new(),
             drop_item_on_unit: Vec::new(),
             spell_target_unit: Vec::new(),
@@ -2208,6 +2211,7 @@ impl Model {
             camera_view_requests: Vec::new(),
             session_requests: Vec::new(),
             pvp_toggles: 0,
+            pvp_desired: false,
             honor: None,
             inspect_honor: None,
             inspect_honor_requests: 0,

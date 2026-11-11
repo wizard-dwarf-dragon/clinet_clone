@@ -52,7 +52,8 @@ fn tab_trace_on() -> bool {
 
 /// The reference's scan mode: the `TargetNearest*` shims (`0x489a80` enemy 1, `0x489aa0` friend 2,
 /// `0x489ac0`/`0x489ae0` party and raid 3/4) all call one cycler, `0x493f60(reverse, mode)`, and
-/// the mode reaches only the per-candidate filter `0x493e40`. Modes 3 and 4 are not built.
+/// the mode reaches only the per-candidate filter `0x493e40`. The last three are ClassicAPI's
+/// additions to the same cycler (`docs/ADDON_COMPAT.md`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ScanSide {
     /// Mode 1 (`0x493e73`): alive by the reads-dead triple `0x605f90`, and `CanAttack 0x606980`.
@@ -61,6 +62,44 @@ pub(crate) enum ScanSide {
     /// `IsPvP 0x605ff0` leg refuses a creature without `UNIT_FLAG_PVP`; then health > 0 with no
     /// dynflag leg, so a feigning ally counts.
     Friend,
+    /// Mode 3: a living member of the player's own party — in a raid, of the player's subgroup.
+    PartyMember,
+    /// Mode 4: a living member of the player's group, whichever subgroup.
+    RaidMember,
+    /// `TargetNearest`: any living unit that can be selected, whatever its reaction.
+    Any,
+    /// `TargetNearestEnemyPlayer`: [`Self::Enemy`]'s filter on player objects only.
+    EnemyPlayer,
+    /// `TargetNearestFriendPlayer`: [`Self::Friend`]'s filter on player objects only.
+    FriendPlayer,
+}
+
+impl ScanSide {
+    /// The side a queued Lua `TargetNearest*` call names.
+    fn of(side: benilla_ui::script::TargetCycleSide) -> Self {
+        use benilla_ui::script::TargetCycleSide as S;
+        match side {
+            S::Enemy => Self::Enemy,
+            S::Friend => Self::Friend,
+            S::PartyMember => Self::PartyMember,
+            S::RaidMember => Self::RaidMember,
+            S::Any => Self::Any,
+            S::EnemyPlayer => Self::EnemyPlayer,
+            S::FriendPlayer => Self::FriendPlayer,
+        }
+    }
+
+    /// Whether this side's candidates are hostile, which is what earns the fighting-me bonus.
+    fn picks_enemies(self) -> bool {
+        matches!(self, Self::Enemy | Self::EnemyPlayer)
+    }
+
+    /// Whether a pick on this side may carry a running auto-attack over to the new target, as
+    /// the stock Tab does (`Attack 0x5ecb70`). Only the stock enemy mode: an enemy-players-only
+    /// cycle must never be what starts a swing at a player.
+    fn carries_the_swing(self) -> bool {
+        self == Self::Enemy
+    }
 }
 
 /// `score`, lower is better, includes the fighting-me bonus; `on_screen` is the tier-1 gate.
@@ -208,6 +247,8 @@ pub(crate) struct TargetScan<'w, 's> {
     stores: Query<'w, 's, &'static ObjectStore>,
     /// The owner chase's guid → entity map; `Option` because a UI-only harness has no net stack.
     index: Option<Res<'w, GuidIndex>>,
+    /// The roster the party and raid member sides filter on; absent in a harness with no group.
+    group: Option<Res<'w, crate::ui_party::GroupState>>,
 }
 
 impl TargetScan<'_, '_> {
@@ -215,10 +256,38 @@ impl TargetScan<'_, '_> {
     fn is_valid(
         &self,
         side: ScanSide,
+        guid: u64,
         store: Option<&ObjectStore>,
         self_store: Option<&ObjectStore>,
     ) -> bool {
         match side {
+            ScanSide::EnemyPlayer | ScanSide::FriendPlayer => {
+                let inner = if side == ScanSide::EnemyPlayer {
+                    ScanSide::Enemy
+                } else {
+                    ScanSide::Friend
+                };
+                guid::is_player(guid) && self.is_valid(inner, guid, store, self_store)
+            }
+            // Roster membership stands in for the reaction test: a group member is selectable
+            // by definition, and a dead one is no use to a heal macro.
+            ScanSide::PartyMember | ScanSide::RaidMember => {
+                let Some(group) = self.group.as_deref().filter(|g| g.in_group) else {
+                    return false;
+                };
+                let own_subgroup = group.own_flags & 0x07;
+                let whole_roster = side == ScanSide::RaidMember || group.group_type == 0;
+                group
+                    .members
+                    .iter()
+                    .any(|m| m.guid == guid && (whole_roster || m.flags & 0x07 == own_subgroup))
+                    && !store.is_some_and(|s| s.0.unit_is_dead())
+            }
+            // No reaction leg at all: alive by the reads-dead triple, and not flagged
+            // `UNIT_FLAG_NOT_SELECTABLE`, which is the one thing a click on it would refuse.
+            ScanSide::Any => {
+                store.is_some_and(|s| !s.0.unit_reads_dead() && s.0.unit_flags() & (1 << 25) == 0)
+            }
             // Mode 1 (`0x493e73`): the reads-dead triple `0x605f90`, then `CanAttack`.
             ScanSide::Enemy => {
                 if store.is_some_and(|s| s.0.unit_reads_dead()) {
@@ -332,13 +401,15 @@ impl TargetScan<'_, '_> {
             if !matches!(net.kind, EntityKind::Unit | EntityKind::Player) {
                 continue;
             }
-            if !self.is_valid(side, store, self_store) {
+            if !self.is_valid(side, guid_c.0, store, self_store) {
                 trace_unit(
                     guid_c.0,
                     tf,
                     match side {
-                        ScanSide::Enemy => "REJECT dead-or-unattackable",
-                        ScanSide::Friend => "REJECT dead-or-unassistable",
+                        ScanSide::Enemy | ScanSide::EnemyPlayer => "REJECT dead-or-unattackable",
+                        ScanSide::Friend | ScanSide::FriendPlayer => "REJECT dead-or-unassistable",
+                        ScanSide::PartyMember | ScanSide::RaidMember => "REJECT not-a-member",
+                        ScanSide::Any => "REJECT dead-or-unselectable",
                     },
                 );
                 continue;
@@ -364,7 +435,7 @@ impl TargetScan<'_, '_> {
             }
             let off_center = project(tf.translation + Vec3::Y);
             // Enemy side only: a healer in combat and targeting you would head the CTRL-TAB pool.
-            let cwm = side == ScanSide::Enemy && store.is_some_and(|s| combat_with_me(s, me));
+            let cwm = side.picks_enemies() && store.is_some_and(|s| combat_with_me(s, me));
             let score = priority_score(off_center, dist, cwm);
             if trace {
                 let screen = off_center
@@ -564,7 +635,7 @@ fn cycle(
         // `Attack 0x5ecb70`'s validation, which a mode-2 pick fails (reaction >= 4 against
         // `CanAttack`'s < 4). A duelling friendly passes `CanAttack`'s duel arm, which reads no
         // reaction, so the reference's `Attack` would re-swing at it; here it gets none.
-        side == ScanSide::Enemy,
+        side.carries_the_swing(),
     );
     if out.changed {
         history.push(guid, now);
@@ -610,9 +681,10 @@ pub(super) fn tab_target(
     );
 }
 
-/// Drain `TargetNearestFriend([reverse])` (`0x489aa0` → `0x493f60(reverse, 2)`), one cycle per
-/// call in call order; the stock bindings reach it through their `Bindings.xml` bodies.
-pub(super) fn target_nearest_friend_requests(
+/// Drain the Lua `TargetNearest*([reverse])` calls (`0x489a80`…`0x489ae0` → `0x493f60(reverse,
+/// mode)`, and ClassicAPI's three), one cycle per call in call order; the stock friend bindings
+/// reach it through their `Bindings.xml` bodies.
+pub(super) fn target_cycle_requests(
     script: Option<NonSendMut<benilla_ui::script::UiScript>>,
     time: Res<Time>,
     scan: TargetScan,
@@ -624,16 +696,16 @@ pub(super) fn target_nearest_friend_requests(
     let Some(mut script) = script else {
         return;
     };
-    let presses = script.take_target_nearest_friend_requests();
+    let presses = script.take_target_cycle_requests();
     if presses.is_empty() {
         return;
     }
     let now = time.elapsed_secs_f64();
     let engaged = !engaged.is_empty();
-    for reverse in presses {
+    for press in presses {
         cycle(
-            ScanSide::Friend,
-            reverse,
+            ScanSide::of(press.side),
+            press.reverse,
             now,
             &scan,
             &mut history,

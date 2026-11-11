@@ -1,54 +1,16 @@
-//! ClassicAPI's `ClassColor` namespace (`C_ClassColor.GetClassColor`).
+//! ClassicAPI's `ClassColor` namespace. `C_ClassColor.GetClassColor` itself is Lua
+//! (`lua/class.lua`): one colour object per class, shared by every caller, reading through to
+//! FrameXML's own `RAID_CLASS_COLORS` row (`Fonts.xml`, off the player's patch chain) so this
+//! crate carries no second copy of the nine colours that could drift from it. This file makes the
+//! table that function lands in, and holds its tests.
 //!
-//! The nine 1.12 class colours live in FrameXML's own `RAID_CLASS_COLORS` (`Fonts.xml`), loaded off
-//! the player's patch chain, not in this crate — so this reads that table at call time rather than
-//! carrying a second copy that could drift from it. Before FrameXML loads (or in a bare VM) the
-//! table is absent and this answers nil, which is also what an unknown class token answers.
-//!
-//! The modern return is a `ColorMixin`, and that is what this answers — built through the real
-//! `CreateColor` (`color_mixin.rs`), so the full method surface is there. An earlier version
-//! returned a read-through table carrying two handwritten formatters, which was enough for the
-//! `:WrapTextInColorCode(name)` calls pfUI makes but would have raised on `:GetRGBA()` — the exact
-//! bug `C_UnitAuras.GetAuraDispelTypeColor` was caught with. Building a fresh object also settles
-//! the original objection to a mixin here: mutating it cannot reach FrameXML's shared row, because
-//! the `r`/`g`/`b` are copies.
+//! Before FrameXML loads (or in a bare VM) `RAID_CLASS_COLORS` is absent and the function answers
+//! nil, which is also what an unknown class token answers.
 
-use mlua::{Lua, Table, Value};
-
-/// `RAID_CLASS_COLORS[token]` as a table, if FrameXML has published it and the token names a row.
-/// The token is compared as given, uppercase, as every `UnitClass` second return and every
-/// `RAID_CLASS_COLORS` key already is.
-fn class_row(lua: &Lua, token: &str) -> Option<Table> {
-    let colors: Table = lua.globals().get("RAID_CLASS_COLORS").ok()?;
-    colors
-        .get::<Option<Table>>(token.to_ascii_uppercase())
-        .ok()?
-}
+use mlua::{Lua, Table};
 
 pub(super) fn install(lua: &Lua) -> mlua::Result<Table> {
-    let t = lua.create_table()?;
-    t.set(
-        "GetClassColor",
-        lua.create_function(|lua, token: Option<String>| {
-            let Some(row) = token.as_deref().and_then(|c| class_row(lua, c)) else {
-                return Ok(Value::Nil);
-            };
-            let ch = |k: &str| row.get::<f64>(k).unwrap_or(0.0);
-            // A fresh `ColorMixin`, so the whole object is real rather than a shell carrying two
-            // handwritten formatters — and so mutating it cannot reach FrameXML's shared row, which
-            // is what made a read-through table the wrong answer in the first place.
-            let out = super::color_mixin::color_object(
-                lua,
-                ch("r"),
-                ch("g"),
-                ch("b"),
-                // FrameXML's rows carry no `a`; upstream's ColorMixin is always opaque by default.
-                row.get::<Option<f64>>("a").ok().flatten().unwrap_or(1.0),
-            )?;
-            Ok(Value::Table(out))
-        })?,
-    )?;
-    Ok(t)
+    lua.create_table()
 }
 
 #[cfg(test)]
@@ -80,9 +42,14 @@ mod tests {
             .unwrap();
         assert_eq!((r, g, b), (0.78, 0.61, 0.43));
 
-        // The token folds case, as `RAID_CLASS_COLORS` keys and `UnitClass` tokens are uppercase.
+        // The key is matched as `RAID_CLASS_COLORS` spells it, so another case is no class.
         assert!(s
-            .eval::<bool>(r#"return C_ClassColor.GetClassColor("warrior") ~= nil"#)
+            .eval::<bool>(
+                r#"return C_ClassColor.GetClassColor("warrior") == nil
+                      and C_ClassColor.GetClassColor("Warrior") == nil
+                      and C_ClassColor.GetClassColor(1) == nil
+                      and C_ClassColor.GetClassColor() == nil"#
+            )
             .unwrap());
 
         assert_eq!(
@@ -130,14 +97,36 @@ mod tests {
             .unwrap(),
             "|cffc79c6e"
         );
-        // Copies, not a view: mutating the object must not reach FrameXML's shared row.
-        assert_eq!(
-            s.eval::<f64>(
-                r#"C_ClassColor.GetClassColor("WARRIOR"):SetRGB(0, 0, 0)
-                   return RAID_CLASS_COLORS.WARRIOR.r"#
+        // The methods live on the colour object: FrameXML's own row gains nothing.
+        assert!(s
+            .eval::<bool>(
+                r#"local n = 0
+                   for _ in pairs(RAID_CLASS_COLORS.WARRIOR) do n = n + 1 end
+                   return n == 3"#
             )
-            .unwrap(),
-            0.78
-        );
+            .unwrap());
+    }
+
+    /// Every caller gets the same object, and it follows a recolour of the class.
+    #[test]
+    fn one_shared_object_per_class_that_reads_the_live_row() {
+        let s = UiScript::new().unwrap();
+        s.run("RAID_CLASS_COLORS = { WARRIOR = { r = 0.78, g = 0.61, b = 0.43 } }")
+            .unwrap();
+        assert!(s
+            .eval::<bool>(
+                r#"local a = C_ClassColor.GetClassColor("WARRIOR")
+                   local same = a == C_ClassColor.GetClassColor("WARRIOR")
+                   RAID_CLASS_COLORS.WARRIOR.r = 0.5
+                   return same and a.r == 0.5 and a:GetRGB() == 0.5"#
+            )
+            .unwrap());
+        // A replaced row is a new colour, not the stale one.
+        assert!(s
+            .eval::<bool>(
+                r#"RAID_CLASS_COLORS.WARRIOR = { r = 1, g = 0, b = 0 }
+                   return C_ClassColor.GetClassColor("WARRIOR").g == 0"#
+            )
+            .unwrap());
     }
 }

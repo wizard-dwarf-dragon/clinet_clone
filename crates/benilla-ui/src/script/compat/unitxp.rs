@@ -568,6 +568,10 @@ mod tests {
                     in_sight: true,
                     player_behind_angle: std::f32::consts::PI,
                     unit_behind_angle: 0.0,
+                    facing: 0.0,
+                    speed: 0.0,
+                    run_speed: 0.0,
+                    swim_speed: 0.0,
                 },
             ),
             (
@@ -578,6 +582,10 @@ mod tests {
                     in_sight: false,
                     player_behind_angle: 0.0,
                     unit_behind_angle: std::f32::consts::PI,
+                    facing: 0.0,
+                    speed: 0.0,
+                    run_speed: 0.0,
+                    swim_speed: 0.0,
                 },
             ),
         ]));
@@ -689,6 +697,10 @@ mod tests {
                 unit_behind_angle: 0.0,
                 dist_sq: 25.0,
                 inspectable: false,
+                facing: 0.0,
+                speed: 0.0,
+                run_speed: 0.0,
+                swim_speed: 0.0,
             },
         )]));
 

@@ -155,6 +155,16 @@ const SCREEN_LOCATION_TYPE: &[(&str, i64)] = &[
     ("LeftRightOutside", 11),
 ];
 
+/// `Enum.PartyCategory`, the optional argument of `IsInGroup`/`IsInRaid`. 1.12 has only the home
+/// group; `Instance` exists so passing it is passing a number.
+const PARTY_CATEGORY: &[(&str, i64)] = &[("Home", 0), ("Instance", 1)];
+
+/// `Enum.PlayerSwingType`: which weapon an auto-attack value is about.
+const PLAYER_SWING_TYPE: &[(&str, i64)] = &[("MainHand", 0), ("OffHand", 1), ("Ranged", 2)];
+
+/// `Enum.SelfResurrectOptionType`: whether a self-resurrection comes from a spell or an item.
+const SELF_RESURRECT_OPTION_TYPE: &[(&str, i64)] = &[("Spell", 0), ("Item", 1)];
+
 pub(super) fn install(lua: &Lua) -> mlua::Result<Table> {
     let t = lua.create_table()?;
     t.set("UIMapType", group(lua, UI_MAP_TYPE)?)?;
@@ -164,6 +174,12 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<Table> {
     t.set("SpellBookSpellBank", group(lua, SPELL_BOOK_SPELL_BANK)?)?;
     t.set("SpellBookItemType", group(lua, SPELL_BOOK_ITEM_TYPE)?)?;
     t.set("ScreenLocationType", group(lua, SCREEN_LOCATION_TYPE)?)?;
+    t.set("PartyCategory", group(lua, PARTY_CATEGORY)?)?;
+    t.set("PlayerSwingType", group(lua, PLAYER_SWING_TYPE)?)?;
+    t.set(
+        "SelfResurrectOptionType",
+        group(lua, SELF_RESURRECT_OPTION_TYPE)?,
+    )?;
     Ok(t)
 }
 

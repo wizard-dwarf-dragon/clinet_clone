@@ -377,18 +377,61 @@ fn the_selection_queue_carries_all_three_verbs_in_call_order() {
 /// (`Bindings.xml:458`).
 #[test]
 fn target_nearest_friend_queues_its_reverse_flag() {
+    use crate::script::{TargetCycle, TargetCycleSide};
     let mut s = UiScript::new().unwrap();
-    assert!(s.take_target_nearest_friend_requests().is_empty());
+    assert!(s.take_target_cycle_requests().is_empty());
     s.eval::<()>("TargetNearestFriend()").unwrap();
     s.eval::<()>("TargetNearestFriend(1)").unwrap();
     s.eval::<()>("TargetNearestFriend(true)").unwrap();
     s.eval::<()>("TargetNearestFriend(0)").unwrap();
     s.eval::<()>("TargetNearestFriend(nil)").unwrap();
+    let reverse: Vec<bool> = s
+        .take_target_cycle_requests()
+        .into_iter()
+        .map(|c: TargetCycle| {
+            assert_eq!(c.side, TargetCycleSide::Friend);
+            c.reverse
+        })
+        .collect();
+    assert_eq!(reverse, vec![false, true, true, false, false]);
+    assert!(s.take_target_cycle_requests().is_empty());
+}
+
+/// Every `TargetNearest*` shim is a global that queues its own filter on the one cycle queue, in
+/// call order, and queues nothing on the selection queue (which is where an attack would ride).
+#[test]
+fn every_target_nearest_verb_queues_its_own_side_in_call_order() {
+    use crate::script::TargetCycleSide as S;
+    let mut s = UiScript::new().unwrap();
+    s.run(
+        "TargetNearestEnemy() TargetNearestEnemy(1) TargetNearestPartyMember() \
+         TargetNearestRaidMember(true) TargetNearest() TargetNearestEnemyPlayer() \
+         TargetNearestFriendPlayer(1)",
+    )
+    .unwrap();
+    let got: Vec<(S, bool)> = s
+        .take_target_cycle_requests()
+        .into_iter()
+        .map(|c| (c.side, c.reverse))
+        .collect();
     assert_eq!(
-        s.take_target_nearest_friend_requests(),
-        vec![false, true, true, false, false]
+        got,
+        vec![
+            (S::Enemy, false),
+            (S::Enemy, true),
+            (S::PartyMember, false),
+            (S::RaidMember, true),
+            (S::Any, false),
+            (S::EnemyPlayer, false),
+            (S::FriendPlayer, true),
+        ]
     );
-    assert!(s.take_target_nearest_friend_requests().is_empty());
+    assert!(s.take_selection_requests().is_empty());
+    assert_eq!(
+        s.eval::<i64>("return select('#', TargetNearestEnemy())")
+            .unwrap(),
+        0
+    );
 }
 
 #[test]
@@ -623,9 +666,11 @@ fn party_frame_predicates_report_1_or_nil() {
             .unwrap(),
         1
     );
-    assert_eq!(s.eval::<i64>(r#"return UnitIsAFK("party1")"#).unwrap(), 1);
     assert!(s
-        .eval::<bool>(r#"return UnitIsDND("party1") == nil"#)
+        .eval::<bool>(r#"return UnitIsAFK("party1") == true"#)
+        .unwrap());
+    assert!(s
+        .eval::<bool>(r#"return UnitIsDND("party1") == false"#)
         .unwrap());
     assert_eq!(s.eval::<i64>(r#"return UnitIsPVP("party1")"#).unwrap(), 1);
     assert!(s
@@ -648,9 +693,16 @@ fn party_frame_predicates_report_1_or_nil() {
         .eval::<bool>(r#"return UnitIsConnected("party1") == nil"#)
         .unwrap());
     assert!(s
-        .eval::<bool>(r#"return UnitIsAFK("party1") == nil"#)
+        .eval::<bool>(r#"return UnitIsAFK("party1") == false"#)
         .unwrap());
-    assert_eq!(s.eval::<i64>(r#"return UnitIsDND("party1")"#).unwrap(), 1);
+    assert!(s
+        .eval::<bool>(r#"return UnitIsDND("party1") == true and UnitIsDND("raid39") == false"#)
+        .unwrap());
+    assert_eq!(
+        s.eval::<(i64, String)>(r#"return UnitPowerType("party1")"#)
+            .unwrap(),
+        (0, "MANA".to_string())
+    );
     assert!(s
         .eval::<bool>(r#"return UnitIsPVP("party1") == nil"#)
         .unwrap());
@@ -1739,24 +1791,6 @@ fn every_unit_predicate_is_one_or_nil_and_never_a_boolean() {
             },
         ),
         (
-            "UnitIsAFK",
-            r#"UnitIsAFK("target")"#,
-            UnitState {
-                exists: true,
-                is_afk: true,
-                ..Default::default()
-            },
-        ),
-        (
-            "UnitIsDND",
-            r#"UnitIsDND("target")"#,
-            UnitState {
-                exists: true,
-                is_dnd: true,
-                ..Default::default()
-            },
-        ),
-        (
             "UnitIsPVP",
             r#"UnitIsPVP("target")"#,
             UnitState {
@@ -2241,4 +2275,91 @@ fn a_guid_token_is_0x_and_sixteen_upper_case_digits() {
     for name in ["player", "target", "party1", "nameplate1", "", "0x", "0xZZ"] {
         assert_eq!(super::token_guid(name), None, "{name}");
     }
+}
+
+/// ClassicAPI's short GUID: `0x` and eight digits, the low dword of a GUID whose high dword is
+/// zero. The prefix is what makes it a GUID — eight hex letters alone are a word.
+#[test]
+fn an_eight_digit_guid_needs_its_prefix_and_no_stock_token_reads_as_one() {
+    assert_eq!(super::token_guid("0x00000777"), Some(0x777));
+    assert_eq!(super::token_guid("0X3B9ADAA7"), Some(0x3B9A_DAA7));
+    for word in [
+        "deadbeef",
+        "00000777",
+        "0x0000077",
+        "0x000007777",
+        "player",
+        "target",
+        "pet",
+        "party1",
+        "raid1",
+        "mouseover",
+        "targettarget",
+        "mark1",
+        "playerowner",
+    ] {
+        assert_eq!(super::token_guid(word), None, "{word}");
+    }
+
+    // Through the resolver: the stock tokens and SuperWoW's still name their own slots, a GUID of
+    // either width finds the unit that carries it, and a short GUID nobody carries is an empty
+    // unit rather than an unknown name.
+    let mut s = UiScript::new().unwrap();
+    let tokens = [
+        "player",
+        "target",
+        "pet",
+        "party1",
+        "raid1",
+        "mouseover",
+        "targettarget",
+    ];
+    for (i, token) in tokens.iter().enumerate() {
+        s.set_unit(
+            token,
+            Some(UnitState {
+                exists: true,
+                guid: 0x100 + i as u64,
+                name: Some(format!("unit-{token}")),
+                raid_target: if *token == "raid1" { 1 } else { 0 },
+                ..Default::default()
+            }),
+        );
+    }
+    for token in tokens {
+        assert_eq!(
+            s.eval::<String>(&format!(r#"return UnitName("{token}")"#))
+                .unwrap(),
+            format!("unit-{token}"),
+            "{token}"
+        );
+    }
+    assert_eq!(
+        s.eval::<String>(r#"return UnitName("mark1")"#).unwrap(),
+        "unit-raid1"
+    );
+    for guid in ["0x0000000000000103", "0x00000103", "0000000000000103"] {
+        assert_eq!(
+            s.eval::<String>(&format!(r#"return UnitName("{guid}")"#))
+                .unwrap(),
+            "unit-party1",
+            "{guid}"
+        );
+    }
+    assert!(s
+        .eval::<bool>(r#"return UnitExists("0x00000005") == nil"#)
+        .unwrap());
+    assert!(s.run(r#"UnitExists("00000103")"#).is_err());
+}
+
+/// `UnitGUID` raises on a string that is no unit token, as every other unit verb does, and
+/// answers nil for a token naming nobody.
+#[test]
+fn unit_guid_raises_on_a_word_that_is_no_token() {
+    let s = UiScript::new().unwrap();
+    let err = s.run(r#"UnitGUID("garbage")"#).unwrap_err().to_string();
+    assert!(err.contains("Unknown unit name: garbage"), "{err}");
+    assert!(s
+        .eval::<bool>(r#"return UnitGUID("party4") == nil and UnitGUID() == nil"#)
+        .unwrap());
 }

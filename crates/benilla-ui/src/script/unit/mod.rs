@@ -56,6 +56,34 @@ pub enum SelectionRequest {
     },
 }
 
+/// Which units one `TargetNearest*` call cycles through. Every one of them is the same cycler
+/// (`0x493f60(reverse, mode)`) with a different per-candidate filter, and they share its list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TargetCycleSide {
+    /// `TargetNearestEnemy` (`0x489a80`, mode 1): alive and attackable.
+    Enemy,
+    /// `TargetNearestFriend` (`0x489aa0`, mode 2): assistable and alive.
+    Friend,
+    /// `TargetNearestPartyMember` (`0x489ac0`, mode 3): a member of the player's own party.
+    PartyMember,
+    /// `TargetNearestRaidMember` (`0x489ae0`, mode 4): any member of the player's group.
+    RaidMember,
+    /// ClassicAPI's `TargetNearest`: any selectable living unit.
+    Any,
+    /// ClassicAPI's `TargetNearestEnemyPlayer`: the enemy filter, players only.
+    EnemyPlayer,
+    /// ClassicAPI's `TargetNearestFriendPlayer`: the friend filter, players only.
+    FriendPlayer,
+}
+
+/// One `TargetNearest*` call: the filter and the direction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TargetCycle {
+    pub side: TargetCycleSide,
+    /// The optional Lua argument: walk the list backwards.
+    pub reverse: bool,
+}
+
 /// The reference's local player record (`0xc27d80`): a copy of the chosen `SMSG_CHAR_ENUM` row,
 /// written once at the Enter World commit (`0x5abd9e`) before FrameXML loads, and never cleared.
 /// `UnitName` (`0x517020`), `UnitRace` (`0x518200`), `UnitClass` (`0x518350`) and `UnitSex`
@@ -204,6 +232,13 @@ pub struct UnitState {
     /// `UnitCreatureTypeID` does — deriving either from the other would mean a reverse lookup
     /// through a localized string, which is wrong on any non-enUS realm.
     pub creature_type_id: Option<u32>,
+    /// The creature template entry (`OBJECT_FIELD_ENTRY`), for ClassicAPI's `UnitCreatureID`.
+    /// Read off the object rather than the GUID, whose middle field is a pet number on a pet.
+    /// `None` for a player.
+    pub creature_id: Option<u32>,
+    /// The template's `CreatureFamily.dbc` row, for `UnitCreatureFamilyID` and the pet/minion
+    /// split `UnitIsPet` makes. `None` without a cached template or a family.
+    pub creature_family_id: Option<u32>,
     /// Creature rank 0..=4 as the reference's getter (`0x605620`) answers it, so already gated:
     /// 0 without a cached creature template or with a pet number. The tooltip's rank word,
     /// `UnitLevel`'s boss -1 and `UnitClassification` all read it.
@@ -348,7 +383,11 @@ pub(crate) fn token_guid(token: &str) -> Option<u64> {
         .strip_prefix("0x")
         .or_else(|| token.strip_prefix("0X"))
         .unwrap_or(token);
-    (body.len() == 16 && body.bytes().all(|b| b.is_ascii_hexdigit()))
+    // Sixteen digits with or without the prefix; eight only with it, the short form ClassicAPI
+    // accepts for a GUID whose high dword is zero (every player's). An unprefixed eight-letter
+    // word stays a name.
+    let digits = body.len() == 16 || (body.len() == 8 && body.len() != token.len());
+    (digits && body.bytes().all(|b| b.is_ascii_hexdigit()))
         .then(|| u64::from_str_radix(body, 16).ok())
         .flatten()
 }
@@ -558,10 +597,10 @@ impl super::UiScript {
         std::mem::take(&mut self.model_mut().selection_requests)
     }
 
-    /// Drain the `TargetNearestFriend([reverse])` calls, `true` for reverse. It names no unit: the
-    /// reference runs the TAB cycler (`0x493f60`, mode 2) straight into `SetSelection`.
-    pub fn take_target_nearest_friend_requests(&mut self) -> Vec<bool> {
-        std::mem::take(&mut self.model_mut().target_nearest_friend_requests)
+    /// Drain the `TargetNearest*([reverse])` calls in call order. They name no unit: the
+    /// reference runs the TAB cycler (`0x493f60`) straight into `SetSelection`.
+    pub fn take_target_cycle_requests(&mut self) -> Vec<TargetCycle> {
+        std::mem::take(&mut self.model_mut().target_cycle_requests)
     }
 
     /// Drain the `TargetByName(name, exactMatch)` calls for the app's by-name resolver.

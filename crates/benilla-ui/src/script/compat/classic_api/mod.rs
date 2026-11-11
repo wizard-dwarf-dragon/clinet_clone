@@ -104,6 +104,7 @@ mod tradeskill;
 mod unit;
 mod unit_auras;
 mod unit_extra;
+mod unit_fields;
 mod unit_menu;
 
 /// `CLASSIC_API_VERSION`, packed `X*10000 + Y*100 + Z` as upstream packs it.
@@ -147,6 +148,7 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     unit::install(lua)?;
     unit_menu::install(lua)?;
     unit_extra::install(lua)?;
+    unit_fields::install(lua)?;
     focus::install(lua)?;
     let g = lua.globals();
     g.set("CLASSIC_API_VERSION", CLASSIC_API_VERSION)?;

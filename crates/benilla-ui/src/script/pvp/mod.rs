@@ -91,6 +91,11 @@ impl super::UiScript {
         std::mem::take(&mut self.model_mut().pvp_toggles)
     }
 
+    /// Push the player's PvP preference, the bit `TogglePVP` flips on the server.
+    pub fn set_pvp_desired(&mut self, desired: bool) {
+        self.model_mut().pvp_desired = desired;
+    }
+
     /// Queue a toggle for `/pvp`, which benilla parses in Rust; the reference's `/pvp` is Lua over
     /// `TogglePVP`.
     pub fn queue_pvp_toggle(&mut self) {

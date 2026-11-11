@@ -307,7 +307,7 @@ pub(crate) use types::{FontExplicit, MeasuredText, RegionData};
 pub use uimap::UiMapNode;
 pub use unit::{
     grey_band, guid_token, level_reads_unknown, power_token, unit_is_grey, PlayerRecord,
-    SelectionRequest, UnitCastState, UnitState,
+    SelectionRequest, TargetCycle, TargetCycleSide, UnitCastState, UnitState,
 };
 pub use weapon_enchant::WeaponEnchant;
 pub use who_sort::{WhoSortChain, WhoSortKey};

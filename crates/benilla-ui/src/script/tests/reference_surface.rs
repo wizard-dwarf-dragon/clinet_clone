@@ -827,6 +827,63 @@ fn allowed_beyond_1_12() -> HashSet<&'static str> {
         "GetShapeshiftFormID",
         "IsInGroup",
         "IsInRaid",
+        // ClassicAPI's remaining player-state globals (script/compat/classic_api/state.rs and
+        // lua/state.lua), all readers: the stealth bit and sheath byte of the player's own
+        // descriptor, the PvP preference, the stance-bar index later clients' `[stance:N]`
+        // tests, the pet bar's attack slot, the stable window and the mirror timers the stock
+        // bars otherwise keep private. The realm ships the DLL, so an addon written against it
+        // calls these unguarded.
+        "IsStealthed",
+        "GetSheathState",
+        "GetPVPDesired",
+        "GetShapeshiftForm",
+        "IsPetAttackAction",
+        "IsAtStableMaster",
+        "GetMirrorTimerInfo",
+        "GetMirrorTimerProgress",
+        // ClassicAPI's unit readers (script/compat/classic_api/unit_fields.rs and unit_extra.rs):
+        // descriptor facts 1.12 keeps from Lua (stand state, charm and summon ownership, the
+        // creature entry and family id), the missing-health/power arithmetic, and the spatial
+        // set — range, squared distance, line of sight, facing and speed — that range-check
+        // and healing addons ask the DLL for because 1.12 has only `CheckInteractDistance`.
+        "UnitStandState",
+        "UnitIsPossessed",
+        "UnitIsPet",
+        "UnitIsOtherPlayersPet",
+        "UnitOwnerGUID",
+        "UnitCreatedBySpell",
+        "UnitCreatureID",
+        "UnitCreatureFamilyID",
+        "UnitHealthMissing",
+        "UnitPowerMissing",
+        "UnitInRange",
+        "UnitDistanceSquared",
+        "UnitInLineOfSight",
+        "UnitFacing",
+        "GetUnitSpeed",
+        // ClassicAPI's name-to-token lookup, what lets a macro's `[target=Name]` and an addon's
+        // whisper sender stand in for a unit token; and its GUID-to-name twin.
+        "UnitTokenFromName",
+        "UnitNameFromGUID",
+        // ClassicAPI's relation readers (lua/unit_misc.lua), each a combination of stock verbs:
+        // the selection circle's colour and its index, raid-icon eligibility, guild membership.
+        "UnitSelectionType",
+        "UnitSelectionColor",
+        "CanBeRaidTarget",
+        "UnitIsInMyGuild",
+        // ClassicAPI's target cycling beside the stock `TargetNearestEnemy`/`TargetNearestFriend`
+        // (script/unit/bindings.rs): any attackable unit, and the two player-only walks. All
+        // three change the selection through the Tab key's own request and nothing else.
+        "TargetNearest",
+        "TargetNearestEnemyPlayer",
+        "TargetNearestFriendPlayer",
+        // The later clients' group verbs and class-list filler (lua/group.lua, lua/class.lua).
+        // The three group verbs end in 1.12's own `InviteByName`/`UninviteByName`/
+        // `PromoteByName`; backported unit menus and raid tools call the modern spellings.
+        "InviteUnit",
+        "UninviteUnit",
+        "PromoteToLeader",
+        "FillLocalizedClassList",
         // VanillaHelpers (this install's build, script/compat/vanilla_helpers.rs): per-blip
         // minimap art overrides, from that binary's own usage strings. 1.12 has no generic
         // per-unit minimap blip to retarget at all, so neither name is a reference one.

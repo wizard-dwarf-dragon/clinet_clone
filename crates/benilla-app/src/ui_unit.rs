@@ -812,7 +812,14 @@ fn feed_unit_reach(
     tokens: UnitTokens,
     selection: Res<Selection>,
     self_q: Query<(&Transform, &ObjectStore), With<SelfPlayer>>,
-    transforms: Query<&Transform>,
+    // The speed block and the relayed motion ride along for ClassicAPI's `GetUnitSpeed`: both
+    // optional, since a unit streamed without a `LIVING` block has no speeds and only another
+    // player's moves are relayed.
+    transforms: Query<(
+        &Transform,
+        Option<&crate::net::UnitSpeeds>,
+        Option<&crate::net::RemoteMotion>,
+    )>,
     factions: Option<Res<Factions>>,
     reputations: Res<Reputations>,
 ) {
@@ -840,7 +847,7 @@ fn feed_unit_reach(
             let Some((entity, guid)) = resolved else {
                 continue;
             };
-            let Ok(tf) = transforms.get(entity) else {
+            let Ok((tf, speeds, motion)) = transforms.get(entity) else {
                 continue;
             };
             let store = tokens.stores.get(entity).ok();
@@ -868,11 +875,25 @@ fn feed_unit_reach(
                     }),
                     player_behind_angle: rear_angle(tf, self_tf.translation),
                     unit_behind_angle: rear_angle(self_tf, tf.translation),
+                    facing: wow_facing(tf),
+                    // A relayed mover's applied speed. The player's own is `SelfMovement::speed`,
+                    // which the binding reads instead; a creature walking a spline reports none.
+                    speed: motion.map_or(0.0, |m| m.speed),
+                    run_speed: speeds.map_or(0.0, |s| s.0.run),
+                    swim_speed: speeds.map_or(0.0, |s| s.0.swim),
                 },
             );
         }
     }
     script.set_unit_reach(reach);
+}
+
+/// A rendered unit's heading as the wire spells it: radians in `0..2π`, 0 facing north (+X in
+/// WoW space) and growing counter-clockwise. `wow_to_bevy` maps `(x, y, z)` to `(-y, z, -x)`, so
+/// the WoW heading of a Bevy forward `f` is `atan2(-f.x, -f.z)`.
+fn wow_facing(tf: &Transform) -> f32 {
+    let f = tf.forward();
+    (-f.x).atan2(-f.z).rem_euclid(std::f32::consts::TAU)
 }
 
 /// The angle in radians between `subject`'s facing and the direction to `other`: UnitXP_SP3's
@@ -1181,6 +1202,14 @@ pub(crate) fn enrich_unit(
         // No faction line for players: their factions have no reputation slot.
         return;
     }
+    // The template entry off the object, not the GUID: a pet's GUID carries its pet number where
+    // a creature's carries the entry, and `UnitCreatureID` / `UnitIsPet` ask about pets first.
+    state.creature_id = store.0.object_entry().filter(|&e| e != 0);
+    state.creature_family_id = state
+        .creature_id
+        .and_then(|e| names.creature_record(e))
+        .map(|r| r.pet_family)
+        .filter(|&f| f != 0);
     let Some(entry) = benilla_protocol::guid::entry(guid) else {
         return;
     };
@@ -1910,6 +1939,9 @@ fn feed_units(
                 lines.into_iter().flatten(),
             );
         }
+        if memo.pvp_desired != Some(desired) {
+            script.set_pvp_desired(desired);
+        }
         memo.pvp_desired = Some(desired);
     }
 
@@ -1952,6 +1984,18 @@ fn combo_edge(last: Option<(u8, u64)>, now: (u8, u64)) -> Option<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The heading `UnitFacing` reads: 0 for a unit looking north (WoW +X, Bevy -Z), a quarter
+    /// turn for one looking west (WoW +Y, Bevy -X), and never negative.
+    #[test]
+    fn wow_facing_is_zero_north_and_grows_counter_clockwise() {
+        use std::f32::consts::{FRAC_PI_2, PI};
+        let looking = |at: Vec3| Transform::IDENTITY.looking_to(at, Vec3::Y);
+        assert!(wow_facing(&looking(Vec3::NEG_Z)).abs() < 1e-5);
+        assert!((wow_facing(&looking(Vec3::NEG_X)) - FRAC_PI_2).abs() < 1e-5);
+        assert!((wow_facing(&looking(Vec3::Z)) - PI).abs() < 1e-5);
+        assert!((wow_facing(&looking(Vec3::X)) - 3.0 * FRAC_PI_2).abs() < 1e-5);
+    }
 
     /// [`UnitState::position`] is published in **world yards**, the frame every reader of it is
     /// written against: SuperWoW's `UnitPosition` and UnitXP_SP3's `getUnitPosition` answer the

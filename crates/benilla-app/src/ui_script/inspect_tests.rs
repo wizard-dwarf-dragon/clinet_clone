@@ -18,6 +18,10 @@ fn reach(dist_sq: f64) -> UnitReach {
         unit_behind_angle: 0.0,
         dist_sq,
         inspectable: true,
+        facing: 0.0,
+        speed: 0.0,
+        run_speed: 0.0,
+        swim_speed: 0.0,
     }
 }
 

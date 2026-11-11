@@ -58,6 +58,17 @@ pub struct UnitReach {
     /// `UnitXP("behind", unit, "player")`: the same angle the other way round — between the
     /// **player's** facing and the direction to this unit.
     pub unit_behind_angle: f32,
+    /// ClassicAPI's `UnitFacing`: the unit's heading in radians, 0 at north and counter-clockwise
+    /// — the wire's own orientation, read back off the rendered transform.
+    pub facing: f32,
+    /// ClassicAPI's `GetUnitSpeed`, first value: the speed this unit is moving at now, in yards a
+    /// second, 0 standing still (`CMovement::GetCurrentSpeed 0x7c4c90` over its move flags).
+    pub speed: f32,
+    /// `GetUnitSpeed`'s second: the forward run speed of the unit's speed block, mount and aura
+    /// modifiers included. 0 for a unit whose speed block has not arrived.
+    pub run_speed: f32,
+    /// `GetUnitSpeed`'s fourth: the forward swim speed of the same block.
+    pub swim_speed: f32,
 }
 
 /// What the app has resolved for the unit currently being inspected.

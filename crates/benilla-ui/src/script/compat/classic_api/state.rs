@@ -5,13 +5,18 @@
 //! `ui_unit::feed_self_movement`), not read off a descriptor field some stock verb already
 //! exposes.
 //!
-//! Not built, each for a stated reason rather than a guess (`docs/ADDON_COMPAT.md` carries the
-//! same list):
-//! - `IsStealthed`, `GetSheathState`, `IsAssistingRitual`: no engine state tracks any of the three
-//!   today; each needs its own new feed, not a binding.
-//! - `GetMirrorTimerInfo`, `GetMirrorTimerProgress`: benilla's mirror timers (breath, fatigue) are
-//!   event-driven only — `benilla-app`'s `ui_mirror.rs` fires `MIRROR_TIMER_START`/`_PAUSE`/`_STOP`
-//!   and keeps no queryable snapshot, which these two getters would need.
+//! **Two return shapes live side by side, as upstream's do.** `IsMounted`, `IsSwimming`,
+//! `IsFalling`, `IsStealthed`, `IsInGroup` and `IsInRaid` answer a Lua boolean; `IsIndoors` and
+//! `IsOutdoors` answer `1`/nil, the contract SuperWoW set for that pair and ClassicAPI kept.
+//!
+//! `IsStealthed` and `GetSheathState` are not posture: they read the player's own descriptor
+//! (`UNIT_FIELD_BYTES_1`/`_2` out of [`crate::script::UnitState::fields`]), which every unit
+//! snapshot already carries.
+//!
+//! Elsewhere: `GetShapeshiftForm`, `GetMirrorTimerInfo`/`GetMirrorTimerProgress`,
+//! `IsAtStableMaster` and `IsPetAttackAction` are Lua over stock verbs and events
+//! (`lua/state.lua`). Not built: `IsAssistingRitual`, whose second signal is a `CGPlayer`-local
+//! pointer no feed carries, and `IsLoggingOut`/`IsPlayerInWorld` (`docs/ADDON_COMPAT.md`).
 //!
 //! `Dismount` and `CancelShapeshiftForm` are the two **actions** here, and they were on the list
 //! above until 2026-11-05 for a reason that turned out to be answerable: both needed the spell id
@@ -33,11 +38,20 @@ use mlua::Lua;
 use crate::script::binding_abi::flag;
 use crate::script::Model;
 
-/// Read one posture bool out of the per-tick snapshot, as the number 1 or nil — the shape every
-/// 1.12 predicate uses, which an addon tests with `== 1` or `== nil`, never `== true`.
-fn posture(lua: &Lua, f: impl FnOnce(&crate::script::SelfMovement) -> bool) -> mlua::Value {
+/// Read one posture bool out of the per-tick snapshot.
+fn posture(lua: &Lua, f: impl FnOnce(&crate::script::SelfMovement) -> bool) -> bool {
     let model = lua.app_data_ref::<Model>().expect("model app_data");
-    flag(f(&model.self_movement))
+    f(&model.self_movement)
+}
+
+/// One integer column of the player's own descriptor, 0 when the player has no snapshot or the
+/// column is absent.
+fn player_field(lua: &Lua, name: &str) -> i64 {
+    let model = lua.app_data_ref::<Model>().expect("model app_data");
+    model
+        .unit("player")
+        .and_then(|u| super::unit_fields::int_field(u, name))
+        .unwrap_or(0)
 }
 
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
@@ -51,48 +65,80 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "IsMounted",
         lua.create_function(|lua, ()| Ok(posture(lua, |m| m.mounted)))?,
     )?;
+    // `1`/nil, not a boolean: the pair keeps SuperWoW's contract, where an addon may test
+    // `IsIndoors() == 1`.
     g.set(
         "IsIndoors",
-        lua.create_function(|lua, ()| Ok(posture(lua, |m| m.indoors)))?,
+        lua.create_function(|lua, ()| Ok(flag(posture(lua, |m| m.indoors))))?,
     )?;
     // The exact complement of `IsIndoors`: the area pass's bit is one or the other, never neither.
     g.set(
         "IsOutdoors",
-        lua.create_function(|lua, ()| Ok(posture(lua, |m| !m.indoors)))?,
+        lua.create_function(|lua, ()| Ok(flag(posture(lua, |m| !m.indoors))))?,
     )?;
     g.set(
         "IsFalling",
         lua.create_function(|lua, ()| Ok(posture(lua, |m| m.falling)))?,
     )?;
 
-    // `GetShapeshiftFormID()`: the form index, nil when not shapeshifted — the modern spelling of
-    // a fact 1.12 only exposes per-form through `GetShapeshiftForm*`.
+    // IsStealthed(): `UNIT_FIELD_BYTES_1`'s visibility byte carries 0x02 for Stealth and Prowl.
+    // A mount sets the same bit, so a mounted player is never stealthed.
+    g.set(
+        "IsStealthed",
+        lua.create_function(|lua, ()| {
+            let stealth_bit = player_field(lua, "bytes1") & 0x0200_0000 != 0;
+            Ok(stealth_bit && !posture(lua, |m| m.mounted))
+        })?,
+    )?;
+
+    // GetSheathState() → 1 weapons away, 2 melee drawn, 3 ranged drawn: `UNIT_FIELD_BYTES_2`'s
+    // low byte plus one. 1 with no player, and for a byte outside the three states.
+    g.set(
+        "GetSheathState",
+        lua.create_function(|lua, ()| {
+            let sheath = player_field(lua, "bytes2") & 0xFF;
+            Ok(if sheath > 2 { 1 } else { sheath + 1 })
+        })?,
+    )?;
+
+    // `GetShapeshiftFormID()`: the `SpellShapeshiftForm.dbc` row of the active form, 0 when not
+    // shapeshifted — a number either way, so `GetShapeshiftFormID() == 0` is the unshifted test.
     g.set(
         "GetShapeshiftFormID",
         lua.create_function(|lua, ()| {
             let model = lua.app_data_ref::<Model>().expect("model app_data");
-            let form = model.self_movement.shapeshift_form;
-            Ok((form != 0).then_some(i64::from(form)))
+            Ok(i64::from(model.self_movement.shapeshift_form))
         })?,
     )?;
 
     // `IsInGroup`/`IsInRaid` read the party/raid roster directly, the one authority the stock
     // `GetNumPartyMembers`/`GetNumRaidMembers` (`script/party.rs`) already answer from — not the
     // posture snapshot, so there is only ever one source of truth for group membership.
+    //
+    // Both take an optional `groupType` (`Enum.PartyCategory`) and ignore it: 1.12 has one kind
+    // of group.
     g.set(
         "IsInGroup",
-        lua.create_function(|lua, ()| {
+        lua.create_function(|lua, _: mlua::MultiValue| {
             let model = lua.app_data_ref::<Model>().expect("model app_data");
-            Ok(flag(
-                !model.party.members.is_empty() || !model.party.raid.is_empty(),
-            ))
+            Ok(!model.party.members.is_empty() || !model.party.raid.is_empty())
         })?,
     )?;
     g.set(
         "IsInRaid",
+        lua.create_function(|lua, _: mlua::MultiValue| {
+            let model = lua.app_data_ref::<Model>().expect("model app_data");
+            Ok(!model.party.raid.is_empty())
+        })?,
+    )?;
+
+    // GetPVPDesired(): the preference the player set with `TogglePVP`, which outlives the flag's
+    // five-minute run-off and is false while the flag is up only because of a fight.
+    g.set(
+        "GetPVPDesired",
         lua.create_function(|lua, ()| {
             let model = lua.app_data_ref::<Model>().expect("model app_data");
-            Ok(flag(!model.party.raid.is_empty()))
+            Ok(model.pvp_desired)
         })?,
     )?;
 
@@ -148,57 +194,91 @@ mod tests {
     use crate::script::{SelfMovement, UiScript};
 
     #[test]
-    fn posture_getters_read_the_fed_snapshot_as_one_or_nil() {
+    fn posture_getters_read_the_fed_snapshot_in_each_ones_own_shape() {
         let mut s = UiScript::new().unwrap();
 
-        // The pre-feed default: everything false, so every getter is nil, never 0.
+        // The pre-feed default: everything false.
+        assert!(s.eval::<bool>("return IsSwimming() == false").unwrap());
+        assert!(s.eval::<bool>("return IsMounted() == false").unwrap());
+        assert!(s.eval::<bool>("return IsFalling() == false").unwrap());
         assert_eq!(
-            s.eval::<Option<i64>>("return IsSwimming()").unwrap(),
+            s.eval::<Option<i64>>("return IsIndoors()").unwrap(),
             None,
-            "nil, not 0 — the 1.12 predicate shape an addon tests with `== nil`"
+            "the indoor pair is 1/nil, SuperWoW's contract"
         );
         assert_eq!(s.eval::<i64>("return IsOutdoors()").unwrap(), 1);
 
         s.set_self_movement(SelfMovement {
-            mouselooking: false,
             swimming: true,
             mounted: true,
             indoors: true,
-            falling: false,
-            rooted: false,
-            moving: false,
             shapeshift_form: 3,
-            speed: 0.0,
+            ..Default::default()
         });
 
-        assert_eq!(s.eval::<i64>("return IsSwimming()").unwrap(), 1);
-        assert_eq!(s.eval::<i64>("return IsMounted()").unwrap(), 1);
+        assert!(s.eval::<bool>("return IsSwimming() == true").unwrap());
+        assert!(s.eval::<bool>("return IsMounted() == true").unwrap());
+        assert!(s.eval::<bool>("return IsFalling() == false").unwrap());
         assert_eq!(s.eval::<i64>("return IsIndoors()").unwrap(), 1);
         assert_eq!(
             s.eval::<Option<i64>>("return IsOutdoors()").unwrap(),
             None,
             "the exact complement of IsIndoors"
         );
-        assert_eq!(s.eval::<Option<i64>>("return IsFalling()").unwrap(), None);
         assert_eq!(s.eval::<i64>("return GetShapeshiftFormID()").unwrap(), 3);
-
-        // The addon idiom holds: under a Lua boolean neither of these would be true.
-        assert!(s.eval::<bool>("return IsSwimming() == 1").unwrap());
-        assert!(!s.eval::<bool>("return IsSwimming() == true").unwrap());
     }
 
     #[test]
-    fn shapeshift_form_zero_reads_nil_not_zero() {
+    fn shapeshift_form_zero_reads_the_number_zero() {
         let mut s = UiScript::new().unwrap();
         s.set_self_movement(SelfMovement {
             shapeshift_form: 0,
             ..Default::default()
         });
+        assert!(
+            s.eval::<bool>("return GetShapeshiftFormID() == 0").unwrap(),
+            "the unshifted test an addon writes is `== 0`, which nil fails"
+        );
+    }
+
+    /// The two descriptor getters: the stealth bit of `bytes1` (which a mount also sets) and the
+    /// sheath byte of `bytes2`, one-based.
+    #[test]
+    fn stealth_and_sheath_read_the_players_own_descriptor() {
+        use crate::script::{RecValue, UnitState};
+
+        let player = |bytes1: i64, bytes2: i64| UnitState {
+            exists: true,
+            fields: vec![
+                ("bytes1", RecValue::Int(bytes1)),
+                ("bytes2", RecValue::Int(bytes2)),
+            ],
+            ..Default::default()
+        };
+        let mut s = UiScript::new().unwrap();
+        // No player object at all: not stealthed, weapons away.
+        assert!(s.eval::<bool>("return IsStealthed() == false").unwrap());
+        assert_eq!(s.eval::<i64>("return GetSheathState()").unwrap(), 1);
+
+        s.set_unit("player", Some(player(0x0200_0000, 1)));
+        assert!(s.eval::<bool>("return IsStealthed() == true").unwrap());
+        assert_eq!(s.eval::<i64>("return GetSheathState()").unwrap(), 2);
+
+        s.set_unit("player", Some(player(0, 2)));
+        assert!(s.eval::<bool>("return IsStealthed() == false").unwrap());
+        assert_eq!(s.eval::<i64>("return GetSheathState()").unwrap(), 3);
+
+        // A mount raises the same visibility bit; it is not stealth.
+        s.set_unit("player", Some(player(0x0200_0000, 7)));
+        s.set_self_movement(SelfMovement {
+            mounted: true,
+            ..Default::default()
+        });
+        assert!(s.eval::<bool>("return IsStealthed() == false").unwrap());
         assert_eq!(
-            s.eval::<Option<i64>>("return GetShapeshiftFormID()")
-                .unwrap(),
-            None,
-            "not shapeshifted is nil, which is what a caller branches on"
+            s.eval::<i64>("return GetSheathState()").unwrap(),
+            1,
+            "a byte outside the three states reads as put away"
         );
     }
 
@@ -257,22 +337,33 @@ mod tests {
         use crate::script::{PartyMemberInfo, PartyState};
 
         let mut s = UiScript::new().unwrap();
-        assert_eq!(s.eval::<Option<i64>>("return IsInGroup()").unwrap(), None);
-        assert_eq!(s.eval::<Option<i64>>("return IsInRaid()").unwrap(), None);
+        assert!(s.eval::<bool>("return IsInGroup() == false").unwrap());
+        assert!(s.eval::<bool>("return IsInRaid() == false").unwrap());
 
         s.set_party(PartyState {
             members: vec![PartyMemberInfo::default()],
             ..Default::default()
         });
-        assert_eq!(
-            s.eval::<i64>("return IsInGroup()").unwrap(),
-            1,
+        assert!(
+            s.eval::<bool>("return IsInGroup() == true").unwrap(),
             "a party counts as a group"
         );
-        assert_eq!(
-            s.eval::<Option<i64>>("return IsInRaid()").unwrap(),
-            None,
+        assert!(
+            s.eval::<bool>("return IsInGroup(Enum.PartyCategory.Home) == true")
+                .unwrap(),
+            "the group type is accepted and ignored"
+        );
+        assert!(
+            s.eval::<bool>("return IsInRaid() == false").unwrap(),
             "but not as a raid"
         );
+    }
+
+    #[test]
+    fn pvp_desired_is_the_fed_preference_as_a_boolean() {
+        let mut s = UiScript::new().unwrap();
+        assert!(s.eval::<bool>("return GetPVPDesired() == false").unwrap());
+        s.set_pvp_desired(true);
+        assert!(s.eval::<bool>("return GetPVPDesired() == true").unwrap());
     }
 }

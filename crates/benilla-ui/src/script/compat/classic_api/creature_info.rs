@@ -24,7 +24,7 @@
 //! Its answer reads a **new app→VM feed of the player's own `ChrClasses.dbc`** for exactly the
 //! reason the race feed reads `ChrRaces`: a patched realm's copy is the authority.
 
-use mlua::{Lua, Table};
+use mlua::{Lua, Table, Value};
 
 use crate::script::unit::token_guid;
 use crate::script::Model;
@@ -42,6 +42,16 @@ fn creature_entry(guid: u64) -> Option<u32> {
     ((guid >> 48) as u16 == HIGH_UNIT).then_some(((guid >> 24) & 0xFF_FFFF) as u32)
 }
 
+/// A DBC row id out of a script argument: a non-negative number. Anything else names no row, and
+/// the three table readers answer nil for it rather than raising.
+fn row_id(v: &Value) -> Option<u32> {
+    match v {
+        Value::Integer(i) => u32::try_from(*i).ok(),
+        Value::Number(n) if *n >= 0.0 && n.fract() == 0.0 => Some(*n as u32),
+        _ => None,
+    }
+}
+
 pub(super) fn install(lua: &Lua) -> mlua::Result<Table> {
     let t = lua.create_table()?;
 
@@ -51,7 +61,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<Table> {
     // Blizzard's is "Blood Elf" — reads correctly here without this client knowing about it.
     t.set(
         "GetRaceInfo",
-        lua.create_function(|lua, race_id: Option<u32>| {
+        lua.create_function(|lua, race_id: Value| {
+            let race_id = row_id(&race_id);
             let model = lua.app_data_ref::<Model>().expect("model app_data");
             let Some(race) = race_id.and_then(|id| model.race_info.get(&id).map(|r| (id, r)))
             else {
@@ -84,7 +95,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<Table> {
     // a class. A test walks the gap.
     t.set(
         "GetClassInfo",
-        lua.create_function(|lua, class_id: Option<u32>| {
+        lua.create_function(|lua, class_id: Value| {
+            let class_id = row_id(&class_id);
             let model = lua.app_data_ref::<Model>().expect("model app_data");
             let Some((id, info)) =
                 class_id.and_then(|id| model.class_info.get(&id).map(|c| (id, c)))
@@ -104,7 +116,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<Table> {
     // this from being indexed on a bad id.
     t.set(
         "GetFactionInfo",
-        lua.create_function(|lua, race_id: Option<u32>| {
+        lua.create_function(|lua, race_id: Value| {
+            let race_id = row_id(&race_id);
             let model = lua.app_data_ref::<Model>().expect("model app_data");
             let Some(group) = race_id
                 .and_then(|id| model.race_info.get(&id))
@@ -425,5 +438,27 @@ mod tests {
             None,
             "a malformed id is nil, not a raise — pfUI passes UnitGUID's result straight through"
         );
+    }
+
+    /// An id that is no number, or no possible row, is a miss and never a raise.
+    #[test]
+    fn an_argument_that_names_no_row_answers_nil() {
+        let s = seeded();
+        for call in [
+            r#"C_CreatureInfo.GetRaceInfo("x")"#,
+            "C_CreatureInfo.GetRaceInfo(-1)",
+            "C_CreatureInfo.GetRaceInfo(1.5)",
+            "C_CreatureInfo.GetRaceInfo({})",
+            "C_CreatureInfo.GetRaceInfo()",
+            r#"C_CreatureInfo.GetFactionInfo("x")"#,
+            "C_CreatureInfo.GetFactionInfo(-1)",
+            r#"C_CreatureInfo.GetClassInfo("x")"#,
+            "C_CreatureInfo.GetClassInfo(-1)",
+        ] {
+            assert!(
+                s.eval::<bool>(&format!("return {call} == nil")).unwrap(),
+                "{call}"
+            );
+        }
     }
 }

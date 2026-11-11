@@ -1,56 +1,93 @@
-//! ClassicAPI's `C_UnitAuras`: modern, named/positional wrappers over the same per-token
-//! `AuraState` lists the 1.12 verbs (`script/aura/mod.rs`) already read — this is a wrapping job,
-//! not new aura logic. Field order and names are Retail's own `UnitAuraInfo`/`UnitAura` shape,
-//! `brues-code/ClassicAPI`'s own stated model; five of those fields (`source`,
-//! `isStealable`, `nameplateShowPersonal`, `isFromPlayerOrPlayerPet`, `canApplyAura`,
-//! `isBossAura`, `castByPlayer`, `nameplateShowAll`) have no 1.12 wire data to answer from — same
-//! honest `nil` the stock `UnitAura` already pushes for its own three untrackable fields (see
-//! `aura::returns`'s comment), not a guess dressed up as data. `classID`/`timeMod` likewise: 1.12
-//! has no DBC category for the first, and no time-dilation effects at all, so `timeMod` is always
-//! `1`.
+//! ClassicAPI's `C_UnitAuras`: named and positional readers over the same per-token `AuraState`
+//! lists the 1.12 verbs (`script/aura/mod.rs`) read — a wrapping job, not new aura logic.
 //!
-//! "Slot" here is the aura's 1-based list position, same as `index`: 1.12's wire has no separate
-//! slot numbering, and every slot-addressed verb below is index-addressed in a slot's clothing.
+//! **What an `AuraData` carries here.** The fields the wire answers — `name`, `icon`,
+//! `applications`, `spellId`, `dispelName`, `isHelpful`, `isHarmful`, `duration`,
+//! `expirationTime` — and an `auraInstanceID` minted in this file. Every boolean the table
+//! documents is present and `false` where this client has nothing to decide it from
+//! (`isStealable`, `canApplyAura`, `isRaid`, `isFromPlayerOrPlayerPet` and the nameplate family):
+//! a caller's `if d.isStealable == false` must not meet a nil. `sourceUnit` and `sourceGUID` stay
+//! absent, which is the documented answer for a cast nobody observed, and no caster is recorded
+//! per aura here.
+//!
+//! **Order.** Upstream puts the player's own auras first; with no caster per aura the order here
+//! is slot order, helpful before harmful when a call asks for both.
+//!
+//! **Slot ids** are the aura's 1-based position in the unit's list. The documentation calls them
+//! opaque and valid for the frame that returned them, which a list position satisfies.
+//!
+//! **Filters** follow the AuraFilters grammar: tokens split on `|` or spaces, any case, each
+//! optionally negated with a leading `!`. `HELPFUL`, `HARMFUL`, `CANCELABLE`/`NOT_CANCELABLE`,
+//! `DISPELLABLE` and `PLAYER` are decided; `PLAYER` matches nothing and `!PLAYER` everything,
+//! upstream's own rule for an aura whose cast was not seen. `RAID` and `CROWD_CONTROL` need spell
+//! knowledge this layer does not hold and are accepted and ignored with every other token.
 
-use mlua::{Lua, Table, Value, Variadic};
+use std::collections::HashMap;
+
+use mlua::{Lua, MultiValue, Table, Value, Variadic};
 
 use crate::script::{AuraState, Model};
 
-/// `HELPFUL`/`HARMFUL`/`CANCELABLE`/`NOT_CANCELABLE`, pipe- or space-delimited, case-insensitive —
-/// the same mask `aura::Filter`/`player_buff::PlayerBuffFilter` already parse, kept local rather
-/// than widening either's visibility. Modern `C_UnitAuras` defaults to `HELPFUL` alone where 1.12's
-/// own `UnitAura` defaults to both signs; ClassicAPI backports the modern default.
+/// Which signs a call walks when its filter names neither `HELPFUL` nor `HARMFUL`.
+#[derive(Clone, Copy, PartialEq)]
+enum Range {
+    Helpful,
+    Harmful,
+    Both,
+}
+
+/// A parsed filter string. Each condition is `None` when the filter does not mention it.
 #[derive(Clone, Copy)]
 struct Filter {
     helpful: bool,
     harmful: bool,
     cancelable: Option<bool>,
+    dispellable: Option<bool>,
+    player: Option<bool>,
 }
 
 impl Filter {
-    fn parse(spec: Option<&str>) -> Self {
-        let Some(spec) = spec else {
-            return Self {
-                helpful: true,
-                harmful: false,
-                cancelable: None,
+    /// `default` is the range of a filter that names no sign, which differs per function: the
+    /// indexed getters and `GetAuraSlots` walk buffs, the searches and `GetUnitAuras` walk both.
+    fn parse(spec: Option<&str>, default: Range) -> Self {
+        let (mut helpful, mut harmful) = (false, false);
+        let (mut cancelable, mut dispellable, mut player) = (None, None, None);
+        for raw in spec.unwrap_or("").split([' ', '|']) {
+            let raw = raw.trim();
+            let (wanted, token) = match raw.strip_prefix('!') {
+                Some(rest) => (false, rest),
+                None => (true, raw),
             };
-        };
-        let has = |t: &str| {
-            spec.split([' ', '|'])
-                .any(|s| s.trim().eq_ignore_ascii_case(t))
-        };
-        let (helpful, harmful) = (has("HELPFUL"), has("HARMFUL"));
-        Self {
-            // Neither named: Retail's own default is HELPFUL alone.
-            helpful: helpful || !harmful,
-            harmful,
-            cancelable: match (has("CANCELABLE"), has("NOT_CANCELABLE")) {
-                (true, false) => Some(true),
-                (false, true) => Some(false),
-                _ => None,
-            },
+            match token.to_ascii_uppercase().as_str() {
+                "HELPFUL" => helpful |= wanted,
+                "HARMFUL" => harmful |= wanted,
+                "CANCELABLE" => cancelable = Some(wanted),
+                "NOT_CANCELABLE" => cancelable = Some(!wanted),
+                "DISPELLABLE" => dispellable = Some(wanted),
+                "PLAYER" => player = Some(wanted),
+                // Whole-token matching: `RAID_PLAYER_DISPELLABLE` is none of the above.
+                _ => {}
+            }
         }
+        if !helpful && !harmful {
+            helpful = default != Range::Harmful;
+            harmful = default != Range::Helpful;
+        }
+        Self {
+            helpful,
+            harmful,
+            cancelable,
+            dispellable,
+            player,
+        }
+    }
+
+    /// The same conditions with the sign forced, for `UnitBuff`/`UnitDebuff` and the two
+    /// `Get…DataByIndex` wrappers.
+    fn locked(mut self, range: Range) -> Self {
+        self.helpful = range != Range::Harmful;
+        self.harmful = range != Range::Helpful;
+        self
     }
 
     fn matches(self, a: &AuraState) -> bool {
@@ -59,335 +96,376 @@ impl Filter {
         } else {
             self.harmful
         }) && self.cancelable.is_none_or(|c| a.cancelable == c)
+            && self
+                .dispellable
+                .is_none_or(|d| a.debuff_type.is_some() == d)
+            // No aura here has a known caster, so none is the player's.
+            && self.player.is_none_or(|p| !p)
     }
 }
 
-/// The well-known Blizzard dispel-border palette (`DebuffTypeColor`, stock FrameXML); stable,
-/// long-published client data, not an addon-compat guess.
+/// The well-known Blizzard dispel-border palette (`DebuffTypeColor`, stock FrameXML), with the
+/// orange later clients give `Enrage`.
 fn dispel_color(name: &str) -> (f64, f64, f64) {
     match name {
         "Magic" => (0.2, 0.6, 1.0),
         "Curse" => (0.6, 0.0, 1.0),
         "Disease" => (0.6, 0.4, 0.0),
         "Poison" => (0.0, 0.6, 0.0),
+        "Enrage" => (1.0, 0.55, 0.0),
         _ => (0.8, 0.0, 0.0), // "none" and anything unrecognised: the stock red border
     }
 }
 
-fn unit_auras(lua: &Lua, token: &str) -> Vec<AuraState> {
+/// One aura with its slot id, the 1-based position in the unit's own list.
+type Slotted = (i64, AuraState);
+
+/// `token`'s auras passing `filter`, in the order every reader here walks them: slot order,
+/// helpful before harmful.
+fn matching(lua: &Lua, token: &str, filter: Filter) -> Vec<Slotted> {
     let model = lua.app_data_ref::<Model>().expect("model app_data");
-    model.auras.get(token).cloned().unwrap_or_default()
+    let mut out: Vec<Slotted> = model
+        .auras
+        .get(token)
+        .map(|list| {
+            (1..)
+                .zip(list.iter())
+                .filter(|(_, a)| filter.matches(a))
+                .map(|(slot, a)| (slot, a.clone()))
+                .collect()
+        })
+        .unwrap_or_default();
+    // Stable, so each sign keeps its slot order.
+    out.sort_by_key(|(_, a)| !a.helpful);
+    out
 }
 
-/// The `index`-th (1-based) entry of `token`'s auras passing `filter`, Retail's own indexing.
-fn by_index(lua: &Lua, token: &str, index: i64, filter: Filter) -> Option<AuraState> {
+/// The `index`-th (1-based) aura passing `filter`.
+fn by_index(lua: &Lua, token: &str, index: i64, filter: Filter) -> Option<Slotted> {
     let index = usize::try_from(index - 1).ok()?;
-    unit_auras(lua, token)
+    matching(lua, token, filter).into_iter().nth(index)
+}
+
+fn by_slot(lua: &Lua, token: &str, slot: i64) -> Option<Slotted> {
+    matching(lua, token, Filter::parse(None, Range::Both))
         .into_iter()
-        .filter(|a| filter.matches(a))
-        .nth(index)
+        .find(|(s, _)| *s == slot)
 }
 
-fn by_slot(lua: &Lua, token: &str, slot: i64) -> Option<AuraState> {
-    by_index(lua, token, slot, Filter::all())
+/// The instance ids handed out so far, per unit and wire slot: the spell that held the slot when
+/// the id was minted, and the id.
+///
+/// An id lives while the same spell sits in the same slot of the same unit. It is checked when an
+/// aura is read, not when the list changes, so an aura that drops and returns to its slot between
+/// two reads keeps its number — the one way this differs from upstream, which mints at the
+/// engine's own add callback.
+#[derive(Default)]
+struct AuraInstances {
+    next: i64,
+    held: HashMap<(u64, u8), (u32, i64)>,
 }
 
-impl Filter {
-    /// Every aura, either sign: `GetAuraDataBySlot`/`GetUnitAuraBySpellID`/by-name lookups have no
-    /// filter argument in ClassicAPI's own signature, so they must not silently drop a debuff.
-    fn all() -> Self {
-        Self {
-            helpful: true,
-            harmful: true,
-            cancelable: None,
+/// The instance id of `a` on `token`'s unit, minting one on first sight. `None` for a unit with
+/// no GUID to key it on.
+fn instance_id(lua: &Lua, token: &str, a: &AuraState) -> Option<i64> {
+    let guid = {
+        let model = lua.app_data_ref::<Model>().expect("model app_data");
+        model.unit(token).map(|u| u.guid).filter(|g| *g != 0)?
+    };
+    let mut ids = lua.app_data_mut::<AuraInstances>()?;
+    if let Some((spell, id)) = ids.held.get(&(guid, a.slot)) {
+        if *spell == a.spell_id {
+            return Some(*id);
         }
     }
+    ids.next += 1;
+    let id = ids.next;
+    ids.held.insert((guid, a.slot), (a.spell_id, id));
+    Some(id)
 }
 
-fn by_spell_id(lua: &Lua, token: &str, spell_id: u32) -> Option<AuraState> {
-    unit_auras(lua, token)
-        .into_iter()
-        .find(|a| a.spell_id == spell_id)
-}
-
-fn by_spell_name(lua: &Lua, token: &str, name: &str) -> Option<AuraState> {
-    unit_auras(lua, token).into_iter().find(|a| {
-        a.name
-            .as_deref()
-            .is_some_and(|n| n.eq_ignore_ascii_case(name))
-    })
-}
-
-/// `GetAuraDataByIndex`/`GetBuffDataByIndex`/`GetDebuffDataByIndex`/`GetAuraDataBySlot`/
-/// `UnitAuraBySlot`/`GetUnitAuraBySpellID`/`GetPlayerAuraBySpellID`/`GetAuraDataBySpellName`/
-/// `GetUnitAuras`'s one shared row shape.
-fn aura_table(lua: &Lua, a: &AuraState) -> mlua::Result<Table> {
-    let t = lua.create_table()?;
+/// Write one aura's `AuraData` fields into `t`: a fresh table, or a caller's buffer.
+fn fill_aura_table(lua: &Lua, t: &Table, token: &str, a: &AuraState) -> mlua::Result<()> {
     t.set("name", a.name.clone())?;
     t.set("icon", a.icon.clone())?;
-    t.set("count", a.count)?;
-    t.set("dispelType", a.debuff_type.clone())?;
-    t.set("dispelName", a.debuff_type.clone())?; // Retail alias for the same field
+    t.set("applications", a.count)?;
+    t.set("spellId", a.spell_id)?;
+    // `""` for an aura nothing dispels, so `d.dispelName == "Magic"` never compares against nil.
+    t.set("dispelName", a.debuff_type.clone().unwrap_or_default())?;
+    t.set("isHelpful", a.helpful)?;
+    t.set("isHarmful", !a.helpful)?;
     t.set("duration", a.duration)?;
     t.set("expirationTime", a.expiration_time)?;
-    t.set("source", Value::Nil)?; // 1.12's wire carries no aura caster
-    t.set("isStealable", Value::Nil)?; // Spellsteal is TBC
-    t.set("nameplateShowPersonal", Value::Nil)?;
-    t.set("spellId", a.spell_id)?;
-    t.set("classID", Value::Nil)?; // no DBC aura-category field in 1.12's data
-    t.set("isFromPlayerOrPlayerPet", Value::Nil)?; // depends on the unknown source
-    t.set("timeMod", 1.0)?; // 1.12 has no aura time-dilation effect
+    // No caster is recorded per aura: both stay absent, and a reused buffer loses a stale one.
+    t.set("sourceUnit", Value::Nil)?;
+    t.set("sourceGUID", Value::Nil)?;
+    t.set("charges", 0)?;
+    t.set("maxCharges", 0)?;
+    t.set("timeMod", 1.0)?;
+    for never in [
+        "isFromPlayerOrPlayerPet",
+        "canApplyAura",
+        "isRaid",
+        "isStealable",
+        "isBossAura",
+        "isNameplateOnly",
+        "nameplateShowAll",
+        "nameplateShowPersonal",
+        "shouldConsolidate",
+    ] {
+        t.set(never, false)?;
+    }
+    t.set("auraInstanceID", instance_id(lua, token, a))?;
+    Ok(())
+}
+
+/// The row every table-returning reader answers.
+fn aura_table(lua: &Lua, token: &str, a: &AuraState) -> mlua::Result<Table> {
+    let t = lua.create_table()?;
+    fill_aura_table(lua, &t, token, a)?;
     Ok(t)
 }
 
-/// `UnitAura`/`UnitBuff`/`UnitDebuff`'s 15 positional values: `aura_table`'s fields in Retail's own
-/// order, plus four more Retail fields 1.12 has nothing to answer from (`canApplyAura`,
-/// `isBossAura`, `castByPlayer`, `nameplateShowAll`) — nil throughout, same honesty as the rest.
-fn aura_positional(lua: &Lua, a: &AuraState) -> mlua::Result<mlua::MultiValue> {
+/// `UnitAura`/`UnitBuff`/`UnitDebuff`/`UnitAuraBySlot`'s 15 positional values: `name, icon, count,
+/// dispelType, duration, expirationTime, source, isStealable, nameplateShowPersonal, spellId,
+/// canApplyAura, isBossDebuff, castByPlayer, nameplateShowAll, timeMod`. `dispelType` is nil for
+/// an aura nothing dispels and `source` nil for an unobserved cast; the six booleans are `false`.
+fn aura_positional(lua: &Lua, a: &AuraState) -> mlua::Result<MultiValue> {
     use mlua::Value as V;
-    let icon = a
-        .icon
-        .clone()
-        .map_or(V::Nil, |s| V::String(lua.create_string(&s).unwrap()));
-    let name = a
-        .name
-        .clone()
-        .map_or(V::Nil, |s| V::String(lua.create_string(&s).unwrap()));
-    let dispel = a
-        .debuff_type
-        .clone()
-        .map_or(V::Nil, |s| V::String(lua.create_string(&s).unwrap()));
-    Ok(mlua::MultiValue::from_vec(vec![
-        name,
-        icon,
+    let text = |s: &Option<String>| match s {
+        Some(s) => lua.create_string(s).map(V::String),
+        None => Ok(V::Nil),
+    };
+    Ok(MultiValue::from_vec(vec![
+        text(&a.name)?,
+        text(&a.icon)?,
         V::Integer(i64::from(a.count)),
-        dispel.clone(),
+        text(&a.debuff_type)?,
         V::Number(a.duration),
         V::Number(a.expiration_time),
-        V::Nil, // source
-        V::Nil, // isStealable
-        V::Nil, // nameplateShowPersonal
+        V::Nil,            // source
+        V::Boolean(false), // isStealable
+        V::Boolean(false), // nameplateShowPersonal
         V::Integer(i64::from(a.spell_id)),
-        V::Nil,         // canApplyAura
-        V::Nil,         // isBossAura
-        V::Nil,         // castByPlayer
-        V::Nil,         // nameplateShowAll
-        V::Number(1.0), // timeMod
+        V::Boolean(false), // canApplyAura
+        V::Boolean(false), // isBossDebuff
+        V::Boolean(false), // castByPlayer
+        V::Boolean(false), // nameplateShowAll
+        V::Number(1.0),    // timeMod
     ]))
 }
 
-/// A registered `C_UnitAuras.RegisterComboDuration`/`RegisterAuraDurationModifierByTrigger` call:
-/// stored so the registration call itself doesn't error, never read back — nothing in a 1.12
-/// client's own aura-duration computation would consume either (there is no corresponding system
-/// here, same as the reference's own FrameXML has none to extend). Honest no-op, not a guess.
-#[derive(Default)]
-struct AuraRegistrations {
-    combo_durations: Vec<(u32, f64, f64)>,
-    duration_modifiers: usize,
+/// The positional readers' miss: one nil.
+fn one_nil() -> MultiValue {
+    MultiValue::from_vec(vec![Value::Nil])
 }
 
 pub(super) fn install(lua: &Lua) -> mlua::Result<Table> {
     let t = lua.create_table()?;
-    let registrations = std::rc::Rc::new(std::cell::RefCell::new(AuraRegistrations::default()));
+    lua.set_app_data(AuraInstances::default());
 
+    // The table-returning readers: each names its unit and finds one aura, nil on a miss or on
+    // an argument of the wrong type.
     macro_rules! table_fn {
         ($name:expr, $lookup:expr) => {
             t.set(
                 $name,
                 lua.create_function(move |lua, args: mlua::Variadic<Value>| {
-                    let aura = $lookup(lua, &args);
-                    aura.map(|a| aura_table(lua, &a)).transpose()
+                    let found: Option<(String, AuraState)> = $lookup(lua, &args);
+                    found
+                        .map(|(token, a)| aura_table(lua, &token, &a))
+                        .transpose()
                 })?,
             )?;
         };
     }
 
-    // GetAuraDataByIndex(unit, index [, filter]).
+    // GetAuraDataByIndex(unit, index [, filter]): buffs unless the filter says otherwise.
     table_fn!("GetAuraDataByIndex", |lua: &Lua, args: &[Value]| {
         let token = as_str(args.first())?;
-        let index = as_int(args.get(1))?;
-        let filter = Filter::parse(as_str(args.get(2)).as_deref());
-        by_index(lua, &token, index, filter)
+        let filter = Filter::parse(as_str(args.get(2)).as_deref(), Range::Helpful);
+        let (_, a) = by_index(lua, &token, as_int(args.get(1))?, filter)?;
+        Some((token, a))
     });
-    // GetBuffDataByIndex(unit, index): helpful only, no filter argument.
-    table_fn!("GetBuffDataByIndex", |lua: &Lua, args: &[Value]| {
-        let token = as_str(args.first())?;
-        let index = as_int(args.get(1))?;
-        by_index(
-            lua,
-            &token,
-            index,
-            Filter {
-                helpful: true,
-                harmful: false,
-                cancelable: None,
-            },
-        )
-    });
-    // GetDebuffDataByIndex(unit, index): harmful only.
-    table_fn!("GetDebuffDataByIndex", |lua: &Lua, args: &[Value]| {
-        let token = as_str(args.first())?;
-        let index = as_int(args.get(1))?;
-        by_index(
-            lua,
-            &token,
-            index,
-            Filter {
-                helpful: false,
-                harmful: true,
-                cancelable: None,
-            },
-        )
-    });
+    // GetBuffDataByIndex / GetDebuffDataByIndex(unit, index): the sign locked, no filter.
+    for (name, range) in [
+        ("GetBuffDataByIndex", Range::Helpful),
+        ("GetDebuffDataByIndex", Range::Harmful),
+    ] {
+        table_fn!(name, |lua: &Lua, args: &[Value]| {
+            let token = as_str(args.first())?;
+            let (_, a) = by_index(
+                lua,
+                &token,
+                as_int(args.get(1))?,
+                Filter::parse(None, range),
+            )?;
+            Some((token, a))
+        });
+    }
     table_fn!("GetAuraDataBySlot", |lua: &Lua, args: &[Value]| {
-        by_slot(lua, &as_str(args.first())?, as_int(args.get(1))?)
+        let token = as_str(args.first())?;
+        let (_, a) = by_slot(lua, &token, as_int(args.get(1))?)?;
+        Some((token, a))
     });
+    // GetUnitAuraBySpellID(unit, spellID [, filter]) and GetAuraDataBySpellName(unit, name
+    // [, filter]): both signs without a filter, helpful first. The name folds case.
+    table_fn!("GetUnitAuraBySpellID", |lua: &Lua, args: &[Value]| {
+        let token = as_str(args.first())?;
+        let spell_id = as_int(args.get(1))?;
+        let filter = Filter::parse(as_str(args.get(2)).as_deref(), Range::Both);
+        let (_, a) = matching(lua, &token, filter)
+            .into_iter()
+            .find(|(_, a)| i64::from(a.spell_id) == spell_id)?;
+        Some((token, a))
+    });
+    table_fn!("GetPlayerAuraBySpellID", |lua: &Lua, args: &[Value]| {
+        let spell_id = as_int(args.first())?;
+        let (_, a) = matching(lua, "player", Filter::parse(None, Range::Both))
+            .into_iter()
+            .find(|(_, a)| i64::from(a.spell_id) == spell_id)?;
+        Some(("player".to_string(), a))
+    });
+    table_fn!("GetAuraDataBySpellName", |lua: &Lua, args: &[Value]| {
+        let token = as_str(args.first())?;
+        let name = as_str(args.get(1))?.to_lowercase();
+        let filter = Filter::parse(as_str(args.get(2)).as_deref(), Range::Both);
+        let (_, a) = matching(lua, &token, filter)
+            .into_iter()
+            .find(|(_, a)| a.name.as_deref().is_some_and(|n| n.to_lowercase() == name))?;
+        Some((token, a))
+    });
+
+    // GetAuraDataByAuraInstanceID(unit, auraInstanceID [, buf]) → the aura carrying that id, nil
+    // once it has left the unit. With `buf` the fields are written into the caller's table and
+    // that table is returned, so a handler reading many ids allocates nothing.
+    t.set(
+        "GetAuraDataByAuraInstanceID",
+        lua.create_function(|lua, args: mlua::Variadic<Value>| {
+            let (Some(token), Some(wanted)) = (as_str(args.first()), as_int(args.get(1))) else {
+                return Ok(None);
+            };
+            let found = matching(lua, &token, Filter::parse(None, Range::Both))
+                .into_iter()
+                .find(|(_, a)| instance_id(lua, &token, a) == Some(wanted));
+            let Some((_, a)) = found else {
+                return Ok(None);
+            };
+            match args.get(2) {
+                Some(Value::Table(buf)) => {
+                    fill_aura_table(lua, buf, &token, &a)?;
+                    Ok(Some(buf.clone()))
+                }
+                _ => aura_table(lua, &token, &a).map(Some),
+            }
+        })?,
+    )?;
+
     // UnitAuraBySlot(unit, slot) → the **15 positional values**, not a table. Its table-returning
-    // sibling is `GetAuraDataBySlot` right below, and both exist on purpose: pfUI's own comment
-    // names the split — "Read each aura with C_UnitAuras.UnitAuraBySlot(unit, buf[i]) (positional,
-    // no table) or GetAuraDataBySlot" (`api/api.lua:210-212`).
+    // sibling is `GetAuraDataBySlot`, and both exist on purpose: pfUI's own comment names the
+    // split — "Read each aura with C_UnitAuras.UnitAuraBySlot(unit, buf[i]) (positional, no
+    // table) or GetAuraDataBySlot" (`api/api.lua:210-212`). A table here would be truthy, pass
+    // pfUI's `if name then` guard and leave every value after it nil.
     //
-    // This answered a table once, which is worse than it sounds: a table is **truthy**, so pfUI's
-    // `if name then` guard passed and every value after it was nil. That is 144 raises in one
-    // session on `unitframes.lua:1666`'s `if count > 1`, plus 72 more from `buff.lua` reading
-    // `expirationTime` — and in between, every buff and debuff icon on the unit frames drew wrong
-    // or not at all. Returning nothing for a miss, as the positional verbs do, would have been
-    // caught by the same guard immediately.
-    //
-    // The slot is **optional**, and that is not defensiveness — it is the documented call shape.
-    // `ScanAuraSlots` fills a buffer with `n` slots, but pfUI then loops to its *configured*
-    // `bufflimit` rather than to `n` (`api/unitframes.lua:1657`), so every index past the unit's
-    // real aura count hands this a nil. A strict signature raises there, once per empty icon slot
-    // per frame; answering nothing is both correct (no slot names no aura) and what the caller's
-    // `if name then` already expects.
+    // The slot is **optional**, and that is the documented call shape: `ScanAuraSlots` fills a
+    // buffer with `n` slots, but pfUI then loops to its *configured* `bufflimit` rather than to
+    // `n` (`api/unitframes.lua:1657`), so every index past the unit's real aura count hands this
+    // a nil. A miss answers no values at all, which the caller's `if name then` reads as it would
+    // a nil.
     t.set(
         "UnitAuraBySlot",
         lua.create_function(|lua, (token, slot): (String, Option<i64>)| {
             match slot.and_then(|slot| by_slot(lua, &token, slot)) {
-                Some(a) => aura_positional(lua, &a),
-                None => Ok(mlua::MultiValue::new()),
+                Some((_, a)) => aura_positional(lua, &a),
+                None => Ok(MultiValue::new()),
             }
         })?,
     )?;
-    table_fn!("GetUnitAuraBySpellID", |lua: &Lua, args: &[Value]| {
-        let spell_id = as_int(args.get(1))? as u32;
-        by_spell_id(lua, &as_str(args.first())?, spell_id)
-    });
-    table_fn!("GetPlayerAuraBySpellID", |lua: &Lua, args: &[Value]| {
-        by_spell_id(lua, "player", as_int(args.first())? as u32)
-    });
-    table_fn!("GetAuraDataBySpellName", |lua: &Lua, args: &[Value]| {
-        let name = as_str(args.get(1))?;
-        by_spell_name(lua, &as_str(args.first())?, &name)
-    });
 
-    // UnitAura/UnitBuff/UnitDebuff(unit, index [, filter]): the 15-value positional sibling of the
-    // table-returning verbs above, same lookups.
-    t.set(
-        "UnitAura",
-        lua.create_function(
-            |lua, (token, index, filter): (String, i64, Option<String>)| match by_index(
-                lua,
-                &token,
-                index,
-                Filter::parse(filter.as_deref()),
-            ) {
-                Some(a) => aura_positional(lua, &a),
-                None => Ok(mlua::MultiValue::new()),
-            },
-        )?,
-    )?;
-    t.set(
-        "UnitBuff",
-        lua.create_function(
-            |lua, (token, index, _filter): (String, i64, Option<Value>)| {
-                let f = Filter {
-                    helpful: true,
-                    harmful: false,
-                    cancelable: None,
+    // UnitAura/UnitBuff/UnitDebuff(unit, index [, filter]): the positional sibling of the indexed
+    // table readers, one nil on a miss. The two signed forms lock the sign and keep the filter's
+    // other conditions.
+    for (name, lock) in [
+        ("UnitAura", None),
+        ("UnitBuff", Some(Range::Helpful)),
+        ("UnitDebuff", Some(Range::Harmful)),
+    ] {
+        t.set(
+            name,
+            lua.create_function(move |lua, args: mlua::Variadic<Value>| {
+                let (Some(token), Some(index)) = (as_str(args.first()), as_int(args.get(1))) else {
+                    return Ok(one_nil());
                 };
-                match by_index(lua, &token, index, f) {
-                    Some(a) => aura_positional(lua, &a),
-                    None => Ok(mlua::MultiValue::new()),
+                let filter = Filter::parse(as_str(args.get(2)).as_deref(), Range::Helpful);
+                let filter = lock.map_or(filter, |range| filter.locked(range));
+                match by_index(lua, &token, index, filter) {
+                    Some((_, a)) => aura_positional(lua, &a),
+                    None => Ok(one_nil()),
                 }
-            },
-        )?,
-    )?;
-    t.set(
-        "UnitDebuff",
-        lua.create_function(
-            |lua, (token, index, _filter): (String, i64, Option<Value>)| {
-                let f = Filter {
-                    helpful: false,
-                    harmful: true,
-                    cancelable: None,
-                };
-                match by_index(lua, &token, index, f) {
-                    Some(a) => aura_positional(lua, &a),
-                    None => Ok(mlua::MultiValue::new()),
-                }
-            },
-        )?,
-    )?;
+            })?,
+        )?;
+    }
 
-    // GetAuraSlots(unit [, filter [, maxSlots [, continuationToken [, slots]]]]): slots are 1-based
-    // list positions; pagination is honest-but-simple — everything fits in one page, so
-    // `continuationToken` is always nil (never partial, never wrong, just never paginated).
+    // GetAuraSlots(unit [, filter [, maxSlots [, continuationToken [, slots]]]]): the slot ids of
+    // the matching auras, in the order the indexed readers visit them. `maxSlots` of nil or 0
+    // returns them all; a smaller batch answers a token — the count already handed out — to pass
+    // back for the next.
     //
-    // **Two return shapes, as upstream has.** An earlier version here had neither, and answered a
-    // table first with nil second — which made pfUI's aura scanner raise 1,232 times in one
-    // session, every frame, out of the `OnUpdate` its own profiler flagged as the client's single
-    // biggest memory churner.
+    // **Two return shapes, as upstream has.**
     //
-    //   * **fill-a-table form** — a table as the 5th argument is filled in place and the return is
-    //     `continuationToken, count`. This is the form real addons use, and pfUI explains why in
-    //     its own comment (`api/api.lua:214`): Lua 5.0 builds an `arg` table for every vararg call,
-    //     so collecting a vararg return in a Lua helper allocates once per scan. Its call is
-    //     `local _, n = C_UnitAuras.GetAuraSlots(unit, filter, max, nil, buf)` — the count is the
-    //     *second* value, and `n` being nil is what the `for i=1,n` loop raised on.
+    //   * **fill-a-table form** — a table as the 5th argument is filled in place, `t.n` set, and
+    //     the return is `continuationToken, count`. This is the form real addons use, and pfUI
+    //     explains why in its own comment (`api/api.lua:214`): Lua 5.0 builds an `arg` table for
+    //     every vararg call, so collecting a vararg return in a Lua helper allocates once per
+    //     scan. Its call is `local _, n = C_UnitAuras.GetAuraSlots(unit, filter, max, nil, buf)`.
     //   * **vararg form** — no table, so the slots come back after the token:
     //     `continuationToken, slot1, slot2, …`.
     //
-    // Entries past `count` in a reused buffer are cleared, which pfUI's own doc promises
-    // ("entries past n are cleared") and a caller holding one buffer across scans depends on:
-    // a shorter scan must not leave a longer one's tail visible.
+    // Entries past `count` in a reused buffer are cleared: a shorter scan must not leave a longer
+    // one's tail visible.
     t.set(
         "GetAuraSlots",
         lua.create_function(
             |lua,
-             (token, filter, max_slots, _cont, buf): (
+             (token, filter, max_slots, cont, buf): (
                 String,
                 Option<String>,
                 Option<i64>,
-                Option<Value>,
+                Option<i64>,
                 Option<Table>,
             )| {
-                let filter = Filter::parse(filter.as_deref());
-                let slots: Vec<i64> = unit_auras(lua, &token)
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, a)| filter.matches(a))
-                    .map(|(i, _)| i as i64 + 1)
-                    .take(max_slots.unwrap_or(i64::MAX).max(0) as usize)
-                    .collect();
+                let filter = Filter::parse(filter.as_deref(), Range::Helpful);
+                let all = matching(lua, &token, filter);
+                let start = usize::try_from(cont.unwrap_or(0))
+                    .unwrap_or(0)
+                    .min(all.len());
+                let batch = match max_slots.and_then(|m| usize::try_from(m).ok()) {
+                    Some(m) if m > 0 => m,
+                    _ => usize::MAX,
+                };
+                let slots: Vec<i64> = all[start..].iter().take(batch).map(|(s, _)| *s).collect();
                 let n = slots.len();
+                let next = match start + n {
+                    done if done < all.len() => Value::Integer(done as i64),
+                    _ => Value::Nil,
+                };
                 match buf {
                     Some(buf) => {
                         for (i, slot) in slots.into_iter().enumerate() {
-                            buf.set(i + 1, slot)?;
+                            buf.raw_set(i + 1, slot)?;
                         }
-                        // Clear the previous scan's tail. `table.getn` is 5.0's length, and the
-                        // buffer is a plain array, so walking from n+1 until the first nil is
-                        // enough — nothing writes holes into it.
+                        // Clear the previous scan's tail. The buffer is a plain array, so
+                        // walking from n+1 until the first nil is enough.
                         let mut i = n + 1;
-                        while !matches!(buf.get::<Value>(i)?, Value::Nil) {
-                            buf.set(i, Value::Nil)?;
+                        while !matches!(buf.raw_get::<Value>(i)?, Value::Nil) {
+                            buf.raw_set(i, Value::Nil)?;
                             i += 1;
                         }
-                        Ok(Variadic::from_iter([Value::Nil, Value::Integer(n as i64)]))
+                        buf.raw_set("n", n as i64)?;
+                        Ok(Variadic::from_iter([next, Value::Integer(n as i64)]))
                     }
                     None => {
-                        let mut out = vec![Value::Nil];
+                        let mut out = vec![next];
                         out.extend(slots.into_iter().map(Value::Integer));
                         Ok(Variadic::from_iter(out))
                     }
@@ -396,15 +474,19 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<Table> {
         )?,
     )?;
 
-    // GetUnitAuras(unit [, filter]): every matching aura as an array of the same row shape.
+    // GetUnitAuras(unit [, filter]): every matching aura as an array of the same row shape —
+    // both signs without a filter, helpful first. An empty table for a unit with none.
     t.set(
         "GetUnitAuras",
-        lua.create_function(|lua, (token, filter): (String, Option<String>)| {
-            let filter = Filter::parse(filter.as_deref());
+        lua.create_function(|lua, (token, filter): (Option<String>, Option<String>)| {
             let out = lua.create_table()?;
+            let Some(token) = token else {
+                return Ok(out);
+            };
+            let filter = Filter::parse(filter.as_deref(), Range::Both);
             // 1-based, as every Lua array the stock bindings build is.
-            for (i, a) in (1..).zip(unit_auras(lua, &token).iter().filter(|a| filter.matches(a))) {
-                out.set(i, aura_table(lua, a)?)?;
+            for (i, (_, a)) in (1..).zip(matching(lua, &token, filter)) {
+                out.set(i, aura_table(lua, &token, &a)?)?;
             }
             Ok(out)
         })?,
@@ -422,26 +504,20 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<Table> {
         })?,
     )?;
 
-    {
-        let registrations = registrations.clone();
+    // RegisterComboDuration(spellID, baseSeconds, maxSeconds) and
+    // RegisterAuraDurationModifierByTrigger(…) → true. Both tune upstream's own client-side
+    // duration estimate for debuffs on other units. Durations here come from the app's aura
+    // feed, which has no such table to override, so a registration is accepted and changes
+    // nothing.
+    for name in [
+        "RegisterComboDuration",
+        "RegisterAuraDurationModifierByTrigger",
+    ] {
         t.set(
-            "RegisterComboDuration",
-            lua.create_function(move |_, (spell_id, base, max): (u32, f64, f64)| {
-                registrations
-                    .borrow_mut()
-                    .combo_durations
-                    .push((spell_id, base, max));
-                Ok(())
-            })?,
+            name,
+            lua.create_function(|_, _args: mlua::Variadic<Value>| Ok(true))?,
         )?;
     }
-    t.set(
-        "RegisterAuraDurationModifierByTrigger",
-        lua.create_function(move |_, _args: mlua::Variadic<Value>| {
-            registrations.borrow_mut().duration_modifiers += 1;
-            Ok(())
-        })?,
-    )?;
 
     Ok(t)
 }
@@ -705,12 +781,220 @@ mod tests {
     }
 
     #[test]
-    fn register_combo_duration_does_not_error_and_changes_nothing_observable() {
+    fn the_two_duration_registrations_answer_true() {
         let s = UiScript::new().unwrap();
-        s.eval::<()>("C_UnitAuras.RegisterComboDuration(1943, 6, 24)")
+        assert!(s
+            .eval::<bool>("return C_UnitAuras.RegisterComboDuration(1943, 6, 24) == true")
+            .unwrap());
+        assert!(s
+            .eval::<bool>(
+                r#"return C_UnitAuras.RegisterAuraDurationModifierByTrigger(
+                       6, 5, 6, 67108864, 9, "refresh") == true"#
+            )
+            .unwrap());
+    }
+
+    /// The fields a caller written against the documented `AuraData` reads, on a buff and on a
+    /// debuff: the stack count under `applications`, `""` rather than nil for no dispel type, and
+    /// real booleans throughout.
+    #[test]
+    fn aura_data_carries_the_documented_fields_with_booleans_not_nils() {
+        let s = with_target_auras();
+        assert!(s
+            .eval::<bool>(
+                r#"local b = C_UnitAuras.GetAuraDataByIndex("target", 1, "HELPFUL")
+                   local d = C_UnitAuras.GetAuraDataByIndex("target", 1, "HARMFUL")
+                   return b.applications == 1 and b.count == nil
+                      and b.dispelName == "" and d.dispelName == "Magic"
+                      and b.isHelpful == true and b.isHarmful == false
+                      and d.isHelpful == false and d.isHarmful == true
+                      and b.isStealable == false and b.canApplyAura == false
+                      and b.isRaid == false and b.isBossAura == false
+                      and b.isFromPlayerOrPlayerPet == false and b.nameplateShowAll == false
+                      and b.charges == 0 and b.maxCharges == 0 and b.timeMod == 1
+                      and b.sourceUnit == nil and b.points == nil"#
+            )
+            .unwrap());
+    }
+
+    /// Positions 8, 9 and 11 to 14 are `false`, not nil, and a miss is exactly one nil.
+    #[test]
+    fn the_positional_form_pushes_false_in_its_boolean_slots_and_one_nil_on_a_miss() {
+        let s = with_target_auras();
+        assert!(s
+            .eval::<bool>(
+                r#"local name, _, count, dispel, _, _, source, steal, personal, id,
+                         apply, boss, byPlayer, showAll, timeMod =
+                       C_UnitAuras.UnitAura("target", 1, "HARMFUL")
+                   return name == "Shadow Word: Pain" and count == 1 and dispel == "Magic"
+                      and source == nil and steal == false and personal == false and id == 589
+                      and apply == false and boss == false and byPlayer == false
+                      and showAll == false and timeMod == 1"#
+            )
+            .unwrap());
+        for call in [
+            r#"C_UnitAuras.UnitAura("target", 9)"#,
+            r#"C_UnitAuras.UnitBuff("target", 2)"#,
+            r#"C_UnitAuras.UnitDebuff("nobody", 1)"#,
+        ] {
+            assert_eq!(s.arity(call).unwrap(), 1, "{call}");
+            assert!(s.eval::<bool>(&format!("return {call} == nil")).unwrap());
+        }
+        // The signed forms keep the filter's other conditions.
+        assert!(s
+            .eval::<bool>(
+                r#"return C_UnitAuras.UnitDebuff("target", 1, "DISPELLABLE") == "Shadow Word: Pain"
+                      and C_UnitAuras.UnitDebuff("target", 1, "!DISPELLABLE") == nil
+                      and C_UnitAuras.UnitBuff("target", 1, "HARMFUL") == "Mark of the Wild""#
+            )
+            .unwrap());
+    }
+
+    /// A leading `!` negates a token, and `NOT_CANCELABLE` is the older spelling of `!CANCELABLE`.
+    #[test]
+    fn a_filter_token_can_be_negated() {
+        let s = with_target_auras();
+        let name = |filter: &str| -> Option<String> {
+            s.eval(&format!(
+                r#"local d = C_UnitAuras.GetAuraDataByIndex("target", 1, "{filter}")
+                   return d and d.name"#
+            ))
+            .unwrap()
+        };
+        assert_eq!(name("HELPFUL").as_deref(), Some("Mark of the Wild"));
+        // Mark of the Wild has no dispel type in this fixture; Shadow Word: Pain is Magic.
+        assert_eq!(name("HELPFUL|DISPELLABLE"), None);
+        assert_eq!(
+            name("HELPFUL|!DISPELLABLE").as_deref(),
+            Some("Mark of the Wild")
+        );
+        assert_eq!(
+            name("harmful dispellable").as_deref(),
+            Some("Shadow Word: Pain")
+        );
+        assert_eq!(name("HARMFUL|!DISPELLABLE"), None);
+        // Both fixtures are cancelable.
+        assert_eq!(name("HELPFUL|!CANCELABLE"), None);
+        assert_eq!(name("HELPFUL|NOT_CANCELABLE"), None);
+        assert_eq!(
+            name("HELPFUL|!NOT_CANCELABLE").as_deref(),
+            Some("Mark of the Wild")
+        );
+        // No aura has a known caster, so none is the player's.
+        assert_eq!(name("HELPFUL|PLAYER"), None);
+        assert_eq!(name("HELPFUL|!PLAYER").as_deref(), Some("Mark of the Wild"));
+        // Whole tokens only, and an unknown one is ignored.
+        assert_eq!(
+            name("HELPFUL|RAID_PLAYER_DISPELLABLE|MAW").as_deref(),
+            Some("Mark of the Wild")
+        );
+    }
+
+    /// The searches walk both signs without a filter and one with it; the name folds case.
+    #[test]
+    fn the_searches_take_a_filter_and_fold_the_names_case() {
+        let s = with_target_auras();
+        assert!(s
+            .eval::<bool>(
+                r#"return C_UnitAuras.GetAuraDataBySpellName("target", "shadow word: pain").spellId == 589
+                      and C_UnitAuras.GetAuraDataBySpellName("target", "Shadow Word: Pain", "HELPFUL") == nil
+                      and C_UnitAuras.GetUnitAuraBySpellID("target", 589, "HARMFUL").isHarmful == true
+                      and C_UnitAuras.GetUnitAuraBySpellID("target", 589, "HELPFUL") == nil
+                      and C_UnitAuras.GetUnitAuraBySpellID("target", "x") == nil
+                      and table.getn(C_UnitAuras.GetUnitAuras("target")) == 2
+                      and table.getn(C_UnitAuras.GetUnitAuras("target", "HARMFUL")) == 1
+                      and table.getn(C_UnitAuras.GetUnitAuras("nobody")) == 0"#
+            )
+            .unwrap());
+    }
+
+    /// An instance id names one aura while it stays, reads back through the id getter — into the
+    /// caller's buffer when one is given — and is replaced when another spell takes the slot.
+    #[test]
+    fn an_aura_instance_id_is_stable_while_the_aura_stays_and_new_when_the_slot_changes() {
+        use crate::script::UnitState;
+        let mut s = with_target_auras();
+        assert!(
+            s.eval::<bool>(
+                r#"return C_UnitAuras.GetAuraDataByIndex("target", 1).auraInstanceID == nil"#
+            )
+            .unwrap(),
+            "no unit behind the token, so nothing to key an id on"
+        );
+        s.set_unit(
+            "target",
+            Some(UnitState {
+                exists: true,
+                guid: 0xF130_0000_0000_0042,
+                ..Default::default()
+            }),
+        );
+        let (buff, debuff, again) = s
+            .eval::<(i64, i64, i64)>(
+                r#"return C_UnitAuras.GetAuraDataByIndex("target", 1).auraInstanceID,
+                          C_UnitAuras.GetDebuffDataByIndex("target", 1).auraInstanceID,
+                          C_UnitAuras.GetUnitAuraBySpellID("target", 1126).auraInstanceID"#,
+            )
             .unwrap();
-        s.eval::<()>("C_UnitAuras.RegisterAuraDurationModifierByTrigger(1, 2, 3, 4, 5, 6, 7)")
+        assert_ne!(buff, debuff);
+        assert_eq!(buff, again);
+        assert!(s
+            .eval::<bool>(&format!(
+                r#"local buf = {{ sourceUnit = "stale", mine = 1 }}
+                   local d = C_UnitAuras.GetAuraDataByAuraInstanceID("target", {debuff}, buf)
+                   return d == buf and buf.name == "Shadow Word: Pain" and buf.sourceUnit == nil
+                      and buf.mine == 1
+                      and C_UnitAuras.GetAuraDataByAuraInstanceID("target", {buff}).spellId == 1126
+                      and C_UnitAuras.GetAuraDataByAuraInstanceID("target", 99999) == nil"#
+            ))
+            .unwrap());
+        // Another spell in the buff's slot: the old id is gone and the newcomer has its own.
+        s.set_auras("target", Some(vec![aura(467, "Thorns", true)]));
+        let thorns = s
+            .eval::<i64>(r#"return C_UnitAuras.GetAuraDataByIndex("target", 1).auraInstanceID"#)
             .unwrap();
+        assert_ne!(thorns, buff);
+        assert!(s
+            .eval::<bool>(&format!(
+                r#"return C_UnitAuras.GetAuraDataByAuraInstanceID("target", {buff}) == nil"#
+            ))
+            .unwrap());
+    }
+
+    /// `maxSlots` pages the walk: a token while more remain, nil on the last batch, and `t.n` in
+    /// the fill form.
+    #[test]
+    fn get_aura_slots_pages_with_a_continuation_token() {
+        let s = with_target_auras();
+        assert_eq!(
+            s.eval::<(Option<i64>, i64, Option<i64>)>(
+                r#"return C_UnitAuras.GetAuraSlots("target", "HELPFUL|HARMFUL", 1)"#
+            )
+            .unwrap(),
+            (Some(1), 1, None)
+        );
+        assert_eq!(
+            s.eval::<(Option<i64>, i64, Option<i64>)>(
+                r#"return C_UnitAuras.GetAuraSlots("target", "HELPFUL|HARMFUL", 1, 1)"#
+            )
+            .unwrap(),
+            (None, 2, None)
+        );
+        assert_eq!(
+            s.eval::<(i64, i64)>(
+                r#"local buf = {}
+                   local _, n = C_UnitAuras.GetAuraSlots("target", "HELPFUL|HARMFUL", 0, nil, buf)
+                   return n, buf.n"#
+            )
+            .unwrap(),
+            (2, 2)
+        );
+        // No sign named: buffs only.
+        assert_eq!(
+            s.eval::<i64>(r##"return select("#", C_UnitAuras.GetAuraSlots("target"))"##)
+                .unwrap(),
+            2
+        );
     }
 
     #[test]
@@ -720,6 +1004,10 @@ mod tests {
             .eval(r#"return C_UnitAuras.GetAuraDispelTypeColor("Poison"):GetRGBA()"#)
             .unwrap();
         assert_eq!((r, g, b), (0.0, 0.6, 0.0));
+        let (r, g, b): (f64, f64, f64) = s
+            .eval(r#"return C_UnitAuras.GetAuraDispelTypeColor("Enrage"):GetRGBA()"#)
+            .unwrap();
+        assert_eq!((r, g, b), (1.0, 0.55, 0.0));
     }
 
     /// pfUI's own line, the one that caught the tuple return: `GetAuraDispelTypeColor(dtype or "")`

@@ -3,7 +3,8 @@
 
 use mlua::Lua;
 
-use crate::script::unit::{guid_token, token_guid};
+use super::player_cache::PlayerInfo;
+use crate::script::unit::{check_unit_token, guid_token, token_guid};
 use crate::script::Model;
 
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
@@ -13,31 +14,27 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // sex, name, realm`, the modern client's seven; 1.12 has no verb that takes a GUID at all, so
     // nothing here is derivable from the stock API. pfUI calls it bare.
     //
-    // Answered for a unit this client holds a snapshot of, through the same `Model::unit` the
-    // whole unit surface uses — so a raw GUID string, a `0x`-prefixed one, or any other token
-    // spelling resolves identically, and an unknown GUID is seven nils rather than a raise.
+    // Answered for a player this client holds a snapshot of, then for one `C_PlayerCache`
+    // remembers (`player_cache.rs`); a single nil for a GUID neither knows, and for a creature's.
+    // The argument resolves through `Model::unit` first, so a unit token works as a GUID string
+    // does.
     //
-    // `realm` is **nil**, not the player's own realm name: the field means the realm the *named*
-    // character is from, which only a cross-realm client can know and which 1.12 has no concept
-    // of. The modern API returns an empty string for same-realm, and the consumers treat nil and
-    // "" alike; claiming our realm for an arbitrary GUID would be a guess that reads as data.
+    // `realm` is `""`: the realm the server sends with the name, and this one sends none.
     g.set(
         "GetPlayerInfoByGUID",
         lua.create_function(|lua, guid: Option<String>| {
             let model = lua.app_data_ref::<Model>().expect("model app_data");
-            let found = guid.as_deref().and_then(|g| model.unit(g));
-            let Some(u) = found.filter(|u| u.exists) else {
-                return Ok((None, None, None, None, None, None, None::<String>));
-            };
-            Ok((
-                u.class.clone(),
-                u.class_file.clone(),
-                u.race.clone(),
-                u.race_file.clone(),
-                Some(i64::from(u.sex)),
-                u.name.clone(),
-                None,
-            ))
+            let guid = guid.as_deref().and_then(|g| {
+                model
+                    .unit(g)
+                    .filter(|u| u.exists)
+                    .map(|u| u.guid)
+                    .or_else(|| token_guid(g))
+            });
+            match guid.and_then(|g| PlayerInfo::by_guid(&model, g)) {
+                Some(info) => info.push(lua, false),
+                None => Ok(mlua::MultiValue::from_vec(vec![mlua::Value::Nil])),
+            }
         })?,
     )?;
 
@@ -67,10 +64,12 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     )?;
 
     // UnitGUID(unit): reuses SuperWoW's own `guid_token`/`Model::unit` plumbing, so a GUID from
-    // either round-trips through both.
+    // either round-trips through both. A string that is no unit token raises, as the stock unit
+    // verbs do; a token naming nobody is nil.
     g.set(
         "UnitGUID",
         lua.create_function(|lua, token: Option<String>| {
+            check_unit_token(&token)?;
             let model = lua.app_data_ref::<Model>().expect("model app_data");
             Ok(token
                 .as_deref()
@@ -254,9 +253,8 @@ mod tests {
                 Some("Orc".into()),
                 Some(2),
                 Some("Gromgosh".into()),
-                // `realm` is the *named* character's realm, which 1.12 has no concept of; our own
-                // realm name here would be a guess that reads as data.
-                None,
+                // The realm the server sends with a name: none here.
+                Some(String::new()),
             )
         );
         // The same answer without the `0x`, since the token resolver takes both spellings.
@@ -265,7 +263,7 @@ mod tests {
                 .unwrap(),
             got
         );
-        // A GUID nothing holds: seven nils, not a raise.
+        // A GUID nothing holds: nil, not a raise.
         assert_eq!(
             s.eval::<Info>(r#"return GetPlayerInfoByGUID("0x00000000DEADBEEF")"#)
                 .unwrap(),

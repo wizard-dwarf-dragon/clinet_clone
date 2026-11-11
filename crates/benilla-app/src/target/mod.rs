@@ -377,9 +377,9 @@ impl Plugin for TargetPlugin {
                     )
                         .chain(),
                     scan::auto_acquire_attacker,
-                    // The one cycler's two sides (`0x493f60`, modes 1 and 2), chained: they share
+                    // The one cycler's key and Lua entries (`0x493f60`), chained: they share
                     // `TabHistory`, which a side switch clears.
-                    (scan::tab_target, scan::target_nearest_friend_requests).chain(),
+                    (scan::tab_target, scan::target_cycle_requests).chain(),
                     // Nested as one element, not two: this tuple is at Bevy's 20-system cap.
                     // Chained, because both write `Selection` — the outer chain orders the pair
                     // against its siblings but not against each other. UnitXP_SP3's `nearestEnemy`

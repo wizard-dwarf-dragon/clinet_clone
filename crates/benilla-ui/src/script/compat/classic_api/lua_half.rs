@@ -25,6 +25,26 @@ const CHUNKS: &[(&str, &str)] = &[
         "benilla:classic_api/cast_duration.lua",
         include_str!("lua/cast_duration.lua"),
     ),
+    (
+        "benilla:classic_api/class.lua",
+        include_str!("lua/class.lua"),
+    ),
+    (
+        "benilla:classic_api/group.lua",
+        include_str!("lua/group.lua"),
+    ),
+    (
+        "benilla:classic_api/state.lua",
+        include_str!("lua/state.lua"),
+    ),
+    (
+        "benilla:classic_api/player_info.lua",
+        include_str!("lua/player_info.lua"),
+    ),
+    (
+        "benilla:classic_api/unit_misc.lua",
+        include_str!("lua/unit_misc.lua"),
+    ),
 ];
 
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
@@ -548,5 +568,517 @@ mod tests {
             .unwrap(),
             (0, 0, true)
         );
+    }
+
+    /// `InviteUnit`, `UninviteUnit` and `PromoteToLeader` end in the three stock by-name verbs:
+    /// a token is turned into its unit's name, a plain name is passed or looked up in the group.
+    #[test]
+    fn the_group_verbs_send_through_the_stock_by_name_verbs() {
+        let s = UiScript::new().unwrap();
+        s.run(
+            r#"sent = {}
+               InviteByName = function(n) table.insert(sent, "invite " .. n) end
+               UninviteByName = function(n) table.insert(sent, "uninvite " .. n) end
+               PromoteByName = function(n) table.insert(sent, "promote " .. n) end
+               local names = { player = "Loader", party1 = "Alice", party2 = "Albert" }
+               UnitName = function(u)
+                   local l = string.lower(u)
+                   if l == "target" or names[l] then return names[l] end
+                   error("Unknown unit name: " .. u)
+               end
+               GetNumPartyMembers = function() return 2 end
+               GetNumRaidMembers = function() return 0 end
+               function last() return sent[table.getn(sent)] end"#,
+        )
+        .unwrap();
+        let last = |call: &str| -> (Option<String>, i64) {
+            s.run(call).unwrap();
+            s.eval("return last(), table.getn(sent)").unwrap()
+        };
+        assert_eq!(last(r#"InviteUnit("Bob")"#), (Some("invite Bob".into()), 1));
+        // The player's own name, a non-string and nothing at all send nothing.
+        assert_eq!(
+            last(r#"InviteUnit("loader") InviteUnit(5) InviteUnit()"#).1,
+            1
+        );
+        assert!(s
+            .eval::<bool>(r#"return not pcall(InviteUnit, string.rep("x", 49))"#)
+            .unwrap());
+        assert_eq!(
+            last(r#"UninviteUnit("party1")"#),
+            (Some("uninvite Alice".into()), 2)
+        );
+        // An empty token and an empty string remove nobody.
+        assert_eq!(last(r#"UninviteUnit("target") UninviteUnit("")"#).1, 2);
+        assert_eq!(
+            last(r#"UninviteUnit("Bob")"#),
+            (Some("uninvite Bob".into()), 3)
+        );
+        assert_eq!(
+            last(r#"PromoteToLeader("party2")"#),
+            (Some("promote Albert".into()), 4)
+        );
+        assert_eq!(
+            last(r#"PromoteToLeader("al")"#),
+            (Some("promote Alice".into()), 5)
+        );
+        assert_eq!(
+            last(r#"PromoteToLeader("ALBERT", true)"#),
+            (Some("promote Albert".into()), 6)
+        );
+        assert_eq!(
+            last(r#"PromoteToLeader("al", true) PromoteToLeader("zed")"#).1,
+            6
+        );
+        assert!(s
+            .eval::<bool>("return not pcall(PromoteToLeader, 5)")
+            .unwrap());
+        assert_eq!(s.arity(r#"InviteUnit("Bob")"#).unwrap(), 0);
+    }
+
+    #[test]
+    fn fill_localized_class_list_adds_every_class_and_returns_the_table() {
+        use crate::script::ClassInfo;
+        let mut s = UiScript::new().unwrap();
+        s.set_class_info(
+            [(1, "Warrior", "WARRIOR"), (11, "Druid", "DRUID")]
+                .into_iter()
+                .map(|(id, name, file)| {
+                    (
+                        id,
+                        ClassInfo {
+                            name: name.into(),
+                            class_file: file.into(),
+                        },
+                    )
+                })
+                .collect(),
+        );
+        assert!(s
+            .eval::<bool>(
+                r#"local t = { keep = 1 }
+                   local r = FillLocalizedClassList(t, true)
+                   return r == t and t.keep == 1 and t.WARRIOR == "Warrior" and t.DRUID == "Druid"
+                      and not pcall(FillLocalizedClassList)"#
+            )
+            .unwrap());
+    }
+
+    /// The stance-bar index: the active button, one past the bar for a form with no button, and
+    /// 0 under `requireForm` when the active button is no shapeshift form.
+    #[test]
+    fn get_shapeshift_form_is_the_active_stance_bar_index() {
+        let s = UiScript::new().unwrap();
+        assert_eq!(
+            s.eval::<(i64, i64)>("return GetShapeshiftForm(), GetShapeshiftForm(true)")
+                .unwrap(),
+            (0, 0)
+        );
+        s.run(
+            r#"form, active = 17, 2
+               GetShapeshiftFormID = function() return form end
+               GetNumShapeshiftForms = function() return 3 end
+               GetShapeshiftFormInfo = function(i) return "icon", "name", i == active and 1 or nil end"#,
+        )
+        .unwrap();
+        assert_eq!(s.eval::<i64>("return GetShapeshiftForm()").unwrap(), 2);
+        assert_eq!(
+            s.eval::<i64>("active = 0 return GetShapeshiftForm()")
+                .unwrap(),
+            4
+        );
+        assert_eq!(
+            s.eval::<(i64, i64, i64)>(
+                "form = 0 local none = GetShapeshiftForm() active = 1 \
+                 return none, GetShapeshiftForm(), GetShapeshiftForm(true)"
+            )
+            .unwrap(),
+            (0, 1, 0)
+        );
+    }
+
+    #[test]
+    fn the_pet_attack_slot_and_the_stable_window_answer_booleans() {
+        let mut s = UiScript::new().unwrap();
+        assert!(s
+            .eval::<bool>(
+                r#"return IsPetAttackAction(1) == false and not pcall(IsPetAttackAction, "x")
+                      and IsAtStableMaster() == false"#
+            )
+            .unwrap());
+        s.run(
+            r#"UnitExists = function(u) return u == "pet" and 1 or nil end
+               GetPetActionInfo = function(i)
+                   if i == 1 then return "PET_ACTION_ATTACK", "", "PET_ATTACK_TEXTURE", 1 end
+                   return "Bite"
+               end"#,
+        )
+        .unwrap();
+        assert!(s
+            .eval::<bool>(
+                "return IsPetAttackAction(1) == true and IsPetAttackAction(2) == false \
+                 and IsPetAttackAction(0) == false and IsPetAttackAction(11) == false"
+            )
+            .unwrap());
+        s.fire_event("PET_STABLE_SHOW", vec![]);
+        assert!(s.eval::<bool>("return IsAtStableMaster() == true").unwrap());
+        s.fire_event("PET_STABLE_CLOSED", vec![]);
+        assert!(s
+            .eval::<bool>("return IsAtStableMaster() == false")
+            .unwrap());
+        assert!(s.take_errors().is_empty());
+    }
+
+    /// The mirror timers follow their events: a start fills the slot, the progress runs on the
+    /// clock from there, a pause holds it, a stop and a world leave empty it.
+    #[test]
+    fn the_mirror_timers_are_kept_from_their_events() {
+        use crate::script::ScriptValue as V;
+        let mut s = UiScript::new().unwrap();
+        assert_eq!(
+            s.eval::<(String, i64, i64, i64, i64, String, i64)>("return GetMirrorTimerInfo(2)")
+                .unwrap(),
+            ("UNKNOWN".into(), 0, 0, 0, 0, String::new(), 0)
+        );
+        assert_eq!(s.arity("GetMirrorTimerInfo(2)").unwrap(), 7);
+        assert_eq!(s.arity("GetMirrorTimerInfo(0)").unwrap(), 0);
+        assert_eq!(s.arity("GetMirrorTimerInfo(4)").unwrap(), 0);
+        assert!(s
+            .eval::<bool>(
+                r#"return GetMirrorTimerProgress("breath") == 0
+                      and GetMirrorTimerProgress("nope") == nil"#
+            )
+            .unwrap());
+        assert_eq!(s.arity(r#"GetMirrorTimerProgress("nope")"#).unwrap(), 1);
+
+        s.run("now = 100 GetTime = function() return now end")
+            .unwrap();
+        let start = |s: &mut UiScript, kind: &str, value: i64, paused: i64| {
+            s.fire_event(
+                "MIRROR_TIMER_START",
+                vec![
+                    V::Str(kind.into()),
+                    V::Int(value),
+                    V::Int(60000),
+                    V::Int(-1),
+                    V::Int(paused),
+                    V::Str("Breath".into()),
+                ],
+            );
+        };
+        start(&mut s, "BREATH", 60000, 0);
+        assert_eq!(
+            s.eval::<(String, i64, i64, i64, i64, String, i64)>("return GetMirrorTimerInfo(2)")
+                .unwrap(),
+            ("BREATH".into(), 60000, 60000, -1, 0, "Breath".into(), 0)
+        );
+        assert_eq!(
+            s.eval::<f64>(r#"now = 102.5 return GetMirrorTimerProgress("Breath")"#)
+                .unwrap(),
+            57500.0
+        );
+        // A pause holds the bar where it stands, and a resume runs on from there.
+        s.fire_event(
+            "MIRROR_TIMER_PAUSE",
+            vec![V::Str("BREATH".into()), V::Int(1)],
+        );
+        assert_eq!(
+            s.eval::<(f64, i64)>(
+                r#"now = 110 return GetMirrorTimerProgress("BREATH"), (select(5, GetMirrorTimerInfo(2)))"#
+            )
+            .unwrap(),
+            (57500.0, 1)
+        );
+        s.fire_event(
+            "MIRROR_TIMER_PAUSE",
+            vec![V::Str("BREATH".into()), V::Int(0)],
+        );
+        assert_eq!(
+            s.eval::<f64>(r#"now = 111 return GetMirrorTimerProgress("BREATH")"#)
+                .unwrap(),
+            56500.0
+        );
+        // A start that arrives paused reads its own value.
+        start(&mut s, "BREATH", 30000, 1);
+        assert_eq!(
+            s.eval::<f64>(r#"now = 120 return GetMirrorTimerProgress("BREATH")"#)
+                .unwrap(),
+            30000.0
+        );
+        s.fire_event("MIRROR_TIMER_STOP", vec![V::Str("BREATH".into())]);
+        assert_eq!(
+            s.eval::<f64>(r#"return GetMirrorTimerProgress("BREATH")"#)
+                .unwrap(),
+            0.0
+        );
+        start(&mut s, "EXHAUSTION", 1000, 0);
+        s.fire_event("PLAYER_LEAVING_WORLD", vec![]);
+        assert_eq!(
+            s.eval::<String>("return (GetMirrorTimerInfo(1))").unwrap(),
+            "UNKNOWN"
+        );
+        assert!(s.take_errors().is_empty());
+    }
+
+    #[test]
+    fn a_guid_string_is_classified_by_its_high_word() {
+        let s = UiScript::new().unwrap();
+        assert!(s
+            .eval::<bool>(
+                r#"local P = C_PlayerInfo
+                   return P.GUIDIsPlayer("0x0000000000000005") == true
+                      and P.GUIDIsPlayer("0x00000005") == true
+                      and P.GUIDIsPlayer("0x0000000000000000") == false
+                      and P.GUIDIsPlayer("garbage") == false
+                      and P.GUIDIsPlayer(nil) == false and P.GUIDIsPlayer(5) == false
+                      and P.GUIDIsCreature("0xF130001234000001") == true
+                      and P.GUIDIsCreature("0xf130001234000001") == true
+                      and P.GUIDIsCreature("0x0000000000000005") == false
+                      and P.GUIDIsPet("0xF140001234000001") == true
+                      and P.GUIDIsGameObject("0xF110001234000001") == true
+                      and P.GUIDIsGameObject("0xF130001234000001") == false"#
+            )
+            .unwrap());
+    }
+
+    /// A location names its player by token or by GUID; each reader answers nil for a unit that
+    /// is not there and for a location of another kind.
+    #[test]
+    fn the_player_location_readers_resolve_unit_and_guid_locations() {
+        use crate::script::{ClassInfo, RaceInfo, UnitState};
+        let mut s = UiScript::new().unwrap();
+        s.set_class_info(
+            [(
+                8,
+                ClassInfo {
+                    name: "Mage".into(),
+                    class_file: "MAGE".into(),
+                },
+            )]
+            .into_iter()
+            .collect(),
+        );
+        s.set_race_info(
+            [(
+                7,
+                RaceInfo {
+                    name: "Gnome".into(),
+                    client_file_string: "Gnome".into(),
+                    faction_group: None,
+                },
+            )]
+            .into_iter()
+            .collect(),
+        );
+        s.set_unit(
+            "target",
+            Some(UnitState {
+                exists: true,
+                is_player: true,
+                guid: 0x0777,
+                name: Some("Bob".into()),
+                class: Some("Mage".into()),
+                class_file: Some("MAGE".into()),
+                race: Some("Gnome".into()),
+                race_file: Some("Gnome".into()),
+                sex: 3,
+                ..Default::default()
+            }),
+        );
+        for loc in [
+            r#"{ unit = "target" }"#,
+            r#"{ guid = "0x0000000000000777" }"#,
+        ] {
+            assert_eq!(
+                s.eval::<(String, String, String, i64, i64, i64)>(&format!(
+                    "local loc = {loc} local P = C_PlayerInfo \
+                     local class, file, id = P.GetClass(loc) \
+                     return P.GetName(loc), class, file, id, P.GetRace(loc), P.GetSex(loc)"
+                ))
+                .unwrap(),
+                ("Bob".into(), "Mage".into(), "MAGE".into(), 8, 7, 3),
+                "{loc}"
+            );
+        }
+        assert!(s
+            .eval::<bool>(
+                r#"local P = C_PlayerInfo
+                   local gone = { unit = "mouseover" }
+                   return P.GetName(gone) == nil and P.GetClass(gone) == nil
+                      and P.GetRace(gone) == nil and P.GetSex(gone) == nil
+                      and P.GetName({ chatLineID = 4 }) == nil and P.GetName() == nil
+                      and P.IsConnected() == true
+                      and P.IsConnected({ chatLineID = 4 }) == nil
+                      and P.IsConnected(gone) == false
+                      and not pcall(P.GetName, { unit = "garbage" })"#
+            )
+            .unwrap());
+    }
+
+    #[test]
+    fn unit_name_from_guid_reads_a_live_unit_then_the_remembered_names() {
+        use crate::script::UnitState;
+        let mut s = UiScript::new().unwrap();
+        s.set_unit(
+            "target",
+            Some(UnitState {
+                exists: true,
+                is_player: true,
+                guid: 0x0777,
+                name: Some("Bob".into()),
+                ..Default::default()
+            }),
+        );
+        assert_eq!(
+            s.eval::<(String, String)>(r#"return UnitNameFromGUID("0x0000000000000777")"#)
+                .unwrap(),
+            ("Bob".into(), String::new())
+        );
+        assert!(s
+            .eval::<bool>(
+                r#"C_PlayerCache.RememberPlayer("0x0000000000000999", "Carol", "MAGE")
+                   local name, realm = UnitNameFromGUID("0x0000000000000999")
+                   return name == "Carol" and realm == ""
+                      and UnitNameFromGUID("0x0000000000000555") == nil
+                      and UnitNameFromGUID("garbage") == nil
+                      and not pcall(UnitNameFromGUID, 5)"#
+            )
+            .unwrap());
+    }
+
+    /// The selection ladder over mocked relations: creatures by reaction, players by who may
+    /// attack whom, and the extended palette's party, friend and dead-creature rows.
+    #[test]
+    fn the_selection_type_follows_reaction_for_creatures_and_attackability_for_players() {
+        let s = UiScript::new().unwrap();
+        // No unit behind the token, and a string that is no token: the player colour.
+        assert_eq!(
+            s.eval::<(i64, i64, f64, f64, f64, f64)>(
+                r#"return UnitSelectionType("garbage"), UnitSelectionType("target", true),
+                          UnitSelectionColor("garbage")"#
+            )
+            .unwrap(),
+            (4, 5, 0.0, 0.0, 1.0, 1.0)
+        );
+        assert!(s
+            .eval::<bool>("return not pcall(UnitSelectionType, 1)")
+            .unwrap());
+        s.run(
+            r#"local U = {
+                   player   = { pc = 1, isplayer = 1, name = "Loader" },
+                   hostile  = { react = 2, hp = 50 },
+                   wary     = { react = 3, hp = 50 },
+                   neutral  = { react = 4, hp = 50 },
+                   friendly = { react = 5, hp = 50 },
+                   corpse   = { react = 2, hp = 0 },
+                   enemy    = { pc = 1, isplayer = 1, attacks = 1, attackable = 1 },
+                   guarded  = { pc = 1, isplayer = 1, attacks = 1 },
+                   dueller  = { pc = 1, isplayer = 1, attackable = 1 },
+                   flagged  = { pc = 1, isplayer = 1, pvp = 1 },
+                   mate     = { pc = 1, isplayer = 1, party = 1 },
+                   matepvp  = { pc = 1, isplayer = 1, party = 1, pvp = 1 },
+                   friend   = { pc = 1, isplayer = 1, name = "Carol" },
+                   faraway  = { pc = 1, isplayer = 1, party = 1, hidden = 1 },
+               }
+               local function get(u, k)
+                   local row = U[u]
+                   if not row then error("Unknown unit name: " .. u) end
+                   return row[k]
+               end
+               UnitIsPVP = function(u) return get(u, "pvp") end
+               UnitIsVisible = function(u) return not get(u, "hidden") and 1 or nil end
+               UnitIsUnit = function(a, b) return a == b and 1 or nil end
+               UnitExists = function(u) return U[u] and 1 or nil end
+               UnitInParty = function(u) return get(u, "party") end
+               UnitIsPlayer = function(u) return get(u, "isplayer") end
+               UnitName = function(u) return get(u, "name") end
+               UnitPlayerControlled = function(u) return get(u, "pc") end
+               UnitHealth = function(u) return get(u, "hp") or 100 end
+               UnitReaction = function(u) return get(u, "react") end
+               UnitCanAttack = function(a, b)
+                   if b == "player" then return get(a, "attacks") end
+                   return get(b, "attackable")
+               end
+               GetNumFriends = function() return 1 end
+               GetFriendInfo = function() return "Carol" end"#,
+        )
+        .unwrap();
+        for (unit, plain, extended) in [
+            ("player", 4, 5),
+            ("hostile", 0, 0),
+            ("wary", 1, 1),
+            ("neutral", 2, 2),
+            ("friendly", 3, 3),
+            ("corpse", 0, 9),
+            ("enemy", 0, 0),
+            ("guarded", 4, 5),
+            ("dueller", 2, 2),
+            ("flagged", 3, 3),
+            ("mate", 4, 6),
+            ("matepvp", 3, 7),
+            ("friend", 4, 8),
+            ("faraway", 4, 6),
+        ] {
+            assert_eq!(
+                s.eval::<(i64, i64)>(&format!(
+                    r#"return UnitSelectionType("{unit}"), UnitSelectionType("{unit}", true)"#
+                ))
+                .unwrap(),
+                (plain, extended),
+                "{unit}"
+            );
+        }
+        assert_eq!(
+            s.eval::<(f64, f64, f64, f64)>(r#"return UnitSelectionColor("friendly")"#)
+                .unwrap(),
+            (0.0, 1.0, 0.0, 1.0)
+        );
+    }
+
+    #[test]
+    fn raid_icon_eligibility_and_guild_membership_combine_the_stock_relations() {
+        use crate::script::UnitState;
+        let mut s = UiScript::new().unwrap();
+        s.set_unit(
+            "player",
+            Some(UnitState {
+                exists: true,
+                is_player: true,
+                guid: 0x0777,
+                name: Some("Loader".into()),
+                ..Default::default()
+            }),
+        );
+        assert!(s
+            .eval::<bool>(
+                r#"return CanBeRaidTarget("player") == true and CanBeRaidTarget("target") == false
+                      and not pcall(CanBeRaidTarget, 5)
+                      and UnitIsInMyGuild("player") == nil and UnitIsInMyGuild("Bob") == nil
+                      and UnitIsInMyGuild(5) == nil"#
+            )
+            .unwrap());
+        s.run(
+            r#"local guilds = { player = "Octo", target = "Octo", mouseover = "Other" }
+               GetGuildInfo = function(u) return guilds[u] end
+               UnitIsPlayer = function(u) return guilds[u] and 1 or nil end
+               local names = { player = "Loader", target = "Bob", mouseover = "Eve", party1 = "Dan" }
+               UnitName = function(u)
+                   if names[u] then return names[u] end
+                   if u == "pet" then return nil end
+                   error("Unknown unit name: " .. u)
+               end
+               GetNumGuildMembers = function() return 2 end
+               GetGuildRosterInfo = function(i) return i == 1 and "Dan" or "Zoe" end"#,
+        )
+        .unwrap();
+        assert!(s
+            .eval::<bool>(
+                r#"return UnitIsInMyGuild("player") == 1 and UnitIsInMyGuild("target") == 1
+                      and UnitIsInMyGuild("mouseover") == nil
+                      and UnitIsInMyGuild("party1") == 1
+                      and UnitIsInMyGuild("pet") == nil
+                      and UnitIsInMyGuild("zoe") == 1 and UnitIsInMyGuild("Nobody") == nil"#
+            )
+            .unwrap());
     }
 }
