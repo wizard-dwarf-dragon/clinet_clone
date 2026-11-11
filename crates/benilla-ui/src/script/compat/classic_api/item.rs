@@ -130,10 +130,10 @@ fn id_at_loc(model: &Model, loc: &ItemLoc) -> Option<u32> {
             .get(bag)
             .and_then(|c| c.slots.get(slot))
             .map(|s| s.item_id)?,
-        // `inventory_slots` is 0-based; the live API's slots are 1-based.
+        // `inventory_slots` is indexed by the live API's own slot id (0 is ammo).
         ItemLoc::Equipment { slot } => model
             .inventory_slots
-            .get(slot - 1)
+            .get(*slot)
             .and_then(|s| s.as_ref())
             .map(|s| s.item_id)?,
     };
@@ -453,7 +453,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<Table> {
                     .map(|s| s.count),
                 ItemLoc::Equipment { slot } => model
                     .inventory_slots
-                    .get(slot - 1)
+                    .get(slot)
                     .and_then(|s| s.as_ref())
                     .filter(|s| s.item_id != 0)
                     .map(|s| s.count),
@@ -558,7 +558,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<Table> {
                     .is_some_and(|s| s.already_bound),
                 ItemLoc::Equipment { slot } => model
                     .inventory_slots
-                    .get(slot - 1)
+                    .get(slot)
                     .and_then(|s| s.as_ref())
                     .is_some_and(|s| s.already_bound),
             })
@@ -1343,6 +1343,35 @@ mod tests {
 
     /// The equipped band's ends, read off this client's own slot numbering. pfUI uses them as
     /// `for` bounds at module scope, where a nil is not a soft failure.
+    /// The equipment array is indexed by the live API's slot id, ammo at 0: a location for the
+    /// head slot must read the helm, not the slot beside it.
+    #[test]
+    fn an_equipment_location_reads_the_slot_the_stock_getter_reads() {
+        let mut s = UiScript::new().unwrap();
+        let mut slots: crate::script::InventorySlots = Default::default();
+        slots[1] = Some(crate::script::InvSlotView {
+            item_id: 12640,
+            count: 1,
+            ..Default::default()
+        });
+        s.set_inventory_slots(slots);
+        assert_eq!(
+            s.eval::<Option<i64>>("return C_Item.GetItemID({ equipmentSlotIndex = 1 })")
+                .unwrap(),
+            Some(12640)
+        );
+        assert_eq!(
+            s.eval::<Option<i64>>("return C_Item.GetItemID({ equipmentSlotIndex = 2 })")
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            s.eval::<Option<i64>>("return C_Item.GetStackCount({ equipmentSlotIndex = 1 })")
+                .unwrap(),
+            Some(1)
+        );
+    }
+
     #[test]
     fn the_equipped_slot_range_constants_span_head_through_tabard() {
         let s = UiScript::new().unwrap();

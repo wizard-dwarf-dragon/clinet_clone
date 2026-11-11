@@ -63,6 +63,7 @@ mod loot_history;
 mod loss_of_control;
 mod lua51_probe_fallout;
 mod lua_ext;
+mod lua_half;
 mod macro_ext;
 mod macro_icons;
 mod map;
@@ -232,5 +233,7 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     // two above, this order is load-time, not call-time — `CreateAndInitFromMixin` is itself a
     // chunk, so it must already be a global.
     macro_icons::install(lua)?;
+    // Last: its files read the tables everything above installed.
+    lua_half::install(lua)?;
     Ok(())
 }
