@@ -919,6 +919,16 @@ pub(crate) struct Model {
     pub(crate) uninvite_requests: Vec<String>,
     /// `ConsoleExec` lines that were not CVar writes.
     pub(crate) console_lines: Vec<String>,
+    /// Lines scripts wrote to the console (`ConsoleAddMessage`, `ConsoleEcho`,
+    /// `ConsolePrintAllMatchingCommands`), oldest first, for the host to drain. Bounded by
+    /// `classic_api::console`, which drops the oldest line when a script outruns the drain.
+    pub(crate) console_output: std::collections::VecDeque<String>,
+    /// The host console's registered commands as `(name, help)`, which `ConsoleGetAllCommands`
+    /// lists beside the CVars. Empty until the host feeds it.
+    pub(crate) console_commands: Vec<(String, String)>,
+    /// Events dispatched since the VM was made or `ResetCPUUsage` last ran: the count
+    /// `GetEventCPUUsage` reports.
+    pub(crate) events_fired: u64,
     /// SuperWoW's `TrackUnit`/`UntrackUnit` set, by guid: the units the minimap draws a tracking
     /// dot for on top of whatever the player's own tracking spell finds
     /// (`benilla-app`'s `minimap::blips`). Sorted, so the app can binary-search it per candidate
@@ -2216,6 +2226,9 @@ impl Model {
             roll_requests: Vec::new(),
             uninvite_requests: Vec::new(),
             console_lines: Vec::new(),
+            console_output: std::collections::VecDeque::new(),
+            console_commands: Vec::new(),
+            events_fired: 0,
             tracked_units: std::collections::BTreeSet::new(),
             combat_log_adds: Vec::new(),
             logging_chat: false,

@@ -4939,10 +4939,8 @@ Three details that a reimplementation from the name alone would get wrong:
   that assigns its own plain copy at file scope would strip a one-time pass anyway — which is why
   upstream re-runs its own after every addon loads.
 
-**`tostringall` is deliberately absent**, though ClassicAPI provides it, for the reason
-`tests/stdlib.rs` pins it nil alongside `strrev`: it is a 2.0 name an addon can feature-detect the
-client era with, and un-nilling one of those is a 1.12-fidelity call for the whole corpus rather
-than a ClassicAPI one.
+`tostringall` is defined with the rest of ClassicAPI's string library (`string_ext.rs`): one
+`tostring` per argument, the count kept, a hole spelled `nil`.
 
 `GetTickTime()` is new host state, not a helper: `__benilla_tick`, stamped by the tick with the
 frame's own elapsed seconds. 1.12 publishes no frame delta at all, and `FrameDeltaLerp` is a
@@ -5469,3 +5467,39 @@ point-of-interest readers, the completed-quest family (the server's answer is no
 quest probe for a quest outside the log, and `GetInstanceInfo`'s name and map id outside an
 instance. `C_AutoComplete` folds case over A–Z only. `GetMouseFoci` answers the one frame under
 the pointer.
+
+## ClassicAPI Lua library, CVars, console, secure helpers, client info: brought to the DLL's shapes
+
+Measured against v1.20.2's spec, function by function. Nothing here sends a packet, opens a
+file or starts a process.
+
+| area | what is there |
+|---|---|
+| strings | `strsplit`, `strsplittable`, `strjoin`, `strconcat`, `strreplace`, `strtrim`, `strlenutf8`, `strcmputf8i`, `tostringall`; `string.split`, `string.join` and `string.concat` are the same functions |
+| tables | `table.count` (`total, inRange, maxIndex`), `table.wipe`/`wipe`, `table.removemulti`, `tInvert`, the `Mixin` family |
+| numbers | `BreakUpLargeNumbers` (under the `breakUpLargeNumbers` CVar), `AbbreviateNumbers`, `AbbreviateLargeNumbers`, `C_StringUtil.GetDefaultAbbreviationBreakpoints` and `CreateNumericRuleFormatter`, `Enum.NumericRuleFormatRounding`, and the separator and unit strings they read |
+| encoding | `C_EncodingUtil.EncodeHex` and `DecodeHex` beside the existing members |
+| CVars | `C_CVar.SetCVar`, `GetCVarBool`, `GetCVarInfo` (a real `isReadOnly`), `SetTempCVar`/`RemoveTempCVar`, the bitfield pair. `realmList`, `realmName` and `scriptMemory` are read-only to every script writer: `SetCVar`, `C_CVar.SetCVar`, the temp pair and `ConsoleExec` |
+| console | `ConsoleAddMessage`, `ConsoleEcho`, `ConsolePrintAllMatchingCommands`, `ConsoleGetAllCommands`, `ConsoleGetColorFromType`, `ConsoleGetFontHeight`, `ConsoleIsActive`, `SetConsoleKey`, `CalculateStringEditDistance`, `Enum.ConsoleCategory`, `Enum.ConsoleCommandType`. There is no console screen: what a script writes to the console goes to the session log |
+| secure helpers | `hooksecurefunc` raises its usage line on a wrong shape and refuses the language's own primitives in the global form; `securecall`, `securecallfunction`, `issecure*`, `forceinsecure`, `scrub` as before |
+| profiling | `UpdateAddOnMemoryUsage`, `GetAddOnMemoryUsage`, `UpdateAddOnCPUUsage`, `GetAddOnCPUUsage`, `GetFunctionCPUUsage`, `GetFrameCPUUsage`, `GetEventCPUUsage`, `GetScriptCPUUsage`, `ResetCPUUsage`, and the `scriptProfile` CVar. Every time and call count is the profiling-off `0`; the event count is real |
+| client info | `GetExpansionLevel`, `GetAccountExpansionLevel`, `GetMaxPlayerLevel`, `ClassicExpansionAtLeast`/`AtMost`, the `LE_EXPANSION_*`, `LE_ITEM_QUALITY_*` and `LE_UNIT_STAT_*` constants, `C_Glue.IsOnGlueScreen`, `Enum.InventoryType`, `Enum.UICursorType`, `FlashClientIcon` (a window-attention request), `C_XMLUtil` over the loader's template registry |
+| `ClassicAPI` | every function the layer adds, bound a second time (`ClassicAPI.GetServerTime`, `ClassicAPI.C_Item.IsBound`, `ClassicAPI.string.split`), so it stays reachable after a later file replaces the global |
+
+Left out on purpose: the account and file verbs (`SaveAccount`, `DeleteAccount`,
+`GetSavedAccounts`, `LoginWithSavedAccount`, `CopyToClipboard`, `ExportInterfaceFiles`,
+`ExportDBCFiles`, `ExportSoundFiles`, `AppendLogToFile`), the launch switches, and anything that
+opens a URL or starts a process. `ConsoleExec` does not write a read-only CVar, where the DLL's
+`set` does. `CLASSIC_API_VERSION` stays 11800. `GetCVar` and `GetCVarDefault` answer nil for an
+unknown name and do not raise; `hooksecurefunc` on a name that holds no function is silent;
+`wipe(nil)` is tolerated. The `/classicapi` command, the `_classicapi_*` debug globals and
+console tab completion are absent, and the VM keeps its own behaviour where the DLL patches the
+interpreter (`getfenv`'s `__environment`, `arg` beside `...`, a nil `table.insert` value).
+
+Left out for want of data: `C_UIColor` (its colour list exists only as the DLL's own embedded
+snapshot), `C_APIDocumentation`, per-addon memory and every CPU time (the VM tags no allocation
+or call with its addon; the getters answer 0), a console category for a command
+(`ConsoleGetAllCommands` files every row under `Default`, and a CVar's help is empty),
+`C_Glue.IsFirstLoadThisSession`, the `scriptMemory` row itself (no cap exists to report), and a
+template's `sourceLocation` in `C_XMLUtil.GetTemplateInfo`. `<KeyValues>` are reported by
+`GetTemplateInfo` as written but not applied to a frame.

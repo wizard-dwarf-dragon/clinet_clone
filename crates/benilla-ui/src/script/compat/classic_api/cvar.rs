@@ -3,16 +3,18 @@
 //! (`script/cvars.rs`'s `Model::cvars`). Signatures are from the upstream repo's own `docs/API.md`
 //! (fetched 2026-10-05), not from memory.
 //!
-//! Three of `GetCVarInfo`'s seven returns the upstream itself documents as *always* false
+//! Four of `GetCVarInfo`'s seven returns are documented as *always* false
 //! (`isStoredServerAccount`, `isStoredServerCharacter`, `isLockedFromUser`, `isSecure`) — CVars
-//! live on the player's own machine and none is locked or secure. `isReadOnly` is the one the
-//! upstream calls useful, and `false` here is the honest answer rather than a stub: benilla's
-//! `write_cvar` (`script/cvars.rs`) refuses only a name it has *no row for*, never a registered
-//! row, so `SetCVar` really does work on every CVar this answers about. A fork that later makes
-//! some row refuse writes should flip this to read that, not keep a constant.
+//! live on the player's own machine and none is locked or secure. `isReadOnly` is the real one:
+//! it answers `script/cvars.rs`'s `is_read_only`, the same predicate every writer here and the
+//! stock `SetCVar` refuse on, so it says in advance whether a write will land.
+//!
+//! The namespace carries no `GetCVar`, `GetCVarDefault` or `RegisterCVar`: ClassicAPI defines
+//! those as the bare globals only.
 
 use mlua::{Lua, MultiValue, Table, Value};
 
+use crate::script::cvars::{is_read_only, write_cvar};
 use crate::script::Model;
 
 /// `GetCVarBitfield`/`SetCVarBitfield`'s documented index range, 1-based.
@@ -29,20 +31,57 @@ fn value_of(model: &Model, name: &str) -> Option<String> {
     model.cvars.get(&key_of(name)).map(|s| s.value.clone())
 }
 
-/// The upstream's documented coercion for `GetCVarBool`: `"1"` and any non-zero numeric are true,
-/// `"true"` in any case is true, and `"0"`, empty, or any other non-numeric word is false.
+/// `C_CVar.GetCVarBool`'s coercion: the value's leading integer, read as C's `atoi` reads one
+/// (an optional sign, then digits, stopping at the first other character), is non-zero; or the
+/// value is `"true"` in any case. So `"42"` and `"-3"` are true, and `"0"`, `"0.5"`, an empty
+/// value and any other word are false.
 fn coerce_bool(value: &str) -> bool {
-    let v = value.trim();
-    if v.eq_ignore_ascii_case("true") {
+    if value.eq_ignore_ascii_case("true") {
         return true;
     }
-    v.parse::<f64>().is_ok_and(|n| n != 0.0)
+    let digits = value.strip_prefix(['-', '+']).unwrap_or(value);
+    digits
+        .bytes()
+        .take_while(u8::is_ascii_digit)
+        .any(|d| d != b'0')
 }
 
 /// The bitfield value as a `u64`: a CVar holding a non-numeric string reads as 0, so a fresh
 /// `RegisterCVar("flags", "0")` and a garbage one behave the same rather than raising.
 fn bits_of(value: &str) -> u64 {
     value.trim().parse::<u64>().unwrap_or(0)
+}
+
+/// A CVar name as the writers take it: a string, or a number read as its text.
+fn text_arg(v: &Value) -> Option<String> {
+    match v {
+        Value::String(s) => Some(s.to_string_lossy()),
+        Value::Integer(i) => Some(i.to_string()),
+        Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    }
+}
+
+/// A value as `C_CVar.SetCVar` takes it: a string or a number as its text, nil as `"0"`, and
+/// `None` for anything else, which is a usage error there.
+fn value_arg(v: &Value) -> Option<String> {
+    match v {
+        Value::Nil => Some("0".to_string()),
+        other => text_arg(other),
+    }
+}
+
+/// The two refusals the temp pair shares with `SetCVar`: no such row, and a read-only one.
+fn temp_target(model: &Model, name: &str) -> mlua::Result<()> {
+    if !model.cvars.contains_key(&key_of(name)) {
+        return Err(mlua::Error::runtime(format!(
+            "Couldn't find CVar named '{name}'"
+        )));
+    }
+    if is_read_only(name) {
+        return Err(mlua::Error::runtime(format!("\"{name}\" is read-only")));
+    }
+    Ok(())
 }
 
 pub(super) fn install(lua: &Lua) -> mlua::Result<Table> {
@@ -63,9 +102,26 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<Table> {
                 Value::Boolean(false), // isStoredServerCharacter
                 Value::Boolean(false), // isLockedFromUser
                 Value::Boolean(false), // isSecure
-                // isReadOnly: see this file's header — `write_cvar` refuses no registered row.
-                Value::Boolean(false),
+                Value::Boolean(is_read_only(&slot.name)),
             ]))
+        })?,
+    )?;
+
+    // SetCVar(name [, value]) → true when written, false for a read-only row, nothing for a name
+    // with no row. A missing value writes "0". The write is the stock `SetCVar`'s own.
+    t.set(
+        "SetCVar",
+        lua.create_function(|lua, (name, value): (Value, Value)| {
+            const USAGE: &str = "Usage: local success = C_CVar.SetCVar(name [, value])";
+            let (Some(name), Some(value)) = (text_arg(&name), value_arg(&value)) else {
+                return Err(mlua::Error::runtime(USAGE));
+            };
+            let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+            if !model.cvars.contains_key(&key_of(&name)) {
+                return Ok(MultiValue::new());
+            }
+            let written = write_cvar(&mut model, &name, value, None);
+            Ok(MultiValue::from_vec(vec![Value::Boolean(written)]))
         })?,
     )?;
 
@@ -135,12 +191,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<Table> {
                 } else {
                     bits_of(&current) & !bit
                 };
-                Ok(crate::script::cvars::write_cvar(
-                    &mut model,
-                    &name,
-                    next.to_string(),
-                    None,
-                ))
+                Ok(write_cvar(&mut model, &name, next.to_string(), None))
             },
         )?,
     )?;
@@ -148,20 +199,28 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<Table> {
     // SetTempCVar(name, value) → change for this session only. The first call remembers the
     // pre-temp value in `CvarSlot::temp_original`, which `UiScript::cvars_snapshot` reports to the
     // saver in place of the override, so the file keeps the saved value. A second call on an
-    // already-overridden row does not move that memory. Returns nothing.
+    // already-overridden row does not move that memory. A value that is neither a string nor a
+    // number writes "0". Returns nothing.
     t.set(
         "SetTempCVar",
-        lua.create_function(|lua, (name, value): (Option<String>, Option<String>)| {
-            let (Some(name), Some(value)) = (name, value) else {
-                return Ok(());
+        lua.create_function(|lua, (name, value): (Value, Value)| {
+            let Some(name) = text_arg(&name) else {
+                return Err(mlua::Error::runtime(
+                    "Usage: C_CVar.SetTempCVar(\"cvar\", value)",
+                ));
             };
+            let value = text_arg(&value).unwrap_or_else(|| "0".to_string());
             let mut model = lua.app_data_mut::<Model>().expect("model app_data");
-            let Some(before) = value_of(&model, &name) else {
-                return Ok(());
-            };
-            crate::script::cvars::write_cvar(&mut model, &name, value, None);
+            temp_target(&model, &name)?;
+            // Taken before the write, which drops an override's memory as any plain write does.
+            let saved = model.cvars.get_mut(&key_of(&name)).map(|slot| {
+                slot.temp_original
+                    .take()
+                    .unwrap_or_else(|| slot.value.clone())
+            });
+            write_cvar(&mut model, &name, value, None);
             if let Some(slot) = model.cvars.get_mut(&key_of(&name)) {
-                slot.temp_original.get_or_insert(before);
+                slot.temp_original = saved;
             }
             Ok(())
         })?,
@@ -171,9 +230,14 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<Table> {
     // override standing is left alone. Returns nothing.
     t.set(
         "RemoveTempCVar",
-        lua.create_function(|lua, name: Option<String>| {
-            let Some(name) = name else { return Ok(()) };
+        lua.create_function(|lua, name: Value| {
+            let Some(name) = text_arg(&name) else {
+                return Err(mlua::Error::runtime(
+                    "Usage: C_CVar.RemoveTempCVar(\"cvar\")",
+                ));
+            };
             let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+            temp_target(&model, &name)?;
             let Some(before) = model
                 .cvars
                 .get_mut(&key_of(&name))
@@ -181,7 +245,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<Table> {
             else {
                 return Ok(());
             };
-            crate::script::cvars::write_cvar(&mut model, &name, before, None);
+            write_cvar(&mut model, &name, before, None);
             Ok(())
         })?,
     )?;
@@ -229,6 +293,7 @@ pub(super) fn install_globals(lua: &Lua) -> mlua::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::raised;
     use crate::script::UiScript;
 
     /// A VM with two rows registered the way the host does, one off its default.
@@ -239,7 +304,7 @@ mod tests {
     }
 
     #[test]
-    fn get_cvar_info_reports_value_default_and_five_falses() {
+    fn get_cvar_info_reports_value_default_and_whether_a_write_lands() {
         let s = script();
         let (value, default, acct, chr, locked, secure, read_only) = s
             .eval::<(String, String, bool, bool, bool, bool, bool)>(
@@ -248,10 +313,7 @@ mod tests {
             .unwrap();
         assert_eq!((value.as_str(), default.as_str()), ("1", "1"));
         assert!(!acct && !chr && !locked && !secure);
-        assert!(
-            !read_only,
-            "benilla's write_cvar refuses no registered row, so nothing is read-only"
-        );
+        assert!(!read_only, "an ordinary row takes a write");
 
         // Seven values on the hit, and nothing at all on the miss — not a row of nils.
         assert_eq!(s.arity(r#"C_CVar.GetCVarInfo("MasterVolume")"#).unwrap(), 7);
@@ -297,6 +359,9 @@ mod tests {
         assert_eq!(probe(&s, "0"), Some(false));
         assert_eq!(probe(&s, ""), Some(false));
         assert_eq!(probe(&s, "on"), Some(false), "a non-numeric word is false");
+        assert_eq!(probe(&s, "0.5"), Some(false), "the leading integer is 0");
+        assert_eq!(probe(&s, "007"), Some(true));
+        assert_eq!(probe(&s, " 1"), Some(false), "no leading space is skipped");
         assert_eq!(
             s.eval::<Option<bool>>(r#"return C_CVar.GetCVarBool("nope")"#)
                 .unwrap(),
@@ -406,5 +471,115 @@ mod tests {
                 .unwrap(),
             "0.3"
         );
+    }
+
+    #[test]
+    fn set_cvar_answers_true_false_or_nothing() {
+        let s = script();
+        s.register_cvars([("realmList", "logon.example.org")]);
+        assert!(s
+            .eval::<bool>(r#"return C_CVar.SetCVar("myFlags", 2) == true"#)
+            .unwrap());
+        assert_eq!(
+            s.eval::<String>(r#"return GetCVar("myFlags")"#).unwrap(),
+            "2"
+        );
+        assert!(s
+            .eval::<bool>(r#"return C_CVar.SetCVar("myFlags", 1.5)"#)
+            .unwrap());
+        assert_eq!(
+            s.eval::<String>(r#"return GetCVar("myFlags")"#).unwrap(),
+            "1.5"
+        );
+        assert!(s
+            .eval::<bool>(r#"return C_CVar.SetCVar("myFlags")"#)
+            .unwrap());
+        assert_eq!(
+            s.eval::<String>(r#"return GetCVar("myFlags")"#).unwrap(),
+            "0"
+        );
+        assert!(s
+            .eval::<bool>(r#"return C_CVar.SetCVar("realmList", "x") == false"#)
+            .unwrap());
+        assert_eq!(
+            s.eval::<String>(r#"return GetCVar("realmList")"#).unwrap(),
+            "logon.example.org"
+        );
+        assert_eq!(s.arity(r#"C_CVar.SetCVar("doesNotExist", 1)"#).unwrap(), 0);
+        let usage = "Usage: local success = C_CVar.SetCVar(name [, value])";
+        for call in [
+            r#"C_CVar.SetCVar({}, 1)"#,
+            r#"C_CVar.SetCVar(nil, 1)"#,
+            r#"C_CVar.SetCVar("myFlags", true)"#,
+            r#"C_CVar.SetCVar("myFlags", {})"#,
+        ] {
+            assert_eq!(raised(&s, call), usage, "{call}");
+        }
+    }
+
+    #[test]
+    fn a_read_only_row_says_so_and_refuses_the_bitfield_and_temp_writers() {
+        let s = script();
+        s.register_cvars([("realmList", "7")]);
+        assert!(s
+            .eval::<bool>(r#"return select(7, C_CVar.GetCVarInfo("realmList"))"#)
+            .unwrap());
+        assert!(s
+            .eval::<bool>(r#"return C_CVar.SetCVarBitfield("realmList", 4, true) == false"#)
+            .unwrap());
+        assert_eq!(
+            raised(&s, r#"C_CVar.SetTempCVar("realmList", "x")"#),
+            r#""realmList" is read-only"#
+        );
+        assert_eq!(
+            raised(&s, r#"C_CVar.RemoveTempCVar("realmList")"#),
+            r#""realmList" is read-only"#
+        );
+        assert_eq!(
+            s.eval::<String>(r#"return GetCVar("realmList")"#).unwrap(),
+            "7"
+        );
+    }
+
+    #[test]
+    fn the_temp_pair_raises_on_a_miss_and_a_plain_write_replaces_the_override() {
+        let s = script();
+        assert_eq!(
+            raised(&s, r#"C_CVar.SetTempCVar("nope", "1")"#),
+            "Couldn't find CVar named 'nope'"
+        );
+        assert_eq!(
+            raised(&s, r#"C_CVar.RemoveTempCVar("nope")"#),
+            "Couldn't find CVar named 'nope'"
+        );
+        assert_eq!(
+            raised(&s, "C_CVar.SetTempCVar({}, 1)"),
+            r#"Usage: C_CVar.SetTempCVar("cvar", value)"#
+        );
+        assert_eq!(
+            raised(&s, "C_CVar.RemoveTempCVar()"),
+            r#"Usage: C_CVar.RemoveTempCVar("cvar")"#
+        );
+        // A value that is neither a string nor a number writes "0".
+        s.run(r#"SetCVar("myFlags", "9") C_CVar.SetTempCVar("myFlags", {})"#)
+            .unwrap();
+        assert_eq!(
+            s.eval::<String>(r#"return GetCVar("myFlags")"#).unwrap(),
+            "0"
+        );
+        // A plain write over the override wins, is what the saver sees, and leaves nothing for
+        // `RemoveTempCVar` to put back.
+        s.run(r#"SetCVar("myFlags", "4") C_CVar.RemoveTempCVar("myFlags")"#)
+            .unwrap();
+        assert_eq!(
+            s.eval::<String>(r#"return GetCVar("myFlags")"#).unwrap(),
+            "4"
+        );
+        let saved = s
+            .cvars_snapshot()
+            .into_iter()
+            .find(|(n, _, _)| n == "myFlags")
+            .map(|(_, v, _)| v);
+        assert_eq!(saved.as_deref(), Some("4"));
     }
 }

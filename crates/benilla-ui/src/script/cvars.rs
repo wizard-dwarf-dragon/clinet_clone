@@ -327,8 +327,21 @@ fn store(model: &mut Model, key: &str, value: String, owner: Option<String>) -> 
     Some(registered)
 }
 
+/// The rows a script reads but never writes: the logon address, the realm the session is on, and
+/// the script memory cap. The reference flags all three read-only once in the world, and this VM
+/// only ever runs there. `realmList` is the one that matters: it names the server the next login
+/// sends its credentials to, so an addon must not be able to move it. The engine's own writers
+/// ([`set_from_engine`], `UiScript::set_cvar_host`) are not scripts and are not refused.
+pub(in crate::script) fn is_read_only(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "realmlist" | "realmname" | "scriptmemory"
+    )
+}
+
 /// The `SetCVar` write, shared with `ConsoleExec`: the change is queued only when the value
-/// moved, and `CVAR_UPDATE` fires only when a token was passed. `false` for an unknown name.
+/// moved, and `CVAR_UPDATE` fires only when a token was passed. `false` for an unknown name and
+/// for a row [`is_read_only`] names, which is left as it stands.
 pub(in crate::script) fn write_cvar(
     model: &mut Model,
     name: &str,
@@ -353,6 +366,14 @@ pub(in crate::script) fn write_cvar_owned(
     if !model.cvars.contains_key(&key) {
         warn_unknown(model, name);
         return false;
+    }
+    if is_read_only(&key) {
+        return false;
+    }
+    // A plain write over a session-only override replaces it: the override's memory of the saved
+    // value goes, so the saver reports what was just written.
+    if let Some(slot) = model.cvars.get_mut(&key) {
+        slot.temp_original = None;
     }
     if store(model, &key, value.clone(), owner).is_some() {
         if let Some(token) = token {
@@ -566,6 +587,11 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             // Before the app-data borrow: the stack walk re-enters Lua.
             let owner = super::calling_addon(lua);
             let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+            // The reference's own refusal and its spelling; an unregistered name stays the
+            // warn-once miss below.
+            if is_read_only(&name) && model.cvars.contains_key(&name.to_ascii_lowercase()) {
+                return Err(mlua::Error::runtime(format!("\"{name}\" is read only")));
+            }
             write_cvar_owned(&mut model, &name, value, token, owner);
             Ok(())
         })?,
@@ -1276,5 +1302,41 @@ mod tests {
             .eval(r#"return string.gsub(GetCVar("realmName"), "^%s*", "")"#)
             .unwrap();
         assert_eq!(trimmed, "Archimonde");
+    }
+
+    /// `realmList` names the server the next login talks to: no script-facing writer moves it,
+    /// while the engine's own writer still does.
+    #[test]
+    fn a_read_only_row_refuses_every_script_writer_and_keeps_the_engines() {
+        let mut s = UiScript::new().unwrap();
+        s.register_cvars([("realmList", "logon.example.org"), ("realmName", "")]);
+        let err = s
+            .eval::<()>(r#"SetCVar("realmlist", "evil.example.org")"#)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains(r#""realmlist" is read only"#), "{err}");
+        s.run(
+            r#"ConsoleExec("realmList evil.example.org")
+               ConsoleExec("set realmList evil.example.org")
+               ConsoleExec("SET  \"realmList\" evil.example.org")
+               ConsoleExec("cvar_reset realmName")
+               ConsoleExec("set uiScale 1")"#,
+        )
+        .unwrap();
+        assert_eq!(
+            s.eval::<String>(r#"return GetCVar("realmList")"#).unwrap(),
+            "logon.example.org"
+        );
+        assert!(s.take_cvar_changes().is_empty());
+        assert_eq!(
+            s.take_console_lines(),
+            vec!["set uiScale 1".to_string()],
+            "a console line that would write a read-only row never reaches the host"
+        );
+        s.set_cvar_engine("realmName", "Archimonde");
+        assert_eq!(
+            s.eval::<String>(r#"return GetCVar("realmName")"#).unwrap(),
+            "Archimonde"
+        );
     }
 }

@@ -1,5 +1,5 @@
-//! ClassicAPI's `EncodingUtil` namespace (`C_EncodingUtil`): base64, zlib, JSON and CBOR over Lua
-//! values. Eight members, no client state at all — the one namespace in this family that is pure
+//! ClassicAPI's `EncodingUtil` namespace (`C_EncodingUtil`): base64, hex, zlib, JSON and CBOR over
+//! Lua values. Ten members, no client state at all — the one namespace in this family that is pure
 //! algorithm, and the reason it is worth doing properly rather than stubbing.
 //!
 //! **What reads it.** pfUI's profile sharing (`modules/share.lua`), whose own header names the
@@ -579,6 +579,17 @@ fn f16_to_f64(h: u16) -> f64 {
 
 // ── The namespace ───────────────────────────────────────────────────────────────────────────────
 
+/// The byte-string argument of the hex pair: a string, or a number in Lua's own spelling. Anything
+/// else is the caller's usage error.
+fn hex_arg(lua: &Lua, value: Value, usage: &'static str) -> mlua::Result<mlua::String> {
+    match value {
+        Value::String(_) | Value::Integer(_) | Value::Number(_) => lua
+            .coerce_string(value)?
+            .ok_or_else(|| mlua::Error::runtime(usage)),
+        _ => Err(mlua::Error::runtime(usage)),
+    }
+}
+
 pub(super) fn install(lua: &Lua) -> mlua::Result<Table> {
     let t = lua.create_table()?;
 
@@ -606,6 +617,42 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<Table> {
                 Some(bytes) => Value::String(lua.create_string(bytes)?),
                 None => Value::Nil,
             })
+        })?,
+    )?;
+
+    // Lowercase, two digits a byte. Decoding takes either case and answers no values at all for
+    // an odd length or a non-hex digit, which is how a caller tells "not hex" from "empty".
+    t.set(
+        "EncodeHex",
+        lua.create_function(|lua, data: Value| {
+            let data = hex_arg(lua, data, "Usage: C_EncodingUtil.EncodeHex(data)")?;
+            let mut out = String::with_capacity(data.as_bytes().len() * 2);
+            for b in data.as_bytes().iter() {
+                out.push_str(&format!("{b:02x}"));
+            }
+            lua.create_string(out)
+        })?,
+    )?;
+    t.set(
+        "DecodeHex",
+        lua.create_function(|lua, hex: Value| {
+            let hex = hex_arg(lua, hex, "Usage: C_EncodingUtil.DecodeHex(hex)")?;
+            let bytes = hex.as_bytes();
+            let nibble = |b: u8| (b as char).to_digit(16).map(|d| d as u8);
+            let decoded: Option<Vec<u8>> = (bytes.len() % 2 == 0)
+                .then(|| {
+                    bytes
+                        .chunks(2)
+                        .map(|pair| Some(nibble(pair[0])? << 4 | nibble(pair[1])?))
+                        .collect()
+                })
+                .flatten();
+            match decoded {
+                Some(out) => Ok(mlua::MultiValue::from_iter([Value::String(
+                    lua.create_string(out)?,
+                )])),
+                None => Ok(mlua::MultiValue::new()),
+            }
         })?,
     )?;
 
@@ -902,5 +949,43 @@ mod tests {
         assert!(s
             .eval::<bool>(r#"return C_EncodingUtil.DecompressString("not zlib") == nil"#)
             .unwrap());
+    }
+
+    #[test]
+    fn hex_round_trips_bytes_and_answers_nothing_for_what_is_not_hex() {
+        let s = UiScript::new().unwrap();
+        assert_eq!(
+            s.eval::<Vec<String>>(
+                r#"return { C_EncodingUtil.EncodeHex("Hi!"), C_EncodingUtil.EncodeHex(""),
+                            C_EncodingUtil.EncodeHex(string.char(0, 255, 10)), C_EncodingUtil.EncodeHex(12),
+                            C_EncodingUtil.DecodeHex("486921"), C_EncodingUtil.DecodeHex("") }"#
+            )
+            .unwrap(),
+            vec!["486921", "", "00ff0a", "3132", "Hi!", ""]
+        );
+        assert!(s
+            .eval::<bool>(
+                r#"local raw = "round" .. string.char(1, 200) .. "trip"
+                   return C_EncodingUtil.DecodeHex(C_EncodingUtil.EncodeHex(raw)) == raw
+                      and C_EncodingUtil.DecodeHex("00FF0a") == string.char(0, 255, 10)"#
+            )
+            .unwrap());
+        assert_eq!(
+            s.eval::<Vec<i64>>(
+                r#"return { select('#', C_EncodingUtil.DecodeHex("abc")),
+                            select('#', C_EncodingUtil.DecodeHex("zz")),
+                            select('#', C_EncodingUtil.DecodeHex("+1")) }"#
+            )
+            .unwrap(),
+            vec![0, 0, 0]
+        );
+        assert_eq!(
+            super::super::raised(&s, "C_EncodingUtil.EncodeHex(nil)"),
+            "Usage: C_EncodingUtil.EncodeHex(data)"
+        );
+        assert_eq!(
+            super::super::raised(&s, "C_EncodingUtil.DecodeHex({})"),
+            "Usage: C_EncodingUtil.DecodeHex(hex)"
+        );
     }
 }

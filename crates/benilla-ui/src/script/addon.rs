@@ -133,6 +133,19 @@ fn by_name(model: &Model, name: &str) -> Option<usize> {
         .position(|a| a.name.eq_ignore_ascii_case(name))
 }
 
+/// Whether an `index or "name"` argument names a loaded addon, for the verbs outside this file
+/// that take the same key: an index outside `1..GetNumAddOns()` raises as it does here, and any
+/// other non-string raises `usage`.
+pub(in crate::script) fn key_names_loaded_addon(
+    lua: &Lua,
+    key: &Value,
+    usage: &'static str,
+) -> mlua::Result<bool> {
+    let model = lua.app_data_ref::<Model>().expect("model");
+    let key = addon_key(lua, &model, key, usage)?;
+    Ok(row_of(&model, &key).is_some_and(|i| model.addons[i].loaded))
+}
+
 /// A key's registry row, for the verbs that answer an unknown name rather than raise.
 fn row_of(model: &Model, key: &AddonKey) -> Option<usize> {
     match key {

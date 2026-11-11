@@ -3,10 +3,11 @@
 //! The 5.1 standard-library members the DLL backports (`select`, `coroutine`, `string.match`,
 //! `table.maxn`, …) are `stdlib_backport.rs`'s: `script/lua50.rs` takes them out for the 5.0
 //! dialect and that module hands the DLL's set back. What is here adds a name 1.12 has in
-//! neither library nor global: `table.count`, `table.wipe`, `tInvert`, `Mixin`,
-//! `CreateFromMixins`, `CreateAndInitFromMixin`, `strreplace`. (`strsplit`/`strjoin`/`trim`/`wipe`
-//! already exist as benilla globals for TurtleWoW-FrameXML reasons — see `reference_surface.rs`'s
-//! exception list — so they are not re-registered here.)
+//! neither library nor global: `table.count`, `table.wipe`, `table.removemulti`, `tInvert`, `Mixin`,
+//! `CreateFromMixins`, `CreateAndInitFromMixin`. The string half (`strsplit`, `strjoin`,
+//! `strreplace`, …) is `string_ext.rs`'s. (`wipe`/`trim` already exist as benilla globals for
+//! TurtleWoW-FrameXML reasons — see `reference_surface.rs`'s exception list — so they are not
+//! re-registered here.)
 
 use mlua::{Lua, Table, Value, Variadic};
 
@@ -62,25 +63,75 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
 
     let g = lua.globals();
 
-    // `table.count(t)`: every entry, not just the array part — 1.12's `getn`/`#` answer the array
-    // length, which is a different question and already available.
+    // `table.count(t)` → `total, inRange, maxIndex`: every pair, how many of them sit on an
+    // integer key in `1..total`, and the largest positive integer key (0 when there is none).
+    // A diagnostic of how a table is populated, counted by walking it — 1.12's `getn` answers the
+    // remembered array length, which is a different question.
     let table_lib: Table = g.get("table")?;
     table_lib.set(
         "count",
-        lua.create_function(|_, t: Table| {
-            let mut n = 0i64;
+        lua.create_function(|_, t: Value| {
+            let Value::Table(t) = t else {
+                return Err(mlua::Error::runtime("Usage: table.count(table)"));
+            };
+            let mut keys = Vec::new();
+            let mut total = 0i64;
             for pair in t.pairs::<Value, Value>() {
-                pair?;
-                n += 1;
+                let (k, _) = pair?;
+                total += 1;
+                match k {
+                    Value::Integer(i) => keys.push(i),
+                    Value::Number(n) if n.fract() == 0.0 && n.abs() < 9.0e15 => keys.push(n as i64),
+                    _ => {}
+                }
             }
-            Ok(n)
+            let in_range = keys.iter().filter(|k| (1..=total).contains(*k)).count() as i64;
+            let max_index = keys.iter().copied().filter(|k| *k >= 1).max().unwrap_or(0);
+            Ok((total, in_range, max_index))
         })?,
     )?;
+
+    // `table.removemulti(t [, pos [, count]])` → the removed values, in order. `pos` defaults to
+    // the last element and `count` to 1; an empty table answers nothing, and a range that is not
+    // inside the table raises. Written over `getn`/`setn` so the remembered length the rest of
+    // the table library reads moves with the elements.
+    lua.load(
+        r#"
+        local getn, setn, floor, unpack, type, tonumber, error = table.getn, table.setn, math.floor, unpack, type, tonumber, error
+        function table.removemulti(t, pos, count)
+            if type(t) ~= "table" then
+                error("bad argument #1 to `removemulti' (table expected)", 2)
+            end
+            local last = getn(t)
+            pos = pos == nil and last or tonumber(pos)
+            count = count == nil and 1 or tonumber(count)
+            if not pos or not count then
+                error("bad argument to `removemulti' (number expected)", 2)
+            end
+            if last == 0 then return end
+            pos, count = floor(pos), floor(count)
+            if pos <= 0 or count < 0 or pos > last or pos + count - 1 > last then
+                error("parameters out of bounds", 0)
+            end
+            local removed = {}
+            for i = 1, count do removed[i] = t[pos + i - 1] end
+            for i = pos, last - count do t[i] = t[i + count] end
+            for i = last - count + 1, last do t[i] = nil end
+            setn(t, last - count)
+            return unpack(removed, 1, count)
+        end
+        "#,
+    )
+    .set_name("benilla:table.removemulti")
+    .exec()?;
 
     // `Mixin(object, ...)` → the same object, so `local o = Mixin({}, A, B)` reads naturally.
     g.set(
         "Mixin",
-        lua.create_function(|_, (object, mixins): (Table, Variadic<Value>)| {
+        lua.create_function(|_, (object, mixins): (Value, Variadic<Value>)| {
+            let Value::Table(object) = object else {
+                return Err(mlua::Error::runtime("Usage: Mixin(object, ...)"));
+            };
             apply_mixins(&object, mixins)?;
             Ok(object)
         })?,
@@ -116,39 +167,75 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     .set_name("benilla:CreateAndInitFromMixin")
     .exec()?;
 
-    // `strreplace(s, find, replace)`: a plain substring replace, every occurrence. Not a pattern
-    // replace — `gsub` is 1.12's own for that, and this one's `find` is taken literally, so a
-    // caller passing `%.` or `(` gets those characters rather than a pattern.
-    g.set(
-        "strreplace",
-        lua.create_function(|_, (s, find, replace): (String, String, String)| {
-            // An empty needle would loop forever in `replace`'s own semantics; answer unchanged.
-            Ok(if find.is_empty() {
-                s
-            } else {
-                s.replace(&find, &replace)
-            })
-        })?,
-    )?;
-
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::raised;
     use crate::script::UiScript;
 
     #[test]
-    fn table_count_counts_every_entry_not_just_the_array_part() {
+    fn table_count_answers_total_in_range_and_max_index() {
         let s = UiScript::new().unwrap();
-        assert_eq!(s.eval::<i64>("return table.count({})").unwrap(), 0);
-        assert_eq!(s.eval::<i64>("return table.count({ 1, 2, 3 })").unwrap(), 3);
+        type Three = (i64, i64, i64);
+        for (expr, want) in [
+            ("{}", (0, 0, 0)),
+            ("{ 10, 20, 30 }", (3, 3, 3)),
+            ("{ a = 1, b = 2 }", (2, 0, 0)),
+            ("{ [1] = 'x', foo = 'y' }", (2, 1, 1)),
+            ("{ [100] = 'x' }", (1, 0, 100)),
+            ("{ [-3] = 'x' }", (1, 0, 0)),
+            ("{ 10, 20, x = 1, [10] = 5 }", (4, 2, 10)),
+            ("{ [1.5] = 1, [-2] = 1, a = 1 }", (3, 0, 0)),
+        ] {
+            assert_eq!(
+                s.eval::<Three>(&format!("return table.count({expr})"))
+                    .unwrap(),
+                want,
+                "{expr}"
+            );
+        }
+        assert_eq!(s.arity("table.count({})").unwrap(), 3);
+        assert_eq!(raised(&s, "table.count(5)"), "Usage: table.count(table)");
+    }
+
+    #[test]
+    fn table_removemulti_returns_the_run_and_closes_the_gap() {
+        let s = UiScript::new().unwrap();
+        s.run(
+            r#"
+            function J(...)
+                local n = select('#', ...)
+                local t = {}
+                for i = 1, n do t[i] = tostring((select(i, ...))) end
+                return n .. ":" .. table.concat(t, "|", 1, n)
+            end
+            A = { "a", "b", "c", "d", "e" }
+            R1 = J(table.removemulti(A, 2, 3))
+            B = { 1, 2, 3 }
+            R2 = J(table.removemulti(B))
+            R3 = J(table.removemulti(B, 1, 0))
+            "#,
+        )
+        .unwrap();
+        assert_eq!(s.eval::<String>("return R1").unwrap(), "3:b|c|d");
         assert_eq!(
-            s.eval::<i64>("return table.count({ a = 1, b = 2, 7 })")
+            s.eval::<String>("return table.concat(A, ',') .. '/' .. table.getn(A)")
                 .unwrap(),
-            3,
-            "hash entries count too, which is the whole point over `getn`"
+            "a,e/2"
         );
+        assert_eq!(s.eval::<String>("return R2").unwrap(), "1:3");
+        assert_eq!(s.eval::<String>("return R3").unwrap(), "0:");
+        assert_eq!(s.eval::<i64>("return table.getn(B)").unwrap(), 2);
+        assert_eq!(s.arity("table.removemulti({})").unwrap(), 0);
+        for call in [
+            "table.removemulti({ 1, 2 }, 2, 2)",
+            "table.removemulti({ 1, 2 }, 0)",
+            "table.removemulti({ 1, 2 }, 3)",
+        ] {
+            assert_eq!(raised(&s, call), "parameters out of bounds", "{call}");
+        }
     }
 
     #[test]
@@ -194,20 +281,19 @@ mod tests {
     }
 
     #[test]
-    fn strreplace_is_literal() {
+    fn mixin_skips_what_is_not_a_table_and_refuses_a_non_table_object() {
         let s = UiScript::new().unwrap();
         assert_eq!(
-            s.eval::<String>(r#"return strreplace("a.b.c", ".", "-")"#)
+            s.eval::<i64>("local o = Mixin({}, nil, 5, { x = 3 }, 'y') return o.x")
                 .unwrap(),
-            "a-b-c",
-            "the needle is literal, not a pattern (`.` would match everything as one)"
+            3
         );
         assert_eq!(
-            s.eval::<String>(r#"return strreplace("abc", "", "x")"#)
+            s.eval::<i64>("return CreateFromMixins(nil, { x = 4 }).x")
                 .unwrap(),
-            "abc",
-            "an empty needle changes nothing rather than looping"
+            4
         );
+        assert_eq!(raised(&s, "Mixin(nil, {})"), "Usage: Mixin(object, ...)");
     }
 
     /// pfUI's own call (`modules/nameplates.lua:1023`), which raised 2,859 times in one session and
@@ -234,5 +320,9 @@ mod tests {
             (0, 0),
             "both the keys and 5.0's remembered size must be reset"
         );
+        assert!(s
+            .eval::<bool>("local t = {} return table.wipe(t) == t")
+            .unwrap());
+        assert_eq!(raised(&s, "table.wipe('x')"), "Usage: table.wipe(table)");
     }
 }

@@ -136,6 +136,12 @@ fn engine_verbs(
     for cmd in script.take_channel_commands() {
         out.push((String::new(), ParsedChat::Channel(cmd)));
     }
+    // What scripts wrote to the console (`ConsoleAddMessage`, `ConsoleEcho`): there is no console
+    // screen, and an addon writes there because the player does not watch it, so the lines go to
+    // the session log and not to chat.
+    for line in script.take_console_output() {
+        info!("console: {line}");
+    }
     out
 }
 

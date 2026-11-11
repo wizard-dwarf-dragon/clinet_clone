@@ -137,7 +137,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
 
     // `ConsoleExec("name value")`: a registered CVar with a value is written at once, as `SetCVar`
     // writes it; anything else, a bare CVar name included (the reference answers it with
-    // `CVar "%s" is "%s"`, `0x63dde0`), goes to the app's command registry.
+    // `CVar "%s" is "%s"`, `0x63dde0`), goes to the app's command registry. A write to a
+    // read-only row goes nowhere.
     g.set(
         "ConsoleExec",
         lua.create_function(|lua, line: Option<String>| {
@@ -148,6 +149,21 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 .split_once(char::is_whitespace)
                 .map_or((line.as_str(), ""), |(n, v)| (n, v.trim()));
             let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+            // A line that would write a read-only row stops here, whichever way it spells the
+            // write: `name value`, or one of the host console's three writing commands. The
+            // reference's console answers such a line `"%s" is read only` and changes nothing.
+            let writes = match name.to_ascii_lowercase().as_str() {
+                "set" | "cvar_reset" | "cvar_default" => value
+                    .split_whitespace()
+                    .next()
+                    .map(|n| n.trim_matches(|c| c == '"' || c == '\'')),
+                _ if !value.is_empty() => Some(name),
+                _ => None,
+            };
+            if let Some(target) = writes.filter(|n| super::cvars::is_read_only(n)) {
+                model.record_warning(format!("ConsoleExec: \"{target}\" is read only"));
+                return Ok(());
+            }
             let is_cvar = model.cvars.contains_key(&name.to_ascii_lowercase());
             if is_cvar && !value.is_empty() {
                 super::cvars::write_cvar(&mut model, name, value.to_string(), None);

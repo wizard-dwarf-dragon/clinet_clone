@@ -40,26 +40,69 @@ fn chained(lua: &Lua, orig: Function, hook: Function) -> mlua::Result<Function> 
     })
 }
 
-/// `hooksecurefunc([table,] "name", callback)`. A name that holds no function is a silent no-op,
-/// as there is nothing to run before the hook; the reference's own implementations raise there,
-/// but an addon loaded against a client missing the verb it meant to hook is the common case here
-/// and taking its UI down over it would be worse than leaving the hook unarmed.
+/// The globals the two-argument form refuses: the ones a post-hook on `_G` would put a wrapper
+/// between the language and its own primitives. The three-argument form is not restricted, `_G`
+/// as the table included.
+const UNHOOKABLE: [&str; 23] = [
+    "getfenv",
+    "getmetatable",
+    "hooksecurefunc",
+    "ipairs",
+    "issecurevalue",
+    "issecurevariable",
+    "next",
+    "pairs",
+    "pcall",
+    "pcallwithenv",
+    "rawget",
+    "rawset",
+    "scrub",
+    "securecall",
+    "securecallfunction",
+    "secureexecuterange",
+    "select",
+    "setfenv",
+    "setmetatable",
+    "type",
+    "unpack",
+    "wipe",
+    "xpcall",
+];
+
+/// `hooksecurefunc([table,] "name", callback)`. A wrong shape raises the usage line and a name on
+/// the refused list raises its own. A name that holds no function is a silent no-op, as there is
+/// nothing to run before the hook; ClassicAPI raises `<name> is not a function` there, but an
+/// addon loaded against a client missing the verb it meant to hook is the common case here and
+/// taking its UI down over it would be worse than leaving the hook unarmed.
 fn hooksecurefunc(lua: &Lua, args: MultiValue) -> mlua::Result<()> {
     let mut it = args.into_iter();
     let first = it.next().unwrap_or(Value::Nil);
     // Form two (`table, name, cb`) when the first argument is a table, else form one over `_G`.
-    let (host, name, hook) = match first {
+    let (host, name, hook, on_globals) = match first {
         Value::Table(t) => {
             let name = it.next().unwrap_or(Value::Nil);
             let hook = it.next().unwrap_or(Value::Nil);
-            (t, name, hook)
+            (t, name, hook, false)
         }
-        other => (lua.globals(), other, it.next().unwrap_or(Value::Nil)),
+        other => (lua.globals(), other, it.next().unwrap_or(Value::Nil), true),
     };
-    let (Value::String(name), Value::Function(hook)) = (name, hook) else {
-        return Ok(()); // not the documented shape; nothing to arm
+    // A numeric name is looked up as its string form.
+    let name = match name {
+        Value::String(s) => Some(s.to_string_lossy()),
+        Value::Integer(i) => Some(i.to_string()),
+        n @ Value::Number(_) => lua.coerce_string(n)?.map(|s| s.to_string_lossy()),
+        _ => None,
     };
-    let name = name.to_str()?.to_string();
+    let (Some(name), Value::Function(hook)) = (name, hook) else {
+        return Err(mlua::Error::runtime(
+            "Usage: hooksecurefunc([table,] \"function\", hookfunc)",
+        ));
+    };
+    if on_globals && UNHOOKABLE.contains(&name.as_str()) {
+        return Err(mlua::Error::runtime(
+            "hooksecurefunc: function is unhookable",
+        ));
+    }
     // Read **through** the metatable, write onto the host itself — which is the reference's own
     // `local orig = table[name]` followed by `table[name] = wrapper`, and the only reading of
     // this form that works on a widget. A frame carries none of its methods: they live on the
@@ -93,6 +136,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::raised;
     use crate::script::UiScript;
 
     #[test]
@@ -254,6 +298,54 @@ mod tests {
             s.eval::<String>("return type(T.Missing)").unwrap(),
             "nil",
             "an unarmed hook leaves the table alone rather than planting a wrapper"
+        );
+    }
+
+    #[test]
+    fn a_numeric_name_is_its_string_form() {
+        let s = UiScript::new().unwrap();
+        s.run(
+            r#"
+            T = { ["7"] = function() return "seven" end }
+            hits = 0
+            hooksecurefunc(T, 7, function() hits = hits + 1 end)
+            "#,
+        )
+        .unwrap();
+        assert_eq!(s.eval::<String>("return T['7']()").unwrap(), "seven");
+        assert_eq!(s.eval::<i64>("return hits").unwrap(), 1);
+    }
+
+    #[test]
+    fn a_wrong_shape_and_a_refused_global_raise_their_own_lines() {
+        let s = UiScript::new().unwrap();
+        s.run("function Orig() end T = { pairs = function() end }")
+            .unwrap();
+        let usage = r#"Usage: hooksecurefunc([table,] "function", hookfunc)"#;
+        for call in [
+            "hooksecurefunc('Orig')",
+            "hooksecurefunc('Orig', 'x')",
+            "hooksecurefunc(true, function() end)",
+            "hooksecurefunc(T, {}, function() end)",
+            "hooksecurefunc()",
+        ] {
+            assert_eq!(raised(&s, call), usage, "{call}");
+        }
+        for name in ["pairs", "wipe", "securecall", "hooksecurefunc"] {
+            assert_eq!(
+                raised(&s, &format!("hooksecurefunc('{name}', function() end)")),
+                "hooksecurefunc: function is unhookable",
+                "{name}"
+            );
+        }
+        // The table form is not restricted, `_G` included.
+        assert_eq!(
+            raised(&s, "hooksecurefunc(T, 'pairs', function() end)"),
+            "<no raise>"
+        );
+        assert_eq!(
+            raised(&s, "hooksecurefunc(_G, 'wipe', function() end)"),
+            "<no raise>"
         );
     }
 }

@@ -41,6 +41,7 @@ mod class_color;
 mod color_mixin;
 mod color_util;
 pub(in crate::script) mod combat_log;
+mod console;
 mod container;
 mod creature_info;
 mod cvar;
@@ -74,6 +75,7 @@ pub(in crate::script) mod macro_run;
 mod map;
 mod math_ext;
 mod merchant_frame;
+mod mirror;
 mod misc;
 mod modified_click;
 mod uimap;
@@ -87,6 +89,7 @@ mod player_cache;
 mod player_info;
 mod player_util;
 mod pools;
+mod profiling;
 mod quest_log;
 mod secure;
 mod shared_xml;
@@ -96,6 +99,7 @@ mod spell_ext;
 mod spellbook;
 mod state;
 mod stdlib_backport;
+mod string_ext;
 mod string_methods;
 mod string_trim;
 mod table_util;
@@ -111,6 +115,7 @@ mod unit_auras;
 mod unit_extra;
 mod unit_fields;
 mod unit_menu;
+mod xml_util;
 
 /// `CLASSIC_API_VERSION`, packed `X*10000 + Y*100 + Z` as upstream packs it.
 ///
@@ -152,6 +157,7 @@ pub(in crate::script) fn tick(lua: &Lua) {
 }
 
 pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
+    let before = mirror::Before::capture(lua)?;
     unit::install(lua)?;
     unit_menu::install(lua)?;
     unit_extra::install(lua)?;
@@ -225,6 +231,7 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     chat_ext::install(lua)?;
     instance_info::install(lua)?;
     combat_log::install(lua)?;
+    console::install(lua)?;
     lua_ext::install(lua)?;
     // After the frame and addon surfaces it probes (`CreateFrame`, `IsAddOnLoaded`).
     lua51_probe_fallout::install(lua)?;
@@ -232,6 +239,8 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     // After `math_ext`: its `Round` is the rounding `PixelUtil.GetNearestPixelSize` does.
     pixel_util::install(lua)?;
     pools::install(lua)?;
+    profiling::install(lua)?;
+    xml_util::install(lua)?;
     totem::install(lua)?;
     tracking::install(lua)?;
     talent::install(lua)?;
@@ -254,6 +263,7 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     string_methods::install(lua)?;
     // After `string_methods`: `string.trim` is reached as `("x"):trim()` through that metatable.
     string_trim::install(lua)?;
+    string_ext::install(lua)?;
     table_util::install(lua)?;
     // After `math_ext`, `color_mixin` and `lua_ext`: the chunk calls `Lerp`, `Saturate`, `Round`,
     // `CreateColor` and `CreateAndInitFromMixin` at *run* time, but `MathUtil` and
@@ -275,5 +285,24 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     lua_half::install(lua)?;
     // After the Lua half: the macro language calls names both halves define.
     macro_run::install(lua)?;
+    // After every install above, and before any FrameXML or addon file can replace a global.
+    mirror::install(lua, &before)?;
     Ok(())
+}
+
+/// What `call` raises, as its message alone: a Rust-side raise reaches `pcall` as an error object
+/// whose text carries a `runtime error: ` lead and a traceback, a Lua-side one as the bare string.
+/// `<no raise>` when the call returns.
+#[cfg(test)]
+pub(crate) fn raised(s: &super::super::UiScript, call: &str) -> String {
+    let text = s
+        .eval::<String>(&format!(
+            "local ok, e = pcall(function() return {call} end) \
+             if ok then return \"<no raise>\" end return tostring(e)"
+        ))
+        .unwrap();
+    let line = text.lines().next().unwrap_or_default();
+    line.strip_prefix("runtime error: ")
+        .unwrap_or(line)
+        .to_string()
 }

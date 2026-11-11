@@ -842,6 +842,23 @@ pub(crate) const REGISTERED: &[Registered] = &[
         "ClassicAPI addon-compat, stored only: 0 is this client's behaviour, a cast refused for \
          the form fails as 1.12's does — see crate::spell",
     ),
+    // ClassicAPI's digit-grouping switch: `0` makes `BreakUpLargeNumbers` and the functions
+    // built on it write digits with no separator.
+    ours(
+        "breakUpLargeNumbers",
+        "1",
+        "ClassicAPI addon-compat, LIVE: read by `BreakUpLargeNumbers` on every call — see \
+         benilla-ui's classic_api/lua/numbers.lua",
+    ),
+    // ClassicAPI's CPU-profiling switch. Stored only: the VM keeps no per-function, per-frame or
+    // per-addon clocks, so the profiling getters answer what the DLL answers with the row at
+    // `0`, whatever it holds.
+    ours(
+        "scriptProfile",
+        "0",
+        "ClassicAPI addon-compat, stored only: the CPU-usage getters answer 0 as they do with \
+         profiling off — see benilla-ui's classic_api/profiling.rs",
+    ),
     // SuperWoW's `NameplateMotion`: 0 Overlap, 1 Default spread, 2 Smart spread, 3 Compact
     // spread — the four SuperAPI's own panel offers (`SuperAPIOptions.lua:20-25`), which is where
     // the meanings come from, the DLL publishing only the name. Default `1`: the reference spreads
@@ -3399,6 +3416,7 @@ pub(crate) fn sync_cvars(
     mut cvars: ResMut<Cvars>,
     adapter: Option<Res<bevy::render::renderer::RenderAdapterInfo>>,
     msaa_formats: Option<Res<benilla_world::view::MsaaFormats>>,
+    console: Option<Res<crate::console::ConsoleCommands>>,
     mut seeded: Local<VmMemo<bool>>,
     mut commands: Commands,
 ) {
@@ -3443,6 +3461,11 @@ pub(crate) fn sync_cvars(
         script.seed_cvars(cvars.vm_seed());
         if cvars.has_outbox() {
             cvars.take_outbox(); // the seed just carried everything
+        }
+        // The registry's commands, which `ConsoleGetAllCommands` lists beside the CVars. Every
+        // registration happens while the plugins build, so one feed per VM is the whole table.
+        if let Some(console) = console.as_deref() {
+            script.set_console_commands(console.listing());
         }
         // The Video dropdown's menu: what this device accepts, enumerated by
         // `view::MsaaSupportPlugin`.
@@ -6253,6 +6276,14 @@ mod tests {
             (
                 "autoUnshift",
                 "addon options panels; the client cancels no form of its own",
+            ),
+            (
+                "breakUpLargeNumbers",
+                "`BreakUpLargeNumbers` (classic_api/lua/numbers.lua)",
+            ),
+            (
+                "scriptProfile",
+                "addon profilers; the CPU-usage getters answer 0 whatever it holds",
             ),
             (
                 "statusBarText",

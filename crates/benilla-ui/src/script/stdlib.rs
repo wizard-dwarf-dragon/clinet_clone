@@ -281,14 +281,14 @@ do
         if not ok then geterrorhandler()((...)) return end
         return ...
     end
+    -- A target that cannot be called is the caller's error like any other: `pcall` raises
+    -- `attempt to call a nil value` on it, and that goes to the handler too.
     function securecallfunction(func, ...)
-        if type(func) ~= "function" then return end
         return pass(pcall(func, ...))
     end
     -- the older spelling, which also takes a global's NAME in place of the function
     function securecall(func, ...)
         if type(func) == "string" then func = _G[func] end
-        if type(func) ~= "function" then return end
         return pass(pcall(func, ...))
     end
     function issecure() return true end
@@ -365,7 +365,7 @@ function GetGameTime() return __benilla_game_hour, __benilla_game_minute end
 -- shapes are 2.0's, not 1.12's, and each is scoped to what the reference-corpus callers use:
 -- `wipe` is single-argument (no corpus caller passes a key) and hands back a table for nil —
 -- TurtleWoW's `Blizzard_RaidUI.lua:77` clears `RAID_SUBGROUP_LISTS` entries with `= wipe(t[i])`
--- and then `tinsert`s into them, and `strsplit` splits on PLAIN text.
+-- and then `tinsert`s into them.
 do
     local _find, _sub, _insert, _concat, _len = string.find, string.sub, table.insert, table.concat, string.len
     local _gsub = string.gsub
@@ -375,9 +375,13 @@ do
         -- table size, which a bare `pairs` clear leaves stale — a list refilled after `wipe` would
         -- then count the old length and read holes (LFT's group list). A nil (or non-table) hands
         -- back a table, as TurtleWoW's `Blizzard_RaidUI.lua:77,116` clears `RAID_SUBGROUP_LISTS`
-        -- with `t[i] = wipe(t[i])` and then `tinsert`s into it.
-        if type(t) ~= "table" then
+        -- with `t[i] = wipe(t[i])` and then `tinsert`s into it. Any other non-table is a caller's
+        -- mistake and raises, as the ClassicAPI function of the same name does.
+        if t == nil then
             return {}
+        end
+        if type(t) ~= "table" then
+            error("Usage: table.wipe(table)", 0)
         end
         for i = getn(t), 1, -1 do
             tremove(t, i)
@@ -422,42 +426,8 @@ do
     ADDON_MSG_ARRAY_DELIMITER = ":"
     ADDON_MSG_SUBFIELD_DELIMITER = "|"
 
-    function strsplit(delimiter, subject)
-        -- 5.0's `find` answers an empty plain pattern as `(from, from - 1)`, a zero-width match that
-        -- never advances `from`; looping on it fills the table until it overflows. There is nothing
-        -- to split on, so the subject comes back whole — the one shape a plain find cannot produce.
-        if delimiter == "" then return subject end
-        local result = {}
-        local from = 1
-        local dfrom, dto = _find(subject, delimiter, from, true)
-        while dfrom do
-            _insert(result, _sub(subject, from, dfrom - 1))
-            from = dto + 1
-            dfrom, dto = _find(subject, delimiter, from, true)
-        end
-        _insert(result, _sub(subject, from))
-        return unpack(result)
-    end
-
-    -- `string.split` is `strsplit` reached as a method, and the delimiter is the subject of the
-    -- call: Ace3's `AceConfigDialog-3.0` and its `TreeGroup` widget both spell it
-    -- `("\001"):split(uniquevalue)`, so `self` is the delimiter and the argument is the string.
-    -- Same function, same argument order, no wrapper. It is here for the same reason as the four
-    -- names above -- the addon corpus this client loads calls it, and a missing one raises
-    -- `attempt to call method 'split'` and takes the options window down with it.
-    string.split = strsplit
-
-    -- `...` reads as an EXPRESSION nowhere in 5.0 (`lua50` deletes that `simpleexp` arm), so
-    -- `strjoin` takes its arguments out of `arg`, which holds the VARARGS alone — 5.0's rule, and
-    -- `function(a, ...)` called with three answers `arg.n == 2`. The named `delimiter` is not in it.
-    function strjoin(delimiter, ...)
-        local out = {}
-        local n = arg.n
-        for i = 1, n do
-            out[i] = arg[i]
-        end
-        return _concat(out, delimiter)
-    end
+    -- `strsplit`, `string.split` and `strjoin` are `compat/classic_api/string_ext.rs`'s, with the
+    -- rest of the ClassicAPI string library.
 
     -- `(.-)` is lazy, so the trailing `%s*` consumes to the LAST space and the leading one to the
     -- first: both ends go, interior spacing stays. Only `%s` counts as space, as in every caller.
@@ -484,13 +454,6 @@ do
         return s
     end
 end
-
--- ── NOT here: tostringall / strconcat / strtrim ────────────────────────────────────────────────
--- Three more 2.0+ names benilla used to define, kept out for the reason the four above were:
--- 1.12 has none of them, and no modified-1.12 UI ships a caller that needs them. The corpus
--- callers are multi-client addons whose vanilla paths raise on a real 1.12 client too, or that
--- define the name themselves under their own namespace. An addon reaching for one of these is
--- reaching for a later client's API, and it should find what it would find there: nothing.
 
 -- ── TurtleWoW's arena-score request ────────────────────────────────────────────────────────────
 -- TurtleWoW's `WorldStateFrame.lua:217` calls `RequestArenaScoreInfo()` on the battleground score

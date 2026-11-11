@@ -65,6 +65,10 @@ const CHUNKS: &[(&str, &str)] = &[
         "benilla:classic_api/autocomplete.lua",
         include_str!("lua/autocomplete.lua"),
     ),
+    (
+        "benilla:classic_api/numbers.lua",
+        include_str!("lua/numbers.lua"),
+    ),
 ];
 
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
@@ -1440,6 +1444,96 @@ mod tests {
             Switch("autoCompleteWhenEditingFromCenter", "0")
             assert(Names(Results("ay", 0, 1, false, ALL, 0)) == "")"##,
         );
+        assert!(s.take_errors().is_empty());
+    }
+
+    /// The number formatters against the documented examples: grouping and its CVar, the
+    /// "natural" words, the two abbreviators with default and caller breakpoints, and the rule
+    /// formatter's snapping, clamping, components and argument errors.
+    #[test]
+    fn number_formatting_matches_the_documented_examples() {
+        let mut s = UiScript::new().unwrap();
+        s.register_cvars([("breakUpLargeNumbers", "1")]);
+        s.run(
+            r##"local function eq(label, got, want)
+            if got ~= want then error(label .. ": " .. tostring(got) .. " ~= " .. tostring(want), 0) end
+          end
+            local B, AN, AL = BreakUpLargeNumbers, AbbreviateNumbers, AbbreviateLargeNumbers
+            eq("b1", B(1234567.891), "1,234,567"); eq("b2", B(-1234.5), "-1,234"); eq("b3", B(999.96), "1000.0")
+            eq("b4", B(0.25), "0.3"); eq("b5", B(-5.55), "-5.6"); eq("b6", B(5.04), "5.0"); eq("b7", B(0), "0")
+            eq("b8", B(1290000, true), "1.2 million"); eq("b9", B(12345678, true), "12.3 million")
+            eq("b10", B(123456789, true), "123 million"); eq("b11", B(2000000, true), "2 million")
+            eq("b12", B(1.5e13, true), "15 trillion"); eq("b13", B(0.5, true), "0"); eq("b14", B(-1234567, true), "-1,234,567")
+            eq("b15", B(-0.2), "-0.2"); eq("b16", B("1000"), "1,000"); eq("b17", B(999), "999"); eq("b18", B(2.5e9, true), "2.5 billion")
+            eq("bErr", select(2, pcall(B, "x")), "Usage: BreakUpLargeNumbers(largeNumber [, natural])")
+            eq("a1", AN(1234), "1.2K"); eq("a2", AN(12345), "12K"); eq("a3", AN(1999999), "1.9M"); eq("a4", AN(999.9), "999.9")
+            eq("a5", AN(-12345), "-12345"); eq("a6", AN(1.5e10), "15"); eq("a7", AN(1.5e12), "1.5")
+            eq("a8", AN(12345, { locale = "zhCN" }), "1.2" .. FIRST_NUMBER_CAP_NO_SPACE)
+            eq("a9", AN(1234, { breakpointData = { { breakpoint = 1000, abbreviation = "k!", significandDivisor = 100,
+              fractionDivisor = 10, abbreviationIsGlobal = false } } }), "1.2k!")
+            eq("a10", AN(5, { breakpointData = { { breakpoint = 1000, abbreviation = "k", significandDivisor = 1, fractionDivisor = 1 } } }), "5")
+            eq("aErr1", select(2, pcall(AN, 5, { breakpointData = { 7 } })), "AbbreviateNumbers: breakpointData entry 1 is not a table")
+            eq("aErr2", select(2, pcall(AN, 5, { breakpointData = { {} } })), "AbbreviateNumbers: breakpointData entry needs a number 'breakpoint'")
+            eq("aErr3", select(2, pcall(AN, 5, { breakpointData = { { breakpoint = 1, significandDivisor = 1, fractionDivisor = 1 } } })),
+              "AbbreviateNumbers: breakpointData entry needs a string 'abbreviation'")
+            eq("aErr4", select(2, pcall(AN)), "Usage: AbbreviateNumbers(number [, options])")
+            eq("l1", AL(123456), "123 K"); eq("l2", AL(12345678), "12345 K"); eq("l3", AL(123456789), "123 M")
+            eq("l4", AL(1234.5), "1,234"); eq("l5", AL(-12345), "-12,345")
+            eq("l6", AL(123456, { breakpointData = { { breakpoint = 100, abbreviation = "h", significandDivisor = 10,
+              fractionDivisor = 10, abbreviationIsGlobal = false } } }), "1235h")
+            eq("lErr", select(2, pcall(AL, {})), "Usage: AbbreviateLargeNumbers(number [, options])")
+            local d = C_StringUtil.GetDefaultAbbreviationBreakpoints()
+            eq("g1", table.getn(d), 8); eq("g2", d[8].breakpoint, 1000); eq("g3", d[8].abbreviation, "FIRST_NUMBER_CAP_NO_SPACE")
+            eq("g4", d[8].significandDivisor, 100); eq("g5", d[8].fractionDivisor, 10); eq("g6", d[1].abbreviationIsGlobal, true)
+            eq("g7", table.getn(C_StringUtil.GetDefaultAbbreviationBreakpoints("koKR")), 4)
+            eq("g8", AN(54321, { breakpointData = d }), "54K")
+          
+            local Up = Enum.NumericRuleFormatRounding.Up
+            local f = C_StringUtil.CreateNumericRuleFormatter()
+            f:SetBreakpoints({
+              { threshold = 0, step = 0.1, rounding = Up, format = "%.1f" },
+              { threshold = 5, step = 1, rounding = Up, format = "%d" },
+              { threshold = 60, format = "%dm", components = { { div = 60, step = 1, rounding = Up } } },
+            })
+            eq("f1", f:FormatNumber(3.24), "3.3"); eq("f2", f:FormatNumber(42.5), "43"); eq("f3", f:FormatNumber(125), "3m")
+            eq("f4", f:FormatNumber(-1), "-1"); eq("f5", f:FormatNumber(59.5), "60")
+            local g = f:GetBreakpoints()
+            eq("f6", table.getn(g), 3); eq("f7", g[1].threshold, 60); eq("f8", g[1].step, 0); eq("f9", g[1].rounding, 0)
+            eq("f10", g[1].components[1].div, 60); eq("f11", g[1].components[1].mod, 0); eq("f12", g[3].min, nil)
+            eq("f13", table.getn(g[3].components), 0)
+            local c = f:Copy()
+            f:ClearBreakpoints()
+            eq("f14", f:FormatNumber(9.99), "9.99"); eq("f15", c:FormatNumber(125), "3m")
+            c:AddBreakpoint({ threshold = 60, format = "second" })           -- same threshold: first added wins
+            eq("f16", c:FormatNumber(125), "3m")
+            c:AddBreakpoint({ threshold = 3600, format = "%d:%02d", components = { { div = 3600, step = 1, rounding = 2 },
+              { div = 60, mod = 60, step = 1, rounding = 2 } } })
+            eq("f17", c:FormatNumber(3725), "1:02")
+            c:AddBreakpoint({ threshold = -100, format = "%d", min = -10, max = -5 })
+            eq("f18", c:FormatNumber(-50), "-10"); eq("f19", c:FormatNumber(-1), "-5")
+            eq("fE1", select(2, pcall(c.AddBreakpoint, c, 5)), "bad argument #2 to '?' (Usage: self:AddBreakpoint(breakpoint))")
+            eq("fE2", select(2, pcall(c.AddBreakpoint, c, { format = "x" })),
+              "bad argument #3 to '?' (Current Field: [threshold], Usage: self:AddBreakpoint(breakpoint))")
+            eq("fE3", select(2, pcall(c.AddBreakpoint, c, { threshold = 1 / 0, format = "x" })),
+              "bad argument #3 to '?' (Current Field: [threshold], must be a finite number - Usage: self:AddBreakpoint(breakpoint))")
+            eq("fE4", select(2, pcall(c.SetBreakpoints, c, { { threshold = 1, format = "a" }, { threshold = 2 } })),
+              "bad argument #4 to '?' (Current Field: [format], Usage: self:SetBreakpoints(breakpoints))")
+            eq("fE4 all-or-nothing", c:FormatNumber(125), "3m")
+            eq("fE5", select(2, pcall(c.AddBreakpoint, c, { threshold = 1, format = "a", components = { { div = "x" } } })),
+              "bad argument #5 to '?' (Current Field: [div], Usage: self:AddBreakpoint(breakpoint))")
+            eq("fE6", select(2, pcall(c.FormatNumber, c)), "bad argument #2 to '?' (Usage: local formatted = self:FormatNumber(number))")
+            eq("fE7", select(2, pcall(c.FormatNumber, c, "abc")),
+              "bad argument #2 to '?' (must be a finite number - Usage: local formatted = self:FormatNumber(number))")
+            eq("fE8", select(2, pcall(c.FormatNumber, {}, 1)), "bad argument #1 to '?' (Usage: local formatted = self:FormatNumber(number))")
+            eq("fMeta", getmetatable(c), false)
+            eq("fStr", string.sub(tostring(c), 1, 22), "NumericRuleFormatter: ")
+          SetCVar("breakUpLargeNumbers", "0")
+          eq("cvar off", B(1234567), "1234567"); eq("cvar off abbrev", AL(12345), "12345")
+          SetCVar("breakUpLargeNumbers", "1")
+          LARGE_NUMBER_SEPERATOR = "."
+          eq("separator global", B(1234567), "1.234.567")"##,
+        )
+        .unwrap();
         assert!(s.take_errors().is_empty());
     }
 }

@@ -63,8 +63,8 @@ fn stdlib_aliases_and_helpers() {
         assert(type(wipe) == "function" and type(strsplit) == "function")
         assert(type(strjoin) == "function" and type(trim) == "function")
 
-        -- and the two 2.0 names that are still NOT here
-        assert(tostringall == nil and strconcat == nil)
+        -- and the ClassicAPI string library's own names sit beside them
+        assert(type(tostringall) == "function" and type(strconcat) == "function")
     "#,
     )
     .unwrap();
@@ -641,8 +641,8 @@ fn the_taint_globals_are_protected_calls_that_keep_walking_after_one_raises() {
          function BenillaByName(n) BenillaNamed = n end
          securecall('BenillaByName', 7)
          securecall(ok, 'm', 'n')
-         -- neither spelling may raise on a non-function
-         securecallfunction(nil)
+         -- neither spelling raises on a non-function: the failed call is reported instead
+         BenillaNone = select('#', securecallfunction(nil))
          securecall('BenillaNoSuchGlobal')
          BenillaSecure = issecure()
          forceinsecure()",
@@ -666,7 +666,13 @@ fn the_taint_globals_are_protected_calls_that_keep_walking_after_one_raises() {
         s.eval::<bool>("return BenillaSecure").unwrap(),
         "nothing on a client with no taint system can be insecure"
     );
+    assert_eq!(s.eval::<i64>("return BenillaNone").unwrap(), 0);
     let errs = s.take_errors();
-    assert_eq!(errs.len(), 1, "exactly the one raise, reported: {errs:?}");
+    assert_eq!(
+        errs.len(),
+        3,
+        "the one raise and the two uncallable targets, reported: {errs:?}"
+    );
     assert!(errs[0].contains("handler blew up"), "{errs:?}");
+    assert!(errs[1].contains("attempt to call a nil value"), "{errs:?}");
 }

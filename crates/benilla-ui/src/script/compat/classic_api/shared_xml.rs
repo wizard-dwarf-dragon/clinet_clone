@@ -23,10 +23,7 @@
 //! written that way — it is a vanilla addon — so these bodies are its, not a re-derivation, and
 //! the implicit `arg` table is the vararg channel throughout.
 //!
-//! **`tostringall` is deliberately absent**, though ClassicAPI provides it, for the same reason
-//! `lua_ext.rs` leaves `strrev` out and `tests/stdlib.rs` pins it nil: it is a 2.0 name an addon
-//! can feature-detect the client era with, and un-nilling one of those is a 1.12-fidelity call for
-//! the whole corpus rather than a ClassicAPI one.
+//! `tostringall`, which several of these helpers' callers pair them with, is `string_ext.rs`'s.
 
 use mlua::Lua;
 

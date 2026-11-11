@@ -32,6 +32,17 @@ pub(crate) struct ConsoleCommands {
     by_key: BTreeMap<String, ConsoleCommand>,
 }
 
+impl ConsoleCommands {
+    /// Every registered command as `(name, help)` in name order, for the script VM's
+    /// `ConsoleGetAllCommands`.
+    pub(crate) fn listing(&self) -> Vec<(String, String)> {
+        self.by_key
+            .values()
+            .map(|c| (c.name.to_string(), c.help.to_string()))
+            .collect()
+    }
+}
+
 /// Registers a command from a plugin, the reference's `ConsoleCommandRegister`.
 pub(crate) trait ConsoleCommandApp {
     fn console_command(

@@ -225,6 +225,99 @@ const AUTO_COMPLETE_PRIORITY: &[(&str, i64)] = &[
     ("AccountCharacterSameRealm", 6),
 ];
 
+/// `Enum.InventoryType`: an item template's equip-slot kind under the modern client's key names.
+/// 0..=28 are the values 1.12's own `InventoryType` column holds; 29..=34 name kinds no 1.12 item
+/// carries and exist so a comparison against the name reads false instead of raising.
+const INVENTORY_TYPE: &[(&str, i64)] = &[
+    ("IndexNonEquipType", 0),
+    ("IndexHeadType", 1),
+    ("IndexNeckType", 2),
+    ("IndexShoulderType", 3),
+    ("IndexBodyType", 4),
+    ("IndexChestType", 5),
+    ("IndexWaistType", 6),
+    ("IndexLegsType", 7),
+    ("IndexFeetType", 8),
+    ("IndexWristType", 9),
+    ("IndexHandType", 10),
+    ("IndexFingerType", 11),
+    ("IndexTrinketType", 12),
+    ("IndexWeaponType", 13),
+    ("IndexShieldType", 14),
+    ("IndexRangedType", 15),
+    ("IndexCloakType", 16),
+    ("Index2HweaponType", 17),
+    ("IndexBagType", 18),
+    ("IndexTabardType", 19),
+    ("IndexRobeType", 20),
+    ("IndexWeaponmainhandType", 21),
+    ("IndexWeaponoffhandType", 22),
+    ("IndexHoldableType", 23),
+    ("IndexAmmoType", 24),
+    ("IndexThrownType", 25),
+    ("IndexRangedrightType", 26),
+    ("IndexQuiverType", 27),
+    ("IndexRelicType", 28),
+    ("IndexProfessionToolType", 29),
+    ("IndexProfessionGearType", 30),
+    ("IndexEquipablespellOffensiveType", 31),
+    ("IndexEquipablespellUtilityType", 32),
+    ("IndexEquipablespellDefensiveType", 33),
+    ("IndexEquipablespellWeaponType", 34),
+];
+
+/// `Enum.UICursorType`: what the cursor holds, on the modern client's scale. Only the first nine
+/// can occur in 1.12; the rest are names for a caller's comparison.
+const UI_CURSOR_TYPE: &[(&str, i64)] = &[
+    ("Default", 0),
+    ("Item", 1),
+    ("Money", 2),
+    ("Spell", 3),
+    ("PetAction", 4),
+    ("Merchant", 5),
+    ("ActionBar", 6),
+    ("Macro", 7),
+    ("Ammo", 8),
+    ("Pet", 9),
+    ("GuildBank", 10),
+    ("GuildBankMoney", 11),
+    ("EquipmentSet", 12),
+    ("Currency", 13),
+    ("Flyout", 14),
+    ("VoidItem", 15),
+    ("BattlePet", 16),
+    ("Mount", 17),
+    ("Toy", 18),
+    ("ConduitCollectionItem", 19),
+    ("PerksProgramVendorItem", 20),
+];
+
+/// `Enum.ConsoleCategory`: the `category` field of a `ConsoleGetAllCommands` row.
+pub(super) const CONSOLE_CATEGORY_DEFAULT: i64 = 5;
+const CONSOLE_CATEGORY: &[(&str, i64)] = &[
+    ("Debug", 0),
+    ("Graphics", 1),
+    ("Console", 2),
+    ("Combat", 3),
+    ("Game", 4),
+    ("Default", CONSOLE_CATEGORY_DEFAULT),
+    ("Net", 6),
+    ("Sound", 7),
+    ("Gm", 8),
+    ("Reveal", 9),
+    ("None", 10),
+];
+
+/// `Enum.ConsoleCommandType`: the `commandType` field of a `ConsoleGetAllCommands` row.
+pub(super) const CONSOLE_COMMAND_TYPE_CVAR: i64 = 0;
+pub(super) const CONSOLE_COMMAND_TYPE_COMMAND: i64 = 1;
+const CONSOLE_COMMAND_TYPE: &[(&str, i64)] = &[
+    ("Cvar", CONSOLE_COMMAND_TYPE_CVAR),
+    ("Command", CONSOLE_COMMAND_TYPE_COMMAND),
+    ("Macro", 2),
+    ("Script", 3),
+];
+
 pub(super) fn install(lua: &Lua) -> mlua::Result<Table> {
     let t = lua.create_table()?;
     t.set("UIMapType", group(lua, UI_MAP_TYPE)?)?;
@@ -249,6 +342,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<Table> {
         group(lua, AUTO_COMPLETE_ENTRY_FLAG)?,
     )?;
     t.set("AutoCompletePriority", group(lua, AUTO_COMPLETE_PRIORITY)?)?;
+    t.set("InventoryType", group(lua, INVENTORY_TYPE)?)?;
+    t.set("UICursorType", group(lua, UI_CURSOR_TYPE)?)?;
+    t.set("ConsoleCategory", group(lua, CONSOLE_CATEGORY)?)?;
+    t.set("ConsoleCommandType", group(lua, CONSOLE_COMMAND_TYPE)?)?;
     Ok(t)
 }
 
@@ -343,6 +440,25 @@ mod tests {
             )
             .unwrap(),
             vec![0, 1, 0, 1, 2, 3, 4, 0, 4, 6, 11]
+        );
+    }
+
+    #[test]
+    fn inventory_cursor_and_console_groups_carry_the_documented_values() {
+        let s = UiScript::new().unwrap();
+        assert_eq!(
+            s.eval::<Vec<i64>>(
+                "return { Enum.InventoryType.IndexNonEquipType, Enum.InventoryType.IndexCloakType,
+                          Enum.InventoryType.Index2HweaponType, Enum.InventoryType.IndexRelicType,
+                          Enum.InventoryType.IndexEquipablespellWeaponType,
+                          Enum.UICursorType.Default, Enum.UICursorType.Macro,
+                          Enum.UICursorType.PerksProgramVendorItem,
+                          Enum.ConsoleCategory.Debug, Enum.ConsoleCategory.Default,
+                          Enum.ConsoleCategory.None, Enum.ConsoleCommandType.Cvar,
+                          Enum.ConsoleCommandType.Command, Enum.ConsoleCommandType.Script }"
+            )
+            .unwrap(),
+            vec![0, 16, 17, 28, 34, 0, 7, 20, 0, 5, 10, 0, 1, 3]
         );
     }
 }

@@ -210,6 +210,21 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set("C_EventUtils", event_utils(lua)?)?;
     g.set("C_Texture", texture_info(lua)?)?;
 
+    // `FlashClientIcon([briefly])`: ask the window manager for attention, the one portable request
+    // there is (`benilla-app`'s `window_attention`). It is dropped while the window has focus, as
+    // the reference's flash is; `briefly` picks between two Windows flash counts and has nothing
+    // to pick between here.
+    g.set(
+        "FlashClientIcon",
+        lua.create_function(|lua, _briefly: Value| {
+            lua.app_data_mut::<Model>()
+                .expect("model app_data")
+                .attention_requests
+                .push(false);
+            Ok(())
+        })?,
+    )?;
+
     // `GetFramesRegisteredForEvent(event)`: the registry's own list for that event, in registration
     // order — the same order `fire_event` walks (`script/tick.rs`), so a caller inspecting it sees
     // dispatch order and not an arbitrary one. An event nothing registered answers an empty table,
@@ -455,5 +470,18 @@ mod tests {
             .unwrap(),
             10
         );
+    }
+
+    #[test]
+    fn flash_client_icon_queues_one_attention_request_and_answers_nothing() {
+        let mut s = UiScript::new().unwrap();
+        assert_eq!(
+            s.eval::<i64>(
+                "return select('#', FlashClientIcon()) + select('#', FlashClientIcon(true))"
+            )
+            .unwrap(),
+            0
+        );
+        assert_eq!(s.take_attention_requests(), [false, false]);
     }
 }
