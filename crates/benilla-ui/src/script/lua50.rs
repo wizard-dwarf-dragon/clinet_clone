@@ -66,7 +66,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             t.set(*name, Value::Nil)?;
         }
     }
-    // `InitLua` never opens `coroutine`.
+    // `InitLua` never opens `coroutine`. Stashed whole, as the library table.
+    stash(lua, "_G", "coroutine", &g.get::<Value>("coroutine")?)?;
     g.set("coroutine", Value::Nil)?;
 
     // `select` is 5.1's base library and has no row in 1.12's `_G`. A vararg function counts its
@@ -365,12 +366,12 @@ mod tests {
         assert!(s.eval::<()>(r#"collectgarbage("100")"#).is_ok());
         // A non-numeric string is a type error, in 5.0's words.
         let e = s
-            .eval::<()>(r#"collectgarbage("count")"#)
+            .eval::<()>(r#"collectgarbage("bogus")"#)
             .unwrap_err()
             .to_string();
         assert!(
             e.contains("bad argument #1 to `collectgarbage' (number expected, got string)"),
-            "5.1's string options must not exist here: {e}"
+            "a word that is no option is still the stock raise: {e}"
         );
         // An explicit threshold above the live count is what `gcinfo` reports back.
         assert!(s
@@ -512,21 +513,23 @@ mod tests {
         );
     }
 
-    /// The 5.1-only members this *dialect* removes stay removed in the finished VM — except the
-    /// six `compat/classic_api/stdlib_backport.rs` deliberately hands back, which is a documented
-    /// maintainer decision, not drift.
+    /// The 5.1-only members are removed by *this* layer and handed back only by
+    /// `compat/classic_api/stdlib_backport.rs`, which restores what `ClassicAPI.dll` backports.
     ///
-    /// Split in two on purpose. For the restored six, asserting "nil" would be asserting the
-    /// opposite of the decision; instead this checks they are in the registry stash, which is
-    /// proof *this layer* removed them and only compat put them back. For everything else the
-    /// original assertion stands unchanged, so a genuine regression still fails here.
+    /// The finished VM has them, so reading it would assert the opposite of that decision; the
+    /// removal is asserted against the const and the registry stash, which say what this file
+    /// still does.
     #[test]
     fn the_5_1_only_members_are_not_offered() {
         let s = UiScript::new().unwrap();
-        for expr in ["table.maxn", "math.cosh", "coroutine"] {
+        for key in ["table.maxn", "math.cosh", "_G.coroutine", "_G.select"] {
+            let stashed: mlua::Value = s
+                .lua()
+                .named_registry_value(&format!("{}{key}", super::REG_LUA51_PREFIX))
+                .unwrap();
             assert!(
-                s.eval::<bool>(&format!("return {expr} == nil")).unwrap(),
-                "{expr} is a Lua 5.1 addition — 1.12 does not have it, and nothing restores it"
+                !matches!(stashed, mlua::Value::Nil),
+                "{key} is a Lua 5.1 addition this dialect removes and stashes"
             );
         }
         // The four library members compat restores are still on *this* layer's removal list — the

@@ -41,7 +41,7 @@ whole of mlua's surface, stay exactly as upstream.
 
 ## The delta, and the command that proves it
 
-Nine hunks in four files. `src/lib.rs` additionally differs by having Lua 5.2/5.3/5.4/5.5 stripped
+Twelve hunks in six files. `src/lib.rs` additionally differs by having Lua 5.2/5.3/5.4/5.5 stripped
 from the `Version` enum (with their source trees deleted): benilla builds 5.1 and only 5.1, and a
 fork that still offered the other four would answer a request for one with a missing directory at
 build time instead of a compile error.
@@ -86,6 +86,16 @@ FrameXML's `function f(...) ... arg.n ... end` still gets `arg`, and only 5.1-er
 The two dialects coexist one function at a time —
 `script::lua50::tests::vararg_takes_both_dialects_one_function_at_a_time`.
 
+### The base-library hunks
+
+ClassicAPI also changes two library functions in place, and its error-report surface needs three
+stack reads mlua does not expose. All five sit in the library files, none in the VM core:
+
+| file | hunk | why |
+|---|---|---|
+| `lbaselib.c` | `luaB_xpcall` passes its arguments past the handler on to the function | ClassicAPI's `xpcall(f, handler, ...)`, which 5.1 answers by dropping them |
+| `lstrlib.c` | `add_value`: a replacement *function* that answers a non-string drops the match | the client's 5.0 `add_s` rule, which ClassicAPI keeps for functions while adding 5.1's replacement tables |
+| `lbaselib.c` | `__benilla_stackheight`, `__benilla_framevars`, `__benilla_frameinfo` | read-only probes behind `GetCallstackHeight`, `debuglocals` and `debugstack(thread)`; `script/stdlib.rs`'s sandbox moves them into the registry, so no script sees the names |
 
 To verify the Lua sources against upstream at any time:
 
@@ -95,7 +105,7 @@ diff -r third_party/lua-src/lua-5.1.5 \
   ~/.cargo/registry/src/*/lua-src-550.0.0/lua-5.1.5
 ```
 
-That must print exactly the nine hunks in the tables above and nothing else.
+That must print exactly the hunks in the tables above and nothing else.
 
 ## The generic-for, in detail
 

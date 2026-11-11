@@ -1,23 +1,12 @@
-//! ClassicAPI's `Lua` namespace, the additive half only.
+//! ClassicAPI's `Lua` namespace: the names that are new to the VM rather than restored.
 //!
-//! **Deliberately partial.** `script/lua50.rs` nils out the Lua 5.1 stdlib members 1.12's 5.0 lacks
-//! (`select`, `coroutine`, `string.reverse`/`match`/`gmatch`, `table.maxn`, …) so a vanilla addon's
-//! own `string.gmatch or string.gfind` feature test takes 1.12's real branch. Restoring any of them
-//! here would be always-on and would break that test for every addon that never asked for
-//! ClassicAPI — a 1.12-fidelity question for the whole corpus, not a ClassicAPI one, so it stays
-//! the maintainer's call (`compat/classic_api/mod.rs`'s header, `docs/ADDON_COMPAT.md`).
-//!
-//! What is here is only what adds a name 1.12 has in neither library nor global, so nothing is
-//! un-nilled and no feature test changes answer: `table.count`, `Mixin`, `CreateFromMixins`,
-//! `strreplace`. (`strsplit`/`strjoin`/`trim`/`wipe` already exist as benilla globals for unrelated
-//! TurtleWoW-FrameXML reasons — see `reference_surface.rs`'s exception list — so they are not
-//! re-registered here.)
-//!
-//! `strrev` is **deliberately absent**, though ClassicAPI provides it: `tests/stdlib.rs`'s
-//! `the_rest_of_the_bare_globals` pins it nil alongside `strmatch`/`gmatch`, for the same reason
-//! `lua50.rs` nils the stdlib — a later-client name that answers here misleads an addon
-//! feature-detecting the era. Adding it is the same maintainer call as the stdlib restore, not a
-//! separate one.
+//! The 5.1 standard-library members the DLL backports (`select`, `coroutine`, `string.match`,
+//! `table.maxn`, …) are `stdlib_backport.rs`'s: `script/lua50.rs` takes them out for the 5.0
+//! dialect and that module hands the DLL's set back. What is here adds a name 1.12 has in
+//! neither library nor global: `table.count`, `table.wipe`, `tInvert`, `Mixin`,
+//! `CreateFromMixins`, `CreateAndInitFromMixin`, `strreplace`. (`strsplit`/`strjoin`/`trim`/`wipe`
+//! already exist as benilla globals for TurtleWoW-FrameXML reasons — see `reference_surface.rs`'s
+//! exception list — so they are not re-registered here.)
 
 use mlua::{Lua, Table, Value, Variadic};
 
@@ -219,28 +208,6 @@ mod tests {
             "abc",
             "an empty needle changes nothing rather than looping"
         );
-    }
-
-    /// The nil-ing in `lua50.rs` is load-bearing for the rest of the corpus: this file must not
-    /// have quietly restored any of it.
-    #[test]
-    fn the_lua50_dialect_is_still_intact() {
-        let s = UiScript::new().unwrap();
-        // `select` and `string.gmatch` are no longer on this list: they are restored by
-        // `stdlib_backport.rs`, the maintainer decision this file's header defers to. What remains
-        // is everything that decision deliberately left alone — the members no installed addon
-        // calls, so the surface grew by six names rather than by a whole library.
-        for expr in [
-            "coroutine",
-            "table.maxn",
-            // ClassicAPI provides this one, but nothing calls it; `tests/stdlib.rs` pins it too.
-            "strrev",
-        ] {
-            assert!(
-                s.eval::<bool>(&format!("return {expr} == nil")).unwrap(),
-                "{expr} must stay nil — see this file's header"
-            );
-        }
     }
 
     /// pfUI's own call (`modules/nameplates.lua:1023`), which raised 2,859 times in one session and

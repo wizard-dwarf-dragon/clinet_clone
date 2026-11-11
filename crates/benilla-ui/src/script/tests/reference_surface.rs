@@ -541,10 +541,21 @@ fn allowed_beyond_1_12() -> HashSet<&'static str> {
         // EnvironmentUtil: `nop` is the no-op every modern default handler is written as.
         "nop",
         "InGlue",
-        // ErrorUtil. The two callstack-height setters are no-ops here — 1.12 has no such control —
-        // and are present because upstream's own `CallErrorHandler` brackets its handler with them,
-        // so an addon that copies that shape finds them.
+        // ErrorUtil, and the two callstack heights its `CallErrorHandler` brackets the handler
+        // with (script/compat/classic_api/debug_ext.rs).
         "GetCallstackHeight",
+        // ClassicAPI's error-report surface (script/compat/classic_api/debug_ext.rs) and the
+        // 5.1 base-library members its DLL backports (stdlib_backport.rs): the client benilla
+        // emulates carries the DLL, and an addon written against it calls these bare.
+        "GetErrorCallstackHeight",
+        "debuglocals",
+        "scrub",
+        "difftime",
+        "coroutine",
+        "newproxy",
+        "strmatch",
+        "gmatch",
+        "strrev",
         "SetErrorCallstackHeight",
         "CallErrorHandler",
         "assertsafe",

@@ -107,9 +107,10 @@ const WRAP: &str = r#"
       end
       -- `xpcall`'s handler runs at the raise site, before the unwind, so the error value has to be
       -- read there: by the time `xpcall` returns, `h` has already replaced it with its own answer.
-      local function counted_xpcall(f, h)
+      local function counted_xpcall(f, h, ...)
         local t0 = mark()
-        local r = collect(xpcall_raw(f, function(e) seen(t0, e) return h(e) end))
+        local r = collect(xpcall_raw(f, function(e) seen(t0, e) return h(e) end,
+          unpack(arg, 1, arg.n)))
         return unpack(r, 1, r.n)
       end
       return counted_pcall, counted_xpcall

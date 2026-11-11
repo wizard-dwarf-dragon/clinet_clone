@@ -26,6 +26,19 @@ pub(super) fn lua_message(e: &mlua::Error) -> String {
 pub(super) fn sandbox(lua: &Lua) -> mlua::Result<()> {
     let g = lua.globals();
 
+    // 1.12's base library has no `newproxy` row; the ClassicAPI layer hands the original back.
+    if let Ok(f @ Value::Function(_)) = g.get::<Value>("newproxy") {
+        lua.set_named_registry_value(&format!("{}_G.newproxy", super::lua50::REG_LUA51_PREFIX), f)?;
+    }
+
+    // The fork's three stack probes (`lbaselib.c`) are host plumbing: kept in the registry for
+    // the trampoline and the ClassicAPI debug surface, and never a global a script can see.
+    for name in super::STACK_PROBES {
+        let f: Value = g.get(name)?;
+        lua.set_named_registry_value(name, f)?;
+        g.set(name, Value::Nil)?;
+    }
+
     // Set to nil explicitly, whatever mlua's safe stdlib already leaves out.
     for name in [
         "io", "os", "package", "require", "dofile", "loadfile", "load", "module", "newproxy",
@@ -48,6 +61,17 @@ pub(super) fn sandbox(lua: &Lua) -> mlua::Result<()> {
                 Some(Value::Number(n)) if *n >= 0.0 => *n as usize,
                 _ => default,
             };
+            // A coroutine first (ClassicAPI, as 4.3.4): the levels are that thread's, and `start`
+            // defaults to 0, its innermost. Stock 1.12 hands the thread itself back, which is
+            // what `msg .. debugstack(co)` raises on.
+            if let Some(Value::Thread(thread)) = args.first() {
+                let start = num(args.get(1), 0);
+                let count1 = num(args.get(2), 12);
+                let count2 = num(args.get(3), 10);
+                return Ok(walk_frames(start, count1, count2, |level| {
+                    thread_frame(lua, thread, level)
+                }));
+            }
             let start = num(args.first(), 1);
             let count1 = num(args.get(1), 12);
             let count2 = num(args.get(2), 10);
@@ -750,33 +774,77 @@ fn traceback_frame(d: &mlua::Debug) -> String {
         .map(chunk_id)
         .or_else(|| src.short_src.as_deref().map(str::to_owned))
         .unwrap_or_else(|| "?".to_string());
+    frame_line(
+        &short,
+        d.current_line(),
+        names.name.as_deref(),
+        src.what,
+        src.line_defined.unwrap_or(0),
+    )
+}
+
+/// [`traceback_frame`]'s text from the five `lua_getinfo` fields it reads, which is all a frame
+/// of another coroutine can offer.
+fn frame_line(
+    short: &str,
+    current_line: Option<usize>,
+    name: Option<&str>,
+    what: &str,
+    line_defined: usize,
+) -> String {
     let mut line = String::with_capacity(short.len() + 32);
-    line.push_str(&short);
+    line.push_str(short);
     line.push(':');
-    if let Some(n) = d.current_line() {
+    if let Some(n) = current_line {
         line.push_str(&n.to_string());
         line.push(':');
     }
     // A tail call has nothing to name it from and takes the `" ?"` arm, known by its `what` or as
     // the `(tail call)` pseudo-frame.
-    let tail_call = src.what == "t" || short == "(tail call)";
-    match names.name.as_deref() {
+    let tail_call = what == "t" || what == "tail" || short == "(tail call)";
+    match name {
         Some(name) if !name.is_empty() && !tail_call => {
             line.push_str(" in function `");
             line.push_str(name);
             line.push('\'');
         }
-        _ if src.what == "main" => line.push_str(" in main chunk"),
-        _ if src.what == "C" || tail_call => line.push_str(" ?"),
+        _ if what == "main" => line.push_str(" in main chunk"),
+        _ if what == "C" || tail_call => line.push_str(" ?"),
         _ => {
             line.push_str(" in function <");
-            line.push_str(&short);
+            line.push_str(short);
             line.push(':');
-            line.push_str(&src.line_defined.unwrap_or(0).to_string());
+            line.push_str(&line_defined.to_string());
             line.push('>');
         }
     }
     line
+}
+
+/// What the fork's `frameinfo` probe answers: source, current line, name, `what`, line defined.
+type FrameInfo = (
+    Option<String>,
+    Option<i64>,
+    Option<String>,
+    Option<String>,
+    Option<i64>,
+);
+
+/// One frame of `thread`, level 0 its innermost, through the fork's `frameinfo` probe; `None`
+/// past the last level.
+fn thread_frame(lua: &Lua, thread: &mlua::Thread, level: usize) -> Option<String> {
+    let probe: mlua::Function = lua.named_registry_value(super::STACK_PROBES[2]).ok()?;
+    let (source, current, name, what, defined): FrameInfo =
+        probe.call((thread.clone(), level)).ok()?;
+    let what = what?;
+    let short = source.as_deref().map_or_else(|| "?".to_string(), chunk_id);
+    Some(frame_line(
+        &short,
+        current.and_then(|n| usize::try_from(n).ok()),
+        name.as_deref(),
+        &what,
+        defined.and_then(|n| usize::try_from(n).ok()).unwrap_or(0),
+    ))
 }
 
 /// `debugstack`'s walk (`0x703760`): Lua 5.0's `db_errorfb` without its header, each frame
@@ -790,24 +858,36 @@ pub(in crate::script) fn traceback_frames(
     count1: usize,
     count2: usize,
 ) -> String {
+    walk_frames(start, count1, count2, |level| {
+        lua.inspect_stack(level, traceback_frame)
+    })
+}
+
+/// [`traceback_frames`] over any stack, `frame` answering one level's line or `None` past the end.
+fn walk_frames(
+    start: usize,
+    count1: usize,
+    count2: usize,
+    frame: impl Fn(usize) -> Option<String>,
+) -> String {
     let mut out = String::new();
     let mut level = start;
     let mut first_part = true;
-    while lua.inspect_stack(level, |_| ()).is_some() {
+    while frame(level).is_some() {
         level += 1;
         if level > start + count1 && first_part {
             first_part = false;
-            if lua.inspect_stack(level + count2, |_| ()).is_none() {
+            if frame(level + count2).is_none() {
                 level -= 1; // nothing to elide: print this level after all
             } else {
                 out.push_str("...\n");
-                while lua.inspect_stack(level + count2, |_| ()).is_some() {
+                while frame(level + count2).is_some() {
                     level += 1;
                 }
             }
             continue;
         }
-        if let Some(f) = lua.inspect_stack(level - 1, traceback_frame) {
+        if let Some(f) = frame(level - 1) {
             out.push_str(&f);
             out.push('\n');
         }

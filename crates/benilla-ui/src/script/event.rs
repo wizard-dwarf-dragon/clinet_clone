@@ -218,14 +218,32 @@ pub(super) fn has_widget_handler(lua: &Lua, id: u32, script: &str) -> bool {
 /// raise read as they did.
 const PROTECTED_CALL: &str = r#"
     local xpcall, unpack, tostring, type = xpcall, unpack, tostring, type
-    local debugstack, gsub = debugstack, string.gsub
+    local debugstack, gsub, pcall = debugstack, string.gsub, pcall
+    local geterrorhandler, report = geterrorhandler, __benilla_script_error
     -- `f`, `n` and `1..n` are written by `protected_call` just before `call`.
     local args = {}
+    -- `default` and `stackheight` are written once by `install`; `height` is the stack height of
+    -- the code whose raise is being handled, which `GetErrorCallstackHeight` answers.
+    local err = {}
     local function run() return args.f(unpack(args, 1, args.n)) end
     local function onerror(e)
       -- A host error object: mlua formats it itself, and its own handler adds no traceback to one
       -- either, so neither does this.
       if type(e) == "userdata" then return e end
+      -- The chosen error handler runs here, on top of the stack that raised, as the reference's
+      -- runs inside its `lua_pcall` error function: that is what lets it read the failing
+      -- frame's `debugstack` and `debuglocals`. The default one is skipped, the host channel
+      -- already carrying the message.
+      local handler = geterrorhandler()
+      if handler and handler ~= err.default then
+        local outer = err.height
+        -- Every level below this function, which is the raising code's own height.
+        err.height = err.stackheight() - 1
+        local ok, failure = pcall(handler, tostring(e))
+        err.height = outer
+        args.handled = true
+        if not ok then report("error handler itself failed: " .. tostring(failure)) end
+      end
       -- Level 3 skips `debugstack`, `onerror` and `run`, so frame 1 is the line that raised.
       -- `debugstack` writes 5.0's ``in function `name'``; the `'name'` spelling here is the one
       -- mlua's traceback used, which `addon_harness::normalise_error` reads.
@@ -240,7 +258,7 @@ const PROTECTED_CALL: &str = r#"
       if ok then return nil end
       return err
     end
-    return { call = call, args = args }
+    return { call = call, args = args, err = err }
 "#;
 
 /// Build the `xpcall` trampoline this VM's handler dispatch calls through.
@@ -250,6 +268,15 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         .set_name("=[benilla protected call]")
         .set_mode(mlua::ChunkMode::Text)
         .eval()?;
+    let err: Table = slot.raw_get("err")?;
+    err.raw_set(
+        "default",
+        lua.named_registry_value::<Value>(super::REG_DEFAULT_ERRORHANDLER)?,
+    )?;
+    err.raw_set(
+        "stackheight",
+        lua.named_registry_value::<Value>(super::STACK_PROBES[0])?,
+    )?;
     lua.set_named_registry_value(super::REG_PROTECTED_CALL, slot)
 }
 
@@ -267,9 +294,23 @@ pub(crate) fn protected_call(lua: &Lua, func: &Function, args: &[Value]) -> mlua
         store.raw_set(i + 1, v.clone())?;
     }
     let call: Function = slot.raw_get("call")?;
-    match call.call::<Value>(())? {
+    let outcome = call.call::<Value>(())?;
+    // Set by the trampoline when the error handler heard this raise where it happened.
+    let handled = store.raw_get::<bool>("handled").unwrap_or(false);
+    if handled {
+        store.raw_set("handled", Value::Nil)?;
+    }
+    match outcome {
         Value::Nil => Ok(()),
-        Value::String(s) => Err(mlua::Error::RuntimeError(s.to_string_lossy())),
+        Value::String(s) => {
+            let text = s.to_string_lossy();
+            if handled {
+                if let Some(mut model) = lua.app_data_mut::<super::Model>() {
+                    model.handled_at_raise.push(text.clone());
+                }
+            }
+            Err(mlua::Error::RuntimeError(text))
+        }
         // A host error the trampoline handed back: mlua pops a wrapped failure as `Value::Error`.
         Value::Error(e) => Err(*e),
         other => Err(mlua::Error::RuntimeError(format!("{other:?}"))),

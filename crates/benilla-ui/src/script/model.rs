@@ -765,6 +765,10 @@ pub(crate) struct Model {
     /// Errors owed to `geterrorhandler()`, which the reference calls on each caught error; one the
     /// handler itself raises skips this queue, which stops the recursion.
     pub(crate) pending_error_dispatch: Vec<String>,
+    /// Raise texts the trampoline already handed to the error handler where they happened, so
+    /// [`Model::record_script_error`] does not queue the same raise a second time. Cleared with
+    /// the queue.
+    pub(crate) handled_at_raise: Vec<String>,
     /// The session's retained diagnostic log, deduplicated and bounded; `errors` drains each frame.
     pub(crate) diagnostics: super::diagnostics::DiagnosticLog,
     /// Non-fatal warnings for the host, such as a dropped `inherits=` template.
@@ -1755,7 +1759,16 @@ impl Model {
     pub(crate) fn record_script_error(&mut self, msg: String) {
         self.diagnostics
             .record(super::diagnostics::DiagnosticKind::Error, &msg);
-        self.pending_error_dispatch.push(msg.clone());
+        match self
+            .handled_at_raise
+            .iter()
+            .position(|seen| msg.contains(seen.as_str()))
+        {
+            Some(i) => {
+                self.handled_at_raise.swap_remove(i);
+            }
+            None => self.pending_error_dispatch.push(msg.clone()),
+        }
         self.errors.push(msg);
     }
 
@@ -2075,6 +2088,7 @@ impl Model {
             pending_size_changed: Vec::new(),
             errors: Vec::new(),
             pending_error_dispatch: Vec::new(),
+            handled_at_raise: Vec::new(),
             diagnostics: Default::default(),
             warnings: Vec::new(),
             notices: Vec::new(),

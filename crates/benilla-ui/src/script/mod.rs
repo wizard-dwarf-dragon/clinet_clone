@@ -339,6 +339,14 @@ const REG_FONTSTRING_META: &str = "__benilla_fontstring_meta";
 /// The stdlib's default error handler, kept by identity for
 /// [`UiScript::dispatch_script_errors_to_handler`] to skip; stored at [`stdlib::install`].
 const REG_DEFAULT_ERRORHANDLER: &str = "__benilla_default_errorhandler";
+/// The fork's read-only stack probes (`third_party/lua-src`'s `lbaselib.c`), by their base-library
+/// and registry name: the height below the caller, a level's locals and upvalues, and one frame
+/// of another coroutine. [`stdlib::sandbox`] moves them out of `_G`.
+pub(in crate::script) const STACK_PROBES: [&str; 3] = [
+    "__benilla_stackheight",
+    "__benilla_framevars",
+    "__benilla_frameinfo",
+];
 
 /// Names on both region leaves, each leaf registering its own copy (Texture's `SetAlpha`
 /// `0x79b580`, FontString's `0x79cb70`), so they are not on the Region map and must not be hoisted
@@ -445,7 +453,7 @@ pub(crate) const REGION_MAP_METHODS: [&str; 19] = [
 const REG_WRAPPERS: &str = "__benilla_wrappers";
 const REG_SCRIPTS: &str = "__benilla_scripts";
 /// `{ call, args }`: the `xpcall` trampoline every handler fires through ([`event::install`]).
-const REG_PROTECTED_CALL: &str = "__benilla_protected_call";
+pub(in crate::script) const REG_PROTECTED_CALL: &str = "__benilla_protected_call";
 
 /// The layout handle of the screen root (the client's `CSimpleTop`, not the `UIParent` frame),
 /// which a top-level `SetPoint` without `relativeTo` anchors to; frame ids, from 1, are the rest.
@@ -841,10 +849,15 @@ impl UiScript {
     /// so a loop that never ends fails its addon and the rest still runs. The app arms it only for
     /// the world-entry load, so a hung load reports instead of freezing the loading screen, and
     /// disarms it ([`Self::clear_instruction_budget`]) before the session's first frame.
+    ///
+    /// The hook is mlua's *global* one: its proc reads the callback when it fires, and
+    /// `lua_newthread` copies the creating thread's hook, so a coroutine an addon makes while a
+    /// bound is armed is bounded by whichever bound is armed when it runs. A per-thread hook is
+    /// looked up by thread and a Lua-made coroutine has no row, so its first fire unhooks it.
     pub fn set_instruction_budget(&self, budget: u64) {
         let used = self.instructions.clone();
         used.store(0, std::sync::atomic::Ordering::Relaxed);
-        let _ = self.lua.set_hook(
+        let _ = self.lua.set_global_hook(
             mlua::HookTriggers {
                 every_nth_instruction: Some(INSTRUCTION_HOOK_STEP),
                 ..Default::default()
@@ -867,6 +880,7 @@ impl UiScript {
 
     /// Remove the instruction budget; the counter keeps its value for [`Self::instructions_used`].
     pub fn clear_instruction_budget(&self) {
+        self.lua.remove_global_hook();
         self.lua.remove_hook();
     }
 
@@ -891,7 +905,7 @@ impl UiScript {
         let armed_ns = u64::try_from(limit.as_nanos()).unwrap_or(u64::MAX);
         let limit_ns = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(armed_ns));
         let reports = self.runaways.clone();
-        let _ = self.lua.set_hook(
+        let _ = self.lua.set_global_hook(
             mlua::HookTriggers {
                 every_nth_instruction: Some(INSTRUCTION_HOOK_STEP),
                 ..Default::default()
@@ -1689,8 +1703,16 @@ impl UiScript {
     /// FrameXML installs `_ERRORMESSAGE`, the ScriptErrors dialog (`BasicControls.xml:16`). The
     /// stdlib default is skipped, as it already reported into [`UiScript::errors`]; a handler that
     /// raises is recorded on the host channel only and stops the batch, so the path cannot recurse.
+    ///
+    /// What is queued here is only what had no live stack to report from: a file that failed to
+    /// load, a host-side raise. A Lua raise inside a handler script reaches the handler where it
+    /// happens (`event.rs`'s trampoline), as the reference's does, and never joins this queue.
     pub fn dispatch_script_errors_to_handler(&mut self) {
-        let pending = std::mem::take(&mut self.model_mut().pending_error_dispatch);
+        let pending = {
+            let mut model = self.model_mut();
+            model.handled_at_raise.clear();
+            std::mem::take(&mut model.pending_error_dispatch)
+        };
         if pending.is_empty() {
             return;
         }

@@ -43,6 +43,7 @@ mod container;
 mod creature_info;
 mod cvar;
 mod date_and_time;
+mod debug_ext;
 mod encoding_util;
 mod enums;
 mod equipment_set;
@@ -219,6 +220,8 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     // `CreateColor` and `CreateAndInitFromMixin` at *run* time, but `MathUtil` and
     // `TextureKitConstants` are seeded with `or`, so an earlier definition keeps its own table.
     shared_xml::install(lua)?;
+    // After `shared_xml`: `CallErrorHandler` and `assertsafe` here are the height-bracketing ones.
+    debug_ext::install(lua)?;
     // After `item::install`: the mixin's `IsValid` calls `C_Item.DoesItemExist`. Only at *call*
     // time, as `color_mixin.rs` explains for `CreateColor`, so the order is for the reader rather
     // than for correctness.

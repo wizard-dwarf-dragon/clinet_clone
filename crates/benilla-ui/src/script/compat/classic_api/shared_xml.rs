@@ -462,34 +462,6 @@ function InGlue()
     return C_Glue and C_Glue.IsOnGlueScreen and C_Glue.IsOnGlueScreen()
 end
 
--- ── ErrorUtil ──────────────────────────────────────────────────────────────────────────────────
--- 1.12 has no callstack-height control, so the two depth setters upstream brackets its handler
--- with are no-ops here; the handler call itself is the part with behaviour.
-function GetCallstackHeight() return 0 end
-function SetErrorCallstackHeight(height) end
-
-function CallErrorHandler(...)
-    local handler = geterrorhandler()
-    if not handler then return end
-    return handler(unpack(arg, 1, arg.n or 0))
-end
-
-function assertsafe(cond, msgStringOrFunction, ...)
-    if not cond then
-        local n = arg.n or 0
-        local message = msgStringOrFunction or "non-fatal assertion failed"
-        if type(msgStringOrFunction) == "string" and n > 0 then
-            message = string.format(msgStringOrFunction, unpack(arg, 1, n))
-        elseif type(msgStringOrFunction) == "function" then
-            message = msgStringOrFunction(unpack(arg, 1, n))
-        end
-        local handler = geterrorhandler()
-        if handler then handler(message) end
-    end
-    -- Parity with `assert`, which answers its own input.
-    return cond
-end
-
 -- ── FunctionUtil ───────────────────────────────────────────────────────────────────────────────
 -- `GenerateClosure(fn, a, b)` → a function that calls `fn(a, b, <its own args>)`. The two lists
 -- are spliced by explicit count so a nil in either survives.

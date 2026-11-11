@@ -4923,7 +4923,7 @@ already written that way (it is a vanilla addon: `arg` for varargs, no `select`,
 | ColorUtil / Color | `COLOR_FORMAT_*`, `ExtractColorValueFromHex`, the four `CreateColorFrom*HexString`, `CreateColorFromBytes`, `AreColorsEqual`, `IsRGBAEqualToColor`, `GetClassColor`, `GetClassColorObj`, `GetClassColoredTextForUnit`, `RGBToColorCode`, `RGBTableToColorCode`, `WrapTextInColorCode`, `WrapTextInColor` |
 | TextureUtil | `TextureUtil`, `TextureKitConstants`, `GetTexCoordsByGrid`, `CreateTextureMarkup`, `CreateSimpleTextureMarkup`, `CreateAtlasMarkup` |
 | StringUtil / TypeUtil | `StringUtil`, `ConfirmationStringMatches`, `ConfirmationEditBoxMatches`, `UserInputNonEmpty`, `UserEditBoxNonEmpty`, `StringSplitIntoTable`, `StringContains`, `ValueToBoolean`, `StringToBoolean` |
-| EnvironmentUtil / ErrorUtil / FunctionUtil | `nop`, `InGlue`, `GetCallstackHeight`, `SetErrorCallstackHeight`, `CallErrorHandler`, `assertsafe`, `GenerateClosure`, `GenerateFlatClosure`, `GetValueOrCallFunction`, `ExecuteFrameScript`, `CallMethodOnNearestAncestor` |
+| EnvironmentUtil / FunctionUtil (ErrorUtil is `debug_ext.rs`'s, below) | `nop`, `InGlue`, `GenerateClosure`, `GenerateFlatClosure`, `GetValueOrCallFunction`, `ExecuteFrameScript`, `CallMethodOnNearestAncestor` |
 
 Three details that a reimplementation from the name alone would get wrong:
 
@@ -5309,3 +5309,30 @@ report for that reason, and reproducing it by calling `WorldMapFrame_Minimize()`
 a *different* state again — minimize after pfUI's pass, rather than before it, which is what
 leaves the dropdowns at alpha 0 instead of 1. `local_state.rs`'s own comment says so; the farm
 simply did not have the file.
+
+## ClassicAPI's VM half: the stdlib it backports and the error-report surface
+
+The bar for this directory moved from "what the installed addons call" to "what the DLL
+provides", so the VM half was re-measured against ClassicAPI v1.20.2's own source and closed.
+
+| piece | where | what it is |
+|---|---|---|
+| the rest of the 5.1 stdlib | `compat/classic_api/stdlib_backport.rs` | `table.maxn`, `math.sinh/cosh/tanh`, `newproxy`, the whole `coroutine` library, bare `strmatch`/`gmatch`/`strrev`, `collectgarbage`'s 5.1 words |
+| `xpcall(f, handler, ...)` | `third_party/lua-src` `lbaselib.c` | the arguments past the handler reach `f`; stock 5.1 drops them |
+| `gsub` with a function | `third_party/lua-src` `lstrlib.c` | a replacement function answering a non-string **drops** the match (the client's 5.0 rule), while a replacement table keeps 5.1's rule |
+| `debugstack(thread, …)` | `script/stdlib.rs` | a coroutine as first argument, and a call made inside a coroutine reads that coroutine |
+| `GetCallstackHeight`, `GetErrorCallstackHeight`, `SetErrorCallstackHeight`, `debuglocals` | `compat/classic_api/debug_ext.rs` | real, over three read-only stack probes added to the Lua fork and kept in the registry |
+| `scrub`, `difftime`, `CallErrorHandler`, `assertsafe` | same | |
+
+The part that changed behaviour for every addon: **the error handler now runs at the raise**.
+A frame script that raised used to be reported after the frame, when the failing stack was
+gone, so a handler like BugSack's `debugstack(3)` + `debuglocals(3)` could only describe the
+dispatcher. The handler `seterrorhandler` installed is now called from the `xpcall` message
+handler while the failing frames are still live, with the error height set so
+`GetCallstackHeight() - (GetErrorCallstackHeight() - 1)` lands on the raising function, and it
+hears the bare message as 1.12's does. An error with no live stack (a file that fails to load,
+a host-side error) still goes through the deferred queue; one delivered at the raise is not
+delivered twice.
+
+Lua-made coroutines are bound by the same runaway-script limit as the main thread: the limit is
+a *global* hook, because a per-thread hook does not follow `coroutine.create`.

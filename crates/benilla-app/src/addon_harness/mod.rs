@@ -1055,6 +1055,84 @@ pub fn surface() -> Vec<(String, String)> {
         .collect()
 }
 
+/// The same VM as [`surface`], asked one level deeper: every function a non-widget global table
+/// holds as `Table.member`, and every widget method as `Class:Method`. A namespace (`C_Timer`)
+/// and a widget class answer for their members only here; `surface` sees the table and stops.
+pub fn surface_members() -> Vec<(String, String)> {
+    let Ok(mut script) = UiScript::new() else {
+        return Vec::new();
+    };
+    script.set_instruction_budget(ADDON_INSTRUCTION_BUDGET);
+    script.set_screen_size(1024.0, 768.0);
+    script.register_addons(Vec::new(), None, None, None);
+    seat_a_session(&mut script);
+    let _ = crate::ui_script::load_default_ui(&script);
+
+    let dump: String = script
+        .eval(
+            r#"
+            local out = {}
+            for k, v in pairs(_G) do
+              if type(k) == "string" and type(v) == "table" and rawget(v, 0) == nil and k ~= "_G" then
+                for m, f in pairs(v) do
+                  if type(m) == "string" and type(f) ~= "table" then
+                    out[table.getn(out) + 1] = k .. "." .. m .. "\t" .. type(f)
+                  end
+                end
+              end
+            end
+            table.sort(out)
+            return table.concat(out, "\n")
+        "#,
+        )
+        .unwrap_or_default();
+    let mut rows: Vec<(String, String)> = dump
+        .lines()
+        .filter_map(|l| l.split_once('\t'))
+        .map(|(n, t)| (n.to_string(), t.to_string()))
+        .collect();
+    if let Ok(census) = benilla_ui::script::widget_method_census(&script) {
+        rows.extend(
+            census
+                .into_iter()
+                .map(|(class, method)| (format!("{class}:{method}"), "function".to_string())),
+        );
+    }
+    rows
+}
+
+/// Run one Lua chunk in the same seated VM [`surface`] measures and hand back what it wrote.
+/// The chunk gets `P(...)`, which appends its arguments as one tab-joined line; a raise comes
+/// back as a final `ERROR: …` line after whatever was written before it.
+pub fn surface_run(chunk: &str) -> String {
+    let Ok(mut script) = UiScript::new() else {
+        return "ERROR: no VM".to_string();
+    };
+    script.set_instruction_budget(ADDON_INSTRUCTION_BUDGET);
+    script.set_screen_size(1024.0, 768.0);
+    script.register_addons(Vec::new(), None, None, None);
+    seat_a_session(&mut script);
+    let _ = crate::ui_script::load_default_ui(&script);
+    let _ = script.run(
+        r#"
+        __surface_out = {}
+        function P(...)
+          local parts = {}
+          for i = 1, arg.n do parts[i] = tostring(arg[i]) end
+          table.insert(__surface_out, table.concat(parts, "\t"))
+        end
+    "#,
+    );
+    let raised = script.run(chunk).err();
+    let mut out: String = script
+        .eval(r#"return table.concat(__surface_out, "\n")"#)
+        .unwrap_or_default();
+    if let Some(e) = raised {
+        out.push_str(&format!("\nERROR: {e}"));
+    }
+    out
+}
+
 /// Whether the survey is seated with the real `GlobalStrings.lua` off the install's patch chain
 /// (about 5,000 globals such as `FACTION_ALLIANCE` and every `ERR_*`, read at file scope). Without
 /// an install the survey still runs on a worse VM, and this says which mode a run was in.

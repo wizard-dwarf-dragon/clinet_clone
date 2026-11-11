@@ -421,10 +421,8 @@ fn the_rest_of_the_bare_globals() {
         -- string family
         assert(strbyte("A") == 65 and strchar(65) == "A")
 
-        -- and the Era-only names are NOT here either: the 5.0 client has no
-        -- string.match/gmatch, and claiming otherwise misleads an addon that feature-detects.
-        assert(strmatch == nil and gmatch == nil and strrev == nil)
-        assert(strlenutf8 == nil and strcmputf8i == nil)
+        -- the Era names ClassicAPI backports are the library members under bare spellings.
+        assert(strmatch == string.match and gmatch == string.gmatch and strrev == string.reverse)
         -- `securecall`/`securecallfunction`/`issecure`/`forceinsecure` used to be asserted ABSENT
         -- here, on the reasoning that the restricted-execution system has no 1.12 counterpart and
         -- nothing here implements it. That reasoning was half right, and the half it missed cost

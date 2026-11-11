@@ -16,31 +16,18 @@
 //! It is the same judgement `string_methods.rs` made for the string metatable, now applied to the
 //! members themselves.
 //!
-//! ## Scope: measured, not wholesale
+//! ## Scope: what `ClassicAPI.dll` backports
 //!
-//! Only what the installed addons actually call, counted across the whole corpus:
+//! The first members came back on corpus evidence (`select` 12 call sites, `string.match` 7,
+//! `string.gmatch` 5, `math.fmod` 2, `math.modf`, `string.reverse` and `math.huge` one each, the
+//! last a file-scope `-math.huge` that stopped `Cinematic/Core.lua` dead). The bar is now the
+//! DLL's own surface rather than the installed addons: an addon written against ClassicAPI may
+//! use any of it, and the client says ClassicAPI is loaded. So the rest of the DLL's stdlib half
+//! is here too — `table.maxn`, the hyperbolics, `newproxy`, the whole `coroutine` library, the
+//! bare `strmatch`/`gmatch`/`strrev`, and `collectgarbage`'s 5.1 string options.
 //!
-//! | member | call sites |
-//! |---|---|
-//! | `select` | 12 |
-//! | `string.match` | 7 |
-//! | `string.gmatch` | 5 |
-//! | `math.fmod` | 2 |
-//! | `math.modf` | 1 |
-//! | `string.reverse` | 1 |
-//! | `math.huge` | 1 |
-//!
-//! `string.reverse` joined the list when SoftSpoken was installed — it is a ClassicAPI-dependent
-//! addon, so it writes 5.1 and its one `string.reverse` site is a load-time call. `math.huge`
-//! joined it when the two Addon_Ports addons were measured: `Cinematic/Core.lua:1103` is
-//! `local lastMovingOff = -math.huge` at **file scope**, so the nil stopped the addon's main file
-//! dead ("attempt to perform arithmetic on field `?`") and nothing after it ran. One site is the
-//! bar this table sets, and a load-time one at that.
-//!
-//! Deliberately **not** restored, because nothing calls them: `strrev`,
-//! `table.maxn`, the hyperbolics, and `coroutine`. Each stays nil, so the surface
-//! grows by six names rather than by a whole library — and `table.maxn` in particular would
-//! fight `lua50.rs`'s `n`-based table library, which is 5.0 semantics this client genuinely needs.
+//! `table.maxn` scans keys and reads no remembered size, so it does not touch `lua50.rs`'s
+//! `n`-based table library.
 //!
 //! ## What this costs, stated plainly
 //!
@@ -71,7 +58,37 @@ const RESTORED: &[(&str, &str)] = &[
     // class `benilla-dll-contract-from-strings` names), so this is what the client it claims to
     // be actually has.
     ("math", "huge"),
+    ("table", "maxn"),
+    ("math", "cosh"),
+    ("math", "sinh"),
+    ("math", "tanh"),
+    ("_G", "newproxy"),
+    // The library table itself: create, resume, running, status, wrap and yield.
+    ("_G", "coroutine"),
 ];
+
+/// The bare spellings ClassicAPI adds beside the library members, and `collectgarbage`'s 5.1
+/// string options over the 5.0 collector `lua50.rs` installs: `"count"` is `gcinfo()`'s first
+/// value, `"collect"` a full cycle answering 0, `"step"` answers true (a 5.0 cycle is never
+/// partial, so `repeat until collectgarbage("step")` ends), and the four tuning words are
+/// accepted and answer 0. Anything else is the stock call, so a number, a numeric string and the
+/// stock raise all stay as they were.
+const BARE_AND_GC: &str = r#"
+    strmatch, gmatch, strrev = string.match, string.gmatch, string.reverse
+
+    local stock, gcinfo, type = collectgarbage, gcinfo, type
+    local accepted = { stop = true, restart = true, setpause = true, setstepmul = true }
+    function collectgarbage(opt, arg)
+        if type(opt) == "string" then
+            if opt == "count" then return (gcinfo()) end
+            if opt == "collect" then stock(0) return 0 end
+            if opt == "step" then return true end
+            if accepted[opt] then return 0 end
+        end
+        if opt == nil then return stock() end
+        return stock(opt)
+    end
+"#;
 
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     let g = lua.globals();
@@ -91,7 +108,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             g.get::<Table>(*lib)?.set(*name, f)?;
         }
     }
-    Ok(())
+    lua.load(BARE_AND_GC)
+        .set_name("=[benilla classicapi stdlib]")
+        .exec()
 }
 
 #[cfg(test)]
@@ -160,19 +179,103 @@ mod tests {
         );
     }
 
-    /// The narrowness is the point: six names, not a whole library. `table.maxn` especially must
-    /// stay gone — it fights `lua50.rs`'s `n`-based table library, which is 5.0 semantics this
-    /// client relies on.
+    /// The rest of the DLL's stdlib half: present, and behaving as Lua 5.1's.
     #[test]
-    fn nothing_beyond_the_measured_members_comes_back() {
+    fn the_whole_backported_stdlib_answers() {
         let s = UiScript::new().unwrap();
-        for expr in ["strrev", "table.maxn", "math.cosh", "coroutine"] {
+        assert_eq!(
+            s.eval::<i64>(r#"return table.maxn({ [1] = "x", [9] = "y" })"#)
+                .unwrap(),
+            9
+        );
+        assert_eq!(s.eval::<i64>("return table.maxn({ a = 1 })").unwrap(), 0);
+        assert!(s
+            .eval::<bool>("return math.cosh(0) == 1 and math.sinh(0) == 0 and math.tanh(0) == 0")
+            .unwrap());
+        assert!(s
+            .eval::<bool>(
+                "return strmatch == string.match and gmatch == string.gmatch \
+                 and strrev == string.reverse and strrev('abc') == 'cba'"
+            )
+            .unwrap());
+        assert_eq!(
+            s.eval::<String>(
+                "local p = newproxy(true) getmetatable(p).__index = function() return 'm' end \
+                 return type(p) .. p.x .. type(newproxy(p))"
+            )
+            .unwrap(),
+            "userdatamuserdata"
+        );
+    }
+
+    #[test]
+    fn coroutines_run_yield_and_report_their_status() {
+        let s = UiScript::new().unwrap();
+        assert_eq!(
+            s.eval::<String>(
+                r#"
+                local out = {}
+                local co = coroutine.create(function(a)
+                    table.insert(out, a)
+                    local b = coroutine.yield(a + 1)
+                    table.insert(out, b)
+                    table.insert(out, tostring(coroutine.running() ~= nil))
+                    return "done"
+                end)
+                local _, y = coroutine.resume(co, 1)
+                table.insert(out, y)
+                table.insert(out, coroutine.status(co))
+                local _, r = coroutine.resume(co, 7)
+                table.insert(out, r)
+                table.insert(out, coroutine.status(co))
+                table.insert(out, tostring(coroutine.running()))
+                local gen = coroutine.wrap(function() coroutine.yield("w") end)
+                table.insert(out, gen())
+                return table.concat(out, ",")
+                "#
+            )
+            .unwrap(),
+            "1,2,suspended,7,true,done,dead,nil,w"
+        );
+    }
+
+    /// The load's instruction budget is a count hook; a loop that never ends inside a coroutine
+    /// has to trip it like one outside.
+    #[test]
+    fn a_runaway_loop_inside_a_coroutine_still_trips_the_budget() {
+        let s = UiScript::new().unwrap();
+        s.set_instruction_budget(200_000);
+        let (ok, msg) = s
+            .eval::<(bool, String)>(
+                "local co = coroutine.create(function() while true do end end) \
+                 local ok, e = coroutine.resume(co) return ok, tostring(e)",
+            )
+            .unwrap_or_else(|e| (false, e.to_string()));
+        assert!(!ok, "the loop must not run to completion");
+        assert!(msg.contains("instruction budget"), "{msg}");
+    }
+
+    #[test]
+    fn collectgarbage_takes_the_5_1_words_and_keeps_the_stock_number_form() {
+        let s = UiScript::new().unwrap();
+        assert!(s
+            .eval::<bool>(r#"return collectgarbage("count") == (gcinfo())"#)
+            .unwrap());
+        assert_eq!(
+            s.eval::<i64>(r#"return collectgarbage("collect")"#)
+                .unwrap(),
+            0
+        );
+        assert!(s.eval::<bool>(r#"return collectgarbage("step")"#).unwrap());
+        for word in ["stop", "restart", "setpause", "setstepmul"] {
             assert_eq!(
-                s.eval::<String>(&format!("return type({expr})")).unwrap(),
-                "nil",
-                "{expr} is not called by any installed addon and must stay absent"
+                s.eval::<i64>(&format!(r#"return collectgarbage("{word}", 100)"#))
+                    .unwrap(),
+                0
             );
         }
+        assert_eq!(s.arity("collectgarbage()").unwrap(), 0);
+        assert_eq!(s.arity("collectgarbage(0)").unwrap(), 0);
     }
 
     /// The restored members must be the **real** 5.1 functions, not a reimplementation — a second

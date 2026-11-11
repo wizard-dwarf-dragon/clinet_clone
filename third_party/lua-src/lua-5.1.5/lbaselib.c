@@ -383,10 +383,16 @@ static int luaB_pcall (lua_State *L) {
 
 static int luaB_xpcall (lua_State *L) {
   int status;
+  int n = lua_gettop(L);
   luaL_checkany(L, 2);
-  lua_settop(L, 2);
-  lua_insert(L, 1);  /* put error function under function to be called */
-  status = lua_pcall(L, 0, LUA_MULTRET, 1);
+  /* benilla: the arguments after the handler go to `f`, as ClassicAPI's xpcall forwards them
+     (5.0 and 5.1 both drop them). The function and the handler trade places, so the handler
+     sits under the call and the arguments stay where they are. */
+  lua_pushvalue(L, 1);
+  lua_pushvalue(L, 2);
+  lua_replace(L, 1);
+  lua_replace(L, 2);
+  status = lua_pcall(L, n - 2, LUA_MULTRET, 1);
   lua_pushboolean(L, (status == 0));
   lua_replace(L, 1);
   return lua_gettop(L);  /* return status + all results */
@@ -444,6 +450,84 @@ static int luaB_newproxy (lua_State *L) {
 }
 
 
+/*
+** benilla: three read-only stack probes for the ClassicAPI debug surface
+** (GetCallstackHeight, debuglocals, debugstack(thread)). The host takes
+** them out of _G before any script runs.
+*/
+
+/* The number of call levels below this function: its caller is level 1. */
+static int luaB_stackheight (lua_State *L) {
+  lua_Debug ar;
+  int height = 0;
+  while (lua_getstack(L, height + 1, &ar))
+    height++;
+  lua_pushinteger(L, height);
+  return 1;
+}
+
+
+/*
+** framevars(level): the declared locals and then the upvalues of a call
+** level as a flat name, value, name, value array, and its length. Nothing
+** when the level does not exist.
+*/
+static int luaB_framevars (lua_State *L) {
+  lua_Debug ar;
+  const char *name;
+  int i, n = 0;
+  if (!lua_getstack(L, luaL_checkint(L, 1), &ar))
+    return 0;
+  lua_settop(L, 1);
+  lua_newtable(L);
+  for (i = 1; (name = lua_getlocal(L, &ar, i)) != NULL; i++) {
+    if (name[0] == '(') {  /* 5.1's (*temporary) slots: 5.0 names none */
+      lua_pop(L, 1);
+      continue;
+    }
+    lua_pushstring(L, name);
+    lua_rawseti(L, 2, n + 1);
+    lua_rawseti(L, 2, n + 2);
+    n += 2;
+  }
+  lua_getinfo(L, "f", &ar);  /* the level's function, at index 3 */
+  for (i = 1; (name = lua_getupvalue(L, 3, i)) != NULL; i++) {
+    if (name[0] == '\0') {  /* a C closure's upvalues carry no name */
+      lua_pop(L, 1);
+      continue;
+    }
+    lua_pushstring(L, name);
+    lua_rawseti(L, 2, n + 1);
+    lua_rawseti(L, 2, n + 2);
+    n += 2;
+  }
+  lua_pop(L, 1);
+  lua_pushinteger(L, n);
+  return 2;
+}
+
+
+/*
+** frameinfo(thread, level): source, currentline, name, what and
+** linedefined of a level of another coroutine, level 0 its innermost.
+** Nothing when the level does not exist.
+*/
+static int luaB_frameinfo (lua_State *L) {
+  lua_Debug ar;
+  lua_State *L1 = lua_tothread(L, 1);
+  luaL_argcheck(L, L1, 1, "coroutine expected");
+  if (!lua_getstack(L1, luaL_checkint(L, 2), &ar))
+    return 0;
+  lua_getinfo(L1, "nSl", &ar);
+  lua_pushstring(L, ar.source);
+  lua_pushinteger(L, ar.currentline);
+  lua_pushstring(L, ar.name);
+  lua_pushstring(L, ar.what);
+  lua_pushinteger(L, ar.linedefined);
+  return 5;
+}
+
+
 static const luaL_Reg base_funcs[] = {
   {"assert", luaB_assert},
   {"collectgarbage", luaB_collectgarbage},
@@ -469,6 +553,9 @@ static const luaL_Reg base_funcs[] = {
   {"type", luaB_type},
   {"unpack", luaB_unpack},
   {"xpcall", luaB_xpcall},
+  {"__benilla_stackheight", luaB_stackheight},
+  {"__benilla_framevars", luaB_framevars},
+  {"__benilla_frameinfo", luaB_frameinfo},
   {NULL, NULL}
 };
 

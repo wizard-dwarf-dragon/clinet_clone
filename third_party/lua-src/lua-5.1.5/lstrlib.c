@@ -631,6 +631,16 @@ static void add_value (MatchState *ms, luaL_Buffer *b, const char *s,
       break;
     }
   }
+  /* benilla: a replacement FUNCTION keeps 5.0's rule (the client's `add_s`): a result that is
+     not a string or a number drops the match, nil and false included, where 5.1 keeps the
+     original text. A replacement TABLE is 5.1's, which ClassicAPI adds and 5.0 never had. */
+  if (lua_type(L, 3) == LUA_TFUNCTION) {
+    if (lua_isstring(L, -1))
+      luaL_addvalue(b);
+    else
+      lua_pop(L, 1);
+    return;
+  }
   if (!lua_toboolean(L, -1)) {  /* nil or false? */
     lua_pop(L, 1);
     lua_pushlstring(L, s, e - s);  /* keep original text */

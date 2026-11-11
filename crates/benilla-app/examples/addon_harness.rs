@@ -6,6 +6,8 @@
 //!   or: ... -- <folder> --probe <Name> [--eval <lua> | --mouse <x>,<y> | --tick <secs>
 //!                                         | --fire <EVENT> | --plates [n]]...
 //!     (one addon, then ask its VM; the steps run in the order given)
+//!   or: ... -- --surface [--surface-dump <file> [--members]]   (our `_G` against 1.12's)
+//!   or: ... -- --surface-run <file.lua>   (one chunk in that VM; `P(...)` writes a line)
 //! ```
 //!
 //! Measures which addons work, as a number that can be re-read any day; what the numbers are
@@ -154,8 +156,15 @@ fn surface_report(deep: bool, dump_path: Option<String>) {
 
     // `--surface-dump <file>` writes our raw `_G` as `name<TAB>type`, the reference TSV's shape.
     if let Some(path) = dump_path {
+        // `--members` appends `Table.member` and `Class:Method` rows, one level under each name.
+        let members = if std::env::args().any(|a| a == "--members") {
+            addon_harness::surface_members()
+        } else {
+            Vec::new()
+        };
         let body: String = ours
             .iter()
+            .chain(members.iter().map(|(n, k)| (n, k)))
             .map(|(n, k)| format!("{n}\t{k}\n"))
             .collect::<Vec<_>>()
             .concat();
@@ -269,6 +278,19 @@ fn main() {
         benilla_ui::script::install_chunk_cache(Box::new(
             benilla_app::ui_script::chunk_cache::LuaChunkCache::open(),
         ));
+    }
+
+    // `--surface-run <file.lua>`: one chunk in the surface VM, its `P(...)` lines printed.
+    if let Some(path) = std::iter::once(&root)
+        .chain(rest.iter())
+        .position(|a| a == "--surface-run")
+        .and_then(|i| if i == 0 { rest.first() } else { rest.get(i) })
+    {
+        match std::fs::read_to_string(path) {
+            Ok(chunk) => println!("{}", addon_harness::surface_run(&chunk)),
+            Err(e) => eprintln!("cannot read {path}: {e}"),
+        }
+        return;
     }
 
     // `--surface` needs no corpus, so it is handled before the root is used.
