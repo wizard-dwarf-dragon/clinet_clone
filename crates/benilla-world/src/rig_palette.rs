@@ -156,6 +156,18 @@ fn rows_make_mut<'a>(
     Arc::make_mut(rows)
 }
 
+/// One rig's rows, `frame × ibp` per bone into `rows` (three per bone). The serial write and the
+/// pooled lane both go through here, so a rig's bits do not depend on which lane wrote it.
+pub(crate) fn fill_rig_rows(rows: &mut [[f32; 4]], worlds: &[GlobalTransform], ibp: &[Mat4]) {
+    for ((out, world), ibp) in rows.as_chunks_mut::<3>().0.iter_mut().zip(worlds).zip(ibp) {
+        let m = world.affine() * Affine3A::from_mat4(*ibp);
+        let (m3, t) = (m.matrix3, m.translation);
+        out[0] = [m3.x_axis.x, m3.y_axis.x, m3.z_axis.x, t.x];
+        out[1] = [m3.x_axis.y, m3.y_axis.y, m3.z_axis.y, t.y];
+        out[2] = [m3.x_axis.z, m3.y_axis.z, m3.z_axis.z, t.z];
+    }
+}
+
 fn rebase(mut world: Affine3A, origin: Vec3) -> Affine3A {
     world.translation -= bevy::math::Vec3A::from(origin);
     world
@@ -341,9 +353,7 @@ impl RigPalettes {
         origin: Vec3,
     ) {
         let n = (worlds.len().min(ibp.len()) as u32).min(rig.len);
-        let (slot, base) = (rig.slot, rig.base);
-        self.cost_rows += n;
-        self.set_origin(slot, origin);
+        self.note_rig_rows(rig, n, origin);
         let wm = self.bone_watermark();
         let rows = rows_make_mut(
             &mut self.rows,
@@ -352,18 +362,44 @@ impl RigPalettes {
             &mut self.cost_copies,
             &mut self.cost_copy_us,
         );
-        for b in 0..n as usize {
-            let m = worlds[b].affine() * Affine3A::from_mat4(ibp[b]);
-            let (m3, t) = (m.matrix3, m.translation);
-            let r = 3 * (base as usize + b);
-            rows[r] = [m3.x_axis.x, m3.y_axis.x, m3.z_axis.x, t.x];
-            rows[r + 1] = [m3.x_axis.y, m3.y_axis.y, m3.z_axis.y, t.y];
-            rows[r + 2] = [m3.x_axis.z, m3.y_axis.z, m3.z_axis.z, t.z];
-        }
+        let (r0, n_us) = (3 * rig.base as usize, n as usize);
+        fill_rig_rows(&mut rows[r0..r0 + 3 * n_us], &worlds[..n_us], &ibp[..n_us]);
+    }
+
+    /// The pooled lane's half of [`Self::write_rig_worlds`], everything but the rows: the
+    /// origin, the meter and the dirty range for `n` bones of `rig`.
+    pub(crate) fn note_rig_rows(&mut self, rig: &RigSkin, n: u32, origin: Vec3) {
+        self.cost_rows += n;
+        self.set_origin(rig.slot, origin);
         if n > 0 {
-            let mirrored = self.mirrored.get(slot as usize).copied().unwrap_or(false);
-            self.dirty.push((base, n, mirrored));
+            let mirrored = self
+                .mirrored
+                .get(rig.slot as usize)
+                .copied()
+                .unwrap_or(false);
+            self.dirty.push((rig.base, n, mirrored));
         }
+    }
+
+    /// The writable rows, for the pooled lane to carve into per-rig ranges: the frame's one
+    /// copy-on-write, as [`Self::write_rig_worlds`] takes it.
+    pub(crate) fn rows_mut(&mut self) -> &mut [[f32; 4]] {
+        let wm = self.bone_watermark();
+        rows_make_mut(
+            &mut self.rows,
+            &mut self.spare,
+            wm,
+            &mut self.cost_copies,
+            &mut self.cost_copy_us,
+        )
+    }
+
+    /// The frame's dirty ranges so far, sorted, for a test comparing two lanes.
+    #[cfg(test)]
+    pub(crate) fn dirty_sorted(&self) -> Vec<(u32, u32, bool)> {
+        let mut dirty = self.dirty.clone();
+        dirty.sort_unstable();
+        dirty
     }
 
     /// The rider write: every row of `slot` gets one rigid frame in the host rig's space (a model
@@ -528,6 +564,23 @@ impl RigSkin {
     /// The rig's allocated bone count; the collapsed lane has no joint list to measure.
     pub fn bones(&self) -> u32 {
         self.len
+    }
+
+    /// The rig's first bone row and its bone count, for the pooled lane's carve.
+    pub(crate) fn range(&self) -> (u32, u32) {
+        (self.base, self.len)
+    }
+
+    /// A skin over an allocated range, for a test that writes rows without a world.
+    #[cfg(test)]
+    pub(crate) fn for_test(slot: u16, base: u32, len: u32) -> Self {
+        Self {
+            slot,
+            base,
+            len,
+            joints: Vec::new(),
+            ibp: Handle::default(),
+        }
     }
 
     /// The rig's inverse bindposes, for `WOW_JITTER` to probe rows at each bone's bind position: a

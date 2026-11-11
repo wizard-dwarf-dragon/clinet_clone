@@ -24,12 +24,17 @@ fn compose_rig_models(
     mut rigs: Query<&mut RigPose, Without<AnimParked>>,
     mut anchors: Query<&mut Transform>,
 ) {
-    for rig in &mut rigs {
+    // Parallel, as the evaluator is: a rig folds only its own arrays. The anchors are other
+    // entities' transforms, so their writes are serial, in query order.
+    rigs.par_iter_mut().for_each(|rig| {
+        if rig.pose_dirty {
+            rig.into_inner().compose();
+        }
+    });
+    for rig in &rigs {
         if !rig.pose_dirty {
             continue;
         }
-        let rig = rig.into_inner();
-        rig.compose();
         for &(bone, anchor) in &rig.anchors {
             let Some(m) = rig.model.get(bone as usize) else {
                 continue;
@@ -116,6 +121,74 @@ pub(crate) fn seed_rig_rows(
     palettes.write_rig_worlds(skin, &worlds, ibp, origin);
 }
 
+/// One rig's turn in the world pass's pooled lane ([`compose_chains`]).
+struct Chain<'a> {
+    /// The rig's turn in the serial order, which the tail keeps.
+    turn: usize,
+    rig: &'a RigPose,
+    /// Empty for a slot-less rig, which is here for its anchors only.
+    ibp: &'a [Mat4],
+    /// The root frame as propagation left it, which the serial tail checks is still the root.
+    root: GlobalTransform,
+    /// The same frame, rig-relative.
+    root_rel: GlobalTransform,
+    origin: Vec3,
+    /// The rig's first row and its bone count in the palette.
+    start: usize,
+    bones: usize,
+    rows: &'a mut [[f32; 4]],
+    /// The composed frames and the replaced bones, kept for a rig the serial tail re-seats.
+    frames: PooledFrames,
+}
+
+/// The composed frames and the replaced bones [`compose_chains`] kept for a rig, if asked to.
+type PooledFrames = Option<(Vec<GlobalTransform>, Vec<bool>)>;
+
+/// Below this many rigs the fan-out costs more than the chains it spreads.
+const POOLED_CHAINS_MIN: usize = 32;
+
+/// Compose every queued rig's chain and write its rows, across the compute pool. A chain reads
+/// its own pose and root frame and writes its own bone range, and the palette's ranges are
+/// disjoint, so the rows are carved into one exclusive slice per rig. Per rig the arithmetic is
+/// the serial write's, so the rows are the same bits. Leaves `chains` in palette order.
+fn compose_chains<'a>(
+    chains: &mut Vec<Chain<'a>>,
+    rows: &'a mut [[f32; 4]],
+    cam: Option<(Vec3, Vec3, Vec3)>,
+) {
+    chains.sort_unstable_by_key(|c| (c.bones == 0, c.start));
+    let (mut rest, mut at) = (rows, 0usize);
+    for c in chains.iter_mut().filter(|c| c.bones > 0) {
+        let end = c.start + 3 * c.bones;
+        // The allocator hands out disjoint ranges; one that is not cannot be carved, and is
+        // left unwritten rather than raced.
+        if c.start < at || end - at > rest.len() {
+            debug_assert!(false, "rig palette ranges overlap at row {}", c.start);
+            c.bones = 0;
+            continue;
+        }
+        let (_, tail) = std::mem::take(&mut rest).split_at_mut(c.start - at);
+        let (mine, tail) = tail.split_at_mut(end - c.start);
+        (c.rows, rest, at) = (mine, tail, end);
+    }
+    let run = move |c: &mut Chain| {
+        let (worlds, touched) = rig_worlds(c.rig, c.root_rel, cam);
+        crate::rig_palette::fill_rig_rows(c.rows, &worlds[..c.bones], &c.ibp[..c.bones]);
+        if c.frames.is_some() {
+            c.frames = Some((worlds, touched));
+        }
+    };
+    if chains.len() < POOLED_CHAINS_MIN {
+        chains.iter_mut().for_each(run);
+        return;
+    }
+    use bevy::tasks::{ComputeTaskPool, ParallelSliceMut, TaskPool};
+    let pool = ComputeTaskPool::get_or_init(TaskPool::default);
+    // Several chunks per thread: a rig's bone count varies by an order of magnitude.
+    let chunk = (chains.len() / (4 * pool.thread_num().max(1))).max(8);
+    chains.par_chunk_map_mut(pool, chunk, |_, chunk| chunk.iter_mut().for_each(run));
+}
+
 /// The world pass: palette rows, anchor re-seats and the seat-frame cascade.
 #[allow(clippy::type_complexity)]
 pub fn finalize_rig_worlds(
@@ -163,82 +236,158 @@ pub fn finalize_rig_worlds(
     }
     let cost_t0 = crate::rig_palette::rig_cost_enabled().then(std::time::Instant::now);
     let mut globals = worlds_params.p1();
+    let pooled;
     // As in the entity pass, the re-walk does not enter a nested rig with its own billboard output.
     let fx_roots: bevy::platform::collections::HashSet<Entity> =
         hosts.iter().map(|r| r.root()).collect();
     let mut cascade: Vec<Entity> = Vec::new();
-    let mut finalize =
-        |rig: &mut RigPose,
-         skin: Option<&RigSkin>,
-         globals: &mut Query<(&Transform, &mut GlobalTransform), Without<WorldCamera>>,
-         cascade: &mut Vec<Entity>,
-         root_moved: bool| {
-            // A slot-less rig without special bones is done; the caller clears `pose_dirty`.
-            if skin.is_none() && !rig.has_special && !root_moved {
-                return;
+    // Re-seat the anchors in replaced subtrees, or every anchor when a rider's seat moved after
+    // propagation, and re-compose their rigid children.
+    let reseat = |rig: &RigPose,
+                  worlds: &[GlobalTransform],
+                  touched: &[bool],
+                  origin: Vec3,
+                  globals: &mut Query<(&Transform, &mut GlobalTransform), Without<WorldCamera>>,
+                  cascade: &mut Vec<Entity>,
+                  root_moved: bool| {
+        let mut stack: Vec<(Entity, GlobalTransform)> = Vec::new();
+        for &(bone, anchor) in &rig.anchors {
+            let b = bone as usize;
+            if !root_moved && !touched.get(b).copied().unwrap_or(false) {
+                continue;
             }
-            let Ok(root_g) = globals.get(rig.joints_root).map(|(_, g)| *g) else {
-                return;
+            // Anchors are world-space scene entities; only the palette stays rig-relative.
+            let Some(world) = worlds.get(b).map(|&w| shift(w, origin)) else {
+                continue;
+            };
+            if let Ok((_, mut g)) = globals.get_mut(anchor) {
+                *g = world;
+            }
+            if let Ok(cs) = children.get(anchor) {
+                stack.extend(
+                    cs.iter()
+                        .filter(|c| !fx_roots.contains(c))
+                        .map(|c| (c, world)),
+                );
+            }
+        }
+        while let Some((e, parent_g)) = stack.pop() {
+            if let Ok(rf) = frames.get(e) {
+                cascade.push(rf.0);
+            }
+            let Ok((local, mut global)) = globals.get_mut(e) else {
+                continue;
+            };
+            let g = parent_g.mul_transform(*local);
+            *global = g;
+            if let Ok(cs) = children.get(e) {
+                stack.extend(cs.iter().filter(|c| !fx_roots.contains(c)).map(|c| (c, g)));
+            }
+        }
+    };
+    // The pooled lane: every refreshed rig's chain and rows, from the root frames propagation
+    // left. A re-seat in the tail can move a later rig's root; the tail redoes that rig.
+    let mut pooled_rigs: Vec<(usize, GlobalTransform, Vec3, PooledFrames)> = Vec::new();
+    {
+        let mut chains: Vec<Chain> = Vec::with_capacity(refresh.len());
+        for (turn, &holder) in refresh.iter().enumerate() {
+            let Ok((_, rig, skin, _, rider)) = rigs.get(holder) else {
+                continue;
+            };
+            // A rider's rows are the rider lane's: no skin, so only the anchors.
+            let skin = skin.filter(|_| !rider);
+            // A slot-less rig without special bones only has `pose_dirty` to clear.
+            if skin.is_none() && !rig.has_special {
+                continue;
+            }
+            let Ok(root) = globals.get(rig.joints_root).map(|(_, g)| *g) else {
+                continue;
             };
             // Rig-relative, which translation-equivariant steps allow: at ~9.5 k yards an f32 ULP
             // (~1 mm) per matmul, fresh each frame, shimmers. `WOW_NO_RIG_REBASE=1` turns it off.
-            let origin = crate::rig_palette::rebase_origin(root_g.translation());
-            let root_rel = crate::rig_palette::rebase_global(root_g, origin);
-            let (worlds, touched) = rig_worlds(rig, root_rel, cam_basis);
-            if let Some(skin) = skin {
-                if let Some(ibp) = ibps.get(&skin.ibp) {
-                    palettes.write_rig_worlds(skin, &worlds, ibp, origin);
+            let origin = crate::rig_palette::rebase_origin(root.translation());
+            let slot = skin.and_then(|skin| Some((skin, &**ibps.get(&skin.ibp)?)));
+            let (ibp, start, bones) = match slot {
+                Some((skin, ibp)) => {
+                    let (base, len) = skin.range();
+                    let bones = (rig.locals.len().min(ibp.len()) as u32).min(len);
+                    palettes.note_rig_rows(skin, bones, origin);
+                    (ibp, 3 * base as usize, bones as usize)
                 }
-            }
-            if !rig.has_special && !root_moved {
-                return;
-            }
-            // Re-seat the anchors in replaced subtrees, or every anchor when a rider's seat moved
-            // after propagation, and re-compose their rigid children.
-            let mut stack: Vec<(Entity, GlobalTransform)> = Vec::new();
-            for &(bone, anchor) in &rig.anchors {
-                let b = bone as usize;
-                if !root_moved && !touched.get(b).copied().unwrap_or(false) {
-                    continue;
-                }
-                // Anchors are world-space scene entities; only the palette stays rig-relative.
-                let Some(world) = worlds.get(b).map(|&w| shift(w, origin)) else {
-                    continue;
-                };
-                if let Ok((_, mut g)) = globals.get_mut(anchor) {
-                    *g = world;
-                }
-                if let Ok(cs) = children.get(anchor) {
-                    stack.extend(
-                        cs.iter()
-                            .filter(|c| !fx_roots.contains(c))
-                            .map(|c| (c, world)),
-                    );
-                }
-            }
-            while let Some((e, parent_g)) = stack.pop() {
-                if let Ok(rf) = frames.get(e) {
-                    cascade.push(rf.0);
-                }
-                let Ok((local, mut global)) = globals.get_mut(e) else {
-                    continue;
-                };
-                let g = parent_g.mul_transform(*local);
-                *global = g;
-                if let Ok(cs) = children.get(e) {
-                    stack.extend(cs.iter().filter(|c| !fx_roots.contains(c)).map(|c| (c, g)));
-                }
-            }
+                None => (&[][..], 0, 0),
+            };
+            chains.push(Chain {
+                turn,
+                rig,
+                ibp,
+                root,
+                root_rel: crate::rig_palette::rebase_global(root, origin),
+                origin,
+                start,
+                bones,
+                rows: &mut [],
+                frames: rig.has_special.then(Default::default),
+            });
+        }
+        pooled = chains.len();
+        // The copy-on-write is only owed when some rig has rows to write.
+        let rows = match chains.iter().any(|c| c.bones > 0) {
+            true => palettes.rows_mut(),
+            false => &mut [],
         };
-    for &holder in &refresh {
+        compose_chains(&mut chains, rows, cam_basis);
+        pooled_rigs.extend(
+            chains
+                .into_iter()
+                .map(|c| (c.turn, c.root, c.origin, c.frames)),
+        );
+        pooled_rigs.sort_unstable_by_key(|r| r.0);
+    }
+    // The serial tail, in query order: the re-seats, each of which can move a later rig's root.
+    let mut pooled_rigs = pooled_rigs.iter().peekable();
+    for (turn, &holder) in refresh.iter().enumerate() {
         let Ok((_, rig, skin, _, rider)) = rigs.get_mut(holder) else {
             continue;
         };
         let rig = rig.into_inner();
-        // A rider's rows are the rider lane's: no skin, so only the anchors.
-        let skin = skin.filter(|_| !rider);
-        finalize(rig, skin, &mut globals, &mut cascade, false);
         rig.pose_dirty = false;
+        let Some((_, root, origin, kept)) = pooled_rigs.next_if(|r| r.0 == turn) else {
+            continue;
+        };
+        let root_now = globals.get(rig.joints_root).map(|(_, g)| *g).ok();
+        if root_now.is_none_or(|now| now == *root) {
+            if let Some((worlds, touched)) = kept {
+                reseat(
+                    rig,
+                    worlds,
+                    touched,
+                    *origin,
+                    &mut globals,
+                    &mut cascade,
+                    false,
+                );
+            }
+            continue;
+        }
+        // An earlier re-seat moved this rig's root: its pooled rows are from the stale frame.
+        let Some(root) = root_now else { continue };
+        let origin = crate::rig_palette::rebase_origin(root.translation());
+        let root_rel = crate::rig_palette::rebase_global(root, origin);
+        let (worlds, touched) = rig_worlds(rig, root_rel, cam_basis);
+        if let Some(skin) = skin.filter(|_| !rider) {
+            if let Some(ibp) = ibps.get(&skin.ibp) {
+                palettes.write_rig_worlds(skin, &worlds, ibp, origin);
+            }
+        }
+        reseat(
+            rig,
+            &worlds,
+            &touched,
+            origin,
+            &mut globals,
+            &mut cascade,
+            false,
+        );
     }
     // Re-finalize each rig whose seat a patch walk moved; one level deep by construction.
     if !cascade.is_empty() {
@@ -247,16 +396,36 @@ pub fn finalize_rig_worlds(
                 continue;
             }
             let rig = rig.into_inner();
-            let mut ignore = Vec::new();
-            let skin = skin.filter(|_| !rider);
-            finalize(rig, skin, &mut globals, &mut ignore, true);
             rig.pose_dirty = false;
+            let skin = skin.filter(|_| !rider);
+            let Ok(root_g) = globals.get(rig.joints_root).map(|(_, g)| *g) else {
+                continue;
+            };
+            let origin = crate::rig_palette::rebase_origin(root_g.translation());
+            let root_rel = crate::rig_palette::rebase_global(root_g, origin);
+            let (worlds, touched) = rig_worlds(rig, root_rel, cam_basis);
+            if let Some(skin) = skin {
+                if let Some(ibp) = ibps.get(&skin.ibp) {
+                    palettes.write_rig_worlds(skin, &worlds, ibp, origin);
+                }
+            }
+            let mut ignore = Vec::new();
+            reseat(
+                rig,
+                &worlds,
+                &touched,
+                origin,
+                &mut globals,
+                &mut ignore,
+                true,
+            );
         }
     }
     if let Some(t0) = cost_t0 {
         eprintln!(
-            "[rig-finalize] refreshed={} ms={:.3}",
+            "[rig-finalize] refreshed={} pooled={} ms={:.3}",
             refresh.len(),
+            pooled,
             t0.elapsed().as_secs_f32() * 1000.0
         );
     }
@@ -300,6 +469,123 @@ mod tests {
             billboard: None,
             parent_arm: None,
         }
+    }
+
+    /// The pooled lane against the serial write, bit for bit: rigs of mixed size, a third with
+    /// an arm bone and a third with a billboard, enough to take the worker pool. Every fifth
+    /// rig sits the frame out, which leaves holes in the carve, and every seventh has no slot.
+    #[test]
+    fn the_pooled_lane_writes_the_serial_lanes_bits() {
+        const RIGS: usize = 3 * POOLED_CHAINS_MIN;
+        let (sits_out, slotless) = (|r: usize| r.is_multiple_of(5), |r: usize| r % 7 == 3);
+        let cam = Some((Vec3::NEG_Z, Vec3::X, Vec3::Y));
+        let mut rigs = Vec::new();
+        for r in 0..RIGS {
+            let n = 3 + (r * 7) % 58;
+            let joints = (0..n)
+                .map(|i| ModelJoint {
+                    parent: i as i16 - 1,
+                    local_translation: Vec3::new(0.1 * i as f32, 0.3, -0.05 * r as f32),
+                    billboard: (r % 3 == 1 && i == n / 2).then_some(BillboardKind::Spherical),
+                    parent_arm: (r % 3 == 2 && i == n / 2).then_some(benilla_formats::ParentArm {
+                        ignore_translate: false,
+                        basis: benilla_formats::ParentBasis::RootBasis,
+                    }),
+                })
+                .collect();
+            let mut rig = RigPose::new(Entity::PLACEHOLDER, &skeleton(joints));
+            for (i, local) in rig.locals.iter_mut().enumerate() {
+                local.rotation = Quat::from_euler(
+                    EulerRot::XYZ,
+                    0.37 * i as f32,
+                    0.11 * r as f32,
+                    0.05 * (i + r) as f32,
+                );
+            }
+            rig.compose();
+            let ibp: Vec<Mat4> = (0..n)
+                .map(|i| {
+                    Mat4::from_rotation_translation(
+                        Quat::from_rotation_y(0.2 * i as f32),
+                        Vec3::new(i as f32, -1.0, 0.5 * r as f32),
+                    )
+                })
+                .collect();
+            let root = GlobalTransform::from(Transform {
+                translation: Vec3::ZERO,
+                rotation: Quat::from_rotation_z(0.3 * r as f32),
+                scale: Vec3::splat(1.0 + 0.01 * r as f32),
+            });
+            rigs.push((rig, ibp, root));
+        }
+        let (mut pooled, mut serial) = (RigPalettes::default(), RigPalettes::default());
+        let skins: Vec<RigSkin> = rigs
+            .iter()
+            .map(|(rig, ..)| {
+                let n = rig.locals.len() as u32;
+                let (slot, base) = pooled.alloc(n).expect("room");
+                assert_eq!(serial.alloc(n), Some((slot, base)));
+                RigSkin::for_test(slot, base, n)
+            })
+            .collect();
+        let origin = Vec3::new(4.0, -2.0, 1.0);
+        let mut kept = Vec::new();
+        for (r, ((rig, ibp, root), skin)) in rigs.iter().zip(&skins).enumerate() {
+            if sits_out(r) {
+                continue;
+            }
+            let (worlds, touched) = rig_worlds(rig, *root, cam);
+            if !slotless(r) {
+                serial.write_rig_worlds(skin, &worlds, ibp, origin);
+            }
+            if rig.has_special || slotless(r) {
+                kept.push((worlds, touched));
+            }
+        }
+        // Queued in reverse, so the carve has to sort them.
+        let mut chains: Vec<Chain> = Vec::new();
+        for (turn, ((rig, ibp, root), skin)) in rigs.iter().zip(&skins).enumerate().rev() {
+            if sits_out(turn) {
+                continue;
+            }
+            let (base, len) = skin.range();
+            let (ibp, start, bones) = match slotless(turn) {
+                true => (&[][..], 0, 0),
+                false => {
+                    pooled.note_rig_rows(skin, len, origin);
+                    (&ibp[..], 3 * base as usize, len as usize)
+                }
+            };
+            chains.push(Chain {
+                turn,
+                rig,
+                ibp,
+                root: *root,
+                root_rel: *root,
+                origin,
+                start,
+                bones,
+                rows: &mut [],
+                frames: (rig.has_special || slotless(turn)).then(Default::default),
+            });
+        }
+        assert!(chains.len() >= POOLED_CHAINS_MIN, "the pool is taken");
+        compose_chains(&mut chains, pooled.rows_mut(), cam);
+        chains.sort_unstable_by_key(|c| c.turn);
+        let frames: Vec<_> = chains.into_iter().filter_map(|c| c.frames).collect();
+        assert_eq!(frames.len(), kept.len());
+        assert!(kept.len() > RIGS / 2);
+        assert_eq!(pooled.dirty_sorted(), serial.dirty_sorted());
+        for ((worlds, touched), (want_worlds, want_touched)) in frames.iter().zip(&kept) {
+            assert_eq!(touched, want_touched);
+            assert_eq!(worlds, want_worlds);
+        }
+        let bits = |p: &mut RigPalettes| -> Vec<u32> {
+            p.rows_mut().iter().flatten().map(|f| f.to_bits()).collect()
+        };
+        let (a, b) = (bits(&mut pooled), bits(&mut serial));
+        assert!(a.iter().any(|&w| w != 0), "the rows were written at all");
+        assert!(a == b, "the pooled rows differ from the serial rows");
     }
 
     /// `RidingHorse`'s seat, in the model pass: under a swinging spine, the `flags = 0x6` bone
