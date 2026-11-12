@@ -1493,7 +1493,7 @@ fn a_cursor_seated_sign_plate_prices_its_own_re_anchor() {
         ] {
             // Raise or drop the plate outside the timing: this prices holding one, not raising it.
             if plate {
-                s.world_tooltip_gameobject("Stormwind", None, &[], Some(at));
+                s.world_tooltip_gameobject("Stormwind", None, None, &[], Some(at));
             } else {
                 s.world_tooltip_fade();
             }

@@ -249,13 +249,21 @@ pub enum TooltipSubject {
         spell_id: u32,
         name: String,
         rank: Option<String>,
+        /// Drawn by the aura builder (`SetUnitBuff`, `SetUnitDebuff`, `SetPlayerBuff`): `GetSpell`
+        /// still names the spell, but no `OnTooltipSetSpell` fires for it, as ClassicAPI documents.
+        aura: bool,
     },
     /// Recorded by the one world-hover GameObject plate builder
     /// ([`crate::script::UiScript::world_tooltip_gameobject`]), for ClassicAPI's
     /// `GameTooltip:GetGameObject`. The id is `OBJECT_FIELD_ENTRY` — the *template* entry every
     /// spawn of a door or chest shares, not the per-spawn guid, which is what pfQuest keys its
     /// object node index by (`map.lua:294-297` says so in as many words).
-    GameObject { object_id: u32, name: String },
+    GameObject {
+        object_id: u32,
+        name: String,
+        /// The hovered spawn's own `OBJECT_FIELD_GUID`, `GetGameObject`'s third value.
+        guid: Option<u64>,
+    },
 }
 
 /// The plate's text inset: the stock template seats `TextLeft1` at TOPLEFT (10, −10).

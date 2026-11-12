@@ -402,6 +402,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     lua.globals().set("__framescript_meta", frame_meta)?;
 
     lua.set_named_registry_value(REG_COMPOSED_TYPES, lua.create_table()?)?;
+    lua.set_named_registry_value(REG_LUA_TEMPLATES, lua.create_table()?)?;
     let create_frame = lua.create_function(create_frame_with_id)?;
     lua.globals().set("CreateFrame", create_frame)?;
 
@@ -575,6 +576,26 @@ fn kind_method_registries(kind: Option<FrameKind>) -> &'static [&'static str] {
 /// does not know, so a stock `CreateFrame` never reads it.
 pub(in crate::script) const REG_COMPOSED_TYPES: &str = "__benilla_composed_frame_types";
 
+/// Registry key of the frame templates built in Lua: lowercased template name → a table
+/// `{ type = "EventFrame", width = 0, height = 0, build = function(frame) end }`. ClassicAPI ships
+/// templates 1.12's FrameXML has none of (`InsetFrameTemplate`, the scroll bars of
+/// `compat/classic_api/lua/widgets_templates.lua`); `CreateFrame` runs `build` where it would
+/// apply a FrameXML template of that name, for a frame of any type, and `C_XMLUtil` reads the
+/// rest. A FrameXML template of the same name wins, and XML `inherits=` does not see these.
+pub(in crate::script) const REG_LUA_TEMPLATES: &str = "__benilla_lua_templates";
+
+/// The `build` of a Lua-built template, `None` for a name that is none.
+fn lua_template(lua: &Lua, name: &str) -> mlua::Result<Option<mlua::Function>> {
+    let templates: Table = lua.named_registry_value(REG_LUA_TEMPLATES)?;
+    match templates.raw_get::<Value>(name.to_ascii_lowercase())? {
+        Value::Table(entry) => match entry.raw_get::<Value>("build")? {
+            Value::Function(f) => Ok(Some(f)),
+            _ => Ok(None),
+        },
+        _ => Ok(None),
+    }
+}
+
 /// The stock kind a composed frame type is built over, `None` for a name that is no such type.
 pub(crate) fn composed_type_kind(lua: &Lua, name: &str) -> Option<String> {
     let types: Table = lua.named_registry_value(REG_COMPOSED_TYPES).ok()?;
@@ -709,6 +730,24 @@ pub(super) fn create_frame_with_id(
             _ => Ok(None),
         }
     };
+    // A FrameXML template of the name, which wins over a Lua-built one.
+    let in_framexml = |name: &str| {
+        let model = lua.app_data_ref::<Model>().expect("model app_data");
+        let templates = model.framexml_templates.borrow();
+        // One name, verbatim, case-folded, as `framexml::expand` resolves it.
+        templates.contains_key(name) || templates.keys().any(|k| k.eq_ignore_ascii_case(name))
+    };
+    // The function standing in for a template: the composed type's own, else a Lua-built
+    // template's when FrameXML has none of the name.
+    let stand_in = |name: &str| -> mlua::Result<Option<mlua::Function>> {
+        if let Some(f) = own_template(name)? {
+            return Ok(Some(f));
+        }
+        if in_framexml(name) {
+            return Ok(None);
+        }
+        lua_template(lua, name)
+    };
     let wow_id: Option<i64> = id.as_ref().and_then(|v| match v {
         Value::Integer(i) => Some(*i),
         Value::Number(n) => Some(*n as i64),
@@ -760,15 +799,7 @@ pub(super) fn create_frame_with_id(
     // the widget dispatcher (`0x704f10`) does for every handler.
     let mut templates_to_apply: Vec<String> = Vec::new();
     if let Some(t) = template.as_deref().filter(|t| !t.is_empty()) {
-        let known = |name: &str| {
-            if matches!(own_template(name), Ok(Some(_))) {
-                return true;
-            }
-            let model = lua.app_data_ref::<Model>().expect("model app_data");
-            let templates = model.framexml_templates.borrow();
-            // One name, verbatim, case-folded, as `framexml::expand` resolves it.
-            templates.contains_key(name) || templates.keys().any(|k| k.eq_ignore_ascii_case(name))
-        };
+        let known = |name: &str| in_framexml(name) || matches!(stand_in(name), Ok(Some(_)));
         if known(t) {
             templates_to_apply.push(t.to_string());
         } else {
@@ -854,8 +885,8 @@ pub(super) fn create_frame_with_id(
         setup.call::<()>(wrapper.clone())?;
     }
     for template in &templates_to_apply {
-        if let Some(stand_in) = own_template(template)? {
-            stand_in.call::<()>(wrapper.clone())?;
+        if let Some(build) = stand_in(template)? {
+            build.call::<()>(wrapper.clone())?;
             continue;
         }
         let messages = crate::loader::apply_template(lua, &wrapper, &kind, template);

@@ -663,11 +663,15 @@ mod tests {
         assert_eq!(s.eval::<i64>("return bit.mod(17, 5)").unwrap(), 2);
     }
 
-    /// `print` and `_VERSION` are not in 1.12's `_G`, and `__pow` is.
+    /// `print` and `_VERSION` are not in 1.12's base library, and `__pow` is. The `print` a
+    /// script sees is ClassicAPI's, written in Lua (`compat/classic_api/lua/print.lua`), never the
+    /// stdlib one that writes to the process's stdout.
     #[test]
     fn the_base_library_matches_the_captured_globals() {
         let s = UiScript::new().unwrap();
-        assert!(s.eval::<bool>("return print == nil").unwrap());
+        assert!(s
+            .eval::<bool>("return getprinthandler ~= nil and print ~= nil")
+            .unwrap());
         assert!(s.eval::<bool>("return _VERSION == nil").unwrap());
         // 5.0 implements `^` by calling `__pow`.
         assert_eq!(s.eval::<f64>("return __pow(2, 10)").unwrap(), 1024.0);

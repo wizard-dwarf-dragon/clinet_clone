@@ -315,15 +315,49 @@ pub(super) fn fire_cleared(lua: &Lua, h: FrameHandle) {
 /// A content `Set*`'s tail: shown with lines, hidden without. The reference leaves an uncached
 /// tooltip cleared and collapsed to nothing; this plate keeps its declared size, so it hides. It
 /// hides without [`hide_tooltip`] to keep the owner, which the hover loop's `IsOwned` needs.
+/// Then ClassicAPI's `OnTooltipSet*` for what the content shows ([`fire_set_script`]).
 pub(super) fn show_or_hide_empty(lua: &Lua, h: FrameHandle) {
-    let lines = {
+    let (lines, script) = {
         let mut model = lua.app_data_mut::<Model>().expect("model app_data");
         match tip_mut(&mut model, h) {
-            Ok(t) => t.num_lines,
-            Err(_) => 0,
+            Ok(t) => (t.num_lines, set_script_of(t)),
+            Err(_) => (0, None),
         }
     };
     set_shown(lua, h, lines > 0);
+    if let Some(script) = script {
+        fire_set_script(lua, h, script);
+    }
+}
+
+/// ClassicAPI's script for what a tooltip shows once a content `Set*` has filled it: an item, a
+/// spell drawn by the spell builder (the aura builder fires none), a world object, a unit. Every
+/// content verb ends in [`show_or_hide_empty`] after its last line, the sell price's
+/// `OnTooltipAddMoney` included, so the script sees the finished lines and `GetItem`/`GetSpell`/
+/// `GetUnit`/`GetGameObject` already answer.
+fn set_script_of(t: &TooltipState) -> Option<&'static str> {
+    use crate::widget::TooltipSubject;
+    match &t.subject {
+        Some(TooltipSubject::Item { .. }) => Some("OnTooltipSetItem"),
+        Some(TooltipSubject::Spell { aura: false, .. }) => Some("OnTooltipSetSpell"),
+        Some(TooltipSubject::Spell { aura: true, .. }) => None,
+        Some(TooltipSubject::GameObject { .. }) => Some("OnTooltipSetGameObject"),
+        None => t.unit_token.as_ref().map(|_| "OnTooltipSetUnit"),
+    }
+}
+
+/// Fires one `OnTooltipSet*`; a script error is recorded, never propagated, as
+/// [`fire_cleared`]'s is. A tooltip with no such script costs one registry read.
+fn fire_set_script(lua: &Lua, h: FrameHandle, script: &str) {
+    let id = {
+        let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+        model.frame_id(h)
+    };
+    if let Err(e) = event::fire_widget_handler(lua, id, script, Vec::new()) {
+        lua.app_data_mut::<Model>()
+            .expect("model app_data")
+            .record_script_error(e.to_string());
+    }
 }
 
 /// New content cancels a running fade at full alpha; with no fade running, an alpha the addon set

@@ -1332,6 +1332,41 @@ fn allowed_beyond_1_12() -> HashSet<&'static str> {
         "strlenutf8",
         "strcmputf8i",
         "tostringall",
+        // ClassicAPI's `print` and its handler pair (`lua/print.lua`): 1.12's base library has no
+        // `print`, and an addon written for the DLL prints its slash-command answers through it.
+        "print",
+        "setprinthandler",
+        "getprinthandler",
+        // ClassicAPI's Interface Options window (`lua/interface_options.lua`): the later clients'
+        // names an addon lists its option panel through; Ace3's `AddToBlizOptions` calls the first.
+        "INTERFACEOPTIONS_ADDONCATEGORIES",
+        "InterfaceOptions_AddCategory",
+        "InterfaceOptionsFrame_OpenToCategory",
+        "InterfaceOptionsFrame_Show",
+        "InterfaceAddOnsList_Update",
+        "InterfaceOptionsListButton_OnClick",
+        "InterfaceOptionsListButton_ToggleSubCategories",
+        // The later clients' stat names (`lua/stat_names.lua`), which `C_Item.GetItemStats` keys
+        // by and tooltip addons label stats with.
+        "ITEM_MOD_STRENGTH_SHORT",
+        "ITEM_MOD_AGILITY_SHORT",
+        "ITEM_MOD_STAMINA_SHORT",
+        "ITEM_MOD_INTELLECT_SHORT",
+        "ITEM_MOD_SPIRIT_SHORT",
+        "ITEM_MOD_MANA_SHORT",
+        "ITEM_MOD_HEALTH_SHORT",
+        "ITEM_MOD_DAMAGE_PER_SECOND_SHORT",
+        "ITEM_MOD_ATTACK_POWER_SHORT",
+        "ITEM_MOD_RANGED_ATTACK_POWER_SHORT",
+        "ITEM_MOD_SPELL_POWER_SHORT",
+        "ITEM_MOD_SPELL_DAMAGE_DONE_SHORT",
+        "ITEM_MOD_SPELL_HEALING_DONE_SHORT",
+        "ITEM_MOD_HOLY_SPELL_DAMAGE_DONE_SHORT",
+        "ITEM_MOD_FIRE_SPELL_DAMAGE_DONE_SHORT",
+        "ITEM_MOD_NATURE_SPELL_DAMAGE_DONE_SHORT",
+        "ITEM_MOD_FROST_SPELL_DAMAGE_DONE_SHORT",
+        "ITEM_MOD_SHADOW_SPELL_DAMAGE_DONE_SHORT",
+        "ITEM_MOD_ARCANE_SPELL_DAMAGE_DONE_SHORT",
         // ClassicAPI's number formatting (`lua/numbers.lua`) and the separator and unit strings it
         // reads, which a later-era GlobalStrings would define and 1.12's does not.
         "BreakUpLargeNumbers",

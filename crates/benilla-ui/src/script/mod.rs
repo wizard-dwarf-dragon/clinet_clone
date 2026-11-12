@@ -476,7 +476,7 @@ pub const SCREEN: crate::layout::Handle = 0;
 /// ScrollFrame's three scroll kinds are `+0x32c`/`+0x334`/`+0x33c` (script-name map `0x786c40`).
 /// The EditBox's vtable (`0x81c910`) replaces the key and char slots: an EditBox never fires
 /// `OnKeyDown`, and fires `OnChar` only from `Insert`, with the inserted text (`0x77c13c`).
-const SCRIPT_KINDS: [&str; 53] = [
+const SCRIPT_KINDS: [&str; 57] = [
     "OnLoad",
     // Stored and never fired: an addon written for a later client sets them at load, and a
     // refused name raises there. `OnCharComposition` is an input method's composition edge, which
@@ -553,6 +553,12 @@ const SCRIPT_KINDS: [&str; 53] = [
     "OnTooltipAddMoney",
     "OnTooltipCleared",
     "OnTooltipSetDefaultAnchor",
+    // ClassicAPI's four, fired by the tail of every content `Set*` for what the tooltip now shows
+    // (`tooltip::fire_set_script`): an item, a spell that is no aura, a unit, a world object.
+    "OnTooltipSetItem",
+    "OnTooltipSetSpell",
+    "OnTooltipSetUnit",
+    "OnTooltipSetGameObject",
     // The ColorSelect's own slot (script map `0x78b4f0`, `+0x338`), fired by its `SetColorRGB`.
     "OnColorSelect",
     // The Button/CheckButton double click (script map `0x778c50`, `+0x4d4`), fired by

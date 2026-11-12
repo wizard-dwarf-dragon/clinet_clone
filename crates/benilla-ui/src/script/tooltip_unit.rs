@@ -372,10 +372,12 @@ impl super::UiScript {
     /// ([`crate::widget::TooltipSubject::GameObject`]) — a set-time fact, as `GetUnitGUID`'s guid
     /// is, since the plate outlives the hover that built it. `None` records none, which is the
     /// corpse plate: it borrows this builder for its single gold line and names no object.
+    /// `guid` is the hovered spawn's own guid, `GetGameObject`'s third value.
     pub fn world_tooltip_gameobject(
         &mut self,
         name: &str,
         object_id: Option<u32>,
+        guid: Option<u64>,
         lines: &[(String, TooltipTint)],
         cursor: Option<(f32, f32)>,
     ) -> bool {
@@ -459,6 +461,7 @@ impl super::UiScript {
                         object_id.map(|object_id| crate::widget::TooltipSubject::GameObject {
                             object_id,
                             name: name.to_string(),
+                            guid: guid.filter(|&g| g != 0),
                         });
                     if t.fade_start.take().is_some() {
                         model.arena.set_alpha(h, 1.0);

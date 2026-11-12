@@ -202,7 +202,7 @@ const ALLOWED_BEYOND: &[(&str, &str, &str)] = &[
     (
         "GetGameObject",
         "GameTooltip",
-        "ClassicAPI: the name and OBJECT_FIELD_ENTRY of the world object the plate was built for, off TooltipSubject::GameObject — a set-time fact recorded by world_tooltip_gameobject, the same mechanism GetUnitGUID uses and for the same reason. pfQuest's map.lua:296 reads the second value and keys its object node index by it; its absence was 236 raises in one session, because its reader hangs off a frame parented to GameTooltip and so fires on every tooltip",
+        "ClassicAPI: the name, OBJECT_FIELD_ENTRY and guid of the world object the plate was built for, off TooltipSubject::GameObject — a set-time fact recorded by world_tooltip_gameobject, the same mechanism GetUnitGUID uses and for the same reason. pfQuest's map.lua:296 reads the second value and keys its object node index by it; its absence was 236 raises in one session, because its reader hangs off a frame parented to GameTooltip and so fires on every tooltip",
     ),
     (
         "HasGameObject",

@@ -516,7 +516,7 @@ fn pfquests_own_tooltip_hook_reads_the_object_entry_off_the_plate_the_world_hove
     )
     .unwrap();
 
-    assert!(s.world_tooltip_gameobject("Ironforge Main Gate", Some(31800), &[], None));
+    assert!(s.world_tooltip_gameobject("Ironforge Main Gate", Some(31800), None, &[], None));
     assert!(
         s.errors().is_empty(),
         "the hook must not raise: {:?}",
@@ -542,7 +542,7 @@ fn pfquests_own_tooltip_hook_reads_the_object_entry_off_the_plate_the_world_hove
     // The corpse plate borrows the same builder and names no object: the subject must stay empty
     // rather than inherit the door's.
     s.run("pfMap.seen = {}").unwrap();
-    assert!(s.world_tooltip_gameobject("Corpse of Benilla", None, &[], None));
+    assert!(s.world_tooltip_gameobject("Corpse of Benilla", None, None, &[], None));
     assert_eq!(
         s.eval::<Option<String>>("return pfMap.seen.object")
             .unwrap(),
@@ -561,7 +561,7 @@ fn pfquests_own_tooltip_hook_reads_the_object_entry_off_the_plate_the_world_hove
 fn a_cursor_seated_gameobject_plate_is_owned() {
     benilla_formats::wow_data_or_skip!();
     let mut s = harness(&[]);
-    assert!(s.world_tooltip_gameobject("Brill", Some(2900), &[], Some((512.0, 384.0))));
+    assert!(s.world_tooltip_gameobject("Brill", Some(2900), None, &[], Some((512.0, 384.0))));
     let owned: bool = s.eval("return GameTooltip:IsOwned(UIParent)").unwrap();
     assert!(
         owned,
@@ -580,7 +580,7 @@ fn a_cursor_seated_gameobject_plate_survives_an_addons_on_show_hook() {
     // Questie's hook, in one line: the plate's own show event calls Show() again.
     s.run(r#"GameTooltip:SetScript("OnShow", function() GameTooltip:Show() end)"#)
         .unwrap();
-    assert!(s.world_tooltip_gameobject("Brill", Some(2900), &[], Some((512.0, 384.0))));
+    assert!(s.world_tooltip_gameobject("Brill", Some(2900), None, &[], Some((512.0, 384.0))));
     let shown: bool = s
         .eval("return GameTooltip:IsShown() and true or false")
         .unwrap();
@@ -599,7 +599,7 @@ fn a_cursor_seated_gameobject_plate_survives_an_addons_on_show_hook() {
 fn a_corner_seated_gameobject_plate_is_owned_and_shown() {
     benilla_formats::wow_data_or_skip!();
     let mut s = harness(&[]);
-    assert!(s.world_tooltip_gameobject("Ironforge Main Gate", Some(31800), &[], None));
+    assert!(s.world_tooltip_gameobject("Ironforge Main Gate", Some(31800), None, &[], None));
     let owned: bool = s.eval("return GameTooltip:IsOwned(UIParent)").unwrap();
     assert!(owned, "the corner plate is owned; errors: {:?}", s.errors());
     let shown: bool = s
@@ -615,7 +615,7 @@ fn a_corner_seated_gameobject_plate_survives_an_addons_on_show_hook() {
     let mut s = harness(&[]);
     s.run(r#"GameTooltip:SetScript("OnShow", function() GameTooltip:Show() end)"#)
         .unwrap();
-    assert!(s.world_tooltip_gameobject("Ironforge Main Gate", Some(31800), &[], None));
+    assert!(s.world_tooltip_gameobject("Ironforge Main Gate", Some(31800), None, &[], None));
     let shown: bool = s
         .eval("return GameTooltip:IsShown() and true or false")
         .unwrap();

@@ -5759,18 +5759,17 @@ Left out on purpose, as subsystems of their own or as replacements of 1.12's Fra
 box views and `ScrollUtil` (about 6,600 lines in the DLL's addon), the menu system (about 5,600),
 the debug tools, table inspector, frame stack and profiler (about 3,700), the event trace window
 (about 1,400), the API documentation browser (about 1,200), the slash-command registry (about
-1,200), the interface-options panel (about 1,100), the layout-frame templates (about 1,000), the
+1,200), the layout-frame templates (about 1,000), the
 grid layout manager (about 700), `SharedUIPanelTemplates` (about 500), `TableBuilder` (about
 500), `MixinUtil` (about 450) and the secure state drivers with the `SecureButton_*` helpers
 (about 350). The stock `ActionButtonDown`/`Up`, `SetItemRef`, `ChatFrame_OnHyperlinkShow`,
 `CooldownFrame_SetTimer`, `ToggleGameMenu`, `MouseIsOver`, `MacroFrame_Update` and
 `DressUpItemLink` stay 1.12's, so `LinkUtil.RegisterLinkHandler` and `LinkUtil.ProcessLink` are
-not built: nothing would call a registered handler. Also not built: `setprinthandler` and
-`getprinthandler` (there is no `print`), `GameTooltip_ShowCompareItem`, `AnimTransitionMixin`,
+not built: nothing would call a registered handler. Also not built: `GameTooltip_ShowCompareItem`, `AnimTransitionMixin`,
 `SequencerMixin`, `TimedCallbackMixin`, `CreateObjectUpdater`, `ObjectCache_Create`,
 `CallbackRegistrantMixin`, `ExportUtil`, `ProxyUtil`, the item and spell event listeners,
 `Button:RegisterForMouse`, `GetSourceLocation`, `SetFrameStack`, and the later clients' locale
-strings. `AddSourceLocationExclude` records its file names and nothing reads them yet.
+strings beyond the stat names. `AddSourceLocationExclude` records its file names and nothing reads them yet.
 
 Left out for want of data: the colour globals beyond the item qualities and the few the
 specification documents by value (1.12 ships no `GlobalColor` table), with them
@@ -5810,3 +5809,41 @@ tips (`bevy_ui` text, where the escape draws nothing), and the floating combat n
 nameplates, whose text the client composes. A name registered after a text was measured
 re-measures that text. Not replicated: the specification's note that below a UI scale of 1 the art
 draws smaller than the text by the UI scale; here it always matches the text it sits in.
+
+## ClassicAPI tooltip scripts, templates and the options window (PrettyOctoTooltip)
+
+PrettyOctoTooltip redraws every tooltip as a panel of its own from the data ClassicAPI hands an
+addon when a tooltip is filled. Its port layer (`Octo/`) reads the tooltip scripts, the reader
+methods, three templates and the Interface Options window; all of them are the client's now, so
+any addon written for the DLL finds them.
+
+| Surface | What it does here |
+|---|---|
+| `OnTooltipSetItem`, `OnTooltipSetSpell`, `OnTooltipSetUnit`, `OnTooltipSetGameObject` | Frame scripts (`SetScript`, `GetScript`, `HookScript`). Each fires once a content `Set*` has written its last line, the sell price's `OnTooltipAddMoney` included, and the world unit and object hovers fire theirs. The getter for the kind already answers inside the script. The aura verbs (`SetUnitBuff`, `SetUnitDebuff`, `SetPlayerBuff`, `SetUnitAura`) fire none. A tooltip with no such script pays one registry read per fill and nothing per frame |
+| `GameTooltip:GetSpell()` | The rank is `""` for a spell without one. An aura's tooltip names its spell, and so does a spell shown by its name while its tooltip data is in flight |
+| `GameTooltip:GetGameObject()` | `(name, id, guid)`: the spawn's guid third, as `UnitGUID` writes one |
+| `MinimalScrollBar`, `WowClassicScrollBar`, `WowTrimScrollBar` | One vertical bar on 1.12's scroll bar art, for `CreateFrame("EventFrame", …)` or any frame type: steppers that repeat while held, a draggable thumb, a track that pages, the wheel. It holds a position, the share in view and the step as fractions; `OnScroll` is sent for a move the player makes, never for a position set from code |
+| `InsetFrameTemplate` | A half-alpha black well at its parent's level, its texture as `.Bg` |
+| Lua-built templates | `CreateFrame` and `C_XMLUtil` read them after FrameXML's own; a FrameXML template of the same name wins |
+| `InterfaceOptions_AddCategory`, `InterfaceOptionsFrame_OpenToCategory`, `InterfaceOptionsFrame_Show` | The later clients' options window: categories with children that start collapsed, Okay, Cancel (and Escape) calling every panel's handler, Defaults the shown panel's, `refresh` on show. The window and an AddOn Options button under the game menu's Options button are built the first time an addon lists a panel or opens the window, so the stock menu is untouched until then. A panel gets 395 by 470 |
+| `print`, `setprinthandler`, `getprinthandler` | The arguments as text, joined by spaces, to `DEFAULT_CHAT_FRAME` through a replaceable handler; a raising handler is reported, never raised |
+| `ITEM_MOD_*_SHORT` | The stat names `C_Item.GetItemStats` keys by, in English; a realm `GlobalStrings.lua` that has them replaces them |
+
+Left out on purpose:
+
+- `WowTrimHorizontalScrollBar` and the ScrollBox system the bars belong to (`WowScrollBox`,
+  `ScrollUtil`, the views and data providers): a subsystem of its own, and the bar works without it.
+- XML `inherits=` does not see the Lua-built templates; `CreateFrame` and `C_XMLUtil` do.
+- `InterfaceOptionsListButtonTemplate` as a template name: the window's rows are built without one.
+- The Interface Options window's Categories list, which later clients fill with the game's own
+  settings: those live in this client's own options window.
+
+Left out for want of data:
+
+- The stat names in other locales: ClassicAPI ships them translated, and 1.12's own strings word a
+  stat only as a whole line.
+
+An addon conflict, not the client's: a 1.12 port of AceConfigDialog-3.0 (the copy MasterTradeSkills
+bundles) replaces `InterfaceOptions_AddCategory` and `InterfaceOptionsFrame_OpenToCategory` with
+versions that take only AceGUI widgets. An addon that loads after it and lists a plain frame panel
+raises inside that library, as it does on the real client with the DLL.

@@ -790,7 +790,7 @@ fn drive_mouseover_tooltip(
             return;
         };
         // No object id: a corpse is not a GameObject, it only borrows this plate's one gold line.
-        script.world_tooltip_gameobject(&plate, None, &[], None);
+        script.world_tooltip_gameobject(&plate, None, None, &[], None);
         *last = LastHover::Corpse(guid);
         return;
     }
@@ -964,7 +964,7 @@ fn drive_mouseover_tooltip(
             .and_then(|s| s.0.object_entry())
             .or_else(|| guid::entry(guid))
             .filter(|&e| e != 0);
-        script.world_tooltip_gameobject(&template.name, object_id, &lines, cursor_ui);
+        script.world_tooltip_gameobject(&template.name, object_id, Some(guid), &lines, cursor_ui);
         *last = LastHover::Go(guid);
         return;
     }

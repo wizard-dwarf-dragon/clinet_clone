@@ -117,6 +117,32 @@ pub(super) struct SpellRenderOpts {
     pub(super) alt_caster: bool,
 }
 
+/// Record the spell a tooltip shows, for ClassicAPI's `GetSpell`/`HasSpell`
+/// (`compat/classic_api/tooltip.rs`) and its `OnTooltipSetSpell`.
+fn record_spell_subject(
+    lua: &Lua,
+    this: &Table,
+    spell_id: u32,
+    name: &str,
+    rank: Option<String>,
+    aura: bool,
+) -> mlua::Result<()> {
+    // The handle before the mutable borrow; see `tooltip_item/render.rs`'s note.
+    let h = crate::script::object::frame_handle_of(lua, this)?;
+    let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+    if let Some(crate::widget::KindState::Tooltip(t)) =
+        model.arena.frame_mut(h).map(|f| &mut f.kind_state)
+    {
+        t.subject = Some(crate::widget::TooltipSubject::Spell {
+            spell_id,
+            name: name.to_string(),
+            rank,
+            aura,
+        });
+    }
+    Ok(())
+}
+
 fn render_spell(
     lua: &Lua,
     this: &Table,
@@ -129,20 +155,7 @@ fn render_spell(
     remaining: Option<String>,
     talent: Option<&TalentLines>,
 ) -> mlua::Result<()> {
-    {
-        // The handle before the mutable borrow; see `tooltip_item/render.rs`'s note.
-        let h = crate::script::object::frame_handle_of(lua, this)?;
-        let mut model = lua.app_data_mut::<Model>().expect("model app_data");
-        if let Some(crate::widget::KindState::Tooltip(t)) =
-            model.arena.frame_mut(h).map(|f| &mut f.kind_state)
-        {
-            t.subject = Some(crate::widget::TooltipSubject::Spell {
-                spell_id,
-                name: v.name.clone(),
-                rank: v.rank.clone(),
-            });
-        }
-    }
+    record_spell_subject(lua, this, spell_id, &v.name, v.rank.clone(), opts.aura)?;
     let SpellRenderOpts {
         aura,
         show_rank,
@@ -317,6 +330,10 @@ pub(super) fn set_spell_by_id(
         Some(v) => render_spell(lua, this, spell_id, &v, opts, remaining, None)?,
         None => {
             if let Some(name) = fallback_name {
+                // The id is known while its view is in flight: the tooltip shows that spell.
+                if spell_id != 0 {
+                    record_spell_subject(lua, this, spell_id, &name, None, opts.aura)?;
+                }
                 append_line(lua, this, (name, WHITE), None, false)?;
             }
         }

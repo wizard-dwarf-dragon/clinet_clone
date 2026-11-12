@@ -17,6 +17,11 @@
 //!
 //! `GetUnit`/`HasUnit` read `TooltipState::unit_token`, which the stock `SetUnit` already kept.
 //!
+//! The same subject picks ClassicAPI's `OnTooltipSetItem`/`OnTooltipSetSpell`/`OnTooltipSetUnit`/
+//! `OnTooltipSetGameObject`, fired by the tail every content verb ends in
+//! (`tooltip::show_or_hide_empty`), so a hook reads these getters off finished lines; the aura
+//! builder records its spell for `GetSpell` and fires no script, as the upstream documents.
+//!
 //! `GetUnitGUID` **reverses this file's earlier decision not to build it**, and the reversal is
 //! about the *mechanism*, not about the objection. The objection was right and still is: a unit
 //! token is resolved against the live snapshots per call, and re-resolving the stored token at read
@@ -277,7 +282,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     )?;
 
     // `GetSpell()` → `(name, rank, spellID)`. The rank is the "Rank N" line the spell tooltip
-    // already renders, nil for a spell with no rank.
+    // already renders, and the empty string for a spell with no rank: the upstream documents the
+    // rank position as always filled. An aura's tooltip answers its spell too.
     m.set(
         "GetSpell",
         lua.create_function(|lua, this: Table| {
@@ -286,12 +292,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     spell_id,
                     name,
                     rank,
+                    ..
                 }) => MultiValue::from_vec(vec![
                     Value::String(lua.create_string(&name)?),
-                    match rank {
-                        Some(r) => Value::String(lua.create_string(&r)?),
-                        None => Value::Nil,
-                    },
+                    Value::String(lua.create_string(rank.as_deref().unwrap_or(""))?),
                     Value::Integer(i64::from(spell_id)),
                 ]),
                 _ => MultiValue::new(),
@@ -299,8 +303,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // `GetGameObject()` → `(name, objectID)`: the hovered world object's name and its
-    // `OBJECT_FIELD_ENTRY`, the template id every spawn of that door or chest shares.
+    // `GetGameObject()` → `(name, objectID, guid)`: the hovered world object's name, its
+    // `OBJECT_FIELD_ENTRY` (the template id every spawn of that door or chest shares) and its guid.
     //
     // **This reverses this file's own "not built" note**, and as with `GetUnitGUID` above the
     // standard did not move — the mechanism did, and one half of the recorded reason was simply
@@ -317,21 +321,31 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // a frame parented to `GameTooltip` (`map.lua:253`), so *every* tooltip that becomes visible
     // fires it, unit plates, item plates, pfUI's xp bar and pfQuest's own tracker rows alike.
     //
-    // Shape pinned by the live call site, not by memory: `map.lua:296` is
-    // `local _, oid = GameTooltip:GetGameObject()` feeding `pfMap.tooltips_object[oid]`, so it is
-    // `GetUnit`'s two-value `(name, id)` shape with the entry in the token's place and **no third
-    // value**, nothing pinning one. The id is the template entry and not the guid because that is
-    // what the caller's own comment asks for ("sourced from the spawn-packet template field rather
-    // than parsed out of a GUID") and what a static node index can be keyed by at all — a per-spawn
-    // guid would match nothing.
+    // The shape is the upstream's `(name, id, guid)`: pfQuest's `map.lua:296` reads the second
+    // value (`local _, oid = GameTooltip:GetGameObject()`) and PrettyOctoTooltip's
+    // `TooltipInfo.lua` the second and third. The id is the template entry, the key a static node
+    // index is built on; the guid names the one spawn, as `UnitGUID` writes a guid. A plate
+    // recorded without a guid answers the first two alone.
     m.set(
         "GetGameObject",
         lua.create_function(|lua, this: Table| {
             Ok(match subject(lua, &this)? {
-                Some(TooltipSubject::GameObject { object_id, name }) => MultiValue::from_vec(vec![
-                    Value::String(lua.create_string(&name)?),
-                    Value::Integer(i64::from(object_id)),
-                ]),
+                Some(TooltipSubject::GameObject {
+                    object_id,
+                    name,
+                    guid,
+                }) => {
+                    let mut out = vec![
+                        Value::String(lua.create_string(&name)?),
+                        Value::Integer(i64::from(object_id)),
+                    ];
+                    if let Some(guid) = guid {
+                        out.push(Value::String(
+                            lua.create_string(crate::script::unit::guid_token(guid))?,
+                        ));
+                    }
+                    MultiValue::from_vec(out)
+                }
                 // No values at all, as `GetItem`/`GetSpell`/`GetUnit` answer: the caller's
                 // `if oid and …` reads the same, and nothing claims an object that is not there.
                 _ => MultiValue::new(),
@@ -1125,5 +1139,150 @@ mod tests {
             1,
             "called through a stored reference, it hides the tooltip"
         );
+    }
+
+    /// Each `OnTooltipSet*` fires once the content `Set*` has written its last line, with the
+    /// getter for it already answering, and the aura builder fires none.
+    #[test]
+    fn the_set_scripts_fire_after_the_lines_with_the_getters_answering() {
+        use crate::script::SpellTooltipView;
+        let mut s = tip_with_sword();
+        s.set_spell_tooltip(
+            133,
+            SpellTooltipView {
+                name: "Fireball".into(),
+                description: "Hurls a fiery ball.".into(),
+                ..Default::default()
+            },
+        );
+        s.set_unit(
+            "target",
+            crate::script::UnitState {
+                exists: true,
+                name: Some("Hogger".into()),
+                ..Default::default()
+            }
+            .into(),
+        );
+        s.set_auras(
+            "player",
+            Some(vec![crate::script::AuraState {
+                spell_id: 133,
+                name: Some("Fireball".into()),
+                helpful: true,
+                ..Default::default()
+            }]),
+        );
+        s.run(
+            r#"
+            seen = {}
+            local function note(kind, what) table.insert(seen, kind .. ":" .. tostring(what) .. ":" .. tip:NumLines()) end
+            tip:HookScript("OnTooltipSetItem", function() local _, _, id = this:GetItem() note("item", id) end)
+            tip:HookScript("OnTooltipSetSpell", function() local _, _, id = this:GetSpell() note("spell", id) end)
+            tip:HookScript("OnTooltipSetUnit", function() local _, unit = this:GetUnit() note("unit", unit) end)
+            tip:SetHyperlink("item:25:0:0:0")
+            tip:SetSpellByID(133)
+            tip:SetUnit("target")
+            tip:SetUnitBuff("player", 1)
+            auraSpell = select(3, tip:GetSpell())
+        "#,
+        )
+        .unwrap();
+        let seen = s.eval::<String>("return table.concat(seen, ',')").unwrap();
+        let lines = |kind: &str| {
+            seen.split(',')
+                .find(|e| e.starts_with(kind))
+                .and_then(|e| e.rsplit(':').next())
+                .and_then(|n| n.parse::<i64>().ok())
+                .unwrap_or(0)
+        };
+        assert!(
+            seen.starts_with("item:25:")
+                && seen.contains(",spell:133:")
+                && seen.contains(",unit:target:"),
+            "one script per content kind, in order, each reading its own getter: {seen}"
+        );
+        assert!(
+            lines("item") > 0 && lines("spell") > 0 && lines("unit") > 0,
+            "{seen}"
+        );
+        assert_eq!(
+            seen.split(',').count(),
+            3,
+            "the aura builder fires no OnTooltipSetSpell: {seen}"
+        );
+        assert_eq!(
+            s.eval::<i64>("return auraSpell").unwrap(),
+            133,
+            "but GetSpell still names the aura's spell"
+        );
+        assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
+    }
+
+    /// A spell whose view is still in flight shows its name; the id is known, so the subject is
+    /// recorded and the script fires for it.
+    #[test]
+    fn a_spell_shown_by_its_name_alone_still_names_its_id() {
+        let mut s = UiScript::new().unwrap();
+        s.set_auras(
+            "player",
+            Some(vec![crate::script::AuraState {
+                spell_id: 1243,
+                name: Some("Power Word: Fortitude".into()),
+                helpful: true,
+                ..Default::default()
+            }]),
+        );
+        s.run(r#"tip = CreateFrame("GameTooltip", "CAFallbackTip") tip:SetUnitBuff("player", 1)"#)
+            .unwrap();
+        assert_eq!(
+            s.eval::<(String, String, i64)>("return tip:GetSpell()")
+                .unwrap(),
+            ("Power Word: Fortitude".to_string(), String::new(), 1243),
+            "the rank position is the empty string, never nil"
+        );
+    }
+
+    /// The world hovers fire their scripts too: the unit plate `OnTooltipSetUnit`, the object
+    /// plate `OnTooltipSetGameObject`, whose getter answers the spawn's guid third.
+    #[test]
+    fn the_world_hovers_fire_their_set_scripts() {
+        let mut s = UiScript::new().unwrap();
+        s.run(
+            r#"
+            CreateFrame("Frame", "UIParent")
+            CreateFrame("GameTooltip", "GameTooltip"):Hide()
+            seen = {}
+            GameTooltip:HookScript("OnTooltipSetUnit", function() table.insert(seen, "unit:" .. GameTooltip:NumLines()) end)
+            GameTooltip:HookScript("OnTooltipSetGameObject", function()
+                local name, id, guid = GameTooltip:GetGameObject()
+                table.insert(seen, "object:" .. name .. ":" .. id .. ":" .. tostring(guid))
+            end)
+        "#,
+        )
+        .unwrap();
+        s.set_unit(
+            "mouseover",
+            crate::script::UnitState {
+                exists: true,
+                name: Some("Small Crag Boar".into()),
+                guid: 0x11,
+                ..Default::default()
+            }
+            .into(),
+        );
+        assert!(s.world_tooltip_unit("mouseover"));
+        assert!(s.world_tooltip_gameobject(
+            "Copper Vein",
+            Some(1731),
+            Some(0xF110_0000_06C3_0000),
+            &[],
+            None
+        ));
+        assert_eq!(
+            s.eval::<String>("return table.concat(seen, ',')").unwrap(),
+            "unit:1,object:Copper Vein:1731:0xF110000006C30000"
+        );
+        assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
     }
 }

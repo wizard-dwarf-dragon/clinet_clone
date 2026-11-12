@@ -2,15 +2,17 @@
 //! every region answers, the flags that are stored and read back, and the per-kind additions to
 //! Button, EditBox, FontString, Font, Model, StatusBar, Texture and GameTooltip.
 //!
-//! Five Lua chunks hold what is a sum of methods the widget already answers:
+//! Six Lua chunks hold what is a sum of methods the widget already answers:
 //! `lua/widgets_region.lua`, `lua/widgets_flags.lua` and `lua/widgets_kinds.lua` for the methods,
 //! `lua/widgets_intrinsic.lua` for the three-part scripts and the `EventFrame` family of frame
-//! types, and `lua/widgets_cooldown.lua` for the `Cooldown` type. They are loaded here, not from
-//! `lua_half.rs`, because each is handed `W`: the method tables by class name, which live in the
-//! registry and are no global, plus `W.fire`, which runs a widget's script the way the engine
-//! runs it, `W.report` for a raise caught inside a script part, and `W.types`, the composed
-//! frame types `CreateFrame` consults for a type name the engine does not know. What needs the
-//! model is below, in Rust.
+//! types, `lua/widgets_cooldown.lua` for the `Cooldown` type, and `lua/widgets_templates.lua` for
+//! the templates 1.12's FrameXML lacks (`InsetFrameTemplate`, the scroll bars). They are loaded
+//! here, not from `lua_half.rs`, because each is handed `W`: the method tables by class name,
+//! which live in the registry and are no global, plus `W.fire`, which runs a widget's script the
+//! way the engine runs it, `W.report` for a raise caught inside a script part, `W.types`, the
+//! composed frame types `CreateFrame` consults for a type name the engine does not know, and
+//! `W.templates`, the Lua-built templates it consults for a template name FrameXML does not
+//! know. What needs the model is below, in Rust.
 //!
 //! **Real, and free for a frame that does not use it.** `SetMouseClickEnabled` and
 //! `SetMouseMotionEnabled` split the mouse in the hit test itself (`script/pointer.rs`): a frame
@@ -84,6 +86,10 @@ const CHUNKS: &[(&str, &str)] = &[
     (
         "benilla:classic_api/widgets_cooldown.lua",
         include_str!("lua/widgets_cooldown.lua"),
+    ),
+    (
+        "benilla:classic_api/widgets_templates.lua",
+        include_str!("lua/widgets_templates.lua"),
     ),
 ];
 
@@ -443,6 +449,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     w.set(
         "types",
         lua.named_registry_value::<Table>(crate::script::object::REG_COMPOSED_TYPES)?,
+    )?;
+    w.set(
+        "templates",
+        lua.named_registry_value::<Table>(crate::script::object::REG_LUA_TEMPLATES)?,
     )?;
     for (name, source) in CHUNKS {
         let install: mlua::Function = lua.load(*source).set_name(*name).call(())?;
@@ -1234,5 +1244,104 @@ mod tests {
             "CreateFrame: unknown frame type 'NoSuchType'"
         );
         assert!(s.take_errors().is_empty());
+    }
+
+    /// `MinimalScrollBar` (one of the three names of the one bar) holds its position, sends
+    /// `OnScroll` for a move the player makes and nothing for a position set from code, and its
+    /// steppers stop at either end.
+    #[test]
+    fn the_minimal_scroll_bar_scrolls_and_reports_player_moves_alone() {
+        let mut s = screen();
+        s.run(
+            r#"
+            bar = CreateFrame("EventFrame", "CABar", UIParent, "MinimalScrollBar")
+            bar:SetPoint("TOPLEFT", 100, -100)
+            bar:SetHeight(200)
+            heard = {}
+            bar:RegisterCallback("OnScroll", function(_, p) table.insert(heard, p) end, bar)
+            bar:SetVisibleExtentPercentage(0.5)
+            bar:SetPanExtentPercentage(0.25)
+            bar:SetScrollPercentage(0.5)
+        "#,
+        )
+        .unwrap();
+        s.resolve();
+        assert_eq!(s.eval::<i64>("return table.getn(heard)").unwrap(), 0);
+        s.run("bar:ScrollStepInDirection(1)").unwrap();
+        assert_eq!(
+            s.eval::<f64>("return heard[1]").unwrap(),
+            0.75,
+            "a step is the pan extent, and it is sent"
+        );
+        s.run("bar:ScrollStepInDirection(1) bar:ScrollStepInDirection(1)")
+            .unwrap();
+        assert_eq!(
+            s.eval::<f64>("return bar:GetScrollPercentage()").unwrap(),
+            1.0
+        );
+        assert_eq!(
+            s.eval::<i64>("return table.getn(heard)").unwrap(),
+            2,
+            "a step that cannot move sends nothing"
+        );
+        assert!(s
+            .eval::<bool>(
+                "return bar:GetForwardStepper():IsEnabled() == 0 or not bar:GetForwardStepper():IsEnabled()"
+            )
+            .unwrap());
+        // The thumb sits at the bottom of the track at 100 %.
+        s.resolve();
+        assert!(s
+            .eval::<bool>(
+                "local t, th = bar:GetTrack(), bar:GetThumb() return math.abs(th:GetBottom() - t:GetBottom()) < 0.5"
+            )
+            .unwrap());
+        // The wheel steps it back; a scroll bar showing everything does not move at all.
+        s.run(r#"bar:GetScript("OnMouseWheel")(bar, 1)"#).unwrap();
+        assert_eq!(
+            s.eval::<f64>("return bar:GetScrollPercentage()").unwrap(),
+            0.75
+        );
+        s.run("bar:SetVisibleExtentPercentage(1) bar:ScrollStepInDirection(-1)")
+            .unwrap();
+        assert_eq!(
+            s.eval::<f64>("return bar:GetScrollPercentage()").unwrap(),
+            0.75
+        );
+        assert!(!s.eval::<bool>("return bar:HasScrollableExtent()").unwrap());
+        assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
+    }
+
+    /// The Lua-built templates answer `CreateFrame` on any frame type, `C_XMLUtil` lists them,
+    /// and a name nothing builds still raises.
+    #[test]
+    fn the_lua_built_templates_answer_create_frame_and_the_template_registry() {
+        let s = screen();
+        s.run(
+            r#"
+            inset = CreateFrame("Frame", "CAInset", UIParent, "InsetFrameTemplate")
+            classic = CreateFrame("Frame", nil, UIParent, "WowClassicScrollBar")
+        "#,
+        )
+        .unwrap();
+        assert!(s
+            .eval::<bool>(
+                "return inset.Bg ~= nil and CAInsetBg == inset.Bg and inset.Bg:GetDrawLayer() == 'BACKGROUND'"
+            )
+            .unwrap());
+        assert!(
+            s.eval::<bool>("return classic.RegisterCallback ~= nil and classic.Track.Thumb ~= nil")
+                .unwrap(),
+            "a plain frame given the bar gets the callback registry it sends through"
+        );
+        assert!(s
+            .eval::<bool>(
+                "return C_XMLUtil.DoesTemplateExist('MinimalScrollBar') \
+                 and C_XMLUtil.GetTemplateInfo('minimalscrollbar').type == 'EventFrame'"
+            )
+            .unwrap());
+        assert!(s
+            .run(r#"CreateFrame("Frame", nil, UIParent, "NoSuchTemplateAnywhere")"#)
+            .is_err());
     }
 }

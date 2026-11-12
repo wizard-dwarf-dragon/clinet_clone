@@ -2,7 +2,8 @@
 //!
 //! The store is the one `inherits=` resolves against (`Model::framexml_templates`), so it holds
 //! every `virtual="true"` element of FrameXML and of each addon file loaded so far, and nothing
-//! from the font namespace. An entry is the template's own XML node: `GetTemplateInfo` reports
+//! from the font namespace; the templates built in Lua (`object::REG_LUA_TEMPLATES`) answer after
+//! it. An entry is the template's own XML node: `GetTemplateInfo` reports
 //! what that node declares itself and nothing a template it inherits contributes.
 
 use mlua::{Lua, Table, Value};
@@ -62,6 +63,15 @@ fn key_values(lua: &Lua, el: &Element) -> mlua::Result<Table> {
     Ok(out)
 }
 
+/// A Lua-built template's row (`object::REG_LUA_TEMPLATES`), for a name FrameXML has none of.
+fn lua_built(lua: &Lua, name: &str) -> mlua::Result<Option<Table>> {
+    let templates: Table = lua.named_registry_value(crate::script::object::REG_LUA_TEMPLATES)?;
+    match templates.raw_get::<Value>(name.to_ascii_lowercase())? {
+        Value::Table(entry) => Ok(Some(entry)),
+        _ => Ok(None),
+    }
+}
+
 /// A template name argument: a string, or a number read as its text.
 fn name_arg(value: &Value, usage: &'static str) -> mlua::Result<String> {
     match value {
@@ -85,6 +95,19 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 row.set("type", el.tag.as_str())?;
                 out.raw_push(row)?;
             }
+            let built: Table =
+                lua.named_registry_value(crate::script::object::REG_LUA_TEMPLATES)?;
+            for pair in built.pairs::<String, Table>() {
+                let (_, entry) = pair?;
+                let name: String = entry.raw_get("name")?;
+                if find(&templates, &name).is_some() {
+                    continue;
+                }
+                let row = lua.create_table()?;
+                row.set("name", name)?;
+                row.set("type", entry.raw_get::<Value>("type")?)?;
+                out.raw_push(row)?;
+            }
             Ok(out)
         })?,
     )?;
@@ -95,7 +118,24 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let model = lua.app_data_ref::<Model>().expect("model app_data");
             let templates = model.framexml_templates.borrow();
             let Some(el) = find(&templates, &name) else {
-                return Ok(Value::Nil);
+                drop(templates);
+                drop(model);
+                // A Lua-built template declares its type and size and nothing else.
+                let Some(entry) = lua_built(lua, &name)? else {
+                    return Ok(Value::Nil);
+                };
+                let info = lua.create_table()?;
+                info.set("type", entry.raw_get::<Value>("type")?)?;
+                info.set(
+                    "width",
+                    entry.raw_get::<Option<f64>>("width")?.unwrap_or(0.0),
+                )?;
+                info.set(
+                    "height",
+                    entry.raw_get::<Option<f64>>("height")?.unwrap_or(0.0),
+                )?;
+                info.set("keyValues", lua.create_table()?)?;
+                return Ok(Value::Table(info));
             };
             let (width, height) = own_size(el);
             let info = lua.create_table()?;
@@ -113,9 +153,12 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "DoesTemplateExist",
         lua.create_function(|lua, name: Value| {
             let name = name_arg(&name, "Usage: C_XMLUtil.DoesTemplateExist(name)")?;
-            let model = lua.app_data_ref::<Model>().expect("model app_data");
-            let templates = model.framexml_templates.borrow();
-            Ok(find(&templates, &name).is_some())
+            let found = {
+                let model = lua.app_data_ref::<Model>().expect("model app_data");
+                let templates = model.framexml_templates.borrow();
+                find(&templates, &name).is_some()
+            };
+            Ok(found || lua_built(lua, &name)?.is_some())
         })?,
     )?;
     lua.globals().set("C_XMLUtil", ns)
@@ -161,7 +204,10 @@ mod tests {
                  return table.concat(names, ' ')"
             )
             .unwrap(),
-            "BaseTemplate:Frame ChildTemplate:Frame OtherTemplate:Frame RowTemplate:Button"
+            // The file's four virtuals, no instance, and the templates built in Lua after them.
+            "BaseTemplate:Frame ChildTemplate:Frame InsetFrameTemplate:Frame \
+             MinimalScrollBar:EventFrame OtherTemplate:Frame RowTemplate:Button \
+             WowClassicScrollBar:EventFrame WowTrimScrollBar:EventFrame"
         );
         assert_eq!(
             s.eval::<Vec<bool>>(

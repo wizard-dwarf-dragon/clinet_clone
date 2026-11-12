@@ -64,6 +64,18 @@ const CHUNKS: &[(&str, &str)] = &[
     ),
     ("benilla:classic_api/item.lua", include_str!("lua/item.lua")),
     (
+        "benilla:classic_api/print.lua",
+        include_str!("lua/print.lua"),
+    ),
+    (
+        "benilla:classic_api/stat_names.lua",
+        include_str!("lua/stat_names.lua"),
+    ),
+    (
+        "benilla:classic_api/interface_options.lua",
+        include_str!("lua/interface_options.lua"),
+    ),
+    (
         "benilla:classic_api/itemutil.lua",
         include_str!("lua/itemutil.lua"),
     ),
@@ -1776,5 +1788,41 @@ mod tests {
             assert!(err.contains("Usage: "), "{call}: {err}");
         }
         assert!(s.take_errors().is_empty());
+    }
+
+    /// `print` joins its arguments' text with spaces into the chat frame, through whichever
+    /// handler is in place; a handler that is no function raises at the setter.
+    #[test]
+    fn print_writes_through_the_print_handler_to_the_chat_frame() {
+        let s = UiScript::new().unwrap();
+        s.run(
+            r##"
+            lines = {}
+            DEFAULT_CHAT_FRAME = { AddMessage = function(_, text) table.insert(lines, text) end }
+            print("a", 1, nil, true)
+            local before = getprinthandler()
+            setprinthandler(function(...) table.insert(lines, "own:" .. select("#", ...)) end)
+            print("x", "y")
+            setprinthandler(before)
+            print("back")
+        "##,
+        )
+        .unwrap();
+        assert_eq!(
+            s.eval::<String>("return table.concat(lines, ',')").unwrap(),
+            "a 1 nil true,own:2,back"
+        );
+        assert!(s.run("setprinthandler(5)").is_err());
+    }
+
+    /// The stat names `C_Item.GetItemStats` keys by are display names.
+    #[test]
+    fn the_stat_name_strings_name_the_stats() {
+        let s = UiScript::new().unwrap();
+        assert_eq!(
+            s.eval::<String>("return ITEM_MOD_STAMINA_SHORT .. '/' .. ITEM_MOD_SPELL_POWER_SHORT")
+                .unwrap(),
+            "Stamina/Spell Power"
+        );
     }
 }

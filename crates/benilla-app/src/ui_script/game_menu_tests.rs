@@ -834,3 +834,60 @@ fn the_menu_rides_the_shared_era_window_scale() {
     assert!((k - want).abs() < 1e-6, "menu scale {k} != knob {want}");
     assert!((want - 0.78).abs() < 1e-6, "the knob itself moved: {want}");
 }
+
+/// ClassicAPI's Interface Options window, built the first time an addon lists a panel: the panel
+/// shows in the container, its parent category opens to show it, Okay and Cancel reach every
+/// panel, and the game menu gains the button that opens the window under its Options button.
+#[test]
+fn an_addon_options_panel_opens_in_the_interface_options_window() {
+    let _data = benilla_formats::wow_data_or_skip!();
+    let mut s = harness_with(&[]);
+    s.run(
+        r#"
+        calls = {}
+        panel = CreateFrame("Frame") panel.name = "Probe"
+        panel.okay = function() table.insert(calls, "okay") end
+        panel.cancel = function() table.insert(calls, "cancel") end
+        sub = CreateFrame("Frame") sub.name, sub.parent = "Sub", "Probe"
+        sub.refresh = function() table.insert(calls, "refresh") end
+        InterfaceOptions_AddCategory(panel)
+        InterfaceOptions_AddCategory(sub)
+        InterfaceOptionsFrame_OpenToCategory("Sub")
+        "#,
+    )
+    .unwrap();
+    s.resolve();
+    assert!(s
+        .eval::<bool>(
+            "return InterfaceOptionsFrame:IsVisible() and sub:IsVisible() and not panel:IsVisible() \
+             and InterfaceOptionsFramePanelContainer.displayedPanel == sub"
+        )
+        .unwrap());
+    assert_eq!(
+        s.eval::<String>(
+            "return InterfaceOptionsFrameAddOnsButton1Text:GetText() .. ',' .. \
+             InterfaceOptionsFrameAddOnsButton2Text:GetText()"
+        )
+        .unwrap(),
+        "Probe,Sub",
+        "the parent opened to show the child the window was opened on"
+    );
+    s.run("InterfaceOptionsFrameOkay:Click()").unwrap();
+    assert!(!s
+        .eval::<bool>("return InterfaceOptionsFrame:IsShown()")
+        .unwrap());
+    // A close that is not Okay is Cancel.
+    s.run("InterfaceOptionsFrame_Show() InterfaceOptionsFrame:Hide()")
+        .unwrap();
+    assert_eq!(
+        s.eval::<String>("return table.concat(calls, ',')").unwrap(),
+        "refresh,okay,cancel"
+    );
+    assert!(s
+        .eval::<bool>(
+            "local _, below = GameMenuButtonEditMode:GetPoint(1) \
+             return below == GameMenuButtonAddOnOptions"
+        )
+        .unwrap());
+    assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
+}
