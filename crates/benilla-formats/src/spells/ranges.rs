@@ -7,7 +7,7 @@ use crate::Chain;
 use anyhow::{Context, Result};
 use benilla_dbc::{FieldType, Schema, SchemaField};
 
-use crate::dbc::{f32_at, parse, u32_at};
+use crate::dbc::{f32_at, parse, str_at, u32_at};
 
 /// One `SpellRange.dbc` row, in yards.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -85,6 +85,8 @@ pub fn min_max_range(
 #[derive(Clone, Default)]
 pub struct SpellRangeCatalog {
     ranges: HashMap<u32, SpellRange>,
+    /// `DisplayName` enUS (column 4) by row id: "Combat Range", "Long Range".
+    names: HashMap<u32, String>,
 }
 
 impl SpellRangeCatalog {
@@ -92,9 +94,17 @@ impl SpellRangeCatalog {
         self.ranges.get(&index)
     }
 
+    /// The row's display name; `None` for a row without one, or no such row.
+    pub fn name(&self, index: u32) -> Option<&str> {
+        self.names.get(&index).map(String::as_str)
+    }
+
     /// Fixture constructor for tests; the live path is [`load_spell_ranges`].
     pub fn from_rows(ranges: HashMap<u32, SpellRange>) -> Self {
-        Self { ranges }
+        Self {
+            ranges,
+            names: HashMap::new(),
+        }
     }
 
     pub fn len(&self) -> usize {
@@ -108,6 +118,7 @@ impl SpellRangeCatalog {
 
 const SPELL_RANGE: &str = "DBFilesClient\\SpellRange.dbc";
 const SPELL_RANGE_FIELDS: usize = 22;
+const COL_DISPLAY_NAME_ENUS: usize = 4;
 
 /// Load `SpellRange.dbc` off the patch chain.
 pub fn load_spell_ranges(chain: &mut Chain) -> Result<SpellRangeCatalog> {
@@ -119,13 +130,20 @@ pub fn load_spell_ranges(chain: &mut Chain) -> Result<SpellRangeCatalog> {
         match i {
             1 => schema.add_field(SchemaField::new("MinRange", FieldType::Float32)),
             2 => schema.add_field(SchemaField::new("MaxRange", FieldType::Float32)),
+            COL_DISPLAY_NAME_ENUS => {
+                schema.add_field(SchemaField::new("DisplayNameEnUs", FieldType::String))
+            }
             _ => schema.add_field(SchemaField::new(format!("F{i}"), FieldType::UInt32)),
         }
     }
     let set = parse(&bytes, schema, "SpellRange.dbc")?;
     let mut ranges = HashMap::new();
+    let mut names = HashMap::new();
     for r in set.records() {
         let Some(id) = u32_at(r, 0) else { continue };
+        if let Some(name) = str_at(&set, r, COL_DISPLAY_NAME_ENUS).filter(|n| !n.is_empty()) {
+            names.insert(id, name);
+        }
         ranges.insert(
             id,
             SpellRange {
@@ -135,7 +153,7 @@ pub fn load_spell_ranges(chain: &mut Chain) -> Result<SpellRangeCatalog> {
             },
         );
     }
-    Ok(SpellRangeCatalog { ranges })
+    Ok(SpellRangeCatalog { ranges, names })
 }
 
 #[cfg(test)]
@@ -213,6 +231,9 @@ mod tests {
         let data = crate::wow_data_or_skip!();
         let mut chain = crate::open_chain(&data).expect("open chain");
         let ranges = load_spell_ranges(&mut chain).expect("load SpellRange");
+
+        assert_eq!(ranges.name(2), Some("Combat Range"));
+        assert_eq!(ranges.name(999_999), None);
 
         let melee = ranges.get(2).expect("row 2");
         assert_eq!((melee.min, melee.max), (0.0, 5.0));

@@ -42,12 +42,6 @@ pub(crate) const CVAR_HEAL: &str = "NP_EnableSpellHealEvents";
 pub(crate) const CVAR_ENERGIZE: &str = "NP_EnableSpellEnergizeEvents";
 /// The gate on the whole GUID-keyed unit family.
 pub(crate) const CVAR_UNIT_EVENTS: &str = "NP_EnableUnitEventsGuid";
-/// Whether the per-token switches below narrow that family at all.
-pub(crate) const CVAR_UNIT_FILTERING: &str = "NP_EnableUnitEventsGuidFiltering";
-pub(crate) const CVAR_UNIT_MOUSEOVER: &str = "NP_EnableUnitEventsMouseover";
-pub(crate) const CVAR_UNIT_PARTY: &str = "NP_EnableUnitEventsParty";
-pub(crate) const CVAR_UNIT_PET: &str = "NP_EnableUnitEventsPet";
-pub(crate) const CVAR_UNIT_RAID: &str = "NP_EnableUnitEventsRaid";
 
 /// The switches this module reads, seeded by the registry's boot-time `CvarChanged` as
 /// [`crate::ui_cast_events::AuraCastFeed::enabled`] is.
@@ -60,11 +54,6 @@ pub(crate) struct NpEventGates {
     pub(crate) heal: bool,
     pub(crate) energize: bool,
     pub(crate) unit_events: bool,
-    pub(crate) unit_filtering: bool,
-    pub(crate) mouseover: bool,
-    pub(crate) party: bool,
-    pub(crate) pet: bool,
-    pub(crate) raid: bool,
     /// Which families are worth queueing this frame, [`refresh_listeners`]'s answer.
     want: Want,
 }
@@ -191,21 +180,6 @@ pub(crate) fn on_cvar(ev: On<crate::cvars::CvarChanged>, mut gates: ResMut<NpEve
     }
     if ev.is(CVAR_UNIT_EVENTS) {
         gates.unit_events = ev.flag();
-    }
-    if ev.is(CVAR_UNIT_FILTERING) {
-        gates.unit_filtering = ev.flag();
-    }
-    if ev.is(CVAR_UNIT_MOUSEOVER) {
-        gates.mouseover = ev.flag();
-    }
-    if ev.is(CVAR_UNIT_PARTY) {
-        gates.party = ev.flag();
-    }
-    if ev.is(CVAR_UNIT_PET) {
-        gates.pet = ev.flag();
-    }
-    if ev.is(CVAR_UNIT_RAID) {
-        gates.raid = ev.flag();
     }
 }
 
@@ -790,23 +764,6 @@ impl UnitContext {
             ScriptValue::Int(self.raid_index),
         ]
     }
-
-    /// Whether the per-token switches let this unit through.
-    ///
-    /// The player and the target are always in: upstream registers switches for mouseover, party,
-    /// pet and raid and for nothing else, which is itself the evidence that those two are not
-    /// filterable. With filtering off every unit passes, which is the default.
-    fn passes(&self, gates: &NpEventGates) -> bool {
-        if !gates.unit_filtering {
-            return true;
-        }
-        self.is_player
-            || self.is_target
-            || (self.is_mouseover && gates.mouseover)
-            || (self.is_pet && gates.pet)
-            || (self.party_index > 0 && gates.party)
-            || (self.raid_index > 0 && gates.raid)
-    }
 }
 
 /// The inputs the seven shared columns are read from, grouped because the drain is already at
@@ -854,7 +811,6 @@ impl ContextInputs<'_> {
 pub(crate) fn fire_np_events(
     script: Option<NonSendMut<UiScript>>,
     mut feed: ResMut<NpEventFeed>,
-    gates: Res<NpEventGates>,
     me: Res<SelfGuid>,
     clock: Res<crate::ui_script::UiClock>,
     ctx: ContextInputs,
@@ -1086,9 +1042,6 @@ pub(crate) fn fire_np_events(
             }
             NpRow::Unit { kind, guid } => {
                 let c = ctx.context(guid, me);
-                if !c.passes(&gates) {
-                    continue;
-                }
                 match kind {
                     UnitEventKind::Health => script.fire_event("UNIT_HEALTH_GUID", c.args(guid)),
                     UnitEventKind::Mana => script.fire_event("UNIT_MANA_GUID", c.args(guid)),
@@ -1125,9 +1078,6 @@ pub(crate) fn fire_np_events(
                 hit_info,
             } => {
                 let c = ctx.context(guid, me);
-                if !c.passes(&gates) {
-                    continue;
-                }
                 script.fire_event(
                     "UNIT_COMBAT_GUID",
                     vec![
@@ -1529,44 +1479,6 @@ for _, name in ipairs(WATCH) do f:RegisterEvent(name) end
             3,
             "with it on: the first death, plus this edge's death and its UNIT_HEALTH_GUID"
         );
-    }
-
-    /// The seven trailing columns, and the filter. The player and the target are not filterable,
-    /// because upstream ships no switch for them.
-    #[test]
-    fn the_token_filter_never_shuts_out_the_player_or_the_target() {
-        let mut gates = NpEventGates {
-            unit_events: true,
-            unit_filtering: true,
-            ..Default::default()
-        };
-        let player = UnitContext {
-            is_player: true,
-            is_target: false,
-            is_mouseover: false,
-            is_pet: false,
-            party_index: 0,
-            raid_index: 0,
-        };
-        let mouseover = UnitContext {
-            is_player: false,
-            is_target: false,
-            is_mouseover: true,
-            is_pet: false,
-            party_index: 0,
-            raid_index: 0,
-        };
-        assert!(player.passes(&gates), "the player is never filtered out");
-        assert!(
-            !mouseover.passes(&gates),
-            "the mouseover waits for its own switch"
-        );
-        gates.mouseover = true;
-        assert!(mouseover.passes(&gates));
-        // Filtering off is the default, and then everything passes.
-        gates.unit_filtering = false;
-        gates.mouseover = false;
-        assert!(mouseover.passes(&gates));
     }
 
     /// The aura-duration pair splits on the slot, at the same 32 the aura block itself does.

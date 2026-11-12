@@ -448,6 +448,10 @@ fn install_spell_catalog_probe(world: &World, script: &mut UiScript) {
             script.set_spell_range_probe(Box::new(move |index| {
                 ranges.get(index).map(|r| (r.min, r.max, r.flags))
             }));
+            let ranges = spells.ranges.clone();
+            script.set_spell_range_name_probe(Box::new(move |index| {
+                ranges.name(index).map(str::to_string)
+            }));
         }
         install_spell_extras_probes(
             script,
@@ -582,14 +586,16 @@ pub(crate) fn install_spell_extras_probes(
         let for_record = catalog.displays_shared();
         script.set_spell_rec_probes(
             Box::new(move |spell_id, name| {
-                super::spell_rec::field(for_field.get(&spell_id)?, name)
+                super::spell_rec::field(spell_id, for_field.get(&spell_id)?, name)
             }),
             Box::new(move |spell_id| {
                 let d = for_record.get(&spell_id)?;
                 Some(
                     super::spell_rec::FIELDS
                         .iter()
-                        .filter_map(|&name| super::spell_rec::field(d, name).map(|v| (name, v)))
+                        .filter_map(|&name| {
+                            super::spell_rec::field(spell_id, d, name).map(|v| (name, v))
+                        })
                         .collect(),
                 )
             }),

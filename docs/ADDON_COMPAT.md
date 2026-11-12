@@ -5598,3 +5598,37 @@ the model verbs that name a display or an animation (`SetDisplayInfo`, `SetCreat
 `SetAnimation`, `FreezeAnimation`, `HasAnimation`, `SetPortraitZoom`, `SetCamDistanceScale`,
 `RefreshCamera`, `CanSetUnit`, `GetDisplayInfo`, `ApplySpellVisualKit`, `UndressSlot`,
 `IsGeoReady`).
+
+## nampower: brought to the DLL's shapes (4.6.1 source)
+
+| area | what answers |
+|---|---|
+| spell verbs by name | every stock verb that takes a book slot (`GetSpellTexture`, `GetSpellName`, `GetSpellCooldown`, `GetSpellAutocast`, `ToggleSpellAutocast`, `PickupSpell`, `CastSpell`, `IsSpellPassive`, `IsCurrentCast`) also takes a spell name or `"spellId:N"` in place of the slot. A name brings its own book; an id takes the book from the second argument. The three refusals are the DLL's lines |
+| spell lookups | `GetSpellIdForName` answers `0` for an unknown name, `GetSpellSlotTypeIdForName` answers `0, "unknown", 0`, `GetSpellNameAndRankForId` raises `Spell not found`, `IsSpellUsable` and `IsSpellInRange` raise on a bad argument, and `IsSpellInRange` carries the range's name as a fourth return |
+| auras | `GetPlayerAuraDuration(slot)` reads the raw 0-based slot (0-31 buffs, 32-47 debuffs) from the aura model and answers `spellId, remainingMs, expirationMs`, `0, 0, 0` for an empty slot. `CancelPlayerAuraSlot` and `CancelPlayerAuraSpellId` answer `1` or `0`. The aura columns of `GetUnitData` are 48 wide and zero-filled |
+| spell power | `GetSpellPower(school)` answers seven numbers; the net is the positive part less the negative one |
+| items | `GetItemStats` answers `nil` for an uncached item and carries its damage, stat and resistance columns as fixed-width 1-based arrays; `GetItemStatsField`, `GetSpellRecField` and `GetUnitField` raise `Unknown field name`; `GetItemLevel` raises for an uncached item. `FindPlayerItemSlot` and `UseItemIdOrName` search the doll before the bags (`nil, inventorySlot` for a worn item). `GetBagItems` lists a worn bag that is empty. `GetAmmo` answers one `nil` without ammo |
+| trinkets | `GetTrinkets` is a list of rows keyed `itemId`, `bagIndex` (absent for a worn one), `slotIndex`, `trinketName`, `itemLevel`, `texture`, worn ones first. `UseTrinket` answers `1`, or `-1` for an empty slot |
+| raid marks | `GetRaidTargets` is always eight entries, the zero GUID for a free mark. `SetLocalRaidTargetIndex` answers `1` and raises on a bad index |
+| queue | `QueueScript` defaults to priority 1 and raises its usage line; `DisenchantAll` raises without the spell in the book |
+| key events | `KEY_DOWN` and `KEY_UP` carry the mod's own key enum: modifiers 0-2, space 32, digits and letters as ASCII, the punctuation and numpad bank from 256, the navigation bank from 512, `F1`-`F12` from 768. The fourth argument is whole milliseconds. This settles the key-code question recorded earlier in this file |
+| unit events | the `*_GUID` events and `UNIT_COMBAT_GUID` fire for every unit when `NP_EnableUnitEventsGuid` is set or a listener is registered; the token CVars do not narrow them |
+| SuperWoW | `SetMouseoverUnit` answers `1` when the token ends up naming a unit |
+
+Left out on purpose: `GetNampowerVersion` stays at 4.1.3. All 63 functions of 4.6.1 are defined,
+but these do not match it: the DLL fires each stock unit event a second time with a raw GUID
+as its first argument, and `NP_EnableUnitEventsMouseover`, `Party`, `Raid`, `Pet` and
+`GuidFiltering` narrow those and the stock token events; here the stock events fire as the
+reference client fires them and the five rows are stored only. `QueueScript` outside a queue
+window waits for the next one where the DLL runs the script at once. `GetBagItems` and
+`GetBagItem` do not reach the bank bags or the keyring. `GetUnitField` does not fall back to
+the party-member record for a unit out of sight. The `copy` argument of the table verbs is
+accepted and every call answers a fresh table. The `target` argument of `UseTrinket` and
+`UseItemIdOrName` is accepted and ignored: an item used at a named unit is not something the
+stock interface sends. `CancelPlayerAuraSpellId` with `ignoreMissing` answers `1` and sends
+nothing. `GetSpellSlotTypeIdForName` answers the true slot for the first spell of a book,
+where the DLL answers `0`. The file and account verbs stay inside `CustomFiles`.
+
+Left out for want of data: an item's `duration` column answers `0`; `rangedModRange` is the
+float the descriptor holds; a spell that exists but is not in the book answers `nil` from
+`IsSpellUsable`, since the usability rule reads the book entry.

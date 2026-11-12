@@ -169,6 +169,11 @@ impl super::UiScript {
         self.model_mut().spell_range_probe = Some(probe);
     }
 
+    /// Install the `SpellRange.dbc` display-name reader beside it.
+    pub fn set_spell_range_name_probe(&mut self, probe: super::SpellRangeNameProbe) {
+        self.model_mut().spell_range_name_probe = Some(probe);
+    }
+
     /// Install the joins behind ClassicAPI's cast time, radius and skill-line getters
     /// ([`super::SpellDetailProbe`]).
     pub fn set_spell_detail_probe(&mut self, probe: super::SpellDetailProbe) {
@@ -311,10 +316,113 @@ fn is_pet_book(book_type: &str) -> bool {
     book_type.eq_ignore_ascii_case(BOOKTYPE_PET)
 }
 
+/// A spell named the way `/cast` names one, against the player's book and then the pet's:
+/// `(1-based slot in its own book, "spell" | "pet", spell id)`.
+///
+/// The name matches whole and case-insensitively; a bare name is its highest known rank, and
+/// `Name(Rank 2)` that subtext (`spellbook::resolve_spell_by_name`'s grammar, which is the
+/// client resolver the DLL calls for every name it is handed).
+pub(crate) fn named_spell(model: &Model, query: &str) -> Option<(usize, &'static str, u32)> {
+    let (name, subtext) = split_subtext(query);
+    if name.is_empty() {
+        return None;
+    }
+    let pick = |book: &'static str, slots: &[SpellSlotView]| {
+        slots
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.name.eq_ignore_ascii_case(name))
+            .filter(|(_, s)| match subtext {
+                Some(want) => s
+                    .rank
+                    .as_deref()
+                    .is_some_and(|r| r.eq_ignore_ascii_case(want)),
+                None => true,
+            })
+            .max_by_key(|(i, s)| (rank_number(s.rank.as_deref()), *i))
+            .map(|(i, s)| (i + 1, book, s.spell_id))
+    };
+    pick(BOOKTYPE_SPELL, &model.spellbook.slots)
+        .or_else(|| pick(BOOKTYPE_PET, &model.pet_book.slots))
+}
+
+/// nampower's two extra spellings of a spell slot, which its hook on the marshaller below adds to
+/// every stock verb that takes one: a spell **name** (optionally `Name(Rank N)`), and
+/// `"spellId:N"`. `None` when arg 1 is not a non-numeric string, so the stock reading applies.
+///
+/// A name resolves through [`named_spell`] and brings its own book, whatever arg 2 says; an id
+/// is looked up in the book arg 2 names (`"pet"`, else the player's). Each miss raises the mod's
+/// own line.
+fn spell_slot_by_text(
+    lua: &Lua,
+    id: &Value,
+    book_type: &Value,
+) -> Option<mlua::Result<(u32, String)>> {
+    let Value::String(text) = id else {
+        return None;
+    };
+    let text = text.to_string_lossy();
+    if text.trim().parse::<f64>().is_ok() {
+        return None;
+    }
+    let model = lua.app_data_ref::<Model>().expect("model app_data");
+    let found = |slot: usize, book: &str| {
+        u32::try_from(slot)
+            .map(|slot| (slot, book.to_string()))
+            .map_err(|_| mlua::Error::runtime("Unable to find spell slot for spell name."))
+    };
+    let prefix = "spellId:";
+    if text
+        .get(..prefix.len())
+        .is_some_and(|p| p.eq_ignore_ascii_case(prefix))
+    {
+        // `atoi`: the leading digits, and anything else is 0.
+        let digits: String = text[prefix.len()..]
+            .trim_start()
+            .chars()
+            .take_while(char::is_ascii_digit)
+            .collect();
+        let spell_id = digits.parse::<u32>().unwrap_or(0);
+        if spell_id == 0 {
+            return Some(Err(mlua::Error::runtime(
+                "Unable parse spell id.  Format is spellId:123.",
+            )));
+        }
+        let pet = matches!(book_type, Value::String(b) if is_pet_book(&b.to_string_lossy()));
+        let (book, slots) = if pet {
+            (BOOKTYPE_PET, &model.pet_book.slots)
+        } else {
+            (BOOKTYPE_SPELL, &model.spellbook.slots)
+        };
+        return Some(match slots.iter().position(|s| s.spell_id == spell_id) {
+            Some(i) => found(i + 1, book),
+            None => Err(mlua::Error::runtime(
+                "Unable convert spell id to spell slot.",
+            )),
+        });
+    }
+    Some(match named_spell(&model, &text) {
+        Some((slot, book, _)) => found(slot, book),
+        None => Err(mlua::Error::runtime(
+            "Unable to find spell slot for spell name.",
+        )),
+    })
+}
+
 /// The reference's shared spell-slot marshaller (`0x4b3ec0`): arg 1 a number, arg 2 a number or
 /// string (`0x4b3ee8`), and the index `trunc(arg1 - 1)` in `[0, 0x400)`, else the binding raises
 /// `Invalid spell slot in <Verb>`. Answers the 1-based id and the normalised book type.
-fn spell_slot_args(id: Value, book_type: Value, verb: &str) -> mlua::Result<(u32, String)> {
+///
+/// A non-numeric string in arg 1 is read by [`spell_slot_by_text`] first.
+fn spell_slot_args(
+    lua: &Lua,
+    id: Value,
+    book_type: Value,
+    verb: &str,
+) -> mlua::Result<(u32, String)> {
+    if let Some(by_text) = spell_slot_by_text(lua, &id, &book_type) {
+        return by_text;
+    }
     let invalid = || mlua::Error::runtime(format!("Invalid spell slot in {verb}"));
     // `lua_isnumber` + `lua_tonumber` (`0x6f34d0`/`0x6f3620`): a numeric string is a number.
     let index = match id {
@@ -589,7 +697,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetSpellName",
         lua.create_function(|lua, (id, book_type): (Value, Value)| {
-            let (id, book_type) = spell_slot_args(id, book_type, "GetSpellName")?;
+            let (id, book_type) = spell_slot_args(lua, id, book_type, "GetSpellName")?;
             // Out of `[0, 0x400)` already raised in `spell_slot_args`; the binding's own bound
             // check (`0x4b4018`) is never taken.
             let model = lua.app_data_ref::<Model>().expect("model app_data");
@@ -607,7 +715,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetSpellTexture",
         lua.create_function(|lua, (id, book_type): (Value, Value)| {
-            let (id, book_type) = spell_slot_args(id, book_type, "GetSpellTexture")?;
+            let (id, book_type) = spell_slot_args(lua, id, book_type, "GetSpellTexture")?;
             let model = lua.app_data_ref::<Model>().expect("model app_data");
             let tex = book_slot(&model, id, &book_type).and_then(|s| s.texture.clone());
             match tex {
@@ -622,7 +730,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "IsCurrentCast",
         lua.create_function(|lua, (id, book_type): (Value, Value)| {
-            let (id, book_type) = spell_slot_args(id, book_type, "IsCurrentCast")?;
+            let (id, book_type) = spell_slot_args(lua, id, book_type, "IsCurrentCast")?;
             let model = lua.app_data_ref::<Model>().expect("model app_data");
             let current = book_slot(&model, id, &book_type).is_some_and(|s| s.current);
             // 1 or nil, never false, as the reference's bindings answer.
@@ -639,7 +747,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetSpellCooldown",
         lua.create_function(|lua, (id, book_type): (Value, Value)| {
-            let (id, book_type) = spell_slot_args(id, book_type, "GetSpellCooldown")?;
+            let (id, book_type) = spell_slot_args(lua, id, book_type, "GetSpellCooldown")?;
             let now: f64 = lua.globals().get("__benilla_now").unwrap_or(0.0);
             let model = lua.app_data_ref::<Model>().expect("model app_data");
             let cooldown = book_slot(&model, id, &book_type).and_then(|s| s.cooldown);
@@ -661,7 +769,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "IsSpellPassive",
         lua.create_function(|lua, (id, book_type): (Value, Value)| {
-            let (id, book_type) = spell_slot_args(id, book_type, "IsSpellPassive")?;
+            let (id, book_type) = spell_slot_args(lua, id, book_type, "IsSpellPassive")?;
             let model = lua.app_data_ref::<Model>().expect("model app_data");
             Ok(flag(
                 book_slot(&model, id, &book_type).is_some_and(|s| s.passive),
@@ -677,7 +785,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "CastSpell",
         lua.create_function(|lua, (id, book_type): (Value, Value)| {
-            let (id, book_type) = spell_slot_args(id, book_type, "CastSpell")?;
+            let (id, book_type) = spell_slot_args(lua, id, book_type, "CastSpell")?;
             let mut model = lua.app_data_mut::<Model>().expect("model app_data");
             if let Some(slot) = book_slot(&model, id, &book_type) {
                 if !slot.passive {
@@ -717,7 +825,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetSpellAutocast",
         lua.create_function(move |lua, (id, book_type): (Value, Value)| {
-            let (id, book_type) = spell_slot_args(id, book_type, "GetSpellAutocast")?;
+            let (id, book_type) = spell_slot_args(lua, id, book_type, "GetSpellAutocast")?;
             let model = lua.app_data_ref::<Model>().expect("model app_data");
             let (allowed, enabled) = book_slot(&model, id, &book_type)
                 .filter(|_| is_pet_book(&book_type))
@@ -733,7 +841,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "ToggleSpellAutocast",
         lua.create_function(|lua, (id, book_type): (Value, Value)| {
-            let (id, book_type) = spell_slot_args(id, book_type, "ToggleSpellAutocast")?;
+            let (id, book_type) = spell_slot_args(lua, id, book_type, "ToggleSpellAutocast")?;
             let mut model = lua.app_data_mut::<Model>().expect("model app_data");
             let spell_id = book_slot(&model, id, &book_type)
                 .filter(|_| is_pet_book(&book_type))
@@ -794,7 +902,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "PickupSpell",
         lua.create_function(|lua, (id, book_type): (Value, Value)| {
-            let (id, book_type) = spell_slot_args(id, book_type, "PickupSpell")?;
+            let (id, book_type) = spell_slot_args(lua, id, book_type, "PickupSpell")?;
             let mut model = lua.app_data_mut::<Model>().expect("model app_data");
             Ok(pickup_spell(&mut model, id, &book_type))
         })?,
@@ -1028,13 +1136,80 @@ mod tests {
         assert!(s.eval::<bool>("return GetSpellTabInfo(3) == nil").unwrap());
     }
 
+    /// nampower's two extra spellings on every stock slot verb: a spell name, which brings its
+    /// own book and its highest rank, and `"spellId:N"`, which is looked up in the named book.
+    #[test]
+    fn a_slot_verb_also_takes_a_spell_name_or_a_spell_id_string() {
+        let mut s = UiScript::new().unwrap();
+        s.set_spellbook(book());
+        s.set_pet_book(pet_book());
+        let (first, pet_first, name) = {
+            let m = s.model_mut();
+            (
+                m.spellbook.slots[0].spell_id,
+                m.pet_book.slots[0].spell_id,
+                m.spellbook.slots[0].name.clone(),
+            )
+        };
+        let by_slot: (String, String) = s.eval("return GetSpellName(1, BOOKTYPE_SPELL)").unwrap();
+        assert_eq!(
+            s.eval::<(String, String)>(&format!(
+                "return GetSpellName(\"spellId:{first}\", BOOKTYPE_SPELL)"
+            ))
+            .unwrap(),
+            by_slot
+        );
+        assert_eq!(
+            s.eval::<String>(&format!("return (GetSpellName(\"SPELLID:{first}\"))"))
+                .unwrap(),
+            by_slot.0,
+            "the prefix is case-blind and the book defaults to the player's"
+        );
+        assert_eq!(
+            s.eval::<String>(&format!(
+                "return (GetSpellName(\"{}\"))",
+                name.to_uppercase()
+            ))
+            .unwrap(),
+            name,
+            "a name needs no book argument"
+        );
+        assert!(s
+            .eval::<bool>(&format!(
+                "return GetSpellTexture(\"spellId:{pet_first}\", \"pet\") \
+                 == GetSpellTexture(1, BOOKTYPE_PET)"
+            ))
+            .unwrap());
+        for (call, want) in [
+            (
+                "GetSpellTexture(\"Not A Spell\")".to_string(),
+                "Unable to find spell slot for spell name.",
+            ),
+            (
+                "GetSpellCooldown(\"spellId:999999\", BOOKTYPE_SPELL)".to_string(),
+                "Unable convert spell id to spell slot.",
+            ),
+            (
+                format!("IsSpellPassive(\"spellId:{pet_first}\", BOOKTYPE_SPELL)"),
+                "Unable convert spell id to spell slot.",
+            ),
+            (
+                "GetSpellName(\"spellId:x\")".to_string(),
+                "Unable parse spell id.  Format is spellId:123.",
+            ),
+        ] {
+            let err = s.run(&format!("return {call}")).unwrap_err().to_string();
+            assert!(err.contains(want), "{call}: {err}");
+        }
+    }
+
     /// The reference's marshaller, `0x4b3ec0`.
     #[test]
     fn the_slot_marshaller_gates_the_index_and_names_the_book() {
         let mut s = UiScript::new().unwrap();
         s.set_spellbook(book());
         s.set_pet_book(pet_book());
-        for bad in ["0", "-11", "1025", "nil", "\"x\"", "{}"] {
+        for bad in ["0", "-11", "1025", "nil", "{}"] {
             let err = s
                 .eval::<mlua::Value>(&format!("return GetSpellTexture({bad}, BOOKTYPE_SPELL)"))
                 .expect_err(bad)

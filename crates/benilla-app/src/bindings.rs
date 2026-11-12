@@ -181,37 +181,98 @@ impl Plugin for BindingsPlugin {
     }
 }
 
-/// nampower's `KEY_DOWN`/`KEY_UP` `arg1`: the client's own key code, or the mod's own 0/1/2 for
-/// the three modifier keys, which have no binding code of their own.
+/// nampower's `KEY_DOWN`/`KEY_UP` `arg1`: the key as the mod's published `KEY` enum numbers it.
 ///
-/// The codes come from [`chord::key_code`], transcribed from the reference's binding parser
-/// (`0x4886f0`) — ASCII in bank 0, numpad in `0x100`, specials in `0x200`, function keys in
-/// `0x300`. Every value a macro conditional is realistically written against agrees with the
-/// consumer's own table: SuperCleveRoidMacros publishes `a=65 … z=90`, `0=48 … 9=57`,
-/// `space=32`, `escape=512`, `enter=513`, `f1=768 … f12=779`
-/// (`SuperCleveRoidMacros/Utility.lua:675-692`).
+/// That enum is the client's input-layer numbering, which is **not** the binding parser's
+/// ([`chord::key_code`]): the two agree on letters, digits, the `0x200` specials and the function
+/// keys, and differ in the `0x100` bank, where the enum opens with the tilde key at 256 and so
+/// carries the numpad one higher (`NUMPAD0` = 257), then the numpad operators (267..271) and the
+/// punctuation keys (`=` 272 through `.` 281) that the parser reads as plain ASCII. The modifier
+/// keys are 0/1/2, outside every bank, which is how the one consumer skips them
+/// (`CleveRoids.Frame:KEY_DOWN`); its own lookup table (`SuperCleveRoidMacros/Utility.lua`,
+/// `tilde=256`, `numpad0=257`) is this enum.
 ///
-/// **One bank disagrees and is written down rather than papered over.** That table also carries
-/// `tilde=256` and `numpad0=257 … numpad9=266`, where the parser puts `NUMPAD0` at `0x100` (=256)
-/// and has no `TILDE` name at all — the client's key-name table (`0x846c20`) does not contain one.
-/// So either nampower numbers its own enum differently in that bank, or the consumer's table was
-/// written from a guess. The traced client table is what ships here because it is the one with
-/// evidence behind it; `docs/ADDON_COMPAT.md` records the open question, and a `[keydown:numpad3]`
-/// conditional is the thing to re-measure if it ever matters.
-///
-/// A key the parser has no code for (CapsLock, the mouse wheel names, a key winit reports and
-/// 1.12 never had) fires nothing: a fabricated number would be worse than silence.
+/// A key the enum has no member for (the logo keys, F13 and up, a media key) fires nothing.
 fn key_event_code(key: bevy::input::keyboard::KeyCode) -> Option<i32> {
-    use bevy::input::keyboard::KeyCode;
-    // Upstream numbers the modifier keys themselves 0/1/2, outside every bank — the consumer
-    // skips exactly those three by number (`CleveRoids.Frame:KEY_DOWN`).
+    use bevy::input::keyboard::KeyCode::*;
+    const LETTERS: [bevy::input::keyboard::KeyCode; 26] = [
+        KeyA, KeyB, KeyC, KeyD, KeyE, KeyF, KeyG, KeyH, KeyI, KeyJ, KeyK, KeyL, KeyM, KeyN, KeyO,
+        KeyP, KeyQ, KeyR, KeyS, KeyT, KeyU, KeyV, KeyW, KeyX, KeyY, KeyZ,
+    ];
+    const DIGITS: [bevy::input::keyboard::KeyCode; 10] = [
+        Digit0, Digit1, Digit2, Digit3, Digit4, Digit5, Digit6, Digit7, Digit8, Digit9,
+    ];
+    // From the tilde key through the period: the enum's whole `0x100` bank, in its own order.
+    const BANK_100: [bevy::input::keyboard::KeyCode; 26] = [
+        Backquote,
+        Numpad0,
+        Numpad1,
+        Numpad2,
+        Numpad3,
+        Numpad4,
+        Numpad5,
+        Numpad6,
+        Numpad7,
+        Numpad8,
+        Numpad9,
+        NumpadAdd,
+        NumpadSubtract,
+        NumpadMultiply,
+        NumpadDivide,
+        NumpadDecimal,
+        Equal,
+        Minus,
+        BracketLeft,
+        BracketRight,
+        Slash,
+        Backslash,
+        Semicolon,
+        Quote,
+        Comma,
+        Period,
+    ];
+    // From Escape through PrintScreen: the `0x200` bank.
+    const BANK_200: [bevy::input::keyboard::KeyCode; 19] = [
+        Escape,
+        Enter,
+        Backspace,
+        Tab,
+        ArrowLeft,
+        ArrowUp,
+        ArrowRight,
+        ArrowDown,
+        Insert,
+        Delete,
+        Home,
+        End,
+        PageUp,
+        PageDown,
+        CapsLock,
+        NumLock,
+        ScrollLock,
+        Pause,
+        PrintScreen,
+    ];
+    const FUNCTION: [bevy::input::keyboard::KeyCode; 12] =
+        [F1, F2, F3, F4, F5, F6, F7, F8, F9, F10, F11, F12];
+    let at = |bank: &[bevy::input::keyboard::KeyCode], base: i32| {
+        bank.iter()
+            .position(|k| *k == key)
+            .and_then(|i| i32::try_from(i).ok())
+            .map(|i| base + i)
+    };
     match key {
-        KeyCode::ShiftLeft | KeyCode::ShiftRight => return Some(0),
-        KeyCode::ControlLeft | KeyCode::ControlRight => return Some(1),
-        KeyCode::AltLeft | KeyCode::AltRight => return Some(2),
-        _ => {}
+        ShiftLeft | ShiftRight => Some(0),
+        ControlLeft | ControlRight => Some(1),
+        AltLeft | AltRight => Some(2),
+        Space => Some(32),
+        NumpadEnter => Some(0x201),
+        _ => at(&DIGITS, 48)
+            .or_else(|| at(&LETTERS, 65))
+            .or_else(|| at(&BANK_100, 0x100))
+            .or_else(|| at(&BANK_200, 0x200))
+            .or_else(|| at(&FUNCTION, 0x300)),
     }
-    chord::key_code(chord::key_token(chord::normalize_key(key))?)
 }
 
 /// The registry as the engine table's registration payload, for the boot seed and the capture
@@ -605,7 +666,9 @@ fn latch_and_dispatch(
         }
         if let Some(script) = script.as_mut() {
             let meta = i64::from(shift) | (i64::from(ctrl) << 1) | (i64::from(alt) << 2);
-            let now = script.now();
+            // The mod hands the event the input layer's integer millisecond stamp.
+            #[allow(clippy::cast_possible_truncation)]
+            let now = (script.now() * 1000.0) as i64;
             for (down, code, repeat) in pending {
                 script.fire_event(
                     if down { "KEY_DOWN" } else { "KEY_UP" },
@@ -613,7 +676,7 @@ fn latch_and_dispatch(
                         ScriptValue::Int(i64::from(code)),
                         ScriptValue::Int(meta),
                         ScriptValue::Int(i64::from(repeat)),
-                        ScriptValue::Number(now),
+                        ScriptValue::Int(now),
                     ],
                 );
             }
@@ -1124,6 +1187,42 @@ mod tests {
             "0:1 65:1 ",
             "code:metaKeyState pairs"
         );
+    }
+
+    /// The event's key numbers are the mod's `KEY` enum, not the binding parser's codes: the
+    /// tilde key opens the `0x100` bank, the numpad follows it, punctuation has members of its
+    /// own, and Space and CapsLock have codes although the parser gives them none.
+    #[test]
+    fn the_key_event_codes_are_the_mods_published_enum() {
+        for (key, code) in [
+            (KeyCode::Space, 32),
+            (KeyCode::Digit0, 48),
+            (KeyCode::KeyZ, 90),
+            (KeyCode::Backquote, 256),
+            (KeyCode::Numpad0, 257),
+            (KeyCode::Numpad9, 266),
+            (KeyCode::NumpadAdd, 267),
+            (KeyCode::NumpadDecimal, 271),
+            (KeyCode::Equal, 272),
+            (KeyCode::Minus, 273),
+            (KeyCode::Period, 281),
+            (KeyCode::Escape, 512),
+            (KeyCode::NumpadEnter, 513),
+            (KeyCode::PageDown, 525),
+            (KeyCode::CapsLock, 526),
+            (KeyCode::NumLock, 527),
+            (KeyCode::PrintScreen, 530),
+            (KeyCode::F1, 768),
+            (KeyCode::F12, 779),
+        ] {
+            assert_eq!(key_event_code(key), Some(code), "{key:?}");
+        }
+        assert_eq!(
+            key_event_code(KeyCode::F13),
+            None,
+            "past the enum's last key"
+        );
+        assert_eq!(key_event_code(KeyCode::SuperLeft), None);
     }
 
     /// A **chorded** registry `EdgeUpDown` runs both halves, which is what an action button on a

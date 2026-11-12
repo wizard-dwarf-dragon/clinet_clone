@@ -13,11 +13,11 @@
 //! guess. [`tests::the_derived_indices_agree_with_every_constant_the_tree_already_had`] is that
 //! check, run rather than asserted in a comment.
 //!
-//! **Scalars and fixed arrays only.** The four aura blocks are *not* here: `GetUnitField` has
-//! always answered `aura` and `auraApplications` from the filtered per-unit aura list, and
-//! `GetUnitData` answers them the same way, so the two cannot disagree about which auras a unit
-//! has. Reading the raw slots here as well would be a second, differently-filtered answer to one
-//! question.
+//! **Two of the four aura blocks are *not* here.** `GetUnitField` answers `aura` and
+//! `auraApplications` from the filtered per-unit aura list, and `GetUnitData` answers them the
+//! same way, so the two cannot disagree about which auras a unit has. Reading those raw slots
+//! here as well would be a second, differently-filtered answer to one question. `auraFlags` and
+//! `auraLevels` have no such second source and are the raw blocks.
 
 use benilla_protocol::ObjectFields;
 use benilla_ui::script::RecValue;
@@ -51,7 +51,8 @@ const OBJECT_END: u16 = 6;
 ///
 /// Sizes are the layout's own: the seven leading GUID pairs are two dwords each, `power1..5` and
 /// `maxPower1..5` five, the virtual-item slots three and six, `resistances` and the two power-cost
-/// bands seven. The aura blocks occupy 47..=124 and are deliberately absent (see the module note).
+/// bands seven. The aura ids (47..=94) and applications (113..=124) are deliberately absent (see
+/// the module note); the flags are six dwords and the levels twelve, one byte a slot.
 const FIELDS: &[(&str, u16, Kind)] = &[
     ("charm", OBJECT_END, Kind::Guid),
     ("summon", OBJECT_END + 2, Kind::Guid),
@@ -82,6 +83,8 @@ const FIELDS: &[(&str, u16, Kind)] = &[
     ("virtualItemDisplay", 37, Kind::Ints(3)),
     ("virtualItemInfo", 40, Kind::Ints(6)),
     ("flags", 46, Kind::Int),
+    ("auraFlags", 95, Kind::Ints(6)),
+    ("auraLevels", 101, Kind::Bytes(12)),
     ("auraState", 125, Kind::Int),
     // `UNIT_FIELD_BASEATTACKTIME` is two dwords; upstream names them separately.
     ("baseAttackTime", 126, Kind::Int),
@@ -142,6 +145,8 @@ enum Kind {
     Ints(usize),
     /// `n` dwords as a 1-based table of floats.
     Nums(usize),
+    /// `n` dwords as a 1-based table of their `4n` bytes, low byte first.
+    Bytes(usize),
 }
 
 /// The key the caller fills with `OBJECT_FIELD_GUID`, which is not in the unit block.
@@ -149,42 +154,36 @@ pub(crate) const GUID_KEY: &str = "guid";
 
 /// Read every column this mapping names off `fields`, as `(name, value)` pairs in field order.
 ///
-/// A column the descriptor has not sent is **absent** rather than zero: an unstreamed field and a
-/// field holding zero are different facts, and `GetUnitData` reporting `health = 0` for a unit
-/// whose health has not arrived would be a number a caller acts on. Absence in a Lua table is nil,
-/// which is what the caller's own guard already tests.
+/// A dword the descriptor has not sent reads **zero**, which is what it holds in the reference:
+/// the block starts zeroed and the server's updates leave a zero field out, so "never sent" and
+/// "zero" are one fact there, and `GetUnitField(unit, "mountDisplayId")` is the number 0 for a
+/// unit on foot. A caller comparing that against a number must not meet a nil.
 pub(crate) fn unit_fields(fields: &ObjectFields) -> Vec<(&'static str, RecValue)> {
+    let word = |at: u16| fields.at(at).unwrap_or(0);
     let mut out = Vec::with_capacity(FIELDS.len() + 5);
     for &(name, at, kind) in FIELDS {
         let value = match kind {
-            Kind::Int => fields.at(at).map(|v| RecValue::Int(i64::from(v))),
-            Kind::Num => fields
-                .at(at)
-                .map(|v| RecValue::Num(f64::from(f32::from_bits(v)))),
-            Kind::Guid => match (fields.at(at), fields.at(at + 1)) {
-                // Both halves or neither: a guid assembled from one streamed dword is a guid that
-                // names nothing, and the zero guid is a real answer meaning "none".
-                (Some(lo), Some(hi)) => Some(RecValue::Str(benilla_ui::script::guid_token(
-                    u64::from(lo) | u64::from(hi) << 32,
-                ))),
-                _ => None,
-            },
-            Kind::Ints(n) => (0..n)
-                .map(|i| fields.at(at + i as u16).map(i64::from))
-                .collect::<Option<Vec<i64>>>()
-                .map(RecValue::Ints),
-            Kind::Nums(n) => (0..n)
-                .map(|i| {
-                    fields
-                        .at(at + i as u16)
-                        .map(|v| f64::from(f32::from_bits(v)))
-                })
-                .collect::<Option<Vec<f64>>>()
-                .map(RecValue::Nums),
+            Kind::Int => RecValue::Int(i64::from(word(at))),
+            Kind::Num => RecValue::Num(f64::from(f32::from_bits(word(at)))),
+            Kind::Guid => RecValue::Str(benilla_ui::script::guid_token(
+                u64::from(word(at)) | u64::from(word(at + 1)) << 32,
+            )),
+            Kind::Ints(n) => {
+                RecValue::Ints((0..n).map(|i| i64::from(word(at + i as u16))).collect())
+            }
+            Kind::Nums(n) => RecValue::Nums(
+                (0..n)
+                    .map(|i| f64::from(f32::from_bits(word(at + i as u16))))
+                    .collect(),
+            ),
+            Kind::Bytes(n) => RecValue::Ints(
+                (0..n)
+                    .flat_map(|i| word(at + i as u16).to_le_bytes())
+                    .map(i64::from)
+                    .collect(),
+            ),
         };
-        if let Some(value) = value {
-            out.push((name, value));
-        }
+        out.push((name, value));
     }
     out
 }
@@ -224,8 +223,8 @@ mod tests {
         ] {
             assert_eq!(at(name), known, "{name}");
         }
-        // The three aura blocks bracket the gap this table leaves: nothing in FIELDS may fall
-        // inside 47..=124, which is where they live.
+        // The aura ids and applications are the two blocks this table leaves to the aura list:
+        // nothing in FIELDS may fall inside 47..=94 or 113..=124, which is where they live.
         assert_eq!(f::FIELD_UNIT_AURA, 47);
         assert_eq!(f::FIELD_UNIT_AURAFLAGS, 95);
         assert_eq!(f::FIELD_UNIT_AURAAPPLICATIONS, 113);
@@ -233,11 +232,11 @@ mod tests {
             let span = match kind {
                 Kind::Int | Kind::Num => 1u16,
                 Kind::Guid => 2,
-                Kind::Ints(n) | Kind::Nums(n) => n as u16,
+                Kind::Ints(n) | Kind::Nums(n) | Kind::Bytes(n) => n as u16,
             };
             for i in at..at + span {
                 assert!(
-                    !(47..=124).contains(&i),
+                    !(47..=94).contains(&i) && !(113..=124).contains(&i),
                     "{name} overlaps the aura blocks at index {i}"
                 );
             }
@@ -249,7 +248,7 @@ mod tests {
             let span = match kind {
                 Kind::Int | Kind::Num => 1u16,
                 Kind::Guid => 2,
-                Kind::Ints(n) | Kind::Nums(n) => n as u16,
+                Kind::Ints(n) | Kind::Nums(n) | Kind::Bytes(n) => n as u16,
             };
             for i in at..at + span {
                 if let Some((_, other)) = claimed.iter().find(|(j, _)| *j == i) {
@@ -263,9 +262,9 @@ mod tests {
         assert_eq!(last, 186, "the last named column is powerCostMultiplier[6]");
     }
 
-    /// An unstreamed column is **absent**, not zero — and a GUID needs both its halves.
+    /// An unstreamed dword reads zero, as the reference's zeroed block does, in every kind.
     #[test]
-    fn an_unstreamed_column_is_absent_and_a_guid_needs_both_halves() {
+    fn an_unstreamed_column_reads_zero_in_every_kind() {
         use benilla_protocol::field as f;
 
         let fields = ObjectFields::from_pairs(&[
@@ -273,10 +272,13 @@ mod tests {
             (f::FIELD_UNIT_LEVEL, 60),
             (129, 1.5f32.to_bits()),   // boundingRadius, a real float
             (OBJECT_END + 10, 0xdead), // target's low half only
+            (156, 40),                 // resistances[2], holy
+            (101, 0x3c00_1e0a),        // auraLevels 1..4: 10, 30, 0, 60
         ]);
         let got = unit_fields(&fields);
         let find = |name: &str| got.iter().find(|(n, _)| *n == name).map(|(_, v)| v.clone());
 
+        assert_eq!(got.len(), FIELDS.len(), "every named column answers");
         assert_eq!(find("health"), Some(RecValue::Int(4321)));
         assert_eq!(find("level"), Some(RecValue::Int(60)));
         assert_eq!(
@@ -284,37 +286,40 @@ mod tests {
             Some(RecValue::Num(1.5)),
             "a float column is read as a float, not as its bit pattern"
         );
-        assert_eq!(
-            find("maxHealth"),
-            None,
-            "unstreamed is absent — `maxHealth = 0` is a number a caller would divide by"
-        );
+        assert_eq!(find("maxHealth"), Some(RecValue::Int(0)));
+        assert_eq!(find("mountDisplayId"), Some(RecValue::Int(0)));
+        assert_eq!(find("combatReach"), Some(RecValue::Num(0.0)));
         assert_eq!(
             find("target"),
-            None,
-            "one half of a GUID names nothing, so neither half is reported"
+            Some(RecValue::Str(benilla_ui::script::guid_token(0xdead))),
+            "the unsent high half is the zero it holds in the reference"
         );
-        // A fully streamed GUID pair, including the zero that really means "none".
-        let fields = ObjectFields::from_pairs(&[
-            (OBJECT_END + 10, 0xdead),
-            (OBJECT_END + 11, 0xf130),
-            (OBJECT_END, 0),
-            (OBJECT_END + 1, 0),
-        ]);
+        assert_eq!(
+            find("charm"),
+            Some(RecValue::Str(benilla_ui::script::guid_token(0)))
+        );
+        assert_eq!(
+            find("resistances"),
+            Some(RecValue::Ints(vec![0, 40, 0, 0, 0, 0, 0])),
+            "an array is always its full width, the unsent dwords zero"
+        );
+        assert_eq!(find("auraFlags"), Some(RecValue::Ints(vec![0; 6])));
+        let Some(RecValue::Ints(levels)) = find("auraLevels") else {
+            panic!("auraLevels is an integer array");
+        };
+        assert_eq!(levels.len(), 48, "one byte a slot");
+        assert_eq!(levels[..5], [10, 30, 0, 60, 0], "low byte first");
+
+        // A fully streamed GUID pair joins at 32 bits.
+        let fields =
+            ObjectFields::from_pairs(&[(OBJECT_END + 10, 0xdead), (OBJECT_END + 11, 0xf130)]);
         let got = unit_fields(&fields);
         let find = |name: &str| got.iter().find(|(n, _)| *n == name).map(|(_, v)| v.clone());
         assert_eq!(
             find("target"),
             Some(RecValue::Str(benilla_ui::script::guid_token(
-                // The high dword is 0xf130, so the guid is 0x0000_f130_0000_dead — the halves
-                // join at 32 bits, which is the arithmetic this row exists to pin.
                 0x0000_f130_0000_dead
             )))
-        );
-        assert_eq!(
-            find("charm"),
-            Some(RecValue::Str(benilla_ui::script::guid_token(0))),
-            "a streamed zero guid is a real answer: nothing is charming this unit"
         );
     }
 }

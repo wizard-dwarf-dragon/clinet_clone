@@ -8,7 +8,7 @@
 //! ClassicAPI this bundle uses — is its live continuation and the source of every documented
 //! default in the CVar block.
 
-use mlua::{Lua, Value};
+use mlua::{Lua, MultiValue, Value};
 
 /// What `GetNampowerVersion()` reports, as `(major, minor, patch)`.
 ///
@@ -47,31 +47,114 @@ use mlua::{Lua, Value};
 /// deciding which of that panel's rows a player can see.
 const NAMPOWER_VERSION: (i64, i64, i64) = (4, 1, 3);
 
-/// The player's book then the pet's, each numbered 1-based **within its own book**, which is how
-/// `GetSpellName(index, bookType)` numbers them and therefore how a slot answered here can be
-/// handed back to it. The order is the book's, so the last match on a name is its highest rank.
-fn book_slots(
-    model: &crate::script::Model,
-) -> impl DoubleEndedIterator<
-    Item = (
-        usize,
-        &'static str,
-        &crate::script::spellbook::SpellSlotView,
-    ),
-> {
-    let player = model
-        .spellbook
-        .slots
-        .iter()
-        .enumerate()
-        .map(|(i, s)| (i + 1, "spell", s));
-    let pet = model
-        .pet_book
-        .slots
-        .iter()
-        .enumerate()
-        .map(|(i, s)| (i + 1, "pet", s));
-    player.chain(pet)
+/// Disenchant, the one spell `DisenchantAll` casts and requires in the book.
+const DISENCHANT_SPELL: u32 = 13262;
+
+/// `lua_isnumber` and `lua_tonumber` in one: a number, or a string that reads as one, which is
+/// what the DLL's argument checks accept wherever they ask for a number.
+fn lua_number(v: &Value) -> Option<f64> {
+    match v {
+        Value::Integer(i) => Some(*i as f64),
+        Value::Number(n) => Some(*n),
+        Value::String(s) => s.to_str().ok().and_then(|s| s.trim().parse::<f64>().ok()),
+        _ => None,
+    }
+}
+
+/// `lua_isstring` and `lua_tostring` in one: a string, or a number in Lua's own spelling.
+fn lua_text(v: &Value) -> Option<String> {
+    match v {
+        Value::String(s) => Some(s.to_string_lossy()),
+        Value::Integer(i) => Some(i.to_string()),
+        Value::Number(n) if n.fract() == 0.0 && n.abs() < 1e15 => Some((*n as i64).to_string()),
+        Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    }
+}
+
+/// How many aura slots `UNIT_FIELD_AURA` has: 32 helpful then 16 harmful.
+const AURA_SLOTS: usize = 48;
+
+/// A unit's auras as `(0-based wire slot, spell id, stacks)`, off the per-unit aura list.
+///
+/// The aura map is keyed by token, so a raw GUID — which pfUI passes (`GetDebuffSlotMap(guid)`)
+/// — is folded back to whichever token names that unit. Tried as a token first, so the everyday
+/// `"player"`/`"target"` call costs no walk.
+fn aura_slots(model: &crate::script::Model, token: &str) -> Vec<(usize, u32, u8)> {
+    model
+        .auras
+        .get(token)
+        .or_else(|| {
+            model
+                .unit(token)
+                .filter(|u| u.guid != 0)
+                .and_then(|u| model.token_for_guid(u.guid))
+                .and_then(|t| model.auras.get(t))
+        })
+        .map(|list| {
+            list.iter()
+                .map(|a| (usize::from(a.slot), a.spell_id, a.count))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The 48-entry `aura` or `auraApplications` column, keyed by 1-based slot, an empty slot 0.
+/// An application is the wire's byte, `stacks - 1`.
+fn aura_slot_table(
+    lua: &Lua,
+    auras: &[(usize, u32, u8)],
+    applications: bool,
+) -> mlua::Result<mlua::Table> {
+    let mut column = [0i64; AURA_SLOTS];
+    for &(slot, spell_id, count) in auras {
+        if let Some(cell) = column.get_mut(slot) {
+            *cell = match applications {
+                true => i64::from(count.saturating_sub(1)),
+                false => i64::from(spell_id),
+            };
+        }
+    }
+    lua.create_sequence_from(column)
+}
+
+/// The first effect's implicit targets `IsSpellInRange` measures a range for, the DLL's own set:
+/// the caster and its pet, one enemy, friend or unit, an object or a lock, a party or raid
+/// member, a chain heal's first target, and the two target-position kinds.
+const RANGED_TARGET_KINDS: [i64; 13] = [1, 5, 6, 21, 23, 25, 26, 35, 45, 53, 57, 61, 63];
+
+/// The spell argument of `IsSpellUsable` and `IsSpellInRange`, raising the DLL's own lines: its
+/// usage for anything but a number or a string, `Unable to parse spell id` for a 0, the
+/// name-not-in-book line for a name [`named_spell`] misses, `Spell not found` for an id no
+/// `Spell.dbc` row owns. A numeric string is an id, as `lua_isnumber` reads one.
+fn usable_spell_arg(model: &crate::script::Model, ident: &Value, verb: &str) -> mlua::Result<u32> {
+    let id = match (lua_number(ident), ident) {
+        (Some(n), _) => {
+            if n < 1.0 {
+                return Err(mlua::Error::runtime("Unable to parse spell id"));
+            }
+            n as u32
+        }
+        (None, Value::String(name)) => {
+            crate::script::spellbook::named_spell(model, &name.to_string_lossy())
+                .map(|(_, _, id)| id)
+                .ok_or_else(|| {
+                    mlua::Error::runtime(format!(
+                        "Unable to determine spell id from spell name, possibly because it isn't \
+                     in your spell book.  Try {verb}(SPELL_ID) instead"
+                    ))
+                })?
+        }
+        _ => {
+            return Err(mlua::Error::runtime(format!("Usage: {verb}(spellName)")));
+        }
+    };
+    if !model.spell_usable.contains_key(&id)
+        && crate::script::spellbook::spell_display(model, id).is_none()
+    {
+        return Err(mlua::Error::runtime("Spell not found"));
+    }
+    Ok(id)
 }
 
 /// nampower's `spellIdentifier`: a spell id, or a name resolved through the player's own book at
@@ -89,10 +172,7 @@ pub(super) fn spell_ident(model: &crate::script::Model, v: Option<&mlua::Value>)
             if let Ok(id) = name.parse::<u32>() {
                 return Some(id);
             }
-            book_slots(model)
-                .filter(|(_, _, slot)| slot.name == name)
-                .map(|(_, _, slot)| slot.spell_id)
-                .next_back()
+            crate::script::spellbook::named_spell(model, &name).map(|(_, _, id)| id)
         }
         _ => None,
     }
@@ -194,8 +274,8 @@ fn spell_rec_value(lua: &Lua, value: crate::script::RecValue) -> mlua::Result<Va
     })
 }
 
-/// Which equipped trinket slot `ident` names: `1`/`2` are the two slots themselves, any other
-/// number is an item id, and a string is a case-insensitive name match. `None` for an argument
+/// Which equipped trinket slot `ident` names: `1`/`2` are the two slots themselves and so are
+/// their inventory ids `13`/`14`, any other number is an item id, and a string is a case-insensitive name match. `None` for an argument
 /// that names neither slot's contents.
 ///
 /// One helper for both trinket verbs, the same way [`find_bag_slot`] serves the bag group: a
@@ -209,18 +289,18 @@ fn trinket_slot_index(model: &crate::script::Model, ident: Option<&Value>) -> Op
             .filter(|v| v.item_id != 0)
             .map(|v| (slot, v))
     };
-    match ident {
-        Some(Value::Integer(1)) => occupied(TRINKET_SLOTS[0]).map(|(s, _)| s),
-        Some(Value::Integer(2)) => occupied(TRINKET_SLOTS[1]).map(|(s, _)| s),
-        Some(Value::Integer(n)) => {
-            let id = u32::try_from(*n).ok()?;
+    match (ident.and_then(lua_number).map(|n| n as i64), ident) {
+        (Some(1 | 13), _) => occupied(TRINKET_SLOTS[0]).map(|(s, _)| s),
+        (Some(2 | 14), _) => occupied(TRINKET_SLOTS[1]).map(|(s, _)| s),
+        (Some(n), _) => {
+            let id = u32::try_from(n).ok()?;
             TRINKET_SLOTS
                 .into_iter()
                 .filter_map(occupied)
                 .find(|(_, v)| v.item_id == id)
                 .map(|(s, _)| s)
         }
-        Some(Value::String(s)) => {
+        (None, Some(Value::String(s))) => {
             let want = s.to_str().ok()?.to_lowercase();
             TRINKET_SLOTS
                 .into_iter()
@@ -321,13 +401,8 @@ fn cooldown_table(
 /// `slotIndex` for the bag variants). The same block [`equipped_table`] emits, which is the point:
 /// `GetEquippedItem`, `GetBagItem` and `GetBagItems` hand back one shape, as upstream's three do.
 ///
-/// Three columns are **absent rather than zeroed**: `permanentEnchantId`, `tempEnchantId` and
-/// `randomPropertiesId`. This client resolves a bag slot's enchants to `SpellItemEnchantment`
-/// *names* at the app boundary ([`crate::script::EnchantView`] carries no id) and keeps no random
-/// -properties id for a container slot at all, where the equipped path keeps the raw descriptor
-/// beside the view. A nil is what a Lua table lookup gives for a key that is not there, and the
-/// consumers read `itemId` and `stackCount`; a zeroed enchant id would be a claim that the item
-/// has none.
+/// The two enchant ids and the suffix id are the item object's raw descriptor words, which the
+/// bag feed carries beside the resolved enchant lines ([`crate::script::ItemRawFields`]).
 fn bag_slot_table(
     lua: &Lua,
     bag: i64,
@@ -338,6 +413,9 @@ fn bag_slot_table(
     t.set("bagIndex", bag)?;
     t.set("slotIndex", slot)?;
     t.set("itemId", s.item_id)?;
+    t.set("permanentEnchantId", s.raw.enchant_ids[0])?;
+    t.set("tempEnchantId", s.raw.enchant_ids[1])?;
+    t.set("randomPropertiesId", s.raw.random_properties_id)?;
     t.set("stackCount", s.count)?;
     t.set("texture", s.texture.clone())?;
     t.set("flags", s.flags)?;
@@ -357,14 +435,6 @@ fn bag_slot_table(
     Ok(t)
 }
 
-/// The item cache row for an id, asking for it exactly as `GetItemInfo` does when it is a miss, so
-/// the call that follows the query's answer succeeds.
-///
-/// A miss **raises** `Item not found in DBCache`, the DLL's own message, rather than answering nil:
-/// that string sits in its pool beside the `Usage:` lines, and the callers show it is what they
-/// expect — BetterCharacterPanel wraps exactly these three getters in `pcall`
-/// (`BetterCharacterPanel-lib.lua:177`, `:198`, `:252`) while calling `GetEquippedItem` bare, which
-/// is only worth doing for a function that can raise.
 /// The first bag slot holding `ident` — a number is an item id, a string a case-insensitive name
 /// match — ascending bag then ascending slot, which is the order the reference's own auto-store
 /// search walks (`0x4f8030`) and the order a player reads their bags in. Backs
@@ -414,68 +484,231 @@ fn find_bag_slot(model: &crate::script::Model, ident: Option<&Value>) -> Option<
 /// `INVSLOT_TRINKET1`/`INVSLOT_TRINKET2`, the two slots `GetTrinkets` reports.
 const TRINKET_SLOTS: [usize; 2] = [13, 14];
 
-fn item_record(lua: &Lua, item_id: Option<u32>) -> mlua::Result<crate::script::ItemTemplateView> {
-    let found = item_id.filter(|&id| id != 0).and_then(|id| {
-        let mut model = lua
-            .app_data_mut::<crate::script::Model>()
-            .expect("model app_data");
-        let found = model.item_templates.get(&id).cloned();
-        if found.is_none() {
-            model.item_stat_asks.insert(id);
-        }
-        found
-    });
-    found.ok_or_else(|| mlua::Error::runtime("Item not found in DBCache"))
+/// The item cache row for an id, asking the server for it exactly as `GetItemInfo` does when it
+/// is a miss, so the call that follows the query's answer succeeds. `None` for an id the cache
+/// has not seen.
+fn item_cached(lua: &Lua, item_id: u32) -> Option<crate::script::ItemTemplateView> {
+    if item_id == 0 {
+        return None;
+    }
+    let mut model = lua
+        .app_data_mut::<crate::script::Model>()
+        .expect("model app_data");
+    let found = model.item_templates.get(&item_id).cloned();
+    if found.is_none() {
+        model.item_stat_asks.insert(item_id);
+    }
+    found
 }
 
-/// The cache row as nampower's `GetItemStats` table, its key names verbatim from the DLL's string
-/// pool.
+/// Every key of nampower's `GetItemStats` table, verbatim from the DLL's descriptor list and in
+/// its order: forty-one scalars, the two strings, then twelve arrays.
+const ITEM_STATS_FIELDS: [&str; 55] = [
+    "class",
+    "subclass",
+    "displayInfoID",
+    "quality",
+    "flags",
+    "buyPrice",
+    "sellPrice",
+    "inventoryType",
+    "allowableClass",
+    "allowableRace",
+    "itemLevel",
+    "requiredLevel",
+    "requiredSkill",
+    "requiredSkillRank",
+    "requiredSpell",
+    "requiredHonorRank",
+    "requiredCityRank",
+    "requiredRep",
+    "requiredRepRank",
+    "maxCount",
+    "stackable",
+    "containerSlots",
+    "delay",
+    "ammoType",
+    "rangedModRange",
+    "bonding",
+    "pageText",
+    "languageID",
+    "pageMaterial",
+    "startQuestID",
+    "lockID",
+    "material",
+    "sheatheType",
+    "randomProperty",
+    "block",
+    "itemSet",
+    "maxDurability",
+    "area",
+    "map",
+    "duration",
+    "bagFamily",
+    "displayName",
+    "description",
+    "bonusStat",
+    "bonusAmount",
+    "minDamage",
+    "maxDamage",
+    "damageType",
+    "resistances",
+    "spellID",
+    "spellTrigger",
+    "spellCharges",
+    "spellCooldown",
+    "spellCategory",
+    "spellCategoryCooldown",
+];
+
+/// One [`ITEM_STATS_FIELDS`] column of the cache row, `None` for a name that is not one.
 ///
-/// Keys the DLL has that this client has no number for, left absent rather than guessed:
-/// `ammoType`, `rangedModRange`, `languageID`, `pageMaterial`, `material`, `sheatheType`, `area`,
-/// `duration`, `bagFamily`, `bonusStat`, `bonusAmount`, the `resistances` array (held here as six
-/// scalars whose index base in nampower's table is untraced) and the `spell*` block (five slots in
-/// the wire record, flattened to one name in the DLL's pool). Nothing installed reads any of them;
-/// a miss answers nil, which is what a caller's `pcall`/`and` guard already handles.
+/// An array is a 1-based table of the record's own fixed width — ten stat pairs, five damage
+/// rows, seven resistances with armor first, five spell blocks — with the unused tail 0, which is
+/// what the cache record holds there. `duration` is 0 for every row: the 1.12 item query has no
+/// such column, so the reference's cache never fills it. `rangedModRange` is the multiplier
+/// itself, where the DLL hands back the float's bit pattern read as an integer.
+fn item_stats_field(
+    lua: &Lua,
+    v: &crate::script::ItemTemplateView,
+    name: &str,
+) -> mlua::Result<Option<Value>> {
+    fn row<T: Copy + Default + mlua::IntoLua, const N: usize>(
+        lua: &Lua,
+        values: impl Iterator<Item = T>,
+    ) -> mlua::Result<Option<Value>> {
+        let mut cells = [T::default(); N];
+        for (cell, value) in cells.iter_mut().zip(values) {
+            *cell = value;
+        }
+        Ok(Some(Value::Table(lua.create_sequence_from(cells)?)))
+    }
+    let spells = || v.item_spells.iter();
+    let n = match name {
+        "class" => i64::from(v.class),
+        "subclass" => i64::from(v.subclass),
+        "displayInfoID" => i64::from(v.display_info_id),
+        "quality" => i64::from(v.quality),
+        "flags" => i64::from(v.flags),
+        "buyPrice" => i64::from(v.buy_price),
+        "sellPrice" => i64::from(v.sell_price),
+        "inventoryType" => i64::from(v.inventory_type),
+        "allowableClass" => i64::from(v.allowable_class),
+        "allowableRace" => i64::from(v.allowable_race),
+        "itemLevel" => i64::from(v.item_level),
+        "requiredLevel" => i64::from(v.required_level),
+        "requiredSkill" => i64::from(v.required_skill),
+        "requiredSkillRank" => i64::from(v.required_skill_rank),
+        "requiredSpell" => i64::from(v.required_spell),
+        "requiredHonorRank" => i64::from(v.required_honor_rank),
+        "requiredCityRank" => i64::from(v.required_city_rank),
+        "requiredRep" => i64::from(v.required_rep_faction),
+        "requiredRepRank" => i64::from(v.required_rep_rank),
+        "maxCount" => i64::from(v.max_count),
+        "stackable" => i64::from(v.stackable),
+        "containerSlots" => i64::from(v.container_slots),
+        "delay" => i64::from(v.delay_ms),
+        "ammoType" => i64::from(v.ammo_type),
+        "rangedModRange" => return Ok(Some(Value::Number(f64::from(v.ranged_mod_range)))),
+        "bonding" => i64::from(v.bonding),
+        "pageText" => i64::from(v.page_text),
+        "languageID" => i64::from(v.language_id),
+        "pageMaterial" => i64::from(v.page_material),
+        "startQuestID" => i64::from(v.start_quest),
+        "lockID" => i64::from(v.lock_id),
+        "material" => i64::from(v.material),
+        "sheatheType" => i64::from(v.sheath),
+        "randomProperty" => i64::from(v.random_property),
+        "block" => i64::from(v.block),
+        "itemSet" => i64::from(v.item_set),
+        "maxDurability" => i64::from(v.max_durability),
+        "area" => i64::from(v.area),
+        "map" => i64::from(v.map),
+        "duration" => 0,
+        "bagFamily" => i64::from(v.bag_family),
+        "displayName" => return Ok(Some(Value::String(lua.create_string(&v.name)?))),
+        "description" => return Ok(Some(Value::String(lua.create_string(&v.description)?))),
+        "bonusStat" => return row::<i64, 10>(lua, v.stats.iter().map(|s| i64::from(s.0))),
+        "bonusAmount" => return row::<i64, 10>(lua, v.stats.iter().map(|s| i64::from(s.1))),
+        "minDamage" => return row::<f64, 5>(lua, v.damages.iter().map(|d| f64::from(d.0))),
+        "maxDamage" => return row::<f64, 5>(lua, v.damages.iter().map(|d| f64::from(d.1))),
+        "damageType" => return row::<i64, 5>(lua, v.damages.iter().map(|d| i64::from(d.2))),
+        "resistances" => {
+            let all = std::iter::once(i64::from(v.armor))
+                .chain(v.resistances.iter().map(|&r| i64::from(r)));
+            return row::<i64, 7>(lua, all);
+        }
+        "spellID" => return row::<i64, 5>(lua, spells().map(|s| i64::from(s.spell_id))),
+        "spellTrigger" => return row::<i64, 5>(lua, spells().map(|s| i64::from(s.trigger))),
+        "spellCharges" => return row::<i64, 5>(lua, spells().map(|s| i64::from(s.charges))),
+        "spellCooldown" => return row::<i64, 5>(lua, spells().map(|s| i64::from(s.cooldown_ms))),
+        "spellCategory" => return row::<i64, 5>(lua, spells().map(|s| i64::from(s.category))),
+        "spellCategoryCooldown" => {
+            return row::<i64, 5>(lua, spells().map(|s| i64::from(s.category_cooldown_ms)));
+        }
+        _ => return Ok(None),
+    };
+    Ok(Some(Value::Integer(n)))
+}
+
+/// The cache row as nampower's `GetItemStats` table: [`ITEM_STATS_FIELDS`] walked through
+/// [`item_stats_field`], so the table and `GetItemStatsField` cannot answer differently.
 fn item_stats_table(lua: &Lua, v: &crate::script::ItemTemplateView) -> mlua::Result<mlua::Table> {
     let t = lua.create_table()?;
-    t.set("displayName", v.name.clone())?;
-    t.set("class", v.class)?;
-    t.set("subclass", v.subclass)?;
-    t.set("displayInfoID", v.display_info_id)?;
-    t.set("quality", v.quality)?;
-    t.set("flags", v.flags)?;
-    t.set("buyPrice", v.buy_price)?;
-    t.set("sellPrice", v.sell_price)?;
-    t.set("inventoryType", v.inventory_type)?;
-    t.set("allowableClass", v.allowable_class)?;
-    t.set("allowableRace", v.allowable_race)?;
-    t.set("itemLevel", v.item_level)?;
-    t.set("requiredLevel", v.required_level)?;
-    t.set("requiredSkill", v.required_skill)?;
-    t.set("requiredSkillRank", v.required_skill_rank)?;
-    t.set("requiredSpell", v.required_spell)?;
-    t.set("requiredHonorRank", v.required_honor_rank)?;
-    t.set("requiredCityRank", v.required_city_rank)?;
-    t.set("requiredRep", v.required_rep_faction)?;
-    t.set("requiredRepRank", v.required_rep_rank)?;
-    t.set("maxCount", v.max_count)?;
-    t.set("stackable", v.stackable)?;
-    t.set("containerSlots", v.container_slots)?;
-    t.set("delay", v.delay_ms)?;
-    t.set("bonding", v.bonding)?;
-    t.set("pageText", v.page_text)?;
-    t.set("startQuestID", v.start_quest)?;
-    t.set("lockID", v.lock_id)?;
-    t.set("randomProperty", v.random_property)?;
-    t.set("block", v.block)?;
-    t.set("itemSet", v.item_set)?;
-    t.set("maxDurability", v.max_durability)?;
-    // The first damage pair, the one a weapon's speed and DPS are read with.
-    let (min, max, kind) = v.damages.first().copied().unwrap_or((0.0, 0.0, 0));
-    t.set("minDamage", min)?;
-    t.set("maxDamage", max)?;
-    t.set("damageType", kind)?;
+    for name in ITEM_STATS_FIELDS {
+        if let Some(value) = item_stats_field(lua, v, name)? {
+            t.set(name, value)?;
+        }
+    }
+    Ok(t)
+}
+
+/// The first equipped slot (1 Head … 19 Tabard) holding `ident`, a number an item id and a
+/// string a case-insensitive name. The DLL's item search looks here before the bags.
+fn find_equipped_slot(model: &crate::script::Model, ident: Option<&Value>) -> Option<usize> {
+    let id = ident
+        .and_then(lua_number)
+        .filter(|n| *n >= 1.0)
+        .map(|n| n as u32);
+    let name = match (id, ident) {
+        (None, Some(Value::String(s))) => Some(s.to_string_lossy().to_lowercase()),
+        _ => None,
+    };
+    if id.is_none() && name.is_none() {
+        return None;
+    }
+    (1..=EQUIPPED_SLOT_MAX).find(|&slot| {
+        model
+            .inv_slot("player", slot)
+            .filter(|v| v.item_id != 0)
+            .is_some_and(|v| match (&id, &name) {
+                (Some(id), _) => v.item_id == *id,
+                (_, Some(name)) => v.name.as_deref().is_some_and(|n| n.to_lowercase() == *name),
+                _ => false,
+            })
+    })
+}
+
+/// One `GetTrinkets` row: `itemId`, `bagIndex` (absent for an equipped one), `slotIndex`,
+/// `trinketName`, `itemLevel` and `texture`, the DLL's six keys.
+fn trinket_row(
+    lua: &Lua,
+    bag: Option<i64>,
+    slot: i64,
+    item_id: u32,
+    name: &str,
+    item_level: u32,
+    texture: &str,
+) -> mlua::Result<mlua::Table> {
+    let t = lua.create_table()?;
+    t.set("itemId", item_id)?;
+    if let Some(bag) = bag {
+        t.set("bagIndex", bag)?;
+    }
+    t.set("slotIndex", slot)?;
+    t.set("trinketName", name)?;
+    t.set("itemLevel", item_level)?;
+    t.set("texture", texture)?;
     Ok(t)
 }
 
@@ -498,12 +731,14 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     // "Returns: normalized GUID string, or nil". Its absence was 11 raises in one session — that
     // helper is on the macro-resolution path, so every affected macro press raised.
     // `GetUnitData(unitToken, [copy])` -> the unit's whole descriptor as a table, or nil for a
-    // unit this client holds no snapshot for.
+    // unit this client holds no snapshot for. A first argument that is not a string raises the
+    // DLL's usage line.
     //
     // The scalar columns are the raw block `benilla-app`'s `ui_script/unit_rec.rs` fills, under
     // nampower's own names, read off its string pool in `UnitFields` order — and the indices are
     // *derived* from 1.12's block sizes, checked against the thirteen `FIELD_UNIT_*` constants
-    // this tree already had (that module's own test).
+    // this tree already had (that module's own test). A dword the wire has not sent reads zero,
+    // as the reference's zeroed block does.
     //
     // **`aura` and `auraApplications` come from the same place `GetUnitField` answers them
     // from**, which is the filtered per-unit aura list and not the raw slots. That is deliberate
@@ -512,75 +747,47 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     // tracking auras — see `GetUnitField`'s own fidelity note). An unfiltered second answer here
     // would be a different unit, by the same name.
     //
-    // A column the wire has not sent is **absent**, which in a Lua table is nil: unstreamed and
-    // zero are different facts, and `health = 0` for a unit whose health has not arrived is a
-    // number a caller divides by. `copy` is accepted and ignored, as `GetSpellRec`'s is — every
-    // table built here is already fresh.
+    // `copy` is accepted and ignored, as `GetSpellRec`'s is — every table built here is already
+    // fresh.
     lua.globals().set(
         "GetUnitData",
-        lua.create_function(|lua, (token, _copy): (Option<String>, Option<Value>)| {
+        lua.create_function(|lua, (token, _copy): (Value, Option<Value>)| {
+            let Some(token) = lua_text(&token) else {
+                return Err(mlua::Error::runtime(
+                    "Usage: GetUnitData(unitToken, [copy]) - unitToken can be 'player', \
+                     'target', 'pet', etc., or a GUID string",
+                ));
+            };
             let (rows, auras) = {
                 let model = lua
                     .app_data_ref::<crate::script::Model>()
                     .expect("model app_data");
-                let Some(token) = token else {
-                    return Ok(Value::Nil);
-                };
                 let Some(unit) = model.unit(&token) else {
                     return Ok(Value::Nil);
                 };
-                // The same token-then-GUID fold `GetUnitField` makes, so one call that works
-                // there works here.
-                let auras = model
-                    .auras
-                    .get(&token)
-                    .or_else(|| {
-                        (unit.guid != 0)
-                            .then(|| model.token_for_guid(unit.guid))
-                            .flatten()
-                            .and_then(|t| model.auras.get(t))
-                    })
-                    .map(|list| {
-                        list.iter()
-                            .map(|a| (i64::from(a.slot) + 1, a.spell_id, a.count))
-                            .collect::<Vec<_>>()
-                    })
-                    .unwrap_or_default();
-                (unit.fields.clone(), auras)
+                (unit.fields.clone(), aura_slots(&model, &token))
             };
             let t = lua.create_table()?;
             for (name, value) in rows {
                 t.set(name, spell_rec_value(lua, value)?)?;
             }
-            // Both aura tables are always present, empty for a unit carrying none: the reference
-            // reads a descriptor block that exists for every streamed unit and is simply full of
-            // zeros, so "no auras" is an empty answer and not a missing one — the same reasoning
-            // `GetUnitField` carries, and the same raise it was fixed for.
-            let (ids, apps) = (lua.create_table()?, lua.create_table()?);
-            for (slot, spell_id, count) in auras {
-                ids.set(slot, spell_id)?;
-                // The wire's own encoding: the byte is `stacks - 1`, which pfUI reads back as
-                // `+ 1`. Reporting `stacks` would show every debuff one stack too many.
-                apps.set(slot, i64::from(count.saturating_sub(1)))?;
-            }
-            t.set("aura", ids)?;
-            t.set("auraApplications", apps)?;
+            t.set("aura", aura_slot_table(lua, &auras, false)?)?;
+            t.set("auraApplications", aura_slot_table(lua, &auras, true)?)?;
             Ok(Value::Table(t))
         })?,
     )?;
 
-    // GetUnitField(unit, field) → a table keyed by **1-based aura slot**. nampower v3+'s window
-    // onto the raw `UNIT_FIELD_AURA` block, and the reason it exists is that those slots are
-    // STABLE: a 1.12 getter walks the compacted, filtered list, so every index shifts the moment
-    // an earlier aura falls off, and a caller cannot key anything on it across frames. pfUI's
-    // `libs/libdebuff.lua` is titled "GetUnitField Edition" for exactly that, and gates on
-    // `if not GetUnitField then` with a manual-shifting fallback — so its absence was not a raise
-    // there, it was silently the worse algorithm. DoiteAuras has no fallback and raised
-    // (`Modules/DoitePlayerAuras.lua:97`).
+    // GetUnitField(unit, field) → one descriptor column: a number, a GUID token, or for an array
+    // column a table of its full width. nampower v3+'s window onto the raw `UNIT_FIELD_AURA`
+    // block, and the reason it exists is that those slots are STABLE: a 1.12 getter walks the
+    // compacted, filtered list, so every index shifts the moment an earlier aura falls off, and a
+    // caller cannot key anything on it across frames. pfUI's `libs/libdebuff.lua` is titled
+    // "GetUnitField Edition" for exactly that, and gates on `if not GetUnitField then` with a
+    // manual-shifting fallback; DoiteAuras has no fallback (`Modules/DoitePlayerAuras.lua:97`).
     //
-    // Two fields, which is what the two consumers read:
-    //   "aura"             → slot → spell id
-    //   "auraApplications" → slot → stacks MINUS ONE, the wire's own encoding
+    // The two aura columns the consumers read:
+    //   "aura"             → 48 entries, slot → spell id, 0 for an empty slot
+    //   "auraApplications" → 48 entries, slot → stacks MINUS ONE, the wire's own encoding
     //
     // The minus-one is not a quirk to paper over: the wire byte is `stacks - 1` (an occupied slot
     // always has at least one application), and pfUI reads it back as
@@ -588,106 +795,71 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     // every debuff show one stack too many.
     //
     // **Slots are 1-based**, so debuffs are 33..48 — both consumers loop that range literally.
-    // benilla's own `AuraState::slot` is the 0-based wire index, so this adds one.
+    // benilla's own `AuraState::slot` is the 0-based wire index, so this adds one. Every slot
+    // answers, an empty one as 0: the reference copies a block that is 48 words wide whatever is
+    // in it, and DoiteAuras does arithmetic on the entry (`auraStacks[i] + 1`) without a guard.
     //
     // The unit is any token `Model::unit` resolves, a raw GUID string included, because pfUI calls
-    // it with a guid (`GetDebuffSlotMap(guid)`) and DoiteAuras with `"player"`.
+    // it with a guid (`GetDebuffSlotMap(guid)`) and DoiteAuras with `"player"`. A unit this
+    // client does not know is nil.
     //
-    // **Fidelity note**: this reads the same per-unit aura list every other getter does, which has
-    // already dropped auras flagged hidden-from-the-aura-bar and tracking auras
+    // Every other name is a column of the raw block `benilla-app`'s `ui_script/unit_rec.rs`
+    // fills — the same block `GetUnitData` builds its whole table from, so the two cannot answer
+    // differently for one name. A name that block does not carry raises "Unknown field name", as
+    // the DLL does; two arguments that are not both strings raise its usage line.
+    //
+    // **Fidelity note**: the two aura columns read the same per-unit aura list every other getter
+    // does, which has already dropped auras flagged hidden-from-the-aura-bar and tracking auras
     // (`ui_aura.rs`'s `shown_in_aura_ui`). Those are precisely the ones a debuff tracker does not
-    // want, and the slot keying is unaffected — a dropped aura reads nil at its slot rather than
+    // want, and the slot keying is unaffected — a dropped aura reads 0 at its slot rather than
     // shifting its neighbours, which is the property the verb is for.
     lua.globals().set(
         "GetUnitField",
-        lua.create_function(|lua, (token, field): (Option<String>, Option<String>)| {
-            let Some(field) = field else {
-                return Ok(mlua::Value::Nil);
-            };
-            let applications = match field.as_str() {
-                "aura" => false,
-                "auraApplications" => true,
-                // Every other name is a scalar descriptor column, answered from the raw block
-                // `benilla-app`'s `ui_script/unit_rec.rs` fills — the same block `GetUnitData`
-                // builds its whole table from, so the two cannot answer differently for one
-                // name. A name that block does not carry is nil, which is both an unstreamed
-                // column and a name upstream has that this client does not (that module's own
-                // doc lists them).
-                other => {
-                    let model = lua
-                        .app_data_ref::<crate::script::Model>()
-                        .expect("model app_data");
-                    let found = token.as_deref().and_then(|t| model.unit(t)).and_then(|u| {
-                        u.fields
+        lua.create_function(
+            |lua, (token, field, _copy): (Value, Value, Option<Value>)| {
+                let (Some(token), Some(field)) = (lua_text(&token), lua_text(&field)) else {
+                    return Err(mlua::Error::runtime(
+                        "Usage: GetUnitField(unitToken, fieldName, [copy]) - unitToken can be \
+                     'player', 'target', 'pet', etc., or a GUID string",
+                    ));
+                };
+                let model = lua
+                    .app_data_ref::<crate::script::Model>()
+                    .expect("model app_data");
+                let Some(unit) = model.unit(&token) else {
+                    return Ok(Value::Nil);
+                };
+                let applications = match field.as_str() {
+                    "aura" => false,
+                    "auraApplications" => true,
+                    other => {
+                        let found = unit
+                            .fields
                             .iter()
                             .find(|(n, _)| *n == other)
-                            .map(|(_, v)| v.clone())
-                    });
-                    return match found {
-                        Some(value) => spell_rec_value(lua, value),
-                        None => Ok(mlua::Value::Nil),
-                    };
-                }
-            };
-            let model = lua
-                .app_data_ref::<crate::script::Model>()
-                .expect("model app_data");
-            let Some(token) = token else {
-                return Ok(mlua::Value::Nil);
-            };
-            // The aura map is keyed by token, so a raw GUID — which pfUI passes
-            // (`GetDebuffSlotMap(guid)`) — is folded back to whichever token names that unit now.
-            // Tried as a token FIRST, so the everyday `"player"`/`"target"` call costs no walk.
-            let list = model.auras.get(&token).or_else(|| {
-                model
-                    .unit(&token)
-                    .filter(|u| u.guid != 0)
-                    .and_then(|u| model.token_for_guid(u.guid))
-                    .and_then(|t| model.auras.get(t))
-            });
-            // **A unit this client knows always answers a TABLE**, empty when it carries no
-            // auras — nil is reserved for a unit it does not know. The reference reads a
-            // descriptor block that exists for every streamed unit and is simply full of zeros,
-            // so "no auras" is an empty answer, not a missing one. The consumers depend on the
-            // distinction in opposite directions: pfUI guards (`if not auras then return nil end`)
-            // but DoiteAuras indexes straight into it (`auraSpellIds[i]`, and `auraStacks[i] + 1`
-            // right after), so a nil for a buff-less player raised there — which it did, at
-            // `DoitePlayerAuras.lua:109`, the moment the player stood with nothing on them.
-            if list.is_none() && model.unit(&token).is_none() {
-                return Ok(mlua::Value::Nil);
-            }
-            let out = lua.create_table()?;
-            for a in list.map(Vec::as_slice).unwrap_or(&[]) {
-                let slot = i64::from(a.slot) + 1;
-                let value = if applications {
-                    i64::from(a.count.saturating_sub(1))
-                } else {
-                    i64::from(a.spell_id)
+                            .map(|(_, v)| v.clone());
+                        return match found {
+                            Some(value) => spell_rec_value(lua, value),
+                            // A unit known by name alone, a party member out of range, has no block
+                            // to read a column from, so no name can be called unknown for it.
+                            None if unit.fields.is_empty() => Ok(Value::Nil),
+                            None => Err(mlua::Error::runtime("Unknown field name")),
+                        };
+                    }
                 };
-                out.set(slot, value)?;
-            }
-            Ok(mlua::Value::Table(out))
-        })?,
+                let auras = aura_slots(&model, &token);
+                Ok(Value::Table(aura_slot_table(lua, &auras, applications)?))
+            },
+        )?,
     )?;
 
-    // GetSpellRecField(spellID, field) → one column of nampower's `SpellRec`, its view of a
-    // `Spell.dbc` row. **Partial by construction**, and the partiality is the honest part: this
-    // client reaches a spell's name, rank and icon path and nothing else of that row, so the
-    // columns it cannot answer are **nil rather than a plausible number**. DoiteAuras reads four —
-    // `name`, `stackAmount`, `manaCost`, `spellIconID` — and guards the three that are not names
-    // (`manaCost and manaCost > 0`; `maxStacks == 0`, which nil simply fails), so a nil there
-    // costs it its max-stack display and nothing more. Inventing a 0 would be worse: `manaCost`
-    // 0 reads as "free", and its Clearcasting rule turns on exactly that test.
-    //
-    // `spellIconID` is answered: `SpellDisplay::icon_id` carries the raw column beside the path
     // `GetSpellRec(spellId, [copy])` -> the whole `Spell.dbc` row as a table, and
     // `GetSpellRecField(spellId, fieldName, [copy])` -> one column of it.
     //
     // The key names are the DLL's own, read off its string pool in column order and mapped to
-    // `SpellDisplay`'s fields in `benilla-app`'s `ui_script/spell_rec.rs` — which is also where
-    // the fifteen columns this client does not parse are listed with the reason. `GetSpellRec` is
-    // that same field list walked through that same per-field reader, so the two verbs cannot
-    // answer differently for one name.
+    // `SpellDisplay`'s fields in `benilla-app`'s `ui_script/spell_rec.rs`. `GetSpellRec` is that
+    // same field list walked through that same per-field reader, so the two verbs cannot answer
+    // differently for one name.
     //
     // **The array columns are a 1-based table of three**, which is measured rather than guessed:
     // `SuperCleveRoidMacros` walks `GetSpellRecField(spellID, "effectMechanic")` as
@@ -695,23 +867,24 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     // with `effectApplyAuraName`. `totem`, `reagent` and `reagentCount` take the same shape, two
     // and eight long.
     //
-    // What the corpus actually asks `GetSpellRecField` for, counted: `name` (4 sites), `school`
-    // (3), `stackAmount` (2), `spellIconID` (2), then one each of `rank`, `rangeIndex`,
-    // `mechanic`, `manaCost`, `effectMechanic`, `effectApplyAuraName`. Seven of those ten
-    // answered **nil** before this — DoiteAuras caps its stack display on `stackAmount`
-    // (`Modules/DoitePlayerAuras.lua:539`) and `SuperCleveRoidMacros` classifies a crowd-control
-    // effect off the two arrays, so each nil was a feature quietly off rather than an error.
+    // The DLL's three outcomes, each kept: a call without a number (and, for the field verb, a
+    // string) raises its usage line; a spell id with no row answers **nil**; and a name that is
+    // not a column raises `Unknown field name`, so a misspelt key is loud rather than a nil that
+    // reads as "this spell has none".
     //
     // `copy` is accepted and ignored: upstream's flag asks for a copy rather than a reference
     // into its own cache, and every table built here is already a fresh one.
     lua.globals().set(
         "GetSpellRec",
-        lua.create_function(|lua, (spell_id, _copy): (Option<u32>, Option<Value>)| {
+        lua.create_function(|lua, (spell_id, _copy): (Value, Option<Value>)| {
+            let Some(id) = lua_number(&spell_id) else {
+                return Err(mlua::Error::runtime("Usage: GetSpellRec(spellId, [copy])"));
+            };
             let rows = {
                 let model = lua
                     .app_data_ref::<crate::script::Model>()
                     .expect("model app_data");
-                spell_id.filter(|&id| id != 0).and_then(|id| {
+                Some(id as u32).filter(|&id| id != 0).and_then(|id| {
                     model
                         .spell_record_probe
                         .as_ref()
@@ -731,39 +904,50 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     lua.globals().set(
         "GetSpellRecField",
         lua.create_function(
-            |lua, (spell_id, field, _copy): (Option<u32>, Option<String>, Option<Value>)| {
-                let asked = field;
+            |lua, (spell_id, field, _copy): (Value, Value, Option<Value>)| {
+                let (Some(id), Value::String(field)) = (lua_number(&spell_id), &field) else {
+                    return Err(mlua::Error::runtime(
+                        "Usage: GetSpellRecField(spellId, fieldName, [copy])",
+                    ));
+                };
+                let id = id as u32;
+                let field = field.to_string_lossy();
+                // `Some(Some(v))` a column, `Some(None)` a row without that column, `None` no row.
                 let found = {
                     let model = lua
                         .app_data_ref::<crate::script::Model>()
                         .expect("model app_data");
-                    spell_id
-                        .filter(|&id| id != 0)
-                        .zip(asked.as_deref())
-                        .and_then(|(id, field)| {
-                            model
-                                .spell_rec_field_probe
-                                .as_ref()
-                                .and_then(|probe| probe(id, field))
-                        })
+                    let value = model
+                        .spell_rec_field_probe
+                        .as_ref()
+                        .filter(|_| id != 0)
+                        .and_then(|probe| probe(id, &field));
+                    match value {
+                        Some(value) => Some(Some(value)),
+                        None => model
+                            .spell_record_probe
+                            .as_ref()
+                            .filter(|_| id != 0)
+                            .and_then(|probe| probe(id))
+                            .map(|_| None),
+                    }
                 };
-                if let Some(value) = found {
-                    return spell_rec_value(lua, value);
+                match found {
+                    Some(Some(value)) => return spell_rec_value(lua, value),
+                    Some(None) => return Err(mlua::Error::runtime("Unknown field name")),
+                    None => {}
                 }
-                // The three string columns keep the book fallback this verb had before the
-                // `Spell.dbc` probe existed: a VM with a spellbook and no catalog (a capture, an
-                // early boot) still answers a learnt spell's name and rank, which is what
-                // `GetSpellNameAndRankForId` beside it does from the same `spell_display`. Every
-                // other column is a DBC row and has nowhere else to come from.
-                let Some(field) =
-                    asked.filter(|f| matches!(f.as_str(), "name" | "nameSubtext" | "rank"))
-                else {
+                // The three string columns fall back on the book: a VM with a spellbook and no
+                // catalog (a capture, an early boot) still answers a learnt spell's name and rank,
+                // which is what `GetSpellNameAndRankForId` beside it does from the same
+                // `spell_display`. Every other column is a DBC row and has nowhere else to come from.
+                if !matches!(field.as_str(), "name" | "nameSubtext" | "rank") {
                     return Ok(Value::Nil);
-                };
+                }
                 let model = lua
                     .app_data_ref::<crate::script::Model>()
                     .expect("model app_data");
-                let Some(d) = spell_id
+                let Some(d) = Some(id)
                     .filter(|&id| id != 0)
                     .and_then(|id| crate::script::spellbook::spell_display(&model, id))
                 else {
@@ -779,58 +963,83 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
         )?,
     )?;
 
-    // `GetSpellRangeData(rangeIndex)` -> `min, max, flags`, the `SpellRange.dbc` row's own three
-    // columns in order. **A row index, not a spell id**, which is the DLL's own usage string
-    // (`Usage: GetSpellRangeData(rangeIndex)`) — the caller gets the index from
-    // `GetSpellRecField(spellId, "rangeIndex")`, the sibling two lines up.
+    // `GetSpellRangeData(rangeIndex)` -> `min, max, flags, name`, the `SpellRange.dbc` row's
+    // columns in the DLL's order. **A row index, not a spell id**, which is the DLL's own usage
+    // string (`Usage: GetSpellRangeData(rangeIndex)`) — the caller gets the index from
+    // `GetSpellRecField(spellId, "rangeIndex")`, the sibling above. A call without a number
+    // raises that line; an index with no row answers one nil.
     //
     // 1.12's Lua reaches a range only through `SpellRangeFunc`-formatted tooltip text, and
     // `C_Spell.IsSpellInRange` answers the *verdict* from the live usable map — so the two yard
     // numbers have no other path out of this client. `flags` bit 0 is the melee family, where
     // `GetMinMaxRange` takes the combat-reach sum instead of the authored pair, so a caller that
-    // ignores it will read 0..5 for every melee ability.
-    //
-    // Three returns rather than a table: there are no field-name strings for this row anywhere in
-    // the DLL's pool, where every table-returning verb's keys are in it — so a flat row is what
-    // it answers. Nothing in grom's corpus calls this verb, which is also why the reading is
-    // recorded here rather than argued for.
+    // ignores it will read 0..5 for every melee ability. `name` is the row's display name in the
+    // client's locale ("Combat Range"), the empty string for a row without one.
     lua.globals().set(
         "GetSpellRangeData",
-        lua.create_function(|lua, index: Option<u32>| {
+        lua.create_function(|lua, index: Value| {
+            let Some(index) = lua_number(&index) else {
+                return Err(mlua::Error::runtime("Usage: GetSpellRangeData(rangeIndex)"));
+            };
+            let index = index as u32;
             let model = lua
                 .app_data_ref::<crate::script::Model>()
                 .expect("model app_data");
-            Ok(
-                match index
-                    .and_then(|i| model.spell_range_probe.as_ref().and_then(|probe| probe(i)))
-                {
-                    Some((min, max, flags)) => (
-                        Some(f64::from(min)),
-                        Some(f64::from(max)),
-                        Some(i64::from(flags)),
-                    ),
-                    None => (None, None, None),
-                },
-            )
+            let Some((min, max, flags)) = model
+                .spell_range_probe
+                .as_ref()
+                .and_then(|probe| probe(index))
+            else {
+                return Ok(MultiValue::from_iter([Value::Nil]));
+            };
+            let name = model
+                .spell_range_name_probe
+                .as_ref()
+                .and_then(|probe| probe(index))
+                .unwrap_or_default();
+            Ok(MultiValue::from_iter([
+                Value::Number(f64::from(min)),
+                Value::Number(f64::from(max)),
+                Value::Integer(i64::from(flags)),
+                Value::String(lua.create_string(&name)?),
+            ]))
         })?,
     )?;
 
-    // `SetLocalRaidTargetIndex(unitStr, raidTargetIndex)`: a mark only this client sees, where
-    // `SetRaidTarget` asks the server to set one for the group.
+    // `SetLocalRaidTargetIndex(unitStr, raidTargetIndex)` -> 1: a mark only this client sees,
+    // where `SetRaidTarget` asks the server to set one for the group.
     //
     // The same queue SuperWoW's own spelling goes through — `SetRaidTarget(unit, index, "local")`,
     // whose third argument is this flag (`script/party.rs`) — so the two names cannot disagree
-    // about what a local mark is, and a 0 clears as it does there. Out of range is dropped rather
-    // than clamped: the DLL's own message is
-    // `SetLocalRaidTargetIndex: raidTargetIndex must be in range 0-8`, so upstream refuses too.
+    // about what a local mark is, and a 0 clears as it does there. The DLL's two raises are kept:
+    // its usage line for anything but a string and a number, and its range line for an index
+    // outside 0-8. A token that names no unit sets nothing and answers nothing.
     lua.globals().set(
         "SetLocalRaidTargetIndex",
-        lua.create_function(|lua, (unit, index): (Option<String>, Option<u8>)| {
-            let (Some(unit), Some(index)) = (unit, index.filter(|&i| i <= 8)) else {
-                return Ok(());
+        lua.create_function(|lua, (unit, index): (Value, Value)| {
+            let (Value::String(unit), Some(index)) = (&unit, lua_number(&index)) else {
+                return Err(mlua::Error::runtime(
+                    "Usage: SetLocalRaidTargetIndex(unitStr, raidTargetIndex)",
+                ));
             };
+            if !(0.0..=8.0).contains(&index) {
+                return Err(mlua::Error::runtime(
+                    "SetLocalRaidTargetIndex: raidTargetIndex must be in range 0-8",
+                ));
+            }
+            let unit = unit.to_string_lossy();
+            let known = {
+                let model = lua
+                    .app_data_ref::<crate::script::Model>()
+                    .expect("model app_data");
+                model.unit(&unit).is_some()
+            };
+            if !known {
+                return Ok(None);
+            }
             let set: mlua::Function = lua.globals().get("SetRaidTarget")?;
-            set.call::<()>((unit, index, 1))
+            set.call::<()>((unit, index as u8, 1))?;
+            Ok(Some(1))
         })?,
     )?;
 
@@ -898,38 +1107,57 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     lua.globals()
         .set("CombatLogFlush", lua.create_function(|_, ()| Ok(()))?)?;
 
-    // `GetSpellPower(school)` -> that school's flat spell-damage bonus, 1-based (1 physical,
-    // 2 holy, 3 fire, 4 nature, 5 frost, 6 shadow, 7 arcane).
+    // `GetSpellPower([mode])` -> seven numbers, one per school in the order physical, holy, fire,
+    // nature, frost, shadow, arcane: the player's `PLAYER_FIELD_MOD_DAMAGE_DONE_POS` and `_NEG`
+    // rows. A lone nil with no player in the world.
     //
-    // **Delegated to `GetSpellBonusDamage`, which this client already answers**, rather than
-    // reading the same descriptor pair a second time. They are one number under two mods' names —
-    // `SuperCleveRoidMacros` says so itself ("Reads the same client field nampower's
-    // `GetSpellPower` does", `ClassicAPI.lua:272`) — and delegating is the only way to guarantee
-    // they cannot drift. A school outside 1..7 answers 0 here, nampower's shape, where the
-    // ClassicAPI spelling raises its usage error; the range is checked before delegating.
+    // `mode` is compared case-blind: `"positive"` answers the first row, `"negative"` the second,
+    // and anything else, a school number an older caller passes included, the DLL's net. The
+    // arithmetic is the DLL's to the letter: it reads both rows as unsigned words, so a negative
+    // row comes back as its two's-complement word, and its net is `pos - neg` on the signed
+    // reading. The server stores the debuff row below zero, so that net is the sum of the two
+    // magnitudes, where `GetSpellBonusDamage` adds the rows.
     lua.globals().set(
         "GetSpellPower",
-        lua.create_function(|lua, school: Option<i64>| {
-            let Some(school) = school.filter(|s| (1..=7).contains(s)) else {
-                return Ok(0);
+        lua.create_function(|lua, mode: Value| {
+            let rows = {
+                let model = lua
+                    .app_data_ref::<crate::script::Model>()
+                    .expect("model app_data");
+                model
+                    .player_combat_stats
+                    .as_ref()
+                    .map(|s| (s.damage_bonus_pos, s.damage_bonus_neg))
             };
-            let bonus: mlua::Function = lua.globals().get("GetSpellBonusDamage")?;
-            bonus.call::<i64>(school)
+            let Some((pos, neg)) = rows else {
+                return Ok(MultiValue::from_vec(vec![Value::Nil]));
+            };
+            let mode = match &mode {
+                Value::String(s) => s.to_string_lossy().to_ascii_lowercase(),
+                _ => String::new(),
+            };
+            let mut out = Vec::with_capacity(7);
+            for i in 0..7 {
+                out.push(Value::Integer(match mode.as_str() {
+                    "positive" => i64::from(pos[i] as u32),
+                    "negative" => i64::from(neg[i] as u32),
+                    _ => i64::from(pos[i]) - i64::from(neg[i]),
+                }));
+            }
+            Ok(MultiValue::from_vec(out))
         })?,
     )?;
 
-    // `GetRaidTargets()` -> the 8-slot raid-target board as `{ [mark] = guidToken }`, a mark with
-    // nothing on it absent.
+    // `GetRaidTargets()` -> the 8-slot raid-target board as `{ [mark] = guidToken }`, every mark
+    // 1..8 present and an empty one the zero GUID `"0x0000000000000000"`, as the DLL fills it.
     //
     // **The board, not a scan of named units.** `GetRaidTargetIndex(unit)` answers the other
     // direction and can only report a mark on a unit some token already names; this is the
     // reference's own table, so a skull on a mob nobody has targeted is in it — which is most of
     // what marks are for.
     //
-    // Absent rather than a zero GUID for an empty mark: a caller walks this with `pairs` or tests
-    // `t[8]`, and `"0x0000000000000000"` is a string that passes both. The GUID spelling is the
-    // one every other `compat/` verb writes, so a mark can be compared against a `UnitGUID`
-    // return without converting.
+    // The GUID spelling is the one every other `compat/` verb writes, so a mark can be compared
+    // against a `UnitGUID` return without converting.
     lua.globals().set(
         "GetRaidTargets",
         lua.create_function(|lua, ()| {
@@ -941,59 +1169,81 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
             };
             let t = lua.create_table()?;
             for (i, guid) in board.into_iter().enumerate() {
-                if guid != 0 {
-                    t.set(i as i64 + 1, crate::script::guid_token(guid))?;
-                }
+                t.set(i as i64 + 1, crate::script::guid_token(guid))?;
             }
             Ok(t)
         })?,
     )?;
 
-    // `LearnTalentRank(talentPage, talentIndex, rank)`: learn that talent up to `rank`.
+    // `LearnTalentRank(talentPage, talentIndex, rank)` -> 1: learn that talent up to `rank`.
     //
     // 1.12 has only `LearnTalent(tab, index)`, which learns the **next** rank — the server reads
     // the current one and adds one — so reaching a named rank means pressing it once per missing
     // rank. That is exactly what a player clicking the button does, and the server's own rules
-    // (points available, prerequisites, the tier gate) apply to each press the same way.
+    // (points available, prerequisites, the tier gate) apply to each press the same way. The DLL
+    // writes the rank into one `CMSG_LEARN_TALENT`; the presses are the stock send, so they are
+    // what goes out here.
     //
-    // **The earlier reason for leaving this out was that the burst cannot be checked before it is
-    // sent**, which is true and is not a reason to withhold it: the check that matters is the
-    // server's, the client has never had another, and a refused press costs a red line. What this
-    // *can* check locally is cheaper and worth doing — the talent's own current and maximum rank
-    // are in the fed snapshot, so a call that asks for a rank already held queues nothing, and one
-    // that asks past the maximum is clamped to it rather than sending presses the server will
-    // refuse.
+    // The burst cannot be checked before it is sent, and need not be: the check that matters is
+    // the server's, the client has never had another, and a refused press costs a red line. What
+    // this *can* check locally is cheaper and worth doing — the talent's own current and maximum
+    // rank are in the fed snapshot, so a call that asks for a rank already held queues nothing,
+    // and one that asks past the maximum is clamped to it rather than sending presses the server
+    // will refuse.
     //
-    // No return value, as `LearnTalent` has none.
+    // The argument checks and their messages are the DLL's: three numbers, page 1-3, index 1-32,
+    // rank 1-5, then the page and the index against the tree the player really has.
     lua.globals().set(
         "LearnTalentRank",
-        lua.create_function(
-            |lua, (page, index, rank): (Option<u32>, Option<u32>, Option<u32>)| {
-                let (Some(page), Some(index), Some(rank)) = (page, index, rank) else {
-                    return Ok(());
-                };
-                let mut model = lua
-                    .app_data_mut::<crate::script::Model>()
-                    .expect("model app_data");
-                // The talent's own row, which is 1-based on both axes as `GetTalentInfo` is.
-                let found = page
-                    .checked_sub(1)
-                    .and_then(|t| model.talents.talents.get(t as usize))
-                    .and_then(|rows| index.checked_sub(1).and_then(|i| rows.get(i as usize)))
-                    .map(|t| (t.rank, t.max_rank));
-                let Some((have, max)) = found else {
-                    return Ok(());
-                };
-                let want = rank.min(max);
-                for _ in have..want {
-                    model.talent_learns.push((page, index));
-                }
-                Ok(())
-            },
-        )?,
+        lua.create_function(|lua, (page, index, rank): (Value, Value, Value)| {
+            let (Some(page), Some(index), Some(rank)) =
+                (lua_number(&page), lua_number(&index), lua_number(&rank))
+            else {
+                return Err(mlua::Error::runtime(
+                    "Usage: LearnTalentRank(talentPage, talentIndex, rank)",
+                ));
+            };
+            let (page, index, rank) = (page as i64, index as i64, rank as i64);
+            if !(1..=3).contains(&page) {
+                return Err(mlua::Error::runtime(
+                    "LearnTalentRank: talentPage must be in range 1-3",
+                ));
+            }
+            if !(1..=32).contains(&index) {
+                return Err(mlua::Error::runtime(
+                    "LearnTalentRank: talentIndex must be in range 1-32",
+                ));
+            }
+            if !(1..=5).contains(&rank) {
+                return Err(mlua::Error::runtime(
+                    "LearnTalentRank: rank must be in range 1-5",
+                ));
+            }
+            let (page, index, rank) = (page as u32, index as u32, rank as u32);
+            let mut model = lua
+                .app_data_mut::<crate::script::Model>()
+                .expect("model app_data");
+            // The talent's own row, which is 1-based on both axes as `GetTalentInfo` is.
+            let Some(rows) = model.talents.talents.get(page as usize - 1) else {
+                return Err(mlua::Error::runtime(
+                    "LearnTalentRank: talent page/index out of bounds",
+                ));
+            };
+            let Some((have, max)) = rows.get(index as usize - 1).map(|t| (t.rank, t.max_rank))
+            else {
+                return Err(mlua::Error::runtime(
+                    "LearnTalentRank: talent index not present in selected tab",
+                ));
+            };
+            let want = rank.min(max);
+            for _ in have..want {
+                model.talent_learns.push((page, index));
+            }
+            Ok(1)
+        })?,
     )?;
 
-    // `DisenchantAll(itemIdOrName | quality, [includeSoulbound])`: cast Disenchant on every
+    // `DisenchantAll(itemIdOrName | quality, [includeSoulbound])` -> 1: cast Disenchant on every
     // matching bag item, one after another.
     //
     // **The sequencer is `benilla-app`'s `spell/disenchant.rs`**, and the DLL specifies it
@@ -1004,30 +1254,48 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     // item id, `greens`/`blues`/`purples` are qualities and pipe-combine, anything else is a
     // name", and it is parsed once, app-side, where the bag walk that uses it lives.
     //
-    // `includeSoulbound` is the second argument's own doc line, verbatim from the pool:
-    // "optional number - pass 1 to include soulbound items (defaults to 0)". So `1` includes
-    // them and anything else — including `true`, which a Lua caller might reach for — does not,
-    // because the doc says *number*.
+    // `includeSoulbound` is a number and any nonzero one includes them; `true`, which a Lua
+    // caller might reach for, is not a number and does not.
     //
-    // No return value: upstream's is a slash command's worth of work, reported in chat.
+    // Two raises, both the DLL's: its usage text for an argument that is neither a number nor a
+    // string, and "You do not have the Disenchant spell" when 13262 is not in the book. The 1 is
+    // "the run is queued": the DLL's 0 for a first pass that finds nothing to disenchant is told
+    // in chat by the sequencer, which is where the bag walk is.
     lua.globals().set(
         "DisenchantAll",
-        lua.create_function(|lua, (filter, soulbound): (Option<Value>, Option<Value>)| {
-            let filter = match filter {
-                Some(Value::Integer(n)) => n.to_string(),
-                Some(Value::Number(n)) => (n as i64).to_string(),
-                Some(Value::String(s)) => s.to_str()?.to_string(),
-                _ => return Ok(()),
+        lua.create_function(|lua, (filter, soulbound): (Value, Value)| {
+            let filter = match &filter {
+                Value::Integer(n) => n.to_string(),
+                Value::Number(n) => (*n as i64).to_string(),
+                Value::String(s) => s.to_str()?.to_string(),
+                _ => {
+                    return Err(mlua::Error::runtime(
+                        "Usage: DisenchantAll(itemIdOrName, [includeSoulbound]) or \
+                         DisenchantAll(quality, [includeSoulbound])\n\
+                         quality: \"greens\", \"blues\", \"purples\", or combinations like \
+                         \"greens|blues\" or \"greens|blues|purples\"\n\
+                         itemIdOrName: item ID (number) or item name (string)\n\
+                         includeSoulbound: optional number - pass 1 to include soulbound items \
+                         (defaults to 0)",
+                    ))
+                }
             };
             let mut model = lua
                 .app_data_mut::<crate::script::Model>()
                 .expect("model app_data");
+            if !model
+                .spellbook
+                .slots
+                .iter()
+                .any(|s| s.spell_id == DISENCHANT_SPELL)
+            {
+                return Err(mlua::Error::runtime("You do not have the Disenchant spell"));
+            }
             model.disenchant_asks.push(crate::script::DisenchantAsk {
                 filter,
-                include_soulbound: matches!(soulbound, Some(Value::Integer(1)))
-                    || matches!(soulbound, Some(Value::Number(n)) if n == 1.0),
+                include_soulbound: lua_number(&soulbound).is_some_and(|n| n != 0.0),
             });
-            Ok(())
+            Ok(1)
         })?,
     )?;
 
@@ -1080,12 +1348,21 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     // The chunk is a string of Lua, run at global scope by the app's drain, which is where the
     // queue's state lives. A syntax error is reported there, through the usual error path: this
     // verb cannot report it, because the chunk does not run until a later frame.
+    //
+    // A priority left out is 1, the DLL's resting value, which runs ahead of the 2 and 3 a
+    // caller writes for "after queued spells". A first argument that is no string raises the
+    // usage line.
     lua.globals().set(
         "QueueScript",
-        lua.create_function(|lua, (chunk, priority): (Option<String>, Option<i64>)| {
-            let Some(chunk) = chunk.filter(|c| !c.is_empty()) else {
-                return Ok(());
+        lua.create_function(|lua, (chunk, priority): (Value, Option<Value>)| {
+            let Some(chunk) = lua_text(&chunk) else {
+                return Err(mlua::Error::runtime(
+                    "Usage: QueueScript(\"script\", (optional)priority)",
+                ));
             };
+            if chunk.is_empty() {
+                return Ok(());
+            }
             let mut model = lua
                 .app_data_mut::<crate::script::Model>()
                 .expect("model app_data");
@@ -1093,7 +1370,10 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
                 .queue_requests
                 .push(crate::script::QueueRequest::Script {
                     chunk,
-                    priority: priority.unwrap_or(0),
+                    priority: priority
+                        .as_ref()
+                        .and_then(lua_number)
+                        .map_or(1, |p| p as i64),
                 });
             Ok(())
         })?,
@@ -1388,72 +1668,81 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // `GetSpellNameAndRankForId(spellID)` -> name, rank. DoiteAuras' hardest-leaned-on nampower
+    // `GetSpellNameAndRankForId(spellId)` -> name, rank. DoiteAuras' hardest-leaned-on nampower
     // call (18 sites): every aura it tracks by id resolves its label through this before falling
     // back to a 200-slot spellbook scan. Both values come off the same `Spell.dbc` display row
-    // `GetSpellRecField` reads, so the two can never disagree. An id with no row answers nothing,
-    // not an empty string, so the caller's `if name then` fallback still fires.
+    // `GetSpellRecField` reads, so the two can never disagree. A spell without a rank line
+    // answers the empty string for it. The DLL raises for the two failures and so does this: its
+    // usage line without a number, `Spell not found` for an id no row owns.
     lua.globals().set(
         "GetSpellNameAndRankForId",
-        lua.create_function(|lua, spell_id: Option<u32>| {
+        lua.create_function(|lua, spell_id: Value| {
+            let Some(id) = lua_number(&spell_id) else {
+                return Err(mlua::Error::runtime(
+                    "Usage: GetSpellNameAndRankForId(spellId)",
+                ));
+            };
             let model = lua
                 .app_data_ref::<crate::script::Model>()
                 .expect("model app_data");
-            let found = spell_id.and_then(|id| crate::script::spellbook::spell_display(&model, id));
-            Ok(match found {
-                Some(d) => (Some(d.name), Some(d.rank.unwrap_or_default())),
-                None => (None, None),
-            })
+            match crate::script::spellbook::spell_display(&model, id as u32) {
+                Some(d) => Ok((d.name, d.rank.unwrap_or_default())),
+                None => Err(mlua::Error::runtime("Spell not found")),
+            }
         })?,
     )?;
 
-    // `GetSpellIdForName(name)` -> spellID, and `GetSpellSlotTypeIdForName(name)` -> slot,
-    // bookType. The player's own book is the only name->id source this client has: `Spell.dbc` is
-    // keyed by id, and a sweep of the whole table would answer with whichever rank happened to
-    // sort first, for a spell the player may not even know. Both answer the **highest** rank
-    // known, which is what naming a spell means everywhere else in this API — `CastSpellByName`
-    // included.
+    // `GetSpellIdForName(spellName)` -> spellId, and `GetSpellSlotTypeIdForName(spellName)` ->
+    // slot, bookType, spellId. The player's own book is the only name->id source, here as in the
+    // DLL, which asks the client's own `/cast` resolver: `Spell.dbc` is keyed by id, and a sweep
+    // of the whole table would answer with whichever rank happened to sort first, for a spell the
+    // player may not even know. [`named_spell`] is that resolver's grammar.
+    //
+    // A miss is a **number**, not nil: `0` from the first, and `0, "unknown", 0` from the second,
+    // whose callers gate on `slot > 0 and (bookType == "spell" or bookType == "pet")`. Anything
+    // but a string raises the usage line.
     lua.globals().set(
         "GetSpellIdForName",
-        lua.create_function(|lua, name: Option<String>| {
+        lua.create_function(|lua, name: Value| {
+            let Value::String(name) = &name else {
+                return Err(mlua::Error::runtime("Usage: GetSpellIdForName(spellName)"));
+            };
             let model = lua
                 .app_data_ref::<crate::script::Model>()
                 .expect("model app_data");
-            Ok(name.and_then(|name| {
-                book_slots(&model)
-                    .filter(|(_, _, s)| s.name == name)
-                    .map(|(_, _, s)| s.spell_id)
-                    .next_back()
-            }))
+            Ok(
+                crate::script::spellbook::named_spell(&model, &name.to_string_lossy())
+                    .map_or(0, |(_, _, id)| id),
+            )
         })?,
     )?;
 
     lua.globals().set(
         "GetSpellSlotTypeIdForName",
-        lua.create_function(|lua, name: Option<String>| {
+        lua.create_function(|lua, name: Value| {
+            let Value::String(name) = &name else {
+                return Err(mlua::Error::runtime(
+                    "Usage: GetSpellSlotTypeIdForName(spellName)",
+                ));
+            };
             let model = lua
                 .app_data_ref::<crate::script::Model>()
                 .expect("model app_data");
-            let hit = name.and_then(|name| {
-                book_slots(&model)
-                    .filter(|(_, _, s)| s.name == name)
-                    .map(|(i, book, _)| (i, book))
-                    .next_back()
-            });
-            // The caller's gate is `slot > 0 and (bookType == "spell" or bookType == "pet")`, so
-            // a miss has to answer nothing rather than slot 0 in a named book.
-            Ok(match hit {
-                Some((i, book)) => (Some(i), Some(book)),
-                None => (None, None),
-            })
+            Ok(
+                match crate::script::spellbook::named_spell(&model, &name.to_string_lossy()) {
+                    Some((slot, book, id)) => (slot, book, id),
+                    None => (0, "unknown", 0),
+                },
+            )
         })?,
     )?;
 
-    // `GetSpellDuration(spellID[, ignoreModifiers])` -> ms. Upstream: the channel length for a
+    // `GetSpellDuration(spellId [, ignoreModifiers])` -> ms. Upstream: the channel length for a
     // channelled spell, the first aura effect's length otherwise; 0 for a spell with no duration,
-    // nil for an id that is not a spell. The number is `SpellDuration.dbc`'s, through the same
-    // reader that answers nampower's `SPELL_START_*` `arg7` ([`ui_cast_events::aura_duration_ms`]),
-    // so the event and the query can never disagree.
+    // nil for an id that is not a spell, its usage line without a number. The number is
+    // `SpellDuration.dbc`'s, through the same reader that answers nampower's `SPELL_START_*`
+    // `arg7` ([`ui_cast_events::aura_duration_ms`]), so the event and the query can never
+    // disagree.
     //
     // `ignoreModifiers` is accepted and ignored, which costs nothing here: it asks for the *base*
     // duration, and the base is all this client has — `spell/mods.rs` stores the server's
@@ -1461,74 +1750,87 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     lua.globals().set(
         "GetSpellDuration",
         lua.create_function(
-            |lua, (spell_id, _ignore_modifiers): (Option<u32>, Option<mlua::Value>)| {
+            |lua, (spell_id, _ignore_modifiers): (Value, Option<Value>)| {
+                let Some(id) = lua_number(&spell_id) else {
+                    return Err(mlua::Error::runtime(
+                        "Usage: GetSpellDuration(spellId [, ignoreModifiers])",
+                    ));
+                };
                 let model = lua
                     .app_data_ref::<crate::script::Model>()
                     .expect("model app_data");
-                let Some(id) = spell_id else {
-                    return Ok(None);
-                };
                 // `None` only for an id no spell owns, as upstream spells it: a real spell whose
                 // length this client cannot state answers 0, which the caller reads as "no duration"
                 // and falls back on. Collapsing the two would make every unknown id look permanent.
                 Ok(model
                     .spell_mechanic_probe
                     .as_ref()
-                    .and_then(|probe| probe(id))
+                    .and_then(|probe| probe(id as u32))
                     .map(|d| d.duration_ms))
             },
         )?,
     )?;
 
-    // `GetPlayerAuraDuration(auraSlot)` -> spellID, durationMs, expirationTimeMs.
+    // `GetPlayerAuraDuration(auraSlot)` -> spellId, remainingMs, expirationTimeMs.
     //
     // The slot is the **raw 0-based** one (0..31 buffs, 32..47 debuffs), as upstream documents it
-    // and as `SuperCleveRoidMacros/NampowerAPI.lua:3327-3333` reads it. That is deliberately not
-    // `GetUnitField`'s numbering, which is 1-based: the two are different APIs with different
-    // conventions, and matching them to each other would break both callers.
+    // and as `SuperCleveRoidMacros/NampowerAPI.lua:3327-3333` reads it — the wire's own slot,
+    // which is what `AuraState::slot` holds. That is deliberately not `GetUnitField`'s numbering,
+    // which is 1-based: the two are different APIs with different conventions.
     //
-    // Milliseconds on both numbers, and the expiration is on `GetTime()`'s clock — the same pair
-    // `UnitBuff`'s duration path carries, scaled.
+    // Three numbers for every slot in the band, as the DLL reads three cells: an empty slot is
+    // `0, 0, 0`, which the consumer's `spellId and spellId > 0` walk skips. The second is the
+    // time **left**, floored at 0, and the third the expiry on `GetTime()`'s clock, both in
+    // milliseconds; an aura the server gave no length answers 0 for both. A slot past 47
+    // answers one nil, and a call without a number raises the usage line.
     lua.globals().set(
         "GetPlayerAuraDuration",
-        lua.create_function(|lua, slot: Option<u32>| {
+        lua.create_function(|lua, slot: Value| {
+            let Some(slot) = lua_number(&slot) else {
+                return Err(mlua::Error::runtime(
+                    "Usage: GetPlayerAuraDuration(auraSlot)",
+                ));
+            };
+            let slot = slot as u32;
+            if slot as usize >= AURA_SLOTS {
+                return Ok(MultiValue::from_iter([Value::Nil]));
+            }
+            let now: f64 = lua.globals().get("__benilla_now").unwrap_or(0.0);
             let model = lua
                 .app_data_ref::<crate::script::Model>()
                 .expect("model app_data");
-            let Some(slot) = slot else {
-                return Ok((None, None, None));
-            };
-            // An empty slot answers nothing at all: the consumer counts occupied slots by walking
-            // 0..47 and testing `spellId and spellId > 0`.
-            let ms = |secs: f64| (secs * 1000.0).max(0.0) as u32;
-            // `AuraState::slot` is stored 1-based, the numbering `GetUnitField` reports; this
-            // verb's argument is the raw 0-based one, so the two differ by exactly this step.
-            let found = slot.checked_add(1).and_then(|want| {
-                model
-                    .auras
-                    .get("player")
-                    .and_then(|list| list.iter().find(|a| u32::from(a.slot) == want))
-            });
-            Ok(match found {
-                Some(a) => (
-                    Some(a.spell_id),
-                    Some(ms(a.duration)),
-                    Some(ms(a.expiration_time)),
+            let found = model
+                .auras
+                .get("player")
+                .and_then(|list| list.iter().find(|a| u32::from(a.slot) == slot));
+            let ms = |secs: f64| (secs * 1000.0).max(0.0).round() as i64;
+            let (spell_id, remaining, expiration) = match found {
+                Some(a) if a.expiration_time > 0.0 => (
+                    a.spell_id,
+                    ms(a.expiration_time - now),
+                    ms(a.expiration_time),
                 ),
-                None => (None, None, None),
-            })
+                Some(a) => (a.spell_id, 0, 0),
+                None => (0, 0, 0),
+            };
+            Ok(MultiValue::from_iter([
+                Value::Integer(i64::from(spell_id)),
+                Value::Integer(remaining),
+                Value::Integer(expiration),
+            ]))
         })?,
     )?;
 
-    // `IsSpellUsable(spellID|name)` -> usable, oom and `IsSpellInRange(spellID|name[, unit])`.
+    // `IsSpellUsable(spellId|name)` -> usable, oom and `IsSpellInRange(spellId|name[, unit])`.
     //
     // Both read the live map `ui_action::state`'s feed pushes, which is the reference's own usable
     // walk (`0x6e3d60`) and range verdict (`0x4e56f0`) — the same computation the action bar greys
     // its buttons with, so a spell on a bar and the same spell asked for here cannot disagree.
     //
-    // **Only the player's own book answers**, which is upstream's stated contract ("nil on error
-    // (spell not in spellbook)"). A name resolves through the book as `GetSpellIdForName` does,
-    // highest rank first.
+    // A name resolves through the book as `GetSpellIdForName` does. The DLL's raises are kept,
+    // each with its own text ([`usable_spell_arg`]): the usage line, an id of 0, a name the book
+    // does not hold, an id no row owns. What the map covers is the player's own book, so a real
+    // spell outside it answers nil where the DLL would run the walk for it.
     //
     // Why these two matter more than a missing-global warning: DoiteAuras' `_SafeSpellUsable`
     // returns `1, 0` — usable, not out of power — when `IsSpellUsable` is absent, so every
@@ -1536,17 +1838,17 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     // wrong *shape* lands in the same place, which is what the return comment below is about.
     lua.globals().set(
         "IsSpellUsable",
-        lua.create_function(|lua, ident: Option<mlua::Value>| {
+        lua.create_function(|lua, ident: Value| {
             let model = lua
                 .app_data_ref::<crate::script::Model>()
                 .expect("model app_data");
-            let Some(found) = spell_ident(&model, ident.as_ref()).and_then(|id| {
-                model
-                    .spell_usable
-                    .get(&id)
-                    .copied()
-                    .map(|u| (u.usable, u.out_of_power))
-            }) else {
+            let id = usable_spell_arg(&model, &ident, "IsSpellUsable")?;
+            let Some(found) = model
+                .spell_usable
+                .get(&id)
+                .copied()
+                .map(|u| (u.usable, u.out_of_power))
+            else {
                 return Ok((None, None));
             };
             // **1/0, and never nil for a spell the book knows.** Its callers switch on the
@@ -1554,52 +1856,66 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
             // has a branch labelled "IsSpellUsable returned 0 = wrong stance/form, not enough
             // power type", reading the value straight out of `pcall(IsSpellUsable, …)`, and
             // DoiteAuras' `_SafeSpellUsable` accepts an answer only `if ok and u ~= nil`
-            // (`DoiteConditions.lua:970`). Handed nil it walked its fallback chain to
-            // "treat as usable so icon doesn't die forever" (`:1022`), so **every** Usable-mode
-            // aura lit on cooldown alone, with stance, rage, range and reagents ignored. 0 is
+            // (`DoiteConditions.lua:970`). Handed nil it walks its fallback chain to
+            // "treat as usable so icon doesn't die forever" (`:1022`), and **every** Usable-mode
+            // aura lights on cooldown alone, with stance, rage, range and reagents ignored. 0 is
             // truthy in Lua, which would matter if a caller tested the value for truth; no caller
             // in the corpus does so unguarded: `AlternativeClassicActionBars/Button.lua:1907`
             // writes `elseif usable and usable ~= 0 then`, which is a line nobody writes against
             // a function that answers 1/nil — it is the clearest statement of the convention in
             // the corpus, and the rest compare `== 1`.
-            //
-            // The second return was already 0/1 rather than `IsUsableAction`'s 1/nil, so this
-            // makes the pair one convention instead of two.
             Ok((Some(u32::from(found.0)), Some(u32::from(found.1))))
         })?,
     )?;
 
     lua.globals().set(
         "IsSpellInRange",
-        lua.create_function(
-            |lua, (ident, unit): (Option<mlua::Value>, Option<String>)| {
-                let model = lua
-                    .app_data_ref::<crate::script::Model>()
-                    .expect("model app_data");
-                // The feed measures against the **current target**, as the action bar's own range
-                // light does. A caller naming any other unit gets nil rather than the target's
-                // answer wearing another unit's name — upstream defaults the argument to "target",
-                // and that default is the case this can answer honestly.
-                let asked = unit.unwrap_or_else(|| "target".to_string());
-                if !model
-                    .unit(&asked)
-                    .zip(model.unit("target"))
-                    .is_some_and(|(a, b)| a.guid != 0 && a.guid == b.guid)
-                {
-                    return Ok(None);
-                }
-                Ok(spell_ident(&model, ident.as_ref())
-                    .and_then(|id| model.spell_usable.get(&id))
-                    .and_then(|u| u.in_range)
-                    .map(u32::from))
-            },
-        )?,
+        lua.create_function(|lua, (ident, unit): (Value, Option<Value>)| {
+            let model = lua
+                .app_data_ref::<crate::script::Model>()
+                .expect("model app_data");
+            let id = usable_spell_arg(&model, &ident, "IsSpellInRange")?;
+            // `-1` for a spell whose first effect does not aim at one unit or object: the DLL
+            // answers that before it looks at the unit, so a caller can tell "no range to
+            // measure" from "out of range".
+            let aimed = model
+                .spell_rec_field_probe
+                .as_ref()
+                .and_then(|probe| probe(id, "effectImplicitTargetA"))
+                .and_then(|v| match v {
+                    crate::script::RecValue::Ints(a) => a.first().copied(),
+                    _ => None,
+                });
+            if aimed.is_some_and(|a| !RANGED_TARGET_KINDS.contains(&a)) {
+                return Ok(Some(-1));
+            }
+            // The feed measures against the **current target**, as the action bar's own range
+            // light does. A caller naming any other unit gets nil rather than the target's
+            // answer wearing another unit's name — upstream defaults the argument to "target",
+            // and that default is the case this can answer honestly.
+            let asked = match &unit {
+                Some(Value::String(s)) => s.to_string_lossy(),
+                _ => "target".to_string(),
+            };
+            if !model
+                .unit(&asked)
+                .zip(model.unit("target"))
+                .is_some_and(|(a, b)| a.guid != 0 && a.guid == b.guid)
+            {
+                return Ok(None);
+            }
+            Ok(model
+                .spell_usable
+                .get(&id)
+                .and_then(|u| u.in_range)
+                .map(i64::from))
+        })?,
     )?;
 
     // `GetAmmo()` -> ammoItemID, totalCount. The equipped ammo slot is the doll's slot 0, whose
     // `count` the app already sums across the bags (quivers included) for the low-ammo alert, so
-    // this is the same total the reference's own counter shows. Empty answers nothing, not 0 —
-    // upstream's wrapper documents "(or nil, nil if unavailable)".
+    // this is the same total the reference's own counter shows. No ammo equipped answers **one**
+    // nil, the DLL's single push.
     lua.globals().set(
         "GetAmmo",
         lua.create_function(|lua, ()| {
@@ -1607,8 +1923,11 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
                 .app_data_ref::<crate::script::Model>()
                 .expect("model app_data");
             Ok(match model.inventory_slots[0].as_ref() {
-                Some(a) if a.item_id != 0 => (Some(a.item_id), Some(a.count)),
-                _ => (None, None),
+                Some(a) if a.item_id != 0 => MultiValue::from_iter([
+                    Value::Integer(i64::from(a.item_id)),
+                    Value::Integer(i64::from(a.count)),
+                ]),
+                _ => MultiValue::from_iter([Value::Nil]),
             })
         })?,
     )?;
@@ -1683,32 +2002,56 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     // `GetItemLevel(itemId)` (v2.14+) -> the cache row's `ItemLevel`. No 1.12 binding answers it:
     // `GetItemInfo`'s fourth value is the *required* level, and later clients are the ones that
     // insert `itemLevel` there. BetterCharacterPanel's whole item-level column is this call.
+    //
+    // A miss **raises** `Item not found in DBCache`, the DLL's own message, where the two stats
+    // getters below answer nil for the same miss — BetterCharacterPanel wraps this one in `pcall`
+    // (`BetterCharacterPanel-lib.lua:177`), which is only worth doing for a function that can
+    // raise. The row is asked for on the way out, so the retry succeeds.
     lua.globals().set(
         "GetItemLevel",
-        lua.create_function(|lua, item_id: Option<u32>| Ok(item_record(lua, item_id)?.item_level))?,
-    )?;
-
-    // `GetItemStats(itemId, [copy])` -> the cache row as a table. `copy` is accepted and ignored:
-    // it asks nampower not to hand back its reused table, and every call here builds a fresh one.
-    lua.globals().set(
-        "GetItemStats",
-        lua.create_function(|lua, (item_id, _copy): (Option<u32>, Option<Value>)| {
-            item_stats_table(lua, &item_record(lua, item_id)?)
+        lua.create_function(|lua, item_id: Value| {
+            let Some(id) = lua_number(&item_id) else {
+                return Err(mlua::Error::runtime("Usage: GetItemLevel(itemId)"));
+            };
+            item_cached(lua, id as u32)
+                .map(|v| v.item_level)
+                .ok_or_else(|| mlua::Error::runtime("Item not found in DBCache"))
         })?,
     )?;
 
-    // `GetItemStatsField(itemId, fieldName, [copy])` -> one field of that table: nil for a name
-    // this client has no number for (the omissions are listed on [`item_stats_table`]), and a
-    // raise for an item the cache has never seen, as [`item_record`] explains.
+    // `GetItemStats(itemId, [copy])` -> the cache row as a table, nil for an item the cache has
+    // not seen (and the row is asked for, as `GetItemInfo` asks). `copy` is accepted and ignored:
+    // it asks nampower not to hand back its reused table, and every call here builds a fresh one.
+    lua.globals().set(
+        "GetItemStats",
+        lua.create_function(|lua, (item_id, _copy): (Value, Option<Value>)| {
+            let Some(id) = lua_number(&item_id) else {
+                return Err(mlua::Error::runtime("Usage: GetItemStats(itemId, [copy])"));
+            };
+            Ok(match item_cached(lua, id as u32) {
+                Some(v) => Value::Table(item_stats_table(lua, &v)?),
+                None => Value::Nil,
+            })
+        })?,
+    )?;
+
+    // `GetItemStatsField(itemId, fieldName, [copy])` -> one field of that table: nil for an item
+    // the cache has not seen, and the DLL's `Unknown field name` raise for a name that is not one
+    // of [`ITEM_STATS_FIELDS`].
     lua.globals().set(
         "GetItemStatsField",
         lua.create_function(
-            |lua, (item_id, field, _copy): (Option<u32>, Option<String>, Option<Value>)| {
-                let record = item_record(lua, item_id)?;
-                let Some(field) = field else {
+            |lua, (item_id, field, _copy): (Value, Value, Option<Value>)| {
+                let (Some(id), Some(field)) = (lua_number(&item_id), lua_text(&field)) else {
+                    return Err(mlua::Error::runtime(
+                        "Usage: GetItemStatsField(itemId, fieldName, [copy])",
+                    ));
+                };
+                let Some(record) = item_cached(lua, id as u32) else {
                     return Ok(Value::Nil);
                 };
-                item_stats_table(lua, &record)?.get::<Value>(field)
+                item_stats_field(lua, &record, &field)?
+                    .ok_or_else(|| mlua::Error::runtime("Unknown field name"))
             },
         )?,
     )?;
@@ -1730,46 +2073,65 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     )?;
 
     // `CancelPlayerAuraSpellId(spellId, [ignoreMissing])` and `CancelPlayerAuraSlot(auraSlot)`
-    // (v2.35+): the two ways to drop one of the player's own auras without first finding its
-    // 1-based buff index, which is what stock `CancelPlayerBuff` demands and what makes it awkward
-    // from a macro. Both queue the spell id onto the same `CMSG_CANCEL_AURA` queue
-    // `CancelPlayerBuff` and `CancelUnitBuff` use, so the three cannot disagree.
+    // (v2.35+) -> 1 or 0: the two ways to drop one of the player's own auras without first
+    // finding its 1-based buff index, which is what stock `CancelPlayerBuff` demands and what
+    // makes it awkward from a macro. Both queue the spell id onto the same `CMSG_CANCEL_AURA`
+    // queue `CancelPlayerBuff` and `CancelUnitBuff` use, so the three cannot disagree.
     //
     // `auraSlot` is the **raw 0-based** descriptor slot, as upstream states and as the buff and
-    // debuff events report it — not the Lua index. `AuraState::slot` is that number.
+    // debuff events report it — not the Lua index. `AuraState::slot` is that number, and only the
+    // 32 buff slots can be cancelled: a debuff slot answers 0.
     //
-    // No return value on any path, as `CancelPlayerBuff` has none, and a missing aura is a silent
-    // no-op whatever `ignoreMissing` says: the flag asks upstream not to complain, and there is
-    // nothing here that would have complained. Accepted and ignored rather than refused, so a
-    // caller passing it is not surprised.
+    // `1` is "the cancel was queued", `0` every refusal: no such aura, a spell id of 0, an aura
+    // the player cannot cancel. `ignoreMissing` of 1 turns the first of those into a 1 with
+    // nothing sent, which is the flag's purpose — a macro that drops a buff it may not have.
     lua.globals().set(
         "CancelPlayerAuraSpellId",
-        lua.create_function(
-            |lua, (spell_id, _ignore_missing): (Option<u32>, Option<Value>)| {
-                let Some(spell_id) = spell_id.filter(|&id| id != 0) else {
-                    return Ok(());
-                };
-                let mut model = lua
-                    .app_data_mut::<crate::script::Model>()
-                    .expect("model app_data");
-                if model
-                    .auras
-                    .get("player")
-                    .is_some_and(|l| l.iter().any(|a| a.spell_id == spell_id && a.cancelable))
-                {
+        lua.create_function(|lua, (spell_id, ignore_missing): (Value, Option<Value>)| {
+            let Some(spell_id) = lua_number(&spell_id) else {
+                return Err(mlua::Error::runtime(
+                    "Usage: CancelPlayerAuraSpellId(spellId, [ignoreMissing])",
+                ));
+            };
+            let spell_id = spell_id as u32;
+            if spell_id == 0 {
+                return Ok(0);
+            }
+            let ignore_missing = ignore_missing
+                .as_ref()
+                .and_then(lua_number)
+                .is_some_and(|n| n as i64 == 1);
+            let mut model = lua
+                .app_data_mut::<crate::script::Model>()
+                .expect("model app_data");
+            let held = model
+                .auras
+                .get("player")
+                .and_then(|l| l.iter().find(|a| a.spell_id == spell_id))
+                .map(|a| a.cancelable);
+            Ok(match held {
+                Some(true) => {
                     model.cancel_aura_requests.push(spell_id);
+                    1
                 }
-                Ok(())
-            },
-        )?,
+                Some(false) => 0,
+                None => i64::from(ignore_missing),
+            })
+        })?,
     )?;
 
     lua.globals().set(
         "CancelPlayerAuraSlot",
-        lua.create_function(|lua, aura_slot: Option<u32>| {
-            let Some(aura_slot) = aura_slot else {
-                return Ok(());
+        lua.create_function(|lua, aura_slot: Value| {
+            let Some(aura_slot) = lua_number(&aura_slot) else {
+                return Err(mlua::Error::runtime(
+                    "Usage: CancelPlayerAuraSlot(auraSlot)",
+                ));
             };
+            let aura_slot = aura_slot as u32;
+            if aura_slot >= 32 {
+                return Ok(0);
+            }
             let mut model = lua
                 .app_data_mut::<crate::script::Model>()
                 .expect("model app_data");
@@ -1778,10 +2140,13 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
                     .find(|a| u32::from(a.slot) == aura_slot && a.cancelable)
                     .map(|a| a.spell_id)
             });
-            if let Some(spell_id) = found {
-                model.cancel_aura_requests.push(spell_id);
-            }
-            Ok(())
+            Ok(match found {
+                Some(spell_id) => {
+                    model.cancel_aura_requests.push(spell_id);
+                    1
+                }
+                None => 0,
+            })
         })?,
     )?;
 
@@ -1830,43 +2195,75 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
         )?;
     }
 
-    // `UseItemIdOrName(itemIdOrName)` (v2.14+): use the first bag slot holding that item, through
-    // the same queue `UseContainerItem` fills, so the cursor and repair-mode rules the stock verb
-    // applies are not bypassed. Nothing carried is a silent no-op — the consumer's macro is
-    // allowed to name an item the player does not have.
+    // `UseItemIdOrName(itemIdOrName, [target])` (v2.14+) -> 1 or 0: use the first copy of that
+    // item, an equipped one before a carried one as the DLL's search walks them. The use goes
+    // through the stock verb for where the item sits — `UseInventoryItem` or `UseContainerItem`
+    // — so the cursor, repair-mode and bind-confirmation rules those apply are not bypassed.
+    // Nothing held answers 0: the consumer's macro is allowed to name an item the player does
+    // not have.
+    //
+    // `target` is accepted and ignored, as `UseTrinket`'s is: the stock verbs take a self-cast
+    // flag and not a unit, and the cast's target is resolved from the spell's own constraints at
+    // the send (`spell/cast_target.rs`).
     lua.globals().set(
         "UseItemIdOrName",
-        lua.create_function(|lua, ident: Option<Value>| {
-            let found = {
+        lua.create_function(|lua, (ident, _target): (Value, Option<Value>)| {
+            if lua_text(&ident).is_none() {
+                return Err(mlua::Error::runtime(
+                    "Usage: UseItemIdOrName(itemIdOrName, [target])",
+                ));
+            }
+            let (equipped, carried) = {
                 let model = lua
                     .app_data_ref::<crate::script::Model>()
                     .expect("model app_data");
-                find_bag_slot(&model, ident.as_ref())
+                let equipped = find_equipped_slot(&model, Some(&ident));
+                let carried = match equipped {
+                    Some(_) => None,
+                    None => find_bag_slot(&model, Some(&ident)),
+                };
+                (equipped, carried)
             };
-            if let Some((bag, slot)) = found {
+            if let Some(slot) = equipped {
+                let use_item: mlua::Function = lua.globals().get("UseInventoryItem")?;
+                use_item.call::<()>(slot)?;
+                return Ok(1);
+            }
+            if let Some((bag, slot)) = carried {
                 let use_item: mlua::Function = lua.globals().get("UseContainerItem")?;
                 use_item.call::<()>((bag, slot))?;
+                return Ok(1);
             }
-            Ok(())
+            Ok(0)
         })?,
     )?;
 
-    // `FindPlayerItemSlot(itemIdOrName)` (v2.14+) -> `bag, slot`, or nil. Bag `0` is the backpack
-    // and `1..4` the equipped bags, which is `GetContainerItemInfo`'s own numbering.
+    // `FindPlayerItemSlot(itemIdOrName)` (v2.14+) -> `bag, slot`. Bag `0` is the backpack and
+    // `1..4` the equipped bags, which is `GetContainerItemInfo`'s own numbering; an **equipped**
+    // item answers `nil, slot` with the 1..19 inventory slot, and the doll is searched before
+    // the bags. Nothing held is `nil, nil`.
     //
     // Ascending bag then ascending slot, which is the order the reference's own auto-store search
     // walks (`0x4f8030`) and so the order a player reads their bags in: two stacks of the same
     // item answer the first, not an arbitrary one. A number argument is an item id; a string is
-    // matched against the slot's name, case-insensitively, because the consumer passes whatever
+    // matched against the item's name, case-insensitively, because the consumer passes whatever
     // the macro said and 1.12 item names are display strings.
     lua.globals().set(
         "FindPlayerItemSlot",
-        lua.create_function(|lua, ident: Option<Value>| {
+        lua.create_function(|lua, ident: Value| {
+            if lua_text(&ident).is_none() {
+                return Err(mlua::Error::runtime(
+                    "Usage: FindPlayerItemSlot(itemName) or FindPlayerItemSlot(itemId)",
+                ));
+            }
             let model = lua
                 .app_data_ref::<crate::script::Model>()
                 .expect("model app_data");
-            Ok(match find_bag_slot(&model, ident.as_ref()) {
-                Some((bag, slot)) => (Some(bag), Some(slot)),
+            if let Some(slot) = find_equipped_slot(&model, Some(&ident)) {
+                return Ok((None, Some(slot as i64)));
+            }
+            Ok(match find_bag_slot(&model, Some(&ident)) {
+                Some((bag, slot)) => (Some(bag), Some(i64::from(slot))),
                 None => (None, None),
             })
         })?,
@@ -1876,19 +2273,29 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     // [`bag_slot_table`]'s key names — which are the DLL's own, not a set derived from
     // `GetContainerItemInfo`'s returns. `GetItemStats(itemId)` beside it is the whole cache row,
     // so this deliberately does not re-derive template fields it would have to guess at.
+    //
+    // The DLL's three argument raises are kept. Its bank and keyring indices (-1, 5..10, -2)
+    // answer nil: only the backpack and the four equipped bags are read here.
     lua.globals().set(
         "GetBagItem",
-        lua.create_function(|lua, (bag, slot): (Option<i64>, Option<u32>)| {
-            let (Some(bag), Some(slot)) = (bag, slot) else {
-                return Ok(Value::Nil);
+        lua.create_function(|lua, args: MultiValue| {
+            if args.len() < 2 {
+                return Err(mlua::Error::runtime("Usage: GetBagItem(bagIndex, slot)"));
+            }
+            let Some(bag) = args.front().and_then(lua_number) else {
+                return Err(mlua::Error::runtime("Bag index must be a number"));
             };
+            let Some(slot) = args.get(1).and_then(lua_number) else {
+                return Err(mlua::Error::runtime("Slot must be a number"));
+            };
+            let (bag, slot) = (bag as i64, slot as u32);
             let found = {
                 let model = lua
                     .app_data_ref::<crate::script::Model>()
                     .expect("model app_data");
-                model
-                    .containers
-                    .get(&bag)
+                Some(bag)
+                    .filter(|b| (0..=4).contains(b))
+                    .and_then(|b| model.containers.get(&b))
                     .and_then(|c| c.slots.get(&slot))
                     .filter(|s| s.item_id != 0)
                     .cloned()
@@ -1900,7 +2307,8 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // `GetBagItems()` -> every occupied bag slot at once, as `{ [bagIndex] = { [slot] = row } }`.
+    // `GetBagItems([bagIndex])` -> every occupied bag slot at once, as
+    // `{ [bagIndex] = { [slot] = row } }`, or one bag's `{ [slot] = row }` when it is named.
     // DoiteAuras asks for the whole picture seven times over and walks it exactly that way —
     // `bags[b]`, then `for bslot, itemInfo in pairs(bagData)`, reading `itemInfo.itemId` and
     // `itemInfo.stackCount` (`Modules/DoiteConditions.lua:1262-1300`,
@@ -1908,20 +2316,28 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     // addon can answer "do I have this item" without 100 `GetContainerItemInfo` calls per
     // condition evaluation.
     //
-    // **Empty slots are absent, and an empty bag with them.** A nil value in a Lua table *is*
-    // absence, and every consumer here iterates with `pairs` rather than counting to
-    // `GetContainerNumSlots` — so a bag of nils would make `pairs` yield nothing useful and an
-    // explicit `false` would make `itemInfo.itemId` raise. A bag the player does not have is
-    // absent for the same reason.
+    // **Empty slots are absent**: a nil value in a Lua table *is* absence, and every consumer
+    // here iterates with `pairs` rather than counting to `GetContainerNumSlots`. A bag the player
+    // has is a table even when nothing is in it, so `pairs(bags[0])` on an empty backpack walks
+    // nothing rather than raising; a bag slot with no bag in it is absent. A named bag is always
+    // a table, empty for one that is not there.
     lua.globals().set(
         "GetBagItems",
-        lua.create_function(|lua, ()| {
-            let out = lua.create_table()?;
+        lua.create_function(|lua, args: MultiValue| {
+            let only = match args.front() {
+                None => None,
+                Some(v) => Some(
+                    lua_number(v)
+                        .ok_or_else(|| mlua::Error::runtime("Bag index must be a number"))?
+                        as i64,
+                ),
+            };
             let bags: Vec<(i64, Vec<(u32, crate::script::ContainerSlot)>)> = {
                 let model = lua
                     .app_data_ref::<crate::script::Model>()
                     .expect("model app_data");
                 (0i64..=4)
+                    .filter(|bag| only.is_none_or(|o| o == *bag))
                     .filter_map(|bag| {
                         let c = model.containers.get(&bag)?;
                         let mut slots: Vec<(u32, crate::script::ContainerSlot)> = c
@@ -1933,14 +2349,21 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
                         // Ascending slot, which costs nothing and makes a `pairs` walk's order
                         // reproducible for anything that logs or diffs it.
                         slots.sort_unstable_by_key(|(slot, _)| *slot);
-                        (!slots.is_empty()).then_some((bag, slots))
+                        Some((bag, slots))
                     })
                     .collect()
             };
+            let out = lua.create_table()?;
+            if only.is_none() {
+                out.set(0, lua.create_table()?)?;
+            }
             for (bag, slots) in bags {
                 let t = lua.create_table()?;
                 for (slot, s) in slots {
                     t.set(slot, bag_slot_table(lua, bag, slot, &s)?)?;
+                }
+                if only.is_some() {
+                    return Ok(t);
                 }
                 out.set(bag, t)?;
             }
@@ -2050,28 +2473,44 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     // `GetTrinketCooldown(slot|itemIdOrName)` -> the same [`cooldown_table`] the two id-keyed
     // cooldown verbs answer, for whichever trinket the argument names.
     //
-    // `1` and `2` are the trinket *slots*, which is what the usage string's `slot|itemIdOrName`
-    // means and the numbering `GetTrinkets()` beside it keys its two rows on; anything else is an
-    // item id or a name, matched against the two equipped slots. A number of 1 or 2 is therefore
-    // a slot and never an item id — no real item has either id, so the overload is unambiguous in
-    // practice as well as by the usage string.
+    // `1` and `2` are the trinket *slots*, and so are `13` and `14`, their inventory ids; any
+    // other number is an item id and a string a name, matched against the two equipped slots
+    // first and the bags after, so a trinket carried for a swap answers its cooldown too. No real
+    // item has an id of 1, 2, 13 or 14, so the overload is unambiguous in practice. Anything but
+    // a number or a string raises the usage line; a trinket that is nowhere answers a cold table.
     //
     // The legs come off the doll feed, which keys its query on the (use spell, item entry) pair
     // exactly as the bag feed does — so a trinket a player carries a second copy of in a bag reads
     // one cooldown through both verbs.
     lua.globals().set(
         "GetTrinketCooldown",
-        lua.create_function(|lua, ident: Option<Value>| {
+        lua.create_function(|lua, ident: Value| {
+            if lua_text(&ident).is_none() {
+                return Err(mlua::Error::runtime(
+                    "Usage: GetTrinketCooldown(slot|itemIdOrName)",
+                ));
+            }
             let now: f64 = lua.globals().get("__benilla_now").unwrap_or(0.0);
             let found = {
                 let model = lua
                     .app_data_ref::<crate::script::Model>()
                     .expect("model app_data");
-                trinket_slot(&model, ident.as_ref())
+                trinket_slot(&model, Some(&ident))
+                    .map(|v| (v.cooldown_legs, v.item_id, v.use_spell_id))
+                    .or_else(|| {
+                        // A bare 1, 2, 13 or 14 names a slot, never a carried item.
+                        let slot_number =
+                            lua_number(&ident).is_some_and(|n| matches!(n as i64, 1 | 2 | 13 | 14));
+                        let (bag, slot) =
+                            find_bag_slot(&model, Some(&ident)).filter(|_| !slot_number)?;
+                        model
+                            .containers
+                            .get(&bag)
+                            .and_then(|c| c.slots.get(&slot))
+                            .map(|s| (s.cooldown_legs, s.item_id, s.use_spell_id))
+                    })
             };
-            let (legs, item, use_spell) = found.map_or_else(Default::default, |v| {
-                (v.cooldown_legs, v.item_id, v.use_spell_id)
-            });
+            let (legs, item, use_spell) = found.unwrap_or_default();
             Ok(Value::Table(cooldown_table(
                 lua,
                 &legs,
@@ -2081,9 +2520,10 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // `UseTrinket(slot|itemIdOrName, [target])`: the same argument grammar, through the stock
-    // `UseInventoryItem` so the send, the self-cast flag and the bind confirmation are the ones
-    // every other item use goes through. `UseItemIdOrName` beside it is the bag-slot sibling.
+    // `UseTrinket(slot|itemIdOrName, [target])` -> 1, or -1 when no equipped trinket matches: the
+    // same argument grammar, through the stock `UseInventoryItem` so the send, the self-cast flag
+    // and the bind confirmation are the ones every other item use goes through.
+    // `UseItemIdOrName` beside it is the any-slot sibling.
     //
     // `target` is accepted and ignored, as `UseItemIdOrName`'s is: 1.12's `UseInventoryItem` takes
     // a self-cast flag and not a unit, and the cast's target is resolved from the spell's own
@@ -2091,41 +2531,97 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     // the caller passes whatever the macro said.
     lua.globals().set(
         "UseTrinket",
-        lua.create_function(|lua, (ident, _target): (Option<Value>, Option<Value>)| {
+        lua.create_function(|lua, (ident, _target): (Value, Option<Value>)| {
+            if lua_text(&ident).is_none() {
+                return Err(mlua::Error::runtime(
+                    "Usage: UseTrinket(slot|itemIdOrName, [target])",
+                ));
+            }
             let slot = {
                 let model = lua
                     .app_data_ref::<crate::script::Model>()
                     .expect("model app_data");
-                trinket_slot_index(&model, ident.as_ref())
+                trinket_slot_index(&model, Some(&ident))
             };
-            if let Some(slot) = slot {
-                let use_item: mlua::Function = lua.globals().get("UseInventoryItem")?;
-                use_item.call::<()>(slot)?;
-            }
-            Ok(())
+            let Some(slot) = slot else {
+                return Ok(-1);
+            };
+            let use_item: mlua::Function = lua.globals().get("UseInventoryItem")?;
+            use_item.call::<()>(slot)?;
+            Ok(1)
         })?,
     )?;
 
-    // `GetTrinkets()` (v2.14+) -> the two trinket slots as a table keyed `1` and `2`, the same
-    // row shape `GetEquippedItem` hands back, with an empty slot absent rather than nil-valued
-    // (a nil value in a Lua table *is* absence, and `SuperCleveRoidMacros` walks it with `for i =
-    // 1, 2 do if t[i] then`). Slots 13 and 14, the reference's `INVSLOT_TRINKET1`/`2`.
+    // `GetTrinkets([copy])` (v2.14+) -> every trinket the player holds as a 1-based list of
+    // [`trinket_row`]s: the two equipped slots first (`slotIndex` 13 and 14, no `bagIndex`), then
+    // the backpack and the four bags in order (`bagIndex` 0..4, `slotIndex` 1-based). So a
+    // caller's `for i = 1, 2 do if t[i] then` reads the equipped pair when both slots are
+    // filled, and a trinket-swap addon finds the spares after them.
+    //
+    // A carried item is a trinket by its cache row's inventory type, so one the cache has not
+    // seen is not listed — the DLL reads the same cache and skips it the same way. `copy` is
+    // accepted and ignored: every call builds a fresh table.
     lua.globals().set(
         "GetTrinkets",
-        lua.create_function(|lua, ()| {
-            let t = lua.create_table()?;
-            {
-                let model = lua
-                    .app_data_ref::<crate::script::Model>()
-                    .expect("model app_data");
-                let token = inv_token(&model, None);
-                for (i, slot) in [TRINKET_SLOTS[0], TRINKET_SLOTS[1]].into_iter().enumerate() {
-                    if let Some(view) = model.inv_slot(&token, slot).filter(|v| v.item_id != 0) {
-                        t.set(i as i64 + 1, equipped_table(lua, &view)?)?;
-                    }
+        lua.create_function(|lua, _copy: Option<Value>| {
+            // `InventoryType` 12, `INVTYPE_TRINKET`.
+            const INVTYPE_TRINKET: u32 = 12;
+            const NO_ICON: &str = "Interface\\Icons\\INV_Misc_QuestionMark";
+            let model = lua
+                .app_data_ref::<crate::script::Model>()
+                .expect("model app_data");
+            let out = lua.create_table()?;
+            let token = inv_token(&model, None);
+            for slot in TRINKET_SLOTS {
+                let Some(view) = model.inv_slot(&token, slot).filter(|v| v.item_id != 0) else {
+                    continue;
+                };
+                let template = model.item_templates.get(&view.item_id);
+                out.push(trinket_row(
+                    lua,
+                    None,
+                    slot as i64,
+                    view.item_id,
+                    template
+                        .map(|t| t.name.as_str())
+                        .or(view.name.as_deref())
+                        .unwrap_or("Unknown"),
+                    template.map_or(0, |t| t.item_level),
+                    view.icon.as_deref().unwrap_or(NO_ICON),
+                )?)?;
+            }
+            for bag in 0i64..=4 {
+                let Some(container) = model.containers.get(&bag) else {
+                    continue;
+                };
+                let mut slots: Vec<u32> = container.slots.keys().copied().collect();
+                slots.sort_unstable();
+                for slot in slots {
+                    let Some((s, template)) = container
+                        .slots
+                        .get(&slot)
+                        .filter(|s| s.item_id != 0)
+                        .and_then(|s| Some((s, model.item_templates.get(&s.item_id)?)))
+                        .filter(|(_, t)| t.inventory_type == INVTYPE_TRINKET)
+                    else {
+                        continue;
+                    };
+                    out.push(trinket_row(
+                        lua,
+                        Some(bag),
+                        i64::from(slot),
+                        s.item_id,
+                        &template.name,
+                        template.item_level,
+                        template
+                            .icon
+                            .as_deref()
+                            .or(s.texture.as_deref())
+                            .unwrap_or(NO_ICON),
+                    )?)?;
                 }
             }
-            Ok(t)
+            Ok(out)
         })?,
     )?;
 
@@ -2384,11 +2880,35 @@ mod tests {
         s.run("CancelPlayerAuraSpellId(100)").unwrap();
         assert_eq!(s.take_cancel_aura_requests(), vec![100]);
 
-        // Not cancelable, not carried, and nonsense ids are all silent no-ops.
-        s.run("CancelPlayerAuraSpellId(200)").unwrap();
-        s.run("CancelPlayerAuraSpellId(999)").unwrap();
-        s.run("CancelPlayerAuraSpellId(0)").unwrap();
-        s.run("CancelPlayerAuraSpellId()").unwrap();
+        // Not cancelable, not carried, and a 0 id all send nothing and answer 0; a call
+        // without a number is the usage line.
+        for call in [
+            "CancelPlayerAuraSpellId(200)",
+            "CancelPlayerAuraSpellId(999)",
+            "CancelPlayerAuraSpellId(0)",
+            "CancelPlayerAuraSlot(1)",
+        ] {
+            assert_eq!(
+                s.eval::<i64>(&format!("return {call}")).unwrap(),
+                0,
+                "{call}"
+            );
+        }
+        assert!(s.run("CancelPlayerAuraSpellId()").is_err());
+        assert!(s.take_cancel_aura_requests().is_empty());
+        assert_eq!(
+            s.eval::<i64>("return CancelPlayerAuraSpellId(100)")
+                .unwrap(),
+            1
+        );
+        assert_eq!(s.eval::<i64>("return CancelPlayerAuraSlot(3)").unwrap(), 1);
+        assert_eq!(s.take_cancel_aura_requests(), vec![100, 100]);
+        // `ignoreMissing` turns "not carried" into a 1, with nothing sent.
+        assert_eq!(
+            s.eval::<i64>("return CancelPlayerAuraSpellId(999, 1)")
+                .unwrap(),
+            1
+        );
         assert!(s.take_cancel_aura_requests().is_empty());
 
         // The slot is raw, not the Lua index: aura 100 sits at slot 3, index 1.
@@ -2401,7 +2921,6 @@ mod tests {
             "slot 1 holds nothing and slot 7's aura is not cancelable"
         );
 
-        // `ignoreMissing` is accepted and changes nothing: there is nothing here to complain.
         s.run("CancelPlayerAuraSpellId(100, 1)").unwrap();
         assert_eq!(s.take_cancel_aura_requests(), vec![100]);
     }
@@ -2536,8 +3055,8 @@ mod tests {
             .unwrap()
             .is_none_or(|v| v.is_nil()));
 
-        // `GetBagItems()` is the same rows in one walk, keyed bag then slot, with empty slots and
-        // empty bags **absent** — DoiteAuras iterates both levels with `pairs`.
+        // `GetBagItems()` is the same rows in one walk, keyed bag then slot, with empty slots
+        // **absent** — DoiteAuras iterates both levels with `pairs`.
         assert_eq!(
             s.eval::<(u32, u32, u32)>(
                 "local b = GetBagItems() \
@@ -2552,8 +3071,8 @@ mod tests {
                  table.sort(out) return out"
             )
             .unwrap(),
-            vec![0, 2],
-            "bags 1, 3 and 4 are empty, so they are not there at all"
+            vec![0, 1, 2, 3, 4],
+            "a bag the player wears is a table even with nothing in it"
         );
         assert_eq!(
             s.eval::<i64>("local n = 0 for _ in pairs(GetBagItems()[0]) do n = n + 1 end return n")
@@ -3081,20 +3600,27 @@ mod tests {
         assert!(s.take_errors().is_empty());
     }
 
-    /// An id the cache has never seen raises the DLL's own `Item not found in DBCache`, which is
-    /// what BetterCharacterPanel's `pcall` around these three getters is for — and the ask the
-    /// miss records is what makes the next call answer.
+    /// An id the cache has never seen: `GetItemLevel` raises the DLL's own `Item not found in
+    /// DBCache`, which is what BetterCharacterPanel's `pcall` is for, while the two stats
+    /// getters answer nil as the DLL's do. Every miss records the ask that makes the next call
+    /// answer.
     #[test]
     fn an_uncached_item_raises_the_dlls_own_miss_and_asks_for_the_row() {
         let mut s = UiScript::new().unwrap();
+        let err = s.run("return GetItemLevel(99999)").unwrap_err().to_string();
+        assert!(err.contains("Item not found in DBCache"), "{err}");
+        assert!(s.take_item_stat_asks().contains(&99999));
         for call in [
-            "GetItemLevel(99999)",
-            "GetItemStats(99999)",
-            r#"GetItemStatsField(99999, "quality")"#,
+            "GetItemStats(99998)",
+            r#"GetItemStatsField(99998, "quality")"#,
         ] {
-            let err = s.run(&format!("return {call}")).unwrap_err().to_string();
-            assert!(err.contains("Item not found in DBCache"), "{call}: {err}");
+            assert!(
+                s.eval::<bool>(&format!("return {call} == nil")).unwrap(),
+                "{call}"
+            );
+            assert!(s.take_item_stat_asks().contains(&99998), "{call} asks");
         }
+        let _ = s.run("return GetItemLevel(99999)");
         // The addon's own guard shape: a raise reaches it as `false`, never as a broken panel.
         assert!(s
             .eval::<bool>("local ok = pcall(GetItemLevel, 99999) return ok == false")
@@ -3112,6 +3638,126 @@ mod tests {
             },
         );
         assert_eq!(s.eval::<i64>("return GetItemLevel(99999)").unwrap(), 42);
+    }
+
+    /// The item verbs in the DLL's shapes: fixed-width 1-based arrays in the stats row, the doll
+    /// searched before the bags, the trinket list's row keys, and each verb's own miss value.
+    #[test]
+    fn the_item_verbs_answer_in_the_dlls_shapes() {
+        let mut s = UiScript::new().unwrap();
+        assert!(s.eval::<bool>("return GetAmmo() == nil").unwrap());
+        assert_eq!(
+            s.eval::<i64>("return select(\"#\", GetAmmo())").unwrap(),
+            1,
+            "no ammo is one nil"
+        );
+        let template =
+            |name: &str, inventory_type: u32, item_level: u32| crate::script::ItemTemplateView {
+                name: name.into(),
+                inventory_type,
+                item_level,
+                damages: vec![(10.0, 20.0, 0)],
+                ..Default::default()
+            };
+        s.set_item_template(13_444, template("Hand of Justice", 12, 58));
+        s.set_item_template(11_815, template("Spare Trinket", 12, 60));
+        s.set_item_template(555, template("Linen Cloth", 0, 5));
+        let mut inv: crate::script::InventorySlots = Default::default();
+        inv[13] = Some(crate::script::InvSlotView {
+            item_id: 13_444,
+            name: Some("Hand of Justice".into()),
+            ..Default::default()
+        });
+        s.set_inventory_slots(inv);
+        let slot = |item_id: u32| crate::script::ContainerSlot {
+            item_id,
+            count: 1,
+            ..Default::default()
+        };
+        s.set_container(
+            0,
+            Some(crate::script::ContainerState {
+                name: None,
+                num_slots: 16,
+                slots: [(2u32, slot(11_815)), (4, slot(555)), (6, slot(13_444))]
+                    .into_iter()
+                    .collect(),
+            }),
+        );
+
+        // The stats row: arrays are 1-based and as wide as the record, whatever is filled.
+        assert_eq!(
+            s.eval::<(f64, f64, i64, i64, i64)>(
+                "local t = GetItemStats(13444) \
+                 return t.minDamage[1], t.maxDamage[1], table.getn(t.minDamage), \
+                 table.getn(t.resistances), t.itemLevel"
+            )
+            .unwrap(),
+            (10.0, 20.0, 5, 7, 58)
+        );
+        assert_eq!(
+            s.eval::<f64>(r#"return GetItemStatsField(13444, "maxDamage")[1]"#)
+                .unwrap(),
+            20.0
+        );
+        let err = s
+            .run(r#"return GetItemStatsField(13444, "notAColumn")"#)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("Unknown field name"), "{err}");
+
+        // The doll is searched first: an equipped item is `nil, inventorySlot`.
+        assert_eq!(
+            s.eval::<(Option<i64>, Option<i64>)>("return FindPlayerItemSlot(13444)")
+                .unwrap(),
+            (None, Some(13))
+        );
+        assert_eq!(
+            s.eval::<(Option<i64>, Option<i64>)>("return FindPlayerItemSlot(\"linen cloth\")")
+                .unwrap(),
+            (Some(0), Some(4))
+        );
+        assert_eq!(
+            s.eval::<(i64, i64, i64)>(
+                "return UseItemIdOrName(13444), UseItemIdOrName(555), UseItemIdOrName(1)"
+            )
+            .unwrap(),
+            (1, 1, 0),
+            "1 for an item it found and used, 0 for one the player does not hold"
+        );
+
+        // The trinket list: the equipped ones without a bag index, then the carried ones.
+        assert_eq!(
+            s.eval::<String>(
+                "local out = \"\" \
+                 for i, t in ipairs(GetTrinkets()) do \
+                   out = out .. t.itemId .. \":\" .. tostring(t.bagIndex) .. \":\" .. \
+                         t.slotIndex .. \":\" .. t.trinketName .. \":\" .. t.itemLevel .. \" \" \
+                 end return out"
+            )
+            .unwrap(),
+            "13444:nil:13:Hand of Justice:58 11815:0:2:Spare Trinket:60 \
+             13444:0:6:Hand of Justice:58 "
+        );
+        assert_eq!(
+            s.eval::<(i64, i64)>("return UseTrinket(1), UseTrinket(2)")
+                .unwrap(),
+            (1, -1),
+            "the second slot is empty"
+        );
+
+        // `GetBagItem`'s three raises.
+        for (call, want) in [
+            ("GetBagItem(0)", "Usage: GetBagItem(bagIndex, slot)"),
+            ("GetBagItem({}, 1)", "Bag index must be a number"),
+            ("GetBagItem(0, {})", "Slot must be a number"),
+        ] {
+            let err = s.run(&format!("return {call}")).unwrap_err().to_string();
+            assert!(err.contains(want), "{call}: {err}");
+        }
+        assert!(s
+            .eval::<bool>("return type(GetBagItems(3)) == \"table\" and GetBagItems()[3] == nil")
+            .unwrap());
     }
 
     /// The DLL's own band and its own two messages. `NampowerAPI.lua`'s `IsItemInSlot` passes
@@ -3198,38 +3844,50 @@ mod tests {
                 slot,
                 duration,
                 expiration_time,
-                helpful: slot <= 32,
+                helpful: slot < 32,
                 count: 1,
                 ..Default::default()
             }
         };
-        // 1-based slot 1 is raw 0; 1-based 33 is raw 32, the first debuff.
+        // Raw 0 is the first buff, raw 32 the first debuff; the third carries no length.
         s.set_auras(
             "player",
             Some(vec![
-                aura(6673, 1, 120.0, 1_500.0),
-                aura(589, 33, 18.0, 1_400.0),
+                aura(6673, 0, 120.0, 1_500.0),
+                aura(589, 32, 18.0, 1_400.0),
+                aura(2457, 3, 0.0, 0.0),
             ]),
         );
+        s.run("__benilla_now = 1440").unwrap();
 
-        let buff: String = s
-            .eval(
-                "local id, dur, exp = GetPlayerAuraDuration(0) \
-                 return id .. \"|\" .. dur .. \"|\" .. exp",
-            )
-            .unwrap();
-        assert_eq!(buff, "6673|120000|1500000", "milliseconds on both numbers");
+        let read = |s: &UiScript, slot: u32| -> String {
+            s.eval(&format!(
+                "local id, left, exp = GetPlayerAuraDuration({slot}) \
+                 return id .. \"|\" .. left .. \"|\" .. exp"
+            ))
+            .unwrap()
+        };
+        assert_eq!(
+            read(&s, 0),
+            "6673|60000|1500000",
+            "the time left, then the expiry on GetTime's clock, both in milliseconds"
+        );
+        assert_eq!(read(&s, 32), "589|0|1400000", "a lapsed aura has 0 left");
+        assert_eq!(read(&s, 3), "2457|0|0", "no length is 0 on both");
+        assert_eq!(read(&s, 5), "0|0|0", "an empty slot is three zeros");
 
         let debuff: u32 = s.eval("return GetPlayerAuraDuration(32)").unwrap();
         assert_eq!(debuff, 589, "raw 32 is the first debuff, 1-based 33");
 
-        // An empty slot answers nothing, which is how the consumer counts occupied ones.
+        // Past the band is one nil, and a call without a number is the usage line.
         assert!(s
-            .eval::<bool>("return GetPlayerAuraDuration(5) == nil")
+            .eval::<bool>("return GetPlayerAuraDuration(48) == nil")
             .unwrap());
-        assert!(s
-            .eval::<bool>("return GetPlayerAuraDuration(47) == nil")
-            .unwrap());
+        let usage = s.run("GetPlayerAuraDuration()").unwrap_err().to_string();
+        assert!(
+            usage.contains("Usage: GetPlayerAuraDuration(auraSlot)"),
+            "{usage}"
+        );
     }
 
     /// `IsSpellUsable` answers the feed's pair as two numbers, 1/0 either side, never booleans
@@ -3272,10 +3930,20 @@ mod tests {
         assert!(s
             .eval::<bool>("return IsSpellUsable(\"Battle Shout\") == nil")
             .unwrap());
-        // ...and an id the feed has never seen is nil on both returns.
-        assert!(s
-            .eval::<bool>("local a, b = IsSpellUsable(999999) return a == nil and b == nil")
-            .unwrap());
+        // ...and an id no row owns, a name outside the book and a 0 each raise the DLL's line.
+        for (call, want) in [
+            ("IsSpellUsable(999999)", "Spell not found"),
+            (
+                "IsSpellUsable(\"Not A Spell\")",
+                "Try IsSpellUsable(SPELL_ID) instead",
+            ),
+            ("IsSpellUsable(0)", "Unable to parse spell id"),
+            ("IsSpellUsable()", "Usage: IsSpellUsable(spellName)"),
+            ("IsSpellInRange({})", "Usage: IsSpellInRange(spellName)"),
+        ] {
+            let err = s.run(call).unwrap_err().to_string();
+            assert!(err.contains(want), "{call}: {err}");
+        }
     }
 
     /// The range feed measures against the current target, so naming any other unit answers nil
@@ -3349,11 +4017,20 @@ mod tests {
             )
             .unwrap();
         assert_eq!(got, "Battle Shout|Rank 2");
-        // An id the player has no row for answers nothing, so the caller's fallback still runs.
-        let miss: bool = s
-            .eval("return GetSpellNameAndRankForId(999999) == nil")
+        // An id no row owns raises the DLL's line, which the caller's `pcall` turns into its
+        // fallback; so does a call without a number.
+        let miss: String = s
+            .eval("local ok, e = pcall(GetSpellNameAndRankForId, 999999) return tostring(ok) .. tostring(e)")
             .unwrap();
-        assert!(miss, "no row is nil, not an empty string");
+        assert!(
+            miss.starts_with("false") && miss.contains("Spell not found"),
+            "{miss}"
+        );
+        let usage = s.run("GetSpellNameAndRankForId()").unwrap_err().to_string();
+        assert!(
+            usage.contains("Usage: GetSpellNameAndRankForId(spellId)"),
+            "{usage}"
+        );
     }
 
     /// Naming a spell means its highest known rank, as it does for `CastSpellByName`.
@@ -3376,22 +4053,33 @@ mod tests {
         assert_eq!(slot, "2|spell", "1-based within its own book, and named");
     }
 
-    /// The caller's gate is `slot and slot > 0 and (bookType == "spell" or bookType == "pet")`,
-    /// so an unknown name has to answer nothing rather than slot 0 in a named book.
+    /// The caller's gate is `slot > 0 and (bookType == "spell" or bookType == "pet")`, written
+    /// against the DLL's miss: three values, slot 0 in a book named `"unknown"`, and a plain 0
+    /// from the id verb. A nil slot would raise in that comparison.
     #[test]
-    fn an_unknown_name_answers_nothing_rather_than_a_zero_slot() {
+    fn an_unknown_name_answers_slot_zero_in_the_unknown_book() {
         let mut s = UiScript::new().unwrap();
         s.set_spellbook(book());
-        let both_nil: bool = s
-            .eval(
-                "local i, b = GetSpellSlotTypeIdForName(\"Not A Spell\") \
-                 return i == nil and b == nil",
-            )
-            .unwrap();
-        assert!(both_nil);
-        assert!(s
-            .eval::<bool>("return GetSpellIdForName(\"Not A Spell\") == nil")
-            .unwrap());
+        assert_eq!(
+            s.eval::<(i64, String, i64)>("return GetSpellSlotTypeIdForName(\"Not A Spell\")")
+                .unwrap(),
+            (0, "unknown".to_string(), 0)
+        );
+        assert_eq!(
+            s.eval::<(i64, String, i64)>("return GetSpellSlotTypeIdForName(\"battle shout\")")
+                .unwrap(),
+            (2, "spell".to_string(), 5242),
+            "a hit is slot, book and id, matched case-blind"
+        );
+        assert_eq!(
+            s.eval::<i64>("return GetSpellIdForName(\"Not A Spell\")")
+                .unwrap(),
+            0
+        );
+        for call in ["GetSpellIdForName()", "GetSpellSlotTypeIdForName(5)"] {
+            let err = s.run(call).unwrap_err().to_string();
+            assert!(err.contains("Usage: "), "{call}: {err}");
+        }
     }
 
     /// `GetUnitField`, in the shape its two consumers read. pfUI's `GetDebuffSlotMap`
@@ -3551,15 +4239,21 @@ mod tests {
             .unwrap();
         s.eval::<()>(r#"QueueScript('EquipItemByName("Thunderfury", 16)', 3)"#)
             .unwrap();
-        // Empty and absent arguments queue nothing rather than an empty request.
+        s.eval::<()>(r#"QueueScript('UseAction(3)')"#).unwrap();
+        // Empty and absent arguments queue nothing rather than an empty request, and
+        // `QueueScript` with no chunk at all is the DLL's usage line.
         for call in [
             "QueueSpellByName()",
             r#"QueueSpellByName("")"#,
-            "QueueScript()",
             r#"QueueScript("")"#,
         ] {
             s.eval::<()>(call).unwrap();
         }
+        assert!(s
+            .run("QueueScript()")
+            .unwrap_err()
+            .to_string()
+            .contains("Usage: QueueScript("));
         assert_eq!(
             s.take_queue_requests(),
             vec![
@@ -3575,8 +4269,13 @@ mod tests {
                     chunk: r#"EquipItemByName("Thunderfury", 16)"#.into(),
                     priority: 3
                 },
+                Q::Script {
+                    chunk: "UseAction(3)".into(),
+                    priority: 1
+                },
             ],
-            "the rank suffix rides along untouched, and an absent priority is 0"
+            "the rank suffix rides along untouched; an absent priority is 0 for a spell and the \
+             DLL's 1 for a script"
         );
         assert!(
             s.take_queue_requests().is_empty(),
@@ -3592,12 +4291,29 @@ mod tests {
 
         // `DisenchantAll`: the filter as text, and `includeSoulbound` as upstream's own doc line
         // says — "pass **1**", a number.
-        s.eval::<()>(r#"DisenchantAll("greens")"#).unwrap();
+        let err = s.run(r#"DisenchantAll("greens")"#).unwrap_err().to_string();
+        assert!(
+            err.contains("You do not have the Disenchant spell"),
+            "{err}"
+        );
+        s.set_spellbook(crate::script::spellbook::SpellBookState {
+            tabs: Vec::new(),
+            slots: vec![crate::script::spellbook::SpellSlotView {
+                spell_id: 13262,
+                name: "Disenchant".into(),
+                ..Default::default()
+            }],
+        });
+        assert_eq!(
+            s.eval::<i64>(r#"return DisenchantAll("greens")"#).unwrap(),
+            1
+        );
         s.eval::<()>("DisenchantAll(12345)").unwrap();
         s.eval::<()>(r#"DisenchantAll("blues|purples", 1)"#)
             .unwrap();
         s.eval::<()>(r#"DisenchantAll("greens", true)"#).unwrap();
-        s.eval::<()>("DisenchantAll()").unwrap();
+        let err = s.run("DisenchantAll()").unwrap_err().to_string();
+        assert!(err.contains("Usage: DisenchantAll("), "{err}");
         let asks: Vec<(String, bool)> = s
             .take_disenchant_asks()
             .into_iter()
@@ -3688,18 +4404,14 @@ mod tests {
             "GetUnitField must answer what GetUnitData's table holds, name by name"
         );
 
-        // A name the block does not carry is nil from both — an unstreamed column and a name
-        // upstream has that this client does not read the same way, which is the honest answer to
-        // "I cannot tell you".
-        for name in ["npcFlags", "status", "zoneId", "notAColumn"] {
-            assert!(
-                s.eval::<Option<mlua::Value>>(&format!(
-                    r#"return GetUnitField("target", "{name}")"#
-                ))
-                .unwrap()
-                .is_none_or(|v| v.is_nil()),
-                "{name}"
-            );
+        // A name the block does not carry raises the DLL's line from the per-name verb, and is
+        // simply absent from the table.
+        for name in ["status", "zoneId", "notAColumn"] {
+            let err = s
+                .run(&format!(r#"return GetUnitField("target", "{name}")"#))
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("Unknown field name"), "{name}: {err}");
             assert!(
                 s.eval::<Option<mlua::Value>>(&format!(r#"return GetUnitData("target").{name}"#))
                     .unwrap()
@@ -3708,8 +4420,8 @@ mod tests {
             );
         }
 
-        // The two aura tables are always present and empty for a unit carrying none — the
-        // distinction DoiteAuras raised on, which it indexes straight into.
+        // The two aura tables are always present, 48 wide and all zero for a unit carrying none
+        // — DoiteAuras indexes straight into them and does arithmetic on the entry.
         assert_eq!(
             s.eval::<(i64, i64)>(
                 r#"local d = GetUnitData("target")
@@ -3719,8 +4431,8 @@ mod tests {
                    return n, m"#
             )
             .unwrap(),
-            (0, 0),
-            "empty tables, not nil"
+            (48, 48),
+            "48 zeroed slots, not nil and not an empty table"
         );
 
         // With auras, both tables are keyed by 1-based slot and the stack count is the wire's
@@ -3761,43 +4473,44 @@ mod tests {
     fn the_spell_power_alias_the_mark_board_and_the_talent_rank() {
         let mut s = UiScript::new().unwrap();
 
-        // `GetSpellPower` IS `GetSpellBonusDamage`, which is the point: asserted as equality
-        // across all seven schools, so the two cannot drift.
+        // `GetSpellPower` is seven numbers, physical first, and a lone nil with no player.
+        assert!(s.eval::<bool>("return GetSpellPower() == nil").unwrap());
         s.set_player_combat_stats(Some(crate::script::UnitCombatStats {
             // [0] physical, then holy, fire, nature, frost, shadow, arcane.
             damage_bonus_pos: [12, 0, 90, 0, 45, 90, 90],
             damage_bonus_neg: [0, 0, -10, 0, 0, 0, 0],
             ..Default::default()
         }));
-        for school in 1i64..=7 {
-            assert_eq!(
-                s.eval::<i64>(&format!("return GetSpellPower({school})"))
-                    .unwrap(),
-                s.eval::<i64>(&format!("return GetSpellBonusDamage({school})"))
-                    .unwrap(),
-                "school {school}: the two names must be one number"
-            );
-        }
         assert_eq!(
-            s.eval::<i64>("return GetSpellPower(3)").unwrap(),
-            80,
-            "fire: the pos and neg fields summed, as `UnitDamage` sums them for physical"
+            s.eval::<Vec<i64>>("return {GetSpellPower()}").unwrap(),
+            vec![12, 0, 100, 0, 45, 90, 90],
+            "the DLL's net is pos minus the signed neg row, so a debuff row adds its magnitude"
         );
         assert_eq!(
-            s.eval::<(i64, i64, i64, i64)>(
-                "return GetSpellPower(8), GetSpellPower(0), GetSpellPower(-1), GetSpellPower()"
-            )
-            .unwrap(),
-            (0, 0, 0, 0),
-            "off-range is 0 under this name, where the ClassicAPI spelling raises"
+            s.eval::<Vec<i64>>("return {GetSpellPower(\"POSITIVE\")}")
+                .unwrap(),
+            vec![12, 0, 90, 0, 45, 90, 90],
+            "the mode is read case-blind"
+        );
+        assert_eq!(
+            s.eval::<Vec<i64>>("return {GetSpellPower(\"negative\")}")
+                .unwrap(),
+            vec![0, 0, i64::from(-10i32 as u32), 0, 0, 0, 0],
+            "the row as the unsigned word the DLL reads"
+        );
+        assert_eq!(
+            s.eval::<i64>("return select(\"#\", GetSpellPower(3))")
+                .unwrap(),
+            7,
+            "a school number is not a mode: the same seven"
         );
 
-        // `GetRaidTargets`: the board, with an empty mark **absent** rather than a zero GUID.
+        // `GetRaidTargets`: the board, every mark present, an empty one the zero GUID.
         assert_eq!(
-            s.eval::<i64>("local n = 0 for _ in pairs(GetRaidTargets()) do n = n + 1 end return n")
+            s.eval::<i64>("return table.getn(GetRaidTargets())")
                 .unwrap(),
-            0,
-            "no marks is an empty table, never nil"
+            8,
+            "no marks is still eight entries, never nil"
         );
         let mut party = crate::script::PartyState::default();
         party.raid_targets[7] = 0xdead; // skull
@@ -3812,11 +4525,10 @@ mod tests {
             ),
             "skull is mark 8 and star is mark 1, in the GUID spelling every compat verb writes"
         );
-        assert!(
-            s.eval::<Option<String>>("return GetRaidTargets()[4]")
-                .unwrap()
-                .is_none(),
-            "an unmarked slot is absent — a zero GUID would be a string that passes `if t[4]`"
+        assert_eq!(
+            s.eval::<String>("return GetRaidTargets()[4]").unwrap(),
+            crate::script::guid_token(0),
+            "an unmarked slot is the zero GUID, as the DLL fills all eight"
         );
         // And the board really is the board: a mark on a unit no token names is still in it,
         // which is what `GetRaidTargetIndex` cannot do.
@@ -3846,33 +4558,59 @@ mod tests {
             ]],
             points: (10, 0),
         });
-        s.eval::<()>("LearnTalentRank(1, 1, 4)").unwrap();
+        assert_eq!(s.eval::<i64>("return LearnTalentRank(1, 1, 4)").unwrap(), 1);
         assert_eq!(
             s.take_talent_learns(),
             vec![(1, 1), (1, 1)],
             "rank 2 to rank 4 is two presses, because `LearnTalent` learns the NEXT rank"
         );
-        s.eval::<()>("LearnTalentRank(1, 1, 99)").unwrap();
-        assert_eq!(
-            s.take_talent_learns().len(),
-            3,
-            "clamped to max_rank 5: three presses from rank 2, not ninety-seven"
+        s.eval::<()>("LearnTalentRank(1, 1, 5)").unwrap();
+        assert_eq!(s.take_talent_learns().len(), 3, "three presses from rank 2");
+        s.eval::<()>("LearnTalentRank(1, 2, 5)").unwrap();
+        assert!(
+            s.take_talent_learns().is_empty(),
+            "clamped to max_rank 3, which it already holds"
         );
         for call in [
             "LearnTalentRank(1, 1, 2)", // already at rank 2
             "LearnTalentRank(1, 2, 3)", // already maxed
             "LearnTalentRank(1, 2, 1)", // asking for less than it has
-            "LearnTalentRank(9, 1, 5)", // no such page
-            "LearnTalentRank(1, 9, 5)", // no such talent
-            "LearnTalentRank(0, 0, 5)", // 1-based on both axes
-            "LearnTalentRank(1, 1)",    // no rank
-            "LearnTalentRank()",
         ] {
             s.eval::<()>(call).unwrap();
             assert!(
                 s.take_talent_learns().is_empty(),
                 "{call} must queue nothing"
             );
+        }
+        // The DLL's own argument checks, each a raise that queues nothing.
+        for (call, want) in [
+            (
+                "LearnTalentRank(9, 1, 5)",
+                "talentPage must be in range 1-3",
+            ),
+            (
+                "LearnTalentRank(1, 40, 5)",
+                "talentIndex must be in range 1-32",
+            ),
+            ("LearnTalentRank(1, 1, 99)", "rank must be in range 1-5"),
+            (
+                "LearnTalentRank(2, 1, 5)",
+                "talent page/index out of bounds",
+            ),
+            (
+                "LearnTalentRank(1, 9, 5)",
+                "talent index not present in selected tab",
+            ),
+            (
+                "LearnTalentRank(0, 0, 5)",
+                "talentPage must be in range 1-3",
+            ),
+            ("LearnTalentRank(1, 1)", "Usage: LearnTalentRank("),
+            ("LearnTalentRank()", "Usage: LearnTalentRank("),
+        ] {
+            let err = s.run(call).unwrap_err().to_string();
+            assert!(err.contains(want), "{call}: {err}");
+            assert!(s.take_talent_learns().is_empty(), "{call}");
         }
         assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
     }
@@ -4210,16 +4948,51 @@ mod tests {
             .unwrap()
             .is_none());
 
+        // The fourth return is the row's display name, when the host carries the column.
+        s.set_spell_range_name_probe(Box::new(|index| {
+            (index == 4).then(|| "Medium Range".to_string())
+        }));
+        assert_eq!(
+            s.eval::<(f64, f64, i64, String)>("return GetSpellRangeData(4)")
+                .unwrap(),
+            (0.0, 30.0, 0, "Medium Range".to_string())
+        );
+        assert!(s
+            .run("GetSpellRangeData()")
+            .unwrap_err()
+            .to_string()
+            .contains("Usage: GetSpellRangeData("));
+
         // `SetLocalRaidTargetIndex` goes through `SetRaidTarget`'s own local flag, so the two
         // spellings cannot disagree about what a local mark is. Asserted on the queue both write.
-        s.eval::<()>(r#"SetLocalRaidTargetIndex("target", 8)"#)
-            .unwrap();
+        // A token that names no unit answers nothing and queues nothing.
+        assert!(s
+            .eval::<bool>(r#"return SetLocalRaidTargetIndex("target", 8) == nil"#)
+            .unwrap());
+        s.set_unit(
+            "target",
+            Some(crate::script::UnitState {
+                guid: 0x1234,
+                ..Default::default()
+            }),
+        );
+        assert_eq!(
+            s.eval::<i64>(r#"return SetLocalRaidTargetIndex("target", 8)"#)
+                .unwrap(),
+            1
+        );
         s.eval::<()>(r#"SetRaidTarget("focus", 3, 1)"#).unwrap();
-        // Out of range is dropped, as upstream's own message says it refuses.
-        s.eval::<()>(r#"SetLocalRaidTargetIndex("target", 9)"#)
-            .unwrap();
-        s.eval::<()>(r#"SetLocalRaidTargetIndex("target")"#)
-            .unwrap();
+        // Out of range and a missing index raise the DLL's lines and queue nothing.
+        for (call, want) in [
+            (
+                r#"SetLocalRaidTargetIndex("target", 9)"#,
+                "raidTargetIndex must be in range 0-8",
+            ),
+            (r#"SetLocalRaidTargetIndex("target")"#, "Usage: "),
+        ] {
+            let err = s.run(call).unwrap_err().to_string();
+            assert!(err.contains(want), "{call}: {err}");
+        }
         let queued: Vec<(String, u8, bool)> = s
             .take_party_requests()
             .into_iter()
@@ -4525,22 +5298,29 @@ mod tests {
             "every scalar key of GetSpellRec is what GetSpellRecField answers for that name"
         );
 
-        // A name the mapping has no column for, and an id no spell owns, are both nil — never a
-        // fabricated zero, which is what the consumer's `if m and m > 0` guard is written for.
-        for call in [
-            r#"GetSpellRecField(133, "notAColumn")"#,
-            r#"GetSpellRecField(999999, "name")"#,
-            r#"GetSpellRecField(133)"#,
-            r#"GetSpellRecField()"#,
-            "GetSpellRec(999999)",
-            "GetSpellRec()",
-        ] {
+        // An id no spell owns is nil — never a fabricated zero, which is what the consumer's
+        // `if m and m > 0` guard is written for.
+        for call in [r#"GetSpellRecField(999999, "name")"#, "GetSpellRec(999999)"] {
             assert!(
                 s.eval::<Option<mlua::Value>>(&format!("return {call}"))
                     .unwrap()
                     .is_none_or(|v| v.is_nil()),
                 "{call}"
             );
+        }
+        // A name the row has no column for, and a call short of its arguments, raise the DLL's
+        // own lines.
+        for (call, want) in [
+            (
+                r#"GetSpellRecField(133, "notAColumn")"#,
+                "Unknown field name",
+            ),
+            (r#"GetSpellRecField(133)"#, "Usage: GetSpellRecField("),
+            (r#"GetSpellRecField()"#, "Usage: GetSpellRecField("),
+            ("GetSpellRec()", "Usage: GetSpellRec("),
+        ] {
+            let err = s.run(&format!("return {call}")).unwrap_err().to_string();
+            assert!(err.contains(want), "{call}: {err}");
         }
         assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
     }

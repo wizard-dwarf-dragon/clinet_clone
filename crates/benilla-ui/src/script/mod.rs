@@ -263,7 +263,7 @@ pub use model::{
 pub use model::{
     CustomFileAccess, CustomFileMode, DisenchantAsk, PasswordEncryptProbe, PlayerCacheEntry,
     QueueRequest, RecValue, SelfCast, SelfMovement, ServerClock, SpellModifierProbe,
-    SpellRangeProbe, SpellRecFieldProbe, SpellRecordProbe,
+    SpellRangeNameProbe, SpellRangeProbe, SpellRecFieldProbe, SpellRecordProbe,
 };
 pub(crate) use model::{Model, PendingTimer};
 pub use model::{

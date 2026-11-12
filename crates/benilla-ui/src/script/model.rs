@@ -208,6 +208,10 @@ pub type CustomFileProbe = Box<dyn Fn(&str) -> bool>;
 /// the yards themselves have no other path out of this client.
 pub type SpellRangeProbe = Box<dyn Fn(u32) -> Option<(f32, f32, u32)>>;
 
+/// One `SpellRange.dbc` row's display name by its index, `GetSpellRangeData`'s fourth return.
+/// `None` for a row without a name, or no such row.
+pub type SpellRangeNameProbe = Box<dyn Fn(u32) -> Option<String>>;
+
 /// One column of a record as nampower's by-name readers hand it to Lua — `GetSpellRec` /
 /// `GetSpellRecField` over `Spell.dbc`, and `GetUnitData` / `GetUnitField` over the unit
 /// descriptor. One type for both, because the two families answer the same shapes and a second
@@ -1091,6 +1095,7 @@ pub(crate) struct Model {
     pub(crate) spell_rec_field_probe: Option<SpellRecFieldProbe>,
     pub(crate) spell_record_probe: Option<SpellRecordProbe>,
     pub(crate) spell_range_probe: Option<SpellRangeProbe>,
+    pub(crate) spell_range_name_probe: Option<SpellRangeNameProbe>,
     pub(crate) spell_detail_probe: Option<SpellDetailProbe>,
     pub(crate) spell_description_probe: Option<SpellDescriptionProbe>,
     pub(crate) skill_line_name_probe: Option<SkillLineNameProbe>,
@@ -2151,6 +2156,7 @@ impl Model {
             spell_rec_field_probe: None,
             spell_record_probe: None,
             spell_range_probe: None,
+            spell_range_name_probe: None,
             spell_detail_probe: None,
             spell_description_probe: None,
             skill_line_name_probe: None,

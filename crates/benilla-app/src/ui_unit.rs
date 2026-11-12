@@ -988,12 +988,10 @@ fn raw_unit_fields(
     // The active power type's slot, 0..=4 as `UNIT_FIELD_BYTES_0`'s power byte numbers them.
     let slot = u16::from(store.0.unit_power_type());
     if slot < 5 {
-        if let Some(v) = store.0.at(23 + slot) {
-            out.push(("power", RecValue::Int(i64::from(v))));
-        }
-        if let Some(v) = store.0.at(29 + slot) {
-            out.push(("maxPower", RecValue::Int(i64::from(v))));
-        }
+        // An unsent dword is the zero it holds in the reference, as `unit_fields` reads one.
+        let word = |at: u16| i64::from(store.0.at(at).unwrap_or(0));
+        out.push(("power", RecValue::Int(word(23 + slot))));
+        out.push(("maxPower", RecValue::Int(word(29 + slot))));
     }
     if let Some((x, y, _)) = position {
         out.push(("posX", RecValue::Num(f64::from(x))));

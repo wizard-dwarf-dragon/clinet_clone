@@ -24,7 +24,7 @@ mod tokens;
 
 pub use cast_times::{load_spell_cast_times, SpellCastTime, SpellCastTimeCatalog};
 pub use dispel_types::{load_spell_dispel_types, SpellDispelTypes};
-pub use display::{FormRefusal, LearnAnnouncement, OpenLock, SpellDisplay};
+pub use display::{FormRefusal, LearnAnnouncement, OpenLock, SpellDisplay, SpellRecTail};
 pub use duration::{load_spell_durations, SpellDuration, SpellDurationCatalog};
 pub use forms::{load_shapeshift_forms, ShapeshiftForm};
 mod immunity;
@@ -41,7 +41,7 @@ use std::sync::Arc;
 
 use crate::Chain;
 use anyhow::{Context, Result};
-use benilla_dbc::{FieldType, Schema, SchemaField};
+use benilla_dbc::{FieldType, Record, Schema, SchemaField};
 
 use crate::dbc::{f32_at, i32_at, parse, str_at, u32_at};
 
@@ -409,6 +409,29 @@ fn spell_schema() -> Schema {
     s
 }
 
+/// The row's [`SpellRecTail`]: the columns by their 1.12 index. The two float triples are read
+/// as their stored words, the schema naming those columns plain dwords.
+fn rec_tail(r: &Record) -> SpellRecTail {
+    let word = |col: usize| u32_at(r, col).unwrap_or(0);
+    let floats = |col: usize| std::array::from_fn(|i| f32::from_bits(word(col + i)));
+    SpellRecTail {
+        target_creature_type: word(14),
+        proc_flags: word(24),
+        proc_charges: word(26),
+        mana_per_second_per_level: word(35),
+        effect_points_per_combo_point: floats(112),
+        visual2: word(116),
+        spell_priority: word(119),
+        max_target_level: word(159),
+        max_affected_targets: word(163),
+        dmg_class: word(164),
+        dmg_multiplier: floats(167),
+        min_faction_id: word(170),
+        min_reputation: word(171),
+        required_aura_vision: word(172),
+    }
+}
+
 /// Load the joined spell display catalog off the patch chain.
 pub fn load_spell_catalog(chain: &mut Chain) -> Result<SpellCatalog> {
     let icons = crate::dbc::load_spell_icon_map(chain)?;
@@ -629,6 +652,7 @@ pub fn load_spell_catalog(chain: &mut Chain) -> Result<SpellCatalog> {
                 effect_misc_value: std::array::from_fn(|i| {
                     i32_at(r, COL_EFFECT_MISC_1 + i).unwrap_or(0)
                 }),
+                rec_tail: rec_tail(r),
             },
         );
     }

@@ -1972,46 +1972,53 @@ pub(crate) const REGISTERED: &[Registered] = &[
          same `SMSG_SPELL_START` row `UNIT_CASTEVENT` reads — see \
          crate::ui_cast_events::NpCastGates",
     ),
-    // The six `NP_EnableUnitEventsX` switches (nampower v2.33+): which unit tokens fire the
-    // GUID-keyed unit events, so an addon can cut the stream to the units it watches.
-    // `SuperCleveRoidMacros`'s `NampowerAPI.lua` writes all six at setup.
+    // The six `NP_EnableUnitEventsX` switches (nampower v2.33+). `SuperCleveRoidMacros`'s
+    // `NampowerAPI.lua` writes all six at setup.
     //
-    // **All six are LIVE**, which reverses the reason written here for one round: it said there
-    // was no stream for a filter to narrow, which was true until `ui_np_events.rs` built one.
-    // The thirteen `UNIT_*_GUID` names and `UNIT_COMBAT_GUID` now fire off the descriptor-edge
-    // stream `net::FieldChanged` already carries, so the switches select rather than pretend.
-    // Defaults stay upstream's own documented `0`.
+    // The thirteen `UNIT_*_GUID` names and `UNIT_COMBAT_GUID` fire for **every** unit in the
+    // mod, with no switch on them: its unit-signal hook raises the GUID-keyed event after the
+    // token events whatever the settings say. The five narrower switches are about the *stock*
+    // token events instead: four choose whether the stock `UNIT_*` event fires for the
+    // mouseover, party, raid and pet tokens, and the filtering one trims the mod's second firing
+    // of a stock event with a raw GUID string as `arg1`. Here the stock token events fire as
+    // the reference client fires them and no stock event carries a raw GUID, so those five have
+    // nothing to select and are STORED ONLY; narrowing the GUID-keyed family with them would
+    // drop events the mod delivers.
     ours(
         "NP_EnableUnitEventsGuid",
         "0",
-        "nampower v2 addon-compat, LIVE: the gate on the thirteen `UNIT_*_GUID` names and \
-         `UNIT_COMBAT_GUID` — see crate::ui_np_events::NpEventGates",
+        "nampower v2 addon-compat, LIVE: turns on the thirteen `UNIT_*_GUID` names and \
+         `UNIT_COMBAT_GUID` with no listener registered — see crate::ui_np_events::NpEventGates",
     ),
     ours(
         "NP_EnableUnitEventsGuidFiltering",
         "0",
-        "nampower v2 addon-compat, LIVE: whether the four token switches below narrow the family \
-         at all; off, every unit passes — see crate::ui_np_events::UnitContext::passes",
+        "nampower v2 addon-compat, STORED ONLY: trims the mod's raw-GUID firing of stock unit \
+         events, which this client does not fire",
     ),
     ours(
         "NP_EnableUnitEventsMouseover",
         "0",
-        "nampower v2 addon-compat, LIVE: lets the mouseover through the filter above",
+        "nampower v2 addon-compat, STORED ONLY: the mod's switch on stock unit events for the \
+         mouseover token, which fire here as the reference fires them",
     ),
     ours(
         "NP_EnableUnitEventsParty",
         "0",
-        "nampower v2 addon-compat, LIVE: lets a party member through the filter",
+        "nampower v2 addon-compat, STORED ONLY: the mod's switch on stock unit events for the \
+         party tokens",
     ),
     ours(
         "NP_EnableUnitEventsPet",
         "0",
-        "nampower v2 addon-compat, LIVE: lets the player's pet through the filter",
+        "nampower v2 addon-compat, STORED ONLY: the mod's switch on stock unit events for the \
+         pet tokens",
     ),
     ours(
         "NP_EnableUnitEventsRaid",
         "0",
-        "nampower v2 addon-compat, LIVE: lets a raid member through the filter",
+        "nampower v2 addon-compat, STORED ONLY: the mod's switch on stock unit events for the \
+         raid tokens",
     ),
     ours(
         "NP_EnableSpellGoEvents",
@@ -6375,6 +6382,28 @@ mod tests {
             (
                 "InterfaceVolume",
                 "nothing reads it, here or in any installed addon; benilla has no UI-sound bus",
+            ),
+            // nampower's five stored-only unit-event rows: each one's registration comment says
+            // what it gates in the DLL and why nothing here needs it.
+            (
+                "NP_EnableUnitEventsMouseover",
+                "an addon's own settings panel; it narrows the stock token events in the DLL, which fire here as the reference client fires them",
+            ),
+            (
+                "NP_EnableUnitEventsParty",
+                "as NP_EnableUnitEventsMouseover, for the party tokens",
+            ),
+            (
+                "NP_EnableUnitEventsRaid",
+                "as NP_EnableUnitEventsMouseover, for the raid tokens",
+            ),
+            (
+                "NP_EnableUnitEventsPet",
+                "as NP_EnableUnitEventsMouseover, for the pet tokens",
+            ),
+            (
+                "NP_EnableUnitEventsGuidFiltering",
+                "an addon's own settings panel; it trims the raw-GUID repeat of a stock unit event, which this client does not fire",
             ),
             (
                 "autoCompleteResortNamesOnRecency",

@@ -189,6 +189,8 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     // override with no argument. Stored as the resolved GUID, so the token keeps answering live
     // state (`Model::unit`'s own override arm) rather than a frozen snapshot. A token naming
     // nothing live clears, rather than pinning `"mouseover"` to something unresolvable.
+    // Answers nampower's return for the same name: `1` while `"mouseover"` names a unit after
+    // the call, nil when it names none.
     g.set(
         "SetMouseoverUnit",
         lua.create_function(|lua, token: Option<String>| {
@@ -200,7 +202,10 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
                 .and_then(|t| model.units_by_lower.get(&t.to_ascii_lowercase()))
                 .map(|u| u.guid)
                 .filter(|g| *g != 0);
-            Ok(())
+            Ok(model
+                .unit("mouseover")
+                .is_some_and(|u| u.guid != 0)
+                .then_some(1))
         })?,
     )?;
 
@@ -563,7 +568,12 @@ mod option_verbs {
             s.eval::<String>(r#"return UnitName("mouseover")"#).unwrap(),
             "UnderCursor"
         );
-        s.run(r#"SetMouseoverUnit("target")"#).unwrap();
+        assert_eq!(
+            s.eval::<Option<i64>>(r#"return SetMouseoverUnit("target")"#)
+                .unwrap(),
+            Some(1),
+            "1 when the token ends up naming a unit"
+        );
         assert_eq!(
             s.eval::<String>(r#"return UnitName("mouseover")"#).unwrap(),
             "Framed",

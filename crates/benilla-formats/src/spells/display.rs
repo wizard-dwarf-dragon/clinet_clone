@@ -11,6 +11,35 @@ pub struct OpenLock {
     pub effect: usize,
 }
 
+/// The `Spell.dbc` columns no client rule here reads, kept for nampower's `GetSpellRec`, which
+/// answers the whole row: a caller indexing one of them must meet the number, not a nil.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct SpellRecTail {
+    /// `TargetCreatureType` (column 14): a `1 << (type - 1)` mask; 0 is any.
+    pub target_creature_type: u32,
+    /// `procFlags` (column 24) and `procCharges` (column 26).
+    pub proc_flags: u32,
+    pub proc_charges: u32,
+    /// `manaPerSecondPerLevel` (column 35).
+    pub mana_per_second_per_level: u32,
+    /// `EffectPointsPerComboPoint[3]` (columns 112-114, float).
+    pub effect_points_per_combo_point: [f32; 3],
+    /// `SpellVisual[1]` (column 116) and `SpellPriority` (column 119).
+    pub visual2: u32,
+    pub spell_priority: u32,
+    /// `MaxTargetLevel` (column 159) and `MaxAffectedTargets` (column 163).
+    pub max_target_level: u32,
+    pub max_affected_targets: u32,
+    /// `DmgClass` (column 164): 0 none, 1 magic, 2 melee, 3 ranged.
+    pub dmg_class: u32,
+    /// `DmgMultiplier[3]` (columns 167-169, float).
+    pub dmg_multiplier: [f32; 3],
+    /// `MinFactionId` (170), `MinReputation` (171) and `RequiredAuraVision` (172).
+    pub min_faction_id: u32,
+    pub min_reputation: u32,
+    pub required_aura_vision: u32,
+}
+
 /// One spell's `Spell.dbc` row, as the display, tooltip and cast gates read it.
 pub struct SpellDisplay {
     pub name: String,
@@ -192,6 +221,8 @@ pub struct SpellDisplay {
     /// `EffectRealPointsPerLevel[3]` (columns 73-75): the float per-level term (`0x6e3889`); 5.0
     /// on Pick Lock, Mining and Herb Gathering, so the skill they provide tracks the player's.
     pub effect_real_points_per_level: [f32; 3],
+    /// The columns only `GetSpellRec` reads.
+    pub rec_tail: SpellRecTail,
 }
 
 /// Written out so `equipped_item_class` defaults to -1, no requirement: 0 is a real class.
@@ -276,6 +307,7 @@ impl Default for SpellDisplay {
             effect_trigger_spell: [0; 3],
             effect_item_type: [0; 3],
             effect_misc_value: [0; 3],
+            rec_tail: SpellRecTail::default(),
         }
     }
 }

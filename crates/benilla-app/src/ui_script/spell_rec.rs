@@ -3,9 +3,8 @@
 //!
 //! **The names are the DLL's own**, read off its string pool in `Spell.dbc` column order
 //! (`0x91d68`–`0x92460`, bracketed on one side by the item-row names and on the other by format
-//! strings — `docs/ADDON_COMPAT.md` has the technique). Eighty of them; this answers the sixty-odd
-//! that `benilla_formats::SpellDisplay` parses and `None` for the rest, which [`FIELDS`] lists
-//! with the reason.
+//! strings — `docs/ADDON_COMPAT.md` has the technique). [`FIELDS`] answers every one of them off
+//! `benilla_formats::SpellDisplay`, and `nameSubtext` beside them.
 //!
 //! **Why this lives here and not in `benilla-ui`.** It is a mapping from upstream's spelling to
 //! `SpellDisplay`'s fields, so it belongs beside that struct's reader; a copy on the VM side would
@@ -30,20 +29,15 @@ fn int(v: impl Into<i64>) -> Option<RecValue> {
 }
 
 /// Every name this mapping answers, in `Spell.dbc` column order — which is also the key order
-/// `GetSpellRec`'s table is built in.
-///
-/// **What is deliberately absent**, each a column `SpellDisplay` does not parse and no consumer
-/// asks for: `targetCreatureType`, `procFlags`, `procCharges`,
-/// `manaPerSecondPerLevel`, `stackAmount`'s neighbours `maxTargetLevel` and `maxAffectedTargets`,
-/// `dmgClass`, `spellPriority`, `spellVisual2`, `minFactionId`, `minReputation`,
-/// `requiredAuraVision`, `effectPointsPerComboPoint` and `dmgMultiplier`. Adding them would mean
-/// fourteen more `u32`s on a struct the spell catalog holds one of per row, for a name nothing
-/// reads — `GetSpellRecField` answering nil for a name upstream answers is the honest cost, and
-/// it is written here rather than left to be discovered.
+/// `GetSpellRec`'s table is built in. The DLL's whole list: 61 scalars, 22 arrays and its four
+/// localized strings, plus `nameSubtext`, the column's own name for `rank`.
 pub(crate) const FIELDS: &[&str] = &[
+    "id",
     "name",
     "nameSubtext",
     "rank",
+    "description",
+    "tooltip",
     "school",
     "category",
     "castUI",
@@ -57,6 +51,7 @@ pub(crate) const FIELDS: &[&str] = &[
     "stances",
     "stancesNot",
     "targets",
+    "targetCreatureType",
     "requiresSpellFocus",
     "casterAuraState",
     "targetAuraState",
@@ -66,7 +61,9 @@ pub(crate) const FIELDS: &[&str] = &[
     "interruptFlags",
     "auraInterruptFlags",
     "channelInterruptFlags",
+    "procFlags",
     "procChance",
+    "procCharges",
     "maxLevel",
     "baseLevel",
     "spellLevel",
@@ -75,6 +72,7 @@ pub(crate) const FIELDS: &[&str] = &[
     "manaCost",
     "manaCostPerlevel",
     "manaPerSecond",
+    "manaPerSecondPerLevel",
     "rangeIndex",
     "speed",
     "modalNextSpell",
@@ -86,15 +84,23 @@ pub(crate) const FIELDS: &[&str] = &[
     "equippedItemSubClassMask",
     "equippedItemInventoryTypeMask",
     "spellVisual",
+    "spellVisual2",
     "spellIconID",
     "activeIconID",
+    "spellPriority",
     "manaCostPercentage",
     "startRecoveryCategory",
     "startRecoveryTime",
+    "maxTargetLevel",
     "spellFamilyName",
     "spellFamilyFlags",
+    "maxAffectedTargets",
+    "dmgClass",
     "preventionType",
     "stanceBarOrder",
+    "minFactionId",
+    "minReputation",
+    "requiredAuraVision",
     "effect",
     "effectDieSides",
     "effectBaseDice",
@@ -112,18 +118,39 @@ pub(crate) const FIELDS: &[&str] = &[
     "effectItemType",
     "effectMiscValue",
     "effectTriggerSpell",
+    "effectPointsPerComboPoint",
+    "dmgMultiplier",
 ];
 
-/// One field of `d` by nampower's name for it.
+/// One field of spell `id`'s row `d` by nampower's name for it.
 ///
 /// `rank` is upstream's `nameSubtext` under the name this client's own earlier binding used, kept
 /// because `SuperCleveRoidMacros` asks by it (`GetSpellRecField(spellId, "rank")`); both answer
 /// the same string. A spell with no rank line answers the empty string rather than nothing, as
-/// the reference's own `GetSpellName` second return does.
-pub(crate) fn field(d: &SpellDisplay, name: &str) -> Option<RecValue> {
+/// the reference's own `GetSpellName` second return does; `description` and `tooltip`, the aura's
+/// line, answer the empty string the same way, their `$` tokens as the file has them.
+pub(crate) fn field(id: u32, d: &SpellDisplay, name: &str) -> Option<RecValue> {
+    let tail = &d.rec_tail;
     Some(match name {
+        "id" => return int(id),
         "name" => RecValue::Str(d.name.clone()),
         "nameSubtext" | "rank" => RecValue::Str(d.rank.clone().unwrap_or_default()),
+        "description" => RecValue::Str(d.description.clone().unwrap_or_default()),
+        "tooltip" => RecValue::Str(d.aura_description.clone().unwrap_or_default()),
+        "targetCreatureType" => return int(tail.target_creature_type),
+        "procFlags" => return int(tail.proc_flags),
+        "procCharges" => return int(tail.proc_charges),
+        "manaPerSecondPerLevel" => return int(tail.mana_per_second_per_level),
+        "spellVisual2" => return int(tail.visual2),
+        "spellPriority" => return int(tail.spell_priority),
+        "maxTargetLevel" => return int(tail.max_target_level),
+        "maxAffectedTargets" => return int(tail.max_affected_targets),
+        "dmgClass" => return int(tail.dmg_class),
+        "minFactionId" => return int(tail.min_faction_id),
+        "minReputation" => return int(tail.min_reputation),
+        "requiredAuraVision" => return int(tail.required_aura_vision),
+        "effectPointsPerComboPoint" => nums(&tail.effect_points_per_combo_point),
+        "dmgMultiplier" => nums(&tail.dmg_multiplier),
         "school" => return int(d.school),
         "category" => return int(d.category),
         "castUI" => return int(d.cast_ui),
@@ -220,14 +247,20 @@ mod tests {
         let missing: Vec<&str> = FIELDS
             .iter()
             .copied()
-            .filter(|n| field(&d, n).is_none())
+            .filter(|n| field(1, &d, n).is_none())
             .collect();
+        assert_eq!(
+            FIELDS.len(),
+            61 + 22 + 4 + 1,
+            "the DLL's list and `nameSubtext`"
+        );
+        assert_eq!(field(133, &d, "id"), Some(RecValue::Int(133)));
         assert!(
             missing.is_empty(),
             "FIELDS names the reader does not answer: {missing:?}"
         );
         assert!(
-            field(&d, "notAColumn").is_none(),
+            field(1, &d, "notAColumn").is_none(),
             "and an unknown name is still None"
         );
         // No duplicates: a repeated key would be written twice into one table.
@@ -250,20 +283,20 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            field(&d, "effectMechanic"),
+            field(1, &d, "effectMechanic"),
             Some(RecValue::Ints(vec![0, 12, 0]))
         );
         assert_eq!(
-            field(&d, "effectApplyAuraName"),
+            field(1, &d, "effectApplyAuraName"),
             Some(RecValue::Ints(vec![3, 0, 0]))
         );
         assert_eq!(
-            field(&d, "effectMiscValue"),
+            field(1, &d, "effectMiscValue"),
             Some(RecValue::Ints(vec![-1, 7, 0])),
             "signed, and the sign survives"
         );
         assert_eq!(
-            field(&d, "effectRealPointsPerLevel"),
+            field(1, &d, "effectRealPointsPerLevel"),
             Some(RecValue::Nums(vec![0.0, 1.5, 0.0]))
         );
         // The reagent pair splits into two arrays of eight, ids and counts in slot order.
@@ -281,11 +314,11 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            field(&d, "reagent"),
+            field(1, &d, "reagent"),
             Some(RecValue::Ints(vec![17_030, 0, 0, 0, 0, 0, 0, 0]))
         );
         assert_eq!(
-            field(&d, "reagentCount"),
+            field(1, &d, "reagentCount"),
             Some(RecValue::Ints(vec![1, 0, 0, 0, 0, 0, 0, 0]))
         );
     }
@@ -294,10 +327,10 @@ mod tests {
     #[test]
     fn a_rankless_spell_answers_an_empty_rank() {
         let d = SpellDisplay::default();
-        assert_eq!(field(&d, "rank"), Some(RecValue::Str(String::new())));
+        assert_eq!(field(1, &d, "rank"), Some(RecValue::Str(String::new())));
         assert_eq!(
-            field(&d, "nameSubtext"),
-            field(&d, "rank"),
+            field(1, &d, "nameSubtext"),
+            field(1, &d, "rank"),
             "upstream's name and this client's own earlier one answer the same string"
         );
     }
