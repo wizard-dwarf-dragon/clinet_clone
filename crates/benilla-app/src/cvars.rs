@@ -1986,37 +1986,37 @@ pub(crate) const REGISTERED: &[Registered] = &[
     // drop events the mod delivers.
     ours(
         "NP_EnableUnitEventsGuid",
-        "0",
+        "1",
         "nampower v2 addon-compat, LIVE: turns on the thirteen `UNIT_*_GUID` names and \
          `UNIT_COMBAT_GUID` with no listener registered — see crate::ui_np_events::NpEventGates",
     ),
     ours(
         "NP_EnableUnitEventsGuidFiltering",
-        "0",
+        "1",
         "nampower v2 addon-compat, STORED ONLY: trims the mod's raw-GUID firing of stock unit \
          events, which this client does not fire",
     ),
     ours(
         "NP_EnableUnitEventsMouseover",
-        "0",
+        "1",
         "nampower v2 addon-compat, STORED ONLY: the mod's switch on stock unit events for the \
          mouseover token, which fire here as the reference fires them",
     ),
     ours(
         "NP_EnableUnitEventsParty",
-        "0",
+        "1",
         "nampower v2 addon-compat, STORED ONLY: the mod's switch on stock unit events for the \
          party tokens",
     ),
     ours(
         "NP_EnableUnitEventsPet",
-        "0",
+        "1",
         "nampower v2 addon-compat, STORED ONLY: the mod's switch on stock unit events for the \
          pet tokens",
     ),
     ours(
         "NP_EnableUnitEventsRaid",
-        "0",
+        "1",
         "nampower v2 addon-compat, STORED ONLY: the mod's switch on stock unit events for the \
          raid tokens",
     ),
@@ -2050,9 +2050,9 @@ pub(crate) const REGISTERED: &[Registered] = &[
     // nampower.dll | grep -oE '\bNP_[A-Za-z]+\b'` is the whole table, and `comm -23` against
     // this file's own rows is the check. Defaults below are upstream's README, which is also the
     // one source that disagrees with `EVENTS.md`: the README gives the six `NP_EnableUnitEvents*`
-    // rows a default of **1** where `EVENTS.md` says 0. Those rows keep 0, because a default is
-    // not a behaviour here — `ui_np_events.rs` fires a family when its CVar is set OR something
-    // registered the event, and every addon that wants the stream does one or the other.
+    // rows a default of **1** where `EVENTS.md` says 0; those rows take the README's 1, the
+    // maintainer's choice. `ui_np_events.rs` fires a family when its CVar is set OR something
+    // registered the event.
     ours(
         "NP_ChatBubbleDistance",
         "20",

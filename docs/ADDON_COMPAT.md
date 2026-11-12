@@ -5608,8 +5608,8 @@ the model verbs that name a display or an animation (`SetDisplayInfo`, `SetCreat
 | unit events | the `*_GUID` events and `UNIT_COMBAT_GUID` fire for every unit when `NP_EnableUnitEventsGuid` is set or a listener is registered; the token CVars do not narrow them |
 | SuperWoW | `SetMouseoverUnit` answers `1` when the token ends up naming a unit |
 
-Left out on purpose: `GetNampowerVersion` stays at 4.1.3. All 63 functions of 4.6.1 are defined,
-but these do not match it: the DLL fires each stock unit event a second time with a raw GUID
+`GetNampowerVersion` reports 4.6.1, the maintainer's choice for compatibility. All 63 functions
+of 4.6.1 are defined; these behaviours behind them do not match it: the DLL fires each stock unit event a second time with a raw GUID
 as its first argument, and `NP_EnableUnitEventsMouseover`, `Party`, `Raid`, `Pet` and
 `GuidFiltering` narrow those and the stock token events; here the stock events fire as the
 reference client fires them and the five rows are stored only. `QueueScript` outside a queue

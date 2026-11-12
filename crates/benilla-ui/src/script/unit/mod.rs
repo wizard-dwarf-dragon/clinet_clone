@@ -369,8 +369,9 @@ pub fn guid_token(guid: u64) -> String {
     format!("0x{guid:016X}")
 }
 
-/// The inverse of [`guid_token`]: `None` for anything that isn't 16 hex digits, with the `0x`
-/// optional, so a real token name (`"player"`, `"party1"`, …) never misparses as a GUID.
+/// The inverse of [`guid_token`]: `None` for anything that isn't 16 hex digits with the `0x`
+/// optional, or 1 to 15 with it, so a real token name (`"player"`, `"party1"`, …) never
+/// misparses as a GUID.
 ///
 /// The prefix is optional on the way **in** and always written on the way **out**, because the
 /// realm's own client writes it and addons test for it. Its formatter — `0xd06500` in the `.tdata`
@@ -391,10 +392,11 @@ pub(crate) fn token_guid(token: &str) -> Option<u64> {
         .strip_prefix("0x")
         .or_else(|| token.strip_prefix("0X"))
         .unwrap_or(token);
-    // Sixteen digits with or without the prefix, or ClassicAPI's eight-digit form, which is a
-    // GUID only with it: eight bare hex letters are a word.
+    // Sixteen digits with or without the prefix; with it, any shorter spelling too (ClassicAPI's
+    // eight-digit low dword, SuperWoW's `0x0ABC`), the leading zeros left off. The prefix is what
+    // makes a short form a GUID: bare hex letters are a word.
     let prefixed = body.len() != token.len();
-    let digits = body.len() == 16 || (prefixed && body.len() == 8);
+    let digits = body.len() == 16 || (prefixed && (1..16).contains(&body.len()));
     (digits && body.bytes().all(|b| b.is_ascii_hexdigit()))
         .then(|| u64::from_str_radix(body, 16).ok())
         .flatten()

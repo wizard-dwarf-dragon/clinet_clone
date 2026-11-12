@@ -2277,17 +2277,21 @@ fn a_guid_token_is_0x_and_sixteen_upper_case_digits() {
     }
 }
 
-/// ClassicAPI's short GUID: `0x` and eight digits, the low dword of a GUID whose high dword is
-/// zero. The prefix is what makes it a GUID — eight hex letters alone are a word.
+/// A short GUID: `0x` and fewer than sixteen digits, the leading zeros left off — ClassicAPI's
+/// eight-digit low dword and SuperWoW's `0x0ABC` alike. The prefix is what makes it a GUID: hex
+/// letters alone are a word.
 #[test]
-fn an_eight_digit_guid_needs_its_prefix_and_no_stock_token_reads_as_one() {
+fn a_short_guid_needs_its_prefix_and_no_stock_token_reads_as_one() {
     assert_eq!(super::token_guid("0x00000777"), Some(0x777));
     assert_eq!(super::token_guid("0X3B9ADAA7"), Some(0x3B9A_DAA7));
+    assert_eq!(super::token_guid("0x0ABC"), Some(0xABC));
+    assert_eq!(super::token_guid("0x0000077"), Some(0x77));
+    assert_eq!(super::token_guid("0x000007777"), Some(0x7777));
     for word in [
         "deadbeef",
         "00000777",
-        "0x0000077",
-        "0x000007777",
+        "0ABC",
+        "0x00000000000000001",
         "player",
         "target",
         "pet",

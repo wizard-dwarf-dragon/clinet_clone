@@ -10,42 +10,17 @@
 
 use mlua::{Lua, MultiValue, Value};
 
-/// What `GetNampowerVersion()` reports, as `(major, minor, patch)`.
+/// `GetNampowerVersion()`'s answer: the release whose surface this module implements.
 ///
-/// **What this number claims, and why it is this number** (the same reasoning
-/// `classic_api/mod.rs`'s `CLASSIC_API_VERSION` comment sets out): it is not a version of
-/// benilla's code, it is a claim about which nampower *surface* is present, and the installed
-/// `NampowerSettings` addon branches on it.
+/// Every function of 4.6.1 is registered with that release's shapes. The few places where the
+/// behaviour behind a shape differs (the raw-GUID second firing of stock unit events,
+/// `QueueScript` outside a queue window, bank and keyring bags in `GetBagItems`) are listed in
+/// `docs/ADDON_COMPAT.md`; the number is reported for compatibility, as the maintainer chose,
+/// so an addon gating on a 4.x release takes its 4.x path.
 ///
-/// That addon has exactly one version gate, `Nampower:HasMinimumVersion(2, 8, 6)`, and it guards
-/// exactly one setting: `NP_NameplateDistance` (`settings.lua`, the `order = 110` range row).
-/// `NP_NameplateDistance` is also the single nampower CVar wired to real behaviour here — every
-/// other `NP_*` row is stored-only, because benilla has no spell-queueing system for them to tune.
-///
-/// **Set to `4.0.0` at the maintainer's explicit request.** The reasoning that previously argued
-/// for `2.8.6` is kept below, because it is still the honest technical picture and whoever reads
-/// this next should see the trade rather than just the number.
-///
-/// What the change does and does not do, measured against the installed `NampowerSettings`: that
-/// addon has exactly **two** version gates and both are `HasMinimumVersion(2, 8, 6)`
-/// (`settings.lua:39` and `:677`) — there is no gate above it. So `4.0.0` unlocks **no additional
-/// panel rows** and hides none; the only behavioural difference from `2.8.6` is that the
-/// "Pepo Nampower update available" chat notice at `settings.lua:40` stays silent either way,
-/// since both satisfy the gate.
-///
-/// The cost is a claim, not a malfunction: `4.0.0` asserts the spell-queue and buffer machinery of
-/// nampower's 4.x line, which this client does **not** implement — benilla has no spell-queueing
-/// system, and every `NP_*` CVar except `NP_NameplateDistance` is stored-only for that reason (see
-/// `docs/ADDON_COMPAT.md`). An addon that branches on `GetNampowerVersion() >= 4` expecting a queue
-/// to tune will find its settings accepted and ignored. Nothing installed does that today.
-///
-/// The earlier reasoning, preserved: `2.8.6` was the lowest version that still showed the one
-/// setting that genuinely works, and no higher — reporting less would hide the only live knob,
-/// reporting more would claim machinery that is absent.
-///
-/// Re-read `HasMinimumVersion`'s call sites before changing this again: the number's whole job is
-/// deciding which of that panel's rows a player can see.
-const NAMPOWER_VERSION: (i64, i64, i64) = (4, 1, 3);
+/// `NampowerSettings`' only version gates are `HasMinimumVersion(2, 8, 6)` (`settings.lua:39`
+/// and `:677`), which this clears; the test below keeps that floor.
+const NAMPOWER_VERSION: (i64, i64, i64) = (4, 6, 1);
 
 /// Disenchant, the one spell `DisenchantAll` casts and requires in the book.
 const DISENCHANT_SPELL: u32 = 13262;

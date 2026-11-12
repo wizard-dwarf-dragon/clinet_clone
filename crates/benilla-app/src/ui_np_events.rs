@@ -48,7 +48,7 @@ pub(crate) const CVAR_UNIT_EVENTS: &str = "NP_EnableUnitEventsGuid";
 ///
 /// `pub(crate)` throughout for `cvars.rs`'s end-to-end test, which drives the real registry
 /// rather than these fields.
-#[derive(Resource, Default)]
+#[derive(Resource)]
 pub(crate) struct NpEventGates {
     pub(crate) auto_attack: bool,
     pub(crate) heal: bool,
@@ -56,6 +56,20 @@ pub(crate) struct NpEventGates {
     pub(crate) unit_events: bool,
     /// Which families are worth queueing this frame, [`refresh_listeners`]'s answer.
     want: Want,
+}
+
+/// The registered defaults (`cvars.rs`): the boot announces only the rows the config file moved,
+/// so a row left at its default never reaches [`on_cvar`] and this is the value that runs.
+impl Default for NpEventGates {
+    fn default() -> Self {
+        Self {
+            auto_attack: false,
+            heal: false,
+            energize: false,
+            unit_events: true,
+            want: Want::default(),
+        }
+    }
 }
 
 /// Whether anything will hear each family, per frame.
@@ -1141,6 +1155,19 @@ mod tests {
     use super::*;
     use bevy::ecs::system::RunSystemOnce;
 
+    /// A row left at its registered default is never announced, so the resource's own default
+    /// must be that row's value for every switch it reads.
+    #[test]
+    fn the_gate_defaults_are_the_registered_defaults() {
+        let cvars = crate::cvars::Cvars::default();
+        let gates = NpEventGates::default();
+        let registered = |name: &str| cvars.default_of(name).expect(name) != "0";
+        assert_eq!(gates.auto_attack, registered(CVAR_AUTO_ATTACK));
+        assert_eq!(gates.heal, registered(CVAR_HEAL));
+        assert_eq!(gates.energize, registered(CVAR_ENERGIZE));
+        assert_eq!(gates.unit_events, registered(CVAR_UNIT_EVENTS));
+    }
+
     const ME: u64 = 0x0000_0000_0000_0007;
     const MOB: u64 = 0xF130_0000_0000_DEAD;
 
@@ -1522,6 +1549,8 @@ for _, name in ipairs(WATCH) do f:RegisterEvent(name) end
             .add_systems(Update, refresh_listeners);
         let script = UiScript::new().unwrap();
         app.insert_non_send_resource(script);
+        // Every CVar switch off, so only a registration can turn a family on.
+        app.world_mut().resource_mut::<NpEventGates>().unit_events = false;
 
         app.update();
         assert!(

@@ -258,8 +258,14 @@ mod tests {
     #[test]
     fn collectgarbage_takes_the_5_1_words_and_keeps_the_stock_number_form() {
         let s = UiScript::new().unwrap();
+        // Whole kilobytes, as `gcinfo` reads them. The two reads are allowed one kilobyte apart:
+        // the second call itself allocates, and the heap can cross a boundary between them.
         assert!(s
-            .eval::<bool>(r#"return collectgarbage("count") == (gcinfo())"#)
+            .eval::<bool>(
+                r#"local count = collectgarbage("count")
+                   local info = gcinfo()
+                   return count == math.floor(count) and math.abs(count - info) <= 1"#
+            )
             .unwrap());
         assert_eq!(
             s.eval::<i64>(r#"return collectgarbage("collect")"#)
