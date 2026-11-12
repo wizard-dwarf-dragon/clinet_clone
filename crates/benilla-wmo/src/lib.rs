@@ -274,7 +274,8 @@ fn parse_group(mogp: &[u8]) -> Result<WmoGroup> {
         return Ok(g);
     }
     // Push, never assign: a repeated sub-chunk concatenates (some WMOs carry a second MOTV, e.g.
-    // KL_PvPBarracks).
+    // KL_PvPBarracks), and every consumer indexes the first one by vertex. MOCV is the exception,
+    // below.
     for (magic, s) in chunks(&mogp[68..]) {
         match &magic {
             b"TVOM" => {
@@ -320,6 +321,10 @@ fn parse_group(mogp: &[u8]) -> Result<WmoGroup> {
                     });
                 }
             }
+            // The first MOCV is the bake. A second one is the later format's `0x2000000` blend
+            // channel, which 1.12 does not read; appended, it doubles the colour count and the
+            // bake no longer runs parallel to the vertices, so the group would draw unlit.
+            b"VCOM" if !g.vertex_colors.is_empty() => {}
             b"VCOM" => {
                 for c in s.as_chunks::<4>().0 {
                     g.vertex_colors.push(Color {
@@ -449,6 +454,44 @@ mod tests {
         assert_eq!(g.vertex_positions.len(), 1);
         assert_eq!(g.vertex_positions[0].y, 2.0);
         assert_eq!(g.vertex_indices, vec![0, 1, 2]);
+    }
+
+    #[test]
+    fn a_second_mocv_leaves_the_first_parallel_to_the_vertices() {
+        // The Elunarian ruins' layout: MOTV, MOCV, then a second MOTV and MOCV (flags
+        // `0x3000000`). Both MOTVs are kept, first one first; only the first MOCV is the bake.
+        let mut mogp = vec![0u8; 68];
+        mogp[8..12].copy_from_slice(&0x0300_0004u32.to_le_bytes()); // flags
+        let vert = [0.0f32, 0., 0., 1., 0., 0.].map(f32::to_le_bytes).concat();
+        mogp.extend(chunk(b"TVOM", &vert));
+        mogp.extend(chunk(
+            b"VTOM",
+            &[0.5f32, 0.5, 1.0, 1.0].map(f32::to_le_bytes).concat(),
+        ));
+        mogp.extend(chunk(b"VCOM", &[1u8, 2, 3, 4, 5, 6, 7, 8]));
+        mogp.extend(chunk(
+            b"VTOM",
+            &[9.0f32, 9., 9., 9.].map(f32::to_le_bytes).concat(),
+        ));
+        mogp.extend(chunk(b"VCOM", &[0xffu8; 8]));
+        let b = chunk(b"PGOM", &mogp);
+        let ParsedWmo::Group(g) = parse(&b).expect("parses") else {
+            panic!("expected a group");
+        };
+        assert_eq!(g.vertex_positions.len(), 2);
+        assert_eq!(g.vertex_colors.len(), 2, "one colour per vertex");
+        assert_eq!(
+            (
+                g.vertex_colors[1].b,
+                g.vertex_colors[1].g,
+                g.vertex_colors[1].r,
+                g.vertex_colors[1].a
+            ),
+            (5, 6, 7, 8),
+            "the colours are the first MOCV's"
+        );
+        assert_eq!(g.texture_coords.len(), 4);
+        assert_eq!(g.texture_coords[0].u, 0.5, "the first MOTV leads");
     }
 
     #[test]

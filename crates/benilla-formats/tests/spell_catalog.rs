@@ -88,9 +88,17 @@ fn spell_catalog_resolves_known_spells() {
         "Frostbolt's slow is MECHANIC_SNARE, on effect 0"
     );
     assert_eq!(
-        catalog.get(122).expect("Frost Nova").effect_mechanic[1],
-        7,
-        "Frost Nova's root is MECHANIC_ROOT, on effect 1 — not effect 0"
+        catalog.get(1715).expect("Hamstring").effect_mechanic,
+        [0, 11, 0],
+        "Hamstring's slow is MECHANIC_SNARE, on effect 1 — not effect 0"
+    );
+    // The realm's Frost Nova carries its root on the spell, not on an effect: `Mechanic` 7
+    // (MECHANIC_ROOT) with all three `EffectMechanic` columns 0.
+    let nova = catalog.get(122).expect("Frost Nova");
+    assert_eq!(
+        (nova.mechanic, nova.effect_mechanic),
+        (7, [0, 0, 0]),
+        "Frost Nova's root is the spell-level MECHANIC_ROOT"
     );
 
     // Visual and speed as vmangos `spell_template` has them (`spellVisual1`, `speed`).

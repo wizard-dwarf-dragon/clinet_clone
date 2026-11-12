@@ -1,6 +1,8 @@
 //! A WMO's last chunk clamps to EOF: the reference's walk (`0x6c3a60`) reads chunks while the
-//! 8-byte header is in bounds and never requires exact tiling. The one shipped file that needs it
-//! is `Undercity_144.wmo`, whose MOGP declares one byte past the end.
+//! 8-byte header is in bounds and never requires exact tiling. The shipped file that needs it is
+//! 1.12's own `Undercity_144.wmo` in `patch.MPQ` (18521 bytes), whose MOGP declares one byte past
+//! the end. The chain's winning copy is the realm's whole 18522-byte file in `patch-3.mpq`, so the
+//! test opens `patch.MPQ` alone to keep the overrun under test.
 
 use benilla_formats::{parse_wmo_root, wmo_group_header, Chain};
 
@@ -9,10 +11,10 @@ use benilla_formats::{parse_wmo_root, wmo_group_header, Chain};
 #[test]
 fn undercity_144_mogp_survives_its_one_byte_overrun() {
     let data = benilla_formats::wow_data_or_skip!();
-    let reader = Chain::open(&data).expect("open vanilla patch chain");
+    let reader = Chain::open(&data.join("patch.MPQ")).expect("open patch.MPQ alone");
     let bytes = reader
         .read("World\\wmo\\Lorderon\\Undercity\\Undercity_144.wmo")
-        .expect("read Undercity_144");
+        .expect("read 1.12's Undercity_144");
 
     let declared =
         u32::from_le_bytes([bytes[0x10], bytes[0x11], bytes[0x12], bytes[0x13]]) as usize;

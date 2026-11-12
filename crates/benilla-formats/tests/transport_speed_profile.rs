@@ -1,5 +1,8 @@
 //! Samples the Ratchet-Booty Bay boat's timetable at 60 Hz over its whole cycle and measures the
-//! finite-difference speed against its 30 yd/s cruise. A spike at a segment boundary is a position
+//! finite-difference speed against its 30 yd/s cruise. In the shipped `TaxiPathNode.dbc`
+//! (`patch-5.mpq`) that route is taxi path 72: 37 waterline nodes (`z = 0`) over maps 1 and 0,
+//! stopping 60 s at Booty Bay's dock (node 29). Path 241, 1.12's id for it, is a 48-node flight
+//! path over the Eastern Kingdoms there. A spike at a segment boundary is a position
 //! discontinuity; a smooth swing through a bend is the spline parameter standing in for arc length.
 //! `--nocapture` prints the profile.
 
@@ -15,10 +18,10 @@ fn ratchet_booty_bay_speed_profile() {
     let data = benilla_formats::wow_data_or_skip!();
     let mut chain = open_chain(&data).expect("open chain");
     let nodes = load_taxi_path_nodes(&mut chain).expect("taxi nodes");
-    let path = nodes.path(241).expect("path 241 (Ratchet–Booty Bay)");
+    let path = nodes.path(72).expect("path 72 (Ratchet–Booty Bay)");
     let tt = TransportTimetable::build(path, 30.0, 1.0).expect("timetable");
     // The build pins its period to the reference's own bookkeeping, bit-exact.
-    assert_eq!(tt.period_ms, 350_818, "path 241's self-pinned period");
+    assert_eq!(tt.period_ms, 363_975, "path 72's self-pinned period");
 
     let step_ms = 16u32; // ~60 Hz
     let dt = step_ms as f32 * 0.001;
@@ -52,7 +55,7 @@ fn ratchet_booty_bay_speed_profile() {
 
     let mean = speed_sum / f64::from(moving_samples.max(1));
     eprintln!(
-        "path 241: period {} ms, {} moving samples",
+        "path 72: period {} ms, {} moving samples",
         tt.period_ms, moving_samples
     );
     eprintln!("mean speed {mean:.2} yd/s (cruise 30), max {max_speed:.2} at cycle {max_speed_at}");
@@ -89,7 +92,7 @@ fn ratchet_booty_bay_speed_profile() {
     }
 
     // A discontinuity crosses in one 16 ms step at hundreds of yd/s. Smooth motion peaks near
-    // 51 yd/s through one sharp bend: the table between stops is vmangos-mode, the spline parameter
+    // 56 yd/s through one sharp bend: the table between stops is vmangos-mode, the spline parameter
     // standing in for arc length, and the reference's per-leg evaluation is not ported.
     assert!(
         max_speed < 100.0,

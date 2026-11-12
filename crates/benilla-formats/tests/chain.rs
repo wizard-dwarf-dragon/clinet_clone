@@ -370,7 +370,9 @@ fn terrain_chunks_carry_unit_upward_mcnr_normals() {
 /// Terrain winds CCW seen from above, so it draws backface-culled as the reference does: its chunk
 /// pass never sets `EGxRs 0x14` and inherits `CULL_FACE = 1`. Exact on the XY lattice (`0x6b0e50`
 /// takes X and Y from the grid, only Z from MCVT); against the authored MCNR normals it holds bar
-/// outliers, 4 of 196368 pairs on this tile, hence the 0.01% ceiling.
+/// outliers. The chain's copy of this tile (`patch-4.mpq`) has 50 of 195840 pairs disagree, all in
+/// chunks 5–8 and 22; 1.12's own copy in `terrain.MPQ` has 4 of 196368, all in chunk 148. Hence
+/// the 0.1% ceiling: a flipped fan turns nearly every pair.
 #[test]
 fn terrain_fans_wind_ccw_seen_from_above() {
     let data = benilla_formats::wow_data_or_skip!();
@@ -419,9 +421,9 @@ fn terrain_fans_wind_ccw_seen_from_above() {
     );
     assert!(pairs > 0, "Elwynn tile should carry MCNR normals");
     assert!(
-        disagreeing * 10_000 <= pairs,
+        disagreeing * 1_000 <= pairs,
         "the emitted winding must agree with the authored MCNR normals bar a handful of outliers; \
-         {disagreeing}/{pairs} disagreed (ceiling 0.01%) — a flipped fan turns ~all of them"
+         {disagreeing}/{pairs} disagreed (ceiling 0.1%) — a flipped fan turns ~all of them"
     );
 }
 
@@ -1102,16 +1104,17 @@ fn the_wdl_window_contains_the_cameras_own_tile() {
     assert_eq!(window.len(), expected, "every present tile in the window");
 }
 
-/// `patch.MPQ` deletes 26 paths that base archives still carry in full, cut content the 1.12
-/// client never loads; a deleted path must not fall through to the base copy.
+/// `patch.MPQ` deletes paths that base archives still carry in full, cut content the 1.12 client
+/// never loads; a deleted path must not fall through to the base copy. The subjects are two of the
+/// Emerald Dream flowers, which no archive above `patch.MPQ` ships again.
 #[test]
 fn tombstoned_paths_never_fall_through_to_the_base_copy() {
     let data = benilla_formats::wow_data_or_skip!();
 
-    // Deleted by `patch.MPQ`, whole in `model.MPQ` (386416 and 437456 bytes).
+    // Deleted by `patch.MPQ`, whole in `model.MPQ` (16048 and 22192 bytes).
     const DELETED: [&str; 2] = [
-        "Creature\\OgreMage\\OgreMage.m2",
-        "Creature\\OgreWarlord\\OgreWarlord.m2",
+        "World\\Dreaming\\PassiveDoodads\\Flowers\\DreamBellFlower01.m2",
+        "World\\Dreaming\\PassiveDoodads\\Flowers\\DreamDrippingFlower01.m2",
     ];
 
     let base = Chain::open(&data.join("model.MPQ")).expect("open model.MPQ alone");
@@ -1128,12 +1131,15 @@ fn tombstoned_paths_never_fall_through_to_the_base_copy() {
             .read(name)
             .unwrap_or_else(|e| panic!("{name} must still exist in model.MPQ: {e}"));
         assert!(
-            live.len() > 100_000,
+            live.len() > 10_000,
             "{name} is a real model in the base archive, got {} bytes",
             live.len()
         );
 
-        assert!(!chain.contains(name), "{name} is deleted from the chain");
+        assert!(
+            !chain.contains(name),
+            "{name} must be deleted from the chain, but an archive above the tombstone serves it"
+        );
         let err = chain
             .read(name)
             .expect_err("reading a tombstoned path must fail, not return the base copy")
@@ -1239,7 +1245,9 @@ fn wmo_ground_type_is_a_terrain_type_id() {
         "class 7 on snow: CharacterMediumLargeSnow — what the ADT-only chain wrongly played inside"
     );
 
-    // Every root WMO in the archive (group files end in `_NNN`): no value outside the table.
+    // Every root WMO in the chain (group files end in `_NNN`): no value outside the table. The
+    // shipped chain holds 1333 roots, 605 of them won by the realm's `wmo.MPQ` and the rest by
+    // `patch.MPQ` and the realm's `patch-3`/`-4`/`-5`.
     let roots: Vec<String> = chain
         .list()
         .expect("chain listing")
@@ -1254,7 +1262,7 @@ fn wmo_ground_type_is_a_terrain_type_id() {
                     .is_some_and(|t| t.len() == 3 && t.chars().all(|c| c.is_ascii_digit()))
         })
         .collect();
-    assert_eq!(roots.len(), 815, "root WMOs in the 5875 archive");
+    assert_eq!(roots.len(), 1333, "root WMOs in the chain");
     let (mut total, mut none, mut multi) = (0usize, 0usize, 0usize);
     for name in &roots {
         let Ok(bytes) = chain.read_file(name) else {
@@ -1276,10 +1284,10 @@ fn wmo_ground_type_is_a_terrain_type_id() {
     }
     assert_eq!(
         (total, none),
-        (10_299, 10_075),
-        "the 5875 ground_type census"
+        (18_891, 16_594),
+        "the chain's ground_type census"
     );
-    assert_eq!(multi, 121, "roots authoring more than one surface");
+    assert_eq!(multi, 323, "roots authoring more than one surface");
 }
 
 /// The ghost sky: `LightParams.lightSkyboxID` -> `LightSkybox.dbc` -> a readable model. The

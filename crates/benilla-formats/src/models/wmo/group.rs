@@ -55,9 +55,19 @@ pub struct WmoGroupHeader {
     pub group_liquid: u32,
 }
 
+/// A group file's MOGP payload, from its data start to **EOF** whatever size it declares, as
+/// `benilla_wmo`'s parser reads it: MOGP is a group file's last top-level chunk, and a shipped file
+/// can declare it short or as 0 (the realm's Sunnyglade `WestfallHouse_MediumStraw_000.wmo`), with
+/// its whole header and geometry following anyway.
+fn mogp_payload(group_bytes: &[u8]) -> Option<&[u8]> {
+    let declared = find_wmo_chunk(group_bytes, b"PGOM")?;
+    let start = declared.as_ptr() as usize - group_bytes.as_ptr() as usize;
+    group_bytes.get(start..)
+}
+
 /// Read a group file's [`WmoGroupHeader`]; the MOGP payload opens with the 68-byte header.
 pub fn wmo_group_header(group_bytes: &[u8]) -> Option<WmoGroupHeader> {
-    let mogp = find_wmo_chunk(group_bytes, b"PGOM")?; // MOGP
+    let mogp = mogp_payload(group_bytes)?;
     if mogp.len() < 0x28 {
         return None;
     }
@@ -145,7 +155,7 @@ pub fn wmo_group_footprint_tris(group_bytes: &[u8]) -> Option<FootprintTris> {
 /// Find a MOGP sub-chunk by its reversed magic, past the `0x44`-byte header. The last one clamps to
 /// the payload end as in [`find_wmo_chunk`], since a clamped MOGP leaves its last sub-chunk short.
 fn find_mogp_subchunk<'a>(group_bytes: &'a [u8], magic: &[u8; 4]) -> Option<&'a [u8]> {
-    let mogp = find_wmo_chunk(group_bytes, b"PGOM")?;
+    let mogp = mogp_payload(group_bytes)?;
     let mut off = 0x44usize; // past the fixed group header
     while off + 8 <= mogp.len() {
         let size = u32::from_le_bytes([mogp[off + 4], mogp[off + 5], mogp[off + 6], mogp[off + 7]])
@@ -483,7 +493,7 @@ pub fn wmo_group_submeshes(group_bytes: &[u8], root: &WmoRoot) -> Result<Vec<Ren
     };
     // MOGP `+0x28`/`+0x2a`: MOBA batches run TRANS, then INT, then EXT, the class deciding an
     // interior group's lighting; a short header reads all EXT.
-    let (trans_n, int_n) = find_wmo_chunk(group_bytes, b"PGOM")
+    let (trans_n, int_n) = mogp_payload(group_bytes)
         .filter(|m| m.len() >= 0x2c)
         .map_or((0usize, 0usize), |m| {
             (
@@ -756,5 +766,27 @@ mod tests {
                 .group_liquid,
             NO_GROUP_LIQUID
         );
+    }
+
+    /// A MOGP declaring size 0 still has its header and geometry after it, to EOF: the header
+    /// reads from there, as the geometry parser reads the group.
+    #[test]
+    fn a_mogp_declared_empty_reads_its_header_to_eof() {
+        let mut hdr = vec![0u8; 0x44];
+        hdr[8..12].copy_from_slice(&0x2008u32.to_le_bytes());
+        hdr[0x24..0x26].copy_from_slice(&3u16.to_le_bytes());
+        hdr[0x26..0x28].copy_from_slice(&2u16.to_le_bytes());
+        hdr[0x34..0x38].copy_from_slice(&NO_GROUP_LIQUID.to_le_bytes());
+        hdr[0x38..0x3c].copy_from_slice(&4321u32.to_le_bytes());
+        let mut group = Vec::new();
+        group.extend(chunk(b"REVM", &17u32.to_le_bytes()));
+        group.extend_from_slice(b"PGOM");
+        group.extend_from_slice(&0u32.to_le_bytes());
+        group.extend_from_slice(&hdr);
+        let h = wmo_group_header(&group).expect("the header follows the zero size");
+        assert_eq!(h.flags, 0x2008);
+        assert_eq!((h.portal_ref_start, h.portal_ref_count), (3, 2));
+        assert_eq!(h.area_table_id, 4321);
+        assert_eq!(h.group_liquid, NO_GROUP_LIQUID);
     }
 }

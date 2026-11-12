@@ -1,5 +1,8 @@
-//! A MOCV one record short is still a bake: in `Undercity_144.wmo` the chunk that clamps to EOF is
-//! MOCV, 1159 of its declared 1160 bytes, and the reader pads its 289 colours to the 290 vertices.
+//! A MOCV one record short is still a bake: in 1.12's own `Undercity_144.wmo` (`patch.MPQ`) the
+//! chunk that clamps to EOF is MOCV, 1159 of its declared 1160 bytes, and the reader pads its 289
+//! colours to the 290 vertices. The chain's winning copy is the realm's whole file in
+//! `patch-3.mpq`, so the tolerance is tested on `patch.MPQ` alone and the corpus test asks only
+//! that every shipped MOCV comes back as a bake.
 
 use benilla_formats::{parse_wmo_root, wmo_group_raw_colors, Chain};
 
@@ -33,10 +36,10 @@ fn subchunk(group: &[u8], tag: &[u8; 4]) -> Option<(usize, usize)> {
 #[test]
 fn undercity_144_keeps_its_bake_despite_a_short_mocv() {
     let data = benilla_formats::wow_data_or_skip!();
-    let reader = Chain::open(&data).expect("open vanilla patch chain");
+    let reader = Chain::open(&data.join("patch.MPQ")).expect("open patch.MPQ alone");
     let g = reader
         .read("World\\wmo\\Lorderon\\Undercity\\Undercity_144.wmo")
-        .expect("read Undercity_144");
+        .expect("read 1.12's Undercity_144");
 
     let (movt_declared, _) = subchunk(&g, b"TVOM").expect("MOVT");
     let (mocv_declared, mocv_present) = subchunk(&g, b"VCOM").expect("MOCV");
@@ -66,10 +69,12 @@ fn undercity_144_keeps_its_bake_despite_a_short_mocv() {
     );
 }
 
-/// Exactly one group in the corpus has a MOCV that is not whole and parallel to its positions, so
-/// the padding covers that one file.
+/// Every group the chain wins that carries a MOCV yields a bake parallel to its vertices: a whole
+/// MOCV, a one-record-short one padded, or the first of two (the Elunarian ruins in `patch-4.mpq`
+/// and `patch-5.mpq` carry a second MOTV and MOCV, flags `0x1000000` and `0x2000000`, which 1.12
+/// does not know).
 #[test]
-fn only_one_group_in_the_corpus_has_a_short_mocv() {
+fn every_group_mocv_in_the_corpus_is_a_bake_parallel_to_its_vertices() {
     let data = benilla_formats::wow_data_or_skip!();
     let mut reader = Chain::open(&data).expect("open vanilla patch chain");
     let mut roots: Vec<String> = reader
@@ -88,7 +93,8 @@ fn only_one_group_in_the_corpus_has_a_short_mocv() {
     roots.sort();
     roots.dedup();
 
-    let mut short: Vec<String> = Vec::new();
+    let mut checked = 0u32;
+    let mut unbaked: Vec<String> = Vec::new();
     for rp in &roots {
         let Ok(rb) = reader.read_file(rp) else {
             continue;
@@ -105,19 +111,20 @@ fn only_one_group_in_the_corpus_has_a_short_mocv() {
             if g.len() < 0x14 {
                 continue;
             }
-            let (Some((movt, _)), Some((mocv_declared, mocv_present))) =
-                (subchunk(&g, b"TVOM"), subchunk(&g, b"VCOM"))
-            else {
+            let (Some((movt, _)), Some(_)) = (subchunk(&g, b"TVOM"), subchunk(&g, b"VCOM")) else {
                 continue; // no MOCV at all is normal (every exterior group)
             };
-            if mocv_present < mocv_declared || mocv_declared / 4 != movt / 12 {
-                short.push(path);
+            checked += 1;
+            if wmo_group_raw_colors(&g).map(|c| c.len()) != Some(movt / 12) {
+                unbaked.push(path);
             }
         }
     }
-    assert_eq!(
-        short,
-        vec!["World\\wmo\\Lorderon\\Undercity\\Undercity_144.wmo".to_string()],
-        "the short-MOCV tolerance is meant to cover exactly one shipped file"
+    assert!(checked > 5000, "only {checked} groups carry a MOCV");
+    assert!(
+        unbaked.is_empty(),
+        "{} of {checked} groups with a MOCV lost their bake: {:?}",
+        unbaked.len(),
+        &unbaked[..unbaked.len().min(10)]
     );
 }
