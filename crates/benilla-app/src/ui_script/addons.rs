@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use bevy::prelude::*;
 
-use benilla_ui::script::{ScriptValue, UiScript};
+use benilla_ui::script::{ScriptValue, UiScript, CLASSIC_API_ADDON};
 use benilla_ui::toc::Toc;
 
 use super::content;
@@ -30,7 +30,16 @@ pub(super) enum Source {
     Dir(PathBuf),
     /// The player's patch chain ([`super::reference_ui`]), by full chain path, `/` and `\` alike.
     Chain,
+    /// An addon whose code is compiled into the VM, registered by name so dependents and the
+    /// AddOn API find it: ClassicAPI's [`CLASSIC_API_ADDON`], whose Lua half is this client's own
+    /// (`compat/classic_api`). It has no files to read.
+    Compiled,
 }
+
+/// [`CLASSIC_API_ADDON`]'s manifest: what `GetAddOnInfo` and `GetAddOnMetadata` answer for it.
+const CLASSIC_API_TOC: &str = "## Interface: 11200\n\
+## Title: ClassicAPI\n\
+## Notes: Modern WoW API backported to 1.12; built into this client.\n";
 
 /// One loadable interface: a name, its parsed manifest, and where its files come from.
 pub(super) struct Addon {
@@ -46,6 +55,15 @@ impl Addon {
     /// An interface from an explicit source, for [`super::reference_ui::addon`].
     pub(super) fn new(name: String, toc: Toc, source: Source) -> Self {
         Addon { name, toc, source }
+    }
+
+    /// [`CLASSIC_API_ADDON`], whose code the VM already holds.
+    fn classic_api() -> Self {
+        Addon {
+            name: CLASSIC_API_ADDON.to_string(),
+            toc: Toc::parse(CLASSIC_API_TOC),
+            source: Source::Compiled,
+        }
     }
 
     /// benilla's own interface, which is in the binary and so cannot be missing.
@@ -81,6 +99,7 @@ impl Addon {
             }
             Source::Dir(root) => read_addon_file(root, req),
             Source::Chain => super::reference_ui::read(req),
+            Source::Compiled => None,
         }
     }
 
@@ -88,7 +107,7 @@ impl Addon {
     /// `Dir`, empty for the builtin's flat tree and the chain's full paths.
     fn prefix(&self) -> String {
         match &self.source {
-            Source::Builtin | Source::Chain => String::new(),
+            Source::Builtin | Source::Chain | Source::Compiled => String::new(),
             Source::Dir(_) => format!("{ADDONS_PREFIX}{}", self.name),
         }
     }
@@ -99,7 +118,9 @@ impl Addon {
     /// flat tree keeps [`benilla_ui::script::addon_chunk_name`].
     fn chunk_name(&self, file: &str, path: &str) -> String {
         match &self.source {
-            Source::Builtin => benilla_ui::script::addon_chunk_name(&self.name, file),
+            Source::Builtin | Source::Compiled => {
+                benilla_ui::script::addon_chunk_name(&self.name, file)
+            }
             Source::Dir(_) | Source::Chain => format!("@{}", path.replace('/', "\\")),
         }
     }
@@ -135,7 +156,7 @@ impl Addon {
                 // line the player's chain lacks) is an ERROR. A player's addon is the package's
                 // fault, which the reference skips silently, and an ERROR line fails `smoke.sh`.
                 match self.source {
-                    Source::Builtin | Source::Chain => error!("ui_script: {e}"),
+                    Source::Builtin | Source::Chain | Source::Compiled => error!("ui_script: {e}"),
                     Source::Dir(_) => warn!("ui_script: {e}"),
                 }
                 // Retained for the player: the commonest way an addon fails with nothing on screen.
@@ -150,7 +171,7 @@ impl Addon {
                 // out of `...` (`UiScript::run_addon_chunk`). FrameXML is not an addon and goes
                 // through the unargumented path.
                 let ran = match &self.source {
-                    Source::Builtin | Source::Dir(_) => {
+                    Source::Builtin | Source::Dir(_) | Source::Compiled => {
                         script.run_addon_chunk(&bytes, &self.chunk_name(file, &path), &self.name)
                     }
                     Source::Chain => script.run_chunk_named(&bytes, &self.chunk_name(file, &path)),
@@ -221,7 +242,7 @@ impl Addon {
             for m in &report.missing_files {
                 let e = format!("{}/{file}: {m}", self.name);
                 match self.source {
-                    Source::Builtin | Source::Chain => error!("ui_script: {e}"),
+                    Source::Builtin | Source::Chain | Source::Compiled => error!("ui_script: {e}"),
                     Source::Dir(_) => warn!("ui_script: {e}"),
                 }
                 script.report_load_failure(&e);
@@ -387,6 +408,15 @@ fn discover() -> Vec<Addon> {
     // The archive pass, in `BLIZZARD_ADDONS` order: the shipped `patch.MPQ` listfile's too.
     let mut found = chain_addons();
     // The loose pass, minus the names the archive registered.
+    // ClassicAPI's addon heads the loose pass, where the DLL's own `!!!` folder sorts; registered
+    // first, it also wins over a copy of that folder the player installed, whose Lua expects the
+    // DLL's natives.
+    if !found
+        .iter()
+        .any(|a| a.name.eq_ignore_ascii_case(CLASSIC_API_ADDON))
+    {
+        found.push(Addon::classic_api());
+    }
     let seen: HashSet<String> = found.iter().map(|a| a.name.to_ascii_lowercase()).collect();
     found.extend(
         discover_folder()
@@ -733,7 +763,12 @@ pub(crate) fn write_enable_state(identity: Option<&(String, String)>, states: &[
 /// Write the enable state back at shutdown, the reference's last step (`0x490c88`, after the
 /// saved-variables files), through the AddOns screen's merging writer.
 pub(super) fn save_enable_state(script: &UiScript, identity: Option<&(String, String)>) {
-    let states = script.addon_enable_states();
+    // ClassicAPI's compiled-in row is not the player's to switch, so the file never names it.
+    let states: Vec<(String, bool)> = script
+        .addon_enable_states()
+        .into_iter()
+        .filter(|(name, _)| !name.eq_ignore_ascii_case(CLASSIC_API_ADDON))
+        .collect();
     if states.is_empty() {
         return; // nothing registered: a glue-only run or a capture
     }
@@ -1183,10 +1218,13 @@ mod tests {
         let found = discover();
         let names: Vec<&str> = found.iter().map(|a| a.name.as_str()).collect();
 
+        // The loose pass opens with ClassicAPI's compiled-in row, where the DLL's `!!!` folder
+        // sorts, then the folders.
+        assert_eq!(names.get(chain.len()), Some(&CLASSIC_API_ADDON));
         let first_loose = names.iter().position(|n| *n == "Loose").expect("Loose");
         assert_eq!(
             first_loose,
-            chain.len(),
+            chain.len() + 1,
             "the loose folder follows all {} archive rows: {names:?}",
             chain.len()
         );
@@ -1477,6 +1515,36 @@ mod tests {
                 "{g} is named after the install path, not the AddOns root: {frame}"
             );
         }
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// An addon that names ClassicAPI's addon as a hard dependency loads, as it does beside the DLL,
+    /// and the AddOn API reports that addon loaded.
+    #[test]
+    fn a_classic_api_dependent_loads_on_the_compiled_in_addon() {
+        let tmp =
+            std::env::temp_dir().join(format!("benilla-addon-capi-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let all = vec![
+            Addon::classic_api(),
+            dir_addon(
+                &tmp,
+                "NeedsCapi",
+                "## Interface: 11200\n## Dependencies: !!!ClassicAPI\n",
+            ),
+        ];
+        let mut script = UiScript::new().unwrap();
+        script.register_addons(all.iter().map(info_for).collect(), None, None, None);
+        let mut w = Walk::default();
+        for a in &all {
+            let _ = w.load(&mut script, &all, &a.name);
+        }
+        assert!(w.loaded.contains("NeedsCapi"), "{:?}", w.failures);
+        assert!(w.failures.is_empty(), "{:?}", w.failures);
+        assert!(script
+            .eval::<bool>(r#"return IsAddOnLoaded("!!!ClassicAPI") and true or false"#)
+            .unwrap());
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
@@ -2997,10 +3065,10 @@ mod tests {
             Some("Pong,Ping,"),
             "the dependency's files run first, and neither list runs twice"
         );
-        // `ADDON_LOADED` fires B then A.
+        // `ADDON_LOADED` fires B then A, after ClassicAPI's own at the startup walk.
         assert_eq!(
             script.eval::<String>("return AddonOrder").ok().as_deref(),
-            Some("Pong,Ping,")
+            Some("!!!ClassicAPI,Pong,Ping,")
         );
         assert_eq!(
             script.eval::<i64>("return PingSeenLoaded").ok(),

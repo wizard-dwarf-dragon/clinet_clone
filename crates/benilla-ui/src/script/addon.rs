@@ -56,6 +56,13 @@ pub struct AddOnInfo {
     pub chain: bool,
 }
 
+/// The addon the ClassicAPI DLL unpacks into `Interface/AddOns`, which ClassicAPI-dependent addons
+/// name in `## Dependencies:`. This client's ClassicAPI half is compiled in, so the host registers
+/// a row of this name with no files: it answers by name (`IsAddOnLoaded`, `GetAddOnInfo("…")`, a
+/// dependency) and stays out of the index array, where an addon list could switch off something
+/// the VM cannot unload.
+pub const CLASSIC_API_ADDON: &str = "!!!ClassicAPI";
+
 /// Each verb's `Usage:` string as the reference's `.data` holds it; an error handler prints it.
 const USAGE_INFO: &str = "Usage: GetAddOnInfo(index or \"name\")"; // 0x842d68
 const USAGE_METADATA: &str = "Usage: GetAddOnMetadata(index or \"name\", \"variable\")"; // 0x842d90
@@ -116,7 +123,10 @@ fn rebuild_index(model: &mut Model) {
         a.hidden = hidden.contains(a.name.to_ascii_lowercase().as_str());
     }
     let mut index: Vec<usize> = (0..model.addons.len())
-        .filter(|&i| !model.addons[i].hidden)
+        .filter(|&i| {
+            let a = &model.addons[i];
+            !a.hidden && !a.name.eq_ignore_ascii_case(CLASSIC_API_ADDON)
+        })
         .collect();
     index.sort_by_key(|&i| {
         let a = &model.addons[i];

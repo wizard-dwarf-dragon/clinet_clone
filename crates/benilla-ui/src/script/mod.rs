@@ -174,7 +174,7 @@ mod worldstate;
 mod worn_display;
 
 pub use action::{ActionSlot, ActionState, ActionUse};
-pub use addon::AddOnInfo;
+pub use addon::{AddOnInfo, CLASSIC_API_ADDON};
 pub use addon_message::{AddonDistribution, AddonSend};
 pub use auction::{
     AuctionBid, AuctionCategory, AuctionItemRow, AuctionListState, AuctionQuery,
