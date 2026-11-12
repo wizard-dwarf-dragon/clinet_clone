@@ -147,7 +147,7 @@ pub(crate) fn outlined_text_centered<W: Bundle, T: Bundle>(
 /// Every `CSimpleFontString` decodes it unconditionally (`0x5c2810`), so every glue string does.
 ///
 /// An escape overrides `base` until `|r`, its alpha discarded (`0x5c2ab2`); a link keeps only its
-/// text; `||` draws one `|`. A line break is real when `wrap` is set and a space otherwise, `wrap`
+/// text; `||` draws one `|`; an inline icon draws nothing. A line break is real when `wrap` is set and a space otherwise, `wrap`
 /// standing in for the multi-line flag the reference tests. An empty string yields one empty span.
 pub(crate) fn markup_spans(text: &str, base: Color, wrap: bool) -> Vec<(String, Color)> {
     let mut spans: Vec<(String, Color)> = Vec::new();
@@ -169,6 +169,8 @@ pub(crate) fn markup_spans(text: &str, base: Color, wrap: bool) -> Vec<(String, 
                 None
             }
             TokenKind::LinkOpen { .. } | TokenKind::LinkClose => None,
+            // Glue text is `bevy_ui` text, which holds no inline art: the escape draws nothing.
+            TokenKind::Texture { .. } | TokenKind::Atlas { .. } => None,
             TokenKind::Char(c) => {
                 cur.push(c);
                 None

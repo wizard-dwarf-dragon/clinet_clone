@@ -9,7 +9,7 @@ use benilla_ui::script::{JustifyH, JustifyV, Outline};
 use crate::ui_pass::{UiQuad, UvRect};
 
 use super::engine::TextEngine;
-use super::markup::{fontstring_lines, ColorRun};
+use super::markup::{fontstring_lines, icon_px, icon_width, ColorRun, InlineIcon};
 
 mod measure;
 mod overflow;
@@ -117,8 +117,20 @@ pub(crate) struct LinkSpan {
     pub(crate) markup: String,
 }
 
+/// One inline icon (`|T…|t`, `|A…|a`) as laid out: its screen rect (y-down px) and what it
+/// samples. The caller binds `icon.path` to art, so a layout never waits on a texture load and an
+/// icon whose art is missing still holds its place in the line.
+pub(crate) struct IconQuad {
+    pub(crate) icon: std::sync::Arc<InlineIcon>,
+    pub(crate) rect: Rect,
+    /// The vertex colour, at the run's alpha.
+    pub(crate) color: [f32; 4],
+}
+
 /// Lays out `text` in `rect` (screen px, y-down), one [`UiQuad`] per non-blank glyph, all on the
-/// region's `z_key` so push order breaks ties; `|c`/`|r` runs override `base_color`.
+/// region's `z_key` so push order breaks ties; `|c`/`|r` runs override `base_color`. An inline
+/// icon takes its room in the line and draws nothing here ([`layout_text_quads_with`] collects
+/// it).
 pub(crate) fn layout_text_quads(
     e: &mut TextEngine,
     text: &str,
@@ -129,35 +141,14 @@ pub(crate) fn layout_text_quads(
     font: FontSpec,
     seat: TextSeat,
 ) -> Vec<UiQuad> {
-    layout_text_quads_inner(e, text, rect, base_color, justify, z_key, font, seat, None)
-}
-
-/// [`layout_text_quads`], also collecting the [`LinkSpan`]s a message frame's link hit test reads.
-pub(crate) fn layout_text_quads_links(
-    e: &mut TextEngine,
-    text: &str,
-    rect: Rect,
-    base_color: [f32; 4],
-    justify: Justify,
-    z_key: u64,
-    font: FontSpec,
-    seat: TextSeat,
-    links_out: &mut Vec<LinkSpan>,
-) -> Vec<UiQuad> {
-    layout_text_quads_inner(
-        e,
-        text,
-        rect,
-        base_color,
-        justify,
-        z_key,
-        font,
-        seat,
-        Some(links_out),
+    layout_text_quads_with(
+        e, text, rect, base_color, justify, z_key, font, seat, None, None,
     )
 }
 
-fn layout_text_quads_inner(
+/// [`layout_text_quads`], also collecting the [`LinkSpan`]s a message frame's link hit test reads
+/// and the [`IconQuad`]s of the line's inline icons.
+pub(crate) fn layout_text_quads_with(
     e: &mut TextEngine,
     text: &str,
     rect: Rect,
@@ -167,6 +158,7 @@ fn layout_text_quads_inner(
     font: FontSpec,
     seat: TextSeat,
     mut links_out: Option<&mut Vec<LinkSpan>>,
+    mut icons_out: Option<&mut Vec<IconQuad>>,
 ) -> Vec<UiQuad> {
     let gradient = font.alpha_gradient;
     let r = measure::resolve(e, &font);
@@ -180,7 +172,7 @@ fn layout_text_quads_inner(
     // half-pixel ties by bearing at a fractional DPI, and a word's letters step.
 
     // The same lines the measure counted ([`fontstring_lines`]), or a MIDDLE block seats wrong.
-    let lines = fontstring_lines(text, base_color);
+    let lines = fontstring_lines(text, base_color, e.inline_atlases());
     // THICK ink sits 1 logical px above the plain baseline: the reference's THICK quad shift (-2,
     // `0x5cd0e1`) against its blit's baked seat; NORMAL cancels exactly.
     let thick_rise = f32::from(u8::from(matches!(font.outline, Outline::Thick)));
@@ -239,12 +231,22 @@ fn layout_text_quads_inner(
         color: [f32; 4],
     }
 
+    // An icon laid at line origin 0, pending the justify shift, in whole device px.
+    struct PendingIcon {
+        icon: std::sync::Arc<InlineIcon>,
+        x_dev: f32,
+        w_dev: f32,
+        h_dev: f32,
+        alpha: f32,
+    }
+
     // `SetAlphaGradient`'s character index counts drawn characters, markup stripped; it trails the
     // engine's source count by at most the newline count, a frame or two on the reveal's tail.
     let mut char_index: usize = 0;
     for line in &render_lines {
         // First pass: lay the line at origin 0 and measure its width.
         let mut pending: Vec<PendingGlyph> = Vec::new();
+        let mut pending_icons: Vec<PendingIcon> = Vec::new();
         // The line's link x-ranges, one per link: a link's runs are contiguous.
         let mut line_links: Vec<(std::sync::Arc<super::markup::LinkInfo>, f32, f32)> = Vec::new();
         // The pen in device px: every step is an integer, so the logical width is one division.
@@ -257,6 +259,26 @@ fn layout_text_quads_inner(
             // The pen walks characters, not a shaped buffer: with the kern dropped
             // ([`client_step`]) a run is its characters' steps, the sum `measure_line_width` takes.
             for ch in run.text.chars() {
+                // An icon steps its whole-pixel width, as [`measure::measure_line_width`] prices it.
+                if let Some(w) = icon_width(ch) {
+                    let w_dev = icon_px(w, r.ppem);
+                    if let (Some(icon), true) = (&run.icon, icons_out.is_some()) {
+                        let mut alpha = run.color[3];
+                        if let Some((start, length)) = gradient {
+                            alpha *= gradient_alpha(char_index, start, length);
+                        }
+                        pending_icons.push(PendingIcon {
+                            icon: icon.clone(),
+                            x_dev: pen_dev,
+                            w_dev,
+                            h_dev: icon_px(icon.height, r.ppem),
+                            alpha,
+                        });
+                    }
+                    pen_dev += w_dev;
+                    char_index += 1;
+                    continue;
+                }
                 let Some(cc) = e.char_cell(r.face, r.ppem, ch) else {
                     // No face shapes it: it draws and steps nothing, as the measure says.
                     char_index += 1;
@@ -313,6 +335,21 @@ fn layout_text_quads_inner(
                 color: g.color,
                 ..default()
             });
+        }
+        // An icon centres on the line's cell, then shifts by its own offset (y up), unscaled.
+        if let Some(out) = icons_out.as_deref_mut() {
+            let cell_mid_dev = ((pen_y - baseline_in_cell + pitch * 0.5) * dpi).round();
+            for p in pending_icons.drain(..) {
+                let x = (origin_dev_x + p.x_dev + (p.icon.offset[0] * dpi).round()) / dpi;
+                let y = (cell_mid_dev - (p.h_dev * 0.5).round() - (p.icon.offset[1] * dpi).round())
+                    / dpi;
+                let [cr, cg, cb] = p.icon.color;
+                out.push(IconQuad {
+                    rect: Rect::new(x, y, x + p.w_dev / dpi, y + p.h_dev / dpi),
+                    color: [cr, cg, cb, p.alpha],
+                    icon: p.icon,
+                });
+            }
         }
         // Link hit rects cover the glyph cells: one font height down from baseline minus ascender.
         if let Some(out) = links_out.as_deref_mut() {
@@ -437,7 +474,7 @@ mod measure_fits_render {
                     let measured = measure_text(&mut e, label, None, s).0;
                     let r = measure::resolve(&mut e, &s);
                     e.ensure_metrics(r.face, r.ppem, label);
-                    let runs = parse_markup(label, [1.0, 1.0, 1.0, 1.0]);
+                    let runs = parse_markup(label, [1.0, 1.0, 1.0, 1.0], e.inline_atlases());
                     let line = runs.first().expect("one line");
                     let rows = measure::wrap_line(&e, r, line, measured);
                     assert_eq!(
@@ -814,5 +851,229 @@ mod ellipsis_cost {
                 "{label}: the row cap changed the display string"
             );
         }
+    }
+}
+
+/// The per-frame cost of laying out and measuring markup-free and link-bearing strings, the
+/// paint's hot path. Prints ns per call; run explicitly with `--release --ignored --nocapture`.
+#[cfg(test)]
+mod hot_path_cost {
+    use super::*;
+    use crate::ui_text::engine::test_engine;
+    use std::time::Instant;
+
+    const LINES: &[&str] = &[
+        "Requires Level 40",
+        "Sell Price: 1 silver 92 copper",
+        "You receive loot: |cff9d9d9d|Hitem:7092:0:0:0|h[Chipped Claw]|h|rx2.",
+        "[2. Trade] [Somebody]: WTS |cff1eff00|Hitem:2000:0:0:0|h[Another Helm]|h|r and a long \
+         tail of ordinary words that wraps the chat window at least once or twice",
+    ];
+
+    #[test]
+    #[ignore = "a timing probe over the real fonts; run explicitly"]
+    fn plain_text_layout_and_measure_cost() {
+        let Some(mut e) = test_engine(1.0) else {
+            eprintln!("skipping: no install / font chain");
+            return;
+        };
+        let spec = FontSpec {
+            path: Some("Fonts\\FRIZQT__.TTF"),
+            height: Some(12.0),
+            outline: Outline::None,
+            alpha_gradient: None,
+        };
+        let justify = Justify {
+            h: JustifyH::Left,
+            v: JustifyV::Top,
+        };
+        let rect = Rect::new(0.0, 0.0, 300.0, 0.0);
+        const N: u32 = 20_000;
+        for _ in 0..3 {
+            let mut sink = 0usize;
+            let t = Instant::now();
+            for _ in 0..N {
+                for line in LINES {
+                    sink += layout_text_quads(
+                        &mut e,
+                        line,
+                        rect,
+                        [1.0; 4],
+                        justify,
+                        0,
+                        spec,
+                        TextSeat::UiGrid,
+                    )
+                    .len();
+                }
+            }
+            let layout_ns = t.elapsed().as_nanos() as f64 / f64::from(N);
+            let t = Instant::now();
+            for _ in 0..N {
+                for line in LINES {
+                    let (w, h) = measure::measure_text(&mut e, line, Some(300.0), spec);
+                    sink += (w + h) as usize;
+                }
+            }
+            let measure_ns = t.elapsed().as_nanos() as f64 / f64::from(N);
+            eprintln!(
+                "[text-hot-path] layout {layout_ns:>8.0} ns, measure {measure_ns:>8.0} ns per \
+                 {} lines (sink {sink})",
+                LINES.len()
+            );
+        }
+    }
+}
+
+/// Inline icons in the width law and the emit pass: an icon is `size / 14 × font height` wide in
+/// every measure, and the drawn line agrees with the measure.
+#[cfg(test)]
+mod icon_tests {
+    use super::*;
+    use crate::ui_text::engine::test_engine;
+
+    fn spec(h: f32) -> FontSpec<'static> {
+        FontSpec {
+            path: Some("Fonts\\FRIZQT__.TTF"),
+            height: Some(h),
+            outline: Outline::None,
+            alpha_gradient: None,
+        }
+    }
+
+    const LEFT_TOP: Justify = Justify {
+        h: JustifyH::Left,
+        v: JustifyV::Top,
+    };
+
+    /// The icon adds its own width and nothing else, at the font's size: square at the font
+    /// height for a size of 0, scaled by `height / 14` for a sized one, at either DPI.
+    #[test]
+    fn a_measured_width_includes_the_icon() {
+        for dpi in [1.0f32, 2.0] {
+            let Some(mut e) = test_engine(dpi) else {
+                eprintln!("skipping: no install / font chain");
+                return;
+            };
+            for (font, raw, extra) in [
+                (14.0, "a|TInterface\\Icons\\Foo:0|tb", 14.0),
+                (28.0, "a|TInterface\\Icons\\Foo:0|tb", 28.0),
+                (14.0, "a|TInterface\\Icons\\Foo:28:7|tb", 7.0),
+                (12.0, "a|TInterface\\Icons\\Foo:14:28|tb", 24.0),
+                // Malformed or unclosed-free escapes take no room.
+                (14.0, "a|Tx:bad|tb", 0.0),
+            ] {
+                let plain = measure_text(&mut e, "ab", None, spec(font)).0;
+                let with = measure_text(&mut e, raw, None, spec(font)).0;
+                assert_eq!(with - plain, extra, "{raw} at {font} px, dpi {dpi}");
+            }
+        }
+    }
+
+    /// The icon is laid where the measure priced it: the glyph after it starts the icon's width
+    /// further on, and the icon quad is that wide, the vertex colour at the run's alpha.
+    #[test]
+    fn the_drawn_icon_takes_the_room_the_measure_gave_it() {
+        let Some(mut e) = test_engine(1.0) else {
+            eprintln!("skipping: no install / font chain");
+            return;
+        };
+        let rect = Rect::new(10.0, 20.0, 10.0, 20.0);
+        let draw = |e: &mut TextEngine, text: &str| {
+            let mut icons = Vec::new();
+            let quads = layout_text_quads_with(
+                e,
+                text,
+                rect,
+                [1.0, 1.0, 1.0, 0.5],
+                LEFT_TOP,
+                7,
+                spec(14.0),
+                TextSeat::UiGrid,
+                None,
+                Some(&mut icons),
+            );
+            (quads, icons)
+        };
+        let (plain, none) = draw(&mut e, "ab");
+        assert!(none.is_empty());
+        let (with, icons) = draw(
+            &mut e,
+            "a|TInterface\\Icons\\Foo:0:0:0:0:64:64:8:56:8:56:255:0:0|tb",
+        );
+        assert_eq!(with.len(), plain.len(), "the icon is no glyph");
+        assert_eq!(with[1].rect.min.x - plain[1].rect.min.x, 14.0);
+        assert_eq!(icons.len(), 1);
+        let icon = &icons[0];
+        assert_eq!(icon.icon.path, "Interface\\Icons\\Foo");
+        assert_eq!(icon.icon.tex_coords, [0.125, 0.875, 0.125, 0.875]);
+        assert_eq!((icon.rect.width(), icon.rect.height()), (14.0, 14.0));
+        assert_eq!(icon.color, [1.0, 0.0, 0.0, 0.5]);
+        // Between the two glyphs' pens, and centred on the line's 14-px cell.
+        assert!(icon.rect.min.x >= plain[0].rect.min.x && icon.rect.max.x <= with[1].rect.max.x);
+        let measured_a = measure_text(&mut e, "a", None, spec(14.0)).0 - 1.0;
+        assert_eq!(icon.rect.min.x, 10.0 + measured_a);
+        // An offset moves the art, y up, and not the text after it.
+        let (moved, shifted) = draw(&mut e, "a|TInterface\\Icons\\Foo:0:0:3:2|tb");
+        assert_eq!(moved[1].rect.min.x, with[1].rect.min.x);
+        assert_eq!(shifted[0].rect.min.x, icon.rect.min.x + 3.0);
+        assert_eq!(shifted[0].rect.min.y, icon.rect.min.y - 2.0);
+    }
+
+    /// An icon wraps with the word it is glued to, and the measure's row count is the draw's.
+    #[test]
+    fn icons_wrap_with_their_word_and_the_row_count_agrees() {
+        let Some(mut e) = test_engine(1.0) else {
+            eprintln!("skipping: no install / font chain");
+            return;
+        };
+        let coin = "|TInterface\\MoneyFrame\\UI-MoneyIcons:0:0:2:0:4:1:0:1:0:1|t";
+        let text = format!("12{coin} 34{coin} 56{coin} 78{coin} 90{coin}");
+        let one = measure_text(&mut e, &format!("12{coin}"), None, spec(14.0)).0;
+        // Two coins and their separator fit; the third does not.
+        let width = 2.0 * one + 6.0;
+        let rows = measure_wrapped_rows(&mut e, &text, width, spec(14.0));
+        let mut icons = Vec::new();
+        let rect = Rect::new(0.0, 0.0, width, 0.0);
+        layout_text_quads_with(
+            &mut e,
+            &text,
+            rect,
+            [1.0; 4],
+            LEFT_TOP,
+            0,
+            spec(14.0),
+            TextSeat::UiGrid,
+            None,
+            Some(&mut icons),
+        );
+        assert_eq!(icons.len(), 5);
+        let mut tops: Vec<i64> = icons.iter().map(|i| i.rect.min.y as i64).collect();
+        tops.dedup();
+        assert_eq!(tops.len(), usize::from(rows), "one row per measured row");
+        assert!(rows >= 2, "the line wrapped");
+        for i in &icons {
+            assert!(
+                i.rect.max.x <= width + 0.25,
+                "no icon past the box: {:?}",
+                i.rect
+            );
+        }
+    }
+
+    /// The edit box's caret table steps over an icon by its width, at the escape's end.
+    #[test]
+    fn an_edit_box_advance_table_steps_an_icon_whole() {
+        let Some(mut e) = test_engine(1.0) else {
+            eprintln!("skipping: no install / font chain");
+            return;
+        };
+        let raw = "a|TInterface\\Icons\\Foo:0|tb";
+        let cum = line_advances(&mut e, raw, spec(14.0));
+        assert_eq!(cum.len(), raw.len() + 1);
+        let close = raw.find("|tb").unwrap() + 2;
+        assert_eq!(cum[close] - cum[1], 14.0);
+        // Inside the escape the caret has not moved.
+        assert!(cum[2..close].iter().all(|&x| x == cum[1]));
     }
 }

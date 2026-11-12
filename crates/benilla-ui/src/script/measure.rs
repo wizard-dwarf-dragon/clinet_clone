@@ -82,6 +82,12 @@ impl super::UiScript {
         self.model_mut().measurer = Some(measurer);
     }
 
+    /// The atlas names `|A` markup resolves, `C_Texture.RegisterAtlas`'s, as a handle the host's
+    /// text layer keeps beside the measurer: a registration is visible to it at once.
+    pub fn inline_atlases(&self) -> crate::markup::InlineAtlases {
+        self.model_mut().inline_atlases.clone()
+    }
+
     /// Whether a [`TextMeasure`] is installed; the host then skips its batch measure pass.
     pub fn has_text_measurer(&self) -> bool {
         self.model_mut().measurer.is_some()

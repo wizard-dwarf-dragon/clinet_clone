@@ -1,3 +1,5 @@
+use benilla_ui::markup::{InlineAtlases, ICON_BASIS};
+
 /// The `|H<link>|h<text>|h` hyperlink a run sits in: the payload (`item:2000:0:0:0`) and the
 /// rebuilt markup, `OnHyperlinkClick`'s `arg2`. Every run of the link's text shares one, so spans
 /// group by pointer identity.
@@ -7,20 +9,122 @@ pub(crate) struct LinkInfo {
     pub(crate) markup: String,
 }
 
+/// One inline icon, `|T…|t` or a resolved `|A…|a`: its art and its size in
+/// [`ICON_BASIS`] units, which the line's font height scales.
+#[derive(Debug, PartialEq)]
+pub(crate) struct InlineIcon {
+    pub(crate) path: String,
+    pub(crate) height: f32,
+    /// What the run's [icon character](icon_char) carries, so the drawn width is the advance.
+    pub(crate) width: f32,
+    /// The art's shift from its slot in logical px, x right and y up.
+    pub(crate) offset: [f32; 2],
+    /// `[left, right, top, bottom]` of the file.
+    pub(crate) tex_coords: [f32; 4],
+    /// The vertex colour; the alpha is the run's.
+    pub(crate) color: [f32; 3],
+}
+
+/// The first of the characters an icon stands in a run as: Supplementary Private Use Area-A,
+/// which no client face draws. The offset from it is the icon's width in sixteenths of a basis
+/// unit, so every width law that walks characters ([`super::layout`]'s measure, wrap, ellipsis
+/// and edit-box advances) prices an icon without a side table.
+const ICON_CHAR_BASE: u32 = 0xF_0000;
+/// The last code point of that area.
+const ICON_CHAR_LAST: u32 = 0xF_FFFD;
+/// Width steps per basis unit in an icon character.
+const ICON_CHAR_STEPS: f32 = 16.0;
+/// The largest size an icon takes, in basis units: what an icon character can carry.
+const ICON_MAX_BASIS: f32 = (ICON_CHAR_LAST - ICON_CHAR_BASE) as f32 / ICON_CHAR_STEPS;
+
+/// The run character for an icon `width` basis units wide.
+fn icon_char(width: f32) -> char {
+    let steps = (width * ICON_CHAR_STEPS)
+        .round()
+        .clamp(0.0, (ICON_CHAR_LAST - ICON_CHAR_BASE) as f32) as u32;
+    char::from_u32(ICON_CHAR_BASE + steps).unwrap_or('\u{F0000}')
+}
+
+/// An icon character's width in basis units; `None` for every other character.
+pub(super) fn icon_width(ch: char) -> Option<f32> {
+    let c = u32::from(ch);
+    (ICON_CHAR_BASE..=ICON_CHAR_LAST)
+        .contains(&c)
+        .then(|| (c - ICON_CHAR_BASE) as f32 / ICON_CHAR_STEPS)
+}
+
+/// An icon's whole-device-pixel span at a raster size of `ppem`: `basis / 14 × ppem`.
+pub(super) fn icon_px(basis: f32, ppem: u16) -> f32 {
+    (basis / ICON_BASIS * f32::from(ppem)).round()
+}
+
+/// Resolve one inline-art token to what draws, `None` when it draws nothing (malformed, or an
+/// atlas the registry does not know), which also takes no room.
+fn resolve_icon(
+    kind: &benilla_ui::markup::TokenKind<'_>,
+    atlases: &InlineAtlases,
+) -> Option<InlineIcon> {
+    use benilla_ui::markup::TokenKind as T;
+    let clamp = |v: f32| v.clamp(0.0, ICON_MAX_BASIS);
+    match *kind {
+        T::Texture { body } => {
+            let t = benilla_ui::markup::parse_texture(body)?;
+            let height = clamp(if t.height > 0.0 { t.height } else { ICON_BASIS });
+            let width = clamp(if t.width > 0.0 { t.width } else { height });
+            Some(InlineIcon {
+                path: t.path.to_string(),
+                height,
+                width: icon_width(icon_char(width)).unwrap_or(0.0),
+                offset: t.offset,
+                tex_coords: t.tex_coords.unwrap_or([0.0, 1.0, 0.0, 1.0]),
+                color: t.color.unwrap_or([1.0; 3]),
+            })
+        }
+        T::Atlas { body } => {
+            let a = benilla_ui::markup::parse_atlas(body)?;
+            let art = atlases.get(a.name)?;
+            let height = clamp(if a.height > 0.0 { a.height } else { art.height });
+            let width = clamp(if a.width > 0.0 {
+                a.width
+            } else if art.height > 0.0 {
+                height * art.width / art.height
+            } else {
+                height
+            });
+            Some(InlineIcon {
+                path: art.file.clone(),
+                height,
+                width: icon_width(icon_char(width)).unwrap_or(0.0),
+                offset: a.offset,
+                tex_coords: art.coords,
+                color: [1.0; 3],
+            })
+        }
+        _ => None,
+    }
+}
+
 /// One colour run of a line: its text, its straight-alpha RGBA in 0..1 (as
-/// [`crate::ui_pass::UiQuad::color`]), and its link.
+/// [`crate::ui_pass::UiQuad::color`]), and its link. An icon is a run of its own, whose text is
+/// the one [icon character](icon_char).
 #[derive(Clone)]
 pub(super) struct ColorRun {
     pub(super) text: String,
     pub(super) color: [f32; 4],
     pub(super) link: Option<std::sync::Arc<LinkInfo>>,
+    pub(super) icon: Option<std::sync::Arc<InlineIcon>>,
 }
 
 /// Resolve `input`'s inline markup, whose grammar is [`benilla_ui::markup`]'s, into lines of
-/// [`ColorRun`]s. `|n` breaks the line in every box. The reference skips it in a single-line box
-/// (`K & 0x200`, set by `SetMultiLine` at `0x77a5e2`), though its cursor model still parses it; no
-/// stock string carries `|n`, and a typed `|` becomes `||` (`0x77c200`).
-pub(super) fn parse_markup(input: &str, base_color: [f32; 4]) -> Vec<Vec<ColorRun>> {
+/// [`ColorRun`]s, `|A` names through `atlases`. `|n` breaks the line in every box. The reference
+/// skips it in a single-line box (`K & 0x200`, set by `SetMultiLine` at `0x77a5e2`), though its
+/// cursor model still parses it; no stock string carries `|n`, and a typed `|` becomes `||`
+/// (`0x77c200`).
+pub(super) fn parse_markup(
+    input: &str,
+    base_color: [f32; 4],
+    atlases: &InlineAtlases,
+) -> Vec<Vec<ColorRun>> {
     use benilla_ui::markup::TokenKind as T;
 
     let mut lines: Vec<Vec<ColorRun>> = Vec::new();
@@ -31,7 +135,7 @@ pub(super) fn parse_markup(input: &str, base_color: [f32; 4]) -> Vec<Vec<ColorRu
     // `Arc` built at the closing `|h`.
     let mut link: Option<(String, String, Vec<usize>)> = None;
 
-    for (_, token) in benilla_ui::markup::tokens(input) {
+    for (at, token) in benilla_ui::markup::tokens(input) {
         match token.kind {
             T::Color(rgba) => {
                 flush(&mut runs, &mut cur, color, &mut link);
@@ -65,6 +169,25 @@ pub(super) fn parse_markup(input: &str, base_color: [f32; 4]) -> Vec<Vec<ColorRu
                     }
                 }
             }
+            T::Texture { .. } | T::Atlas { .. } => {
+                let Some(icon) = resolve_icon(&token.kind, atlases) else {
+                    continue;
+                };
+                flush(&mut runs, &mut cur, color, &mut link);
+                if let Some((_, visible, idxs)) = &mut link {
+                    // A link's rebuilt markup keeps the escape as it was written.
+                    visible.push_str(&input[at..at + token.byte_len]);
+                    idxs.push(runs.len());
+                }
+                runs.push(ColorRun {
+                    text: icon_char(icon.width).to_string(),
+                    color,
+                    link: None,
+                    icon: Some(std::sync::Arc::new(icon)),
+                });
+            }
+            // A stray icon character in the source would price as an icon; no face draws one.
+            T::Char(c) if icon_width(c).is_some() => {}
             T::Char(c) => push_visible(c, &mut cur, &mut link),
         }
     }
@@ -79,11 +202,15 @@ pub(super) fn parse_markup(input: &str, base_color: [f32; 4]) -> Vec<Vec<ColorRu
 /// (a `<BR/>` block, `"\n"`, is one blank line), and an empty string is zero lines of height 0.
 /// Not the EditBox's law, hence a seam of its own: a multiline EditBox ending in a break shows the
 /// empty row its caret sits on, through `line_rows` (`0x77da80`).
-pub(super) fn fontstring_lines(input: &str, base_color: [f32; 4]) -> Vec<Vec<ColorRun>> {
+pub(super) fn fontstring_lines(
+    input: &str,
+    base_color: [f32; 4],
+    atlases: &InlineAtlases,
+) -> Vec<Vec<ColorRun>> {
     if input.is_empty() {
         return Vec::new();
     }
-    let mut lines = parse_markup(input, base_color);
+    let mut lines = parse_markup(input, base_color, atlases);
     if lines.len() > 1
         && lines
             .last()
@@ -116,6 +243,7 @@ fn flush(
             text: std::mem::take(cur),
             color,
             link: None, // back-patched at the closing |h
+            icon: None,
         });
     }
 }
@@ -124,25 +252,32 @@ fn flush(
 /// `bounds[k]` is the raw offset before drawn byte `k`, and `bounds.len() == drawn.len() + 1`. The
 /// EditBox stores the raw string and draws only its visible text, so its advance table charges
 /// escape bytes zero width: a glyph ending at drawn byte `e` files its width at raw `bounds[e]`,
-/// just past the glyph and before any escape after it, and `||` draws one byte from two.
-pub(super) fn visible_map(input: &str) -> (String, Vec<usize>) {
+/// just past the glyph and before any escape after it, and `||` draws one byte from two. An icon
+/// draws as its [icon character](icon_char), whose inner bytes all map to the escape's start.
+pub(super) fn visible_map(input: &str, atlases: &InlineAtlases) -> (String, Vec<usize>) {
     use benilla_ui::markup::TokenKind as T;
 
     let mut drawn = String::new();
     let mut bounds: Vec<usize> = Vec::new();
     let mut last_end = 0usize;
     for (at, token) in benilla_ui::markup::tokens(input) {
-        let c = match token.kind {
-            T::Char(c) => c,
-            T::EscapedPipe => '|',
-            T::LineBreak => '\n',
+        let (c, inner_raw) = match token.kind {
+            // As [`parse_markup`]: a stray icon character draws nothing.
+            T::Char(c) if icon_width(c).is_some() => continue,
+            T::Char(c) => (c, true),
+            T::EscapedPipe => ('|', true),
+            T::LineBreak => ('\n', true),
+            T::Texture { .. } | T::Atlas { .. } => match resolve_icon(&token.kind, atlases) {
+                Some(icon) => (icon_char(icon.width), false),
+                None => continue,
+            },
             // Zero-width: no drawn byte, so no boundary of its own.
             T::Color(_) | T::ColorReset | T::LinkOpen { .. } | T::LinkClose => continue,
         };
         // The boundary before this char is where the previous drawn token ended, before any escape
         // in between; a multi-byte char's interior boundaries are its own raw bytes.
         bounds.push(last_end);
-        bounds.extend((1..c.len_utf8()).map(|k| at + k));
+        bounds.extend((1..c.len_utf8()).map(|k| if inner_raw { at + k } else { at }));
         last_end = at + token.byte_len;
         drawn.push(c);
     }
@@ -155,6 +290,19 @@ mod markup_tests {
     use super::*;
 
     const WHITE: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
+
+    /// [`super::parse_markup`] with no atlas registered.
+    fn parse_markup(input: &str, base: [f32; 4]) -> Vec<Vec<ColorRun>> {
+        super::parse_markup(input, base, &InlineAtlases::default())
+    }
+
+    fn visible_map(input: &str) -> (String, Vec<usize>) {
+        super::visible_map(input, &InlineAtlases::default())
+    }
+
+    fn fontstring_lines(input: &str, base: [f32; 4]) -> Vec<Vec<ColorRun>> {
+        super::fontstring_lines(input, base, &InlineAtlases::default())
+    }
 
     #[test]
     fn plain_text_is_one_run() {
@@ -208,13 +356,135 @@ mod markup_tests {
         assert_eq!(lines[1][0].text, "two");
     }
 
-    /// Build 5875 has no inline-texture escape: the remap table at `0x5c2b10` sends every `|` lead
-    /// but C, H, N and R to the ordinary-character arm, so `|T…|t` draws as text.
+    /// The realm client's ClassicAPI draws `|T…|t` as an icon, which stands in its line as one
+    /// run of its own between the text runs.
     #[test]
-    fn there_is_no_inline_texture_escape() {
-        let lines = parse_markup("a|TInterface\\Icons\\Foo:16:16|tb", WHITE);
+    fn an_inline_texture_is_a_run_of_its_own() {
+        let lines = parse_markup("a|TInterface\\Icons\\Foo:16:12:1:-1|tb", WHITE);
+        assert_eq!(lines.len(), 1);
+        let runs = &lines[0];
+        assert_eq!(runs.len(), 3);
+        assert_eq!(runs[0].text, "a");
+        assert_eq!(runs[2].text, "b");
+        let icon = runs[1].icon.as_ref().expect("an icon run");
+        assert_eq!(icon.path, "Interface\\Icons\\Foo");
+        assert_eq!(
+            (icon.height, icon.width, icon.offset),
+            (16.0, 12.0, [1.0, -1.0])
+        );
+        assert_eq!(icon.tex_coords, [0.0, 1.0, 0.0, 1.0]);
+        assert_eq!(runs[1].text.chars().count(), 1);
+        assert_eq!(icon_width(runs[1].text.chars().next().unwrap()), Some(12.0));
+        assert!(runs[0].icon.is_none() && runs[2].icon.is_none());
+    }
+
+    /// Height 0 is the font's own height, 14 basis units, and a missing or 0 width is square.
+    #[test]
+    fn an_unsized_icon_is_as_tall_as_the_text_and_square() {
+        for raw in ["|Tx|t", "|Tx:0|t", "|Tx:0:0|t"] {
+            let lines = parse_markup(raw, WHITE);
+            let icon = lines[0][0].icon.as_ref().expect("an icon");
+            assert_eq!((icon.height, icon.width), (ICON_BASIS, ICON_BASIS), "{raw}");
+        }
+        let lines = parse_markup("|Tx:20|t", WHITE);
+        let icon = lines[0][0].icon.as_ref().expect("an icon");
+        assert_eq!((icon.height, icon.width), (20.0, 20.0));
+    }
+
+    /// A malformed escape draws nothing and takes no room; the rest of the line is intact. One
+    /// with no close is no escape at all and reads as text.
+    #[test]
+    fn a_malformed_icon_escape_draws_nothing_and_keeps_the_line() {
+        for raw in [
+            "a|T|tb",
+            "a|Tx:abc|tb",
+            "a|Tx:-4|tb",
+            "a|A:|ab",
+            "a|A:Unknown:0:0|ab",
+        ] {
+            let lines = parse_markup(raw, WHITE);
+            assert_eq!(lines.len(), 1, "{raw}");
+            let text: String = lines[0].iter().map(|r| r.text.as_str()).collect();
+            assert_eq!(text, "ab", "{raw}");
+            assert!(lines[0].iter().all(|r| r.icon.is_none()), "{raw}");
+            check_map(raw, "ab");
+        }
+        let lines = parse_markup("a|TInterface\\Icons\\Foo:16b", WHITE);
+        assert_eq!(lines[0][0].text, "a|TInterface\\Icons\\Foo:16b");
+    }
+
+    /// `|A` reads the registry: its own size and shape when the escape gives 0, the art's
+    /// rectangle as the crop.
+    #[test]
+    fn a_registered_atlas_resolves_to_its_art() {
+        let atlases = InlineAtlases::default();
+        atlases.set(
+            "My-Gem",
+            benilla_ui::markup::AtlasArt {
+                file: "Interface\\AddOns\\X\\sheet".into(),
+                width: 32.0,
+                height: 16.0,
+                coords: [0.25, 0.75, 0.5, 1.0],
+            },
+        );
+        let icon = |raw: &str| {
+            let lines = super::parse_markup(raw, WHITE, &atlases);
+            let run = lines[0].iter().find(|r| r.icon.is_some()).expect("an icon");
+            run.icon.clone().expect("checked")
+        };
+        let own = icon("x |A:my-gem:0:0|a y");
+        assert_eq!(own.path, "Interface\\AddOns\\X\\sheet");
+        assert_eq!((own.height, own.width), (16.0, 32.0), "the art's own size");
+        assert_eq!(own.tex_coords, [0.25, 0.75, 0.5, 1.0]);
+        let shaped = icon("|A:MY-GEM:8:0:2:3|a");
+        assert_eq!(
+            (shaped.height, shaped.width),
+            (8.0, 16.0),
+            "its shape at height 8"
+        );
+        assert_eq!(shaped.offset, [2.0, 3.0]);
+        let both = icon("|A:my-gem:10:10|a");
+        assert_eq!((both.height, both.width), (10.0, 10.0));
+        // Unknown: nothing, and no room.
+        let lines = super::parse_markup("x|A:other:0:0|ay", WHITE, &atlases);
         assert_eq!(lines[0].len(), 1);
-        assert_eq!(lines[0][0].text, "a|TInterface\\Icons\\Foo:16:16|tb");
+        assert_eq!(lines[0][0].text, "xy");
+    }
+
+    /// Inside a link the icon is a run of the link, and the link's markup keeps the escape.
+    #[test]
+    fn an_icon_inside_a_link_belongs_to_the_link() {
+        let lines = parse_markup("|Hitem:1|h[|Tx:0|tGem]|h", WHITE);
+        let runs = &lines[0];
+        assert_eq!(runs.len(), 3);
+        let first = runs[0].link.as_ref().expect("linked");
+        assert!(runs
+            .iter()
+            .all(|r| std::sync::Arc::ptr_eq(first, r.link.as_ref().expect("linked"))));
+        assert_eq!(first.markup, "|Hitem:1|h[|Tx:0|tGem]|h");
+    }
+
+    /// A character in the icon range that came from the source is no icon: no face draws it, so
+    /// it draws and prices nothing.
+    #[test]
+    fn a_stray_icon_character_in_the_source_draws_nothing() {
+        let lines = parse_markup("a\u{F0010}b", WHITE);
+        assert_eq!(lines[0][0].text, "ab");
+        check_map("a\u{F0010}b", "ab");
+    }
+
+    #[test]
+    fn an_icon_maps_one_drawn_character_onto_its_whole_escape() {
+        let raw = "ab|TInterface\\Icons\\Foo:16|tcd";
+        let close = raw.find("cd").unwrap();
+        let (drawn, bounds) = visible_map(raw);
+        assert_eq!(drawn.chars().count(), 5);
+        assert_eq!(&bounds[..3], &[0, 1, 2]);
+        // The icon character's inner bytes all sit at the escape's start, its end past `|t`.
+        assert_eq!(&bounds[3..6], &[2, 2, 2]);
+        assert_eq!(bounds[6], close);
+        assert_eq!(bounds[bounds.len() - 1], raw.len());
+        check_map(raw, &drawn);
     }
 
     #[test]
@@ -316,8 +586,8 @@ mod markup_tests {
         assert_eq!(visible_map(""), (String::new(), vec![0]));
     }
 
-    /// `||` draws one `|` from two raw bytes, `|n` and `\r\n` break the line, and `|T…|t` draws as
-    /// text.
+    /// `||` draws one `|` from two raw bytes, `|n` and `\r\n` break the line, and `|T…|t` draws
+    /// one icon.
     #[test]
     fn the_tokens_the_engine_grammar_added() {
         // `a||b`: the drawn `|` spans raw 1..3, so the boundary after it is 3.
@@ -327,7 +597,7 @@ mod markup_tests {
         assert_eq!(parse_markup("a\r\nb", WHITE).len(), 2);
         assert_eq!(check_map("a\r\nb", "a\nb"), vec![0, 1, 3, 4]);
         let (drawn, _) = visible_map("a|Tfoo|tb");
-        assert_eq!(drawn, "a|Tfoo|tb");
+        assert_eq!(drawn.chars().count(), 3, "the escape draws one icon");
     }
 
     /// The line-count law (`0x5c2070`) where it differs from a split, and where it does not.

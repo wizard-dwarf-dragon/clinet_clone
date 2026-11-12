@@ -7,7 +7,7 @@ use bevy::math::Rect;
 use benilla_ui::script::{JustifyH, JustifyV};
 
 use super::super::engine::{TextEngine, UiFontAtlas};
-use super::super::markup::{fontstring_lines, parse_markup, ColorRun};
+use super::super::markup::{fontstring_lines, icon_px, icon_width, parse_markup, ColorRun};
 use super::wrap::{greedy_pack, tokenize_words};
 use super::{client_step, overflow, FontSpec, Justify, HEIGHT_LIMIT_MIN, WRAP_MIN_WIDTH};
 
@@ -42,14 +42,19 @@ pub(super) fn resolve(e: &mut TextEngine, font: &FontSpec) -> Resolved {
 /// One line's width in logical px, the sum of its characters' steps ([`client_step`]) as the
 /// reference's `GetTextWidth` sums them; every measure, the one inside a Lua call
 /// ([`benilla_ui::script::TextMeasure`]) included, runs through here. The caller ensures `text`'s
-/// metrics first: this is `&`-only, and a character not in the cache counts 0.
+/// metrics first: this is `&`-only, and a character not in the cache counts 0. An inline icon's
+/// character steps its whole-pixel width ([`icon_px`]), so `GetStringWidth` counts the icon.
 pub(super) fn measure_line_width(e: &TextEngine, r: Resolved, step_extra: f32, text: &str) -> f32 {
     // Summed in device px and divided once, as the pen does: a sum of quotients is another `f32`,
     // and measure must equal render to the bit.
     let steps: f32 = text
         .chars()
-        .filter_map(|c| e.char_cell(r.face, r.ppem, c))
-        .map(|c| c.floor_sum + step_extra * c.glyphs.len() as f32)
+        .filter_map(|c| match icon_width(c) {
+            Some(w) => Some(icon_px(w, r.ppem)),
+            None => e
+                .char_cell(r.face, r.ppem, c)
+                .map(|c| c.floor_sum + step_extra * c.glyphs.len() as f32),
+        })
         .sum();
     steps / e.dpi()
 }
@@ -111,7 +116,7 @@ pub(crate) fn measure_text(
     e.ensure_metrics(r.face, r.ppem, text);
     let e = &*e;
 
-    let lines = fontstring_lines(text, [1.0, 1.0, 1.0, 1.0]);
+    let lines = fontstring_lines(text, [1.0, 1.0, 1.0, 1.0], e.inline_atlases());
     let render_lines: Vec<Vec<ColorRun>> = match wrap_width {
         Some(w) if w > WRAP_MIN_WIDTH => lines
             .iter()
@@ -166,7 +171,7 @@ fn wrapped_rows_capped(
     wrap_width: f32,
     cap: usize,
 ) -> usize {
-    let lines = fontstring_lines(text, [1.0, 1.0, 1.0, 1.0]);
+    let lines = fontstring_lines(text, [1.0, 1.0, 1.0, 1.0], e.inline_atlases());
     if wrap_width <= WRAP_MIN_WIDTH {
         return lines.len().min(cap);
     }
@@ -289,7 +294,7 @@ pub(crate) fn line_advances(e: &mut TextEngine, text: &str, font: FontSpec) -> V
     if text.is_empty() {
         return cum;
     }
-    let (drawn, bounds) = crate::ui_text::markup::visible_map(text);
+    let (drawn, bounds) = crate::ui_text::markup::visible_map(text, e.inline_atlases());
     if drawn.is_empty() {
         return cum; // pure markup draws nothing: every boundary sits at x = 0
     }
@@ -303,7 +308,9 @@ pub(crate) fn line_advances(e: &mut TextEngine, text: &str, font: FontSpec) -> V
     // The render's device-px pen, so a caret boundary is the x the glyph before it was drawn at.
     let mut x_dev = 0.0f32;
     for (off, ch) in drawn.char_indices() {
-        if let Some(c) = e.char_cell(r.face, r.ppem, ch) {
+        if let Some(w) = icon_width(ch) {
+            x_dev += icon_px(w, r.ppem);
+        } else if let Some(c) = e.char_cell(r.face, r.ppem, ch) {
             for g in &c.glyphs {
                 x_dev += client_step(g.advance, r.step_extra);
             }
@@ -337,7 +344,7 @@ pub(crate) fn line_rows(
     let mut rows = Vec::new();
     let mut base = 0usize; // byte offset of the current '\n' segment within `text`
     for seg in text.split('\n') {
-        let lines = parse_markup(seg, [1.0, 1.0, 1.0, 1.0]);
+        let lines = parse_markup(seg, [1.0, 1.0, 1.0, 1.0], e.inline_atlases());
         let sub: Vec<Vec<ColorRun>> = if wrap_width > WRAP_MIN_WIDTH {
             lines
                 .iter()
@@ -346,7 +353,7 @@ pub(crate) fn line_rows(
         } else {
             lines
         };
-        segment_row_starts(seg, &sub, base, &mut rows);
+        segment_row_starts(seg, &sub, base, e.inline_atlases(), &mut rows);
         base += seg.len() + 1; // + the '\n' itself (swallowed by the split)
     }
     if rows.is_empty() {
@@ -358,14 +365,20 @@ pub(crate) fn line_rows(
 /// [`line_rows`]'s walk for one `\n` segment at `base`: each row starts past the previous row's
 /// bytes and the whitespace its break dropped (none after a force-break); a blank segment still
 /// takes a row.
-fn segment_row_starts(seg: &str, sub: &[Vec<ColorRun>], base: usize, rows: &mut Vec<usize>) {
+fn segment_row_starts(
+    seg: &str,
+    sub: &[Vec<ColorRun>],
+    base: usize,
+    atlases: &benilla_ui::markup::InlineAtlases,
+    rows: &mut Vec<usize>,
+) {
     if sub.is_empty() {
         rows.push(base);
         return;
     }
     // Rows hold drawn text, but a row start is a raw byte, the space the cursor and
     // [`line_advances`] use: walk drawn bytes and map each start back.
-    let (drawn, bounds) = crate::ui_text::markup::visible_map(seg);
+    let (drawn, bounds) = crate::ui_text::markup::visible_map(seg, atlases);
     let mut p = 0usize; // byte cursor within `drawn`
     for (j, line) in sub.iter().enumerate() {
         if j > 0 {
@@ -394,6 +407,7 @@ mod row_start_tests {
                     text: (*t).to_string(),
                     color: [1.0; 4],
                     link: None,
+                    icon: None,
                 }]
             })
             .collect()
@@ -401,7 +415,13 @@ mod row_start_tests {
 
     fn starts(seg: &str, sub: &[Vec<ColorRun>], base: usize) -> Vec<usize> {
         let mut out = Vec::new();
-        segment_row_starts(seg, sub, base, &mut out);
+        segment_row_starts(
+            seg,
+            sub,
+            base,
+            &benilla_ui::markup::InlineAtlases::default(),
+            &mut out,
+        );
         out
     }
 

@@ -50,7 +50,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
 
     // SendSystemMessage(message): `CHAT_MSG_SYSTEM` with the text as `arg1`, queued for the next
     // dispatch like every event a binding raises. Nothing reaches the server. The other nine
-    // arguments are the empty ones a system line from the game carries.
+    // arguments are the empty ones a system line from the game carries. The line shows no inline
+    // art: a `|T` or `|A` escape in it reads as text.
     g.set(
         "SendSystemMessage",
         lua.create_function(|lua, message: Value| {
@@ -72,7 +73,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 .push((
                     "CHAT_MSG_SYSTEM".into(),
                     vec![
-                        ScriptValue::Str(text),
+                        ScriptValue::Str(crate::markup::defuse_icons(&text).into_owned()),
                         empty(),
                         empty(),
                         empty(),
@@ -191,6 +192,21 @@ mod tests {
             .eval::<String>("local ok, e = pcall(SendSystemMessage, {}) return tostring(e)")
             .unwrap()
             .contains(r#"Usage: SendSystemMessage("message")"#));
+    }
+
+    /// The spec's rule for the line: a `|T` or `|A` escape shows as text, so the chat frame
+    /// receives it with its pipe escaped.
+    #[test]
+    fn a_system_message_shows_an_icon_escape_as_text() {
+        let mut s = UiScript::new().unwrap();
+        listener(&mut s, "CHAT_MSG_SYSTEM", "GOT = arg1");
+        s.run(r#"SendSystemMessage("Cost: 5|TInterface\\Icons\\Coin:0|t and |A:Repair:0:0|a")"#)
+            .unwrap();
+        s.tick(0.0);
+        assert_eq!(
+            s.eval::<String>("return GOT").unwrap(),
+            "Cost: 5||TInterface\\Icons\\Coin:0|t and ||A:Repair:0:0|a"
+        );
     }
 
     #[test]

@@ -684,6 +684,36 @@ fn a_say_line_fires_chat_msg_say_in_the_references_arg_positions() {
     );
 }
 
+/// Text a player typed draws no inline art: the escape reaches the window, and `arg1`, with its
+/// pipe doubled, so it draws as the text it was typed as. A server line keeps its art.
+#[test]
+fn a_player_chat_line_shows_an_icon_escape_as_text() {
+    use benilla_protocol::messages::{CHAT_MSG_MONSTER_SAY, CHAT_MSG_SAY, CHAT_MSG_SYSTEM};
+    let typed = "look |TInterface\\Icons\\INV_Misc_Coin_01:0|t here |A:Repair:0:0|a".to_string();
+    let shown = super::feed::shown_text(CHAT_MSG_SAY, typed.clone());
+    assert_eq!(
+        shown,
+        "look ||TInterface\\Icons\\INV_Misc_Coin_01:0|t here ||A:Repair:0:0|a"
+    );
+    assert!(benilla_ui::markup::tokens(&shown)
+        .all(|(_, t)| t.class() != benilla_ui::markup::TokenClass::Icon));
+    for kind in [CHAT_MSG_SYSTEM, CHAT_MSG_MONSTER_SAY] {
+        assert_eq!(super::feed::shown_text(kind, typed.clone()), typed);
+    }
+
+    let _data = benilla_formats::wow_data_or_skip!();
+    let mut s = chat_vm();
+    let mut windows = super::frames::ChatWindows::default();
+    s.run(SPY).unwrap();
+    s.run(r#"BenillaChatSpy:RegisterEvent("CHAT_MSG_SAY")"#)
+        .unwrap();
+    super::frames::route(&mut s, &mut windows, &ev(K::Say, &shown, "Grunk"));
+    assert!(s
+        .eval::<String>("return SpyLine")
+        .unwrap()
+        .starts_with("look ||TInterface"));
+}
+
 /// A channel notice fires its token in arg1 and the numbered name in arg4; the handler repeats
 /// `ChatFrame_OnEvent`'s bare `arg7 > 0` and `arg10 > 0`, which raise on a `nil`.
 #[test]

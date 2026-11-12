@@ -5778,3 +5778,35 @@ specification documents by value (1.12 ships no `GlobalColor` table), with them
 tables and `SOUNDKIT`. `FACTION_LABELS` waits on the faction names FrameXML sets after this
 layer loads. Spell records are local, so a wait on a spell runs at once and a
 `ContinuableContainer` of spells is satisfied immediately.
+
+## ClassicAPI inline art: `|T…|t` and `|A…|a` in text
+
+ClassicAPI backports the later clients' inline texture markup to the text renderer, and the realm's
+addons rely on it: `GetCoinTextureString` returns coin icons over `UI-MoneyIcons`, and pfUI's money
+formatter, race icons and faction emblems are built from it. Every FontString draws it — tooltip
+lines, chat and message frames, edit boxes and SimpleHTML blocks — and every measure counts it, so `GetStringWidth`, `GetUnboundedStringWidth`, `GetWrappedWidth`,
+`SetTextToFit`, wrapping, justification, the ellipsis and the edit-box caret all agree with the
+drawn line.
+
+| Escape | Fields | Meaning |
+|---|---|---|
+| `\|Tpath:h:w:x:y:tw:th:l:r:t:b:R:G:B\|t` | all after the path optional | `h` 0 is the line's font height; `w` 0 or absent is square; `x`, `y` shift the art (y up) and not the text after it; the crop is in texels of a `tw` × `th` sheet and needs all six; `R G B` is a 0..255 vertex colour |
+| `\|A:name:h:w:x:y\|a` | after the name optional | a `C_Texture.RegisterAtlas` name; `h` 0 is the atlas's own height, `w` 0 keeps its shape |
+
+Sizes are relative to a 14-point font: the art grows and shrinks with the text, and steps whole
+pixels like a glyph. The art samples what a Texture region of that path would; an icon whose file
+the archives lack draws nothing and keeps its room, so nothing reflows when art arrives. Inside a
+link the icon belongs to the link. A malformed escape — no path or name, a field that is not a
+number, a negative size, an atlas nobody registered — draws nothing and takes no room, and the rest
+of the line is untouched; an open with no close on its line is no escape and reads as text. The
+ellipsis backs off over an escape whole. An edit box counts an icon as one letter and one caret
+step.
+
+Shown as text instead of drawn, as the specification says: lines other players typed (the escape
+reaches the window, `arg1` and the bubble with its pipe doubled) and `SendSystemMessage` lines.
+Chat bubbles, whose text is plain, show an icon escape as text too.
+Not drawn: the drop shadow (icons have none), the login and character screens and the loading-screen
+tips (`bevy_ui` text, where the escape draws nothing), and the floating combat numbers and world
+nameplates, whose text the client composes. A name registered after a text was measured
+re-measures that text. Not replicated: the specification's note that below a UI scale of 1 the art
+draws smaller than the text by the UI scale; here it always matches the text it sits in.

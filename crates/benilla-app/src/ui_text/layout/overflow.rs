@@ -44,6 +44,9 @@ pub(super) fn ellipsize_in_box<F: FnMut(&str) -> usize>(
 /// time (the reference skips UTF-8 continuation bytes) behind [`ELLIPSIS`] until `rows` fits; an
 /// empty prefix ships the bare `"..."`. `None`: the text fits and draws raw. The caller owns the
 /// gate (`boxW > 0 && boxH > 0`; `maxLines` is not modelled).
+///
+/// An inline icon backs off whole: a cut inside `|T…|t` would leave an open with no close, which
+/// reads as text, so the escape's raw bytes would show in place of the icon.
 pub(super) fn ellipsize<F: FnMut(&str) -> usize>(
     text: &str,
     allowed: usize,
@@ -52,7 +55,19 @@ pub(super) fn ellipsize<F: FnMut(&str) -> usize>(
     if rows(text) <= allowed {
         return None;
     }
-    let mut cut: Vec<usize> = text.char_indices().map(|(i, _)| i).collect();
+    let icons: Vec<std::ops::Range<usize>> = if text.contains('|') {
+        benilla_ui::markup::tokens(text)
+            .filter(|(_, t)| t.class() == benilla_ui::markup::TokenClass::Icon)
+            .map(|(at, t)| at..at + t.byte_len)
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let mut cut: Vec<usize> = text
+        .char_indices()
+        .map(|(i, _)| i)
+        .filter(|&i| !icons.iter().any(|r| r.start < i && i < r.end))
+        .collect();
     while let Some(end) = cut.pop() {
         let candidate = format!("{}{ELLIPSIS}", &text[..end]);
         if rows(&candidate) <= allowed {
@@ -143,6 +158,26 @@ mod overflow_tests {
     fn utf8_backs_off_whole_chars() {
         let got = ellipsize("Ancêtre éternel", 1, rows10);
         assert_eq!(got.as_deref(), Some("Ancêtre..."));
+    }
+
+    /// The back-off steps over an icon escape in one step: no candidate holds part of one.
+    #[test]
+    fn an_icon_escape_backs_off_whole() {
+        const ICON: &str = "|TInterface\\MoneyFrame\\UI-MoneyIcons:0|t";
+        let text = format!("Sell: 12{ICON} 34{ICON}");
+        let mut seen = Vec::new();
+        let got = ellipsize(&text, 1, |c| {
+            seen.push(c.to_string());
+            // Fits once the second coin is gone.
+            1 + usize::from(c.matches("|T").count() > 1)
+        });
+        assert_eq!(
+            got.as_deref(),
+            Some(format!("Sell: 12{ICON} 34...").as_str())
+        );
+        for c in &seen {
+            assert_eq!(c.matches("|T").count(), c.matches("|t").count(), "{c}");
+        }
     }
 
     #[test]

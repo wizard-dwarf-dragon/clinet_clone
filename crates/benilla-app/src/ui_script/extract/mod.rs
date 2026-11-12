@@ -412,7 +412,10 @@ fn quad_summary(q: Option<&UiQuad>) -> String {
 /// Hand the VM the host's font engine for `seam`, so `GetStringWidth` right after `SetText`
 /// measures, as the reference answers it inline (`0x79e510` → `0x772890`). Also seated before the
 /// manifest loads ([`super::lifecycle::load_ingame_ui_on_world_entry`]), for every `<OnLoad>`.
+/// The engine takes the VM's atlas registry in the same step, so `|A` markup resolves the names
+/// this VM registers, in a measure and a draw alike.
 pub(crate) fn seat_text_measurer(script: &mut UiScript, atlas: &UiFontAtlas, seam: f32) {
+    atlas.lock().set_inline_atlases(script.inline_atlases());
     script.set_text_measurer(Box::new(crate::ui_text::AtlasMeasurer::new(
         atlas.engine(),
         seam,
@@ -1712,6 +1715,19 @@ fn convert_entry(
             let (Some(atlas), Some(text)) = (font_atlas.as_deref_mut(), text) else {
                 return;
             };
+            // Inline icons bind their art as a Texture region's file does.
+            let mut icon_art = |path: &str| {
+                let handle = assets.as_mut()?.sprite_texture(path, images);
+                let Some(handle) = handle else {
+                    report_missing_texture(path);
+                    return None;
+                };
+                let size = images
+                    .get(&handle)
+                    .map(|img| img.texture_descriptor.size)
+                    .map(|sz| (sz.width, sz.height));
+                Some((handle, size))
+            };
             text::emit(
                 atlas,
                 &text,
@@ -1741,6 +1757,7 @@ fn convert_entry(
                 },
                 out,
                 link_spans,
+                &mut icon_art,
             );
         }
     }

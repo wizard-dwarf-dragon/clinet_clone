@@ -35,17 +35,27 @@ impl WrapWord {
     }
 }
 
+/// Whether `next` may extend `last`: the same colour and link, and neither an icon, whose run is
+/// its one icon character.
+fn joins(last: &ColorRun, next: &ColorRun) -> bool {
+    last.color == next.color
+        && same_link(&last.link, &next.link)
+        && last.icon.is_none()
+        && next.icon.is_none()
+}
+
 /// Append `ch` under `run`'s style, extending the last piece when the style matches: the one place
 /// a piece opens, so none is empty.
 fn push_char(pieces: &mut Vec<ColorRun>, ch: char, run: &ColorRun) {
     match pieces.last_mut() {
-        Some(last) if last.color == run.color && same_link(&last.link, &run.link) => {
+        Some(last) if joins(last, run) => {
             last.text.push(ch);
         }
         _ => pieces.push(ColorRun {
             text: ch.to_string(),
             color: run.color,
             link: run.link.clone(),
+            icon: run.icon.clone(),
         }),
     }
 }
@@ -204,7 +214,7 @@ fn words_to_runs(words: &[WrapWord]) -> Vec<ColorRun> {
         }
         for piece in &word.pieces {
             match runs.last_mut() {
-                Some(last) if last.color == piece.color && same_link(&last.link, &piece.link) => {
+                Some(last) if joins(last, piece) => {
                     last.text.push_str(&piece.text);
                 }
                 _ => runs.push(piece.clone()),
@@ -233,6 +243,7 @@ mod wrap_tests {
                 text: text.to_string(),
                 color,
                 link: None,
+                icon: None,
             }],
             lead: lead.to_string(),
         }
@@ -327,6 +338,7 @@ mod wrap_tests {
             text: "Hello.  World again".to_string(),
             color: WHITE,
             link: None,
+            icon: None,
         }];
         let ws = tokenize_words(&line);
         assert_eq!(ws.len(), 3);
@@ -346,6 +358,7 @@ mod wrap_tests {
             text: "        [2+] A Threat Within".to_string(),
             color: WHITE,
             link: None,
+            icon: None,
         }];
         let ws = tokenize_words(&line);
         assert_eq!(
@@ -371,6 +384,7 @@ mod wrap_tests {
             text: "  Hello World".to_string(),
             color: WHITE,
             link: None,
+            icon: None,
         }];
         // Width 7 fits "  Hello" (7) but not " World" after it.
         let lines = greedy_pack(tokenize_words(&line), 7.0, char_measure);
@@ -421,11 +435,13 @@ mod wrap_tests {
                 text: "[The Plague Bearer]".into(),
                 color: RED,
                 link: Some(link.clone()),
+                icon: None,
             },
             ColorRun {
                 text: "dsfsdfsd".into(),
                 color: WHITE,
                 link: None,
+                icon: None,
             },
         ];
         // The colour boundary is no break opportunity: one word, two pieces.
@@ -454,11 +470,13 @@ mod wrap_tests {
                 text: "[Claw]".into(),
                 color: RED,
                 link: None,
+                icon: None,
             },
             ColorRun {
                 text: "x2.".into(),
                 color: WHITE,
                 link: None,
+                icon: None,
             },
         ];
         // Width 4: "[Cla" | "w]x2" | ".", the colour boundary inside the middle chunk.

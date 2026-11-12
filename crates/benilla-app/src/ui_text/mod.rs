@@ -12,6 +12,11 @@
 //!
 //! Glyph bitmaps are swash's unhinted coverage, where the reference runs FreeType with hinting
 //! (load flags `0x208a`/`0x20c2`), so stems are slightly slimmer at small sizes.
+//!
+//! ClassicAPI's inline art (`|T…|t`, `|A…|a`) stands in a line as one private-use character whose
+//! code point carries the icon's width ([`markup::InlineIcon`]), so every law that walks characters
+//! (the measure, the wrap, the ellipsis, the edit-box advances) prices it with no side table; the
+//! emit pass hands the art back as [`IconQuad`]s for the extract to bind.
 
 mod engine;
 mod layout;
@@ -27,8 +32,9 @@ use benilla_ui::widget::RegionHandle;
 pub(crate) use measurer::{measure_request, AtlasMeasurer};
 
 pub(crate) use layout::{
-    ellipsize_to_fit, layout_text_quads, layout_text_quads_links, line_advances, line_origin,
-    line_rows, measure_text, measure_wrapped_rows, FontSpec, Justify, TextSeat, UI_SEAT_NUDGE,
+    ellipsize_to_fit, layout_text_quads, layout_text_quads_with, line_advances, line_origin,
+    line_rows, measure_text, measure_wrapped_rows, FontSpec, IconQuad, Justify, TextSeat,
+    UI_SEAT_NUDGE,
 };
 
 /// The text size in logical px of a FontString with no font object: `GameFontNormal`'s 12.

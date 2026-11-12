@@ -9,7 +9,7 @@ use benilla_ui::script::{EditBoxTextUi, FontShadow, JustifyH, JustifyV, Outline}
 use benilla_ui::widget::FrameHandle;
 
 use crate::ui_pass::{UiQuad, UvRect};
-use crate::ui_text::{layout_text_quads, layout_text_quads_links, TextSeat, UiFontAtlas};
+use crate::ui_text::{layout_text_quads, layout_text_quads_with, IconQuad, TextSeat, UiFontAtlas};
 
 /// `WOW_TEXT_PROBE=1`: log each Text quad's drawn string, font and ink rows; read once.
 static TEXT_PROBE: std::sync::LazyLock<bool> =
@@ -49,8 +49,13 @@ pub(super) struct TextHost<'a> {
     pub caret_pinned: bool,
 }
 
+/// Binds an inline icon's texture path to its art and the art's texel size: the extract's own
+/// texture lookup, so an icon samples what a Texture region of that path would.
+pub(super) type IconArt<'a> = dyn FnMut(&str) -> Option<(Handle<Image>, Option<(u32, u32)>)> + 'a;
+
 /// Rasterize one Text quad into `out`, and a message-frame line's hyperlink spans into
-/// `link_spans`. Glyph quads take the region's `z` ([`layout_text_quads`]).
+/// `link_spans`. Glyph quads take the region's `z` ([`layout_text_quads`]); inline icons
+/// (`|T…|t`, `|A…|a`) draw on the same `z` after the glyphs, through `icon_art`.
 pub(super) fn emit(
     atlas: &mut UiFontAtlas,
     text: &str,
@@ -58,6 +63,7 @@ pub(super) fn emit(
     host: TextHost<'_>,
     out: &mut Vec<UiQuad>,
     link_spans: &mut Vec<(FrameHandle, benilla_ui::layout::Rect, String, String)>,
+    icon_art: &mut IconArt<'_>,
 ) {
     let base_color = style.color.unwrap_or([1.0, 1.0, 1.0, 1.0]);
     // The block's top snaps to the UI grid, except on a world overlay, which has its own seat.
@@ -222,10 +228,12 @@ pub(super) fn emit(
         }
         out.extend(sq);
     }
+    // The shadow above draws no icons: the art is not text, and the reference shadows only glyphs.
+    let mut icons: Vec<IconQuad> = Vec::new();
     let mut glyphs = if let ZTarget::Frame(fh) = host.target {
         // A frame-targeted Text quad is a message line: collect its links for the click hit-test.
         let mut spans = Vec::new();
-        let g = layout_text_quads_links(
+        let g = layout_text_quads_with(
             &mut atlas.lock(),
             text,
             host.rect,
@@ -237,7 +245,8 @@ pub(super) fn emit(
             host.z,
             spec,
             seat,
-            &mut spans,
+            Some(&mut spans),
+            Some(&mut icons),
         );
         for sp in spans {
             // Back to the engine's y-up UI units.
@@ -255,7 +264,7 @@ pub(super) fn emit(
         }
         g
     } else {
-        layout_text_quads(
+        layout_text_quads_with(
             &mut atlas.lock(),
             draw_text,
             draw_rect,
@@ -264,8 +273,11 @@ pub(super) fn emit(
             host.z,
             spec,
             seat,
+            None,
+            Some(&mut icons),
         )
     };
+    glyphs.extend(icon_quads(icons, host.z, icon_art));
     for q in &mut glyphs {
         q.color[3] *= host.alpha;
         q.clip = text_clip;
@@ -336,6 +348,29 @@ pub(super) fn emit(
             });
         }
     }
+}
+
+/// The laid-out icons as textured quads. An icon whose art the archives lack draws nothing, and
+/// its room in the line stays, as a Texture region with a missing file draws nothing.
+fn icon_quads(icons: Vec<IconQuad>, z: u64, icon_art: &mut IconArt<'_>) -> Vec<UiQuad> {
+    icons
+        .into_iter()
+        .filter_map(|q| {
+            let (texture, size) = icon_art(&q.icon.path)?;
+            let uv = UvRect::from_tex_coords(q.icon.tex_coords);
+            // A crop of a sheet (the coin cells) must not filter in the neighbouring cell.
+            let uv_clamp = size.and_then(|sz| super::uv_clamp_window(&uv, sz));
+            Some(UiQuad {
+                rect: q.rect,
+                z_key: z,
+                texture: Some(texture),
+                uv,
+                uv_clamp,
+                color: q.color,
+                ..default()
+            })
+        })
+        .collect()
 }
 
 /// How far below its band a message-frame line's ink reaches, in the rect's px space: the seat
@@ -557,5 +592,292 @@ mod caret_tests {
                 );
             }
         }
+    }
+}
+
+/// Inline icons from Lua to quads: a FontString's `SetText`, its `GetStringWidth`, the extract
+/// and this arm, on the client faces.
+#[cfg(test)]
+mod icon_tests {
+    use bevy::prelude::*;
+
+    use benilla_ui::script::{QuadContent, UiScript};
+
+    use super::{emit, TextHost, TextStyle};
+    use crate::ui_pass::{UiQuad, UvRect};
+    use crate::ui_text::UiFontAtlas;
+
+    const MONEY: &str = "Interface\\MoneyFrame\\UI-MoneyIcons";
+
+    /// A 1024×768 VM (`s = 1`) with the engine's measurer and atlas registry seated, after `lua`.
+    fn script(atlas: &UiFontAtlas, lua: &str) -> UiScript {
+        let mut s = UiScript::new().unwrap();
+        s.set_screen_size(1024.0, 768.0);
+        crate::ui_script::extract::seat_text_measurer(&mut s, atlas, 1.0);
+        s.run(lua).unwrap();
+        s.resolve();
+        s
+    }
+
+    /// The Text arm's quads for the FontString whose text holds `marker`, with the paths the art
+    /// binder was asked for; the art is one stand-in image 64×16 texels, the money sheet's size.
+    fn draw(s: &UiScript, atlas: &mut UiFontAtlas, marker: &str) -> (Vec<UiQuad>, Vec<String>) {
+        // A fixed id, apart from every glyph sheet a test engine allocates.
+        let art_handle: Handle<Image> =
+            bevy::asset::uuid_handle!("6c1f2c0e-6b8e-4f43-9a52-2d1f0c3e7a10");
+        let mut asked = Vec::new();
+        let mut out = Vec::new();
+        for eq in s.extract() {
+            let QuadContent::Text {
+                text: Some(text),
+                color,
+                justify_h,
+                justify_v,
+                font,
+                font_height,
+                text_height,
+                outline,
+                alpha_gradient,
+                world_seat,
+                ..
+            } = eq.content
+            else {
+                continue;
+            };
+            if !text.contains(marker) {
+                continue;
+            }
+            let r = eq.rect.expect("resolved");
+            let mut art = |p: &str| {
+                asked.push(p.to_string());
+                Some((art_handle.clone(), Some((64, 16))))
+            };
+            emit(
+                atlas,
+                &text,
+                TextStyle {
+                    color,
+                    justify_h,
+                    justify_v,
+                    font,
+                    font_height,
+                    text_height,
+                    shadow: None,
+                    outline,
+                    alpha_gradient,
+                    world_seat,
+                },
+                TextHost {
+                    z: eq.z,
+                    alpha: eq.alpha,
+                    target: eq.target,
+                    rect: Rect::new(r.left, 768.0 - r.top, r.right, 768.0 - r.bottom),
+                    clip: None,
+                    ebox: None,
+                    screen_h: 768.0,
+                    scale: 1.0,
+                    font_scale: eq.scale,
+                    caret_pinned: false,
+                },
+                &mut out,
+                &mut Vec::new(),
+                &mut art,
+            );
+            return (
+                out.into_iter()
+                    .filter(|q| q.texture.as_ref() == Some(&art_handle))
+                    .collect(),
+                asked,
+            );
+        }
+        panic!("no Text quad holds {marker:?}");
+    }
+
+    /// The owner's tooltip line: pfUI's money string, `GetCoinTextureString` under a white `|c`.
+    /// Each coin is an icon over its own cell of the money sheet, as wide as the 14-px text, and
+    /// `GetStringWidth` counts all three.
+    #[test]
+    fn a_coin_string_draws_three_coins_and_measures_them() {
+        let _data = benilla_formats::wow_data_or_skip!();
+        let mut atlas = UiFontAtlas::for_test(1.0).expect("the client faces open");
+        let s = script(
+            &atlas,
+            r#"
+            local f = CreateFrame("Frame", nil, UIParent)
+            f:SetPoint("TOPLEFT", 100, -100); f:SetWidth(10); f:SetHeight(10)
+            Coins = f:CreateFontString(nil, "ARTWORK")
+            Coins:SetFont("Fonts\\FRIZQT__.TTF", 14)
+            Coins:SetPoint("TOPLEFT", 0, 0)
+            Coins:SetText("|cffffffff" .. GetCoinTextureString(119202) .. "|r")
+            Plain = f:CreateFontString(nil, "ARTWORK")
+            Plain:SetFont("Fonts\\FRIZQT__.TTF", 14)
+            Plain:SetText("11 92 2")
+        "#,
+        );
+        assert!(s
+            .eval::<String>("return Coins:GetText()")
+            .unwrap()
+            .contains(MONEY));
+        let (coins, plain) = s
+            .eval::<(f32, f32)>("return Coins:GetStringWidth(), Plain:GetStringWidth()")
+            .unwrap();
+        assert_eq!(coins - plain, 3.0 * 14.0, "each coin is a 14-px icon");
+
+        let (icons, asked) = draw(&s, &mut atlas, MONEY);
+        assert_eq!(asked, vec![MONEY; 3]);
+        assert_eq!(icons.len(), 3);
+        for (i, q) in icons.iter().enumerate() {
+            let left = 0.25 * i as f32;
+            let want = UvRect::from_tex_coords([left, left + 0.25, 0.0, 1.0]);
+            assert!(q.uv == want, "coin {i} samples its own cell");
+            assert_eq!((q.rect.width(), q.rect.height()), (14.0, 14.0));
+            assert_eq!(q.color, [1.0; 4], "untinted by the white |c");
+            // Inset half a texel, so a coin never bleeds the next cell.
+            let clamp = q.uv_clamp.expect("a cell of a sheet is clamped");
+            assert!(clamp[0] > left && clamp[2] < left + 0.25, "{clamp:?}");
+        }
+        assert!(icons.windows(2).all(|w| w[0].rect.max.x < w[1].rect.min.x));
+        // The first coin follows "11" by its 2-px offset.
+        assert!(icons[0].rect.min.x > 100.0);
+    }
+
+    /// `|A` resolves `C_Texture.RegisterAtlas`'s names, registered in the same chunk that sets
+    /// the text; an unknown name takes no room and draws nothing.
+    #[test]
+    fn a_registered_atlas_draws_and_an_unknown_one_does_not() {
+        let _data = benilla_formats::wow_data_or_skip!();
+        let mut atlas = UiFontAtlas::for_test(1.0).expect("the client faces open");
+        let s = script(
+            &atlas,
+            r#"
+            C_Texture.RegisterAtlas("my-gem", "Interface\\AddOns\\X\\sheet", 32, 16,
+                                    0.5, 1, 0, 0.25)
+            local f = CreateFrame("Frame", nil, UIParent)
+            f:SetPoint("TOPLEFT", 100, -100); f:SetWidth(10); f:SetHeight(10)
+            local function fs(text)
+                local t = f:CreateFontString(nil, "ARTWORK")
+                t:SetFont("Fonts\\FRIZQT__.TTF", 14)
+                t:SetPoint("TOPLEFT", 0, 0)
+                t:SetText(text)
+                return t:GetStringWidth()
+            end
+            Known, Unknown, Plain = fs("x|A:my-gem:0:0|ay"), fs("x|A:nosuch:0:0|ay"), fs("xy")
+        "#,
+        );
+        let (known, unknown, plain) = s
+            .eval::<(f32, f32, f32)>("return Known, Unknown, Plain")
+            .unwrap();
+        assert_eq!(known - plain, 32.0, "the atlas's own 32×16 at a 14-px font");
+        assert_eq!(unknown, plain);
+
+        let (icons, asked) = draw(&s, &mut atlas, "my-gem");
+        assert_eq!(asked, vec!["Interface\\AddOns\\X\\sheet"]);
+        assert_eq!(icons.len(), 1);
+        assert!(icons[0].uv == UvRect::from_tex_coords([0.5, 1.0, 0.0, 0.25]));
+        assert_eq!(
+            (icons[0].rect.width(), icons[0].rect.height()),
+            (32.0, 16.0)
+        );
+        let (none, asked) = draw(&s, &mut atlas, "nosuch");
+        assert!(none.is_empty() && asked.is_empty());
+    }
+
+    /// A name registered after the text was measured re-measures it: the measure key holds the
+    /// text, so the registration itself drops the stale width.
+    #[test]
+    fn an_atlas_registered_after_the_measure_widens_the_text() {
+        let _data = benilla_formats::wow_data_or_skip!();
+        let atlas = UiFontAtlas::for_test(1.0).expect("the client faces open");
+        let s = script(
+            &atlas,
+            r#"
+            local f = CreateFrame("Frame", nil, UIParent)
+            f:SetPoint("TOPLEFT", 100, -100); f:SetWidth(10); f:SetHeight(10)
+            T = f:CreateFontString(nil, "ARTWORK")
+            T:SetFont("Fonts\\FRIZQT__.TTF", 14)
+            T:SetPoint("TOPLEFT", 0, 0)
+            T:SetText("x|A:late:0:0|ay")
+            Before = T:GetStringWidth()
+            T:SetText("xy")
+            Plain = T:GetStringWidth()
+            T:SetText("x|A:late:0:0|ay")
+            Mid = T:GetStringWidth()
+            C_Texture.RegisterAtlas("late", "Interface\\AddOns\\X\\sheet", 32, 16, 0, 1, 0, 1)
+            After = T:GetStringWidth()
+        "#,
+        );
+        let (before, plain, mid, after) = s
+            .eval::<(f32, f32, f32, f32)>("return Before, Plain, Mid, After")
+            .unwrap();
+        assert_eq!(before, plain, "unknown, it takes no room");
+        assert_eq!(mid, plain, "measured again before the registration");
+        assert_eq!(after - plain, 32.0);
+    }
+
+    /// An icon whose art the archives lack draws nothing; the glyphs after it keep their place.
+    #[test]
+    fn an_icon_with_no_art_keeps_its_room() {
+        let _data = benilla_formats::wow_data_or_skip!();
+        let mut atlas = UiFontAtlas::for_test(1.0).expect("the client faces open");
+        let s = script(
+            &atlas,
+            r#"
+            local f = CreateFrame("Frame", nil, UIParent)
+            f:SetPoint("TOPLEFT", 100, -100); f:SetWidth(10); f:SetHeight(10)
+            T = f:CreateFontString(nil, "ARTWORK")
+            T:SetFont("Fonts\\FRIZQT__.TTF", 14)
+            T:SetPoint("TOPLEFT", 0, 0)
+            T:SetText("a|TInterface\\NoSuch\\Art:0|tb")
+        "#,
+        );
+        let eq = s
+            .extract()
+            .into_iter()
+            .find(|q| matches!(&q.content, QuadContent::Text { text: Some(t), .. } if t.contains("NoSuch")))
+            .expect("the FontString");
+        let QuadContent::Text {
+            text: Some(text), ..
+        } = eq.content
+        else {
+            unreachable!()
+        };
+        let r = eq.rect.expect("resolved");
+        let mut out = Vec::new();
+        emit(
+            &mut atlas,
+            &text,
+            TextStyle {
+                color: None,
+                justify_h: benilla_ui::script::JustifyH::Left,
+                justify_v: benilla_ui::script::JustifyV::Top,
+                font: Some("Fonts\\FRIZQT__.TTF".into()),
+                font_height: Some(14.0),
+                text_height: None,
+                shadow: None,
+                outline: benilla_ui::script::Outline::None,
+                alpha_gradient: None,
+                world_seat: false,
+            },
+            TextHost {
+                z: eq.z,
+                alpha: 1.0,
+                target: eq.target,
+                rect: Rect::new(r.left, 768.0 - r.top, r.right, 768.0 - r.bottom),
+                clip: None,
+                ebox: None,
+                screen_h: 768.0,
+                scale: 1.0,
+                font_scale: 1.0,
+                caret_pinned: false,
+            },
+            &mut out,
+            &mut Vec::new(),
+            &mut |_| None,
+        );
+        assert_eq!(out.len(), 2, "two glyphs and no icon");
+        assert!(
+            out[1].rect.min.x - out[0].rect.min.x > 14.0,
+            "b sits past the icon's room"
+        );
     }
 }

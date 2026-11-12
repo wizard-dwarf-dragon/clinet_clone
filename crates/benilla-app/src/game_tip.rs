@@ -138,6 +138,8 @@ pub(crate) fn spans(tip: &str, base: Color) -> Vec<(String, Color)> {
             TokenKind::Char(c) => run.push(c),
             // No shipped tip has a hyperlink; one would draw its text and lose only the click.
             TokenKind::LinkOpen { .. } | TokenKind::LinkClose => {}
+            // The tip draws as `bevy_ui` text, which holds no inline art; no shipped tip has any.
+            TokenKind::Texture { .. } | TokenKind::Atlas { .. } => {}
         }
     }
     flush(&mut run, colour, &mut out);

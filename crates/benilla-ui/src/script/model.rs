@@ -1040,6 +1040,8 @@ pub(crate) struct Model {
     pub(crate) tts_utterances: u32,
     /// The atlases scripts registered with `C_Texture.RegisterAtlas`, in registration order.
     pub(crate) atlases: Vec<crate::script::compat::classic_api::texture::Atlas>,
+    /// The same registrations as `|A` markup resolves them, shared with the host's text layer.
+    pub(crate) inline_atlases: crate::markup::InlineAtlases,
     /// The textures showing an atlas (`Texture:SetAtlas`), with the rectangle their texture
     /// coordinates are relative to. Empty unless a script sets one, and `SetTexture` and
     /// `SetTexCoord` read it behind that emptiness check.
@@ -2409,6 +2411,7 @@ impl Model {
             sound_muted_dirty: false,
             sound_recent: std::collections::VecDeque::new(),
             atlases: Vec::new(),
+            inline_atlases: crate::markup::InlineAtlases::default(),
             atlas_use: HashMap::new(),
             tts_utterances: 0,
             music_queue: Vec::new(),
@@ -3084,6 +3087,37 @@ impl Model {
     /// A measure-key write that names no region, such as a font object: the next sweep walks all.
     pub(crate) fn touch_measure_all(&mut self) {
         self.measure_dirty = None;
+    }
+
+    /// Drop every measure of text holding `|A` markup, whose width a newly registered atlas name
+    /// changes; the measure key holds the text, not the registry, so nothing else would.
+    pub(crate) fn forget_atlas_markup_measures(&mut self) {
+        let mut any = false;
+        for d in self.region_data.values_mut() {
+            if d.measured.is_some() && d.text.as_deref().is_some_and(|t| t.contains("|A")) {
+                d.measured = None;
+                any = true;
+            }
+        }
+        for (_, frame) in self.arena.iter_frames_mut() {
+            match &mut frame.kind_state {
+                crate::widget::KindState::ScrollingMessage(smf) => {
+                    for line in smf.lines.iter_mut().filter(|l| l.text.contains("|A")) {
+                        line.rows_key = line.rows_key.wrapping_add(1);
+                        any = true;
+                    }
+                }
+                crate::widget::KindState::EditBox(eb) if eb.text.contains("|A") => {
+                    eb.advances_key = eb.advances_key.wrapping_add(1);
+                    any = true;
+                }
+                _ => {}
+            }
+        }
+        if any {
+            self.touch_layout();
+            self.touch_measure_all();
+        }
     }
 
     /// Names a frame without bumping the epoch, for the resolve's own tooltip pre-pass: a bump

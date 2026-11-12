@@ -190,6 +190,17 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<Table> {
             let tiles = (truthy(arg(8)), truthy(arg(9)));
 
             let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+            // Inline `|A` markup reads the same registration through the host's text layer.
+            model.inline_atlases.set(
+                &name,
+                crate::markup::AtlasArt {
+                    file: file.clone(),
+                    width: width as f32,
+                    height: height as f32,
+                    coords: [left, right, top, bottom].map(|c| c as f32),
+                },
+            );
+            model.forget_atlas_markup_measures();
             let sheet_id = model
                 .atlases
                 .iter()
@@ -460,5 +471,27 @@ mod tests {
             let err = s.run(call).unwrap_err().to_string();
             assert!(err.contains("Usage: C_Texture.RegisterAtlas"), "{err}");
         }
+    }
+
+    /// The host's `|A` markup reads the registry through [`UiScript::inline_atlases`], a handle
+    /// taken before the registration: a later `RegisterAtlas`, or a second one of the same name,
+    /// shows through it at once.
+    #[test]
+    fn inline_markup_sees_a_registration_through_a_handle_taken_earlier() {
+        let s = UiScript::new().unwrap();
+        let atlases = s.inline_atlases();
+        assert!(atlases.get("my-gem").is_none());
+        s.run(
+            r#"C_Texture.RegisterAtlas("My-Gem", "Interface\\AddOns\\Mine\\sheet", 32, 16,
+                                       0.25, 0.75, 0.5, 1)"#,
+        )
+        .unwrap();
+        let art = atlases.get("MY-GEM").expect("registered");
+        assert_eq!(art.file, "Interface\\AddOns\\Mine\\sheet");
+        assert_eq!((art.width, art.height), (32.0, 16.0));
+        assert_eq!(art.coords, [0.25, 0.75, 0.5, 1.0]);
+        s.run(r#"C_Texture.RegisterAtlas("my-gem", "Other", 8, 8, 0, 1, 0, 1)"#)
+            .unwrap();
+        assert_eq!(atlases.get("my-gem").expect("replaced").file, "Other");
     }
 }

@@ -754,7 +754,8 @@ pub(super) fn feed_chat(
                     continue;
                 }
                 text_filter.mask_chat(msg.chat_type, &mut text);
-                let text = text;
+                // The line, `arg1` and the bubble all read this one buffer.
+                let text = shown_text(msg.chat_type, text);
                 let mut event = ChatEvent {
                     kind,
                     text: text.clone(),
@@ -1167,6 +1168,18 @@ pub(super) fn feed_chat(
         }
     }
     log.pending = still;
+}
+
+/// A wire line's text as it shows: what a player typed draws no inline art, ClassicAPI's rule for
+/// `|T` and `|A`, so the escape reads as text. Server and monster lines keep theirs.
+pub(super) fn shown_text(chat_type: u8, text: String) -> String {
+    if !needs_name(chat_type) {
+        return text;
+    }
+    match benilla_ui::markup::defuse_icons(&text) {
+        std::borrow::Cow::Owned(shown) => shown,
+        std::borrow::Cow::Borrowed(_) => text,
+    }
 }
 
 /// Whether a wire chat type carries a player guid to name (not a monster's inline name).

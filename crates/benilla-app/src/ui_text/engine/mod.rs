@@ -200,6 +200,9 @@ pub(crate) struct TextEngine {
     substituted: HashSet<usize>,
     over_ceiling: bool,
     stats: CacheStats,
+    /// The script VM's `C_Texture.RegisterAtlas` names, which `|A` markup resolves through;
+    /// seated with the measurer ([`crate::ui_script::extract::seat_text_measurer`]).
+    inline_atlases: benilla_ui::markup::InlineAtlases,
 }
 
 /// A `cosmic-text` font system over an empty database: the client's faces are the only faces.
@@ -273,6 +276,7 @@ impl TextEngine {
             substituted: HashSet::new(),
             over_ceiling: false,
             stats: CacheStats::default(),
+            inline_atlases: benilla_ui::markup::InlineAtlases::default(),
         })
     }
 
@@ -396,6 +400,16 @@ impl TextEngine {
         }
     }
 
+    /// The atlas names `|A` markup resolves through.
+    pub(super) fn inline_atlases(&self) -> &benilla_ui::markup::InlineAtlases {
+        &self.inline_atlases
+    }
+
+    /// Seat the VM's atlas registry ([`benilla_ui::script::UiScript::inline_atlases`]).
+    pub(crate) fn set_inline_atlases(&mut self, atlases: benilla_ui::markup::InlineAtlases) {
+        self.inline_atlases = atlases;
+    }
+
     /// Set the DPI under a test. Otherwise only `gpu::publish_sheet` sets it, at the frame
     /// boundary: a mid-frame change would put two raster sizes in one laid-out string.
     #[cfg(test)]
@@ -424,6 +438,10 @@ impl TextEngine {
             for g in &glyphs {
                 self.ensure_cell(id, ppem, radius, g, ch, owner);
             }
+            return;
+        }
+        // An inline icon's stand-in character is priced by the layout, never shaped.
+        if super::markup::icon_width(ch).is_some() {
             return;
         }
         // A control character (`\n`, which the markup parser takes as a line break) has no glyph
@@ -848,6 +866,7 @@ pub(super) fn test_engine(dpi: f32) -> Option<TextEngine> {
         substituted: HashSet::new(),
         over_ceiling: false,
         stats: CacheStats::default(),
+        inline_atlases: benilla_ui::markup::InlineAtlases::default(),
     })
 }
 

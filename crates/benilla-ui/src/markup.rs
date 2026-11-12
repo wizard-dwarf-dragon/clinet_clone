@@ -5,7 +5,10 @@
 //! the primitives that read it ([`ClassMap`]).
 //!
 //! 1.12 has no `|T…|t` texture escape: the remap claims only `c`, `h`, `n`, `r` in either case and
-//! `|`, so `|TInterface\Icons\Foo:16:16|t` draws literally.
+//! `|`. The realm client runs ClassicAPI, which backports the later clients' inline art, so this
+//! grammar also takes `|Tpath:…|t` and `|A:atlas:…|a` ([`TokenKind::Texture`],
+//! [`TokenKind::Atlas`]), one visible unit each, with their fields read by [`parse_texture`] and
+//! [`parse_atlas`]. An open with no close on its line stays a literal `|`, as a `|H` with no `|h`.
 //!
 //! The decoder's flags word can disable classes, but no code in the 1.12 client sets the bits for
 //! `|c`, `|r`, `|H`, `|h` or `||` (`0x44d670` builds it from a font string's flags). Only `|n` can
@@ -82,6 +85,8 @@ pub enum TokenClass {
     LinkClose = 5,
     /// An ordinary character, its UTF-8 length.
     Char = 6,
+    /// A whole inline-art escape, `|T…|t` or `|A…|a`: ClassicAPI's, not the 1.12 decoder's.
+    Icon = 7,
 }
 
 /// A token and what it carries.
@@ -99,6 +104,14 @@ pub enum TokenKind<'a> {
     },
     LinkClose,
     Char(char),
+    /// `|T<body>|t`, an inline texture; [`parse_texture`] reads `body`.
+    Texture {
+        body: &'a str,
+    },
+    /// `|A<body>|a`, an inline atlas; [`parse_atlas`] reads `body`.
+    Atlas {
+        body: &'a str,
+    },
 }
 
 impl TokenKind<'_> {
@@ -111,6 +124,7 @@ impl TokenKind<'_> {
             TokenKind::LinkOpen { .. } => TokenClass::LinkOpen,
             TokenKind::LinkClose => TokenClass::LinkClose,
             TokenKind::Char(_) => TokenClass::Char,
+            TokenKind::Texture { .. } | TokenKind::Atlas { .. } => TokenClass::Icon,
         }
     }
 }
@@ -191,6 +205,21 @@ pub fn token_at(text: &str, at: usize) -> Option<Token<'_>> {
                 kind: TokenKind::LinkClose,
                 byte_len: 2,
             },
+            // The later clients' case rule, as for links: uppercase opens, lowercase closes.
+            Some(b'T') => match parse_icon_span(rest, b't') {
+                Some((body, byte_len)) => Token {
+                    kind: TokenKind::Texture { body },
+                    byte_len,
+                },
+                None => literal_pipe,
+            },
+            Some(b'A') => match parse_icon_span(rest, b'a') {
+                Some((body, byte_len)) => Token {
+                    kind: TokenKind::Atlas { body },
+                    byte_len,
+                },
+                None => literal_pipe,
+            },
             _ => literal_pipe,
         });
     }
@@ -227,6 +256,190 @@ fn parse_link_open(rest: &str) -> Option<(&str, usize)> {
         return None;
     }
     Some((&rest[2..delim], span))
+}
+
+/// The body between `|T` (or `|A`) and its closing `|t` (`|a`), and the whole escape's length;
+/// `None`, a literal `|`, when no close follows on the same line. Like the link scan, a plain byte
+/// search that does not skip `||`.
+fn parse_icon_span(rest: &str, close: u8) -> Option<(&str, usize)> {
+    let b = rest.as_bytes();
+    let mut i = 2;
+    while i + 1 < b.len() {
+        match b[i] {
+            b'\n' | b'\r' => return None,
+            b'|' if b[i + 1] == close => return Some((&rest[2..i], i + 2)),
+            _ => i += 1,
+        }
+    }
+    None
+}
+
+// ── Inline art: the fields of `|T…|t` and `|A…|a` ────────────────────────────────────────────
+
+/// The font height inline-art sizes are written against: a size of 14 is as tall as the line's
+/// text, and the art grows and shrinks with the text of the string that shows it.
+pub const ICON_BASIS: f32 = 14.0;
+
+/// One numeric field: `Ok(None)` when empty, `Err` when it does not read as a finite number.
+fn icon_field(s: Option<&str>) -> Result<Option<f32>, ()> {
+    let Some(s) = s.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    match s.parse::<f32>() {
+        Ok(v) if v.is_finite() => Ok(Some(v)),
+        _ => Err(()),
+    }
+}
+
+/// A `|Tpath:height:width:offsetX:offsetY:texWidth:texHeight:left:right:top:bottom:r:g:b|t`
+/// escape's fields, every one after the path optional. Sizes are in [`ICON_BASIS`] units.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct TextureMarkup<'a> {
+    pub path: &'a str,
+    /// 0 is the line's own font height.
+    pub height: f32,
+    /// 0 is as wide as the art is tall.
+    pub width: f32,
+    /// The art's shift from its place in the line, in UI pixels, x right and y up. The place
+    /// itself, and so the text after it, does not move.
+    pub offset: [f32; 2],
+    /// `[left, right, top, bottom]` as fractions of the file, from the texel crop over a
+    /// `texWidth` × `texHeight` sheet; `None` is the whole file.
+    pub tex_coords: Option<[f32; 4]>,
+    /// The vertex colour, each channel `0..=255` read as 0..1; `None` is white.
+    pub color: Option<[f32; 3]>,
+}
+
+/// Read a `|T` escape's body. `None` when the art can draw nothing: an empty path, a field that
+/// is not a number, or a negative size. A crop needs all six of its fields and a non-zero sheet,
+/// and a colour all three, or the escape draws the whole file untinted.
+pub fn parse_texture(body: &str) -> Option<TextureMarkup<'_>> {
+    let mut parts = body.split(':');
+    let path = parts.next().filter(|p| !p.is_empty())?;
+    let mut f = [None; 13];
+    for slot in &mut f {
+        *slot = icon_field(parts.next()).ok()?;
+    }
+    let height = f[0].unwrap_or(0.0);
+    let width = f[1].unwrap_or(0.0);
+    if height < 0.0 || width < 0.0 {
+        return None;
+    }
+    let tex_coords = match f[4..10] {
+        [Some(tw), Some(th), Some(l), Some(r), Some(t), Some(b)] if tw > 0.0 && th > 0.0 => {
+            Some([l / tw, r / tw, t / th, b / th])
+        }
+        _ => None,
+    };
+    let color = match f[10..13] {
+        [Some(r), Some(g), Some(b)] => Some([r, g, b].map(|c| c.clamp(0.0, 255.0) / 255.0)),
+        _ => None,
+    };
+    Some(TextureMarkup {
+        path,
+        height,
+        width,
+        offset: [f[2].unwrap_or(0.0), f[3].unwrap_or(0.0)],
+        tex_coords,
+        color,
+    })
+}
+
+/// A `|A:name:height:width:offsetX:offsetY|a` escape's fields. Sizes are in [`ICON_BASIS`]
+/// units.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct AtlasMarkup<'a> {
+    pub name: &'a str,
+    /// 0 is the atlas's own pixel height.
+    pub height: f32,
+    /// 0 keeps the atlas's own shape at `height`.
+    pub width: f32,
+    /// As [`TextureMarkup::offset`].
+    pub offset: [f32; 2],
+}
+
+/// Read a `|A` escape's body, with or without the colon after the `A`. `None` as
+/// [`parse_texture`]: no name, a field that is not a number, or a negative size.
+pub fn parse_atlas(body: &str) -> Option<AtlasMarkup<'_>> {
+    let body = body.strip_prefix(':').unwrap_or(body);
+    let mut parts = body.split(':');
+    let name = parts.next().filter(|n| !n.is_empty())?;
+    let mut f = [None; 4];
+    for slot in &mut f {
+        *slot = icon_field(parts.next()).ok()?;
+    }
+    let height = f[0].unwrap_or(0.0);
+    let width = f[1].unwrap_or(0.0);
+    if height < 0.0 || width < 0.0 {
+        return None;
+    }
+    Some(AtlasMarkup {
+        name,
+        height,
+        width,
+        offset: [f[2].unwrap_or(0.0), f[3].unwrap_or(0.0)],
+    })
+}
+
+/// One atlas as inline art reads it: the file, the art's own pixel size, and its rectangle,
+/// `[left, right, top, bottom]` as fractions of the file.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AtlasArt {
+    pub file: String,
+    pub width: f32,
+    pub height: f32,
+    pub coords: [f32; 4],
+}
+
+/// The atlas names `|A` markup resolves, by lowercased name: a handle the script VM writes from
+/// `C_Texture.RegisterAtlas` and the host's text layer reads, so a measure inside the very call
+/// that registered a name already sees it.
+#[derive(Clone, Default, Debug)]
+pub struct InlineAtlases(
+    std::sync::Arc<std::sync::RwLock<std::collections::HashMap<String, std::sync::Arc<AtlasArt>>>>,
+);
+
+impl InlineAtlases {
+    /// The art `name` names, compared without case.
+    pub fn get(&self, name: &str) -> Option<std::sync::Arc<AtlasArt>> {
+        let map = self
+            .0
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        map.get(&name.to_ascii_lowercase()).cloned()
+    }
+
+    /// Register or replace `name`.
+    pub fn set(&self, name: &str, art: AtlasArt) {
+        let mut map = self
+            .0
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        map.insert(name.to_ascii_lowercase(), std::sync::Arc::new(art));
+    }
+}
+
+/// `text` with every inline-art escape shown as text rather than drawn: its `|` doubled, so the
+/// decoder reads `||` and the rest of the escape as characters. Text typed by other players and
+/// `SendSystemMessage` lines draw no art. Text with no escape is returned as it is.
+pub fn defuse_icons(text: &str) -> std::borrow::Cow<'_, str> {
+    if !text.contains("|T") && !text.contains("|A") {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len() + 4);
+    let mut any = false;
+    for (at, token) in tokens(text) {
+        if token.class() == TokenClass::Icon {
+            out.push('|');
+            any = true;
+        }
+        out.push_str(&text[at..at + token.byte_len]);
+    }
+    if any {
+        std::borrow::Cow::Owned(out)
+    } else {
+        std::borrow::Cow::Borrowed(text)
+    }
 }
 
 /// Every token of `text` with the byte offset it starts at.
@@ -352,7 +565,8 @@ impl ClassMap {
 
     /// The letters in `byte_count` bytes from `start`, `0x77bc80`, a per-byte scan that counts
     /// only classes 2, 3 and 6 (`0x77bcb0`): `GetNumLetters` and `SetMaxLetters` see a 48-byte
-    /// item link as its 14 visible letters. A token starting inside the budget counts whole.
+    /// item link as its 14 visible letters. A token starting inside the budget counts whole. An
+    /// inline icon, which the 1.12 scan never meets, counts as the one letter it draws as.
     pub fn letters(&self, start: usize, byte_count: usize) -> usize {
         let end = start.saturating_add(byte_count).min(self.text_len());
         let mut at = start;
@@ -362,7 +576,10 @@ impl ClassMap {
             let Some(class) = entry.class() else { break };
             if matches!(
                 class,
-                TokenClass::LineBreak | TokenClass::EscapedPipe | TokenClass::Char
+                TokenClass::LineBreak
+                    | TokenClass::EscapedPipe
+                    | TokenClass::Char
+                    | TokenClass::Icon
             ) {
                 letters += 1;
             }
@@ -605,18 +822,159 @@ mod tests {
         }
     }
 
+    /// The realm client's ClassicAPI backports `|T…|t` and `|A…|a`: each whole escape is one
+    /// token of the visible class, where stock 1.12 drew every byte of it as text.
     #[test]
-    fn there_is_no_inline_texture_escape_in_1_12_1() {
-        // `|T…|t` is a later client's escape; in 1.12 every byte of it is an ordinary character.
+    fn an_inline_texture_or_atlas_escape_is_one_token() {
         let text = "|TInterface\\Icons\\Foo:16:16|t";
-        let first = token_at(text, 0).expect("a token");
-        assert_eq!(first.kind, TokenKind::Char('|'));
-        assert_eq!(first.byte_len, 1);
+        let t = one(text);
         assert_eq!(
-            token_at(text, 1).expect("a token").kind,
-            TokenKind::Char('T')
+            t.kind,
+            TokenKind::Texture {
+                body: "Interface\\Icons\\Foo:16:16"
+            }
         );
-        assert!(tokens(text).all(|(_, t)| t.class() == TokenClass::Char));
+        assert_eq!(t.byte_len, text.len());
+        assert_eq!(t.class(), TokenClass::Icon);
+
+        let a = one("|A:Repair:0:0|a tail");
+        assert_eq!(
+            a.kind,
+            TokenKind::Atlas {
+                body: ":Repair:0:0"
+            }
+        );
+        assert_eq!(a.byte_len, "|A:Repair:0:0|a".len());
+
+        // Between text, the escape is one step and the rest of the line is untouched.
+        let k = kinds("12|TInterface\\MoneyFrame\\UI-MoneyIcons:14:14:2:0:4:1:0:1:0:1|t 34");
+        assert_eq!(k.len(), 6);
+        assert_eq!(k[2].1.class(), TokenClass::Icon);
+        assert_eq!(k[3].1, TokenKind::Char(' '));
+    }
+
+    #[test]
+    fn an_icon_escape_with_no_close_on_its_line_is_a_literal_pipe() {
+        for text in [
+            "|TInterface\\Icons\\Foo:16",
+            "|Tfoo\n|t",
+            "|A:x:1:1",
+            "|Tfoo|a",
+            "|t",
+            "|a",
+        ] {
+            let t = token_at(text, 0).expect("a token");
+            assert_eq!(t.kind, TokenKind::Char('|'), "{text:?}");
+            assert_eq!(t.byte_len, 1, "{text:?}");
+        }
+        // The close is lowercase, the open uppercase.
+        assert_eq!(one("|tfoo|T").kind, TokenKind::Char('|'));
+        // An empty body is still an escape; it draws nothing ([`parse_texture`] says `None`).
+        assert_eq!(one("|T|t").kind, TokenKind::Texture { body: "" });
+        assert_eq!(parse_texture(""), None);
+    }
+
+    #[test]
+    fn a_texture_escape_reads_every_field_of_the_later_clients_grammar() {
+        let t = parse_texture("Interface\\MoneyFrame\\UI-MoneyIcons:14:14:2:0:4:1:1:2:0:1")
+            .expect("well-formed");
+        assert_eq!(t.path, "Interface\\MoneyFrame\\UI-MoneyIcons");
+        assert_eq!((t.height, t.width), (14.0, 14.0));
+        assert_eq!(t.offset, [2.0, 0.0]);
+        assert_eq!(t.tex_coords, Some([0.25, 0.5, 0.0, 1.0]), "the silver cell");
+        assert_eq!(t.color, None);
+
+        // Path alone: the line's height, square, no crop.
+        let bare = parse_texture("Interface\\Icons\\INV_Misc_Coin_01").expect("a path");
+        assert_eq!(
+            (bare.height, bare.width, bare.offset),
+            (0.0, 0.0, [0.0, 0.0])
+        );
+        assert_eq!(bare.tex_coords, None);
+
+        // pfUI's faction emblem, and a vertex colour.
+        let f = parse_texture("Interface\\TargetingFrame\\UI-PVP-Horde:0:0:0:0:64:64:5:37:3:35")
+            .expect("pfUI's emblem");
+        assert_eq!(
+            f.tex_coords,
+            Some([5.0 / 64.0, 37.0 / 64.0, 3.0 / 64.0, 35.0 / 64.0])
+        );
+        let c = parse_texture("x:0:0:0:0:1:1:0:1:0:1:255:0:510").expect("coloured");
+        assert_eq!(c.color, Some([1.0, 0.0, 1.0]), "channels clamp to 0..255");
+    }
+
+    #[test]
+    fn a_malformed_texture_escape_draws_nothing_and_an_incomplete_crop_is_no_crop() {
+        assert_eq!(parse_texture(":14:14"), None, "no path");
+        assert_eq!(parse_texture("x:abc"), None, "a field that is not a number");
+        assert_eq!(parse_texture("x:-3"), None, "a negative size");
+        assert_eq!(parse_texture("x:14:14:0:0:4:1:x:2:0:1"), None);
+        let partial = parse_texture("x:14:14:0:0:4:1:1").expect("well-formed so far");
+        assert_eq!(partial.tex_coords, None);
+        let zero_sheet = parse_texture("x:14:14:0:0:0:0:0:1:0:1").expect("well-formed");
+        assert_eq!(zero_sheet.tex_coords, None, "a 0-texel sheet crops nothing");
+        // Empty fields read as absent, and space around a number is allowed.
+        let spaced = parse_texture("x::16: 1 : -2").expect("well-formed");
+        assert_eq!(
+            (spaced.height, spaced.width, spaced.offset),
+            (0.0, 16.0, [1.0, -2.0])
+        );
+    }
+
+    #[test]
+    fn an_atlas_escape_reads_name_size_and_offset() {
+        let a = parse_atlas(":MinimapArrow:12:10:1:-2").expect("well-formed");
+        assert_eq!(a.name, "MinimapArrow");
+        assert_eq!((a.height, a.width, a.offset), (12.0, 10.0, [1.0, -2.0]));
+        assert_eq!(parse_atlas("Repair:0:0").expect("no colon").name, "Repair");
+        assert_eq!(parse_atlas(":"), None);
+        assert_eq!(parse_atlas(":x:big"), None);
+        assert_eq!(parse_atlas(":x:-1:0"), None);
+    }
+
+    #[test]
+    fn defusing_shows_an_icon_escape_as_text() {
+        let raw = "look |TInterface\\Icons\\Foo:16|t and |A:Repair:0:0|a";
+        let defused = defuse_icons(raw);
+        assert_eq!(
+            defused,
+            "look ||TInterface\\Icons\\Foo:16|t and ||A:Repair:0:0|a"
+        );
+        assert!(tokens(&defused).all(|(_, t)| t.class() != TokenClass::Icon));
+        // Already escaped, or no escape at all: the same text, not a copy.
+        for text in ["plain", "||Tfoo|t", "|cffff0000red|r"] {
+            assert!(
+                matches!(defuse_icons(text), std::borrow::Cow::Borrowed(_)),
+                "{text:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_icon_is_one_letter_and_one_cursor_step() {
+        let text = "a|TInterface\\Icons\\Foo:16|tb";
+        let map = ClassMap::new(text);
+        assert_eq!(map.num_letters(), 3);
+        let icon_end = text.len() - 1;
+        for atomic in [false, true] {
+            assert_eq!(map.advance(1, 1, atomic), icon_end);
+            assert_eq!(map.advance(icon_end, -1, atomic), 1);
+        }
+    }
+
+    #[test]
+    fn the_atlas_registry_compares_names_without_case() {
+        let atlases = InlineAtlases::default();
+        let art = AtlasArt {
+            file: "Interface\\AddOns\\X\\sheet".into(),
+            width: 32.0,
+            height: 16.0,
+            coords: [0.0, 0.5, 0.0, 0.25],
+        };
+        atlases.set("My-Gem", art.clone());
+        assert_eq!(atlases.get("my-gem").as_deref(), Some(&art));
+        assert_eq!(atlases.get("MY-GEM").as_deref(), Some(&art));
+        assert!(atlases.get("other").is_none());
     }
 
     #[test]
