@@ -676,6 +676,11 @@ pub(crate) struct Model {
     /// loader runs from a bare `&Lua`, which lets `LoadAddOn` load inside a binding.
     pub(crate) framexml_templates:
         std::cell::RefCell<std::collections::HashMap<String, crate::framexml::Element>>,
+    /// The frame types FrameXML itself declared with `intrinsic="true"` (ClassicAPI's XML, not
+    /// 1.12's), by lowercased type name: the declaring element as
+    /// [`crate::framexml::intrinsic_type`] leaves it. Global across files, like the templates.
+    pub(crate) framexml_intrinsics:
+        std::cell::RefCell<std::collections::HashMap<String, crate::framexml::Element>>,
     /// `FrameXML_Debug`'s flag (`0x488440` over `[0xceea30]`, boots 0); the loader's trace lines
     /// print while it is greater than 0 (`0x6ee298`), so it is signed.
     pub(crate) framexml_debug: std::cell::Cell<i32>,
@@ -2257,6 +2262,7 @@ impl Model {
             addons_saved_account: None,
             addons_saved_character: None,
             framexml_templates: Default::default(),
+            framexml_intrinsics: Default::default(),
             framexml_debug: Default::default(),
             framexml_fonts: Default::default(),
             arena: WidgetArena::new(),

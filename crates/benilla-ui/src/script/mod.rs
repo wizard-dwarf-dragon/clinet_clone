@@ -476,8 +476,14 @@ pub const SCREEN: crate::layout::Handle = 0;
 /// ScrollFrame's three scroll kinds are `+0x32c`/`+0x334`/`+0x33c` (script-name map `0x786c40`).
 /// The EditBox's vtable (`0x81c910`) replaces the key and char slots: an EditBox never fires
 /// `OnKeyDown`, and fires `OnChar` only from `Insert`, with the inserted text (`0x77c13c`).
-const SCRIPT_KINDS: [&str; 51] = [
+const SCRIPT_KINDS: [&str; 53] = [
     "OnLoad",
+    // Stored and never fired: an addon written for a later client sets them at load, and a
+    // refused name raises there. `OnCharComposition` is an input method's composition edge, which
+    // no input path here produces; `OnTooltipSetFrameStack` belongs to the frame-stack tooltip,
+    // which this client has none of.
+    "OnCharComposition",
+    "OnTooltipSetFrameStack",
     // ClassicAPI's Cooldown frame type runs it when a cooldown's sweep ends
     // (`compat/classic_api/lua/widgets_cooldown.lua`).
     "OnCooldownDone",

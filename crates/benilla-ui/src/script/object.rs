@@ -575,6 +575,72 @@ fn kind_method_registries(kind: Option<FrameKind>) -> &'static [&'static str] {
 /// does not know, so a stock `CreateFrame` never reads it.
 pub(in crate::script) const REG_COMPOSED_TYPES: &str = "__benilla_composed_frame_types";
 
+/// The stock kind a composed frame type is built over, `None` for a name that is no such type.
+pub(crate) fn composed_type_kind(lua: &Lua, name: &str) -> Option<String> {
+    let types: Table = lua.named_registry_value(REG_COMPOSED_TYPES).ok()?;
+    match types.raw_get::<Value>(name.to_ascii_lowercase()).ok()? {
+        Value::Table(entry) => entry.raw_get::<Option<String>>("kind").ok().flatten(),
+        _ => None,
+    }
+}
+
+/// Add a composed frame type: `name` makes a `kind` and runs `setup` on it. A type built over
+/// another composed type keeps that type's template stand-ins.
+pub(crate) fn register_composed_type(
+    lua: &Lua,
+    name: &str,
+    kind: &str,
+    setup: mlua::Function,
+    over: Option<&str>,
+) -> mlua::Result<()> {
+    let types: Table = lua.named_registry_value(REG_COMPOSED_TYPES)?;
+    let entry = lua.create_table()?;
+    entry.raw_set("kind", kind)?;
+    entry.raw_set("setup", setup)?;
+    if let Some(Value::Table(base)) = over
+        .map(|o| types.raw_get::<Value>(o.to_ascii_lowercase()))
+        .transpose()?
+    {
+        entry.raw_set("templates", base.raw_get::<Value>("templates")?)?;
+    }
+    types.raw_set(name.to_ascii_lowercase(), entry)
+}
+
+/// Run a composed type's `setup` on a frame, for a type that is built over it.
+pub(crate) fn run_composed_setup(lua: &Lua, name: &str, frame: &Table) -> mlua::Result<()> {
+    let types: Table = lua.named_registry_value(REG_COMPOSED_TYPES)?;
+    if let Value::Table(entry) = types.raw_get::<Value>(name.to_ascii_lowercase())? {
+        if let Value::Function(setup) = entry.raw_get::<Value>("setup")? {
+            setup.call::<()>(frame.clone())?;
+        }
+    }
+    Ok(())
+}
+
+/// Give `frame` an intrinsic part of one script, the one that runs before its handler or (`post`)
+/// the one that runs after: `compat/classic_api/lua/widgets_intrinsic.lua`'s three-part scripts.
+pub(crate) fn bind_intrinsic_script(
+    lua: &Lua,
+    frame: &Table,
+    script: &str,
+    post: bool,
+    func: mlua::Function,
+) -> mlua::Result<()> {
+    let bind: mlua::Function =
+        lua.named_registry_value(super::compat::classic_api::REG_INTRINSIC_HOOK)?;
+    bind.call::<()>((frame.clone(), script, func, if post { 2 } else { 0 }))
+}
+
+/// What the engine's slot of one script holds: for a frame with intrinsic parts the function that
+/// runs all three, where the frame's own `GetScript` answers for the handler alone.
+pub(crate) fn engine_script(lua: &Lua, frame: &Table, script: &str) -> Option<mlua::Function> {
+    let methods: Table = lua.named_registry_value(REG_FRAME_METHODS).ok()?;
+    let get: mlua::Function = methods.raw_get("GetScript").ok()?;
+    get.call::<Option<mlua::Function>>((frame.clone(), script))
+        .ok()
+        .flatten()
+}
+
 /// `CreateFrame(kind, name?, parent?, inherits?)` (`0x7060b0`), the runtime frame factory.
 /// `inherits` names one template, applied after the frame is made
 /// ([`crate::loader::apply_template`]) so its `OnLoad` sees the frame's real name and its `$parent`

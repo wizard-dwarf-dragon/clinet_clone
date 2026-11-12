@@ -1,6 +1,6 @@
 use mlua::{Function, ObjectLike, Table, Value};
 
-use crate::framexml::Element;
+use crate::framexml::{self, Element};
 
 use super::{children_named, Loader};
 
@@ -14,6 +14,8 @@ impl Loader<'_> {
         dbg: &str,
     ) -> Option<Function> {
         let mut onload = None;
+        // Whether an `OnLoad` here is an intrinsic part: the caller then fires all three parts.
+        let mut intrinsic_onload = false;
         // A handler's chunk name is `"<GetName()>:<Handler>"` off the wrapper, `<unnamed>` for a
         // nameless frame (`0x7025fd`-`0x70263c`), never the loader's `dbg`.
         for scripts in children_named(el, "Scripts") {
@@ -28,17 +30,42 @@ impl Loader<'_> {
                 // function: `SetScript` (`0x7025c0`) tests only NULL and the first byte
                 // (`0x7025f8`), and nothing trims the body (`0x6f29d0`). The stock blanks
                 // (`BuffFrame.xml:101`) are whitespace, so their `GetScript` answers a function.
-                let cleared = handler.body.is_empty() && handler.attr("function").is_none();
+                let cleared = handler.body.is_empty()
+                    && handler.attr("function").is_none()
+                    && handler.attr("method").is_none();
                 let func = if cleared {
                     None
                 } else {
-                    match self.compile_handler(handler, &name, &owner, dbg) {
+                    match self.compile_handler(handler, wrapper, &name, &owner, dbg) {
                         Some(f) => Some(f),
                         None => continue,
                     }
                 };
-                if let Err(e) = wrapper.call_method::<()>("SetScript", (name.clone(), func.clone()))
-                {
+                // `inherit="prepend"` runs this handler and then the one the frame already has
+                // (a template's); `"append"` runs it after. Not 1.12: its handlers only replace.
+                let func = match (func, handler.attr("inherit")) {
+                    (Some(func), Some(order)) => {
+                        Some(self.chain_inherited(wrapper, &name, func, order, dbg))
+                    }
+                    (func, _) => func,
+                };
+                // A handler of an intrinsic frame type is a part of the script that stays under
+                // whatever handler the frame is given, not that handler.
+                let intrinsic = handler.attr(framexml::INTRINSIC_ORDER);
+                let set = match (intrinsic, &func) {
+                    (Some(order), Some(func)) => crate::script::object::bind_intrinsic_script(
+                        self.lua,
+                        wrapper,
+                        &name,
+                        order.eq_ignore_ascii_case("postcall"),
+                        func.clone(),
+                    ),
+                    (Some(_), None) => continue,
+                    (None, _) => {
+                        wrapper.call_method::<()>("SetScript", (name.clone(), func.clone()))
+                    }
+                };
+                if let Err(e) = set {
                     self.warn_once(
                         &format!("script:{name}"),
                         format!("{dbg}: SetScript(\"{name}\") unsupported in v1: {e}"),
@@ -69,22 +96,71 @@ impl Loader<'_> {
                     self.call(wrapper, "EnableKeyboard", true, dbg);
                 }
                 if name.eq_ignore_ascii_case("OnLoad") {
-                    // A cleared `OnLoad` also unsets a template's, or the caller would fire it.
-                    onload = func;
+                    if intrinsic.is_some() {
+                        intrinsic_onload = true;
+                    } else {
+                        // A cleared `OnLoad` also unsets a template's, or the caller would fire it.
+                        onload = func;
+                    }
                 }
             }
+        }
+        if intrinsic_onload {
+            // The engine's slot holds the function that runs the parts in order, the handler
+            // above among them.
+            return crate::script::object::engine_script(self.lua, wrapper, "OnLoad");
         }
         onload
     }
 
-    /// Compile a handler body, or resolve its `function=` global: not 1.12, whose loader never
-    /// reads the attribute. A 1.12 body takes no arguments and reads its frame from `this`; the
+    /// One handler from two: `func` and the handler `wrapper` has for `name` now, `func` first
+    /// for `prepend` and last for anything else. With no earlier handler it is `func` alone.
+    fn chain_inherited(
+        &mut self,
+        wrapper: &Table,
+        name: &str,
+        func: Function,
+        order: &str,
+        dbg: &str,
+    ) -> Function {
+        let earlier = match wrapper.call_method::<Value>("GetScript", name) {
+            Ok(Value::Function(f)) => f,
+            _ => return func,
+        };
+        let (first, second) = if order.eq_ignore_ascii_case("prepend") {
+            (func.clone(), earlier)
+        } else {
+            (earlier, func.clone())
+        };
+        let chained = self
+            .lua
+            .load(
+                "local first, second = ... return function(...) first(...) return second(...) end",
+            )
+            .set_name("=inherit")
+            .call::<Function>((first, second));
+        match chained {
+            Ok(f) => f,
+            Err(e) => {
+                self.report
+                    .errors
+                    .push(format!("{dbg}: <{name} inherit=\"{order}\">: {e}"));
+                func
+            }
+        }
+    }
+
+    /// Compile a handler body, or resolve its `function=` global or its `method=` field: neither
+    /// is 1.12, whose loader reads no attribute of a handler. A `method=` handler calls the field
+    /// of that name on the object when the script runs, so a mixin applied or a field replaced
+    /// after the load is the one that runs. A 1.12 body takes no arguments and reads its frame from `this`; the
     /// `self` parameter is not 1.12 either (our `assets/ui` bodies use it) and falls back to `this`
     /// for a hook that calls a captured handler bare. The prologue shares the body's first line,
     /// so line numbers match the reference, which loads the raw body as the chunk (`0x704c70`).
     pub(super) fn compile_handler(
         &mut self,
         handler: &Element,
+        obj: &Table,
         name: &str,
         owner: &str,
         dbg: &str,
@@ -121,6 +197,31 @@ impl Loader<'_> {
                             "{dbg}: <{name} function=\"{global}\">: no such global function (yet)"
                         ),
                     );
+                    return None;
+                }
+            }
+        }
+        if let Some(method) = handler.attr("method") {
+            if !matches!(obj.get::<Value>(method), Ok(Value::Function(_))) {
+                self.warn_once(
+                    &format!("method:{dbg}:{method}"),
+                    format!("{dbg}: <{name} method=\"{method}\">: the object has no such function (yet)"),
+                );
+            }
+            let made = self
+                .lua()
+                .load(
+                    "local name = ... return function(self, ...) if self == nil then self = this end \
+                     local f = self[name] if type(f) == \"function\" then return f(self, ...) end end",
+                )
+                .set_name(format!("{owner}:{name}"))
+                .call::<Function>(method);
+            match made {
+                Ok(f) => return Some(f),
+                Err(e) => {
+                    self.report
+                        .errors
+                        .push(format!("{dbg}: <{name} method=\"{method}\">: {e}"));
                     return None;
                 }
             }

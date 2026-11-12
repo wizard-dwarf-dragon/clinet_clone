@@ -90,6 +90,13 @@ impl Loader<'_> {
     /// *shown and running* with nothing left to stop it — `Processing.Active` stayed false,
     /// `SPELLCAST_INTERRUPTED` was never registered and `ATSW_StopProcessing` never ran.
     fn name_bar_texture(&mut self, bar: &Element, wrapper: &Table, self_name: &str, dbg: &str) {
+        if bar.attr("parentKey").is_some() || bar.attr("parentArray").is_some() {
+            if let Ok(Some(region)) =
+                wrapper.call_method::<Option<Table>>("GetStatusBarTexture", ())
+            {
+                self.apply_keys(bar, &region, Some(wrapper), dbg);
+            }
+        }
         let Some(rname) = bar.name().map(|raw| framexml::resolve_name(raw, self_name)) else {
             return;
         };
@@ -154,6 +161,7 @@ impl Loader<'_> {
                     // set_state_slot`]) so a held `GetNormalTexture()` stays live, which leaves
                     // the displaced declaration's paint behind unless it is reset here. Undeclared
                     // means the fresh region's default, not the inherited value.
+                    this.apply_keys(t, &region, Some(wrapper), dbg);
                     let mode = t.attr("alphaMode").unwrap_or("BLEND").to_string();
                     this.call_region(&region, "SetBlendMode", mode, dbg);
                     // The setter gave the region the runtime path's implicit anchors, but the XML
@@ -174,6 +182,7 @@ impl Loader<'_> {
                     // neighbour and the bottom row covering the frame's own buttons.
                     let tc = tex_coords_of(t).unwrap_or((0.0, 1.0, 0.0, 1.0));
                     this.call_region(&region, "SetTexCoord", tc, dbg);
+                    this.apply_atlas(t, &region, dbg);
                     // A named state texture is published both ways: the region registry for its
                     // `GetName()`, `_G` for `getglobal` and a sibling's `relativeTo`.
                     if let Some(rname) = t.name().map(|raw| framexml::resolve_name(raw, self_name))
@@ -224,6 +233,7 @@ impl Loader<'_> {
                 // `0x778b96`); the button's own adopter anchor never fires on them (`0x778d5f`).
                 // On `<NormalText>` the justify is the Normal font's, so the implicit anchor reads
                 // the ctor's CENTER (`0x212`); the justify still reaches the paint (`0x784111`).
+                self.apply_keys(bt, &region, Some(wrapper), dbg);
                 self.call_region(&region, "ClearAllPoints", (), dbg);
                 self.apply_region_layout(bt, &region, self_name, dbg, font_attrs);
                 if let Err(e) = crate::script::implicit_creation_anchor_lua(self.lua, &region) {
@@ -279,7 +289,11 @@ impl Loader<'_> {
         ] {
             for f in children_named_any(el, &children) {
                 // `<Font>`-typed elements (`0x778bf4` → `0x783c30`): `inherits=` and `font=` land
-                // in one slot and `font=` wins (`0x783d22`). `style=` is not 1.12 and is not read.
+                // in one slot and `font=` wins (`0x783d22`). `style=` is ClassicAPI's spelling of
+                // `inherits=`, read only when the element has no `inherits=`.
+                if let (None, Some(style)) = (f.attr("inherits"), f.attr("style")) {
+                    self.call(wrapper, method, style.to_string(), dbg);
+                }
                 for attr in ["inherits", "font"] {
                     if let Some(name) = f.attr(attr) {
                         self.call(wrapper, method, name.to_string(), dbg);

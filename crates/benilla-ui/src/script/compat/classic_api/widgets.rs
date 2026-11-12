@@ -392,7 +392,7 @@ fn install_tooltip(lua: &Lua) -> mlua::Result<()> {
 
 /// Registry key of `HookScript`'s three-argument form: `hook(frame, scriptType, fn, bindingType)`
 /// for the two intrinsic binding types, written in `lua/widgets_intrinsic.lua`.
-pub(super) const REG_INTRINSIC_HOOK: &str = "__benilla_intrinsic_hook";
+pub(in crate::script) const REG_INTRINSIC_HOOK: &str = "__benilla_intrinsic_hook";
 
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     install_frame(lua)?;

@@ -1,4 +1,4 @@
-use mlua::{ObjectLike, Table};
+use mlua::{ObjectLike, Table, Value};
 
 use crate::framexml::{self, Element};
 
@@ -25,6 +25,9 @@ impl Loader<'_> {
         parent_name: &str,
         dbg: &str,
     ) {
+        // Each `<MaskTexture>` with the element that says which textures it shapes; they are
+        // attached once every layer is built, as a mask may name a texture of a later layer.
+        let mut masks: Vec<(Table, Element)> = Vec::new();
         for layers in children_named(el, "Layers") {
             for layer in children_named(layers, "Layer") {
                 let level = layer.attr("level").unwrap_or("ARTWORK").to_string();
@@ -32,7 +35,10 @@ impl Loader<'_> {
                     // `inherits=` may name a region template, in the frames' one registry
                     // (`0x6ee500`); a font object's name passes on to `apply_fontstring_font`.
                     let region = &self.expand_region(region);
-                    let is_texture = region.tag.eq_ignore_ascii_case("Texture");
+                    // `<MaskTexture>` is ClassicAPI's: a texture that shapes others and is built
+                    // through `CreateMaskTexture`.
+                    let is_mask = region.tag.eq_ignore_ascii_case("MaskTexture");
+                    let is_texture = is_mask || region.tag.eq_ignore_ascii_case("Texture");
                     let is_fontstring = region.tag.eq_ignore_ascii_case("FontString");
                     if !is_texture && !is_fontstring {
                         self.report.warnings.push(format!(
@@ -44,7 +50,9 @@ impl Loader<'_> {
                     let rname: Option<String> = region
                         .name()
                         .map(|raw| framexml::resolve_name(raw, parent_name));
-                    let method = if is_texture {
+                    let method = if is_mask {
+                        "CreateMaskTexture"
+                    } else if is_texture {
                         "CreateTexture"
                     } else {
                         "CreateFontString"
@@ -57,6 +65,21 @@ impl Loader<'_> {
                                 continue;
                             }
                         };
+                    // `textureSubLevel` (ClassicAPI's), the region's own or its layer's: the
+                    // order inside the draw layer.
+                    if let Some(sub) = region
+                        .attr("textureSubLevel")
+                        .or_else(|| layer.attr("textureSubLevel"))
+                        .and_then(|v| v.trim().parse::<i32>().ok())
+                    {
+                        self.call_region(
+                            &region_wrapper,
+                            "SetDrawLayer",
+                            (level.clone(), sub),
+                            dbg,
+                        );
+                    }
+                    self.apply_keys(region, &region_wrapper, Some(wrapper), dbg);
                     if region.attr_bool("hidden") {
                         if let Err(e) = region_wrapper.call_method::<()>("Hide", ()) {
                             self.report.errors.push(format!("{dbg}: region Hide: {e}"));
@@ -68,6 +91,7 @@ impl Loader<'_> {
                     {
                         self.call_region(&region_wrapper, "SetAlpha", a, dbg);
                     }
+                    let anchors_mark = self.deferred_anchors.len();
                     self.apply_region_layout(
                         region,
                         &region_wrapper,
@@ -75,22 +99,94 @@ impl Loader<'_> {
                         dbg,
                         FontAttrs::Own,
                     );
+                    // A `relativeKey` anchor that waits for a later sibling is an anchor all the
+                    // same: the region is not given the implicit one below.
+                    let waits_on_key = self.deferred_anchors
+                        [anchors_mark.min(self.deferred_anchors.len())..]
+                        .iter()
+                        .any(|d| d.rel_key.is_some());
                     if is_fontstring {
                         // Before the visual pass, so an explicit `<Color>` beats the font object's.
                         self.apply_fontstring_font(region, &region_wrapper, dbg);
                     }
                     self.apply_region_visual(region, &region_wrapper, is_texture, dbg);
+                    if is_texture {
+                        self.apply_atlas(region, &region_wrapper, dbg);
+                    }
                     // The implicit creation anchor, run after the region's LoadXML as the
                     // reference does (`0x7701c0`, `0x771480`); an anchored region is left alone.
-                    if let Err(e) =
-                        crate::script::implicit_creation_anchor_lua(self.lua, &region_wrapper)
-                    {
-                        self.report
-                            .errors
-                            .push(format!("{dbg}: implicit anchor: {e}"));
+                    if !waits_on_key {
+                        if let Err(e) =
+                            crate::script::implicit_creation_anchor_lua(self.lua, &region_wrapper)
+                        {
+                            self.report
+                                .errors
+                                .push(format!("{dbg}: implicit anchor: {e}"));
+                        }
+                    }
+                    self.apply_animations(region, &region_wrapper, dbg);
+                    if is_mask {
+                        masks.push((region_wrapper, region.clone()));
                     }
                 }
             }
+        }
+        for (mask, mask_el) in masks {
+            for list in children_named(&mask_el, "MaskedTextures") {
+                for masked in children_named(list, "MaskedTexture") {
+                    self.attach_mask(masked, &mask, wrapper, parent_name, dbg);
+                }
+            }
+        }
+    }
+
+    /// One `<MaskedTexture>`: the texture at `frame[childKey]`, or the one `target=` names
+    /// globally, takes `mask` through `AddMaskTexture`.
+    fn attach_mask(
+        &mut self,
+        masked: &Element,
+        mask: &Table,
+        frame: &Table,
+        parent_name: &str,
+        dbg: &str,
+    ) {
+        let (what, found) = match (masked.attr("childKey"), masked.attr("target")) {
+            (Some(key), _) => (key.to_string(), frame.get::<Value>(key).ok()),
+            (None, Some(target)) => {
+                let name = framexml::resolve_name(target, parent_name);
+                let found = self.lua.globals().get::<Value>(name.as_str()).ok();
+                (name, found)
+            }
+            (None, None) => (String::new(), None),
+        };
+        match found {
+            Some(Value::Table(texture))
+                if matches!(
+                    texture.get::<Value>("AddMaskTexture"),
+                    Ok(Value::Function(_))
+                ) =>
+            {
+                self.call_region(&texture, "AddMaskTexture", mask.clone(), dbg);
+            }
+            _ => self.report.warnings.push(format!(
+                "{dbg}: <MaskedTexture> names no texture ('{what}'); the mask is not attached"
+            )),
+        }
+    }
+
+    /// A texture's `atlas=` (with `useAtlasSize=`) and `mask=`, ClassicAPI's XML halves of
+    /// `SetAtlas` and `SetMask`. The atlas applies after the element's other content.
+    pub(super) fn apply_atlas(&mut self, region: &Element, region_wrapper: &Table, dbg: &str) {
+        if let Some(atlas) = region.attr("atlas") {
+            self.call_region(
+                region_wrapper,
+                "SetAtlas",
+                (atlas.to_string(), region.attr_bool("useAtlasSize")),
+                dbg,
+            );
+        }
+        if let Some(mask) = region.attr("mask") {
+            self.call_region(region_wrapper, "SetMask", mask.to_string(), dbg);
         }
     }
 
@@ -147,6 +243,7 @@ impl Loader<'_> {
                     }
                 },
             };
+            self.apply_keys(region, &region_wrapper, Some(wrapper), dbg);
             self.apply_region_layout(region, &region_wrapper, parent_name, dbg, FontAttrs::Own);
             self.apply_fontstring_font(region, &region_wrapper, dbg);
             self.apply_region_visual(region, &region_wrapper, false, dbg);
@@ -202,39 +299,7 @@ impl Loader<'_> {
         if region.attr_bool("setAllPoints") {
             self.call_region(wrapper, "SetAllPoints", (), dbg);
         }
-        for anchors in children_named(region, "Anchors") {
-            for anchor in children_named(anchors, "Anchor") {
-                let Some(point) = anchor.attr("point") else {
-                    self.report
-                        .warnings
-                        .push(format!("{dbg}: region <Anchor> without a point; skipped"));
-                    continue;
-                };
-                let rel_point = anchor.attr("relativePoint").unwrap_or(point).to_string();
-                let rel_to: Option<String> = anchor
-                    .attr("relativeTo")
-                    .map(|r| framexml::resolve_name(r, parent_name));
-                let (x, y) = children_named(anchor, "Offset")
-                    .next()
-                    .map(abs_dim)
-                    .unwrap_or((None, None));
-                let args = (
-                    point.to_string(),
-                    rel_to,
-                    rel_point,
-                    x.unwrap_or(0.0),
-                    y.unwrap_or(0.0),
-                );
-                let d = super::DeferredAnchor {
-                    wrapper: wrapper.clone(),
-                    region: true,
-                    args,
-                    dbg: dbg.to_string(),
-                };
-                // Deferred while the enclosing subtree has not built its target yet.
-                self.apply_anchor(d, true);
-            }
-        }
+        self.apply_anchor_elements(region, wrapper, true, parent_name, dbg);
     }
 
     pub(super) fn apply_region_visual(

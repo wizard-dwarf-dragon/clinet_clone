@@ -120,6 +120,7 @@ mod unit_extra;
 mod unit_fields;
 mod unit_menu;
 mod widgets;
+pub(in crate::script) use widgets::REG_INTRINSIC_HOOK;
 mod xml_util;
 
 /// `CLASSIC_API_VERSION`, packed `X*10000 + Y*100 + Z` as upstream packs it.

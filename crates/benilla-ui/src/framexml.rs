@@ -46,6 +46,25 @@ impl Element {
     pub fn attrs(&self) -> &[(String, String)] {
         &self.attrs
     }
+
+    /// Write one attribute, replacing a value it already has (case-insensitively).
+    pub(crate) fn set_attr(&mut self, name: &str, value: &str) {
+        match self
+            .attrs
+            .iter_mut()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+        {
+            Some(slot) => slot.1 = value.to_string(),
+            None => self.attrs.push((name.to_string(), value.to_string())),
+        }
+    }
+
+    /// The same element under another tag.
+    pub(crate) fn retagged(&self, tag: &str) -> Element {
+        let mut out = self.clone();
+        out.tag = tag.to_string();
+        out
+    }
 }
 
 /// A `<Script file=…>` or an inline `<Script>` body; both run in document order with the rest of
@@ -355,27 +374,54 @@ fn expand_inner(
         return element.clone();
     };
 
-    // `inherits` is one name, not a list: `0x6ee6f0` has no splitter, so `"A, B"` misses (later
-    // clients split it). It is used verbatim (`GetAttribute 0x6f2cf0` does not trim; `""` is
-    // skipped, `" "` misses) and matched case-insensitively, ASCII only: `_strnicmp` at
-    // `0x6ee747`, reached despite a mis-cased name because `SStrHash 0x64b3f0` uppercases.
+    // 1.12's `inherits` is one name, not a list: `0x6ee6f0` has no splitter. It is used verbatim
+    // (`GetAttribute 0x6f2cf0` does not trim; `""` is skipped, `" "` misses) and matched
+    // case-insensitively, ASCII only: `_strnicmp` at `0x6ee747`, reached despite a mis-cased name
+    // because `SStrHash 0x64b3f0` uppercases.
+    //
+    // ClassicAPI's loader takes a list, commas or spaces between the names, applied left to
+    // right. The list is read only when the verbatim value is no template and no font and it
+    // divides into two names or more, so a value 1.12 resolves takes the path it always took.
+    let lookup = |name: &str| {
+        templates.get(name).copied().or_else(|| {
+            templates
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(name))
+                .map(|(_, v)| *v)
+        })
+    };
+    let listed: Vec<&str> =
+        if inherits.is_empty() || lookup(inherits).is_some() || fonts.contains(inherits) {
+            Vec::new()
+        } else {
+            inherits
+                .split(|c: char| c == ',' || c.is_whitespace())
+                .filter(|p| !p.is_empty())
+                .collect()
+        };
+    let is_list = listed.len() >= 2;
+    let names: Vec<&str> = if is_list {
+        listed
+    } else if inherits.is_empty() {
+        Vec::new()
+    } else {
+        vec![inherits]
+    };
+
     let mut base: Option<Element> = None;
-    for name in [inherits].into_iter().filter(|s| !s.is_empty()) {
+    for name in names {
         if !active.insert(name.to_string()) {
             warnings.push(format!(
                 "inheritance cycle detected at template '{name}'; skipping this reference"
             ));
             continue;
         }
-        let hit = templates.get(name).copied().or_else(|| {
-            templates
-                .iter()
-                .find(|(k, _)| k.eq_ignore_ascii_case(name))
-                .map(|(_, v)| *v)
-        });
-        let Some(template) = hit else {
+        let Some(template) = lookup(name) else {
             // A font object is not an unknown template; it is applied after this.
-            if !fonts.contains(name) {
+            if is_list {
+                // ClassicAPI's wording for a list entry that names nothing.
+                warnings.push(format!("Couldn't find inherited node: {name}"));
+            } else if !fonts.contains(name) {
                 warnings.push(format!(
                     "unknown template '{name}' referenced by inherits; skipping"
                 ));
@@ -387,7 +433,16 @@ fn expand_inner(
         active.remove(name);
         base = Some(match base {
             None => expanded_template,
-            Some(acc) => merge(&acc, &expanded_template),
+            Some(acc) => {
+                // In a list the first template that names a parent gives it; every other
+                // attribute is the later template's.
+                let first_parent = acc.attr("parent").map(str::to_string);
+                let mut merged = merge(&acc, &expanded_template);
+                if let Some(parent) = first_parent {
+                    merged.set_attr("parent", &parent);
+                }
+                merged
+            }
         });
     }
 
@@ -410,7 +465,12 @@ fn merge(base: &Element, over: &Element) -> Element {
         .collect();
     for (k, v) in &over.attrs {
         if let Some(slot) = attrs.iter_mut().find(|(ek, _)| ek.eq_ignore_ascii_case(k)) {
-            slot.1 = v.clone();
+            if is_mixin_attr(k) {
+                // A mixin list adds up: the template's tables apply first, then the element's own.
+                slot.1 = format!("{} {v}", slot.1);
+            } else {
+                slot.1 = v.clone();
+            }
         } else {
             attrs.push((k.clone(), v.clone()));
         }
@@ -429,6 +489,48 @@ fn merge(base: &Element, over: &Element) -> Element {
             over.body.clone()
         },
     }
+}
+
+/// The two attributes whose value is a list of mixin tables (ClassicAPI's XML, not 1.12's).
+fn is_mixin_attr(name: &str) -> bool {
+    name.eq_ignore_ascii_case("mixin") || name.eq_ignore_ascii_case("secureMixin")
+}
+
+/// The attribute a script handler of an intrinsic frame type carries, naming the part of the
+/// script it is: `precall` runs before the frame's handler, `postcall` after.
+pub(crate) const INTRINSIC_ORDER: &str = "intrinsicOrder";
+
+/// A top-level `intrinsic="true"` element as the frame type it defines: the element without its
+/// `name`, `intrinsic`, `virtual` and `inherits` (a type inherits nothing), and with every
+/// handler in its `<Scripts>` marked as an intrinsic part, `precall` unless it says `postcall`.
+pub(crate) fn intrinsic_type(element: &Element) -> Element {
+    let mut out = element.clone();
+    out.attrs.retain(|(k, _)| {
+        !["name", "intrinsic", "virtual", "inherits"]
+            .iter()
+            .any(|drop| k.eq_ignore_ascii_case(drop))
+    });
+    for scripts in out
+        .children
+        .iter_mut()
+        .filter(|c| c.tag.eq_ignore_ascii_case("Scripts"))
+    {
+        for handler in &mut scripts.children {
+            let post = handler
+                .attr(INTRINSIC_ORDER)
+                .is_some_and(|o| o.eq_ignore_ascii_case("postcall"));
+            handler.set_attr(INTRINSIC_ORDER, if post { "postcall" } else { "precall" });
+        }
+    }
+    out
+}
+
+/// `element` built as the frame type `ty` (an [`intrinsic_type`]): the type's content first, the
+/// element's on top, under the tag the type was declared with.
+pub(crate) fn merge_type(ty: &Element, element: &Element) -> Element {
+    let mut out = merge(ty, element);
+    out.tag = ty.tag.clone();
+    out
 }
 
 /// The bare node a runtime `CreateFrame(kind, name, parent, inherits)` expands through
@@ -648,21 +750,23 @@ print(x)</Script>
         assert!(doc.warnings.is_empty());
     }
 
-    /// All eight callers of `0x6ee6f0` pass `GetAttribute`'s pointer as is, and nothing in
-    /// `0x6ed000`–`0x6f6000` examines a comma; the value is not trimmed either.
+    /// 1.12 reads `inherits` as one verbatim name (all eight callers of `0x6ee6f0` pass
+    /// `GetAttribute`'s pointer as is, and nothing in `0x6ed000`–`0x6f6000` examines a comma).
+    /// ClassicAPI's list is read only once that verbatim name misses and divides in two or more.
     #[test]
-    fn a_comma_list_is_one_literal_name_that_misses_and_applies_neither_template() {
+    fn a_comma_or_space_list_applies_each_template_left_to_right() {
         let doc = parse(
             r#"<Ui>
-                <Frame name="A" virtual="true">
+                <Frame name="A" virtual="true" parent="FromA" alpha="0.2" hidden="true">
                     <Layers><Layer level="ARTWORK"><Texture name="FromA"/></Layer></Layers>
                 </Frame>
-                <Frame name="B" virtual="true" alpha="0.5">
+                <Frame name="B" virtual="true" parent="FromB" alpha="0.5">
                     <Layers><Layer level="ARTWORK"><Texture name="FromB"/></Layer></Layers>
                 </Frame>
-                <Frame name="Inst" inherits="A, B" alpha="1.0">
+                <Frame name="Inst" inherits="A, B">
                     <Layers><Layer level="ARTWORK"><Texture name="FromInst"/></Layer></Layers>
                 </Frame>
+                <Frame name="Spaced" inherits="B  Missing A"/>
                 <Frame name="Padded" inherits=" A "/>
             </Ui>"#,
         )
@@ -673,23 +777,31 @@ print(x)</Script>
         };
         let mut warnings = Vec::new();
         let expanded = expand(inst, &templates, &mut warnings);
+        assert!(warnings.is_empty(), "{warnings:?}");
 
-        assert_eq!(warnings.len(), 1, "{warnings:?}");
-        assert!(
-            warnings[0].contains("A, B"),
-            "the warning must name the literal it looked up: {warnings:?}"
-        );
-
-        // The element loads with its own content only.
-        assert_eq!(expanded.attr("alpha"), Some("1.0"));
-        assert_eq!(expanded.children.len(), 1);
+        // B is the later template, so its alpha wins; A's `hidden` still reaches the element,
+        // and the parent is the first one named.
+        assert_eq!(expanded.attr("alpha"), Some("0.5"));
+        assert_eq!(expanded.attr("hidden"), Some("true"));
+        assert_eq!(expanded.attr("parent"), Some("FromA"));
         fn texture_name(el: &Element) -> &str {
             el.children[0].children[0].attr("name").unwrap()
         }
-        assert_eq!(texture_name(&expanded.children[0]), "FromInst");
+        let names: Vec<&str> = expanded.children.iter().map(texture_name).collect();
+        assert_eq!(names, ["FromA", "FromB", "FromInst"]);
 
-        // A padded name misses: the value is used verbatim.
-        let TopLevel::Instance(padded) = &doc.items[3] else {
+        // A name in the list that is no template is logged in ClassicAPI's words; the rest apply.
+        let TopLevel::Instance(spaced) = &doc.items[3] else {
+            panic!("expected instance")
+        };
+        let mut w = Vec::new();
+        let expanded = expand(spaced, &templates, &mut w);
+        assert_eq!(w, ["Couldn't find inherited node: Missing"]);
+        assert_eq!(expanded.attr("alpha"), Some("0.2"));
+        assert_eq!(expanded.attr("parent"), Some("FromB"));
+
+        // A padded single name is no list and misses: the value is used verbatim.
+        let TopLevel::Instance(padded) = &doc.items[4] else {
             panic!("expected instance")
         };
         let mut w2 = Vec::new();
@@ -699,6 +811,25 @@ print(x)</Script>
             expanded.children.is_empty(),
             "picked up A despite the spaces"
         );
+    }
+
+    #[test]
+    fn a_mixin_attribute_adds_up_through_a_template_chain() {
+        let doc = parse(
+            r#"<Ui>
+                <Frame name="A" virtual="true" mixin="One"/>
+                <Frame name="B" virtual="true" inherits="A" mixin="Two, Three"/>
+                <Frame name="Inst" inherits="B" mixin="Four"/>
+            </Ui>"#,
+        )
+        .unwrap();
+        let templates = doc.templates();
+        let TopLevel::Instance(inst) = &doc.items[2] else {
+            panic!("expected instance")
+        };
+        let mut warnings = Vec::new();
+        let expanded = expand(inst, &templates, &mut warnings);
+        assert_eq!(expanded.attr("mixin"), Some("One Two, Three Four"));
     }
 
     #[test]

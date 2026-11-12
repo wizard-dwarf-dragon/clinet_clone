@@ -135,6 +135,12 @@ impl Loader<'_> {
         if el.attr_bool("enableKeyboard") {
             self.call(wrapper, "EnableKeyboard", true, dbg);
         }
+        // `useParentLevel` and `registerForDrag` are ClassicAPI's, the XML halves of
+        // `SetUsingParentLevel` and `RegisterForDrag`.
+        if el.attr_bool("useParentLevel") {
+            self.call(wrapper, "SetUsingParentLevel", true, dbg);
+        }
+        self.apply_register_for_drag(el, wrapper, dbg);
     }
 
     /// `<TitleRegion>`: the drag handle, built through the idempotent `CreateTitleRegion` so the
@@ -188,22 +194,34 @@ impl Loader<'_> {
         if el.attr_bool("setAllPoints") {
             self.call(wrapper, "SetAllPoints", (), dbg);
         }
+        self.apply_anchor_elements(el, wrapper, false, parent_name, dbg);
+    }
+
+    /// The `<Anchors>` of a frame element or (`region`) of a region's. An offset is the
+    /// `<Offset>` child or, in ClassicAPI's XML, the anchor's own `x` / `y`; a side that is not
+    /// written is 0. `relativeKey` (ClassicAPI's too) names the target by a path of Lua fields.
+    pub(super) fn apply_anchor_elements(
+        &mut self,
+        el: &Element,
+        wrapper: &Table,
+        region: bool,
+        parent_name: &str,
+        dbg: &str,
+    ) {
         for anchors in children_named(el, "Anchors") {
             for anchor in children_named(anchors, "Anchor") {
                 let Some(point) = anchor.attr("point") else {
-                    self.report
-                        .warnings
-                        .push(format!("{dbg}: <Anchor> without a point; skipped"));
+                    self.report.warnings.push(format!(
+                        "{dbg}: {}<Anchor> without a point; skipped",
+                        if region { "region " } else { "" }
+                    ));
                     continue;
                 };
                 let rel_point = anchor.attr("relativePoint").unwrap_or(point).to_string();
                 let rel_to: Option<String> = anchor
                     .attr("relativeTo")
                     .map(|r| framexml::resolve_name(r, parent_name));
-                let (x, y) = children_named(anchor, "Offset")
-                    .next()
-                    .map(abs_dim)
-                    .unwrap_or((None, None));
+                let (x, y) = abs_dim(children_named(anchor, "Offset").next().unwrap_or(anchor));
                 let args = (
                     point.to_string(),
                     rel_to,
@@ -213,8 +231,12 @@ impl Loader<'_> {
                 );
                 let d = super::DeferredAnchor {
                     wrapper: wrapper.clone(),
-                    region: false,
+                    region,
                     args,
+                    rel_key: anchor
+                        .attr("relativeKey")
+                        .filter(|k| !k.is_empty())
+                        .map(str::to_string),
                     dbg: dbg.to_string(),
                 };
                 // Deferred while the enclosing subtree has not built its target yet.

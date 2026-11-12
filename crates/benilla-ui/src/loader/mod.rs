@@ -16,6 +16,7 @@ use crate::framexml::{self, Element, ParsedDocument, ScriptRef, TopLevel};
 use crate::script::{FontObject, JustifyH, JustifyV, Outline, UiScript};
 
 mod backdrop;
+mod extensions;
 mod geometry;
 mod regions;
 mod scripts;
@@ -316,6 +317,9 @@ pub(super) struct DeferredAnchor {
     /// A region wrapper (`call_region`) rather than a frame's (`call`).
     pub(super) region: bool,
     pub(super) args: (String, Option<String>, String, f32, f32),
+    /// `relativeKey=`, a path of Lua fields from the anchored object (`$parent.Icon`); it names
+    /// the target in place of `relativeTo`.
+    pub(super) rel_key: Option<String>,
     pub(super) dbg: String,
 }
 
@@ -465,6 +469,10 @@ impl Loader<'_> {
                     }
                 }
                 TopLevel::Font(el) => self.do_font(el),
+                // ClassicAPI's frame types: the element defines a type and builds nothing.
+                TopLevel::Template(el) | TopLevel::Instance(el) if el.attr_bool("intrinsic") => {
+                    self.register_intrinsic(el);
+                }
                 TopLevel::Template(el) => {
                     // Registered raw; `expand` resolves its own `inherits` at instantiation. An
                     // unnamed one was warned at parse time.
@@ -613,7 +621,16 @@ impl Loader<'_> {
         // 0 · The type lookup. `Instantiate 0x6ee280` checks the tag before reading `parent=`; a
         //     miss logs `"Unknown frame type: %s"` (`0x871124`, at `0x6ee356`), builds nothing for
         //     the node and goes on to the next sibling. Only the Lua door raises.
-        if crate::script::object::registered_frame_kind(self.lua(), &el.tag).is_none() {
+        //     A tag that is no stock type may be one of ClassicAPI's frame types: the element is
+        //     then built as the stock kind under it, with the type's content below its own.
+        let stock = crate::script::object::registered_frame_kind(self.lua(), &el.tag).is_some();
+        let resolved = if stock { None } else { self.resolve_type(el) };
+        let unknown = !stock && resolved.is_none();
+        let (el, create_tag) = match &resolved {
+            Some(r) => (&r.element, r.create.as_str()),
+            None => (el, el.tag.as_str()),
+        };
+        if unknown {
             // `<Binding>` is the one unknown type that is *expected*: a `.toc`-listed
             // `Bindings.xml` goes through this loader (`0x6ede10` from `0x6edd51`) and the
             // reference logs the same line for every row, while `0x51f400` reads the rows
@@ -689,21 +706,24 @@ impl Loader<'_> {
                 return None;
             }
         };
-        let wrapper: Table =
-            match create.call((el.tag.clone(), resolved_name.clone(), parent.cloned())) {
-                Ok(w) => w,
-                Err(e) => {
-                    self.report.errors.push(format!(
-                        "CreateFrame(<{}>{}): {e}",
-                        el.tag,
-                        resolved_name
-                            .as_deref()
-                            .map(|n| format!(" name=\"{n}\""))
-                            .unwrap_or_default()
-                    ));
-                    return None;
-                }
-            };
+        let wrapper: Table = match create.call((
+            create_tag.to_string(),
+            resolved_name.clone(),
+            parent.cloned(),
+        )) {
+            Ok(w) => w,
+            Err(e) => {
+                self.report.errors.push(format!(
+                    "CreateFrame(<{}>{}): {e}",
+                    el.tag,
+                    resolved_name
+                        .as_deref()
+                        .map(|n| format!(" name=\"{n}\""))
+                        .unwrap_or_default()
+                ));
+                return None;
+            }
+        };
         self.report.frames += 1;
 
         let dbg_name = resolved_name
@@ -739,6 +759,9 @@ impl Loader<'_> {
     ) {
         // This frame's deferred anchors drain before its OnLoad; a nested frame drains its own.
         let deferred_mark = self.deferred_anchors.len();
+        // 1c · ClassicAPI's `mixin`, `parentKey` / `parentArray` and `<KeyValues>`, ahead of
+        //      everything so the frame's own scripts and its parent's `OnLoad` both see them.
+        self.apply_keys(el, wrapper, None, dbg_name);
         // 2 · LoadXML attributes (`0x769820`).
         self.apply_attrs(el, wrapper, dbg_name);
         // 3 · <Size> and 4 · <Anchors> (the CLayoutFrame geometry base, `0x767800`).
@@ -762,6 +785,8 @@ impl Loader<'_> {
         self.apply_messageframe(el, wrapper, dbg_name);
         self.apply_simplehtml(el, wrapper, dbg_name);
         self.apply_minimap(el, wrapper, dbg_name);
+        // 5c · ClassicAPI's <Animations>, built before the scripts so `OnLoad` finds the groups.
+        self.apply_animations(el, wrapper, dbg_name);
         // 6 · <Scripts> handlers (`0x769ef0`); OnLoad is captured to fire bottom-up below.
         let onload = self.apply_scripts(el, wrapper, dbg_name);
 
@@ -805,8 +830,22 @@ impl Loader<'_> {
 
     /// Apply one anchor, deferring it (when `may_defer`) while its named `relativeTo` is unbuilt.
     pub(super) fn apply_anchor(&mut self, d: DeferredAnchor, may_defer: bool) {
-        let rel: Value = match d.args.1.as_deref() {
-            Some(name) => {
+        let rel: Value = match (d.rel_key.as_deref(), d.args.1.as_deref()) {
+            (Some(path), _) => match Self::resolve_relative_key(&d.wrapper, path) {
+                Some(t) => Value::Table(t),
+                // A key a later sibling sets: retry once the subtree is complete.
+                None if may_defer => {
+                    self.deferred_anchors.push(d);
+                    return;
+                }
+                None => {
+                    self.report
+                        .warnings
+                        .push(format!("{}: Couldn't find relative frame: {path}", d.dbg));
+                    return;
+                }
+            },
+            (None, Some(name)) => {
                 match crate::script::object::anchor_args::resolve_xml_relative_to(self.lua(), name)
                 {
                     Some(t) => Value::Table(t),
@@ -825,7 +864,7 @@ impl Loader<'_> {
             }
             // No `relativeTo=`: the layout parent (`0x76c6e0`, called at `0x76785b`), or the
             // screen for a parentless frame, which `nil` means here.
-            None => match d
+            (None, None) => match d
                 .wrapper
                 .call_method::<Option<Table>>("GetParent", ())
                 .ok()
@@ -840,6 +879,7 @@ impl Loader<'_> {
             region,
             args: (point, _, rel_point, x, y),
             dbg,
+            ..
         } = d;
         let args = (point, rel, rel_point, x, y);
         if region {
@@ -993,5 +1033,7 @@ pub(super) fn font_object_from_element(el: &Element) -> FontObject {
     }
 }
 
+#[cfg(test)]
+mod extension_tests;
 #[cfg(test)]
 mod tests;

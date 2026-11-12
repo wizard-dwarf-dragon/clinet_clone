@@ -5576,9 +5576,8 @@ event's `castGUID` stays nil.
 | stored only | kept and read back, with nothing drawn or dispatched differently: `SetPropagateMouseClicks`/`Motion`, `SetUsingParentLevel`, `SetDontSavePosition`, `SetAlphaGradient`, `SetClampRectInsets`, `SetMotionScriptsWhileDisabled`, `SetCountInvisibleLetters`, `SetMaxLines`, `SetReverseFill`, `SetFillStyle`, `SetRotatesTexture`, `SetVertexOffset`, the mask list, the model flags (`SetDoBlend`, `SetKeepModelOnHide`, `SetAutoDress`, `SetSheathed`, `SetGlow`), a cooldown's edge, bling, rotation and textures, a group's `SetInitialOffset`, and the numbers of a `Translation`, `Scale`, `Rotation` or `Path` animation, which keep their timing and scripts and move nothing |
 
 Left out on purpose: `Enable`, `Disable` and `IsEnabled` on a Slider (`script/tests/slider.rs`
-records the conflict with 1.12's slider). The XML forms of all of this: `<Cooldown>`,
-`<Animations>`, `intrinsic="true"` and the mouse-half attributes are not read by the loader, so
-these types come from `CreateFrame` only. A radial cooldown sweep, its edge and its end flash:
+records the conflict with 1.12's slider). The mouse-half XML attributes are not read by the
+loader. A radial cooldown sweep, its edge and its end flash:
 the paint pass draws axis-aligned quads, so the shade is a vertical wipe and the other two are
 flags. Movement, scaling and turning by animation, for the same reason. `RegisterForMouse`,
 `SetFrameStack`, `GetSourceLocation`, `SetToDefaults`. The default-text helpers of
@@ -5678,3 +5677,45 @@ first line in a macro does not lend the macro a spell's count and cooldown.
 `OFFHAND` rows. `behind` does not apply the DLL's extra rule for a creature that is
 targeting the player. The `HealingText`, `SelectionCircleStyle` 2-4, `InterfaceVolume` and
 `NameplateMotion` 2-3 CVars are stored only.
+
+## ClassicAPI XML: the later-client loader features
+
+Every row is an addition: an element that uses none of them loads as 1.12 loads it.
+
+| feature | what the loader does |
+|---|---|
+| `parentKey`, `parentArray` | the object is stored on its parent under the key, or appended to the parent's list, before any `OnLoad` runs. Frames, layer textures, font strings, mask textures, a button's state textures and label, a bar's texture, animation groups and animations |
+| `<KeyValues>` | each `<KeyValue key= value= type= keyType=>` is written on the object; the types are `string`, `number`, `boolean`, `nil` and `global` (a dotted path from `_G`). A template's entries are written before the element's own |
+| `mixin`, `secureMixin` | each named global table is copied onto the object, a template's before the element's own, all before the keys and `OnLoad`. A name that is no table warns `Couldn't find mixin: NAME` |
+| script `method=` | the handler calls the object's field of that name with the script's arguments. The field is looked up when the script runs |
+| script `inherit=` | `prepend` runs the handler before the one a template gave, `append` after it; without the attribute a handler replaces |
+| `inherits` lists | names separated by commas or spaces apply left to right; a name that is no template warns `Couldn't find inherited node: NAME` and the rest still apply |
+| `<Anchor>` | `x=` and `y=` are the offset when there is no `<Offset>` child; `relativeKey=` is a path from the object (`$parent`, then keys), resolved after the siblings exist |
+| `intrinsic="true"` | the element defines a frame type: its name is a tag for later XML and a first argument for `CreateFrame`. The type is built over a stock type or over another defined type, and its handlers are parts under the frame's own (`intrinsicOrder="precall"` or `"postcall"`) |
+| type tags | `<Cooldown>`, `<EventFrame>`, `<EventButton>`, `<EventScrollFrame>`, `<EventEditBox>` and every defined type build the same frame `CreateFrame` builds |
+| textures | `atlas=` and `useAtlasSize=` reach `SetAtlas`; `textureSubLevel=` on a region or on its `<Layer>` reaches `SetDrawLayer`; `mask=` reaches `SetMask`; `useParentLevel=` reaches `SetUsingParentLevel` |
+| `<MaskTexture>` | built with `CreateMaskTexture`; its `<MaskedTextures>` children name the textures it masks by `childKey` or `target`, attached once every layer of the frame exists |
+| `<Animations>` | on a frame, texture or font string: each `<AnimationGroup>` with `looping`, `setToFinalAlpha` and its initial offset, and each `<Alpha>`, `<Translation>`, `<Scale>`, `<Rotation>`, `<Path>` or `<Animation>` with its timing, order, smoothing, target and numbers, `<Origin>` and `<ControlPoints>`. A group's and an animation's `<Scripts>` are set, and their `OnLoad` runs as the object is built |
+| script names | `OnCharComposition` and `OnTooltipSetFrameStack` are names `SetScript`, `GetScript` and `HasScript` accept, beside `OnAttributeChanged`, `OnEnable`, `OnDisable`, `OnMinMaxChanged` and `OnCooldownDone` |
+| button fonts | `<NormalFont style="X">` and its siblings name the font object as `inherits=` does |
+
+Left out on purpose: a `method=` handler finds its function at call time and not at load time,
+so a mixin applied in `OnLoad` or a field replaced later is the one that runs. `DropdownButton`
+is not a built-in type; an XML file that defines it with `intrinsic="true"` registers it like
+any other. A type name that is already a stock type, a template or a type defined earlier is
+refused with a warning; a definition of a built-in composed type (`EventFrame`, `Cooldown`)
+is skipped in silence and the built-in stays. `OnCharComposition` and
+`OnTooltipSetFrameStack` are stored and never fired: there is no input-method composition and
+no frame-stack tooltip. `secureMixin` copies as `mixin` does, since nothing here is protected.
+`textureSubLevel` is stored and read by the paint order; no getter answers it, as
+`GetDrawLayer` answers the layer alone. Animations inherit nothing: `inherits=` on an
+`<AnimationGroup>` or an animation is not read, and neither is `virtual="true"` on one. The
+mouse-half attributes (`mouseClickEnabled`, `mouseMotionEnabled`, `propagateMouseInput`) and
+the frame attributes `flattenRenderLayers`, `ignoreParentAlpha`, `ignoreParentScale`,
+`fixedFrameStrata`, `fixedFrameLevel`, `dontSavePosition` and `protected` are not read. A
+`relativeKey` that never resolves warns `Couldn't find relative frame: PATH` and sets no
+anchor.
+
+Left out for want of data: `scale=` on a plain frame (the 1.12 loader's read of it is
+untraced, so the attribute stays ignored outside a model pane). Atlas names: none is built
+in, so `atlas=` draws only what a script registered before the file loaded.
