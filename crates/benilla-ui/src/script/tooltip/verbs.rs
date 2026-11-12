@@ -16,6 +16,144 @@ use super::{
     REG_TOOLTIP_METHODS,
 };
 
+/// The anchor half of `SetOwner` (`0x52fe90`): resolve the mode name, store it for
+/// `GetAnchorType`, and place the plate against `owner_h`. ClassicAPI's `SetAnchorType` is this
+/// alone, on a plate that keeps its owner and its lines.
+pub(in crate::script) fn apply_anchor(
+    lua: &Lua,
+    model: &mut Model,
+    h: crate::widget::FrameHandle,
+    owner_h: crate::widget::FrameHandle,
+    anchor: Option<String>,
+    x: Option<f32>,
+    y: Option<f32>,
+) -> mlua::Result<()> {
+    let owner_id = model.frame_id(owner_h);
+    // Resolved once: the placement and `GetAnchorType` both read this value. The
+    // warning on an unknown name is ours; the reference is silent, and Lua sees no
+    // difference.
+    //
+    // The first nine are 1.12's whole set: the realm's own `WoW.exe` string pool
+    // holds exactly `ANCHOR_BOTTOMLEFT`, `ANCHOR_BOTTOMRIGHT`, `ANCHOR_CURSOR`,
+    // `ANCHOR_LEFT`, `ANCHOR_NONE`, `ANCHOR_PRESERVE`, `ANCHOR_RIGHT`,
+    // `ANCHOR_TOPLEFT` and `ANCHOR_TOPRIGHT`, which is also the mode space the
+    // core's own numbering fills (0..5 place a point, 6 cursor, 7 none, 8
+    // preserve). `ANCHOR_TOP` and `ANCHOR_BOTTOM` are the two ClassicAPI adds to
+    // that client, and the realm ships ClassicAPI: five installed addons pass
+    // `ANCHOR_TOP` (pfUI's `modules/mapreveal.lua:44`, DoiteAuras,
+    // SuperCleveRoidMacros, improvedguildwindow_oc, OpenMapClassic) and get a
+    // plate centred above the owner there, not mode 0's plate on its left.
+    let anchor = match anchor
+        .as_deref()
+        .map(str::to_ascii_uppercase)
+        .as_deref()
+        .unwrap_or("")
+    {
+        "ANCHOR_LEFT" => TooltipAnchor::Left,
+        "ANCHOR_RIGHT" => TooltipAnchor::Right,
+        "ANCHOR_BOTTOMLEFT" => TooltipAnchor::BottomLeft,
+        "ANCHOR_BOTTOMRIGHT" => TooltipAnchor::BottomRight,
+        "ANCHOR_TOPLEFT" => TooltipAnchor::TopLeft,
+        "ANCHOR_TOPRIGHT" => TooltipAnchor::TopRight,
+        "ANCHOR_CURSOR" => TooltipAnchor::Cursor,
+        "ANCHOR_NONE" => TooltipAnchor::None,
+        "ANCHOR_PRESERVE" => TooltipAnchor::Preserve,
+        "ANCHOR_TOP" => TooltipAnchor::Top,
+        "ANCHOR_BOTTOM" => TooltipAnchor::Bottom,
+        "" => TooltipAnchor::Left,
+        other => {
+            // The owner's name is in the message because the anchor string alone
+            // does not identify the caller. A real session produced 566 of these
+            // with an anchor no installed addon passes anywhere on disk — every
+            // `SetOwner` call site in every addon `.lua` and `.xml` passes a valid
+            // `ANCHOR_*` — and it does not reproduce under the addon harness, so
+            // static search and the harness both came up empty. The owner frame
+            // names it: a `pfUI*` owner is the addon, a stock FrameXML name is the
+            // reference UI off the player's patch chain.
+            let owner_name = model
+                .arena
+                .frame(owner_h)
+                .and_then(|f| f.name.clone())
+                .unwrap_or_else(|| "<anonymous>".to_string());
+            // Name the **calling line**, not just the owner. The owner alone was
+            // not enough: it said `WorldFrame` for all 283 of a session's warnings
+            // while a paren-matching scan of every `SetOwner` call in every
+            // installed addon's `.lua` and `.xml` found only valid `ANCHOR_*`
+            // strings, and the addon harness has never reproduced it — so the
+            // caller is reached by a path static search cannot see (a stored
+            // method reference, a config value, or a wrapper). `debugstack` is the
+            // reference's own walk (`0x703760`) and is what `event.rs`'s handler
+            // traceback already uses; one frame of it is enough to end the hunt,
+            // and it is paid only on the warning path, which is already the
+            // unusual one.
+            let site = caller_site(lua);
+            // The hunt is over, so the terminal gets this **once** per distinct
+            // `(anchor, owner, site)` — the three the message already carries, so
+            // the message is the dedup key. The caller is `Shop_ProcessEntries`
+            // in TurtleWoW's own `Interface\FrameXML\Turtle_ShopUI`, off the
+            // player's patch chain: not an addon, not ours, nothing the player
+            // can fix, and our mode-0 fallback already matches the reference. 283
+            // identical lines a session bury every other warning in the log.
+            //
+            // And `warn_host_only_once`, not `record_warning_once`: the retained
+            // row showed up in the player's own `/errors` panel as one entry
+            // counted 292 times, next to the faults that *are* theirs, for a call
+            // the reference itself accepts silently (see the mode-0 note above)
+            // from a file off their patch chain. The terminal and the session log
+            // still carry the full diagnostic, once.
+            model.warn_host_only_once(format!(
+                "SetOwner: unknown anchor '{other}' on owner '{owner_name}' \
+                 from {site} (mode 0, ANCHOR_LEFT)"
+            ));
+            TooltipAnchor::Left
+        }
+    };
+    tip_mut(model, h)?.anchor = anchor;
+    let pts = match anchor {
+        TooltipAnchor::Right => Some((Point::BottomLeft, Point::TopRight)),
+        TooltipAnchor::Left => Some((Point::BottomRight, Point::TopLeft)),
+        TooltipAnchor::TopRight => Some((Point::BottomRight, Point::TopRight)),
+        TooltipAnchor::TopLeft => Some((Point::BottomLeft, Point::TopLeft)),
+        TooltipAnchor::BottomRight => Some((Point::TopLeft, Point::BottomRight)),
+        TooltipAnchor::BottomLeft => Some((Point::TopRight, Point::BottomLeft)),
+        TooltipAnchor::Top => Some((Point::Bottom, Point::Top)),
+        TooltipAnchor::Bottom => Some((Point::Top, Point::Bottom)),
+        TooltipAnchor::Cursor | TooltipAnchor::None | TooltipAnchor::Preserve => None,
+    };
+    // Modes 6 and 7 clear all points and stop. The clear lets
+    // `GameTooltip_SetDefaultAnchor` (GameTooltip.lua:76-77) set one point with no
+    // stale owner anchor; mode 6 is then placed per frame by `cursor_anchor`. The
+    // drop is a named retarget to no targets, not a conservative touch.
+    if matches!(anchor, TooltipAnchor::Cursor | TooltipAnchor::None) {
+        let dropped = match model.layout_inputs.get_mut(&h) {
+            Some(input) if !input.anchors.is_empty() => {
+                Some(input.anchors.drain(..).map(|a| a.relative_to).collect())
+            }
+            _ => None,
+        };
+        if let Some(old_targets) = dropped {
+            let old_targets: Vec<u32> = old_targets;
+            model.touch_layout_retarget_frame(h, &old_targets, &[]);
+        }
+    }
+    if let Some((own, rel)) = pts {
+        let new = Anchor::new(own, owner_id, rel, x.unwrap_or(0.0), y.unwrap_or(0.0));
+        let input = model.layout_inputs.entry(h).or_default();
+        // No-op when unchanged, so the bag hover's per-frame SetOwner does not
+        // dirty the layout.
+        let same = input.anchors.len() == 1
+            && crate::script::object::anchor_bits_eq(&input.anchors[0], &new);
+        if !same {
+            // A named retarget: the cached layout graph re-points this edge
+            // instead of being rebuilt.
+            let old_targets: Vec<u32> = input.anchors.iter().map(|a| a.relative_to).collect();
+            input.anchors = vec![new];
+            model.touch_layout_retarget_frame(h, &old_targets, &[owner_id]);
+        }
+    }
+    Ok(())
+}
+
 pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     let m = lua.create_table()?;
 
@@ -63,131 +201,7 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
                     clear_content(&mut model, h);
                     full_alpha(&mut model, h);
                     tip_mut(&mut model, h)?.owner = Some(owner_h);
-                    let owner_id = model.frame_id(owner_h);
-                    // Resolved once: the placement and `GetAnchorType` both read this value. The
-                    // warning on an unknown name is ours; the reference is silent, and Lua sees no
-                    // difference.
-                    //
-                    // These nine are the **whole** set: the realm's own `WoW.exe` string pool
-                    // holds exactly `ANCHOR_BOTTOMLEFT`, `ANCHOR_BOTTOMRIGHT`, `ANCHOR_CURSOR`,
-                    // `ANCHOR_LEFT`, `ANCHOR_NONE`, `ANCHOR_PRESERVE`, `ANCHOR_RIGHT`,
-                    // `ANCHOR_TOPLEFT` and `ANCHOR_TOPRIGHT`, which is also the mode space the
-                    // core's own numbering fills (0..5 place a point, 6 cursor, 7 none, 8
-                    // preserve). There is no `ANCHOR_TOP` and no `ANCHOR_BOTTOM` — those arrive
-                    // in a later expansion — so a 1.12 client answers both with mode 0, and so
-                    // does this one. Five installed addons pass `ANCHOR_TOP` anyway (pfUI's
-                    // `modules/mapreveal.lua:44`, DoiteAuras, SuperCleveRoidMacros,
-                    // improvedguildwindow_oc, OpenMapClassic); their tooltips land on the owner's
-                    // left on the reference too. Adding a tenth name here would be a deviation,
-                    // not a fix.
-                    let anchor = match anchor
-                        .as_deref()
-                        .map(str::to_ascii_uppercase)
-                        .as_deref()
-                        .unwrap_or("")
-                    {
-                        "ANCHOR_LEFT" => TooltipAnchor::Left,
-                        "ANCHOR_RIGHT" => TooltipAnchor::Right,
-                        "ANCHOR_BOTTOMLEFT" => TooltipAnchor::BottomLeft,
-                        "ANCHOR_BOTTOMRIGHT" => TooltipAnchor::BottomRight,
-                        "ANCHOR_TOPLEFT" => TooltipAnchor::TopLeft,
-                        "ANCHOR_TOPRIGHT" => TooltipAnchor::TopRight,
-                        "ANCHOR_CURSOR" => TooltipAnchor::Cursor,
-                        "ANCHOR_NONE" => TooltipAnchor::None,
-                        "ANCHOR_PRESERVE" => TooltipAnchor::Preserve,
-                        "" => TooltipAnchor::Left,
-                        other => {
-                            // The owner's name is in the message because the anchor string alone
-                            // does not identify the caller. A real session produced 566 of these
-                            // with an anchor no installed addon passes anywhere on disk — every
-                            // `SetOwner` call site in every addon `.lua` and `.xml` passes a valid
-                            // `ANCHOR_*` — and it does not reproduce under the addon harness, so
-                            // static search and the harness both came up empty. The owner frame
-                            // names it: a `pfUI*` owner is the addon, a stock FrameXML name is the
-                            // reference UI off the player's patch chain.
-                            let owner_name = model
-                                .arena
-                                .frame(owner_h)
-                                .and_then(|f| f.name.clone())
-                                .unwrap_or_else(|| "<anonymous>".to_string());
-                            // Name the **calling line**, not just the owner. The owner alone was
-                            // not enough: it said `WorldFrame` for all 283 of a session's warnings
-                            // while a paren-matching scan of every `SetOwner` call in every
-                            // installed addon's `.lua` and `.xml` found only valid `ANCHOR_*`
-                            // strings, and the addon harness has never reproduced it — so the
-                            // caller is reached by a path static search cannot see (a stored
-                            // method reference, a config value, or a wrapper). `debugstack` is the
-                            // reference's own walk (`0x703760`) and is what `event.rs`'s handler
-                            // traceback already uses; one frame of it is enough to end the hunt,
-                            // and it is paid only on the warning path, which is already the
-                            // unusual one.
-                            let site = caller_site(lua);
-                            // The hunt is over, so the terminal gets this **once** per distinct
-                            // `(anchor, owner, site)` — the three the message already carries, so
-                            // the message is the dedup key. The caller is `Shop_ProcessEntries`
-                            // in TurtleWoW's own `Interface\FrameXML\Turtle_ShopUI`, off the
-                            // player's patch chain: not an addon, not ours, nothing the player
-                            // can fix, and our mode-0 fallback already matches the reference. 283
-                            // identical lines a session bury every other warning in the log.
-                            //
-                            // And `warn_host_only_once`, not `record_warning_once`: the retained
-                            // row showed up in the player's own `/errors` panel as one entry
-                            // counted 292 times, next to the faults that *are* theirs, for a call
-                            // the reference itself accepts silently (see the mode-0 note above)
-                            // from a file off their patch chain. The terminal and the session log
-                            // still carry the full diagnostic, once.
-                            model.warn_host_only_once(format!(
-                                "SetOwner: unknown anchor '{other}' on owner '{owner_name}' \
-                                 from {site} (mode 0, ANCHOR_LEFT)"
-                            ));
-                            TooltipAnchor::Left
-                        }
-                    };
-                    tip_mut(&mut model, h)?.anchor = anchor;
-                    let pts = match anchor {
-                        TooltipAnchor::Right => Some((Point::BottomLeft, Point::TopRight)),
-                        TooltipAnchor::Left => Some((Point::BottomRight, Point::TopLeft)),
-                        TooltipAnchor::TopRight => Some((Point::BottomRight, Point::TopRight)),
-                        TooltipAnchor::TopLeft => Some((Point::BottomLeft, Point::TopLeft)),
-                        TooltipAnchor::BottomRight => Some((Point::TopLeft, Point::BottomRight)),
-                        TooltipAnchor::BottomLeft => Some((Point::TopRight, Point::BottomLeft)),
-                        TooltipAnchor::Cursor | TooltipAnchor::None | TooltipAnchor::Preserve => {
-                            None
-                        }
-                    };
-                    // Modes 6 and 7 clear all points and stop. The clear lets
-                    // `GameTooltip_SetDefaultAnchor` (GameTooltip.lua:76-77) set one point with no
-                    // stale owner anchor; mode 6 is then placed per frame by `cursor_anchor`. The
-                    // drop is a named retarget to no targets, not a conservative touch.
-                    if matches!(anchor, TooltipAnchor::Cursor | TooltipAnchor::None) {
-                        let dropped = match model.layout_inputs.get_mut(&h) {
-                            Some(input) if !input.anchors.is_empty() => {
-                                Some(input.anchors.drain(..).map(|a| a.relative_to).collect())
-                            }
-                            _ => None,
-                        };
-                        if let Some(old_targets) = dropped {
-                            let old_targets: Vec<u32> = old_targets;
-                            model.touch_layout_retarget_frame(h, &old_targets, &[]);
-                        }
-                    }
-                    if let Some((own, rel)) = pts {
-                        let new =
-                            Anchor::new(own, owner_id, rel, x.unwrap_or(0.0), y.unwrap_or(0.0));
-                        let input = model.layout_inputs.entry(h).or_default();
-                        // No-op when unchanged, so the bag hover's per-frame SetOwner does not
-                        // dirty the layout.
-                        let same = input.anchors.len() == 1
-                            && crate::script::object::anchor_bits_eq(&input.anchors[0], &new);
-                        if !same {
-                            // A named retarget: the cached layout graph re-points this edge
-                            // instead of being rebuilt.
-                            let old_targets: Vec<u32> =
-                                input.anchors.iter().map(|a| a.relative_to).collect();
-                            input.anchors = vec![new];
-                            model.touch_layout_retarget_frame(h, &old_targets, &[owner_id]);
-                        }
-                    }
+                    apply_anchor(lua, &mut model, h, owner_h, anchor, x, y)?;
                 }
                 fire_cleared(lua, h);
                 Ok(())
@@ -616,21 +630,19 @@ mod tests {
         );
     }
 
-    /// The nine the reference knows, and the two it does not.
+    /// The anchor names `SetOwner` knows, and what an unknown one does.
     ///
     /// The realm's own `WoW.exe` string pool holds exactly nine `ANCHOR_*` names, which is also
     /// the mode space `SetOwner`'s core fills (`0x52fe90`: 0..5 place a point, 6 cursor, 7 none,
-    /// 8 preserve). `ANCHOR_TOP` and `ANCHOR_BOTTOM` are **later-expansion** names and are
-    /// absent, so the reference falls each of them to mode 0 with no error — and five installed
-    /// addons pass `ANCHOR_TOP` regardless (pfUI `modules/mapreveal.lua:44`, DoiteAuras,
-    /// SuperCleveRoidMacros, improvedguildwindow_oc, OpenMapClassic). A session's warning named
-    /// one of them, through Atlas-CFM's tooltip wrapper.
+    /// 8 preserve). ClassicAPI adds `ANCHOR_TOP` and `ANCHOR_BOTTOM` to that client, and five
+    /// installed addons pass `ANCHOR_TOP` (pfUI `modules/mapreveal.lua:44`, DoiteAuras,
+    /// SuperCleveRoidMacros, improvedguildwindow_oc, OpenMapClassic).
     ///
-    /// So this is not a gap to close: it welds the set shut both ways. A name dropped from the
-    /// nine would silently place every tooltip on the owner's left; a tenth added would place a
-    /// tooltip where no 1.12 client places one.
+    /// This welds the set shut both ways: a name dropped from the eleven would silently place
+    /// every tooltip on the owner's left, and a twelfth added would place a tooltip where the
+    /// realm's client does not.
     #[test]
-    fn the_nine_reference_anchor_names_are_accepted_and_anchor_top_is_not_one_of_them() {
+    fn the_eleven_anchor_names_round_trip_and_an_unknown_one_is_mode_zero() {
         let mut s = UiScript::new().unwrap();
         s.run(
             r#"T = CreateFrame("GameTooltip", "AnchorSetTip", UIParent)
@@ -647,26 +659,28 @@ mod tests {
             "ANCHOR_CURSOR",
             "ANCHOR_NONE",
             "ANCHOR_PRESERVE",
+            "ANCHOR_TOP",
+            "ANCHOR_BOTTOM",
         ] {
             s.run(&format!(r#"T:SetOwner(Host, "{name}")"#)).unwrap();
             assert_eq!(
                 s.eval::<String>("return T:GetAnchorType()").unwrap(),
                 name,
-                "{name} is one of the reference's nine and must round-trip"
+                "{name} is an anchor name and must round-trip"
             );
             assert!(
                 !s.take_warnings().join("\n").contains("unknown anchor"),
-                "{name} is in the realm's own string pool"
+                "{name} is a known anchor name"
             );
         }
-        // The two later-expansion names, and a bare point name: mode 0, which `GetAnchorType`
-        // reports as ANCHOR_LEFT, exactly as the reference's un-matched local does.
-        for absent in ["ANCHOR_TOP", "ANCHOR_BOTTOM", "BOTTOMRIGHT"] {
+        // A later-expansion name and a bare point name: mode 0, which `GetAnchorType` reports
+        // as ANCHOR_LEFT, exactly as the reference's un-matched local does.
+        for absent in ["ANCHOR_BOTTOMCENTER", "BOTTOMRIGHT"] {
             s.run(&format!(r#"T:SetOwner(Host, "{absent}")"#)).unwrap();
             assert_eq!(
                 s.eval::<String>("return T:GetAnchorType()").unwrap(),
                 "ANCHOR_LEFT",
-                "{absent} names no 1.12 anchor, so the mode stays 0"
+                "{absent} names no anchor, so the mode stays 0"
             );
             assert!(
                 s.take_warnings()
@@ -683,7 +697,7 @@ mod tests {
     /// (`CFMLoot\Core\Tooltip.lua:347`, list at `:403`), with a forwarder whose body is
     /// `return originalMethod(self, arg1, …)`. One `debugstack` frame named that forwarder and
     /// stopped, so a session's warning identified the addon that *relays* the call rather than
-    /// the one that chose `ANCHOR_TOP`. `caller_site`'s two frames carry the real caller too.
+    /// the one that chose the anchor. `caller_site`'s two frames carry the real caller too.
     #[test]
     fn an_unknown_anchor_through_a_forwarding_wrapper_still_names_the_real_caller() {
         let mut s = UiScript::new().unwrap();
@@ -692,13 +706,13 @@ mod tests {
                Host = CreateFrame("Frame", "WrappedHost", UIParent)
                local original = T.SetOwner
                T.SetOwner = function(self, a, b) return original(self, a, b) end
-               function TheRealCaller() T:SetOwner(Host, "ANCHOR_TOP") end
+               function TheRealCaller() T:SetOwner(Host, "ANCHOR_MIDDLE") end
                TheRealCaller()"#,
         )
         .unwrap();
         let warnings = s.take_warnings().join("\n");
         assert!(
-            warnings.contains("unknown anchor 'ANCHOR_TOP'"),
+            warnings.contains("unknown anchor 'ANCHOR_MIDDLE'"),
             "the anchor must still be reported: {warnings}"
         );
         assert!(

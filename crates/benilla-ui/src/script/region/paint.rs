@@ -159,6 +159,10 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
                 // mid-way to call the host probe.
                 let (loaded, derived) = {
                     let mut model = lua.app_data_mut::<Model>().expect("model");
+                    // A file or a colour ends an atlas: the coordinates address the file again.
+                    if !model.atlas_use.is_empty() {
+                        model.atlas_use.remove(&rh);
+                    }
                     // SetTexture drops any portrait mask and live-unit binding.
                     let data = model.region_data.entry(rh).or_default();
                     data.circular = false;
@@ -184,6 +188,7 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
                     let colour_form = numeric(&arg) && numeric(&g);
                     if !same_path && !colour_form {
                         data.desaturated = false;
+                        data.desaturation = 0.0;
                     }
                     // An anchored region with an axis sized 0 takes that span from its art, so a
                     // new texture moves it; an anchorless region never resolves, so for it this
@@ -321,7 +326,11 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
             };
             let rh = region_handle_of(lua, &this)?;
             let mut model = lua.app_data_mut::<Model>().expect("model");
-            model.region_data.entry(rh).or_default().desaturated = on;
+            // One setting with `SetDesaturation`: on reads back as 1, off as 0, so off also
+            // clears a partial amount.
+            let d = model.region_data.entry(rh).or_default();
+            d.desaturated = on;
+            d.desaturation = if on { 1.0 } else { 0.0 };
             // 1, not true: the reference pushes the number 1 (`0x6f3810`).
             Ok(Value::Number(1.0))
         })?,
@@ -343,12 +352,23 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
     // rect are read at extract time — a mask that moves or changes art moves the cut with it,
     // which is what a panning map needs. A non-region argument is ignored rather than raised on:
     // every caller is `if mask then tex:AddMaskTexture(mask) end`, and the masks here come from
-    // generated media that may simply not ship.
+    // generated media that may simply not ship. `RemoveMaskTexture()` with no argument at all
+    // removes every mask; an explicit nil is the ignored case above, so a caller passing a mask
+    // variable that happens to be nil does not lose the others.
     for (name, add) in [("AddMaskTexture", true), ("RemoveMaskTexture", false)] {
         m.set(
             name,
-            lua.create_function(move |lua, (this, mask): (Table, Value)| {
+            lua.create_function(move |lua, (this, mask): (Table, MultiValue)| {
                 let rh = region_handle_of(lua, &this)?;
+                let Some(mask) = mask.into_iter().next() else {
+                    if !add {
+                        let mut model = lua.app_data_mut::<Model>().expect("model");
+                        if let Some(d) = model.region_data.get_mut(&rh) {
+                            d.masks.clear();
+                        }
+                    }
+                    return Ok(());
+                };
                 let Value::Table(t) = mask else {
                     return Ok(());
                 };
@@ -745,12 +765,21 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
                     )))
                 }
             };
-            lua.app_data_mut::<Model>()
-                .expect("model")
-                .region_data
-                .entry(rh)
-                .or_default()
-                .tex_coords = coords;
+            let mut model = lua.app_data_mut::<Model>().expect("model");
+            // Under an atlas the arguments address the art, so they are kept as asked and
+            // stored as the part of the file they select.
+            let coords = if model.atlas_use.is_empty() {
+                coords
+            } else {
+                match model.atlas_use.get_mut(&rh) {
+                    Some(atlas) => {
+                        atlas.asked = coords;
+                        Some(atlas.in_file(coords))
+                    }
+                    None => coords,
+                }
+            };
+            model.region_data.entry(rh).or_default().tex_coords = coords;
             Ok(())
         })?,
     )?;
@@ -763,20 +792,21 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
             let model = lua.app_data_ref::<Model>().expect("model");
             // Eight values in the order of `SetTexCoord`'s usage string (`0x87c538`): ULx, ULy,
             // LLx, LLy, URx, URy, LRx, LRy. The four-edge form is setter-only.
-            let corners = model
-                .region_data
-                .get(&rh)
-                .and_then(|d| d.tex_coords)
-                .map_or([[0.0, 0.0], [0.0, 1.0], [1.0, 0.0], [1.0, 1.0]], |tc| {
-                    match tc {
-                        // Stored as TL, TR, BR, BL; Lua wants UL, LL, UR, LR.
-                        crate::script::types::TexCoords::Corners(c) => [c[0], c[3], c[1], c[2]],
-                        crate::script::types::TexCoords::Rect(_) => {
-                            let [l, r, t, b] = tc.edges();
-                            [[l, t], [l, b], [r, t], [r, b]]
-                        }
+            // Under an atlas, what the script asked for, not the part of the file it selects.
+            let stored = match model.atlas_use.get(&rh) {
+                Some(atlas) => atlas.asked,
+                None => model.region_data.get(&rh).and_then(|d| d.tex_coords),
+            };
+            let corners = stored.map_or([[0.0, 0.0], [0.0, 1.0], [1.0, 0.0], [1.0, 1.0]], |tc| {
+                match tc {
+                    // Stored as TL, TR, BR, BL; Lua wants UL, LL, UR, LR.
+                    crate::script::types::TexCoords::Corners(c) => [c[0], c[3], c[1], c[2]],
+                    crate::script::types::TexCoords::Rect(_) => {
+                        let [l, r, t, b] = tc.edges();
+                        [[l, t], [l, b], [r, t], [r, b]]
                     }
-                });
+                }
+            });
             Ok((
                 corners[0][0],
                 corners[0][1],

@@ -26,6 +26,14 @@ pub type FontProbe = Box<dyn Fn(&str) -> bool>;
 /// A spell's `Spell.dbc` display row, reduced to the three strings ClassicAPI's `C_Spell` getters
 /// quote. Plain data: `benilla-ui` must not name `benilla_formats::SpellDisplay`, so the host maps
 /// its DBC row onto this on the way out.
+/// One half of a frame's mouse input: the clicks (`OnMouseDown`, `OnMouseUp`, a button's click) or
+/// the motion (`OnEnter`, `OnLeave`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MouseHalf {
+    Click,
+    Motion,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SpellLookup {
     /// `Spell.dbc` `Name` enUS.
@@ -1011,6 +1019,11 @@ pub(crate) struct Model {
     pub(crate) tts_utterances: u32,
     /// The atlases scripts registered with `C_Texture.RegisterAtlas`, in registration order.
     pub(crate) atlases: Vec<crate::script::compat::classic_api::texture::Atlas>,
+    /// The textures showing an atlas (`Texture:SetAtlas`), with the rectangle their texture
+    /// coordinates are relative to. Empty unless a script sets one, and `SetTexture` and
+    /// `SetTexCoord` read it behind that emptiness check.
+    pub(crate) atlas_use:
+        HashMap<RegionHandle, crate::script::compat::classic_api::texture::AtlasUse>,
 
     /// `PlayMusic` and `StopMusic` calls in call order, for the Lua music stream (`[0xb06ccc]`).
     pub(crate) music_queue: Vec<MusicRequest>,
@@ -1312,6 +1325,12 @@ pub(crate) struct Model {
     /// `true`, which is what this client does unconditionally. **Stored, not applied** — 1.12 has
     /// no swallow mode for `false` to select — so this exists so the getter answers the setter.
     pub(crate) propagate_keyboard: HashMap<FrameHandle, bool>,
+    /// The frames that take one half of the mouse and not the other, by
+    /// `SetMouseClickEnabled`/`SetMouseMotionEnabled` (`compat/classic_api/widgets.rs`). 1.12 has
+    /// one mouse bit, and that bit stays the arena's: a frame is here only while its two halves
+    /// differ, with the arena bit on. Empty unless a script splits a frame, and the hit test reads
+    /// it behind that emptiness check.
+    pub(crate) mouse_halves: HashMap<FrameHandle, MouseHalf>,
     /// The drag gesture, armed by a press on a drag-registered frame, started past the threshold.
     pub(crate) drag: Option<cursor::DragGesture>,
     /// The one `StartMoving()` in flight, the client's `root+0xcfc` slot, apart from `drag` as in
@@ -2293,6 +2312,7 @@ impl Model {
             sound_muted_dirty: false,
             sound_recent: std::collections::VecDeque::new(),
             atlases: Vec::new(),
+            atlas_use: HashMap::new(),
             tts_utterances: 0,
             music_queue: Vec::new(),
             sound_suppression: 0,
@@ -2409,6 +2429,7 @@ impl Model {
             drag_registered: HashMap::new(),
             propagate_keyboard: HashMap::new(),
             drag: None,
+            mouse_halves: HashMap::new(),
             moving: None,
             sizing: None,
             slider_drag: None,

@@ -23,6 +23,10 @@ pub struct MessageLine {
     pub rows: u16,
     /// Hash of the text, font, height and wrap width `rows` was measured at; 0 is unmeasured.
     pub rows_key: u64,
+    /// The key of the values a scrolling frame's `AddMessage` got after its colour, when there
+    /// were more than the id: ClassicAPI's `GetMessageInfo` hands them back. The values are Lua's
+    /// and live in the script layer (`compat/classic_api/message_frame.rs`); 0 is none.
+    pub extras: u32,
 }
 
 /// A `CSimpleMessageScrollFrame`'s runtime state (ctor `0x787670`): a drop-oldest ring of lines,
@@ -112,6 +116,7 @@ impl ScrollingMessageState {
             alpha: 1.0,
             rows: 1,
             rows_key: 0,
+            extras: 0,
         };
         self.lines.push_back(line);
         // Scrolled up: keep the same lines in view as the ring grows below them.
@@ -151,8 +156,51 @@ impl ScrollingMessageState {
         self.scroll_offset >= self.max_scroll()
     }
 
+    /// `BackFillMessage`, ClassicAPI's: the line goes in as the *oldest*, behind what the ring
+    /// holds, and a full ring refuses it, since it is older than everything the ring keeps. The
+    /// scroll offset counts from the newest line, so the view stays where it is. Whether the line
+    /// went in.
+    pub fn back_fill(&mut self, text: String, r: f32, g: f32, b: f32, id: u32) -> bool {
+        if self.lines.len() >= self.max_lines {
+            return false;
+        }
+        self.lines_gen = self.lines_gen.wrapping_add(1);
+        self.lines.push_front(MessageLine {
+            text,
+            id,
+            color: [quantize_u8(r), quantize_u8(g), quantize_u8(b)],
+            time_left: self.time_visible,
+            fade_left: self.fade_duration,
+            alpha: 1.0,
+            rows: 1,
+            rows_key: 0,
+            extras: 0,
+        });
+        true
+    }
+
+    /// Drop the lines `drop` marks, by ring index, keeping the rest in order; the scroll offset
+    /// holds unless fewer lines remain than it counts.
+    pub fn remove_marked(&mut self, drop: &[bool]) {
+        let mut index = 0;
+        self.lines.retain(|_| {
+            let keep = !drop.get(index).copied().unwrap_or(false);
+            index += 1;
+            keep
+        });
+        self.lines_gen = self.lines_gen.wrapping_add(1);
+        self.clamp_scroll();
+    }
+
+    /// Scroll to `offset` lines back from the newest, held to what the ring allows, and re-arm
+    /// the fade of the lines on display as every scroll entry does.
+    pub fn scroll_to(&mut self, offset: usize, viewport_rows: usize) {
+        self.scroll_offset = offset.min(self.max_scroll());
+        self.reset_all_fade_times(viewport_rows);
+    }
+
     /// The furthest the view can scroll up: enough to bring the oldest line to the bottom row.
-    fn max_scroll(&self) -> usize {
+    pub fn max_scroll(&self) -> usize {
         self.lines.len().saturating_sub(1)
     }
 
@@ -358,6 +406,7 @@ impl MessageFrameState {
             alpha: f32::from(quantize_u8(a)) / 255.0,
             rows: 1,
             rows_key: 0,
+            extras: 0,
         });
     }
 

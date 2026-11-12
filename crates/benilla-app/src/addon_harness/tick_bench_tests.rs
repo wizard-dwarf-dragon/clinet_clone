@@ -1954,7 +1954,7 @@ fn the_slam_clip_conditional_answers_on_the_players_own_interface() {
             &mut s,
             "SP_ST_Updater:IsEventRegistered('CHAT_MSG_COMBAT_SELF_HITS')"
         ),
-        "1",
+        "true",
         "SP_SwingTimer's updater frame did not register the event it resets on"
     );
     assert_eq!(

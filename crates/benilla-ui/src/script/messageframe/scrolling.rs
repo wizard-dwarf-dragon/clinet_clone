@@ -16,7 +16,7 @@ pub(crate) const REG_SCROLLINGMESSAGEFRAME_METHODS: &str =
 
 /// Run `f` over a ScrollingMessageFrame's state under one short borrow; any other frame, reachable
 /// only through a misapplied method table, is an error.
-fn with_smf<T>(
+pub(in crate::script) fn with_smf<T>(
     lua: &Lua,
     this: &Table,
     f: impl FnOnce(&mut ScrollingMessageState) -> T,
@@ -34,7 +34,7 @@ fn with_smf<T>(
 }
 
 /// `lua_isnumber`: a number or a numeric string. The rgb presence test is three of these.
-fn is_number(v: &Value) -> bool {
+pub(in crate::script) fn is_number(v: &Value) -> bool {
     match v {
         Value::Integer(_) | Value::Number(_) => true,
         Value::String(s) => s.to_str().is_ok_and(|s| s.trim().parse::<f64>().is_ok()),
@@ -43,7 +43,7 @@ fn is_number(v: &Value) -> bool {
 }
 
 /// A colour argument as f32, 0 for anything but a number.
-fn num_f32(v: &Value) -> f32 {
+pub(in crate::script) fn num_f32(v: &Value) -> f32 {
     match v {
         Value::Number(n) => *n as f32,
         Value::Integer(i) => *i as f32,
@@ -53,7 +53,7 @@ fn num_f32(v: &Value) -> f32 {
 
 /// Run a scroll call with the viewport's row count, which every scroll needs: each re-arms the
 /// fade of the lines on display ([`ScrollingMessageState::reset_all_fade_times`]).
-fn scroll(
+pub(in crate::script) fn scroll(
     lua: &Lua,
     this: &Table,
     op: impl FnOnce(&mut ScrollingMessageState, usize),

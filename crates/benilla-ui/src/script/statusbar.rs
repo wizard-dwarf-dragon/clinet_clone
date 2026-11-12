@@ -99,10 +99,13 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(|lua, (this, min, max): (Table, f32, f32)| {
             // A reversed pair is swapped, as `LoadXML` does; the held value re-clamps, and a move
             // fires `OnValueChanged`.
-            let changed = with_bar(lua, &this, |sb| {
+            let (range, changed) = with_bar(lua, &this, |sb| {
+                let before = (sb.min, sb.max);
                 (sb.min, sb.max) = if min <= max { (min, max) } else { (max, min) };
-                store_value(sb, sb.value)
+                let range = (before != (sb.min, sb.max)).then_some((sb.min, sb.max));
+                (range, store_value(sb, sb.value))
             })?;
+            fire_min_max_changed(lua, &this, range)?;
             fire_value_changed(lua, &this, changed)
         })?,
     )?;
@@ -144,11 +147,33 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // A region's two `SetTexture` forms, `(path [, layer])` and `(r, g, b [, a])`, on the bar.
+    // A region's two `SetTexture` forms, `(path [, layer])` and `(r, g, b [, a])`, on the bar,
+    // or a Texture object, which becomes the bar: the fill rect then places that region and
+    // `GetStatusBarTexture` answers it. Only one of the bar's own regions can be adopted, since
+    // the fill is placed against its owner; another frame's texture is left alone.
     m.set(
         "SetStatusBarTexture",
         lua.create_function(
             |lua, (this, a1, a2, a3, a4): (Table, Value, Value, Value, Value)| {
+                if let Value::Table(tex) = &a1 {
+                    let h = frame_handle_of(lua, &this)?;
+                    let Ok(rh) = crate::script::region::region_handle_of(lua, tex) else {
+                        return Ok(());
+                    };
+                    let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+                    let owned = model
+                        .arena
+                        .region(rh)
+                        .is_some_and(|r| r.owner == h && r.kind == RegionKind::Texture);
+                    if owned {
+                        if let Some(KindState::StatusBar(sb)) =
+                            model.arena.frame_mut(h).map(|f| &mut f.kind_state)
+                        {
+                            sb.bar = Some(rh);
+                        }
+                    }
+                    return Ok(());
+                }
                 let layer = match &a2 {
                     Value::String(s) => s.to_str().ok().and_then(|l| draw_layer_from_str(&l)),
                     _ => None,
@@ -262,6 +287,30 @@ fn fire_value_changed(lua: &Lua, this: &Table, changed: Option<f32>) -> mlua::Re
         id,
         "OnValueChanged",
         vec![Value::Number(f64::from(value))],
+    ) {
+        lua.app_data_mut::<Model>()
+            .expect("model app_data")
+            .record_script_error(e.to_string());
+    }
+    Ok(())
+}
+
+/// ClassicAPI's `OnMinMaxChanged(self, min, max)`, for a `SetMinMaxValues` that moved the range.
+/// It runs ahead of the `OnValueChanged` the same call may owe.
+fn fire_min_max_changed(lua: &Lua, this: &Table, range: Option<(f32, f32)>) -> mlua::Result<()> {
+    let Some((min, max)) = range else {
+        return Ok(());
+    };
+    let id = {
+        let h = frame_handle_of(lua, this)?;
+        let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+        model.frame_id(h)
+    };
+    if let Err(e) = event::fire_widget_handler(
+        lua,
+        id,
+        "OnMinMaxChanged",
+        vec![Value::Number(f64::from(min)), Value::Number(f64::from(max))],
     ) {
         lua.app_data_mut::<Model>()
             .expect("model app_data")

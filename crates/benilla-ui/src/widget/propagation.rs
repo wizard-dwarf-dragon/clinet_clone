@@ -106,6 +106,27 @@ impl WidgetArena {
         }
     }
 
+    /// Move every same-strata child of `h` by `delta` levels, each taking its own subtree along:
+    /// the half of a propagating level write that a caller who has already moved `h` itself still
+    /// owes its children.
+    pub fn shift_child_levels(&mut self, h: FrameHandle, delta: i32) {
+        if delta == 0 {
+            return;
+        }
+        let Some((strata, children)) = self.frame(h).map(|f| (f.strata, f.children.clone())) else {
+            return;
+        };
+        for c in children {
+            let level = match self.frame(c) {
+                Some(cf) if cf.strata == strata => {
+                    (i32::from(cf.level) + delta).clamp(0, i32::from(u16::MAX)) as u16
+                }
+                _ => continue,
+            };
+            self.set_frame_level(c, level, true);
+        }
+    }
+
     /// Level compaction (`0x764eb0`), run by `CSimpleTop::Raise` (`0x7650f0`) before it sets the
     /// raised frame's level to the returned count: renumber the occupied levels of `strata` in
     /// order, hidden frames included (the scan tests only strata and level, `0x764f18`/`0x764f20`),

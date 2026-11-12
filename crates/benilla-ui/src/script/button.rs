@@ -237,25 +237,39 @@ pub(super) fn hover_highlight(model: &mut Model, h: Option<FrameHandle>, enterin
 /// else does not.
 fn set_enabled(lua: &Lua, this: &Table, on: bool) -> mlua::Result<()> {
     let h = frame_handle_of(lua, this)?;
-    let mut model = lua.app_data_mut::<Model>().expect("model app_data");
-    let hovered = model.mouseover == Some(h);
-    let frame = model
-        .arena
-        .frame_mut(h)
-        .ok_or_else(|| mlua::Error::runtime("stale frame handle"))?;
-    let locked = match &mut frame.kind_state {
-        KindState::Button(bs) => {
-            bs.set_enabled(on);
-            bs.locked_highlight
+    let (changed, id) = {
+        let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+        let hovered = model.mouseover == Some(h);
+        let frame = model
+            .arena
+            .frame_mut(h)
+            .ok_or_else(|| mlua::Error::runtime("stale frame handle"))?;
+        let (changed, locked) = match &mut frame.kind_state {
+            KindState::Button(bs) => {
+                let changed = bs.enabled() != on;
+                bs.set_enabled(on);
+                (changed, bs.locked_highlight)
+            }
+            _ => return Err(mlua::Error::runtime("not a Button")),
+        };
+        if on {
+            if hovered || locked {
+                frame.disabled_layers &= !HIGHLIGHT_OFF;
+            }
+        } else {
+            frame.disabled_layers |= HIGHLIGHT_OFF;
         }
-        _ => return Err(mlua::Error::runtime("not a Button")),
+        (changed, model.frame_id(h))
     };
-    if on {
-        if hovered || locked {
-            frame.disabled_layers &= !HIGHLIGHT_OFF;
+    // ClassicAPI's `OnEnable`/`OnDisable`, on the edge only: a call that leaves the state where
+    // it was runs neither.
+    if changed {
+        let script = if on { "OnEnable" } else { "OnDisable" };
+        if let Err(e) = event::fire_widget_handler(lua, id, script, Vec::new()) {
+            lua.app_data_mut::<Model>()
+                .expect("model app_data")
+                .record_script_error(e.to_string());
         }
-    } else {
-        frame.disabled_layers |= HIGHLIGHT_OFF;
     }
     Ok(())
 }
@@ -937,20 +951,23 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // Click([button]) (`0x7826c0`): the physical click's path, toggle and `OnClick` alike.
+    // Click([button [, down]]) (`0x7826c0`): the physical click's path, toggle and `OnClick`
+    // alike. `down` is the handlers' third argument, false when omitted as for a release.
     m.set(
         "Click",
-        lua.create_function(|lua, (this, button): (Table, Option<String>)| {
-            let h = frame_handle_of(lua, &this)?;
-            let id = {
-                let mut model = lua.app_data_mut::<Model>().expect("model app_data");
-                model.frame_id(h)
-            };
-            let btn = button.unwrap_or_else(|| "LeftButton".to_string());
-            // A released click, flagged as scripted, which only a LootButton reads.
-            click_button(lua, id, &btn, false, true);
-            Ok(())
-        })?,
+        lua.create_function(
+            |lua, (this, button, down): (Table, Option<String>, Option<bool>)| {
+                let h = frame_handle_of(lua, &this)?;
+                let id = {
+                    let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+                    model.frame_id(h)
+                };
+                let btn = button.unwrap_or_else(|| "LeftButton".to_string());
+                // Flagged as scripted, which only a LootButton reads.
+                click_button(lua, id, &btn, down.unwrap_or(false), true);
+                Ok(())
+            },
+        )?,
     )?;
 
     lua.set_named_registry_value(REG_BUTTON_METHODS, m)?;

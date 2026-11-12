@@ -22,15 +22,23 @@
 //! and left the whole addon disabled. With the getter answering nil the fallback texture is
 //! drawn, which is what the author meant; every other atlas guard in the corpus has that shape.
 //! The same guard is why no name is built in: a name this registry knew would send such a
-//! caller down the `SetAtlas` branch, and no texture widget here has that method.
+//! caller down the `SetAtlas` branch for art this client does not ship.
+//!
+//! **`Texture:SetAtlas`** draws a registered atlas: the file, and the rectangle as the texture's
+//! coordinates. While the atlas stands, `SetTexCoord` addresses the art rather than the file
+//! ([`AtlasUse`]), and `SetTexture` ends it. An unknown name leaves the texture as it was, which
+//! with an empty registry is every name a script did not register itself.
 //!
 //! Names compare without case. A registered atlas has negative ids — the sheet id numbers the
 //! distinct files in the order they were first named, the element id numbers the registrations —
 //! and registering a name again replaces its rectangle and keeps both.
 
-use mlua::{Lua, Table, Value};
+use mlua::{Lua, ObjectLike, Table, Value};
 
 use crate::script::model::Model;
+use crate::script::region::region_handle_of;
+use crate::script::types::TexCoords;
+use crate::script::REG_TEXTURE_METHODS;
 
 /// One registered atlas.
 #[derive(Debug, Clone)]
@@ -45,6 +53,34 @@ pub(crate) struct Atlas {
     tiles: (bool, bool),
     sheet_id: i64,
     element_id: i64,
+}
+
+/// A texture showing an atlas: the name `GetAtlas` answers and the rectangle of the file the art
+/// occupies, which is what the texture's coordinates are relative to while the atlas stands.
+#[derive(Debug, Clone)]
+pub(crate) struct AtlasUse {
+    name: String,
+    /// Left, right, top, bottom of the art, each 0..1 of the file.
+    rect: [f32; 4],
+    /// The coordinates the script last passed `SetTexCoord`, in art space; `None` is the whole
+    /// art.
+    pub(crate) asked: Option<TexCoords>,
+}
+
+impl AtlasUse {
+    /// `coords`, which address the art, as the part of the file they select.
+    pub(crate) fn in_file(&self, coords: Option<TexCoords>) -> TexCoords {
+        let [l, r, t, b] = self.rect;
+        let u = |x: f32| l + x * (r - l);
+        let v = |y: f32| t + y * (b - t);
+        match coords {
+            None => TexCoords::Rect(self.rect),
+            Some(TexCoords::Rect([cl, cr, ct, cb])) => {
+                TexCoords::Rect([u(cl), u(cr), v(ct), v(cb)])
+            }
+            Some(TexCoords::Corners(c)) => TexCoords::Corners(c.map(|[x, y]| [u(x), v(y)])),
+        }
+    }
 }
 
 /// A number, or a string that reads as one, as the reference's argument check takes them.
@@ -199,9 +235,152 @@ pub(super) fn install_globals(lua: &Lua) -> mlua::Result<()> {
         .set("IsDesaturateSupported", lua.create_function(|_, ()| Ok(1))?)
 }
 
+/// `Texture:SetAtlas(atlas [, useAtlasSize])`, `GetAtlas()` and `ResetTexCoord()`.
+///
+/// `SetAtlas` goes through the texture's own `SetTexture`, `SetWidth` and `SetHeight`, so the
+/// file load, the desaturation reset and the layout touch stay those verbs'. Further arguments
+/// are accepted and ignored, and a name the registry does not hold changes nothing.
+pub(super) fn install_methods(lua: &Lua) -> mlua::Result<()> {
+    let m: Table = lua.named_registry_value(REG_TEXTURE_METHODS)?;
+
+    m.set(
+        "SetAtlas",
+        lua.create_function(|lua, (this, name, use_size): (Table, Value, Value)| {
+            let rh = region_handle_of(lua, &this)?;
+            let found = {
+                let model = lua.app_data_ref::<Model>().expect("model app_data");
+                find(&model, &name).cloned()
+            };
+            let Some(atlas) = found else {
+                return Ok(());
+            };
+            this.call_method::<Value>("SetTexture", atlas.file.as_str())?;
+            let in_use = AtlasUse {
+                name: atlas.name.clone(),
+                rect: atlas.coords.map(|c| c as f32),
+                asked: None,
+            };
+            {
+                let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+                model.region_data.entry(rh).or_default().tex_coords = Some(in_use.in_file(None));
+                model.atlas_use.insert(rh, in_use);
+            }
+            if truthy(&use_size) {
+                this.call_method::<()>("SetWidth", atlas.width)?;
+                this.call_method::<()>("SetHeight", atlas.height)?;
+            }
+            Ok(())
+        })?,
+    )?;
+
+    m.set(
+        "GetAtlas",
+        lua.create_function(|lua, this: Table| {
+            let rh = region_handle_of(lua, &this)?;
+            let model = lua.app_data_ref::<Model>().expect("model app_data");
+            Ok(model.atlas_use.get(&rh).map(|a| a.name.clone()))
+        })?,
+    )?;
+
+    // The whole of what the texture points at: the art under an atlas, the file otherwise.
+    m.set(
+        "ResetTexCoord",
+        lua.create_function(|lua, this: Table| {
+            let rh = region_handle_of(lua, &this)?;
+            let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+            let whole = model.atlas_use.get_mut(&rh).map(|atlas| {
+                atlas.asked = None;
+                atlas.in_file(None)
+            });
+            model.region_data.entry(rh).or_default().tex_coords = whole;
+            Ok(())
+        })?,
+    )?;
+
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use crate::script::UiScript;
+
+    #[test]
+    fn an_atlas_sets_the_file_and_makes_the_coordinates_address_the_art() {
+        let s = UiScript::new().unwrap();
+        s.run(
+            r#"C_Texture.RegisterAtlas("my-gem", "Interface\\AddOns\\Mine\\sheet", 32, 16,
+                                       0.25, 0.75, 0.5, 1)
+               T = CreateFrame("Frame"):CreateTexture()
+               T:SetAtlas("MY-GEM", true)"#,
+        )
+        .unwrap();
+        assert_eq!(s.eval::<String>("return T:GetAtlas()").unwrap(), "my-gem");
+        assert!(s
+            .eval::<bool>(r#"return T:GetTexture() == "Interface\\AddOns\\Mine\\sheet""#)
+            .unwrap());
+        assert_eq!(
+            s.eval::<(f64, f64)>("return T:GetWidth(), T:GetHeight()")
+                .unwrap(),
+            (32.0, 16.0)
+        );
+        // Read back in art space: the whole art, then the quarter that was asked for.
+        assert_eq!(
+            s.eval::<(f64, f64, f64, f64)>(
+                "local a,b,c,d,e,f,g,h = T:GetTexCoord() return a,b,g,h"
+            )
+            .unwrap(),
+            (0.0, 0.0, 1.0, 1.0)
+        );
+        s.run("T:SetTexCoord(0, 0.5, 0, 0.5)").unwrap();
+        assert_eq!(
+            s.eval::<(f64, f64, f64, f64)>(
+                "local a,b,c,d,e,f,g,h = T:GetTexCoord() return a,b,g,h"
+            )
+            .unwrap(),
+            (0.0, 0.0, 0.5, 0.5)
+        );
+        s.run("T:ResetTexCoord()").unwrap();
+        assert_eq!(
+            s.eval::<(f64, f64)>("local a,b,c,d,e,f,g,h = T:GetTexCoord() return g,h")
+                .unwrap(),
+            (1.0, 1.0)
+        );
+        assert_eq!(s.eval::<String>("return T:GetAtlas()").unwrap(), "my-gem");
+        // A file ends the atlas, and the coordinates address the file again.
+        s.run(r#"T:SetTexture("Interface\\Icons\\Temp") T:SetTexCoord(0, 0.5, 0, 0.5)"#)
+            .unwrap();
+        assert!(s.eval::<bool>("return T:GetAtlas() == nil").unwrap());
+        assert_eq!(
+            s.eval::<(f64, f64)>("local a,b,c,d,e,f,g,h = T:GetTexCoord() return g,h")
+                .unwrap(),
+            (0.5, 0.5)
+        );
+    }
+
+    #[test]
+    fn an_unknown_atlas_leaves_the_texture_as_it_was() {
+        let s = UiScript::new().unwrap();
+        s.run(
+            r#"T = CreateFrame("Frame"):CreateTexture()
+               T:SetTexture("Interface\\Icons\\Temp")
+               T:SetAtlas("no-such-atlas", true)"#,
+        )
+        .unwrap();
+        assert!(s.eval::<bool>("return T:GetAtlas() == nil").unwrap());
+        assert!(s
+            .eval::<bool>(r#"return T:GetTexture() == "Interface\\Icons\\Temp""#)
+            .unwrap());
+        // Without an atlas the reset is the whole file.
+        s.run("T:SetTexCoord(0.1, 0.2, 0.3, 0.4) T:ResetTexCoord()")
+            .unwrap();
+        assert_eq!(
+            s.eval::<(f64, f64, f64, f64)>(
+                "local a,b,c,d,e,f,g,h = T:GetTexCoord() return a,b,g,h"
+            )
+            .unwrap(),
+            (0.0, 0.0, 1.0, 1.0)
+        );
+    }
 
     #[test]
     fn an_unknown_atlas_is_nil_and_the_registry_starts_empty() {

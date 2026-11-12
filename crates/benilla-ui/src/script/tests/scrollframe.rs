@@ -608,19 +608,19 @@ fn clips_children_crops_a_sibling_of_the_scroll_child_too() {
 fn does_clip_children_reports_the_flag() {
     let s = script();
     assert_eq!(
-        s.eval::<Option<i64>>(
+        s.eval::<mlua::Value>(
             r#"local f = CreateFrame("Frame", "ClipProbe") return f:DoesClipChildren()"#
         )
         .unwrap(),
-        None,
-        "off by default"
+        mlua::Value::Boolean(false),
+        "off by default, and false rather than nil"
     );
     assert_eq!(
-        s.eval::<Option<i64>>(
+        s.eval::<mlua::Value>(
             r#"ClipProbe:SetClipsChildren(true) return ClipProbe:DoesClipChildren()"#
         )
         .unwrap(),
-        Some(1)
+        mlua::Value::Boolean(true)
     );
 }
 

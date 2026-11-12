@@ -401,7 +401,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // FrameScript init publishes it as `_G["__framescript_meta"]` (`0x7039f7`).
     lua.globals().set("__framescript_meta", frame_meta)?;
 
-    let create_frame = lua.create_function(create_frame)?;
+    lua.set_named_registry_value(REG_COMPOSED_TYPES, lua.create_table()?)?;
+    let create_frame = lua.create_function(create_frame_with_id)?;
     lua.globals().set("CreateFrame", create_frame)?;
 
     let enumerate_frames = lua.create_function(enumerate_frames)?;
@@ -565,6 +566,15 @@ fn kind_method_registries(kind: Option<FrameKind>) -> &'static [&'static str] {
     }
 }
 
+/// Registry key of the frame types built in Lua over a stock kind: lowercased type name → a table
+/// `{ kind = "Frame", setup = function(frame) end, templates = { [lowercased name] = function(frame) end } }`.
+/// The frame is made as `kind`; `setup` runs on it before any template applies, which is the order
+/// an intrinsic type's own content takes; and a template named in `templates` is that function in
+/// place of the FrameXML template of the same name, for a type whose stock template is written
+/// for another widget kind. [`create_frame_with_id`] consults it only for a type the engine itself
+/// does not know, so a stock `CreateFrame` never reads it.
+pub(in crate::script) const REG_COMPOSED_TYPES: &str = "__benilla_composed_frame_types";
+
 /// `CreateFrame(kind, name?, parent?, inherits?)` (`0x7060b0`), the runtime frame factory.
 /// `inherits` names one template, applied after the frame is made
 /// ([`crate::loader::apply_template`]) so its `OnLoad` sees the frame's real name and its `$parent`
@@ -575,10 +585,74 @@ pub(super) fn create_frame(
     lua: &Lua,
     (kind, name, parent, inherits): (String, Option<Value>, Option<Value>, Option<Value>),
 ) -> mlua::Result<Table> {
+    create_frame_with_id(lua, (kind, name, parent, inherits, None))
+}
+
+/// [`create_frame`] with ClassicAPI's fifth argument: `id`, a number or a numeric string, written
+/// as the frame's ID before any template's `OnLoad` runs so `self:GetID()` there answers it. A
+/// negative one is ignored.
+pub(super) fn create_frame_with_id(
+    lua: &Lua,
+    (kind, name, parent, inherits, id): (
+        String,
+        Option<Value>,
+        Option<Value>,
+        Option<Value>,
+        Option<Value>,
+    ),
+) -> mlua::Result<Table> {
     // An unknown type raises. The reference's message (`0x872fa8`) capitalises `Unknown`, and it
     // tests the template first (`0x7061dd`), raising for the type only at `0x7062a0`.
-    let frame_kind = registered_frame_kind(lua, &kind)
-        .ok_or_else(|| mlua::Error::runtime(format!("CreateFrame: unknown frame type '{kind}'")))?;
+    let mut composed: Option<Table> = None;
+    let mut kind = kind;
+    let frame_kind = match registered_frame_kind(lua, &kind) {
+        Some(k) => k,
+        None => {
+            let types: Table = lua.named_registry_value(REG_COMPOSED_TYPES)?;
+            let base = match types.raw_get::<Value>(kind.to_ascii_lowercase())? {
+                Value::Table(entry) => {
+                    let base: Option<String> = entry.raw_get("kind")?;
+                    composed = Some(entry);
+                    base
+                }
+                _ => None,
+            };
+            match base.and_then(|b| registered_frame_kind(lua, &b).map(|k| (b, k))) {
+                Some((base, k)) => {
+                    kind = base;
+                    k
+                }
+                None => {
+                    return Err(mlua::Error::runtime(format!(
+                        "CreateFrame: unknown frame type '{kind}'"
+                    )));
+                }
+            }
+        }
+    };
+    // A composed type's own stand-in for a named template, when it has one.
+    let own_template = |name: &str| -> mlua::Result<Option<mlua::Function>> {
+        let Some(entry) = composed.as_ref() else {
+            return Ok(None);
+        };
+        match entry.raw_get::<Value>("templates")? {
+            Value::Table(t) => match t.raw_get::<Value>(name.to_ascii_lowercase())? {
+                Value::Function(f) => Ok(Some(f)),
+                _ => Ok(None),
+            },
+            _ => Ok(None),
+        }
+    };
+    let wow_id: Option<i64> = id.as_ref().and_then(|v| match v {
+        Value::Integer(i) => Some(*i),
+        Value::Number(n) => Some(*n as i64),
+        Value::String(s) => s
+            .to_str()
+            .ok()
+            .and_then(|s| s.trim().parse::<f64>().ok())
+            .map(|n| n as i64),
+        _ => None,
+    });
     // `name` and `inherits` go through `lua_tostring` (`0x6f3690`) unguarded, so a number is a
     // string: `CreateFrame("Frame", 5)` names the frame "5". For `inherits` the conversion runs
     // before the string-type gate and retags the slot (`0x70613f`, `0x6f7cb1`), so a number there
@@ -621,6 +695,9 @@ pub(super) fn create_frame(
     let mut templates_to_apply: Vec<String> = Vec::new();
     if let Some(t) = template.as_deref().filter(|t| !t.is_empty()) {
         let known = |name: &str| {
+            if matches!(own_template(name), Ok(Some(_))) {
+                return true;
+            }
             let model = lua.app_data_ref::<Model>().expect("model app_data");
             let templates = model.framexml_templates.borrow();
             // One name, verbatim, case-folded, as `framexml::expand` resolves it.
@@ -640,16 +717,25 @@ pub(super) fn create_frame(
             // the addon targeting Era — nothing in the DLL's own Lua passes a list, and **no addon
             // in the installed corpus does either**, which is also why it can break nothing.
             //
+            // ClassicAPI's own list takes spaces as well as commas between the names.
+            //
             // Tried only after the verbatim name misses, so a template whose own name contained a
             // comma would still win, and every existing call takes exactly the path it did before.
             let parts: Vec<String> = t
-                .split(',')
+                .split(|c: char| c == ',' || c.is_whitespace())
                 .map(|p| p.trim().to_string())
                 .filter(|p| !p.is_empty())
                 .collect();
-            if parts.len() < 2 || !parts.iter().all(|p| known(p)) {
+            // The raise names the first part that is no template, or the whole string when it
+            // was never a list.
+            let missing = match parts.iter().find(|p| !known(p)) {
+                Some(p) if parts.len() >= 2 => Some(p.as_str()),
+                _ if parts.len() < 2 => Some(t),
+                _ => None,
+            };
+            if let Some(missing) = missing {
                 return Err(mlua::Error::runtime(format!(
-                    "CreateFrame(): Couldn't find inherited node \"{t}\""
+                    "CreateFrame(): Couldn't find inherited node \"{missing}\""
                 )));
             }
             templates_to_apply = parts;
@@ -679,6 +765,11 @@ pub(super) fn create_frame(
                 model.arena.set_frame_level(h, plevel + 1, false);
             }
         }
+        if let Some(wow_id) = wow_id.filter(|i| *i >= 0) {
+            if let Some(f) = model.arena.frame_mut(h) {
+                f.wow_id = wow_id;
+            }
+        }
         let id = model.frame_id(h);
         model.layout_inputs.entry(h).or_default();
         id
@@ -689,7 +780,18 @@ pub(super) fn create_frame(
     let wrapper = frame_wrapper(lua, id)?;
     // In the order written: a later template's `OnLoad` and regions land over an earlier one's,
     // which is the order `inherits=` resolves a list in.
+    if let Some(Value::Function(setup)) = composed
+        .as_ref()
+        .map(|entry| entry.raw_get::<Value>("setup"))
+        .transpose()?
+    {
+        setup.call::<()>(wrapper.clone())?;
+    }
     for template in &templates_to_apply {
+        if let Some(stand_in) = own_template(template)? {
+            stand_in.call::<()>(wrapper.clone())?;
+            continue;
+        }
         let messages = crate::loader::apply_template(lua, &wrapper, &kind, template);
         if !messages.is_empty() {
             let mut model = lua.app_data_mut::<Model>().expect("model app_data");

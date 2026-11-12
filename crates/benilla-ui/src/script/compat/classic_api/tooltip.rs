@@ -40,16 +40,12 @@
 //! tooltips in one session.
 //!
 //! Not built, each with the reason:
-//! - **`SetItemByID`, `AddSpellByID`, `SetInventoryItemByID`**: these are *setters* whose 1.12
-//!   counterparts already exist under their own names (`SetHyperlink` for an item id,
-//!   `SetSpellBookItem`/`SetTrainerService` for a spell). Adding an id-first alias is cheap but
-//!   would need its own argument-shape decisions, and nothing installed here has asked for one:
-//!   the addon that needed the spell id reaches items through the stock `SetBagItem` and
-//!   `SetInventoryItem` on the very next branch (`Core.lua:4223`). Each is a few lines when a log
-//!   names it, on the pattern `SetSpellByID` set.
-//! - **`SetTalentByID`, `SetEquipmentSet`, `SetTotem`**: no backing — `Talent.dbc` is not
-//!   reachable from this crate, 1.12 has no equipment-set feature at all, and no totem state
-//!   exists (`docs/ADDON_COMPAT.md`'s `Totem` row).
+//! - **`AddSpellByID`**: appends a spell's lines to a tooltip that already shows something; the
+//!   spell renderer writes a whole tooltip and has no append form.
+//! - **`SetTalentByID`**: no backing — `Talent.dbc` is not reachable from this crate.
+//!
+//! `SetItemByID`, `SetInventoryItemByID`, `SetTotem` and `SetEquipmentSet` are compositions of
+//! stock setters and live in `lua/widgets_kinds.lua`.
 //!
 //! `SetHyperlinkCompareItem` was in that list, on the grounds that the compare tooltip needs a
 //! shopping-tooltip chain this client does not drive. That was simply wrong: 1.12's own

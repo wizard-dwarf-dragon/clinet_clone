@@ -25,12 +25,8 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
             if !list.contains(&h) {
                 list.push(h);
             }
-            // A plain register after `RegisterUnitEvent` widens the registration back to every
-            // unit, as it does upstream: the frame keeps its place in the list and loses the
-            // filter.
-            if let Some(filters) = model.frame_unit_events.get_mut(&h) {
-                filters.remove(&event);
-            }
+            // A registration keeps its kind: a frame holding a `RegisterUnitEvent` filter for this
+            // event keeps the filter, and only `UnregisterEvent` drops it.
             model.frame_events.entry(h).or_default().insert(event);
             Ok(())
         })?,
@@ -93,7 +89,16 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
     )?;
     m.set(
         "GetScript",
-        lua.create_function(|lua, (this, name): (Table, String)| get_script(lua, &this, &name))?,
+        // ClassicAPI's second argument names one of a script's three parts. The handler is
+        // part 1; a frame holds the two intrinsic parts in Lua
+        // (`compat/classic_api/lua/widgets_intrinsic.lua`), so here they are empty.
+        lua.create_function(
+            |lua, (this, name, part): (Table, String, Option<Value>)| match part {
+                Some(Value::Integer(n)) if n != 1 => Ok(Value::Nil),
+                Some(Value::Number(n)) if n != 1.0 => Ok(Value::Nil),
+                _ => get_script(lua, &this, &name),
+            },
+        )?,
     )?;
     // `HasScript(name)`: 1 if the widget can carry that script kind, else nil, whether or not one
     // is set. Answered from the flat `SCRIPT_KINDS`, so another type's kind reads 1 too, where the

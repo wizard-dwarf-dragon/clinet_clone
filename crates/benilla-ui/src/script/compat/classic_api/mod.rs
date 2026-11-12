@@ -75,6 +75,7 @@ pub(in crate::script) mod macro_run;
 mod map;
 mod math_ext;
 mod merchant_frame;
+mod message_frame;
 mod mirror;
 mod misc;
 mod modified_click;
@@ -118,6 +119,7 @@ mod unit_auras;
 mod unit_extra;
 mod unit_fields;
 mod unit_menu;
+mod widgets;
 mod xml_util;
 
 /// `CLASSIC_API_VERSION`, packed `X*10000 + Y*100 + Z` as upstream packs it.
@@ -269,6 +271,11 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     // Likewise: `CreateAnimationGroup` goes onto the frame table and both region leaves.
     animation::install(lua)?;
     tooltip::install(lua)?;
+    // After `frame`, `animation` and `tooltip`: the widget chunks wrap and read methods those
+    // put on the same tables (`SetEnabled`, `GetUnit`, `CreateMaskTexture`).
+    texture::install_methods(lua)?;
+    widgets::install(lua)?;
+    message_frame::install(lua)?;
     stdlib_backport::install(lua)?;
     string_methods::install(lua)?;
     // After `string_methods`: `string.trim` is reached as `("x"):trim()` through that metatable.

@@ -367,7 +367,17 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
             event::fire_visibility_changes(lua, hidden);
             let shown = {
                 let mut model = lua.app_data_mut::<Model>().expect("model");
+                let level_before = model.arena.frame(h).map(|f| i32::from(f.level));
                 let shown = model.arena.reparent_finish(h, new_parent, was_visible);
+                // ClassicAPI's reparent carries the subtree: the frame's same-strata children
+                // move by the levels the frame itself moved, so a panel built at level 0 and
+                // dropped into a deep window keeps its content above its own background.
+                if let (Some(before), Some(after)) = (
+                    level_before,
+                    model.arena.frame(h).map(|f| i32::from(f.level)),
+                ) {
+                    model.arena.shift_child_levels(h, after - before);
+                }
                 // A reparent moves the subtree's effective scale, a layout input and part of every
                 // descendant FontString's measure key.
                 model.touch_layout_subtree_scale(h);
@@ -609,10 +619,12 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
         "EnableMouse",
         lua.create_function(|lua, (this, enable): (Table, bool)| {
             let h = frame_handle_of(lua, &this)?;
-            lua.app_data_mut::<Model>()
-                .expect("model")
-                .arena
-                .set_mouse_enabled(h, enable);
+            let mut model = lua.app_data_mut::<Model>().expect("model");
+            model.arena.set_mouse_enabled(h, enable);
+            // Both halves at once, so a split made by `SetMouseClickEnabled` ends here.
+            if !model.mouse_halves.is_empty() {
+                model.mouse_halves.remove(&h);
+            }
             Ok(())
         })?,
     )?;
@@ -621,8 +633,9 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
         lua.create_function(|lua, this: Table| {
             let h = frame_handle_of(lua, &this)?;
             let model = lua.app_data_ref::<Model>().expect("model");
+            // A frame taking one half of the mouse is not mouse-enabled to this getter.
             Ok(crate::script::binding_abi::flag(
-                model.arena.is_mouse_enabled(h),
+                model.arena.is_mouse_enabled(h) && !model.mouse_halves.contains_key(&h),
             ))
         })?,
     )?;
@@ -751,9 +764,7 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
         lua.create_function(|lua, this: Table| {
             let h = frame_handle_of(lua, &this)?;
             let model = lua.app_data_ref::<Model>().expect("model");
-            Ok(crate::script::binding_abi::flag(
-                model.arena.does_clip_children(h),
-            ))
+            Ok(model.arena.does_clip_children(h))
         })?,
     )?;
     // Hit-rect insets shrink only the mouse hit rect; geometry, drawing and anchors ignore them.

@@ -574,12 +574,12 @@ fn an_unresolvable_script_kind_still_raises_rather_than_silently_accepting() {
     let s = script();
     s.run(r#"Raiser = CreateFrame("EditBox", "RaiserBox")"#)
         .unwrap();
-    // A 2.0 secure-frame slot; no 1.12 resolver has it, and nothing shipped sets it.
+    // A later-client gamepad slot; no 1.12 resolver has it, and nothing shipped sets it.
     let err = s
-        .run(r#"Raiser:SetScript("OnAttributeChanged", function() end)"#)
+        .run(r#"Raiser:SetScript("OnGamePadButtonDown", function() end)"#)
         .unwrap_err();
     assert!(
-        err.to_string().contains("OnAttributeChanged"),
+        err.to_string().contains("OnGamePadButtonDown"),
         "it must raise by name, got {err}"
     );
     // …while the one that left does not raise, and stores nothing anyone can fire.

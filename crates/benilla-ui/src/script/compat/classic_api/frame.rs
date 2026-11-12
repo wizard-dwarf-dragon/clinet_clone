@@ -13,12 +13,10 @@
 //!
 //! Not built, each for a stated reason rather than a guess (`docs/ADDON_COMPAT.md` carries the
 //! same list):
-//! - The **mask-texture** family (`SetMask`, `CreateMaskTexture`, `AddMaskTexture`,
-//!   `RemoveMaskTexture`, `GetNumMaskTextures`, `GetMaskTexture`) and the **atlas** family
-//!   (`SetAtlas`, `GetAtlas`, `SetSpriteSheetCell`, `ResetTexCoord`, `SetVertexOffset`): benilla's
-//!   UI render path has neither concept — a quad carries one texture and a UV rect
-//!   (`ui_pass.rs`'s `UiQuad`/`UvRect`), with no mask slot and no atlas registry to name a cell
-//!   in. Each needs a render-path feature first, not a binding.
+//! - **Masks and atlases as render features**: a quad carries one texture and a UV rect
+//!   (`ui_pass.rs`'s `UiQuad`/`UvRect`), with no mask slot. The mask verbs keep and answer the
+//!   list (`lua/widgets_kinds.lua`) and draw nothing; `SetAtlas` resolves a name to a file and a
+//!   UV rect through the stock verbs (`texture.rs`), so it needs no registry in the paint pass.
 //! - The **secure-template** family (`RegisterStateDriver`, `UnregisterStateDriver`,
 //!   `RegisterAttributeDriver`, `UnregisterAttributeDriver`, `RegisterUnitWatch`,
 //!   `UnregisterUnitWatch`, `UnitWatchRegistered`, `SecureButton_GetAttribute`,
@@ -28,16 +26,11 @@
 //!   that *watch* attributes and re-evaluate macro conditionals are the actual subsystem and are
 //!   not. The conditional parser itself (`SecureCmdOptionParse`) and `GetClickFrame` are built,
 //!   in `macro_run.rs` and `script/button.rs`.
-//! - The **per-line** text-measurement getters (`GetNumLines`, `GetUnboundedStringWidth`,
-//!   `GetWrappedWidth`, `GetLineHeight`, `IsTruncated`, `SetMaxLines`, `GetMaxLines`): these need
-//!   per-line layout facts the host measurer is not asked for today (`script/measure.rs` answers a
-//!   whole-string width/height through one `TextMeasure` hook), so each would need a new host
-//!   question, not a read of something already known. **`GetStringHeight` was on this list and
-//!   should not have been**: the whole-string height is the other half of the number
-//!   `GetStringWidth` already reads, so it is built below.
-//! - `IsMouseOver`, `IsDragging`, `SetResizeBounds`, `RegisterUnitEvent`,
-//!   `SetColorTexture`, `SetDesaturation`/`GetDesaturation`, `SetRotation`, and the EditBox
-//!   cursor/highlight/history getters: each plausible, none traced this pass.
+//! - **`IsTruncated`** and the font string `SetRotation`/`GetRotation`: the first needs a
+//!   per-line layout fact the host measurer is not asked for (`script/measure.rs` answers a
+//!   whole-string width and height through one `TextMeasure` hook), the second a turn the text
+//!   pass does not have. The other line getters are answered from the whole-string measure in
+//!   `lua/widgets_kinds.lua`.
 
 use mlua::{Lua, MultiValue, ObjectLike, Table, Value};
 
@@ -111,34 +104,39 @@ end
 end
 "#;
 
-/// Goes on all three tables: `GetDebugName()` is the era's "what is this frame called" for logs
-/// and error messages, and it answers for an **unnamed** frame too, which `GetName` cannot. An
-/// addon that keeps a list of frames and reports on them reaches for it precisely because some of
-/// them have no name — `Cinematic/Frames.lua:3734` is `entry.name or entry.frame:GetDebugName()`,
-/// and with the method absent its `/cine debug frame <name>` raised on the first unnamed frame in
-/// the list instead of printing the row the player asked for.
+/// Goes on all three tables: `GetDebugName([preferParentKey])` is the era's "what is this frame
+/// called" for logs and error messages, and it answers for an **unnamed** frame too, which
+/// `GetName` cannot. An addon that keeps a list of frames and reports on them reaches for it
+/// precisely because some of them have no name — `Cinematic/Frames.lua:3734` is
+/// `entry.name or entry.frame:GetDebugName()`.
 ///
-/// Deviation, and it is in the unnamed leg only: the era walks the parent's own fields to find
-/// the key the child is stored under and builds `Parent.key`; failing that it reports an index
-/// among the parent's children. This walks the same fields — frames here are plain tables, so a
-/// `parent.icon = tex` is visible — and falls back to `Parent.<unnamed>` rather than an index,
-/// because an index here would be the creation order of a list this client does not keep and a
-/// *wrong* number reads worse than an honest "no key". A frame with no parent answers
-/// `<unnamed>`.
+/// A named widget answers its name. An unnamed one answers its parent's debug name, a dot, and
+/// the key the parent's table holds it under — frames here are plain tables, so a
+/// `parent.icon = tex` is visible — or, with no such key, the widget's own identity in hex, which
+/// is this client's stand-in for the address the era prints there. An unnamed widget with no
+/// parent answers the empty string. With `preferParentKey` the keyed form is tried before the
+/// global name at every level.
 const DEBUG_NAME_DELEGATES: &str = r#"
 return function(m)
-function m.GetDebugName(self)
+local function identity(self)
+    local _, _, hex = string.find(tostring(rawget(self, 0)), "0x0*(%x+)")
+    return string.lower(hex or "0")
+end
+function m.GetDebugName(self, preferParentKey)
     local name = self:GetName()
-    if name then return name end
+    if name and not preferParentKey then return name end
     local parent = self.GetParent and self:GetParent()
-    if not parent then return "<unnamed>" end
-    local base = parent.GetDebugName and parent:GetDebugName() or parent:GetName() or "<unnamed>"
-    for key, value in pairs(parent) do
-        if value == self and type(key) == "string" then
-            return base .. "." .. key
-        end
+    if not parent then return name or "" end
+    local key
+    for k, value in pairs(parent) do
+        if value == self and type(k) == "string" then key = k break end
     end
-    return base .. ".<unnamed>"
+    if not key then
+        if name then return name end
+        key = identity(self)
+    end
+    local base = parent.GetDebugName and parent:GetDebugName(preferParentKey) or parent:GetName() or ""
+    return base .. "." .. key
 end
 end
 "#;
@@ -207,20 +205,11 @@ end
 end
 "#;
 
-/// An attribute value as [`ScriptValue`], so no Lua handle is held past the call. The four scalar
-/// kinds round-trip; anything else (a table, a function) stores as nil, since this crate keeps no
-/// reference to a Lua object and a half-stored table would read back wrong.
-/// One attribute's value as the store keeps it.
-///
-/// A **widget** table is kept as its arena id, because the attribute that matters most in this
-/// family is `SecureActionButtonTemplate`'s `clickbutton`, which upstream is routinely a frame
-/// rather than a name — `Cinematic/MenuWheel.lua` sets it that way, and a dropped one is a wheel
-/// slot that clicks nothing at all. `ScriptValue::Frame` round-trips through
-/// `object::frame_wrapper`, so `GetAttribute` hands back the same wrapper the caller passed.
-///
-/// Any other table is still `Nil`: upstream's store holds arbitrary values, this one holds what
-/// [`ScriptValue`] can carry, and a plain data table has no representation here. Nothing in the
-/// corpus stores one.
+/// An attribute value as the click dispatch's mirror keeps it ([`Model::frame_attributes`]): the
+/// four scalar kinds, and a **widget** table as its arena id — `SecureActionButtonTemplate`'s
+/// `clickbutton` is routinely a frame rather than a name (`Cinematic/MenuWheel.lua` sets it that
+/// way). Anything else is `Nil` here and lives only in the Lua-side row, which is the store
+/// `GetAttribute` reads.
 fn attribute_value(lua: &Lua, v: &Value) -> ScriptValue {
     match v {
         Value::Boolean(b) => ScriptValue::Bool(*b),
@@ -241,6 +230,118 @@ fn attribute_value(lua: &Lua, v: &Value) -> ScriptValue {
     }
 }
 
+/// Registry table of the attribute rows: frame id → `{ lowercased name = value }`. The Lua side
+/// is the store, because an attribute may be any Lua value; [`Model::frame_attributes`] mirrors
+/// the scalar ones for the click dispatch, which reads them with no VM call.
+const REG_ATTRIBUTES: &str = "__benilla_frame_attributes";
+
+/// The `self` of a method written over a raw argument list.
+fn widget_arg(v: Option<Value>) -> mlua::Result<Table> {
+    match v {
+        Some(Value::Table(t)) => Ok(t),
+        _ => Err(mlua::Error::RuntimeError(
+            "Attempt to find 'this' in non-table object (used '.' instead of ':' ?)".into(),
+        )),
+    }
+}
+
+/// `Usage: <name>:<signature>`, the frame named the way its own `GetName` answers.
+fn usage(this: &Table, signature: &str) -> mlua::Error {
+    let name = this
+        .call_method::<Option<String>>("GetName", ())
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| "<unnamed>".to_string());
+    mlua::Error::RuntimeError(format!("Usage: {name}:{signature}"))
+}
+
+/// An attribute name as the store keys it: a string or number, lowercased.
+fn attribute_name(lua: &Lua, v: &Value) -> Option<String> {
+    match v {
+        Value::String(_) | Value::Integer(_) | Value::Number(_) => lua
+            .coerce_string(v.clone())
+            .ok()
+            .flatten()
+            .and_then(|s| s.to_str().ok().map(|s| s.to_lowercase())),
+        _ => None,
+    }
+}
+
+/// One frame's attribute row, made on demand when `create` is set.
+fn attribute_row(
+    lua: &Lua,
+    h: crate::widget::FrameHandle,
+    create: bool,
+) -> mlua::Result<Option<Table>> {
+    let id = lua
+        .app_data_mut::<Model>()
+        .expect("model app_data")
+        .frame_id(h);
+    let rows: Table = lua.named_registry_value(REG_ATTRIBUTES)?;
+    match rows.raw_get::<Value>(id)? {
+        Value::Table(row) => Ok(Some(row)),
+        _ if create => {
+            let row = lua.create_table()?;
+            rows.raw_set(id, row.clone())?;
+            Ok(Some(row))
+        }
+        _ => Ok(None),
+    }
+}
+
+/// `SetAttribute` and `SetAttributeNoHandler`: write the value, mirror it for the click dispatch,
+/// and with `fire` run the frame's `OnAttributeChanged(self, name, value)` afterwards. A value
+/// left out altogether is a usage error, where an explicit nil clears the attribute.
+///
+/// A string `unit` also mouse-enables the frame: the attribute is what makes a bare frame a unit
+/// frame, and one that cannot be hovered or clicked is not one.
+fn set_attribute(lua: &Lua, args: MultiValue, fire: bool) -> mlua::Result<()> {
+    let verb = if fire {
+        "SetAttribute(\"name\", value)"
+    } else {
+        "SetAttributeNoHandler(\"name\", value)"
+    };
+    let mut it = args.into_iter();
+    let this = widget_arg(it.next())?;
+    let h = frame_handle_of(lua, &this)?;
+    let (Some(name), Some(value)) = (it.next().and_then(|v| attribute_name(lua, &v)), it.next())
+    else {
+        return Err(usage(&this, verb));
+    };
+    let Some(row) = attribute_row(lua, h, true)? else {
+        return Ok(());
+    };
+    row.raw_set(name.as_str(), value.clone())?;
+    let mirrored = attribute_value(lua, &value);
+    let id = {
+        let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+        let attrs = model.frame_attributes.entry(h).or_default();
+        if matches!(mirrored, ScriptValue::Nil) {
+            attrs.remove(&name);
+        } else {
+            attrs.insert(name.clone(), mirrored);
+        }
+        model.frame_id(h)
+    };
+    if name == "unit" && matches!(value, Value::String(_)) {
+        this.call_method::<()>("EnableMouse", true)?;
+    }
+    if fire {
+        let name = Value::String(lua.create_string(&name)?);
+        if let Err(e) = crate::script::event::fire_widget_handler(
+            lua,
+            id,
+            "OnAttributeChanged",
+            vec![name, value],
+        ) {
+            lua.app_data_mut::<Model>()
+                .expect("model app_data")
+                .record_script_error(e.to_string());
+        }
+    }
+    Ok(())
+}
+
 /// Run one delegate chunk against one method table. The chunk returns a function rather than
 /// reading `...`: this VM is the 1.12 client's Lua 5.0 (`script/lua50.rs`), where `...` is a
 /// parameter-list token and never an expression.
@@ -257,7 +358,44 @@ pub(super) fn delegate(lua: &Lua, key: &str, chunk: &str) -> mlua::Result<()> {
 ///
 /// A hook that errors does not stop the one it wrapped: the error is recorded the way a failing
 /// handler's is. Chaining twice runs both, in install order.
-fn hook_script(lua: &Lua, this: Table, name: String, hook: mlua::Function) -> mlua::Result<()> {
+///
+/// Bad arguments raise `Usage: <name>:HookScript("type", function)`, and a script name the widget
+/// does not have raises `<name> doesn't have a "<type>" script`. A third argument of
+/// `LE_SCRIPT_BINDING_TYPE_INTRINSIC_PRECALL` or `…_POSTCALL` adds the function to that intrinsic
+/// part instead (`lua/widgets_intrinsic.lua`), where it runs whatever the handler becomes.
+fn hook_script(lua: &Lua, args: MultiValue) -> mlua::Result<()> {
+    let mut it = args.into_iter();
+    let this = widget_arg(it.next())?;
+    let (name, hook) = match (it.next(), it.next()) {
+        (Some(Value::String(name)), Some(Value::Function(hook))) => {
+            (name.to_string_lossy().to_string(), hook)
+        }
+        _ => return Err(usage(&this, "HookScript(\"type\", function)")),
+    };
+    let binding = match it.next() {
+        Some(Value::Integer(n)) => Some(n),
+        Some(Value::Number(n)) => Some(n as i64),
+        _ => None,
+    };
+    if !crate::script::SCRIPT_KINDS
+        .iter()
+        .any(|k| k.eq_ignore_ascii_case(&name))
+    {
+        let who = this
+            .call_method::<Option<String>>("GetName", ())
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| "<unnamed>".to_string());
+        return Err(mlua::Error::RuntimeError(format!(
+            "{who} doesn't have a \"{name}\" script"
+        )));
+    }
+    // An intrinsic part: the precall (0) or the postcall (2). The handler part (1) is the
+    // two-argument form.
+    if let Some(binding @ (0 | 2)) = binding {
+        let bind: mlua::Function = lua.named_registry_value(super::widgets::REG_INTRINSIC_HOOK)?;
+        return bind.call((this, name, hook, binding));
+    }
     let get: mlua::Function = this.get("GetScript")?;
     let set: mlua::Function = this.get("SetScript")?;
     let existing: Value = get.call((this.clone(), name.clone()))?;
@@ -346,9 +484,13 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         // The pair round-trips, so a caller that reads back what it wrote gets its own answer.
         fs.set(
             "SetWordWrap",
-            lua.create_function(|lua, (this, on): (Table, Option<Value>)| {
+            lua.create_function(|lua, args: MultiValue| {
+                let mut it = args.into_iter();
+                let this = widget_arg(it.next())?;
+                let on = it.next();
                 let rh = crate::script::region::region_handle_of(lua, &this)?;
-                let on = !matches!(on, None | Some(Value::Nil) | Some(Value::Boolean(false)));
+                // Left out, the argument means "wrap"; an explicit nil or false turns it off.
+                let on = !matches!(on, Some(Value::Nil) | Some(Value::Boolean(false)));
                 let mut model = lua.app_data_mut::<Model>().expect("model app_data");
                 model.region_data.entry(rh).or_default().word_wrap = Some(on);
                 Ok(())
@@ -371,12 +513,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
 
     let m: Table = lua.named_registry_value(REG_FRAME_METHODS)?;
 
-    m.set(
-        "HookScript",
-        lua.create_function(|lua, (this, name, hook): (Table, String, mlua::Function)| {
-            hook_script(lua, this, name, hook)
-        })?,
-    )?;
+    m.set("HookScript", lua.create_function(hook_script)?)?;
 
     // `CreateMaskTexture(name, layer, template, subLayer)`: a Texture that shapes other regions
     // through `Texture:AddMaskTexture` and never draws itself (`region/paint.rs` has the pair, and
@@ -481,8 +618,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // building that mode, and refusing it costs a caller its whole key path — the one here arms an
     // invisible catcher frame and flips the flag inside its own handler
     // (`Map/Sketch.lua:579-585`), so a nil method raises in a key handler, once per keypress.
-    // The pair round-trips, so a caller reading back what it wrote gets its own answer, and
-    // `true` — the value every caller ends up on — is what this client does anyway.
+    // The pair round-trips as a boolean, so a caller reading back what it wrote gets its own
+    // answer. An unwritten frame answers `true`, which is what this client does with its keys,
+    // where the later clients' default is `false`.
     m.set(
         "SetPropagateKeyboardInput",
         lua.create_function(|lua, (this, on): (Table, Option<Value>)| {
@@ -498,13 +636,13 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(|lua, this: Table| {
             let h = frame_handle_of(lua, &this)?;
             let model = lua.app_data_ref::<Model>().expect("model app_data");
-            let on = model.propagate_keyboard.get(&h).copied().unwrap_or(true);
-            Ok(crate::script::binding_abi::flag(on))
+            Ok(model.propagate_keyboard.get(&h).copied().unwrap_or(true))
         })?,
     )?;
 
-    // `IsEventRegistered(event)`: 1 or nil, the 1.12 predicate shape. A frame in all-events mode
-    // (`RegisterAllEvents`) answers 1 for anything, since that is what it will receive.
+    // `IsEventRegistered(event)`: `true` or `false`, and for a `RegisterUnitEvent` registration
+    // the unit tokens after the `true`, in the order they were given. A frame in all-events mode
+    // (`RegisterAllEvents`) answers `true` for anything, since that is what it will receive.
     m.set(
         "IsEventRegistered",
         lua.create_function(|lua, (this, event): (Table, String)| {
@@ -515,7 +653,15 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     .frame_events
                     .get(&h)
                     .is_some_and(|set| set.contains(&event));
-            Ok(crate::script::binding_abi::flag(on))
+            let mut out = vec![Value::Boolean(on)];
+            if on {
+                if let Some(units) = model.frame_unit_events.get(&h).and_then(|m| m.get(&event)) {
+                    for u in units {
+                        out.push(Value::String(lua.create_string(u)?));
+                    }
+                }
+            }
+            Ok(MultiValue::from_vec(out))
         })?,
     )?;
 
@@ -565,45 +711,65 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         )?,
     )?;
 
-    // `RegisterUnitEvent(event, unit1 [, unit2])`: the stock registration, narrowed to the units
-    // whose fire the frame wants. Everything about the dispatch stays the reference's — the frame
-    // goes into the same `event_to_frames` list in the same registration order — and the filter is
-    // read in `tick.rs`'s walk, which skips a frame whose row for this event does not name `arg1`.
+    // `RegisterUnitEvent(event, ...units)`: the stock registration, narrowed to the units whose
+    // fire the frame wants, and answering whether the frame is registered. Everything about the
+    // dispatch stays the reference's — the frame goes into the same `event_to_frames` list in the
+    // same registration order — and the filter is read in `tick.rs`'s walk, which skips a frame
+    // whose row for this event does not name `arg1`.
     //
-    // Upstream added it so a unit frame could stop waking for 39 other raid members' `UNIT_AURA`;
-    // here the point is that addons written for it call it **unguarded**. `Cinematic/Frames.lua`
-    // registers `UNIT_AURA` for `"player"` this way at file scope (`:2611`), so the nil method
-    // stopped the file dead and took the rest of the addon's frame work with it.
-    //
-    // With no unit named at all this is a plain `RegisterEvent`: upstream's C function raises on a
-    // missing `unit1`, and widening is the one outcome that cannot silently lose an event.
+    // A registration keeps its kind until it is unregistered: on a frame already registered
+    // plainly this changes nothing, on a filtered one it replaces the units, and with no string
+    // among the units it is a plain `RegisterEvent`. Any number of units is taken; the arguments
+    // that are not strings are skipped.
     m.set(
         "RegisterUnitEvent",
-        lua.create_function(
-            |lua, (this, event, u1, u2): (Table, String, Option<String>, Option<String>)| {
-                let h = frame_handle_of(lua, &this)?;
-                let units: Vec<String> = [u1, u2].into_iter().flatten().collect();
-                let mut model = lua.app_data_mut::<Model>().expect("model app_data");
-                let list = model.event_to_frames.entry(event.clone()).or_default();
-                if !list.contains(&h) {
-                    list.push(h);
-                }
+        lua.create_function(|lua, args: MultiValue| {
+            let mut it = args.into_iter();
+            let this = widget_arg(it.next())?;
+            let h = frame_handle_of(lua, &this)?;
+            let Some(Value::String(event)) = it.next() else {
+                return Err(usage(
+                    &this,
+                    "RegisterUnitEvent(\"event\", \"unit1\"[, ...])",
+                ));
+            };
+            let event = event.to_string_lossy().to_string();
+            let units: Vec<String> = it
+                .filter_map(|v| match v {
+                    Value::String(s) => Some(s.to_string_lossy().to_string()),
+                    _ => None,
+                })
+                .collect();
+            let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+            let registered = model
+                .frame_events
+                .get(&h)
+                .is_some_and(|set| set.contains(&event));
+            let filtered = model
+                .frame_unit_events
+                .get(&h)
+                .is_some_and(|m| m.contains_key(&event));
+            if !registered {
+                model
+                    .event_to_frames
+                    .entry(event.clone())
+                    .or_default()
+                    .push(h);
                 model
                     .frame_events
                     .entry(h)
                     .or_default()
                     .insert(event.clone());
-                let rows = model.frame_unit_events.entry(h).or_default();
-                if units.is_empty() {
-                    rows.remove(&event);
-                } else {
-                    // A re-register replaces the unit list rather than adding to it, as upstream's
-                    // does: the call states the whole filter.
-                    rows.insert(event, units);
-                }
-                Ok(())
-            },
-        )?,
+            }
+            if !units.is_empty() && (!registered || filtered) {
+                model
+                    .frame_unit_events
+                    .entry(h)
+                    .or_default()
+                    .insert(event, units);
+            }
+            Ok(true)
+        })?,
     )?;
 
     // `SetFixedFrameStrata(on)` / `SetFixedFrameLevel(on)`: 9.0 added these so a frame could tell
@@ -635,53 +801,74 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // `SetAttribute(name, value)` / `GetAttribute(name)` / `ClearAttribute(name)`, plus
-    // `SetAttributeNoHandler`, which differs from `SetAttribute` only in not running the secure
-    // `OnAttributeChanged` handler — and no such handler exists here, so the two are one function.
-    // See this module's header on what "secure" is and is not being claimed.
-    for name in ["SetAttribute", "SetAttributeNoHandler"] {
-        m.set(
-            name,
-            lua.create_function(|lua, (this, key, value): (Table, String, Value)| {
-                let h = frame_handle_of(lua, &this)?;
-                let value = attribute_value(lua, &value);
-                let mut model = lua.app_data_mut::<Model>().expect("model app_data");
-                model
-                    .frame_attributes
-                    .entry(h)
-                    .or_default()
-                    .insert(key, value);
-                Ok(())
-            })?,
-        )?;
-    }
+    // The attribute store: `SetAttribute(name, value)`, `SetAttributeNoHandler(name, value)`,
+    // `GetAttribute(name)` / `GetAttribute(prefix, name, suffix)` and `ClearAttribute(name)`.
+    // Names compare without regard to case, any Lua value round-trips, and only `SetAttribute`
+    // runs `OnAttributeChanged`. See this module's header on what "secure" is and is not being
+    // claimed.
+    lua.set_named_registry_value(REG_ATTRIBUTES, lua.create_table()?)?;
+    m.set(
+        "SetAttribute",
+        lua.create_function(|lua, args: MultiValue| set_attribute(lua, args, true))?,
+    )?;
+    m.set(
+        "SetAttributeNoHandler",
+        lua.create_function(|lua, args: MultiValue| set_attribute(lua, args, false))?,
+    )?;
     m.set(
         "GetAttribute",
-        lua.create_function(|lua, (this, key): (Table, String)| {
+        lua.create_function(|lua, args: MultiValue| {
+            let mut it = args.into_iter();
+            let this = widget_arg(it.next())?;
+            let rest: Vec<Value> = it.collect();
             let h = frame_handle_of(lua, &this)?;
-            let stored = {
-                let model = lua.app_data_ref::<Model>().expect("model app_data");
-                model
-                    .frame_attributes
-                    .get(&h)
-                    .and_then(|a| a.get(&key))
-                    .cloned()
+            if rest.len() != 3 && rest.first().and_then(|v| attribute_name(lua, v)).is_none() {
+                return Err(usage(&this, "GetAttribute(\"name\")"));
+            }
+            let Some(row) = attribute_row(lua, h, false)? else {
+                return Ok(Value::Nil);
             };
-            match stored {
-                Some(v) => v.into_lua(lua),
+            // The modifier form is exactly three arguments; a nil prefix or suffix is empty.
+            if rest.len() == 3 {
+                let part = |v: &Value| attribute_name(lua, v).unwrap_or_default();
+                let (prefix, name, suffix) = (part(&rest[0]), part(&rest[1]), part(&rest[2]));
+                for key in [
+                    format!("{prefix}{name}{suffix}"),
+                    format!("*{name}{suffix}"),
+                    format!("{prefix}{name}*"),
+                    format!("*{name}*"),
+                    name.clone(),
+                ] {
+                    let v: Value = row.raw_get(key)?;
+                    if !v.is_nil() {
+                        return Ok(v);
+                    }
+                }
+                return Ok(Value::Nil);
+            }
+            match rest.first().and_then(|v| attribute_name(lua, v)) {
+                Some(name) => row.raw_get(name),
                 None => Ok(Value::Nil),
             }
         })?,
     )?;
     m.set(
         "ClearAttribute",
-        lua.create_function(|lua, (this, key): (Table, String)| {
+        lua.create_function(|lua, (this, name): (Table, Value)| {
             let h = frame_handle_of(lua, &this)?;
+            let Some(name) = attribute_name(lua, &name) else {
+                return Err(usage(&this, "ClearAttribute(\"name\")"));
+            };
+            let Some(row) = attribute_row(lua, h, false)? else {
+                return Ok(false);
+            };
+            let was_set = !row.raw_get::<Value>(name.as_str())?.is_nil();
+            row.raw_set(name.as_str(), Value::Nil)?;
             let mut model = lua.app_data_mut::<Model>().expect("model app_data");
             if let Some(a) = model.frame_attributes.get_mut(&h) {
-                a.remove(&key);
+                a.remove(&name);
             }
-            Ok(())
+            Ok(was_set)
         })?,
     )?;
 
@@ -816,7 +1003,9 @@ pub(in crate::script) fn dispatch_attribute_click(
 
 #[cfg(test)]
 mod tests {
+    use super::super::raised;
     use crate::script::{ScriptValue, UiScript};
+    use mlua::Value;
 
     fn frame(s: &UiScript) {
         s.run(r#"f = CreateFrame("Frame", "CAFrame")"#).unwrap();
@@ -1004,37 +1193,27 @@ mod tests {
     fn is_event_registered_tracks_register_and_unregister_and_all_events_mode() {
         let s = UiScript::new().unwrap();
         frame(&s);
+        let registered = |event: &str| {
+            s.eval::<Value>(&format!(r#"return f:IsEventRegistered("{event}")"#))
+                .unwrap()
+        };
         assert_eq!(
-            s.eval::<Option<i64>>(r#"return f:IsEventRegistered("UNIT_AURA")"#)
-                .unwrap(),
-            None,
-            "nil, not 0 — the 1.12 predicate shape"
+            registered("UNIT_AURA"),
+            Value::Boolean(false),
+            "false, not nil"
         );
         s.run(r#"f:RegisterEvent("UNIT_AURA")"#).unwrap();
+        assert_eq!(registered("UNIT_AURA"), Value::Boolean(true));
         assert_eq!(
-            s.eval::<i64>(r#"return f:IsEventRegistered("UNIT_AURA")"#)
-                .unwrap(),
-            1
-        );
-        assert_eq!(
-            s.eval::<Option<i64>>(r#"return f:IsEventRegistered("UNIT_HEALTH")"#)
-                .unwrap(),
-            None,
+            registered("UNIT_HEALTH"),
+            Value::Boolean(false),
             "only the one it registered"
         );
         s.run(r#"f:UnregisterEvent("UNIT_AURA")"#).unwrap();
-        assert_eq!(
-            s.eval::<Option<i64>>(r#"return f:IsEventRegistered("UNIT_AURA")"#)
-                .unwrap(),
-            None
-        );
+        assert_eq!(registered("UNIT_AURA"), Value::Boolean(false));
         // All-events mode answers for anything, since that is what it will receive.
         s.run("f:RegisterAllEvents()").unwrap();
-        assert_eq!(
-            s.eval::<i64>(r#"return f:IsEventRegistered("ANYTHING_AT_ALL")"#)
-                .unwrap(),
-            1
-        );
+        assert_eq!(registered("ANYTHING_AT_ALL"), Value::Boolean(true));
     }
 
     /// pfUI's own setup, transcribed: with Clique absent it sets `type1`/`type2` and a `unit`
@@ -1171,12 +1350,238 @@ mod tests {
                 .unwrap(),
             None
         );
-        s.run(r#"f:ClearAttribute("unit")"#).unwrap();
+        assert_eq!(
+            s.eval::<(bool, bool)>(
+                r#"return f:ClearAttribute("unit") == true, f:ClearAttribute("unit") == false"#
+            )
+            .unwrap(),
+            (true, true),
+            "it answers whether the attribute was set"
+        );
         assert_eq!(
             s.eval::<Option<String>>(r#"return f:GetAttribute("unit")"#)
                 .unwrap(),
             None
         );
+    }
+
+    /// An attribute holds any Lua value under a name that compares without regard to case, and
+    /// the stored value is the caller's own, not a copy.
+    #[test]
+    fn an_attribute_holds_any_value_under_a_caseless_name() {
+        let s = UiScript::new().unwrap();
+        frame(&s);
+        s.run(
+            r#"
+            T, F = {}, function() return 9 end
+            f:SetAttribute("Payload", T)
+            f:SetAttribute("handler", F)
+            f:SetAttribute("flag", false)
+            f:SetAttribute(7, "seven")
+            "#,
+        )
+        .unwrap();
+        assert!(s
+            .eval::<bool>(
+                r#"return f:GetAttribute("payload") == T and f:GetAttribute("PAYLOAD") == T"#
+            )
+            .unwrap());
+        assert_eq!(
+            s.eval::<i64>(r#"return f:GetAttribute("Handler")()"#)
+                .unwrap(),
+            9
+        );
+        assert!(s
+            .eval::<bool>(r#"return f:GetAttribute("flag") == false"#)
+            .unwrap());
+        assert_eq!(
+            s.eval::<String>(r#"return f:GetAttribute("7")"#).unwrap(),
+            "seven",
+            "a number names the attribute its text does"
+        );
+        s.run(r#"f:SetAttribute("payload", nil)"#).unwrap();
+        assert!(s
+            .eval::<bool>(r#"return f:GetAttribute("Payload") == nil"#)
+            .unwrap());
+    }
+
+    /// The three-argument getter is the modifier lookup: the full name first, then each wildcard
+    /// form, then the bare name.
+    #[test]
+    fn the_three_argument_get_attribute_falls_back_through_the_wildcard_forms() {
+        let s = UiScript::new().unwrap();
+        frame(&s);
+        let get = |call: &str| s.eval::<Option<String>>(&format!("return {call}")).unwrap();
+        s.run(r#"f:SetAttribute("type", "bare")"#).unwrap();
+        assert_eq!(
+            get(r#"f:GetAttribute("shift-", "type", "1")"#).as_deref(),
+            Some("bare")
+        );
+        s.run(r#"f:SetAttribute("*type*", "any")"#).unwrap();
+        assert_eq!(
+            get(r#"f:GetAttribute("shift-", "type", "1")"#).as_deref(),
+            Some("any")
+        );
+        s.run(r#"f:SetAttribute("shift-type*", "anybutton")"#)
+            .unwrap();
+        assert_eq!(
+            get(r#"f:GetAttribute("shift-", "type", "1")"#).as_deref(),
+            Some("anybutton")
+        );
+        s.run(r#"f:SetAttribute("*type1", "anymod")"#).unwrap();
+        assert_eq!(
+            get(r#"f:GetAttribute("shift-", "type", "1")"#).as_deref(),
+            Some("anymod")
+        );
+        s.run(r#"f:SetAttribute("shift-type1", "exact")"#).unwrap();
+        assert_eq!(
+            get(r#"f:GetAttribute("shift-", "type", "1")"#).as_deref(),
+            Some("exact")
+        );
+        assert_eq!(
+            get(r#"f:GetAttribute(nil, "type", nil)"#).as_deref(),
+            Some("bare"),
+            "a nil prefix or suffix is the empty string"
+        );
+        assert_eq!(
+            get(r#"f:GetAttribute("type")"#).as_deref(),
+            Some("bare"),
+            "the one-argument form reads the name alone"
+        );
+    }
+
+    /// `SetAttribute` runs `OnAttributeChanged(self, name, value)` with the name lowercased;
+    /// `SetAttributeNoHandler` and `ClearAttribute` do not. A string `unit` turns the mouse on.
+    #[test]
+    fn set_attribute_runs_on_attribute_changed_and_a_unit_enables_the_mouse() {
+        let s = UiScript::new().unwrap();
+        frame(&s);
+        s.run(
+            r#"
+            log = ""
+            f:SetScript("OnAttributeChanged", function(self, name, value)
+                log = log .. tostring(self == f) .. ":" .. name .. "=" .. tostring(value) .. ";"
+            end)
+            f:SetAttribute("Unit", "party1")
+            f:SetAttributeNoHandler("quiet", 1)
+            f:ClearAttribute("unit")
+            f:SetAttribute("gone", nil)
+            "#,
+        )
+        .unwrap();
+        assert_eq!(
+            s.eval::<String>("return log").unwrap(),
+            "true:unit=party1;true:gone=nil;"
+        );
+        assert!(
+            s.eval::<bool>("return f:IsMouseEnabled() and true or false")
+                .unwrap(),
+            "a unit attribute makes the frame clickable"
+        );
+        assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
+    }
+
+    #[test]
+    fn the_attribute_verbs_raise_a_usage_error_on_a_missing_argument() {
+        let s = UiScript::new().unwrap();
+        frame(&s);
+        assert_eq!(
+            raised(&s, r#"f:SetAttribute("name")"#),
+            r#"Usage: CAFrame:SetAttribute("name", value)"#
+        );
+        assert_eq!(
+            raised(&s, "f:SetAttributeNoHandler()"),
+            r#"Usage: CAFrame:SetAttributeNoHandler("name", value)"#
+        );
+        assert_eq!(
+            raised(&s, "f:GetAttribute()"),
+            r#"Usage: CAFrame:GetAttribute("name")"#
+        );
+        assert_eq!(
+            raised(&s, "f:ClearAttribute()"),
+            r#"Usage: CAFrame:ClearAttribute("name")"#
+        );
+    }
+
+    #[test]
+    fn hook_script_names_a_bad_call_and_an_unknown_script() {
+        let s = UiScript::new().unwrap();
+        frame(&s);
+        assert_eq!(
+            raised(&s, r#"f:HookScript("OnShow")"#),
+            r#"Usage: CAFrame:HookScript("type", function)"#
+        );
+        assert_eq!(
+            raised(&s, r#"f:HookScript("OnNoSuchThing", function() end)"#),
+            r#"CAFrame doesn't have a "OnNoSuchThing" script"#
+        );
+        s.run(r#"f:HookScript("onshow", function() hooked = 1 end) f:Hide() f:Show()"#)
+            .unwrap();
+        assert_eq!(
+            s.eval::<i64>("return hooked").unwrap(),
+            1,
+            "the script name compares without regard to case"
+        );
+    }
+
+    #[test]
+    fn get_debug_name_is_the_name_or_the_path_of_parent_keys() {
+        let s = UiScript::new().unwrap();
+        frame(&s);
+        s.run(
+            r#"
+            orphan = CreateFrame("Frame")
+            kid = CreateFrame("Frame", nil, f)
+            f.Kid = kid
+            deep = CreateFrame("Frame", nil, kid)
+            tex = f:CreateTexture()
+            "#,
+        )
+        .unwrap();
+        let name = |w: &str| {
+            s.eval::<String>(&format!("return {w}:GetDebugName()"))
+                .unwrap()
+        };
+        assert_eq!(name("f"), "CAFrame");
+        assert_eq!(
+            name("orphan"),
+            "",
+            "no name and no parent is the empty string"
+        );
+        assert_eq!(name("kid"), "CAFrame.Kid");
+        let anonymous = name("deep");
+        assert!(
+            anonymous.starts_with("CAFrame.Kid.") && anonymous.len() > "CAFrame.Kid.".len(),
+            "an unkeyed child is named by its identity under its parent: {anonymous}"
+        );
+        assert!(name("tex").starts_with("CAFrame."));
+    }
+
+    #[test]
+    fn the_stored_flags_answer_in_the_shapes_the_spec_gives() {
+        let s = UiScript::new().unwrap();
+        frame(&s);
+        s.run(r#"fs = f:CreateFontString(nil, "OVERLAY")"#).unwrap();
+        assert_eq!(
+            s.eval::<Value>("return f:GetPropagateKeyboardInput()")
+                .unwrap(),
+            Value::Boolean(true)
+        );
+        s.run("f:SetPropagateKeyboardInput(false)").unwrap();
+        assert_eq!(
+            s.eval::<Value>("return f:GetPropagateKeyboardInput()")
+                .unwrap(),
+            Value::Boolean(false)
+        );
+        // No argument turns wrapping on; an explicit nil turns it off.
+        s.run("fs:SetWordWrap(false) fs:SetWordWrap()").unwrap();
+        assert!(s
+            .eval::<bool>("return fs:CanWordWrap() and true or false")
+            .unwrap());
+        s.run("fs:SetWordWrap(nil)").unwrap();
+        assert!(!s
+            .eval::<bool>("return fs:CanWordWrap() and true or false")
+            .unwrap());
     }
 
     /// `GetEffectiveAlpha` reads the arena's own `effective_alpha`, which is what the propagation
@@ -1244,53 +1649,83 @@ mod tests {
     }
 
     /// `RegisterUnitEvent` narrows the fire to the units it names and changes nothing else: the
-    /// frame sits in the same list in registration order, a fire for another unit is simply not
-    /// delivered, and a plain `RegisterEvent` afterwards widens it back — the shape upstream has,
-    /// and the one `Cinematic/Frames.lua:2611` registers `UNIT_AURA` for `"player"` with.
+    /// frame sits in the same list in registration order and a fire for another unit is simply not
+    /// delivered. A registration keeps its kind until it is unregistered — the shape
+    /// `Cinematic/Frames.lua:2611` registers `UNIT_AURA` for `"player"` with.
     #[test]
-    fn register_unit_event_hears_only_its_units_until_a_plain_register_widens_it() {
+    fn register_unit_event_hears_only_its_units_and_keeps_its_kind() {
         let mut s = UiScript::new().unwrap();
         s.run(
             r#"
             seen = ""
             local f = CreateFrame("Frame", "UnitFiltered")
-            f:RegisterUnitEvent("UNIT_AURA", "player", "pet")
-            f:SetScript("OnEvent", function() seen = seen .. arg1 .. "," end)
+            first = f:RegisterUnitEvent("UNIT_AURA", "Player", "pet")
+            f:SetScript("OnEvent", function() seen = seen .. tostring(arg1) .. "," end)
             "#,
         )
         .unwrap();
-        assert_eq!(
-            s.eval::<u32>(r#"return UnitFiltered:IsEventRegistered("UNIT_AURA")"#)
-                .unwrap(),
-            1,
-            "the registration itself is the stock one"
+        assert!(
+            s.eval::<bool>("return first == true").unwrap(),
+            "it answers whether the frame is registered"
         );
-        for unit in ["target", "player", "party1", "pet"] {
+        assert_eq!(
+            s.eval::<String>(
+                r#"local a, b, c = UnitFiltered:IsEventRegistered("UNIT_AURA")
+                   return tostring(a) .. "," .. tostring(b) .. "," .. tostring(c)"#
+            )
+            .unwrap(),
+            "true,Player,pet",
+            "the units follow the flag, in the order and spelling given"
+        );
+        for unit in ["target", "player", "party1", "PET"] {
             s.fire_event("UNIT_AURA", vec![ScriptValue::Str(unit.into())]);
         }
         assert_eq!(
             s.eval::<String>("return seen").unwrap(),
-            "player,pet,",
-            "only the two named units were delivered"
+            "player,PET,",
+            "only the two named units were delivered, compared without regard to case"
         );
 
-        // A plain register widens it, and the frame keeps its place rather than re-queueing.
+        // A first argument that is not a string is not a unit, so the filter stands aside.
+        s.run(r#"seen = """#).unwrap();
+        s.fire_event("UNIT_AURA", vec![ScriptValue::Int(7)]);
+        s.fire_event("UNIT_AURA", vec![]);
+        assert_eq!(s.eval::<String>("return seen").unwrap(), "7,nil,");
+
+        // A plain register on a filtered registration keeps the filter; a second filtered one
+        // replaces the units.
         s.run(r#"UnitFiltered:RegisterEvent("UNIT_AURA") seen = """#)
             .unwrap();
         s.fire_event("UNIT_AURA", vec![ScriptValue::Str("target".into())]);
+        assert_eq!(s.eval::<String>("return seen").unwrap(), "");
+        s.run(r#"UnitFiltered:RegisterUnitEvent("UNIT_AURA", "target")"#)
+            .unwrap();
+        for unit in ["target", "player"] {
+            s.fire_event("UNIT_AURA", vec![ScriptValue::Str(unit.into())]);
+        }
         assert_eq!(s.eval::<String>("return seen").unwrap(), "target,");
 
-        // And unregistering drops the filter with the registration, so a later plain register is
-        // not still narrowed by a stale row.
+        // Unregistering drops the filter with the registration, and a plain registration stays
+        // plain under a later `RegisterUnitEvent`.
         s.run(
-            r#"UnitFiltered:RegisterUnitEvent("UNIT_AURA", "player")
-               UnitFiltered:UnregisterEvent("UNIT_AURA")
+            r#"UnitFiltered:UnregisterEvent("UNIT_AURA")
                UnitFiltered:RegisterEvent("UNIT_AURA")
+               UnitFiltered:RegisterUnitEvent("UNIT_AURA", "player")
                seen = """#,
         )
         .unwrap();
         s.fire_event("UNIT_AURA", vec![ScriptValue::Str("target".into())]);
         assert_eq!(s.eval::<String>("return seen").unwrap(), "target,");
+        assert_eq!(
+            s.eval::<i64>(r##"return select("#", UnitFiltered:IsEventRegistered("UNIT_AURA"))"##)
+                .unwrap(),
+            1,
+            "a plain registration lists no units"
+        );
+        assert_eq!(
+            raised(&s, "UnitFiltered:RegisterUnitEvent()"),
+            r#"Usage: UnitFiltered:RegisterUnitEvent("event", "unit1"[, ...])"#
+        );
     }
 
     /// `SetShown` on a region is a composition, so it is only correct while the pair it composes

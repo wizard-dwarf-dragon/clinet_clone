@@ -23,12 +23,9 @@
 //! Pure arithmetic over the arguments and one widget read, so it is a Lua chunk like
 //! [`super::math_ext`] rather than a Rust binding — there is no client state behind it.
 //!
-//! **One deliberate deviation.** Upstream reads `region:GetEffectiveScale()`. On a 1.12 widget set
-//! that method exists on frames and *not* on textures or font strings, and both of the setters
-//! here are called with regions (`ElementEngine` passes whatever it is laying out). Upstream can
-//! assume it because in the modern client every `Texture` is a `LayoutFrame`. So the scale read
-//! falls back to the region's parent, then to `UIParent` — which is the same number in every case
-//! that matters, since a texture's effective scale *is* its parent's.
+//! **The scale read.** `region:GetEffectiveScale()` is answered by frames and by both region
+//! leaves (a texture's is its parent's). A table that answers none falls back to its parent,
+//! then to `UIParent`.
 
 use mlua::Lua;
 
@@ -65,8 +62,8 @@ function PixelUtil.GetNearestPixelSize(uiUnitSize, layoutScale, minPixels)
     return numPixels / layoutScale
 end
 
--- The scale to snap against: the region's own if it answers one (a frame), else its parent's, else
--- UIParent's. A 1.12 texture has no `GetEffectiveScale`; its effective scale is its parent's.
+-- The scale to snap against: the region's own if it answers one, else its parent's, else
+-- UIParent's.
 local function snapScale(region)
     if region and region.GetEffectiveScale then
         return region:GetEffectiveScale()
@@ -168,8 +165,9 @@ mod tests {
         );
     }
 
-    /// The two setters ACAB guards, on a texture — the receiver a 1.12 widget set does not give
-    /// `GetEffectiveScale` to, and the reason the scale read here has a fallback at all.
+    /// The two setters ACAB guards, on a texture: the receiver stock 1.12 gives no
+    /// `GetEffectiveScale`, which is why the scale read here has a fallback, and which
+    /// `widgets.rs` answers with the owner's scale, the same number the fallback finds.
     #[test]
     fn the_setters_snap_a_region_that_cannot_report_its_own_scale() {
         let s = UiScript::new().unwrap();
@@ -184,9 +182,9 @@ mod tests {
         )
         .unwrap();
         assert!(
-            s.eval::<bool>("return Art.GetEffectiveScale == nil")
+            s.eval::<bool>("return Art:GetEffectiveScale() == Holder:GetEffectiveScale()")
                 .unwrap(),
-            "the premise: a 1.12 texture cannot be asked its scale, so upstream's own read raises"
+            "a texture's effective scale is its owner's, by either route"
         );
         assert_eq!(s.eval::<f64>("return Art:GetWidth()").unwrap(), 10.0);
         let (_, _, _, x, y) = s

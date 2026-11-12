@@ -475,8 +475,11 @@ pub const SCREEN: crate::layout::Handle = 0;
 /// ScrollFrame's three scroll kinds are `+0x32c`/`+0x334`/`+0x33c` (script-name map `0x786c40`).
 /// The EditBox's vtable (`0x81c910`) replaces the key and char slots: an EditBox never fires
 /// `OnKeyDown`, and fires `OnChar` only from `Insert`, with the inserted text (`0x77c13c`).
-const SCRIPT_KINDS: [&str; 45] = [
+const SCRIPT_KINDS: [&str; 51] = [
     "OnLoad",
+    // ClassicAPI's Cooldown frame type runs it when a cooldown's sweep ends
+    // (`compat/classic_api/lua/widgets_cooldown.lua`).
+    "OnCooldownDone",
     // Accepted and never fired, deliberately: the realm's own `FloatingChatFrame.xml` sets it on
     // `ChatFrameEditBox`, so refusing it put a red `SetScript: unsupported script` in front of
     // every player on every login for a line none of them wrote. The reference registers the slot
@@ -556,6 +559,15 @@ const SCRIPT_KINDS: [&str; 45] = [
     "OnChar",
     "OnKeyDown",
     "OnKeyUp",
+    // ClassicAPI's additions to the script map, each fired by the verb that owns it:
+    // `SetAttribute` (`compat/classic_api/frame.rs`), a Button's or EditBox's `Enable`/`Disable`,
+    // a Slider's or StatusBar's `SetMinMaxValues` on a range that moved, and a Cooldown's sweep
+    // running out (`compat/classic_api/lua/widgets_cooldown.lua`).
+    "OnAttributeChanged",
+    "OnEnable",
+    "OnDisable",
+    "OnMinMaxChanged",
+    "OnCooldownDone",
 ];
 
 // ─────────────────────────────────────────────────────────────────────────────────────────────

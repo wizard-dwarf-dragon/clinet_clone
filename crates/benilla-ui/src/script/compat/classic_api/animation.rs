@@ -1,246 +1,49 @@
-//! `CreateAnimationGroup` and the animation objects under it: the surface, with **nothing
-//! animated**.
+//! `CreateAnimationGroup` and the animation objects under it, with a clock that advances them.
 //!
-//! 1.12 has no animation system at all — it arrived in 3.x — and this client's UI pass has no
-//! per-frame interpolation to hang one on. What it does have is a lot of addons written for a
-//! later client that build a group at load, so the *absence of the constructor* is what costs:
-//! `Cinematic/Options.lua:7106` builds a rotating spinner beside its "Add mode" button, and the
-//! nil method aborted the options panel there.
+//! 1.12 has no animation system; addons written for a later client build a group at load and
+//! chain their next step off its scripts. The whole layer is Lua (`lua/animation.lua`): groups
+//! and animations are plain tables with closures, not widgets, so the arena holds nothing for
+//! them and the UI pass does not know they exist.
 //!
-//! So the objects exist, their setters and getters round-trip, and the group's play state is
-//! tracked honestly. The one thing to understand before trusting it:
+//! **What is real.** Time: a group runs its orders in sequence, each animation through its start
+//! delay, duration and end delay, with smoothing, `REPEAT` and `BOUNCE` loops, `Pause`, `Finish`
+//! and the `OnPlay` / `OnUpdate` / `OnLoop` / `OnPause` / `OnStop` / `OnFinished` scripts. An
+//! `Alpha` animation writes its region's alpha through the region's own `SetAlpha` and puts the
+//! starting alpha back when the group ends, unless `SetToFinalAlpha` keeps the last one.
 //!
-//! **A non-looping group finishes the moment it is played.** Nothing moves, so the animation's end
-//! state is reached at once, and that is the interpretation that keeps an addon's *flow* correct:
-//! a group whose `OnFinished` hands over to the next step would otherwise wait forever. A looping
-//! group stays playing until `Stop`/`Finish`, since that is what a loop means and the common use
-//! (a spinner while something is on) reads `IsPlaying` rather than waiting for an end.
+//! **What is stored only.** `Translation`, `Scale`, `Rotation` and `Path` keep their numbers,
+//! their timing and their scripts and draw nothing: the paint pass has no per-region offset,
+//! scale or turn. A spinner built on `Rotation` reports honest progress and does not turn.
+//! `SetInitialOffset` is stored for the same reason.
 //!
-//! What that costs, plainly: a spinner does not spin, a fade appears instantly at its destination
-//! rather than fading, and a staged sequence lands on its last frame immediately. No addon is
-//! stuck, nothing raises, and nothing pretends to be moving. The step that would make these real
-//! is a UI-pass animator plus `Texture:SetRotation` — both absent, and both bigger than this file.
+//! **What it costs.** The clock is one frame made on the first `Play`, and it holds an
+//! `OnUpdate` only while at least one group is playing. A session in which nothing animates has
+//! no handler and pays nothing; a paused or finished group is off the list. A group whose region
+//! is not visible stays on the list and does not advance.
 
 use mlua::Lua;
 
 use crate::script::{REG_FONTSTRING_METHODS, REG_FRAME_METHODS, REG_TEXTURE_METHODS};
 
-use super::frame::delegate;
-
-/// The constructor and the two object shapes, in Lua: these are plain tables with closures, not
-/// widgets, so there is nothing for the arena to hold and nothing for the host to tick.
-const ANIMATION: &str = r#"
-return function(m)
--- One animation under a group. Every setter stores and every getter answers what was stored, so
--- an addon that writes a duration and reads it back sees its own number.
-local function newAnimation(group, kind, name)
-    local a = {
-        __kind = kind,
-        __group = group,
-        __order = 1,
-        __duration = 0,
-        __startDelay = 0,
-        __endDelay = 0,
-        __smoothing = "NONE",
-        __scripts = {},
-    }
-    function a.GetObjectType(self) return "Animation" end
-    function a.IsObjectType(self, t) return t == "Animation" end
-    function a.GetRegionParent(self) return group.__owner end
-    function a.GetAnimationGroup(self) return group end
-
-    function a.SetDuration(self, d) self.__duration = d end
-    function a.GetDuration(self) return self.__duration end
-    function a.SetStartDelay(self, d) self.__startDelay = d end
-    function a.GetStartDelay(self) return self.__startDelay end
-    function a.SetEndDelay(self, d) self.__endDelay = d end
-    function a.GetEndDelay(self) return self.__endDelay end
-    function a.SetOrder(self, o) self.__order = o end
-    function a.GetOrder(self) return self.__order end
-    function a.SetSmoothing(self, s) self.__smoothing = s end
-    function a.GetSmoothing(self) return self.__smoothing end
-    function a.SetParent(self, p) self.__group = p end
-
-    -- Rotation
-    function a.SetDegrees(self, d) self.__degrees = d end
-    function a.GetDegrees(self) return self.__degrees end
-    function a.SetRadians(self, r) self.__radians = r end
-    function a.GetRadians(self) return self.__radians end
-    function a.SetOrigin(self, point, x, y)
-        self.__origin = { point = point, x = x, y = y }
-    end
-    function a.GetOrigin(self)
-        local o = self.__origin
-        if o then return o.point, o.x, o.y end
-    end
-
-    -- Alpha
-    function a.SetFromAlpha(self, v) self.__fromAlpha = v end
-    function a.GetFromAlpha(self) return self.__fromAlpha end
-    function a.SetToAlpha(self, v) self.__toAlpha = v end
-    function a.GetToAlpha(self) return self.__toAlpha end
-    function a.SetChange(self, v) self.__change = v end
-    function a.GetChange(self) return self.__change end
-
-    -- Scale and Translation
-    function a.SetScale(self, x, y) self.__scaleX, self.__scaleY = x, y end
-    function a.GetScale(self) return self.__scaleX, self.__scaleY end
-    function a.SetFromScale(self, x, y) self.__fromScaleX, self.__fromScaleY = x, y end
-    function a.GetFromScale(self) return self.__fromScaleX, self.__fromScaleY end
-    function a.SetToScale(self, x, y) self.__toScaleX, self.__toScaleY = x, y end
-    function a.GetToScale(self) return self.__toScaleX, self.__toScaleY end
-    function a.SetOffset(self, x, y) self.__offsetX, self.__offsetY = x, y end
-    function a.GetOffset(self) return self.__offsetX, self.__offsetY end
-
-    function a.SetScript(self, kind, fn) self.__scripts[kind] = fn end
-    function a.GetScript(self, kind) return self.__scripts[kind] end
-    function a.HookScript(self, kind, fn)
-        local prev = self.__scripts[kind]
-        self.__scripts[kind] = function()
-            if prev then prev(self) end
-            fn(self)
-        end
-    end
-
-    -- Per-animation play state, which an addon reads to decide whether to restart.
-    function a.Play(self) self.__playing = true end
-    function a.Stop(self) self.__playing = false end
-    function a.Pause(self) self.__playing = false end
-    function a.IsPlaying(self) return self.__playing and 1 or nil end
-    function a.IsDelaying(self) return nil end
-    function a.IsDone(self) return not self.__playing and 1 or nil end
-    function a.GetProgress(self) return self.__playing and 0 or 1 end
-    function a.GetElapsed(self) return 0 end
-
-    if name then setglobal(name, a) end
-    table.insert(group.__animations, a)
-    return a
-end
-
-local function fire(obj, kind)
-    local fn = obj.__scripts[kind]
-    if fn then
-        local ok, err = pcall(fn, obj)
-        if not ok then
-            local h = geterrorhandler and geterrorhandler()
-            if h then h(err) end
-        end
-    end
-end
-
-local function newGroup(owner, name)
-    local g = { __owner = owner, __animations = {}, __scripts = {}, __looping = "NONE" }
-    function g.GetObjectType(self) return "AnimationGroup" end
-    function g.IsObjectType(self, t) return t == "AnimationGroup" end
-    function g.GetParent(self) return self.__owner end
-
-    function g.CreateAnimation(self, kind, animName, template)
-        return newAnimation(self, kind, animName)
-    end
-    function g.GetAnimations(self) return unpack(self.__animations) end
-    function g.HasScript(self, kind)
-        return kind == "OnPlay" or kind == "OnStop" or kind == "OnFinished" or kind == "OnLoop"
-    end
-    function g.SetScript(self, kind, fn) self.__scripts[kind] = fn end
-    function g.GetScript(self, kind) return self.__scripts[kind] end
-    function g.HookScript(self, kind, fn)
-        local prev = self.__scripts[kind]
-        self.__scripts[kind] = function()
-            if prev then prev(self) end
-            fn(self)
-        end
-    end
-
-    function g.SetLooping(self, mode) self.__looping = mode or "NONE" end
-    function g.GetLooping(self) return self.__looping end
-    function g.GetDuration(self)
-        local longest = 0
-        for _, a in ipairs(self.__animations) do
-            local total = (a.__duration or 0) + (a.__startDelay or 0) + (a.__endDelay or 0)
-            if total > longest then longest = total end
-        end
-        return longest
-    end
-
-    function g.Play(self)
-        self.__playing = true
-        for _, a in ipairs(self.__animations) do a:Play() end
-        fire(self, "OnPlay")
-        -- Nothing animates, so a one-shot is over at once; see this module's header for why that
-        -- is the safe reading rather than leaving the group playing forever.
-        if self.__looping == "NONE" then
-            self:Finish()
-        end
-    end
-    function g.Stop(self)
-        self.__playing = false
-        for _, a in ipairs(self.__animations) do a:Stop() end
-        fire(self, "OnStop")
-    end
-    function g.Pause(self)
-        self.__paused = true
-        self.__playing = false
-    end
-    function g.Resume(self)
-        self.__paused = false
-        self:Play()
-    end
-    function g.Finish(self)
-        self.__playing = false
-        for _, a in ipairs(self.__animations) do a:Stop() end
-        fire(self, "OnFinished")
-    end
-    function g.Restart(self)
-        self:Stop()
-        self:Play()
-    end
-    function g.IsPlaying(self) return self.__playing and 1 or nil end
-    function g.IsPaused(self) return self.__paused and 1 or nil end
-    function g.IsDone(self) return not self.__playing and 1 or nil end
-    function g.IsPendingFinish(self) return nil end
-    function g.GetProgress(self) return self.__playing and 0 or 1 end
-
-    if name then setglobal(name, g) end
-    return g
-end
-
-function m.CreateAnimationGroup(self, name, template)
-    return newGroup(self, name)
-end
-end
-"#;
-
-/// `SetMaxAnimFramerate(framesPerSec)` / `GetMaxAnimFramerate()`: how many times a second an
-/// animation may change what it shows. With nothing animated the number has no reader, so the
-/// pair keeps and answers it — 30 until a script says otherwise — and an options panel reads
-/// back what it wrote.
-const FRAMERATE: &str = r#"
-local limit = 30
-function SetMaxAnimFramerate(framesPerSec)
-    local n = type(framesPerSec) ~= "boolean" and tonumber(framesPerSec)
-    if not n or n < 0 then
-        error("Usage: SetMaxAnimFramerate(framesPerSec)", 2)
-    end
-    limit = n
-end
-function GetMaxAnimFramerate()
-    return limit
-end
-"#;
+/// The layer. Running the chunk defines `SetMaxAnimFramerate` / `GetMaxAnimFramerate` and
+/// returns the installer for one method table.
+const ANIMATION: &str = include_str!("lua/animation.lua");
 
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
-    // On the frame table and both region leaves: a Texture owns a group as readily as a Frame
-    // does, and `Cinematic/Options.lua:7106` builds its spinner's group on a Texture.
+    // One run of the chunk, so every method table shares the one clock. On the frame table and
+    // both region leaves: a Texture owns a group as readily as a Frame does.
+    let installer: mlua::Function = lua
+        .load(ANIMATION)
+        .set_name("benilla:classic_api/animation.lua")
+        .call(())?;
     for key in [
         REG_FRAME_METHODS,
         REG_TEXTURE_METHODS,
         REG_FONTSTRING_METHODS,
     ] {
-        delegate(lua, key, ANIMATION)?;
+        let methods: mlua::Table = lua.named_registry_value(key)?;
+        installer.call::<()>(methods)?;
     }
-    lua.load(FRAMERATE)
-        .set_name("benilla:classic_api/animation.rs")
-        .exec()?;
     Ok(())
 }
 
@@ -248,11 +51,15 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
 mod tests {
     use crate::script::UiScript;
 
-    /// The shape `Cinematic/Options.lua:7106` builds: a group on a **Texture**, one Rotation
-    /// animation, looping. A looping group keeps playing, which is what its caller reads.
+    fn near(a: f64, b: f64) -> bool {
+        (a - b).abs() < 1e-4
+    }
+
+    /// A group on a **Texture**, one Rotation animation, looping: it keeps playing across loops
+    /// and says which loop it is on. The rotation itself is not drawn; its progress is honest.
     #[test]
     fn a_looping_group_on_a_texture_keeps_playing_until_stopped() {
-        let s = UiScript::new().unwrap();
+        let mut s = UiScript::new().unwrap();
         s.run(
             r#"
             f = CreateFrame("Frame", "AnimHost")
@@ -262,58 +69,281 @@ mod tests {
             turn:SetDegrees(-360)
             turn:SetDuration(1)
             spin:SetLooping("REPEAT")
+            loops, stops = 0, ""
+            spin:SetScript("OnLoop", function(self, state) loops = loops + 1 lastLoop = state end)
+            spin:SetScript("OnStop", function(self, requested) stops = stops .. tostring(requested) end)
             spin:Play()
             "#,
         )
         .unwrap();
-        assert_eq!(s.eval::<u32>("return spin:IsPlaying()").unwrap(), 1);
+        assert!(s.eval::<bool>("return spin:IsPlaying() == true").unwrap());
         assert_eq!(s.eval::<f64>("return turn:GetDegrees()").unwrap(), -360.0);
         assert_eq!(s.eval::<f64>("return spin:GetDuration()").unwrap(), 1.0);
         assert_eq!(
             s.eval::<String>("return spin:GetLooping()").unwrap(),
             "REPEAT"
         );
+        s.tick(0.5);
+        assert!(near(
+            s.eval::<f64>("return turn:GetProgress()").unwrap(),
+            0.5
+        ));
+        assert!(near(
+            s.eval::<f64>("return spin:GetProgress()").unwrap(),
+            0.5
+        ));
+        s.tick(0.5);
+        s.tick(0.25);
+        assert_eq!(
+            s.eval::<(i64, String, String)>("return loops, lastLoop, spin:GetLoopState()")
+                .unwrap(),
+            (1, "FORWARD".into(), "FORWARD".into())
+        );
+        assert!(near(
+            s.eval::<f64>("return turn:GetProgress()").unwrap(),
+            0.25
+        ));
         s.run("spin:Stop()").unwrap();
-        assert!(s.eval::<bool>("return spin:IsPlaying() == nil").unwrap());
+        assert_eq!(
+            s.eval::<(bool, String, String)>("return spin:IsPlaying(), spin:GetLoopState(), stops")
+                .unwrap(),
+            (false, "NONE".into(), "true".into())
+        );
+        assert!(s.take_errors().is_empty());
     }
 
-    /// A **one-shot** group finishes the moment it plays, and `OnFinished` fires — the property
-    /// the header argues for, because an addon that chains its next step off `OnFinished` would
-    /// otherwise wait forever.
+    /// A fade runs over time: the alpha moves with the clock, `OnFinished` fires when the time
+    /// is up and not before, and the region gets its starting alpha back.
     #[test]
-    fn a_one_shot_group_finishes_at_once_so_a_chain_keeps_moving() {
-        let s = UiScript::new().unwrap();
+    fn a_fade_moves_the_alpha_and_finishes_when_its_time_is_up() {
+        let mut s = UiScript::new().unwrap();
         s.run(
             r#"
             log = ""
             f = CreateFrame("Frame", "FadeHost")
+            f:SetAlpha(0.8)
             fade = FadeHost:CreateAnimationGroup()
             a = fade:CreateAnimation("Alpha")
-            a:SetFromAlpha(1) a:SetToAlpha(0) a:SetDuration(0.3)
+            a:SetFromAlpha(1) a:SetToAlpha(0) a:SetDuration(0.4)
             fade:SetScript("OnPlay", function() log = log .. "play," end)
-            fade:SetScript("OnFinished", function() log = log .. "finished," end)
+            fade:SetScript("OnFinished", function(self, requested)
+                log = log .. "finished:" .. tostring(requested) .. ","
+            end)
             fade:Play()
             "#,
         )
         .unwrap();
-        assert_eq!(s.eval::<String>("return log").unwrap(), "play,finished,");
-        assert!(s.eval::<bool>("return fade:IsPlaying() == nil").unwrap());
-        assert!(s.eval::<bool>("return fade:IsDone() == 1").unwrap());
-        // The setters round-trip, so an addon reading back its own numbers is not lied to.
+        assert_eq!(s.eval::<String>("return log").unwrap(), "play,");
+        assert!(near(s.eval::<f64>("return f:GetAlpha()").unwrap(), 1.0));
+        s.tick(0.1);
+        assert!(near(s.eval::<f64>("return f:GetAlpha()").unwrap(), 0.75));
+        assert!(s
+            .eval::<bool>("return a:IsPlaying() and not a:IsDone() and not fade:IsDone()")
+            .unwrap());
+        assert!(near(s.eval::<f64>("return a:GetElapsed()").unwrap(), 0.1));
+        s.tick(0.1);
+        s.tick(0.1);
+        assert_eq!(s.eval::<String>("return log").unwrap(), "play,");
+        s.tick(0.2);
+        assert_eq!(
+            s.eval::<String>("return log").unwrap(),
+            "play,finished:false,"
+        );
+        assert!(s
+            .eval::<bool>("return fade:IsPlaying() == false and fade:IsDone() == false")
+            .unwrap());
+        assert!(near(s.eval::<f64>("return f:GetAlpha()").unwrap(), 0.8));
+        // The setters round-trip.
         assert_eq!(s.eval::<f64>("return a:GetToAlpha()").unwrap(), 0.0);
-        assert_eq!(s.eval::<f64>("return a:GetDuration()").unwrap(), 0.3);
+        assert_eq!(s.eval::<f64>("return a:GetDuration()").unwrap(), 0.4);
+        assert!(s.take_errors().is_empty());
     }
 
-    /// `GetAnimations` returns them all, and a named animation publishes its global, as upstream's
-    /// constructors do — AceGUI-style code reaches for both.
+    /// `SetToFinalAlpha` leaves the region where the fade ended; a `Stop` puts the start back
+    /// whatever the flag says. A change-mode fade adds to the alpha the region had.
+    #[test]
+    fn the_final_alpha_is_kept_only_on_a_finish_and_only_when_asked() {
+        let mut s = UiScript::new().unwrap();
+        s.run(
+            r#"
+            f = CreateFrame("Frame")
+            g = f:CreateAnimationGroup()
+            a = g:CreateAnimation("Alpha")
+            a:SetChange(-0.5) a:SetDuration(0.2)
+            g:SetToFinalAlpha(true)
+            g:Play()
+            "#,
+        )
+        .unwrap();
+        s.tick(0.1);
+        assert!(near(s.eval::<f64>("return f:GetAlpha()").unwrap(), 0.75));
+        s.run("g:Stop()").unwrap();
+        assert!(near(s.eval::<f64>("return f:GetAlpha()").unwrap(), 1.0));
+        s.run("g:Play()").unwrap();
+        s.tick(0.1);
+        s.tick(0.2);
+        assert!(s
+            .eval::<bool>("return g:IsPlaying() == false and g:IsSetToFinalAlpha() == true")
+            .unwrap());
+        assert!(near(s.eval::<f64>("return f:GetAlpha()").unwrap(), 0.5));
+    }
+
+    /// Orders play one after another, and a group is as long as its orders together. A bounce
+    /// runs the same time backwards.
+    #[test]
+    fn orders_run_in_sequence_and_a_bounce_turns_round() {
+        let mut s = UiScript::new().unwrap();
+        s.run(
+            r#"
+            f = CreateFrame("Frame")
+            g = f:CreateAnimationGroup()
+            one = g:CreateAnimation("Translation") one:SetDuration(0.2) one:SetStartDelay(0.1)
+            two = g:CreateAnimation("Scale") two:SetOrder(2) two:SetDuration(0.3)
+            three = g:CreateAnimation("Alpha")
+            g:SetLooping("BOUNCE")
+            states = ""
+            g:SetScript("OnLoop", function(self, state) states = states .. state .. "," end)
+            g:Play()
+            "#,
+        )
+        .unwrap();
+        assert_eq!(
+            s.eval::<(i64, i64, f64)>("return three:GetOrder(), g:GetMaxOrder(), g:GetDuration()")
+                .unwrap()
+                .0,
+            2
+        );
+        assert!(near(s.eval::<f64>("return g:GetDuration()").unwrap(), 0.6));
+        s.tick(0.05);
+        assert!(s
+            .eval::<bool>("return one:IsDelaying() and not one:IsPlaying() and not two:IsPlaying()")
+            .unwrap());
+        s.tick(0.15);
+        assert!(near(
+            s.eval::<f64>("return one:GetProgress()").unwrap(),
+            0.5
+        ));
+        assert_eq!(s.eval::<f64>("return two:GetProgress()").unwrap(), 0.0);
+        s.tick(0.25);
+        assert!(s
+            .eval::<bool>("return one:IsDone() and two:IsPlaying()")
+            .unwrap());
+        assert!(near(
+            s.eval::<f64>("return two:GetProgress()").unwrap(),
+            0.5
+        ));
+        s.tick(0.2);
+        assert_eq!(s.eval::<String>("return states").unwrap(), "REVERSE,");
+        // A tenth into the way back: order two is nearly at its end, order one not begun.
+        s.tick(0.15);
+        assert!(near(
+            s.eval::<f64>("return two:GetProgress()").unwrap(),
+            0.5
+        ));
+        assert!(near(
+            s.eval::<f64>("return one:GetProgress()").unwrap(),
+            1.0
+        ));
+        // `Finish` lets the loop in hand run out and ends there.
+        s.run(
+            "g:SetScript('OnFinished', function(self, requested) done = requested end) g:Finish()",
+        )
+        .unwrap();
+        assert!(s.eval::<bool>("return g:IsPendingFinish()").unwrap());
+        s.tick(0.5);
+        assert!(s
+            .eval::<bool>("return done == true and g:IsPlaying() == false and states == 'REVERSE,'")
+            .unwrap());
+    }
+
+    /// A group on a hidden region waits; a paused one keeps its place; and with nothing playing
+    /// the clock frame holds no `OnUpdate` at all.
+    #[test]
+    fn a_hidden_or_paused_group_stands_still_and_an_idle_clock_has_no_handler() {
+        let mut s = UiScript::new().unwrap();
+        s.run(
+            r#"
+            f = CreateFrame("Frame")
+            g = f:CreateAnimationGroup()
+            a = g:CreateAnimation("Alpha") a:SetDuration(1)
+            "#,
+        )
+        .unwrap();
+        s.run("g:Play() f:Hide()").unwrap();
+        s.tick(0.3);
+        assert_eq!(s.eval::<f64>("return g:GetProgress()").unwrap(), 0.0);
+        s.run("f:Show()").unwrap();
+        s.tick(0.3);
+        assert!(near(s.eval::<f64>("return g:GetProgress()").unwrap(), 0.3));
+        s.run("paused = 0 g:SetScript('OnPause', function() paused = paused + 1 end) g:Pause()")
+            .unwrap();
+        s.tick(0.3);
+        assert!(s
+            .eval::<bool>(
+                "return g:IsPaused() and not g:IsPlaying() and a:IsPaused() and paused == 1"
+            )
+            .unwrap());
+        assert!(near(s.eval::<f64>("return g:GetProgress()").unwrap(), 0.3));
+        s.run("g:Play()").unwrap();
+        s.tick(0.2);
+        assert!(near(s.eval::<f64>("return g:GetProgress()").unwrap(), 0.5));
+        // A script error in a handler is recorded and the group goes on.
+        s.run("g:SetScript('OnUpdate', function() error('boom') end)")
+            .unwrap();
+        s.tick(0.1);
+        assert_eq!(s.take_errors().len(), 1);
+        s.run("g:SetScript('OnUpdate', nil) ticks = 0 g:SetScript('OnUpdate', function(self, e) ticks = ticks + 1 end)").unwrap();
+        s.tick(1.0);
+        assert!(s.eval::<bool>("return g:IsPlaying() == false").unwrap());
+        let seen = s.eval::<i64>("return ticks").unwrap();
+        s.tick(1.0);
+        s.tick(1.0);
+        assert_eq!(s.eval::<i64>("return ticks").unwrap(), seen);
+    }
+
+    /// The limit holds a group to that many steps a second unless the group opts out.
+    #[test]
+    fn the_framerate_limit_spaces_the_steps() {
+        let mut s = UiScript::new().unwrap();
+        s.run(
+            r#"
+            SetMaxAnimFramerate(10)
+            f = CreateFrame("Frame")
+            slow = f:CreateAnimationGroup() slow:CreateAnimation("Alpha"):SetDuration(10)
+            fast = f:CreateAnimationGroup() fast:CreateAnimation("Scale"):SetDuration(10)
+            fast:SetIgnoreFramerateThrottle(true)
+            nSlow, nFast = 0, 0
+            slow:SetScript("OnUpdate", function() nSlow = nSlow + 1 end)
+            fast:SetScript("OnUpdate", function() nFast = nFast + 1 end)
+            slow:Play() fast:Play()
+            "#,
+        )
+        .unwrap();
+        for _ in 0..10 {
+            s.tick(0.03);
+        }
+        assert_eq!(
+            s.eval::<(i64, i64, bool)>("return nSlow, nFast, fast:GetIgnoreFramerateThrottle()")
+                .unwrap(),
+            (2, 10, true)
+        );
+        // No time is lost between steps.
+        assert!(near(
+            s.eval::<f64>("return slow:GetProgress()").unwrap(),
+            0.024
+        ));
+    }
+
+    /// `GetAnimations` returns them all, a named object publishes its global with `$parent`
+    /// filled in, and each object names its own type.
     #[test]
     fn the_group_hands_back_its_animations_and_a_named_one_is_global() {
         let s = UiScript::new().unwrap();
         s.run(
             r#"
             f = CreateFrame("Frame", "MultiHost")
-            g = MultiHost:CreateAnimationGroup("MultiGroup")
-            one = g:CreateAnimation("Alpha", "MultiAlpha")
+            g = MultiHost:CreateAnimationGroup("$parentGroup")
+            one = g:CreateAnimation("Alpha", "$parentAlpha")
             two = g:CreateAnimation("Scale")
             n = 0
             for _ in pairs({ g:GetAnimations() }) do n = n + 1 end
@@ -322,15 +352,102 @@ mod tests {
         .unwrap();
         assert_eq!(s.eval::<i64>("return n").unwrap(), 2);
         assert!(s
-            .eval::<bool>("return MultiAlpha == one and MultiGroup == g")
+            .eval::<bool>(
+                "return MultiHostGroupAlpha == one and MultiHostGroup == g \
+                 and one:GetName() == 'MultiHostGroupAlpha' and one:GetParent() == g \
+                 and g:GetParent() == f and two:GetName() == nil"
+            )
             .unwrap());
         assert_eq!(
-            s.eval::<String>("return g:GetObjectType()").unwrap(),
-            "AnimationGroup"
+            s.eval::<(String, String, bool, bool)>(
+                "return g:GetObjectType(), one:GetObjectType(), \
+                 one:IsObjectType('Animation'), one:IsObjectType('Scale')"
+            )
+            .unwrap(),
+            ("AnimationGroup".into(), "Alpha".into(), true, false)
         );
         assert_eq!(
-            s.eval::<String>("return one:GetObjectType()").unwrap(),
-            "Animation"
+            s.eval::<(f64, f64, f64, f64)>(
+                "two:SetScaleFrom(0.5, 0.25) two:SetToScale(2, 3) \
+                 local a, b = two:GetFromScale() local c, d = two:GetScaleTo() return a, b, c, d"
+            )
+            .unwrap(),
+            (0.5, 0.25, 2.0, 3.0)
+        );
+    }
+
+    /// A region lists its groups, `StopAnimating` on a frame reaches the groups of everything
+    /// inside it, and an animation aimed at another region fades that one.
+    #[test]
+    fn a_region_lists_its_groups_and_a_frame_stops_everything_inside_it() {
+        let mut s = UiScript::new().unwrap();
+        s.run(
+            r#"
+            f = CreateFrame("Frame", "StopHost")
+            child = CreateFrame("Frame", nil, f)
+            tex = child:CreateTexture()
+            f.Glow = f:CreateTexture("StopHostGlow")
+            g1 = f:CreateAnimationGroup() a1 = g1:CreateAnimation("Alpha")
+            a1:SetFromAlpha(0) a1:SetToAlpha(1) a1:SetDuration(1)
+            g2 = tex:CreateAnimationGroup() g2:CreateAnimation("Rotation"):SetDuration(1)
+            g2:SetLooping("REPEAT")
+            keyed = a1:SetChildKey("Glow")
+            missing = g2:CreateAnimation("Alpha"):SetTargetName("NoSuchRegion")
+            g1:Play() g2:Play()
+            "#,
+        )
+        .unwrap();
+        assert!(s
+            .eval::<bool>(
+                "return keyed == true and missing == false and a1:GetTarget() == f.Glow \
+                 and select('#', f:GetAnimationGroups()) == 1 and f:GetAnimationGroups() == g1 \
+                 and select('#', child:GetAnimationGroups()) == 0"
+            )
+            .unwrap());
+        s.tick(0.5);
+        assert!(near(
+            s.eval::<f64>("return f.Glow:GetAlpha()").unwrap(),
+            0.5
+        ));
+        assert!(near(s.eval::<f64>("return f:GetAlpha()").unwrap(), 1.0));
+        s.run("f:StopAnimating()").unwrap();
+        assert!(s
+            .eval::<bool>("return not g1:IsPlaying() and not g2:IsPlaying()")
+            .unwrap());
+        assert!(near(
+            s.eval::<f64>("return f.Glow:GetAlpha()").unwrap(),
+            1.0
+        ));
+        assert!(s
+            .eval::<bool>(
+                "a1:SetTargetName('StopHostGlow') local byName = a1:GetTarget() == StopHostGlow \
+                 a1:SetTargetParent() return byName and a1:GetTarget() == f"
+            )
+            .unwrap());
+    }
+
+    /// A path keeps its control points in order.
+    #[test]
+    fn a_path_keeps_its_control_points_in_order() {
+        let s = UiScript::new().unwrap();
+        assert_eq!(
+            s.eval::<(i64, i64, i64, f64, String, String)>(
+                r#"
+                local g = CreateFrame("Frame"):CreateAnimationGroup()
+                local p = g:CreateAnimation("Path")
+                local first = p:CreateControlPoint()
+                local second = p:CreateControlPoint()
+                local pushed = p:CreateControlPoint(nil, nil, 1)
+                second:SetOffset(3, 4)
+                p:SetCurve("smooth")
+                local a, b, c = p:GetControlPoints()
+                local x = second:GetOffset()
+                return (a == pushed and 1 or 0), first:GetOrder(), p:GetMaxOrder(), x,
+                    p:GetCurve(), first:GetObjectType()
+                "#
+            )
+            .unwrap(),
+            (1, 2, 3, 3.0, "SMOOTH".into(), "ControlPoint".into())
         );
     }
 

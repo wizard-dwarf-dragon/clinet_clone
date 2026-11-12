@@ -111,8 +111,16 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(|lua, (this, min, max): (Table, f32, f32)| {
             // A reversed pair is kept, not swapped (`0x789580`). A held value re-clamps and fires
             // on a move; a fresh slider with no value yet fires nothing (bit 2).
-            let changed = with_slider(lua, &this, |s| s.set_min_max(min, max))?;
+            let (range, changed) = with_slider(lua, &this, |s| {
+                let before = (s.min, s.max);
+                let changed = s.set_min_max(min, max);
+                (
+                    (before != (s.min, s.max)).then_some((s.min, s.max)),
+                    changed,
+                )
+            })?;
             touch_thumb(lua, &this)?;
+            fire_min_max_changed(lua, &this, range)?;
             fire_value_changed(lua, &this, changed)
         })?,
     )?;
@@ -280,6 +288,30 @@ fn fire_value_changed(lua: &Lua, this: &Table, changed: Option<f32>) -> mlua::Re
         id,
         "OnValueChanged",
         vec![Value::Number(f64::from(value))],
+    ) {
+        lua.app_data_mut::<Model>()
+            .expect("model app_data")
+            .record_script_error(e.to_string());
+    }
+    Ok(())
+}
+
+/// ClassicAPI's `OnMinMaxChanged(self, min, max)`, for a `SetMinMaxValues` that moved the range.
+/// It runs ahead of the `OnValueChanged` the same call may owe.
+fn fire_min_max_changed(lua: &Lua, this: &Table, range: Option<(f32, f32)>) -> mlua::Result<()> {
+    let Some((min, max)) = range else {
+        return Ok(());
+    };
+    let id = {
+        let h = frame_handle_of(lua, this)?;
+        let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+        model.frame_id(h)
+    };
+    if let Err(e) = event::fire_widget_handler(
+        lua,
+        id,
+        "OnMinMaxChanged",
+        vec![Value::Number(f64::from(min)), Value::Number(f64::from(max))],
     ) {
         lua.app_data_mut::<Model>()
             .expect("model app_data")

@@ -3,10 +3,12 @@
 
 use super::common::script;
 
-/// `strata := parent.strata`, `level := parent.level + 1` (`0x76ab5a`/`0x76ab65`); the subtree's
-/// levels are not re-based (`propagate = 0`), so a child can land below its own parent.
+/// `strata := parent.strata`, `level := parent.level + 1` (`0x76ab5a`/`0x76ab65`). The stock
+/// client stops there (`propagate = 0`), so a child can land below its own parent; ClassicAPI
+/// moves each same-strata child by the amount the moved frame travelled, and the realm's client
+/// runs with that.
 #[test]
-fn reparent_relevels_the_moved_frame_only() {
+fn reparent_relevels_the_moved_frame_and_carries_its_subtree() {
     let s = script();
     s.run(
         r#"
@@ -36,8 +38,14 @@ fn reparent_relevels_the_moved_frame_only() {
     );
     assert_eq!(
         s.eval::<i64>("return Child:GetFrameLevel()").unwrap(),
-        1,
-        "the child keeps its absolute level — BELOW its parent's new 7; the client ships that"
+        8,
+        "the child moves by the seven levels its parent did, so it stays one above it"
+    );
+    s.run("Panel:SetFrameLevel(3)").unwrap();
+    assert_eq!(
+        s.eval::<i64>("return Child:GetFrameLevel()").unwrap(),
+        8,
+        "SetFrameLevel moves the one frame only"
     );
 }
 

@@ -50,8 +50,10 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
         }
         Ok(())
     })?;
-    // GetPoint([n]) → point, relativeTo, relativePoint, x, y of the n-th anchor (default 1);
-    // relativeTo is nil for a screen-root anchor, since `SCREEN` has no wrapper.
+    // GetPoint([n]) → point, relativeTo, relativePoint, x, y of the n-th anchor (default 1) in
+    // point order, TOPLEFT first and BOTTOMRIGHT last, whatever order they were set in: the
+    // client keeps one slot per point. relativeTo is nil for a screen-root anchor, since `SCREEN`
+    // has no wrapper.
     set_shared(
         lua,
         m,
@@ -62,11 +64,11 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
             let anchor = {
                 let model = lua.app_data_ref::<Model>().expect("model");
                 let idx = (n.unwrap_or(1).max(1) - 1) as usize;
-                model
-                    .layout_inputs
-                    .get(&h)
-                    .and_then(|i| i.anchors.get(idx))
-                    .cloned()
+                model.layout_inputs.get(&h).and_then(|i| {
+                    let mut order: Vec<&_> = i.anchors.iter().collect();
+                    order.sort_by_key(|a| a.point.id());
+                    order.get(idx).map(|a| **a)
+                })
             };
             let Some(a) = anchor else {
                 return Ok((Value::Nil, Value::Nil, Value::Nil, Value::Nil, Value::Nil));

@@ -140,7 +140,6 @@ const NOT_YET_ANSWERED: &[(&str, &str, &str)] = &[
         "the buffer's position is internal; no caller measured",
     ),
     ("GetCurrentScroll", "ScrollingMessageFrame", "the same"),
-    ("GetNumLinesDisplayed", "ScrollingMessageFrame", "the same"),
     ("SetScrollFromBottom", "ScrollingMessageFrame", "the same"),
     // ── The colour picker's HSV pair ──
     (
@@ -298,7 +297,7 @@ const ALLOWED_BEYOND: &[(&str, &str, &str)] = &[
     ),
     (
         "SetFormattedText",
-        "FontString",
+        "Button CheckButton FontString LootButton",
         "ClassicAPI: SetText(format(...)), composed from the stock SetText",
     ),
     (
@@ -406,12 +405,7 @@ const ALLOWED_BEYOND: &[(&str, &str, &str)] = &[
     (
         "CreateAnimationGroup",
         "Button CheckButton ColorSelect DressUpModel EditBox Frame GameTooltip LootButton MessageFrame Minimap Model MovieFrame PlayerModel ScrollFrame ScrollingMessageFrame SimpleHTML Slider StatusBar TabardModel WorldFrame FontString Texture",
-        "ClassicAPI (compat/classic_api/animation.rs, which states what it does and does not do): \
-         the animation SURFACE with nothing animated — 1.12 has no animation system and this \
-         client's UI pass has no interpolation to hang one on, so a non-looping group finishes \
-         the moment it plays and a looping one keeps playing. What it buys is the constructor: a \
-         nil method aborted Cinematic's whole options panel at Options.lua:7106, over one \
-         spinner. On both region leaves too, because that spinner's group is on a Texture",
+        "ClassicAPI (compat/classic_api/animation.rs, which states what moves and what is stored only): animation groups with a real clock. On both region leaves too: a spinner's group is commonly made on a Texture",
     ),
     (
         "SetNormalFontObject",
@@ -670,6 +664,541 @@ const ALLOWED_BEYOND: &[(&str, &str, &str)] = &[
         "SetSize",
         "Button CheckButton ColorSelect DressUpModel EditBox FontString Frame GameTooltip LootButton MessageFrame Minimap Model MovieFrame PlayerModel ScrollFrame ScrollingMessageFrame SimpleHTML Slider StatusBar TabardModel Texture WorldFrame",
         "ClassicAPI: the width/height pair, composed from the stock SetWidth/SetHeight",
+    ),
+    (
+        "AdjustPointsOffset",
+        "Button CheckButton ColorSelect DressUpModel EditBox FontString Frame GameTooltip LootButton MessageFrame Minimap Model MovieFrame PlayerModel ScrollFrame ScrollingMessageFrame SimpleHTML Slider StatusBar TabardModel Texture WorldFrame",
+        "ClassicAPI (compat/classic_api/lua/widgets_region.lua): anchor edits composed from the stock GetPoint/SetPoint/ClearAllPoints, so the layout core sees ordinary anchors",
+    ),
+    (
+        "AllowAttributeChanges",
+        "Button CheckButton ColorSelect DressUpModel EditBox Frame GameTooltip LootButton MessageFrame Minimap Model MovieFrame PlayerModel ScrollFrame ScrollingMessageFrame SimpleHTML Slider StatusBar TabardModel WorldFrame",
+        "ClassicAPI (compat/classic_api/lua/widgets_region.lua): the secure-frame questions, answered as the unprotected client answers them: nothing is protected and every change is allowed",
+    ),
+    (
+        "BackFillMessage",
+        "ScrollingMessageFrame",
+        "ClassicAPI (compat/classic_api/message_frame.rs): the later clients' scrollback verbs over the same message list the stock AddMessage and scroll verbs use",
+    ),
+    (
+        "CanChangeAttribute",
+        "Button CheckButton ColorSelect DressUpModel EditBox Frame GameTooltip LootButton MessageFrame Minimap Model MovieFrame PlayerModel ScrollFrame ScrollingMessageFrame SimpleHTML Slider StatusBar TabardModel WorldFrame",
+        "ClassicAPI (compat/classic_api/lua/widgets_region.lua): the secure-frame questions, answered as the unprotected client answers them: nothing is protected and every change is allowed",
+    ),
+    (
+        "CanChangeProtectedState",
+        "Button CheckButton ColorSelect DressUpModel EditBox FontString Frame GameTooltip LootButton MessageFrame Minimap Model MovieFrame PlayerModel ScrollFrame ScrollingMessageFrame SimpleHTML Slider StatusBar TabardModel Texture WorldFrame",
+        "ClassicAPI (compat/classic_api/lua/widgets_region.lua): the secure-frame questions, answered as the unprotected client answers them: nothing is protected and every change is allowed",
+    ),
+    (
+        "CanPropagateMouseClicks",
+        "Button CheckButton ColorSelect DressUpModel EditBox Frame GameTooltip LootButton MessageFrame Minimap Model MovieFrame PlayerModel ScrollFrame ScrollingMessageFrame SimpleHTML Slider StatusBar TabardModel WorldFrame",
+        "ClassicAPI (compat/classic_api/lua/widgets_flags.lua): stored and read back, with a getter the spec defines; nothing in the paint or input pass reads it",
+    ),
+    (
+        "CanPropagateMouseMotion",
+        "Button CheckButton ColorSelect DressUpModel EditBox Frame GameTooltip LootButton MessageFrame Minimap Model MovieFrame PlayerModel ScrollFrame ScrollingMessageFrame SimpleHTML Slider StatusBar TabardModel WorldFrame",
+        "ClassicAPI (compat/classic_api/lua/widgets_flags.lua): stored and read back, with a getter the spec defines; nothing in the paint or input pass reads it",
+    ),
+    (
+        "ClearAlphaGradient",
+        "Button CheckButton ColorSelect DressUpModel EditBox Frame GameTooltip LootButton MessageFrame Minimap Model MovieFrame PlayerModel ScrollFrame ScrollingMessageFrame SimpleHTML Slider StatusBar TabardModel WorldFrame",
+        "ClassicAPI (compat/classic_api/lua/widgets_flags.lua): stored and read back, with a getter the spec defines; nothing in the paint or input pass reads it",
+    ),
+    (
+        "ClearHighlightText",
+        "EditBox",
+        "ClassicAPI (compat/classic_api/lua/widgets_kinds.lua): edit box additions over the stock text, caret and history state",
+    ),
+    (
+        "ClearHistory",
+        "EditBox",
+        "ClassicAPI (compat/classic_api/lua/widgets_kinds.lua): edit box additions over the stock text, caret and history state",
+    ),
+    (
+        "ClearPoint",
+        "Button CheckButton ColorSelect DressUpModel EditBox FontString Frame GameTooltip LootButton MessageFrame Minimap Model MovieFrame PlayerModel ScrollFrame ScrollingMessageFrame SimpleHTML Slider StatusBar TabardModel Texture WorldFrame",
+        "ClassicAPI (compat/classic_api/lua/widgets_region.lua): anchor edits composed from the stock GetPoint/SetPoint/ClearAllPoints, so the layout core sees ordinary anchors",
+    ),
+    (
+        "ClearPointsOffset",
+        "Button CheckButton ColorSelect DressUpModel EditBox FontString Frame GameTooltip LootButton MessageFrame Minimap Model MovieFrame PlayerModel ScrollFrame ScrollingMessageFrame SimpleHTML Slider StatusBar TabardModel Texture WorldFrame",
+        "ClassicAPI (compat/classic_api/lua/widgets_region.lua): anchor edits composed from the stock GetPoint/SetPoint/ClearAllPoints, so the layout core sees ordinary anchors",
+    ),
+    (
+        "DesaturateHierarchy",
+        "Button CheckButton ColorSelect DressUpModel EditBox Frame GameTooltip LootButton MessageFrame Minimap Model MovieFrame PlayerModel ScrollFrame ScrollingMessageFrame SimpleHTML Slider StatusBar TabardModel WorldFrame",
+        "ClassicAPI (compat/classic_api/lua/widgets_flags.lua): SetDesaturated on every texture under the frame, through the stock verb",
+    ),
+    (
+        "Disable",
+        "EditBox",
+        "ClassicAPI (compat/classic_api/lua/widgets_kinds.lua): an edit box can be disabled: it drops focus and takes none until enabled. The Slider trio of the same name is left out (script/tests/slider.rs records why)",
+    ),
+    (
+        "Enable",
+        "EditBox",
+        "ClassicAPI (compat/classic_api/lua/widgets_kinds.lua): an edit box can be disabled: it drops focus and takes none until enabled. The Slider trio of the same name is left out (script/tests/slider.rs records why)",
+    ),
+    (
+        "GetAnimationGroups",
+        "Button CheckButton ColorSelect DressUpModel EditBox FontString Frame GameTooltip LootButton MessageFrame Minimap Model MovieFrame PlayerModel ScrollFrame ScrollingMessageFrame SimpleHTML Slider StatusBar TabardModel Texture WorldFrame",
+        "ClassicAPI (compat/classic_api/animation.rs): the region's animation groups, and the stop that reaches every group inside a frame",
+    ),
+    (
+        "GetAtlas",
+        "Texture",
+        "ClassicAPI (compat/classic_api/texture.rs): atlas names resolved to a file and a texcoord rect through the stock SetTexture/SetTexCoord",
+    ),
+    (
+        "GetAutoDress",
+        "DressUpModel",
+        "ClassicAPI (compat/classic_api/lua/widgets_kinds.lua): model flags stored and read back; the model pass reads none of them",
+    ),
+    (
+        "GetBoundsRect",
+        "Button CheckButton ColorSelect DressUpModel EditBox Frame GameTooltip LootButton MessageFrame Minimap Model MovieFrame PlayerModel ScrollFrame ScrollingMessageFrame SimpleHTML Slider StatusBar TabardModel WorldFrame",
+        "ClassicAPI (compat/classic_api/lua/widgets_region.lua, widgets.rs): rect readers worked out from the stock edges, size and effective scale; nothing is cached",
+    ),
+    (
+        "GetClampRectInsets",
+        "Button CheckButton ColorSelect DressUpModel EditBox Frame GameTooltip LootButton MessageFrame Minimap Model MovieFrame PlayerModel ScrollFrame ScrollingMessageFrame SimpleHTML Slider StatusBar TabardModel WorldFrame",
+        "ClassicAPI (compat/classic_api/lua/widgets_flags.lua): stored and read back, with a getter the spec defines; nothing in the paint or input pass reads it",
+    ),
+    (
+        "GetCursorPosition",
+        "EditBox",
+        "ClassicAPI (compat/classic_api/lua/widgets_kinds.lua): edit box additions over the stock text, caret and history state",
+    ),
+    (
+        "GetDoBlend",
+        "DressUpModel Model PlayerModel TabardModel",
+        "ClassicAPI (compat/classic_api/lua/widgets_kinds.lua): model flags stored and read back; the model pass reads none of them",
+    ),
+    (
+        "GetDontSavePosition",
+        "Button CheckButton ColorSelect DressUpModel EditBox Frame GameTooltip LootButton MessageFrame Minimap Model MovieFrame PlayerModel ScrollFrame ScrollingMessageFrame SimpleHTML Slider StatusBar TabardModel WorldFrame",
+        "ClassicAPI (compat/classic_api/lua/widgets_flags.lua): stored and read back, with a getter the spec defines; nothing in the paint or input pass reads it",
+    ),
+    (
+        "GetEffectiveScale",
+        "FontString Texture",
+        "ClassicAPI (compat/classic_api/lua/widgets_region.lua): a texture or font string answers its scale as its parent's, 1 for its own; the later clients' region mixins read it on any region",
+    ),
+    (
+        "GetFieldSize",
+        "FontString",
+        "ClassicAPI (compat/classic_api/lua/widgets_kinds.lua): font measures read from the stock GetFont, GetStringWidth and GetHeight; the line cap is stored and read back",
+    ),
+    (
+        "GetFillStyle",
+        "StatusBar",
+        "ClassicAPI (compat/classic_api/lua/widgets_kinds.lua): status bar additions. The colour fill goes through the stock bar texture and colour; desaturation goes through the fill texture; reverse fill, fill style and rotation are stored and read back",
+    ),
+    (
+        "GetFontHeight",
+        "Font FontString",
+        "ClassicAPI (compat/classic_api/lua/widgets_kinds.lua): font measures read from the stock GetFont, GetStringWidth and GetHeight; the line cap is stored and read back",
+    ),
+    (
+        "GetHighlightColor",
+        "EditBox",
+        "ClassicAPI (compat/classic_api/lua/widgets_kinds.lua): edit box additions over the stock text, caret and history state",
+    ),
+    (
+        "GetKeepModelOnHide",
+        "DressUpModel Model PlayerModel TabardModel",
+        "ClassicAPI (compat/classic_api/lua/widgets_kinds.lua): model flags stored and read back; the model pass reads none of them",
+    ),
+    (
+        "GetLineHeight",
+        "FontString",
+        "ClassicAPI (compat/classic_api/lua/widgets_kinds.lua): font measures read from the stock GetFont, GetStringWidth and GetHeight; the line cap is stored and read back",
+    ),
+    (
+        "GetMaskTexture",
+        "Texture",
+        "ClassicAPI (compat/classic_api/lua/widgets_kinds.lua): texture additions. ResetTexCoord and SetSpriteSheetCell go through the stock SetTexCoord; masks and vertex offsets are stored and read back, not drawn",
+    ),
+    (
+        "GetMaxLines",
+        "FontString",
+        "ClassicAPI (compat/classic_api/lua/widgets_kinds.lua): font measures read from the stock GetFont, GetStringWidth and GetHeight; the line cap is stored and read back",
+    ),
+    (
+        "GetMaxScrollRange",
+        "ScrollingMessageFrame",
+        "ClassicAPI (compat/classic_api/message_frame.rs): the later clients' scrollback verbs over the same message list the stock AddMessage and scroll verbs use",
+    ),
+    (
+        "GetMessageInfo",
+        "ScrollingMessageFrame",
+        "ClassicAPI (compat/classic_api/message_frame.rs): the later clients' scrollback verbs over the same message list the stock AddMessage and scroll verbs use",
+    ),
+    (
+        "GetMinimumWidth",
+        "GameTooltip",
+        "ClassicAPI (compat/classic_api/lua/widgets_kinds.lua): tooltip additions over the stock SetOwner anchor state and the stock tooltip setters",
+    ),
+    (
+        "GetMotionScriptsWhileDisabled",
+        "Button CheckButton LootButton",
+        "ClassicAPI (compat/classic_api/lua/widgets_kinds.lua): the motion-while-disabled flag, stored and read back; a disabled button's enter and leave scripts run as the stock client runs them",
+    ),
+    (
+        "GetNumLines",
+        "FontString",
+        "ClassicAPI (compat/classic_api/lua/widgets_kinds.lua): font measures read from the stock GetFont, GetStringWidth and GetHeight; the line cap is stored and read back",
+    ),
+    (
+        "GetNumMaskTextures",
+        "Texture",
+        "ClassicAPI (compat/classic_api/lua/widgets_kinds.lua): texture additions. ResetTexCoord and SetSpriteSheetCell go through the stock SetTexCoord; masks and vertex offsets are stored and read back, not drawn",
+    ),
+    (
+        "GetPadding",
+        "GameTooltip",
+        "ClassicAPI (compat/classic_api/lua/widgets_kinds.lua): tooltip additions over the stock SetOwner anchor state and the stock tooltip setters",
+    ),
+    (
+        "GetPointByName",
+        "Button CheckButton ColorSelect DressUpModel EditBox FontString Frame GameTooltip LootButton MessageFrame Minimap Model MovieFrame PlayerModel ScrollFrame ScrollingMessageFrame SimpleHTML Slider StatusBar TabardModel Texture WorldFrame",
+        "ClassicAPI (compat/classic_api/lua/widgets_region.lua): anchor edits composed from the stock GetPoint/SetPoint/ClearAllPoints, so the layout core sees ordinary anchors",
+    ),
+    (
+        "GetReverseFill",
+        "StatusBar",
+        "ClassicAPI (compat/classic_api/lua/widgets_kinds.lua): status bar additions. The colour fill goes through the stock bar texture and colour; desaturation goes through the fill texture; reverse fill, fill style and rotation are stored and read back",
+    ),
+    (
+        "GetRotatesTexture",
+        "StatusBar",
+        "ClassicAPI (compat/classic_api/lua/widgets_kinds.lua): status bar additions. The colour fill goes through the stock bar texture and colour; desaturation goes through the fill texture; reverse fill, fill style and rotation are stored and read back",
+    ),
+    (
+        "GetScale",
+        "FontString Texture",
+        "ClassicAPI (compat/classic_api/lua/widgets_region.lua): a texture or font string answers its scale as its parent's, 1 for its own; the later clients' region mixins read it on any region",
+    ),
+    (
+        "GetScaledRect",
+        "Button CheckButton ColorSelect DressUpModel EditBox FontString Frame GameTooltip LootButton MessageFrame Minimap Model MovieFrame PlayerModel ScrollFrame ScrollingMessageFrame SimpleHTML Slider StatusBar TabardModel Texture WorldFrame",
+        "ClassicAPI (compat/classic_api/lua/widgets_region.lua, widgets.rs): rect readers worked out from the stock edges, size and effective scale; nothing is cached",
+    ),
+    (
+        "GetScrollOffset",
+        "ScrollingMessageFrame",
+        "ClassicAPI (compat/classic_api/message_frame.rs): the later clients' scrollback verbs over the same message list the stock AddMessage and scroll verbs use",
+    ),
+    (
+        "GetSheathed",
+        "DressUpModel",
+        "ClassicAPI (compat/classic_api/lua/widgets_kinds.lua): model flags stored and read back; the model pass reads none of them",
+    ),
+    (
+        "GetStatusBarDesaturation",
+        "StatusBar",
+        "ClassicAPI (compat/classic_api/lua/widgets_kinds.lua): status bar additions. The colour fill goes through the stock bar texture and colour; desaturation goes through the fill texture; reverse fill, fill style and rotation are stored and read back",
+    ),
+    (
+        "GetUTF8CursorPosition",
+        "EditBox",
+        "ClassicAPI (compat/classic_api/lua/widgets_kinds.lua): edit box additions over the stock text, caret and history state",
+    ),
+    (
+        "GetUnboundedStringWidth",
+        "FontString",
+        "ClassicAPI (compat/classic_api/lua/widgets_kinds.lua): font measures read from the stock GetFont, GetStringWidth and GetHeight; the line cap is stored and read back",
+    ),
+    (
+        "GetUnscaledHeight",
+        "Button CheckButton ColorSelect DressUpModel EditBox FontString Frame GameTooltip LootButton MessageFrame Minimap Model MovieFrame PlayerModel ScrollFrame ScrollingMessageFrame SimpleHTML Slider StatusBar TabardModel Texture WorldFrame",
+        "ClassicAPI (compat/classic_api/lua/widgets_region.lua, widgets.rs): rect readers worked out from the stock edges, size and effective scale; nothing is cached",
+    ),
+    (
+        "GetUnscaledSize",
+        "Button CheckButton ColorSelect DressUpModel EditBox FontString Frame GameTooltip LootButton MessageFrame Minimap Model MovieFrame PlayerModel ScrollFrame ScrollingMessageFrame SimpleHTML Slider StatusBar TabardModel Texture WorldFrame",
+        "ClassicAPI (compat/classic_api/lua/widgets_region.lua, widgets.rs): rect readers worked out from the stock edges, size and effective scale; nothing is cached",
+    ),
+    (
+        "GetUnscaledWidth",
+        "Button CheckButton ColorSelect DressUpModel EditBox FontString Frame GameTooltip LootButton MessageFrame Minimap Model MovieFrame PlayerModel ScrollFrame ScrollingMessageFrame SimpleHTML Slider StatusBar TabardModel Texture WorldFrame",
+        "ClassicAPI (compat/classic_api/lua/widgets_region.lua, widgets.rs): rect readers worked out from the stock edges, size and effective scale; nothing is cached",
+    ),
+    (
+        "GetVertexOffset",
+        "Texture",
+        "ClassicAPI (compat/classic_api/lua/widgets_kinds.lua): texture additions. ResetTexCoord and SetSpriteSheetCell go through the stock SetTexCoord; masks and vertex offsets are stored and read back, not drawn",
+    ),
+    (
+        "GetWrappedWidth",
+        "FontString",
+        "ClassicAPI (compat/classic_api/lua/widgets_kinds.lua): font measures read from the stock GetFont, GetStringWidth and GetHeight; the line cap is stored and read back",
+    ),
+    (
+        "HasAlphaGradient",
+        "Button CheckButton ColorSelect DressUpModel EditBox Frame GameTooltip LootButton MessageFrame Minimap Model MovieFrame PlayerModel ScrollFrame ScrollingMessageFrame SimpleHTML Slider StatusBar TabardModel WorldFrame",
+        "ClassicAPI (compat/classic_api/lua/widgets_flags.lua): stored and read back, with a getter the spec defines; nothing in the paint or input pass reads it",
+    ),
+    (
+        "HasText",
+        "EditBox",
+        "ClassicAPI (compat/classic_api/lua/widgets_kinds.lua): edit box additions over the stock text, caret and history state",
+    ),
+    (
+        "IsCountInvisibleLetters",
+        "EditBox",
+        "ClassicAPI (compat/classic_api/lua/widgets_kinds.lua): edit box additions over the stock text, caret and history state",
+    ),
+    (
+        "IsDragging",
+        "Button CheckButton ColorSelect DressUpModel EditBox FontString Frame GameTooltip LootButton MessageFrame Minimap Model MovieFrame PlayerModel ScrollFrame ScrollingMessageFrame SimpleHTML Slider StatusBar TabardModel Texture WorldFrame",
+        "ClassicAPI (compat/classic_api/lua/widgets_region.lua, widgets.rs): rect readers worked out from the stock edges, size and effective scale; nothing is cached",
+    ),
+    (
+        "IsEnabled",
+        "EditBox",
+        "ClassicAPI (compat/classic_api/lua/widgets_kinds.lua): an edit box can be disabled: it drops focus and takes none until enabled. The Slider trio of the same name is left out (script/tests/slider.rs records why)",
+    ),
+    (
+        "IsInIMECompositionMode",
+        "EditBox",
+        "ClassicAPI (compat/classic_api/lua/widgets_kinds.lua): edit box additions over the stock text, caret and history state",
+    ),
+    (
+        "IsMouseClickEnabled",
+        "Button CheckButton ColorSelect DressUpModel EditBox Frame GameTooltip LootButton MessageFrame Minimap Model MovieFrame PlayerModel ScrollFrame ScrollingMessageFrame SimpleHTML Slider StatusBar TabardModel WorldFrame",
+        "ClassicAPI (compat/classic_api/lua/widgets_flags.lua): the click half and the motion half of EnableMouse, read by the hit test; EnableMouse still sets both",
+    ),
+    (
+        "IsMouseMotionEnabled",
+        "Button CheckButton ColorSelect DressUpModel EditBox Frame GameTooltip LootButton MessageFrame Minimap Model MovieFrame PlayerModel ScrollFrame ScrollingMessageFrame SimpleHTML Slider StatusBar TabardModel WorldFrame",
+        "ClassicAPI (compat/classic_api/lua/widgets_flags.lua): the click half and the motion half of EnableMouse, read by the hit test; EnableMouse still sets both",
+    ),
+    (
+        "IsMouseMotionFocus",
+        "Button CheckButton ColorSelect DressUpModel EditBox Frame GameTooltip LootButton MessageFrame Minimap Model MovieFrame PlayerModel ScrollFrame ScrollingMessageFrame SimpleHTML Slider StatusBar TabardModel WorldFrame",
+        "ClassicAPI (compat/classic_api/lua/widgets_flags.lua): the click half and the motion half of EnableMouse, read by the hit test; EnableMouse still sets both",
+    ),
+    (
+        "IsProtected",
+        "Button CheckButton ColorSelect DressUpModel EditBox FontString Frame GameTooltip LootButton MessageFrame Minimap Model MovieFrame PlayerModel ScrollFrame ScrollingMessageFrame SimpleHTML Slider StatusBar TabardModel Texture WorldFrame",
+        "ClassicAPI (compat/classic_api/lua/widgets_region.lua): the secure-frame questions, answered as the unprotected client answers them: nothing is protected and every change is allowed",
+    ),
+    (
+        "IsRectValid",
+        "Button CheckButton ColorSelect DressUpModel EditBox FontString Frame GameTooltip LootButton MessageFrame Minimap Model MovieFrame PlayerModel ScrollFrame ScrollingMessageFrame SimpleHTML Slider StatusBar TabardModel Texture WorldFrame",
+        "ClassicAPI (compat/classic_api/lua/widgets_region.lua, widgets.rs): rect readers worked out from the stock edges, size and effective scale; nothing is cached",
+    ),
+    (
+        "IsStatusBarDesaturated",
+        "StatusBar",
+        "ClassicAPI (compat/classic_api/lua/widgets_kinds.lua): status bar additions. The colour fill goes through the stock bar texture and colour; desaturation goes through the fill texture; reverse fill, fill style and rotation are stored and read back",
+    ),
+    (
+        "IsUnit",
+        "GameTooltip",
+        "ClassicAPI (compat/classic_api/lua/widgets_kinds.lua): tooltip additions over the stock SetOwner anchor state and the stock tooltip setters",
+    ),
+    (
+        "IsUsingParentLevel",
+        "Button CheckButton ColorSelect DressUpModel EditBox Frame GameTooltip LootButton MessageFrame Minimap Model MovieFrame PlayerModel ScrollFrame ScrollingMessageFrame SimpleHTML Slider StatusBar TabardModel WorldFrame",
+        "ClassicAPI (compat/classic_api/lua/widgets_flags.lua): stored and read back, with a getter the spec defines; nothing in the paint or input pass reads it",
+    ),
+    (
+        "RemoveMessagesByPredicate",
+        "ScrollingMessageFrame",
+        "ClassicAPI (compat/classic_api/message_frame.rs): the later clients' scrollback verbs over the same message list the stock AddMessage and scroll verbs use",
+    ),
+    (
+        "ResetTexCoord",
+        "Texture",
+        "ClassicAPI (compat/classic_api/lua/widgets_kinds.lua): texture additions. ResetTexCoord and SetSpriteSheetCell go through the stock SetTexCoord; masks and vertex offsets are stored and read back, not drawn",
+    ),
+    (
+        "ScrollByAmount",
+        "ScrollingMessageFrame",
+        "ClassicAPI (compat/classic_api/message_frame.rs): the later clients' scrollback verbs over the same message list the stock AddMessage and scroll verbs use",
+    ),
+    (
+        "SetAlphaGradient",
+        "Button CheckButton ColorSelect DressUpModel EditBox Frame GameTooltip LootButton MessageFrame Minimap Model MovieFrame PlayerModel ScrollFrame ScrollingMessageFrame SimpleHTML Slider StatusBar TabardModel WorldFrame",
+        "ClassicAPI (compat/classic_api/lua/widgets_flags.lua): stored and read back, with a getter the spec defines; nothing in the paint or input pass reads it",
+    ),
+    (
+        "SetAnchorType",
+        "GameTooltip",
+        "ClassicAPI (compat/classic_api/lua/widgets_kinds.lua): tooltip additions over the stock SetOwner anchor state and the stock tooltip setters",
+    ),
+    (
+        "SetAtlas",
+        "Texture",
+        "ClassicAPI (compat/classic_api/texture.rs): atlas names resolved to a file and a texcoord rect through the stock SetTexture/SetTexCoord",
+    ),
+    (
+        "SetAutoDress",
+        "DressUpModel",
+        "ClassicAPI (compat/classic_api/lua/widgets_kinds.lua): model flags stored and read back; the model pass reads none of them",
+    ),
+    (
+        "SetClampRectInsets",
+        "Button CheckButton ColorSelect DressUpModel EditBox Frame GameTooltip LootButton MessageFrame Minimap Model MovieFrame PlayerModel ScrollFrame ScrollingMessageFrame SimpleHTML Slider StatusBar TabardModel WorldFrame",
+        "ClassicAPI (compat/classic_api/lua/widgets_flags.lua): stored and read back, with a getter the spec defines; nothing in the paint or input pass reads it",
+    ),
+    (
+        "SetColorFill",
+        "StatusBar",
+        "ClassicAPI (compat/classic_api/lua/widgets_kinds.lua): status bar additions. The colour fill goes through the stock bar texture and colour; desaturation goes through the fill texture; reverse fill, fill style and rotation are stored and read back",
+    ),
+    (
+        "SetCountInvisibleLetters",
+        "EditBox",
+        "ClassicAPI (compat/classic_api/lua/widgets_kinds.lua): edit box additions over the stock text, caret and history state",
+    ),
+    (
+        "SetDoBlend",
+        "DressUpModel Model PlayerModel TabardModel",
+        "ClassicAPI (compat/classic_api/lua/widgets_kinds.lua): model flags stored and read back; the model pass reads none of them",
+    ),
+    (
+        "SetDontSavePosition",
+        "Button CheckButton ColorSelect DressUpModel EditBox Frame GameTooltip LootButton MessageFrame Minimap Model MovieFrame PlayerModel ScrollFrame ScrollingMessageFrame SimpleHTML Slider StatusBar TabardModel WorldFrame",
+        "ClassicAPI (compat/classic_api/lua/widgets_flags.lua): stored and read back, with a getter the spec defines; nothing in the paint or input pass reads it",
+    ),
+    (
+        "SetEquipmentSet",
+        "GameTooltip",
+        "ClassicAPI (compat/classic_api/lua/widgets_kinds.lua): tooltip additions over the stock SetOwner anchor state and the stock tooltip setters",
+    ),
+    (
+        "SetFillStyle",
+        "StatusBar",
+        "ClassicAPI (compat/classic_api/lua/widgets_kinds.lua): status bar additions. The colour fill goes through the stock bar texture and colour; desaturation goes through the fill texture; reverse fill, fill style and rotation are stored and read back",
+    ),
+    (
+        "SetFontHeight",
+        "Font FontString",
+        "ClassicAPI (compat/classic_api/lua/widgets_kinds.lua): font measures read from the stock GetFont, GetStringWidth and GetHeight; the line cap is stored and read back",
+    ),
+    (
+        "SetGlow",
+        "DressUpModel Model PlayerModel TabardModel",
+        "ClassicAPI (compat/classic_api/lua/widgets_kinds.lua): model flags stored and read back; the model pass reads none of them",
+    ),
+    (
+        "SetHighlightColor",
+        "EditBox",
+        "ClassicAPI (compat/classic_api/lua/widgets_kinds.lua): edit box additions over the stock text, caret and history state",
+    ),
+    (
+        "SetInventoryItemByID",
+        "GameTooltip",
+        "ClassicAPI (compat/classic_api/lua/widgets_kinds.lua): tooltip additions over the stock SetOwner anchor state and the stock tooltip setters",
+    ),
+    (
+        "SetItemByID",
+        "GameTooltip",
+        "ClassicAPI (compat/classic_api/lua/widgets_kinds.lua): tooltip additions over the stock SetOwner anchor state and the stock tooltip setters",
+    ),
+    (
+        "SetKeepModelOnHide",
+        "DressUpModel Model PlayerModel TabardModel",
+        "ClassicAPI (compat/classic_api/lua/widgets_kinds.lua): model flags stored and read back; the model pass reads none of them",
+    ),
+    (
+        "SetMask",
+        "Texture",
+        "ClassicAPI (compat/classic_api/lua/widgets_kinds.lua): texture additions. ResetTexCoord and SetSpriteSheetCell go through the stock SetTexCoord; masks and vertex offsets are stored and read back, not drawn",
+    ),
+    (
+        "SetMaxLines",
+        "FontString",
+        "ClassicAPI (compat/classic_api/lua/widgets_kinds.lua): font measures read from the stock GetFont, GetStringWidth and GetHeight; the line cap is stored and read back",
+    ),
+    (
+        "SetMotionScriptsWhileDisabled",
+        "Button CheckButton LootButton",
+        "ClassicAPI (compat/classic_api/lua/widgets_kinds.lua): the motion-while-disabled flag, stored and read back; a disabled button's enter and leave scripts run as the stock client runs them",
+    ),
+    (
+        "SetMouseClickEnabled",
+        "Button CheckButton ColorSelect DressUpModel EditBox Frame GameTooltip LootButton MessageFrame Minimap Model MovieFrame PlayerModel ScrollFrame ScrollingMessageFrame SimpleHTML Slider StatusBar TabardModel WorldFrame",
+        "ClassicAPI (compat/classic_api/lua/widgets_flags.lua): the click half and the motion half of EnableMouse, read by the hit test; EnableMouse still sets both",
+    ),
+    (
+        "SetMouseMotionEnabled",
+        "Button CheckButton ColorSelect DressUpModel EditBox Frame GameTooltip LootButton MessageFrame Minimap Model MovieFrame PlayerModel ScrollFrame ScrollingMessageFrame SimpleHTML Slider StatusBar TabardModel WorldFrame",
+        "ClassicAPI (compat/classic_api/lua/widgets_flags.lua): the click half and the motion half of EnableMouse, read by the hit test; EnableMouse still sets both",
+    ),
+    (
+        "SetPropagateMouseClicks",
+        "Button CheckButton ColorSelect DressUpModel EditBox Frame GameTooltip LootButton MessageFrame Minimap Model MovieFrame PlayerModel ScrollFrame ScrollingMessageFrame SimpleHTML Slider StatusBar TabardModel WorldFrame",
+        "ClassicAPI (compat/classic_api/lua/widgets_flags.lua): stored and read back, with a getter the spec defines; nothing in the paint or input pass reads it",
+    ),
+    (
+        "SetPropagateMouseMotion",
+        "Button CheckButton ColorSelect DressUpModel EditBox Frame GameTooltip LootButton MessageFrame Minimap Model MovieFrame PlayerModel ScrollFrame ScrollingMessageFrame SimpleHTML Slider StatusBar TabardModel WorldFrame",
+        "ClassicAPI (compat/classic_api/lua/widgets_flags.lua): stored and read back, with a getter the spec defines; nothing in the paint or input pass reads it",
+    ),
+    (
+        "SetReverseFill",
+        "StatusBar",
+        "ClassicAPI (compat/classic_api/lua/widgets_kinds.lua): status bar additions. The colour fill goes through the stock bar texture and colour; desaturation goes through the fill texture; reverse fill, fill style and rotation are stored and read back",
+    ),
+    (
+        "SetRotatesTexture",
+        "StatusBar",
+        "ClassicAPI (compat/classic_api/lua/widgets_kinds.lua): status bar additions. The colour fill goes through the stock bar texture and colour; desaturation goes through the fill texture; reverse fill, fill style and rotation are stored and read back",
+    ),
+    (
+        "SetScrollOffset",
+        "ScrollingMessageFrame",
+        "ClassicAPI (compat/classic_api/message_frame.rs): the later clients' scrollback verbs over the same message list the stock AddMessage and scroll verbs use",
+    ),
+    (
+        "SetSheathed",
+        "DressUpModel",
+        "ClassicAPI (compat/classic_api/lua/widgets_kinds.lua): model flags stored and read back; the model pass reads none of them",
+    ),
+    (
+        "SetSpriteSheetCell",
+        "Texture",
+        "ClassicAPI (compat/classic_api/lua/widgets_kinds.lua): texture additions. ResetTexCoord and SetSpriteSheetCell go through the stock SetTexCoord; masks and vertex offsets are stored and read back, not drawn",
+    ),
+    (
+        "SetStatusBarDesaturated",
+        "StatusBar",
+        "ClassicAPI (compat/classic_api/lua/widgets_kinds.lua): status bar additions. The colour fill goes through the stock bar texture and colour; desaturation goes through the fill texture; reverse fill, fill style and rotation are stored and read back",
+    ),
+    (
+        "SetStatusBarDesaturation",
+        "StatusBar",
+        "ClassicAPI (compat/classic_api/lua/widgets_kinds.lua): status bar additions. The colour fill goes through the stock bar texture and colour; desaturation goes through the fill texture; reverse fill, fill style and rotation are stored and read back",
+    ),
+    (
+        "SetTextToFit",
+        "FontString",
+        "ClassicAPI (compat/classic_api/lua/widgets_kinds.lua): font measures read from the stock GetFont, GetStringWidth and GetHeight; the line cap is stored and read back",
+    ),
+    (
+        "SetTotem",
+        "GameTooltip",
+        "ClassicAPI (compat/classic_api/lua/widgets_kinds.lua): tooltip additions over the stock SetOwner anchor state and the stock tooltip setters",
+    ),
+    (
+        "SetUsingParentLevel",
+        "Button CheckButton ColorSelect DressUpModel EditBox Frame GameTooltip LootButton MessageFrame Minimap Model MovieFrame PlayerModel ScrollFrame ScrollingMessageFrame SimpleHTML Slider StatusBar TabardModel WorldFrame",
+        "ClassicAPI (compat/classic_api/lua/widgets_flags.lua): stored and read back, with a getter the spec defines; nothing in the paint or input pass reads it",
+    ),
+    (
+        "SetVertexOffset",
+        "Texture",
+        "ClassicAPI (compat/classic_api/lua/widgets_kinds.lua): texture additions. ResetTexCoord and SetSpriteSheetCell go through the stock SetTexCoord; masks and vertex offsets are stored and read back, not drawn",
+    ),
+    (
+        "StopAnimating",
+        "Button CheckButton ColorSelect DressUpModel EditBox FontString Frame GameTooltip LootButton MessageFrame Minimap Model MovieFrame PlayerModel ScrollFrame ScrollingMessageFrame SimpleHTML Slider StatusBar TabardModel Texture WorldFrame",
+        "ClassicAPI (compat/classic_api/animation.rs): the region's animation groups, and the stop that reaches every group inside a frame",
     ),
 ];
 

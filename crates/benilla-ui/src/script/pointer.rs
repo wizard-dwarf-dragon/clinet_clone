@@ -14,6 +14,7 @@ use crate::order;
 use crate::widget::{ButtonState, FrameHandle};
 
 use super::clip::{effective_clip, scroll_clip_sources};
+use super::model::MouseHalf;
 use super::{button, cursor, editbox, event, Model, UiScript};
 
 /// The double-click interval, 300 ms, a constant in the Button mouse-up dispatcher `0x7792d0`
@@ -136,7 +137,16 @@ impl UiScript {
     /// The handle of the frame that captures `(x, y)`, for a caller that checks it against a
     /// handle set taken earlier (an anonymous frame has no name). Needs [`Self::resolve`] first.
     pub fn hit_test_frame(&self, x: f32, y: f32) -> Option<FrameHandle> {
+        self.hit_test_half(x, y, None)
+    }
+
+    /// [`Self::hit_test_frame`] for one half of the mouse: a frame that takes only the other half
+    /// (`Model::mouse_halves`) is passed over, so the frame under it is the answer. `None` asks
+    /// for a frame taking either.
+    fn hit_test_half(&self, x: f32, y: f32, half: Option<MouseHalf>) -> Option<FrameHandle> {
         let model = self.model_ref();
+        // Only a split frame can differ by half, and almost no session has one.
+        let half = half.filter(|_| !model.mouse_halves.is_empty());
         let sorted = order::traversal(&model.arena);
         let scroll_sources = scroll_clip_sources(&model);
         order::hit_test(&sorted, |fh| {
@@ -145,6 +155,7 @@ impl UiScript {
             // `CSimpleHyperlinkButton` child (`0x7a3240`) that routes its scripts to the parent, so
             // a chat window hits only over a link and drags by its tab, not its body.
             (model.arena.is_mouse_enabled(fh) || link_span_hit(&model, fh, x, y))
+                && half.is_none_or(|want| model.mouse_halves.get(&fh).is_none_or(|h| *h == want))
                 // The nameplate's `+0x3c` veto (`0x7cba30`), not its mouse-enabled bit: while a
                 // ground-targeted spell is armed a plate refuses the hit before its rect is
                 // tested, so the reticle is placed through it.
@@ -176,6 +187,12 @@ impl UiScript {
         model.frame_to_id.get(&fh).copied()
     }
 
+    /// [`Self::hit_test_half`] as a frame id.
+    fn hit_id_half(&self, x: f32, y: f32, half: MouseHalf) -> Option<u32> {
+        let hit = self.hit_test_half(x, y, Some(half))?;
+        self.model_ref().frame_to_id.get(&hit).copied()
+    }
+
     /// [`Self::hit_test_frame`] as a frame id, the id the app and the Lua bindings use.
     pub fn hit_test(&self, x: f32, y: f32) -> Option<u32> {
         let hit = self.hit_test_frame(x, y)?;
@@ -197,7 +214,7 @@ impl UiScript {
     pub fn mouse_move(&mut self, x: f32, y: f32) -> Option<u32> {
         // A drag-active EditBox extends its selection on every move (`0x77a860`).
         editbox::drag_update(&self.lua, x, y);
-        let new_id = self.hit_test(x, y);
+        let new_id = self.hit_id_half(x, y, MouseHalf::Motion);
         #[allow(clippy::type_complexity)]
         let (leave_id, drag_start, enter_id, slider_change, color_change): (
             Option<u32>,
@@ -287,6 +304,11 @@ impl UiScript {
             }
         }
         self.update_hyperlink_hover(new_id, x, y);
+        // The caller reads the answer as "the pointer is over the UI". A frame that takes clicks
+        // and no motion is never the hover, and a press on it is still the UI's.
+        if new_id.is_none() && !self.model_ref().mouse_halves.is_empty() {
+            return self.hit_test(x, y);
+        }
         new_id
     }
 
@@ -355,7 +377,7 @@ impl UiScript {
     /// `"<Button>ButtonUp"`. Its `down` argument is not 1.12, whose firer (`0x779540`) passes only
     /// the button name. Returns whether the UI consumed the event.
     pub fn mouse_button(&mut self, x: f32, y: f32, button: &str, down: bool) -> bool {
-        let hit_id = self.hit_test(x, y);
+        let hit_id = self.hit_id_half(x, y, MouseHalf::Click);
         // ── The raise, first ────────────────────────────────────────────────────────────────────
         //
         // The press handler `0x7662c0` raises the capture (`root+0x80`) else the hover frame
@@ -365,7 +387,7 @@ impl UiScript {
         // release handler `0x766420` never raises.
         if down {
             let target = self.model_ref().mouse_capture;
-            if let Some(t) = target.or_else(|| self.hit_test_frame(x, y)) {
+            if let Some(t) = target.or_else(|| self.hit_test_half(x, y, Some(MouseHalf::Click))) {
                 let mut model = self.model_mut();
                 super::object::toplevel::raise(&mut model, t);
             }
@@ -376,7 +398,7 @@ impl UiScript {
         // the region first and only a miss reaches `0x7663e6`, the capture and `OnMouseDown`. So
         // no `OnMouseDown`, drag arm, `OnClick` or double-click stamp, and the event is consumed.
         if down {
-            if let Some(h) = self.hit_test_frame(x, y) {
+            if let Some(h) = self.hit_test_half(x, y, Some(MouseHalf::Click)) {
                 if self.title_region_hit(h, x, y) {
                     self.model_mut().cursor_pos = (x, y);
                     crate::script::object::movable::start_title_move(&mut self.model_mut(), h);

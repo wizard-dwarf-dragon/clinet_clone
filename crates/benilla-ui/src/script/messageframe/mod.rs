@@ -23,7 +23,9 @@ mod plain;
 mod scrolling;
 
 pub(super) use plain::REG_MESSAGEFRAME_METHODS;
-pub(super) use scrolling::REG_SCROLLINGMESSAGEFRAME_METHODS;
+pub(super) use scrolling::{
+    is_number, num_f32, scroll, with_smf, REG_SCROLLINGMESSAGEFRAME_METHODS,
+};
 
 /// `AddMessage`'s text; `None` means the whole call does nothing, no line and no error. Both
 /// bindings (`0x795590`, `0x792900`) jump to their epilogue (`0x79582b`, `0x792b81`) when

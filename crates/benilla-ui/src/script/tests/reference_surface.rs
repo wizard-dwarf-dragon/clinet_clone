@@ -1412,8 +1412,21 @@ fn allowed_beyond_1_12() -> HashSet<&'static str> {
         // fallback waits for.
         "C_VoiceChat",
         "C_TTSSettings",
-        // The animation rate limit (`compat/classic_api/animation.rs`), kept and answered;
-        // nothing animates, so nothing reads it.
+        // The four corner names `Texture:SetVertexOffset` takes
+        // (`compat/classic_api/lua/widgets_kinds.lua`).
+        "UPPER_LEFT_VERTEX",
+        "LOWER_LEFT_VERTEX",
+        "UPPER_RIGHT_VERTEX",
+        "LOWER_RIGHT_VERTEX",
+        // The mixins behind the `EventFrame` family of frame types
+        // (`compat/classic_api/lua/widgets_intrinsic.lua`): a callback registry and the event
+        // names each type sends.
+        "EventFrameMixin",
+        "EventButtonMixin",
+        "EventScrollFrameMixin",
+        "EventEditBoxMixin",
+        // The animation rate limit (`compat/classic_api/animation.rs`): how often a group that
+        // has not opted out may step.
         "SetMaxAnimFramerate",
         "GetMaxAnimFramerate",
         // ClassicAPI's profiling getters (`profiling.rs`): addon managers read them unguarded; every

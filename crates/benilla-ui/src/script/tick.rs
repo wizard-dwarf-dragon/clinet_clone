@@ -155,7 +155,9 @@ pub(crate) fn fire_event_into(lua: &Lua, event: &str, args: Vec<ScriptValue>) ->
                     .get(&h)
                     .and_then(|m| m.get(event))
                     .is_some_and(|units| {
-                        !matches!(args.first(), Some(ScriptValue::Str(u)) if units.contains(u))
+                        // Only a string `arg1` is a unit to filter on; tokens compare caselessly.
+                        matches!(args.first(), Some(ScriptValue::Str(u))
+                            if !units.iter().any(|w| w.eq_ignore_ascii_case(u)))
                     });
             drop(model);
             if filtered_out {

@@ -210,11 +210,12 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
             let anchor = {
                 let model = lua.app_data_ref::<Model>().expect("model");
                 let idx = (n.unwrap_or(1).max(1) - 1) as usize;
-                model
-                    .region_data
-                    .get(&rh)
-                    .and_then(|d| d.anchors.get(idx))
-                    .cloned()
+                // In point order, as the frame arm answers.
+                model.region_data.get(&rh).and_then(|d| {
+                    let mut order: Vec<&_> = d.anchors.iter().collect();
+                    order.sort_by_key(|a| a.point.id());
+                    order.get(idx).map(|a| **a)
+                })
             };
             let Some(a) = anchor else {
                 return Ok((Value::Nil, Value::Nil, Value::Nil, Value::Nil, Value::Nil));

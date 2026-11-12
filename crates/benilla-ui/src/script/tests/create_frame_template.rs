@@ -133,15 +133,12 @@ fn a_nested_frames_child_is_named_against_the_caller() {
 /// loader's lookup (`0x6ee6f0`, called at `0x7061dd`), which has no splitter; comma lists came
 /// later, and Era takes one.
 ///
-/// `script/object.rs` now accepts a list, as `compat/` does elsewhere, and this test pins the
+/// `script/object.rs` accepts a list, as ClassicAPI's `CreateFrame` does, and this test pins the
 /// shape of that: the **verbatim name is tried first**, so every single-name call takes exactly
-/// the path it did before; a list applies its templates in the order written; and a list naming
-/// anything unknown still misses, still reporting the literal it looked up **unsplit** and still
-/// leaving no frame behind. That relaxation rests on weaker evidence than the rest of `compat/`
-/// (Era does it and the addon targets Era, where the one-argument `SetPoint` rests on the real
-/// `ClassicAPI.dll` writing that form itself), which is why the miss path is pinned this closely.
+/// the stock path; a list applies its templates in the order written; and a list naming anything
+/// unknown still misses, naming the part that is not a template and leaving no frame behind.
 #[test]
-fn a_comma_list_applies_both_and_an_unknown_one_still_misses_unsplit() {
+fn a_comma_list_applies_both_and_an_unknown_one_still_misses_by_name() {
     let mut s = script();
     register(
         &s,
@@ -190,15 +187,15 @@ fn a_comma_list_applies_both_and_an_unknown_one_still_misses_unsplit() {
     assert!(s.take_errors().is_empty());
     assert!(s.take_warnings().is_empty());
 
-    // One unknown name in the list and the whole call misses, reporting the literal unsplit —
-    // so a typo reads as the typo it is rather than as a half-built frame.
+    // One unknown name in the list and the whole call misses, naming the part that is not a
+    // template — so a typo reads as the typo it is rather than as a half-built frame.
     let err = s
         .run(r#"Half = CreateFrame("Frame", "Half", nil, "TemplA, NoSuchTemplate")"#)
         .expect_err("an unknown name in the list misses");
     let text = err.to_string();
     assert!(
-        text.contains("TemplA, NoSuchTemplate"),
-        "the miss must name the literal it looked up, unsplit: {text}"
+        text.contains(r#"CreateFrame(): Couldn't find inherited node "NoSuchTemplate""#),
+        "the miss must name the part that is not a template: {text}"
     );
     assert!(
         s.eval::<bool>(r#"return getglobal("Half") == nil"#)

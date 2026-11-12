@@ -42,6 +42,13 @@ pub(crate) struct FrameSizing {
     sample: (f32, f32),
 }
 
+/// Whether `h` is the frame a move or a size in flight holds: the drag slot (`root+0xcfc`) and
+/// its sizing sibling, as ClassicAPI's `IsDragging` reads them.
+pub(in crate::script) fn is_dragging(model: &Model, h: FrameHandle) -> bool {
+    model.moving.as_ref().is_some_and(|m| m.frame == h)
+        || model.sizing.as_ref().is_some_and(|s| s.frame == h)
+}
+
 /// Populate `m`'s movable and resizable methods.
 pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
     // SetMovable / IsMovable (`0x776420`/`0x7764d0`): a pure flag write, so clearing it mid-drag

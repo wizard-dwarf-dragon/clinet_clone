@@ -4983,7 +4983,7 @@ counts are the whole argument:
 | `GetNormalFontObject` | 4 | **built** — and the real gap behind it was that 1.12's own `GetTextFontObject` (`0x7803b0`) was missing too, so that is what was implemented and the modern name aliases it |
 | `IsEquippedItem` | 2 | **built** as a bare global, aliased to the `C_Item` member that already existed |
 | `SetMotionScriptsWhileDisabled` | 2 | **deliberately not built** — both sites are behind `if frame.SetMotionScriptsWhileDisabled then`, so defining it without the hover behaviour behind it would send SoftSpoken down a path this client cannot honour. That is the guard doing its job |
-| `SetAtlas` / `GetAtlas` | 13 / 1 | **not built** — an atlas is a name for a *cell inside a sheet*, and the name→(file, texcoords) table is ClassicAPI's own data. Without it `SetAtlas` can only be a silent no-op that leaves a texture blank, which is worse than the nil method the callers already handle |
+| `SetAtlas` / `GetAtlas` | 13 / 1 | **built for a registered atlas only** (see the widget section at the end) — an atlas is a name for a *cell inside a sheet*, and the name→(file, texcoords) table is ClassicAPI's own data. Without it `SetAtlas` can only be a silent no-op that leaves a texture blank, which is worse than the nil method the callers already handle |
 
 `GetHighlightColor` looked like the biggest gap at 39 sites and is not a widget method at all:
 every one of them is `DBB2:GetHighlightColor()`, DifficultBulletinBoard's own method on its own
@@ -5519,18 +5519,18 @@ file or starts a process.
 | durations | `C_DurationUtil.CreateDuration` (set from a start, an end or a span; elapsed, remaining and total under each modifier; the three `Format*` printers over a numeric formatter) and `CreateDurationTextBinding`, which keeps a font string showing a running span and writes it only when the text changes. `UnitCastingDuration`, `UnitChannelDuration` and `GetTotemDuration` answer these objects |
 | atlases | `C_Texture.RegisterAtlas`, `GetAtlasInfo`, `GetAtlasExists`, `GetAtlasID`, `GetAtlasElementID`, `GetAtlasElements`, and `IsDesaturateSupported`. The registry holds what addons register and nothing else |
 | speech | `C_VoiceChat.GetTtsVoices` and `GetRemoteTtsVoices` (both empty), `SpeakText` (validates, then answers `VOICE_CHAT_TTS_PLAYBACK_FAILED` with `"EngineAllocationFailed"`), `StopSpeakingText`, and `C_TTSSettings` over the `ttsVoice`, `ttsSpeed` and `ttsVolume` CVars |
-| animation | `SetMaxAnimFramerate`/`GetMaxAnimFramerate`, kept and answered |
+| animation | `SetMaxAnimFramerate`/`GetMaxAnimFramerate`: how often an animation group steps |
 | events | `BAG_UPDATE_DELAYED`, `PLAYER_EQUIPMENT_CHANGED` (slot, `1` or nil), `WEAPON_SLOT_CHANGED`, `UPDATE_INVENTORY_DURABILITY`, `UPDATE_SHAPESHIFT_FORM`, `UNIT_TARGET` for the player, `UNIT_POWER_UPDATE`/`UNIT_POWER_FREQUENT`/`UNIT_MAXPOWER` beside 1.12's per-resource events, `MAP_EXPLORATION_UPDATED`, `UI_SCALE_CHANGED`, `MODIFIER_STATE_CHANGED` per physical key |
 | CVars | stored only, each saying so in its row: `sortBagsRightToLeft`, `backpackAutosortDisabled`, `bankAutosortDisabled`, `dontShowEquipmentSetsOnItems`, `stopAutoAttackOnTargetChange`, the thirteen `SoftTarget*` targeting dials, `ttsVoice`, `ttsSpeed`, `ttsVolume` |
 | enums | `Enum.Base64Variant`, `CompressionMethod`, `DurationTextBindingProperty`, `DurationTimeModifier`, `FlightPathFaction`, `FlightPathState`, `InputContext`, `ItemSoundType`, `ItemTryOnReason`, `StatusBarFillStyle`, `StatusBarInterpolation`, `StatusBarTimerDirection`, `Vocalerrorsounds`; the `LE_SCRIPT_BINDING_TYPE_*` and `SCROLLING_MESSAGE_FRAME_INSERT_MODE_*` globals |
 
 Left out on purpose: the CVars that would claim to steer something drawn with no options-panel
 control behind them (`nameplateSelectedAlpha`, `nameplateNotSelectedAlpha`, `ShakeStrengthUI`,
-`countdownForCooldowns`, `expandedCursors`, the four `SoftTargetIcon*` rows,
+`expandedCursors`, the four `SoftTargetIcon*` rows,
 `SoftTargetLowPriorityIcons`, `SoftTargetNameplateSize`). A speech engine: no process is
 started for one, so every utterance fails by event and `VOICE_CHAT_TTS_VOICES_UPDATE` never
-fires. Built-in atlas names, the raid markers among them: a known name sends a guarded caller
-to `Texture:SetAtlas`, which no texture has. A duration object is a locked table and not
+fires. Built-in atlas names, the raid markers among them: no name is registered, so
+`Texture:SetAtlas` draws only an atlas a script registered itself. A duration object is a locked table and not
 userdata, and has no `Evaluate*`, `SetClock` or colour-curve members. `C_Sound.PlaySound`
 answers `willPlay` from what the VM knows (the kit exists, nothing is muted); a mixer refusal
 reads as a handle that finishes on the next frame. `"Master"` is the master volume alone. The
@@ -5556,3 +5556,45 @@ range update, `PVP_TIMER_UPDATE`, `QUEST_ACCEPTED`, `QUEST_REMOVED`, `QUEST_QUER
 `UNIT_TARGETABLE_CHANGED`, `UNIT_SPELLCAST_SENT`, `_FAILED_QUIET`, the interruptible pair and
 the reticle pair, `WEAR_EQUIPMENT_SET`, and the four speech events an engine would fire. A cast
 event's `castGUID` stays nil.
+
+## ClassicAPI widgets: frame types, animation, cooldowns, script parts, and the method additions
+
+| area | what answers |
+|---|---|
+| frame types | `CreateFrame("Cooldown")`, `"EventFrame"`, `"EventButton"`, `"EventScrollFrame"`, `"EventEditBox"`, each composed over the stock type it extends, and `CooldownFrameTemplate`. `CreateFrame`'s fifth argument is the id, and a template list may be separated by spaces as well as commas |
+| animation | `CreateAnimationGroup`, `GetAnimationGroups`, `StopAnimating` on frames, textures and font strings. Groups run on a clock: orders in sequence, start and end delays, smoothing, `REPEAT` and `BOUNCE`, `Play([reverse])`, `Pause`, `Stop`, `Finish`, `GetProgress`, `GetLoopState`, `IsPlaying`/`IsPaused`/`IsDone`/`IsPendingFinish`, the framerate limit and its per-group opt-out, and `OnPlay`, `OnUpdate`, `OnLoop`, `OnPause`, `OnStop`, `OnFinished`. An `Alpha` animation fades its target (`SetFromAlpha`/`SetToAlpha` or `SetChange`, `SetToFinalAlpha`, `SetTarget`/`SetTargetName`/`SetChildKey`/`SetTargetKey`/`SetTargetParent`). The clock holds a handler only while a group plays |
+| cooldown | `SetCooldown`, `SetCooldownDuration`, `SetCooldownFromExpirationTime`, `GetCooldownTimes`, `GetCooldownDuration`, `GetCooldownDisplayDuration`, `Clear`, `SetPaused`/`Pause`/`Resume`/`IsPaused`, `SetReverse`, `SetHideCountdownNumbers`, `GetCountdownFontString`, `SetCountdownFormatter`, `SetCountdownAbbrevThreshold`, `SetCountdownMillisecondsThreshold`, `SetMinimumCountdownDuration`, the swipe, edge and bling setters with their getters, and `OnCooldownDone`. The shade is a wipe that empties downwards; the numbers follow the `countdownForCooldowns` CVar, registered when the first cooldown is made |
+| script parts | `SetScript`, `GetScript` and `HookScript` take a binding type on an intrinsic frame: the precall and postcall parts run around the handler and survive its replacement. The four event types send their scripts as callbacks through `EventFrameMixin` and its siblings |
+| scripts | `OnEnable` and `OnDisable` on a button's state edge, `OnMinMaxChanged` on a slider or status bar whose range moved, `Click(button, down)` |
+| regions | `ClearPoint`, `AdjustPointsOffset`, `ClearPointsOffset`, `GetPointByName`, `GetScaledRect`, `GetUnscaledWidth`/`Height`/`Size`, `IsRectValid`, `GetBoundsRect`, `IsDragging`, `GetScale` and `GetEffectiveScale` on textures and font strings, and the four protection questions, answered as an unprotected client answers them. `GetPoint` numbers anchors in point order, `TOPLEFT` first, whatever order they were set in |
+| mouse | `SetMouseClickEnabled` and `SetMouseMotionEnabled` split `EnableMouse` in the hit test; `IsMouseMotionFocus` |
+| frames | `SetParent` carries the frame's children by the levels the frame moved; `DesaturateHierarchy`; `SetStatusBarTexture(texture)` adopts one of the bar's own textures; `SetColorFill`, `SetStatusBarDesaturated` and `SetStatusBarDesaturation` through the fill texture |
+| edit box | `Enable`/`Disable`/`IsEnabled`, `SetHighlightColor`/`GetHighlightColor`, `GetCursorPosition`, `GetUTF8CursorPosition`, `ClearHighlightText`, `ClearHistory`, `HasText` |
+| font string | `GetNumLines`, `GetLineHeight`, `GetUnboundedStringWidth`, `GetWrappedWidth`, `GetFieldSize`, `SetTextToFit`, `SetFontHeight`/`GetFontHeight` (also on a Font) |
+| texture | `SetAtlas`/`GetAtlas` for a registered atlas, `ResetTexCoord`, `SetSpriteSheetCell` |
+| message frame | `GetMessageInfo`, `BackFillMessage`, `RemoveMessagesByPredicate`, `SetScrollOffset`/`GetScrollOffset`, `GetMaxScrollRange`, `ScrollByAmount` |
+| tooltip | `SetAnchorType` with `ANCHOR_TOP` and `ANCHOR_BOTTOM`, `GetMinimumWidth`, `GetPadding`, `IsUnit`, `SetItemByID`, `SetInventoryItemByID`, `SetTotem`, `SetEquipmentSet` |
+| stored only | kept and read back, with nothing drawn or dispatched differently: `SetPropagateMouseClicks`/`Motion`, `SetUsingParentLevel`, `SetDontSavePosition`, `SetAlphaGradient`, `SetClampRectInsets`, `SetMotionScriptsWhileDisabled`, `SetCountInvisibleLetters`, `SetMaxLines`, `SetReverseFill`, `SetFillStyle`, `SetRotatesTexture`, `SetVertexOffset`, the mask list, the model flags (`SetDoBlend`, `SetKeepModelOnHide`, `SetAutoDress`, `SetSheathed`, `SetGlow`), a cooldown's edge, bling, rotation and textures, a group's `SetInitialOffset`, and the numbers of a `Translation`, `Scale`, `Rotation` or `Path` animation, which keep their timing and scripts and move nothing |
+
+Left out on purpose: `Enable`, `Disable` and `IsEnabled` on a Slider (`script/tests/slider.rs`
+records the conflict with 1.12's slider). The XML forms of all of this: `<Cooldown>`,
+`<Animations>`, `intrinsic="true"` and the mouse-half attributes are not read by the loader, so
+these types come from `CreateFrame` only. A radial cooldown sweep, its edge and its end flash:
+the paint pass draws axis-aligned quads, so the shade is a vertical wipe and the other two are
+flags. Movement, scaling and turning by animation, for the same reason. `RegisterForMouse`,
+`SetFrameStack`, `GetSourceLocation`, `SetToDefaults`. The default-text helpers of
+`EventEditBoxMixin`; and its `OnCursorChanged` callback carries `x, y, width` without the
+height, since a callback registry forwards four values. `GetCountdownFormatter` answers the
+formatter that was set and not a copy. `OnCooldownDone` is a script name every frame type
+accepts. `CooldownFrame_Set` and its siblings are FrameXML helpers of a later client and are
+not defined. No atlas name is built in, so `SetAtlas` draws only what a script registered.
+
+Left out for want of data: `IsTruncated` and a font string's `SetRotation` (the measurer
+answers a whole string, and text is not turned); `GetGlyphVerts`, `GetCorners`; a status bar's
+interpolated value and timer (`SetTimerDuration`, `GetTimerDuration`, `GetInterpolatedValue`,
+`IsInterpolating`, `SetToTargetValue`); a message frame's insert mode and its display-refresh
+callback; the tooltip's `SetItemByGUID`, `AddSpellByID`, `SetTalentByID` and `AddTexture`; and
+the model verbs that name a display or an animation (`SetDisplayInfo`, `SetCreature`, `SetItem`,
+`SetAnimation`, `FreezeAnimation`, `HasAnimation`, `SetPortraitZoom`, `SetCamDistanceScale`,
+`RefreshCamera`, `CanSetUnit`, `GetDisplayInfo`, `ApplySpellVisualKit`, `UndressSlot`,
+`IsGeoReady`).
