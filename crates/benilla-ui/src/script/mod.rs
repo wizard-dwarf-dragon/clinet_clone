@@ -240,6 +240,7 @@ pub use compat::classic_api::combat_log::{
     CombatLogDamage, CombatLogEntry, CombatLogPrefix, CombatLogSuffix, CombatLogUnit,
 };
 pub use compat::classic_api::macro_run::MacroShown;
+pub use compat::unitxp::{UnitXpCandidate, UnitXpCombatText, UnitXpSettings};
 pub use inspect::{InspectView, UnitReach};
 pub use item_stats::{item_usable, ItemSetView, ItemSpellView, ItemTemplateView, PlayerReqState};
 pub use item_text::ItemTextState;

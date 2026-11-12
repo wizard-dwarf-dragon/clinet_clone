@@ -6606,7 +6606,7 @@ mod tests {
                 "pfUI modules/nameplates.lua:3 writes it; benilla draws no plate cast bar",
             ),
             // Ours, and the whole feature is Lua: the map window is a frame, its alpha is a frame
-            // verb and `GetSpeed()` is a verb, so there is nothing for a Rust system to do. The
+            // verb and `GetUnitSpeed()` is a verb, so there is nothing for a Rust system to do. The
             // CVar is what gives it the Options row and `config.toml`.
             (
                 "mapFadeWhileMoving",

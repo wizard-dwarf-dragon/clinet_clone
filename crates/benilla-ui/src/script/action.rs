@@ -183,23 +183,43 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // the 1..36 index, the lookup the app's macro icon makes too, so text and icon agree.
     // Deviation: an out-of-range slot answers nil, because the reference indexes `0xbc6980` with
     // no bounds check and reads the memory beside its 120 slots.
+    //
+    // SuperWoW adds two values behind the text on a filled slot: the action's type, `"MACRO"`,
+    // `"ITEM"` or `"SPELL"`, and its id, which for a macro is the index `GetMacroInfo` takes.
+    // That is how an addon tells two same-named macros on one bar apart. The text stays the
+    // stock answer, so a spell or an item slot reads `nil, "SPELL", id`; an empty slot keeps
+    // the single nil.
     g.set(
         "GetActionText",
         lua.create_function(|lua, slot: Value| {
             let slot = super::binding_abi::number_arg(lua, slot, "Usage: GetActionText(slot)")?;
-            let name = {
+            let filled = {
                 let model = lua.app_data_ref::<Model>().expect("model app_data");
                 u32::try_from(slot)
                     .ok()
                     .and_then(|s| model.actions.get(&s))
-                    .filter(|s| s.kind & 0xf0 == ACTION_KIND_MACRO)
-                    .and_then(|s| model.macros.get(s.action as usize))
-                    .map(|m| m.name.clone())
+                    .map(|s| match s.kind & 0xf0 {
+                        ACTION_KIND_MACRO => (
+                            model.macros.get(s.action as usize).map(|m| m.name.clone()),
+                            "MACRO",
+                            s.action,
+                        ),
+                        ACTION_KIND_ITEM => (None, "ITEM", s.action),
+                        _ => (None, "SPELL", s.action),
+                    })
             };
-            match name {
-                Some(n) => Ok(Value::String(lua.create_string(&n)?)),
-                None => Ok(Value::Nil),
-            }
+            let Some((name, kind, id)) = filled else {
+                return Ok(MultiValue::from_vec(vec![Value::Nil]));
+            };
+            let text = match name {
+                Some(n) => Value::String(lua.create_string(&n)?),
+                None => Value::Nil,
+            };
+            Ok(MultiValue::from_vec(vec![
+                text,
+                Value::String(lua.create_string(kind)?),
+                Value::Number(f64::from(id)),
+            ]))
         })?,
     )?;
 
@@ -531,8 +551,24 @@ mod tests {
                 "{why} must be nil"
             );
         }
-        // One value on every non-raising path.
-        assert_eq!(s.arity("GetActionText(4)").unwrap(), 1);
+        // An empty slot is the single stock nil; a filled one carries SuperWoW's type and id.
+        assert_eq!(s.arity("GetActionText(6)").unwrap(), 1);
+        assert_eq!(s.arity("GetActionText(4)").unwrap(), 3);
+        for (slot, kind, id) in [
+            (1, "MACRO", 1),
+            (3, "MACRO", 30),
+            (4, "SPELL", 133),
+            (5, "ITEM", 117),
+        ] {
+            assert_eq!(
+                s.eval::<(String, i64)>(&format!(
+                    "local _, kind, id = GetActionText({slot}) return kind, id"
+                ))
+                .unwrap(),
+                (kind.to_string(), id),
+                "slot {slot}"
+            );
+        }
     }
 
     /// The raise is `0x4e70be` into `0x6f4940`, which never returns.

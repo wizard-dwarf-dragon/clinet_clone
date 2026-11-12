@@ -1019,7 +1019,12 @@ pub(crate) mod schedule_tests {
     /// roster's login pick, which none of them moves while a character is in the world. The
     /// seventh is `save_dirty_equipment_sets` against the collider finisher, the exclusive
     /// `&mut World` shape described above.
-    const UPDATE_ACTIONABLE_CEILING: usize = 4_992;
+    /// +1 for `target::scan::feed_unitxp_scan` taking `WorldCollision`, which UnitXP_SP3's
+    /// candidate pool needs for its per-unit line-of-sight bit (`docs/ADDON_COMPAT.md`). The
+    /// pair is against avian's `update_moved_collider_aabbs`, the one `ui_unit::feed_unit_reach`
+    /// carries for the same ray: a sight line traced against a collider tree one frame stale
+    /// decides nothing the next frame's push does not restate.
+    const UPDATE_ACTIONABLE_CEILING: usize = 4_993;
     const UPDATE_ACTIONABLE_SLACK: usize = 40;
 
     fn ratchet(what: &str, n: usize, ceiling: usize, slack: usize) {

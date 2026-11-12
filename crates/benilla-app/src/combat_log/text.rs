@@ -601,15 +601,16 @@ pub(super) fn spell_log_miss(
 }
 
 /// `SMSG_LOG_XPGAIN`: `"XP: %d"` over self, category 4, the one emitter that skips Gate A
-/// (`0x607260`), for kill and quest XP alike; the packet also writes the chat line.
+/// (`0x607260`), for kill and quest XP alike; the packet also writes the chat line. `text` is
+/// `None` when the floating line is switched off, which leaves the chat line alone.
 pub(super) fn xp_gain(
     x: XpGain,
     index: &GuidIndex,
     self_guid: &SelfGuid,
-    text: &mut MessageWriter<CombatTextSpawn>,
+    text: Option<&mut MessageWriter<CombatTextSpawn>>,
     chat_log: &mut ChatLog,
 ) {
-    if let Some(&me) = self_guid.0.as_ref().and_then(|g| index.0.get(g)) {
+    if let (Some(text), Some(&me)) = (text, self_guid.0.as_ref().and_then(|g| index.0.get(g))) {
         text.write(CombatTextSpawn {
             anchor: me,
             text: format!("XP: {}", x.total),

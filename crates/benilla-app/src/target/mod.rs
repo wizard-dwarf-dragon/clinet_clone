@@ -63,7 +63,9 @@ pub(crate) use price_discount::{stormwind_fixture, HUMAN_WARRIOR};
 // The attack-with-no-target request, and the same nearest-enemy core called synchronously for the
 // pet bar's Attack, whose order must leave in the frame it was pressed.
 pub(crate) use relations::{can_assist, can_attack, can_interact, corpse_friendly};
-pub(crate) use scan::{attack_order_target, AttackNearestRequest, AttackTargetRequest, TargetScan};
+pub(crate) use scan::{
+    attack_order_target, AttackNearestRequest, AttackTargetRequest, TargetScan, UnitXpApplied,
+};
 // The chat layer's by-name asks (`/target`, `/assist`).
 pub(crate) use by_name::{AssistRequest, PlayerLookup, TargetByNameRequest};
 // The reaction decode and its faction catalog, which also tint the target frame
@@ -299,6 +301,7 @@ impl Plugin for TargetPlugin {
             .add_message::<AttackNearestRequest>()
             .add_message::<scan::AttackTargetRequest>()
             .add_message::<scan::TargetNearestRequest>()
+            .init_resource::<scan::UnitXpApplied>()
             .add_message::<TargetByNameRequest>()
             .add_message::<AssistRequest>()
             .add_message::<click::DeselectGuid>()

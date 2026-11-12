@@ -212,6 +212,10 @@ pub type SpellRangeProbe = Box<dyn Fn(u32) -> Option<(f32, f32, u32)>>;
 /// `None` for a row without a name, or no such row.
 pub type SpellRangeNameProbe = Box<dyn Fn(u32) -> Option<String>>;
 
+/// How many distinct raw GUIDs [`Model::guid_asks`] tracks at once; a script walking more than
+/// this many unnamed units in a few seconds loses the oldest-unanswered ones, never the VM.
+pub(crate) const GUID_ASK_CAP: usize = 256;
+
 /// One column of a record as nampower's by-name readers hand it to Lua — `GetSpellRec` /
 /// `GetSpellRecField` over `Spell.dbc`, and `GetUnitData` / `GetUnitField` over the unit
 /// descriptor. One type for both, because the two families answer the same shapes and a second
@@ -506,10 +510,15 @@ pub struct SelfMovement {
     pub moving: bool,
     /// `UNIT_FIELD_BYTES_2` byte 3, `0` not shapeshifted (`ShapeshiftForm.dbc` row otherwise).
     pub shapeshift_form: u8,
-    /// SuperWoW's `GetSpeed()`: the player's current speed in yd/s, `benilla-app`'s
-    /// `net::current_speed` over this unit's own speed block and move flags — the reference's
-    /// `CMovement::GetCurrentSpeed 0x7c4c90`. 0 standing still, as that getter is.
+    /// The player's current speed in yd/s, `benilla-app`'s `net::current_speed` over this
+    /// unit's own speed block and move flags — the reference's `CMovement::GetCurrentSpeed
+    /// 0x7c4c90`. 0 standing still, as that getter is.
     pub speed: f32,
+    /// SuperWoW's `GetSpeed()` pair: the unit's run and swim speed *rates* in yd/s off its speed
+    /// block (7 is an unbuffed run), which hold their value while the player stands still. 0
+    /// until the block arrives.
+    pub run_speed: f32,
+    pub swim_speed: f32,
     /// `IsMouselooking()`: the camera rig's own mouse-look flag, the reference's `[cam+0x90] & 1`
     /// (`CameraControl::mouselooking`) — a right-held turn or a both-button run, not a
     /// left-button orbit. This one *is* 1.12 data; it is here rather than behind its own feed
@@ -1729,8 +1738,11 @@ pub(crate) struct Model {
     /// per-frame: the asking call needs the pool *in the same frame*, so the first ask is always
     /// a miss and every later one a hit — exactly `by_name_asked`'s bargain.
     pub(crate) unitxp_scan_asked: bool,
-    /// UnitXP_SP3's enemy candidate pool, best first, pushed once per frame by the app
-    /// (`benilla-app`'s `target::scan::feed_unitxp_scan`) and **not** written here.
+    /// UnitXP_SP3's enemy candidate pool, pushed once per frame by the app (`benilla-app`'s
+    /// `target::scan::feed_unitxp_scan`) and **not** written here: every attackable, living unit
+    /// in reach, each with the two facts only the app can measure (line of sight from the player
+    /// and the angle off the camera's forward). The mod's own filters and orders run over it in
+    /// `compat/unitxp.rs`.
     ///
     /// `UnitXP("target", …)` has to select **inside the call**: its readers target, then read
     /// `UnitExists("target")` and the new target's GUID on the next line, in a loop that walks the
@@ -1740,26 +1752,46 @@ pub(crate) struct Model {
     /// here, `"target"` is overridden for the rest of the frame ([`Self::target_override`]) and
     /// the selection rides `SelectionRequest::ByGuid` — the same bargain `TargetByName` already
     /// strikes, and for the same reason.
-    pub(crate) unitxp_scan: Vec<UnitState>,
-    /// The cycle cursor for `nextEnemyInCycle` and friends: the guid the last step landed on.
-    ///
-    /// Not the selection, because the selection is one frame behind inside such a loop; and not
-    /// cleared per tick, because the cycle is meant to persist across presses. A guid that has
-    /// left the pool restarts the cycle, as the mod's does.
-    pub(crate) unitxp_cycle: Option<u64>,
-    /// UnitXP_SP3's `UnitXP("target", "farRange", n)`: the outer band of the distance-banded
-    /// cycle, the mod's own 26..=60 clamp with its 41 default — which is also benilla's own
-    /// `TAB_RANGE`, so the unset value changes nothing.
+    pub(crate) unitxp_scan: Vec<super::UnitXpCandidate>,
+    /// Whether the app has published [`Self::unitxp_scan`] at least once. Until it has, the mark
+    /// cycle has no board to read and rides the app's own queue instead.
+    pub(crate) unitxp_scan_fed: bool,
+    /// UnitXP_SP3's `UnitXP("target", "farRange", n)`: the outer band of the cycles, settable
+    /// strictly inside 25..61 with the mod's 41 default — which is also benilla's own
+    /// `TAB_RANGE`.
     pub(crate) unitxp_far_range: f32,
-    /// `UnitXP("target", "rangeCone", n)`: stored and reported, **not wired**
-    /// (`docs/ADDON_COMPAT.md`). It narrows the mod's candidate cone, which here is the scan's own
-    /// frustum pull, app-side and not a per-call knob.
+    /// `UnitXP("target", "rangeCone", n)`: the divisor of the 90° half-angle a candidate may sit
+    /// off the camera's forward, settable above 1.99 with the mod's 2.2 default (about 41°).
     pub(crate) unitxp_range_cone: f32,
     /// `UnitXP("behindThreshold", "set", v)`: the back-arc half-angle in radians, the mod's own
     /// 0..=π clamp. π/2 is its default and ours, which is the rear **hemisphere** — the rule this
     /// realm's server already enforces for Backstab and friends, so the unset value cannot
     /// disagree with the game.
     pub(crate) unitxp_behind_threshold: f32,
+    /// Every other UnitXP_SP3 switch and number (`compat/unitxp.rs`), with whether a script moved
+    /// one since the app last took them.
+    pub(crate) unitxp: super::UnitXpSettings,
+    pub(crate) unitxp_dirty: bool,
+    /// Whether the app draws `UnitXP("addCombatText", …)` lines; false in a VM with no app.
+    pub(crate) unitxp_scene: bool,
+    /// `UnitXP("addCombatText", …)` lines waiting for the app's floating-text layer.
+    pub(crate) unitxp_combat_text: Vec<super::UnitXpCombatText>,
+    /// Snapshots of units no token names, keyed by GUID: the units a script asked for by raw
+    /// GUID ([`Self::guid_asks`]) and every raid-marked one, published by the app each frame.
+    /// SuperWoW's GUID-as-unit reaches any loaded object, and this is how a GUID out of a combat
+    /// event keeps answering after the target and the mouseover have moved on.
+    pub(crate) guid_units: HashMap<u64, UnitState>,
+    /// The player-anchored measurements of the same units, for the verbs that read reach.
+    pub(crate) guid_reach: HashMap<u64, super::UnitReach>,
+    /// The GUIDs scripts asked a unit verb about and no token answered, each with the
+    /// [`Self::guid_ask_clock`] stamp of its latest ask. Interior, because the resolver is a
+    /// `&self` read. The first ask is a miss and latches the feed, as `by_name_asked` does.
+    pub(crate) guid_asks: std::cell::RefCell<HashMap<u64, u32>>,
+    /// Counts the app's reads of [`Self::guid_asks`], so an ask no script repeats ages out.
+    pub(crate) guid_ask_clock: u32,
+    /// Whether a script has named a `"mark<n>"` unit, which is what makes the app publish the
+    /// marked units into [`Self::guid_units`].
+    pub(crate) marks_asked: std::cell::Cell<bool>,
     /// `UnitXP("notify", …)`: ask the host window for the window manager's attention. `true` is
     /// the `systemSound` spelling, `false` `taskbarIcon`; drained by the app, which owns the
     /// window (`benilla-app`'s `window_attention`).
@@ -2023,26 +2055,45 @@ impl Model {
         if let Some(u) = self.units_by_lower.get(&lower) {
             return Some(u);
         }
-        // SuperWoW: a raw GUID names whichever currently-reachable unit carries it, and
-        // `"<base>owner"` the owner (`UNIT_FIELD_SUMMONEDBY`, else charmer, else creator) of
-        // whatever `<base>` itself names. Both fall back to the live reach, so a unit no longer
-        // named by any token (target moved on, mouseover left) is not findable this way either —
-        // a narrower reach than SuperWoW's own (any loaded object), not yet built.
-        if let Some(guid) = super::unit::token_guid(&lower) {
+        self.superwow_unit(&lower)
+    }
+
+    /// SuperWoW's unit grammar past the token map: a raw GUID, `"mark1"`..`"mark8"`, and either
+    /// with any run of `"target"`/`"owner"` suffixes (`"0x…target"`, `"mark8targetowner"`,
+    /// `"pettargetowner"`). Each suffix is one hop off the unit before it: `UNIT_FIELD_TARGET`,
+    /// or the owner (`UNIT_FIELD_SUMMONEDBY`, else charmer, else creator).
+    ///
+    /// A hop lands on any unit this client holds a snapshot for — a named token, or one the app
+    /// publishes by GUID ([`Self::guid_units`]), which a first ask latches.
+    fn superwow_unit(&self, lower: &str) -> Option<&UnitState> {
+        if let Some(guid) = super::unit::token_guid(lower) {
             return self.unit_by_guid(guid);
         }
-        if let Some(base) = lower.strip_suffix("owner").filter(|b| !b.is_empty()) {
-            let owner = self.units_by_lower.get(base)?.owner;
-            return (owner != 0).then(|| self.unit_by_guid(owner)).flatten();
-        }
-        // SuperWoW: `"mark1"`..`"mark8"` name whichever currently-reachable unit carries that
-        // raid-target icon.
         if let Some(mark) = lower
             .strip_prefix("mark")
             .and_then(|n| n.parse::<u8>().ok())
             .filter(|n| (1..=8).contains(n))
         {
-            return self.units_by_lower.values().find(|u| u.raid_target == mark);
+            self.marks_asked.set(true);
+            return self
+                .units_by_lower
+                .values()
+                .chain(self.guid_units.values())
+                .find(|u| u.raid_target == mark);
+        }
+        let hop = |suffix: &str| {
+            lower
+                .strip_suffix(suffix)
+                .filter(|b| !b.is_empty())
+                .and_then(|b| self.unit(b))
+        };
+        if let Some(base) = hop("target") {
+            let target = base.target_guid;
+            return (target != 0).then(|| self.unit_by_guid(target)).flatten();
+        }
+        if let Some(base) = hop("owner") {
+            let owner = base.owner;
+            return (owner != 0).then(|| self.unit_by_guid(owner)).flatten();
         }
         None
     }
@@ -2061,8 +2112,38 @@ impl Model {
     /// verb by raw GUID per frame (pfUI compares cached GUID *strings*, `modules/nameplates.lua`),
     /// and the whole verb is 220 ns of which 44 ns is the Rust/Lua boundary alone. Left a scan
     /// until something measured wants it.
+    ///
+    /// A GUID no token carries falls to [`Self::guid_units`], and the ask is recorded either way
+    /// so the app keeps publishing that unit while scripts keep asking for it.
     fn unit_by_guid(&self, guid: u64) -> Option<&UnitState> {
-        self.units_by_lower.values().find(|u| u.guid == guid)
+        if let Some(u) = self.units_by_lower.values().find(|u| u.guid == guid) {
+            return Some(u);
+        }
+        if guid == 0 {
+            return None;
+        }
+        {
+            let mut asks = self.guid_asks.borrow_mut();
+            if asks.len() < GUID_ASK_CAP || asks.contains_key(&guid) {
+                asks.insert(guid, self.guid_ask_clock);
+            }
+        }
+        self.guid_units.get(&guid)
+    }
+
+    /// The player-anchored reach measured for `token`: its own entry, or — for a GUID or any
+    /// other spelling the app does not measure under — the entry of whichever measured token
+    /// names the same unit, else the one published by GUID.
+    pub(crate) fn reach(&self, token: &str) -> Option<super::UnitReach> {
+        if let Some(r) = self.unit_reach.get(&token.to_ascii_lowercase()) {
+            return Some(*r);
+        }
+        let guid = self.unit(token).map(|u| u.guid).filter(|g| *g != 0)?;
+        self.unit_reach
+            .iter()
+            .find(|(t, _)| self.unit(t).is_some_and(|u| u.guid == guid))
+            .map(|(_, r)| *r)
+            .or_else(|| self.guid_reach.get(&guid).copied())
     }
 
     /// The live cast or channel window of whatever unit `token` names, for ClassicAPI's
@@ -2570,10 +2651,19 @@ impl Model {
             target_override: None,
             unitxp_scan_asked: false,
             unitxp_scan: Vec::new(),
-            unitxp_cycle: None,
+            unitxp_scan_fed: false,
             unitxp_far_range: 41.0,
-            unitxp_range_cone: 2.5,
+            unitxp_range_cone: 2.2,
             unitxp_behind_threshold: std::f32::consts::FRAC_PI_2,
+            unitxp: super::UnitXpSettings::default(),
+            unitxp_dirty: false,
+            unitxp_scene: false,
+            unitxp_combat_text: Vec::new(),
+            guid_units: HashMap::new(),
+            guid_reach: HashMap::new(),
+            guid_asks: std::cell::RefCell::new(HashMap::new()),
+            guid_ask_clock: 0,
+            marks_asked: std::cell::Cell::new(false),
             attention_requests: Vec::new(),
             focus_guid: None,
             clickthrough_corpses: false,
@@ -2583,7 +2673,7 @@ impl Model {
             timers: Vec::new(),
             timers_cancelled: Vec::new(),
             timers_live: std::collections::HashSet::new(),
-            next_timer_id: 0,
+            next_timer_id: 1,
             self_movement: SelfMovement::default(),
             self_cast: SelfCast::default(),
             minimap_ping_request: None,

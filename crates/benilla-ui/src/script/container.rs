@@ -598,7 +598,14 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     Some(p) => Value::String(lua.create_string(p.as_str())?),
                     None => Value::Nil,
                 },
-                Value::Integer(i64::from(s.count)),
+                // SuperWoW's reading of the count: an unstacked item with a finite charge pool
+                // answers its charges, negated so a caller can tell them from a stack. The stock
+                // bag button shows a count only above 1, so it draws the same either way.
+                Value::Integer(if s.count <= 1 && s.charges > 0 {
+                    -i64::from(s.charges)
+                } else {
+                    i64::from(s.count)
+                }),
                 // A held item's source slot reads locked, derived from the cursor so the app's
                 // re-push cannot wipe it.
                 Value::Boolean(s.locked || held_here),
@@ -1467,6 +1474,40 @@ mod tests {
             assert!(
                 format!("{err}").contains("Usage: ContainerIDToInventoryID(containerID)"),
                 "{call} must raise, got {err}"
+            );
+        }
+    }
+
+    /// SuperWoW's count: a lone item with charges left answers them negated; a stack keeps its
+    /// stack count whatever its pool, and an item with no pool keeps its 1.
+    #[test]
+    fn a_charged_unstacked_item_counts_its_charges_as_a_negative() {
+        let mut s = UiScript::new().unwrap();
+        let slot = |count: u32, charges: u32| ContainerSlot {
+            count,
+            charges,
+            ..Default::default()
+        };
+        s.set_container(
+            0,
+            Some(ContainerState {
+                name: Some("Backpack".into()),
+                num_slots: 16,
+                slots: std::collections::HashMap::from([
+                    (1, slot(1, 3)),
+                    (2, slot(5, 3)),
+                    (3, slot(1, 0)),
+                ]),
+            }),
+        );
+        for (at, want) in [(1, -3), (2, 5), (3, 1)] {
+            assert_eq!(
+                s.eval::<i64>(&format!(
+                    "local _, count = GetContainerItemInfo(0, {at}) return count"
+                ))
+                .unwrap(),
+                want,
+                "slot {at}"
             );
         }
     }

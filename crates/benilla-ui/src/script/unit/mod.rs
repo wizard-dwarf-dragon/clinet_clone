@@ -302,6 +302,14 @@ pub struct UnitState {
     /// `distanceBetween`: not a 1.12 verb at all, so fed only for the tokens a feed site has a
     /// `Transform` beside; `None` elsewhere, not a missing-unit signal on its own.
     pub position: Option<(f32, f32, f32)>,
+    /// `UNIT_FIELD_COMBATREACH` and `UNIT_FIELD_BOUNDINGRADIUS` in yards, which UnitXP_SP3's
+    /// `distanceBetween` meters subtract from the centre distance. 0 for a unit with no
+    /// descriptor, which measures centre to centre.
+    pub combat_reach: f32,
+    pub bounding_radius: f32,
+    /// `UNIT_FIELD_TARGET`, 0 for none: the hop SuperWoW's `"<unit>target"` suffix makes off a
+    /// GUID or a mark.
+    pub target_guid: u64,
 }
 
 /// One unit's live cast or channel window, behind ClassicAPI's
@@ -383,10 +391,10 @@ pub(crate) fn token_guid(token: &str) -> Option<u64> {
         .strip_prefix("0x")
         .or_else(|| token.strip_prefix("0X"))
         .unwrap_or(token);
-    // Sixteen digits with or without the prefix; eight only with it, the short form ClassicAPI
-    // accepts for a GUID whose high dword is zero (every player's). An unprefixed eight-letter
-    // word stays a name.
-    let digits = body.len() == 16 || (body.len() == 8 && body.len() != token.len());
+    // Sixteen digits with or without the prefix, or ClassicAPI's eight-digit form, which is a
+    // GUID only with it: eight bare hex letters are a word.
+    let prefixed = body.len() != token.len();
+    let digits = body.len() == 16 || (prefixed && body.len() == 8);
     (digits && body.bytes().all(|b| b.is_ascii_hexdigit()))
         .then(|| u64::from_str_radix(body, 16).ok())
         .flatten()
@@ -639,15 +647,6 @@ impl super::UiScript {
         self.model_ref().unitxp_scan_asked
     }
 
-    /// Publish UnitXP_SP3's enemy candidate pool, best first, replacing the last push.
-    ///
-    /// This is what makes `UnitXP("target", …)` synchronous, as the mod's is: its readers loop
-    /// "step the cycle, read `"target"` back" within one Lua frame, which a queued-only selection
-    /// cannot serve. See [`crate::script::Model::unitxp_scan`].
-    pub fn set_unitxp_scan(&mut self, pool: Vec<UnitState>) {
-        self.model_mut().unitxp_scan = pool;
-    }
-
     /// Drain `UnitXP("notify", …)`: each ask is `true` for the `systemSound` spelling and `false`
     /// for `taskbarIcon`. Both reach one window-manager attention request
     /// (`benilla-app`'s `window_attention`), which is why the app ignores the flag.
@@ -714,22 +713,29 @@ pub(crate) fn token_recognised(token: &str) -> bool {
 /// (bytes, never a `&str` slice: a multibyte token must not panic, as `token_recognised` already
 /// takes care to avoid) and leaves something before it.
 fn owner_suffix_base(token: &str) -> Option<&str> {
+    suffix_base(token, "owner")
+}
+
+/// [`owner_suffix_base`] for any ASCII suffix.
+fn suffix_base<'a>(token: &'a str, suffix: &str) -> Option<&'a str> {
     let bytes = token.as_bytes();
-    let n = bytes.len().checked_sub("owner".len())?;
-    if n == 0 || !bytes[n..].eq_ignore_ascii_case(b"owner") || !token.is_char_boundary(n) {
+    let n = bytes.len().checked_sub(suffix.len())?;
+    if n == 0 || !bytes[n..].eq_ignore_ascii_case(suffix.as_bytes()) || !token.is_char_boundary(n) {
         return None;
     }
     Some(&token[..n])
 }
 
 /// SuperWoW's shapes, [`token_recognised`]'s reference list widened for its wiki-documented unit
-/// grammar: a GUID ([`token_guid`]'s 16 hex digits), a `"<base>owner"` suffix over a shape this
-/// or the reference recognises, or a `"markN"` raid-target token. Kept apart from
+/// grammar: a GUID ([`token_guid`]), a `"markN"` raid-target token, a `"<base>owner"` suffix over
+/// a shape this or the reference recognises, and a `"<base>target"` suffix over a SuperWoW shape
+/// (the reference's own prefixes already carry `target` chains). Kept apart from
 /// [`token_recognised`] so that one keeps tracking the reference's own compare table exactly.
 fn superwow_token_recognised(token: &str) -> bool {
     token_guid(token).is_some()
         || owner_suffix_base(token)
             .is_some_and(|base| token_recognised(base) || superwow_token_recognised(base))
+        || suffix_base(token, "target").is_some_and(superwow_token_recognised)
         || (token.len() >= 4 && token.as_bytes()[..4].eq_ignore_ascii_case(b"mark"))
 }
 

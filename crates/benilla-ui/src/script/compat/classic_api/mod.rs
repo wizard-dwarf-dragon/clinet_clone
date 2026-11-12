@@ -95,7 +95,7 @@ mod quest_log;
 mod secure;
 mod shared_xml;
 mod sound;
-mod spell;
+pub(in crate::script::compat) mod spell;
 mod spell_data;
 mod spell_ext;
 mod spellbook;

@@ -67,9 +67,8 @@ same trick that read `VanillaHelpers`' two blips. Three corrections came straigh
 - **`IsIndoors` is capital-I**, beside `IsSwimming` and `IsMounted` — not the lowercase `isIndoors`
   this file and `self_movement.rs` both guessed at. All three are already live off one feed
   (`SelfMovement`, built for ClassicAPI's `State` namespace), so that whole clause of the "needs a
-  self-movement snapshot" row was answered before it was written. `GetSpeed` is the only posture
-  fact still missing, and `current_speed` (`net.rs`, the reference's own `CMovement::GetCurrentSpeed
-  0x7c4c90`) already computes it for every unit.
+  self-movement snapshot" row was answered before it was written. `GetSpeed` rides the same snapshot: the
+  speed block's run and swim rates.
 - **The detection pair is `SUPERWOW_STRING="SuperWoW 2.2 by Balake"` and `SUPERWOW_VERSION="2.2"`**,
   both quoted, assigned by a `superwowInfo.lua` the DLL carries. Ours had the string without its
   author clause and the version as a *number*. Fixed, and welded by a test.
@@ -86,7 +85,7 @@ The usage strings, verbatim, for what is left:
 | `CanlootUnit("unit")` | **done** — needed no new feed: `UnitState` already carries `dead` and raw `dynamic_flags`, so it is the loot sparkle's own two-part test (`shows_loot_sparkle`: `unit_is_dead() && unit_lootable()`) read through the token map instead of the ECS, and a corpse that sparkles answers 1. Bit `0x1` is **per viewer** on the server — vmangos raises it only for players who may loot — so "can" really means can. **Note the lowercase `l`**: the *usage* string says `CanlootUnit` where the registered name is `CanLootUnit`; the registered name is what an addon calls, and the typo is in the error message only |
 | `GetMapPositionWorldLoc(continentIndex, zoneIndex, mapX, mapY)` | **done** — the **inverse of `GetPlayerMapPosition`**, which is the assertion the test makes rather than checking three numbers: `benilla-world`'s `map_proj::zone_world` is the reference's `0x4a7100`, whose own note is that used one axis per call it inverts the `zone_uv` that verb answers from. The law is transcribed into `benilla-ui` (which does not depend on `benilla-world`) and the round trip is welded. `mapX` is the horizontal fraction and so the world **Y** axis, `mapY` the vertical and so world **X** — `WorldMapArea`'s own convention, and why the returns are a world *loc* |
 | `GetMapBoundaries(continentIndex, zoneIndex)` | **done** — both indices are the pair `SetMapZoom` takes, 1-based with zone `0` the whole continent, resolved through one new `worldmap::loc_rect_at` that the hover grid's own windowing now shares, so no two readers of a selection can disagree about which rect it means. **Returns in `WorldMapArea.dbc`'s own field order** (LocLeft, LocRight, LocTop, LocBottom): upstream publishes the argument list and not the returns, and nothing in the corpus calls it, so the row's layout is the only order with evidence behind it |
-| `GetSpeed()` (no usage string: it takes no argument) | **done** — one new field on the posture snapshot, filled by `ui_unit.rs`'s `feed_self_movement` from `net.rs`'s `current_speed`, the reference's own `CMovement::GetCurrentSpeed 0x7c4c90` walk over our speed block and the same move flags every other field of that snapshot reads. **What could not be settled**: upstream publishes no prose and no addon in the corpus calls it, so whether its number is the *current* speed or the unit's *run* speed is unknowable from here. Current is the reading taken — it is the one client function named after speed that a hook would return, and the strictly more informative of the two (a snare or a mount shows in it). The consequence to know: standing still it is 0, exactly as that getter is |
+| `GetSpeed()` (no usage string: it takes no argument) | **done** — `runSpeed, swimSpeed`, the wiki's pair: the player's speed block's `run` and `swim` rates in yards a second (7 is an unbuffed run), two fields on the posture snapshot filled by `ui_unit.rs`'s `feed_self_movement`. They are rates, so they hold their value standing still; the speed moved at this tick is ClassicAPI's `GetUnitSpeed("player")` |
 | `GetInboxItemLink(messageIndex)` | done (built for ClassicAPI's `Mail`) |
 | `GetTradeSkillItemLink(index[, spellLink])` | **done** — truthy, the second argument answers the **recipe's** spell link instead of the product's item link, which is the only way to link a recipe that makes no item: an **enchant**, whose `product_item` is 0 and which therefore answers nothing at all on the stock surface. pfUI knows that corner from the other side, hooking `GetCraftItemLink` to turn `spell:` links back into `enchant:` ones for players on an *old* SuperWoW (`modules/superwow.lua:48-73`, skipped once `SUPERWOW_VERSION` is set) |
 | `LootSlot(slot [, force])` | done — the usage string confirms the shape this file already carried |
@@ -669,7 +668,7 @@ register shims calling one eight-instruction routine; the tenth detours
 | `0x49f7aa`, `0x49b193` | chat type `0x5E` is `CHAT_MSG_HARDCORE` | done |
 | `0x5aad29` | appends the challenge mask to `CMSG_CHAR_CREATE` | done (`messages::client::char_create`) |
 | `0x46abc4`, `0x46acf4` | registers / unregisters `GetSelectedChallengeModes` and `SetSelectedChallengeModes` as Lua globals (table at `0xd062a8`, registrar `0x704120`) | **nothing to do, and worth knowing why**: the realm's own `GlueXML/ChallengeList.lua:15-23` defines both in pure Lua `if type(…) ~= "function"`, for exactly our case. Its header says so. We already read the mask it sets |
-| `0x5176d0`, `0x517726` / `0x517840`, `0x517886` | `UnitMana` / `UnitManaMax` append a second value read from `[unit+0x110]+0x44` / `+0x5c`, gated on a byte global being `0x0B` — on the evidence, a druid's real mana pool while shapeshifted. The `+0x60` hook of each pair exists only to preserve the unit pointer for the `+0xb6`/`+0xa6` one, which checks the first is installed by reading its own `jmp` opcode back | read, not ported: **nothing in the corpus reads a second return from either**, and the gating byte is a runtime value this static read cannot name. Port it when an addon asks |
+| `0x5176d0`, `0x517726` / `0x517840`, `0x517886` | `UnitMana` / `UnitManaMax` append a second value read from `[unit+0x110]+0x44` / `+0x5c`, gated on a byte global being `0x0B` — on the evidence, a druid's real mana pool while shapeshifted. The `+0x60` hook of each pair exists only to preserve the unit pointer for the `+0xb6`/`+0xa6` one, which checks the first is installed by reading its own `jmp` opcode back | done for the player's own unit when it is a druid (`script/unit/bindings.rs`): the mana slot of `UnitState::powers` behind the active power. The gating byte is a runtime value this static read cannot name, so no other unit carries the second value |
 | `0x48e2fe` | `GetItemInfo` appends one number, `[item+0x28]` | read, not ported: the field is unnamed and no addon reads an 11th return |
 | `0x4ce715`, `0x4ce75d` | `GetAuctionSellItemInfo` appends a number (`[rec+0x60]`) and a string (`0x52ae00`), with the empty-slot arm padding to the same arity | read, not ported: same — unnamed fields, no consumer |
 | `0x4f161a`, `0x4f1986` | `CreateMacro` arg 2 / `EditMacro` arg 3 take a branch when a type test passes, bypassing the stock handling | read, not ported: our `CreateMacro` already takes a numeric icon index (its own usage string's shape), and which *other* type this admits is not decidable from the branch alone |
@@ -4287,8 +4286,8 @@ the map to change it (`pfUI/modules/map.lua:67`). The base is re-read whenever t
 not the one this last wrote, which is the signature of another writer — so their setting is what
 gets faded rather than what gets overwritten, and closing the map restores it.
 
-`GetSpeed()` is the movement test: 1.12 has no "is the player moving" verb, and that one is ours,
-always present, and 0 standing still by construction — the same move flags the engine answers
+`GetUnitSpeed("player")` is the movement test: 1.12 has no "is the player moving" verb, and that
+one is ours, always present, and 0 standing still by construction — the same move flags the engine answers
 `IsSwimming` and `IsMounted` from, so it cannot disagree with them about the same frame.
 
 ### `Dismount` and `CancelShapeshiftForm`, because our own port calls them
@@ -5632,3 +5631,50 @@ where the DLL answers `0`. The file and account verbs stay inside `CustomFiles`.
 Left out for want of data: an item's `duration` column answers `0`; `rangedModRange` is the
 float the descriptor holds; a spell that exists but is not in the book answers `nil` from
 `IsSpellUsable`, since the usability rule reads the book entry.
+
+## SuperWoW and UnitXP_SP3: brought to the DLLs' shapes
+
+| area | what answers |
+|---|---|
+| unit grammar | a GUID, `markN`, and either with `target` or `owner` behind it name a unit in every verb that takes a token. A GUID no live token names is asked of the app and answers from the next frame (`UiScript::guid_asks`, `set_guid_units`); the ask lapses when nothing repeats it. `SetMouseoverUnit` takes the same grammar |
+| `Usage:` raises | `UnitPosition`, `TrackUnit`, `UntrackUnit`, `CanLootUnit`, `UnitNameplate`, `GetMapBoundaries`, `GetMapPositionWorldLoc`, `GetQuestIDForLogIndex`, `GetQuestLinkForLogIndex` and `GetQuestLinkForID` raise the DLL's own usage line on a missing or mistyped argument. A token naming nothing still answers nil |
+| `GetActionText` | `text, type, id` on a filled slot: `"MACRO"` with the index `GetMacroInfo` takes, `"ITEM"` or `"SPELL"` with the id. The text of a spell or item slot stays nil; an empty slot is a single nil |
+| `SpellInfo` | the fourth and fifth values are the spell's `SpellRange.dbc` row, unmodified; nil with no range table |
+| `GetSpeed` | `runSpeed, swimSpeed`, the speed block's two rates |
+| `UnitMana`, `UnitManaMax` | a druid's own unit appends its mana pool |
+| `GetContainerItemInfo` | a lone item with a finite charge pool answers its charges as a negative count |
+| `UnitXP` gate | two arguments reach the dispatcher; one argument is the stock experience getter. Words are read as the DLL reads them (a number is a word, a numeric string is a number) |
+| `distanceBetween` | the five meters: `ranged` (both combat reaches off), `meleeAutoAttack` (the planar distance less the swing reach; the plain distance across six yards of height), `AoE`, `chains` (bounding radii), `Gaussian` (centre to centre). Either unit may be any token or GUID; with no world position for a pair it falls back to the measured reach |
+| `inSight`, `behind` | `true`, `false`, or nil for a unit that is not there; `behindThreshold` reads and sets the angle |
+| `target` | every mode answers `true` or `false` in the call and reads the pool the app publishes each frame (`set_unitxp_scan`: attackable units within 100 yards with position, line of sight and view angle). `nearestEnemy`, `mostHP`, `worldBoss`, the plain cycle in GUID order, the distance-banded cycle, the marked cycle with its order string, `rangeCone` (2.2), `farRange` (41), and the in-combat filter. The choice goes out through the selection queue `TargetUnit` uses |
+| `timer` | `arm` answers ids from 1, `disarm` answers whether the id was armed, `size` counts |
+| `notify`, `onEvent`, `version`, `performanceProfile`, `gameLocale` | the DLL's return shapes; `notify` raises the window's attention request |
+| switches and numbers | the nameplate, camera, frame-cap and combat-text words store their value, clamp it as the DLL does and answer it back. `modernNameplateDistance` is the `NameplateOcclusion` CVar and `hideCritterNameplate` the inverse of `nameplateShowCritters` |
+| `weatherAlwaysClear` | applied: a suppressed rain, snow or sandstorm arrives as clear weather |
+| `hideEXPtext` | applied: the floating experience number is not spawned |
+
+Left out on purpose: the camera words (`cameraHeight`, `cameraPitch`, the two displacements,
+`cameraFollowTarget`, `cameraOrganicSmooth`, `cameraPinHeight`) and `FPScap` /
+`backgroundFPScap` are stored and answered and move nothing, since they are the DLL's own
+camera and frame pacing. `addCombatText` answers `false` and `combatTextSP3` stores its
+settings: the DLL's second combat-text layer is not drawn. `prioritizeTargetNameplate`,
+`prioritizeMarkedNameplate`, `nameplateCombatFilter` and `showInCombatNameplatesNearPlayer`
+are stored only. `screenshot` writes nothing and `notify "systemSound"` plays nothing.
+`debug "breakpoint"` answers nil. `SetMouseoverUnit` keeps nampower's `1`-or-nil return.
+`CombatLogAdd` ignores a bad argument instead of raising. `ImportFile`, `ExportFile` and the
+clipboard verbs are outside this pass. A GUID is written as sixteen hex digits, with or without
+`0x`, or as `0x` and eight; shorter spellings are not read as GUIDs. The app-side verbs that
+act on a unit (`TargetUnit`, `CastSpellByName` with a unit, the interact verbs) resolve the
+stock tokens only, so a GUID handed to one of them does nothing.
+
+Left out for want of data: `GetSoundDevices`, `GetNumSoundDrivers`, `GetLoadedSoundDriver`
+and `GetSoundDriverName` are undefined, since the audio back end has no driver list that
+matches the DLL's. `GetWeaponEnchantInfo` and `GetWeaponEnchantID` answer for the player
+only; another player's weapon enchants are not fed. `UnitPosition` is nil for a party, raid
+or pet token out of sight. `UnitBuff` and `UnitDebuff` answer for the tokens the aura feed
+pushes, not for a GUID. `GetQuestLinkForID` answers quests in the log only. A `/tooltip`
+first line in a macro does not lend the macro a spell's count and cooldown.
+`GameTooltip:SetHyperlink("quest:…")` draws nothing. `UNIT_CASTEVENT` has no `MAINHAND` or
+`OFFHAND` rows. `behind` does not apply the DLL's extra rule for a creature that is
+targeting the player. The `HealingText`, `SelectionCircleStyle` 2-4, `InterfaceVolume` and
+`NameplateMotion` 2-3 CVars are stored only.

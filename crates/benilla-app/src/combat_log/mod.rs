@@ -285,9 +285,22 @@ fn on_environmental_damage_log(In(ev): In<SessionEvent>, c: Ctx, mut l: Sinks) {
     }
 }
 
-fn on_xp_gain(In(ev): In<SessionEvent>, c: Ctx, mut l: Sinks) {
+fn on_xp_gain(
+    In(ev): In<SessionEvent>,
+    c: Ctx,
+    mut l: Sinks,
+    unitxp: Option<Res<crate::target::UnitXpApplied>>,
+) {
     if let SessionEvent::XpGain(x) = ev {
-        text::xp_gain(x, &c.index, &c.self_guid, &mut l.text, &mut l.log);
+        // UnitXP_SP3's `hideEXPtext` drops the floating line and nothing else.
+        let floating = !unitxp.is_some_and(|u| u.0.hide_exp_text);
+        text::xp_gain(
+            x,
+            &c.index,
+            &c.self_guid,
+            floating.then_some(&mut l.text),
+            &mut l.log,
+        );
     }
 }
 

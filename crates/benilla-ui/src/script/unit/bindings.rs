@@ -887,6 +887,18 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
 
     // UnitMana/UnitManaMax(unit): the current and maximum of whatever power the unit uses; 1.12
     // has no `UnitPower` and no power-type argument.
+    //
+    // SuperWoW appends a second value for a druid's own unit: the mana pool, whatever form the
+    // druid is in, so `UnitMana("player")` reads `energy, mana` as a cat and `mana, mana` in
+    // caster form. Every other unit keeps the single stock value, so the arity only moves for
+    // the one class the DLL moves it for.
+    fn druid_mana(lua: &Lua, token: &Option<String>, max: bool) -> Option<i64> {
+        let model = lua.app_data_ref::<Model>().expect("model app_data");
+        let me = model.unit("player")?;
+        let u = model.unit(token.as_deref()?)?;
+        (u.guid == me.guid && u.class_file.as_deref() == Some("DRUID"))
+            .then(|| i64::from(if max { u.max_powers[0] } else { u.powers[0] }))
+    }
     g.set(
         "UnitMana",
         lua.create_function(|lua, token: Value| {
@@ -895,7 +907,11 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
                 token,
                 r#"Usage: UnitMana("unit")"#,
             )?);
-            with_unit(lua, &token, 0i64, |u| i64::from(u.power))
+            let power = with_unit(lua, &token, 0i64, |u| i64::from(u.power))?;
+            // One value unless the druid arm answers: a trailing nil would still be an arity.
+            Ok(std::iter::once(power)
+                .chain(druid_mana(lua, &token, false))
+                .collect::<mlua::Variadic<i64>>())
         })?,
     )?;
     g.set(
@@ -906,7 +922,11 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
                 token,
                 r#"Usage: UnitManaMax("unit")"#,
             )?);
-            with_unit(lua, &token, 0i64, |u| i64::from(u.max_power))
+            let power = with_unit(lua, &token, 0i64, |u| i64::from(u.max_power))?;
+            // One value unless the druid arm answers: a trailing nil would still be an arity.
+            Ok(std::iter::once(power)
+                .chain(druid_mana(lua, &token, true))
+                .collect::<mlua::Variadic<i64>>())
         })?,
     )?;
 

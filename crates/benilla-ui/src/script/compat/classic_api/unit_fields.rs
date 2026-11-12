@@ -70,15 +70,7 @@ fn with_unit<T>(lua: &Lua, token: &Option<String>, f: impl FnOnce(&UnitState) ->
 /// The reach measured for `token`: its own entry, or — for a GUID or any other spelling the app
 /// does not measure under — the entry of whichever measured token names the same unit.
 fn reach_of(model: &Model, token: &str) -> Option<UnitReach> {
-    if let Some(r) = model.unit_reach.get(&token.to_ascii_lowercase()) {
-        return Some(*r);
-    }
-    let guid = model.unit(token).map(|u| u.guid).filter(|g| *g != 0)?;
-    model
-        .unit_reach
-        .iter()
-        .find(|(t, _)| model.unit(t).is_some_and(|u| u.guid == guid))
-        .map(|(_, r)| *r)
+    model.reach(token)
 }
 
 /// The squared distance from the player to `token`'s unit, `None` when either has no known place.

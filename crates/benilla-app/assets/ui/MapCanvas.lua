@@ -2338,10 +2338,12 @@ local function BuildCanvas()
 	-- another writer, and it makes their setting the thing that gets faded rather than the thing
 	-- that gets overwritten.
 	--
-	-- `GetSpeed()` is the movement test: 1.12 has no "is the player moving" verb, and this one is
-	-- ours, always present, and 0 standing still by construction (`compat/superwow.rs`) — the same
-	-- move flags the engine answers `IsSwimming` and `IsMounted` from, so it cannot disagree with
-	-- them about what the player is doing this frame.
+	-- `GetUnitSpeed("player")` is the movement test: 1.12 has no "is the player moving" verb, and
+	-- this one is ours, always present, and 0 standing still by construction (its first value is
+	-- the current speed, `compat/classic_api/unit_fields.rs`) — the same move flags the engine
+	-- answers `IsSwimming` and `IsMounted` from, so it cannot disagree with them about what the
+	-- player is doing this frame. SuperWoW's `GetSpeed()` is no use here: it is the run *rate*,
+	-- 7 at rest.
 	local fadeBase, fadeApplied
 	local function FadeWhileMoving()
 		if not map:IsVisible() then
@@ -2353,7 +2355,7 @@ local function BuildCanvas()
 			fadeBase = now -- somebody else wrote it: that is the alpha to fade FROM
 		end
 		local want = fadeBase or 1
-		if pct > 0 and GetSpeed and GetSpeed() > 0 then
+		if pct > 0 and GetUnitSpeed and GetUnitSpeed("player") > 0 then
 			want = want * (1 - pct / 100)
 		end
 		if math.abs(now - want) > 0.001 then

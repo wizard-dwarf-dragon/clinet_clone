@@ -7,7 +7,7 @@
 pub(in crate::script) mod classic_api;
 mod nampower;
 mod superwow;
-mod unitxp;
+pub(in crate::script) mod unitxp;
 mod vanilla_helpers;
 
 pub(super) fn install(lua: &mlua::Lua) -> mlua::Result<()> {

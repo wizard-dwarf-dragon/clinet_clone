@@ -2363,3 +2363,52 @@ fn unit_guid_raises_on_a_word_that_is_no_token() {
         .eval::<bool>(r#"return UnitGUID("party4") == nil and UnitGUID() == nil"#)
         .unwrap());
 }
+
+/// SuperWoW's druid pair: the player's own unit, when a druid, answers its mana pool behind the
+/// active power. Any other class, and any other unit, keeps the single stock value.
+#[test]
+fn unit_mana_appends_a_druids_own_mana_pool() {
+    let mut s = UiScript::new().unwrap();
+    let cat = UnitState {
+        exists: true,
+        guid: 7,
+        class_file: Some("DRUID".into()),
+        power_type: 3,
+        power: 60,
+        max_power: 100,
+        powers: [1200, 0, 0, 60, 0],
+        max_powers: [2000, 0, 0, 100, 0],
+        ..Default::default()
+    };
+    s.set_unit("player", Some(cat.clone()));
+    assert_eq!(
+        s.eval::<(i64, i64, i64, i64)>(
+            r#"local a, b = UnitMana("player") local c, d = UnitManaMax("player")
+               return a, b, c, d"#
+        )
+        .unwrap(),
+        (60, 1200, 100, 2000)
+    );
+    // Another druid is not the player's own unit.
+    s.set_unit(
+        "target",
+        Some(UnitState {
+            guid: 8,
+            ..cat.clone()
+        }),
+    );
+    assert_eq!(s.arity(r#"UnitMana("target")"#).unwrap(), 1);
+    assert_eq!(s.arity(r#"UnitManaMax("target")"#).unwrap(), 1);
+    // The player targeting itself is.
+    s.set_unit("target", Some(cat.clone()));
+    assert_eq!(s.arity(r#"UnitMana("target")"#).unwrap(), 2);
+    s.set_unit(
+        "player",
+        Some(UnitState {
+            class_file: Some("ROGUE".into()),
+            ..cat
+        }),
+    );
+    assert_eq!(s.arity(r#"UnitMana("player")"#).unwrap(), 1);
+    assert_eq!(s.arity(r#"UnitManaMax("player")"#).unwrap(), 1);
+}

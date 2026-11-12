@@ -7,6 +7,7 @@
 use mlua::{Lua, Value};
 
 use super::super::Model;
+use crate::script::binding_abi::string_arg;
 
 /// A quest chat link, the DLL's own `|cffffff00|Hquest:%d:%d|h[%s]|h|r` (its format string, read
 /// off `SuperWoWhook.dll`). Shared by `GetQuestLinkForLogIndex` and `GetQuestLinkForID`, which
@@ -43,6 +44,21 @@ fn position_values(position: Option<(f32, f32, f32)>) -> (Value, Value, Value) {
 const SUPERWOW_VERSION: &str = "2.2";
 const SUPERWOW_STRING: &str = "SuperWoW 2.2 by Balake";
 
+/// A row or id argument under the DLL's `lua_isnumber` test: a number or a numeric string is
+/// the value, anything else raises the function's own `Usage:` line. A negative or fractional
+/// number passes the test and names no row, which is `None` rather than a raise.
+fn index_arg(lua: &Lua, v: Value, usage: &'static str) -> mlua::Result<Option<usize>> {
+    match lua.coerce_number(v)? {
+        Some(n) => Ok((n >= 0.0 && n.is_finite()).then_some(n as usize)),
+        None => Err(mlua::Error::RuntimeError(usage.into())),
+    }
+}
+
+/// [`index_arg`] narrowed to the world map's continent and zone indices.
+fn map_index(lua: &Lua, v: Value, usage: &'static str) -> mlua::Result<Option<u32>> {
+    Ok(index_arg(lua, v, usage)?.and_then(|i| u32::try_from(i).ok()))
+}
+
 pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     let g = lua.globals();
     g.set("SUPERWOW_VERSION", SUPERWOW_VERSION)?;
@@ -66,7 +82,8 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     // row's, which is what a receiver's tooltip shows.
     g.set(
         "GetQuestIDForLogIndex",
-        lua.create_function(|lua, index: Option<usize>| {
+        lua.create_function(|lua, index: Value| {
+            let index = index_arg(lua, index, "Usage: GetQuestIDForLogIndex(questIndex)")?;
             let model = lua.app_data_ref::<Model>().expect("model app_data");
             Ok(index
                 .and_then(|i| i.checked_sub(1))
@@ -76,7 +93,8 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     )?;
     g.set(
         "GetQuestLinkForLogIndex",
-        lua.create_function(|lua, index: Option<usize>| {
+        lua.create_function(|lua, index: Value| {
+            let index = index_arg(lua, index, "Usage: GetQuestLinkForLogIndex(questIndex)")?;
             let model = lua.app_data_ref::<Model>().expect("model app_data");
             Ok(index
                 .and_then(|i| i.checked_sub(1))
@@ -100,7 +118,9 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     // what upstream answers on the first call for one.
     g.set(
         "GetQuestLinkForID",
-        lua.create_function(|lua, quest_id: Option<u32>| {
+        lua.create_function(|lua, quest_id: Value| {
+            let quest_id = index_arg(lua, quest_id, "Usage: GetQuestLinkForID(questID)")?
+                .and_then(|id| u32::try_from(id).ok());
             let model = lua.app_data_ref::<Model>().expect("model app_data");
             Ok(quest_id.filter(|id| *id != 0).and_then(|id| {
                 model
@@ -118,12 +138,10 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     // `docs/ADDON_COMPAT.md` — party/raid/pet aren't wired yet, so read as absent, not an error).
     g.set(
         "UnitPosition",
-        lua.create_function(|lua, token: Option<String>| {
+        lua.create_function(|lua, token: Value| {
+            let token = string_arg(lua, token, "Usage: UnitPosition(\"unit\")")?;
             let model = lua.app_data_ref::<Model>().expect("model app_data");
-            let position = token
-                .as_deref()
-                .and_then(|t| model.unit(t))
-                .and_then(|u| u.position);
+            let position = model.unit(&token).and_then(|u| u.position);
             Ok(position_values(position))
         })?,
     )?;
@@ -195,13 +213,22 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
         "SetMouseoverUnit",
         lua.create_function(|lua, token: Option<String>| {
             let mut model = lua.app_data_mut::<Model>().expect("model app_data");
-            model.mouseover_override = token
+            // Through the one resolver every unit verb shares, so a GUID, a `markN` or an `owner`
+            // suffix pins as a plain token does. `"mouseover"` itself is the exception: the
+            // resolver would consult the override, so that one token reads the engine's own
+            // hover and `SetMouseoverUnit("mouseover")` cannot alias onto its own stale value.
+            let guid = token
                 .as_deref()
-                // `Model::unit` would consult the override itself; read the token map directly so
-                // `SetMouseoverUnit("mouseover")` cannot alias onto its own stale value.
-                .and_then(|t| model.units_by_lower.get(&t.to_ascii_lowercase()))
+                .and_then(|t| {
+                    if t.eq_ignore_ascii_case("mouseover") {
+                        model.units_by_lower.get("mouseover")
+                    } else {
+                        model.unit(t)
+                    }
+                })
                 .map(|u| u.guid)
                 .filter(|g| *g != 0);
+            model.mouseover_override = guid;
             Ok(model
                 .unit("mouseover")
                 .is_some_and(|u| u.guid != 0)
@@ -213,8 +240,8 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     // `spellbook::spell_display`, the same two-source lookup ClassicAPI's `C_Spell` getters read:
     // the player's own book, then the host's `Spell.dbc` probe — so this reaches every shipped
     // spell, as the real mod does, and not just the ~200 one character has learned. The range pair
-    // is still unbuilt (`SpellRange.dbc` is not on the probe), and the no-host case narrows to the
-    // book alone (`docs/ADDON_COMPAT.md`).
+    // is the spell's `SpellRange.dbc` row through the host's range probe, unmodified; the no-host
+    // case narrows to the book alone and a nil pair (`docs/ADDON_COMPAT.md`).
     g.set(
         "SpellInfo",
         lua.create_function(|lua, spell_id: Option<u32>| {
@@ -224,6 +251,7 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
             else {
                 return Ok(mlua::MultiValue::new());
             };
+            let range = spell_id.and_then(|id| super::classic_api::spell::table_range(&model, id));
             let s = |v: Option<&str>| -> Value {
                 v.map_or(Value::Nil, |t| {
                     lua.create_string(t).map_or(Value::Nil, Value::String)
@@ -240,10 +268,10 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
                 // cast — which is what it did, once per `UNIT_CASTEVENT`.
                 s(Some(d.rank.as_deref().unwrap_or(""))),
                 s(d.icon.as_deref()),
-                // Range is on no source this probe carries; the wiki's last two returns are nil
-                // rather than a fabricated 0, which an addon would read as "melee".
-                Value::Nil,
-                Value::Nil,
+                // With no range table behind the VM the pair is nil rather than a fabricated 0,
+                // which an addon would read as "melee".
+                range.map_or(Value::Nil, |(min, _)| Value::Number(min)),
+                range.map_or(Value::Nil, |(_, max)| Value::Number(max)),
             ]))
         })?,
     )?;
@@ -310,7 +338,9 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     // order the row is laid out in and the only order with any evidence behind it.
     g.set(
         "GetMapBoundaries",
-        lua.create_function(|lua, (c, z): (Option<u32>, Option<u32>)| {
+        lua.create_function(|lua, (c, z): (Value, Value)| {
+            const USAGE: &str = "Usage: GetMapBoundaries(continentIndex, zoneIndex)";
+            let (c, z) = (map_index(lua, c, USAGE)?, map_index(lua, z, USAGE)?);
             let model = lua.app_data_ref::<Model>().expect("model app_data");
             let Some((l, r, t, b)) = c.and_then(|c| {
                 crate::script::worldmap::loc_rect_at(&model.worldmap, c, z.unwrap_or(0))
@@ -327,23 +357,28 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     )?;
     g.set(
         "GetMapPositionWorldLoc",
-        lua.create_function(
-            |lua, (c, z, map_x, map_y): (Option<u32>, Option<u32>, Option<f64>, Option<f64>)| {
-                let model = lua.app_data_ref::<Model>().expect("model app_data");
-                let rect = c.and_then(|c| {
-                    crate::script::worldmap::loc_rect_at(&model.worldmap, c, z.unwrap_or(0))
-                });
-                let (Some((l, r, t, b)), Some(u), Some(v)) = (rect, map_x, map_y) else {
-                    return Ok(mlua::MultiValue::new());
-                };
-                let wy = f64::from(l) - (f64::from(l) - f64::from(r)) * u;
-                let wx = f64::from(t) - (f64::from(t) - f64::from(b)) * v;
-                Ok(mlua::MultiValue::from_vec(vec![
-                    Value::Number(wx),
-                    Value::Number(wy),
-                ]))
-            },
-        )?,
+        lua.create_function(|lua, (c, z, map_x, map_y): (Value, Value, Value, Value)| {
+            const USAGE: &str =
+                "Usage: GetMapPositionWorldLoc(continentIndex, zoneIndex, mapX, mapY)";
+            let (c, z) = (map_index(lua, c, USAGE)?, map_index(lua, z, USAGE)?);
+            let (map_x, map_y) = (lua.coerce_number(map_x)?, lua.coerce_number(map_y)?);
+            if map_x.is_none() || map_y.is_none() {
+                return Err(mlua::Error::RuntimeError(USAGE.into()));
+            }
+            let model = lua.app_data_ref::<Model>().expect("model app_data");
+            let rect = c.and_then(|c| {
+                crate::script::worldmap::loc_rect_at(&model.worldmap, c, z.unwrap_or(0))
+            });
+            let (Some((l, r, t, b)), Some(u), Some(v)) = (rect, map_x, map_y) else {
+                return Ok(mlua::MultiValue::new());
+            };
+            let wy = f64::from(l) - (f64::from(l) - f64::from(r)) * u;
+            let wx = f64::from(t) - (f64::from(t) - f64::from(b)) * v;
+            Ok(mlua::MultiValue::from_vec(vec![
+                Value::Number(wx),
+                Value::Number(wy),
+            ]))
+        })?,
     )?;
 
     // TrackUnit("unit") / UntrackUnit("unit"): put a minimap tracking dot on a named unit, and
@@ -363,16 +398,16 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     // cell, hover name and distance cull, and nothing new had to be drawn. A token naming
     // nothing live is ignored rather than raising: pfUI calls these on units that may have just
     // left the group, which is exactly the case its `pcall` is defending against.
-    for (name, track) in [("TrackUnit", true), ("UntrackUnit", false)] {
+    for (name, usage, track) in [
+        ("TrackUnit", "Usage: TrackUnit(\"unit\")", true),
+        ("UntrackUnit", "Usage: UntrackUnit(\"unit\")", false),
+    ] {
         g.set(
             name,
-            lua.create_function(move |lua, token: Option<String>| {
+            lua.create_function(move |lua, token: Value| {
+                let token = string_arg(lua, token, usage)?;
                 let mut model = lua.app_data_mut::<Model>().expect("model app_data");
-                let guid = token
-                    .as_deref()
-                    .and_then(|t| model.unit(t))
-                    .map(|u| u.guid)
-                    .filter(|g| *g != 0);
+                let guid = model.unit(&token).map(|u| u.guid).filter(|g| *g != 0);
                 if let Some(guid) = guid {
                     if track {
                         model.tracked_units.insert(guid);
@@ -399,9 +434,11 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     // 1 or nil, the shape every 1.12 predicate answers in, which an addon tests with `== 1`.
     g.set(
         "CanLootUnit",
-        lua.create_function(|lua, token: Option<String>| {
+        lua.create_function(|lua, token: Value| {
+            // The usage line spells the name as the DLL's own string does, lower-case `l`.
+            let token = string_arg(lua, token, "Usage: CanlootUnit(\"unit\")")?;
             let model = lua.app_data_ref::<Model>().expect("model app_data");
-            let u = token.as_deref().and_then(|t| model.unit(t));
+            let u = model.unit(&token);
             Ok(crate::script::binding_abi::flag(
                 u.is_some_and(|u| u.dead && u.dynamic_flags & 0x1 != 0),
             ))
@@ -417,12 +454,12 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     // (see `compat/classic_api/nameplate.rs`'s header for the same note about modern's wrapper).
     g.set(
         "UnitNameplate",
-        lua.create_function(|lua, token: Option<String>| {
+        lua.create_function(|lua, token: Value| {
+            let token = string_arg(lua, token, "Usage: UnitNameplate(\"unit\")")?;
             let frame = {
                 let model = lua.app_data_ref::<Model>().expect("model app_data");
-                token
-                    .as_deref()
-                    .and_then(|t| model.unit(t))
+                model
+                    .unit(&token)
                     .map(|u| u.guid)
                     .filter(|g| *g != 0)
                     .and_then(|g| model.nameplates.frame_for_guid(g))
@@ -436,23 +473,19 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // GetSpeed(): the player's own current movement speed in yards a second, from the per-tick
-    // posture snapshot — the engine side computes it with `net.rs`'s `current_speed`, which is
-    // the reference's own `CMovement::GetCurrentSpeed 0x7c4c90` walk (swimming first, then walk
-    // mode as `min(walk, run)`, then run, each backward leg a `min` with its forward field).
-    //
-    // **What could not be settled**: upstream publishes no usage string for this one (it takes no
-    // argument) and no addon in grom's corpus calls it, so whether its number is the *current*
-    // speed or the unit's *run* speed is not knowable from here. Current is the reading taken,
-    // because it is the one function in the client named after speed that a hook would return,
-    // and because it is the strictly more informative of the two — a snare or a mount shows in
-    // it. The consequence to know: standing still, this is 0, exactly as the reference's own
-    // getter is (`flags & ANY_MOVE == 0`).
+    // GetSpeed() → runSpeed, swimSpeed: the player's two speed rates in yards a second, where 7
+    // is an unbuffed run. They are the speed block's own `run` and `swim` fields, the rates the
+    // server sets with a mount, a snare or a swim-speed buff, so the pair holds its value while
+    // the player stands still; the speed the player is moving at this tick is a different
+    // number, which ClassicAPI's `GetUnitSpeed` answers.
     g.set(
         "GetSpeed",
         lua.create_function(|lua, ()| {
             let model = lua.app_data_ref::<Model>().expect("model app_data");
-            Ok(f64::from(model.self_movement.speed))
+            Ok((
+                f64::from(model.self_movement.run_speed),
+                f64::from(model.self_movement.swim_speed),
+            ))
         })?,
     )?;
 
@@ -766,7 +799,7 @@ mod tests {
         for call in [
             "GetQuestIDForLogIndex(3)",
             "GetQuestIDForLogIndex(0)",
-            "GetQuestIDForLogIndex()",
+            "GetQuestIDForLogIndex(-1)",
         ] {
             assert_eq!(
                 s.eval::<Option<u32>>(&format!("return {call}")).unwrap(),
@@ -982,11 +1015,6 @@ mod tests {
             None,
             "quest 0 is a header's id, never a quest"
         );
-        assert_eq!(
-            s.eval::<Option<String>>("return GetQuestLinkForID()")
-                .unwrap(),
-            None
-        );
     }
 
     /// The map pair: `GetMapBoundaries` hands back the `WorldMapArea` rect, and
@@ -1076,15 +1104,12 @@ mod tests {
                 .unwrap(),
             None
         );
-        assert_eq!(
-            s.eval::<Option<f64>>("return GetMapPositionWorldLoc(1, 1, 0.5)")
-                .unwrap(),
-            None,
-            "a missing coordinate is not a zero"
-        );
-        assert_eq!(
-            s.eval::<Option<f64>>("return GetMapBoundaries()").unwrap(),
-            None
+        let err = s
+            .eval::<Option<f64>>("return GetMapPositionWorldLoc(1, 1, 0.5)")
+            .unwrap_err();
+        assert!(
+            format!("{err}").contains("Usage: GetMapPositionWorldLoc("),
+            "a missing coordinate is not a zero: {err}"
         );
     }
 
@@ -1110,7 +1135,7 @@ mod tests {
         s.run(
             r#"TrackUnit("raid1") TrackUnit("raid2") TrackUnit("raid3")
                TrackUnit("raid2")
-               TrackUnit("raid9") TrackUnit()"#,
+               TrackUnit("raid9")"#,
         )
         .unwrap();
         assert_eq!(
@@ -1120,7 +1145,7 @@ mod tests {
         );
         assert!(s.errors().is_empty(), "handler errors: {:?}", s.errors());
 
-        s.run(r#"UntrackUnit("raid3") UntrackUnit("raid9") UntrackUnit()"#)
+        s.run(r#"UntrackUnit("raid3") UntrackUnit("raid9")"#)
             .unwrap();
         assert_eq!(s.tracked_units(), vec![0x10, 0x30]);
         assert!(
@@ -1167,23 +1192,27 @@ mod tests {
             None,
             "no snapshot at all"
         );
-        assert_eq!(s.eval::<Option<i64>>("return CanLootUnit()").unwrap(), None);
     }
 
-    /// `GetSpeed()` reads the posture snapshot's own number, and is 0 before anything feeds one.
+    /// `GetSpeed()` is the run and swim rates, not the speed moved at: a moving player's current
+    /// speed does not show in it, and both are 0 before the speed block arrives.
     #[test]
-    fn get_speed_reads_the_fed_snapshot() {
+    fn get_speed_is_the_run_and_swim_rates() {
         let mut s = UiScript::new().unwrap();
         assert_eq!(
-            s.eval::<f64>("return GetSpeed()").unwrap(),
-            0.0,
-            "standing still — and before the first feed, which read the same"
+            s.eval::<(f64, f64)>("return GetSpeed()").unwrap(),
+            (0.0, 0.0)
         );
         s.set_self_movement(crate::script::SelfMovement {
-            speed: 14.0, // epic mount
+            speed: 2.5,      // walking
+            run_speed: 14.0, // epic mount
+            swim_speed: 4.722_222,
             ..Default::default()
         });
-        assert_eq!(s.eval::<f64>("return GetSpeed()").unwrap(), 14.0);
+        let (run, swim) = s.eval::<(f64, f64)>("return GetSpeed()").unwrap();
+        assert_eq!(run, 14.0);
+        assert!((swim - 4.722_222).abs() < 1e-5);
+        assert_eq!(s.arity("GetSpeed()").unwrap(), 2);
     }
 
     /// `CombatLogAdd(text)` queues one line per call, in order, for the app to append to
@@ -1255,5 +1284,136 @@ mod tests {
             "the combat log gets both lines; only the flagged one also goes to the raw log"
         );
         assert!(s.errors().is_empty(), "handler errors: {:?}", s.errors());
+    }
+
+    /// Every function the DLL publishes a `Usage:` line for raises that line on a missing or
+    /// mistyped argument. A number passes a `"unit"` argument (`lua_isstring` coerces it) and a
+    /// numeric string passes an index, so neither raises; both simply name nothing.
+    #[test]
+    fn a_missing_or_mistyped_argument_raises_the_dlls_own_usage_line() {
+        let s = UiScript::new().unwrap();
+        for (call, usage) in [
+            ("UnitPosition()", r#"Usage: UnitPosition("unit")"#),
+            ("UnitPosition({})", r#"Usage: UnitPosition("unit")"#),
+            ("TrackUnit()", r#"Usage: TrackUnit("unit")"#),
+            ("UntrackUnit(true)", r#"Usage: UntrackUnit("unit")"#),
+            ("CanLootUnit()", r#"Usage: CanlootUnit("unit")"#),
+            ("UnitNameplate()", r#"Usage: UnitNameplate("unit")"#),
+            (
+                "GetMapBoundaries()",
+                "Usage: GetMapBoundaries(continentIndex, zoneIndex)",
+            ),
+            (
+                "GetMapBoundaries(1)",
+                "Usage: GetMapBoundaries(continentIndex, zoneIndex)",
+            ),
+            (
+                "GetMapPositionWorldLoc(1, 1, 'x', 0.5)",
+                "Usage: GetMapPositionWorldLoc(continentIndex, zoneIndex, mapX, mapY)",
+            ),
+            (
+                "GetQuestIDForLogIndex()",
+                "Usage: GetQuestIDForLogIndex(questIndex)",
+            ),
+            (
+                "GetQuestLinkForLogIndex('one')",
+                "Usage: GetQuestLinkForLogIndex(questIndex)",
+            ),
+            ("GetQuestLinkForID()", "Usage: GetQuestLinkForID(questID)"),
+        ] {
+            let err = s
+                .eval::<mlua::MultiValue>(&format!("return {call}"))
+                .unwrap_err();
+            assert!(format!("{err}").contains(usage), "{call}: {err}");
+        }
+        for call in [
+            "UnitPosition(5)",
+            "TrackUnit(5)",
+            "CanLootUnit(5)",
+            "UnitNameplate(5)",
+            "GetQuestIDForLogIndex('1')",
+            "GetQuestLinkForID('7')",
+            "GetMapBoundaries('1', '0')",
+        ] {
+            assert!(
+                s.eval::<mlua::MultiValue>(&format!("return {call}"))
+                    .is_ok(),
+                "{call} passes the type test"
+            );
+        }
+    }
+
+    /// `SetMouseoverUnit` takes the whole unit grammar: a GUID pins the unit it names, and a
+    /// GUID naming nothing clears.
+    #[test]
+    fn set_mouseover_unit_takes_a_guid() {
+        let mut s = UiScript::new().unwrap();
+        s.set_unit(
+            "target",
+            Some(UnitState {
+                exists: true,
+                guid: 0xAB,
+                name: Some("Framed".into()),
+                ..Default::default()
+            }),
+        );
+        assert_eq!(
+            s.eval::<Option<i64>>(r#"return SetMouseoverUnit("0x00000000000000AB")"#)
+                .unwrap(),
+            Some(1)
+        );
+        assert_eq!(
+            s.eval::<String>(r#"return UnitName("mouseover")"#).unwrap(),
+            "Framed"
+        );
+        assert_eq!(
+            s.eval::<Option<i64>>(r#"return SetMouseoverUnit("0x00000000000000CD")"#)
+                .unwrap(),
+            None,
+            "a GUID naming nothing live clears the pin"
+        );
+        assert!(!s.eval::<bool>(r#"return UnitExists("mouseover")"#).unwrap());
+    }
+
+    /// `SpellInfo`'s fourth and fifth values are the spell's `SpellRange.dbc` row, bare: the
+    /// player's range modifier does not move them, and with no range table they are nil, not 0.
+    #[test]
+    fn spell_info_carries_the_range_rows_own_pair() {
+        use crate::script::RecValue;
+
+        let mut s = UiScript::new().unwrap();
+        s.set_spellbook(SpellBookState {
+            slots: vec![SpellSlotView {
+                spell_id: 116,
+                name: "Frostbolt".into(),
+                rank: Some("Rank 1".into()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        assert_eq!(
+            s.eval::<(Option<f64>, Option<f64>)>(
+                "local _, _, _, lo, hi = SpellInfo(116) return lo, hi"
+            )
+            .unwrap(),
+            (None, None),
+            "no range table behind the VM"
+        );
+        assert_eq!(s.arity("SpellInfo(116)").unwrap(), 5);
+
+        s.set_spell_rec_probes(
+            Box::new(|id, field| match (id, field) {
+                (116, "rangeIndex") => Some(RecValue::Int(4)),
+                _ => None,
+            }),
+            Box::new(|_| None),
+        );
+        s.set_spell_range_probe(Box::new(|index| (index == 4).then_some((5.0, 30.0, 0))));
+        s.set_spell_modifier_probe(Box::new(|_, _| Some((0, 110))));
+        assert_eq!(
+            s.eval::<(f64, f64)>("local _, _, _, lo, hi = SpellInfo(116) return lo, hi")
+                .unwrap(),
+            (5.0, 30.0)
+        );
     }
 }

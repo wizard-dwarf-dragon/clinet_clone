@@ -829,27 +829,72 @@ pub(crate) struct AttackTargetRequest;
 #[derive(Message)]
 pub(crate) struct TargetNearestRequest;
 
-/// Publish UnitXP_SP3's enemy candidate pool into the VM, best first, so `UnitXP("target", …)`
-/// can pick **inside the call** (`compat/unitxp.rs`, whose `target_command` carries the why).
+/// How far out a unit is still a UnitXP_SP3 candidate, in yards. The mod walks every object the
+/// client holds; this bound is the streaming radius, past which there is nothing to walk.
+const UNITXP_POOL_RANGE: f32 = 100.0;
+
+/// What [`feed_unitxp_scan`] reads besides the scan itself: the world to trace through and each
+/// unit's speeds, for the reach record of a unit named by raw GUID.
+#[derive(SystemParam)]
+pub(super) struct UnitXpWorld<'w, 's> {
+    // `Option`, like `ui_unit::feed_unit_reach`'s: a UI-only harness builds no physics world, and
+    // without one nothing can be in the way.
+    collide: Option<benilla_world::collision::WorldCollision<'w, 's>>,
+    motion: Query<
+        'w,
+        's,
+        (
+            Option<&'static crate::net::UnitSpeeds>,
+            Option<&'static crate::net::RemoteMotion>,
+        ),
+    >,
+    /// Where a moved UnitXP_SP3 setting lands for the app's own readers.
+    settings: ResMut<'w, UnitXpApplied>,
+}
+
+/// The UnitXP_SP3 settings as scripts last left them (`UnitXP("weatherAlwaysClear", …)`,
+/// `UnitXP("hideEXPtext", …)`), copied out of the VM so a net handler can read them without
+/// holding it.
+#[derive(Resource, Default)]
+pub(crate) struct UnitXpApplied(pub(crate) benilla_ui::script::UnitXpSettings);
+
+/// Publish what the VM needs to answer UnitXP_SP3 and SuperWoW **inside the call**: the enemy
+/// candidate pool `UnitXP("target", …)` picks from (`compat/unitxp.rs`, whose `target_command`
+/// carries the why), and the snapshot and reach of every unit a script names by raw GUID or by
+/// raid mark with no token on it.
 ///
 /// The same bargain [`super::by_name::feed_named_targets`] strikes, in the same set and for the
 /// same reason: the readers of these commands step a cycle and read `"target"` back on the next
 /// line, inside one Lua frame, and a queued-only selection answers a frame late.
 ///
-/// Gated on a script having asked at least once, so a client whose addons never call it walks
+/// The pool is every living unit the player can attack inside [`UNITXP_POOL_RANGE`], with the two
+/// measurements only the app can make — line of sight from the player and the angle off the
+/// camera's axis. Which of them a mode takes, and in what order, is the VM's to decide: the mod's
+/// cycles sort on GUID and band on distance, which a pre-ranked list cannot express.
+///
+/// Each half is gated on a script having asked, so a client whose addons never call either walks
 /// nothing. The snapshot builder is `ui_unit`'s own, so a pooled unit and a token naming the same
 /// unit cannot disagree.
 pub(super) fn feed_unitxp_scan(
     script: Option<NonSendMut<benilla_ui::script::UiScript>>,
     scan: TargetScan,
     ctx: super::by_name::NamedSnapshot,
+    mut world: UnitXpWorld,
 ) {
     let Some(mut script) = script else {
         return;
     };
-    if !script.unitxp_scan_asked() {
+    if let Some(moved) = script.take_unitxp_settings() {
+        world.settings.0 = moved;
+    }
+    let pooling = script.unitxp_scan_asked();
+    let (asks, marks) = script.guid_asks();
+    if !pooling && asks.is_empty() && !marks {
         return;
     }
+    let Ok((self_tf, self_store, _)) = scan.self_q.single() else {
+        return;
+    };
     let snap = crate::ui_unit::SnapshotCtx {
         names: &ctx.names,
         commands: &ctx.commands,
@@ -859,20 +904,66 @@ pub(super) fn feed_unitxp_scan(
         classes: ctx.classes.as_deref().map(|t| &t.0),
         group: &ctx.group,
     };
-    let pool = scan
-        .build(ScanSide::Enemy)
-        .into_iter()
-        .filter_map(|c| {
-            let store = ctx.stores.get(c.entity).ok()?;
-            let position = ctx
-                .positions
-                .get(c.entity)
-                .ok()
-                .map(|tf| (tf.translation.x, tf.translation.y, tf.translation.z));
-            Some(snap.full(c.guid, store, position))
-        })
-        .collect();
-    script.set_unitxp_scan(pool);
+    let eye = self_tf.translation + Vec3::Y * crate::vplates::OCCLUSION_AIM_LIFT;
+    let camera = scan.camera.single().ok().map(|(_, pose)| pose);
+    let mut pool = Vec::new();
+    let mut units = std::collections::HashMap::new();
+    let mut reach = std::collections::HashMap::new();
+    for (entity, net, guid, tf, store) in &scan.units {
+        if !matches!(net.kind, EntityKind::Unit | EntityKind::Player) {
+            continue;
+        }
+        let Some(store) = store else {
+            continue;
+        };
+        let guid = guid.0;
+        let named = asks.contains(&guid) || (marks && ctx.group.raid_target_index(guid) != 0);
+        let candidate = pooling
+            && tf.translation.distance(self_tf.translation) <= UNITXP_POOL_RANGE
+            && scan.is_valid(ScanSide::Enemy, guid, Some(store), self_store);
+        if !named && !candidate {
+            continue;
+        }
+        let unit = snap.full(guid, store, Some(crate::ui_unit::wow_position(tf)));
+        if named {
+            let (speeds, motion) = world.motion.get(entity).unwrap_or((None, None));
+            reach.insert(
+                guid,
+                crate::ui_unit::measure_reach(
+                    world.collide.as_ref(),
+                    (self_tf, self_store),
+                    (tf, Some(store), guid),
+                    (speeds, motion),
+                    ctx.factions.as_deref(),
+                    &ctx.reputations,
+                ),
+            );
+            units.insert(guid, unit.clone());
+        }
+        if candidate {
+            pool.push(benilla_ui::script::UnitXpCandidate {
+                unit,
+                in_sight: world
+                    .collide
+                    .as_ref()
+                    .is_none_or(|c| crate::vplates::camera_can_see(c, eye, tf.translation)),
+                // With no camera every unit is dead ahead, as with no world every unit is in
+                // sight: the harness case, where there is nothing to be off-axis of.
+                view_angle: camera.map_or(0.0, |pose| {
+                    let to_unit = tf.translation - pose.translation;
+                    if to_unit.length_squared() == 0.0 {
+                        0.0
+                    } else {
+                        pose.forward().as_vec3().angle_between(to_unit)
+                    }
+                }),
+            });
+        }
+    }
+    if pooling {
+        script.set_unitxp_scan(pool);
+    }
+    script.set_guid_units(units, reach);
 }
 
 /// Commit the scan's best enemy as the selection, attacking nothing. Nothing eligible is a silent

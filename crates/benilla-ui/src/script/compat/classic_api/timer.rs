@@ -129,14 +129,18 @@ pub(in crate::script) fn arm_named(
 }
 
 /// Flag a row cancelled by id, both where the drain can see it and where it cannot — the same
-/// two places [`handle`]'s `Cancel` writes, and for the same reason.
-pub(in crate::script) fn cancel(lua: &Lua, id: u64) {
+/// two places [`handle`]'s `Cancel` writes, and for the same reason. Answers whether the id named
+/// a row that still owed a fire, which is `UnitXP("timer", "disarm", id)`'s return.
+pub(in crate::script) fn cancel(lua: &Lua, id: u64) -> bool {
     let mut model = lua.app_data_mut::<Model>().expect("model app_data");
-    model.timers_live.remove(&id);
+    if !model.timers_live.remove(&id) {
+        return false;
+    }
     match model.timers.iter_mut().find(|r| r.id == id) {
         Some(row) => row.cancelled = true,
         None => model.timers_cancelled.push(id),
     }
+    true
 }
 
 /// How many rows are armed and not cancelled: `UnitXP("timer", "size")`.

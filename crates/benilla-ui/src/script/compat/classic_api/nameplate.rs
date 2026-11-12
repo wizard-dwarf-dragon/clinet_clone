@@ -293,7 +293,10 @@ mod tests {
                 .unwrap(),
             "a unit with no plate up is nil, not a raise"
         );
-        assert!(s.eval::<bool>("return UnitNameplate() == nil").unwrap());
+        assert!(
+            s.eval::<bool>("return UnitNameplate() == nil").is_err(),
+            "the DLL's usage line, not a nil"
+        );
     }
 
     #[test]

@@ -5,8 +5,8 @@
 //! **SuperWoW publishes three of these under the same names, not lowercase ones.** Its own string
 //! pool lists `IsSwimming`, `IsMounted` and `IsIndoors` with that exact capitalisation (an earlier
 //! note here guessed at `isIndoors`, which would have been a second global nothing calls), so this
-//! one feed answers both mods and there is nothing to alias. `GetSpeed` is SuperWoW's alone and is
-//! the one posture fact not here — see `docs/ADDON_COMPAT.md`.
+//! one feed answers both mods and there is nothing to alias. `GetSpeed` is SuperWoW's alone: the
+//! run and swim rates, carried on the same snapshot (`compat/superwow.rs`).
 
 use super::SelfMovement;
 

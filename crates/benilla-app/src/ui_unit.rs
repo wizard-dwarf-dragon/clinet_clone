@@ -791,10 +791,12 @@ fn feed_self_movement(
                 | move_flags::TURN_RIGHT)
             != 0,
         shapeshift_form: store.map_or(0, |s| s.0.unit_shapeshift_form()),
-        // SuperWoW's `GetSpeed()`: the reference's own `CMovement::GetCurrentSpeed` walk over our
+        // The current speed: the reference's own `CMovement::GetCurrentSpeed` walk over our
         // speed block and the same move flags every field above reads, so the number cannot
         // disagree with `swimming` or `moving` about what the player is doing this tick.
         speed: speeds.map_or(0.0, |s| crate::net::current_speed(&s.0, flags)),
+        run_speed: speeds.map_or(0.0, |s| s.0.run),
+        swim_speed: speeds.map_or(0.0, |s| s.0.swim),
         mouselooking: rig.is_some_and(|r| r.mouselooking()),
     });
 }
@@ -850,42 +852,61 @@ fn feed_unit_reach(
             let Ok((tf, speeds, motion)) = transforms.get(entity) else {
                 continue;
             };
-            let store = tokens.stores.get(entity).ok();
-            let inspectable = benilla_protocol::guid::is_player(guid)
-                && !crate::target::can_attack(
-                    store,
-                    factions.as_deref(),
-                    &reputations,
-                    Some(self_store),
-                );
             reach.insert(
                 token.to_string(),
-                benilla_ui::script::UnitReach {
-                    dist_sq: dist_sq(tf.translation, self_tf.translation),
-                    inspectable,
-                    // Chest to chest: `camera_can_see` lifts and backs off the *target* end
-                    // itself, so lifting the eye here puts both ends at body height and neither
-                    // unit's own floor can count as the thing in the way.
-                    in_sight: collide.as_ref().is_none_or(|c| {
-                        crate::vplates::camera_can_see(
-                            c,
-                            self_tf.translation + Vec3::Y * crate::vplates::OCCLUSION_AIM_LIFT,
-                            tf.translation,
-                        )
-                    }),
-                    player_behind_angle: rear_angle(tf, self_tf.translation),
-                    unit_behind_angle: rear_angle(self_tf, tf.translation),
-                    facing: wow_facing(tf),
-                    // A relayed mover's applied speed. The player's own is `SelfMovement::speed`,
-                    // which the binding reads instead; a creature walking a spline reports none.
-                    speed: motion.map_or(0.0, |m| m.speed),
-                    run_speed: speeds.map_or(0.0, |s| s.0.run),
-                    swim_speed: speeds.map_or(0.0, |s| s.0.swim),
-                },
+                measure_reach(
+                    collide.as_ref(),
+                    (self_tf, Some(self_store)),
+                    (tf, tokens.stores.get(entity).ok(), guid),
+                    (speeds, motion),
+                    factions.as_deref(),
+                    &reputations,
+                ),
             );
         }
     }
     script.set_unit_reach(reach);
+}
+
+/// One unit's [`UnitReach`](benilla_ui::script::UnitReach) against the player: the record behind
+/// `CheckInteractDistance`, `CanInspect`, UnitXP_SP3's `inSight`/`behind`/`distanceBetween` and
+/// ClassicAPI's `UnitFacing`/`GetUnitSpeed`. One function for the token feed here and the
+/// raw-GUID feed in `target::scan`, so a unit named both ways measures the same.
+pub(crate) fn measure_reach(
+    collide: Option<&benilla_world::collision::WorldCollision>,
+    (self_tf, self_store): (&Transform, Option<&ObjectStore>),
+    (tf, store, guid): (&Transform, Option<&ObjectStore>, u64),
+    (speeds, motion): (
+        Option<&crate::net::UnitSpeeds>,
+        Option<&crate::net::RemoteMotion>,
+    ),
+    factions: Option<&Factions>,
+    reputations: &Reputations,
+) -> benilla_ui::script::UnitReach {
+    let inspectable = benilla_protocol::guid::is_player(guid)
+        && !crate::target::can_attack(store, factions, reputations, self_store);
+    benilla_ui::script::UnitReach {
+        dist_sq: dist_sq(tf.translation, self_tf.translation),
+        inspectable,
+        // Chest to chest: `camera_can_see` lifts and backs off the *target* end itself, so
+        // lifting the eye here puts both ends at body height and neither unit's own floor can
+        // count as the thing in the way.
+        in_sight: collide.is_none_or(|c| {
+            crate::vplates::camera_can_see(
+                c,
+                self_tf.translation + Vec3::Y * crate::vplates::OCCLUSION_AIM_LIFT,
+                tf.translation,
+            )
+        }),
+        player_behind_angle: rear_angle(tf, self_tf.translation),
+        unit_behind_angle: rear_angle(self_tf, tf.translation),
+        facing: wow_facing(tf),
+        // A relayed mover's applied speed. The player's own is `SelfMovement::speed`, which the
+        // binding reads instead; a creature walking a spline reports none.
+        speed: motion.map_or(0.0, |m| m.speed),
+        run_speed: speeds.map_or(0.0, |s| s.0.run),
+        swim_speed: speeds.map_or(0.0, |s| s.0.swim),
+    }
 }
 
 /// A rendered unit's heading as the wire spells it: radians in `0..2π`, 0 facing north (+X in
@@ -1012,7 +1033,7 @@ fn raw_unit_fields(
 /// place itself — while a continent's wide rect accepts a plausible wrong one and the arrow lands
 /// somewhere else on the map. Distance was the one read this did not break, the transform being
 /// rigid: `minimap::blips::party_member_pos` had the conversion all along, three feet away.
-fn wow_position(t: &Transform) -> (f32, f32, f32) {
+pub(crate) fn wow_position(t: &Transform) -> (f32, f32, f32) {
     let w = benilla_assets::coords::bevy_to_wow(t.translation);
     (w[0], w[1], w[2])
 }
@@ -1106,6 +1127,11 @@ pub(crate) fn snapshot(
         pvp_team: store.0.unit_race().map_or(-1, race_pvp_team),
         // `PLAYER_BYTES_3` byte 2, the city-protector title (`PVP_MEDAL<n>`), unset by vmangos.
         pvp_medal: store.0.player_pvp_medal().unwrap_or(0),
+        // The two radii UnitXP_SP3's distance meters subtract, and the unit's own selection,
+        // which is the hop SuperWoW's `"<guid>target"` takes.
+        combat_reach: store.0.unit_combat_reach(),
+        bounding_radius: store.0.unit_bounding_radius(),
+        target_guid: store.0.unit_target().unwrap_or(0),
         // `is_player` and the creature-record fields come from [`enrich_unit`].
         ..Default::default()
     }

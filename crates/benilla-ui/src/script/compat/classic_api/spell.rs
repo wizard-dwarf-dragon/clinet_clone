@@ -225,6 +225,15 @@ pub(super) fn range(model: &Model, spell_id: u32) -> (f64, f64) {
     }
 }
 
+/// A spell's `SpellRange.dbc` `(min, max)` in yards as the table holds them, with no modifier
+/// applied: SuperWoW's `SpellInfo` pair, which describes the spell rather than the caster.
+/// `None` where the host carries no spell detail or no range table.
+pub(in crate::script) fn table_range(model: &Model, spell_id: u32) -> Option<(f64, f64)> {
+    let index = u32::try_from(data::int(model, spell_id, "rangeIndex")?).ok()?;
+    let (min, max, _) = model.spell_range_probe.as_ref()?(index)?;
+    Some((f64::from(min), f64::from(max)))
+}
+
 /// `(base, modified)` AOE radius in yards — the largest radius any effect carries, bare and with
 /// the player's radius modifier — or `None` for a spell with no radius.
 pub(super) fn radius(model: &Model, spell_id: u32) -> Option<(f64, f64)> {

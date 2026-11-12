@@ -15,7 +15,11 @@ pub(super) fn register(app: &mut App) {
         .net_handler(K::WorldStates, on_world_states);
 }
 
-fn on_weather(In(ev): In<SessionEvent>, mut out: MessageWriter<WeatherMessage>) {
+fn on_weather(
+    In(ev): In<SessionEvent>,
+    mut out: MessageWriter<WeatherMessage>,
+    unitxp: Option<Res<crate::target::UnitXpApplied>>,
+) {
     if let SessionEvent::Weather {
         weather_type,
         grade,
@@ -23,6 +27,20 @@ fn on_weather(In(ev): In<SessionEvent>, mut out: MessageWriter<WeatherMessage>) 
         instant,
     } = ev
     {
+        // UnitXP_SP3's `weatherAlwaysClear`: a suppressed kind arrives as clear weather at the
+        // same grade, so the sky's ramp still follows the packet; its sound kit goes with it,
+        // since a clear sky that sounds of rain is the one thing the switch is thrown to avoid.
+        let suppressed = unitxp.is_some_and(|u| match weather_type {
+            1 => u.0.no_rain,
+            2 => u.0.no_snow,
+            3 => u.0.no_sandstorm,
+            _ => false,
+        });
+        let (weather_type, sound_id) = if suppressed {
+            (0, 0)
+        } else {
+            (weather_type, sound_id)
+        };
         weather(weather_type, grade, sound_id, instant, &mut out);
     }
 }

@@ -113,15 +113,12 @@ impl super::UiScript {
 }
 
 /// The reach pushed for `token`, case-folded: both verbs resolve the token through `0x515970`,
-/// whose compares are `_strnicmp`.
+/// whose compares are `_strnicmp`. A SuperWoW GUID, or any other spelling the app does not measure
+/// under, answers from whichever measurement names the same unit ([`Model::reach`]).
 fn reach(lua: &Lua, token: &Option<String>) -> Option<UnitReach> {
     let token = token.as_deref()?;
     let model = lua.app_data_ref::<Model>().expect("model app_data");
-    if token.bytes().any(|b| b.is_ascii_uppercase()) {
-        model.unit_reach.get(&token.to_ascii_lowercase()).copied()
-    } else {
-        model.unit_reach.get(token).copied()
-    }
+    model.reach(token)
 }
 
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
