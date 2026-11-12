@@ -281,8 +281,9 @@ mod tests {
         }
         // No such race: the reference's no-record edge.
         assert_eq!(langs.name(99, 0), None);
-        // An enUS install fills only column 0; another is empty, not a panic.
-        assert_eq!(langs.name(1, 5), None);
+        // The realm's chain fills the eight client locales; column 8 is empty, not a panic.
+        assert_eq!(langs.name(1, 5), Some("всеобщий"));
+        assert_eq!(langs.name(1, 8), None);
     }
 
     #[test]
