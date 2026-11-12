@@ -1,7 +1,7 @@
 //! ClassicAPI's `Unit` namespace (bare globals, not a `C_*` table): later-client additions 1.12
 //! has neither of.
 
-use mlua::Lua;
+use mlua::{Lua, Value};
 
 use super::player_cache::PlayerInfo;
 use crate::script::unit::{check_unit_token, guid_token, token_guid};
@@ -95,10 +95,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // `GetPlayerGuid()` / `IsPlayerGuid(guid)`. **Not DLL exports**: ClassicAPI ships them as two
-    // lines of its own embedded Lua, which `strings ClassicAPI.dll` quotes verbatim —
-    // `function GetPlayerGuid() return UnitGUID("player") end` and
-    // `function IsPlayerGuid(guid) return guid == GetPlayerGuid() end`. They are built here, in
+    // `GetPlayerGuid()` / `IsPlayerGuid(guid)`: the player's GUID string, and whether a value
+    // equals it. Not DLL exports — ClassicAPI defines both in its embedded Lua — but built here, in
     // Rust, off the same `Model::unit` read `UnitGUID` above uses, so the three answers cannot
     // disagree and nothing holds a Lua `Function` across ticks (`LUAI_MAXCSTACK`).
     //
@@ -120,16 +118,35 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 .map(|u| guid_token(u.guid)))
         })?,
     )?;
-    // Upstream compares the raw argument against `GetPlayerGuid()` with `==`, so a unit *token*
-    // ("player") answers false there and does here too: this is a GUID predicate, and the one
-    // caller that passes a token would be asking the wrong question of it.
+    // `IsUnitToken(value)`: whether a string is a unit token (whether or not a unit is there);
+    // false for anything else, a missing argument included. A name spelled like a token reads as
+    // the token.
+    g.set(
+        "IsUnitToken",
+        lua.create_function(|_, value: Value| {
+            Ok(match value {
+                Value::String(s) => s
+                    .to_str()
+                    .is_ok_and(|t| crate::script::unit::is_unit_token(&t)),
+                _ => false,
+            })
+        })?,
+    )?;
+
+    // An equality with `GetPlayerGuid()`: a GUID string of the player is true, any other string
+    // (a unit token included) or kind of value is false, and nil is true exactly when there is no
+    // player GUID yet, nil being equal to nil.
     g.set(
         "IsPlayerGuid",
-        lua.create_function(|lua, guid: Option<String>| {
+        lua.create_function(|lua, guid: Value| {
             let model = lua.app_data_ref::<Model>().expect("model app_data");
             let mine = model.unit("player").filter(|u| u.guid != 0).map(|u| u.guid);
-            Ok(match (guid.as_deref().and_then(token_guid), mine) {
-                (Some(g), Some(m)) => g == m,
+            Ok(match guid {
+                Value::Nil => mine.is_none(),
+                Value::String(s) => match (s.to_str().ok().as_deref().and_then(token_guid), mine) {
+                    (Some(g), Some(m)) => g == m,
+                    _ => false,
+                },
                 _ => false,
             })
         })?,
@@ -303,8 +320,8 @@ mod tests {
         );
     }
 
-    /// ClassicAPI's own two lines, reproduced: `GetPlayerGuid()` is `UnitGUID("player")` and
-    /// `IsPlayerGuid` is an `==` against it. The nampower aura-event handlers call both unguarded.
+    /// `GetPlayerGuid()` is `UnitGUID("player")` and `IsPlayerGuid` is an equality with it. The
+    /// nampower aura-event handlers call both unguarded.
     #[test]
     fn get_player_guid_is_unit_guid_of_player_and_is_player_guid_compares_against_it() {
         let mut s = UiScript::new().unwrap();
@@ -318,6 +335,11 @@ mod tests {
                 .unwrap(),
             "with no player GUID known nothing is the player"
         );
+        assert!(
+            s.eval::<bool>("return IsPlayerGuid(nil)").unwrap(),
+            "nil equals the nil GUID of a player not yet known"
+        );
+        assert!(!s.eval::<bool>("return IsPlayerGuid({})").unwrap());
         s.set_unit(
             "player",
             Some(UnitState {
@@ -340,7 +362,7 @@ mod tests {
             .unwrap());
         assert!(
             !s.eval::<bool>(r#"return IsPlayerGuid("player")"#).unwrap(),
-            "a token is not a GUID: upstream's `guid == GetPlayerGuid()` says false too"
+            "a token is not a GUID"
         );
         assert!(!s.eval::<bool>("return IsPlayerGuid()").unwrap());
     }

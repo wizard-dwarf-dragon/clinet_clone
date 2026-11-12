@@ -1,38 +1,22 @@
-//! `PlayerUtil.GetClassFile()`: the local player's class token, `"DRUID"`.
+//! `PlayerUtil`: the local player's class facts and speed. `GetClassFile` is here, in Rust; the
+//! rest of the namespace (`GetClassName`, `GetClassID`, `GetClassInfo`, `GetClassColor`,
+//! `GetCurrentSpeed`) is `lua/player_util.lua`, over `UnitClass`, `UnitClassBase` and
+//! `GetUnitSpeed`.
 //!
-//! **Not a ClassicAPI function**, like `table_util.rs` beside it — `PlayerUtil` is Blizzard's own
-//! FrameXML helper table and `docs/classic-api-functions.md` has no row for it. It is here for the
-//! same reason: this install's pfQuest calls it at **file scope**.
+//! This install's pfQuest calls it at **file scope**:
 //!
 //! ```lua
 //! -- pfQuest/database.lua:886, gating the druid-only Moonglade flight points
 //! local isdruid = PlayerUtil.GetClassFile() == "DRUID"
 //! ```
 //!
-//! This is the *second* wall in that one file. The first was `C_CreatureInfo.GetClassInfo` at line
-//! 408 (`creature_info.rs`); clearing it moved the abort 478 lines down to here, which is still
-//! short of the `pfDatabase` functions defined below — `GetBitByRace` (`:609`) does now exist, but
-//! `AddCustomIcon` (`:1897`) and `GetQuestIDs` (`:1928`) do not, and `icons.lua` dies on the first
-//! of those. So the whole measured cascade of that file needs both, and this is the other half.
+//! "Class file" is the engine's own name for the locale-independent token (`"DRUID"`, not
+//! `"Druid"`), and this client already answers exactly that fact as `UnitClass("player")`'s
+//! **second** return. So this reads the same `PlayerRecord::class` pair that binding reads, rather
+//! than a parallel source that could disagree with the class colour drawn next to it.
 //!
-//! **The body is not upstream's verbatim** — unlike `TableUtil.Execute`, the file it lives in is
-//! not reachable at any path that answers (`Blizzard_SharedXMLBase`, `Blizzard_SharedXML`,
-//! `Blizzard_UIParent` and three more all 404), and `warcraft.wiki.gg`'s FrameXML index lists the
-//! name with no signature. It is built anyway because the reading is forced rather than guessed:
-//! the namespace means *the player* so it takes no argument, "class file" is the engine's own name
-//! for the locale-independent token (`"DRUID"`, not `"Druid"`), and this client already answers
-//! exactly that fact as `UnitClass("player")`'s **second** return. So this reads the same
-//! `PlayerRecord::class` pair that binding reads, rather than a parallel source that could
-//! disagree with the class colour drawn next to it.
-//!
-//! The namespace's other eleven members (`GetCurrentSpecID`, `GetSpecName`, `GetSpecNameBySpecID`,
-//! `GetSpecIconBySpecID`, `ShouldUseNativeFormInModelScene`, `GetClassID`, `GetClassName`,
-//! `GetClassInfo`, `GetClassColor`, `CanUseClassTalents`, `HasFriendlyReaction`) are not built.
-//! Nothing installed calls one; the four spec getters and `CanUseClassTalents` describe a
-//! specialization system 1.12 does not have at all; and the remaining class getters would each be
-//! a second spelling of a fact `UnitClass`/`RAID_CLASS_COLORS`/`C_CreatureInfo.GetClassInfo`
-//! already answer, which is an aliasing decision rather than a gap. `docs/ADDON_COMPAT.md` carries
-//! the row.
+//! The specialization getters of the later clients (`GetCurrentSpecID`, `GetSpecName`, …) and
+//! `CanUseClassTalents` describe a system 1.12 does not have and are not built.
 
 use mlua::{Lua, Table};
 

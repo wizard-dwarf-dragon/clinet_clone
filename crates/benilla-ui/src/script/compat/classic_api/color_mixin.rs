@@ -1,84 +1,20 @@
-//! `ColorMixin` and `CreateColor`: modern WoW's colour object. 1.12 passes colours as loose
-//! `r, g, b` numbers, so none of this exists there — but it is pervasive in modern-style addon
-//! code, and pfUI stores `CreateColor(...)` objects for its class colours and totem slots and then
-//! calls methods on them (`pfUI.lua:100-108`, `modules/totems.lua`, `api/api.lua:262`).
+//! The colour object of the later clients: `ColorMixin`, `CreateColor` and the bare colour
+//! helpers around them, the class-colour readers and `C_UIColor`. The Lua is `lua/color.lua`.
 //!
-//! Scope is the five methods the installed addons actually call (`GetRGB`, `GetRGBA`,
-//! `GenerateHexColor`, `GenerateHexColorMarkup`, `WrapTextInColorCode`), plus the setters and an
-//! equality test that make the object coherent rather than a read-only shell. Upstream's mixin is
-//! larger (`SetRGBA` variants keyed off other objects, `IsEqualTo` on alpha, blending helpers);
-//! what is not here is listed in `docs/ADDON_COMPAT.md`.
+//! 1.12 passes colours as loose `r, g, b` numbers, so none of this exists there. pfUI stores
+//! `CreateColor(...)` objects for its class colours and totem slots and calls methods on them
+//! (`pfUI.lua:100-108`, `modules/totems.lua`, `api/api.lua:262`).
 //!
 //! The hex order is `AARRGGBB`, matching 1.12's own `|c` escape and
-//! `C_ColorUtil.GenerateTextColorCode` (`color_util.rs`) — so a string from either side is
-//! interchangeable, which matters because pfUI mixes both.
+//! `C_ColorUtil.GenerateTextColorCode` (`color_util.rs`), so a string from either side is
+//! interchangeable; pfUI mixes both.
 
 use mlua::{Lua, Table};
 
-/// Lua 5.0 (`script/lua50.rs`): `%02x` through `string.format`, and `math.floor` for the byte
-/// conversion since there is no integer division.
-const COLOR_MIXIN: &str = r#"
-ColorMixin = {}
-
-local function byte(v)
-    if not v then return 255 end
-    local n = math.floor(v * 255 + 0.5)
-    if n < 0 then n = 0 elseif n > 255 then n = 255 end
-    return n
-end
-
-function ColorMixin:OnLoad(r, g, b, a)
-    self:SetRGBA(r, g, b, a)
-end
-
-function ColorMixin:SetRGBA(r, g, b, a)
-    self.r = r
-    self.g = g
-    self.b = b
-    -- Alpha defaults to opaque, as upstream's does: a colour made with three arguments is not
-    -- transparent, it simply has no alpha opinion.
-    self.a = a or 1
-end
-
-function ColorMixin:SetRGB(r, g, b)
-    self:SetRGBA(r, g, b, self.a)
-end
-
-function ColorMixin:GetRGB()
-    return self.r, self.g, self.b
-end
-
-function ColorMixin:GetRGBA()
-    return self.r, self.g, self.b, self.a
-end
-
--- `AARRGGBB`, the order 1.12's own `|c` escape uses.
-function ColorMixin:GenerateHexColor()
-    return string.format("%02x%02x%02x%02x", byte(self.a), byte(self.r), byte(self.g), byte(self.b))
-end
-
-function ColorMixin:GenerateHexColorMarkup()
-    return "|c" .. self:GenerateHexColor()
-end
-
-function ColorMixin:WrapTextInColorCode(text)
-    return self:GenerateHexColorMarkup() .. tostring(text) .. "|r"
-end
-
-function ColorMixin:IsEqualTo(other)
-    if not other then return false end
-    return self.r == other.r and self.g == other.g and self.b == other.b and self.a == other.a
-end
-
-function CreateColor(r, g, b, a)
-    local c = Mixin({}, ColorMixin)
-    c:OnLoad(r, g, b, a)
-    return c
-end
-"#;
-
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
-    lua.load(COLOR_MIXIN).set_name("benilla:ColorMixin").exec()
+    lua.load(include_str!("lua/color.lua"))
+        .set_name("benilla:classic_api/color.lua")
+        .exec()
 }
 
 /// Build a `ColorMixin` object the way Lua would, for the `C_*` getters whose modern return *is* a

@@ -1,4 +1,4 @@
-//! `PixelUtil`, the modern client's pixel-snapping helper (`SharedXML/PixelUtil.lua`).
+//! `PixelUtil`, the later clients' pixel-snapping helper.
 //!
 //! Not in ClassicAPI's own `docs/API.md` as of the 2026-10-05 fetch
 //! (`docs/classic-api-functions.md`), and not in 1.12's `_G` either — but
@@ -20,97 +20,16 @@
 //! required; they are here because each has one reading, and leaving them out would mean the
 //! addon's guarded path stays on the unsnapped fallback while its unguarded path snaps.
 //!
-//! Pure arithmetic over the arguments and one widget read, so it is a Lua chunk like
-//! [`super::math_ext`] rather than a Rust binding — there is no client state behind it.
-//!
-//! **The scale read.** `region:GetEffectiveScale()` is answered by frames and by both region
-//! leaves (a texture's is its parent's). A table that answers none falls back to its parent,
-//! then to `UIParent`.
+//! The Lua is `lua/pixel.lua`. One screen pixel is `768 / screen height` UI units at scale 1
+//! (`GetPhysicalScreenSize`), divided by the region's effective scale; a texture, which stock
+//! 1.12 gives no `GetEffectiveScale`, snaps against its parent's, then `UIParent`'s.
 
 use mlua::Lua;
 
-/// The upstream bodies. `GetNearestPixelSize` is the one that has to be exact, because its answer
-/// is a divisor and every other function here routes through it:
-///
-///   * it rounds the **scaled** size to a whole pixel, then divides back, so the result is a UI
-///     unit count that lands on a pixel boundary at that scale;
-///   * `minPixels` clamps the **magnitude** and keeps the input's sign, which is what makes
-///     `GetNearestPixelSize(0, scale, 1)` answer `1 / scale` — one physical pixel — rather than
-///     the 0 a naive `max(0, 1)`-free rounding would give. That call is ACAB's whole use of this
-///     file, so a version that answers 0 there would read as "the addon loads and every border it
-///     draws is invisible";
-///   * a zero or absent scale answers the input unchanged instead of dividing by zero. A region
-///     measured before its parent has one is a real state, not a caller error.
-const CHUNK: &str = r#"
-PixelUtil = PixelUtil or {}
-
-function PixelUtil.GetNearestPixelSize(uiUnitSize, layoutScale, minPixels)
-    uiUnitSize = uiUnitSize or 0
-    if not layoutScale or layoutScale == 0 then
-        return uiUnitSize
-    end
-    local numPixels = Round(uiUnitSize * layoutScale)
-    if minPixels then
-        local floor = math.abs(minPixels)
-        if math.abs(numPixels) < floor then
-            numPixels = floor
-            if uiUnitSize < 0 then
-                numPixels = -floor
-            end
-        end
-    end
-    return numPixels / layoutScale
-end
-
--- The scale to snap against: the region's own if it answers one, else its parent's, else
--- UIParent's.
-local function snapScale(region)
-    if region and region.GetEffectiveScale then
-        return region:GetEffectiveScale()
-    end
-    local parent = region and region.GetParent and region:GetParent()
-    if parent and parent.GetEffectiveScale then
-        return parent:GetEffectiveScale()
-    end
-    if UIParent then
-        return UIParent:GetEffectiveScale()
-    end
-    return 1
-end
-
-function PixelUtil.GetPixelToUIUnitFactor()
-    local scale = snapScale(UIParent)
-    if scale == 0 then
-        return 1
-    end
-    return 1 / scale
-end
-
-function PixelUtil.SetPoint(region, point, relativeTo, relativePoint, offsetX, offsetY,
-                            minPixelsX, minPixelsY)
-    local scale = snapScale(region)
-    region:SetPoint(point, relativeTo, relativePoint,
-        PixelUtil.GetNearestPixelSize(offsetX or 0, scale, minPixelsX),
-        PixelUtil.GetNearestPixelSize(offsetY or 0, scale, minPixelsY))
-end
-
-function PixelUtil.SetSize(region, width, height, minPixelsX, minPixelsY)
-    local scale = snapScale(region)
-    region:SetSize(PixelUtil.GetNearestPixelSize(width, scale, minPixelsX),
-        PixelUtil.GetNearestPixelSize(height, scale, minPixelsY))
-end
-
-function PixelUtil.SetWidth(region, width, minPixelsX)
-    region:SetWidth(PixelUtil.GetNearestPixelSize(width, snapScale(region), minPixelsX))
-end
-
-function PixelUtil.SetHeight(region, height, minPixelsY)
-    region:SetHeight(PixelUtil.GetNearestPixelSize(height, snapScale(region), minPixelsY))
-end
-"#;
-
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
-    lua.load(CHUNK).set_name("classic_api/pixel_util").exec()
+    lua.load(include_str!("lua/pixel.lua"))
+        .set_name("benilla:classic_api/pixel.lua")
+        .exec()
 }
 
 #[cfg(test)]
@@ -191,5 +110,31 @@ mod tests {
             .eval::<(String, mlua::Value, String, f64, f64)>("return Art:GetPoint(1)")
             .unwrap();
         assert_eq!((x, y), (4.0, -4.0), "both offsets snapped to whole pixels");
+    }
+
+    /// On a screen that is not 768 tall a pixel is not a UI unit: at 1080 lines one pixel is
+    /// 768/1080 of a unit at scale 1. A status bar's value lands on a whole pixel of its fill.
+    #[test]
+    fn the_screen_height_sets_the_pixel_size() {
+        let mut s = UiScript::new().unwrap();
+        s.set_screen_size(1920.0, 1080.0);
+        let one: f64 = s
+            .eval("return PixelUtil.GetNearestPixelSize(0, 1, 1)")
+            .unwrap();
+        assert!((one - 768.0 / 1080.0).abs() < 1e-9, "{one}");
+        assert_eq!(
+            s.eval::<f64>("return PixelUtil.ConvertPixelsToUI(0, 1)")
+                .unwrap(),
+            0.0
+        );
+        s.set_screen_size(1024.0, 768.0);
+        s.run(
+            "Bar = CreateFrame('StatusBar', nil, UIParent) Bar:SetWidth(100) Bar:SetHeight(4) \
+             Bar:SetPoint('CENTER', UIParent, 'CENTER') Bar:SetMinMaxValues(0, 3) \
+             PixelUtil.SetStatusBarValue(Bar, 1)",
+        )
+        .unwrap();
+        let value: f64 = s.eval("return Bar:GetValue()").unwrap();
+        assert!((value - 0.99).abs() < 1e-6, "33 of 100 pixels: {value}");
     }
 }

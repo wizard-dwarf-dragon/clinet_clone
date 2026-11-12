@@ -1,77 +1,20 @@
-//! ClassicAPI's backport of the modern client's bare math helpers (`SharedXML/Math.lua`).
+//! The bare number helpers of the later clients (`Round`, `Clamp`, `Lerp`, `Wrap`, …), the
+//! `MathUtil` constants and the accumulator object, as one Lua file: `lua/math.lua`.
 //!
-//! Pure functions over their arguments — no client state, no DBC, nothing to feed — so they are
-//! written as a Lua chunk with the upstream's own bodies rather than reimplemented in Rust. Two of
-//! them are load-blocking in the installed set: pfUI builds its colour-cache key with
-//! `Round(_r*255)` (`api/api.lua:1135`, the first error after the `Enum` fix) and clamps every
-//! slider and scroll offset with `Clamp` (`api/ui-widgets.lua`, 4 sites).
+//! They are arithmetic over their arguments, so there is no client state to feed and nothing for
+//! Rust to answer. pfUI is the heaviest caller in the installed set: its colour-cache key is
+//! `Round(_r*255)` (`api/api.lua:1135`) and every slider and scroll offset goes through `Clamp`
+//! (`api/ui-widgets.lua`).
 //!
-//! The rest of the group travels with them because each is a one-line definition with exactly one
-//! possible reading, so there is nothing to get subtly wrong. Members whose upstream body is *not*
-//! unambiguous are deliberately left out rather than guessed — `RoundToSignificantDigits`
-//! (significant digits or decimal places? the name argues both ways), `Wrap`/`WrapRange` (off-by-one
-//! on the inclusive end), and the `DeltaLerp`/`FrameDeltaLerp` pair (needs a frame delta this
-//! client does not hand Lua). `docs/ADDON_COMPAT.md` lists them as unbuilt with those reasons: a
-//! helper that is wrong in the last digit is worse than an absent one, because a caller cannot tell.
-//!
-//! None of these collides with a 1.12 name. 1.12's Lua has `math.floor`/`math.ceil`/`math.min`/
-//! `math.max` and nothing else of the kind — no bare `Round`, no `Clamp` — so every name here is
-//! new, which is why they are each listed in `reference_surface.rs`.
+//! 1.12's Lua has `math.floor`/`math.ceil`/`math.min`/`math.max` and no bare helper of this
+//! kind, so every name here is beyond the 1.12 surface and is listed in `reference_surface.rs`.
 
 use mlua::Lua;
 
-/// The upstream bodies, verbatim in spirit: `Round` rounds away from zero (not `floor(x+0.5)`,
-/// which would pull negatives the wrong way), and `Clamp` tests the max first, so a `min > max`
-/// call answers `min` exactly as upstream's does.
-const CHUNK: &str = r#"
-function Round(value)
-    if value < 0.0 then
-        return math.ceil(value - 0.5)
-    end
-    return math.floor(value + 0.5)
-end
-
-function Clamp(value, min, max)
-    if value > max then
-        return max
-    elseif value < min then
-        return min
-    end
-    return value
-end
-
-function Saturate(value)
-    return Clamp(value, 0.0, 1.0)
-end
-
-function Lerp(startValue, endValue, amount)
-    return (1.0 - amount) * startValue + amount * endValue
-end
-
--- Guarded against a zero-width range: upstream answers 0 rather than dividing by zero, and a
--- caller's `PercentageBetween(v, x, x)` is a real case (an empty bar).
-function PercentageBetween(value, startValue, endValue)
-    if startValue == endValue then
-        return 0.0
-    end
-    return (value - startValue) / (endValue - startValue)
-end
-
-function ClampedPercentageBetween(value, startValue, endValue)
-    return Saturate(PercentageBetween(value, startValue, endValue))
-end
-
-function Square(value)
-    return value * value
-end
-
-function Negate(value)
-    return -value
-end
-"#;
-
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
-    lua.load(CHUNK).set_name("classic_api/math_ext").exec()
+    lua.load(include_str!("lua/math.lua"))
+        .set_name("benilla:classic_api/math.lua")
+        .exec()
 }
 
 #[cfg(test)]

@@ -1,211 +1,22 @@
-//! ClassicAPI's backport of modern WoW's object pools (`SharedXML/Pools.lua`): `ObjectPoolMixin`,
-//! `CreateObjectPool`, `TexturePoolMixin`, `CreateTexturePool`.
-//!
-//! Pure Lua bookkeeping over two tables — no client state, nothing to feed — so this is the
-//! upstream's own structure written as a chunk, on top of the `CreateFromMixins` that
-//! `lua_ext.rs` already provides.
+//! Object pools: `ObjectPoolMixin` and the frame, texture, mask-texture and font-string pools
+//! over it, and the frame and font-string pool collections. The Lua is `lua/pools.lua`.
 //!
 //! pfUI needs it at **module-load** time: `modules/tooltip.lua:217` creates its buff-icon pool at
-//! file scope, so the missing global aborted the rest of the tooltip module — which is also what
-//! left `pfUI.tooltip:Update` undefined and made the tooltip raise on hover. One missing global,
-//! two reported errors.
+//! file scope, so a missing `CreateTexturePool` aborted the rest of the tooltip module and left
+//! `pfUI.tooltip:Update` undefined. A canvas map pools a frame per pin and a FontString per label
+//! the same way.
 //!
-//! **Lua 5.0** (`script/lua50.rs`): `table.getn` rather than `#`, since that is the length operator
-//! 1.12's Lua actually has. `pairs`/`next`/`ipairs` are all present and used as upstream does.
-//!
-//! The one shape worth stating, because it looks wrong and is not: `EnumerateActive` returns
-//! `pairs(self.activeObjects)`, and `activeObjects` is keyed **by the object** with `true` as the
-//! value. So `for icon in pool:EnumerateActive() do` binds `icon` to the *key* — the object — which
-//! is exactly how pfUI iterates it (`modules/tooltip.lua:228`). A "tidier" version storing objects
-//! as array values would break that loop silently.
-//!
-//! `CreateFramePool` and `CreateFontStringPool` are now built too, over the same mixin and their
-//! own factories — a canvas map pools a frame per pin and a FontString per label, and both call
-//! them at file scope the way pfUI calls `CreateTexturePool`.
+//! One shape looks wrong and is not: the active objects are the **keys** of `activeObjects`, so
+//! `for icon in pool:EnumerateActive() do` binds `icon` to the object, which is how pfUI walks it
+//! (`modules/tooltip.lua:228`). The later clients' secured and unsecured constructor pairs are one
+//! function each here, since this client has no taint.
 
 use mlua::Lua;
 
-const POOLS: &str = r#"
-ObjectPoolMixin = {}
-
-function ObjectPoolMixin:OnLoad(creationFunc, resetterFunc)
-    self.creationFunc = creationFunc
-    self.resetterFunc = resetterFunc
-    self.activeObjects = {}
-    self.inactiveObjects = {}
-    self.numActiveObjects = 0
-end
-
--- Returns the object and whether it was *newly created*, as upstream's second return does. A
--- recycled object is reset by `Release`, not here; a fresh one is reset on creation so a caller
--- sees the same starting state either way.
-function ObjectPoolMixin:Acquire()
-    local n = table.getn(self.inactiveObjects)
-    if n > 0 then
-        local obj = self.inactiveObjects[n]
-        self.inactiveObjects[n] = nil
-        self.activeObjects[obj] = true
-        self.numActiveObjects = self.numActiveObjects + 1
-        return obj, false
-    end
-    local obj = self.creationFunc(self)
-    if self.resetterFunc then
-        self.resetterFunc(self, obj)
-    end
-    self.activeObjects[obj] = true
-    self.numActiveObjects = self.numActiveObjects + 1
-    return obj, true
-end
-
--- Answers whether it actually released, so a double-release is a false rather than a corrupted
--- count — upstream's own guard.
-function ObjectPoolMixin:Release(obj)
-    if not self:IsActive(obj) then return false end
-    self.inactiveObjects[table.getn(self.inactiveObjects) + 1] = obj
-    self.activeObjects[obj] = nil
-    self.numActiveObjects = self.numActiveObjects - 1
-    if self.resetterFunc then
-        self.resetterFunc(self, obj)
-    end
-    return true
-end
-
-function ObjectPoolMixin:ReleaseAll()
-    for obj in pairs(self.activeObjects) do
-        self:Release(obj)
-    end
-end
-
-function ObjectPoolMixin:IsActive(obj)
-    return self.activeObjects[obj] ~= nil
-end
-
-function ObjectPoolMixin:GetNumActive()
-    return self.numActiveObjects
-end
-
--- Keyed by the object, so the loop variable is the object. See this module's header.
-function ObjectPoolMixin:EnumerateActive()
-    return pairs(self.activeObjects)
-end
-
-function ObjectPoolMixin:EnumerateInactive()
-    return ipairs(self.inactiveObjects)
-end
-
-function ObjectPoolMixin:GetNextActive(current)
-    return next(self.activeObjects, current)
-end
-
-function ObjectPoolMixin:GetNextInactive(current)
-    return next(self.inactiveObjects, current)
-end
-
-function CreateObjectPool(creationFunc, resetterFunc)
-    local pool = CreateFromMixins(ObjectPoolMixin)
-    pool:OnLoad(creationFunc, resetterFunc)
-    return pool
-end
-
-TexturePoolMixin = CreateFromMixins(ObjectPoolMixin)
-
--- 1.12's `CreateTexture(name, layer, inherits)` takes no sub-layer
--- (`object/events_regions.rs:121`), so `subLayer` is accepted and ignored rather than passed to a
--- parameter that does not exist. pfUI's only call passes nil for it anyway
--- (`modules/mapreveal.lua:37`).
-local function TexturePoolFactory(pool)
-    return pool.parent:CreateTexture(nil, pool.layer, pool.textureTemplate)
-end
-
-function TexturePoolMixin:OnLoad(parent, layer, subLayer, textureTemplate, resetterFunc)
-    ObjectPoolMixin.OnLoad(self, TexturePoolFactory, resetterFunc)
-    self.parent = parent
-    self.layer = layer
-    self.subLayer = subLayer
-    self.textureTemplate = textureTemplate
-end
-
-function TexturePool_HideAndClearAnchors(pool, texture)
-    texture:Hide()
-    texture:ClearAllPoints()
-end
-
-function CreateTexturePool(parent, layer, subLayer, textureTemplate, resetterFunc)
-    local pool = CreateFromMixins(TexturePoolMixin)
-    pool:OnLoad(parent, layer, subLayer, textureTemplate or "",
-                resetterFunc or TexturePool_HideAndClearAnchors)
-    return pool
-end
-
-FramePoolMixin = CreateFromMixins(ObjectPoolMixin)
-
--- Upstream names its frames `<parentName>-<frameType>-<n>`, which matters: a pooled frame has to
--- be reachable by name for a template's own `$parent` children to resolve. An anonymous parent
--- leaves the pooled frames anonymous too, which is also upstream's behaviour.
-local function FramePoolFactory(pool)
-    pool.numFrames = (pool.numFrames or 0) + 1
-    local name = nil
-    if pool.parent and pool.parent.GetName and pool.parent:GetName() then
-        name = pool.parent:GetName() .. "-" .. (pool.frameType or "Frame") .. "-" .. pool.numFrames
-    end
-    return CreateFrame(pool.frameType or "Frame", name, pool.parent, pool.frameTemplate)
-end
-
-function FramePoolMixin:OnLoad(frameType, parent, frameTemplate, resetterFunc, forbidden)
-    ObjectPoolMixin.OnLoad(self, FramePoolFactory, resetterFunc)
-    self.frameType = frameType
-    self.parent = parent
-    self.frameTemplate = frameTemplate
-    self.forbidden = forbidden
-end
-
-function FramePool_Hide(pool, frame)
-    frame:Hide()
-end
-
-function FramePool_HideAndClearAnchors(pool, frame)
-    frame:Hide()
-    frame:ClearAllPoints()
-end
-
-function CreateFramePool(frameType, parent, frameTemplate, resetterFunc, forbidden)
-    local pool = CreateFromMixins(FramePoolMixin)
-    pool:OnLoad(frameType or "Frame", parent, frameTemplate,
-                resetterFunc or FramePool_HideAndClearAnchors, forbidden)
-    return pool
-end
-
-FontStringPoolMixin = CreateFromMixins(ObjectPoolMixin)
-
--- 1.12's `CreateFontString(name, layer, inherits)` takes no sub-layer either, so `subLayer` is
--- kept on the pool and not passed, exactly as `TexturePoolFactory` above does.
-local function FontStringPoolFactory(pool)
-    return pool.parent:CreateFontString(nil, pool.layer, pool.fontStringTemplate)
-end
-
-function FontStringPoolMixin:OnLoad(parent, layer, subLayer, fontStringTemplate, resetterFunc)
-    ObjectPoolMixin.OnLoad(self, FontStringPoolFactory, resetterFunc)
-    self.parent = parent
-    self.layer = layer
-    self.subLayer = subLayer
-    self.fontStringTemplate = fontStringTemplate
-end
-
-function FontStringPool_HideAndClearAnchors(pool, fontString)
-    fontString:Hide()
-    fontString:ClearAllPoints()
-end
-
-function CreateFontStringPool(parent, layer, subLayer, fontStringTemplate, resetterFunc)
-    local pool = CreateFromMixins(FontStringPoolMixin)
-    pool:OnLoad(parent, layer, subLayer, fontStringTemplate or "",
-                resetterFunc or FontStringPool_HideAndClearAnchors)
-    return pool
-end
-"#;
-
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
-    lua.load(POOLS).set_name("classic_api/pools").exec()
+    lua.load(include_str!("lua/pools.lua"))
+        .set_name("benilla:classic_api/pools.lua")
+        .exec()
 }
 
 #[cfg(test)]
@@ -245,8 +56,8 @@ mod tests {
         );
     }
 
-    /// Upstream's own guard: releasing something that is not active answers false rather than
-    /// corrupting the active count.
+    /// Releasing something that is not active answers false rather than corrupting the active
+    /// count.
     #[test]
     fn a_double_release_is_false_and_leaves_the_count_alone() {
         let s = UiScript::new().unwrap();
@@ -299,7 +110,7 @@ mod tests {
                pool:ReleaseAll()"#,
         )
         .unwrap();
-        // 3 on creation + 3 on release: the resetter runs on both edges, as upstream's does.
+        // 3 on creation + 3 on release: the resetter runs on both edges.
         assert_eq!(
             s.eval::<(i64, i64)>("return pool:GetNumActive(), resets")
                 .unwrap(),
@@ -322,7 +133,7 @@ mod tests {
             s.eval::<String>("return tex:GetObjectType()").unwrap(),
             "Texture"
         );
-        // The default resetter is the upstream's hide-and-unanchor, used when none is given.
+        // The default resetter hides and unanchors, used when none is given.
         s.run(
             r#"bare = CreateTexturePool(host, "ARTWORK")
                t2 = bare:Acquire()"#,
@@ -333,5 +144,64 @@ mod tests {
             None,
             "TexturePool_HideAndClearAnchors is the default resetter"
         );
+    }
+
+    /// A capacity caps the active count; the reset function hears `new` on the made object.
+    #[test]
+    fn capacity_and_the_new_flag_reach_the_reset_function() {
+        let s = UiScript::new().unwrap();
+        s.run(
+            "flags = '' p = CreateObjectPool(function() return {} end, \
+                 function(_, o, new) flags = flags .. tostring(new) .. ';' end, 1) \
+             a = p:Acquire() b, made = p:Acquire() p:Release(a)",
+        )
+        .unwrap();
+        assert_eq!(
+            s.eval::<(Option<bool>, bool, String)>("return b, made, flags")
+                .unwrap(),
+            (None, false, "true;nil;".to_string())
+        );
+    }
+
+    /// A frame pool collection keeps a pool per template and specialization, acquires from the
+    /// named one, and finds the pool an object came from on release.
+    #[test]
+    fn frame_pool_collection() {
+        let s = UiScript::new().unwrap();
+        s.run(
+            "host = CreateFrame('Frame', 'CollHost', UIParent) \
+             c = CreateFramePoolCollection() \
+             p1, new1 = c:GetOrCreatePool('Frame', host, nil) \
+             p2, new2 = c:GetOrCreatePool('Frame', host, nil) \
+             spec = function(f) f.special = true end \
+             c:CreatePool('Button', host, nil, nil, nil, spec) \
+             f = c:Acquire(nil) b = c:Acquire(nil, spec)",
+        )
+        .unwrap();
+        assert_eq!(
+            s.eval::<(bool, bool, bool, i64, bool)>(
+                "return new1, new2, p1 == p2, c:GetNumActive(), b.special == true"
+            )
+            .unwrap(),
+            (true, false, true, 2, true)
+        );
+        assert_eq!(
+            s.eval::<String>("return b:GetObjectType()").unwrap(),
+            "Button"
+        );
+        assert!(s.run("c:CreatePool('Frame', host, nil)").is_err());
+        let n: i64 = s
+            .eval("local n = 0 for o in c:EnumerateActive() do n = n + 1 end return n")
+            .unwrap();
+        assert_eq!(n, 2);
+        assert!(s.eval::<bool>("return c:Release(b)").unwrap());
+        assert_eq!(s.eval::<i64>("return c:GetNumActive()").unwrap(), 1);
+        assert_eq!(
+            s.eval::<i64>("local n = 0 for o in IteratePools(p1) do n = n + 1 end return n")
+                .unwrap(),
+            1
+        );
+        s.run("c:ReleaseAll()").unwrap();
+        assert_eq!(s.eval::<i64>("return c:GetNumActive()").unwrap(), 0);
     }
 }

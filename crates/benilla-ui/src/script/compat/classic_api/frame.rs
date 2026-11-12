@@ -26,11 +26,10 @@
 //!   that *watch* attributes and re-evaluate macro conditionals are the actual subsystem and are
 //!   not. The conditional parser itself (`SecureCmdOptionParse`) and `GetClickFrame` are built,
 //!   in `macro_run.rs` and `script/button.rs`.
-//! - **`IsTruncated`** and the font string `SetRotation`/`GetRotation`: the first needs a
-//!   per-line layout fact the host measurer is not asked for (`script/measure.rs` answers a
-//!   whole-string width and height through one `TextMeasure` hook), the second a turn the text
-//!   pass does not have. The other line getters are answered from the whole-string measure in
-//!   `lua/widgets_kinds.lua`.
+//! - The font string `SetRotation`/`GetRotation`: a turn the text pass does not have. The line
+//!   getters and `IsTruncated` are answered from the whole-string measure in
+//!   `lua/widgets_kinds.lua` (`script/measure.rs` answers a whole-string width and height
+//!   through one `TextMeasure` hook, so a cut inside a line is judged against the whole).
 
 use mlua::{Lua, MultiValue, ObjectLike, Table, Value};
 

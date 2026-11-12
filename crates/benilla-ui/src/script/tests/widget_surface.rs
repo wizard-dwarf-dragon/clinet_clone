@@ -124,15 +124,6 @@ const NOT_YET_ANSWERED: &[(&str, &str, &str)] = &[
         "EditBox Font MessageFrame ScrollingMessageFrame",
         "the same — see `GetSpacing` above for why FontString is no longer here",
     ),
-    // ── EditBox mode read-backs ──
-    (
-        "IsAutoFocus",
-        "EditBox",
-        "the mode is set and not readable back; no caller anywhere measured",
-    ),
-    ("IsMultiLine", "EditBox", "the same"),
-    ("IsNumeric", "EditBox", "the same"),
-    ("IsPassword", "EditBox", "the same"),
     // ── ScrollingMessageFrame's line-position surface ──
     (
         "GetCurrentLine",
@@ -1047,8 +1038,8 @@ const ALLOWED_BEYOND: &[(&str, &str, &str)] = &[
     ),
     (
         "SetColorFill",
-        "StatusBar",
-        "ClassicAPI (compat/classic_api/lua/widgets_kinds.lua): status bar additions. The colour fill goes through the stock bar texture and colour; desaturation goes through the fill texture; reverse fill, fill style and rotation are stored and read back",
+        "StatusBar Texture",
+        "ClassicAPI (compat/classic_api/lua/widgets_kinds.lua): status bar additions. The colour fill goes through the stock bar texture and colour; desaturation goes through the fill texture; reverse fill, fill style and rotation are stored and read back. On a texture it is the later clients' name for SetColorTexture",
     ),
     (
         "SetCountInvisibleLetters",
@@ -1199,6 +1190,23 @@ const ALLOWED_BEYOND: &[(&str, &str, &str)] = &[
         "StopAnimating",
         "Button CheckButton ColorSelect DressUpModel EditBox FontString Frame GameTooltip LootButton MessageFrame Minimap Model MovieFrame PlayerModel ScrollFrame ScrollingMessageFrame SimpleHTML Slider StatusBar TabardModel Texture WorldFrame",
         "ClassicAPI (compat/classic_api/animation.rs): the region's animation groups, and the stop that reaches every group inside a frame",
+    ),
+    (
+        "IsTruncated",
+        "FontString",
+        "ClassicAPI's utility layer: whether the text is cut short by the string's width, or by \
+         its height when it wraps, read from the measured string size",
+    ),
+    (
+        "SetToDefaults",
+        "FontString Texture",
+        "ClassicAPI's utility layer: puts a pooled region back to a new one's state; \
+         Pool_HideAndSetToDefaults calls it on release",
+    ),
+    (
+        "IsObjectLoaded",
+        "Texture",
+        "ClassicAPI's utility layer: always true, as a texture's file is read when it is set",
     ),
 ];
 

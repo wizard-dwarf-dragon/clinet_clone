@@ -57,6 +57,15 @@ fn player_field(lua: &Lua, name: &str) -> i64 {
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     let g = lua.globals();
 
+    // A boolean: whether `PLAYER_LOGIN` has gone out in this interface. `EventUtil` decides with
+    // it between running a login callback now and waiting for the event.
+    g.set(
+        "IsLoggedIn",
+        lua.create_function(|lua, ()| {
+            Ok(lua.app_data_ref::<Model>().is_some_and(|m| m.logged_in))
+        })?,
+    )?;
+
     g.set(
         "IsSwimming",
         lua.create_function(|lua, ()| Ok(posture(lua, |m| m.swimming)))?,

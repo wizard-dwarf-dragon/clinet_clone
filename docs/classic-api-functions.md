@@ -106,7 +106,7 @@ list) — the `Lua` namespace entries below for those four are therefore also al
   `className:upper() == classFile`, so a reader that derived one from the other is invisible on
   real data — a test records the coincidence and another uses a renamed fixture to pin the
   independence.
-- **Not ClassicAPI, built anyway**: `TableUtil.Execute` (`table_util.rs`). Blizzard's own FrameXML
+- **Not ClassicAPI, built anyway**: `TableUtil` (`lua/tables.lua`). Blizzard's own FrameXML
   helper, which this install's pfQuest calls at file scope — absent, it aborted `map.lua` and left
   `pfMap` undefined.
 - `AddOns`: 9 of 10 `C_AddOns.*`, all delegating to the stock addon globals;

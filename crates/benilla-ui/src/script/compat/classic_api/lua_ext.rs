@@ -3,7 +3,7 @@
 //! The 5.1 standard-library members the DLL backports (`select`, `coroutine`, `string.match`,
 //! `table.maxn`, …) are `stdlib_backport.rs`'s: `script/lua50.rs` takes them out for the 5.0
 //! dialect and that module hands the DLL's set back. What is here adds a name 1.12 has in
-//! neither library nor global: `table.count`, `table.wipe`, `table.removemulti`, `tInvert`, `Mixin`,
+//! neither library nor global: `table.count`, `table.wipe`, `table.removemulti`, `Mixin`,
 //! `CreateFromMixins`, `CreateAndInitFromMixin`. The string half (`strsplit`, `strjoin`,
 //! `strreplace`, …) is `string_ext.rs`'s. (`wipe`/`trim` already exist as benilla globals for
 //! TurtleWoW-FrameXML reasons — see `reference_surface.rs`'s exception list — so they are not
@@ -43,23 +43,6 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             g.get::<mlua::Table>("table")?.set("wipe", wipe)?;
         }
     }
-
-    // `tInvert(t)` → a new table mapping each value back to its key. A Blizzard utility 1.12 has
-    // no counterpart for; pfUI inverts `LOCALIZED_CLASS_NAMES_MALE` to go from a localized class
-    // name back to its token (`pfUI.lua:227`, reached by every `GetEnvironment` call).
-    lua.globals().set(
-        "tInvert",
-        lua.create_function(|lua, t: Option<mlua::Table>| {
-            let out = lua.create_table()?;
-            if let Some(t) = t {
-                for pair in t.pairs::<mlua::Value, mlua::Value>() {
-                    let (k, v) = pair?;
-                    out.set(v, k)?;
-                }
-            }
-            Ok(out)
-        })?,
-    )?;
 
     let g = lua.globals();
 

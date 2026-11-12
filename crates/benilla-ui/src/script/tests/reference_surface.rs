@@ -37,7 +37,8 @@ fn allowed_beyond_1_12() -> HashSet<&'static str> {
         // TurtleWoW's `patch-4.mpq` ships 2.0-era `UIParent.lua` and `FriendsFrame.lua` whose
         // `UIFrameFade_CreateInfo` calls `wipe` and whose guild-roster filter calls `trim`; both
         // raise and take the UI down. `strsplit`/`strjoin` ride along because the modified FrameXML
-        // and the addon corpus behind it reach for the same string family. `trim` is TurtleWoW's own
+        // and the addon corpus behind it reach for the same string family. `trim` is TurtleWoW's
+        // own
         // name for `strtrim` semantics — 1.12 has `strtrim` neither.
         "wipe",
         "strsplit",
@@ -55,7 +56,8 @@ fn allowed_beyond_1_12() -> HashSet<&'static str> {
         "ADDON_MSG_ARRAY_DELIMITER",
         "ADDON_MSG_SUBFIELD_DELIMITER",
         // TurtleWoW's native arena-score request: a no-op here (its reply is parsed by TurtleWoW's
-        // client, and benilla has no arena scoreboard), so its WorldStateFrame.lua:217 cannot raise.
+        // client, and benilla has no arena scoreboard), so its WorldStateFrame.lua:217 cannot
+        // raise.
         "RequestArenaScoreInfo",
         // ── the taint system, which 1.12 does not have at all ──
         // Not for taint — there is none here — but because modern library code **upvalues these
@@ -84,7 +86,8 @@ fn allowed_beyond_1_12() -> HashSet<&'static str> {
         // commands); each of the rest awaits its 1.12 equivalent, removal or a reason.
         "CancelUnitBuff",
         "GetCursorInfo",
-        // The `Get*ItemID` family. pfUI's vendor-price line is keyed on it — `modules/sellvalue.lua`
+        // The `Get*ItemID` family. pfUI's vendor-price line is keyed on it —
+        // `modules/sellvalue.lua`
         // hooks each `Set*Item` tooltip verb and takes the row's **id**, never its link, then asks
         // `C_Item.GetItemSellPriceByID` — so a missing one answers nil and `AddVendorPrices`
         // returns on its first line. That was grom's "no item values on quest-reward tooltips":
@@ -1133,7 +1136,8 @@ fn allowed_beyond_1_12() -> HashSet<&'static str> {
         // The bare globals upstream lists in that same `Item` section (same file's
         // `install_globals`). `INVSLOT_FIRST_EQUIPPED`/`INVSLOT_LAST_EQUIPPED` are the 1 and 19
         // ends of the equipment band, which `char_stats.rs`'s own slot table already fixes; 1.12
-        // has no `INVSLOT_*` global at all, spelling each slot as `GetInventorySlotInfo("HeadSlot")`
+        // has no `INVSLOT_*` global at all, spelling each slot as
+        // `GetInventorySlotInfo("HeadSlot")`
         // instead. Load-bearing as a pair: pfUI uses them as `for` bounds at module scope four
         // times, and a nil bound raises "'for' initial value must be a number" and takes the
         // enclosing block with it. `GetInventoryItemDurability` is the one member of the
@@ -1429,7 +1433,8 @@ fn allowed_beyond_1_12() -> HashSet<&'static str> {
         // has not opted out may step.
         "SetMaxAnimFramerate",
         "GetMaxAnimFramerate",
-        // ClassicAPI's profiling getters (`profiling.rs`): addon managers read them unguarded; every
+        // ClassicAPI's profiling getters (`profiling.rs`): addon managers read them unguarded;
+        // every
         // figure but the event count is the reference's profiling-off zero.
         "UpdateAddOnMemoryUsage",
         "GetAddOnMemoryUsage",
@@ -1446,6 +1451,312 @@ fn allowed_beyond_1_12() -> HashSet<&'static str> {
         "FlashClientIcon",
         "C_XMLUtil",
         "ClassicAPI",
+        // The colour objects `lua/color.lua` publishes beside `C_UIColor`: the item quality colours
+        // and the few the spec documents by value, each with its `_CODE` escape.
+        "C_UIColor",
+        "ACHIEVEMENT_COLOR",
+        "ACHIEVEMENT_COLOR_CODE",
+        "BLACK_FONT_COLOR",
+        "BLACK_FONT_COLOR_CODE",
+        "ITEM_ARTIFACT_COLOR",
+        "ITEM_ARTIFACT_COLOR_CODE",
+        "ITEM_EPIC_COLOR",
+        "ITEM_EPIC_COLOR_CODE",
+        "ITEM_GOOD_COLOR",
+        "ITEM_GOOD_COLOR_CODE",
+        "ITEM_LEGENDARY_COLOR",
+        "ITEM_LEGENDARY_COLOR_CODE",
+        "ITEM_POOR_COLOR",
+        "ITEM_POOR_COLOR_CODE",
+        "ITEM_STANDARD_COLOR",
+        "ITEM_STANDARD_COLOR_CODE",
+        "ITEM_SUPERIOR_COLOR",
+        "ITEM_SUPERIOR_COLOR_CODE",
+        "PURE_BLUE_COLOR",
+        "PURE_BLUE_COLOR_CODE",
+        "PURE_GREEN_COLOR",
+        "PURE_GREEN_COLOR_CODE",
+        "PURE_RED_COLOR",
+        "PURE_RED_COLOR_CODE",
+        "WHITE_FONT_COLOR",
+        "WHITE_FONT_COLOR_CODE",
+        // Table helpers of the later clients (`compat/classic_api/lua/tables.lua`): searches,
+        // reshapes, enumerators and the varargs pack.
+        "Accumulate",
+        "AccumulateOp",
+        "CollectTableDifferences",
+        "ContainsIf",
+        "CopyTransformedValuesAsKeys",
+        "CopyValuesAsKeys",
+        "CountTable",
+        "CreateTableEnumerator",
+        "CreateTableReverseEnumerator",
+        "FindInTable",
+        "FindInTableIf",
+        "FindSortedIndex",
+        "FindValueInTableIf",
+        "GetKeysArray",
+        "GetKeysArraySortedByValue",
+        "GetOrCreateTableEntry",
+        "GetOrCreateTableEntryByCallback",
+        "GetOrCreateTableEntryByMethod",
+        "GetPairsArray",
+        "GetRandomArrayEntry",
+        "GetRandomTableValue",
+        "GetValuesArray",
+        "SetTablePairsToTable",
+        "SwapTableEntries",
+        "TableHasAnyEntries",
+        "TableIsEmpty",
+        "ipairs_reverse",
+        "tAppendAll",
+        "tCompare",
+        "tContains",
+        "tFilter",
+        "tInsertUnique",
+        "tInvertToArray",
+        "tUnorderedRemove",
+        // Quarter-turn texture rotation done with texture coordinates
+        // (`compat/classic_api/lua/textures.lua`).
+        "ClearClampedTextureRotation",
+        "SetClampedTextureRotation",
+        // Function plumbing (`compat/classic_api/lua/functions.lua`): iterator chains over pools
+        // and tables, and the source-location exclusion list.
+        "AddSourceLocationExclude",
+        "FunctionUtil",
+        "IteratePools",
+        "IterateTables",
+        // The player's class and speed through `PlayerUtil`
+        // (`compat/classic_api/lua/player_util.lua`), its 100% run speed, and a GUID's name and
+        // realm.
+        "BASE_MOVEMENT_SPEED",
+        "GetNameAndServerNameFromGUID",
+        // Data containers (`compat/classic_api/lua/data.lua`): enum and flag helpers, the ring
+        // buffer, and the flat, tree and index-range data providers a list view reads.
+        "CircularBufferMixin",
+        "CreateCircularBuffer",
+        "CreateDataProvider",
+        "CreateDataProviderByIndexCount",
+        "CreateDataProviderWithAssignedKey",
+        "CreateFlags",
+        "CreateIndexRangeDataProvider",
+        "CreateLinearizedTreeListDataProvider",
+        "CreateTreeDataProvider",
+        "DataProviderMixin",
+        "DirtyFlagsMixin",
+        "EnumUtil",
+        "FlagsMixin",
+        "FlagsUtil",
+        "Flags_CreateMask",
+        "Flags_CreateMaskFromTable",
+        "IndexRangeDataProviderMixin",
+        "LinearizedTreeDataProviderMixin",
+        "TreeDataProviderConstants",
+        "TreeDataProviderMixin",
+        // Geometry (`compat/classic_api/lua/geometry.lua`): three- and four-component vectors, the
+        // rectangle and the easing curves.
+        "AreVector3DEqual",
+        "AreVector4DEqual",
+        "CreateRectangle",
+        "CreateVector3D",
+        "CreateVector4D",
+        "EasingUtil",
+        "RectangleMixin",
+        "Vector3DMixin",
+        "Vector3D_Add",
+        "Vector3D_AddVector",
+        "Vector3D_CalculateNormalFromYawPitch",
+        "Vector3D_CalculateYawPitchFromNormal",
+        "Vector3D_CalculateYawPitchFromNormalVector",
+        "Vector3D_CreateNormalVectorFromYawPitch",
+        "Vector3D_Cross",
+        "Vector3D_DivideBy",
+        "Vector3D_Dot",
+        "Vector3D_GetLength",
+        "Vector3D_GetLengthSquared",
+        "Vector3D_Normalize",
+        "Vector3D_NormalizeVector",
+        "Vector3D_ScaleBy",
+        "Vector3D_ScaleVector",
+        "Vector3D_Subtract",
+        "Vector3D_SubtractVector",
+        "Vector4DMixin",
+        "Vector4D_Add",
+        "Vector4D_AddVector",
+        "Vector4D_DivideBy",
+        "Vector4D_Dot",
+        "Vector4D_GetLength",
+        "Vector4D_GetLengthSquared",
+        "Vector4D_Normalize",
+        "Vector4D_NormalizeVector",
+        "Vector4D_ScaleBy",
+        "Vector4D_ScaleVector",
+        "Vector4D_Subtract",
+        "Vector4D_SubtractVector",
+        // Text formatting and hyperlink helpers (`compat/classic_api/lua/formatting.lua`): grouped
+        // numbers, money, percentages, gender tokens, and building and parsing `|H` links.
+        "ExtractHyperlinkString",
+        "ExtractQuestRewardID",
+        "FormatDisplayCopper",
+        "FormatFraction",
+        "FormatLargeNumber",
+        "FormatPercentage",
+        "FormatPercentageRounded",
+        "FormatUnreadMailTooltip",
+        "FormatValueWithSign",
+        "FormattingUtil",
+        "GetAchievementInfoFromHyperlink",
+        "GetHighlightedNumberDifferenceString",
+        "GetItemInfoFromHyperlink",
+        "GetMoneyString",
+        "GetPlayerLink",
+        "GetSpellInfoFromHyperlink",
+        "LinkTypes",
+        "LinkUtil",
+        "MoneyStringConstants",
+        "ReplaceGenderTokens",
+        "Spell",
+        "SplitTextIntoHeaderAndNonHeader",
+        "SplitTextIntoLines",
+        // Frame and region helpers (`compat/classic_api/lua/frames.lua`): `FrameUtil`, ancestry and
+        // rect readers, anchors as objects with grid and chain layouts, `RegionUtil`, tooltip line
+        // helpers and timer-driven script animations.
+        "AnchorMixin",
+        "AnchorUtil",
+        "ClearAlternateTopLevelParent",
+        "CreateAnchor",
+        "DoesAncestryInclude",
+        "DoesAncestryIncludeAny",
+        "FitToParent",
+        "FrameUtil",
+        "GameTooltip_AddColoredDoubleLine",
+        "GameTooltip_AddColoredLine",
+        "GameTooltip_AddHighlightLine",
+        "GameTooltip_AddNormalLine",
+        "GameTooltip_SetTitle",
+        "GetAppropriateTooltip",
+        "GetAppropriateTopLevelParent",
+        "GetScaledCenter",
+        "GetUnscaledFrameRect",
+        "GridLayoutMixin",
+        "IsScrollingMessageFrame",
+        "RegionUtil",
+        "ScriptAnimationUtil",
+        "SetAlternateTopLevelParent",
+        "SetAppropriateTopLevelParent",
+        "enumerate_regions",
+        // Records that may still be loading and the container that waits for them,
+        // `PlayerLocation`, `AuraUtil` and `SecureTypes`
+        // (`compat/classic_api/lua/continuables.lua`).
+        "AuraUtil",
+        "ContinuableContainer",
+        "PlayerLocation",
+        "PlayerLocationMixin",
+        "SecureTypes",
+        "SpellMixin",
+        // Pool constructors beyond the four first ones (`compat/classic_api/lua/pools.lua`): mask-
+        // texture and actor pools, the pool collections, the reset functions, and the secured and
+        // unsecured spellings, which are one function each here.
+        "ActorPool_HideAndClearModel",
+        "CreateActorPool",
+        "CreateFontStringPoolCollection",
+        "CreateFramePoolCollection",
+        "CreateMaskTexturePool",
+        "CreateSecureActorPool",
+        "CreateSecureFontStringPool",
+        "CreateSecureFontStringPoolCollection",
+        "CreateSecureFramePool",
+        "CreateSecureFramePoolCollection",
+        "CreateSecureMaskTexturePool",
+        "CreateSecureObjectPool",
+        "CreateSecureTexturePool",
+        "CreateUnsecuredFontStringPool",
+        "CreateUnsecuredFramePool",
+        "CreateUnsecuredFramePoolCollection",
+        "CreateUnsecuredMaskTexturePool",
+        "CreateUnsecuredObjectPool",
+        "CreateUnsecuredRegionPoolInstance",
+        "CreateUnsecuredTexturePool",
+        "FontStringPoolCollectionMixin",
+        "FramePoolCollectionMixin",
+        "PoolCollectionMixin",
+        "Pool_HideAndClearAnchors",
+        "Pool_HideAndSetToDefaults",
+        // The callback-handle container of `EventUtil` (`compat/classic_api/lua/callbacks.lua`).
+        "CallbackHandleContainerMixin",
+        // The macro icon picker's list of icon types (`compat/classic_api/lua/icons.lua`).
+        "IconDataProvider_GetAllIconTypes",
+        // Constants of the later clients' FrameXML that name facts this client has
+        // (`compat/classic_api/lua/constants.lua`): equipment slot numbers, the class order, the
+        // faction numbering, the equipment-set slot markers.
+        "INVSLOT_AMMO",
+        "INVSLOT_HEAD",
+        "INVSLOT_NECK",
+        "INVSLOT_SHOULDER",
+        "INVSLOT_BODY",
+        "INVSLOT_CHEST",
+        "INVSLOT_WAIST",
+        "INVSLOT_LEGS",
+        "INVSLOT_FEET",
+        "INVSLOT_WRIST",
+        "INVSLOT_HAND",
+        "INVSLOT_FINGER1",
+        "INVSLOT_FINGER2",
+        "INVSLOT_TRINKET1",
+        "INVSLOT_TRINKET2",
+        "INVSLOT_BACK",
+        "INVSLOT_MAINHAND",
+        "INVSLOT_OFFHAND",
+        "INVSLOT_RANGED",
+        "INVSLOT_TABARD",
+        "EQUIPPED_FIRST",
+        "EQUIPPED_LAST",
+        "INVSLOTS_EQUIPABLE_IN_COMBAT",
+        "MAX_EQUIPMENT_SETS_PER_PLAYER",
+        "EQUIPMENT_SET_EMPTY_SLOT",
+        "EQUIPMENT_SET_IGNORED_SLOT",
+        "EQUIPMENT_SET_ITEM_MISSING",
+        "CAT_FORM",
+        "BEAR_FORM",
+        "CLASS_SORT_ORDER",
+        "MAX_CLASSES",
+        "PLAYER_FACTION_GROUP",
+        "INSCRIPTION_AVAILABLE",
+        "LIST_DELIMITER",
+        // Splines (`compat/classic_api/lua/geometry.lua`).
+        "CatmullRomSplineMixin",
+        "CatmullRom_CalculatePointOnCurve",
+        "CatmullRom_Calculate2DPointOnCurve",
+        "CatmullRom_Calculate3DPointOnCurve",
+        "CatmullRom_Calculate4DPointOnCurve",
+        "CreateCatmullRomSpline",
+        // Sorting by columns (`compat/classic_api/lua/tables.lua`).
+        "SortUtil",
+        // Cooldown helpers that start or clear a sweep, the cursor in a frame's units, value
+        // interpolation and smoothed status bars (`compat/classic_api/lua/frames.lua`).
+        "CooldownFrame_Set",
+        "CooldownFrame_Clear",
+        "CooldownFrame_SetDisplayAsPercentage",
+        "InputUtil",
+        "InterpolatorUtil",
+        "InterpolatorMixin",
+        "CreateInterpolator",
+        "SmoothStatusBarMixin",
+        // Tags on objects and spellbook slot locations (`compat/classic_api/lua/continuables.lua`).
+        "TaggableObjectMixin",
+        "SpellBookItemLocation",
+        "SpellBookItemLocationMixin",
+        // The template info cache and the frame factory over the pool collection
+        // (`compat/classic_api/lua/pools.lua`).
+        "TemplateInfoCacheMixin",
+        "CreateTemplateInfoCache",
+        "CreateFrameFactory",
+        // Whether `PLAYER_LOGIN` has gone out (`compat/classic_api/state.rs`); `EventUtil` decides
+        // with it between running a login callback now and waiting.
+        "IsLoggedIn",
+        // Whether a string is a unit token in any grammar the client reads
+        // (`compat/classic_api/unit.rs`).
+        "IsUnitToken",
     ]
     .into_iter()
     .collect()

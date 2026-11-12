@@ -1,140 +1,25 @@
-//! `CallbackRegistryMixin`: modern WoW's named-callback registry, mixed into a plain table with
-//! `Mixin({}, CallbackRegistryMixin)` and then driven by `:OnLoad()`. Not a 1.12 concept at all —
-//! vanilla has only frame events — but pfUI builds its whole internal event bus on it
-//! (`pfUI.events`), so without it `pfUI.lua` dies at file scope and every module below it never
-//! loads.
+//! Named callbacks: `CallbackRegistryMixin`, the shared `EventRegistry` that turns frame events
+//! into callbacks, `EventUtil` and `CallbackHandleContainerMixin`. The Lua is `lua/callbacks.lua`.
 //!
-//! Scope: the methods pfUI actually uses (`OnLoad`, `SetUndefinedEventsAllowed`,
-//! `RegisterCallback`, `TriggerEvent`, and the `RegisterFrameEvent`/`RegisterFrameEventAndCallback`
-//! pair), plus `UnregisterCallback` for symmetry since registering without a way to undo it is a
-//! leak an addon can't work around. Upstream's full mixin also carries `GenerateCallbackEvents`,
-//! the `:IsEventValid` strictness machinery and owner-keyed bulk unregistration — not built, and
-//! `docs/ADDON_COMPAT.md` says so.
-//!
-//! `EventRegistry` is here too: upstream it is simply this mixin instantiated once, loaded, and set
-//! to allow undefined events, so it lives beside the mixin rather than in a file of its own. It is
-//! the bridge from the *real* event system into the callback bus — pfUI's new-item tracker is
+//! None of it is 1.12: vanilla has only frame events. pfUI builds its internal event bus on the
+//! registry (`pfUI.events`), so without it `pfUI.lua` dies at file scope; pfUI's `API_Check.lua`
+//! calls `EventUtil.ContinueOnPlayerLogin` at file scope, and its new-item tracker is
 //! `EventRegistry:RegisterFrameEventAndCallback("BAG_NEW_ITEMS_UPDATED", ...)`
 //! (`modules/newitem.lua:60`).
 //!
-//! A Lua chunk rather than Rust closures, for the same reason as `event_util.rs`: callbacks are
-//! held across calls, and this crate keeps no persistent `Function` handles (`script/mod.rs`'s
-//! `LUAI_MAXCSTACK` discipline).
+//! Written in Lua because callbacks are held across calls and this crate keeps no persistent
+//! `Function` handles (`script/mod.rs`'s `LUAI_MAXCSTACK` discipline). Installed before the
+//! widget chunks: the `EventFrame` family copies the mixin's members at load
+//! (`lua/widgets_intrinsic.lua`).
+//!
+//! Two frames are made at install: the registry's frame-event listener and the one that notes
+//! `VARIABLES_LOADED`.
 
 use mlua::Lua;
 
-/// Lua 5.0 here (`script/lua50.rs`): `...` is a *parameter-list token only* — a vararg function
-/// declares `(a, ...)` and then reads its extra arguments through the implicit `arg` table
-/// (`arg.n`, `arg[1]`), never `...` as an expression. Declaring without it leaves `arg` nil, which
-/// silently drops every forwarded argument.
-const CALLBACK_REGISTRY: &str = r#"
-CallbackRegistryMixin = {}
-
-function CallbackRegistryMixin:OnLoad()
-    self.callbacks = {}
-    self.undefinedEventsAllowed = false
-end
-
-function CallbackRegistryMixin:SetUndefinedEventsAllowed(allowed)
-    self.undefinedEventsAllowed = allowed and true or false
-end
-
--- `RegisterCallback(event, handler [, owner])`. The owner is optional and opaque: upstream keys
--- bulk unregistration on it, which is not built, but it is accepted and stored so a caller passing
--- one (pfUI's addoncompat does) is not refused.
-function CallbackRegistryMixin:RegisterCallback(event, handler, owner)
-    if not self.callbacks then self:OnLoad() end
-    if type(handler) ~= "function" or not event then return end
-    if not self.callbacks[event] then self.callbacks[event] = {} end
-    table.insert(self.callbacks[event], { handler = handler, owner = owner })
-end
-
-function CallbackRegistryMixin:UnregisterCallback(event, owner)
-    if not self.callbacks or not self.callbacks[event] then return end
-    if owner == nil then
-        self.callbacks[event] = nil
-        return
-    end
-    local kept = {}
-    local list = self.callbacks[event]
-    for i = 1, table.getn(list) do
-        if list[i].owner ~= owner then table.insert(kept, list[i]) end
-    end
-    self.callbacks[event] = kept
-end
-
--- `TriggerEvent(event, ...)`. Upstream passes the owner as the handler's first argument, which is
--- why pfUI's own handlers start with a discarded `_` (`newitem.lua:64`: `function(_, object)`).
--- Matching that shape matters: shifting the arguments by one would silently hand every consumer
--- the wrong values.
-function CallbackRegistryMixin:TriggerEvent(event, ...)
-    if not self.callbacks then return end
-    local list = self.callbacks[event]
-    if not list then return end
-    local extra = arg
-    -- Snapshot: a handler may register or unregister while this walk runs.
-    local snapshot = {}
-    for i = 1, table.getn(list) do snapshot[i] = list[i] end
-    for i = 1, table.getn(snapshot) do
-        local entry = snapshot[i]
-        local n = extra and extra.n or 0
-        if n == 0 then
-            entry.handler(entry.owner)
-        elseif n == 1 then
-            entry.handler(entry.owner, extra[1])
-        elseif n == 2 then
-            entry.handler(entry.owner, extra[1], extra[2])
-        elseif n == 3 then
-            entry.handler(entry.owner, extra[1], extra[2], extra[3])
-        else
-            entry.handler(entry.owner, extra[1], extra[2], extra[3], extra[4])
-        end
-    end
-end
-
--- The bridge from real frame events into the callback bus. One hidden frame per registry, made on
--- first use: upstream creates it the same way and for the same reason — a registry that nobody
--- bridges should not cost a frame.
---
--- 1.12's `OnEvent` takes **no parameters**: the handler reads the globals `event` and `arg1..arg9`,
--- with `this` as the frame (`script/event.rs`). So the forward cannot be upstream's
--- `function(_, event, ...)`; it reads those globals instead. All nine are passed, since nothing
--- here knows a given event's arity — a callback reads them positionally, exactly as a 1.12 handler
--- would, so the trailing nils are inert.
--- Defined at chunk scope on purpose. Written as a closure inside `RegisterFrameEvent` it would
--- capture that function's `event` parameter as an upvalue, shadowing the per-fire global of the
--- same name — so the frame would forward *every* event under the name of whichever was registered
--- first. Here nothing named `event` is in scope, so `event` is the global 1.12 sets per fire, and
--- the registry comes off the frame rather than out of a capture.
-local function forwardFrameEvent()
-    this.registry:TriggerEvent(event, arg1, arg2, arg3, arg4, arg5, arg6, arg7, arg8, arg9)
-end
-
-function CallbackRegistryMixin:RegisterFrameEvent(eventName)
-    if not self.frameEventFrame then
-        local f = CreateFrame("Frame")
-        f.registry = self
-        f:SetScript("OnEvent", forwardFrameEvent)
-        self.frameEventFrame = f
-    end
-    self.frameEventFrame:RegisterEvent(eventName)
-end
-
-function CallbackRegistryMixin:RegisterFrameEventAndCallback(eventName, func, owner)
-    self:RegisterFrameEvent(eventName)
-    return self:RegisterCallback(eventName, func, owner)
-end
-
--- Upstream's one shared instance, allowing undefined events because callers register for whatever
--- event they like without declaring it first.
-EventRegistry = Mixin({}, CallbackRegistryMixin)
-EventRegistry:OnLoad()
-EventRegistry:SetUndefinedEventsAllowed(true)
-"#;
-
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
-    lua.load(CALLBACK_REGISTRY)
-        .set_name("benilla:CallbackRegistryMixin")
+    lua.load(include_str!("lua/callbacks.lua"))
+        .set_name("benilla:classic_api/callbacks.lua")
         .exec()
 }
 
@@ -154,8 +39,12 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            s.eval::<String>("return type(events.callbacks)").unwrap(),
-            "table"
+            s.eval::<String>(
+                "local got events:RegisterCallback('x', function(_, v) got = v end) \
+                 events:TriggerEvent('x', 'ok') return got"
+            )
+            .unwrap(),
+            "ok"
         );
     }
 
@@ -166,6 +55,7 @@ mod tests {
             r#"
             events = Mixin({}, CallbackRegistryMixin)
             events:OnLoad()
+            events:SetUndefinedEventsAllowed(true)
             seen = ""
             events:RegisterCallback("bag:closed", function(owner, object)
                 seen = tostring(owner) .. "/" .. tostring(object)
@@ -188,6 +78,7 @@ mod tests {
             r#"
             events = Mixin({}, CallbackRegistryMixin)
             events:OnLoad()
+            events:SetUndefinedEventsAllowed(true)
             n = 0
             events:RegisterCallback("e", function() n = n + 1 end)
             events:RegisterCallback("e", function() n = n + 10 end)
@@ -206,6 +97,7 @@ mod tests {
             r#"
             events = Mixin({}, CallbackRegistryMixin)
             events:OnLoad()
+            events:SetUndefinedEventsAllowed(true)
             mine = 0 theirs = 0
             events:RegisterCallback("e", function() mine = mine + 1 end, "me")
             events:RegisterCallback("e", function() theirs = theirs + 1 end, "them")
@@ -247,17 +139,15 @@ mod tests {
         );
     }
 
-    /// The bug this shape exists to avoid: written as a closure over `RegisterFrameEvent`'s own
-    /// `event` parameter, the forwarder would shadow 1.12's per-fire `event` global and report
-    /// **every** event under the name of whichever was registered first. Two events on one registry
-    /// is the only arrangement that catches it.
+    /// Two frame events on one registry each arrive under their own name: a forwarder that kept
+    /// the name it was registered with would report every event as the first. The registry here is
+    /// an addon's own, made from `EventRegistry` the way pfUI makes one.
     #[test]
     fn two_frame_events_on_one_registry_each_arrive_under_their_own_name() {
         let mut s = UiScript::new().unwrap();
         s.run(
-            r#"reg = Mixin({}, CallbackRegistryMixin)
+            r#"reg = CreateFromMixins(EventRegistry)
                reg:OnLoad()
-               reg:SetUndefinedEventsAllowed(true)
                firstSeen, secondSeen = 0, 0
                reg:RegisterFrameEventAndCallback("PLAYER_LEVEL_UP", function() firstSeen = firstSeen + 1 end)
                reg:RegisterFrameEventAndCallback("PLAYER_MONEY", function() secondSeen = secondSeen + 1 end)"#,
@@ -282,5 +172,216 @@ mod tests {
             ),
             (1, 1)
         );
+    }
+
+    #[test]
+    fn continue_on_player_login_defers_then_fires_once() {
+        let mut s = UiScript::new().unwrap();
+        s.run("ran = 0 EventUtil.ContinueOnPlayerLogin(function() ran = ran + 1 end)")
+            .unwrap();
+        assert_eq!(
+            s.eval::<i64>("return ran").unwrap(),
+            0,
+            "not logged in yet, so it waits"
+        );
+
+        s.fire_event("PLAYER_LOGIN", vec![]);
+        assert_eq!(s.eval::<i64>("return ran").unwrap(), 1);
+        // A second login edge must not re-run a one-shot continuation.
+        s.fire_event("PLAYER_LOGIN", vec![]);
+        assert_eq!(s.eval::<i64>("return ran").unwrap(), 1);
+    }
+
+    #[test]
+    fn continue_on_player_login_runs_immediately_once_already_logged_in() {
+        let mut s = UiScript::new().unwrap();
+        s.fire_event("PLAYER_LOGIN", vec![]);
+        s.run("ran = 0 EventUtil.ContinueOnPlayerLogin(function() ran = ran + 1 end)")
+            .unwrap();
+        assert_eq!(
+            s.eval::<i64>("return ran").unwrap(),
+            1,
+            "the event already happened — waiting for it again would hang the caller forever"
+        );
+    }
+
+    #[test]
+    fn continue_on_addon_loaded_matches_case_insensitively_and_fires_only_its_own() {
+        use crate::script::ScriptValue;
+
+        let mut s = UiScript::new().unwrap();
+        s.run(
+            "mine = 0 other = 0 \
+             EventUtil.ContinueOnAddOnLoaded(\"pfUI\", function() mine = mine + 1 end) \
+             EventUtil.ContinueOnAddOnLoaded(\"SuperAPI\", function() other = other + 1 end)",
+        )
+        .unwrap();
+
+        s.fire_event("ADDON_LOADED", vec![ScriptValue::Str("PFUI".into())]);
+        assert_eq!(
+            (
+                s.eval::<i64>("return mine").unwrap(),
+                s.eval::<i64>("return other").unwrap()
+            ),
+            (1, 0),
+            "case-insensitive, and only the addon named"
+        );
+    }
+
+    /// A registry that does not allow undefined events raises on one it has not declared, and
+    /// triggers the ones `GenerateCallbackEvents` declared.
+    #[test]
+    fn declared_events_and_the_undefined_event_check() {
+        let s = UiScript::new().unwrap();
+        s.run(
+            "r = CreateFromMixins(CallbackRegistryMixin) r:OnLoad() \
+             r:GenerateCallbackEvents({ 'Ready' }) got = 0 \
+             r:RegisterCallback(r.Event.Ready, function() got = got + 1 end)",
+        )
+        .unwrap();
+        s.run("r:TriggerEvent('Ready')").unwrap();
+        assert_eq!(s.eval::<i64>("return got").unwrap(), 1);
+        assert!(s.run("r:TriggerEvent('Nope')").is_err());
+        assert!(s.run("r:GenerateCallbackEvents({ 'Ready' })").is_err());
+        assert_eq!(
+            s.eval::<String>("return CallbackRegistryMixin.DoesFrameHaveEvent(r, 'Ready')")
+                .unwrap(),
+            "Ready"
+        );
+    }
+
+    /// One callback per owner per event; a minted owner is a number and is handed back; bound
+    /// arguments come between the owner and the payload; a raising callback does not stop the
+    /// others.
+    #[test]
+    fn owners_bound_arguments_and_isolation() {
+        let mut s = UiScript::new().unwrap();
+        s.run(
+            "r = CreateFromMixins(EventRegistry) r:OnLoad() out = '' \
+             r:RegisterCallback('e', function() out = out .. 'first;' end, 'me') \
+             r:RegisterCallback('e', function(o, b, p) out = out .. o .. b .. p .. ';' end, 'me', 'B') \
+             id = r:RegisterCallback('e', function() error('boom') end) \
+             r:TriggerEvent('e', 'P')",
+        )
+        .unwrap();
+        assert_eq!(s.eval::<String>("return out").unwrap(), "meBP;");
+        assert_eq!(s.eval::<String>("return type(id)").unwrap(), "number");
+        assert!(
+            !s.take_errors().is_empty(),
+            "the raise reaches the error handler"
+        );
+        assert!(s.run("r:RegisterCallback('e', function() end, 7)").is_err());
+        assert!(s.run("r:UnregisterCallback('e')").is_err());
+    }
+
+    /// A callback registered while its event is being triggered waits for the trigger to finish.
+    #[test]
+    fn registration_during_a_trigger_is_deferred() {
+        let s = UiScript::new().unwrap();
+        s.run(
+            "r = CreateFromMixins(EventRegistry) r:OnLoad() late = 0 \
+             r:RegisterCallback('e', function() \
+                 r:RegisterCallback('e', function() late = late + 1 end, 'late') \
+                 r:UnregisterCallback('e', 'early') end, 'early') \
+             r:TriggerEvent('e')",
+        )
+        .unwrap();
+        assert_eq!(s.eval::<i64>("return late").unwrap(), 0);
+        s.run("r:TriggerEvent('e')").unwrap();
+        assert_eq!(s.eval::<i64>("return late").unwrap(), 1);
+        assert!(s
+            .eval::<bool>("return r:HasRegistrantsForEvent('e')")
+            .unwrap());
+    }
+
+    /// Handles: one from the registry, one through the container, and the frame-event count that
+    /// keeps the listener registered while any handle wants the event.
+    #[test]
+    fn handles_and_frame_event_counts() {
+        let mut s = UiScript::new().unwrap();
+        s.run(
+            "n = 0 h1 = EventRegistry:RegisterFrameEventAndCallbackWithHandle('PLAYER_MONEY', \
+                 function() n = n + 1 end) \
+             c = EventUtil.CreateCallbackHandleContainer() \
+             c:RegisterCallback(EventRegistry, 'PLAYER_MONEY', function() n = n + 10 end, 'c') \
+             EventRegistry:RegisterFrameEvent('PLAYER_MONEY')",
+        )
+        .unwrap();
+        s.fire_event("PLAYER_MONEY", vec![]);
+        assert_eq!(s.eval::<i64>("return n").unwrap(), 11);
+        assert_eq!(
+            s.eval::<String>("return EventRegistry:GetEventCounts('PLAYER_MONEY', 'NEVER')")
+                .unwrap(),
+            "PLAYER_MONEY : 2\nNEVER : ?"
+        );
+        s.run("h1:Unregister() c:Unregister()").unwrap();
+        assert!(s.eval::<bool>("return c:IsEmpty()").unwrap());
+        s.fire_event("PLAYER_MONEY", vec![]);
+        assert_eq!(s.eval::<i64>("return n").unwrap(), 11);
+    }
+
+    /// `RegisterOnceFrameEventAndCallback` waits for a payload that starts with the given values
+    /// and then stops listening; `ContinueOnVariablesLoaded` runs after `VARIABLES_LOADED`.
+    #[test]
+    fn once_callbacks_and_variables_loaded() {
+        use crate::script::ScriptValue;
+        let mut s = UiScript::new().unwrap();
+        s.run(
+            "got = '' EventUtil.RegisterOnceFrameEventAndCallback('ADDON_LOADED', \
+                 function(name) got = got .. name .. ';' end, 'Mine') \
+             vars = 0 EventUtil.ContinueOnVariablesLoaded(function() vars = vars + 1 end)",
+        )
+        .unwrap();
+        s.fire_event("ADDON_LOADED", vec![ScriptValue::Str("Other".into())]);
+        s.fire_event("ADDON_LOADED", vec![ScriptValue::Str("Mine".into())]);
+        s.fire_event("ADDON_LOADED", vec![ScriptValue::Str("Mine".into())]);
+        assert_eq!(s.eval::<String>("return got").unwrap(), "Mine;");
+        assert!(!s
+            .eval::<bool>("return EventUtil.AreVariablesLoaded()")
+            .unwrap());
+        s.fire_event("VARIABLES_LOADED", vec![]);
+        assert_eq!(s.eval::<i64>("return vars").unwrap(), 1);
+        assert!(s
+            .eval::<bool>("return EventUtil.AreVariablesLoaded()")
+            .unwrap());
+        s.run("EventUtil.ContinueOnVariablesLoaded(function() vars = vars + 1 end)")
+            .unwrap();
+        assert_eq!(s.eval::<i64>("return vars").unwrap(), 2);
+    }
+
+    /// `ContinueAfterAllEvents` waits for every listed event, in any order, and refuses a name
+    /// the client does not send.
+    #[test]
+    fn continue_after_all_events() {
+        let mut s = UiScript::new().unwrap();
+        s.run(
+            "all = 0 EventUtil.ContinueAfterAllEvents(function() all = all + 1 end, \
+                 'PLAYER_MONEY', 'PLAYER_XP_UPDATE')",
+        )
+        .unwrap();
+        s.fire_event("PLAYER_XP_UPDATE", vec![]);
+        assert_eq!(s.eval::<i64>("return all").unwrap(), 0);
+        s.fire_event("PLAYER_XP_UPDATE", vec![]);
+        s.fire_event("PLAYER_MONEY", vec![]);
+        s.fire_event("PLAYER_MONEY", vec![]);
+        assert_eq!(s.eval::<i64>("return all").unwrap(), 1);
+        assert!(s
+            .run("EventUtil.ContinueAfterAllEvents(function() end, 'NOT_AN_EVENT')")
+            .is_err());
+        assert!(s
+            .eval::<bool>("return C_EventUtils.IsEventValid('PLAYER_LOGIN')")
+            .unwrap());
+        assert!(s
+            .eval::<bool>("return C_EventUtils.IsEventValid('UNIT_CASTEVENT')")
+            .unwrap());
+        assert!(!s
+            .eval::<bool>("return C_EventUtils.IsEventValid('COMBAT_LOG_EVENT')")
+            .unwrap());
+        assert!(!s
+            .eval::<bool>("return C_EventUtils.IsEventValid(5)")
+            .unwrap());
+        assert!(!s.eval::<bool>("return IsLoggedIn()").unwrap());
+        s.fire_event("PLAYER_LOGIN", vec![]);
+        assert!(s.eval::<bool>("return IsLoggedIn()").unwrap());
     }
 }

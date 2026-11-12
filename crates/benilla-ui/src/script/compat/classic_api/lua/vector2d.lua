@@ -128,14 +128,14 @@ function Vector2DMixin:Clone()
 	return CreateVector2D(self.x, self.y)
 end
 
--- A missing component is 0, so `CreateVector2D()` is the origin and arithmetic on it runs.
+-- A component left out stays nil, for the caller to set with `SetXY`.
 function CreateVector2D(x, y)
 	local vector = {}
 	for name, method in pairs(Vector2DMixin) do
 		vector[name] = method
 	end
-	vector.x = x or 0
-	vector.y = y or 0
+	vector.x = x
+	vector.y = y
 	return vector
 end
 

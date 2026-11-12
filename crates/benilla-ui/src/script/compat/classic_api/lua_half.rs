@@ -13,6 +13,48 @@ use mlua::Lua;
 /// `(chunk name, source)`, in load order. A later file may use an earlier file's names at load.
 const CHUNKS: &[(&str, &str)] = &[
     (
+        "benilla:classic_api/tables.lua",
+        include_str!("lua/tables.lua"),
+    ),
+    (
+        "benilla:classic_api/strings.lua",
+        include_str!("lua/strings.lua"),
+    ),
+    (
+        "benilla:classic_api/textures.lua",
+        include_str!("lua/textures.lua"),
+    ),
+    ("benilla:classic_api/time.lua", include_str!("lua/time.lua")),
+    (
+        "benilla:classic_api/functions.lua",
+        include_str!("lua/functions.lua"),
+    ),
+    (
+        "benilla:classic_api/constants.lua",
+        include_str!("lua/constants.lua"),
+    ),
+    (
+        "benilla:classic_api/player_util.lua",
+        include_str!("lua/player_util.lua"),
+    ),
+    ("benilla:classic_api/data.lua", include_str!("lua/data.lua")),
+    (
+        "benilla:classic_api/geometry.lua",
+        include_str!("lua/geometry.lua"),
+    ),
+    (
+        "benilla:classic_api/formatting.lua",
+        include_str!("lua/formatting.lua"),
+    ),
+    (
+        "benilla:classic_api/frames.lua",
+        include_str!("lua/frames.lua"),
+    ),
+    (
+        "benilla:classic_api/continuables.lua",
+        include_str!("lua/continuables.lua"),
+    ),
+    (
         "benilla:classic_api/vector2d.lua",
         include_str!("lua/vector2d.lua"),
     ),

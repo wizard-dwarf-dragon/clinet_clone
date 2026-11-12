@@ -8,11 +8,6 @@
 //!   windowing, no OS handles — and a clipboard is an OS capability. The workspace does pull
 //!   `arboard` in, but only behind the app's dev tooling; reaching it from here would mean a new
 //!   host-callback seam through `Model`, which is a real plumbing job and not a binding.
-//! - `C_EventUtils.IsEventValid(eventName)`: nothing in this crate knows the valid-event set.
-//!   `RegisterEvent` accepts any string (`script/event.rs`), and the only 1.12 event catalogue is
-//!   `reference/1.12-events.tsv`, a test fixture that is not compiled in. Answering `true` for
-//!   everything would make the getter a lie an addon branches on; answering from a half-known set
-//!   would be worse.
 //! - `StartAttack`/`StopAttack`: these are 1.12's own verbs, not ClassicAPI additions, and benilla
 //!   has not built either yet. Registering them from `compat/` would put a stock gap in the wrong
 //!   layer and hide it from the reference-surface accounting; they belong beside the other combat
@@ -163,9 +158,175 @@ fn currency_info(lua: &Lua) -> mlua::Result<Table> {
     Ok(t)
 }
 
-/// `C_EventUtils`. `IsEventValid` is absent by design — see this file's header.
+/// The 1.12.1 client's own event-name table (`reference/1.12-event-catalog.tsv`, the
+/// `eventId<TAB>name` rows of the array the engine builds its dispatch table from).
+const EVENT_CATALOG: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../reference/1.12-event-catalog.tsv"
+));
+
+/// The events the injected libraries add to that table, as this client emits them. ClassicAPI's
+/// are the ones its `docs/API.md` documents as events, except `COMBAT_LOG_EVENT`, which the same
+/// document names as the example of an event that is not registered; nampower's and SuperWoW's
+/// are the ones their modules here fire.
+const DLL_EVENTS: &[&str] = &[
+    // ClassicAPI
+    "ACTION_RANGE_CHECK_UPDATE",
+    "ACTION_USABLE_CHANGED",
+    "BAG_UPDATE_DELAYED",
+    "COMBAT_LOG_EVENT_UNFILTERED",
+    "CURSOR_CHANGED",
+    "DYNAMIC_GOSSIP_POI_UPDATED",
+    "EQUIPMENT_SETS_CHANGED",
+    "EQUIPMENT_SWAP_FINISHED",
+    "EQUIPMENT_SWAP_PENDING",
+    "FACTION_STANDING_CHANGED",
+    "GLOBAL_MOUSE_DOWN",
+    "GLOBAL_MOUSE_UP",
+    "HEARTHSTONE_BOUND",
+    "INCOMING_RESURRECT_CHANGED",
+    "INVENTORY_SEARCH_UPDATE",
+    "LEARNED_SPELL_IN_SKILL_LINE",
+    "LOOT_HISTORY_FULL_UPDATE",
+    "LOOT_HISTORY_ROLL_CHANGED",
+    "LOOT_HISTORY_ROLL_COMPLETE",
+    "LOOT_SCAN_COMPLETED",
+    "LOSS_OF_CONTROL_ADDED",
+    "LOSS_OF_CONTROL_UPDATE",
+    "MAP_EXPLORATION_UPDATED",
+    "MODIFIER_STATE_CHANGED",
+    "NAME_PLATE_CREATED",
+    "NAME_PLATE_UNIT_ADDED",
+    "NAME_PLATE_UNIT_REMOVED",
+    "PLAYER_AVG_ITEM_LEVEL_READY",
+    "PLAYER_EQUIPMENT_CHANGED",
+    "PLAYER_FOCUS_CHANGED",
+    "PLAYER_MOUNT_DISPLAY_CHANGED",
+    "PLAYER_SOFT_ENEMY_CHANGED",
+    "PLAYER_SOFT_FRIEND_CHANGED",
+    "PLAYER_SOFT_INTERACT_CHANGED",
+    "PLAYER_SWING",
+    "PLAYER_SWING_RANGE_UPDATE",
+    "PLAYER_TOTEM_UPDATE",
+    "PVP_TIMER_UPDATE",
+    "QUEST_ACCEPTED",
+    "QUEST_QUERY_COMPLETE",
+    "QUEST_REMOVED",
+    "QUEST_TURNED_IN",
+    "SELF_RES_SPELL_CHANGED",
+    "SOUNDKIT_FINISHED",
+    "SPELL_ACTIVATION_OVERLAY_GLOW_HIDE",
+    "SPELL_ACTIVATION_OVERLAY_GLOW_SHOW",
+    "SPELL_ACTIVATION_OVERLAY_HIDE",
+    "SPELL_ACTIVATION_OVERLAY_SHOW",
+    "UI_SCALE_CHANGED",
+    "UNIT_AREA_CHANGED",
+    "UNIT_AURA_DELTA",
+    "UNIT_CONNECTION",
+    "UNIT_DISTANCE_CHECK_UPDATE",
+    "UNIT_IN_RANGE_UPDATE",
+    "UNIT_MAXPOWER",
+    "UNIT_POWER_FREQUENT",
+    "UNIT_POWER_UPDATE",
+    "UNIT_SPELL_HASTE",
+    "UNIT_TARGET",
+    "UNIT_TARGETABLE_CHANGED",
+    "UPDATE_INVENTORY_DURABILITY",
+    "UPDATE_SHAPESHIFT_FORM",
+    "USER_WAYPOINT_UPDATED",
+    "WEAPON_SLOT_CHANGED",
+    "WEAR_EQUIPMENT_SET",
+    // nampower
+    "AURA_CAST_ON_OTHER",
+    "AURA_CAST_ON_SELF",
+    "AUTO_ATTACK_OTHER",
+    "AUTO_ATTACK_SELF",
+    "BUFF_ADDED_OTHER",
+    "BUFF_ADDED_SELF",
+    "BUFF_REMOVED_OTHER",
+    "BUFF_REMOVED_SELF",
+    "BUFF_UPDATE_DURATION_SELF",
+    "DAMAGE_SHIELD_OTHER",
+    "DAMAGE_SHIELD_SELF",
+    "DEBUFF_ADDED_OTHER",
+    "DEBUFF_ADDED_SELF",
+    "DEBUFF_REMOVED_OTHER",
+    "DEBUFF_REMOVED_SELF",
+    "DEBUFF_UPDATE_DURATION_SELF",
+    "ENVIRONMENTAL_DMG_OTHER",
+    "ENVIRONMENTAL_DMG_SELF",
+    "SPELL_DAMAGE_EVENT_OTHER",
+    "SPELL_DAMAGE_EVENT_SELF",
+    "SPELL_DELAYED_SELF",
+    "SPELL_DISPEL_BY_OTHER",
+    "SPELL_DISPEL_BY_SELF",
+    "SPELL_ENERGIZE_BY_OTHER",
+    "SPELL_ENERGIZE_BY_SELF",
+    "SPELL_ENERGIZE_ON_SELF",
+    "SPELL_FAILED_OTHER",
+    "SPELL_GO_OTHER",
+    "SPELL_GO_SELF",
+    "SPELL_HEAL_BY_OTHER",
+    "SPELL_HEAL_BY_SELF",
+    "SPELL_HEAL_ON_SELF",
+    "SPELL_MISS_OTHER",
+    "SPELL_MISS_SELF",
+    "SPELL_QUEUE_EVENT",
+    "SPELL_START_OTHER",
+    "SPELL_START_SELF",
+    "UNIT_DIED",
+    // SuperWoW
+    "PLAYER_GUILD_UPDATE_GUID",
+    "RAW_COMBATLOG",
+    "UNIT_AURA_GUID",
+    "UNIT_CASTEVENT",
+    "UNIT_COMBAT_GUID",
+    "UNIT_DYNAMIC_FLAGS_GUID",
+    "UNIT_ENERGY_GUID",
+    "UNIT_FLAGS_GUID",
+    "UNIT_HEALTH_GUID",
+    "UNIT_INVENTORY_CHANGED_GUID",
+    "UNIT_MANA_GUID",
+    "UNIT_MODEL_CHANGED_GUID",
+    "UNIT_NAME_UPDATE_GUID",
+    "UNIT_PET_GUID",
+    "UNIT_PORTRAIT_UPDATE_GUID",
+    "UNIT_RAGE_GUID",
+];
+
+/// Whether `name` is an event a frame of this client can be sent: the 1.12 table or one of
+/// [`DLL_EVENTS`]. Built on first use.
+fn is_known_event(name: &str) -> bool {
+    static KNOWN: std::sync::OnceLock<std::collections::HashSet<&'static str>> =
+        std::sync::OnceLock::new();
+    KNOWN
+        .get_or_init(|| {
+            EVENT_CATALOG
+                .lines()
+                .filter(|l| !l.starts_with('#'))
+                .filter_map(|l| l.split('\t').nth(1))
+                .map(str::trim)
+                .filter(|n| !n.is_empty())
+                .chain(DLL_EVENTS.iter().copied())
+                .collect()
+        })
+        .contains(name)
+}
+
+/// `C_EventUtils.IsEventValid(name)`: a boolean, false for anything but a known event's exact
+/// name.
 fn event_utils(lua: &Lua) -> mlua::Result<Table> {
-    lua.create_table()
+    let t = lua.create_table()?;
+    t.set(
+        "IsEventValid",
+        lua.create_function(|_, name: Value| {
+            Ok(match name {
+                Value::String(s) => s.to_str().is_ok_and(|n| is_known_event(&n)),
+                _ => false,
+            })
+        })?,
+    )?;
+    Ok(t)
 }
 
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {

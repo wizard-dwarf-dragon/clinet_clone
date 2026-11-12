@@ -110,6 +110,14 @@ pub(super) fn install(lua: &Lua, before: &Before) -> mlua::Result<()> {
             _ => {}
         }
     }
+    // `wipe` is the client's own global from before this layer, and the DLL publishes its own
+    // copy here as `ClassicAPI.wipe` for code that must not depend on a global an addon may
+    // replace.
+    if mirror.raw_get::<Value>("wipe")?.is_nil() {
+        if let Value::Function(wipe) = g.raw_get::<Value>("wipe")? {
+            mirror.raw_set("wipe", wipe)?;
+        }
+    }
     g.set("ClassicAPI", mirror)
 }
 
@@ -128,7 +136,8 @@ mod tests {
                     and ClassicAPI.strsplit == strsplit
                     and ClassicAPI.BreakUpLargeNumbers == BreakUpLargeNumbers
                     and ClassicAPI.string.split == string.split
-                    and ClassicAPI.table.wipe == table.wipe"
+                    and ClassicAPI.table.wipe == table.wipe
+                    and ClassicAPI.wipe == wipe"
             )
             .unwrap());
         s.run("Kept = GetClassicExpansionLevel GetClassicExpansionLevel = function() return 9 end")

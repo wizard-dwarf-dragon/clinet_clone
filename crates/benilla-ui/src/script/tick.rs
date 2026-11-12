@@ -108,6 +108,9 @@ pub(crate) fn fire_event_into(lua: &Lua, event: &str, args: Vec<ScriptValue>) ->
         super::event_prof::armed().then(|| super::event_prof::Dispatch::open(lua, event));
     let mut reach = EventReach::default();
     model_mut().events_fired += 1;
+    if event == "PLAYER_LOGIN" {
+        model_mut().logged_in = true;
+    }
     // A chat event is on record for as long as its handlers run (`GetCurrentChatEvent`); a nested
     // one stacks above it and comes off first.
     let chat = event.starts_with("CHAT_MSG_");

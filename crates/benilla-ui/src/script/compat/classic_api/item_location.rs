@@ -19,13 +19,11 @@
 //!
 //! **Scope is what has backing, which here means every member.** The mixin is almost entirely
 //! field bookkeeping — pure logic with nothing to get wrong — and its one stateful method,
-//! `IsValid`, is `C_Item.DoesItemExist(self)`, exactly as upstream defines it and already built
-//! next door. Deliberately absent: `IsEqualToBagAndSlot`/`IsEqualToEquipmentSlot` (nothing
-//! installed calls either, and a caller who wants them already has `IsEqualTo` plus a
-//! constructor), and `ItemLocationMixin:GetItemGUID`-adjacent members, which `item.rs` skips for
-//! the same stated reason: nothing in this model keys items by instance guid.
+//! `IsValid`, is `C_Item.DoesItemExist(self)`, already built next door.
+//! `ItemLocation:ApplyLocationToTooltip` points a tooltip at the location with the stock 1.12
+//! setters.
 //!
-//! A Lua chunk rather than Rust closures, like `color_mixin.rs` and `event_util.rs` beside it: the
+//! A Lua chunk rather than Rust closures, like `color_mixin.rs` and `callback_registry.rs`: the
 //! constructors hand out objects that hold methods, and this crate keeps no persistent Lua
 //! `Function` handles (the `LUAI_MAXCSTACK` discipline in `script/mod.rs`'s header).
 
@@ -35,7 +33,7 @@ use mlua::Lua;
 /// here takes a fixed argument list, and `CreateFromMixins` is `lua_ext.rs`'s own.
 ///
 /// `GetBagAndSlot`/`GetEquipmentSlot` return **nothing** rather than nil-padding when the location
-/// is of the other kind: that is upstream's shape, and it matters to a caller writing
+/// is of the other kind, and it matters to a caller writing
 /// `local bag, slot = loc:GetBagAndSlot()` — two nils and no values are the same read, but
 /// `if loc:GetBagAndSlot() then` differs from a hardcoded `return nil, nil` only in intent, so the
 /// honest spelling is the one that says "this location has no bag and slot".
@@ -95,14 +93,35 @@ function ItemLocationMixin:IsEqualTo(other)
         and self.equipmentSlotIndex == other.equipmentSlotIndex
 end
 
--- Upstream's own definition: a location is valid when something is actually there.
--- `C_Item.DoesItemExist` is the one reader of the same bag/equipment state (`item.rs`), so this
+-- A location is valid when something is actually there. `C_Item.DoesItemExist` is the one reader of the same bag/equipment state (`item.rs`), so this
 -- cannot disagree with `GetItemName` on the very next line.
 function ItemLocationMixin:IsValid()
     return C_Item.DoesItemExist(self)
 end
 
+-- Whether this location is that bag slot, or that worn slot. A location of the other kind is
+-- neither.
+function ItemLocationMixin:IsEqualToBagAndSlot(bagID, slotIndex)
+    if not self:IsBagAndSlot() then return false end
+    return self.bagID == bagID and self.slotIndex == slotIndex
+end
+
+function ItemLocationMixin:IsEqualToEquipmentSlot(equipmentSlotIndex)
+    if not self:IsEquipmentSlot() then return false end
+    return self.equipmentSlotIndex == equipmentSlotIndex
+end
+
 ItemLocation = {}
+
+-- Shows the item at `location` on `tooltip`: a worn slot through `SetInventoryItem`, a bag slot
+-- through `SetBagItem`. An empty location leaves the tooltip as it is.
+function ItemLocation:ApplyLocationToTooltip(location, tooltip)
+    if location:IsEquipmentSlot() then
+        tooltip:SetInventoryItem("player", location.equipmentSlotIndex)
+    elseif location:IsBagAndSlot() then
+        tooltip:SetBagItem(location.bagID, location.slotIndex)
+    end
+end
 
 function ItemLocation:CreateEmpty()
     return CreateFromMixins(ItemLocationMixin)

@@ -769,6 +769,15 @@ fn classic_api_token_recognised(token: &str) -> bool {
     })
 }
 
+/// Whether `token` is a unit token any of the three grammars reads (`IsUnitToken`): the
+/// reference's, SuperWoW's and ClassicAPI's. The empty string is not one.
+pub(crate) fn is_unit_token(token: &str) -> bool {
+    !token.is_empty()
+        && (token_recognised(token)
+            || superwow_token_recognised(token)
+            || classic_api_token_recognised(token))
+}
+
 /// The resolver's token check: an unrecognised token raises `Unknown unit name`, as `0x515970`
 /// ends in `luaL_error`; `""`, an absent token and a recognised one naming nothing pass. Whether
 /// nil arrives is per binding: of the 83 in the table at `0x850438`, 53 raise `Usage:` first and

@@ -50,7 +50,6 @@ mod debug_ext;
 mod encoding_util;
 mod enums;
 pub(in crate::script) mod equipment_set;
-mod event_util;
 mod expansion;
 mod faction;
 mod focus;
@@ -93,7 +92,6 @@ mod pools;
 mod profiling;
 mod quest_log;
 mod secure;
-mod shared_xml;
 mod sound;
 pub(in crate::script::compat) mod spell;
 mod spell_data;
@@ -104,7 +102,6 @@ mod stdlib_backport;
 mod string_ext;
 mod string_methods;
 mod string_trim;
-mod table_util;
 mod talent;
 mod taxi_map;
 pub(crate) mod texture;
@@ -119,6 +116,8 @@ mod unit_auras;
 mod unit_extra;
 mod unit_fields;
 mod unit_menu;
+#[cfg(test)]
+mod utility_tests;
 mod widgets;
 pub(in crate::script) use widgets::REG_INTRINSIC_HOOK;
 mod xml_util;
@@ -238,7 +237,6 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     macro_ext::install_globals(lua)?;
     action::install(lua)?;
     state::install(lua)?;
-    event_util::install(lua)?;
     expansion::install(lua)?;
     input::install(lua)?;
     chat_ext::install(lua)?;
@@ -282,12 +280,7 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     // After `string_methods`: `string.trim` is reached as `("x"):trim()` through that metatable.
     string_trim::install(lua)?;
     string_ext::install(lua)?;
-    table_util::install(lua)?;
-    // After `math_ext`, `color_mixin` and `lua_ext`: the chunk calls `Lerp`, `Saturate`, `Round`,
-    // `CreateColor` and `CreateAndInitFromMixin` at *run* time, but `MathUtil` and
-    // `TextureKitConstants` are seeded with `or`, so an earlier definition keeps its own table.
-    shared_xml::install(lua)?;
-    // After `shared_xml`: `CallErrorHandler` and `assertsafe` here are the height-bracketing ones.
+    // `CallErrorHandler` and `assertsafe` here are the height-bracketing ones.
     debug_ext::install(lua)?;
     // After `item::install`: the mixin's `IsValid` calls `C_Item.DoesItemExist`. Only at *call*
     // time, as `color_mixin.rs` explains for `CreateColor`, so the order is for the reader rather

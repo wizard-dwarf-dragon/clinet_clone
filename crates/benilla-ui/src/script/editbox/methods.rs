@@ -289,6 +289,18 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
+    // The four mode read-backs (`0x797d40`, `0x797eb0`, `0x798020`, `0x798190`): 1 when the
+    // mode is on, nil when it is off.
+    for (name, get) in flag_getters() {
+        m.set(
+            name,
+            lua.create_function(move |lua, this: Table| {
+                let on = with_editbox(lua, &this, |eb| get(eb))?;
+                Ok(if on { Value::Integer(1) } else { Value::Nil })
+            })?,
+        )?;
+    }
+
     for (name, set) in flag_setters() {
         let refresh_text = name == "SetMultiLine";
         m.set(
@@ -368,6 +380,19 @@ fn install_font_block(lua: &Lua, m: &Table) -> mlua::Result<()> {
         )?;
     }
     Ok(())
+}
+
+/// An `Is<Flag>` method name and the field it reads.
+type FlagGetter = (&'static str, fn(&EditBoxState) -> bool);
+
+/// The four config-flag read-backs, one per setter below.
+fn flag_getters() -> [FlagGetter; 4] {
+    [
+        ("IsAutoFocus", |eb| eb.auto_focus),
+        ("IsNumeric", |eb| eb.numeric),
+        ("IsPassword", |eb| eb.password),
+        ("IsMultiLine", |eb| eb.multi_line),
+    ]
 }
 
 /// A `Set<Flag>` method name and the field write it drives.

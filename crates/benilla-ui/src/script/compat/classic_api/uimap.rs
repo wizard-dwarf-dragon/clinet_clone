@@ -1188,7 +1188,7 @@ mod tests {
                        v:GetLength(), v:GetLengthSquared(), c.x, c.y, v:Dot(c), v:Cross(c),
                        n.x, n.y, tostring(v:IsEqualTo(CreateVector2D(3, 4))),
                        tostring(AreVector2DEqual(v, c)), tostring(AreVector2DEqual(nil, nil)),
-                       tostring(CreateVector2D():IsZero()),
+                       tostring(CreateVector2D(0, 0):IsZero() and CreateVector2D().x == nil),
                        tostring(math.abs(rx) < 1e-9 and math.abs(ry - 1) < 1e-9),
                    }, " ")"#
             )

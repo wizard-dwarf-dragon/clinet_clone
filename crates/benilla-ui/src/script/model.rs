@@ -963,6 +963,9 @@ pub(crate) struct Model {
     /// Events dispatched since the VM was made or `ResetCPUUsage` last ran: the count
     /// `GetEventCPUUsage` reports.
     pub(crate) events_fired: u64,
+    /// Whether `PLAYER_LOGIN` has been dispatched in this VM: `IsLoggedIn`'s answer. Set as the
+    /// event goes out, so its own handlers already read true.
+    pub(crate) logged_in: bool,
     /// SuperWoW's `TrackUnit`/`UntrackUnit` set, by guid: the units the minimap draws a tracking
     /// dot for on top of whatever the player's own tracking spell finds
     /// (`benilla-app`'s `minimap::blips`). Sorted, so the app can binary-search it per candidate
@@ -2375,6 +2378,7 @@ impl Model {
             console_output: std::collections::VecDeque::new(),
             console_commands: Vec::new(),
             events_fired: 0,
+            logged_in: false,
             tracked_units: std::collections::BTreeSet::new(),
             combat_log_adds: Vec::new(),
             logging_chat: false,

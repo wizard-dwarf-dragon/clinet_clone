@@ -7,8 +7,9 @@
 //! `CreateAndInitFromMixin(IconDataProviderMixin, extraType)` inside `CreateIconPicker`
 //! (`api/ui-widgets.lua:1288`) — and then use exactly five members of what comes back:
 //! `:SetIconTypes({ IconDataProviderIconType.Spell })`, `:GetNumIcons()`, `:GetIconByIndex(i)`,
-//! `:Release()`, and the `IconDataProviderExtraType.*` seed they passed in. That consumer defines
-//! the surface here; nothing beyond it is invented.
+//! `:Release()`, and the `IconDataProviderExtraType.*` seed they passed in. The mixin carries the
+//! rest of the later-client surface too (`GetIconForSaving`, `GetIndexOfIcon`,
+//! `IconDataProvider_GetAllIconTypes`); its Lua is `lua/icons.lua`.
 //!
 //! **The enumeration is this client's own, and it is cheap.** Nothing new is read off the install:
 //! `benilla_formats::load_macro_icon_catalog` already walks the chain's `(listfile)` union once per
@@ -19,55 +20,46 @@
 //! Measured counts there: **670** spell icons (`ABILITY_*`/`SPELL_*`) and **2,384** item icons
 //! (`INV_*`), so a picker shows 3,055 entries including its leading question mark.
 //!
-//! **The bucket shape is upstream's, not ours** (ClassicAPI `src/macro/Icons.cpp`): each entry is
-//! an **uppercase basename** with the `Interface\Icons\` prefix and the `.blp`/`.tga` extension
-//! stripped — `"INV_SWORD_25"`, `"ABILITY_KICK"` — because "callers concat the prefix themselves".
-//! The mixin does exactly that. This is deliberately *not* 1.12's `GetMacroIconInfo` shape, which
-//! hands Lua the full path (`0x4f1a8d` splices the prefix back on); the two getters serve different
-//! callers and the shapes must not be crossed, or every icon in the grid draws prefixed twice.
+//! **The bucket shape.** Each entry is an **upper-case basename** with the `Interface\Icons\`
+//! prefix and the `.blp`/`.tga` extension stripped — `"INV_SWORD_25"`, `"ABILITY_KICK"` — and the
+//! caller puts the prefix back, as `IconDataProviderMixin` does. This is deliberately *not* 1.12's
+//! `GetMacroIconInfo` shape, which hands Lua the full path (`0x4f1a8d` splices the prefix back on);
+//! the two getters serve different callers and the shapes must not be crossed, or every icon in
+//! the grid draws prefixed twice.
 //!
-//! **The loose/mpq axis, which blocked this before.** Upstream's four functions are the cross of
-//! `loose` (icons a user dropped into `Interface\Icons\` on disk) against `mpq` (icons inside the
-//! archives), with spell-vs-item. `docs/ADDON_COMPAT.md` recorded this as unanswerable because
-//! `Model::macro_icons` carried no provenance. It is answerable, two ways over:
+//! **Loose files and archives.** The four functions are the cross of `loose` (icons a user dropped
+//! into `Interface\Icons\` on disk) against the archives, with spell-vs-item. benilla reads **only**
+//! the archive chain: `Chain::list` unions each archive's `(listfile)` and there is no loose-file
+//! scan anywhere in this client, which is why `load_macro_icons`'s own header says "only the
+//! archive half is built". So `loose` is empty *by construction*, and the two `GetLoose*` mutators
+//! append nothing. A loose-icon scan would fill these two functions and nothing else; the one
+//! consumer, `IconDataProviderMixin`, calls all four and concatenates them into two lists.
 //!
-//! 1. benilla reads **only** the archive chain. `Chain::list` unions each archive's `(listfile)`
-//!    and there is no loose-file scan anywhere in this client — which is why
-//!    `load_macro_icons`'s own header already says "only the archive half is built". So `loose` is
-//!    empty *by construction*, not by under-reporting, and the two `GetLoose*` mutators honestly
-//!    append nothing. Giving benilla a loose-icon scan is what would change that answer, and it
-//!    would fill these two functions and nothing else.
-//! 2. The one consumer cannot tell either way: `IconDataProviderMixin` calls all four and
-//!    concatenates them into two lists (upstream's own note — the source tags were once inverted
-//!    there and "it went unnoticed because `IconDataProviderMixin` calls all four and
-//!    concatenates").
-//!
-//! **The question-mark seed is deliberately not copied.** Upstream hooks 1.12's loader to prepend
-//! `INV_Misc_QuestionMark` to the *engine* list so `GetMacroIconInfo(1)` answers it, a deviation it
-//! makes for `#showtooltip`'s sake. 1.12's own `BuildMacroIconList` does not, so neither does
-//! `load_macro_icons`, and the picker is not short of it: the mixin puts the question mark at index
-//! 1 itself, and `INV_Misc_QuestionMark` is in the item bucket anyway because it starts `INV_`.
+//! **No question-mark seed in the engine list.** 1.12's own `BuildMacroIconList` does not put
+//! `INV_Misc_QuestionMark` first, so neither does `load_macro_icons`. The picker is not short of
+//! it: the mixin answers the question mark at index 1 itself, and `INV_Misc_QuestionMark` is in
+//! the item bucket anyway because it starts `INV_`.
 
 use mlua::{Lua, Table, Value};
 
 use crate::script::Model;
 
 /// Append a bucket's names to `list` from its first nil index, which is what makes four mutators
-/// compose into two lists. Upstream walks `list[1..]` for that index (`FindAppendIndex`) rather
-/// than trusting `getn`, so a caller's partly-filled table is extended and not overwritten.
+/// compose into two lists: the index is found by walking `list[1..]` rather than trusting `getn`,
+/// so a caller's partly-filled table is extended and not overwritten.
 ///
 /// Then **`table.setn`**, which is not an optimisation bolted on but the 1.12 table library used
 /// as intended, and it is load-bearing here. 1.12's `luaL_getn` (`0x6f5050`, `lua50/table_size.rs`)
 /// reads `t.n`, then 5.0's weak side store, and otherwise **counts `rawgeti` from 1 to the first
 /// nil** — so `table.getn` on a list this long is O(n), measured at **95 µs** on the 2,384-entry
-/// item bucket. Upstream's mixin calls `table.getn` on both buckets inside `GetNumIcons`, and
-/// pfUI's search box calls `GetNumIcons` *and* `GetIconByIndex` once per icon per keystroke
+/// item bucket. A picker that counts both buckets with `table.getn` in `GetNumIcons` pays that on
+/// every call, and pfUI's search box calls `GetNumIcons` *and* `GetIconByIndex` once per icon per keystroke
 /// (`RefreshIconTextures`'s caller at `api/ui-widgets.lua:1416`), which turns one keystroke into
 /// O(n²): **315 ms** measured over the real 3,054-icon catalog, about eight frames of stall.
 ///
 /// Recording the size is exactly what 5.0's own `table.insert` does on every append — `luaL_setn`
 /// exists for it — so `getn` takes its first branch and the whole scan is linear again. Nothing
-/// about the mixin's body changes, and nothing about the table an addon can see changes either:
+/// about the table an addon can see changes:
 /// `set_n` writes the weak registry store unless the table already carries a numeric `n`.
 fn append_bucket(lua: &Lua, list: &Table, item_bucket: bool) -> mlua::Result<()> {
     let names = {
@@ -98,8 +90,7 @@ fn append_bucket(lua: &Lua, list: &Table, item_bucket: bool) -> mlua::Result<()>
 /// `GetLooseMacroItemIcons(t)`: each takes one table and appends to it; the mutation *is* the
 /// return, and all four answer nothing.
 ///
-/// A non-table raises the usage error upstream's own binding raises, rather than silently doing
-/// nothing — these are mutators, so a caller that passed the wrong thing has no other way to find
+/// A non-table raises a usage error rather than silently doing nothing — these are mutators, so a caller that passed the wrong thing has no other way to find
 /// out.
 fn install_mutators(lua: &Lua) -> mlua::Result<()> {
     let g = lua.globals();
@@ -129,236 +120,10 @@ fn install_mutators(lua: &Lua) -> mlua::Result<()> {
     Ok(())
 }
 
-/// `IconDataProviderMixin` and its two enums, as a Lua chunk over the `CreateFromMixins` that
-/// `lua_ext.rs` already installs — the same way `item_location.rs`, `item_mixin.rs` and `pools.rs`
-/// carry their mixins. It is addon-layer Lua upstream too (ClassicAPI ships it as
-/// `AddOns/!!!ClassicAPI/Util/IconDataProvider.lua`, its own backport of modern Classic Era's
-/// `Blizzard_FrameXMLBase/Classic/IconDataProvider.lua`), so writing it as Rust closures would be
-/// translating Lua into Rust for no gain.
-///
-/// **The enum values are read, not guessed.** `docs/ADDON_COMPAT.md` twice declined the constant
-/// because `.Spellbook`/`.Equipment` are opaque at pfUI's call site and `EnumUtil.MakeEnum`'s
-/// 1-based numbering is indistinguishable from a 0-based table literal there. Upstream's file
-/// settles it and says so in its own comment — "`EnumUtil.MakeEnum(\"Spell\", \"Item\")` produces
-/// `{ Spell = 1, Item = 2 }`" — and spells `IconDataProviderExtraType` out as
-/// `{ Spellbook = 1, Equipment = 2, None = 3 }`. `None = 3` is not a value any call site passes,
-/// and it is here because it is upstream's third member: a caller testing
-/// `extraType == IconDataProviderExtraType.None` must not match a seed of 1 or 2.
-///
-/// Four helpers upstream reaches for as globals — `GetKeysArray`, `GetValuesArray`, `tContains`
-/// and `IconDataProvider_GetAllIconTypes` — are **chunk-locals** here. The first three are
-/// Blizzard FrameXML utilities `table_util.rs` deliberately does not install, because names like
-/// `tContains` collide with ones addons and the patched chain define for themselves; a local
-/// cannot be shadowed by whichever addon loads last, which matters more here than matching
-/// upstream's global surface. The fourth has no caller outside this file.
-///
-/// Two deviations from upstream's body, both because the vanilla fact differs:
-///
-/// - **The base cache is not re-read per picker.** Upstream keeps `BaseIconFilenames` lazily and
-///   drops it on the last `Release()` because its four engine calls each "scan thousands of
-///   files". Here the buckets are already resident in `Model`, loaded once per session, and the
-///   four mutators are table copies — so the structure is kept (a picker still sees a stable list,
-///   and `Release` still clears the Lua-side copy so it can be collected) without the scan it was
-///   built to avoid.
-/// - **`Equipment` extras are the worn items**, through `GetInventoryItemTexture("player", slot)`
-///   across `INVSLOT_FIRST_EQUIPPED..INVSLOT_LAST_EQUIPPED` — which is what upstream's own file
-///   header describes the type as ("icons of currently-equipped items (slots 1..19 via
-///   `GetInventoryItemTexture(\"player\", i)\u{2019}`)"). Upstream's *code* is broader: it walks
-///   `GetInventoryItemsForSlot(slot, {})`, every bag item eligible for that slot, which needs an
-///   `InventoryType`→slot mask, the `SMSG_SET_PROFICIENCY` table benilla does not track, and
-///   packed `ItemLocation` keys. The extras are a seed prepended to the full list and deduped, so
-///   the narrower set costs a caller nothing it cannot reach by scrolling — and the alternative
-///   was the Equipment branch raising on a nil global, which is the half-feature this whole row
-///   was declined twice to avoid.
-const ICON_DATA_PROVIDER: &str = r#"
-IconDataProviderIconType = { Spell = 1, Item = 2 }
-IconDataProviderExtraType = { Spellbook = 1, Equipment = 2, None = 3 }
-
-local QuestionMarkIconPath = "INTERFACE\\ICONS\\INV_MISC_QUESTIONMARK"
-
-local NumActiveIconDataProviders = 0
-local BaseIconFilenames = nil
-
-local function KeysArray(t)
-    local out = {}
-    for k in pairs(t) do table.insert(out, k) end
-    return out
-end
-
-local function ValuesArray(t)
-    local out = {}
-    for _, v in pairs(t) do table.insert(out, v) end
-    return out
-end
-
-local function Contains(t, want)
-    for _, v in pairs(t) do
-        if v == want then return true end
-    end
-    return false
-end
-
-local function AllIconTypes()
-    local values = ValuesArray(IconDataProviderIconType)
-    table.sort(values)
-    return values
-end
-
-local function RefreshIconTextures()
-    if BaseIconFilenames ~= nil then return end
-    BaseIconFilenames = {}
-    BaseIconFilenames[IconDataProviderIconType.Spell] = {}
-    BaseIconFilenames[IconDataProviderIconType.Item] = {}
-    GetLooseMacroIcons(BaseIconFilenames[IconDataProviderIconType.Spell])
-    GetLooseMacroItemIcons(BaseIconFilenames[IconDataProviderIconType.Item])
-    GetMacroIcons(BaseIconFilenames[IconDataProviderIconType.Spell])
-    GetMacroItemIcons(BaseIconFilenames[IconDataProviderIconType.Item])
-end
-
-local function BaseIconTexture(iconType, index)
-    local texture = BaseIconFilenames[iconType][index]
-    -- A purely numeric name is a fileDataID on a modern client; here it is only reachable if the
-    -- archives hold `Interface\Icons\1234.blp`, and upstream answers the number either way.
-    local fileDataID = tonumber(texture)
-    if fileDataID ~= nil then
-        return fileDataID
-    else
-        return "INTERFACE\\ICONS\\" .. texture
-    end
-end
-
-local function FillWithSpells(map)
-    for tab = 1, GetNumSpellTabs() do
-        local _, _, offset, numSpells = GetSpellTabInfo(tab)
-        offset = offset + 1
-        for slot = offset, offset + numSpells - 1 do
-            local tex = GetSpellTexture(slot, "spell")
-            if tex and tex ~= "" then map[tex] = true end
-        end
-    end
-end
-
-local function FillWithTalents(map)
-    for tab = 1, GetNumTalentTabs() do
-        for talent = 1, GetNumTalents(tab) do
-            local _, icon = GetTalentInfo(tab, talent)
-            if icon and icon ~= "" then map[icon] = true end
-        end
-    end
-end
-
-local function FillWithEquipment(map)
-    for slot = INVSLOT_FIRST_EQUIPPED, INVSLOT_LAST_EQUIPPED do
-        local tex = GetInventoryItemTexture("player", slot)
-        if tex and tex ~= "" then map[tex] = true end
-    end
-end
-
-IconDataProviderMixin = {}
-
-function IconDataProviderMixin:Init(extraType, extraIconsOnly, requestedIconTypes)
-    self.extraIcons = {}
-    self.extraIconType = extraType
-    self.requestedIconTypes = requestedIconTypes or AllIconTypes()
-
-    if extraType == IconDataProviderExtraType.Spellbook then
-        local map = {}
-        FillWithSpells(map)
-        FillWithTalents(map)
-        self.extraIcons = KeysArray(map)
-    elseif extraType == IconDataProviderExtraType.Equipment then
-        local map = {}
-        FillWithEquipment(map)
-        self.extraIcons = KeysArray(map)
-    end
-
-    if not extraIconsOnly then
-        NumActiveIconDataProviders = NumActiveIconDataProviders + 1
-        RefreshIconTextures()
-    end
-end
-
-function IconDataProviderMixin:SetIconTypes(iconTypes)
-    self.requestedIconTypes = iconTypes or AllIconTypes()
-end
-
-function IconDataProviderMixin:ShouldShowExtraIcons()
-    return (self.extraIconType == IconDataProviderExtraType.Spellbook
-            and Contains(self.requestedIconTypes, IconDataProviderIconType.Spell))
-        or (self.extraIconType == IconDataProviderExtraType.Equipment
-            and Contains(self.requestedIconTypes, IconDataProviderIconType.Item))
-end
-
-function IconDataProviderMixin:GetNumIcons()
-    -- 1 for the leading `?`, which is index 1 and is in no bucket.
-    local numIcons = 1
-    if self:ShouldShowExtraIcons() then
-        numIcons = numIcons + table.getn(self.extraIcons)
-    end
-    if BaseIconFilenames then
-        for _, v in pairs(self.requestedIconTypes) do
-            numIcons = numIcons + table.getn(BaseIconFilenames[v])
-        end
-    end
-    return numIcons
-end
-
-function IconDataProviderMixin:GetIconByIndex(index)
-    if index == 1 then return QuestionMarkIconPath end
-    index = index - 1
-
-    local numExtraIcons = (self:ShouldShowExtraIcons() and table.getn(self.extraIcons)) or 0
-    if index <= numExtraIcons then
-        return self.extraIcons[index]
-    end
-
-    local baseIndex = index - numExtraIcons
-    local lookupIconType = nil
-    -- Each bucket is indexed from 1, so walk them to find which one this index lands in.
-    for _, v in pairs(self.requestedIconTypes) do
-        local numIconsForType = table.getn(BaseIconFilenames[v])
-        if baseIndex <= numIconsForType then
-            lookupIconType = v
-            break
-        end
-        baseIndex = baseIndex - numIconsForType
-    end
-
-    if lookupIconType then
-        return BaseIconTexture(lookupIconType, baseIndex)
-    else
-        return nil
-    end
-end
-
-function IconDataProviderMixin:GetIconForSaving(index)
-    local icon = self:GetIconByIndex(index)
-    if type(icon) == "string" then
-        icon = string.gsub(icon, "INTERFACE\\ICONS\\", "")
-    end
-    return icon
-end
-
-function IconDataProviderMixin:GetIndexOfIcon(icon)
-    for i = 1, self:GetNumIcons() do
-        if self:GetIconByIndex(i) == icon then return i end
-    end
-    return nil
-end
-
-function IconDataProviderMixin:Release()
-    NumActiveIconDataProviders = NumActiveIconDataProviders - 1
-    if NumActiveIconDataProviders <= 0 then
-        BaseIconFilenames = nil
-        collectgarbage()
-    end
-end
-"#;
-
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     install_mutators(lua)?;
-    lua.load(ICON_DATA_PROVIDER)
-        .set_name("benilla:IconDataProvider")
+    lua.load(include_str!("lua/icons.lua"))
+        .set_name("benilla:classic_api/icons.lua")
         .exec()
 }
 
@@ -381,7 +146,7 @@ mod tests {
         s
     }
 
-    /// The four mutators *append* to the table they are handed and return nothing: upstream's
+    /// The four mutators *append* to the table they are handed and return nothing: the
     /// contract is the mutation, and the mixin relies on two of them landing in one list.
     #[test]
     fn the_four_enumerations_append_to_the_callers_table_and_return_nothing() {
@@ -592,7 +357,7 @@ mod tests {
 
     /// The `Spellbook` seed leads the grid with the player's own spells and talents, deduped
     /// against each other, and `SetIconTypes({ Item })` drops them — the extras belong to the
-    /// spell half, so an item-only filter must not show them (upstream's `ShouldShowExtraIcons`).
+    /// spell half, so an item-only filter must not show them (`ShouldShowExtraIcons`).
     #[test]
     fn the_spellbook_seed_leads_with_class_icons_and_only_while_spells_are_shown() {
         let mut s = seeded();

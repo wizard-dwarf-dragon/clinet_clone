@@ -63,8 +63,20 @@ function ItemMixin:SetItemGUID(itemGUID)
     self.itemGUID = itemGUID
 end
 
+-- A link names its item by the id inside it; the link itself is kept and answered as written.
+-- A link with no item id in it makes an empty object.
+function ItemMixin:SetItemLink(itemLink)
+    self:Clear()
+    local _, _, id = string.find(itemLink or "", "Hitem:(%d+)")
+    self.itemID = tonumber(id)
+    if self.itemID then
+        self.itemLink = itemLink
+    end
+end
+
 function ItemMixin:Clear()
     self.itemID = nil
+    self.itemLink = nil
     self.itemLocation = nil
     self.itemGUID = nil
 end
@@ -112,6 +124,7 @@ end
 -- A carried instance answers its own link (suffix and enchant included); a bare id answers the
 -- plain link of its template, which is the second value of `C_Item.GetItemInfo`.
 function ItemMixin:GetItemLink()
+    if self.itemLink then return self.itemLink end
     local where = self:GetItemLocation()
     if where then return C_Item.GetItemLink(where) end
     if not self.itemID then return nil end
@@ -203,6 +216,118 @@ function ItemMixin:ContinueWithCancelOnItemLoad(callback)
     return function() cancelled = true end
 end
 
+-- Whether two objects stand for the same item: the same id, or the same place.
+function ItemMixin:Matches(other)
+    if not other then return false end
+    local id = other:GetItemID()
+    if id ~= nil and id == self:GetItemID() then return true end
+    local where, mine = other.itemLocation, self.itemLocation
+    if where and mine and where.IsEqualTo then return where:IsEqualTo(mine) end
+    return false
+end
+
+-- The id behind an object made from an id or a link; nil for one that names a place.
+function ItemMixin:GetStaticBackingItem()
+    if not self.itemLocation and not self.itemGUID then return self.itemID end
+end
+
+-- The place of an object made from a place or an instance guid, as a location table.
+local function placeOf(item)
+    if item.itemLocation then return item.itemLocation end
+    if item.itemGUID then return C_Item.GetItemLocation(item.itemGUID) end
+end
+
+-- Whether the object names a place in the player's bags or worn slots that holds an item.
+function ItemMixin:IsItemInPlayersControl()
+    local where = placeOf(self)
+    return where ~= nil and C_Item.DoesItemExist(where) and true or false
+end
+
+function ItemMixin:IsItemLocked()
+    if not self:IsItemInPlayersControl() then return false end
+    return C_Item.IsLocked(placeOf(self)) and true or false
+end
+
+-- The client's own lock on a carried item, where the client has one to set.
+function ItemMixin:LockItem()
+    if C_Item.LockItem and self:IsItemInPlayersControl() then C_Item.LockItem(placeOf(self)) end
+end
+
+function ItemMixin:UnlockItem()
+    if C_Item.UnlockItem and self:IsItemInPlayersControl() then C_Item.UnlockItem(placeOf(self)) end
+end
+
+-- The item level: the item's own, which is every copy's in this client.
+function ItemMixin:GetCurrentItemLevel()
+    local id = self:GetItemID()
+    if not id then return nil end
+    local level = C_Item.GetDetailedItemLevelInfo(id)
+    return level
+end
+
+-- `ITEM_QUALITY_COLORS`' row for the item's quality, and its three channels.
+function ItemMixin:GetItemQualityColor()
+    local quality = self:GetItemQuality()
+    return quality and ITEM_QUALITY_COLORS and ITEM_QUALITY_COLORS[quality]
+end
+
+function ItemMixin:GetItemQualityColorRGB()
+    local row = self:GetItemQualityColor()
+    if row then return row.r, row.g, row.b end
+end
+
+-- From the template: how many fit in one stack, and whether that is more than one.
+local function template(item)
+    local id = item:GetItemID()
+    return id and C_Item.GetItemDataByID(id)
+end
+
+function ItemMixin:GetItemMaxStackSize()
+    local data = template(self)
+    return data and data.maxStackSize
+end
+
+function ItemMixin:IsStackable()
+    local stack = self:GetItemMaxStackSize()
+    return stack ~= nil and stack > 1
+end
+
+-- The inventory slot type, as its `INVTYPE_*` token and as its `Enum.InventoryType` number.
+function ItemMixin:GetInventoryTypeName()
+    local data = template(self)
+    return data and data.equipLoc
+end
+
+function ItemMixin:GetInventoryType()
+    local data = template(self)
+    return data and data.inventoryType
+end
+
+-- Cached item data can be dropped by the client and fetched again.
+function ItemMixin:IsDataEvictable()
+    return true
+end
+
+-- The checks `ContinueOnItemLoad` makes before it waits: a function to call and an item to wait
+-- for. `methodName` names the caller in the error.
+function ItemMixin:ValidateForContinueOnItemLoad(methodName, callback)
+    if type(callback) ~= "function" then
+        error(string.format("Usage: NonEmptyItem:%s(callbackFunction): the callback is not a function", methodName), 3)
+    end
+    if self:IsItemEmpty() then
+        error(string.format("Usage: NonEmptyItem:%s(callbackFunction): the item is empty", methodName), 3)
+    end
+end
+
+-- The names a `ContinuableContainer` waits through.
+function ItemMixin:ContinueWithCancelOnRecordLoad(callback)
+    return self:ContinueWithCancelOnItemLoad(callback)
+end
+
+function ItemMixin:IsRecordDataCached()
+    return self:IsItemDataCached()
+end
+
 -- `Item` is the class table, holding the static constructors; the per-item objects are mixins of
 -- `ItemMixin`.
 Item = {}
@@ -243,9 +368,13 @@ end
 -- loot roll builds one of these, so its absence raised once per roll per row.
 function Item:CreateFromItemLink(itemLink)
     local item = CreateFromMixins(ItemMixin)
-    local _, _, id = string.find(itemLink or "", "Hitem:(%d+)")
-    item:SetItemID(tonumber(id))
+    item:SetItemLink(itemLink)
     return item
+end
+
+function Item:DoItemsMatch(first, second)
+    if not first or not second then return false end
+    return first:Matches(second)
 end
 "#;
 

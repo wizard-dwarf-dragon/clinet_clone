@@ -127,6 +127,27 @@ return function(W)
         return 1 / 0
     end
 
+    -- Whether the text is cut short: wider than the string on one line, or, for a string that
+    -- wraps, taller than it once wrapped. A string with no size of its own cuts nothing.
+    function str.IsTruncated(self)
+        local text = self:GetText()
+        if text == nil or text == "" then return false end
+        if self:CanWordWrap() then
+            local height = self:GetHeight() or 0
+            return height > 0 and (self:GetStringHeight() or 0) > height + 0.5
+        end
+        local width = self:GetWidth() or 0
+        return width > 0 and (self:GetStringWidth() or 0) > width + 0.5
+    end
+
+    -- A string as a new one is: no anchors, no text, opaque and shown.
+    function str.SetToDefaults(self)
+        self:ClearAllPoints()
+        self:SetText(nil)
+        self:SetAlpha(1)
+        self:Show()
+    end
+
     -- ── Model ────────────────────────────────────────────────────────────────────────────────
     -- A model here has no glow term: the argument is checked and nothing changes.
     each({ W.Model, W.PlayerModel, W.DressUpModel, W.TabardModel }, function(m)
@@ -178,6 +199,28 @@ return function(W)
 
     -- ── Texture ──────────────────────────────────────────────────────────────────────────────
     local tex = W.Texture
+
+    -- A flat colour fill, the later clients' name for SetColorTexture.
+    function tex.SetColorFill(self, r, g, b, a)
+        self:SetColorTexture(r, g, b, a)
+    end
+
+    -- A texture's file is read when it is set, so the texture is always loaded.
+    function tex.IsObjectLoaded(self)
+        return true
+    end
+
+    -- A texture as a new one is: no file, no anchors, the whole image, untinted, not
+    -- desaturated, opaque and shown.
+    function tex.SetToDefaults(self)
+        self:ClearAllPoints()
+        self:SetTexture(nil)
+        self:SetTexCoord(0, 1, 0, 1)
+        self:SetVertexColor(1, 1, 1, 1)
+        self:SetDesaturated(false)
+        self:SetAlpha(1)
+        self:Show()
+    end
 
     -- One cell of an even grid, counted from 1, left to right and then down. A cell that is not
     -- on the grid changes nothing.
