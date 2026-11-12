@@ -402,6 +402,7 @@ impl super::UiScript {
         let mut keep = Vec::with_capacity(all.len());
         for mut t in all {
             if t.cancelled || self.timer_cancelled_mid_drain(t.id) {
+                self.model_mut().timers_live.remove(&t.id);
                 let _ = self.lua.remove_registry_value(t.callback);
                 continue;
             }
@@ -410,11 +411,16 @@ impl super::UiScript {
                 continue;
             }
             if let Some(n) = t.iterations_left {
-                t.iterations_left = Some(n - 1);
+                t.iterations_left = Some(n.saturating_sub(1));
             }
             // `After`/`NewTimer` (no interval) always stop after their one fire; a `NewTicker`
             // stops once this fire consumed its last owed iteration.
             let is_last = t.interval.is_none() || t.iterations_left == Some(0);
+            // Before the call, so a callback asking its own handle on its final fire reads
+            // "cancelled", which is what an exhausted row is.
+            if is_last {
+                self.model_mut().timers_live.remove(&t.id);
+            }
             if !is_last {
                 if let Some(interval) = t.interval {
                     t.fire_at = now + interval;
@@ -455,6 +461,7 @@ impl super::UiScript {
         let mut timers = Vec::with_capacity(keep.len());
         for t in keep {
             if cancelled.contains(&t.id) {
+                self.model_mut().timers_live.remove(&t.id);
                 let _ = self.lua.remove_registry_value(t.callback);
             } else {
                 timers.push(t);

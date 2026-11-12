@@ -165,6 +165,7 @@ impl SoundConfig {
             kit::SoundCategory::Sfx => self.sfx,
             kit::SoundCategory::Music if self.music_enabled => self.music,
             kit::SoundCategory::Ambience if self.ambience_enabled => self.ambience,
+            kit::SoundCategory::Master => 1.0,
             _ => 0.0,
         }
     }
@@ -264,6 +265,12 @@ pub(crate) struct SoundOutput {
     pub(crate) voices_denied: u64,
     /// Same-kit copies dropped by [`kit::SAME_KIT_MAX`].
     pub(crate) copies_dropped: u64,
+    /// `C_Sound.PlayItemSound` requests as `(item id, ItemGroupSounds column)`, left by the UI
+    /// drain for [`ui`]'s gesture player, which holds the item and display catalogs.
+    pub(crate) script_item_sounds: Vec<(u32, u8)>,
+    /// `C_Sound.PlayVocalErrorSound` lines, left by the UI drain for [`message`]'s speech player,
+    /// which holds the voice table.
+    pub(crate) script_vocal: Vec<u8>,
 }
 
 impl SoundOutput {
@@ -436,6 +443,8 @@ impl Plugin for SoundPlugin {
             voices_stolen: 0,
             voices_denied: 0,
             copies_dropped: 0,
+            script_item_sounds: Vec::new(),
+            script_vocal: Vec::new(),
         })
         .init_resource::<SoundConfig>()
         .init_resource::<EffectCutArmed>()

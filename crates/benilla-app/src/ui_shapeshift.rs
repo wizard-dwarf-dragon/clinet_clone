@@ -109,12 +109,18 @@ pub(crate) fn push_forms(
     if edge == FormsEdge::Unchanged {
         return edge;
     }
+    let active = |forms: &[ShapeshiftFormView]| forms.iter().find(|f| f.active).map(|f| f.spell_id);
+    let form_changed = active(old) != active(&fresh);
     memory.pushed = Some(fresh.clone());
     script.set_shapeshift_forms(fresh);
     match edge {
         FormsEdge::List => script.fire_event("UPDATE_SHAPESHIFT_FORMS", vec![]),
         FormsEdge::Usable => script.fire_event("SPELL_UPDATE_USABLE", vec![]),
         FormsEdge::Silent | FormsEdge::Unchanged => {}
+    }
+    // ClassicAPI's singular event: the form the player is IN changed, whichever edge carried it.
+    if form_changed {
+        script.fire_event("UPDATE_SHAPESHIFT_FORM", vec![]);
     }
     edge
 }

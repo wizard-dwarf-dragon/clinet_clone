@@ -31,6 +31,8 @@ pub(crate) enum SoundCategory {
     Sfx,
     Music,
     Ambience,
+    /// The master volume alone: a script's `"Master"` channel.
+    Master,
 }
 
 /// One kit's depleting variation pool (`0x45bb70` pick, `0x45bd40` refill): with all-1 weights, no
@@ -62,6 +64,12 @@ pub(crate) struct SoundKits {
     cache: HashMap<String, StaticSoundData>,
     pick: HashMap<u32, PickState>,
     rng: Rng,
+    /// The script's `MuteSoundFile` set, in [`benilla_ui::script::mute_key`] form: a file in it
+    /// opens no voice, whoever asks.
+    muted: std::collections::HashSet<String>,
+    /// Files opened since the UI drain last took them, oldest first, for
+    /// `C_Sound.GetRecentSoundFiles`.
+    played: Vec<String>,
 }
 
 impl SoundKits {
@@ -75,7 +83,33 @@ impl SoundKits {
     pub(super) fn catalog(&self) -> &SoundKitCatalog {
         &self.catalog
     }
+
+    /// Replace the muted file set.
+    pub(super) fn set_muted(&mut self, files: Vec<String>) {
+        self.muted = files.into_iter().collect();
+    }
+
+    fn is_muted(&self, path: &str) -> bool {
+        !self.muted.is_empty() && self.muted.contains(&benilla_ui::script::mute_key(path))
+    }
+
+    /// The files opened since the last call, oldest first.
+    pub(super) fn take_played(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.played)
+    }
+
+    /// Note a file as opened; bounded, so a session with no UI VM to take the list keeps only
+    /// the newest.
+    fn note_played(&mut self, path: &str) {
+        if self.played.len() >= PLAYED_MAX {
+            self.played.remove(0);
+        }
+        self.played.push(path.to_owned());
+    }
 }
+
+/// The most opened files [`SoundKits`] holds for the UI between drains.
+const PLAYED_MAX: usize = 128;
 
 /// One playing channel the pump owns, the client's channel struct.
 pub(crate) struct ActiveChannel {
@@ -84,6 +118,9 @@ pub(crate) struct ActiveChannel {
     /// everything the client plays itself. Read only by [`stopped_by_reenable`], and only to
     /// keep one addon's `MasterSoundEffects` toggle from cutting another addon's voice line.
     owner: Option<String>,
+    /// The script sound handle bound to this channel (`C_Sound.IsPlaying`, `StopSound`); `None`
+    /// for everything a script did not start by handle.
+    pub(super) ui_handle: Option<u32>,
     /// The entity this channel belongs to; [`Latch`] says whether it also holds a latch, which
     /// the pump's reap releases when the sound stops.
     source: Option<Entity>,
@@ -354,6 +391,9 @@ pub(super) struct PlayExtras {
     /// `0x458890`'s per-shot multiplier (1.0 at every site but one), applied inside
     /// [`math::variation_volume`] before the 0..1 clamp and distance attenuation.
     pub(super) volume_mult: Volume,
+    /// The caller's own duplicate refusal (`forceNoDuplicates`): play nothing while this kit
+    /// sounds, whatever its flags say.
+    pub(super) no_duplicates: bool,
 }
 
 /// A per-shot volume multiplier defaulting to 1.0, so `PlayExtras` can derive `Default`.
@@ -419,6 +459,7 @@ pub(super) fn play_kit_ext(
         latch,
         bus,
         volume_mult: Volume(mult),
+        no_duplicates,
     } = extras;
     // No sound starts under the loading screen ([`SoundConfig::world_hold`]): the reference's
     // world load blocks, so the events these would voice pass unheard.
@@ -462,7 +503,9 @@ pub(super) fn play_kit_ext(
     // Duplicate suppression, the gate's other arm: kit flag 0x20 and a same-kit channel still
     // live drop the play (`0x458f40` lifts `SoundEntries +0x7c` bit 0x20 into the flags word).
     let live_same_kit = out.channels.iter().filter(|c| c.kit == id).count();
-    if no_duplicates_blocks(dedupe_exempt, flags, live_same_kit) {
+    if no_duplicates_blocks(dedupe_exempt, flags, live_same_kit)
+        || (no_duplicates && live_same_kit > 0)
+    {
         return Ok(false);
     }
 
@@ -481,9 +524,13 @@ pub(super) fn play_kit_ext(
     let path = kits.catalog.get(id).expect("resolved above").files[pick]
         .0
         .clone();
+    if kits.is_muted(&path) {
+        return Ok(false);
+    }
 
     // Decode (cached).
     let data = kits.sfx(assets, &path)?;
+    kits.note_played(&path);
 
     // Per-shot variation: 0x800 volume (`0x458c60`), 0x400 pitch (`0x458da0`). No 1.12 kit sets
     // 0x800.
@@ -535,6 +582,7 @@ pub(super) fn play_kit_ext(
         SoundCategory::Sfx => "sfx",
         SoundCategory::Music => "music",
         SoundCategory::Ambience => "ambience",
+        SoundCategory::Master => "master",
     };
     let spatial = match pos {
         Some(_) if eax_def != 0 => "3d wet",
@@ -550,6 +598,7 @@ pub(super) fn play_kit_ext(
         kit: id,
         // A kit play is the client's own; only `PlaySoundFile` has an addon behind it.
         owner: None,
+        ui_handle: None,
         source,
         tracked: looping && source.is_some(),
         handle,
@@ -682,6 +731,7 @@ pub(super) fn stop_source(out: &mut SoundOutput, source: Entity) -> usize {
 
 /// The `PlaySoundFile` path: a raw file with no gates and no variation, volume 1.0, 2D on the
 /// caller's category, through the kit decode cache. Kit id 0 keeps it out of kit dedupe.
+/// Answers whether a channel opened.
 pub(crate) fn play_file(
     kits: &mut SoundKits,
     assets: &WorldAssets,
@@ -690,20 +740,21 @@ pub(crate) fn play_file(
     path: &str,
     category: SoundCategory,
     owner: Option<String>,
-) -> Result<()> {
+) -> Result<bool> {
     // The loading-screen hold, as in [`play_kit_ext`].
-    if config.world_hold {
-        return Ok(());
+    if config.world_hold || kits.is_muted(path) {
+        return Ok(false);
     }
     let data = kits.sfx(assets, path)?;
+    kits.note_played(path);
     let amp = config.category_amp(category);
     let data = data.volume(mixer::amp_to_db(amp));
     if !claim_voice(out, amp) {
-        return Ok(());
+        return Ok(false);
     }
     // No device is a no-op, as in [`play_kit_ext`].
     let Some(mixer) = out.mixer.as_mut() else {
-        return Ok(());
+        return Ok(false);
     };
     let handle = mixer.play_2d(data)?;
     if let Some(probe) = out.probe.as_ref() {
@@ -712,6 +763,7 @@ pub(crate) fn play_file(
     out.channels.push(ActiveChannel {
         kit: 0,
         owner,
+        ui_handle: None,
         source: None,
         tracked: false,
         handle,
@@ -727,7 +779,41 @@ pub(crate) fn play_file(
         bus: Bus::DEFAULT,
         latch: Latch::None,
     });
-    Ok(())
+    Ok(true)
+}
+
+/// Bind a script sound handle to the channel the play just before this call opened.
+pub(super) fn bind_ui_handle(out: &mut SoundOutput, handle: u32) {
+    if let Some(ch) = out.channels.last_mut() {
+        ch.ui_handle = Some(handle);
+    }
+}
+
+/// `StopSound`: stop the channel a script handle is bound to, at once or over `fade_ms`. A fade
+/// under 100 ms is an immediate stop.
+pub(super) fn stop_ui_handle(out: &mut SoundOutput, handle: u32, fade_ms: u32) {
+    let Some(ch) = out
+        .channels
+        .iter_mut()
+        .find(|c| c.ui_handle == Some(handle))
+    else {
+        return;
+    };
+    let tween = if fade_ms < 100 {
+        mixer::declick()
+    } else {
+        mixer::fade(u64::from(fade_ms))
+    };
+    ch.handle.stop(tween);
+}
+
+/// The volume each script-bound channel plays at (per-shot volume and driver gain, before the
+/// sliders), by handle.
+pub(super) fn ui_handle_volumes(out: &SoundOutput) -> HashMap<u32, f32> {
+    out.channels
+        .iter()
+        .filter_map(|c| Some((c.ui_handle?, c.v * c.gain)))
+        .collect()
 }
 
 /// Near-field ramp, tolerant of the `cutoff == 0` non-positional sentinel.
@@ -752,6 +838,8 @@ impl SoundKits {
             cache: HashMap::new(),
             pick: HashMap::new(),
             rng: Rng(0x9e37_79b9),
+            muted: std::collections::HashSet::new(),
+            played: Vec::new(),
         }
     }
 
@@ -772,6 +860,10 @@ impl SoundKits {
         let weights: Vec<u32> = kit.files.iter().map(|(_, w)| *w).collect();
         let pick = self.pick_variation(kit_id, &weights);
         let path = self.catalog.get(kit_id)?.files[pick].0.clone();
+        if self.is_muted(&path) {
+            return None;
+        }
+        self.note_played(&path);
         Some((path, volume))
     }
 
@@ -939,7 +1031,7 @@ pub(super) fn apply_kit_debug(
             SoundCategory::Sfx,
             None,
         ) {
-            Ok(()) => info!("sound debug: file \"{query}\" played"),
+            Ok(_) => info!("sound debug: file \"{query}\" played"),
             Err(e) => warn!("sound debug: file \"{query}\" — {e:#}"),
         }
         return;

@@ -30,6 +30,8 @@ const EXPANSIONS: &[(&str, i64)] = &[
 
 /// `LE_ITEM_QUALITY_*` and `LE_UNIT_STAT_*`: the flat-global spellings of two scales 1.12 already
 /// uses. The quality ramp is `ITEM_QUALITY<n>_DESC`'s index; the stat ids are `UnitStat`'s.
+/// The script-binding and insert-mode rows are names only: nothing here takes them as an
+/// argument, and a mixin library that reads them at file scope must not find nil.
 const FLAT_ENUMS: &[(&str, i64)] = &[
     ("LE_ITEM_QUALITY_POOR", 0),
     ("LE_ITEM_QUALITY_COMMON", 1),
@@ -45,6 +47,11 @@ const FLAT_ENUMS: &[(&str, i64)] = &[
     ("LE_UNIT_STAT_STAMINA", 3),
     ("LE_UNIT_STAT_INTELLECT", 4),
     ("LE_UNIT_STAT_SPIRIT", 5),
+    ("LE_SCRIPT_BINDING_TYPE_INTRINSIC_PRECALL", 0),
+    ("LE_SCRIPT_BINDING_TYPE_EXTRINSIC", 1),
+    ("LE_SCRIPT_BINDING_TYPE_INTRINSIC_POSTCALL", 2),
+    ("SCROLLING_MESSAGE_FRAME_INSERT_MODE_TOP", 1),
+    ("SCROLLING_MESSAGE_FRAME_INSERT_MODE_BOTTOM", 2),
 ];
 
 /// The comparison argument: a number or a numeric string, else the function's usage error.

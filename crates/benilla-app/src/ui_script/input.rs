@@ -143,6 +143,30 @@ pub(super) fn feed_ui_input(
     let ctrl = keys.pressed(KeyCode::ControlLeft) || keys.pressed(KeyCode::ControlRight);
     let alt = keys.pressed(KeyCode::AltLeft) || keys.pressed(KeyCode::AltRight);
     script.set_modifiers(shift, ctrl, alt);
+    // ClassicAPI's edge event, one per physical key, behind the state it reports.
+    for (key, name) in [
+        (KeyCode::ShiftLeft, "LSHIFT"),
+        (KeyCode::ShiftRight, "RSHIFT"),
+        (KeyCode::ControlLeft, "LCTRL"),
+        (KeyCode::ControlRight, "RCTRL"),
+        (KeyCode::AltLeft, "LALT"),
+        (KeyCode::AltRight, "RALT"),
+    ] {
+        let down = if keys.just_pressed(key) {
+            1
+        } else if keys.just_released(key) {
+            0
+        } else {
+            continue;
+        };
+        script.fire_event(
+            "MODIFIER_STATE_CHANGED",
+            vec![
+                benilla_ui::script::ScriptValue::Str(name.to_string()),
+                benilla_ui::script::ScriptValue::Int(down),
+            ],
+        );
+    }
     // The device's own button state, for `IsMouseButtonDown`. Pushed here rather than from the
     // pointer feed below because that one is skipped for a cursor off the window or a hidden UI,
     // and "is the right button held" stays true through both.

@@ -69,6 +69,11 @@ impl SoundKitCatalog {
             .and_then(|id| self.kits.get(id))
     }
 
+    /// Every kit, in no order.
+    pub fn kits(&self) -> impl Iterator<Item = &SoundKit> {
+        self.kits.values()
+    }
+
     pub fn len(&self) -> usize {
         self.kits.len()
     }

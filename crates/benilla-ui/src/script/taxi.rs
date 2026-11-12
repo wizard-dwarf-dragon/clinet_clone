@@ -46,6 +46,10 @@ pub struct TaxiUiNode {
     /// The hover route's hops as `[src_x, src_y, dest_x, dest_y]` in the same space, for
     /// `GetNumRoutes` and `TaxiGetSrcX` to `TaxiGetDestY`; empty for the current node.
     pub routes: Vec<[f32; 4]>,
+    /// The `TaxiNodes.dbc` ids the flight passes, the flight master's own node first and this
+    /// node last, for `C_TaxiMap.GetTaxiRoute` and the `nodeID` of `GetAllTaxiNodes`; the current
+    /// node's chain is itself alone.
+    pub chain: Vec<u32>,
 }
 
 /// The open taxi map: the continent art and the visible nodes.
@@ -78,6 +82,27 @@ pub struct TaxiMapNode {
     /// The node's place inside that zone's rect, `(mapX, mapY)` in **percent** from its top-left —
     /// the units pfQuest's `AddNode` stores and divides by 100 again when it places a pin.
     pub map_percent: Option<(f32, f32)>,
+    /// The `Map.dbc` id of the continent the node stands on, the `mapID` field and what a numeric
+    /// argument filters by.
+    pub map_id: u32,
+    /// The node's world position in yards, the `x`/`y`/`z` fields.
+    pub world: [f32; 3],
+    /// Whether some `TaxiPath.dbc` hop ends here, the `reachable` field: a node with only
+    /// departures can be left by air but not arrived at.
+    pub reachable: bool,
+}
+
+/// One `TaxiPath.dbc` hop with its `TaxiPathNode.dbc` points, for `C_TaxiMap.GetTaxiPaths` and
+/// `GetTaxiPathWaypoints`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TaxiMapPath {
+    pub path_id: u32,
+    pub from: u32,
+    pub to: u32,
+    /// The undiscounted fare in copper.
+    pub cost: u32,
+    /// The flight's points in flight order: `(Map.dbc id, world position)`.
+    pub points: Vec<(u32, [f32; 3])>,
 }
 
 impl super::UiScript {
@@ -90,6 +115,13 @@ impl super::UiScript {
     /// catalog for that reason.
     pub fn set_taxi_map_catalog(&mut self, nodes: Vec<TaxiMapNode>) {
         self.model_mut().taxi_catalog = nodes;
+    }
+
+    /// Push `TaxiPath.dbc` with each hop's points, lowest path id first. File data like the node
+    /// catalog, seated at the same moment.
+    pub fn set_taxi_map_paths(&mut self, mut paths: Vec<TaxiMapPath>) {
+        paths.sort_by_key(|p| p.path_id);
+        self.model_mut().taxi_paths = paths;
     }
 
     /// Push (or clear, with `None`) the open taxi map's snapshot.

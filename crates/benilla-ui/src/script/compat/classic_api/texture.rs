@@ -1,0 +1,285 @@
+//! `C_Texture`: the atlas registry, and `IsDesaturateSupported`.
+//!
+//! An atlas is a name for a rectangle inside a texture file. The modern client publishes its
+//! names from a table (`UiTextureAtlas`/`UiTextureAtlasMember`) that arrived in 4.x; 1.12 ships
+//! no such table and no such sheets, so the registry starts **empty** and holds only what a
+//! script adds with `C_Texture.RegisterAtlas`. Every getter answers out of that one list, so
+//! `GetAtlasExists` and `GetAtlasInfo` cannot disagree.
+//!
+//! **Why an unknown name is nil and the namespace is present.** The presence of the getter is
+//! what lets a caller's guard work. Measured, in the addon this was found with:
+//!
+//! ```text
+//! if look.atlas and (not C_Texture or not C_Texture.GetAtlasInfo
+//!                    or C_Texture.GetAtlasInfo(look.atlas)) then
+//!     tex:SetAtlas(look.atlas)
+//! else
+//!     tex:SetTexture(look.texture or look.fallback or ...)
+//! ```
+//!
+//! With the namespace absent the first two disjuncts are true, so it called `SetAtlas` on a
+//! client that has no such method and raised inside the addon's own startup, which caught it
+//! and left the whole addon disabled. With the getter answering nil the fallback texture is
+//! drawn, which is what the author meant; every other atlas guard in the corpus has that shape.
+//! The same guard is why no name is built in: a name this registry knew would send such a
+//! caller down the `SetAtlas` branch, and no texture widget here has that method.
+//!
+//! Names compare without case. A registered atlas has negative ids — the sheet id numbers the
+//! distinct files in the order they were first named, the element id numbers the registrations —
+//! and registering a name again replaces its rectangle and keeps both.
+
+use mlua::{Lua, Table, Value};
+
+use crate::script::model::Model;
+
+/// One registered atlas.
+#[derive(Debug, Clone)]
+pub(crate) struct Atlas {
+    /// The name as the script last spelled it.
+    name: String,
+    file: String,
+    width: f64,
+    height: f64,
+    /// Left, right, top, bottom, each 0..1 of the file.
+    coords: [f64; 4],
+    tiles: (bool, bool),
+    sheet_id: i64,
+    element_id: i64,
+}
+
+/// A number, or a string that reads as one, as the reference's argument check takes them.
+fn number(value: &Value) -> Option<f64> {
+    match value {
+        Value::Integer(i) => Some(*i as f64),
+        Value::Number(n) if n.is_finite() => Some(*n),
+        Value::String(s) => s.to_str().ok()?.trim().parse::<f64>().ok(),
+        _ => None,
+    }
+}
+
+fn text(value: &Value) -> Option<String> {
+    match value {
+        Value::String(s) => Some(s.to_str().ok()?.to_string()),
+        _ => None,
+    }
+}
+
+fn truthy(value: &Value) -> bool {
+    !matches!(value, Value::Nil | Value::Boolean(false))
+}
+
+/// The registry row a name answers, compared without case.
+fn find<'a>(model: &'a Model, name: &Value) -> Option<&'a Atlas> {
+    let name = text(name)?;
+    model
+        .atlases
+        .iter()
+        .find(|a| a.name.eq_ignore_ascii_case(&name))
+}
+
+const REGISTER_USAGE: &str = "Usage: C_Texture.RegisterAtlas(name, file, width, height, left, \
+                              right, top, bottom [, tilesHorizontally, tilesVertically])";
+
+pub(super) fn install(lua: &Lua) -> mlua::Result<Table> {
+    let t = lua.create_table()?;
+
+    t.set(
+        "GetAtlasInfo",
+        lua.create_function(|lua, name: Value| {
+            let model = lua.app_data_ref::<Model>().expect("model app_data");
+            let Some(atlas) = find(&model, &name) else {
+                return Ok(Value::Nil);
+            };
+            let out = lua.create_table()?;
+            out.set("elementName", atlas.name.as_str())?;
+            out.set("width", atlas.width)?;
+            out.set("height", atlas.height)?;
+            out.set("leftTexCoord", atlas.coords[0])?;
+            out.set("rightTexCoord", atlas.coords[1])?;
+            out.set("topTexCoord", atlas.coords[2])?;
+            out.set("bottomTexCoord", atlas.coords[3])?;
+            out.set("tilesHorizontally", atlas.tiles.0)?;
+            out.set("tilesVertically", atlas.tiles.1)?;
+            out.set("filename", atlas.file.as_str())?;
+            Ok(Value::Table(out))
+        })?,
+    )?;
+
+    t.set(
+        "GetAtlasExists",
+        lua.create_function(|lua, name: Value| {
+            let model = lua.app_data_ref::<Model>().expect("model app_data");
+            Ok(find(&model, &name).is_some())
+        })?,
+    )?;
+
+    t.set(
+        "GetAtlasID",
+        lua.create_function(|lua, name: Value| {
+            let model = lua.app_data_ref::<Model>().expect("model app_data");
+            Ok(find(&model, &name).map(|a| a.sheet_id))
+        })?,
+    )?;
+
+    t.set(
+        "GetAtlasElementID",
+        lua.create_function(|lua, name: Value| {
+            let model = lua.app_data_ref::<Model>().expect("model app_data");
+            Ok(find(&model, &name).map(|a| a.element_id))
+        })?,
+    )?;
+
+    t.set(
+        "GetAtlasElements",
+        lua.create_function(|lua, ()| {
+            let model = lua.app_data_ref::<Model>().expect("model app_data");
+            let mut names: Vec<&str> = model.atlases.iter().map(|a| a.name.as_str()).collect();
+            names.sort_by_key(|n| n.to_ascii_lowercase());
+            lua.create_sequence_from(names)
+        })?,
+    )?;
+
+    t.set(
+        "RegisterAtlas",
+        lua.create_function(|lua, args: mlua::Variadic<Value>| {
+            let usage = || mlua::Error::runtime(REGISTER_USAGE);
+            let arg = |i: usize| args.get(i).unwrap_or(&Value::Nil);
+            let name = text(arg(0)).filter(|n| !n.is_empty()).ok_or_else(usage)?;
+            let file = text(arg(1)).filter(|f| !f.is_empty()).ok_or_else(usage)?;
+            let mut numbers = [0.0f64; 6];
+            for (slot, i) in numbers.iter_mut().zip(2..8) {
+                *slot = number(arg(i)).ok_or_else(usage)?;
+            }
+            let [width, height, left, right, top, bottom] = numbers;
+            let tiles = (truthy(arg(8)), truthy(arg(9)));
+
+            let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+            let sheet_id = model
+                .atlases
+                .iter()
+                .find(|a| a.file.eq_ignore_ascii_case(&file))
+                .map(|a| a.sheet_id);
+            if let Some(known) = model
+                .atlases
+                .iter_mut()
+                .find(|a| a.name.eq_ignore_ascii_case(&name))
+            {
+                known.name = name;
+                known.file = file;
+                known.width = width;
+                known.height = height;
+                known.coords = [left, right, top, bottom];
+                known.tiles = tiles;
+                return Ok(true);
+            }
+            let sheet_id = sheet_id
+                .unwrap_or_else(|| model.atlases.iter().map(|a| a.sheet_id).min().unwrap_or(0) - 1);
+            let element_id = -(model.atlases.len() as i64) - 1;
+            model.atlases.push(Atlas {
+                name,
+                file,
+                width,
+                height,
+                coords: [left, right, top, bottom],
+                tiles,
+                sheet_id,
+                element_id,
+            });
+            Ok(true)
+        })?,
+    )?;
+
+    Ok(t)
+}
+
+/// `IsDesaturateSupported()`: 1. The UI pass greys a texel in its own shader on every adapter
+/// it runs on, which is the same fact `Texture:SetDesaturated` reports.
+pub(super) fn install_globals(lua: &Lua) -> mlua::Result<()> {
+    lua.globals()
+        .set("IsDesaturateSupported", lua.create_function(|_, ()| Ok(1))?)
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::script::UiScript;
+
+    #[test]
+    fn an_unknown_atlas_is_nil_and_the_registry_starts_empty() {
+        let s = UiScript::new().unwrap();
+        assert!(s
+            .eval::<bool>(
+                "return C_Texture.GetAtlasInfo('Repair') == nil \
+                    and C_Texture.GetAtlasInfo() == nil and C_Texture.GetAtlasInfo(5) == nil \
+                    and C_Texture.GetAtlasExists('Repair') == false \
+                    and C_Texture.GetAtlasID('Repair') == nil \
+                    and C_Texture.GetAtlasElementID('Repair') == nil \
+                    and table.getn(C_Texture.GetAtlasElements()) == 0 \
+                    and IsDesaturateSupported() == 1"
+            )
+            .unwrap());
+    }
+
+    #[test]
+    fn a_registered_atlas_answers_by_any_case_and_keeps_its_ids_when_replaced() {
+        let s = UiScript::new().unwrap();
+        s.run(
+            "A = C_Texture.RegisterAtlas('my-Gem', 'Interface\\\\AddOns\\\\X\\\\sheet', \
+                                         32, 32, 0, 0.25, 0, 0.25) \
+             B = C_Texture.RegisterAtlas('my-bar', 'interface\\\\addons\\\\x\\\\SHEET', \
+                                         64, 8, 0.5, 1, 0, 0.125, true) \
+             C = C_Texture.RegisterAtlas('Other', 'Interface\\\\AddOns\\\\X\\\\two', \
+                                         16, 16, 0, 1, 0, 1)",
+        )
+        .unwrap();
+        assert!(s.eval::<bool>("return A == true and B == true").unwrap());
+        assert_eq!(
+            s.eval::<(String, f64, f64, f64, bool, bool, String)>(
+                "local i = C_Texture.GetAtlasInfo('MY-GEM') \
+                 return i.elementName, i.width, i.rightTexCoord, i.bottomTexCoord, \
+                        i.tilesHorizontally, i.file == nil, i.filename"
+            )
+            .unwrap(),
+            (
+                "my-Gem".into(),
+                32.0,
+                0.25,
+                0.25,
+                false,
+                true,
+                "Interface\\AddOns\\X\\sheet".into()
+            )
+        );
+        // Two names on one file share a sheet id; ids are negative and each element has its own.
+        assert_eq!(
+            s.eval::<(i64, i64, i64, i64, i64, String, bool)>(
+                "return C_Texture.GetAtlasID('my-gem'), C_Texture.GetAtlasID('my-bar'), \
+                        C_Texture.GetAtlasID('other'), C_Texture.GetAtlasElementID('my-gem'), \
+                        C_Texture.GetAtlasElementID('other'), \
+                        table.concat(C_Texture.GetAtlasElements(), ','), \
+                        C_Texture.GetAtlasInfo('my-bar').tilesHorizontally"
+            )
+            .unwrap(),
+            (-1, -1, -2, -1, -3, "my-bar,my-Gem,Other".into(), true)
+        );
+        s.run("C_Texture.RegisterAtlas('MY-GEM', 'Interface\\\\AddOns\\\\X\\\\two', 8, 8, 0, 1, 0, 1)")
+            .unwrap();
+        assert_eq!(
+            s.eval::<(i64, i64, f64, i64)>(
+                "return C_Texture.GetAtlasID('my-gem'), C_Texture.GetAtlasElementID('my-gem'), \
+                        C_Texture.GetAtlasInfo('my-gem').width, \
+                        table.getn(C_Texture.GetAtlasElements())"
+            )
+            .unwrap(),
+            (-1, -1, 8.0, 3)
+        );
+        for call in [
+            "C_Texture.RegisterAtlas()",
+            "C_Texture.RegisterAtlas('a', 'f', 1, 1, 0, 1, 0)",
+            "C_Texture.RegisterAtlas('', 'f', 1, 1, 0, 1, 0, 1)",
+            "C_Texture.RegisterAtlas('a', 'f', 'x', 1, 0, 1, 0, 1)",
+        ] {
+            let err = s.run(call).unwrap_err().to_string();
+            assert!(err.contains("Usage: C_Texture.RegisterAtlas"), "{err}");
+        }
+    }
+}

@@ -111,6 +111,11 @@ pub struct AreaTriggerLookup {
     pub position: [f32; 3],
     /// Sphere radius in yards; `0` makes the row an oriented box.
     pub radius: f32,
+    /// The box's full extents along its own length, width and height, in yards; all 0 for a
+    /// sphere.
+    pub box_size: [f32; 3],
+    /// The box's yaw about world Z, radians; 0 for a sphere.
+    pub box_yaw: f32,
     /// The `AreaTable` id of the zone the centre falls in, and the point as **percent** across
     /// that zone's map. `None` when the centre resolves to no zone rect — an instance interior,
     /// or a trigger outside every `WorldMapArea` — which is exactly the case pfQuest tests for
@@ -639,6 +644,9 @@ pub(crate) struct Model {
     pub(crate) item_set_probe: Option<ItemSetProbe>,
     /// `AreaTrigger.dbc`, for `C_Map.GetAreaTriggerInfo`.
     pub(crate) area_trigger_probe: Option<AreaTriggerProbe>,
+    /// Every `AreaTrigger.dbc` row id, ascending, so `C_Map.GetAreaTriggers` can walk the table
+    /// the probe above answers one row of. Empty with no probe.
+    pub(crate) area_trigger_ids: Vec<u32>,
     pub(crate) spell_mechanic_probe: Option<SpellMechanicProbe>,
     /// Saved-variables folders, one `<Addon>.lua` each: the account's, then this character's.
     pub(crate) addons_saved_account: Option<std::path::PathBuf>,
@@ -985,6 +993,24 @@ pub(crate) struct Model {
 
     /// `PlaySound` and `PlaySoundFile` calls queued.
     pub(crate) sound_queue: Vec<SoundRequest>,
+
+    /// The last sound handle minted, and what the VM keeps per live one (`script/sound.rs`).
+    pub(crate) sound_handle_next: u32,
+    pub(crate) sound_handles: HashMap<u32, super::sound::SoundVoice>,
+    /// `SoundEntries.dbc` as kit id to its variation paths (`sound::mute_key` form); `None` until
+    /// the host pushes it.
+    pub(crate) sound_kits: Option<HashMap<u32, Vec<String>>>,
+    /// `MuteSoundFile`'s set, keyed by `sound::mute_key`, and whether it changed since the app
+    /// last took it.
+    pub(crate) sound_muted: HashSet<String>,
+    pub(crate) sound_muted_dirty: bool,
+    /// The files the mixer opened most recently, newest first, each with its `GetTime()` stamp in
+    /// milliseconds.
+    pub(crate) sound_recent: std::collections::VecDeque<(String, f64)>,
+    /// How many `C_VoiceChat.SpeakText` calls there have been; the latest one's utterance id.
+    pub(crate) tts_utterances: u32,
+    /// The atlases scripts registered with `C_Texture.RegisterAtlas`, in registration order.
+    pub(crate) atlases: Vec<crate::script::compat::classic_api::texture::Atlas>,
 
     /// `PlayMusic` and `StopMusic` calls in call order, for the Lua music stream (`[0xb06ccc]`).
     pub(crate) music_queue: Vec<MusicRequest>,
@@ -1353,6 +1379,8 @@ pub(crate) struct Model {
     /// window's *known* nodes and is cleared when it closes, this is static file data that stands
     /// for the session (`compat::classic_api::taxi_map`).
     pub(crate) taxi_catalog: Vec<taxi::TaxiMapNode>,
+    /// `TaxiPath.dbc` and each hop's points, sorted by path id (`C_TaxiMap.GetTaxiPaths`).
+    pub(crate) taxi_paths: Vec<taxi::TaxiMapPath>,
 
     /// The open tradeskill window's recipes.
     pub(crate) trade_skill: Option<tradeskill::TradeSkillState>,
@@ -1751,6 +1779,11 @@ pub(crate) struct Model {
     /// frame. Read and cleared by `drain_timers` at the end of the pass it was filled in; ids are
     /// monotonic and never reused, so a stale entry cannot hit the wrong row.
     pub(crate) timers_cancelled: Vec<u64>,
+    /// Ids of the rows that still owe a fire: entered when a row is armed, left when the drain
+    /// drops it (fired its last, or cancelled). What a handle's `:IsCancelled()` reads, since a
+    /// row being fired is out of [`Self::timers`] for the length of the drain and so cannot be
+    /// told from a finished one by looking there.
+    pub(crate) timers_live: std::collections::HashSet<u64>,
     /// The next [`PendingTimer::id`], so `:Cancel()` can find its row after others fire and are
     /// removed.
     pub(crate) next_timer_id: u64,
@@ -2093,6 +2126,7 @@ impl Model {
             spell_probe: None,
             item_set_probe: None,
             area_trigger_probe: None,
+            area_trigger_ids: Vec::new(),
             item_icon_probe: None,
             spell_modifier_probe: None,
             spell_rec_field_probe: None,
@@ -2252,6 +2286,14 @@ impl Model {
             action_bar_toggles: None,
             action_bar_toggle_sends: Vec::new(),
             sound_queue: Vec::new(),
+            sound_handle_next: 0,
+            sound_handles: HashMap::new(),
+            sound_kits: None,
+            sound_muted: HashSet::new(),
+            sound_muted_dirty: false,
+            sound_recent: std::collections::VecDeque::new(),
+            atlases: Vec::new(),
+            tts_utterances: 0,
             music_queue: Vec::new(),
             sound_suppression: 0,
             cvars: HashMap::new(),
@@ -2400,6 +2442,7 @@ impl Model {
             taxi_close: false,
             taxi_riding: false,
             taxi_catalog: Vec::new(),
+            taxi_paths: Vec::new(),
             trade_skill: None,
             trade_skill_dos: Vec::new(),
             trade_skill_selection: 0,
@@ -2512,6 +2555,7 @@ impl Model {
             server_clock: None,
             timers: Vec::new(),
             timers_cancelled: Vec::new(),
+            timers_live: std::collections::HashSet::new(),
             next_timer_id: 0,
             self_movement: SelfMovement::default(),
             self_cast: SelfCast::default(),

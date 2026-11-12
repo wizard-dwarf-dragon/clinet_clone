@@ -1301,6 +1301,37 @@ pub(crate) fn feed_char(
             "UNIT_INVENTORY_CHANGED",
             vec![ScriptValue::Str("player".to_string())],
         );
+        // ClassicAPI's per-slot companions, against the last pushed snapshot: nothing at the
+        // login fill, which has no snapshot to differ from. A slot changed when it holds a
+        // different copy; the same copy losing durability is the third event's business.
+        if let Some(was) = memo.last_inv.as_ref() {
+            let copy = |s: &Option<InvSlotView>| s.as_ref().map(|v| (v.guid, v.item_id));
+            let mut weapon = false;
+            for slot in 1..=19usize {
+                if copy(&was[slot]) == copy(&inv[slot]) {
+                    continue;
+                }
+                weapon |= (16..=18).contains(&slot);
+                script.fire_event(
+                    "PLAYER_EQUIPMENT_CHANGED",
+                    vec![
+                        ScriptValue::Int(slot as i64),
+                        if inv[slot].is_some() {
+                            ScriptValue::Int(1)
+                        } else {
+                            ScriptValue::Nil
+                        },
+                    ],
+                );
+            }
+            if weapon {
+                script.fire_event("WEAPON_SLOT_CHANGED", Vec::new());
+            }
+            let wear = |s: &Option<InvSlotView>| s.as_ref().and_then(|v| v.durability);
+            if (1..=19usize).any(|slot| wear(&was[slot]) != wear(&inv[slot])) {
+                script.fire_event("UPDATE_INVENTORY_DURABILITY", Vec::new());
+            }
+        }
         // The bank bag buttons repaint only on this and `BANKFRAME_OPENED`
         // (`BankFrame.lua:206-208`). One event per changed slot: the descriptor watcher signals
         // through `0x703e50` with no arguments, the item path through `SignalEvent2` with

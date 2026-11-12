@@ -56,7 +56,7 @@
 
 use mlua::{Lua, MultiValue, Table, Value};
 
-use crate::script::worldmap::{current_zone, WorldMapState, WorldMapZoneView};
+use crate::script::worldmap::{current_zone, WorldMapOverlayView, WorldMapState, WorldMapZoneView};
 use crate::script::Model;
 
 /// The zone, city or instance map whose `AreaTable` id this is.
@@ -83,7 +83,7 @@ fn zone_by_area_id(wm: &WorldMapState, area_id: u32) -> Option<&WorldMapZoneView
 }
 
 /// The zone an overlay query means: the one named, else the one on screen.
-fn queried_zone(wm: &WorldMapState, area_id: Option<u32>) -> Option<&WorldMapZoneView> {
+pub(super) fn queried_zone(wm: &WorldMapState, area_id: Option<u32>) -> Option<&WorldMapZoneView> {
     match area_id {
         Some(id) => zone_by_area_id(wm, id),
         None => current_zone(wm),
@@ -315,6 +315,72 @@ fn overlay_tiles(lua: &Lua, o: &OverlayArt) -> mlua::Result<Table> {
     Ok(out)
 }
 
+/// One overlay as the row `C_Map.GetMapOverlays` answers, which `C_MapExplorationInfo`'s two
+/// getters answer too.
+pub(super) fn overlay_row(lua: &Lua, o: &WorldMapOverlayView) -> mlua::Result<Table> {
+    let row = lua.create_table()?;
+    row.set("textureName", o.texture_name.as_str())?;
+    row.set("texturePath", o.texture.as_str())?;
+    row.set("textureWidth", o.width)?;
+    row.set("textureHeight", o.height)?;
+    row.set("offsetX", o.offset_x)?;
+    row.set("offsetY", o.offset_y)?;
+    row.set("areaID", o.area_id)?;
+    // `hit_rect` is stored in the DBC's own column order, `(top, left, bottom,
+    // right)`; named fields here so a caller cannot mistake one edge for another.
+    let (top, left, bottom, right) = o.hit_rect;
+    row.set("hitRectTop", top)?;
+    row.set("hitRectLeft", left)?;
+    row.set("hitRectBottom", bottom)?;
+    row.set("hitRectRight", right)?;
+    // The art itself, pre-cut to the reference's own grid; see [`overlay_tiles`].
+    // Always an array on read and never nil, even when empty (no file measured):
+    // pfUI's reveal pass walks it with an unguarded `ipairs(overlay.tiles)`
+    // (`modules/mapreveal.lua:151`), which is where the session's reveal failure was.
+    // Resolved on first read rather than here — see [`overlay_row_meta`] for the 1.5 s
+    // that buys back now that `GetAreas` lets a caller walk every zone.
+    row.set_metatable(Some(lua.named_registry_value(REG_OVERLAY_ROW_META)?))?;
+    Ok(row)
+}
+
+/// A script-given id: a whole, non-negative number, else `None`.
+fn whole_id(v: &Value) -> Option<u32> {
+    let n = match v {
+        Value::Integer(i) => *i as f64,
+        Value::Number(n) => *n,
+        _ => return None,
+    };
+    (n >= 0.0 && n <= f64::from(u32::MAX) && n.fract() == 0.0).then_some(n as u32)
+}
+
+/// One trigger as `GetAreaTriggerInfo` and `GetAreaTriggers` answer it: the DBC row, then the
+/// three derived map fields when the centre resolved to a zone.
+fn area_trigger_row(
+    lua: &Lua,
+    id: u32,
+    row: &crate::script::AreaTriggerLookup,
+) -> mlua::Result<Table> {
+    let out = lua.create_table()?;
+    out.set("id", id)?;
+    out.set("mapID", row.map_id)?;
+    out.set("x", f64::from(row.position[0]))?;
+    out.set("y", f64::from(row.position[1]))?;
+    out.set("z", f64::from(row.position[2]))?;
+    out.set("radius", f64::from(row.radius))?;
+    // A row is a sphere or a box, and the radius column is what says which (`area_trigger.rs`).
+    out.set("isBox", row.radius == 0.0)?;
+    out.set("boxLength", f64::from(row.box_size[0]))?;
+    out.set("boxWidth", f64::from(row.box_size[1]))?;
+    out.set("boxHeight", f64::from(row.box_size[2]))?;
+    out.set("boxYaw", f64::from(row.box_yaw))?;
+    if let Some((area_id, map_x, map_y)) = row.zone {
+        out.set("areaID", area_id)?;
+        out.set("mapX", f64::from(map_x))?;
+        out.set("mapY", f64::from(map_y))?;
+    }
+    Ok(out)
+}
+
 pub(super) fn install(lua: &Lua) -> mlua::Result<Table> {
     let t = lua.create_table()?;
     // One overlay-row metatable for the VM, parked in the registry: `GetMapOverlays` stamps every
@@ -353,7 +419,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<Table> {
         })?,
     )?;
 
-    // GetMapWorldSize(areaID) → (width, height) in yards.
+    // GetMapWorldSize([areaID]) → (width, height) in yards.
     //
     // From the zone's `WorldMapArea` loc rect `(left, right, top, bottom)`, whose spans are
     // `left - right` across the map and `top - bottom` down it — the same two spans
@@ -369,8 +435,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<Table> {
         "GetMapWorldSize",
         lua.create_function(|lua, area_id: Option<u32>| {
             let model = lua.app_data_ref::<Model>().expect("model app_data");
-            let size = area_id
-                .and_then(|id| zone_by_area_id(&model.worldmap, id))
+            // No argument is the zone the map window shows, as it is for `GetMapOverlays`.
+            let size = queried_zone(&model.worldmap, area_id)
                 .map(|z| {
                     let (left, right, top, bottom) = z.loc_rect;
                     (f64::from(left - right), f64::from(top - bottom))
@@ -431,35 +497,13 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<Table> {
     t.set(
         "GetMapOverlays",
         lua.create_function(|lua, area_id: Option<u32>| {
-            let meta: Table = lua.named_registry_value(REG_OVERLAY_ROW_META)?;
             let model = lua.app_data_ref::<Model>().expect("model app_data");
             let Some(zone) = queried_zone(&model.worldmap, area_id) else {
                 return Ok(None);
             };
             let out = lua.create_table()?;
             for (i, o) in zone.overlays.iter().enumerate() {
-                let row = lua.create_table()?;
-                row.set("textureName", o.texture_name.as_str())?;
-                row.set("texturePath", o.texture.as_str())?;
-                row.set("textureWidth", o.width)?;
-                row.set("textureHeight", o.height)?;
-                row.set("offsetX", o.offset_x)?;
-                row.set("offsetY", o.offset_y)?;
-                row.set("areaID", o.area_id)?;
-                // `hit_rect` is stored in the DBC's own column order, `(top, left, bottom,
-                // right)`; named fields here so a caller cannot mistake one edge for another.
-                let (top, left, bottom, right) = o.hit_rect;
-                row.set("hitRectTop", top)?;
-                row.set("hitRectLeft", left)?;
-                row.set("hitRectBottom", bottom)?;
-                row.set("hitRectRight", right)?;
-                // The art itself, pre-cut to the reference's own grid; see [`overlay_tiles`].
-                // Always an array on read and never nil, even when empty (no file measured):
-                // pfUI's reveal pass walks it with an unguarded `ipairs(overlay.tiles)`
-                // (`modules/mapreveal.lua:151`), which is where the session's reveal failure was.
-                // Resolved on first read rather than here — see [`overlay_row_meta`] for the 1.5 s
-                // that buys back now that `GetAreas` lets a caller walk every zone.
-                row.set_metatable(Some(meta.clone()))?;
+                let row = overlay_row(lua, o)?;
                 out.set(i + 1, row)?;
             }
             Ok(Some(out))
@@ -485,29 +529,49 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<Table> {
     // would name for that point rather than in one this file decided on.
     t.set(
         "GetAreaTriggerInfo",
-        lua.create_function(|lua, trigger_id: Option<u32>| {
+        lua.create_function(|lua, trigger_id: Value| {
             let found = {
                 let model = lua.app_data_ref::<Model>().expect("model app_data");
                 let probe = model.area_trigger_probe.as_ref();
-                trigger_id
+                whole_id(&trigger_id)
                     .filter(|id| *id != 0)
-                    .and_then(|id| probe.and_then(|p| p(id)))
+                    .and_then(|id| probe.and_then(|p| p(id)).map(|row| (id, row)))
             };
-            let Some(row) = found else {
-                return Ok(Value::Nil);
-            };
-            let out = lua.create_table()?;
-            out.set("mapID", row.map_id)?;
-            out.set("x", f64::from(row.position[0]))?;
-            out.set("y", f64::from(row.position[1]))?;
-            out.set("z", f64::from(row.position[2]))?;
-            out.set("radius", f64::from(row.radius))?;
-            if let Some((area_id, map_x, map_y)) = row.zone {
-                out.set("areaID", area_id)?;
-                out.set("mapX", f64::from(map_x))?;
-                out.set("mapY", f64::from(map_y))?;
+            match found {
+                Some((id, row)) => Ok(Value::Table(area_trigger_row(lua, id, &row)?)),
+                None => Ok(Value::Nil),
             }
-            Ok(Value::Table(out))
+        })?,
+    )?;
+
+    // `GetAreaTriggers([mapID])` -> an array of the same tables, every row of the DBC in id
+    // order, or only those on one `Map.dbc` id. An array always: empty for a map with no
+    // triggers and on a run with no table.
+    t.set(
+        "GetAreaTriggers",
+        lua.create_function(|lua, map_id: Value| {
+            let only = match &map_id {
+                Value::Nil => None,
+                // A filter that names no map id (a negative, a string) matches no row.
+                v => Some(whole_id(v)),
+            };
+            let rows: Vec<(u32, crate::script::AreaTriggerLookup)> = {
+                let model = lua.app_data_ref::<Model>().expect("model app_data");
+                match model.area_trigger_probe.as_ref() {
+                    Some(probe) => model
+                        .area_trigger_ids
+                        .iter()
+                        .filter_map(|&id| probe(id).map(|row| (id, row)))
+                        .filter(|(_, row)| only.is_none_or(|m| m == Some(row.map_id)))
+                        .collect(),
+                    None => Vec::new(),
+                }
+            };
+            let out = lua.create_table_with_capacity(rows.len(), 0)?;
+            for (i, (id, row)) in rows.iter().enumerate() {
+                out.raw_set(i + 1, area_trigger_row(lua, *id, row)?)?;
+            }
+            Ok(out)
         })?,
     )?;
 
@@ -1104,6 +1168,8 @@ mod tests {
                 map_id: 0,
                 position: [-8900.0, -130.0, 80.0],
                 radius: 7.0,
+                box_size: [0.0; 3],
+                box_yaw: 0.0,
                 zone: Some((1519, 48.5, 62.25)),
             }),
             // One inside an instance, where no `WorldMapArea` rect holds it.
@@ -1111,6 +1177,8 @@ mod tests {
                 map_id: 33,
                 position: [0.0, 0.0, 0.0],
                 radius: 0.0,
+                box_size: [4.0, 6.0, 8.0],
+                box_yaw: 1.5,
                 zone: None,
             }),
             _ => None,
@@ -1146,5 +1214,42 @@ mod tests {
         assert!(s
             .eval::<bool>("return C_Map.GetAreaTriggerInfo() == nil")
             .unwrap());
+        assert!(s
+            .eval::<bool>("return C_Map.GetAreaTriggerInfo(-4) == nil")
+            .unwrap());
+
+        // The row names itself and says which of the two volumes it is.
+        assert!(s
+            .eval::<bool>(
+                r#"local a, b = C_Map.GetAreaTriggerInfo(4128), C_Map.GetAreaTriggerInfo(100)
+                   return a.id == 4128 and a.isBox == false and a.boxLength == 0 and a.boxYaw == 0
+                      and b.id == 100 and b.isBox == true and b.boxLength == 4 and b.boxWidth == 6
+                      and b.boxHeight == 8 and b.boxYaw == 1.5"#
+            )
+            .unwrap());
+
+        // The list is empty until the host names the ids, then every row in id order, or one
+        // map's.
+        assert_eq!(s.eval::<i64>("return #C_Map.GetAreaTriggers()").unwrap(), 0);
+        s.set_area_trigger_ids(vec![4128, 100, 7]);
+        assert_eq!(
+            s.eval::<String>(
+                r#"local out = {}
+                   for i, t in ipairs(C_Map.GetAreaTriggers()) do out[i] = t.id end
+                   return table.concat(out, ",")"#
+            )
+            .unwrap(),
+            "100,4128",
+            "id order, and an id the probe does not answer is skipped"
+        );
+        assert_eq!(
+            s.eval::<String>(
+                r#"local t = C_Map.GetAreaTriggers(33)
+                   return #t .. ":" .. t[1].id .. ":" .. #C_Map.GetAreaTriggers(1)
+                      .. ":" .. #C_Map.GetAreaTriggers("x")"#
+            )
+            .unwrap(),
+            "1:100:0:0"
+        );
     }
 }

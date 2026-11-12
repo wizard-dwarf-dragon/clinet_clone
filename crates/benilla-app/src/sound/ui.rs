@@ -13,7 +13,7 @@
 use bevy::prelude::*;
 
 use benilla_formats::{ItemGesture, ItemGroupSoundsCatalog};
-use benilla_ui::script::{CursorPayload, SoundRequest, UiScript};
+use benilla_ui::script::{CursorPayload, SoundChannel, SoundRequest, UiScript};
 
 use crate::entities::ItemDisplays;
 use crate::items::Items;
@@ -23,53 +23,120 @@ use benilla_assets::{AssetSet, LockRecover, WorldAssets};
 use super::kit::{self, KitRef, SoundKits};
 use super::{SoundConfig, SoundOutput};
 
+/// The slider a script's channel argument names.
+fn category_of(channel: SoundChannel) -> kit::SoundCategory {
+    match channel {
+        SoundChannel::Sfx => kit::SoundCategory::Sfx,
+        SoundChannel::Music => kit::SoundCategory::Music,
+        SoundChannel::Ambience => kit::SoundCategory::Ambience,
+        SoundChannel::Master => kit::SoundCategory::Master,
+    }
+}
+
 /// Drain the VM's queued `PlaySound` intents into the kit player; drained even with no catalog,
 /// so the queue cannot grow unbounded.
 ///
 /// The queue is walked **in call order** and the catalog is checked per play rather than once up
-/// front, because one of the requests is not a play: `SoundRequest::CutEffects` is an addon's
-/// stop, it needs no catalog, and a stop dropped for want of one leaves the clip it meant to
-/// stop playing underneath the next one.
+/// front, because some requests are not plays: `SoundRequest::CutEffects` and
+/// `SoundRequest::Stop` are an addon's stops, they need no catalog, and a stop dropped for want
+/// of one leaves the clip it meant to stop playing underneath the next one.
+///
+/// It is also the VM's sound feed, both ways: the kit table goes in once per VM, the muted file
+/// set comes out when it changes, the files the mixer opened go in, and every script handle
+/// whose channel is gone is ended.
 pub(super) fn drain_ui_sounds(
     script: Option<NonSendMut<UiScript>>,
     kits: Option<ResMut<SoundKits>>,
     assets: Option<Res<WorldAssets>>,
     mut out: NonSendMut<SoundOutput>,
     config: Res<SoundConfig>,
+    mut seeded: Local<crate::ui_script::VmMemo<bool>>,
 ) {
     let Some(mut script) = script else {
         return;
     };
-    let requests = script.take_sounds();
-    if requests.is_empty() {
-        return;
+    let mut kits = kits;
+    if let Some(kits) = kits.as_mut() {
+        let seeded = seeded.get(&script);
+        if !*seeded {
+            *seeded = true;
+            script.set_sound_kits(
+                kits.catalog()
+                    .kits()
+                    .map(|k| (k.id, k.files.iter().map(|(f, _)| f.clone()).collect())),
+            );
+        }
+        if let Some(muted) = script.take_muted_sound_files() {
+            kits.set_muted(muted);
+        }
     }
+    let requests = script.take_sounds();
     let mut catalog = kits.zip(assets);
     let mut dropped = 0usize;
     for req in requests {
-        let kit_ref = match &req {
+        let (kit_ref, handle, category, extras) = match &req {
             SoundRequest::CutEffects { owner } => {
                 kit::cut_effects_in_order(&mut out, owner.as_deref());
                 continue;
             }
-            SoundRequest::KitId(id) => KitRef::Id(*id),
-            SoundRequest::KitName(name) => KitRef::Name(name),
-            SoundRequest::File { path, owner } => {
+            SoundRequest::Stop { handle, fade_ms } => {
+                kit::stop_ui_handle(&mut out, *handle, *fade_ms);
+                continue;
+            }
+            SoundRequest::ItemSound { item_id, gesture } => {
+                out.script_item_sounds.push((*item_id, *gesture));
+                continue;
+            }
+            SoundRequest::VocalError(line) => {
+                out.script_vocal.push(*line);
+                continue;
+            }
+            SoundRequest::Kit {
+                id,
+                handle,
+                channel,
+                no_duplicates,
+                volume,
+            } => (
+                KitRef::Id(*id),
+                Some(*handle),
+                category_of(*channel),
+                kit::PlayExtras {
+                    no_duplicates: *no_duplicates,
+                    volume_mult: kit::Volume(volume.unwrap_or(1.0)),
+                    ..default()
+                },
+            ),
+            // 2D, on the SFX slider (the client's SoundVolume bucket).
+            SoundRequest::KitName(name) => (
+                KitRef::Name(name),
+                None,
+                kit::SoundCategory::Sfx,
+                kit::PlayExtras::default(),
+            ),
+            SoundRequest::File {
+                path,
+                owner,
+                handle,
+                channel,
+            } => {
                 let Some((kits, assets)) = catalog.as_mut() else {
                     dropped += 1;
                     continue;
                 };
                 // `PlaySoundFile`: by path, with no kit gates or variation.
-                if let Err(e) = kit::play_file(
+                match kit::play_file(
                     kits,
                     assets,
                     &mut out,
                     &config,
                     path,
-                    kit::SoundCategory::Sfx,
+                    category_of(*channel),
                     owner.clone(),
                 ) {
-                    debug!("sound(ui): {req:?} — {e:#}");
+                    Ok(true) => kit::bind_ui_handle(&mut out, *handle),
+                    Ok(false) => {}
+                    Err(e) => debug!("sound(ui): {req:?} — {e:#}"),
                 }
                 continue;
             }
@@ -78,8 +145,7 @@ pub(super) fn drain_ui_sounds(
             dropped += 1;
             continue;
         };
-        // 2D, on the SFX slider (the client's SoundVolume bucket).
-        if let Err(e) = kit::play_kit(
+        match kit::play_kit_ext(
             kits,
             assets,
             &mut out,
@@ -87,13 +153,32 @@ pub(super) fn drain_ui_sounds(
             Vec3::ZERO,
             kit_ref,
             None,
-            kit::SoundCategory::Sfx,
+            category,
+            extras,
         ) {
-            debug!("sound(ui): {req:?} — {e:#}");
+            Ok(true) => {
+                if let Some(handle) = handle {
+                    kit::bind_ui_handle(&mut out, handle);
+                }
+            }
+            Ok(false) => {}
+            Err(e) => debug!("sound(ui): {req:?} — {e:#}"),
         }
     }
     if dropped > 0 {
         debug!("sound(ui): {dropped} play(s) dropped — no kit catalog");
+    }
+    if let Some((kits, _)) = catalog.as_mut() {
+        let played = kits.take_played();
+        if !played.is_empty() {
+            script.note_sound_files(played);
+        }
+    }
+    // After the plays, so a handle minted this frame is judged with its channel open. A handle
+    // whose channel never opened (a gate, the voice ceiling, no device) ends here.
+    if script.has_sound_handles() {
+        let live = kit::ui_handle_volumes(&out);
+        script.retain_sound_handles(|handle| live.get(&handle).copied());
     }
 }
 
@@ -151,14 +236,45 @@ fn play_item_gesture_sounds(
     let Some(script) = script else { return };
     let prev = prev.get(&script);
     let now = script.cursor_payload();
-    if *prev == now {
+    // Read without `DerefMut`, so an idle frame does not mark the output changed.
+    if *prev == now && out.script_item_sounds.is_empty() {
         return;
     }
     // Tracked even without catalogs, so a late-loading catalog never replays a stale gesture.
     let old = std::mem::replace(&mut *prev, now.clone());
+    let asked = std::mem::take(&mut out.script_item_sounds);
     let (Some(mut kits), Some(assets)) = (kits, assets) else {
         return;
     };
+
+    // `C_Sound.PlayItemSound`: the same lookup by the column the script named. Only a template
+    // already cached is read, so a script cannot make this send an item query.
+    if let (Some(displays), Some(sounds)) = (&displays, &sounds) {
+        for (item_id, column) in asked {
+            let Some(display_id) = items.template_cached(item_id).map(|t| t.display_info_id) else {
+                continue;
+            };
+            let group = displays
+                .catalog
+                .get(display_id)
+                .map_or(0, |d| d.group_sounds);
+            let Some(kit_id) = sounds.0.kit_at(group, usize::from(column)) else {
+                continue;
+            };
+            if let Err(e) = kit::play_kit(
+                &mut kits,
+                &assets,
+                &mut out,
+                &config,
+                Vec3::ZERO,
+                KitRef::Id(kit_id),
+                None,
+                kit::SoundCategory::Sfx,
+            ) {
+                debug!("sound(ui): script item sound kit {kit_id} — {e:#}");
+            }
+        }
+    }
 
     let mut play = |payload: &CursorPayload, gesture: CursorGesture| match payload {
         // Mode 5 takes the item arm: the vendor grab `0x4950f0` is handed the row's

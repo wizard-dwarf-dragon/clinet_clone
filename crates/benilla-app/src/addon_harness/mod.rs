@@ -1611,7 +1611,9 @@ fn world_map_catalog() -> Option<&'static (
                 benilla_assets::MapCatalogRes(benilla_formats::load_map_catalog(&mut chain).ok()?);
             let (views, ui_data) = crate::ui_world_map::build_catalog(&mut chain, &areas, &maps)?;
             let nodes = benilla_formats::load_taxi_nodes(&mut chain)
-                .map(|n| crate::ui_taxi::taxi_map_catalog(&n, &ui_data, &areas))
+                .ok()
+                .zip(benilla_formats::load_taxi_paths(&mut chain).ok())
+                .map(|(n, p)| crate::ui_taxi::taxi_map_catalog(&n, &p, &ui_data, &areas))
                 .unwrap_or_default();
             Some((views, nodes))
         })

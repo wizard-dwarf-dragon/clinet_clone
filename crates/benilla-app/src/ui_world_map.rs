@@ -1034,8 +1034,13 @@ fn feed_world_map(
     {
         let memo = memo.get(&script);
         if !explored.is_empty() && memo.explored.as_ref() != Some(&explored) {
+            // The first push is the login sync, not a discovery.
+            let discovered = memo.explored.is_some();
             memo.explored = Some(explored.clone());
             script.set_world_map_explored(explored.clone());
+            if discovered {
+                script.fire_event("MAP_EXPLORATION_UPDATED", Vec::new());
+            }
         }
     }
     let wow = bevy_to_wow(player.pos);

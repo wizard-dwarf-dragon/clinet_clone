@@ -513,6 +513,8 @@ pub(super) fn tick_script(
         // A resize re-runs what the interface computed from the old screen size.
         if resized {
             super::manifest::on_screen_resized(&script);
+            // The window size and the `uiScale` dial both land here, as one screen rect.
+            script.fire_event("UI_SCALE_CHANGED", Vec::new());
         }
         script.tick(time.delta_secs());
         // `UnitXP("notify", …)` from the handlers that just ran, so the alert goes out this frame.

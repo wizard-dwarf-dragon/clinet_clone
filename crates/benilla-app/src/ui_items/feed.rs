@@ -1408,12 +1408,19 @@ fn diff_and_push(
                 .collect::<Vec<_>>()
                 .join(" ")
         );
+        let mut any_bag_event = false;
         for &bag in &changed {
             // Every changed bag but the vault fires `BAG_UPDATE`: `0x4f8cc0` installs no container
             // listener over the vault's fields, which fire only `PLAYERBANKSLOTS_CHANGED`.
             if bag != BANK_CONTAINER && !emptied.contains(&bag) {
                 script.fire_event("BAG_UPDATE", vec![ScriptValue::Int(bag)]);
+                any_bag_event = true;
             }
+        }
+        // ClassicAPI's once-a-frame companion: one fire behind however many bags changed, so an
+        // addon rescanning its whole inventory does it once.
+        if any_bag_event {
+            script.fire_event("BAG_UPDATE_DELAYED", Vec::new());
         }
         memory.pushed = fresh;
     }

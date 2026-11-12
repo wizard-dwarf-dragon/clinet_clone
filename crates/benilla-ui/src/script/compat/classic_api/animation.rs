@@ -210,6 +210,24 @@ end
 end
 "#;
 
+/// `SetMaxAnimFramerate(framesPerSec)` / `GetMaxAnimFramerate()`: how many times a second an
+/// animation may change what it shows. With nothing animated the number has no reader, so the
+/// pair keeps and answers it — 30 until a script says otherwise — and an options panel reads
+/// back what it wrote.
+const FRAMERATE: &str = r#"
+local limit = 30
+function SetMaxAnimFramerate(framesPerSec)
+    local n = type(framesPerSec) ~= "boolean" and tonumber(framesPerSec)
+    if not n or n < 0 then
+        error("Usage: SetMaxAnimFramerate(framesPerSec)", 2)
+    end
+    limit = n
+end
+function GetMaxAnimFramerate()
+    return limit
+end
+"#;
+
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // On the frame table and both region leaves: a Texture owns a group as readily as a Frame
     // does, and `Cinematic/Options.lua:7106` builds its spinner's group on a Texture.
@@ -220,6 +238,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     ] {
         delegate(lua, key, ANIMATION)?;
     }
+    lua.load(FRAMERATE)
+        .set_name("benilla:classic_api/animation.rs")
+        .exec()?;
     Ok(())
 }
 
@@ -311,5 +332,25 @@ mod tests {
             s.eval::<String>("return one:GetObjectType()").unwrap(),
             "Animation"
         );
+    }
+
+    #[test]
+    fn the_animation_framerate_limit_round_trips() {
+        let s = UiScript::new().unwrap();
+        assert_eq!(
+            s.eval::<(f64, i64, f64, f64)>(
+                "local before = GetMaxAnimFramerate() \
+                 local n = select('#', SetMaxAnimFramerate(60)) \
+                 local set = GetMaxAnimFramerate() \
+                 SetMaxAnimFramerate('0') \
+                 return before, n, set, GetMaxAnimFramerate()"
+            )
+            .unwrap(),
+            (30.0, 0, 60.0, 0.0)
+        );
+        for call in ["SetMaxAnimFramerate()", "SetMaxAnimFramerate('x')"] {
+            let err = s.run(call).unwrap_err().to_string();
+            assert!(err.contains("Usage: SetMaxAnimFramerate"), "{err}");
+        }
     }
 }

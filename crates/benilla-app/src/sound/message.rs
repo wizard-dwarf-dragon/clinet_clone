@@ -73,11 +73,14 @@ fn play_message_sounds(
     config: Res<SoundConfig>,
     listener: Res<AudioListener>,
 ) {
-    if queue.records.is_empty() && queue.cues.is_empty() {
+    // The output is read without `DerefMut`, so an idle frame does not mark it changed.
+    if queue.records.is_empty() && queue.cues.is_empty() && out.script_vocal.is_empty() {
         return;
     }
     let records = std::mem::take(&mut queue.records);
     let cues = std::mem::take(&mut queue.cues);
+    // `C_Sound.PlayVocalErrorSound` lines, spoken after the frame's own.
+    let asked = std::mem::take(&mut out.script_vocal);
     // Drained even with nothing to play it on, so the queue cannot grow unbounded.
     let (Some(mut kits), Some(assets)) = (kits, assets) else {
         return;
@@ -129,6 +132,20 @@ fn play_message_sounds(
             &config,
             listener.pos,
         );
+    }
+    if let Some(sex) = sex {
+        for line in asked {
+            vocal::speak_line(
+                line,
+                &mut speech,
+                u32::from(sex),
+                &mut kits,
+                &assets,
+                &mut out,
+                &config,
+                listener.pos,
+            );
+        }
     }
 }
 

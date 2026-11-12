@@ -263,6 +263,8 @@ fn install_area_trigger_probe(world: &World, script: &mut UiScript) {
                     map_id: row.map_id,
                     position: row.position,
                     radius: row.radius,
+                    box_size: row.box_size,
+                    box_yaw: row.box_yaw,
                     // `None` for a trigger on no mapped zone — an instance interior, or a point
                     // outside every `WorldMapArea` rect. pfQuest tests for exactly that before
                     // using the pair.
@@ -272,6 +274,7 @@ fn install_area_trigger_probe(world: &World, script: &mut UiScript) {
             )
         })
         .collect();
+    script.set_area_trigger_ids(rows.keys().copied().collect());
     script.set_area_trigger_probe(Box::new(move |id| rows.get(&id).copied()));
 }
 

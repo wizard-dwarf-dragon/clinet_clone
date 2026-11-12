@@ -30,6 +30,7 @@ fn arm(
     let mut model = lua.app_data_mut::<Model>().expect("model app_data");
     let id = model.next_timer_id;
     model.next_timer_id += 1;
+    model.timers_live.insert(id);
     model.timers.push(PendingTimer {
         id,
         fire_at: now(lua) + seconds.max(0.0),
@@ -70,17 +71,31 @@ fn callback_site(callback: &Function) -> std::rc::Rc<str> {
 /// row that is not there. Those land on [`Model::timers_cancelled`] instead, which the drain
 /// consults before it keeps anything. Finding neither is not an error: `:Cancel()` on a one-shot
 /// that already fired is a no-op upstream too.
+///
+/// `:IsCancelled()` is "this row owes no further fire": true after a `:Cancel()`, after a
+/// one-shot fired, and after a bounded ticker ran out — [`Model::timers_live`] is the ledger,
+/// which a cancel leaves at once rather than at the drain that drops the row.
 fn handle(lua: &Lua, id: u64) -> mlua::Result<Table> {
     let t = lua.create_table()?;
     t.set(
         "Cancel",
         lua.create_function(move |lua, _: mlua::Value| {
             let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+            if !model.timers_live.remove(&id) {
+                return Ok(());
+            }
             match model.timers.iter_mut().find(|r| r.id == id) {
                 Some(row) => row.cancelled = true,
                 None => model.timers_cancelled.push(id),
             }
             Ok(())
+        })?,
+    )?;
+    t.set(
+        "IsCancelled",
+        lua.create_function(move |lua, _: mlua::Value| {
+            let model = lua.app_data_ref::<Model>().expect("model app_data");
+            Ok(!model.timers_live.contains(&id))
         })?,
     )?;
     Ok(t)
@@ -117,6 +132,7 @@ pub(in crate::script) fn arm_named(
 /// two places [`handle`]'s `Cancel` writes, and for the same reason.
 pub(in crate::script) fn cancel(lua: &Lua, id: u64) {
     let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+    model.timers_live.remove(&id);
     match model.timers.iter_mut().find(|r| r.id == id) {
         Some(row) => row.cancelled = true,
         None => model.timers_cancelled.push(id),
@@ -147,7 +163,14 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<Table> {
     t.set(
         "NewTicker",
         lua.create_function(
-            |lua, (seconds, callback, iterations): (f64, Function, Option<u32>)| {
+            |lua, (seconds, callback, iterations): (f64, Function, mlua::Value)| {
+                // A count is a number of at least one; anything else — omitted, a string, zero,
+                // a negative — is "forever", as the spec has it.
+                let iterations = match iterations {
+                    mlua::Value::Integer(n) if n >= 1 => Some(n.min(u32::MAX as i64) as u32),
+                    mlua::Value::Number(n) if n >= 1.0 => Some(n.min(u32::MAX as f64) as u32),
+                    _ => None,
+                };
                 handle(lua, arm(lua, seconds, callback, Some(seconds), iterations)?)
             },
         )?,
@@ -383,6 +406,45 @@ mod tests {
             5,
             "the canceller itself is untouched"
         );
+    }
+
+    /// `IsCancelled` is true for every way a handle stops owing a fire, and false until then —
+    /// including from inside the callback of a ticker that has fires left, where the row is out
+    /// of the timer list for the length of the drain.
+    #[test]
+    fn is_cancelled_reads_cancel_expiry_and_exhaustion() {
+        let mut s = UiScript::new().unwrap();
+        s.run(
+            "inside = {} \
+             one = C_Timer.NewTimer(1, function() end) \
+             gone = C_Timer.NewTimer(1, function() end) \
+             tick = C_Timer.NewTicker(1, function() table.insert(inside, tick:IsCancelled()) end, 2) \
+             forever = C_Timer.NewTicker(1, function() end, 'x')",
+        )
+        .unwrap();
+        assert!(!s.eval::<bool>("return one:IsCancelled()").unwrap());
+        s.run("gone:Cancel()").unwrap();
+        assert!(s.eval::<bool>("return gone:IsCancelled()").unwrap());
+        s.tick(1.0);
+        assert!(s.eval::<bool>("return one:IsCancelled()").unwrap(), "fired");
+        assert!(!s.eval::<bool>("return tick:IsCancelled()").unwrap());
+        s.tick(1.0);
+        assert!(
+            s.eval::<bool>("return tick:IsCancelled()").unwrap(),
+            "ran out"
+        );
+        assert_eq!(
+            s.eval::<(bool, bool)>("return inside[1], inside[2]")
+                .unwrap(),
+            (false, true),
+            "a fire with one left is live; the last one is not"
+        );
+        s.tick(5.0);
+        assert!(
+            !s.eval::<bool>("return forever:IsCancelled()").unwrap(),
+            "a non-numeric count is forever"
+        );
+        assert!(s.take_errors().is_empty());
     }
 
     /// A cancel reaching neither a live row nor the drain's ledger must stay a quiet no-op, as

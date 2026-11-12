@@ -168,47 +168,10 @@ fn event_utils(lua: &Lua) -> mlua::Result<Table> {
     lua.create_table()
 }
 
-/// `C_Texture`: `GetAtlasInfo(name)`, which answers **nil for every name**.
-///
-/// That nil is the *answer*, not a stub. An atlas is a named rectangle inside a shipped sheet,
-/// published by a table (`UiTextureAtlas`/`UiTextureAtlasMember`) that arrived in 4.x; 1.12 ships
-/// no such table and no such sheets, so there is no atlas by any name and nothing could make one.
-///
-/// It is registered rather than left absent because the *presence of the getter* is what lets a
-/// caller's guard work, and a missing namespace makes the common guard take the wrong branch.
-/// Measured, in the addon this was found with:
-///
-/// ```text
-/// if look.atlas and (not C_Texture or not C_Texture.GetAtlasInfo
-///                    or C_Texture.GetAtlasInfo(look.atlas)) then
-///     tex:SetAtlas(look.atlas)
-/// else
-///     tex:SetTexture(look.texture or look.fallback or ...)
-/// ```
-///
-/// Its own comment says "an atlas this client lacks falls back to the texture", and with the
-/// namespace absent the first two disjuncts are *true* — so it called `SetAtlas` on a client that
-/// has no atlases and raised, inside the addon's own startup, which caught it and left the whole
-/// addon disabled. With the getter here answering nil the condition is false and the fallback
-/// texture is drawn, which is what the author meant. Every other atlas guard in the corpus has the
-/// same shape.
-///
-/// `GetAtlasElementID` and the rest of the namespace are not built: they describe members of a
-/// table this client does not have, and nothing in the corpus calls one.
-fn texture_info(lua: &Lua) -> mlua::Result<Table> {
-    let t = lua.create_table()?;
-    t.set(
-        "GetAtlasInfo",
-        lua.create_function(|_, _name: Option<String>| Ok(Value::Nil))?,
-    )?;
-    Ok(t)
-}
-
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     let g = lua.globals();
     g.set("C_CurrencyInfo", currency_info(lua)?)?;
     g.set("C_EventUtils", event_utils(lua)?)?;
-    g.set("C_Texture", texture_info(lua)?)?;
 
     // `FlashClientIcon([briefly])`: ask the window manager for attention, the one portable request
     // there is (`benilla-app`'s `window_attention`). It is dropped while the window has focus, as

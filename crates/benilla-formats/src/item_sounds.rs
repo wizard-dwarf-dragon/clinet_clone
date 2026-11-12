@@ -38,6 +38,15 @@ impl ItemGroupSoundsCatalog {
             .filter(|&k| k != 0)
     }
 
+    /// The kit in a group's `column` (0 pickup, 1 put-down, 2 use, 3 close), for a caller that
+    /// names the column by number.
+    pub fn kit_at(&self, group: u32, column: usize) -> Option<u32> {
+        self.groups
+            .get(&group)
+            .and_then(|kits| kits.get(column).copied())
+            .filter(|&k| k != 0)
+    }
+
     pub fn len(&self) -> usize {
         self.groups.len()
     }

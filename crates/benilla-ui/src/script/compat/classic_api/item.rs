@@ -244,7 +244,7 @@ fn inst<'a>(model: &'a Model, loc: &ItemLoc) -> Option<Inst<'a>> {
 }
 
 /// The template id an item location argument resolves to.
-fn id_at(model: &Model, v: &Value) -> Option<u32> {
+pub(super) fn id_at(model: &Model, v: &Value) -> Option<u32> {
     inst(model, &item_loc(model, v)?).map(|i| i.item_id)
 }
 

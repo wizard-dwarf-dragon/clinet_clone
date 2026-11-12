@@ -14,8 +14,13 @@
 //! the whole session with the option still ticked — which is exactly the shape of the bug this
 //! answers.
 
-use benilla_formats::{load_taxi_nodes, TaxiNode, TaxiNodes};
-use benilla_ui::script::{TaxiMapNode, UiScript};
+use std::collections::HashSet;
+
+use benilla_formats::{
+    load_taxi_nodes, load_taxi_path_nodes, load_taxi_paths, TaxiNode, TaxiNodes, TaxiPathNodes,
+    TaxiPaths,
+};
+use benilla_ui::script::{TaxiMapNode, TaxiMapPath, UiScript};
 use bevy::prelude::*;
 
 use crate::ui_world_map::WorldMapUiData;
@@ -94,6 +99,7 @@ fn resolve(
     node: &TaxiNode,
     data: &WorldMapUiData,
     areas: &benilla_formats::AreaTableCatalog,
+    arrivals: &HashSet<u32>,
 ) -> Option<TaxiMapNode> {
     let faction = faction_of(node)?;
     let candidates = data.zones_at(node.map_id, node.pos[0], node.pos[1]);
@@ -113,6 +119,9 @@ fn resolve(
         // Percent, not UV, because that is the unit the consumer stores and divides by 100 again
         // when it places a pin (`pfMap:AddNode` → `UpdateNodes`).
         map_percent: placed.map(|(_, (u, v))| (u * 100.0, v * 100.0)),
+        map_id: node.map_id,
+        world: node.pos,
+        reachable: arrivals.contains(&node.id),
     })
 }
 
@@ -120,15 +129,41 @@ fn resolve(
 ///
 /// File order rather than the resolver's walk order, so the array index a caller keys by is stable
 /// across sessions: [`TaxiNodes::rows`] iterates a `HashMap`.
+///
+/// Every faction-serving row is kept, whether or not a `TaxiPath.dbc` hop touches it: a realm's
+/// own flight point can stand in the node table with its routes known only to the server. What
+/// the path table does say is carried per row, as `reachable` — some hop ends there.
 pub(crate) fn taxi_map_catalog(
     nodes: &TaxiNodes,
+    paths: &TaxiPaths,
     data: &WorldMapUiData,
     areas: &benilla_formats::AreaTableCatalog,
 ) -> Vec<TaxiMapNode> {
+    let arrivals: HashSet<u32> = paths.rows().map(|p| p.to).collect();
     let mut rows: Vec<&TaxiNode> = nodes.rows().collect();
     rows.sort_by_key(|n| n.id);
     rows.into_iter()
-        .filter_map(|n| resolve(n, data, areas))
+        .filter_map(|n| resolve(n, data, areas, &arrivals))
+        .collect()
+}
+
+/// `TaxiPath.dbc` joined to `TaxiPathNode.dbc`, for `C_TaxiMap.GetTaxiPaths` and
+/// `GetTaxiPathWaypoints`. A hop with no points keeps its row and an empty polyline.
+pub(crate) fn taxi_map_paths(paths: &TaxiPaths, points: &TaxiPathNodes) -> Vec<TaxiMapPath> {
+    paths
+        .rows()
+        .map(|p| TaxiMapPath {
+            path_id: p.id,
+            from: p.from,
+            to: p.to,
+            cost: p.cost,
+            points: points
+                .path(p.id)
+                .unwrap_or_default()
+                .iter()
+                .map(|n| (n.map_id, n.pos))
+                .collect(),
+        })
         .collect()
 }
 
@@ -143,32 +178,35 @@ pub(crate) fn seed_taxi_map_catalog(world: &mut World, script: &mut UiScript) {
         // list the caller's own gate drops row by row — nothing to push.
         return;
     };
-    // The window's own catalog when it has already loaded, else one read of the file: this edge
-    // runs before `load_taxi_catalogs` has necessarily had a frame, and the read is a single DBC.
-    let loaded;
-    let nodes = match world.get_resource::<super::routing::TaxiCatalogs>() {
-        Some(catalogs) => &catalogs.nodes,
-        None => {
-            let Some(assets) = world.get_resource::<benilla_assets::WorldAssets>() else {
-                return;
-            };
-            let mut chain = {
-                use benilla_assets::LockRecover;
-                assets.chain.lock_recover()
-            };
-            match load_taxi_nodes(&mut chain) {
-                Ok(n) => {
-                    loaded = n;
-                    &loaded
-                }
-                Err(e) => {
-                    warn!("taxi map: TaxiNodes.dbc unavailable ({e:#}) — no flight-master catalog");
-                    return;
-                }
-            }
-        }
+    // One read of the three files: this edge runs before `load_taxi_catalogs` has necessarily had
+    // a frame, and the waypoint table is not part of the window's catalogs at all.
+    let Some(assets) = world.get_resource::<benilla_assets::WorldAssets>() else {
+        return;
     };
-    let catalog = taxi_map_catalog(nodes, data, &areas.0);
+    let (nodes, paths, points) = {
+        use benilla_assets::LockRecover;
+        let mut chain = assets.chain.lock_recover();
+        let nodes = match load_taxi_nodes(&mut chain) {
+            Ok(n) => n,
+            Err(e) => {
+                warn!("taxi map: TaxiNodes.dbc unavailable ({e:#}) — no flight-master catalog");
+                return;
+            }
+        };
+        let paths = match load_taxi_paths(&mut chain) {
+            Ok(p) => p,
+            Err(e) => {
+                warn!("taxi map: TaxiPath.dbc unavailable ({e:#}) — no flight-master catalog");
+                return;
+            }
+        };
+        (nodes, paths, load_taxi_path_nodes(&mut chain).ok())
+    };
+    let nodes = &nodes;
+    if let Some(points) = &points {
+        script.set_taxi_map_paths(taxi_map_paths(&paths, points));
+    }
+    let catalog = taxi_map_catalog(nodes, &paths, data, &areas.0);
     let placed = catalog.iter().filter(|n| n.area_id.is_some()).count();
     info!(
         "taxi map: catalog — {} of {} row(s) serve a faction, {placed} placed on a zone map, \
@@ -231,7 +269,8 @@ mod tests {
         let (_views, ui_data) = crate::ui_world_map::build_catalog(&mut chain, &areas, &maps)
             .expect("the real catalog");
         let nodes = benilla_formats::load_taxi_nodes(&mut chain).expect("load TaxiNodes");
-        let catalog = taxi_map_catalog(&nodes, &ui_data, &areas);
+        let paths = benilla_formats::load_taxi_paths(&mut chain).expect("load TaxiPath");
+        let catalog = taxi_map_catalog(&nodes, &paths, &ui_data, &areas);
 
         assert!(
             catalog.len() > 50,
@@ -313,7 +352,8 @@ mod tests {
         let (_views, ui_data) = crate::ui_world_map::build_catalog(&mut chain, &areas, &maps)
             .expect("the real catalog");
         let nodes = benilla_formats::load_taxi_nodes(&mut chain).expect("load TaxiNodes");
-        let catalog = taxi_map_catalog(&nodes, &ui_data, &areas);
+        let paths = benilla_formats::load_taxi_paths(&mut chain).expect("load TaxiPath");
+        let catalog = taxi_map_catalog(&nodes, &paths, &ui_data, &areas);
         let find = |needle: &str| {
             catalog
                 .iter()

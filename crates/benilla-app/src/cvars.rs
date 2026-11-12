@@ -859,6 +859,140 @@ pub(crate) const REGISTERED: &[Registered] = &[
         "ClassicAPI addon-compat, stored only: the CPU-usage getters answer 0 as they do with \
          profiling off — see benilla-ui's classic_api/profiling.rs",
     ),
+    // ClassicAPI's three bag-sort preferences. The container getters and setters read and write
+    // them; nothing sorts, so they are an addon's own memory of what its panel showed.
+    ours(
+        "sortBagsRightToLeft",
+        "0",
+        "ClassicAPI addon-compat, stored only: round-trips through C_Container's sort-direction \
+         pair, and no bag is ever sorted — see benilla-ui's classic_api/container.rs",
+    ),
+    ours(
+        "backpackAutosortDisabled",
+        "0",
+        "ClassicAPI addon-compat, stored only: round-trips through C_Container's backpack \
+         autosort pair, and no bag is ever sorted — see benilla-ui's classic_api/container.rs",
+    ),
+    ours(
+        "bankAutosortDisabled",
+        "0",
+        "ClassicAPI addon-compat, stored only: round-trips through C_Container's bank autosort \
+         pair, and no bag is ever sorted — see benilla-ui's classic_api/container.rs",
+    ),
+    ours(
+        "dontShowEquipmentSetsOnItems",
+        "0",
+        "ClassicAPI addon-compat, stored only: no tooltip here writes an equipment-set line, \
+         whatever the row holds",
+    ),
+    ours(
+        "stopAutoAttackOnTargetChange",
+        "0",
+        "ClassicAPI addon-compat, stored only: 0 is this client's behaviour, a target change \
+         does what 1.12's does to the attack — see crate::target",
+    ),
+    // ClassicAPI's soft-targeting dials, at the DLL's own defaults. Stored only, all thirteen:
+    // this client picks no soft enemy, friend or interact unit, so the `soft*` unit tokens name
+    // nobody whatever these hold. The rows that would draw a soft-target icon are not
+    // registered at all.
+    ours(
+        "SoftTargetEnemy",
+        "1",
+        "ClassicAPI addon-compat, stored only: there is no soft targeting here, the soft unit \
+         tokens name nobody",
+    ),
+    ours(
+        "SoftTargetEnemyArc",
+        "0",
+        "ClassicAPI addon-compat, stored only: there is no soft targeting here, the soft unit \
+         tokens name nobody",
+    ),
+    ours(
+        "SoftTargetEnemyRange",
+        "45",
+        "ClassicAPI addon-compat, stored only: there is no soft targeting here, the soft unit \
+         tokens name nobody",
+    ),
+    ours(
+        "SoftTargetForce",
+        "1",
+        "ClassicAPI addon-compat, stored only: there is no soft targeting here, the soft unit \
+         tokens name nobody",
+    ),
+    ours(
+        "SoftTargetFriend",
+        "0",
+        "ClassicAPI addon-compat, stored only: there is no soft targeting here, the soft unit \
+         tokens name nobody",
+    ),
+    ours(
+        "SoftTargetFriendArc",
+        "0",
+        "ClassicAPI addon-compat, stored only: there is no soft targeting here, the soft unit \
+         tokens name nobody",
+    ),
+    ours(
+        "SoftTargetFriendRange",
+        "45",
+        "ClassicAPI addon-compat, stored only: there is no soft targeting here, the soft unit \
+         tokens name nobody",
+    ),
+    ours(
+        "SoftTargetInteract",
+        "3",
+        "ClassicAPI addon-compat, stored only: there is no soft targeting here, the soft unit \
+         tokens name nobody",
+    ),
+    ours(
+        "SoftTargetInteractArc",
+        "0",
+        "ClassicAPI addon-compat, stored only: there is no soft targeting here, the soft unit \
+         tokens name nobody",
+    ),
+    ours(
+        "SoftTargetInteractRange",
+        "10",
+        "ClassicAPI addon-compat, stored only: there is no soft targeting here, the soft unit \
+         tokens name nobody",
+    ),
+    ours(
+        "SoftTargetInteractRangeIsHard",
+        "0",
+        "ClassicAPI addon-compat, stored only: there is no soft targeting here, the soft unit \
+         tokens name nobody",
+    ),
+    ours(
+        "SoftTargetMatchLocked",
+        "1",
+        "ClassicAPI addon-compat, stored only: there is no soft targeting here, the soft unit \
+         tokens name nobody",
+    ),
+    ours(
+        "SoftTargetWithLocked",
+        "1",
+        "ClassicAPI addon-compat, stored only: there is no soft targeting here, the soft unit \
+         tokens name nobody",
+    ),
+    // ClassicAPI's three text-to-speech settings. `C_TTSSettings` reads and writes them; there
+    // is no speech engine, so nothing is ever spoken at the rate or volume they hold.
+    ours(
+        "ttsVoice",
+        "0",
+        "ClassicAPI addon-compat, stored only: no voice is installed, so the index names none \
+         — see benilla-ui's classic_api/tts.rs",
+    ),
+    ours(
+        "ttsSpeed",
+        "0",
+        "ClassicAPI addon-compat, stored only: round-trips through C_TTSSettings, and nothing \
+         is spoken — see benilla-ui's classic_api/tts.rs",
+    ),
+    ours(
+        "ttsVolume",
+        "100",
+        "ClassicAPI addon-compat, stored only: round-trips through C_TTSSettings, and nothing \
+         is spoken — see benilla-ui's classic_api/tts.rs",
+    ),
     // SuperWoW's `NameplateMotion`: 0 Overlap, 1 Default spread, 2 Smart spread, 3 Compact
     // spread — the four SuperAPI's own panel offers (`SuperAPIOptions.lua:20-25`), which is where
     // the meanings come from, the DLL publishing only the name. Default `1`: the reference spreads
@@ -6284,6 +6418,66 @@ mod tests {
             (
                 "scriptProfile",
                 "addon profilers; the CPU-usage getters answer 0 whatever it holds",
+            ),
+            (
+                "dontShowEquipmentSetsOnItems",
+                "addon options panels; no tooltip writes an equipment-set line",
+            ),
+            (
+                "stopAutoAttackOnTargetChange",
+                "addon options panels; the client's target change is 1.12's own",
+            ),
+            (
+                "SoftTargetEnemy",
+                "addon options panels; there is no soft targeting to steer",
+            ),
+            (
+                "SoftTargetEnemyArc",
+                "addon options panels; there is no soft targeting to steer",
+            ),
+            (
+                "SoftTargetEnemyRange",
+                "addon options panels; there is no soft targeting to steer",
+            ),
+            (
+                "SoftTargetForce",
+                "addon options panels; there is no soft targeting to steer",
+            ),
+            (
+                "SoftTargetFriend",
+                "addon options panels; there is no soft targeting to steer",
+            ),
+            (
+                "SoftTargetFriendArc",
+                "addon options panels; there is no soft targeting to steer",
+            ),
+            (
+                "SoftTargetFriendRange",
+                "addon options panels; there is no soft targeting to steer",
+            ),
+            (
+                "SoftTargetInteract",
+                "addon options panels; there is no soft targeting to steer",
+            ),
+            (
+                "SoftTargetInteractArc",
+                "addon options panels; there is no soft targeting to steer",
+            ),
+            (
+                "SoftTargetInteractRange",
+                "addon options panels; there is no soft targeting to steer",
+            ),
+            (
+                "SoftTargetInteractRangeIsHard",
+                "addon options panels; there is no soft targeting to steer",
+            ),
+            (
+                "SoftTargetMatchLocked",
+                "addon options panels; there is no soft targeting to steer",
+            ),
+            (
+                "SoftTargetWithLocked",
+                "addon options panels; there is no soft targeting to steer",
             ),
             (
                 "statusBarText",

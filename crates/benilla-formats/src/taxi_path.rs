@@ -45,6 +45,11 @@ impl TaxiPaths {
         self.rows.values().filter(move |p| p.from == node)
     }
 
+    /// Every hop in the table, in no order.
+    pub fn rows(&self) -> impl Iterator<Item = &TaxiPath> {
+        self.rows.values()
+    }
+
     pub fn len(&self) -> usize {
         self.rows.len()
     }

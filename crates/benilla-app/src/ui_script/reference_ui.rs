@@ -2277,13 +2277,6 @@ mod tests {
 
         // Registered by a chain file we load and fired by nothing here; each says why.
         const UNPRODUCED: &[(&str, &str)] = &[
-            (
-                "MODIFIER_STATE_CHANGED",
-                "AIO's Dep_LibWindow-1.1 — a 2.x event for live modifier-key tracking, used to \
-                 decide whether a window drag snaps. benilla tracks modifiers by polling \
-                 (IsShiftKeyDown and friends), which is the 1.12 way and what the drag falls \
-                 back to, so the library degrades to its unmodified drag rather than breaking",
-            ),
             // ── The stock `UIParent.lua`'s listeners first, then the other files' ──
             (
                 "ADDON_ACTION_FORBIDDEN",

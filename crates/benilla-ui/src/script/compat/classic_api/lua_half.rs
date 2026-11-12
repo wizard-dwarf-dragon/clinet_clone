@@ -13,6 +13,10 @@ use mlua::Lua;
 /// `(chunk name, source)`, in load order. A later file may use an earlier file's names at load.
 const CHUNKS: &[(&str, &str)] = &[
     (
+        "benilla:classic_api/vector2d.lua",
+        include_str!("lua/vector2d.lua"),
+    ),
+    (
         "benilla:classic_api/container.lua",
         include_str!("lua/container.lua"),
     ),
@@ -68,6 +72,10 @@ const CHUNKS: &[(&str, &str)] = &[
     (
         "benilla:classic_api/numbers.lua",
         include_str!("lua/numbers.lua"),
+    ),
+    (
+        "benilla:classic_api/duration.lua",
+        include_str!("lua/duration.lua"),
     ),
 ];
 
@@ -1534,6 +1542,197 @@ mod tests {
           eq("separator global", B(1234567), "1.234.567")"##,
         )
         .unwrap();
+        assert!(s.take_errors().is_empty());
+    }
+
+    #[test]
+    fn a_duration_object_reads_its_span_against_the_clock() {
+        let mut s = UiScript::new().unwrap();
+        // New: a zero span at 0, started and expired, 1 elapsed and 0 remaining.
+        assert!(s
+            .eval::<bool>(
+                "local d = C_DurationUtil.CreateDuration() \
+                 return d:IsZero() and d:HasStarted() and d:HasExpired() and not d:IsActive() \
+                    and d:GetStartTime() == 0 and d:GetEndTime() == 0 and d:GetModRate() == 1 \
+                    and d:GetElapsedPercent() == 1 and d:GetRemainingPercent() == 0 \
+                    and d:GetClock() == nil and d:HasSecretValues() == false \
+                    and d:GetClockTime() == GetTime() and type(d) == 'table' \
+                    and getmetatable(d) == false"
+            )
+            .unwrap());
+        s.tick(10.0);
+        s.run("D = C_DurationUtil.CreateDuration() D:SetTimeFromStart(9, 4, 2)")
+            .unwrap();
+        // One second into four: real time has three left, base time one of two.
+        assert_eq!(
+            s.eval::<(f64, f64, f64, f64, f64, f64)>(
+                "return D:GetRemainingDuration(), D:GetElapsedPercent(), \
+                        D:GetRemainingDuration(Enum.DurationTimeModifier.BaseTime), \
+                        D:GetTotalDuration(1), D:GetEndTime(1), D:GetEndTime()"
+            )
+            .unwrap(),
+            (3.0, 0.25, 1.0, 2.0, 11.0, 13.0)
+        );
+        // Before the start nothing has elapsed; past the end everything has.
+        assert_eq!(
+            s.eval::<(f64, f64, bool, bool, f64)>(
+                "local d = C_DurationUtil.CreateDuration() d:SetTimeFromEnd(25, 5) \
+                 local e = D:Copy() e:SetTimeSpan(3, 1) \
+                 return d:GetStartTime(), d:GetRemainingDuration(), d:HasStarted(), \
+                        e:IsZero() and e:GetStartTime() == 3 and D:GetTotalDuration() == 4, \
+                        d:GetElapsedDuration()"
+            )
+            .unwrap(),
+            (20.0, 5.0, false, true, 0.0)
+        );
+        s.tick(5.0);
+        assert!(s
+            .eval::<bool>(
+                "local c = C_DurationUtil.CreateDuration() c:Assign(D) \
+                 local same = c:GetModRate() == 2 and c:GetElapsedDuration() == 4 \
+                 D:Reset() \
+                 return same and D:IsZero() and D:GetModRate() == 1 and c:HasExpired() \
+                    and c:GetTotalDuration() == 4"
+            )
+            .unwrap());
+        // A missing or wrong argument raises.
+        for call in [
+            "D:SetTimeFromStart(1)",
+            "D:SetTimeFromStart(1, 2, 0)",
+            "D:SetTimeFromEnd('a', 2)",
+            "D:SetTimeSpan(1)",
+            "D:Assign({})",
+            "D:GetRemainingDuration(2)",
+            "D.IsZero({})",
+            "D:FormatRemainingDuration({})",
+        ] {
+            let err = s.run(call).unwrap_err().to_string();
+            assert!(err.contains("Usage: "), "{call}: {err}");
+        }
+    }
+
+    #[test]
+    fn a_duration_prints_through_a_numeric_formatter_and_feeds_the_unit_getters() {
+        let mut s = UiScript::new().unwrap();
+        s.tick(10.0);
+        assert_eq!(
+            s.eval::<(String, String, String)>(
+                "local f = C_StringUtil.CreateNumericRuleFormatter() \
+                 f:AddBreakpoint({ threshold = 0, format = '%.1f' }) \
+                 local d = C_DurationUtil.CreateDuration() d:SetTimeFromStart(9, 4, 2) \
+                 return d:FormatRemainingDuration(f), d:FormatElapsedDuration(f), \
+                        d:FormatTotalDuration(f, 1)"
+            )
+            .unwrap(),
+            ("3.0".into(), "1.0".into(), "2.0".into())
+        );
+        s.run(
+            "C_Spell.UnitCastingInfo = function(u) \
+               if u == 'target' then return 'Fireball', '', 'tex', 9000, 12500 end \
+             end",
+        )
+        .unwrap();
+        assert_eq!(
+            s.eval::<(f64, f64, bool)>(
+                "local d = UnitCastingDuration('target') \
+                 return d:GetTotalDuration(), d:GetRemainingDuration(), d:IsActive()"
+            )
+            .unwrap(),
+            (3.5, 2.5, true)
+        );
+    }
+
+    #[test]
+    fn a_text_binding_writes_its_font_string_as_the_span_runs_down() {
+        let mut s = UiScript::new().unwrap();
+        s.tick(10.0);
+        s.run(
+            "F = C_StringUtil.CreateNumericRuleFormatter() \
+             F:AddBreakpoint({ threshold = 0, format = '%.0f' }) \
+             FS = CreateFrame('Frame'):CreateFontString() \
+             WRITES = 0 \
+             local set = FS.SetText \
+             FS.SetText = function(self, text) WRITES = WRITES + 1 return set(self, text) end \
+             D = C_DurationUtil.CreateDuration() D:SetTimeFromStart(10, 4) \
+             B = C_DurationUtil.CreateDurationTextBinding()",
+        )
+        .unwrap();
+        // New: disabled, nothing to print, nothing to write to.
+        assert!(s
+            .eval::<bool>(
+                "return B:IsEnabled() == false and B:GetFormattedText() == '' \
+                    and not B:CanFormatText() and not B:CanUpdateFontString() \
+                    and B:GetUpdateInterval() == 0 and B:GetTimeModifier() == 0 \
+                    and B:GetExpiredText() == nil and B:GetDuration() == nil \
+                    and B:HasSecretValues() == false"
+            )
+            .unwrap());
+        s.run("B:SetFontString(FS) B:SetDuration(D) B:SetFormatter(F) B:SetEnabled(true)")
+            .unwrap();
+        // Enabling writes at once; a frame that leaves the text unchanged writes nothing.
+        assert_eq!(
+            s.eval::<(String, i64, bool)>("return FS:GetText(), WRITES, B:GetDuration() == D")
+                .unwrap(),
+            ("4".into(), 1, true)
+        );
+        s.tick(0.1);
+        assert_eq!(s.eval::<i64>("return WRITES").unwrap(), 1);
+        s.tick(1.9);
+        assert_eq!(
+            s.eval::<(String, i64)>("return FS:GetText(), WRITES")
+                .unwrap(),
+            ("2".into(), 2)
+        );
+        // A template takes one component per "{}"; a spare "{}" prints nothing.
+        s.run(
+            "B:SetTextFormat('{} of {}s{}', { \
+               { property = Enum.DurationTextBindingProperty.ElapsedDuration, formatter = F }, \
+               { property = Enum.DurationTextBindingProperty.TotalDuration, formatter = F } }) \
+             B:SetExpiredText('done') B:UpdateFontString()",
+        )
+        .unwrap();
+        assert_eq!(s.eval::<String>("return FS:GetText()").unwrap(), "2 of 4s");
+        // Past the end the expired text shows and the binding stays enabled.
+        s.tick(5.0);
+        assert_eq!(
+            s.eval::<(String, bool)>("return FS:GetText(), B:IsEnabled()")
+                .unwrap(),
+            ("done".into(), true)
+        );
+        // A zero span shows its own text ahead of the expired one; a copy starts disabled.
+        s.run("D:Reset() B:SetZeroDurationText('-') C = B:Copy()")
+            .unwrap();
+        s.tick(0.1);
+        assert_eq!(
+            s.eval::<(String, bool, String, bool)>(
+                "return FS:GetText(), C:IsEnabled(), C:GetFormattedText(), C:GetFontString() == FS"
+            )
+            .unwrap(),
+            ("-".into(), false, "-".into(), true)
+        );
+        // Disabled, it stops writing; defaults clear the configuration.
+        s.run("B:Disable() D:SetTimeFromStart(GetTime(), 9) B:SetZeroDurationText(nil)")
+            .unwrap();
+        s.tick(1.0);
+        assert_eq!(s.eval::<String>("return FS:GetText()").unwrap(), "-");
+        s.run("B:Enable() B:SetToDefaults()").unwrap();
+        assert!(s
+            .eval::<bool>(
+                "return not B:IsEnabled() and not B:CanFormatText() and B:GetFontString() == nil"
+            )
+            .unwrap());
+        for call in [
+            "B:SetFontString(CreateFrame('Frame'))",
+            "B:SetDuration({})",
+            "B:SetFormatter({})",
+            "B:SetTextFormat('{}', { { property = 9, formatter = F } })",
+            "B:SetUpdateInterval(-1)",
+            "B:SetTimeModifier(nil)",
+            "B:Assign(D)",
+        ] {
+            let err = s.run(call).unwrap_err().to_string();
+            assert!(err.contains("Usage: "), "{call}: {err}");
+        }
         assert!(s.take_errors().is_empty());
     }
 }

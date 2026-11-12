@@ -170,6 +170,19 @@ fn next_pow2(n: i64) -> i64 {
     p
 }
 
+/// The user's map pin as `C_Map.SetUserWaypoint` was given it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct UserWaypoint {
+    /// The map id as the caller wrote it: a uiMapID, or a zone's `AreaTable.dbc` id, which names
+    /// the same map (`compat/classic_api/uimap.rs`). Read back unchanged.
+    pub id: u32,
+    /// Normalized on that map, as doubles so a read returns the numbers a set was given.
+    pub x: f64,
+    pub y: f64,
+    /// The optional height a caller attached; carried, never interpreted.
+    pub z: Option<f64>,
+}
+
 /// The engine-side world-map state: the pushed catalog and feed, and the selection.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct WorldMapState {
@@ -232,10 +245,10 @@ pub struct WorldMapState {
     /// Empty until pushed and on a run with no install, which `GetAreas` answers as an empty
     /// table — the same thing a caller sees today.
     pub areas: std::collections::BTreeMap<u32, String>,
-    /// `C_Map.SetUserWaypoint`'s single map pin: `(uiMapID, x, y)`, normalized on that map.
-    /// Engine state rather than a per-call answer because the modern client's pin is state — a
-    /// caller sets it, reads it back and clears it, and the three must agree.
-    pub user_waypoint: Option<(u32, f32, f32)>,
+    /// `C_Map.SetUserWaypoint`'s single map pin. Engine state rather than a per-call answer
+    /// because the modern client's pin is state — a caller sets it, reads it back and clears it,
+    /// and the three must agree.
+    pub user_waypoint: Option<UserWaypoint>,
     /// The uiMapID graph over [`Self::continents`] and [`Self::direct_areas`]
     /// ([`crate::script::uimap`]), rebuilt by whichever of the two setters wrote last so it cannot
     /// describe a catalog that is no longer there. Empty until the catalog is pushed, which is
@@ -463,6 +476,14 @@ impl super::UiScript {
     /// is what an unknown trigger id answers anyway.
     pub fn set_area_trigger_probe(&mut self, probe: crate::script::AreaTriggerProbe) {
         self.model_mut().area_trigger_probe = Some(probe);
+    }
+
+    /// The row ids the area-trigger probe answers, for `C_Map.GetAreaTriggers`. Sorted here so
+    /// the list a script walks is in id order whatever order the host read the table in.
+    pub fn set_area_trigger_ids(&mut self, mut ids: Vec<u32>) {
+        ids.sort_unstable();
+        ids.dedup();
+        self.model_mut().area_trigger_ids = ids;
     }
 
     pub fn set_world_map_catalog(&mut self, continents: Vec<WorldMapContinentView>) {

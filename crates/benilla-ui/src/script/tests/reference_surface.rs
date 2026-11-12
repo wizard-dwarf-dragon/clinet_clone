@@ -1045,12 +1045,15 @@ fn allowed_beyond_1_12() -> HashSet<&'static str> {
         // same reveal gate, published in the shape the canvas framework reads
         // (script/compat/classic_api/uimap.rs).
         "C_MapExplorationInfo",
-        // `C_Texture.GetAtlasInfo`, which answers nil for every name — see
-        // `compat/classic_api/misc.rs`. The nil is the answer (1.12 ships no atlas table and no
-        // atlas sheets), and the *getter's presence* is what makes the common guard
-        // `not C_Texture or not C_Texture.GetAtlasInfo or C_Texture.GetAtlasInfo(name)` take the
-        // fallback branch instead of calling `SetAtlas` on a client that has no atlases.
+        // The atlas registry (`compat/classic_api/texture.rs`): empty until an addon registers
+        // a name, so `C_Texture.GetAtlasInfo` answers nil for every stock one (1.12 ships no
+        // atlas table and no atlas sheets). The *getter's presence* is what makes the common
+        // guard `not C_Texture or not C_Texture.GetAtlasInfo or C_Texture.GetAtlasInfo(name)`
+        // take the fallback branch instead of calling `SetAtlas` on a client with no atlases.
         "C_Texture",
+        // The registry's companion predicate, always 1: every texture here can be drawn
+        // desaturated, and an addon asks before choosing between that and a grey vertex colour.
+        "IsDesaturateSupported",
         // 4.x's cross-realm name shortener. 1.12 has no connected realms and no cross-realm
         // names, so this is the identity on the part that matters; the `-Realm` split is still
         // applied because a custom realm can hand out a hyphenated name and the caller's whole
@@ -1087,6 +1090,22 @@ fn allowed_beyond_1_12() -> HashSet<&'static str> {
         // site in the corpus feature-tests the pair first (`Map/Nav.lua:216`).
         "CreateVector2D",
         "UiMapPoint",
+        // The rest of the vector surface those two come with (`lua/vector2d.lua`): the mixin
+        // every position a `C_Map` member answers carries, so `pos:GetXY()` runs, and the
+        // component arithmetic the mixin's methods are written over, which callers also use bare.
+        "Vector2DMixin",
+        "AreVector2DEqual",
+        "Vector2D_ScaleBy",
+        "Vector2D_DivideBy",
+        "Vector2D_Add",
+        "Vector2D_Subtract",
+        "Vector2D_Cross",
+        "Vector2D_Dot",
+        "Vector2D_GetLengthSquared",
+        "Vector2D_GetLength",
+        "Vector2D_Normalize",
+        "Vector2D_CalculateAngleBetween",
+        "Vector2D_RotateDirection",
         // ClassicAPI's C_TaxiMap (script/compat/classic_api/taxi_map.rs), its one installed
         // member: `GetTaxiNodesForMap`, the whole `TaxiNodes.dbc` table resolved to zones and map
         // percentages. 1.12 has no spelling for it even in principle — its taxi verbs
@@ -1368,6 +1387,35 @@ fn allowed_beyond_1_12() -> HashSet<&'static str> {
         "LE_UNIT_STAT_STAMINA",
         "LE_UNIT_STAT_INTELLECT",
         "LE_UNIT_STAT_SPIRIT",
+        "LE_SCRIPT_BINDING_TYPE_INTRINSIC_PRECALL",
+        "LE_SCRIPT_BINDING_TYPE_EXTRINSIC",
+        "LE_SCRIPT_BINDING_TYPE_INTRINSIC_POSTCALL",
+        "SCROLLING_MESSAGE_FRAME_INSERT_MODE_TOP",
+        "SCROLLING_MESSAGE_FRAME_INSERT_MODE_BOTTOM",
+        // ClassicAPI's sound handles (`compat/classic_api/sound.rs`): `C_Sound` plays a kit and
+        // answers a handle, `StopSound` ends it, and the mute pair silences one file by path.
+        // 1.12's `PlaySound` answers nothing, so it has no way to stop what it started.
+        "C_Sound",
+        "StopSound",
+        "MuteSoundFile",
+        "UnmuteSoundFile",
+        // ClassicAPI's clock pair (`compat/classic_api/date_and_time.rs`): the realm's epoch
+        // seconds, and `GetTime` under the name later clients give its per-frame cached read.
+        "GetServerTime",
+        "GetTimeCached",
+        // Duration objects and the text binding that prints one onto a font string
+        // (`compat/classic_api/lua/duration.lua`); the unit and totem duration getters answer
+        // these.
+        "C_DurationUtil",
+        // Text to speech with no engine behind it (`compat/classic_api/tts.rs`): no voices, and
+        // every utterance answers its failure event, which is what a caller with a chat-line
+        // fallback waits for.
+        "C_VoiceChat",
+        "C_TTSSettings",
+        // The animation rate limit (`compat/classic_api/animation.rs`), kept and answered;
+        // nothing animates, so nothing reads it.
+        "SetMaxAnimFramerate",
+        "GetMaxAnimFramerate",
         // ClassicAPI's profiling getters (`profiling.rs`): addon managers read them unguarded; every
         // figure but the event count is the reference's profiling-off zero.
         "UpdateAddOnMemoryUsage",

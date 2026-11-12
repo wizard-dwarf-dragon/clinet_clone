@@ -18,9 +18,9 @@
 //! by the four slot constants at module scope, and its module loop runs with no `pcall`: a nil
 //! among them stops every module registered after it.
 //!
-//! `GetTotemDuration` hands back a duration object built by `C_DurationUtil.CreateDuration`. It
-//! looks that constructor up when called, and answers nothing while no such constructor is
-//! installed.
+//! `GetTotemDuration` hands back a duration object built by `C_DurationUtil.CreateDuration`,
+//! looked up when called so a script that replaces the constructor is honoured. An empty slot
+//! answers a zero span.
 
 use mlua::{Lua, MultiValue, ObjectLike, Table, Value};
 
@@ -370,8 +370,12 @@ mod tests {
     }
 
     #[test]
-    fn the_duration_getter_answers_nothing_without_a_constructor_and_an_object_with_one() {
+    fn the_duration_getter_answers_a_span_from_whichever_constructor_is_installed() {
         let mut s = shaman();
+        assert!(s
+            .eval::<bool>("local d = GetTotemDuration(1) return d:IsZero() and d:HasExpired()")
+            .unwrap());
+        s.run("Kept = C_DurationUtil C_DurationUtil = nil").unwrap();
         assert!(s.eval::<bool>("return GetTotemDuration(1) == nil").unwrap());
         s.run(
             "C_DurationUtil = C_DurationUtil or {} \
@@ -387,6 +391,17 @@ mod tests {
             )
             .unwrap(),
             (2.0, 30.0, 0.0)
+        );
+        // The layer's own constructor: the totem dropped at 2 s runs 30 s.
+        s.run("C_DurationUtil = Kept").unwrap();
+        s.tick(10.0);
+        assert_eq!(
+            s.eval::<(f64, f64, bool)>(
+                "local d = GetTotemDuration(2) \
+                 return d:GetStartTime(), d:GetRemainingDuration(), d:IsActive()"
+            )
+            .unwrap(),
+            (2.0, 20.0, true)
         );
         assert!(s.take_errors().is_empty());
     }

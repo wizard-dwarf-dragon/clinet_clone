@@ -1412,17 +1412,23 @@ pub(crate) fn fire_transitions(
     }
     // 1.12 names the power events per resource (`UNIT_MANA`, `UNIT_MAXRAGE`, …;
     // `UnitFrame.lua:190-199`), and `power_token` yields the suffix.
+    // Behind each, ClassicAPI's resource-agnostic spellings, the resource as their second
+    // argument. Only the unit's displayed power is in the snapshot, so only that one announces.
+    let power_arg = || ScriptValue::Str(power_token(cur.power_type).to_string());
     if changed(|u| u64::from(u.power)) {
         script.fire_event(
             &format!("UNIT_{}", power_token(cur.power_type)),
             vec![tok()],
         );
+        script.fire_event("UNIT_POWER_UPDATE", vec![tok(), power_arg()]);
+        script.fire_event("UNIT_POWER_FREQUENT", vec![tok(), power_arg()]);
     }
     if changed(|u| u64::from(u.max_power)) {
         script.fire_event(
             &format!("UNIT_MAX{}", power_token(cur.power_type)),
             vec![tok()],
         );
+        script.fire_event("UNIT_MAXPOWER", vec![tok(), power_arg()]);
     }
     if prev.is_none_or(|p| p.name != cur.name) {
         script.fire_event("UNIT_NAME_UPDATE", vec![tok()]);
@@ -1861,6 +1867,9 @@ fn feed_units(
         gate.audit("feed_units", "the PLAYER_TARGET_CHANGED edge");
         memo.target_guid = selection.guid;
         script.fire_event("PLAYER_TARGET_CHANGED", vec![]);
+        // ClassicAPI's per-unit spelling of the same edge. Only the player's own selection is
+        // announced: no other unit's target is diffed here.
+        script.fire_event("UNIT_TARGET", vec![ScriptValue::Str("player".to_string())]);
     }
 
     for (token, snap) in [

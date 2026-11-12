@@ -286,7 +286,7 @@ pub(crate) use simplehtml::{
 };
 pub use skills::{SkillEntry, SkillsState};
 pub use social::{FriendInfo, SocialRequest, SocialState, WhoInfo};
-pub use sound::{MusicRequest, SoundRequest};
+pub use sound::{mute_key, MusicRequest, SoundChannel, SoundRequest};
 pub use spellbook::{
     resolve_spell_by_name, CooldownLegsView, PetBookState, SpellBookState, SpellSlotView,
     SpellTabView,
@@ -294,7 +294,7 @@ pub use spellbook::{
 pub use stable::{StableIntent, StablePetSlot, StableState, NUM_STABLE_SLOTS};
 pub use summon::SummonConfirmUiState;
 pub use talent::{TalentPrereqView, TalentTabView, TalentUiState, TalentView};
-pub use taxi::{TaxiMapNode, TaxiNodeType, TaxiUiNode, TaxiUiState};
+pub use taxi::{TaxiMapNode, TaxiMapPath, TaxiNodeType, TaxiUiNode, TaxiUiState};
 pub use tooltip_spell::SpellTooltipView;
 pub use trade::{TradeSideState, TradeSlotItem, TradeState, TRADE_SLOTS};
 pub use tradeskill::{TradeSkillDifficulty, TradeSkillReagent, TradeSkillRecipe, TradeSkillState};

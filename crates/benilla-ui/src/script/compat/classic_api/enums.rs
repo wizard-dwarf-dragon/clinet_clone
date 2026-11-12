@@ -318,6 +318,136 @@ const CONSOLE_COMMAND_TYPE: &[(&str, i64)] = &[
     ("Script", 3),
 ];
 
+/// `Enum.Base64Variant`: the alphabet a Base64 call reads or writes.
+const BASE64_VARIANT: &[(&str, i64)] = &[("Standard", 0), ("UrlSafe", 1)];
+
+/// `Enum.CompressionMethod`: the container a compression call wraps its stream in.
+const COMPRESSION_METHOD: &[(&str, i64)] = &[("Deflate", 0), ("Zlib", 1), ("Gzip", 2)];
+
+/// `Enum.DurationTextBindingProperty`: which reading of a time span one component of a duration
+/// text binding prints. `lua/duration.lua` indexes its readers by these numbers.
+const DURATION_TEXT_BINDING_PROPERTY: &[(&str, i64)] = &[
+    ("RemainingDuration", 0),
+    ("RemainingPercent", 1),
+    ("ElapsedDuration", 2),
+    ("ElapsedPercent", 3),
+    ("TotalDuration", 4),
+    ("StartTime", 5),
+    ("EndTime", 6),
+];
+
+/// `Enum.DurationTimeModifier`: whether a duration object answers in real seconds or in seconds
+/// divided by its mod rate.
+const DURATION_TIME_MODIFIER: &[(&str, i64)] = &[("RealTime", 0), ("BaseTime", 1)];
+
+/// `Enum.FlightPathFaction`: who may use a flight master, as `C_TaxiMap` reports it.
+const FLIGHT_PATH_FACTION: &[(&str, i64)] = &[("Neutral", 0), ("Horde", 1), ("Alliance", 2)];
+
+/// `Enum.FlightPathState`: a flight node as seen from the open taxi map.
+const FLIGHT_PATH_STATE: &[(&str, i64)] = &[("Current", 0), ("Reachable", 1), ("Unreachable", 2)];
+
+/// `Enum.InputContext`: the device a binding or cursor state belongs to.
+const INPUT_CONTEXT: &[(&str, i64)] = &[("None", 0), ("Keyboard", 1), ("Mouse", 2), ("GamePad", 3)];
+
+/// `Enum.ItemSoundType`: the gesture `C_Sound.PlayItemSound` voices, in the order of the item
+/// sound columns.
+const ITEM_SOUND_TYPE: &[(&str, i64)] = &[("Pickup", 0), ("Drop", 1), ("Use", 2), ("Close", 3)];
+
+/// `Enum.ItemTryOnReason`: what a dressing-room try-on answers.
+const ITEM_TRY_ON_REASON: &[(&str, i64)] = &[
+    ("Success", 0),
+    ("WrongRace", 1),
+    ("NotEquippable", 2),
+    ("DataPending", 3),
+];
+
+/// `Enum.StatusBarFillStyle`: the direction a status bar fills in.
+const STATUS_BAR_FILL_STYLE: &[(&str, i64)] = &[
+    ("Standard", 0),
+    ("StandardNoRangeFill", 1),
+    ("Center", 2),
+    ("Reverse", 3),
+];
+
+/// `Enum.StatusBarInterpolation`: how a status bar moves to a new value.
+const STATUS_BAR_INTERPOLATION: &[(&str, i64)] = &[("Immediate", 0), ("ExponentialEaseOut", 1)];
+
+/// `Enum.StatusBarTimerDirection`: whether a timed status bar shows time gone or time left.
+const STATUS_BAR_TIMER_DIRECTION: &[(&str, i64)] = &[("ElapsedTime", 0), ("RemainingTime", 1)];
+
+/// `Enum.Vocalerrorsounds`: the spoken error lines, numbered as `C_Sound.PlayVocalErrorSound`
+/// takes them. The spelling of each name is the reference's.
+const VOCALERRORSOUNDS: &[(&str, i64)] = &[
+    ("Inventoryfull", 0),
+    ("Outofammo", 1),
+    ("NoequipLevel", 2),
+    ("NoequipEver", 3),
+    ("BoundNodrop", 4),
+    ("Itemcooling", 5),
+    ("Cantdrinkmore", 6),
+    ("Canteatmore", 7),
+    ("Cantinvite", 8),
+    ("Inviteebusy", 9),
+    ("Targettoofar", 10),
+    ("Invalidtarget", 11),
+    ("Spellcooling", 12),
+    ("CantlearnLevel", 13),
+    ("Locked", 14),
+    ("Nomana", 15),
+    ("Notwhiledead", 16),
+    ("Cantloot", 17),
+    ("Cantcreate", 18),
+    ("Declinegroup", 19),
+    ("Alreadyingroup", 20),
+    ("Alreadyinguild", 21),
+    ("Cantaffordbankslot", 22),
+    ("Toomanybankslots", 23),
+    ("CanteatMoving", 24),
+    ("Notabag", 25),
+    ("Cantputbag", 26),
+    ("Wrongslot", 27),
+    ("Ammoonlyinbag", 28),
+    ("Bagfull", 29),
+    ("Itemmaxcount", 30),
+    ("CantlootDidntkill", 31),
+    ("CantlootWrongfacing", 32),
+    ("CantlootLocked", 33),
+    ("CantlootNotstandingObsolete", 34),
+    ("CantlootToofar", 35),
+    ("Cantattackrongdirection", 36),
+    ("CantattackNotstandingObsolete", 37),
+    ("CantattackNotarget", 38),
+    ("Notenoughgold", 39),
+    ("Notenoughmoney", 40),
+    ("Cantequip2HSkill", 41),
+    ("Cantequip2Hequipped", 42),
+    ("Cantequip2HNoskill", 43),
+    ("Notequippable", 44),
+    ("Genericnotarget", 45),
+    ("CantcastOutofrange", 46),
+    ("Potioncooling", 47),
+    ("Proficiencyneeded", 48),
+    ("Mustequippitem", 49),
+    ("Abilitycooling", 50),
+    ("Cantuseitem", 51),
+    ("Chestinuse", 52),
+    ("FoodcoolingObsolete", 53),
+    ("CanttaxiNomoney", 54),
+    ("Cantuselocked", 55),
+    ("Noequipslotavailable", 56),
+    ("Cantusetoofar", 57),
+    ("Cantswap", 58),
+    ("CanttradeSoulbound", 59),
+    ("Cantflyhere", 60),
+    ("Itemlocked", 61),
+    ("Guildpermissions", 62),
+    ("Norage", 63),
+    ("Noenergy", 64),
+    ("Noessence", 65),
+    ("Invaliditemtarget", 66),
+    ("ExhaustedObsolete", 67),
+];
+
 pub(super) fn install(lua: &Lua) -> mlua::Result<Table> {
     let t = lua.create_table()?;
     t.set("UIMapType", group(lua, UI_MAP_TYPE)?)?;
@@ -346,6 +476,28 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<Table> {
     t.set("UICursorType", group(lua, UI_CURSOR_TYPE)?)?;
     t.set("ConsoleCategory", group(lua, CONSOLE_CATEGORY)?)?;
     t.set("ConsoleCommandType", group(lua, CONSOLE_COMMAND_TYPE)?)?;
+    t.set("Base64Variant", group(lua, BASE64_VARIANT)?)?;
+    t.set("CompressionMethod", group(lua, COMPRESSION_METHOD)?)?;
+    t.set(
+        "DurationTextBindingProperty",
+        group(lua, DURATION_TEXT_BINDING_PROPERTY)?,
+    )?;
+    t.set("DurationTimeModifier", group(lua, DURATION_TIME_MODIFIER)?)?;
+    t.set("FlightPathFaction", group(lua, FLIGHT_PATH_FACTION)?)?;
+    t.set("FlightPathState", group(lua, FLIGHT_PATH_STATE)?)?;
+    t.set("InputContext", group(lua, INPUT_CONTEXT)?)?;
+    t.set("ItemSoundType", group(lua, ITEM_SOUND_TYPE)?)?;
+    t.set("ItemTryOnReason", group(lua, ITEM_TRY_ON_REASON)?)?;
+    t.set("StatusBarFillStyle", group(lua, STATUS_BAR_FILL_STYLE)?)?;
+    t.set(
+        "StatusBarInterpolation",
+        group(lua, STATUS_BAR_INTERPOLATION)?,
+    )?;
+    t.set(
+        "StatusBarTimerDirection",
+        group(lua, STATUS_BAR_TIMER_DIRECTION)?,
+    )?;
+    t.set("Vocalerrorsounds", group(lua, VOCALERRORSOUNDS)?)?;
     Ok(t)
 }
 
