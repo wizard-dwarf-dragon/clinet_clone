@@ -298,9 +298,15 @@ fn splice_simple(eq: &benilla_ui::script::ExtractedQuad) -> bool {
         // why a `portrait_unit` texture below is unspliceable too: an entry whose side channel
         // decides which booth renders has to be seen by the pass that rebuilds the whole map.
         QuadContent::ModelPane { unit, .. } => unit.is_none(),
-        // Region text only: a message line's link spans replace the whole set, and a line losing
-        // its link would leave a stale rect while the tripwire's scratch stays empty.
-        QuadContent::Text { .. } => matches!(eq.target, benilla_ui::order::ZTarget::Region(_)),
+        // Region text, and a message line with no link in it: a line's link spans replace the
+        // whole set, and a line losing its link would leave a stale rect while the tripwire's
+        // scratch stays empty. Spans come only from `|H` markup (`benilla_ui::markup`), so a
+        // line without one writes none and had none to leave behind — the fading error line and
+        // a chat line scrolling, which otherwise send every frame they move down the full path.
+        QuadContent::Text { text, .. } => match eq.target {
+            benilla_ui::order::ZTarget::Region(_) => true,
+            _ => text.as_deref().is_none_or(|t| !t.contains("|H")),
+        },
         QuadContent::Texture {
             portrait_unit: None,
             ..
@@ -768,6 +774,7 @@ pub(super) fn paint_script(
                 skipped: true,
                 spliced: 0,
                 dropped: 0,
+                full_why: None,
                 stamped: true,
             };
         }
@@ -796,11 +803,26 @@ pub(super) fn paint_script(
     // ── The per-entry splice ─────────────────────────────────────────────────────────────────
     // When only the list moved and the few changed entries write only quads, they re-convert
     // alone and stitch into last frame's `UiQuads` at the ranges `prev.spans` holds.
+    // Why this frame converts in full, for `[ui-phases]`' tally; only kept while costing.
+    let mut full_why: Option<String> = None;
     'splice: {
+        // The key is the tally's: the detail's counts would split one cause into many rows.
         macro_rules! no_splice {
+            ($key:expr; $($arg:tt)*) => {{
+                if gate_log_enabled() {
+                    eprintln!("[ui-splice] miss: {}", format_args!($($arg)*));
+                }
+                if cost_on {
+                    full_why = Some(String::from($key));
+                }
+                break 'splice;
+            }};
             ($($arg:tt)*) => {{
                 if gate_log_enabled() {
                     eprintln!("[ui-splice] miss: {}", format_args!($($arg)*));
+                }
+                if cost_on {
+                    full_why = Some(format!($($arg)*));
                 }
                 break 'splice;
             }};
@@ -834,17 +856,21 @@ pub(super) fn paint_script(
             no_splice!("span table stale");
         }
         let align = align_entries(&prev.extracted, &extracted);
-        // A window opening moves many entries, which the full conversion serves.
-        const SPLICE_MAX: usize = 64;
+        // A window opening moves many entries, which the full conversion serves. The bound is a
+        // share of the list, not a count: each nameplate is about ten entries and all of them
+        // move with the camera, so a fixed 64 sent every frame with seven plates in view down the
+        // full path, which re-converts every unchanged entry too.
+        let splice_max = (extracted.len() / 2).max(64);
         let changed: Vec<usize> = align
             .source
             .iter()
             .enumerate()
             .filter_map(|(j, s)| s.is_none().then_some(j))
             .collect();
-        if changed.len() + align.dropped.len() > SPLICE_MAX {
+        if changed.len() + align.dropped.len() > splice_max {
             no_splice!(
-                "{} entries changed and {} dropped, over the {SPLICE_MAX} bound",
+                "over the bound";
+                "{} entries changed and {} dropped, over the {splice_max} bound",
                 changed.len(),
                 align.dropped.len()
             );
@@ -992,6 +1018,7 @@ pub(super) fn paint_script(
                 skipped: false,
                 spliced: changed.len(),
                 dropped: align.dropped.len(),
+                full_why: None,
                 stamped: true,
             };
         }
@@ -1125,6 +1152,7 @@ pub(super) fn paint_script(
             skipped: false,
             spliced: 0,
             dropped: 0,
+            full_why,
             stamped: true,
         };
         if printing {
@@ -2942,6 +2970,47 @@ mod extract_gate_tests {
                 .spliced,
             0,
             "a moved raster environment forbids splicing"
+        );
+    }
+
+    /// A message line is spliceable unless a link is in it: a link's hit rect is a side channel
+    /// only the full path rebuilds, and a plain line writes none (the fading error line, a chat
+    /// line scrolling up).
+    #[test]
+    fn a_plain_message_line_splices_and_a_linked_one_takes_the_full_path() {
+        let mut app = app_from_script(
+            r#"
+            local f = CreateFrame("ScrollingMessageFrame", "Msgs")
+            f:SetPoint("TOPLEFT", 0, 0)
+            f:SetWidth(300); f:SetHeight(120)
+            f:AddMessage("first")
+        "#,
+        );
+        app.world_mut()
+            .resource_mut::<crate::ui_script::UiCostWanted>()
+            .0 = true;
+        app.update();
+        app.world_mut()
+            .non_send_resource_mut::<UiScript>()
+            .run(r#"Msgs:AddMessage("second")"#)
+            .unwrap();
+        app.update();
+        let cost = app.world().resource::<crate::ui_script::UiFrameCost>();
+        assert_eq!(cost.full_why, None, "a plain line rides the splice");
+        assert!(cost.spliced >= 1, "the new line is re-converted alone");
+        app.world_mut()
+            .non_send_resource_mut::<UiScript>()
+            .run(r#"Msgs:AddMessage("|cffffffff|Hitem:6948:0:0:0|h[Hearthstone]|h|r")"#)
+            .unwrap();
+        app.update();
+        let cost = app.world().resource::<crate::ui_script::UiFrameCost>();
+        assert_eq!(cost.spliced, 0, "a linked line takes the full path");
+        assert!(
+            cost.full_why
+                .as_deref()
+                .is_some_and(|w| w.contains("not spliceable")),
+            "and the tally names why: {:?}",
+            cost.full_why
         );
     }
 }

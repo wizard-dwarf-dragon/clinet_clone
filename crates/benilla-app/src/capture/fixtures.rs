@@ -1771,6 +1771,7 @@ pub(super) fn seed_perf_crowd(
     ctx: Res<CaptureCtx>,
     progress: Res<WorldLoadProgress>,
     spatial: avian3d::prelude::SpatialQuery,
+    mut names: ResMut<crate::names::NameCache>,
     mut seeded: Local<bool>,
 ) {
     let Some(n) = std::env::var("WOW_PERF_CROWD")
@@ -1787,6 +1788,25 @@ pub(super) fn seed_perf_crowd(
     }
     *seeded = true;
     use benilla_protocol::messages::ObjectFields;
+    let with_self = std::env::var("WOW_PERF_CROWD_SELF").as_deref() == Ok("1");
+    // A named template, as a live mob has: pfUI's unit scan indexes its tables by the name.
+    const CROWD_ENTRY: u32 = 90_002;
+    if with_self {
+        names.insert_creature(
+            CROWD_ENTRY,
+            Some(crate::names::CreatureRecord {
+                name: "Crowd Trogg".into(),
+                subname: None,
+                creature_type: 7,
+                pet_family: 0,
+                rank: 0,
+                type_flags: 0,
+                civilian: false,
+                racial_leader: false,
+                display_id: 0,
+            }),
+        );
+    }
     let per_row = 6u32;
     for i in 0..n {
         let (row, col) = ((i / per_row) as f32, (i % per_row) as f32);
@@ -1805,18 +1825,33 @@ pub(super) fn seed_perf_crowd(
         ) {
             pos.y -= hit.distance;
         }
+        // With a self (below) the crowd is hostile creatures, the units a mob-dense area plates.
+        let (guid, kind, faction) = if with_self {
+            (
+                0xF130_0000_0000_0000 | (u64::from(CROWD_ENTRY) << 24) | u64::from(i),
+                benilla_protocol::EntityKind::Unit,
+                14,
+            )
+        } else {
+            (
+                0x5100 + u64::from(i),
+                benilla_protocol::EntityKind::Player,
+                1,
+            )
+        };
         commands.spawn((
-            crate::net::Guid(0x5100 + u64::from(i)),
+            crate::net::Guid(guid),
             crate::net::NetEntity {
-                kind: benilla_protocol::EntityKind::Player,
+                kind,
                 display_id: Some(49),
                 scale: 1.0,
             },
             crate::net::ObjectStore(ObjectFields::from_pairs(&[
+                (3, if with_self { CROWD_ENTRY } else { 0 }),
                 (22, 100),
                 (28, 100),
                 (34, 12),
-                (35, 1),
+                (35, faction),
                 (36, 1 | 1 << 8),
             ])),
             crate::entities::Equipment {
@@ -1835,6 +1870,31 @@ pub(super) fn seed_perf_crowd(
                 ..default()
             },
             Visibility::default(),
+        ));
+    }
+    // `WOW_PERF_CROWD_SELF=1`: a bare self at the crowd's centre, the one thing the V-plates need
+    // before they seat (a vista has no player), so the plates' UI cost is in the probe too.
+    if with_self {
+        let mut pos = wow_to_bevy([scenario.look[0], scenario.look[1], scenario.look[2] + 40.0]);
+        if let Some(hit) = spatial.cast_ray(
+            pos,
+            Dir3::NEG_Y,
+            200.0,
+            true,
+            &benilla_world::collision::WorldCollision::body_filter(),
+        ) {
+            pos.y -= hit.distance;
+        }
+        commands.spawn((
+            crate::net::SelfPlayer,
+            crate::net::ObjectStore(ObjectFields::from_pairs(&[
+                (22, 100),
+                (28, 100),
+                (34, 12),
+                (35, 1),
+                (36, 1 | 1 << 8),
+            ])),
+            Transform::from_translation(pos),
         ));
     }
 }

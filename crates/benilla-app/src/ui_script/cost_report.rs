@@ -71,6 +71,8 @@ struct Window {
     dropped: u64,
     mesh_runs: u64,
     mesh_rewrites: u64,
+    /// Full-conversion frames by why the splice declined them.
+    full_why: std::collections::HashMap<String, u64>,
 }
 
 impl Window {
@@ -89,6 +91,7 @@ impl Window {
             dropped: 0,
             mesh_runs: 0,
             mesh_rewrites: 0,
+            full_why: std::collections::HashMap::new(),
         }
     }
 
@@ -107,6 +110,7 @@ impl Window {
         self.dropped = 0;
         self.mesh_runs = 0;
         self.mesh_rewrites = 0;
+        self.full_why.clear();
     }
 }
 
@@ -238,6 +242,9 @@ fn report(
         win.dropped += cost.dropped as u64;
         win.mesh_runs += mesh_runs as u64;
         win.mesh_rewrites += mesh_rewrites as u64;
+        if let Some(why) = &cost.full_why {
+            *win.full_why.entry(why.clone()).or_default() += 1;
+        }
     }
     let elapsed = win.at.elapsed().as_secs_f64();
     if elapsed < win.secs || win.totals.is_empty() {
@@ -275,6 +282,18 @@ fn report(
         rate(win.mesh_runs, per),
         rate(win.mesh_rewrites, per),
     );
+    // Which cause sent the full-conversion frames there: the splice serves a frame that only
+    // moved a few entries, and a cause that recurs every frame is a convert phase paid in full.
+    if !win.full_why.is_empty() {
+        let mut why: Vec<_> = win.full_why.iter().collect();
+        why.sort_by(|a, b| b.1.cmp(a.1).then_with(|| a.0.cmp(b.0)));
+        let list: Vec<String> = why
+            .iter()
+            .take(4)
+            .map(|(k, n)| format!("{n}× {k}"))
+            .collect();
+        eprintln!("[ui-phases] full conversions: {}", list.join(" · "));
+    }
     // Where those derivations came from: a `derives` figure with no site list is a number nobody
     // can act on. The first take arms the tally, so the first window reports no sites and every
     // later one reports its own; `derives` itself is right from frame one.

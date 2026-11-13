@@ -85,6 +85,9 @@ pub(crate) struct UiFrameCost {
     pub(crate) spliced: usize,
     /// Entries the splice dropped (drawn last frame, not now); `[ui-cost] dropped=` prints it.
     pub(crate) dropped: usize,
+    /// Why this frame converted in full rather than splicing; `None` on a settled or spliced
+    /// frame, and whenever nothing is costing (the `[ui-phases]` tally reads it).
+    pub(crate) full_why: Option<String>,
     /// Whether the phases below belong to *this* frame: cleared by [`extract::tick_script`] and
     /// set by whichever of [`extract::paint_script`]'s three arms wrote them. The paint can return
     /// before any of them, and a reader that cannot tell counts the previous frame twice.

@@ -363,6 +363,7 @@ fn parse_row(line: &str) -> Option<Row> {
             skipped: num(11)? != 0.0,
             spliced: fields.get(17).and_then(|f| f.parse().ok()).unwrap_or(0),
             dropped: fields.get(25).and_then(|f| f.parse().ok()).unwrap_or(0),
+            full_why: None,
             // A row that was written is a frame the paint wrote; the recorder has no column for
             // it because it only ever records stamped frames.
             stamped: true,
