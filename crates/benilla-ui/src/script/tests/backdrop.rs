@@ -28,7 +28,7 @@ fn backdrop_installs_and_extracts_pieces_with_colors() {
         .extract()
         .into_iter()
         .filter_map(|q| match q.content {
-            QuadContent::Backdrop { path, color, .. } => Some((path, color)),
+            QuadContent::Backdrop { path, color, .. } => Some((path.to_string(), color)),
             _ => None,
         })
         .collect();

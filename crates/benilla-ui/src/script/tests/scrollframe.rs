@@ -912,3 +912,45 @@ fn update_scroll_child_rect_reports_both_ranges_horizontal_first() {
     );
     assert!(s.take_errors().is_empty());
 }
+
+/// The memoised clip `extract` uses agrees with the root walk for every frame of a nested tree:
+/// two ScrollFrames, a clips-children frame between them, and frames on either side.
+#[test]
+fn the_memoised_clip_agrees_with_the_walk_on_every_frame() {
+    let mut s = script();
+    s.set_screen_size(800.0, 600.0);
+    s.run(
+        r#"
+        local outer = CreateFrame("ScrollFrame", "MOuter")
+        outer:SetPoint("TOPLEFT", 10, -40); outer:SetWidth(400); outer:SetHeight(300)
+        local c1 = CreateFrame("Frame", "MC1"); c1:SetWidth(400); c1:SetHeight(900)
+        outer:SetScrollChild(c1)
+        local box = CreateFrame("Frame", "MBox", c1)
+        box:SetPoint("TOPLEFT", c1, "TOPLEFT", 120, -20); box:SetWidth(330); box:SetHeight(200)
+        box:SetClipsChildren(true)
+        local inner = CreateFrame("ScrollFrame", "MInner", box)
+        inner:SetPoint("TOPLEFT", box, "TOPLEFT", 40, -10); inner:SetWidth(250); inner:SetHeight(150)
+        local c2 = CreateFrame("Frame", "MC2", inner); c2:SetWidth(250); c2:SetHeight(400)
+        inner:SetScrollChild(c2)
+        for i = 1, 4 do
+            local f = CreateFrame("Frame", "MLeaf" .. i, i % 2 == 0 and c2 or box)
+            f:SetPoint("TOPLEFT", 5 * i, -7 * i); f:SetWidth(60); f:SetHeight(30)
+        end
+        local side = CreateFrame("Frame", "MSide", UIParent)
+        side:SetPoint("CENTER"); side:SetWidth(50); side:SetHeight(50)
+    "#,
+    )
+    .unwrap();
+    s.resolve();
+    let model = s.model_ref();
+    let sources = crate::script::clip::scroll_clip_sources(&model);
+    let mut memo = crate::script::clip::HandleMap::default();
+    let mut clipped = 0;
+    for (h, _) in model.arena.iter_frames() {
+        let walked = crate::script::clip::effective_clip(&model, &sources, h);
+        let memoised = crate::script::clip::effective_clip_memo(&model, &sources, h, &mut memo);
+        assert_eq!(walked, memoised, "frame {h:?}");
+        clipped += usize::from(walked.is_some());
+    }
+    assert!(clipped >= 6, "the tree exercises the clip: {clipped}");
+}

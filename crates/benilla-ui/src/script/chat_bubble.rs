@@ -274,8 +274,8 @@ fn create(model: &mut Model, world: FrameHandle) -> Bubble {
     model.backdrops.insert(
         frame,
         Backdrop {
-            bg_file: Some(BG_TEXTURE.to_string()),
-            edge_file: Some(EDGE_TEXTURE.to_string()),
+            bg_file: Some(BG_TEXTURE.into()),
+            edge_file: Some(EDGE_TEXTURE.into()),
             tile: false,
             tile_size: 0.0,
             edge_size: 0.0,
@@ -407,8 +407,8 @@ fn drive(
     };
     let (bg_blank, edge_blank) = (blanked(model, b_bg), blanked(model, b_edge));
     if let Some(bd) = model.backdrops.get_mut(&frame) {
-        bd.bg_file = (!bg_blank).then(|| BG_TEXTURE.to_string());
-        bd.edge_file = (!edge_blank).then(|| EDGE_TEXTURE.to_string());
+        bd.bg_file = (!bg_blank).then(|| BG_TEXTURE.into());
+        bd.edge_file = (!edge_blank).then(|| EDGE_TEXTURE.into());
     }
 
     // The border scales with the window, so it rides the state rather than the creation.
@@ -644,7 +644,7 @@ mod tests {
         let backdrops: Vec<&str> = quads
             .iter()
             .filter_map(|q| match &q.content {
-                QuadContent::Backdrop { path, .. } => Some(path.as_str()),
+                QuadContent::Backdrop { path, .. } => Some(&**path),
                 _ => None,
             })
             .collect();
@@ -667,7 +667,7 @@ mod tests {
         assert!(
             !s.extract().iter().any(|q| matches!(
                 &q.content,
-                QuadContent::Backdrop { path, .. } if path == BG_TEXTURE
+                QuadContent::Backdrop { path, .. } if &**path == BG_TEXTURE
             )),
             "a retired bubble draws nothing"
         );

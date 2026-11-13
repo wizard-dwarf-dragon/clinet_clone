@@ -22,9 +22,10 @@ pub struct Insets {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Backdrop {
     /// The background texture (`+0x24`); none or empty draws no background.
-    pub bg_file: Option<String>,
+    /// Shared, as every frame's extract hands it to up to nine pieces.
+    pub bg_file: Option<std::sync::Arc<str>>,
     /// The 8-slice border texture (`+0x30`); none or empty draws no border.
-    pub edge_file: Option<String>,
+    pub edge_file: Option<std::sync::Arc<str>>,
     /// Tile the background, else stretch it (`+0x40`).
     pub tile: bool,
     /// `tileSize` in logical px (`+0x4c`); 0 tiles at `edge_size` (`0x77f0c0`).

@@ -798,10 +798,10 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
 fn backdrop_from_table(t: &Table) -> mlua::Result<Backdrop> {
     let mut bd = Backdrop::default();
     if let Ok(Value::String(s)) = t.get::<Value>("bgFile") {
-        bd.bg_file = Some(s.to_str()?.to_string());
+        bd.bg_file = Some(s.to_str()?.as_ref().into());
     }
     if let Ok(Value::String(s)) = t.get::<Value>("edgeFile") {
-        bd.edge_file = Some(s.to_str()?.to_string());
+        bd.edge_file = Some(s.to_str()?.as_ref().into());
     }
     bd.tile = !matches!(
         t.get::<Value>("tile").unwrap_or(Value::Nil),

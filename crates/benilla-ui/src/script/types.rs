@@ -209,7 +209,7 @@ pub enum QuadContent {
     /// One `Backdrop` piece, the tiled background or one of the 8 border pieces, drawn in the
     /// frame's slot behind its regions; per-corner UVs, since the top and bottom edges turn 90°.
     Backdrop {
-        path: String,
+        path: std::sync::Arc<str>,
         /// The `SetBackdropColor` or `SetBackdropBorderColor` tint, pre-alpha.
         color: [f32; 4],
         /// `[TL, TR, BR, BL]`, screen order.
@@ -598,6 +598,52 @@ pub(crate) struct RegionData {
     pub(crate) font_shadow: Option<FontShadow>,
     /// The host-measured size of a FontString with no explicit height.
     pub(crate) measured: Option<MeasuredText>,
+}
+
+impl RegionData {
+    /// The fields `UiScript::extract` paints from, for its per-quad working copy: the layout's
+    /// own (`size`, `anchors`), the font-object name and the measure are never read there, and
+    /// cloning them was an allocation or two per drawn region every frame. Exhaustive on
+    /// purpose, so a new field has to choose a side here.
+    #[allow(clippy::clone_on_copy)] // one `clone` per field keeps the list uniform
+    pub(crate) fn paint_copy(&self) -> Self {
+        Self {
+            hidden: self.hidden.clone(),
+            alpha: self.alpha.clone(),
+            texture: self.texture.clone(),
+            fill: self.fill.clone(),
+            gradient: self.gradient.clone(),
+            vertex_color: self.vertex_color.clone(),
+            circular: self.circular.clone(),
+            portrait_unit: self.portrait_unit.clone(),
+            text: self.text.clone(),
+            alpha_gradient: self.alpha_gradient.clone(),
+            blend: self.blend.clone(),
+            size: Default::default(),
+            anchors: Default::default(),
+            desaturated: self.desaturated.clone(),
+            desaturation: self.desaturation.clone(),
+            non_space_wrap: self.non_space_wrap.clone(),
+            word_wrap: self.word_wrap.clone(),
+            spacing: self.spacing.clone(),
+            justify: self.justify.clone(),
+            tex_coords: self.tex_coords.clone(),
+            tex_coord_modifies_rect: self.tex_coord_modifies_rect.clone(),
+            rotation: self.rotation.clone(),
+            masks: self.masks.clone(),
+            is_mask: self.is_mask.clone(),
+            tile: self.tile.clone(),
+            line: self.line.clone(),
+            font_object: Default::default(),
+            font_explicit: self.font_explicit.clone(),
+            font_path: self.font_path.clone(),
+            font_height: self.font_height.clone(),
+            text_height: self.text_height.clone(),
+            outline: self.outline.clone(),
+            font_shadow: self.font_shadow.clone(),
+            measured: Default::default(),
+        }
+    }
 }
 
 /// The font properties a region set for itself, which changes to its font object no longer

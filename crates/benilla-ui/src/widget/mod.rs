@@ -293,6 +293,9 @@ pub struct WidgetArena {
     /// The live EditBoxes, kept the same way, for the resize re-seat (`reseat_resized`) and the
     /// per-tick relayout of multi-line boxes.
     editbox_kinds: Vec<FrameHandle>,
+    /// The live ScrollFrames, kept the same way but in slot order, the order
+    /// [`Self::iter_frames`] visits them, for the per-frame scroll-clip map.
+    scroll_kinds: Vec<FrameHandle>,
 }
 
 impl Default for WidgetArena {
@@ -337,6 +340,7 @@ impl WidgetArena {
             tooltip_kinds: Vec::new(),
             minimap_kinds: Vec::new(),
             editbox_kinds: Vec::new(),
+            scroll_kinds: Vec::new(),
         }
     }
 
@@ -360,6 +364,11 @@ impl WidgetArena {
 
     pub fn editbox_kinds(&self) -> &[FrameHandle] {
         &self.editbox_kinds
+    }
+
+    /// The live ScrollFrames, in slot order.
+    pub fn scroll_kinds(&self) -> &[FrameHandle] {
+        &self.scroll_kinds
     }
 
     // ── Read access ────────────────────────────────────────────────────────────────────────────
@@ -592,6 +601,13 @@ impl WidgetArena {
             self.editbox_kinds.push(handle);
             self.build_editbox_engine_regions(handle);
         }
+        if matches!(kind, FrameKind::ScrollFrame) {
+            // A freed slot is reused, so a new handle can sort before older ones.
+            let at = self
+                .scroll_kinds
+                .partition_point(|h| h.index < handle.index);
+            self.scroll_kinds.insert(at, handle);
+        }
         if matches!(kind, FrameKind::Minimap) {
             self.minimap_kinds.push(handle);
             // The `CMinimap` ctor's last act, so a `CreateFrame("Minimap")` has its nine children
@@ -648,6 +664,7 @@ impl WidgetArena {
         self.tooltip_kinds.retain(|&t| t != h);
         self.minimap_kinds.retain(|&t| t != h);
         self.editbox_kinds.retain(|&t| t != h);
+        self.scroll_kinds.retain(|&t| t != h);
 
         for c in children {
             self.destroy(c);

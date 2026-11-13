@@ -5,7 +5,8 @@ use crate::layout::Rect;
 use crate::order::{self, ZTarget};
 use crate::widget::FrameHandle;
 
-use super::clip::{effective_clip, scroll_clip_sources};
+use super::clip::{effective_clip_memo, scroll_clip_sources};
+use super::types::RegionData;
 use super::{colorselect, slider, ExtractedQuad, FontObject, QuadContent, TexCoords, UiScript};
 
 /// The named point of a rect, in y-up UI space — the one thing a `Line` endpoint needs that the
@@ -103,13 +104,18 @@ impl UiScript {
         let mut out = Vec::with_capacity(list.len());
         // Scroll child → its ScrollFrame's rect; a quad clips to every ancestor ScrollFrame's.
         let scroll_sources = scroll_clip_sources(&model);
+        // Each frame's clip once per call, from its parent's: a frame's regions are spread through
+        // the z order, and each used to walk the owner's whole parent chain again.
+        let mut clips = super::clip::HandleMap::default();
+        let mut clip_of =
+            |fh: FrameHandle| effective_clip_memo(&model, &scroll_sources, fh, &mut clips);
         for &(target, zkey) in list.iter() {
             let (rect, alpha, content, clip, scale) = match target {
                 ZTarget::Frame(fh) => {
                     let frame = model.arena.frame(fh);
                     let alpha = frame.map(|f| f.effective_alpha).unwrap_or(1.0);
                     let scale = frame.map(|f| f.effective_scale).unwrap_or(1.0);
-                    let clip = effective_clip(&model, &scroll_sources, fh);
+                    let clip = clip_of(fh);
                     let content = match frame.map(|f| &f.kind_state) {
                         Some(crate::widget::KindState::Minimap(m)) => QuadContent::Minimap {
                             zoom: m.zoom,
@@ -173,7 +179,7 @@ impl UiScript {
                             continue;
                         }
                     }
-                    let clip = owner.and_then(|o| effective_clip(&model, &scroll_sources, o));
+                    let clip = owner.and_then(&mut clip_of);
                     let mut rect = owner.and_then(|o| model.resolved.get(&o).copied());
                     // A StatusBar's fill has no anchors: `bar_fill_rect` places it.
                     let mut bar_fill: Option<&crate::widget::StatusBarState> = None;
@@ -320,7 +326,7 @@ impl UiScript {
                     if data_ref.is_some_and(|d| d.is_mask) {
                         continue;
                     }
-                    let mut data = data_ref.cloned().unwrap_or_default();
+                    let mut data = data_ref.map(RegionData::paint_copy).unwrap_or_default();
                     // One hop (region combine `0x772180`): the region's alpha times its owner's
                     // `effective_alpha`, which `SetAlpha 0x76a690` already carries down the tree.
                     let alpha = owner_frame.map(|f| f.effective_alpha).unwrap_or(1.0)

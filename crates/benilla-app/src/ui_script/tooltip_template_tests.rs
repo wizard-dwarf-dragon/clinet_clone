@@ -51,7 +51,7 @@ fn drawn_textures(s: &mut UiScript) -> Vec<String> {
         .into_iter()
         .filter_map(|q| match q.content {
             benilla_ui::script::QuadContent::Texture { path: Some(p), .. } => Some(p),
-            benilla_ui::script::QuadContent::Backdrop { path, .. } => Some(path),
+            benilla_ui::script::QuadContent::Backdrop { path, .. } => Some(path.to_string()),
             _ => None,
         })
         .collect()
