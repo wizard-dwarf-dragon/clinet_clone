@@ -769,7 +769,11 @@ pub(crate) struct Model {
     pub(crate) id_to_region: IdMap<RegionHandle>,
     pub(crate) region_to_id: HashMap<RegionHandle, u32>,
     /// Region name to id, first wins: `SetPoint` anchors to a sibling region by name, after frames.
+    /// Written only through [`Model::publish_region_name`], which keeps the reverse index.
     pub(crate) region_names: HashMap<String, u32>,
+    /// [`Self::region_names`] the other way, in publish order: a region's `GetName` and every
+    /// `SetPoint`'s error-text name read it instead of scanning ~40k names.
+    region_name_ids: HashMap<u32, Vec<String>>,
 
     /// Which handlers each frame has; the closures themselves live in Lua's `REG_SCRIPTS` table.
     pub(crate) scripts: HashMap<FrameHandle, HashSet<&'static str>>,
@@ -1917,6 +1921,29 @@ pub(crate) struct Model {
 }
 
 impl Model {
+    /// Publish `name` for region `id`, first name winning, as `region_names` always has.
+    pub(crate) fn publish_region_name(&mut self, name: String, id: u32) {
+        if !self.region_names.contains_key(&name) {
+            self.region_names.insert(name.clone(), id);
+            self.region_name_ids.entry(id).or_default().push(name);
+        }
+    }
+
+    /// The first name published for region `id`, or `None` when it is anonymous.
+    pub(crate) fn region_name(&self, id: u32) -> Option<&str> {
+        self.region_name_ids
+            .get(&id)
+            .and_then(|names| names.first())
+            .map(String::as_str)
+    }
+
+    /// Drop every name published for region `id`.
+    pub(crate) fn unpublish_region_names(&mut self, id: u32) {
+        for name in self.region_name_ids.remove(&id).unwrap_or_default() {
+            self.region_names.remove(&name);
+        }
+    }
+
     /// The selected quest-log row's detail, resolved per call as the reference's bindings do.
     pub(crate) fn selected_quest_detail(&self) -> Option<&quest_log::QuestLogDetail> {
         let index = usize::try_from(self.quest_log_selection.checked_sub(1)?).ok()?;
@@ -2304,6 +2331,7 @@ impl Model {
             id_to_region: IdMap::default(),
             region_to_id: HashMap::new(),
             region_names: HashMap::new(),
+            region_name_ids: HashMap::new(),
             scripts: HashMap::new(),
             on_update_frames: Vec::new(),
             on_size_changed_frames: Vec::new(),

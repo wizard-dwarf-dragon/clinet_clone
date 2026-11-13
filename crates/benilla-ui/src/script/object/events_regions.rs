@@ -374,7 +374,7 @@ fn create_region(
         publish_global(lua, &name, &wrapper)?;
         // First name wins, as for frames; a sibling's `SetPoint` can then name this region.
         let mut model = lua.app_data_mut::<Model>().expect("model");
-        model.region_names.entry(name).or_insert(id);
+        model.publish_region_name(name, id);
     }
     Ok(wrapper)
 }

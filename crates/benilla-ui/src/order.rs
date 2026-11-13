@@ -339,12 +339,29 @@ pub fn traversal(arena: &WidgetArena) -> DrawList {
     // An exact compare with the last walk, not a hash: a collision would draw in a wrong order.
     let (mut walked, last) = match cache.take() {
         Some((prev, list)) => {
-            let mut scratch = Vec::with_capacity(prev.len());
-            walk(arena, |t, k| scratch.push((t, k)));
-            if scratch == prev {
-                *cache = Some((prev, list.clone()));
-                return list;
-            }
+            // Compared as it walks: an unchanged list, every frame's case, allocates nothing. The
+            // first difference copies the matched prefix and collects the rest.
+            let mut same = 0usize;
+            let mut scratch: Option<Vec<(ZTarget, ZKey)>> = None;
+            walk(arena, |t, k| match &mut scratch {
+                Some(s) => s.push((t, k)),
+                None if prev.get(same) == Some(&(t, k)) => same += 1,
+                None => {
+                    let mut s = Vec::with_capacity(prev.len().max(same + 1));
+                    s.extend_from_slice(&prev[..same]);
+                    s.push((t, k));
+                    scratch = Some(s);
+                }
+            });
+            let scratch = match scratch {
+                None if same == prev.len() => {
+                    *cache = Some((prev, list.clone()));
+                    return list;
+                }
+                // A walk that ended short of the last one: its whole list is the matched prefix.
+                None => prev[..same].to_vec(),
+                Some(s) => s,
+            };
             (scratch, Some(prev))
         }
         None => {
@@ -606,6 +623,33 @@ mod tests {
             order(&a),
             vec![ZTarget::Frame(backdrop), ZTarget::Frame(tracking)]
         );
+    }
+
+    /// The cached walk answers every shape of change against a fresh walk: unchanged, a tail
+    /// dropped (the matched-prefix case), a tail added, and a change in the middle.
+    #[test]
+    fn the_cached_walk_follows_a_shrinking_growing_and_reordered_list() {
+        let mut a = WidgetArena::new();
+        let f: Vec<_> = (0..4)
+            .map(|_| a.create(FrameKind::Frame, None, None))
+            .collect();
+        let order =
+            |a: &WidgetArena| -> Vec<ZTarget> { traversal(a).iter().map(|&(t, _)| t).collect() };
+        let all: Vec<ZTarget> = f.iter().map(|&h| ZTarget::Frame(h)).collect();
+        assert_eq!(order(&a), all);
+        assert_eq!(order(&a), all, "unchanged");
+        a.set_shown(f[3], false);
+        assert_eq!(order(&a), all[..3].to_vec(), "the tail hidden");
+        a.set_shown(f[3], true);
+        assert_eq!(order(&a), all, "the tail back");
+        a.set_shown(f[1], false);
+        assert_eq!(
+            order(&a),
+            vec![all[0], all[2], all[3]],
+            "a middle frame hidden"
+        );
+        a.set_frame_strata(f[0], Strata::Dialog);
+        assert_eq!(order(&a), vec![all[2], all[3], all[0]], "a strata move");
     }
 
     // ── Hit-testing (pure core) ─────────────────────────────────────────────────────────────────

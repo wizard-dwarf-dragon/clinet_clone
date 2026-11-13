@@ -148,7 +148,9 @@ impl UiScript {
         // Only a split frame can differ by half, and almost no session has one.
         let half = half.filter(|_| !model.mouse_halves.is_empty());
         let sorted = order::traversal(&model.arena);
-        let scroll_sources = scroll_clip_sources(&model);
+        // Built on the first candidate that reaches the clip test, not per call: a walk of every
+        // frame, and most hit tests end before any frame passes its rect.
+        let scroll_sources = std::cell::OnceCell::new();
         order::hit_test(&sorted, |fh| {
             // Mouse-enabled, or over one of the frame's hyperlink spans. The chat frame takes no
             // mouse (`[+0xcc] = 0`); the reference gives each span a mouse-enabled
@@ -163,8 +165,12 @@ impl UiScript {
                 && model.resolved.get(&fh).is_some_and(|r| {
                     point_in_rect(inset_rect(*r, model.arena.hit_rect_insets(fh)), x, y)
                 })
-                && effective_clip(&model, &scroll_sources, fh)
-                    .is_none_or(|c| point_in_rect(c, x, y))
+                && effective_clip(
+                    &model,
+                    scroll_sources.get_or_init(|| scroll_clip_sources(&model)),
+                    fh,
+                )
+                .is_none_or(|c| point_in_rect(c, x, y))
         })
     }
 
@@ -173,7 +179,7 @@ impl UiScript {
     fn hit_test_wheel(&self, x: f32, y: f32) -> Option<u32> {
         let model = self.model_ref();
         let sorted = order::traversal(&model.arena);
-        let scroll_sources = scroll_clip_sources(&model);
+        let scroll_sources = std::cell::OnceCell::new();
         let fh = order::hit_test(&sorted, |fh| {
             // The wheel flag alone: the wheel index is separate from the mouse's, so the wheel
             // passes a frame that only takes the mouse, as a scroll pane's chrome does.
@@ -181,8 +187,12 @@ impl UiScript {
                 && model.resolved.get(&fh).is_some_and(|r| {
                     point_in_rect(inset_rect(*r, model.arena.hit_rect_insets(fh)), x, y)
                 })
-                && effective_clip(&model, &scroll_sources, fh)
-                    .is_none_or(|c| point_in_rect(c, x, y))
+                && effective_clip(
+                    &model,
+                    scroll_sources.get_or_init(|| scroll_clip_sources(&model)),
+                    fh,
+                )
+                .is_none_or(|c| point_in_rect(c, x, y))
         })?;
         model.frame_to_id.get(&fh).copied()
     }

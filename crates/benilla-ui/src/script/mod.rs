@@ -1311,13 +1311,7 @@ impl UiScript {
         let model = self.model_ref();
         match key {
             VisKey::Frame(h) => model.arena.frame(h).and_then(|f| f.name.clone()),
-            // `region_names` is keyed the other way, so this is a scan. It runs for the printed
-            // rows only, which is why the sweep above can afford to carry an id.
-            VisKey::Region(id) => model
-                .region_names
-                .iter()
-                .find(|(_, &v)| v == id)
-                .map(|(name, _)| name.clone()),
+            VisKey::Region(id) => model.region_name(id).map(str::to_string),
         }
     }
 
