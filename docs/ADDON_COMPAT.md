@@ -5847,3 +5847,19 @@ An addon conflict, not the client's: a 1.12 port of AceConfigDialog-3.0 (the cop
 bundles) replaces `InterfaceOptions_AddCategory` and `InterfaceOptionsFrame_OpenToCategory` with
 versions that take only AceGUI widgets. An addon that loads after it and lists a plain frame panel
 raises inside that library, as it does on the real client with the DLL.
+
+### Tooltip clears: `SetText` is a clear
+
+| Surface | What it does here |
+|---|---|
+| `GameTooltip:SetText(text, ...)` | Clears the tooltip as `ClearLines` does before it writes line 1: every line and the item, spell, unit or object it showed go, and `OnTooltipCleared` fires once. `GetItem`, `HasItem` and the other ClassicAPI getters answer nothing afterwards, however many lines are added back |
+
+An addon conflict, not the client's: Tmog rebuilds an equipment tooltip after the game fills it,
+with `SetText` for the name and the old lines added back under its "Collected" or "Not collected"
+line. PrettyOctoTooltip reads the `OnTooltipCleared` that rebuild fires as the item going away and
+puts the game's tooltip back one frame after drawing its panel, so a bag hover of equipment shows
+the panel for a frame and then the plain tooltip. A paperdoll slot, which fills again every frame,
+draws the panel each frame and restores the plain tooltip each frame behind it. Comparison tooltips
+are not Tmog's and keep their panels. The real client with the DLL clears the same way. Tmog
+writing its status into the lines in place (moving each line down one through the line font
+strings, then one `AddLine` for the last) keeps the item, and the panel stays.

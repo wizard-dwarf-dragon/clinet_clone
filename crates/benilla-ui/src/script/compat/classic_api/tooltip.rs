@@ -716,6 +716,49 @@ mod tests {
         );
     }
 
+    /// A `SetText` rebuild of an item tooltip clears it as `ClearLines` does: the binding
+    /// (`0x531b90`) runs the per-tooltip clear `0x530050` (`0x531de5`) before it writes line 1, and
+    /// that clear zeroes the item slots and ends by running the `+0x44c` script, which the
+    /// script-name map (`0x529618`) names `OnTooltipCleared`. So `OnTooltipCleared` fires and
+    /// `GetItem` stops answering, before any line is added back.
+    ///
+    /// Tmog rebuilds every equipment tooltip this way after the fill, to put its collection
+    /// status under the name; PrettyOctoTooltip reads that clear as the item going away and puts
+    /// the game's tooltip back on the next frame. The reference does the same, so this is the
+    /// behaviour to keep.
+    #[test]
+    fn a_set_text_rebuild_clears_the_item_and_fires_on_tooltip_cleared() {
+        let s = tip_with_sword();
+        s.run(
+            r#"
+            seen = {}
+            tip:SetOwner(CreateFrame("Frame"), "ANCHOR_NONE")
+            tip:HookScript("OnTooltipCleared", function()
+                table.insert(seen, "cleared:" .. tip:NumLines() .. ":" .. tostring((tip:GetItem())))
+            end)
+            tip:HookScript("OnTooltipSetItem", function() table.insert(seen, "set") end)
+            tip:SetHyperlink("item:25:0:0:0")
+            local name = tip:GetItem()
+            table.insert(seen, "filled:" .. tostring(name))
+            tip:SetText("Worn Shortsword", 1, 1, 1)
+            tip:AddLine("Not collected")
+            table.insert(seen, "rebuilt:" .. tip:NumLines() .. ":" .. tostring((tip:GetItem())))
+        "#,
+        )
+        .unwrap();
+        let seen = s.eval::<String>("return table.concat(seen, ',')").unwrap();
+        let tail = seen
+            .split_once("filled:Worn Shortsword,")
+            .map(|(_, t)| t)
+            .unwrap_or_else(|| panic!("the fill names its item first: {seen}"));
+        assert_eq!(
+            tail, "cleared:0:nil,rebuilt:2:nil",
+            "SetText clears (lines and item) and fires OnTooltipCleared once; the lines added \
+             back do not bring the item back: {seen}"
+        );
+        assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
+    }
+
     /// The defect this verb was built for: an action-bar hover of a macro that resolves to a
     /// spell. The addon reaches it with nothing but the id (`SuperCleveRoidMacros/Core.lua:4217`),
     /// so the whole plate has to come from that one argument.
