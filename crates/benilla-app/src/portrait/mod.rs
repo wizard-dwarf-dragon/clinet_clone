@@ -1106,6 +1106,11 @@ impl UnitPaneBooths {
         std::mem::take(&mut self.handover)
     }
 
+    /// Whether `pane` holds a slot now: its next claim re-takes that slot and allocates nothing.
+    pub(crate) fn holds(&self, pane: benilla_ui::widget::FrameHandle) -> bool {
+        self.slots.iter().flatten().any(|c| c.pane == pane)
+    }
+
     /// Release every slot: no VM or no window, so no pane is drawing.
     pub(crate) fn release_all(&mut self) {
         self.slots = Default::default();

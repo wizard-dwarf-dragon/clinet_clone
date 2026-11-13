@@ -1255,6 +1255,15 @@ impl UiScript {
 
     /// Replace the hyperlink spans `(frame, y-up rect, link, markup)` the app rasterized this
     /// frame; a release inside one fires `OnHyperlinkClick` on its frame ([`pointer`]).
+    /// One frame's published link spans, `(rect, link, markup)` in draw order.
+    pub fn link_spans_of(&self, fh: FrameHandle) -> Vec<(Rect, String, String)> {
+        self.model_ref()
+            .link_spans
+            .get(&fh)
+            .cloned()
+            .unwrap_or_default()
+    }
+
     pub fn set_link_spans(&mut self, spans: Vec<(FrameHandle, Rect, String, String)>) {
         let mut model = self.model_mut();
         model.link_spans.clear();

@@ -213,6 +213,14 @@ fn report_gate_miss(
     }
 }
 
+/// A message line's clickable link: its frame, rect, link and markup ([`UiScript::set_link_spans`]).
+type LinkSpan = (
+    benilla_ui::widget::FrameHandle,
+    benilla_ui::layout::Rect,
+    String,
+    String,
+);
+
 /// Last frame's extract-gate inputs, in one `Local` as the gate compares all or none.
 #[derive(Default)]
 pub(super) struct GateInputs {
@@ -225,6 +233,10 @@ pub(super) struct GateInputs {
     /// Per-entry prefix ends: entry `i`'s quads are `spans[i-1]..spans[i]` of `UiQuads::quads`
     /// (from 0 for `i = 0`), which lets the splice re-convert one entry alone.
     spans: Vec<u32>,
+    /// The link spans last published, in entry order, and their per-entry prefix ends as
+    /// `spans` are for the quads: the splice stitches them the same way.
+    links: Vec<LinkSpan>,
+    link_ends: Vec<u32>,
     /// The stitch's ping-pong buffer: last frame's emptied allocation.
     held: Vec<UiQuad>,
 }
@@ -285,8 +297,8 @@ fn span_bounds(spans: &[u32], i: usize) -> (usize, usize) {
     (a, spans[i] as usize)
 }
 
-/// Whether an entry's conversion writes only quads, or its side channels idempotently: the splice
-/// keeps last frame's link spans, minimap slot, booth panes and tile requests.
+/// Whether an entry's conversion writes only quads and link spans, or its side channels
+/// idempotently: the splice keeps last frame's minimap slot, booth panes and tile requests.
 fn splice_simple(eq: &benilla_ui::script::ExtractedQuad) -> bool {
     match &eq.content {
         QuadContent::Frame
@@ -298,21 +310,42 @@ fn splice_simple(eq: &benilla_ui::script::ExtractedQuad) -> bool {
         // why a `portrait_unit` texture below is unspliceable too: an entry whose side channel
         // decides which booth renders has to be seen by the pass that rebuilds the whole map.
         QuadContent::ModelPane { unit, .. } => unit.is_none(),
-        // Region text, and a message line with no link in it: a line's link spans replace the
-        // whole set, and a line losing its link would leave a stale rect while the tripwire's
-        // scratch stays empty. Spans come only from `|H` markup (`benilla_ui::markup`), so a
-        // line without one writes none and had none to leave behind — the fading error line and
-        // a chat line scrolling, which otherwise send every frame they move down the full path.
-        QuadContent::Text { text, .. } => match eq.target {
-            benilla_ui::order::ZTarget::Region(_) => true,
-            _ => text.as_deref().is_none_or(|t| !t.contains("|H")),
-        },
+        // Text, link-bearing message lines included: their link spans are stitched per entry
+        // as the quads are (`GateInputs::link_ends`), so a fading loot line does not send every
+        // frame of its fade down the full path.
+        QuadContent::Text { .. } => true,
         QuadContent::Texture {
             portrait_unit: None,
             ..
         } => true,
         _ => false,
     }
+}
+
+/// A drawn unit pane that already holds its booth: its conversion re-claims that same slot and
+/// rewrites its own keys in the pane maps, so the splice can serve it. unitscan's found-unit
+/// pane turns a little every frame (`SetFacing`), and every frame it was up went down the full
+/// path; pfUI's 3D portraits do the same on every target change. A stock pane's booth is fixed.
+/// A pane that holds nothing would allocate, and a pane that stopped drawing must be released,
+/// and both only happen in the full conversion's sweep.
+fn pane_keeps_its_booth(
+    eq: &benilla_ui::script::ExtractedQuad,
+    booths: &crate::portrait::BoothBridge,
+) -> Option<benilla_ui::widget::FrameHandle> {
+    let QuadContent::ModelPane {
+        handle,
+        name,
+        unit: Some(_),
+        ..
+    } = &eq.content
+    else {
+        return None;
+    };
+    let stock = name
+        .as_deref()
+        .and_then(crate::portrait::model_pane_booth)
+        .is_some();
+    (stock || booths.unit_panes.holds(*handle)).then_some(*handle)
 }
 
 /// Re-run the full conversion and log the first quad or span where the spliced list differs; of
@@ -335,6 +368,7 @@ fn verify_splice(
     let mut check: Vec<UiQuad> = Vec::with_capacity(quads.quads.len());
     let mut spans: Vec<u32> = Vec::with_capacity(prev.extracted.len());
     let (mut links, mut slot) = (Vec::new(), None);
+    let mut link_ends: Vec<u32> = Vec::with_capacity(prev.extracted.len());
     for eq in prev.extracted.iter().cloned() {
         convert_entry(
             eq,
@@ -353,6 +387,20 @@ fn verify_splice(
             &mut slot,
         );
         spans.push(check.len() as u32);
+        link_ends.push(links.len() as u32);
+    }
+    if link_ends != prev.link_ends || links != prev.links {
+        let at = link_ends
+            .iter()
+            .zip(&prev.link_ends)
+            .position(|(a, b)| a != b)
+            .unwrap_or(link_ends.len().min(prev.link_ends.len()));
+        eprintln!(
+            "[ui-splice] VERIFY FAIL: link spans diverge (first end at entry {at}; spliced {} \
+             spans, full {})",
+            prev.links.len(),
+            links.len(),
+        );
     }
     if spans != prev.spans {
         let at = spans
@@ -851,6 +899,7 @@ pub(super) fn paint_script(
         }
         // The spans describe last conversion's list; if anything replaced it, convert in full.
         if prev.spans.len() != prev.extracted.len()
+            || prev.link_ends.len() != prev.extracted.len()
             || prev.spans.last().copied().unwrap_or(0) as usize != quads.quads.len()
         {
             no_splice!("span table stale");
@@ -879,12 +928,19 @@ pub(super) fn paint_script(
         if changed.is_empty() && align.dropped.is_empty() {
             no_splice!("no entry differs (a comparison razor slipped)");
         }
-        // Departing entries too: the splice cannot un-park a departing minimap slot.
+        // Departing entries too: the splice cannot un-park a departing minimap slot. A unit pane
+        // redrawn while it holds its booth is a change, not a departure: its old entry is
+        // excused only when the same pane is among the redrawn ones.
+        let redrawn: Vec<_> = changed
+            .iter()
+            .filter_map(|&j| pane_keeps_its_booth(&extracted[j], &booths))
+            .collect();
+        let pane_redrawn = |eq: &benilla_ui::script::ExtractedQuad| matches!(&eq.content, QuadContent::ModelPane { handle, .. } if redrawn.contains(handle));
         if let Some(eq) = changed
             .iter()
             .map(|&j| &extracted[j])
             .chain(align.dropped.iter().map(|&i| &prev.extracted[i]))
-            .find(|eq| !splice_simple(eq))
+            .find(|eq| !splice_simple(eq) && !pane_redrawn(eq))
         {
             no_splice!(
                 "a {} entry ({}) is not spliceable",
@@ -896,9 +952,12 @@ pub(super) fn paint_script(
         let mut scratch: Vec<UiQuad> = Vec::new();
         let mut scratch_ranges: Vec<std::ops::Range<usize>> = Vec::with_capacity(changed.len());
         let mut scratch_links = Vec::new();
+        let mut scratch_link_ranges: Vec<std::ops::Range<usize>> =
+            Vec::with_capacity(changed.len());
         let mut scratch_slot = None;
         for &j in &changed {
             let at = scratch.len();
+            let link_at = scratch_links.len();
             convert_entry(
                 extracted[j].clone(),
                 s,
@@ -916,9 +975,47 @@ pub(super) fn paint_script(
                 &mut scratch_slot,
             );
             scratch_ranges.push(at..scratch.len());
+            scratch_link_ranges.push(link_at..scratch_links.len());
         }
-        if !scratch_links.is_empty() || scratch_slot.is_some() {
+        if scratch_slot.is_some() {
             no_splice!("a re-converted entry wrote a side channel");
+        }
+        // The link spans, stitched as the quads are: a kept entry's from last frame, a changed
+        // one's from the scratch. Unless a changed entry wrote one or a dropped entry had one,
+        // the list is last frame's unchanged and only the prefix ends move.
+        let links_moved = !scratch_links.is_empty()
+            || align.dropped.iter().any(|&i| {
+                let (a, b) = span_bounds(&prev.link_ends, i);
+                a != b
+            });
+        let mut link_ends: Vec<u32> = Vec::with_capacity(extracted.len());
+        let mut new_links: Vec<LinkSpan> = Vec::new();
+        let mut n_links = 0usize;
+        let mut ci = 0usize;
+        for s in &align.source {
+            match s {
+                Some(i) => {
+                    let (a, b) = span_bounds(&prev.link_ends, *i);
+                    if links_moved {
+                        new_links.extend_from_slice(&prev.links[a..b]);
+                    }
+                    n_links += b - a;
+                }
+                None => {
+                    let r = scratch_link_ranges[ci].clone();
+                    n_links += r.len();
+                    if links_moved {
+                        new_links.extend_from_slice(&scratch_links[r]);
+                    }
+                    ci += 1;
+                }
+            }
+            link_ends.push(n_links as u32);
+        }
+        prev.link_ends = link_ends;
+        if links_moved {
+            script.set_link_spans(new_links.clone());
+            prev.links = new_links;
         }
         // In place: nothing inserted or removed, and each changed entry keeps its quad count.
         let identity = prev.extracted.len() == extracted.len()
@@ -1051,6 +1148,7 @@ pub(super) fn paint_script(
     booths.positions.0.clear();
     booths.unit_panes.sweep_begin();
     let mut spans: Vec<u32> = Vec::with_capacity(prev.extracted.len());
+    let mut link_ends: Vec<u32> = Vec::with_capacity(prev.extracted.len());
     for eq in extracted {
         convert_entry(
             eq,
@@ -1069,8 +1167,10 @@ pub(super) fn paint_script(
             &mut minimap_slot,
         );
         spans.push(out.len() as u32);
+        link_ends.push(link_spans.len() as u32);
     }
     prev.spans = spans;
+    prev.link_ends = link_ends;
     // Every drawn pane has now re-claimed its booth; release the slots nobody asked for.
     booths.unit_panes.sweep_end();
     // Capture mode only: the held payload's icon at the mouse, for the hardware cursor a capture
@@ -1100,6 +1200,7 @@ pub(super) fn paint_script(
     }
 
     // The link spans replace last frame's set, so `OnHyperlinkClick` hit-tests what is on screen.
+    prev.links.clone_from(&link_spans);
     script.set_link_spans(link_spans);
 
     // Park the slot for `minimap::emit_minimap`; `None` when the minimap is hidden.
@@ -2977,15 +3078,23 @@ mod extract_gate_tests {
     /// only the full path rebuilds, and a plain line writes none (the fading error line, a chat
     /// line scrolling up).
     #[test]
-    fn a_plain_message_line_splices_and_a_linked_one_takes_the_full_path() {
-        let mut app = app_from_script(
-            r#"
+    fn a_message_line_splices_with_or_without_a_link_and_publishes_its_link_spans() {
+        const BOOT: &str = r#"
             local f = CreateFrame("ScrollingMessageFrame", "Msgs")
             f:SetPoint("TOPLEFT", 0, 0)
             f:SetWidth(300); f:SetHeight(120)
             f:AddMessage("first")
-        "#,
-        );
+        "#;
+        const LINKED: &str = r#"Msgs:AddMessage("|cffffffff|Hitem:6948:0:0:0|h[Hearthstone]|h|r")"#;
+        // Text draws, and so writes link spans, only through the client's faces.
+        let with_atlas = |lua: &str| {
+            let mut app = app_from_script(lua);
+            app.insert_resource(
+                crate::ui_text::UiFontAtlas::for_test(1.0).expect("the client faces open"),
+            );
+            app
+        };
+        let mut app = with_atlas(BOOT);
         app.world_mut()
             .resource_mut::<crate::ui_script::UiCostWanted>()
             .0 = true;
@@ -3000,17 +3109,121 @@ mod extract_gate_tests {
         assert!(cost.spliced >= 1, "the new line is re-converted alone");
         app.world_mut()
             .non_send_resource_mut::<UiScript>()
-            .run(r#"Msgs:AddMessage("|cffffffff|Hitem:6948:0:0:0|h[Hearthstone]|h|r")"#)
+            .run(LINKED)
             .unwrap();
         app.update();
         let cost = app.world().resource::<crate::ui_script::UiFrameCost>();
-        assert_eq!(cost.spliced, 0, "a linked line takes the full path");
+        assert_eq!(cost.full_why, None, "a linked line rides the splice too");
+        assert!(cost.spliced >= 1);
+
+        let spans = |app: &App| {
+            let script = app.world().non_send_resource::<UiScript>();
+            let fh = script.frame_handle_by_name("Msgs").unwrap();
+            script.link_spans_of(fh)
+        };
+        let mut reference = with_atlas(&format!("{BOOT}\nMsgs:AddMessage(\"second\")\n{LINKED}"));
+        reference.update();
+        assert_eq!(
+            spans(&app).len(),
+            1,
+            "the link is clickable after the splice"
+        );
+        assert_eq!(
+            spans(&app),
+            spans(&reference),
+            "the stitched spans equal the full conversion's"
+        );
+        // Geometry, not UVs: the two apps packed their glyph sheets in different orders.
+        let shape = |app: &App| {
+            app.world()
+                .resource::<UiQuads>()
+                .quads
+                .iter()
+                .map(|q| (q.z_key, q.rect, q.color, q.clip))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(shape(&app), shape(&reference), "and so do the quads");
+
+        // The linked line leaving: its span goes with it, through the splice.
+        app.world_mut()
+            .non_send_resource_mut::<UiScript>()
+            .run("Msgs:Clear(); Msgs:AddMessage(\"third\")")
+            .unwrap();
+        app.update();
+        assert!(spans(&app).is_empty(), "no stale span is left to click");
+    }
+
+    /// unitscan's found-unit pane turns every frame. A unit pane that holds its booth re-claims
+    /// the same slot, so the turn splices; the pane leaving still takes the full path, the one
+    /// sweep that can release its slot.
+    #[test]
+    fn a_turning_unit_pane_splices_and_its_departure_takes_the_full_path() {
+        let mut app = app_from_script(
+            r#"
+            spinner = CreateFrame("PlayerModel", "Spinner")
+            spinner:SetPoint("TOPLEFT", 40, 0)
+            spinner:SetWidth(64); spinner:SetHeight(32)
+            spinner:SetUnit("player")
+        "#,
+        );
+        app.world_mut()
+            .non_send_resource_mut::<UiScript>()
+            .set_unit(
+                "player",
+                Some(benilla_ui::script::UnitState {
+                    guid: 0xdead_beef,
+                    exists: true,
+                    ..default()
+                }),
+            );
+        let bake = app
+            .world_mut()
+            .resource_mut::<Assets<Image>>()
+            .add(Image::default());
+        for slot in crate::portrait::UNIT_PANE_SLOTS {
+            app.world_mut().resource_mut::<PortraitImages>().0.insert(
+                slot.to_string(),
+                crate::portrait::PortraitSource::Live(bake.clone()),
+            );
+        }
+        app.world_mut()
+            .resource_mut::<crate::ui_script::UiCostWanted>()
+            .0 = true;
+        app.update();
+        let drawn = |app: &App| {
+            app.world()
+                .resource::<UiQuads>()
+                .quads
+                .iter()
+                .any(|q| q.texture.as_ref() == Some(&bake))
+        };
+        assert!(drawn(&app), "the pane claimed a booth on the full path");
+
+        for facing in ["0.3", "0.6"] {
+            app.world_mut()
+                .non_send_resource_mut::<UiScript>()
+                .run(&format!("spinner:SetFacing({facing})"))
+                .unwrap();
+            app.update();
+            let cost = app.world().resource::<crate::ui_script::UiFrameCost>();
+            assert_eq!(cost.full_why, None, "a turn rides the splice");
+            assert!(cost.spliced >= 1, "the pane re-converts alone");
+            assert!(drawn(&app), "and still samples its booth");
+        }
+
+        app.world_mut()
+            .non_send_resource_mut::<UiScript>()
+            .run("spinner:Hide()")
+            .unwrap();
+        app.update();
+        let cost = app.world().resource::<crate::ui_script::UiFrameCost>();
         assert!(
             cost.full_why
                 .as_deref()
                 .is_some_and(|w| w.contains("not spliceable")),
-            "and the tally names why: {:?}",
+            "a departing pane releases through the sweep: {:?}",
             cost.full_why
         );
+        assert!(!drawn(&app));
     }
 }
