@@ -477,7 +477,7 @@ pub(crate) fn camera_can_see(
     match occlusion_probe(eye, unit_origin) {
         // No probe to run means nothing can be in the way; see [`occlusion_probe`].
         None => true,
-        Some((dir, reach)) => collide.ray_body(eye, dir, reach).is_none(),
+        Some((dir, reach)) => !collide.ray_body_blocked(eye, dir, reach),
     }
 }
 
@@ -635,14 +635,6 @@ fn drive_vplates(
         if (tf.translation - self_tf.translation).length_squared() > mode.range_sq {
             continue;
         }
-        // UnitXP_SP3's occlusion: a unit the camera cannot see gets no plate. The ray is cast from
-        // the CAMERA, not from the player — the plate is drawn where the camera projects it, so a
-        // wall between the camera and the unit is what actually hides the unit on screen, and in
-        // third person the two origins disagree often (standing behind a corner the camera has
-        // already swung past, and the reverse).
-        if mode.occlusion && !camera_can_see(&collide, cam_tf.translation(), tf.translation) {
-            continue;
-        }
         // A CREATEDBY owner, no SUMMONEDBY owner and flags bit 9 (`0x200`): no plate in either
         // category (`0x60f70b`-`0x60f72d`); the bit's 1.12 name is unknown.
         if store.is_some_and(|s| {
@@ -715,6 +707,15 @@ fn drive_vplates(
         else {
             continue;
         };
+        // UnitXP_SP3's occlusion: a unit the camera cannot see gets no plate. The ray is cast from
+        // the CAMERA, not from the player — the plate is drawn where the camera projects it, so a
+        // wall between the camera and the unit is what actually hides the unit on screen, and in
+        // third person the two origins disagree often (standing behind a corner the camera has
+        // already swung past, and the reverse). Last of the filters: the ones above only read,
+        // and an off-screen or switched-off unit needs no ray.
+        if mode.occlusion && !camera_can_see(&collide, cam_tf.translation(), tf.translation) {
+            continue;
+        }
         cands.push((
             screen.distance_squared(sort_pt),
             screen,
