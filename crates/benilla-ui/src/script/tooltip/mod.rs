@@ -150,6 +150,11 @@ fn ensure_lines(lua: &Lua, this: &Table, n: usize) -> mlua::Result<()> {
                     d
                 };
                 d.hidden = true;
+                // A declared cell is already on the cached graph under its XML anchors; the
+                // targets they named are what the retarget below re-points.
+                let declared_targets: Option<Vec<u32>> = adopted_left
+                    .is_some()
+                    .then(|| d.anchors.iter().map(|a| a.relative_to).collect());
                 // Left-justified as in the template; it shows once a wrap line pins its width.
                 d.justify.set_h(super::JustifyH::Left);
                 d.anchors = vec![match prev_left {
@@ -171,10 +176,15 @@ fn ensure_lines(lua: &Lua, this: &Table, n: usize) -> mlua::Result<()> {
                         )
                     }
                 }];
+                let targets: Vec<u32> = d.anchors.iter().map(|a| a.relative_to).collect();
                 model.region_data.insert(left, d);
                 model.touch_measure(left); // an adopted cell can arrive text-in-hand
-                if adopted_left.is_some() {
-                    model.touch_layout(); // a declared cell's anchors were replaced
+                                           // A declared cell's anchors were replaced: re-point its edges, as `SetPoint` does.
+                                           // Giving up naming here derived the whole graph once per line the first time a
+                                           // tooltip grew to it — 2 to 5 derivations, ~8 ms each on a full interface, inside
+                                           // the first hover of a bag item.
+                if let Some(old) = declared_targets {
+                    model.touch_layout_retarget_region(left, &old, &targets);
                 }
             }
             // A created cell is minted here with its anchors in hand, which enters it as a leaf.
@@ -200,12 +210,15 @@ fn ensure_lines(lua: &Lua, this: &Table, n: usize) -> mlua::Result<()> {
                     d
                 };
                 d.hidden = true;
+                let declared_targets: Option<Vec<u32>> = adopted_right
+                    .is_some()
+                    .then(|| d.anchors.iter().map(|a| a.relative_to).collect());
                 d.justify.set_h(super::JustifyH::Right);
                 d.anchors = vec![Anchor::new(Point::Right, left_id, Point::Right, 0.0, 0.0)];
                 model.region_data.insert(right, d);
                 model.touch_measure(right); // an adopted cell can arrive text-in-hand
-                if adopted_right.is_some() {
-                    model.touch_layout();
+                if let Some(old) = declared_targets {
+                    model.touch_layout_retarget_region(right, &old, &[left_id]);
                 }
             }
             let right_id = model.region_id(right);

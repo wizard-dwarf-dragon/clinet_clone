@@ -60,6 +60,27 @@ fn settled_default_ui() -> UiScript {
 }
 
 /// One frame in the app's order (`extract::tick_script`): measure first, then resolve.
+/// The positive control the zero-derivation sweeps share: a slider's first thumb is a write the
+/// per-node ledger cannot describe, so it must derive — which proves `layout_derivations` moves
+/// and makes a zero read after it a measurement. Growing a tooltip's line pool used to be this
+/// control, until adopting a declared line cell learned to re-point its edges as `SetPoint` does.
+fn assert_the_counter_moves(s: &mut UiScript, tag: &str) {
+    let before = s.layout_derivations();
+    s.run(&format!(
+        r#"
+        local sl = CreateFrame("Slider", "CounterControl{tag}", UIParent)
+        sl:SetThumbTexture("Interface\\Buttons\\UI-SliderBar-Button-Horizontal")
+        "#
+    ))
+    .unwrap();
+    app_frame(s);
+    assert!(
+        s.layout_derivations() > before,
+        "a slider's first thumb must derive the graph — reading zero here means \
+         `layout_derivations` never moves and the zero-derivation assertion is vacuous."
+    );
+}
+
 fn app_frame(s: &mut UiScript) {
     answer_measures(s);
     s.resolve();
@@ -612,17 +633,12 @@ fn a_tooltip_line_flipping_wrapped_to_plain_costs_no_graph_derivation() {
     )
     .unwrap();
 
-    // Positive control: the owner's birth and the line pool's growth move the roster and derive.
-    let born_at = s.layout_derivations();
+    // Warm-up: the owner's birth and the line pool's growth, then the shared positive control.
     for _ in 0..8 {
         s.run("flip_change()").unwrap();
         app_frame(&mut s);
     }
-    assert!(
-        s.layout_derivations() > born_at,
-        "creating the owner and growing the tooltip's line pool must derive the graph — reading \
-         zero here means `layout_derivations` never moves and the assertion below is vacuous."
-    );
+    assert_the_counter_moves(&mut s, "Flip");
 
     let derives_before = s.layout_derivations();
     for _ in 0..10 {
@@ -670,17 +686,12 @@ fn a_hover_sweep_across_owners_costs_no_graph_derivation() {
     )
     .unwrap();
 
-    // Positive control: twelve births and the line pool's growth move the roster and derive.
-    let born_at = s.layout_derivations();
+    // Warm-up: twelve births and the line pool's growth, then the shared positive control.
     for _ in 0..40 {
         s.run("sweep_change()").unwrap();
         app_frame(&mut s);
     }
-    assert!(
-        s.layout_derivations() > born_at,
-        "creating twelve owners and growing the line pool must derive the graph — reading zero \
-         here means `layout_derivations` never moves and the assertion below proves nothing."
-    );
+    assert_the_counter_moves(&mut s, "Sweep");
 
     // Two laps of the twelve owners: every step re-hovers a button the graph already knows.
     let derives_before = s.layout_derivations();
@@ -733,16 +744,12 @@ fn an_action_bar_hover_sweep_costs_no_graph_derivation() {
     )
     .unwrap();
 
-    // Positive control: the births and the line pool's growth are structural.
-    let born_at = s.layout_derivations();
+    // Warm-up: the births and the line pool's growth, then the shared positive control.
     for _ in 0..40 {
         s.run("bar_hover()").unwrap();
         app_frame(&mut s);
     }
-    assert!(
-        s.layout_derivations() > born_at,
-        "creating twelve buttons must derive the graph — zero here makes the assertion vacuous."
-    );
+    assert_the_counter_moves(&mut s, "Bar");
 
     let derives_before = s.layout_derivations();
     for _ in 0..24 {
@@ -800,16 +807,12 @@ fn a_bag_addon_hover_sweep_costs_no_graph_derivation() {
     )
     .unwrap();
 
-    // Positive control: the births and the line pool's growth are structural.
-    let born_at = s.layout_derivations();
+    // Warm-up: the births and the line pool's growth, then the shared positive control.
     for _ in 0..40 {
         s.run("bag_hover()").unwrap();
         app_frame(&mut s);
     }
-    assert!(
-        s.layout_derivations() > born_at,
-        "creating twelve slots must derive the graph — zero here makes the assertion vacuous."
-    );
+    assert_the_counter_moves(&mut s, "Bag");
 
     let derives_before = s.layout_derivations();
     for _ in 0..24 {

@@ -2076,3 +2076,136 @@ fn the_slam_clip_conditional_answers_on_the_players_own_interface() {
         2.7 - 6.0 / 60.0,
     );
 }
+
+/// What hovering a bag slot costs on the player's interface: the first hover of an item, then the
+/// same hover again. grom's 2026-11-13 session paid 34-51 ms on a first bag hover
+/// (`pfBag0item6:OnEnter`) and 2-5 ms on every later one, inside `feed_ui_input` — a whole-frame
+/// hitch, where the tooltip hooks of pfUI, PrettyOctoTooltip and the item-count module all run.
+/// The real font engine measures, as live, so a tooltip line's width is the host's own.
+///
+/// **What it found.** The text measures were 0.1 ms. The first hover's cost was `frame:GetWidth`
+/// at 0.5-2 ms a call, because the tooltip had just adopted XML-declared line cells by replacing
+/// their anchors and giving up naming the graph (`tooltip/mod.rs`): 2-5 whole-graph derivations,
+/// ~8 ms each on this interface, 25 of the 38 in his session. Re-pointed as `SetPoint` does,
+/// the first hovers went 43 → 12 ms and 40 → 1.5 ms with no derivation, and `WOW_LAYOUT_VERIFY=1`
+/// over this bench agrees with the full derivation. What is left of the first 12 ms is addon Lua
+/// building its caches (100k `type` calls in one pass).
+#[test]
+#[ignore = "bench — needs WOW_DATA and the player's AddOns; run explicitly with --release"]
+fn bag_hover_bench() {
+    benilla_formats::wow_data_or_skip!();
+    let Some(root) = crate::ui_script::addons::root() else {
+        eprintln!("hover bench: no benilla-config/AddOns — nothing to measure");
+        return;
+    };
+    let mut s = load_the_players_ui(&root);
+    // The host measurer, timed: a first hover's size getters either measure (the font engine
+    // rasterising a face it has not met) or resolve, and only this tally can tell them apart.
+    struct Timed(crate::ui_text::AtlasMeasurer);
+    impl benilla_ui::script::TextMeasure for Timed {
+        fn measure(&mut self, req: &benilla_ui::script::MeasureRequest) -> (f32, f32, f32) {
+            let t = Instant::now();
+            let r = self.0.measure(req);
+            MEASURE_NS.fetch_add(
+                t.elapsed().as_nanos() as u64,
+                std::sync::atomic::Ordering::Relaxed,
+            );
+            MEASURE_N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            r
+        }
+    }
+    if let Some(engine) = crate::ui_text::test_engine(1.0) {
+        s.set_text_measurer(Box::new(Timed(crate::ui_text::AtlasMeasurer::new(
+            std::sync::Arc::new(std::sync::Mutex::new(engine)),
+            1.0,
+        ))));
+    }
+    let frame = |s: &mut UiScript| {
+        feed_units(s, Company::Solo);
+        s.tick(1.0 / 60.0);
+        answer_measures(s);
+        s.resolve();
+        let _ = s.extract();
+    };
+    for _ in 0..30 {
+        frame(&mut s);
+    }
+    let _ = s.run("ToggleBackpack()");
+    for _ in 0..10 {
+        frame(&mut s);
+    }
+    let _ = s.take_errors();
+    let centre = |s: &UiScript, slot: u32| -> Option<(f32, f32)> {
+        s.eval::<(Option<f32>, Option<f32>)>(&format!(
+            "local b = getglobal('pfBag0item{slot}') or getglobal('ContainerFrame1Item{}')
+             if not b or not b:IsVisible() then return nil, nil end
+             local x, y = b:GetCenter(); local k = b:GetEffectiveScale()
+             return x * k, y * k",
+            17 - slot
+        ))
+        .ok()
+        .and_then(|(x, y)| x.zip(y))
+    };
+    const PARK: (f32, f32) = (2.0, 2.0);
+    s.profile_handlers(true, 0.0);
+    let _ = s.take_layout_derive_sites();
+    for slot in [1u32, 5, 2] {
+        let Some((x, y)) = centre(&s, slot) else {
+            println!("[hover] slot {slot}: no visible button");
+            continue;
+        };
+        for pass in 0..4 {
+            s.mouse_move(PARK.0, PARK.1);
+            frame(&mut s);
+            verb_reset();
+            s.profile_handlers(true, 0.0);
+            MEASURE_NS.store(0, std::sync::atomic::Ordering::Relaxed);
+            MEASURE_N.store(0, std::sync::atomic::Ordering::Relaxed);
+            let (solves0, derives0) = (s.layout_solves(), s.layout_derivations());
+            let t = Instant::now();
+            s.mouse_move(x, y);
+            let enter = ms(t);
+            println!(
+                "[hover]   inside the enter: {} measures {:.2} ms · {} solves · {} derives",
+                MEASURE_N.load(std::sync::atomic::Ordering::Relaxed),
+                MEASURE_NS.load(std::sync::atomic::Ordering::Relaxed) as f64 / 1e6,
+                s.layout_solves() - solves0,
+                s.layout_derivations() - derives0,
+            );
+            let t = Instant::now();
+            frame(&mut s);
+            let after = ms(t);
+            println!(
+                "[hover] slot {slot} pass {pass}: enter {enter:.2} ms, next frame {after:.2} ms \
+                 (tooltip shown {})",
+                s.eval::<bool>(
+                    "return GameTooltip:IsVisible() == 1 or GameTooltip:IsVisible() == true"
+                )
+                .unwrap_or(false)
+            );
+            if pass == 0 || pass == 3 {
+                benilla_ui::script::verb_prof::log_report(&format!("slot {slot} pass {pass}"), 14);
+                for r in s.handler_profile().iter().take(10) {
+                    println!(
+                        "[hover]   handler {:9.1} self {:9.1} total {:5} calls  {}:{}",
+                        r.self_us, r.total_us, r.calls, r.frame, r.script
+                    );
+                }
+                println!("[hover] derive sites: {:?}", s.take_layout_derive_sites());
+            } else {
+                let _ = s.take_layout_derive_sites();
+            }
+        }
+    }
+    let errs = s.take_errors();
+    if let Some(e) = errs.first() {
+        println!("[hover] {} error(s); first: {e}", errs.len());
+    }
+}
+
+static MEASURE_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static MEASURE_N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn verb_reset() {
+    benilla_ui::script::verb_prof::reset();
+}

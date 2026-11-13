@@ -29,6 +29,8 @@ pub(crate) use engine::{ensure_font_atlas, UiFontAtlas, UiTextPlugin};
 
 use benilla_ui::script::Outline;
 use benilla_ui::widget::RegionHandle;
+#[cfg(test)]
+pub(crate) use engine::test_engine;
 pub(crate) use measurer::{measure_request, AtlasMeasurer};
 
 pub(crate) use layout::{

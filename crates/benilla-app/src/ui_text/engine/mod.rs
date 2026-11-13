@@ -819,7 +819,7 @@ fn read_font_bytes(source: &FontSource, path: &str) -> Option<Vec<u8>> {
 /// A real-font engine for a test, the client faces off the patch chain; `None` without an install
 /// or when the chain or a face will not open, and every caller then skips.
 #[cfg(test)]
-pub(super) fn test_engine(dpi: f32) -> Option<TextEngine> {
+pub(crate) fn test_engine(dpi: f32) -> Option<TextEngine> {
     let data = benilla_formats::wow_data()?;
     let chain = benilla_formats::open_chain(&data).ok()?;
     let mut font_system = client_font_system();

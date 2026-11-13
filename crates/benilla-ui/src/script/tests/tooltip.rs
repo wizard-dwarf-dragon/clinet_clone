@@ -968,3 +968,82 @@ fn tooltip_anchor_type_round_trips_every_reachable_mode() {
         s.warnings()
     );
 }
+
+/// A template that declares its line cells (`ShoppingTooltipTemplate`'s ladder, and the stock
+/// `GameTooltip`'s) has them adopted on first use by re-pointing their anchors, as `SetPoint`
+/// does — not by giving up naming the layout graph. That gave-up path derived the whole graph
+/// once per line the first time a tooltip grew to it: ~8 ms each on a full interface, two to five
+/// inside one first hover of a bag item. The verify build checks the re-pointed graph.
+#[test]
+fn adopting_declared_line_cells_derives_no_graph() {
+    let mut s = script();
+    s.set_screen_size(800.0, 600.0);
+    let doc = crate::framexml::parse(
+        r#"<Ui>
+             <GameTooltip name="DeclTip" hidden="true">
+               <Layers><Layer level="ARTWORK">
+                 <FontString name="$parentTextLeft1" hidden="true">
+                   <Anchors><Anchor point="TOPLEFT"><Offset><AbsDimension x="10" y="-10"/></Offset></Anchor></Anchors>
+                 </FontString>
+                 <FontString name="$parentTextRight1" hidden="true">
+                   <Anchors><Anchor point="RIGHT" relativeTo="$parentTextLeft1" relativePoint="LEFT"><Offset><AbsDimension x="40" y="0"/></Offset></Anchor></Anchors>
+                 </FontString>
+                 <FontString name="$parentTextLeft2" hidden="true">
+                   <Anchors><Anchor point="TOPLEFT" relativeTo="$parentTextLeft1" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-2"/></Offset></Anchor></Anchors>
+                 </FontString>
+                 <FontString name="$parentTextRight2" hidden="true">
+                   <Anchors><Anchor point="RIGHT" relativeTo="$parentTextLeft2" relativePoint="LEFT"><Offset><AbsDimension x="40" y="0"/></Offset></Anchor></Anchors>
+                 </FontString>
+               </Layer></Layers>
+             </GameTooltip>
+           </Ui>"#,
+    )
+    .expect("valid FrameXML");
+    let report = crate::loader::load(&s, &doc, &|_| None);
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    s.run(
+        r#"
+        local owner = CreateFrame("Button", "DeclOwner")
+        owner:SetPoint("TOPLEFT", 100, -100); owner:SetWidth(40); owner:SetHeight(40)
+        DeclTip:SetOwner(owner, "ANCHOR_RIGHT")
+    "#,
+    )
+    .unwrap();
+    s.resolve();
+    let before = s.layout_derivations();
+    s.run(
+        r#"
+        DeclTip:AddDoubleLine("Left one", "Right one", 1, 1, 1, 1, 1, 1)
+        DeclTip:AddLine("Second")
+        DeclTip:Show()
+    "#,
+    )
+    .unwrap();
+    measure_all(
+        &mut s,
+        &[
+            ("Left one", 50.0, 12.0),
+            ("Right one", 40.0, 12.0),
+            ("Second", 45.0, 12.0),
+        ],
+    );
+    assert_eq!(
+        s.layout_derivations(),
+        before,
+        "adopting the declared cells re-points their edges; nothing derives the graph"
+    );
+    let (l1, l2, r1_right, tip_right): (f32, f32, f32, f32) = s
+        .eval(
+            "return DeclTipTextLeft1:GetTop(), DeclTipTextLeft2:GetTop(), \
+             DeclTipTextRight1:GetRight(), DeclTip:GetRight()",
+        )
+        .unwrap();
+    assert!(
+        l2 < l1,
+        "the second line stacks under the first: {l2} vs {l1}"
+    );
+    assert!(
+        r1_right <= tip_right,
+        "the right cell sits inside the tooltip: {r1_right} vs {tip_right}"
+    );
+}
