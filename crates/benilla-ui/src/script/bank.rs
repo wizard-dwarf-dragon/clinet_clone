@@ -1,4 +1,4 @@
-//! The bank bindings: the app pushes the open bank's snapshot ([`UiScript::set_bank`]), and
+//! The bank bindings: the app pushes the player's purchase row ([`UiScript::set_bank`]), and
 //! `PurchaseSlot` and `CloseBankFrame` queue intents it drains.
 //!
 //! The vault is container `-1` (24 slots) and containers 5..=10 (the six bags), the reference's
@@ -10,7 +10,8 @@ use mlua::{Lua, MultiValue, Value};
 
 use super::Model;
 
-/// The open bank's purchase row, pushed whole by the app.
+/// The player's bank purchase row, pushed whole by the app whether or not a bank is open: the
+/// reference reads both verbs off the active player (`0x4f85b0`, `0x4f8630`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct BankState {
     /// Purchased bag slots, 0..=6: `PLAYER_BYTES_2` byte 2.
@@ -21,7 +22,7 @@ pub struct BankState {
 }
 
 impl super::UiScript {
-    /// Push (or clear, with `None`) the open bank's snapshot.
+    /// Push the purchase row, or `None` with no player (both verbs answer 0).
     pub fn set_bank(&mut self, state: Option<BankState>) {
         self.model_mut().bank = state;
     }
