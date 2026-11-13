@@ -27,6 +27,8 @@ pub struct GlobalSeqDrive {
     /// Skip the writes: the doodad lane pauses culled instances, as the reference evaluates a
     /// model only when drawn (`0x707680`). The cursor is absolute, so a resume needs no seek.
     paused: bool,
+    /// Every target is a [`SeqTarget::Bone`] of the host's own pose ([`Self::new_rig`]).
+    rig: bool,
 }
 
 impl GlobalSeqDrive {
@@ -45,6 +47,7 @@ impl GlobalSeqDrive {
             anchor: None,
             clock: None,
             paused: false,
+            rig: false,
         })
     }
 
@@ -60,6 +63,7 @@ impl GlobalSeqDrive {
             anchor: None,
             clock: None,
             paused: false,
+            rig: true,
         })
     }
 
@@ -74,49 +78,70 @@ impl GlobalSeqDrive {
     }
 }
 
+/// One channel set written into `tf` at clock `t`: only the driven components.
+fn write_channels(tf: &mut Transform, bone: &GlobalBone, t: f64) {
+    let at = |period: f32| (t % f64::from(period.max(1e-3))) as f32;
+    if let Some(c) = &bone.translation {
+        tf.translation = c.sample(at(c.period));
+    }
+    if let Some(c) = &bone.rotation {
+        tf.rotation = c.sample(at(c.period));
+    }
+    if let Some(c) = &bone.scale {
+        tf.scale = c.sample(at(c.period));
+    }
+}
+
+/// The drive's clock this frame, stamping the anchor on first sight; `None` while held.
+fn drive_clock(drive: &mut GlobalSeqDrive, now: f64, parked: bool) -> Option<f64> {
+    let scene_now = drive.clock.unwrap_or(now);
+    // Stamped even while parked: the reference stamps `+0x68` at attach, not at first draw.
+    let t = scene_now - *drive.anchor.get_or_insert(scene_now);
+    (!drive.paused && !parked).then_some(t)
+}
+
 /// Sample each drive at `sceneNow − anchor`, wrapped in f64 for a long uptime, and write only the
-/// driven components, so the eyelid blinks over any gait.
+/// driven components, so the eyelid blinks over any gait. A rig drive writes only its own host's
+/// pose, so those run in parallel; a joint drive writes other entities' transforms, serially.
 fn apply_global_sequences(
     time: Res<Time>,
-    mut drives: Query<(Entity, &mut GlobalSeqDrive, Has<super::AnimParked>)>,
+    mut drives: Query<(
+        &mut GlobalSeqDrive,
+        Option<&mut super::RigPose>,
+        Has<super::AnimParked>,
+    )>,
     mut joints: Query<&mut Transform>,
-    mut rigs: Query<&mut super::RigPose>,
 ) {
     let now = time.elapsed_secs_f64();
-    for (host, mut drive, parked) in &mut drives {
-        let scene_now = drive.clock.unwrap_or(now);
-        // Stamped even while parked: the reference stamps `+0x68` at attach, not at first draw.
-        let t = scene_now - *drive.anchor.get_or_insert(scene_now);
-        if drive.paused || parked {
+    drives.par_iter_mut().for_each(|(mut drive, rig, parked)| {
+        if !drive.rig {
+            return;
+        }
+        let Some(t) = drive_clock(&mut drive, now, parked) else {
+            return;
+        };
+        let Some(mut rig) = rig else { return };
+        for (target, bone) in &drive.bones {
+            let SeqTarget::Bone(b) = target else { continue };
+            rig.pose_dirty = true;
+            if let Some(tf) = rig.locals.get_mut(*b as usize) {
+                write_channels(tf, bone, t);
+            }
+        }
+    });
+    for (mut drive, _, parked) in &mut drives {
+        if drive.rig {
             continue;
         }
-        let mut rig = rigs.get_mut(host).ok();
+        let Some(t) = drive_clock(&mut drive, now, parked) else {
+            continue;
+        };
         for (target, bone) in &drive.bones {
-            let tf: &mut Transform = match target {
-                SeqTarget::Joint(joint) => {
-                    let Ok(tf) = joints.get_mut(*joint) else {
-                        continue;
-                    };
-                    tf.into_inner()
-                }
-                SeqTarget::Bone(b) => {
-                    let Some(rig) = rig.as_mut() else { continue };
-                    rig.pose_dirty = true;
-                    let Some(tf) = rig.locals.get_mut(*b as usize) else {
-                        continue;
-                    };
-                    tf
-                }
+            let SeqTarget::Joint(joint) = target else {
+                continue;
             };
-            let at = |period: f32| (t % f64::from(period.max(1e-3))) as f32;
-            if let Some(c) = &bone.translation {
-                tf.translation = c.sample(at(c.period));
-            }
-            if let Some(c) = &bone.rotation {
-                tf.rotation = c.sample(at(c.period));
-            }
-            if let Some(c) = &bone.scale {
-                tf.scale = c.sample(at(c.period));
+            if let Ok(mut tf) = joints.get_mut(*joint) {
+                write_channels(&mut tf, bone, t);
             }
         }
     }

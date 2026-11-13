@@ -489,13 +489,21 @@ impl WaterChunkInfo {
     /// height there, or the highest wet vertex over a hole. The reference uses the nearest liquid
     /// cell; this clamp approximates it.
     pub fn nearest_point_wow(&self, x: f32, y: f32) -> [f32; 3] {
-        let cx = x.clamp(self.min_x, self.max_x);
-        let cy = y.clamp(self.min_y, self.max_y);
+        let [cx, cy] = self.nearest_xy_wow(x, y);
+        [cx, cy, self.surface_or_fallback_z(cx, cy)]
+    }
+
+    /// [`Self::nearest_point_wow`]'s horizontal half, the footprint clamp.
+    pub fn nearest_xy_wow(&self, x: f32, y: f32) -> [f32; 2] {
         [
-            cx,
-            cy,
-            self.surface_z_at(cx, cy).unwrap_or(self.grid.fallback_z),
+            x.clamp(self.min_x, self.max_x),
+            y.clamp(self.min_y, self.max_y),
         ]
+    }
+
+    /// [`Self::nearest_point_wow`]'s height at a clamped point.
+    pub fn surface_or_fallback_z(&self, cx: f32, cy: f32) -> f32 {
+        self.surface_z_at(cx, cy).unwrap_or(self.grid.fallback_z)
     }
 }
 

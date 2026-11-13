@@ -232,10 +232,15 @@ impl WorldPoint<'_, '_> {
     ) -> [Option<NearestLiquid>; 4] {
         let mut best: [Option<NearestLiquid>; 4] = [None, None, None, None];
         for (src, info) in &self.sound_sources {
-            let point = info.nearest_point_wow(wow[0], wow[1]);
-            let dist_sq = (point[0] - wow[0]).powi(2)
-                + (point[1] - wow[1]).powi(2)
-                + (point[2] - wow[2]).powi(2);
+            let [cx, cy] = info.nearest_xy_wow(wow[0], wow[1]);
+            let dxy = (cx - wow[0]).powi(2) + (cy - wow[1]).powi(2);
+            // Adding a square never lowers the sum, so a source already out of reach across the
+            // ground needs no surface height; a NaN height was never admitted either.
+            if dxy > radius * radius {
+                continue;
+            }
+            let point = [cx, cy, info.surface_or_fallback_z(cx, cy)];
+            let dist_sq = dxy + (point[2] - wow[2]).powi(2);
             let class = (src.nibble & 3) as usize;
             if dist_sq <= radius * radius
                 && best[class].as_ref().is_none_or(|b| dist_sq < b.dist_sq)
