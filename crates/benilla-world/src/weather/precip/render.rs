@@ -10,10 +10,47 @@ use crate::particles::buffer::EffectVertex;
 use super::pool::{Drop, Patter};
 use super::*;
 
+/// Below this many items a push stays on the calling thread: the pool's hand-off costs more.
+const PAR_BELOW: usize = 4096;
+
+/// `emit` over every item, appending each item's vertices to `out` in item order. A big list runs
+/// on the compute pool in contiguous chunks whose outputs are appended in chunk order, so the
+/// stream is the serial loop's, vertex for vertex: the pool only buys the per-item arithmetic,
+/// which at a full snow pool's tens of thousands of flakes is most of a third of a millisecond.
+fn emit_ordered<T: Sync>(
+    out: &mut Vec<EffectVertex>,
+    items: &[T],
+    per_item: usize,
+    emit: impl Fn(&mut Vec<EffectVertex>, &T) + Sync,
+) {
+    if items.len() < PAR_BELOW {
+        out.reserve(items.len() * per_item);
+        for it in items {
+            emit(out, it);
+        }
+        return;
+    }
+    use bevy::tasks::{ComputeTaskPool, ParallelSlice, TaskPool};
+    let pool = ComputeTaskPool::get_or_init(TaskPool::default);
+    let chunk = (items.len() / (2 * pool.thread_num().max(1))).max(1024);
+    let parts = items.par_chunk_map(pool, chunk, |_, c| {
+        let mut v = Vec::with_capacity(c.len() * per_item);
+        for it in c {
+            emit(&mut v, it);
+        }
+        v
+    });
+    out.reserve(parts.iter().map(Vec::len).sum());
+    for part in parts {
+        out.extend_from_slice(&part);
+    }
+}
+
 /// Falling-drop streaks: one fixed-size triangle per drop, tilted at the apex only.
 pub(super) fn push_streaks(out: &mut Vec<EffectVertex>, drops: &[Drop], tilt: Quat, cam: Vec3) {
     let white = [1.0, 1.0, 1.0, 1.0];
-    for d in drops.iter().take(POOL) {
+    let drops = &drops[..drops.len().min(POOL)];
+    emit_ordered(out, drops, 3, |out, d| {
         let anti_vel = -d.vel.normalize_or(Vec3::NEG_Y);
         let to_cam = (cam - d.pos).normalize_or(Vec3::X);
         let right = to_cam.cross(anti_vel).normalize_or(Vec3::X) * STREAK_HALF_W;
@@ -29,7 +66,7 @@ pub(super) fn push_streaks(out: &mut Vec<EffectVertex>, drops: &[Drop], tilt: Qu
                 color: white,
             });
         }
-    }
+    });
 }
 
 /// Ground patters: one camera-facing triangle per splash, stepping across its atlas row.
@@ -84,7 +121,7 @@ pub(super) fn push_flakes(
     settled: &[Patter],
     view: &FlakeView,
 ) {
-    let mut sprite = |center: Vec3, alpha: f32| {
+    let sprite = |out: &mut Vec<EffectVertex>, center: Vec3, alpha: f32| {
         // Camera-relative (the draw sets `EffectDrawSpec::cam_relative`): a near flake's ~1.6 mm
         // half-extent is 3 f32 ULPs at 5600 yd, so absolute coordinates lose it and flicker.
         let to_flake = center - view.eye;
@@ -112,11 +149,12 @@ pub(super) fn push_flakes(
             });
         }
     };
-    for d in drops.iter().take(POOL) {
-        sprite(d.pos, (d.age / SNOW_FADE_IN).clamp(0.0, 1.0));
-    }
+    let drops = &drops[..drops.len().min(POOL)];
+    emit_ordered(out, drops, 4, |out, d| {
+        sprite(out, d.pos, (d.age / SNOW_FADE_IN).clamp(0.0, 1.0));
+    });
     for s in settled.iter().take(GROUND_CAP) {
-        sprite(s.pos, 1.0 - (s.age / SNOW_SETTLE_LIFE).clamp(0.0, 1.0));
+        sprite(out, s.pos, 1.0 - (s.age / SNOW_SETTLE_LIFE).clamp(0.0, 1.0));
     }
 }
 
@@ -139,6 +177,50 @@ mod tests {
 
     fn view() -> FlakeView {
         view_at(Vec3::ZERO)
+    }
+
+    /// A pool big enough for the compute-pool path, scattered on all sides of the eye (some
+    /// behind it, which push nothing), from a fixed LCG so a failure reproduces.
+    fn scattered(n: usize) -> Vec<Drop> {
+        let mut x = 0x2545_f491_u32;
+        let mut r = || {
+            x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (x >> 8) as f32 / (1u32 << 24) as f32 * 120.0 - 60.0
+        };
+        (0..n)
+            .map(|_| Drop {
+                pos: Vec3::new(r(), r(), r()),
+                vel: Vec3::new(r() * 0.01, -1.0 - r().abs() * 0.05, r() * 0.01),
+                land_y: -1000.0,
+                cell: (0, 0),
+                age: r().abs() * 0.05,
+            })
+            .collect()
+    }
+
+    /// The threaded push is the serial one, vertex for vertex: the same list pushed whole (past
+    /// the threshold, on the pool) and in sub-threshold slices (each on this thread).
+    #[test]
+    fn a_pooled_push_writes_the_serial_stream() {
+        let drops = scattered(3 * PAR_BELOW + 77);
+        let bytes = |v: &[EffectVertex]| bytemuck::cast_slice::<_, u8>(v).to_vec();
+        let mut whole = Vec::new();
+        push_flakes(&mut whole, &drops, &[], &view());
+        let mut sliced = Vec::new();
+        for part in drops.chunks(PAR_BELOW - 1) {
+            push_flakes(&mut sliced, part, &[], &view());
+        }
+        assert!(
+            !whole.is_empty() && whole.len() < drops.len() * 4,
+            "some flakes are behind the eye"
+        );
+        assert_eq!(bytes(&whole), bytes(&sliced), "flakes");
+        let (mut whole, mut sliced) = (Vec::new(), Vec::new());
+        push_streaks(&mut whole, &drops, Quat::from_rotation_z(0.3), Vec3::ZERO);
+        for part in drops.chunks(PAR_BELOW - 1) {
+            push_streaks(&mut sliced, part, Quat::from_rotation_z(0.3), Vec3::ZERO);
+        }
+        assert_eq!(bytes(&whole), bytes(&sliced), "streaks");
     }
 
     /// `snowpoint.bls`'s law, restated independently of the implementation.

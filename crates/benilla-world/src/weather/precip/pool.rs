@@ -278,6 +278,30 @@ pub(super) fn spawn_particle(
 }
 
 /// One kind's frame: retire, record, activate sealed packets, integrate, land.
+/// Advance every drop by `dt` and mark the ones whose grid cell changed (a NaN `land_y`, which
+/// [`run_kind`] re-samples in order). On the compute pool past a few thousand drops; a full snow
+/// pool is tens of thousands, at about 9 ns each on one thread.
+fn step_drops(mut drops: &mut [Drop], dt: f32) {
+    let step = |d: &mut Drop| {
+        d.pos += d.vel * dt;
+        d.age += dt;
+        let cell = HeightCache::key(d.pos.x, d.pos.z);
+        if cell != d.cell {
+            d.cell = cell;
+            d.land_y = f32::NAN;
+        }
+    };
+    const PAR_BELOW: usize = 4096;
+    if drops.len() < PAR_BELOW {
+        drops.iter_mut().for_each(step);
+        return;
+    }
+    use bevy::tasks::{ComputeTaskPool, ParallelSliceMut, TaskPool};
+    let pool = ComputeTaskPool::get_or_init(TaskPool::default);
+    let chunk = (drops.len() / (2 * pool.thread_num().max(1))).max(1024);
+    drops.par_chunk_map_mut(pool, chunk, |_, c| c.iter_mut().for_each(step));
+}
+
 pub(super) fn run_kind(
     pool: &mut Pool,
     kind: WeatherKind,
@@ -392,12 +416,14 @@ pub(super) fn run_kind(
     // lands on the roof and splashes there, never on the floor below.
     let mut landed: Vec<Patter> = Vec::new();
     {
+        // The motion step is per drop and independent, so a big pool runs it on the compute
+        // pool; a drop that crossed into a new cell is marked by a NaN ground, which no sample
+        // ever is (a miss reports `cast − 200`). The samples themselves stay on this thread and
+        // in list order below, so the cache sees the same calls in the same order — it can clear
+        // part-way through a frame — and every drop lands where the one serial loop landed it.
+        step_drops(&mut pool.drops, dt);
         pool.drops.retain_mut(|d| {
-            d.pos += d.vel * dt;
-            d.age += dt;
-            let cell = HeightCache::key(d.pos.x, d.pos.z);
-            if cell != d.cell {
-                d.cell = cell;
+            if d.land_y.is_nan() {
                 d.land_y = heights.ground_y(d.pos.x, d.pos.z, cast_plane, spatial, filter);
             }
             if d.pos.y > d.land_y {
@@ -427,6 +453,60 @@ pub(super) fn run_kind(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The threaded motion step is the serial one: the same pool stepped whole (on the compute
+    /// pool) and in sub-threshold slices agrees to the bit, cell crossings marked alike.
+    #[test]
+    fn a_pooled_step_moves_every_drop_as_the_serial_one() {
+        let mut x = 0x9e37_79b9_u32;
+        let mut r = || {
+            x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (x >> 8) as f32 / (1u32 << 24) as f32 * 40.0 - 20.0
+        };
+        let make = |r: &mut dyn FnMut() -> f32| -> Vec<Drop> {
+            (0..20_000)
+                .map(|_| {
+                    let pos = Vec3::new(r(), r(), r());
+                    Drop {
+                        pos,
+                        vel: Vec3::new(r(), -3.0, r()),
+                        land_y: -50.0,
+                        cell: HeightCache::key(pos.x, pos.z),
+                        age: 0.0,
+                    }
+                })
+                .collect()
+        };
+        let mut whole = make(&mut r);
+        let mut sliced: Vec<Drop> = whole
+            .iter()
+            .map(|d| Drop {
+                pos: d.pos,
+                vel: d.vel,
+                land_y: d.land_y,
+                cell: d.cell,
+                age: d.age,
+            })
+            .collect();
+        step_drops(&mut whole, 0.016);
+        for part in sliced.chunks_mut(4000) {
+            step_drops(part, 0.016);
+        }
+        let key = |d: &Drop| {
+            (
+                d.pos.to_array().map(f32::to_bits),
+                d.land_y.to_bits(),
+                d.cell,
+                d.age.to_bits(),
+            )
+        };
+        assert!(
+            whole.iter().any(|d| d.land_y.is_nan()),
+            "some drops crossed a cell"
+        );
+        assert!(whole.iter().any(|d| !d.land_y.is_nan()), "and some did not");
+        assert!(whole.iter().map(key).eq(sliced.iter().map(key)));
+    }
 
     /// A converged [`WeatherWind`] for a run along Bevy +X at `speed`, through the real window.
     fn wind_at(speed: f32) -> WeatherWind {
