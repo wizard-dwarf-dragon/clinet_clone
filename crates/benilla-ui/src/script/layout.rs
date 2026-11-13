@@ -1029,8 +1029,8 @@ impl UiScript {
         // ── The scope: which nodes this solve may touch ────
         // A node with unchanged inputs and no moved dependency recomputes to the rect it holds, so
         // the solve runs over the dirty closure and feeds other rects in as externals. Full scope
-        // when there is no memory yet, the screen moved, a node died (fewer nodes match `last`
-        // than `last_count`), or under verify. The incremental pass seeded its closure above.
+        // when there is no memory yet, the screen moved, or under verify. The incremental pass
+        // seeded its closure above.
         if touched.is_none() {
             let mut matched = 0usize;
             for (id, &n) in scope.node_of.iter().enumerate() {
@@ -1043,10 +1043,7 @@ impl UiScript {
                 }
             }
             let a_node_died = matched != scope.last_count;
-            full_scope = scope.last.is_empty()
-                || scope.last_screen != Some(*screen)
-                || a_node_died
-                || gate_skips; // the verify path's re-run: it must reproduce the whole graph
+            full_scope = scope.last.is_empty() || scope.last_screen != Some(*screen) || gate_skips; // the verify path's re-run: it must reproduce the whole graph
             if full_scope {
                 scope.dirty_all();
             } else {
@@ -1054,6 +1051,22 @@ impl UiScript {
                     if scope.node_of[id] != u32::MAX && scope.now[id] != scope.last[id] {
                         #[allow(clippy::cast_possible_truncation)]
                         scope.seed(id as u32);
+                    }
+                }
+                // A node that died leaves its readers' hashes as they were while the rect they
+                // read is gone (`retain` above dropped it). The derivation recorded their edges
+                // against the dead id all the same, since `edge` needs only the id's slot, so
+                // seeding the dead id lets the closure reach exactly its readers. This used to be
+                // a full-scope solve: pfUI's WIM skin clearing one close button's textures cost a
+                // first whisper window 20 ms over 17 757 frames and 40 795 regions.
+                if a_node_died {
+                    for id in 0..scope.last.len() {
+                        let gone = scope.last[id] != NO_NODE
+                            && scope.node_of.get(id).is_none_or(|&n| n == u32::MAX);
+                        if gone {
+                            #[allow(clippy::cast_possible_truncation)]
+                            scope.seed(id as u32);
+                        }
                     }
                 }
                 scope.close();

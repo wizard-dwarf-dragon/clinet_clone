@@ -2209,3 +2209,84 @@ static MEASURE_N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::n
 fn verb_reset() {
     benilla_ui::script::verb_prof::reset();
 }
+
+/// The chat editbox's `OnTextSet`: one call cost 67-81 ms twice in grom's 11-13 session. It is a
+/// first `/w Name` — WIM builds that name's window inside the text set, and pfUI's skin re-styles
+/// it on show. The window's `Show` raises it (it is toplevel), the raise resolves layout, and that
+/// resolve followed a derivation in which the skin's cleared close-button textures had left the
+/// roster: a node death, which solved every frame (20 of 35 ms). Now its readers alone. What is
+/// left is two derivations, about 6 ms each (`one derive` prices one): the window's first id fetch
+/// with its regions already built, and pfUI's `classicon:SetParent`.
+#[test]
+#[ignore = "bench — needs WOW_DATA and the player's AddOns; run explicitly with --release"]
+fn chat_text_set_bench() {
+    benilla_formats::wow_data_or_skip!();
+    let Some(root) = crate::ui_script::addons::root() else {
+        return;
+    };
+    let mut s = load_the_players_ui(&root);
+    let frame = |s: &mut UiScript| {
+        feed_units(s, Company::Solo);
+        s.tick(1.0 / 60.0);
+        answer_measures(s);
+        s.resolve();
+        let _ = s.extract();
+    };
+    for _ in 0..30 {
+        frame(&mut s);
+    }
+    let _ = s.take_errors();
+    for _ in 0..3 {
+        let _ = s.run("local t = UIParent:CreateTexture(); t:SetParent(WorldFrame)");
+        let d0 = s.layout_derivations();
+        let t = Instant::now();
+        s.resolve();
+        println!(
+            "[chat] one derive: {:.2} ms ({} derives)",
+            ms(t),
+            s.layout_derivations() - d0
+        );
+    }
+    for (tag, lua) in [
+        ("open", "ChatFrame_OpenChat('')"),
+        ("set plain", "ChatFrameEditBox:SetText('hello')"),
+        ("set /r", "ChatFrameEditBox:SetText('/r ')"),
+        ("set /w", "ChatFrameEditBox:SetText('/w Bob ')"),
+        ("set /w again", "ChatFrameEditBox:SetText('/w Bob ')"),
+        ("parse 0", "ChatEdit_ParseText(ChatFrameEditBox, 0)"),
+        ("set empty", "ChatFrameEditBox:SetText('')"),
+        (
+            "reply",
+            "ChatEdit_SetLastTellTarget(ChatFrameEditBox, 'Bob'); ChatFrame_ReplyTell()",
+        ),
+    ] {
+        for pass in 0..2 {
+            frame(&mut s);
+            verb_reset();
+            s.profile_handlers(true, 0.0);
+            let _ = s.take_layout_derive_sites();
+            let (solves0, derives0) = (s.layout_solves(), s.layout_derivations());
+            let t = Instant::now();
+            let r = s.run(lua);
+            let took = ms(t);
+            println!(
+                "[chat] {tag} pass {pass}: {took:.2} ms {:?} · {} solves · {} derives · sites {:?}",
+                r.err(),
+                s.layout_solves() - solves0,
+                s.layout_derivations() - derives0,
+                s.take_layout_derive_sites()
+            );
+            if took > 5.0 {
+                benilla_ui::script::verb_prof::log_report(&format!("{tag} {pass}"), 12);
+                for r in s.handler_profile().iter().take(6) {
+                    println!(
+                        "[chat]   handler {:9.1} self {:9.1} total {:5} calls  {}:{}",
+                        r.self_us, r.total_us, r.calls, r.frame, r.script
+                    );
+                }
+            }
+        }
+    }
+    let errs = s.take_errors();
+    println!("[chat] {} error(s); first: {:?}", errs.len(), errs.first());
+}

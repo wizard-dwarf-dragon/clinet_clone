@@ -953,3 +953,52 @@ fn rewriting_the_same_scale_touches_nothing() {
     assert_eq!(solves(&s), was_solves, "so no resolve should have run");
     assert_eq!(derives(&s), was_derives, "and nothing should have derived");
 }
+
+/// **A node dying solves its readers, not the whole graph.** pfUI's WIM skin clears a close
+/// button's state textures while a first whisper window opens; those regions leave the roster,
+/// and the derivation that followed used to solve every frame and sweep every region (20 ms on
+/// grom's interface) because a dead node's readers have unchanged hashes. Seeding the dead id
+/// walks the edges the derivation recorded against it. `WOW_LAYOUT_VERIFY`, forced on here,
+/// re-derives each resolve from scratch and requires the same rects.
+#[test]
+fn a_dead_node_solves_its_readers_and_not_the_whole_graph() {
+    let mut s = script();
+    s.set_screen_size(800.0, 600.0);
+    s.run(
+        r#"for i = 1, 60 do
+             local f = CreateFrame("Frame", "Filler" .. i, nil)
+             f:SetWidth(10) f:SetHeight(10) f:SetPoint("TOPLEFT", i, -i)
+             f:CreateTexture(nil, "ARTWORK"):SetAllPoints(f)
+           end
+           owner = CreateFrame("Frame", "Owner", nil)
+           owner:SetWidth(100) owner:SetHeight(50) owner:SetPoint("CENTER", 0, 0)
+           tex = owner:CreateTexture(nil, "ARTWORK")
+           tex:SetWidth(20) tex:SetHeight(20) tex:SetPoint("TOPLEFT", owner, "TOPLEFT", 5, -5)
+           reader = CreateFrame("Frame", "Reader", nil)
+           reader:SetWidth(30) reader:SetHeight(30)
+           reader:SetPoint("TOPLEFT", tex, "BOTTOMRIGHT", 0, 0)"#,
+    )
+    .unwrap();
+    s.resolve();
+    let left_before: f32 = s.eval("return Reader:GetLeft()").unwrap();
+
+    // The texture dies off the roster, and a re-link gives up naming, so the next resolve derives.
+    s.run(
+        r#"tex:ClearAllPoints()
+           local spare = owner:CreateTexture(nil, "ARTWORK")
+           spare:SetAllPoints(owner)
+           spare:SetParent(Filler1)"#,
+    )
+    .unwrap();
+    let d0 = derives(&s);
+    s.resolve();
+    assert_eq!(derives(&s), d0 + 1, "the re-link derives the graph");
+    let (frames, regions) = s.layout_last_scope();
+    assert!(
+        frames < 10 && regions < 10,
+        "the death solves its readers, not all 62 frames and 62 regions: ({frames}, {regions})"
+    );
+    // The rects are verify's to check; this only shows the reader did hear of the death.
+    let left_after: f32 = s.eval("return Reader:GetLeft() or -1").unwrap();
+    assert_ne!(left_before, left_after, "the reader re-solved");
+}
