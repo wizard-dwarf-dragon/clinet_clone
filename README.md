@@ -1,14 +1,63 @@
 # benilla — Everwood graphics
 
-A graphics fork of [**benilla**](https://github.com/samwhosung/benilla), the from-scratch World of Warcraft
-1.12.1 client in Rust and Bevy by samwhosung. This repository adds an optional modern look on top of it.
-Every feature has its own switch under **Options → Advanced Graphics**, and the **Classic** preset keeps
-the original 1.12 image. 
+A fork of [**benilla**](https://github.com/samwhosung/benilla), the from-scratch World of Warcraft
+1.12.1 client in Rust and Bevy by samwhosung, made for the [OctoWoW](https://octowow.st) server. It adds
+a modern look over the original 1.12 art. It also builds in the client extensions that OctoWoW's addons
+expect (**SuperWoW**, **nampower**, **UnitXP_SP3** and **ClassicAPI**), so your addons work with nothing
+extra to install.
 
-**The goal of this particular fork is baking in certain dlls like Superwow and nampower into Rust to allow the use of common addons on Octowow.**
+[![Watch the video on YouTube](https://img.youtube.com/vi/vkks25dWplk/hqdefault.jpg)](https://youtu.be/vkks25dWplk)
+
+▶ **[Watch the video](https://youtu.be/vkks25dWplk)**
+
+| | |
+|---|---|
+| ![A snowy Dun Morogh canyon under a low sun](docs/screenshots/dun-morogh-canyon.jpg) | ![Snow falling through the pines, with shafts of light](docs/screenshots/dun-morogh-snowfall.jpg) |
+| Dun Morogh: a low sun through the haze | Snowfall, with light shafts through the pines |
+| ![Dun Morogh at night under the stars](docs/screenshots/dun-morogh-night.jpg) | ![The gates of Ironforge lit by braziers](docs/screenshots/ironforge-gate.jpg) |
+| Night: stars, the Milky Way and moonlight | The gates of Ironforge, lit by their braziers |
+| ![pfUI in its frame-layout mode](docs/screenshots/pfui-layout.jpg) | ![The AddOns page of the Options window](docs/screenshots/addons-options.jpg) |
+| pfUI running, shown in its frame-layout mode | The AddOns page in the Options window |
 
 **This repository is maintained and will stay open source. Contributions are welcome:** open an issue or a
 pull request.
+
+## Highlights
+
+- **Works with a host of addons.** SuperWoW, nampower, UnitXP_SP3 and ClassicAPI are built into the
+  client, so addons that depend on them run as they would on the real client with those DLLs loaded.
+- **Picks the best settings for your PC.** On first launch it reads your graphics card and chooses the
+  Graphics Preset that suits it. You can change anything afterwards, and the preset list's
+  **Recommended** entry puts the detected setting back.
+- **A modern look, one switch at a time.** Every graphics feature has its own control under
+  **Options → Advanced Graphics**, and the **Classic** preset keeps the original 1.12 image.
+- **New water**, with reflections, waves and shoreline foam (see [Water](#water)).
+- **Works with Faithful Upscale** and other texture packs that install as MPQ patches.
+
+## Built-in addon support
+
+On the real client these extensions are DLLs injected into `WoW.exe`. benilla has no `WoW.exe` to
+inject into, so this fork writes each one's features into the client itself, in Rust and in the
+client's Lua. They are always on.
+
+- **SuperWoW:** its functions and its three events (`UNIT_CASTEVENT`, `RAW_COMBATLOG`,
+  `CREATE_CHATBUBBLE`). Also the extra unit ids (`mark1`–`mark8`, `owner`, a unit's GUID),
+  mouseover casting, and settings such as nameplate range, field of view and loot sparkle.
+- **nampower:** the spell queue, all 63 functions of nampower 4.6.1, its cast events, its combat-log
+  events and its 49 settings (the NampowerSettings panel works).
+- **UnitXP_SP3:** line of sight, distances, "behind" checks, target cycling by distance or raid mark,
+  and timers.
+- **ClassicAPI:** the later clients' API brought back to 1.12. That covers the `C_` namespaces, the
+  Lua 5.1 syntax features, later-client XML and templates, and the shared helper layer that modern
+  addons are written against.
+- **VanillaHelpers:** custom minimap blips for units.
+
+Addons tested on this fork include pfUI (with its skins and modules), pfQuest, BigWigs, Decursive,
+WIM, SuperCleveRoidMacros, SuperMacro, MikScrollingBattleText, ShaguDPS, TWThreat, QuickHeal,
+DoiteAuras, LoseControl, Atlas, Advanced Trade Skill Window 2, BetterCharacterStats, TrinketMenu,
+SortBags, FishingBuddy, unitscan, the SoftSpoken and AI VoiceOver quest voices, and the hardcore
+addons HCDeaths, HCWarn and HCQuest. The full record of what is built, function by function, is in
+[`docs/ADDON_COMPAT.md`](docs/ADDON_COMPAT.md).
 
 ## Graphics features
 
@@ -19,7 +68,9 @@ pull request.
 - Torches, braziers and lamps emit flickering light and cast cube-map shadows; terrain blocks torch light
 - Daylight through doors and windows (including Stormwind's rooms and cathedral windows)
 - Spell and ground-effect lights, lava glow
-- Screen-space ambient occlusion (soft contact shadows)
+- Auto-exposure: interiors, night and torchlit rooms show at their own brightness instead of the sun's
+- Screen-space ambient occlusion (soft contact shadows), and screen-space indirect light (bounce light) at Ultra
+- Lights fade in as they stream in instead of popping
 
 **Sky**
 - Smooth sky gradient with dithering, soft sun glow
@@ -29,32 +80,43 @@ pull request.
 
 **Fog and atmosphere**
 - Modern fog model: the world fades into the horizon, sun-coloured toward the sun
-- Volumetric fog (distance haze)
+- Volumetric fog, up to a full lit fog volume at Ultra
 - Volumetric light: sun and moon shafts marched through the shadow map (god rays through canopies and between buildings, faint moon shafts at night)
 - Lamps glowing through fog at night
 - Screen-space sun shafts
 - Render distance up to 1497 yards
 
-**Post-processing**
+**Image**
 - HDR bloom for fire, lava, spells and lit windows
 - Per-zone colour grading (day/night LUTs)
+- Sharpening (RCAS), anisotropic filtering up to 16x, render scale
+- Field of view slider
 
-**Water**
-- Enhanced water: refraction, caustics, depth colour, screen-space reflections
-- Enhanced city and building water (Stormwind canals)
-- Gerstner waves with whitecaps, finer mesh up close
+<a id="water"></a>**Water**
+- Improved Water: mirror reflections on lakes, rivers and the sea, reflection probes for falls and rapids
+- Wave simulation, shoreline foam and per-zone water colour that follows the time of day
+- Lava that glows and lights its surroundings
 
 **Weather and nature**
 - Rain: wet ground, puddles, glossy stone, rings on water, shelter under roofs and bridges
 - Wind: grass and tree sway with gusts, grass parts around characters
+- Foliage distance: grass and small plants drawn past 1.12's fixed 70 yards
 
 **Settings**
-- One Graphics Preset: Classic / Low / Medium / High / Ultra / Custom (default High)
+- One Graphics Preset: Classic / Low / Medium / High / Ultra / Custom, picked for your graphics card on first launch
 - Every feature individually switchable on the Advanced Graphics page
 
-Details: [`LIGHTING.md`](LIGHTING.md), [`WATER.md`](WATER.md). Third-party credits, including code ported
-from [WarcraftXL](https://github.com/WarcraftXL) by iThorgrim: [`THIRD-PARTY.md`](THIRD-PARTY.md).
-Licence: same as upstream benilla, MIT OR Apache-2.0.
+**Performance**
+- Much of the per-frame work is cut down: world streaming builds off the main thread, and the
+  interface redraws only what changed
+
+Details: [`LIGHTING.md`](LIGHTING.md), [`WATER.md`](WATER.md), [`docs/GRAPHICS.md`](docs/GRAPHICS.md),
+[`docs/WATER_PORT.md`](docs/WATER_PORT.md).
+
+**Credits.** Improved Water is ported from deepthought84's
+[benilla-watershader](https://github.com/deepthought84/benilla-watershader). Code and techniques ported
+from [WarcraftXL](https://github.com/WarcraftXL) by iThorgrim are credited file by file in
+[`THIRD-PARTY.md`](THIRD-PARTY.md). Licence: same as upstream benilla, MIT OR Apache-2.0.
 
 ---
 
