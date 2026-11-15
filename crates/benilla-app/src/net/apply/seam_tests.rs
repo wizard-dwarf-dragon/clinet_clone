@@ -307,7 +307,10 @@ fn a_self_flagged_create_under_a_new_guid_makes_that_body_ours() {
         "our name follows the guid, so \"player\" never queries"
     );
     let body = world.resource::<GuidIndex>().0[&BG];
-    assert!(world.get::<SelfPlayer>(body).is_some(), "the new body is ours");
+    assert!(
+        world.get::<SelfPlayer>(body).is_some(),
+        "the new body is ours"
+    );
     assert!(
         world.get::<SelfPlayer>(old_body).is_none(),
         "the login guid's body is no longer ours"
