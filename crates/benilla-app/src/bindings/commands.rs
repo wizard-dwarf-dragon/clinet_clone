@@ -1790,7 +1790,9 @@ pub(crate) static ABSENT: &[Absent] = &[
     ),
     // ── The mouse's own three (hidden) ──────────────────────────────────────────────────
     // The reference's mouse-look bindings (BUTTON2, BUTTON1, CTRL-BUTTON1), hidden from the
-    // window; benilla's mouse-look is hardwired in `player/camera.rs`.
+    // window; benilla's mouse-look is hardwired in `player/camera.rs`. They still sit in the
+    // binding table as hidden rows on those chords (`bindings::hardwired_mouse_commands`), so an
+    // addon can read and rebind them; a world release of a rebound button runs the addon's body.
     absent!(
         "TURNORACTION",
         ["TurnOrActionStart", "TurnOrActionStop"],

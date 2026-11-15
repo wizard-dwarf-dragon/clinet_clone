@@ -227,6 +227,16 @@ pub(super) fn control(
         *left_click = None;
         *right_click = None;
     }
+    // A release an addon's rebinding of the button took (Fishing Buddy's easy cast on
+    // `BUTTON2`) is that binding's, not `TurnOrActionStop`'s: the reference's release runs the
+    // button's binding as it stands, so the hardwired click — the right-click interact — is owed
+    // nothing. The look session still ends on the release.
+    if binds.release_rebound(MouseButton::Left) {
+        *left_click = None;
+    }
+    if binds.release_rebound(MouseButton::Right) {
+        *right_click = None;
+    }
     run_look_session(
         &buttons,
         mouse_motion,

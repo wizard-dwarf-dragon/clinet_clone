@@ -109,6 +109,12 @@ pub(crate) struct BindingsState {
     /// pass, so a window deactivate empties it and a key held across an alt-tab resumes, as in
     /// the reference. Keyboard only: mouse edges cannot repeat.
     down: Vec<KeyCode>,
+    /// Mouse buttons whose press began over the world and has not been released: the presses
+    /// `CGWorldFrame` holds, whose release runs the button's binding as it stands *then*.
+    world_down: Vec<MouseButton>,
+    /// Mouse buttons whose world release this frame ran an addon's rebinding of the button
+    /// instead of its hardwired command, so the camera must not also settle it as a click.
+    rebound_release: Vec<MouseButton>,
 }
 
 impl BindingsState {
@@ -119,6 +125,12 @@ impl BindingsState {
     /// Did this command's latch begin this frame (the key-down edge)?
     pub(crate) fn just_pressed(&self, c: Cmd) -> bool {
         self.just.contains(&c)
+    }
+    /// Did this mouse button's world release run an addon's rebinding of it this frame? Fishing
+    /// Buddy's easy cast rebinds `BUTTON2` from `TURNORACTION` inside the WorldFrame `OnMouseUp`,
+    /// so the release casts and never reaches `TurnOrActionStop`, the right-click interact.
+    pub(crate) fn release_rebound(&self, b: MouseButton) -> bool {
+        self.rebound_release.contains(&b)
     }
     /// Did this host-edge command fire this frame?
     pub(crate) fn fired(&self, c: Cmd) -> bool {
@@ -290,6 +302,26 @@ pub(crate) fn registry_commands() -> Vec<KeybindCommand> {
         .collect()
 }
 
+/// The three mouse commands benilla hardwires in `player/camera.rs`, as table rows with their
+/// stock chords (`WTF\DefaultBindings.wtf:152-154`) and `hidden`, as `Bindings.xml:1167-1188`
+/// declares them. They dispatch nothing here: the rows exist so `GetBindingKey("TURNORACTION")`
+/// answers `BUTTON2`, which is how Fishing Buddy's easy cast finds the button to rebind, and so
+/// its `SetBinding("BUTTON2", "TURNORACTION")` restore is accepted.
+pub(crate) fn hardwired_mouse_commands() -> [KeybindCommand; 3] {
+    let row = |name, chord| KeybindCommand {
+        name,
+        category: "BINDING_HEADER_MOVEMENT",
+        run_on_up: true,
+        default1: Some(chord),
+        default2: None,
+    };
+    [
+        row("TURNORACTION", "BUTTON2"),
+        row("CAMERAORSELECTORMOVE", "BUTTON1"),
+        row("CAMERAORSELECTORMOVESTICKY", "CTRL-BUTTON1"),
+    ]
+}
+
 /// Seed the keybinding table at the VM's birth, before any interface file runs: the command
 /// registry, the account set, and the character's set if it has one.
 ///
@@ -300,6 +332,7 @@ pub(crate) fn registry_commands() -> Vec<KeybindCommand> {
 /// registers it later.
 pub(crate) fn seed_bindings_for_vm(world: &mut World, script: &mut UiScript) {
     script.register_bindings(&registry_commands());
+    script.register_hidden_bindings(&hardwired_mouse_commands());
     // The two focus commands the ClassicAPI client adds to the targeting section, unbound by
     // default. Not `SPECS` rows, which are the 1.12 file's own and nothing else: they register
     // as addon rows do, a Lua body each, so they list after the stock commands.
@@ -447,7 +480,11 @@ fn sync_dispatch(script: Option<NonSendMut<UiScript>>, mut dispatch: ResMut<Bind
             // A name with no home: an uninstalled addon's row (kept on purpose) or a 1.12
             // command benilla does not implement, which `ABSENT` explains in the log.
             if let Some(absent) = commands::ABSENT.iter().find(|a| a.name == name) {
-                if !keys.is_empty() {
+                // A hardwired mouse row on its stock chord is the camera's, not a lost binding.
+                let stock = hardwired_mouse_commands()
+                    .iter()
+                    .any(|c| c.name == name && keys.iter().map(String::as_str).eq(c.default1));
+                if !keys.is_empty() && !stock {
                     warn!(
                         "bindings: {name} is bound to {keys:?} but benilla does not implement it \u{2014} {}",
                         absent.why
@@ -549,6 +586,7 @@ fn latch_and_dispatch(
     state.just.clear();
     state.fired.clear();
     state.amounts.clear();
+    state.rebound_release.clear();
 
     // Deviation: latches die with the VM that made them, because a latch indexes that VM's
     // dispatch table and releasing it against a new one would run the wrong addon's up-half. The
@@ -556,6 +594,7 @@ fn latch_and_dispatch(
     if let Some(script) = script.as_ref() {
         if same_vm.claim(script) {
             state.latched.clear();
+            state.world_down.clear();
         }
     }
 
@@ -754,6 +793,14 @@ fn latch_and_dispatch(
             && !armed
             && !sup
             && hover.0.is_none()
+            && !state.world_down.contains(&b)
+        {
+            state.world_down.push(b);
+        }
+        if buttons.just_pressed(b)
+            && !armed
+            && !sup
+            && hover.0.is_none()
             && !state.latched.iter().any(|&(k, _)| k == BindKey::Mouse(b))
         {
             let chord = Chord {
@@ -774,6 +821,9 @@ fn latch_and_dispatch(
             }
         }
         if buttons.just_released(b) {
+            let world_press = state.world_down.contains(&b);
+            state.world_down.retain(|&d| d != b);
+            let latched = state.latched.iter().any(|&(k, _)| k == BindKey::Mouse(b));
             release(
                 &mut state,
                 &mut script,
@@ -781,6 +831,24 @@ fn latch_and_dispatch(
                 &dispatch,
                 BindKey::Mouse(b),
             );
+            // The reference's release is a fresh lookup (`ExecuteBinding`, `0x4b7990`, hashes
+            // the key into the live table on each edge), so a world press whose button an addon
+            // rebound in between — the WorldFrame `OnMouseUp` runs first (`0x483c40`) — runs the
+            // new binding's up half. Only an addon's `runOnUp` body has one to run.
+            if world_press && !latched && !armed {
+                let chord = Chord {
+                    alt,
+                    ctrl,
+                    shift,
+                    key: BindKey::Mouse(b),
+                };
+                if let Some(Bound::Addon(a)) = dispatch.resolve(chord, false) {
+                    if let Some(body) = dispatch.addons.get(a as usize).filter(|a| a.run_on_up) {
+                        run_addon(&mut script, body, "up");
+                        state.rebound_release.push(b);
+                    }
+                }
+            }
         }
     }
 
@@ -1868,6 +1936,113 @@ mod tests {
         assert!(
             state(&app).pressed(cmd::MOVE_FORWARD),
             "and W has been held throughout"
+        );
+    }
+
+    /// Fishing Buddy's easy cast, in the shape it ships (`FishingBuddy.lua:551-575, 1008-1015`,
+    /// `Bindings.xml`'s hidden `FISHINGBUDDY_PERFORMCAST`): its WorldFrame `OnMouseUp` reads
+    /// `GetBindingKey("TURNORACTION")`, rebinds that key to its cast, and the same release runs the
+    /// cast, which puts `TURNORACTION` back. With no row for the hardwired command the first read
+    /// answered nil and the addon printed "You have more than one easy cast mod installed".
+    ///
+    /// The release must also be the cast's alone: the hardwired right-click interact is skipped
+    /// (`release_rebound`), as the reference's `TurnOrActionStop` never runs for it.
+    #[test]
+    fn a_world_release_rebound_by_an_addon_runs_the_new_binding_and_not_the_hardwired_click() {
+        let mut script = UiScript::new().expect("VM");
+        script.register_bindings(&registry_commands());
+        script.register_hidden_bindings(&hardwired_mouse_commands());
+        script.register_addon_bindings(
+            "FishingBuddy",
+            &benilla_ui::bindings_xml::parse(
+                r#"<Bindings>
+                    <Binding name="FISHINGBUDDY_PERFORMCAST" runOnUp="true" hidden="true">
+                        if ( keystate == "up" ) then
+                            CASTS = (CASTS or 0) + 1;
+                            SetBinding(OLDKEY, "TURNORACTION");
+                        end
+                    </Binding>
+                </Bindings>"#,
+            )
+            .expect("well-formed"),
+        );
+        // The stock chord answers, and the hidden row stays out of the Key Bindings window.
+        assert_eq!(
+            script
+                .eval::<String>(r#"return GetBindingKey("TURNORACTION")"#)
+                .unwrap(),
+            "BUTTON2"
+        );
+        assert_eq!(
+            script
+                .eval::<i64>(
+                    r#"local n = 0
+                       for i = 1, GetNumBindings() do
+                           if GetBinding(i) == "TURNORACTION" then n = n + 1 end
+                       end
+                       return n"#
+                )
+                .unwrap(),
+            0
+        );
+        let mut app = vm_harness(script);
+        let mouse = |app: &mut App, state| {
+            app.world_mut().write_message(MouseButtonInput {
+                button: MouseButton::Right,
+                state,
+                window: Entity::PLACEHOLDER,
+            });
+        };
+
+        // A plain right-click: nothing is rebound, so the camera keeps its click.
+        mouse(&mut app, bevy::input::ButtonState::Pressed);
+        app.update();
+        mouse(&mut app, bevy::input::ButtonState::Released);
+        app.update();
+        assert_eq!(lua_count(&app, "CASTS"), 0);
+        assert!(!state(&app).release_rebound(MouseButton::Right));
+
+        // The easy cast: the WorldFrame `OnMouseUp` (run by the UI feed before this pass) rebinds.
+        mouse(&mut app, bevy::input::ButtonState::Pressed);
+        app.update();
+        app.world()
+            .non_send_resource::<UiScript>()
+            .run(
+                r#"OLDKEY = GetBindingKey("TURNORACTION")
+                   SetBinding(OLDKEY, "FISHINGBUDDY_PERFORMCAST")"#,
+            )
+            .expect("rebind");
+        mouse(&mut app, bevy::input::ButtonState::Released);
+        app.update();
+        assert_eq!(
+            lua_count(&app, "CASTS"),
+            1,
+            "the release ran the rebound cast"
+        );
+        assert!(
+            state(&app).release_rebound(MouseButton::Right),
+            "and the hardwired click is skipped"
+        );
+        assert_eq!(
+            lua_str(&app, r#"GetBindingKey("TURNORACTION")"#),
+            "BUTTON2",
+            "the cast put the button back"
+        );
+
+        // A rebinding the press never saw from the world is not the world's to run.
+        app.world_mut().resource_mut::<PlayerUiHover>().0 = Some(7);
+        mouse(&mut app, bevy::input::ButtonState::Pressed);
+        app.update();
+        app.world()
+            .non_send_resource::<UiScript>()
+            .run(r#"SetBinding("BUTTON2", "FISHINGBUDDY_PERFORMCAST")"#)
+            .expect("rebind");
+        mouse(&mut app, bevy::input::ButtonState::Released);
+        app.update();
+        assert_eq!(
+            lua_count(&app, "CASTS"),
+            1,
+            "a press on a frame is the frame's"
         );
     }
 

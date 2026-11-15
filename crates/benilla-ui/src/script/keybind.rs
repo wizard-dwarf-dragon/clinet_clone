@@ -492,6 +492,17 @@ const THIS_PLATFORM: &str = if cfg!(target_os = "macos") {
 impl super::UiScript {
     /// Register the host's commands at boot, in 1.12 `Bindings.xml` order, keys from the defaults.
     pub fn register_bindings(&mut self, commands: &[KeybindCommand]) {
+        self.register_host_bindings(commands, false);
+    }
+
+    /// Register host commands as `hidden="true"` rows: bindable and answered by `GetBindingKey`,
+    /// left out of the Key Bindings window, as 1.12's own `TURNORACTION` and
+    /// `CAMERAORSELECTORMOVE` are (`Bindings.xml:1167-1188`).
+    pub fn register_hidden_bindings(&mut self, commands: &[KeybindCommand]) {
+        self.register_host_bindings(commands, true);
+    }
+
+    fn register_host_bindings(&mut self, commands: &[KeybindCommand], hidden: bool) {
         let mut model = self.model_mut();
         for c in commands {
             let key = c.name.to_ascii_uppercase();
@@ -507,7 +518,7 @@ impl super::UiScript {
                 run_on_up: c.run_on_up,
                 keys: defaults.iter().flatten().cloned().collect(),
                 defaults,
-                hidden: false,
+                hidden,
                 body: None,
             });
         }

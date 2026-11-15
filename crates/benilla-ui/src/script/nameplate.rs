@@ -81,6 +81,8 @@ pub struct PlateState {
     pub max_health: f32,
     /// The bar's reaction colour, exact: addons read the unit's reaction from `GetStatusBarColor`.
     pub bar_colour: [f32; 3],
+    /// The unit's name, or empty while its name query is out; the plate then draws
+    /// `UNKNOWNOBJECT`, as the reference's does, never a blank.
     pub name: String,
     /// The level to show, or `None` before `UNIT_FIELD_LEVEL` arrives: an empty seat, not a skull.
     pub level: Option<u32>,
@@ -328,6 +330,10 @@ impl UiScript {
         // ── 2. The pool and the slots ──────────────────────────────────────────────────────────
         let (effects, claims) = {
             let lua = self.lua();
+            // Read before the model borrow: the name a plate draws while its unit's is unknown.
+            let unknown = super::unit::unknownobject(lua)
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_default();
             let mut model = lua.app_data_mut::<Model>().expect("model app_data");
             // No WorldFrame (no interface loaded), no plates: no addon walks an invented root. The
             // removals above are still owed — a VM with no WorldFrame has no token either, so that
@@ -335,7 +341,7 @@ impl UiScript {
             let Some(world) = model.arena.lookup("WorldFrame") else {
                 return;
             };
-            let mut effects = sync(&mut model, world, geometry, plates);
+            let mut effects = sync(&mut model, world, geometry, plates, &unknown);
             // Claimed after the widget sync, so an arriving unit's `GetNamePlateForUnit` already
             // answers with a driven plate rather than a blank one.
             let claims: Vec<usize> = plates
@@ -556,6 +562,7 @@ fn sync(
     world: FrameHandle,
     geometry: PlateGeometry,
     plates: &[PlateFeed],
+    unknown: &str,
 ) -> SyncEffects {
     let mut effects = SyncEffects::default();
     let relayout = model.nameplates.geometry != Some(geometry);
@@ -601,7 +608,7 @@ fn sync(
         if model.nameplates.plates[slot].laid_out != Some(geometry) {
             Plate::lay_out(model, slot, geometry);
         }
-        Plate::drive(model, slot, world, state, &mut effects);
+        Plate::drive(model, slot, world, state, unknown, &mut effects);
     }
 
     // A geometry change reaches retired plates too: addons still read them in the child list.
@@ -844,6 +851,7 @@ impl Plate {
         i: usize,
         world: FrameHandle,
         state: &PlateState,
+        unknown: &str,
         effects: &mut SyncEffects,
     ) {
         let p = &model.nameplates.plates[i];
@@ -912,7 +920,14 @@ impl Plate {
         }
 
         if last.as_ref().is_none_or(|l| l.name != state.name) {
-            model.region_data.entry(name).or_default().text = Some(state.name.clone());
+            // A pending name draws `UNKNOWNOBJECT` (`0x609324`'s fallback): an empty FontString
+            // answers `GetText` with nil, and pfUI's `GetUnitInfo` indexes a table by that answer.
+            let text = if state.name.is_empty() {
+                unknown
+            } else {
+                &state.name
+            };
+            model.region_data.entry(name).or_default().text = Some(text.to_owned());
             model.touch_measure(name);
             model.touch_layout_region(name);
         }

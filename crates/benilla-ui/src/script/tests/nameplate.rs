@@ -817,3 +817,30 @@ fn a_ground_target_veto_refuses_the_hit_without_disabling_the_mouse() {
         "and the plate takes it back when the cast is gone"
     );
 }
+
+/// A unit whose name query is still out (a crowd streamed in after a worldport) gets a plate
+/// named `UNKNOWNOBJECT`, as the reference draws it, never a blank: `GetText` on an empty
+/// FontString answers nil, and pfUI's `GetUnitInfo(name, true)` raised `table index is nil` on
+/// that answer (`libunitscan.lua:57`) entering the Deeprun Tram. The real name replaces it.
+#[test]
+fn a_plate_whose_name_is_pending_reads_unknownobject_until_it_arrives() {
+    let mut s = vm();
+    s.run(r#"UNKNOWNOBJECT = "Unknown""#).unwrap();
+    let mut pending = plate("", 50.0, 100.0);
+    pending.state.key = 7;
+    drive(&mut s, &[pending.clone()]);
+    let name = r#"local p = WorldFrame:GetChildren()
+                  local _, _, name = p:GetRegions()
+                  return name:GetText()"#;
+    assert_eq!(
+        s.eval::<Option<String>>(name).unwrap().as_deref(),
+        Some("Unknown")
+    );
+
+    pending.state.name = "Tram Engineer".into();
+    drive(&mut s, &[pending]);
+    assert_eq!(
+        s.eval::<Option<String>>(name).unwrap().as_deref(),
+        Some("Tram Engineer")
+    );
+}
