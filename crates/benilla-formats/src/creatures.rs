@@ -131,14 +131,15 @@ impl CreatureCatalog {
     ///
     /// For the UI side, which cannot borrow this catalog: a Lua model pane asked to show a
     /// creature by display id (`PlayerModel:SetUnit(<displayID>)`) holds a `'static` probe, so it
-    /// takes an owned map built once per VM rather than a reference. Zero-scale rows are dropped,
-    /// as the world path drops them.
+    /// takes an owned map built once per VM rather than a reference. A zero-scale row keeps its
+    /// model, as the world path keeps it: the realm's custom displays 20256-20356 leave
+    /// `CreatureModelScale` at 0.0 (see `entities/display.rs`).
     pub fn display_model_paths(&self) -> HashMap<u32, (String, [Option<String>; 3])> {
         self.display
             .iter()
             .filter_map(|(&id, row)| {
                 let model = self.models.get(&row.model_id)?;
-                (row.scale > 0.0).then(|| (id, (model.path.clone(), row.textures.clone())))
+                Some((id, (model.path.clone(), row.textures.clone())))
             })
             .collect()
     }
@@ -204,11 +205,13 @@ impl CreatureCatalog {
 
     /// `modelScale × creatureModelScale`. The server folds it into `OBJECT_FIELD_SCALE_X`, which
     /// alone scales a unit (`0x613ef0`), so only the glue screens read this: the reference sizes
-    /// the serverless character-select pet by it (`0x472dc6`).
+    /// the serverless character-select pet by it (`0x472dc6`). A factor that is zero, negative or
+    /// NaN reads as 1.0, so a custom row authored with the column left at 0.0 still shows a pet.
     pub fn model_scale(&self, display_id: u32) -> Option<f32> {
         let row = self.display.get(&display_id)?;
         let model = self.models.get(&row.model_id)?;
-        Some(model.scale * row.scale)
+        let factor = |f: f32| if f > 0.0 { f } else { 1.0 };
+        Some(factor(model.scale) * factor(row.scale))
     }
 
     /// `CreatureModelAlpha / 255`, the first factor of the unit alpha product.
