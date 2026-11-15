@@ -14,6 +14,102 @@ mod loader_tests {
         framexml::parse(text).expect("valid FrameXML")
     }
 
+    /// A Slider's `defaultValue` is read after the base `LoadXML` bound its `<Scripts>`, so it
+    /// fires `OnValueChanged` before `OnLoad` (TrinketMenu writes its slider label there).
+    #[test]
+    fn a_slider_default_value_fires_its_value_changed_handler() {
+        let s = UiScript::new().unwrap();
+        s.run("SEEN = {}").unwrap();
+        let doc = parse(
+            r#"<Ui>
+                <Slider name="ValueSlider" minValue="1" maxValue="10" defaultValue="5" valueStep="1">
+                    <Size><AbsDimension x="100" y="16"/></Size>
+                    <Scripts>
+                        <OnLoad>table.insert(SEEN, "load")</OnLoad>
+                        <OnValueChanged>table.insert(SEEN, "value " .. this:GetValue())</OnValueChanged>
+                    </Scripts>
+                </Slider>
+            </Ui>"#,
+        );
+        let report = load(&s, &doc, &no_files);
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        assert_eq!(
+            s.eval::<String>("return table.concat(SEEN, ',')").unwrap(),
+            "value 5,load"
+        );
+    }
+
+    /// A FontString's own `<Shadow>`, `spacing=` and `nonspacewrap=` land over its font object's.
+    #[test]
+    fn a_fontstring_reads_its_own_shadow_spacing_and_wrap() {
+        let s = UiScript::new().unwrap();
+        let doc = parse(
+            r#"<Ui>
+                <Font name="ShadowBaseFont" font="Fonts\FRIZQT__.TTF">
+                    <FontHeight><AbsValue val="12"/></FontHeight>
+                    <Shadow><Offset><AbsDimension x="1" y="-1"/></Offset><Color r="0" g="0" b="0"/></Shadow>
+                </Font>
+                <Frame name="ShadowHost">
+                    <Layers><Layer level="ARTWORK">
+                        <FontString name="ShadowText" inherits="ShadowBaseFont" spacing="3" nonspacewrap="true">
+                            <Shadow>
+                                <Offset><AbsDimension x="2" y="-2"/></Offset>
+                                <Color r="1" g="0" b="0" a="1"/>
+                            </Shadow>
+                        </FontString>
+                    </Layer></Layers>
+                </Frame>
+            </Ui>"#,
+        );
+        let report = load(&s, &doc, &no_files);
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        assert_eq!(
+            s.eval::<String>(
+                "local x, y = ShadowText:GetShadowOffset() local r, g = ShadowText:GetShadowColor() \
+                 return x .. ',' .. y .. ',' .. r .. ',' .. g .. ',' .. ShadowText:GetSpacing() \
+                 .. ',' .. tostring(ShadowText:CanNonSpaceWrap())"
+            )
+            .unwrap(),
+            "2,-2,1,0,3,1"
+        );
+    }
+
+    /// The post-load hook fires a visible frame's `OnShow` after its `OnLoad` (`0x76a3b3`),
+    /// children first, from XML and from `CreateFrame` with a template; a hidden frame gets none.
+    #[test]
+    fn a_visible_frame_fires_onshow_after_its_onload() {
+        let s = UiScript::new().unwrap();
+        s.run("SEEN = {}").unwrap();
+        let doc = parse(
+            r#"<Ui>
+                <Frame name="ShowTpl" virtual="true">
+                    <Scripts>
+                        <OnLoad>table.insert(SEEN, this:GetName() .. ":load")</OnLoad>
+                        <OnShow>table.insert(SEEN, this:GetName() .. ":show")</OnShow>
+                    </Scripts>
+                </Frame>
+                <Frame name="ShowOuter" inherits="ShowTpl">
+                    <Frames>
+                        <Frame name="ShowInner" inherits="ShowTpl"/>
+                        <Frame name="ShowHidden" inherits="ShowTpl" hidden="true"/>
+                    </Frames>
+                </Frame>
+            </Ui>"#,
+        );
+        let report = load(&s, &doc, &no_files);
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        assert_eq!(
+            s.eval::<String>("return table.concat(SEEN, ',')").unwrap(),
+            "ShowInner:load,ShowInner:show,ShowHidden:load,ShowOuter:load,ShowOuter:show"
+        );
+        s.run("SEEN = {} CreateFrame('Frame', 'ShowMade', UIParent, 'ShowTpl')")
+            .unwrap();
+        assert_eq!(
+            s.eval::<String>("return table.concat(SEEN, ',')").unwrap(),
+            "ShowMade:load,ShowMade:show"
+        );
+    }
+
     /// A state texture's `$parent` name points at the live slot however deep the template chain
     /// is, and whether the button is top-level or a named parent's child.
     ///

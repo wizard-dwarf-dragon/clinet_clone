@@ -8,7 +8,8 @@ mod common;
 use benilla_ui::script::{UiScript, UnitCombatStats, UnitState};
 
 /// The paper doll's load prefix, in `assets/ui/benilla.toc` order. `CharacterFrame.xml` is left
-/// out: the rows are repainted directly and the window never opens. Every row formats a global
+/// out (a hidden stand-in takes its place): the rows are repainted directly and the window never
+/// opens. Every row formats a global
 /// string: `SPELL_STAT<n>_NAME` (`PaperDollFrame.lua:140`), `RESISTANCE<n>_NAME` and
 /// `RESISTANCE_TOOLTIP_SUBTEXT` (`:187`/`:226`), `ARMOR` and `ARMOR_TOOLTIP` (`:244`/`:249`).
 const FILES: &[&str] = &[
@@ -38,6 +39,13 @@ const FILES: &[&str] = &[
 
 fn load_ui(script: &UiScript) {
     for file in FILES {
+        if file.ends_with("PaperDollFrame.xml") {
+            // A hidden stand-in for the window it is a page of: without a hidden parent the page
+            // is visible at the end of its load and runs its post-load OnShow (`0x76a3b3`).
+            script
+                .run("CreateFrame('Frame', 'CharacterFrame', UIParent):Hide()")
+                .expect("the CharacterFrame stand-in");
+        }
         common::load_ui(script, file);
     }
 }

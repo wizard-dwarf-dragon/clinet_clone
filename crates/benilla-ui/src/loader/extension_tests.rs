@@ -439,9 +439,10 @@ fn an_intrinsic_element_defines_a_frame_type_for_tags_and_for_create_frame() {
         made = CreateFrame("MyType", "MadeRow", UIParent, "RowTemplate")"#,
     )
     .unwrap();
+    // A visible frame's post-load hook fires its OnShow after the OnLoad (`0x76a3b3`).
     assert!(s
         .eval::<bool>(
-            r#"return order == "[load]" and made:GetObjectType() == "Button" and made.typed
+            r#"return order == "[load][post]" and made:GetObjectType() == "Button" and made.typed
                 and made.kind == "row" and made.Bg ~= nil and made:GetWidth() == 40"#
         )
         .unwrap());

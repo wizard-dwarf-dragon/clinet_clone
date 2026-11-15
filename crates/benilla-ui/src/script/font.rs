@@ -16,10 +16,13 @@
 //! that mask. `+0x38` is not it; its high bits mark a held value, which the inheriting merge also
 //! sets (`0x7709d3`).
 //!
-//! Not built: a `<Font inherits=…>` chain is flattened at load (`Loader::do_font`), so mutating
-//! `MasterFont` does not reach `GameFontNormal`, where the reference links it live: `LoadXML
-//! 0x783c30` calls the `SetFontObject` link `0x770c60` for `inherits=` (`0x783ce6`) and `font=`
-//! (`0x783d22`). No corpus addon mutates a declared font object.
+//! A `<Font inherits=…>` chain is flattened at load (`Loader::do_font`) and also linked live, as
+//! the reference links it (`LoadXML 0x783c30` calls the `SetFontObject` link `0x770c60` for
+//! `inherits=`, `0x783ce6`): a setter on a parent reaches each child font that does not declare
+//! that property itself, and on through the child's own children ([`FontLink`]). pfUI's
+//! `GameFontNormal:SetFont(...)` thus reaches `GameFontHighlight`, `GameFontDisable` and the rest,
+//! which keep their own colours. Not linked: `SetFontObject`/`CopyFontObject` on a font, which
+//! copy.
 
 use mlua::{Lua, Table, Value};
 
@@ -163,15 +166,115 @@ pub(crate) fn propagate(model: &mut Model, name: &str) {
     model.touch_measure_all();
 }
 
+/// A declared font's link to the font it inherits: the reference's inherit mask (`+0x2c`) over a
+/// parent pointer. `own` holds the [`FontLink`] property bits the child's element declared or a
+/// setter on the child wrote; the rest follow the parent.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct FontLink {
+    /// The child's name as declared, which its FontStrings hold.
+    pub(crate) name: String,
+    /// The parent's lowercased name.
+    pub(crate) parent: String,
+    pub(crate) own: u8,
+}
+
+impl FontLink {
+    pub(crate) const FACE: u8 = 1;
+    pub(crate) const HEIGHT: u8 = 2;
+    pub(crate) const COLOR: u8 = 4;
+    pub(crate) const SHADOW: u8 = 8;
+    pub(crate) const OUTLINE: u8 = 16;
+    pub(crate) const JUSTIFY_H: u8 = 32;
+    pub(crate) const JUSTIFY_V: u8 = 64;
+}
+
+/// The [`FontLink`] bits whose value differs between two records.
+fn changed_props(a: &FontObject, b: &FontObject) -> u8 {
+    let mut m = 0;
+    for (differs, bit) in [
+        (a.font != b.font, FontLink::FACE),
+        (a.height != b.height, FontLink::HEIGHT),
+        (a.color != b.color, FontLink::COLOR),
+        (a.shadow != b.shadow, FontLink::SHADOW),
+        (a.outline != b.outline, FontLink::OUTLINE),
+        (a.justify_h != b.justify_h, FontLink::JUSTIFY_H),
+        (a.justify_v != b.justify_v, FontLink::JUSTIFY_V),
+    ] {
+        if differs {
+            m |= bit;
+        }
+    }
+    m
+}
+
+/// Copy the `mask` properties of `src` into `dst`.
+fn copy_props(dst: &mut FontObject, src: &FontObject, mask: u8) {
+    if mask & FontLink::FACE != 0 {
+        dst.font.clone_from(&src.font);
+    }
+    if mask & FontLink::HEIGHT != 0 {
+        dst.height = src.height;
+    }
+    if mask & FontLink::COLOR != 0 {
+        dst.color = src.color;
+    }
+    if mask & FontLink::SHADOW != 0 {
+        dst.shadow = src.shadow;
+    }
+    if mask & FontLink::OUTLINE != 0 {
+        dst.outline = src.outline;
+    }
+    if mask & FontLink::JUSTIFY_H != 0 {
+        dst.justify_h = src.justify_h;
+    }
+    if mask & FontLink::JUSTIFY_V != 0 {
+        dst.justify_v = src.justify_v;
+    }
+}
+
+/// Push the `mask` properties of the font `parent` (lowercased) into every linked child font that
+/// does not own them, repaint each child's FontStrings, and recurse; bounded, as a link table
+/// could hold a cycle.
+fn cascade(model: &mut Model, parent: &str, mask: u8, depth: u8) {
+    if mask == 0 || depth > 8 {
+        return;
+    }
+    let Some(src) = model.font_objects_by_lower.get(parent).cloned() else {
+        return;
+    };
+    let children: Vec<(String, String, u8)> = model
+        .font_links
+        .iter()
+        .filter(|(_, l)| l.parent == parent)
+        .map(|(k, l)| (k.clone(), l.name.clone(), mask & !l.own))
+        .filter(|(_, _, m)| *m != 0)
+        .collect();
+    for (key, name, m) in children {
+        let Some(dst) = model.font_objects_by_lower.get_mut(&key) else {
+            continue;
+        };
+        copy_props(dst, &src, m);
+        propagate(model, &name);
+        cascade(model, &key, m, depth + 1);
+    }
+}
+
 /// Run `f` on the named font object's record, then [`propagate`]: every setter's one write path.
+/// What it changed becomes the font's own (a local set clears the inherit bit and nothing restores
+/// it) and reaches the fonts linked under it.
 fn edit<R>(lua: &Lua, this: &Table, f: impl FnOnce(&mut FontObject) -> R) -> mlua::Result<R> {
     let name = name_of(this)?;
+    let key = name.to_ascii_lowercase();
     let mut model = lua.app_data_mut::<Model>().expect("model");
-    let out = f(model
-        .font_objects_by_lower
-        .entry(name.to_ascii_lowercase())
-        .or_default());
+    let entry = model.font_objects_by_lower.entry(key.clone()).or_default();
+    let before = entry.clone();
+    let out = f(entry);
+    let changed = changed_props(&before, entry);
+    if let Some(link) = model.font_links.get_mut(&key) {
+        link.own |= changed;
+    }
     propagate(&mut model, &name);
+    cascade(&mut model, &key, changed, 0);
     Ok(out)
 }
 

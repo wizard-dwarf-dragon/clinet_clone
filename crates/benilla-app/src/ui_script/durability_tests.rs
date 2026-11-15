@@ -379,6 +379,11 @@ fn the_quest_tracker_stacks_below_the_durability_guy() {
     let mut inv: InventorySlots = Default::default();
     inv[18] = slot(2504, Some((0, 20)));
     s.set_inventory_slots(inv);
+    // The post-load OnShows run `QuestWatch_Update`, which sizes the tracker to its zero lines and
+    // hides it while nothing is watched (`QuestLogFrame.lua:670`); the walk seats it either way,
+    // so stand in for one watched quest's box.
+    s.run("QuestWatchFrame:SetWidth(150) QuestWatchFrame:SetHeight(40) QuestWatchFrame:Show()")
+        .unwrap();
     s.resolve();
 
     let dur_bottom: f32 = s.eval("return DurabilityFrame:GetBottom()").unwrap();

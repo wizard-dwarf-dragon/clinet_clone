@@ -649,6 +649,55 @@ fn set_font_returns_one_or_nil() {
     assert!(s.eval::<bool>("return f:SetFont('', 12) == nil").unwrap());
 }
 
+/// A `<Font inherits=…>` is linked live (`0x783ce6`): pfUI's `GameFontNormal:SetFont(...)`
+/// reaches `GameFontHighlight` and on to its own child, a property a child declares stays its own,
+/// and a FontString following a child repaints.
+#[test]
+fn a_parent_font_setter_reaches_the_fonts_that_inherit_it() {
+    let s = script();
+    load(
+        &s,
+        r#"<Ui>
+            <Font name="LinkBase" font="Fonts\FRIZQT__.TTF">
+                <FontHeight><AbsValue val="12"/></FontHeight>
+                <Color r="1" g="0.82" b="0"/>
+            </Font>
+            <Font name="LinkHighlight" inherits="LinkBase">
+                <Color r="1" g="1" b="1"/>
+            </Font>
+            <Font name="LinkSmall" inherits="LinkHighlight">
+                <FontHeight><AbsValue val="10"/></FontHeight>
+            </Font>
+            <Frame name="LinkHost">
+                <Size><AbsDimension x="200" y="20"/></Size>
+                <Anchors><Anchor point="CENTER"/></Anchors>
+                <Layers><Layer level="ARTWORK">
+                    <FontString name="LinkText" inherits="LinkSmall" text="linked"/>
+                </Layer></Layers>
+            </Frame>
+        </Ui>"#,
+    );
+    s.run("LinkBase:SetFont('Fonts\\\\ARIALN.TTF', 20)")
+        .unwrap();
+    let get = |obj: &str| {
+        s.eval::<String>(&format!(
+            "local f, h = {obj}:GetFont() local r, g = {obj}:GetTextColor() \
+             return f .. ' ' .. h .. ' ' .. r .. ',' .. g"
+        ))
+        .unwrap()
+    };
+    assert_eq!(get("LinkHighlight"), "Fonts\\ARIALN.TTF 20 1,1");
+    assert_eq!(get("LinkSmall"), "Fonts\\ARIALN.TTF 10 1,1");
+    let (font, height, _) = painted(&s, "linked");
+    assert_eq!(font.as_deref(), Some("Fonts\\ARIALN.TTF"));
+    assert_eq!(height, Some(10.0));
+    // A setter on the child makes the property its own: the parent's next change skips it.
+    s.run("LinkHighlight:SetFont('Fonts\\\\MORPHEUS.TTF', 14) LinkBase:SetFont('Fonts\\\\SKURRI.TTF', 16)")
+        .unwrap();
+    assert_eq!(get("LinkHighlight"), "Fonts\\MORPHEUS.TTF 14 1,1");
+    assert_eq!(get("LinkSmall"), "Fonts\\MORPHEUS.TTF 10 1,1");
+}
+
 /// pfUI's `ChatFontNormal:SetFont(face, 13, cfg == "1" and "OUTLINE")` passes `false` once its
 /// chat outline is switched off. The reference reads a non-string flags argument as no flags; a
 /// raise there stopped `pfUI:UpdateFonts()` and every module after it from loading.

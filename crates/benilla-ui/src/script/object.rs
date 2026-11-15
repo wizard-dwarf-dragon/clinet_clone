@@ -897,6 +897,13 @@ pub(super) fn create_frame_with_id(
             }
         }
     }
+    // The post-load hook's OnShow (`0x76a3b3`), once, after the type and every template: a
+    // visible frame a template gave an `OnShow` runs it inside `CreateFrame`.
+    if let Err(e) = super::event::post_load_show(lua, &wrapper) {
+        lua.app_data_mut::<Model>()
+            .expect("model app_data")
+            .record_script_error(e.to_string());
+    }
     Ok(wrapper)
 }
 

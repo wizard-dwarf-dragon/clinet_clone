@@ -365,6 +365,37 @@ impl Loader<'_> {
                     dbg,
                 );
             }
+            // A FontString's own `<Shadow>` (`0x7722a0`) and `spacing=` (`0x771257`) are local to
+            // the string, so they outlast its font object's, as `<Color>` does. WIM, TWThreat,
+            // ATSW2 and Decursive declare shadows this way.
+            if let Some(sh) = children_named(region, "Shadow").last() {
+                if let Some(c) = children_named(sh, "Color").next().map(color_of) {
+                    self.call_region(
+                        region_wrapper,
+                        "SetShadowColor",
+                        (c[0], c[1], c[2], c[3]),
+                        dbg,
+                    );
+                }
+                if let Some((x, y)) = children_named(sh, "Offset").next().map(abs_dim) {
+                    self.call_region(
+                        region_wrapper,
+                        "SetShadowOffset",
+                        (x.unwrap_or(0.0), y.unwrap_or(0.0)),
+                        dbg,
+                    );
+                }
+            }
+            if let Some(sp) = region
+                .attr("spacing")
+                .and_then(|v| v.trim().parse::<f32>().ok())
+            {
+                self.call_region(region_wrapper, "SetSpacing", sp, dbg);
+            }
+            if let Some(v) = region.attr("nonspacewrap") {
+                let on = v.trim().eq_ignore_ascii_case("true") || v.trim() == "1";
+                self.call_region(region_wrapper, "SetNonSpaceWrap", on, dbg);
+            }
         }
     }
 

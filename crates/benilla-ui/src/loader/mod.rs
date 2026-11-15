@@ -588,11 +588,45 @@ impl Loader<'_> {
         };
 
         let font = font_object_from_element(&merged);
+        let link = el.attr("inherits").map(|parent| {
+            use crate::script::font::FontLink;
+            let mut own = 0;
+            for (declared, bit) in [
+                (el.attr("font").is_some(), FontLink::FACE),
+                (
+                    children_named(el, "FontHeight").next().is_some(),
+                    FontLink::HEIGHT,
+                ),
+                (
+                    children_named(el, "Color").next().is_some(),
+                    FontLink::COLOR,
+                ),
+                (
+                    children_named(el, "Shadow").next().is_some(),
+                    FontLink::SHADOW,
+                ),
+                (el.attr("outline").is_some(), FontLink::OUTLINE),
+                (el.attr("justifyH").is_some(), FontLink::JUSTIFY_H),
+                (el.attr("justifyV").is_some(), FontLink::JUSTIFY_V),
+            ] {
+                if declared {
+                    own |= bit;
+                }
+            }
+            FontLink {
+                name: name.clone(),
+                parent: parent.trim().to_ascii_lowercase(),
+                own,
+            }
+        });
         {
             let mut model = self.model();
-            model
-                .font_objects_by_lower
-                .insert(name.to_ascii_lowercase(), font);
+            let key = name.to_ascii_lowercase();
+            match link {
+                Some(link) => model.font_links.insert(key.clone(), link),
+                None => model.font_links.remove(&key),
+            };
+            model.font_objects_by_lower.insert(key, font);
             model
                 .framexml_fonts
                 .borrow_mut()
@@ -742,6 +776,11 @@ impl Loader<'_> {
         let self_name = resolved_name.as_deref().unwrap_or(parent_name).to_string();
 
         self.decorate(el, &wrapper, &self_name, parent_name, &dbg_name);
+        // The post-load hook's OnShow, once per frame after its OnLoad (`0x76a3b3`); for
+        // `CreateFrame`, after every template, in `object::create_frame`.
+        if let Err(e) = crate::script::event::post_load_show(self.lua, &wrapper) {
+            self.report.errors.push(format!("{dbg_name}: OnShow: {e}"));
+        }
         Some(wrapper)
     }
 
@@ -775,7 +814,14 @@ impl Loader<'_> {
         self.apply_backdrop(el, wrapper, dbg_name);
         // 5a' · <TitleRegion>: the drag handle, through the API's own CreateTitleRegion.
         self.apply_title_region(el, wrapper, self_name, dbg_name);
-        // 5b · per-kind LoadXML extras (EditBox `0x779fb0`), each gated on the element's own tag,
+        // 5c · ClassicAPI's <Animations>, built before the scripts so `OnLoad` finds the groups.
+        self.apply_animations(el, wrapper, dbg_name);
+        // 6 · <Scripts> handlers (`0x769ef0`); OnLoad is captured to fire bottom-up below. They
+        //     are the base `LoadXML`'s, so they are bound before the per-kind part below reads
+        //     its values: a Slider's or StatusBar's `defaultValue` fires `OnValueChanged`, as in
+        //     the reference (TrinketMenu's column slider writes its label there).
+        let onload = self.apply_scripts(el, wrapper, dbg_name);
+        // 6b · per-kind LoadXML extras (EditBox `0x779fb0`), each gated on the element's own tag,
         //      so a Frame wearing a <Button> template skips the Button steps.
         self.apply_statusbar(el, wrapper, self_name, dbg_name);
         self.apply_slider(el, wrapper, self_name, dbg_name);
@@ -785,10 +831,6 @@ impl Loader<'_> {
         self.apply_messageframe(el, wrapper, dbg_name);
         self.apply_simplehtml(el, wrapper, dbg_name);
         self.apply_minimap(el, wrapper, dbg_name);
-        // 5c · ClassicAPI's <Animations>, built before the scripts so `OnLoad` finds the groups.
-        self.apply_animations(el, wrapper, dbg_name);
-        // 6 · <Scripts> handlers (`0x769ef0`); OnLoad is captured to fire bottom-up below.
-        let onload = self.apply_scripts(el, wrapper, dbg_name);
 
         // 7 · nested <Frames>, whose OnLoads fire before ours (`0x76a060`).
         for frames_el in children_named(el, "Frames") {

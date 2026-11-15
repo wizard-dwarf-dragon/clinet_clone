@@ -160,7 +160,6 @@ Interface\FrameXML\WorldMapFrame.xml
 MapCanvas.lua
 Interface\FrameXML\CastingBarFrame.xml
 Interface\FrameXML\MirrorTimer.xml
-Interface\FrameXML\DurabilityFrame.xml
 Interface\FrameXML\UIErrorsFrame.xml
 # Anchors `relativeTo="UIErrorsFrame"`.
 Interface\FrameXML\RaidWarning.xml
@@ -215,6 +214,11 @@ Interface\FrameXML\QuestTimerFrame.xml
 Interface\FrameXML\ChatFrame.xml
 Interface\FrameXML\FloatingChatFrame.xml
 
+# Visible at load, so its post-load OnShow (`0x76a3b3`) runs `UIParent_ManageFramePositions`, which
+# reads `ReputationWatchBar`, `QuestTimerFrame`, `QuestWatchFrame` and the chat dock unguarded: it
+# follows them. The pass reads `DurabilityFrame` itself behind `if ( DurabilityFrame )`, but the
+# stance bar's runner below is pinned after it by the manifest test, so it stays ahead of that.
+Interface\FrameXML\DurabilityFrame.xml
 # `ShapeshiftBar_OnLoad` can reach `UIParent_ManageFramePositions`, which reads the frames above
 # unguarded.
 Interface\FrameXML\BonusActionBarFrame.xml

@@ -180,6 +180,25 @@ pub(super) fn fire_visibility_changes(lua: &Lua, changed: Vec<FrameHandle>) {
     }
 }
 
+/// The post-load hook's `OnShow` (`0x76a38c`-`0x76a3b3`): after a frame's `<Frames>` and its
+/// `OnLoad`, a frame that is visible fires its `OnShow` once, from XML and `CreateFrame` with a
+/// template alike. Only the script runs, so no toplevel raise and no EditBox focus. It has no
+/// `OnHide` counterpart, and it fires even when the `OnLoad` already showed the frame (that
+/// `Show` fired one of its own). Upstream `c2fc3cf30` (#842) had it; the Everwood import lost it.
+pub(crate) fn post_load_show(lua: &Lua, wrapper: &Table) -> mlua::Result<()> {
+    let Ok(h) = super::object::frame_handle_of(lua, wrapper) else {
+        return Ok(());
+    };
+    let id = {
+        let mut model = lua.app_data_mut::<Model>().expect("model");
+        match model.arena.frame(h) {
+            Some(f) if f.effective_visible => model.frame_id(h),
+            _ => return Ok(()),
+        }
+    };
+    fire(lua, id, "OnShow", None, Vec::new())
+}
+
 /// Whether a handler is bound under `script`, without firing it: the keyboard walk consumes on
 /// the slot's presence (`0x76b7d0`). A failed lookup reads absent, so the gate never raises.
 pub(super) fn has_widget_handler(lua: &Lua, id: u32, script: &str) -> bool {
