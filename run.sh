@@ -23,11 +23,16 @@ set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$root"
 
-# The game data folder. Defaults to the TurtleWoW install; override with WOW_DATA.
-: "${WOW_DATA:=$HOME/Games/New-Octo/Data}"
-export WOW_DATA
+# The game data folder: WOW_DATA if set, else the first of a `WoW/Data` link here, a `Data` folder
+# beside this checkout (the layout a shared download unpacks to), and the maintainer's install.
+if [ -z "${WOW_DATA:-}" ]; then
+    for c in "$root/WoW/Data" "$root/../Data" "$HOME/Games/New-Octo/Data"; do
+        if [ -d "$c" ]; then WOW_DATA="$(cd "$c" && pwd)"; break; fi
+    done
+fi
+export WOW_DATA="${WOW_DATA:-}"
 if [ ! -d "$WOW_DATA" ]; then
-    echo "run: no Data folder at $WOW_DATA — set WOW_DATA=$HOME/Games/New-Octo/Data" >&2
+    echo "run: no Data folder found — set WOW_DATA=/path/to/your/Data" >&2
     exit 1
 fi
 
