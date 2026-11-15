@@ -953,6 +953,8 @@ pub(crate) struct Model {
     pub(crate) guild_recruitment_changed: bool,
     /// `DoEmote` calls queued.
     pub(crate) emote_requests: Vec<super::chat_misc::EmoteRequest>,
+    /// `SitOrStand` calls queued, each the `X` key's toggle.
+    pub(crate) sit_or_stand_requests: u32,
     /// `RandomRoll` calls queued.
     pub(crate) roll_requests: Vec<(u32, u32)>,
     /// `UninviteByName` calls queued.
@@ -1455,9 +1457,17 @@ pub(crate) struct Model {
 
     /// The open craft window's recipes.
     pub(crate) craft: Option<craft::CraftState>,
+    /// The row array (`0xbdcf78`), the displayed rows first: every Lua craft index reads it.
+    pub(crate) craft_rows: Vec<craft::Row>,
+    /// The header array (`0xbdcf88`), empty for a list of one group.
+    pub(crate) craft_headers: Vec<craft::Header>,
+    /// The collapse mask (`0x4f6be0`), a set bit per expanded header by its array position.
+    pub(crate) craft_fold_mask: u32,
+    /// The displayed count `GetNumCrafts` answers (`0xbdcfc8`).
+    pub(crate) craft_visible: usize,
     /// `DoCraft` spell ids; no count, as the 1.12 CraftFrame has no Create All.
     pub(crate) craft_dos: Vec<u32>,
-    /// The 1-based selection, 0 for none, carried across a re-push by the recipe's spell id.
+    /// The selected recipe's spell id, 0 for none (`0x4f6050`), so it rides a re-push.
     pub(crate) craft_selection: u32,
     pub(crate) craft_close: bool,
 
@@ -2405,6 +2415,7 @@ impl Model {
             guild_recruitment_cascade: false,
             guild_recruitment_changed: false,
             emote_requests: Vec::new(),
+            sit_or_stand_requests: 0,
             roll_requests: Vec::new(),
             uninvite_requests: Vec::new(),
             console_lines: Vec::new(),
@@ -2605,6 +2616,10 @@ impl Model {
             trade_skill_last_line: 0,
             trade_skill_selected_spell: 0,
             craft: None,
+            craft_rows: Vec::new(),
+            craft_headers: Vec::new(),
+            craft_fold_mask: u32::MAX,
+            craft_visible: 0,
             craft_dos: Vec::new(),
             craft_selection: 0,
             craft_close: false,

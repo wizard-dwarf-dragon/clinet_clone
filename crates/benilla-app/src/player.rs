@@ -139,9 +139,30 @@ pub(crate) const UNIT_FLAG_TAXI_FLIGHT: u32 = 0x0010_0000;
 /// `/sleep`, `/kneel`, `/stand`, `/lay`) send it, as `DoEmote`'s `EmoteSpecProc == 1` branch calls
 /// the setter the `X` key does; the server sets no posture for a state text emote
 /// (`ChatHandler.cpp:729-733`). States are `UnitStandStateType`: 0 stand, 1 sit, 3 sleep, 8 kneel.
+/// A `toggle` request is Lua's `SitOrStand()`, the `X` key's body: [`posture`] reads it as the key,
+/// a sit from standing and else a stand, and ignores `state`.
 #[derive(bevy::ecs::message::Message, Clone, Copy, Debug)]
 pub(crate) struct StandStateRequest {
     pub(crate) state: u8,
+    pub(crate) toggle: bool,
+}
+
+impl StandStateRequest {
+    /// A request for one stand state.
+    pub(crate) fn to(state: u8) -> Self {
+        Self {
+            state,
+            toggle: false,
+        }
+    }
+
+    /// `SitOrStand()`.
+    pub(crate) fn sit_or_stand() -> Self {
+        Self {
+            state: 0,
+            toggle: true,
+        }
+    }
 }
 
 /// `SMSG_STANDSTATE_UPDATE` for our body (the eat and drink sit, the stand on damage), applied by

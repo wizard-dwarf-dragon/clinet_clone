@@ -862,7 +862,7 @@ fn set_craft_spell_selects_the_builder_like_the_trainer_hover_does() {
         tooltip,
         name: name.into(),
         sub_name: String::new(),
-        difficulty: TradeSkillDifficulty::Optimal,
+        difficulty: TradeSkillDifficulty::Optimal.into(),
         num_available: 1,
         icon: Some("Interface\\Icons\\Spell_Holy_Heal".into()),
         description: Some("the OLD two-line stub's second line".into()),
@@ -870,6 +870,7 @@ fn set_craft_spell_selects_the_builder_like_the_trainer_hover_does() {
         reagents: vec![],
         tools: vec![],
         spell_level: 0,
+        ..Default::default()
     };
     s.set_craft(Some(CraftState {
         name: "Enchanting".into(),

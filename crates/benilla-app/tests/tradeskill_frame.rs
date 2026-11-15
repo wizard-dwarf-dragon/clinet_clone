@@ -190,8 +190,8 @@ fn collapse_all_tab_and_filter_dropdowns_work_end_to_end() {
     assert_eq!(s.eval::<i64>("return GetNumTradeSkills()").unwrap(), 5);
 }
 
-/// A 1.12 craft list has no headers, so `Blizzard_CraftUI.lua:269-282` always hides the Craft
-/// window's CollapseAll tab.
+/// A craft list of one group (all of stock Enchanting) has no headers, so
+/// `Blizzard_CraftUI.lua:269-282` hides the Craft window's CollapseAll tab.
 #[test]
 fn craft_collapse_tab_loads_with_text_and_stays_hidden_for_a_flat_list() {
     benilla_formats::wow_data_or_skip!();
@@ -213,6 +213,52 @@ fn craft_collapse_tab_loads_with_text_and_stays_hidden_for_a_flat_list() {
             .unwrap(),
         "zero headers → the tab hides (ref l.269-282's own scan)"
     );
+}
+
+/// A list of two groups, as the realm's Dreamsteel (Mining) beside Enchanting makes, draws the
+/// stock window's header rows and its CollapseAll tab, and the button reads `ENSCRIBE`'s "Enchant".
+#[test]
+fn craft_headers_show_the_collapse_tab_and_fold_in_the_stock_window() {
+    benilla_formats::wow_data_or_skip!();
+    let mut s = UiScript::new().unwrap();
+    load_ui(&s);
+    let recipe = |spell_id: u32, name: &str, group: u32, line: &str| CraftRecipe {
+        spell_id,
+        name: name.into(),
+        difficulty: TradeSkillDifficulty::Medium.into(),
+        num_available: 1,
+        tooltip: CraftTooltip::Spell(spell_id),
+        group,
+        skill_line: Some(line.into()),
+        ..Default::default()
+    };
+    s.set_craft(Some(CraftState {
+        name: "Enchanting".into(),
+        rank: 100,
+        max_rank: 150,
+        craft_type: 3,
+        recipes: vec![
+            recipe(7420, "Enchant Bracer - Minor Health", 333, "Enchanting"),
+            recipe(57121, "Dreamsteel", 186, "Mining"),
+        ],
+    }));
+    s.fire_event("CRAFT_SHOW", vec![]);
+    assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
+    assert!(
+        s.eval::<bool>("return CraftExpandButtonFrame:IsShown()")
+            .unwrap(),
+        "two headers → the tab shows"
+    );
+    assert_eq!(
+        s.eval::<String>("return CraftCreateButton:GetText()")
+            .unwrap(),
+        "Enchant"
+    );
+    assert_eq!(s.eval::<i64>("return GetNumCrafts()").unwrap(), 4);
+    // The tab collapses everything: the two headers stay.
+    s.run("CraftCollapseAllButton:Click()").unwrap();
+    assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
+    assert_eq!(s.eval::<i64>("return GetNumCrafts()").unwrap(), 2);
 }
 
 /// `TradeSkillItemTemplate` (`Blizzard_TradeSkillUI.xml:11-35`) and `CraftItemTemplate`
@@ -542,7 +588,7 @@ fn a_hovered_or_selected_craft_row_paints_its_label_white() {
         spell_id,
         name: name.into(),
         sub_name: String::new(),
-        difficulty: TradeSkillDifficulty::Medium,
+        difficulty: TradeSkillDifficulty::Medium.into(),
         num_available: 1,
         icon: Some("Interface\\Icons\\Spell_Holy_Heal".into()),
         description: None,
@@ -551,6 +597,7 @@ fn a_hovered_or_selected_craft_row_paints_its_label_white() {
         tools: vec![],
         tooltip: CraftTooltip::Spell(spell_id),
         spell_level: 0,
+        ..Default::default()
     };
     s.set_craft(Some(CraftState {
         name: "Enchanting".into(),

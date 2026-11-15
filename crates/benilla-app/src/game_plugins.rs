@@ -1024,7 +1024,12 @@ pub(crate) mod schedule_tests {
     /// pair is against avian's `update_moved_collider_aabbs`, the one `ui_unit::feed_unit_reach`
     /// carries for the same ray: a sight line traced against a collider tree one frame stale
     /// decides nothing the next frame's push does not restate.
-    const UPDATE_ACTIONABLE_CEILING: usize = 4_993;
+    /// 2026-11-14, +1: `ui_craft::feed_craft` reading the pet bar and the creature cache for a
+    /// Beast Training row's training-point cost (`GetCraftInfo`'s sixth value). The new pair is
+    /// `entities::evict_display_caches`, a `NameCache` writer that only drops display rows; the
+    /// pet's family record read a frame either side of it is the same one, and the feed's own
+    /// memo repushes whatever moved on the next frame.
+    const UPDATE_ACTIONABLE_CEILING: usize = 4_994;
     const UPDATE_ACTIONABLE_SLACK: usize = 40;
 
     fn ratchet(what: &str, n: usize, ceiling: usize, slack: usize) {

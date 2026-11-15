@@ -1,7 +1,8 @@
 //! The engine verbs stock `ChatFrame.lua`'s slash handlers call that are not sends, channels or
 //! window state: `DoEmote` (`0x49fd30`), `RandomRoll` (`0x48c7b0`), `AssistByName` (`0x489c40`),
-//! `UninviteByName` (`0x48a610`), `ConsoleExec`, `LoggingChat` and `LoggingCombat`. Each is a
-//! queue or a flag the app drains.
+//! `UninviteByName` (`0x48a610`), `ConsoleExec`, `LoggingChat` and `LoggingCombat`, and
+//! `SitOrStand` (`0x48b920`), the `X` key's body in 1.12 `Bindings.xml`. Each is a queue or a flag
+//! the app drains.
 
 use mlua::{Lua, MultiValue, Value};
 
@@ -46,6 +47,12 @@ impl super::UiScript {
     /// `DoEmote` calls since the last drain.
     pub fn take_emote_requests(&mut self) -> Vec<EmoteRequest> {
         std::mem::take(&mut self.model_mut().emote_requests)
+    }
+
+    /// `SitOrStand()` calls since the last drain. The app runs each as the `X` key: a sit from
+    /// standing, else a stand, through the one stand-state setter and its gate.
+    pub fn take_sit_or_stand_requests(&mut self) -> u32 {
+        std::mem::take(&mut self.model_mut().sit_or_stand_requests)
     }
 
     /// `RandomRoll(min, max)` calls since the last drain, each a `CMSG_RANDOM_ROLL`.
@@ -95,6 +102,16 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 }
                 .filter(|t| !t.is_empty()),
             });
+            Ok(())
+        })?,
+    )?;
+
+    // pfUI's autoshift and LazyPig call it on `SPELL_FAILED_NOT_STANDING`.
+    g.set(
+        "SitOrStand",
+        lua.create_function(|lua, ()| {
+            let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+            model.sit_or_stand_requests = model.sit_or_stand_requests.saturating_add(1);
             Ok(())
         })?,
     )?;
@@ -229,6 +246,14 @@ mod tests {
             ]
         );
         assert!(s.take_emote_requests().is_empty(), "drained");
+    }
+
+    #[test]
+    fn sit_or_stand_queues_one_toggle_per_call() {
+        let mut s = UiScript::new().unwrap();
+        s.run("SitOrStand() SitOrStand()").unwrap();
+        assert_eq!(s.take_sit_or_stand_requests(), 2);
+        assert_eq!(s.take_sit_or_stand_requests(), 0, "drained");
     }
 
     /// The second argument is a string, never a unit token: `"target"` is a name like any other,

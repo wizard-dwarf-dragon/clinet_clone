@@ -221,7 +221,7 @@ pub(crate) fn start_attack_local(
     // Starting an attack stands you up (`0x5ecc9b`), after the attackability check but before
     // the range logic and the already-attacking skip, so a re-issued or out-of-reach attack
     // stands you too.
-    commands.write_message(crate::player::StandStateRequest { state: 0 });
+    commands.write_message(crate::player::StandStateRequest::to(0));
     if !engaged || stop_in_flight {
         let _ = net
             .0

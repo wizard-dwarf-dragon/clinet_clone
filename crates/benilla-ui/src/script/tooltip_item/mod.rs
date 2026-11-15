@@ -16,7 +16,7 @@ use super::object::frame_handle_of;
 use super::tooltip::{append_line, clear_content, fire_cleared, show_or_hide_empty};
 use super::{ItemTemplateView, Model};
 
-mod names;
+pub(in crate::script) mod names;
 mod render;
 
 use names::{quality_color, GRAY, WHITE};
@@ -1140,11 +1140,7 @@ pub(super) fn install_methods(lua: &Lua, m: &Table) -> mlua::Result<()> {
             |lua, (this, craft_index, reagent_index): (Table, usize, usize)| {
                 let found = {
                     let model = lua.app_data_ref::<Model>().expect("model app_data");
-                    let Some(c) = &model.craft else {
-                        return Ok(());
-                    };
-                    let Some(recipe) = craft_index.checked_sub(1).and_then(|i| c.recipes.get(i))
-                    else {
+                    let Some(recipe) = crate::script::craft::recipe(&model, craft_index) else {
                         return Ok(());
                     };
                     reagent_index

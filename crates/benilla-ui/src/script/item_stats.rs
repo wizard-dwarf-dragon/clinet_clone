@@ -130,6 +130,9 @@ pub struct ItemTemplateView {
     pub area: u32,
     /// `Map.dbc` map the item is confined to; 0 for anywhere.
     pub map: u32,
+    /// `(spell name, charges)` for each spell slot whose id names a `Spell.dbc` row, in slot
+    /// order: `GetTradeSkillItemStats`' `ITEM_SPELL_EFFECT` lines.
+    pub spell_slots: Vec<(String, i32)>,
     /// Every template spell block in wire order, raw: [`Self::spell_triggers`] keeps only the
     /// blocks whose tooltip text resolved, and none of the numbers.
     pub item_spells: Vec<ItemSpellView>,

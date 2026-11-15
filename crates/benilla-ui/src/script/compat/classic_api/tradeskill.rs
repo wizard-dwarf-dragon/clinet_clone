@@ -284,7 +284,7 @@ mod tests {
                 tooltip: CraftTooltip::Spell(7418),
                 name: "Enchant Bracer - Minor Health".into(),
                 sub_name: String::new(),
-                difficulty: TradeSkillDifficulty::Optimal,
+                difficulty: TradeSkillDifficulty::Optimal.into(),
                 num_available: 0,
                 icon: None,
                 description: None,
@@ -292,6 +292,7 @@ mod tests {
                 reagents: vec![],
                 tools: vec![],
                 spell_level: 0,
+                ..Default::default()
             }],
         }));
         assert_eq!(

@@ -236,6 +236,13 @@ fn template_view(
         sheath: t.sheath,
         area: t.area,
         map: t.map,
+        // `GetTradeSkillItemStats`' effect lines: each slot whose spell has a row, by name.
+        spell_slots: t
+            .spells
+            .iter()
+            .filter(|s| s.spell_id != 0)
+            .filter_map(|s| spell_name(s.spell_id).map(|n| (n, s.charges)))
+            .collect(),
         item_spells: t
             .spells
             .iter()

@@ -184,6 +184,36 @@ fn real_skill_line_ability_reads_requirement_and_trivial_ranks() {
     }
 }
 
+/// A pet ability's row on its family's line carries the training-point cost `GetCraftInfo`
+/// answers and the next rank: Bite on the Wolf line (208), read off the raw file.
+#[test]
+fn real_line_ability_reads_training_points_and_the_next_rank() {
+    let data = crate::wow_data_or_skip!();
+    let mut chain = crate::open_chain(&data).expect("open chain");
+    let cat = load_skill_line_catalog(&mut chain).expect("load skill lines");
+    let bite = |spell| cat.line_ability(208, spell).copied();
+    assert_eq!(
+        bite(17253),
+        Some(LineAbility {
+            superseded_by: 17255,
+            train_points: 1
+        })
+    );
+    assert_eq!(bite(17255).map(|r| r.train_points), Some(4));
+    assert_eq!(
+        bite(17261).map(|r| r.superseded_by),
+        Some(0),
+        "the last rank"
+    );
+    // Every biting family has its own row; the shared hunter-pet line has none.
+    assert_eq!(
+        cat.line_ability(209, 17253).map(|r| r.train_points),
+        Some(1),
+        "Cat"
+    );
+    assert_eq!(cat.line_ability(270, 17253), None);
+}
+
 /// Expected values read off the raw `SkillLineCategory.dbc`.
 #[test]
 fn real_skill_categories_name_and_order_the_pane_groups() {

@@ -48,12 +48,15 @@ pub(super) fn update(
         apply_locally(player, s, stand_now, body, sheath);
     }
     let stand_state = player.stand_pending.unwrap_or(stand_byte);
-    // The queued asks (the `/sit` family) ran in the reference's message pass, before the X key
-    // is read; the last writer wins, and all land on the single commit below.
-    let mut request_stand = asks.read().last().map(|r| r.state);
-    if binds.fired(crate::bindings::cmd::SIT_OR_STAND) {
-        request_stand = Some(u8::from(stand_state == 0));
-    }
+    // The queued asks (the `/sit` family, and Lua's `SitOrStand`, which is the X key's body) ran
+    // in the reference's message pass, before the X key is read; the last writer wins, and all
+    // land on the single commit below. Two toggles in one frame still make one change: each reads
+    // the same committed state.
+    let mut request_stand = asked_state(
+        asks.read().last().copied(),
+        binds.fired(crate::bindings::cmd::SIT_OR_STAND),
+        stand_state,
+    );
     // Movement stands us up, volunteered, as the server never does: translation, a keyboard turn
     // and jump reach the stand wrapper `0x60be30(0)` from any nonzero state; a left-drag orbit
     // does not, nor a right-drag turn (`0x514f50` skips its stand arm while the button is held),
@@ -162,6 +165,16 @@ fn apply_locally(
 
 /// `0x5f0790`'s early-out (`0x5f0799`): the predicted stand state is written only on a change.
 /// Returns whether it was.
+/// The stand state this frame's asks request, before the gate: the last queued ask, then the X
+/// key over it. A toggle (the key, or Lua's `SitOrStand`) sits from standing and else stands.
+fn asked_state(last: Option<StandStateRequest>, x_key: bool, stand_state: u8) -> Option<u8> {
+    let toggle = u8::from(stand_state == 0);
+    if x_key {
+        return Some(toggle);
+    }
+    last.map(|r| if r.toggle { toggle } else { r.state })
+}
+
 fn predict(pending: &mut Option<u8>, s: u8, stand_now: u8) -> bool {
     if s == stand_now {
         return false;
@@ -172,7 +185,27 @@ fn predict(pending: &mut Option<u8>, s: u8, stand_now: u8) -> bool {
 
 #[cfg(test)]
 mod setter_tests {
-    use super::predict;
+    use super::{asked_state, predict, StandStateRequest};
+
+    /// `SitOrStand()` is the X key: a standing body sits, any other posture stands, and a plain
+    /// ask keeps its own state.
+    #[test]
+    fn a_sit_or_stand_ask_toggles_like_the_x_key() {
+        let toggle = Some(StandStateRequest::sit_or_stand());
+        assert_eq!(asked_state(toggle, false, 0), Some(1));
+        assert_eq!(asked_state(toggle, false, 1), Some(0));
+        assert_eq!(asked_state(toggle, false, 8), Some(0), "kneeling stands");
+        assert_eq!(
+            asked_state(Some(StandStateRequest::to(3)), false, 0),
+            Some(3)
+        );
+        assert_eq!(
+            asked_state(Some(StandStateRequest::to(3)), true, 0),
+            Some(1),
+            "X wins"
+        );
+        assert_eq!(asked_state(None, false, 1), None);
+    }
 
     #[test]
     fn the_local_half_writes_the_prediction_only_on_a_change() {

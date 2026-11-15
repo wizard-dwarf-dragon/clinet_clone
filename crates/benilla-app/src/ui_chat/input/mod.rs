@@ -198,6 +198,13 @@ pub(super) fn drain_chat_input(
         return;
     };
     let mut queue = engine_verbs(&mut script, emotes.as_deref());
+    // `SitOrStand()` is the X key's toggle, which the stand setter resolves against the committed
+    // state; however many calls queued, one toggle reads that state once.
+    if script.take_sit_or_stand_requests() > 0 {
+        chat_out
+            .stand
+            .write(crate::player::StandStateRequest::sit_or_stand());
+    }
     // benilla's own commands, from the `SlashCmdList` entries in `ScriptLogFrame.xml` once the
     // stock `ChatEdit_ParseText` has found no built-in, and probe lines.
     for raw in script.take_chat_input() {
@@ -746,7 +753,7 @@ pub(super) fn drain_chat_input(
                 if let Some(state) = posture {
                     chat_out
                         .stand
-                        .write(crate::player::StandStateRequest { state: state as u8 });
+                        .write(crate::player::StandStateRequest::to(state as u8));
                 }
                 let target = emote_target(
                     arg.as_deref(),

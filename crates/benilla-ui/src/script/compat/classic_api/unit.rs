@@ -181,7 +181,7 @@ mod tests {
                 tooltip: crate::script::CraftTooltip::Spell(683),
                 name: "Enchant Weapon - Minor Health".into(),
                 sub_name: String::new(),
-                difficulty: crate::script::TradeSkillDifficulty::Optimal,
+                difficulty: crate::script::TradeSkillDifficulty::Optimal.into(),
                 num_available: 1,
                 icon: None,
                 description: None,
@@ -195,6 +195,7 @@ mod tests {
                 }],
                 tools: Vec::new(),
                 spell_level: 0,
+                ..Default::default()
             }],
         }));
 

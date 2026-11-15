@@ -7,11 +7,13 @@ use bevy::prelude::*;
 
 use benilla_formats::{
     SPELL_ATTR_IS_TRADESKILL, SPELL_EFFECT_CREATE_ITEM, SPELL_EFFECT_ENCHANT_ITEM,
-    SPELL_EFFECT_ENCHANT_ITEM_TEMPORARY, SPELL_EFFECT_LEARN_SPELL,
+    SPELL_EFFECT_ENCHANT_ITEM_TEMPORARY, SPELL_EFFECT_LEARN_PET_SPELL, SPELL_EFFECT_LEARN_SPELL,
 };
 use benilla_protocol::messages::PLAYER_SKILL_SLOTS;
 use benilla_protocol::{SessionEvent, SessionEventKind};
-use benilla_ui::script::{CraftReagent, CraftRecipe, CraftState, CraftTooltip, UiScript};
+use benilla_ui::script::{
+    CraftDifficulty, CraftReagent, CraftRecipe, CraftState, CraftTooltip, UiScript,
+};
 
 use crate::entities::ItemDisplays;
 use crate::items::Items;
@@ -92,6 +94,162 @@ fn craft_tooltip(spell_id: u32, d: &benilla_formats::SpellDisplay) -> CraftToolt
 }
 
 /// Builds the craft snapshot, `None` while the window is closed or the catalogs are not loaded.
+/// `TARGET_PET`, the implicit target a pet-learn effect aims at.
+const TARGET_PET: u32 = 5;
+
+/// The pet the craft rows read: the pet bar's unit (`0xb714a0`), its family's two ability lines
+/// (`CreatureFamily.dbc` `skillLine[2]`, `0x60c7f3`) and its book, the bar packet's spells that
+/// pass the book's gate (`0x4b2f90`).
+struct CraftPet<'a> {
+    guid: u64,
+    lines: [u32; 2],
+    race: u8,
+    class: u8,
+    book: Vec<u32>,
+    skill_lines: &'a benilla_formats::SkillLineCatalog,
+    spells: &'a benilla_formats::SpellCatalog,
+}
+
+impl<'a> CraftPet<'a> {
+    /// The pet bar's unit, `None` without a bar, a streamed unit or a cached creature record.
+    fn of(
+        bar: &crate::ui_pet::PetBar,
+        objects: &Objects,
+        names: &crate::names::NameCache,
+        families: Option<&crate::ui_pet_stats::PetFamilyTables>,
+        skill_lines: &'a benilla_formats::SkillLineCatalog,
+        spells: &'a benilla_formats::SpellCatalog,
+    ) -> Option<Self> {
+        let guid = bar.spells.pet_guid;
+        let fields = objects.object(guid).filter(|_| guid != 0)?;
+        let family = names.creature_record(fields.object_entry()?)?.pet_family;
+        let lines = families?.families.get(family)?.skill_lines;
+        Some(Self {
+            guid,
+            lines,
+            race: fields.unit_race().unwrap_or(0),
+            class: fields.unit_class().unwrap_or(0),
+            book: bar
+                .spells
+                .spells
+                .iter()
+                .map(|e| e.action())
+                .filter(|&s| spells.get(s).is_some_and(|d| d.in_pet_book()))
+                .collect(),
+            skill_lines,
+            spells,
+        })
+    }
+
+    /// `FindSkillLineAbility` (`0x60c7c0`) for a creature: the first row on its family's lines,
+    /// in their order.
+    fn ability(&self, spell: u32) -> Option<(u32, benilla_formats::LineAbility)> {
+        self.lines.into_iter().find_map(|line| {
+            self.skill_lines
+                .line_ability(line, spell)
+                .map(|row| (line, *row))
+        })
+    }
+
+    /// `KnowsSpell` (`0x60c740`) for the pet: the spells of its book.
+    fn knows(&self, spell: u32) -> bool {
+        self.book.contains(&spell)
+    }
+
+    /// `KnowsHigherRank` (`0x60c8d0`): a later rank down the ability rows' supersede chain that
+    /// the pet knows.
+    fn knows_higher_rank(&self, spell: u32) -> bool {
+        let mut row = self.ability(spell);
+        for _ in 0..16 {
+            let Some((_, r)) = row.filter(|(_, r)| r.superseded_by > 0) else {
+                return false;
+            };
+            if self.knows(r.superseded_by) {
+                return true;
+            }
+            row = self.ability(r.superseded_by);
+        }
+        false
+    }
+
+    /// `GetSpellRequiredLevel` (`0x60c840`): `None` without a spell record or an ability row,
+    /// else the spell's `spellLevel` raised to the `SkillRaceClassInfo` level of the row's line
+    /// for the pet's race and class, when one admits them.
+    fn required_level(&self, spell: u32) -> Option<i32> {
+        let d = self.spells.get(spell)?;
+        let (line, _) = self.ability(spell)?;
+        let level = d.spell_level as i32;
+        Some(
+            match self.skill_lines.race_class(line, self.race, self.class) {
+                Some(rc) => level.max(rc.min_level as i32),
+                None => level,
+            },
+        )
+    }
+
+    /// `GetCraftInfo`'s training-point cost and required level (`0x4f6fe6`-`0x4f7093`): each
+    /// effect slot that is `LEARN_SPELL` aimed at the pet or `LEARN_PET_SPELL` names a learned
+    /// spell; its ability row's `reqtrainpoints`, written only when found, and its required
+    /// level, written only when known. The last such slot wins.
+    fn cost_and_level(&self, d: &benilla_formats::SpellDisplay) -> (u32, i32) {
+        let (mut cost, mut level) = (0, 0);
+        for i in 0..3 {
+            let effect = d.effects[i];
+            let pet_learn = (effect == SPELL_EFFECT_LEARN_SPELL
+                && d.effect_implicit_target_a[i] == TARGET_PET)
+                || effect == SPELL_EFFECT_LEARN_PET_SPELL;
+            if !pet_learn {
+                continue;
+            }
+            let taught = d.effect_trigger_spell[i];
+            if let Some((_, row)) = self.ability(taught) {
+                cost = row.train_points;
+            }
+            if let Some(l) = self.required_level(taught) {
+                level = l;
+            }
+        }
+        (cost, level)
+    }
+}
+
+/// A craft row's bucket (`0x4f61a8`-`0x4f63cc`). A missing ability row or a trivial high of 0
+/// leaves 0, `none` (`0x4f61dd`, `0x4f61ea`); otherwise the trade skill's ladder on the line's
+/// rank. A row still at 0 is `used` (`0x4f62f7`) when its first `LEARN_SPELL` (`0x4f6310`)
+/// teaches a spell the player knows, or, aimed at the pet (either target 5), one the unit
+/// `UNIT_FIELD_SUMMON` names knows or has a higher rank of (`0x4f6369`-`0x4f63cc`); only the pet
+/// bar's unit knows anything (`0x60c77a`).
+fn craft_bucket(
+    d: &benilla_formats::SpellDisplay,
+    sla: Option<&benilla_formats::SlaInfo>,
+    effective: u32,
+    known: &std::collections::BTreeSet<u32>,
+    summon: Option<u64>,
+    pet: Option<&CraftPet>,
+) -> CraftDifficulty {
+    if let Some(sla) = sla.filter(|a| a.trivial_high != 0) {
+        return crate::ui_tradeskill::difficulty(effective, sla.trivial_low, sla.trivial_high)
+            .into();
+    }
+    let Some(i) = (0..3).find(|&i| d.effects[i] == SPELL_EFFECT_LEARN_SPELL) else {
+        return CraftDifficulty::None;
+    };
+    let taught = d.effect_trigger_spell[i];
+    let at_pet =
+        d.effect_implicit_target_a[i] == TARGET_PET || d.effect_implicit_target_b[i] == TARGET_PET;
+    let used = if at_pet {
+        pet.filter(|p| summon == Some(p.guid))
+            .is_some_and(|p| p.knows(taught) || p.knows_higher_rank(taught))
+    } else {
+        known.contains(&taught)
+    };
+    if used {
+        CraftDifficulty::Used
+    } else {
+        CraftDifficulty::None
+    }
+}
+
 fn feed_craft(
     script: Option<NonSendMut<UiScript>>,
     open: Res<CraftOpen>,
@@ -104,6 +262,12 @@ fn feed_craft(
     objects: Objects,
     items: Res<Items>,
     commands: Res<NetCommands>,
+    // The pet a Beast Training row reads: its bar, its creature record and its family's lines.
+    pet: (
+        Res<crate::ui_pet::PetBar>,
+        Res<crate::names::NameCache>,
+        Option<Res<crate::ui_pet_stats::PetFamilyTables>>,
+    ),
     mut last: Local<crate::ui_script::VmMemo<Option<CraftState>>>,
 ) {
     let Some(mut script) = script else {
@@ -131,9 +295,20 @@ fn feed_craft(
             home_area: None,
             text: &text,
         };
+        let (bar, names, families) = &pet;
+        let pet = CraftPet::of(
+            bar,
+            &objects,
+            names,
+            families.as_deref(),
+            &skill_lines.catalog,
+            &spells.catalog,
+        );
+        let summon = store.0.unit_summon();
         // Admission (`0x5e9c20`): known, not hidden (`Attributes & 0x20`), and `castUI` equal to
         // the craft type. The client walks its per-type list (`CGPlayer_C + 0x1cd0 + 0x10*type`)
-        // and never consults `SkillLineAbility` for membership.
+        // and never consults `SkillLineAbility` for membership: a spell with no ability row is a
+        // row of group 0, as the realm's fishing lures are.
         let recipes: Vec<CraftRecipe> = actions
             .spells
             .iter()
@@ -144,7 +319,7 @@ fn feed_craft(
             })
             .filter_map(|&s| {
                 let d = spells.catalog.get(s)?;
-                let sla = skill_lines.catalog.ability(s)?;
+                let sla = skill_lines.catalog.ability(s);
                 let mut reagents = Vec::new();
                 let mut num_available = u32::MAX;
                 for &(entry, need) in d.reagents.iter().filter(|&&(e, n)| e != 0 && n != 0) {
@@ -191,14 +366,19 @@ fn feed_craft(
                     SPELL_EFFECT_ENCHANT_ITEM | SPELL_EFFECT_ENCHANT_ITEM_TEMPORARY
                 );
                 let icon = craft_icon(d);
+                let (training_point_cost, required_level) =
+                    pet.as_ref().map_or((0, 0), |p| p.cost_and_level(d));
                 Some(CraftRecipe {
                     spell_id: s,
                     name: d.name.clone(),
                     sub_name: d.rank.clone().unwrap_or_default(),
-                    difficulty: crate::ui_tradeskill::difficulty(
+                    difficulty: craft_bucket(
+                        d,
+                        sla,
                         effective,
-                        sla.trivial_low,
-                        sla.trivial_high,
+                        &actions.spells,
+                        summon,
+                        pet.as_ref(),
                     ),
                     num_available,
                     icon,
@@ -212,11 +392,18 @@ fn feed_craft(
                     tooltip: craft_tooltip(s, d),
                     // `spellLevel` at `+0x74` (column 29), not `baseLevel` (column 28).
                     spell_level: d.spell_level,
+                    // The group key is the ability row's line (`0x4f61b1`), 0 with none.
+                    group: sla.map_or(0, |a| a.skill_id),
+                    skill_line: sla
+                        .and_then(|a| skill_lines.catalog.line(a.skill_id))
+                        .map(|l| l.name.clone()),
+                    training_point_cost,
+                    required_level,
                 })
             })
             .collect();
-        // No sort here: the engine orders the rows by the craft type's own comparator
-        // (`benilla_ui::script::craft::recipe_order`).
+        // No sort here: the engine groups and orders the rows by the craft type's own comparator
+        // (`benilla_ui::script::craft`'s row array).
         Some(CraftState {
             name,
             rank,
