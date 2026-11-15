@@ -1115,6 +1115,9 @@ fn decode_objects(objects: Vec<Object>) -> Vec<SessionEvent> {
                 movement,
                 mask,
             } => {
+                if movement.is_self {
+                    out.push(SessionEvent::ActivePlayer { guid });
+                }
                 // Items have no pose: route them before the placement gate, which would drop them.
                 if matches!(object_type, ObjectType::Item | ObjectType::Container) {
                     out.push(SessionEvent::ItemCreate {

@@ -22,15 +22,22 @@ pub(crate) fn apply_net_updates(world: &mut World) {
 
 /// Tags our own streamed entity with [`SelfPlayer`] by matching [`Guid`] against [`SelfGuid`].
 /// A pass of its own, not at spawn, so either arrival order of our guid and our create block works;
-/// a cross-map worldport re-streams the avatar and it is tagged again.
+/// a cross-map worldport re-streams the avatar and it is tagged again. A body whose guid is no
+/// longer ours loses the tag: a battleground re-keys the player (`session::active_player`).
 pub(super) fn tag_self_player(
     mut commands: Commands,
     self_guid: Res<SelfGuid>,
     untagged: Query<(Entity, &Guid), Without<SelfPlayer>>,
+    tagged: Query<(Entity, &Guid), With<SelfPlayer>>,
 ) {
     let Some(me) = self_guid.0 else {
         return;
     };
+    for (entity, guid) in &tagged {
+        if guid.0 != me {
+            commands.entity(entity).remove::<SelfPlayer>();
+        }
+    }
     for (entity, guid) in &untagged {
         if guid.0 == me {
             // Identity only: `MovementState` belongs to the body we steer (`player::embody`).

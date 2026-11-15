@@ -255,3 +255,69 @@ fn a_change_on_a_live_mover_keeps_its_other_slots() {
 fn a_change_with_no_speed_set_invents_none() {
     assert!(speeds_after(vec![create_with_speeds(None), force_run(7.0)]).is_none());
 }
+
+/// A battleground shared between realms streams our body under a guid of its own, flagged
+/// `UPDATEFLAG_SELF`: the reference makes that guid the active player (`0x466237`..`0x466254`),
+/// so ours follows it, our name with it, and the `SelfPlayer` tag moves off the login guid's body.
+#[test]
+fn a_self_flagged_create_under_a_new_guid_makes_that_body_ours() {
+    use bevy::ecs::system::RunSystemOnce;
+
+    use crate::names::NameCache;
+    use crate::net::{Guid, SelfGuid, SelfPlayer};
+
+    const LOGIN: u64 = 1_000_160_201;
+    const BG: u64 = 0xF921_5E47;
+    let mut app = crate::game_plugins::schedule_tests::headless_client();
+    let (tx, rx) = crossbeam_channel::unbounded();
+    app.insert_resource(NetEvents(rx));
+    let world = app.world_mut();
+    world.resource_mut::<SelfGuid>().0 = Some(LOGIN);
+    world
+        .resource_mut::<NameCache>()
+        .insert_player(LOGIN, "Gromgosh".into(), None);
+    let old_body = world.spawn((Guid(LOGIN), SelfPlayer)).id();
+
+    let SessionEvent::ObjectCreate { fields, .. } = create() else {
+        unreachable!()
+    };
+    tx.send(SessionEvent::ActivePlayer { guid: BG }).unwrap();
+    tx.send(SessionEvent::ObjectCreate {
+        guid: BG,
+        kind: EntityKind::Player,
+        display_id: None,
+        position: [1.0, 2.0, 3.0],
+        orientation: 0.0,
+        scale: 1.0,
+        speeds: None,
+        mover: None,
+        transport_progress: None,
+        transport: None,
+        spline: None,
+        fields,
+    })
+    .unwrap();
+    super::apply_net_updates(world);
+    world.run_system_once(super::tag_self_player).unwrap();
+
+    assert_eq!(world.resource::<SelfGuid>().0, Some(BG));
+    assert_eq!(
+        world.resource::<NameCache>().peek(BG),
+        Some("Gromgosh"),
+        "our name follows the guid, so \"player\" never queries"
+    );
+    let body = world.resource::<GuidIndex>().0[&BG];
+    assert!(world.get::<SelfPlayer>(body).is_some(), "the new body is ours");
+    assert!(
+        world.get::<SelfPlayer>(old_body).is_none(),
+        "the login guid's body is no longer ours"
+    );
+
+    // Back out of the battleground: the server names the login guid ours again.
+    tx.send(SessionEvent::ActivePlayer { guid: LOGIN }).unwrap();
+    super::apply_net_updates(world);
+    world.run_system_once(super::tag_self_player).unwrap();
+    assert_eq!(world.resource::<SelfGuid>().0, Some(LOGIN));
+    assert!(world.get::<SelfPlayer>(old_body).is_some());
+    assert!(world.get::<SelfPlayer>(body).is_none());
+}

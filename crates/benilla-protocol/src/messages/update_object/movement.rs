@@ -36,6 +36,9 @@ impl ObjectType {
     }
 }
 
+/// `UPDATEFLAG_SELF`: this create is the receiving client's own player. The reference makes the
+/// block's guid the active player on it (`0x466237`..`0x466254`), its only write of that guid.
+const UPDATE_FLAG_SELF: u8 = 0x01;
 const UPDATE_FLAG_TRANSPORT: u8 = 0x02;
 const UPDATE_FLAG_MELEE_ATTACKING: u8 = 0x04;
 const UPDATE_FLAG_HIGH_GUID: u8 = 0x08;
@@ -97,6 +100,8 @@ pub struct MovementBlock {
     pub transport: Option<TransportPose>,
     /// The path this unit is already walking at create (`MOVEFLAG_SPLINE_ENABLED`).
     pub spline: Option<CreateSpline>,
+    /// `UPDATEFLAG_SELF`: the block is our own player, whatever guid it carries.
+    pub is_self: bool,
 }
 
 impl MovementBlock {
@@ -206,6 +211,7 @@ impl MovementBlock {
             transport_progress,
             transport,
             spline,
+            is_self: update_flag & UPDATE_FLAG_SELF != 0,
         })
     }
 }

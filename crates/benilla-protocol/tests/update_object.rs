@@ -768,3 +768,38 @@ fn values_update_decodes_player_visible_item_entries() {
         "slot out of range (19 slots, 0..=18)"
     );
 }
+
+/// `UPDATEFLAG_SELF` (0x01) names the receiving client's own player, under whatever guid the block
+/// carries: the reference takes it as the active player before it looks the object up
+/// (`0x466237`..`0x466265`). A battleground shared between realms sends one with a guid of its own.
+#[test]
+fn a_self_flagged_create_names_its_guid_our_player_before_the_create() {
+    const BG_GUID: u64 = 0xF921_5E47;
+    let mut body = 1u32.to_le_bytes().to_vec();
+    body.push(0);
+    body.push(3); // CREATE_OBJECT2
+    write_packed_guid(BG_GUID, &mut body).unwrap();
+    body.push(4); // TypeId::Player
+
+    body.push(0x21); // SELF | LIVING
+    body.extend_from_slice(&0u32.to_le_bytes()); // movement flags
+    body.extend_from_slice(&0u32.to_le_bytes()); // timestamp
+    for v in [1519.53f32, 1481.87, 352.02, 0.0] {
+        body.extend_from_slice(&v.to_le_bytes());
+    }
+    body.extend_from_slice(&0.0f32.to_le_bytes()); // fall_time
+    for v in [2.5f32, 7.0, 4.5, 4.722_222_3, 2.5, std::f32::consts::PI] {
+        body.extend_from_slice(&v.to_le_bytes());
+    }
+    body.push(0);
+
+    let packet = messages::parse_server(messages::opcode::SMSG_UPDATE_OBJECT, &body).unwrap();
+    match decode(packet).as_slice() {
+        [SessionEvent::ActivePlayer { guid: me }, SessionEvent::ObjectCreate { guid, kind, .. }] => {
+            assert_eq!(*me, BG_GUID);
+            assert_eq!(*guid, BG_GUID);
+            assert_eq!(*kind, EntityKind::Player);
+        }
+        other => panic!("expected ActivePlayer then ObjectCreate, got {other:?}"),
+    }
+}

@@ -161,6 +161,11 @@ pub enum SessionEvent {
     LogoutCancelled,
     /// The session ended; `reason` is human-readable.
     Disconnected { reason: String, end: SessionEnd },
+    /// A create block flagged `UPDATEFLAG_SELF`: `guid` is our own player from here on. Sent just
+    /// before that block's [`Self::ObjectCreate`], as the reference sets the active player before
+    /// it looks the object up (`0x466240` before `0x466265`). A battleground shared between realms
+    /// hands the player a guid of its own there, and only this flag announces it.
+    ActivePlayer { guid: u64 },
     /// A placed object entered view, its spawn identity decoded per object type.
     ObjectCreate {
         guid: u64,

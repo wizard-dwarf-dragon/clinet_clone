@@ -34,6 +34,7 @@ pub(super) fn register(app: &mut App) {
         .net_handler(K::CharacterLoginFailed, on_login_edge)
         .net_handler(K::CinematicTriggered, on_login_edge)
         .net_handler(K::Connected, on_connected)
+        .net_handler(K::ActivePlayer, on_active_player)
         .net_handler(K::LoggedOut, on_logged_out)
         .net_handler(K::Disconnected, on_disconnected)
         .net_handler(K::Teleport, on_mover_edge)
@@ -151,6 +152,12 @@ fn on_connected(In(ev): In<SessionEvent>, mut e: Edges, mut b: Bridge) {
             &mut b.names,
             &mut e.entered_world,
         );
+    }
+}
+
+fn on_active_player(In(ev): In<SessionEvent>, mut b: Bridge) {
+    if let SessionEvent::ActivePlayer { guid } = ev {
+        active_player(guid, &mut b.self_guid, &mut b.names);
     }
 }
 
@@ -425,6 +432,23 @@ fn connected(
         billing_time_rested,
         tutorial_flags,
     });
+}
+
+/// A create flagged `UPDATEFLAG_SELF` names our player, and the reference takes its guid as the
+/// active player unconditionally (`0x466237`..`0x466254`, the only write of it). That is the login
+/// guid everywhere but a battleground shared between realms, which hands the player a guid of its
+/// own and the login one back on leaving; without following it nothing is ours there (no body, a
+/// "player" unit that reads offline, no casts). Our name moves with the guid, so "player" still
+/// never queries, and `apply::tag_self_player` moves [`super::SelfPlayer`] to the new body.
+fn active_player(guid: u64, self_guid: &mut SelfGuid, names: &mut NameCache) {
+    let old = self_guid.0.replace(guid);
+    let Some(old) = old.filter(|&o| o != guid) else {
+        return;
+    };
+    info!("net: the server made guid {guid:#x} our player (was {old:#x})");
+    if let Some(name) = names.peek(old).map(str::to_owned) {
+        names.insert_player(guid, name, None);
+    }
 }
 
 /// `SMSG_LOGOUT_COMPLETE`: back to character select.
