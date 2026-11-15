@@ -70,8 +70,8 @@ fn reparent_to_nil_resets_strata_and_level() {
     assert_eq!(s.eval::<i64>("return F:GetFrameLevel()").unwrap(), 0);
 }
 
-/// A visible frame's reparent fires `OnHide` under the old parent, then `OnShow` down the subtree,
-/// where AtlasLoot's `SetFrameLevel(GetParent():GetFrameLevel()+1)` lifts a child back up.
+/// A visible frame's reparent fires `OnHide` under the old parent, then `OnShow` up the subtree,
+/// children first (`0x76aef5`), where AtlasLoot's `SetFrameLevel(GetParent():GetFrameLevel()+1)` lifts a child back up.
 #[test]
 fn a_visible_reparent_refires_onhide_then_onshow() {
     let s = script();
@@ -100,7 +100,7 @@ fn a_visible_reparent_refires_onhide_then_onshow() {
     let log: Vec<String> = s.eval("return log").unwrap();
     assert_eq!(
         log,
-        vec!["hide:RTOld", "show:RTNew", "kidshow"],
+        vec!["hide:RTOld", "kidshow", "show:RTNew"],
         "OnHide observes the OLD parent, OnShow the new, and the refire walks the subtree"
     );
     assert_eq!(
@@ -249,4 +249,35 @@ fn a_reparent_under_a_scale_change_moves_the_childs_rect() {
         widths.iter().any(|w| (w - 200.0).abs() < 1e-3),
         "the reparented child should be 100 x scale 2 = 200 screen units wide; got {widths:?}"
     );
+}
+
+/// A show notifies children before their parent (`0x76aef5`) and re-gates each as it reaches it
+/// (`0x76ae1d`): a child whose `OnShow` hides the parent leaves the parent's `OnShow` unfired,
+/// and the nested hide's own `OnHide`s are the only notifies the parent gets.
+#[test]
+fn a_show_notifies_children_first_and_skips_a_frame_a_handler_hid() {
+    let s = script();
+    s.run(
+        r#"
+        log = {}
+        P = CreateFrame("Frame", "GateParent") P:Hide()
+        C = CreateFrame("Frame", "GateChild", P)
+        P:SetScript("OnShow", function() table.insert(log, "P show") end)
+        P:SetScript("OnHide", function() table.insert(log, "P hide") end)
+        C:SetScript("OnHide", function() table.insert(log, "C hide") end)
+        C:SetScript("OnShow", function()
+            table.insert(log, "C show")
+            if HIDE_FROM_CHILD then P:Hide() end
+        end)
+        P:Show()
+        HIDE_FROM_CHILD = true
+        P:Hide()
+        log = {}
+        P:Show()
+        "#,
+    )
+    .unwrap();
+    assert!(s.errors().is_empty(), "{:?}", s.errors());
+    let log: Vec<String> = s.eval("return log").unwrap();
+    assert_eq!(log, vec!["C show", "C hide", "P hide"]);
 }

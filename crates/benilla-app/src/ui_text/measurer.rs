@@ -30,9 +30,15 @@ pub(crate) fn measure_request(
         alpha_gradient: None, // alpha never changes metrics
         // The gap between lines counts in the measured height (`0x5c2070`).
         spacing: r.spacing * rs,
+        max_lines: r.max_lines,
     };
     let wrap = r.wrap_width.map(|w| w * rs);
-    let (w, h) = super::measure_text(e, &r.text, wrap, spec());
+    // `0x7729b0` measures the string `0x771ec0` returns: with `maxLines` a wrapped text is cut to
+    // that many lines first, so a FontString with no height takes its height from the cut.
+    let cut = wrap
+        .filter(|_| r.max_lines > 0)
+        .and_then(|w| super::ellipsize_text(e, &r.text, w, 0.0, spec()));
+    let (w, h) = super::measure_text(e, cut.as_deref().unwrap_or(&r.text), wrap, spec());
     // `GetStringWidth` answers the unwrapped width (the extent measure `0x5c6940`), which only a
     // wrapped region needs a second pass for.
     let natural = if wrap.is_some() {

@@ -436,6 +436,7 @@ impl UiScript {
                     outline: font.outline,
                     alpha_gradient: None,
                     spacing: 0.0,
+                    max_lines: 0,
                     world_seat: false, // interface, not world
                 },
                 scale: paint.scale,

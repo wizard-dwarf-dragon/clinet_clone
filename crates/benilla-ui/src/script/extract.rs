@@ -416,6 +416,7 @@ impl UiScript {
                             outline: data.outline,
                             alpha_gradient: data.alpha_gradient,
                             spacing: data.spacing.unwrap_or(0.0),
+                            max_lines: data.max_lines,
                             // The owner's property: an addon's strings on a plate or a chat
                             // bubble slide with it. Both are world-seated — the app projects a
                             // world anchor for each every frame — so both want the one snap.

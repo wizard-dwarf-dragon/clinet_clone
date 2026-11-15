@@ -207,6 +207,7 @@ fn line_height(lua: &Lua, h: FrameHandle, rh: RegionHandle) -> Option<f32> {
             outline: d.outline,
             scale,
             spacing: 0.0,
+            max_lines: 0,
             text: ONE_LINE.to_string(),
             key,
         }

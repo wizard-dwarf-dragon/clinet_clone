@@ -39,6 +39,89 @@ mod loader_tests {
         );
     }
 
+    /// An instance's own single-valued children win over its template's: the template's load runs
+    /// first and the instance's after it, so the last `<Backdrop>`, `<HitRectInsets>`,
+    /// `<ResizeBounds>` and, inside a backdrop, the last `<EdgeSize>` and `<Color>` are the ones
+    /// that hold. The merged element lists the template's children ahead of the instance's.
+    #[test]
+    fn an_instances_own_children_win_over_its_templates() {
+        let s = UiScript::new().unwrap();
+        let doc = parse(
+            r#"<Ui>
+                <Frame name="LastWinsTemplate" virtual="true">
+                    <Size><AbsDimension x="100" y="100"/></Size>
+                    <HitRectInsets><AbsInset left="1" right="1" top="1" bottom="1"/></HitRectInsets>
+                    <ResizeBounds><minResize><AbsDimension x="10" y="10"/></minResize></ResizeBounds>
+                    <Backdrop bgFile="Interface\Template\Bg">
+                        <EdgeSize><AbsValue val="8"/></EdgeSize>
+                    </Backdrop>
+                </Frame>
+                <Frame name="LastWins" inherits="LastWinsTemplate">
+                    <HitRectInsets><AbsInset left="5" right="6" top="7" bottom="8"/></HitRectInsets>
+                    <ResizeBounds><minResize><AbsDimension x="40" y="30"/></minResize></ResizeBounds>
+                    <Backdrop bgFile="Interface\Instance\Bg">
+                        <EdgeSize><AbsValue val="12"/></EdgeSize>
+                        <EdgeSize><AbsValue val="16"/></EdgeSize>
+                        <Color r="1" g="0" b="0"/>
+                        <Color r="0" g="1" b="0"/>
+                    </Backdrop>
+                </Frame>
+            </Ui>"#,
+        );
+        let report = load(&s, &doc, &no_files);
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        let got = s
+            .eval::<String>(
+                "local bd = LastWins:GetBackdrop() \
+                 local l, r, t, b = LastWins:GetHitRectInsets() \
+                 local w, h = LastWins:GetMinResize() \
+                 local _, g = LastWins:GetBackdropColor() \
+                 return table.concat({bd.bgFile, bd.edgeSize, l, r, t, b, w, h, g}, ',')",
+            )
+            .unwrap();
+        assert_eq!(got, "Interface\\Instance\\Bg,16,5,6,7,8,40,30,1");
+    }
+
+    /// XML `maxLines` reaches the drawn text (Decursive's `maxLines="1"` names); absent is 0.
+    #[test]
+    fn a_fontstrings_max_lines_reaches_its_text_quad() {
+        let mut s = UiScript::new().unwrap();
+        s.set_screen_size(1024.0, 768.0);
+        let doc = parse(
+            r#"<Ui>
+                <Frame name="MaxLinesHost">
+                    <Size><AbsDimension x="100" y="40"/></Size>
+                    <Anchors><Anchor point="CENTER"/></Anchors>
+                    <Layers><Layer level="ARTWORK">
+                        <FontString name="$parentOne" maxLines="1" text="ONE">
+                            <Anchors><Anchor point="TOPLEFT"/></Anchors>
+                        </FontString>
+                        <FontString name="$parentAny" text="ANY">
+                            <Anchors><Anchor point="BOTTOMLEFT"/></Anchors>
+                        </FontString>
+                    </Layer></Layers>
+                </Frame>
+            </Ui>"#,
+        );
+        let report = load(&s, &doc, &no_files);
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        s.resolve();
+        let lines: Vec<(String, u32)> = s
+            .extract()
+            .into_iter()
+            .filter_map(|q| match q.content {
+                crate::script::QuadContent::Text {
+                    text: Some(t),
+                    max_lines,
+                    ..
+                } => Some((t, max_lines)),
+                _ => None,
+            })
+            .collect();
+        assert!(lines.contains(&("ONE".into(), 1)), "{lines:?}");
+        assert!(lines.contains(&("ANY".into(), 0)), "{lines:?}");
+    }
+
     /// A FontString's own `<Shadow>`, `spacing=` and `nonspacewrap=` land over its font object's.
     #[test]
     fn a_fontstring_reads_its_own_shadow_spacing_and_wrap() {

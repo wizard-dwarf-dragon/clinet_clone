@@ -7,9 +7,12 @@ use super::{abs_value, children_named, color_of, Loader};
 impl Loader<'_> {
     /// `<Backdrop>` (LoadXML `0x77e6c0`): the table Lua `SetBackdrop` takes, then the two colours.
     /// A present `<Color>` defaults a missing channel to black, alpha 1 (`0x6f23d0`), not the
-    /// white a table `SetBackdrop` leaves.
+    /// white a table `SetBackdrop` leaves. Of several, the last holds: a template's loads ahead of
+    /// its instance's (the merged element lists it first), and the instance's `SetBackdrop` and
+    /// colours replace it; inside one, the children dispatch in document order (`0x77e757`), so
+    /// the last of each kind wins too.
     pub(super) fn apply_backdrop(&mut self, el: &Element, wrapper: &Table, dbg: &str) {
-        let Some(bd) = children_named(el, "Backdrop").next() else {
+        let Some(bd) = children_named(el, "Backdrop").last() else {
             return;
         };
         let table = match self.build_backdrop_table(bd) {
@@ -20,11 +23,11 @@ impl Loader<'_> {
             }
         };
         self.call(wrapper, "SetBackdrop", table, dbg);
-        if let Some(c) = children_named(bd, "Color").next() {
+        if let Some(c) = children_named(bd, "Color").last() {
             let [r, g, b, a] = color_of(c);
             self.call(wrapper, "SetBackdropColor", (r, g, b, a), dbg);
         }
-        if let Some(c) = children_named(bd, "BorderColor").next() {
+        if let Some(c) = children_named(bd, "BorderColor").last() {
             let [r, g, b, a] = color_of(c);
             self.call(wrapper, "SetBackdropBorderColor", (r, g, b, a), dbg);
         }
@@ -43,13 +46,13 @@ impl Loader<'_> {
         if bd.attr_bool("tile") {
             t.set("tile", true)?;
         }
-        if let Some(v) = children_named(bd, "EdgeSize").next().and_then(abs_value) {
+        if let Some(v) = children_named(bd, "EdgeSize").last().and_then(abs_value) {
             t.set("edgeSize", v)?;
         }
-        if let Some(v) = children_named(bd, "TileSize").next().and_then(abs_value) {
+        if let Some(v) = children_named(bd, "TileSize").last().and_then(abs_value) {
             t.set("tileSize", v)?;
         }
-        if let Some(ins) = children_named(bd, "BackgroundInsets").next() {
+        if let Some(ins) = children_named(bd, "BackgroundInsets").last() {
             let src = children_named(ins, "AbsInset").next().unwrap_or(ins);
             let it = self.lua().create_table()?;
             for k in ["left", "right", "top", "bottom"] {

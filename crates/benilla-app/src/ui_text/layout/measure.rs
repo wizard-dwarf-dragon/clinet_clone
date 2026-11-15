@@ -217,10 +217,10 @@ pub(super) fn wrapped_rows_capped_for_test(
     wrapped_rows_capped(e, r, text, wrap_width, cap)
 }
 
-/// The display string under the reference's height-gated ellipsis truncate (`CSimpleFontString`
-/// `0x771ec0`): wrapped past the box, the text backs off a char at a time behind `"..."` until it
-/// fits; `None` draws it raw. The gate is `boxW > 0 && boxH > 0` (`maxLines` is not modelled), so
-/// an auto-height rect never truncates. Region FontStrings only: edit boxes, message lines and
+/// The display string under the reference's ellipsis truncate (`CSimpleFontString` `0x771ec0`),
+/// remembered per region; `None` draws it raw. It runs for a box with a width (`0x771efb`) and
+/// either a height (`0x771f19`) or a `maxLines` (`0x771f0f`), so an auto-height rect without one
+/// never truncates ([`ellipsize_text`]). Region FontStrings only: edit boxes, message lines and
 /// world text never reach `0x771ec0` in the reference either.
 pub(crate) fn ellipsize_to_fit(
     atlas: &mut UiFontAtlas,
@@ -229,7 +229,8 @@ pub(crate) fn ellipsize_to_fit(
     rect: Rect,
     font: FontSpec,
 ) -> Option<String> {
-    if rect.width() <= WRAP_MIN_WIDTH || rect.height() <= HEIGHT_LIMIT_MIN {
+    if rect.width() <= WRAP_MIN_WIDTH || (font.max_lines == 0 && rect.height() <= HEIGHT_LIMIT_MIN)
+    {
         return None;
     }
     let (box_w, box_h) = (rect.width(), rect.height());
@@ -238,23 +239,38 @@ pub(crate) fn ellipsize_to_fit(
     if let Some(hit) = atlas.ellipsis.get(region, text, box_w, box_h, &font) {
         return hit.clone();
     }
-    let display = {
-        let mut e = atlas.lock();
-        let r = resolve(&mut e, &font);
-        // Every candidate is a prefix of `text` plus "...", so these two cover the whole walk.
-        e.ensure_metrics(r.face, r.ppem, text);
-        e.ensure_metrics(r.face, r.ppem, "...");
-        let e = &*e;
-        // Overflow is decided one row past the box, the reference's bound (`wrapped_rows_capped`).
-        let cap = overflow::lines_fitting(box_h.max(r.size + r.gap), r.size, r.gap) + 1;
-        overflow::ellipsize_in_box(text, box_h, r.size, r.gap, |candidate| {
-            wrapped_rows_capped(e, r, candidate, box_w, cap)
-        })
-    };
+    let display = ellipsize_text(&mut atlas.lock(), text, box_w, box_h, font);
     atlas
         .ellipsis
         .put(region, text, box_w, box_h, &font, display.clone());
     display
+}
+
+/// `0x771ec0`'s truncate of `text` in a `box_w` by `box_h` box (px of `font`'s space): a
+/// `maxLines` sets the height to that many line pitches (`0x771f48`-`0x771f61`) whatever the box
+/// holds; the text that wraps past it backs off a char at a time behind `"..."` until it fits.
+pub(crate) fn ellipsize_text(
+    e: &mut TextEngine,
+    text: &str,
+    box_w: f32,
+    box_h: f32,
+    font: FontSpec,
+) -> Option<String> {
+    let r = resolve(e, &font);
+    // Every candidate is a prefix of `text` plus "...", so these two cover the whole walk.
+    e.ensure_metrics(r.face, r.ppem, text);
+    e.ensure_metrics(r.face, r.ppem, "...");
+    let e = &*e;
+    let box_h = if font.max_lines > 0 {
+        font.max_lines as f32 * (r.size + r.gap)
+    } else {
+        box_h
+    };
+    // Overflow is decided one row past the box, the reference's bound (`wrapped_rows_capped`).
+    let cap = overflow::lines_fitting(box_h.max(r.size + r.gap), r.size, r.gap) + 1;
+    overflow::ellipsize_in_box(text, box_h, r.size, r.gap, |candidate| {
+        wrapped_rows_capped(e, r, candidate, box_w, cap)
+    })
 }
 
 /// The EditBox overlays' line origin (x0 under `justifyH`, where caret offsets start) and one-line

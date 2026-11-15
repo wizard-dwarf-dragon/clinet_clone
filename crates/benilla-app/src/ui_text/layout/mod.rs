@@ -19,7 +19,8 @@ mod wrap;
 #[cfg(test)]
 pub(super) use measure::measure_line_width_for_test;
 pub(crate) use measure::{
-    ellipsize_to_fit, line_advances, line_origin, line_rows, measure_text, measure_wrapped_rows,
+    ellipsize_text, ellipsize_to_fit, line_advances, line_origin, line_rows, measure_text,
+    measure_wrapped_rows,
 };
 
 /// A rect this narrow is no wrap constraint: an unsized single-point `FontString` resolves to ~0.
@@ -62,6 +63,9 @@ pub(crate) struct FontSpec<'a> {
     /// `SetSpacing`'s gap between lines in logical px, scaled like [`Self::height`]; the line
     /// step adds it rounded up to a whole device pixel ([`line_gap`]).
     pub spacing: f32,
+    /// XML `maxLines` (`+0x128`): the ellipsis fits the text into this many lines, with or without
+    /// a height (`0x771f0f`, `0x771f48`-`0x771f61`); 0 for none.
+    pub max_lines: u32,
 }
 
 /// The line gap a `spacing` of logical px adds to the line step: whole device pixels, rounded up by
@@ -469,6 +473,7 @@ mod measure_fits_render {
             outline: Outline::None,
             alpha_gradient: None,
             spacing: 0.0,
+            max_lines: 0,
         }
     }
 
@@ -539,10 +544,36 @@ mod measure_fits_render {
             None,
             FontSpec {
                 spacing: 4.0,
+                max_lines: 0,
                 ..spec(12.0)
             },
         );
         assert_eq!(h4 - h0, 8.0);
+    }
+
+    /// `maxLines` runs the ellipsis with no height (`0x771f0f`): the text is cut to that many lines
+    /// behind "...", and without it a height-less box never truncates.
+    #[test]
+    fn max_lines_cuts_a_wrapping_string_without_a_height() {
+        let Some(mut e) = test_engine(1.0) else {
+            eprintln!("skipping: no install / font chain");
+            return;
+        };
+        let long = "Curse of Tongues on a very long unit name";
+        let one = FontSpec {
+            max_lines: 1,
+            ..spec(12.0)
+        };
+        let cut = measure::ellipsize_text(&mut e, long, 80.0, 0.0, one).expect("a cut");
+        assert!(cut.ends_with("..."), "{cut:?}");
+        let (_, h) = measure::measure_text(&mut e, &cut, Some(80.0), one);
+        let (_, h1) = measure::measure_text(&mut e, "C", Some(80.0), one);
+        assert_eq!(h, h1, "the cut is one line: {cut:?}");
+        assert_eq!(
+            measure::ellipsize_text(&mut e, "Short", 80.0, 0.0, one),
+            None,
+            "a fitting string draws raw"
+        );
     }
 
     /// An auto-sized rect comes from `measure_text` and the draw re-wraps inside it, so a string
@@ -899,6 +930,7 @@ mod ellipsis_cost {
             outline: Outline::None,
             alpha_gradient: None,
             spacing: 0.0,
+            max_lines: 0,
         };
         let r = measure::resolve(&mut e, &s);
         let fits = overflow::lines_fitting(BOX_H, r.size, r.gap);
@@ -974,6 +1006,7 @@ mod hot_path_cost {
             outline: Outline::None,
             alpha_gradient: None,
             spacing: 0.0,
+            max_lines: 0,
         };
         let justify = Justify {
             h: JustifyH::Left,
@@ -1031,6 +1064,7 @@ mod icon_tests {
             outline: Outline::None,
             alpha_gradient: None,
             spacing: 0.0,
+            max_lines: 0,
         }
     }
 

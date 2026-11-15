@@ -65,7 +65,7 @@ impl Loader<'_> {
                     self.call(wrapper, verb, v.max(0.0), dbg);
                 }
             }
-            if let Some(fc) = children_named(el, "FogColor").next() {
+            if let Some(fc) = children_named(el, "FogColor").last() {
                 let ch = |k: &str, d: f32| {
                     fc.attr(k)
                         .and_then(|v| v.trim().parse::<f32>().ok())
@@ -98,7 +98,7 @@ impl Loader<'_> {
             self.call(wrapper, "EnableMouse", true, dbg);
         }
         // `<HitRectInsets>`: the mouse rect, inset from the frame's; a side it omits is 0.
-        if let Some(ins) = children_named(el, "HitRectInsets").next() {
+        if let Some(ins) = children_named(el, "HitRectInsets").last() {
             let src = children_named(ins, "AbsInset").next().unwrap_or(ins);
             let side = |k: &str| {
                 src.attr(k)
@@ -114,7 +114,7 @@ impl Loader<'_> {
         }
         // `<ResizeBounds>` (`0x769baa`): both pairs are always written, an absent one as 0, so a
         // lone `<minResize>` resets the max to unbounded. A `<Size>` outside them is not clamped.
-        if let Some(rb) = children_named(el, "ResizeBounds").next() {
+        if let Some(rb) = children_named(el, "ResizeBounds").last() {
             for (tag, verb) in [("minResize", "SetMinResize"), ("maxResize", "SetMaxResize")] {
                 let (x, y) = children_named(rb, tag).next().map_or((None, None), abs_dim);
                 self.call(wrapper, verb, (x.unwrap_or(0.0), y.unwrap_or(0.0)), dbg);
@@ -152,7 +152,7 @@ impl Loader<'_> {
         self_name: &str,
         dbg: &str,
     ) {
-        let Some(tr) = children_named(el, "TitleRegion").next() else {
+        let Some(tr) = children_named(el, "TitleRegion").last() else {
             return;
         };
         let region: Table = match wrapper.call_method("CreateTitleRegion", ()) {

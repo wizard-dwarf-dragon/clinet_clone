@@ -56,6 +56,16 @@ pub(crate) fn apply_font_parts(
     Ok(())
 }
 
+/// A FontString's XML `maxLines` (`0x7710cd`), written straight into its state: 1.12 has no Lua
+/// verb for it.
+pub(crate) fn apply_max_lines(lua: &Lua, this: &Table, max_lines: u32) -> mlua::Result<()> {
+    let rh = region_handle_of(lua, this)?;
+    let mut model = lua.app_data_mut::<Model>().expect("model");
+    model.region_data.entry(rh).or_default().max_lines = max_lines;
+    model.touch_measure(rh);
+    Ok(())
+}
+
 /// Get or create the wrapper table for a region id, with its kind's metatable.
 pub(super) fn region_wrapper(lua: &Lua, id: u32) -> mlua::Result<Table> {
     let wrappers: Table = lua.named_registry_value(REG_WRAPPERS)?;

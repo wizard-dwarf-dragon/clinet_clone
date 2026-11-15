@@ -396,6 +396,16 @@ impl Loader<'_> {
                 let on = v.trim().eq_ignore_ascii_case("true") || v.trim() == "1";
                 self.call_region(region_wrapper, "SetNonSpaceWrap", on, dbg);
             }
+            // `maxLines` (`0x7710cd`): Decursive's live list cuts its names to one line by it.
+            if let Some(n) = region
+                .attr("maxLines")
+                .and_then(|v| v.trim().parse::<u32>().ok())
+            {
+                if let Err(e) = crate::script::region::apply_max_lines(self.lua, region_wrapper, n)
+                {
+                    self.report.errors.push(format!("{dbg}: maxLines: {e}"));
+                }
+            }
         }
     }
 

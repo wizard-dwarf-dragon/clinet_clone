@@ -158,6 +158,17 @@ pub(super) fn fire_visibility_changes(lua: &Lua, changed: Vec<FrameHandle>) {
         }
     }
     for (h, id, visible) in items {
+        // The live gate (`0x76ae1d`, `0x76ad5d`): a frame an earlier handler in this cascade
+        // hid again, or showed again, has had its own notify from that call, and gets none here.
+        let still = lua
+            .app_data_ref::<Model>()
+            .expect("model")
+            .arena
+            .frame(h)
+            .is_some_and(|f| f.effective_visible == visible);
+        if !still {
+            continue;
+        }
         if visible {
             let mut model = lua.app_data_mut::<Model>().expect("model");
             super::object::toplevel::raise_on_show(&mut model, h);

@@ -28,6 +28,8 @@ pub(super) struct TextStyle {
     pub alpha_gradient: Option<(f32, f32)>,
     /// `SetSpacing`'s line gap in frame units.
     pub spacing: f32,
+    /// XML `maxLines`, 0 for none.
+    pub max_lines: u32,
     /// The V-plate's name and level, seated on the plate's device-snapped overlay, not the UI grid.
     pub world_seat: bool,
 }
@@ -86,6 +88,7 @@ pub(super) fn emit(
         alpha_gradient: style.alpha_gradient,
         // Frame units, scaled as the glyphs are.
         spacing: style.spacing * host.scale * host.font_scale,
+        max_lines: style.max_lines,
     };
     // The focused editbox draws windowed (`0x77da80`): the scroll window's substring from the
     // line origin, unwrapped and clipped at the box edge, the selection behind, the caret after.
@@ -670,6 +673,7 @@ mod icon_tests {
                     outline,
                     alpha_gradient,
                     spacing: 0.0,
+                    max_lines: 0,
                     world_seat,
                 },
                 TextHost {
@@ -862,6 +866,7 @@ mod icon_tests {
                 outline: benilla_ui::script::Outline::None,
                 alpha_gradient: None,
                 spacing: 0.0,
+                max_lines: 0,
                 world_seat: false,
             },
             TextHost {

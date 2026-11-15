@@ -8,10 +8,11 @@ impl WidgetArena {
     // ── Visibility ───────────────────────────────────────────────────────────────────────────────
 
     /// Set `shown` and propagate effective visibility down the subtree (show `0x76ae10`, hide
-    /// `0x76ad50`), returning the frames that changed, a node before its descendants, for the
-    /// caller to fire `OnShow`/`OnHide`. The reference notifies post-order (`0x76aef5`) and
-    /// re-reads live links, so a frame a handler hides mid-cascade fails its gate (`0x76ae1d`) and
-    /// is never notified; this list is a snapshot that still holds it.
+    /// `0x76ad50`), returning the frames that changed, children before their parent, for the
+    /// caller to fire `OnShow`/`OnHide`: the reference walks the children first and fires the
+    /// frame's own notify last (`0x76aef5`, `0x76adf7`). It re-reads live links, so a frame a
+    /// handler flips mid-cascade fails its gate (`0x76ae1d`) and is never notified; this list is a
+    /// snapshot, and the caller re-gates each entry as it reaches it.
     pub fn set_shown(&mut self, h: FrameHandle, shown: bool) -> Vec<FrameHandle> {
         let mut changed = Vec::new();
         match self.frame_mut(h) {
@@ -43,10 +44,10 @@ impl WidgetArena {
             // Re-added at its bucket's tail, as the client does, and each descendant after it.
             self.resequence_to_tail(h);
         }
-        changed.push(h);
         for c in children {
             self.propagate_visible(c, new_ev, changed);
         }
+        changed.push(h);
     }
 
     // ── Strata ───────────────────────────────────────────────────────────────────────────────────

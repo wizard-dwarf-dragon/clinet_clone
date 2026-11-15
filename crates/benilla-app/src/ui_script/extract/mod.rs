@@ -627,6 +627,7 @@ pub(super) fn tick_script(
                             outline: r.outline, // the outline biases the stepped width
                             alpha_gradient: None,
                             spacing: 0.0,
+                            max_lines: 0,
                         },
                     );
                     (r.frame, r.index, n, r.key)
@@ -767,6 +768,7 @@ pub(super) fn paint_script(
                 outline: req.outline,
                 alpha_gradient: None, // alpha never changes metrics
                 spacing: 0.0,
+                max_lines: 0,
             };
             let cum: Vec<f32> = crate::ui_text::line_advances(&mut atlas.lock(), &req.text, spec)
                 .iter()
@@ -1841,6 +1843,7 @@ fn convert_entry(
             outline,
             alpha_gradient,
             spacing,
+            max_lines,
             world_seat,
         } => {
             // No atlas (no client data, or an unreadable font) draws no text.
@@ -1874,6 +1877,7 @@ fn convert_entry(
                     outline,
                     alpha_gradient,
                     spacing,
+                    max_lines,
                     world_seat,
                 },
                 text::TextHost {

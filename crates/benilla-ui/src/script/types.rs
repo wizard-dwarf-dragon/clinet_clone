@@ -238,6 +238,8 @@ pub enum QuadContent {
         /// `SetSpacing`'s line gap in frame units, 0 for none: the line step adds it
         /// (`LayoutLines` `0x5cdc20`).
         spacing: f32,
+        /// XML `maxLines`: the ellipsis cuts the text to this many lines, 0 for none.
+        max_lines: u32,
         /// Seat the text at `rect` without the UI grid's block-top snap: true on a nameplate
         /// (`super::nameplate::is_world_seated`), which slides on a device-pixel snap, so a second
         /// snap would jitter its text. Not a reference field.
@@ -533,13 +535,12 @@ pub(crate) struct RegionData {
     /// *setter* is what costs — `Cinematic/Options.lua:4130` calls it on a label and aborted the
     /// whole options build there.
     pub(crate) word_wrap: Option<bool>,
-    /// `SetSpacing`/`GetSpacing`: extra pixels between the lines of a wrapped FontString.
-    /// **Stored, not applied** — this client's text layout models no line gap at all, so there is
-    /// nothing for the number to drive yet. Kept rather than discarded because the pair must
-    /// round-trip (`GetSpacing` answers what `SetSpacing` was given, 0 by default, as the
-    /// reference does) and because the absence of the *setter* was the real cost: it aborted
-    /// `DirectedByRobertBWeide.Initialize` partway (`:101`), leaving that addon half-built.
+    /// `SetSpacing`/`GetSpacing`: extra pixels between the lines of a FontString, which the line
+    /// step and the measured height count (`0x5cdc20`, `0x5c2070`). `None` reads as 0.
     pub(crate) spacing: Option<f32>,
+    /// XML `maxLines` (`+0x128`, `0x7710cd`), which has no Lua verb in 1.12: the ellipsis fits the
+    /// text into this many lines, with or without a height (`0x771f0f`); 0 for none.
+    pub(crate) max_lines: u32,
     /// The client's dword at `CSimpleFontString+0x120`: bits 0-2 horizontal, 3-5 vertical, `0x212`
     /// from the constructor. A cleared axis answers `"UNKNOWN"` to the getter and draws centred.
     pub(crate) justify: crate::justify::Justify,
@@ -629,6 +630,7 @@ impl RegionData {
             non_space_wrap: self.non_space_wrap.clone(),
             word_wrap: self.word_wrap.clone(),
             spacing: self.spacing.clone(),
+            max_lines: self.max_lines,
             justify: self.justify.clone(),
             tex_coords: self.tex_coords.clone(),
             tex_coord_modifies_rect: self.tex_coord_modifies_rect.clone(),
@@ -729,6 +731,7 @@ impl RegionData {
         (self.outline as u8).hash(&mut hasher);
         // `SetSpacing` moves the measured height of every wrapped or multi-line string.
         self.spacing.map(f32::to_bits).hash(&mut hasher);
+        self.max_lines.hash(&mut hasher);
         scale.to_bits().hash(&mut hasher);
         hasher.finish()
     }
@@ -806,6 +809,9 @@ pub struct MeasureRequest {
     /// `SetSpacing`'s line gap in frame units, 0 for none: `N` lines measure `N·S + (N−1)·gap`
     /// (`0x5c2070`).
     pub spacing: f32,
+    /// XML `maxLines`: a wrapped string is measured as the ellipsis cuts it (`0x7729b0`), 0 for
+    /// none.
+    pub max_lines: u32,
     pub text: String,
     /// Cache key; pass it back verbatim.
     pub key: u64,

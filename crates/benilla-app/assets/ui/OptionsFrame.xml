@@ -2840,9 +2840,6 @@
                 <NormalFont inherits="GameFontHighlightSmall"/>
                 <HighlightFont inherits="GameFontHighlightSmall"/>
                 <DisabledFont inherits="GameFontHighlightSmall"/>
-                <Scripts>
-                    <OnShow>OptionsTab_FitWidth(self)</OnShow>
-                </Scripts>
             </Button>
             <Button name="$parentAddOnsTab">
                 <Size><AbsDimension x="87" y="37"/></Size>
@@ -2868,9 +2865,6 @@
                 <HighlightFont inherits="GameFontNormalSmall"/>
                 <DisabledFont inherits="GameFontNormalSmall"/>
                 <!-- The AddOns page below: the era's per-addon enable list. -->
-                <Scripts>
-                    <OnShow>OptionsTab_FitWidth(self)</OnShow>
-                </Scripts>
             </Button>
 
             <!-- ── The category list ── -->
@@ -5701,6 +5695,10 @@
             <!-- Controls by default; selection persists and the scale re-fits, as the era's. -->
             <OnShow>
                 BenillaOptionsFrame_UpdateScale()
+                -- After the scale: a child's OnShow runs before this one (children first, as
+                -- 1.12's show cascade notifies), so the tabs cannot fit themselves.
+                OptionsTab_FitWidth(BenillaOptionsFrameGameTab)
+                OptionsTab_FitWidth(BenillaOptionsFrameAddOnsTab)
                 BenillaOptionsFrame_SelectCategory(this.selectedCategory or "Controls")
                 if UpdateMicroButtons then UpdateMicroButtons() end
             </OnShow>

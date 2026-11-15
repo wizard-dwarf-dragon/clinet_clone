@@ -1720,6 +1720,7 @@ pub(super) fn measure_request_for(model: &mut Model, rh: RegionHandle) -> Option
     let text_height = d.text_height;
     let outline = d.outline;
     let spacing = d.spacing.unwrap_or(0.0);
+    let max_lines = d.max_lines;
     let id = model.region_id(rh);
     Some(MeasureRequest {
         id,
@@ -1730,6 +1731,7 @@ pub(super) fn measure_request_for(model: &mut Model, rh: RegionHandle) -> Option
         outline,
         scale,
         spacing,
+        max_lines,
         text,
         key,
     })

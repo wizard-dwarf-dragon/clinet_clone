@@ -34,9 +34,9 @@ pub(crate) use engine::test_engine;
 pub(crate) use measurer::{measure_request, AtlasMeasurer};
 
 pub(crate) use layout::{
-    ellipsize_to_fit, layout_text_quads, layout_text_quads_with, line_advances, line_origin,
-    line_rows, measure_text, measure_wrapped_rows, FontSpec, IconQuad, Justify, TextSeat,
-    UI_SEAT_NUDGE,
+    ellipsize_text, ellipsize_to_fit, layout_text_quads, layout_text_quads_with, line_advances,
+    line_origin, line_rows, measure_text, measure_wrapped_rows, FontSpec, IconQuad, Justify,
+    TextSeat, UI_SEAT_NUDGE,
 };
 
 /// The text size in logical px of a FontString with no font object: `GameFontNormal`'s 12.
@@ -113,6 +113,8 @@ struct Remembered {
     outline: Outline,
     /// The line gap moves how many rows fit.
     spacing: f32,
+    /// `maxLines` sets the height the fit runs at.
+    max_lines: u32,
     /// The answer; `None` means the text fits and draws raw, also worth remembering.
     display: Option<String>,
 }
@@ -141,7 +143,8 @@ impl EllipsisMemo {
             && e.font.as_deref() == font.path
             && e.height == font.height
             && e.outline == font.outline
-            && e.spacing == font.spacing)
+            && e.spacing == font.spacing
+            && e.max_lines == font.max_lines)
             .then_some(&e.display)
     }
 
@@ -167,6 +170,7 @@ impl EllipsisMemo {
                 height: font.height,
                 outline: font.outline,
                 spacing: font.spacing,
+                max_lines: font.max_lines,
                 display,
             },
         );
@@ -191,6 +195,7 @@ mod ellipsis_memo_tests {
             outline,
             alpha_gradient: None,
             spacing: 0.0,
+            max_lines: 0,
         }
     }
 

@@ -350,7 +350,7 @@ impl Loader<'_> {
         {
             self.call(wrapper, "SetBlinkSpeed", s, dbg);
         }
-        if let Some(ins) = children_named(el, "TextInsets").next() {
+        if let Some(ins) = children_named(el, "TextInsets").last() {
             let src = children_named(ins, "AbsInset").next().unwrap_or(ins);
             let get = |k: &str| {
                 src.attr(k)
