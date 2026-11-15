@@ -156,11 +156,9 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
     )?;
 
     // SetSpacing/GetSpacing (`reference/1.12-shapes.tsv` carries three rows for the name, one per
-    // widget class that has it), FontString's pair. **Stored, not applied**: benilla's text layout
-    // has no line-gap term for it to drive, so the number round-trips and changes nothing on
-    // screen. That is worth saying plainly — but the setter's *absence* was not cosmetic: it
-    // raised, and `DirectedByRobertBWeide.Initialize` calls it between building its frame and
-    // wiring its handlers (`:101`), so the raise left that addon half-constructed.
+    // widget class that has it), FontString's pair: the gap between lines, in frame units, which
+    // the line step adds (`LayoutLines` `0x5cdc20`) and the measured height counts between lines
+    // (`0x5c2070`). `DirectedByRobertBWeide`'s credits use 20, SoftSpoken's pages 2.
     m.set(
         "SetSpacing",
         lua.create_function(|lua, (this, spacing): (Table, Option<f32>)| {
@@ -168,6 +166,8 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
             let mut model = lua.app_data_mut::<Model>().expect("model");
             // A missing argument is 0, as every numeric setter on this surface reads a nil.
             model.region_data.entry(rh).or_default().spacing = Some(spacing.unwrap_or(0.0));
+            // The measured height counts the gap, so the key moved.
+            model.touch_measure(rh);
             Ok(())
         })?,
     )?;

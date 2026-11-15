@@ -235,6 +235,9 @@ pub enum QuadContent {
         /// `SetAlphaGradient`: before `start` opaque, the next `length` characters fading from 1
         /// to 0, the rest invisible.
         alpha_gradient: Option<(f32, f32)>,
+        /// `SetSpacing`'s line gap in frame units, 0 for none: the line step adds it
+        /// (`LayoutLines` `0x5cdc20`).
+        spacing: f32,
         /// Seat the text at `rect` without the UI grid's block-top snap: true on a nameplate
         /// (`super::nameplate::is_world_seated`), which slides on a device-pixel snap, so a second
         /// snap would jitter its text. Not a reference field.
@@ -724,6 +727,8 @@ impl RegionData {
         // The outline changes the measure: a THICK one steps each glyph 1 px further
         // (`GlyphStepBase 0x5ca2b0`).
         (self.outline as u8).hash(&mut hasher);
+        // `SetSpacing` moves the measured height of every wrapped or multi-line string.
+        self.spacing.map(f32::to_bits).hash(&mut hasher);
         scale.to_bits().hash(&mut hasher);
         hasher.finish()
     }
@@ -798,6 +803,9 @@ pub struct MeasureRequest {
     /// divides by that whole product: advances step to whole pixels, so a measure at the
     /// unscaled size is not proportional to the drawn one.
     pub scale: f32,
+    /// `SetSpacing`'s line gap in frame units, 0 for none: `N` lines measure `N·S + (N−1)·gap`
+    /// (`0x5c2070`).
+    pub spacing: f32,
     pub text: String,
     /// Cache key; pass it back verbatim.
     pub key: u64,

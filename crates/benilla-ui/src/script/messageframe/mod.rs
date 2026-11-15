@@ -435,6 +435,7 @@ impl UiScript {
                     text_height: None, // message lines have no SetTextHeight
                     outline: font.outline,
                     alpha_gradient: None,
+                    spacing: 0.0,
                     world_seat: false, // interface, not world
                 },
                 scale: paint.scale,

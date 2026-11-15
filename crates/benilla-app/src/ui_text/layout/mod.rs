@@ -59,6 +59,20 @@ pub(crate) struct FontSpec<'a> {
     pub outline: Outline,
     /// The `SetAlphaGradient` reveal `(start, length)`; on the spec, shadows fade with their fill.
     pub alpha_gradient: Option<(f32, f32)>,
+    /// `SetSpacing`'s gap between lines in logical px, scaled like [`Self::height`]; the line
+    /// step adds it rounded up to a whole device pixel ([`line_gap`]).
+    pub spacing: f32,
+}
+
+/// The line gap a `spacing` of logical px adds to the line step: whole device pixels, rounded up by
+/// the reference's `+0.99999` truncation (`LayoutLines` `0x5cdce4`, the measure `0x5c214b`, the fit
+/// walk `0x5c225a`), and none for a spacing of 0 or less.
+pub(super) fn line_gap(spacing: f32, dpi: f32) -> f32 {
+    if spacing > 0.0 {
+        (spacing * dpi + 0.999_99).trunc() / dpi
+    } else {
+        0.0
+    }
 }
 
 /// The reference's per-glyph step in device px: the FreeType advance floored plus one (glyph
@@ -188,16 +202,17 @@ pub(crate) fn layout_text_quads_with(
     };
     // The line stack (`CGxString+0x40` in `0x5cdc20`): a height-pinned rect stops emitting lines
     // once the pitch sum passes it, even for a caller that skips the ellipsis seam.
+    // The line step (`LayoutLines` `0x5cdc20`): `px(size) + px(spacing)`.
+    let pitch = r.size + r.gap;
     if rect.height() > HEIGHT_LIMIT_MIN {
-        render_lines.truncate(overflow::lines_allowed(rect.height(), r.size));
+        render_lines.truncate(overflow::lines_allowed(rect.height(), pitch));
     }
 
     let mut quads = Vec::new();
-    // `justifyV` seats the block in `rect` at a pitch of the font height (`LayoutLines` `0x5cdc20`:
-    // `px(size) + spacing`, spacing 0 in shipped UI), so `h = N·S`: the outline's `+2r` is only in
-    // the atlas cell (`[font+0x178]`), never the block. A degenerate rect keeps the top.
-    let pitch = r.size;
-    let block_h = render_lines.len() as f32 * pitch;
+    // `justifyV` seats the block in `rect` (`0x5cdf70`): `h = N·S + (N−1)·gap`, the outline's
+    // `+2r` only in the atlas cell (`[font+0x178]`), never the block. A degenerate rect keeps the
+    // top.
+    let block_h = measure::block_height(render_lines.len(), r);
     let v_offset = if rect.height() > f32::EPSILON {
         match justify.v {
             JustifyV::Top => 0.0,
@@ -338,7 +353,7 @@ pub(crate) fn layout_text_quads_with(
         }
         // An icon centres on the line's cell, then shifts by its own offset (y up), unscaled.
         if let Some(out) = icons_out.as_deref_mut() {
-            let cell_mid_dev = ((pen_y - baseline_in_cell + pitch * 0.5) * dpi).round();
+            let cell_mid_dev = ((pen_y - baseline_in_cell + r.size * 0.5) * dpi).round();
             for p in pending_icons.drain(..) {
                 let x = (origin_dev_x + p.x_dev + (p.icon.offset[0] * dpi).round()) / dpi;
                 let y = (cell_mid_dev - (p.h_dev * 0.5).round() - (p.icon.offset[1] * dpi).round())
@@ -453,7 +468,81 @@ mod measure_fits_render {
             height: Some(h),
             outline: Outline::None,
             alpha_gradient: None,
+            spacing: 0.0,
         }
+    }
+
+    /// The draw steps each line by the font height plus the gap rounded up to a whole device pixel
+    /// (`LayoutLines` `0x5cdc20`), a MIDDLE block seats `N·S + (N−1)·gap` (`0x5cdf70`), and the
+    /// measure reports that same height (`0x5c2070`). From the benilla-twow fork.
+    #[test]
+    fn the_line_gap_steps_each_drawn_line_by_whole_device_pixels() {
+        let Some(mut e) = test_engine(1.0) else {
+            eprintln!("skipping: no install / font chain");
+            return;
+        };
+        // Each line's ink top: the topmost quad among those of its own glyphs.
+        let tops = |e: &mut TextEngine, spacing: f32, v: JustifyV| -> Vec<f32> {
+            let s = FontSpec {
+                spacing,
+                ..spec(12.0)
+            };
+            let rect = Rect::new(10.0, 20.0, 400.0, 220.0);
+            let quads = layout_text_quads(
+                e,
+                "H\nH\nH",
+                rect,
+                [1.0; 4],
+                Justify {
+                    h: JustifyH::Left,
+                    v,
+                },
+                0,
+                s,
+                TextSeat::UiGrid,
+            );
+            let mut y: Vec<f32> = quads.iter().map(|q| q.rect.min.y).collect();
+            y.sort_by(f32::total_cmp);
+            y.dedup_by(|a, b| (*a - *b).abs() < 1e-3);
+            y
+        };
+        for (dpi, spacing, gap) in [(1.0f32, 4.0f32, 4.0f32), (1.0, 2.5, 3.0), (2.0, 2.25, 2.5)] {
+            e.set_dpi_for_test(dpi);
+            let flush = tops(&mut e, 0.0, JustifyV::Top);
+            let spaced = tops(&mut e, spacing, JustifyV::Top);
+            assert_eq!(flush.len(), 3, "three lines at dpi {dpi}: {flush:?}");
+            assert_eq!(spaced.len(), 3, "three lines at dpi {dpi}: {spaced:?}");
+            for (i, (a, b)) in flush.iter().zip(&spaced).enumerate() {
+                let want = i as f32 * gap;
+                assert!(
+                    (b - a - want).abs() < 1e-3,
+                    "dpi {dpi}, spacing {spacing}: line {i} moved {} not {want}",
+                    b - a
+                );
+            }
+            // A negative spacing draws flush.
+            assert_eq!(tops(&mut e, -6.0, JustifyV::Top), flush, "dpi {dpi}");
+        }
+        e.set_dpi_for_test(1.0);
+        // MIDDLE: two gaps more of block height lift the first line by one gap.
+        let flush = tops(&mut e, 0.0, JustifyV::Middle);
+        let spaced = tops(&mut e, 4.0, JustifyV::Middle);
+        assert!(
+            (flush[0] - spaced[0] - 4.0).abs() < 1e-3,
+            "{flush:?} {spaced:?}"
+        );
+        // The measure: three lines, two gaps.
+        let (_, h0) = measure::measure_text(&mut e, "H\nH\nH", None, spec(12.0));
+        let (_, h4) = measure::measure_text(
+            &mut e,
+            "H\nH\nH",
+            None,
+            FontSpec {
+                spacing: 4.0,
+                ..spec(12.0)
+            },
+        );
+        assert_eq!(h4 - h0, 8.0);
     }
 
     /// An auto-sized rect comes from `measure_text` and the draw re-wraps inside it, so a string
@@ -530,11 +619,12 @@ mod measure_fits_render {
                     "the row's 10-tall title box stacks exactly one line"
                 );
                 // The ellipsis: the drawn string is a prefix plus "..." that fits that line.
-                let cap_rows = overflow::lines_fitting(BOX_H.max(r.size), r.size) + 1;
-                let display = overflow::ellipsize_in_box(title, BOX_H, r.size, |candidate| {
-                    measure::wrapped_rows_capped_for_test(&e, r, candidate, cap, cap_rows)
-                })
-                .unwrap_or_else(|| panic!("{title:?} at cap {cap} must ellipsize"));
+                let cap_rows = overflow::lines_fitting(BOX_H.max(r.size), r.size, r.gap) + 1;
+                let display =
+                    overflow::ellipsize_in_box(title, BOX_H, r.size, r.gap, |candidate| {
+                        measure::wrapped_rows_capped_for_test(&e, r, candidate, cap, cap_rows)
+                    })
+                    .unwrap_or_else(|| panic!("{title:?} at cap {cap} must ellipsize"));
                 assert!(
                     display.ends_with("..."),
                     "the truncation marker is three dots, got {display:?}"
@@ -808,9 +898,10 @@ mod ellipsis_cost {
             height: Some(SIZE),
             outline: Outline::None,
             alpha_gradient: None,
+            spacing: 0.0,
         };
         let r = measure::resolve(&mut e, &s);
-        let fits = overflow::lines_fitting(BOX_H, r.size);
+        let fits = overflow::lines_fitting(BOX_H, r.size, r.gap);
 
         for (label, page) in [("html 2676", PAGE), ("plain 2880", PLAIN)] {
             let text = page_body(page);
@@ -829,7 +920,7 @@ mod ellipsis_cost {
                 let probes = Cell::new(0usize);
                 let chars = Cell::new(0usize);
                 let t = Instant::now();
-                let got = overflow::ellipsize_in_box(&text, BOX_H, r.size, |candidate| {
+                let got = overflow::ellipsize_in_box(&text, BOX_H, r.size, r.gap, |candidate| {
                     probes.set(probes.get() + 1);
                     chars.set(chars.get() + candidate.chars().count());
                     measure::wrapped_rows_capped_for_test(&e, r, candidate, BOX_W, cap)
@@ -882,6 +973,7 @@ mod hot_path_cost {
             height: Some(12.0),
             outline: Outline::None,
             alpha_gradient: None,
+            spacing: 0.0,
         };
         let justify = Justify {
             h: JustifyH::Left,
@@ -938,6 +1030,7 @@ mod icon_tests {
             height: Some(h),
             outline: Outline::None,
             alpha_gradient: None,
+            spacing: 0.0,
         }
     }
 

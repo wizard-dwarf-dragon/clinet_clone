@@ -111,6 +111,8 @@ struct Remembered {
     font: Option<String>,
     height: Option<f32>,
     outline: Outline,
+    /// The line gap moves how many rows fit.
+    spacing: f32,
     /// The answer; `None` means the text fits and draws raw, also worth remembering.
     display: Option<String>,
 }
@@ -138,7 +140,8 @@ impl EllipsisMemo {
             && (e.box_h - box_h).abs() < RECT_EPS
             && e.font.as_deref() == font.path
             && e.height == font.height
-            && e.outline == font.outline)
+            && e.outline == font.outline
+            && e.spacing == font.spacing)
             .then_some(&e.display)
     }
 
@@ -163,6 +166,7 @@ impl EllipsisMemo {
                 font: font.path.map(str::to_string),
                 height: font.height,
                 outline: font.outline,
+                spacing: font.spacing,
                 display,
             },
         );
@@ -186,6 +190,7 @@ mod ellipsis_memo_tests {
             height,
             outline,
             alpha_gradient: None,
+            spacing: 0.0,
         }
     }
 
