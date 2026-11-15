@@ -213,8 +213,11 @@ does the same (`ln -s /path/to/WoW WoW`, or on Windows a junction, which needs n
 screen, which remembers it. Credentials go in at the login screen, or set `WOW_USER` and `WOW_PASS`
 to skip it.
 
-Settings, screenshots and addons live in `benilla-config/` at the repo root: a 1.12 addon goes in
-`benilla-config/AddOns/`. [`docs/CONTRIBUTING.md`](docs/CONTRIBUTING.md) has the rest, from the
+Settings, screenshots and addons live in `benilla-config/` at the repo root. Addons are expected
+in `benilla-config/AddOns/`, one folder per addon as in a stock `Interface/AddOns`. benilla does not
+create that folder: make it yourself before installing your first addon
+(`mkdir -p benilla-config/AddOns`, or on Windows `New-Item -ItemType Directory -Force
+benilla-config\AddOns`). [`docs/CONTRIBUTING.md`](docs/CONTRIBUTING.md) has the rest, from the
 player build to the tests.
 
 Optional, locally built skybox and colour-grading data: [`Optional/sky-and-grading/`](Optional/sky-and-grading/README.md).

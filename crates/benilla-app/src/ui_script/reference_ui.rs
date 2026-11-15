@@ -2971,6 +2971,93 @@ mod tests {
                  (quest.lua:261,310), so without it a handed-in quest keeps its map and minimap \
                  markers",
             ),
+            (
+                "BUFF_ADDED_OTHER",
+                "nampower: another unit's helpful aura gaining a slot, the `_OTHER` twin of \
+                 BUFF_ADDED_SELF. BigWigs, DoiteAuras, pfUI and SuperCleveRoidMacros register it; \
+                 1.12 reports another unit's auras only as a UNIT_AURA for a token the player \
+                 holds, naming no aura",
+            ),
+            (
+                "BUFF_REMOVED_OTHER",
+                "nampower: the removal half of the pair above",
+            ),
+            // ── ClassicAPI's Era-named events ─────────────────────────────────────────────
+            //
+            // Every name below is in ClassicAPI.dll's own string pool and in its event roster
+            // (`benilla-ui`'s `compat/classic_api/misc.rs` `DLL_EVENTS`). An addon written
+            // against ClassicAPI registers the Era spelling, so the 1.12 event beside it is no
+            // substitute: the addon listens for this name or hears nothing.
+            (
+                "BAG_UPDATE_DELAYED",
+                "ClassicAPI: one fire per frame behind however many BAG_UPDATEs, so a whole-bag \
+                 rescan runs once. pfUI's bag sort waits on it between passes (libbagsort.lua: \
+                 294), and its equipment manager and reagent counter refresh on it",
+            ),
+            (
+                "EQUIPMENT_SETS_CHANGED",
+                "ClassicAPI: the saved equipment-set list changed (C_EquipmentSet). pfUI's \
+                 equipment manager redraws its set list on it (equipmentmanager.lua:872)",
+            ),
+            (
+                "MAP_EXPLORATION_UPDATED",
+                "ClassicAPI: a new map area was explored. 1.12 has no exploration edge at all; \
+                 SoftSpoken_Places listens for it",
+            ),
+            (
+                "MODIFIER_STATE_CHANGED",
+                "ClassicAPI: Shift, Ctrl or Alt went down or up, as `key, down`. 1.12 can only \
+                 poll IsShiftKeyDown. pfQuest tracks Ctrl for its map on it (map.lua:28), and \
+                 PrettyOctoTooltip runs its modifier-key handlers off it",
+            ),
+            (
+                "PLAYER_EQUIPMENT_CHANGED",
+                "ClassicAPI: one equipment slot changed, as `slot, hasItem`. 1.12's \
+                 UNIT_INVENTORY_CHANGED also fires for every bag move and names no slot. pfUI's \
+                 swing timer, durability panel, heal prediction and equipment manager register \
+                 it, and so does SuperCleveRoidMacros",
+            ),
+            (
+                "UI_SCALE_CHANGED",
+                "ClassicAPI: the window size or the `uiScale` setting changed the screen rect. \
+                 pfUI's chat module re-lays out its frames on it (chat.lua:278)",
+            ),
+            (
+                "UNIT_MAXPOWER",
+                "ClassicAPI: the Era form of UNIT_MAXMANA/RAGE/ENERGY, one name with the power \
+                 kind as arg2. Fired beside the 1.12 names, never instead of them",
+            ),
+            (
+                "UNIT_POWER_FREQUENT",
+                "ClassicAPI: the Era form of UNIT_MANA/RAGE/ENERGY, fired beside the 1.12 names",
+            ),
+            (
+                "UNIT_POWER_UPDATE",
+                "ClassicAPI: the same edge as UNIT_POWER_FREQUENT, under the other Era name",
+            ),
+            (
+                "UNIT_TARGET",
+                "ClassicAPI: a unit's target changed, as a token. Fired for `player` only, \
+                 beside PLAYER_TARGET_CHANGED",
+            ),
+            (
+                "UPDATE_INVENTORY_DURABILITY",
+                "ClassicAPI: an equipped item's durability moved (combat wear or a repair). \
+                 1.12 tells the stock durability doll by UPDATE_INVENTORY_ALERTS only when a \
+                 threshold is crossed; pfUI's durability panel shows the number",
+            ),
+            (
+                "UPDATE_SHAPESHIFT_FORM",
+                "ClassicAPI: the form the player is in changed, whichever edge carried it. \
+                 1.12's UPDATE_SHAPESHIFT_FORMS (plural) also fires when the list itself \
+                 changes. DoiteAuras, pfUI, SuperCleveRoidMacros and AlternativeClassicActionBars \
+                 register the singular name",
+            ),
+            (
+                "WEAPON_SLOT_CHANGED",
+                "ClassicAPI: a main-hand, off-hand or ranged slot changed, so a swing timer can \
+                 reset without filtering every PLAYER_EQUIPMENT_CHANGED",
+            ),
         ];
 
         let ghosts: Vec<String> = fired

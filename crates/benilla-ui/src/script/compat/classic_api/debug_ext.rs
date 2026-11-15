@@ -246,11 +246,11 @@ mod tests {
                  local x = missing.field \
              end \
              local f = CreateFrame('Frame') \
-             f:RegisterEvent('ERROR_PROBE') \
+             f:RegisterEvent('BENILLA_ERROR_PROBE') \
              f:SetScript('OnEvent', function() fails(7) end)",
         )
         .unwrap();
-        s.fire_event("ERROR_PROBE", vec![]);
+        s.fire_event("BENILLA_ERROR_PROBE", vec![]);
         let msg: String = s.eval("return seen_msg").unwrap();
         assert!(
             msg.contains("attempt to index") && !msg.contains("stack traceback"),
