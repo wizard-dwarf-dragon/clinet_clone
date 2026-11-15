@@ -245,7 +245,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     m.set(
         "SetFont",
         lua.create_function(
-            |lua, (this, file, height, flags): (Table, Value, Value, Option<String>)| {
+            |lua, (this, file, height, flags): (Table, Value, Value, Value)| {
+                let flags = super::font_block::flags_arg(lua, &flags);
                 // The argument gate the FontString and EditBox tables share (`0x79f210`); a
                 // missing argument raises (`0x87c69c`).
                 let (path, height) = super::font_block::set_font_args(lua, &file, &height, "Font")?;

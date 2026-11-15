@@ -727,7 +727,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     m.set(
         "SetFont",
         lua.create_function(
-            |lua, (this, file, height, flags): (Table, Value, Value, Option<String>)| {
+            |lua, (this, file, height, flags): (Table, Value, Value, Value)| {
+                let flags = super::font_block::flags_arg(lua, &flags);
                 let usage = || {
                     mlua::Error::runtime(
                         "Usage: <Button>:SetFont(\"font\", fontHeight [, flags])".to_string(),

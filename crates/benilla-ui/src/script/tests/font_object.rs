@@ -649,6 +649,37 @@ fn set_font_returns_one_or_nil() {
     assert!(s.eval::<bool>("return f:SetFont('', 12) == nil").unwrap());
 }
 
+/// pfUI's `ChatFontNormal:SetFont(face, 13, cfg == "1" and "OUTLINE")` passes `false` once its
+/// chat outline is switched off. The reference reads a non-string flags argument as no flags; a
+/// raise there stopped `pfUI:UpdateFonts()` and every module after it from loading.
+#[test]
+fn set_font_reads_a_false_flags_argument_as_no_flags() {
+    let s = script();
+    s.run(
+        "fo = CreateFont('FalseFlagsFont')\n\
+         fs = CreateFrame('Frame'):CreateFontString()\n\
+         b = CreateFrame('Button')\n\
+         for _, o in ipairs({fo, fs, b}) do\n\
+           o:SetFont('Fonts\\\\FRIZQT__.TTF', 13, 'OUTLINE')\n\
+           o:SetFont('Fonts\\\\FRIZQT__.TTF', 13, false)\n\
+         end",
+    )
+    .unwrap();
+    for obj in ["fo", "fs"] {
+        let flags = s
+            .eval::<String>(&format!("local _, _, f = {obj}:GetFont() return f"))
+            .unwrap();
+        assert_eq!((obj, flags.as_str()), (obj, ""), "false clears the outline");
+    }
+    // nil still leaves the outline as it was.
+    s.run("fo:SetFont('Fonts\\\\FRIZQT__.TTF', 13, 'OUTLINE') fo:SetFont('Fonts\\\\FRIZQT__.TTF', 13)")
+        .unwrap();
+    let flags = s
+        .eval::<String>("local _, _, f = fo:GetFont() return f")
+        .unwrap();
+    assert_eq!(flags, "OUTLINE");
+}
+
 /// The justify tokens are one reference table (`.rdata 0x811ad0`) matched whole and case-blind by
 /// `SStrCmpI`; a FontString (getters `0x79e5f0`/`0x79e7f0`) and a `<Font>` object answer alike.
 #[test]

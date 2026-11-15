@@ -29,6 +29,17 @@ pub(super) type ResolveRegion = fn(&Lua, &Table) -> mlua::Result<RegionHandle>;
 /// `0x77e4d7` call, which the EditBox answers (`0x77e2a0`).
 pub(super) type FontChanged = fn(&Lua, &Table) -> mlua::Result<()>;
 
+/// `SetFont`'s optional flags argument. A string or number is the flags text; nil or an absent
+/// argument is no change; anything else is the empty flags word, because the reference reads the
+/// argument behind `lua_isstring` (`0x79f210`) and never raises on it. pfUI writes
+/// `SetFont(face, 13, cfg == "1" and "OUTLINE")`, so an outline switched off passes `false`.
+pub(super) fn flags_arg(lua: &Lua, v: &Value) -> Option<String> {
+    match v {
+        Value::Nil => None,
+        _ => Some(super::binding_abi::optional_string(lua, v).unwrap_or_default()),
+    }
+}
+
 /// `SetFont`'s shared argument gate (`0x79f210`, reached from Font `0x7a0270`, FontString
 /// `0x79d4f0` and EditBox `0x797210`): arg 2 must pass `lua_isstring` and arg 3 `lua_isnumber`,
 /// both coercing, else it raises `Usage: %s:SetFont("font", fontHeight [, flags])` (`0x87c69c`).
@@ -139,7 +150,8 @@ pub(super) fn install(
     m.set(
         "SetFont",
         lua.create_function(
-            move |lua, (this, file, height, flags): (Table, Value, Value, Option<String>)| {
+            move |lua, (this, file, height, flags): (Table, Value, Value, Value)| {
+                let flags = flags_arg(lua, &flags);
                 let (path, height) = set_font_args(lua, &file, &height, widget)?;
                 let rh = resolve(lua, &this)?;
                 let mut model = lua.app_data_mut::<Model>().expect("model");
