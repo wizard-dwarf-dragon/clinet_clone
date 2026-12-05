@@ -98,6 +98,14 @@ struct GxCell {
 // Repeat and clamp model-albedo samplers: trilinear, aniso 8, the same as the entity path's.
 @group(1) @binding(3) var samp_repeat: sampler;
 @group(1) @binding(4) var samp_clamp: sampler;
+// GFX (normal maps): the item's normal-map pool class (green-down tangent space), sampled with
+// `samp_repeat`; the white class when the item has none, and then never read (record `x` high
+// half 0).
+@group(1) @binding(5) var normal_array: texture_2d_array<f32>;
+// Record `x`: the albedo layer in the low 16 bits, `normal layer + 1` (0 = none) in the high 16.
+// **Keep in sync with `static_gx/render.rs`'s `RECORD_NORMAL_SHIFT`.**
+const RECORD_LAYER_MASK: u32 = 65535u;
+const RECORD_NORMAL_SHIFT: u32 = 16u;
 
 // Vertex word bits; keep in sync with static_gx/mod.rs WORD_*.
 const WORD_WRAP_X: u32 = 65536u;    // 1 << 16
@@ -1408,7 +1416,7 @@ fn fragment_prepass(in: GxVsOut) {
     let textured = (in.word & WORD_TEXTURED) != 0u;
     let wrap_x = (in.word & WORD_WRAP_X) != 0u;
     let wrap_y = (in.word & WORD_WRAP_Y) != 0u;
-    let layer = select(0, i32(recs[in.word & 0xffffu].x), textured);
+    let layer = select(0, i32(recs[in.word & 0xffffu].x & RECORD_LAYER_MASK), textured);
     let dims = vec2<f32>(textureDimensions(tex_array).xy);
     let inset = 0.5 / dims;
     var uv_mixed = in.uv;
@@ -1437,6 +1445,42 @@ fn fragment_prepass(in: GxVsOut) {
 #endif
 }
 
+// GFX (normal maps): `n` bent by the item's normal map (`monkey.surf`: x strength, y/z fade
+// start/end yd, w green flip), with a tangent frame from screen derivatives since the baked mesh
+// carries no tangents; `n` unchanged when the cvar is off, the item has no map, or past the fade.
+// The sample runs whenever the cvar is on, like the albedo's: implicit derivatives need uniform
+// control flow, and the per-item choice is a select after it.
+fn gx_normal_mapped(in: GxVsOut, n: vec3<f32>) -> vec3<f32> {
+    let surf = wow_light.monkey.surf;
+    if (surf.x <= 0.0) {
+        return n;
+    }
+    let n_slot = recs[in.word & 0xffffu].x >> RECORD_NORMAL_SHIFT;
+    let dp1 = dpdx(in.world_position.xyz);
+    let dp2 = dpdy(in.world_position.xyz);
+    let duv1 = dpdx(in.uv);
+    let duv2 = dpdy(in.uv);
+    var nt = textureSampleBias(
+        normal_array, samp_repeat, in.uv, i32(max(n_slot, 1u) - 1u), view.mip_bias,
+    ).xyz * 2.0 - 1.0;
+    let dist = distance(in.world_position.xyz, view.world_position.xyz);
+    let k = surf.x * (1.0 - smoothstep(surf.y, surf.z, dist));
+    let on = n_slot != 0u && (in.word & WORD_TEXTURED) != 0u && (in.word & WORD_UNLIT) == 0u;
+    if (!on || k <= 0.0 || dot(n, n) < 0.5) {
+        return n;
+    }
+    if (surf.w > 0.5) {
+        nt.y = -nt.y;
+    }
+    let dp2perp = cross(dp2, n);
+    let dp1perp = cross(n, dp1);
+    let T = dp2perp * duv1.x + dp1perp * duv2.x;
+    let B = dp2perp * duv1.y + dp1perp * duv2.y;
+    let inv = inverseSqrt(max(max(dot(T, T), dot(B, B)), 1.0e-20));
+    nt = normalize(vec3<f32>(nt.xy * k, max(nt.z, 0.05)));
+    return normalize(T * inv * nt.x + B * inv * nt.y + n * nt.z);
+}
+
 @fragment
 fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
     // The hard farclip wall: per-pixel planar eye-Z, the same plane as the entity path.
@@ -1450,7 +1494,7 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
     let wrap_x = (in.word & WORD_WRAP_X) != 0u;
     let wrap_y = (in.word & WORD_WRAP_Y) != 0u;
     if ((in.word & WORD_TEXTURED) != 0u) {
-        let layer = i32(recs[in.word & 0xffffu].x);
+        let layer = i32(recs[in.word & 0xffffu].x & RECORD_LAYER_MASK);
         let dims = vec2<f32>(textureDimensions(tex_array).xy);
         let inset = 0.5 / dims;
         var uv_mixed = in.uv;
@@ -1479,7 +1523,10 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
 #endif
     // Both faces light from the submitted normal (no GL_LIGHT_MODEL_TWO_SIDE in the reference);
     // this pipeline never negates back faces, so it has no front-face select like wow_model.wgsl.
-    let n_lit = wow_normalize(in.world_normal);
+    let n_geo = wow_normalize(in.world_normal);
+    // GFX (normal maps): the shading normal, bent by the item's normal map. The shadow lookups
+    // below keep `n_geo` for their surface offset, so a map never moves a shadow's edge.
+    let n_lit = gx_normal_mapped(in, n_geo);
     // MONKEY (outdoor torch shadows): the EXTERIOR point term, cast-shadowed at night.
     //
     // `in.point_lit` is the Gouraud (per-vertex) exterior sum, and it stays the ONLY thing this
@@ -1530,7 +1577,7 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
         let cam_dist = distance(in.world_position.xyz, view.world_position.xyz);
         let terms = shadow_hook::realtime_shadow_moonlit(
             in.world_position,
-            n_lit,
+            n_geo,
             view_z,
             cam_dist,
             wow_light.wmo_fog_params.z,
@@ -1544,7 +1591,7 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
             moon_add = moonlight_hook::moon_light(n_lit, wow_light.monkey.moon) * terms.z;
         }
     } else {
-        world_shadow = shadow_hook::torch_shadow(in.world_position, n_lit);
+        world_shadow = shadow_hook::torch_shadow(in.world_position, n_geo);
     }
     let shadow_term = mix(SHADOW_SUN_FLOOR, 1.0, world_shadow);
     // Keep ambient energy when the realtime map blocks the sun. The retained pass also carries

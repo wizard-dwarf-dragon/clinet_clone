@@ -257,6 +257,8 @@ pub fn register_asset_loaders(app: &mut App) {
     app.insert_resource(notes);
     app.register_asset_loader(AdtLoader);
     app.register_asset_loader(WdtIndexLoader);
+    // GFX (normal maps): the `_n.png` maps, with a built mip chain.
+    normal_maps::register_loader(app);
     // The materials' WGSL, compiled in; it too needs `AssetPlugin` first.
     materials::register_shaders(app);
 }

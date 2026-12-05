@@ -167,6 +167,11 @@ struct GxItem {
     /// existence, so `dead_code` is a false positive here.
     #[allow(dead_code)]
     texture_handle: Option<Handle<bevy::image::Image>>,
+    /// GFX (normal maps): the texture's `_n.png` map, when the folder holds one and the batch is
+    /// lit; the handle is held for the same reason as [`Self::texture_handle`].
+    normal: Option<AssetId<bevy::image::Image>>,
+    #[allow(dead_code)]
+    normal_handle: Option<Handle<bevy::image::Image>>,
     cutout: bool,
     two_sided: bool,
     unlit: bool,
@@ -593,6 +598,13 @@ impl StaticGx {
             }
         }
         let texture = b.texture.as_ref().map(Handle::id);
+        // GFX (normal maps): lit batches only; an unlit one has no light for a map to bend.
+        let normal_handle = b
+            .texture
+            .as_ref()
+            .filter(|_| !b.unlit)
+            .and_then(benilla_assets::normal_maps::for_texture);
+        let normal = normal_handle.as_ref().map(Handle::id);
         entry.items.push(GxItem {
             geometry: b.geometry.clone(),
             transform: b.transform,
@@ -601,6 +613,8 @@ impl StaticGx {
             owner: b.owner,
             texture,
             texture_handle: b.texture,
+            normal,
+            normal_handle,
             cutout: b.blend == ModelBlend::AlphaTest && !crate::model_render::alphatest_disabled(),
             two_sided: b.two_sided,
             unlit: b.unlit,
@@ -622,6 +636,9 @@ impl StaticGx {
         self.accepted += 1;
         if let Some(texture) = texture {
             self.announce.name(texture);
+        }
+        if let Some(normal) = normal {
+            self.announce.name(normal);
         }
         true
     }

@@ -369,6 +369,7 @@ fn bake_cell(items: &[GxItem], meshes: &mut Assets<Mesh>) -> render::GxCellDraw 
         draws.push(render::GxItemDraw {
             index_range: start..u32::try_from(indices.len()).unwrap(),
             texture: item.texture,
+            normal: item.normal,
             cutout: item.cutout,
             two_sided: item.two_sided,
             vertex_range: base..u32::try_from(positions64.len()).unwrap(),

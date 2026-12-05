@@ -44,6 +44,8 @@ use bevy::core_pipeline::core_3d::CORE_3D_DEPTH_FORMAT;
 pub(crate) struct GxItemDraw {
     pub index_range: Range<u32>,
     pub texture: Option<AssetId<Image>>,
+    /// GFX (normal maps): the texture's normal map, if it has one (record `x` bits 16..32).
+    pub normal: Option<AssetId<Image>>,
     pub cutout: bool,
     pub two_sided: bool,
     #[allow(dead_code)] // bake-side bookkeeping; the node draws by index range alone
@@ -315,8 +317,8 @@ struct GxRun {
 /// A region's assembled GPU state, cached until its bake (mesh handle) changes.
 struct GxCellGpu {
     mesh: AssetId<Mesh>,
-    /// One bind group per pool class the region's items touch: (pool class, bind group).
-    bind_groups: Vec<(u16, BindGroup)>,
+    /// One bind group per (albedo class, normal-map class) pair the region's items touch.
+    bind_groups: Vec<((u16, u16), BindGroup)>,
     record_table: Buffer,
     /// Held alive for the bind groups that reference it, and re-bound by
     /// [`refresh_gx_samplers`] when the texture filter moves.
@@ -332,7 +334,22 @@ struct GxCellGpu {
     killed_applied: u32,
     /// The [`GxSel::fog`] the records were last written from; empty until the first sync.
     fog_applied: Vec<bool>,
+    /// GFX (normal maps): items assembled without their normal map because its upload had not
+    /// landed; the region re-assembles a few times ([`NORMAL_RETRY_FRAMES`]) to pick them up.
+    normals_missing: bool,
+    /// How many of those re-assemblies this region has had ([`NORMAL_RETRIES`] at most, so a map
+    /// that failed to load costs a bounded number of rebuilds, never a blank building).
+    normal_retries: u8,
 }
+
+/// GFX (normal maps): how often a region missing a normal map re-assembles...
+const NORMAL_RETRY_FRAMES: u32 = 30;
+/// ...and how many times, about 10 s at 60 Hz.
+const NORMAL_RETRIES: u8 = 20;
+
+/// GFX (normal maps): record `x` keeps the albedo layer in its low 16 bits and `normal layer + 1`
+/// (0 = none) in its high 16. **Keep in sync with `static_gx.wgsl`'s `RECORD_LAYER_MASK`.**
+const RECORD_NORMAL_SHIFT: u32 = 16;
 
 #[derive(Resource, Default)]
 struct GxGpuCache {
@@ -435,6 +452,9 @@ fn init_pipelines(
                 texture_2d_array(TextureSampleType::Float { filterable: true }),
                 sampler(SamplerBindingType::Filtering),
                 sampler(SamplerBindingType::Filtering),
+                // GFX (normal maps): the normal-map class's array (the white class when none),
+                // sampled with the repeat sampler above: no new sampler.
+                texture_2d_array(TextureSampleType::Float { filterable: true }),
             ),
         ),
     );
@@ -594,7 +614,7 @@ fn refresh_gx_samplers(
             cell_uniform,
             ..
         } = gpu;
-        for (class, bind_group) in bind_groups.iter_mut() {
+        for ((class, normal_class), bind_group) in bind_groups.iter_mut() {
             *bind_group = render_device.create_bind_group(
                 "static_gx_cell",
                 &cell_layout,
@@ -604,6 +624,7 @@ fn refresh_gx_samplers(
                     pool.view(*class),
                     &pipes.sampler,
                     &pipes.sampler_clamp,
+                    pool.view(*normal_class),
                 )),
             );
             rebuilt += 1;
@@ -632,7 +653,10 @@ fn prepare_static_gx(
     // The texture-filter revision this system last saw; `Local` for the same reason
     // `specialized_for` is a field — once per CHANGE, not per frame.
     mut filter_seen: Local<Option<u32>>,
+    // GFX (normal maps): the frame count the normal-map retries pace on.
+    mut frame: Local<u32>,
 ) {
+    *frame = frame.wrapping_add(1);
     let shadow_gaussian = shadow_filter.is_none_or(|f| f.0);
     let _t = super::gx_perf_guard(3);
     // Ahead of the no-view return: a policy change while nothing is drawn still has to land, or
@@ -782,6 +806,15 @@ fn prepare_static_gx(
         .props
         .retain(|e, gpu| gx.props.get(e).is_some_and(|d| d.mesh.id() == gpu.mesh));
 
+    // GFX (normal maps): regions assembled before a normal map landed go round again, a bounded
+    // number of times; the retry count rides across the rebuild.
+    let (mut retry_cells, mut retry_wmos, mut retry_props) = (Vec::new(), Vec::new(), Vec::new());
+    if frame.is_multiple_of(NORMAL_RETRY_FRAMES) {
+        evict_for_normals(&mut cache.cells, &mut retry_cells);
+        evict_for_normals(&mut cache.wmos, &mut retry_wmos);
+        evict_for_normals(&mut cache.props, &mut retry_props);
+    }
+
     for vis in &gx.visible {
         match vis {
             GxDoodadVis::Cell(cell) => {
@@ -846,6 +879,9 @@ fn prepare_static_gx(
             cache.wmos.insert(*entity, gpu);
         }
     }
+    restore_retries(&mut cache.cells, retry_cells);
+    restore_retries(&mut cache.wmos, retry_wmos);
+    restore_retries(&mut cache.props, retry_props);
     pool.drain_pending(&render_device, &render_queue);
 
     // The kill-bit sync: on a new bitmap revision, rewrite the kill column, re-upload and rebuild
@@ -933,6 +969,24 @@ fn assemble_region(
             }
         });
     }
+    // GFX (normal maps): each item's normal-map (class, layer), `None` without one. Unlike the
+    // albedo, a map whose upload has not landed does not hold the region back: it draws flat and
+    // re-assembles later (`normals_missing`), so a map that never loads cannot blank a building.
+    let mut normals_missing = false;
+    let mut item_normal: Vec<Option<(u16, u16)>> = Vec::with_capacity(draw.draws.len());
+    for item in &draw.draws {
+        item_normal.push(match item.normal.filter(|_| item.texture.is_some()) {
+            Some(n) => match images.get_mut(n) {
+                Some(g) => Some(pool.assign(n, g, render_device)),
+                None => {
+                    normals_missing = true;
+                    None
+                }
+            },
+            None => None,
+        });
+    }
+    let flat_class = *white.get_or_insert_with(|| pool.white(render_device, render_queue));
     // The per-item record table, indexed by the word's low bits: [layer, batch-order nudge, SIDN,
     // flags]. Flags: bit 0 the kill bit, re-synced by revision (hence COPY_DST); bits 1..=13 the
     // probe slot, 13 bits being `MAX_PROP_PROBES` exactly.
@@ -942,7 +996,8 @@ fn assemble_region(
         .enumerate()
         .map(|(i, item)| {
             [
-                u32::from(item_class_layer[i].1),
+                u32::from(item_class_layer[i].1)
+                    | item_normal[i].map_or(0, |(_, l)| (u32::from(l) + 1) << RECORD_NORMAL_SHIFT),
                 u32::from(item.order),
                 u32::from(item.sidn[0])
                     | (u32::from(item.sidn[1]) << 8)
@@ -993,10 +1048,11 @@ fn assemble_region(
     });
     // One bind group per distinct pool class the region touches.
     let cell_layout = pipeline_cache.get_bind_group_layout(&pipes.cell_layout);
-    let mut bind_groups: Vec<(u16, BindGroup)> = Vec::new();
+    let mut bind_groups: Vec<((u16, u16), BindGroup)> = Vec::new();
     let mut item_slot: Vec<u16> = Vec::with_capacity(draw.draws.len());
-    for &(class, _) in &item_class_layer {
-        let slot = match bind_groups.iter().position(|(c, _)| *c == class) {
+    for (i, &(class, _)) in item_class_layer.iter().enumerate() {
+        let key = (class, item_normal[i].map_or(flat_class, |(c, _)| c));
+        let slot = match bind_groups.iter().position(|(k, _)| *k == key) {
             Some(s) => s,
             None => {
                 let bg = render_device.create_bind_group(
@@ -1005,12 +1061,13 @@ fn assemble_region(
                     &BindGroupEntries::sequential((
                         cell_uniform.as_entire_binding(),
                         record_table.as_entire_binding(),
-                        pool.view(class),
+                        pool.view(key.0),
                         &pipes.sampler,
                         &pipes.sampler_clamp,
+                        pool.view(key.1),
                     )),
                 );
-                bind_groups.push((class, bg));
+                bind_groups.push((key, bg));
                 bind_groups.len() - 1
             }
         };
@@ -1018,6 +1075,7 @@ fn assemble_region(
     }
     let runs = build_runs(&draw.draws, &item_slot, &draw.killed);
     let mut layers = item_class_layer;
+    layers.extend(item_normal.iter().flatten().copied());
     layers.sort_unstable();
     layers.dedup();
     Some(GxCellGpu {
@@ -1032,7 +1090,37 @@ fn assemble_region(
         killed_applied: draw.killed_rev,
         // Empty, so the first fog sync always writes.
         fog_applied: Vec::new(),
+        normals_missing,
+        normal_retries: 0,
     })
+}
+
+/// GFX (normal maps): take out the regions still missing a normal map and under their retry
+/// budget, so this frame re-assembles them; `out` keeps each one's next retry count.
+fn evict_for_normals<K: Copy + Eq + std::hash::Hash>(
+    map: &mut HashMap<K, GxCellGpu>,
+    out: &mut Vec<(K, u8)>,
+) {
+    map.retain(|k, gpu| {
+        if gpu.normals_missing && gpu.normal_retries < NORMAL_RETRIES {
+            out.push((*k, gpu.normal_retries + 1));
+            false
+        } else {
+            true
+        }
+    });
+}
+
+/// GFX (normal maps): carry the retry counts onto the re-assembled regions.
+fn restore_retries<K: Copy + Eq + std::hash::Hash>(
+    map: &mut HashMap<K, GxCellGpu>,
+    retries: Vec<(K, u8)>,
+) {
+    for (k, n) in retries {
+        if let Some(gpu) = map.get_mut(&k) {
+            gpu.normal_retries = n;
+        }
+    }
 }
 
 /// Coalesce adjacent live items sharing (slot, bucket, group) into draw runs; a killed item is
@@ -1732,6 +1820,7 @@ mod tests {
         GxItemDraw {
             index_range,
             texture: None,
+            normal: None,
             cutout,
             two_sided: false,
             vertex_range: 0..0,
