@@ -336,6 +336,7 @@ pub fn run(build: BuildId) -> AppExit {
 
     // `$WOW_DEV_SHADERS`: the water's shaders off the working tree, also before `AssetPlugin`.
     benilla_assets::dev_shaders::register_dev_shader_sources(&mut app);
+    benilla_assets::normal_maps::register(&mut app, &data_dir);
 
     // No `game://` source: the five UI shaders are compiled in by `crate::shaders`
     // (`embedded://benilla_app/shaders/…`), so no build-machine path reaches the binary.

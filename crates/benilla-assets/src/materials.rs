@@ -154,6 +154,13 @@ pub struct WowModelExt {
     /// `matanim` rows of its translation and affine, read on UV set B. `0` on every other batch.
     #[uniform(100)]
     pub stage1: Vec4,
+    /// GFX (normal maps): `x` = 1 when `normal_texture` is bound, `y` = strength (0..1).
+    #[uniform(100)]
+    pub normal_k: Vec4,
+    /// GFX (normal maps): the tangent-space normal map (green-down PNG), sampled with the base
+    /// colour sampler; `None` = the fallback image and `normal_k.x` = 0, so the shader skips it.
+    #[texture(96)]
+    pub normal_texture: Option<Handle<Image>>,
     /// MONKEY (skybox): stage 1's texture; `None` (the fallback image) unless `stage1.x > 0`.
     #[texture(94)]
     #[sampler(95)]

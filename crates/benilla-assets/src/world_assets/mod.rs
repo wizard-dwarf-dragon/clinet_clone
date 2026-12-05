@@ -630,6 +630,8 @@ impl WorldAssets {
                 stage1: Vec4::ZERO,
                 stage1_texture: None,
                 light_buf: self.shared_light.clone(),
+                normal_k: Vec4::ZERO,
+                normal_texture: None,
                 // MONKEY (torch shadows Phase 3A): the shared torch receiver bindings.
                 torch_depth: self.torch.depth.clone(),
                 torch_buf: self.torch.table.clone(),

@@ -64,11 +64,15 @@ struct ModelParams {
     // MONKEY (skybox): stage 1 of a two-texture batch: x = 0 none / 1 Mod / 2 Mod2x, z/w = the
     // matanim rows of its translation and affine.
     stage1: vec4<f32>,
+    // GFX (normal maps): x = a normal map is bound, y = strength.
+    normal_k: vec4<f32>,
 };
 @group(#{MATERIAL_BIND_GROUP}) @binding(100) var<uniform> m: ModelParams;
 // MONKEY (skybox): stage 1's texture, the fallback image off `WOW_STAGE1`.
 @group(#{MATERIAL_BIND_GROUP}) @binding(94) var stage1_texture: texture_2d<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(95) var stage1_sampler: sampler;
+// GFX (normal maps): green-down tangent-space normal map, sampled with the base colour sampler.
+@group(#{MATERIAL_BIND_GROUP}) @binding(96) var normal_texture: texture_2d<f32>;
 
 // A fully covered character shadow retains 45% of the authored model lighting.
 const SHADOW_SUN_FLOOR: f32 = 0.45;
@@ -1392,7 +1396,31 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
     let is_clutter = m.clutter_fade.w > 0.5;
     let L = -normalize(wow_light.light_sun.xyz);
     // `wow_normalize`: an authored zero normal reaches here on the unskinned lane.
-    let n_m2 = wow_normalize(pbr_input.world_normal);
+    var n_m2 = wow_normalize(pbr_input.world_normal);
+#ifdef VERTEX_UVS_A
+    if (m.normal_k.x > 0.5) {
+        // GFX (normal maps): perturb the FRONT-facing normal (Bevy negates it on back faces), with a
+        // tangent frame from screen derivatives, since no mesh carries tangents.
+        let n_front = select(-n_m2, n_m2, is_front);
+        let dp1 = dpdx(in.world_position.xyz);
+        let dp2 = dpdy(in.world_position.xyz);
+        let duv1 = dpdx(vo.uv);
+        let duv2 = dpdy(vo.uv);
+        let dp2perp = cross(dp2, n_front);
+        let dp1perp = cross(n_front, dp1);
+        let T = dp2perp * duv1.x + dp1perp * duv2.x;
+        let B = dp2perp * duv1.y + dp1perp * duv2.y;
+        let inv = inverseSqrt(max(max(dot(T, T), dot(B, B)), 1.0e-20));
+        var nt = textureSampleBias(normal_texture, pbr_bindings::base_color_sampler, vo.uv, view.mip_bias).xyz * 2.0 - 1.0;
+        if (m.normal_k.z > 0.5) { nt.y = -nt.y; }
+        let dist = distance(in.world_position.xyz, view.world_position.xyz);
+        let k = select(m.normal_k.y, 0.0, is_clutter || m.model_flags.w > 0.5)
+            * (1.0 - smoothstep(40.0, 120.0, dist));
+        nt = normalize(vec3<f32>(nt.xy * k, max(nt.z, 0.05)));
+        let pert = normalize(T * inv * nt.x + B * inv * nt.y + n_front * nt.z);
+        n_m2 = select(-pert, pert, is_front);
+    }
+#endif
     // Bevy negates `world_normal` on back faces of double-sided materials (foliage, every WMO
     // face); the reference never enables GL_LIGHT_MODEL_TWO_SIDE (`0x59ce30`), so undo it.
     let n_lit = select(-n_m2, n_m2, is_front);

@@ -347,6 +347,7 @@ fn model_material_impl(
     } else {
         (f32::from(batch_order) * BATCH_ORDER_SORT_EPS).min(BATCH_ORDER_SORT_CAP)
     };
+    let normal_tex = texture.as_ref().and_then(benilla_assets::normal_maps::for_texture);
     let base = match texture {
         Some(image) => StandardMaterial {
             base_color_texture: Some(image),
@@ -463,6 +464,13 @@ fn model_material_impl(
                 stage1: Vec4::ZERO,
                 stage1_texture: None,
                 light_buf: light.clone(),
+                normal_k: Vec4::new(
+                    if normal_tex.is_some() { 1.0 } else { 0.0 },
+                    benilla_assets::normal_maps::strength(),
+                    benilla_assets::normal_maps::flip(),
+                    0.0,
+                ),
+                normal_texture: normal_tex,
                 // MONKEY (torch shadows Phase 3A): the shared torch receiver bindings.
                 torch_depth: torch.depth.clone(),
                 torch_buf: torch.table.clone(),
@@ -596,6 +604,8 @@ pub fn zfill_material(
                 stage1: Vec4::ZERO,
                 stage1_texture: None,
                 light_buf: light.clone(),
+                normal_k: Vec4::ZERO,
+                normal_texture: None,
                 // MONKEY (torch shadows Phase 3A): the shared torch receiver bindings.
                 torch_depth: torch.depth.clone(),
                 torch_buf: torch.table.clone(),
