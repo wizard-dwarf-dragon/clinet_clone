@@ -64,7 +64,7 @@ struct ModelParams {
     // MONKEY (skybox): stage 1 of a two-texture batch: x = 0 none / 1 Mod / 2 Mod2x, z/w = the
     // matanim rows of its translation and affine.
     stage1: vec4<f32>,
-    // GFX (normal maps): x = a normal map is bound, y = strength.
+    // GFX (normal maps): x = a normal map is bound; strength and fade are `monkey.surf`.
     normal_k: vec4<f32>,
 };
 @group(#{MATERIAL_BIND_GROUP}) @binding(100) var<uniform> m: ModelParams;
@@ -1398,7 +1398,9 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
     // `wow_normalize`: an authored zero normal reaches here on the unskinned lane.
     var n_m2 = wow_normalize(pbr_input.world_normal);
 #ifdef VERTEX_UVS_A
-    if (m.normal_k.x > 0.5) {
+    // `surf.x` = 0 (the `normalMaps` cvar off, or the portrait booth's blob) skips it entirely.
+    let surf = wow_light.monkey.surf;
+    if (m.normal_k.x > 0.5 && surf.x > 0.0) {
         // GFX (normal maps): perturb the FRONT-facing normal (Bevy negates it on back faces), with a
         // tangent frame from screen derivatives, since no mesh carries tangents.
         let n_front = select(-n_m2, n_m2, is_front);
@@ -1412,10 +1414,10 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
         let B = dp2perp * duv1.y + dp1perp * duv2.y;
         let inv = inverseSqrt(max(max(dot(T, T), dot(B, B)), 1.0e-20));
         var nt = textureSampleBias(normal_texture, pbr_bindings::base_color_sampler, vo.uv, view.mip_bias).xyz * 2.0 - 1.0;
-        if (m.normal_k.z > 0.5) { nt.y = -nt.y; }
+        if (surf.w > 0.5) { nt.y = -nt.y; }
         let dist = distance(in.world_position.xyz, view.world_position.xyz);
-        let k = select(m.normal_k.y, 0.0, is_clutter || m.model_flags.w > 0.5)
-            * (1.0 - smoothstep(40.0, 120.0, dist));
+        let k = select(surf.x, 0.0, is_clutter || m.model_flags.w > 0.5)
+            * (1.0 - smoothstep(surf.y, surf.z, dist));
         nt = normalize(vec3<f32>(nt.xy * k, max(nt.z, 0.05)));
         let pert = normalize(T * inv * nt.x + B * inv * nt.y + n_front * nt.z);
         n_m2 = select(-pert, pert, is_front);

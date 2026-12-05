@@ -10,7 +10,7 @@
 //! All zero (the default) is "every feature off": nothing reads a zero field as a change, so the
 //! image is the same as before the block existed.
 //!
-//! Layout (17 × `vec4<f32>`, 272 B):
+//! Layout (18 × `vec4<f32>`, 288 B):
 //!
 //! | row | xyz / x,y,z | w |
 //! |---|---|---|
@@ -24,9 +24,13 @@
 //! | 7 `misc` | bender_count, time_of_day 0..1, night 0..1 | moon shadow confidence 0..1 |
 //! | 8-15 `benders` | world x, y, z | radius |
 //! | 16 `moon` | moonlight direction (toward the moon, unit) | moonlight intensity (gamma, 0 = off) |
+//! | 17 `surf` | normal-map strength (0 = off), fade start yd, fade end yd | green flip (1 = flip) |
 //!
 //! GFX (moonlight): row 16 and `misc.w` belong to `lighting::moonlight`; the confidence is how far
 //! the shadow rig's hand-over to the moon has ramped (0 = the map does not hold the moon).
+//!
+//! GFX (normal maps): row 17 belongs to `lighting::normal_maps`. Every receiver reads `surf.x` as
+//! the strength of a bound normal map, so 0 is the flat-normal render exactly.
 //!
 //! Coordinates are Bevy world space (Y up, 1 unit = 1 yd), the space the receivers'
 //! `world_position` is in: WoW `(x, y, z)` → Bevy `(-y, z, -x)` ([`benilla_assets::coords`]).
@@ -37,7 +41,7 @@
 use bevy::prelude::*;
 
 /// Rows in the appended block.
-pub const MONKEY_FRAME_ROWS: usize = 17;
+pub const MONKEY_FRAME_ROWS: usize = 18;
 
 /// How many benders (grass/foliage pushers: the player and nearby units) the block carries.
 pub const MAX_BENDERS: usize = 8;
@@ -106,10 +110,17 @@ pub struct MonkeyFrame {
     pub moon_light: f32,
     /// How far the shadow rig's hand-over to the moon has ramped (0..1).
     pub moon_shadow_confidence: f32,
+    // ── GFX (normal maps): row 17 ──
+    /// Normal-map strength, 0..2; 0 = off.
+    pub normal_strength: f32,
+    /// Normal maps fade out between these distances from the camera (yd).
+    pub normal_fade: [f32; 2],
+    /// 1 flips the maps' green channel (for maps authored green-up).
+    pub normal_flip: f32,
 }
 
 impl MonkeyFrame {
-    /// The 16 packed rows. `time_of_day` (0..1) and `night` (0..1) are the packer's own inputs.
+    /// The packed rows. `time_of_day` (0..1) and `night` (0..1) are the packer's own inputs.
     pub fn pack(&self, time_of_day: f32, night: f32) -> [[f32; 4]; MONKEY_FRAME_ROWS] {
         let mut rows = [[0.0f32; 4]; MONKEY_FRAME_ROWS];
         // MONKEY (fog): Modern packs the scene fog end (never below 1) as its flag.
@@ -151,6 +162,12 @@ impl MonkeyFrame {
         rows[8..8 + n].copy_from_slice(&self.benders[..n]);
         let m = self.moon_light_dir;
         rows[16] = [m[0], m[1], m[2], self.moon_light];
+        rows[17] = [
+            self.normal_strength,
+            self.normal_fade[0],
+            self.normal_fade[1],
+            self.normal_flip,
+        ];
         rows
     }
 }
@@ -198,6 +215,9 @@ mod tests {
             moon_light_dir: [30.0, 31.0, 32.0],
             moon_light: 33.0,
             moon_shadow_confidence: 34.0,
+            normal_strength: 35.0,
+            normal_fade: [36.0, 37.0],
+            normal_flip: 38.0,
         };
         let r = f.pack(0.25, 0.75);
         assert_eq!(r[0], [1.0, 2.0, 3.0, 4.0]);
@@ -210,6 +230,7 @@ mod tests {
         assert_eq!(r[7], [8.0, 0.25, 0.75, 34.0]);
         assert_eq!(r[15], [26.0, 27.0, 28.0, 29.0]);
         assert_eq!(r[16], [30.0, 31.0, 32.0, 33.0]);
+        assert_eq!(r[17], [35.0, 36.0, 37.0, 38.0]);
     }
 
     /// The WGSL mirror declares the same rows; a member added on one side only would shift

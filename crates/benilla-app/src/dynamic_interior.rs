@@ -69,10 +69,17 @@ fn bridge(
     mut emissive: ResMut<EmissiveTier>,
     // GFX (moonlight): the additive moon term's dial (Option: absent in headless tests).
     moon_light: Option<ResMut<benilla_world::lighting::MoonLight>>,
+    // GFX (normal maps): the normal-map strength (Option: absent in headless tests).
+    normal_maps: Option<ResMut<benilla_world::lighting::NormalMapStrength>>,
 ) {
     if let Some(mut moon_light) = moon_light {
         if moon_light.0 != video.moon_light {
             moon_light.0 = video.moon_light;
+        }
+    }
+    if let Some(mut normal_maps) = normal_maps {
+        if normal_maps.0 != video.normal_maps {
+            normal_maps.0 = video.normal_maps;
         }
     }
     let tier = benilla_world::liquid::WaterQuality::from_cvar(f32::from(video.water_quality));

@@ -94,22 +94,3 @@ pub fn for_texture(texture: &Handle<Image>) -> Option<Handle<Image>> {
         },
     ))
 }
-
-/// Strength lane for the shader: `$WOW_NORMAL_K` (default 1.0). Exaggerate it to check the effect.
-pub fn strength() -> f32 {
-    static K: OnceLock<f32> = OnceLock::new();
-    *K.get_or_init(|| {
-        std::env::var("WOW_NORMAL_K")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(1.0)
-    })
-}
-
-/// `$WOW_NORMAL_FLIP=1` flips the green channel (maps authored green-up).
-pub fn flip() -> f32 {
-    static F: OnceLock<f32> = OnceLock::new();
-    *F.get_or_init(|| {
-        if std::env::var("WOW_NORMAL_FLIP").map(|v| v == "1").unwrap_or(false) { 1.0 } else { 0.0 }
-    })
-}

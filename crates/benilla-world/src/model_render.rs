@@ -466,8 +466,8 @@ fn model_material_impl(
                 light_buf: light.clone(),
                 normal_k: Vec4::new(
                     if normal_tex.is_some() { 1.0 } else { 0.0 },
-                    benilla_assets::normal_maps::strength(),
-                    benilla_assets::normal_maps::flip(),
+                    0.0,
+                    0.0,
                     0.0,
                 ),
                 normal_texture: normal_tex,

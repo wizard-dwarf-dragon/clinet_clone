@@ -67,7 +67,7 @@ struct LightStd430 {
     rows: [[f32; 4]; LIGHT_HEADER_ROWS],
     points: [[f32; 4]; 2 * MAX_POINT_LIGHTS],
     // MONKEY (p0 MonkeyFrame): the programme block, appended AFTER the point table so no earlier
-    // offset moves (the per-frame prefix is now 8800 B — GFX (moonlight) added row 16); packed by
+    // offset moves (the per-frame prefix is now 8816 B — GFX (normal maps) added row 17); packed by
     // [`pack_monkey_frame`].
     monkey: [[f32; 4]; super::monkey_frame::MONKEY_FRAME_ROWS],
 }
@@ -780,6 +780,8 @@ pub(super) fn register(app: &mut App) {
         .init_resource::<ShadowHandover>()
         // GFX (moonlight): the additive moon term's dial (0 = today's night, bit for bit).
         .init_resource::<super::moonlight::MoonLight>()
+        // GFX (normal maps): the normal-map strength dial (0 = flat normals, bit for bit).
+        .init_resource::<super::normal_maps::NormalMapStrength>()
         // MONKEY (sun shadow perf): the live PCF choice, extracted for `static_gx`'s hand-rolled
         // pipeline (every Bevy-material receiver keys off the view component instead).
         .init_resource::<ShadowFilterGaussian>()
@@ -812,6 +814,7 @@ pub(super) fn register(app: &mut App) {
                 classify_light_lanes,
                 build_light_data,
                 super::moonlight::update_moonlight,
+                super::normal_maps::update_normal_maps,
                 pack_monkey_frame,
             )
                 .chain()
@@ -3110,9 +3113,10 @@ mod tests {
         // 21 header rows + 2 x 256 point rows, 16 B each.
         // MONKEY (p0 MonkeyFrame): the fixed rows plus the 256-byte programme block.
         // GFX (moonlight): + the moonlight row (17 programme rows, 272 B).
+        // GFX (normal maps): + the surface row (18 programme rows, 288 B).
         assert_eq!(
             per_frame_blob_bytes(),
-            8800,
+            8816,
             "the mirrored blob must not change size"
         );
     }

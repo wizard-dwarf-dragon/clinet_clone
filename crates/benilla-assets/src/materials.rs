@@ -154,7 +154,8 @@ pub struct WowModelExt {
     /// `matanim` rows of its translation and affine, read on UV set B. `0` on every other batch.
     #[uniform(100)]
     pub stage1: Vec4,
-    /// GFX (normal maps): `x` = 1 when `normal_texture` is bound, `y` = strength (0..1).
+    /// GFX (normal maps): `x` = 1 when `normal_texture` is bound; yzw unused (the strength and
+    /// fade are global, `MonkeyFrame` row 17).
     #[uniform(100)]
     pub normal_k: Vec4,
     /// GFX (normal maps): the tangent-space normal map (green-down PNG), sampled with the base

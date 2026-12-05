@@ -1217,6 +1217,13 @@ pub(crate) const REGISTERED: &[Registered] = &[
         "benilla's own: contrast-adaptive sharpening of the 3D world (never the interface), 0 Off \
          / 1 Low / 2 Medium / 3 High",
     ),
+    // GFX (normal maps): the world's tangent-space normal maps, from the loose `NormalMaps` folder.
+    // Off at the registered default, like every look change; the Graphics Preset offers it.
+    ours(
+        "normalMaps",
+        "0",
+        "benilla's own: normal-map strength on the world's models and buildings, 0..2 (0 = Off)",
+    ),
     // GFX (moonlight): the moon as a light on top of the stock night.
     ours(
         "moonLight",
@@ -3215,6 +3222,8 @@ pub(crate) const GRAPHICS_PRESETS: &[(&str, [&str; 5])] = &[
     // but sharpening is a LOOK change, and this file's convention is that a look change starts at
     // Medium (`zoneSkyboxes` says so in as many words). High is left to the dropdown.
     ("sharpening",           ["0",    "0",   "1",      "2",    "2"]),
+    // GFX (normal maps): a look change, so it starts at Medium like the row above.
+    ("normalMaps",           ["0",    "0",   "1",      "1",    "1"]),
     ("zoneSkyboxes",         ["0",    "0",   "1",      "1",    "1"]),
     ("lampFog",              ["0",    "0",   "1",      "2",    "2"]),
     // GFX (volumetric light) / (moonlight): the shafts are a GPU pass (Medium = the cheap tier);
@@ -4468,7 +4477,7 @@ mod tests {
     /// disjointness that lets both labels be right at once.
     #[test]
     fn graphics_rows_are_registered_and_disjoint_from_the_lighting_ladder() {
-        assert_eq!(GRAPHICS_PRESETS.len(), 16, "add the row count with the row");
+        assert_eq!(GRAPHICS_PRESETS.len(), 17, "add the row count with the row");
         let cvars = fresh_registry();
         for (k, values) in GRAPHICS_PRESETS {
             assert!(cvars.get(k).is_some(), "{k}: not registered");
@@ -4690,6 +4699,7 @@ mod tests {
             ("shadowFilter", "1"),
             ("shadowMapSize", "1024"),
             ("sharpening", "2"),
+            ("normalMaps", "1"),
             ("skyDither", "1"),
             ("skyQuality", "2"),
             ("spellLightGain", "0.25"),
@@ -5011,6 +5021,8 @@ mod tests {
                     "autoExposure" => video.auto_exposure as f32,
                     // GFX (sharpening)
                     "sharpening" => video.sharpening as f32,
+                    // GFX (normal maps)
+                    "normalMaps" => video.normal_maps,
                     _ => panic!("add the observer readback for {k}"),
                 };
                 assert_eq!(applied, value.parse::<f32>().unwrap(), "{name}/{k}");

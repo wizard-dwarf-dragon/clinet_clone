@@ -1,6 +1,6 @@
 #define_import_path benilla::monkey_frame
 
-// MONKEY (p0 MonkeyFrame): the graphics programme's per-frame block, 17 rows (272 B) appended to
+// MONKEY (p0 MonkeyFrame): the graphics programme's per-frame block, 18 rows (288 B) appended to
 // the shared light buffer right after the point-light table (`lighting::global_light`, packed from
 // the `MonkeyFrame` resource in `lighting/monkey_frame.rs`). Every receiver's `WowLight` mirror
 // declares it as `monkey: monkey_frame::MonkeyFrame` after `points`, so the offsets of everything
@@ -22,4 +22,6 @@ struct MonkeyFrame {
     benders: array<vec4<f32>, 8>, // world xyz (Bevy space) + radius (yd); the first bender_count are live
     // GFX (moonlight): unit direction toward the moon (Bevy space) + intensity (gamma; 0 = off).
     moon: vec4<f32>,
+    // GFX (normal maps): x = strength (0 = off), y/z = fade start/end (yd), w = green flip (1 = flip).
+    surf: vec4<f32>,
 }
