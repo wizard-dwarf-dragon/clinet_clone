@@ -36,6 +36,15 @@ if [ ! -d "$WOW_DATA" ]; then
     exit 1
 fi
 
+# The normal maps (optional): WOW_NORMALS if set, else a `NormalMaps` folder beside the checkout
+# or beside Data, or the shared copy. None found: the game runs with the feature idle.
+if [ -z "${WOW_NORMALS:-}" ]; then
+    for c in "$root/NormalMaps" "$root/../NormalMaps" "$WOW_DATA/../NormalMaps" \
+             "/srv/benilla-share/NormalMaps"; do
+        if [ -d "$c" ]; then export WOW_NORMALS="$(cd "$c" && pwd)"; break; fi
+    done
+fi
+
 bin="$root/target/release/benilla"
 # Always build, never gate on the binary existing: cargo is the thing that knows whether anything
 # changed, and it is a fast no-op when nothing did. Gating on existence silently runs a stale
