@@ -600,6 +600,8 @@
                 aeFull = "Full",
                 -- GFX (sharpening): the tier reuses qOff/qLow/qMedium/qHigh above.
                 sharpening = "Sharpening",
+                -- GFX (normal maps): the relief strength, a percent slider.
+                normalMaps = "Normal Maps",
                 -- GFX (interior rig): the ten rows of the interior lighting system a player
                 -- could not reach. Named for what they DO to a room, not for the quantity they
                 -- scale, since the quantity is the renderer's word and the room is the player's.
@@ -898,6 +900,16 @@
                         .. "softened back when the picture is resized to fit the window, but it "
                         .. "helps either way. Costs the graphics card a fraction of a "
                         .. "millisecond and the processor nothing.",
+                    NORMAL_MAPS =
+                        "Gives stone, wood, cobbles and ground real surface relief: cracks, "
+                        .. "seams and bumps catch the sun on one side and fall into shade on the "
+                        .. "other, and move with it through the day.\n\n"
+                        .. "100% is the strength the maps were made at; above it exaggerates the "
+                        .. "relief, 0 turns it off. It shows only where light falls across a "
+                        .. "surface, so walls in shade look the same either way, and it fades "
+                        .. "out with distance, where it would only shimmer.\n\n"
+                        .. "Needs the NormalMaps folder beside the game's Data folder. Costs the "
+                        .. "graphics card about a millisecond.",
                     TORCH_SOFT =
                         "How soft the edge of a torch shadow is where the object meets the "
                         .. "ground. Low is hard and crisp; high spreads the edge the way a real "
@@ -1072,6 +1084,8 @@
                 aeFull = "Полная",
                 -- GFX (sharpening)
                 sharpening = "Резкость",
+                -- GFX (normal maps)
+                normalMaps = "Карты нормалей",
                 -- GFX (interior rig)
                 interiorAmbient = "Общий свет в помещениях",
                 interiorDaylight = "Дневной свет в помещениях",
@@ -1374,6 +1388,16 @@
                         .. "значениях часть эффекта теряется при подгонке картинки под окно, но "
                         .. "польза остаётся в обе стороны. Видеокарте стоит доли миллисекунды, "
                         .. "процессору — ничего.",
+                    NORMAL_MAPS =
+                        "Придаёт камню, дереву, брусчатке и земле настоящий рельеф: трещины, "
+                        .. "швы и выступы освещены солнцем с одной стороны и уходят в тень с "
+                        .. "другой, и двигаются вместе с ним в течение дня.\n\n"
+                        .. "100% — сила, с которой карты сделаны; выше — рельеф преувеличен, "
+                        .. "0 — отключено. Заметно только там, где свет падает вдоль "
+                        .. "поверхности, поэтому стены в тени выглядят одинаково, а вдали "
+                        .. "эффект плавно исчезает, чтобы не мерцать.\n\n"
+                        .. "Нужна папка NormalMaps рядом с папкой Data игры. Видеокарте стоит "
+                        .. "около миллисекунды.",
                     TORCH_SOFT =
                         "Насколько мягок край тени от огня там, где предмет касается пола. "
                         .. "Низкое значение — резкий край, высокое — размытый, как от "
@@ -1601,6 +1625,8 @@
                 "RowAutoExposure", "RowAutoExposureStrength",
                 -- GFX (sharpening): appended, as every lane above it was.
                 "RowSharpening",
+                -- GFX (normal maps): seated under Sharpening, likewise appended here.
+                "RowNormalMaps",
             },
             -- Guild Names is a child of Player Names (UIOptionsFrame.lua:703-709).
             Nameplates = {
@@ -3932,11 +3958,25 @@
                                                 })
                                             </OnLoad></Scripts>
                                         </Frame>
+                                        <!-- GFX (normal maps): the strength, 0 to 200%, under
+                                             Sharpening. 0 is off; the CVar clamps to 0..2. -->
+                                        <Frame name="$parentRowNormalMaps" inherits="OptionsSliderRowTemplate">
+                                            <Anchors>
+                                                <Anchor point="TOPLEFT" relativeTo="$parentRowSharpening" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowSharpening" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                            </Anchors>
+                                            <Scripts><OnLoad>
+                                                OptionsRow_OnLoad(self, "normalMaps",
+                                                    BENILLA_ADVGFX.normalMaps,
+                                                    "BENILLA_TOOLTIP_NORMAL_MAPS")
+                                                OptionsSliderRow_Setup(self, 0, 2, 0.05)
+                                            </OnLoad></Scripts>
+                                        </Frame>
                                         <Frame name="$parentRowCharacterShadows" inherits="OptionsCheckboxRowTemplate">
                                             <Anchors>
                                                 <!-- MONKEY (post): screen effects sit immediately above this one. -->
-                                                <Anchor point="TOPLEFT" relativeTo="$parentRowSharpening" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
-                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowSharpening" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                                <Anchor point="TOPLEFT" relativeTo="$parentRowNormalMaps" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowNormalMaps" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
                                             </Anchors>
                                             <Scripts><OnLoad>
                                                 OptionsRow_OnLoad(self, "characterShadows",
