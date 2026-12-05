@@ -31,6 +31,9 @@
 @group(#{MATERIAL_BIND_GROUP}) @binding(104) var alpha_array: texture_2d_array<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(105) var splat_samp: sampler;
 @group(#{MATERIAL_BIND_GROUP}) @binding(110) var shadow_array: texture_2d_array<f32>;
+// GFX (normal maps): the layers' green-down tangent-space normal maps, index for index with
+// `layer_array` (flat where a layer has none), sampled with `splat_samp`.
+@group(#{MATERIAL_BIND_GROUP}) @binding(111) var normal_array: texture_2d_array<f32>;
 
 // A fully covered character shadow retains 45% of the authored terrain colour.
 const SHADOW_SUN_FLOOR: f32 = 0.45;
@@ -738,6 +741,46 @@ fn fragment(in: TerrainVsOut) -> @location(0) vec4<f32> {
             vec3<f32>(0.0),
             vec3<f32>(1.0),
         );
+    }
+
+    // GFX (normal maps): the sun term again on the normal-mapped normal, added as the DIFFERENCE
+    // from the flat one, so the Gouraud lighting above stays the base and only the relief is new.
+    // `surf.x` is exactly 0 with `normalMaps 0`, and the branch is not entered: the same bits as
+    // before the feature. The four layers' maps blend with the colour's own splat weights; the
+    // samples and derivatives run before any per-fragment condition (uniform control flow).
+    let surf = wow_light.monkey.surf;
+    if (surf.x > 0.0) {
+        let m0 = textureSampleBias(normal_array, splat_samp, tiled, li.x, view.mip_bias).xyz;
+        let m1 = textureSampleBias(normal_array, splat_samp, tiled, li.y, view.mip_bias).xyz;
+        let m2 = textureSampleBias(normal_array, splat_samp, tiled, li.z, view.mip_bias).xyz;
+        let m3 = textureSampleBias(normal_array, splat_samp, tiled, li.w, view.mip_bias).xyz;
+        let dp1 = dpdx(in.world_position.xyz);
+        let dp2 = dpdy(in.world_position.xyz);
+        let duv1 = dpdx(tiled);
+        let duv2 = dpdy(tiled);
+        var nm = m0;
+        nm = mix(nm, m1, a.r);
+        nm = mix(nm, m2, a.g);
+        nm = mix(nm, m3, a.b);
+        var nt = nm * 2.0 - 1.0;
+        if (surf.w > 0.5) {
+            nt.y = -nt.y;
+        }
+        let k = surf.x * (1.0 - smoothstep(surf.y, surf.z, cam_dist));
+        if (k > 0.0) {
+            let dp2perp = cross(dp2, n_lit);
+            let dp1perp = cross(n_lit, dp1);
+            let T = dp2perp * duv1.x + dp1perp * duv2.x;
+            let B = dp2perp * duv1.y + dp1perp * duv2.y;
+            let inv = inverseSqrt(max(max(dot(T, T), dot(B, B)), 1.0e-20));
+            nt = normalize(vec3<f32>(nt.xy * k, max(nt.z, 0.05)));
+            let n_bump = normalize(T * inv * nt.x + B * inv * nt.y + n_lit * nt.z);
+            let L = -normalize(wow_light.light_sun.xyz);
+            let delta = wow_light.light_diffuse.rgb
+                * (max(dot(n_bump, L), 0.0) - max(dot(n_lit, L), 0.0))
+                * min(shadow_terms.y, 1.0);
+            primary = clamp(primary + delta, vec3<f32>(0.0), vec3<f32>(1.0));
+        }
     }
 
     // MCSH baked shadow. With `pixelShaders` and `specular` on, terrain is one pass through

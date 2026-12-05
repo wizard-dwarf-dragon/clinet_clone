@@ -20,7 +20,8 @@ use bevy::reflect::TypePath;
 
 use crate::coords::wow_to_bevy;
 use crate::terrain::{
-    alpha_array_image, layer_array_image, pack_layers, shadow_array_image, RawLayer, LAYER_TEX_SIZE,
+    alpha_array_image, layer_array_image, normal_array_image, pack_layers, read_normal_layer,
+    shadow_array_image, RawLayer, LAYER_TEX_SIZE,
 };
 
 /// A loaded ADT tile; the app builds its meshes with [`chunk_to_mesh`].
@@ -34,6 +35,9 @@ pub struct AdtTile {
     pub alpha_array: Handle<Image>,
     /// `texture_2d_array` of per-chunk MCSH baked shadow maps.
     pub shadow_array: Handle<Image>,
+    /// GFX (normal maps): `texture_2d_array` of the ground layers' normal maps, index for index
+    /// with `layer_array` (flat where a layer has none).
+    pub normal_array: Handle<Image>,
     /// M2 doodad placements (raw WoW coords).
     pub doodads: Vec<Doodad>,
     /// WMO building placements (raw WoW coords).
@@ -153,6 +157,8 @@ impl AssetLoader for AdtLoader {
         // Layer array: a solid-green fallback at index 0, then each unique layer texture, packed
         // once the whole tile is read.
         let mut layers: Vec<RawLayer> = Vec::new();
+        // GFX (normal maps): each entry of `layers`' normal map, when the folder holds one.
+        let mut normal_layers: Vec<Option<Vec<Vec<u8>>>> = Vec::new();
         let mut layer_index: HashMap<String, u32> = HashMap::new();
 
         let mut alpha_buf: Vec<u8> = Vec::new();
@@ -180,6 +186,7 @@ impl AssetLoader for AdtLoader {
                     // +1: index 0 is the fallback layer, which is not in `layers`.
                     let index = layers.len() as u32 + 1;
                     layers.push(layer);
+                    normal_layers.push(read_normal_layer(&key));
                     layer_index.insert(key, index);
                     index
                 } else {
@@ -237,12 +244,14 @@ impl AssetLoader for AdtLoader {
         let layer_array = layer_array_image(LAYER_TEX_SIZE, layer_count, packed);
         let alpha_array = alpha_array_image(ALPHA_MAP_SIZE, alpha_count, alpha_buf);
         let shadow_array = shadow_array_image(SHADOW_MAP_SIZE, shadow_count, shadow_buf);
+        let normal_array = normal_array_image(normal_layers);
 
         Ok(AdtTile {
             shading,
             layer_array: ctx.add_labeled_asset("layer_array".to_string(), layer_array),
             alpha_array: ctx.add_labeled_asset("alpha_array".to_string(), alpha_array),
             shadow_array: ctx.add_labeled_asset("shadow_array".to_string(), shadow_array),
+            normal_array: ctx.add_labeled_asset("normal_array".to_string(), normal_array),
             doodads: tile.doodads,
             wmos: tile.wmos,
             chunks: Arc::new(tile.chunks),

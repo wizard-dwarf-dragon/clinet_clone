@@ -996,6 +996,10 @@ pub struct TerrainExtension {
     /// Per-chunk MCSH shadow maps (`R` = shadowed); `UV1.y` is the layer, `-1` for none.
     #[texture(110, dimension = "2d_array", visibility(fragment))]
     pub shadow_array: Handle<Image>,
+    /// GFX (normal maps): the layers' normal maps, index for index with `layer_array`, sampled with
+    /// the layers' own sampler (binding 105; no new sampler).
+    #[texture(111, dimension = "2d_array", visibility(fragment))]
+    pub normal_array: Handle<Image>,
 
     // Binding 106's uniforms, in the field order of the WGSL `TerrainParams`.
     /// `x` = texture tiling factor (repeats per chunk); other lanes unused.

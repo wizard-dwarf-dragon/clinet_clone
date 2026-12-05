@@ -263,6 +263,59 @@ pub(crate) fn layer_array_image(size: u32, layer_count: u32, packed: PackedLayer
     image
 }
 
+/// GFX (normal maps): the tile's ground normal maps as a `2d_array` PARALLEL to the layer array
+/// (same index per layer), Rgba8Unorm, each `LAYER_TEX_SIZE`² with `LAYER_MIP_COUNT` renormalised
+/// mips ([`crate::normal_maps::decode_chain`]). Layer 0 (the fallback) and every layer without a
+/// map are flat (straight up), which bends nothing. A tile with no map at all gets one 1×1 flat
+/// layer: the shader's out-of-range indices clamp to it.
+pub(crate) fn normal_array_image(layers: Vec<Option<Vec<Vec<u8>>>>) -> Image {
+    const FLAT: [u8; 4] = [128, 128, 255, 255];
+    if layers.iter().all(Option::is_none) {
+        let mut image = array_image(1, 1, TextureFormat::Rgba8Unorm);
+        image.data = Some(FLAT.to_vec());
+        return image;
+    }
+    let flat_chain: Vec<u8> = (0..LAYER_MIP_COUNT)
+        .flat_map(|level| {
+            let w = (LAYER_TEX_SIZE >> level).max(1) as usize;
+            FLAT.repeat(w * w)
+        })
+        .collect();
+    let mut data = Vec::with_capacity(flat_chain.len() * (layers.len() + 1));
+    data.extend_from_slice(&flat_chain);
+    for layer in &layers {
+        match layer {
+            Some(mips) => {
+                for level in mips.iter().take(LAYER_MIP_COUNT as usize) {
+                    data.extend_from_slice(level);
+                }
+            }
+            None => data.extend_from_slice(&flat_chain),
+        }
+    }
+    debug_assert_eq!(data.len(), flat_chain.len() * (layers.len() + 1));
+    let mut image = array_image(
+        LAYER_TEX_SIZE,
+        layers.len() as u32 + 1,
+        TextureFormat::Rgba8Unorm,
+    );
+    image.data = Some(data);
+    image.texture_descriptor.mip_level_count = LAYER_MIP_COUNT;
+    image.data_order = TextureDataOrder::LayerMajor;
+    image.sampler =
+        ImageSampler::Descriptor(crate::tex_filter::tex_filter().descriptor(true, true));
+    image
+}
+
+/// GFX (normal maps): a ground texture's normal map as `LAYER_TEX_SIZE`² with `LAYER_MIP_COUNT`
+/// mips, if the folder holds one and it decodes.
+pub(crate) fn read_normal_layer(texture_path: &str) -> Option<Vec<Vec<u8>>> {
+    let bytes = crate::normal_maps::read_bytes(texture_path)?;
+    let (_, _, mut mips) = crate::normal_maps::decode_chain(&bytes, Some(LAYER_TEX_SIZE))?;
+    mips.truncate(LAYER_MIP_COUNT as usize);
+    (mips.len() == LAYER_MIP_COUNT as usize).then_some(mips)
+}
+
 /// The per-chunk alpha maps as a linear `2d_array`: R, G and B are layers 1, 2 and 3's opacity.
 pub(crate) fn alpha_array_image(size: u32, layer_count: u32, rgba: Vec<u8>) -> Image {
     let mut image = array_image(size, layer_count, TextureFormat::Rgba8Unorm);
@@ -352,6 +405,25 @@ mod tests {
             .0
             .iter()
             .all(|px| *px == [10, 20, 30, 40]));
+    }
+
+    #[test]
+    fn the_normal_array_parallels_the_layers_and_fills_gaps_flat() {
+        let map: Vec<Vec<u8>> = (0..LAYER_MIP_COUNT)
+            .map(|l| vec![7u8; ((LAYER_TEX_SIZE >> l).max(1).pow(2) * 4) as usize])
+            .collect();
+        let img = normal_array_image(vec![None, Some(map)]);
+        assert_eq!(img.texture_descriptor.size.depth_or_array_layers, 3);
+        assert_eq!(img.texture_descriptor.mip_level_count, LAYER_MIP_COUNT);
+        let data = img.data.as_ref().unwrap();
+        let per_layer = data.len() / 3;
+        assert_eq!(&data[..4], &[128, 128, 255, 255], "the fallback is flat");
+        assert_eq!(&data[per_layer..per_layer + 4], &[128, 128, 255, 255], "no map: flat");
+        assert_eq!(data[2 * per_layer], 7, "the map lands at its layer's index");
+
+        let none = normal_array_image(vec![None, None]);
+        assert_eq!(none.texture_descriptor.size.width, 1);
+        assert_eq!(none.texture_descriptor.size.depth_or_array_layers, 1);
     }
 
     #[test]
