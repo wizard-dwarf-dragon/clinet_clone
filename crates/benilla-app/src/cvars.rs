@@ -2770,7 +2770,9 @@ impl Cvars {
         for (name, value) in &file {
             let key = name.to_ascii_lowercase();
             let Some(&i) = self.index.get(&key) else {
-                warn!("config: unknown cvar '{name}' — preserved, not applied");
+                if !name.eq_ignore_ascii_case(DATA_PATH_KEY) {
+                    warn!("config: unknown cvar '{name}' — preserved, not applied");
+                }
                 continue;
             };
             if self.session_owned.contains(&key) {
@@ -3546,6 +3548,11 @@ fn config_read_path() -> Option<std::path::PathBuf> {
     }
     crate::local_state::config_path()
 }
+
+/// `config.toml`'s path to the WoW `Data` folder: read at boot by [`crate::no_install::resolve`],
+/// not a CVar, so the registry neither applies it nor warns about it, and keeps it on save as it
+/// keeps every key it does not own.
+pub(crate) const DATA_PATH_KEY: &str = "dataPath";
 
 /// One CVar as `config.toml` holds it, before the `App` exists: for the primary window, which is
 /// built with its display mode resolved. Everything else reads [`Cvars::get`].

@@ -3,8 +3,16 @@
 //!
 //! 1. `$WOW_DATA`. Set and empty (`WOW_DATA=`) means no install and ends the search, so the
 //!    no-install path runs on a machine that has one.
-//! 2. `<project folder>/WoW/Data`, `dev` builds only, from this crate's `CARGO_MANIFEST_DIR`.
-//! 3. `<exe dir>/Data`, then `<exe dir>/WoW/Data`, the release layouts.
+//! 2. The path `config.toml` names (`dataPath`), handed in by the app through
+//!    [`set_configured_data`] before anything looks.
+//! 3. `<project folder>/WoW/Data` and `<project folder>/../Data`, `dev` builds only, from this
+//!    crate's `CARGO_MANIFEST_DIR`.
+//! 4. Beside the binary: `<exe dir>/Data`, `<exe dir>/WoW/Data`, `<exe dir>/../Data`.
+//! 5. The working directory: `./WoW/Data`, `./Data`, `../Data`.
+//! 6. `~/Games/New-Octo/Data`, the maintainer's install.
+//!
+//! [`search_bases`] is the same set of places as folders, for other loose data that sits beside
+//! the install (the `NormalMaps` folder).
 //!
 //! `dev` is a default feature here, so every dependent declares `default-features = false` and
 //! re-exports it; otherwise feature unification puts the source-tree path in a player build.
@@ -12,6 +20,51 @@
 //! catch it.
 
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+/// The install `config.toml` names, set once by the app before the first lookup.
+static CONFIGURED: OnceLock<PathBuf> = OnceLock::new();
+
+/// Hand in the `Data` folder the player's config names (rung 2). First call wins; an empty path
+/// is ignored, so a blank `dataPath` means "search as usual".
+pub fn set_configured_data(path: PathBuf) {
+    if !path.as_os_str().is_empty() {
+        let _ = CONFIGURED.set(path);
+    }
+}
+
+/// The folders the search looks around, in order, whether or not they exist: the project folder
+/// (`dev` only), the binary's folder, the working directory, then `~/Games/New-Octo`. Each is a
+/// place where a `WoW/Data`, a `Data` or a sibling such as `NormalMaps` may sit, directly or one
+/// level up.
+pub fn search_bases() -> Vec<PathBuf> {
+    bases_from(exe_dir(), std::env::current_dir().ok(), home_dir())
+}
+
+fn exe_dir() -> Option<PathBuf> {
+    std::env::current_exe()
+        .ok()
+        .and_then(|e| e.parent().map(Path::to_path_buf))
+}
+
+fn home_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .filter(|h| !h.is_empty())
+        .map(PathBuf::from)
+}
+
+/// [`search_bases`] with the environment passed in.
+fn bases_from(exe: Option<PathBuf>, cwd: Option<PathBuf>, home: Option<PathBuf>) -> Vec<PathBuf> {
+    let mut out = Vec::with_capacity(4);
+    #[cfg(feature = "dev")]
+    if let Some(root) = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2) {
+        out.push(root.to_path_buf());
+    }
+    out.extend(exe);
+    out.extend(cwd);
+    out.extend(home.map(|h| h.join("Games/New-Octo")));
+    out
+}
 
 /// The vanilla `Data` directory, or `None` when there is no install. Uncached, so a `$WOW_DATA`
 /// change is seen.
@@ -23,16 +76,23 @@ pub fn wow_data() -> Option<PathBuf> {
 pub fn candidates() -> Vec<PathBuf> {
     candidates_from(
         std::env::var_os("WOW_DATA").map(PathBuf::from),
-        std::env::current_exe()
-            .ok()
-            .and_then(|e| e.parent().map(Path::to_path_buf)),
+        CONFIGURED.get().cloned(),
+        exe_dir(),
+        std::env::current_dir().ok(),
+        home_dir(),
     )
 }
 
 /// [`candidates`] with the environment passed in: a test that set `$WOW_DATA` would change the
 /// answer for every test running beside it. `tests/wow_data_env.rs` covers the real read.
-fn candidates_from(override_dir: Option<PathBuf>, exe_dir: Option<PathBuf>) -> Vec<PathBuf> {
-    let mut out = Vec::with_capacity(4);
+fn candidates_from(
+    override_dir: Option<PathBuf>,
+    configured: Option<PathBuf>,
+    exe_dir: Option<PathBuf>,
+    cwd: Option<PathBuf>,
+    home: Option<PathBuf>,
+) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = Vec::with_capacity(12);
 
     // 1. The override; set and empty is no install at all, even in a dev build
     // (`WOW_DATA= cargo play` runs as a player without data).
@@ -43,19 +103,29 @@ fn candidates_from(override_dir: Option<PathBuf>, exe_dir: Option<PathBuf>) -> V
         out.push(over);
     }
 
-    // 2. The project folder, dev builds only: this crate's manifest dir, two levels up, is the
-    // workspace root for every caller.
-    #[cfg(feature = "dev")]
-    if let Some(root) = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2) {
-        out.push(root.join("WoW/Data"));
+    // 2. The player's config.
+    out.extend(configured);
+
+    // 3-6. Around the project folder (dev), the binary, the working directory, then home. The
+    // binary's folder keeps its two release layouts first, as before.
+    let exe_base = exe_dir.clone();
+    for base in bases_from(exe_dir, cwd, home) {
+        if Some(&base) == exe_base.as_ref() {
+            out.push(base.join("Data"));
+            out.push(base.join("WoW/Data"));
+            out.push(base.join("../Data"));
+        } else if base.ends_with("Games/New-Octo") {
+            out.push(base.join("Data"));
+        } else {
+            out.push(base.join("WoW/Data"));
+            out.push(base.join("Data"));
+            out.push(base.join("../Data"));
+        }
     }
 
-    // 3. Beside the binary; a failed `current_exe` adds nothing.
-    if let Some(dir) = exe_dir {
-        out.push(dir.join("Data"));
-        out.push(dir.join("WoW/Data"));
-    }
-
+    // A place reached two ways (the working directory is the binary's folder) is named once.
+    let mut seen = std::collections::HashSet::new();
+    out.retain(|p| seen.insert(p.clone()));
     out
 }
 
@@ -164,7 +234,7 @@ mod tests {
 
     /// No test here touches the process environment (see [`candidates_from`]).
     fn probe(over: Option<&str>, exe: Option<&str>) -> Vec<PathBuf> {
-        candidates_from(over.map(PathBuf::from), exe.map(PathBuf::from))
+        candidates_from(over.map(PathBuf::from), None, exe.map(PathBuf::from), None, None)
     }
 
     #[test]
@@ -180,7 +250,7 @@ mod tests {
         // Either input may be absent without shifting the rest.
         assert_eq!(
             probe(None, Some("/games/benilla")).last(),
-            Some(&PathBuf::from("/games/benilla/WoW/Data"))
+            Some(&PathBuf::from("/games/benilla/../Data"))
         );
         assert!(!probe(Some("/opt/wow/Data"), None)
             .iter()
@@ -195,7 +265,7 @@ mod tests {
 
         // The winner depends on the build (dev puts the project folder first), so assert only
         // that it is not the ghost and exists.
-        let chosen = candidates_from(Some(ghost.clone()), Some(tmp.clone()))
+        let chosen = candidates_from(Some(ghost.clone()), None, Some(tmp.clone()), None, None)
             .into_iter()
             .find(|c| c.is_dir());
         assert_ne!(
@@ -209,6 +279,29 @@ mod tests {
         );
 
         std::fs::remove_dir_all(&tmp).ok();
+    }
+
+    #[test]
+    fn config_comes_after_the_override_and_before_any_search() {
+        let c = candidates_from(
+            Some("/env/Data".into()),
+            Some("/cfg/Data".into()),
+            Some("/games/benilla".into()),
+            Some("/work".into()),
+            Some("/home/p".into()),
+        );
+        assert_eq!(&c[..2], &[PathBuf::from("/env/Data"), PathBuf::from("/cfg/Data")]);
+        let pos = |p: &str| c.iter().position(|x| x == Path::new(p)).unwrap();
+        assert!(pos("/games/benilla/Data") < pos("/work/WoW/Data"), "{c:?}");
+        assert!(pos("/work/../Data") < pos("/home/p/Games/New-Octo/Data"), "{c:?}");
+        assert_eq!(c.last(), Some(&PathBuf::from("/home/p/Games/New-Octo/Data")));
+    }
+
+    #[test]
+    fn a_working_directory_that_is_the_binary_folder_is_searched_once() {
+        let c = candidates_from(None, None, Some("/g".into()), Some("/g".into()), None);
+        let n = c.iter().filter(|p| *p == Path::new("/g/Data")).count();
+        assert_eq!(n, 1, "{c:?}");
     }
 
     #[test]

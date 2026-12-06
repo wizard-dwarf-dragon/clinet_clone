@@ -18,7 +18,10 @@ mod tga;
 pub use tga::{rgba_to_tga, tga_to_rgba};
 /// Where the WoW install is; [`Chain`] opens it.
 mod install;
-pub use install::{addon_corpus, addon_corpus_candidates, candidates, skipped, wow_data};
+pub use install::{
+    addon_corpus, addon_corpus_candidates, candidates, search_bases, set_configured_data, skipped,
+    wow_data,
+};
 mod characters;
 pub use characters::{
     atlas_rect, equip_blits, equip_column, equip_region_candidates, equip_tex_dir, equip_tile,

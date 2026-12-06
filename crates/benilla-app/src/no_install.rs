@@ -64,7 +64,7 @@ fn message(looked_in: &[PathBuf]) -> String {
     }
     out.push_str(
         "\nPut the install's Data folder at Data/ or WoW/Data/ beside the benilla binary, \
-         or point WOW_DATA at it.",
+         set dataPath in benilla-config/config.toml, or point WOW_DATA at it.",
     );
     out
 }
@@ -85,9 +85,21 @@ pub(crate) fn fail(err: &NoInstall, unattended: bool) -> AppExit {
     AppExit::error()
 }
 
-/// [`require`] on the real resolver.
+/// [`require`] on the real resolver, after handing it the `dataPath` `config.toml` names (a
+/// `~/` there is the home folder).
 pub(crate) fn resolve() -> Result<PathBuf, NoInstall> {
+    if let Some(path) = crate::cvars::boot_cvar(crate::cvars::DATA_PATH_KEY) {
+        benilla_formats::set_configured_data(expand_home(path.trim()));
+    }
     require(benilla_formats::wow_data(), &benilla_formats::candidates())
+}
+
+/// `~/x` -> `$HOME/x`; anything else as written.
+fn expand_home(path: &str) -> PathBuf {
+    match (path.strip_prefix("~/"), std::env::var_os("HOME")) {
+        (Some(rest), Some(home)) => PathBuf::from(home).join(rest),
+        _ => PathBuf::from(path),
+    }
 }
 
 #[cfg(test)]
@@ -124,6 +136,15 @@ mod tests {
             "{msg}"
         );
         assert!(msg.contains("WOW_DATA"), "{msg}");
+        assert!(msg.contains("dataPath"), "{msg}");
+    }
+
+    #[test]
+    fn a_config_path_may_start_at_home() {
+        if let Some(home) = std::env::var_os("HOME") {
+            assert_eq!(expand_home("~/wow/Data"), Path::new(&home).join("wow/Data"));
+        }
+        assert_eq!(expand_home("/srv/wow/Data"), PathBuf::from("/srv/wow/Data"));
     }
 
     /// `WOW_DATA=` (set, empty) searches nowhere, and the message says why instead of listing none.
