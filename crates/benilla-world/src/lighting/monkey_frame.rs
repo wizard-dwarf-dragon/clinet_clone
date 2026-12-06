@@ -10,7 +10,7 @@
 //! All zero (the default) is "every feature off": nothing reads a zero field as a change, so the
 //! image is the same as before the block existed.
 //!
-//! Layout (18 × `vec4<f32>`, 288 B):
+//! Layout (19 × `vec4<f32>`, 304 B):
 //!
 //! | row | xyz / x,y,z | w |
 //! |---|---|---|
@@ -25,6 +25,7 @@
 //! | 8-15 `benders` | world x, y, z | radius |
 //! | 16 `moon` | moonlight direction (toward the moon, unit) | moonlight intensity (gamma, 0 = off) |
 //! | 17 `surf` | normal-map strength (0 = off), fade start yd, fade end yd | green flip (1 = flip) |
+//! | 18 `relief` | terrain height-blend amount (0 = off), its softness, (parallax, reserved) | (reserved) |
 //!
 //! GFX (moonlight): row 16 and `misc.w` belong to `lighting::moonlight`; the confidence is how far
 //! the shadow rig's hand-over to the moon has ramped (0 = the map does not hold the moon).
@@ -41,7 +42,7 @@
 use bevy::prelude::*;
 
 /// Rows in the appended block.
-pub const MONKEY_FRAME_ROWS: usize = 18;
+pub const MONKEY_FRAME_ROWS: usize = 19;
 
 /// How many benders (grass/foliage pushers: the player and nearby units) the block carries.
 pub const MAX_BENDERS: usize = 8;
@@ -117,6 +118,11 @@ pub struct MonkeyFrame {
     pub normal_fade: [f32; 2],
     /// 1 flips the maps' green channel (for maps authored green-up).
     pub normal_flip: f32,
+    // ── GFX (height blend): row 18 ──
+    /// Terrain height-blend amount, 0..1; 0 = the stock splat blend.
+    pub height_blend: f32,
+    /// The width of the band where two layers both show, in height units.
+    pub height_blend_soft: f32,
 }
 
 impl MonkeyFrame {
@@ -168,6 +174,7 @@ impl MonkeyFrame {
             self.normal_fade[1],
             self.normal_flip,
         ];
+        rows[18] = [self.height_blend, self.height_blend_soft, 0.0, 0.0];
         rows
     }
 }
@@ -218,6 +225,8 @@ mod tests {
             normal_strength: 35.0,
             normal_fade: [36.0, 37.0],
             normal_flip: 38.0,
+            height_blend: 39.0,
+            height_blend_soft: 40.0,
         };
         let r = f.pack(0.25, 0.75);
         assert_eq!(r[0], [1.0, 2.0, 3.0, 4.0]);
@@ -231,6 +240,7 @@ mod tests {
         assert_eq!(r[15], [26.0, 27.0, 28.0, 29.0]);
         assert_eq!(r[16], [30.0, 31.0, 32.0, 33.0]);
         assert_eq!(r[17], [35.0, 36.0, 37.0, 38.0]);
+        assert_eq!(r[18], [39.0, 40.0, 0.0, 0.0]);
     }
 
     /// The WGSL mirror declares the same rows; a member added on one side only would shift

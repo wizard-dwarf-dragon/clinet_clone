@@ -642,6 +642,22 @@ fn fragment(in: TerrainVsOut) -> @location(0) vec4<f32> {
     let auv = clamp(in.uv, vec2<f32>(0.5 / 64.0), vec2<f32>(1.0 - 0.5 / 64.0));
     let a = textureSample(alpha_array, splat_samp, auv, ai);
 
+    // GFX (normal maps) / (height blend): the four layers' normal-array texels (xyz the normal,
+    // w the `_h.png` height, 0.5 where a layer has none), sampled once for both lanes. The
+    // condition reads the uniform light buffer, so the samples stay in uniform control flow.
+    let surf = wow_light.monkey.surf;
+    let relief = wow_light.monkey.relief;
+    var m0 = vec4<f32>(0.5, 0.5, 1.0, 0.5);
+    var m1 = m0;
+    var m2 = m0;
+    var m3 = m0;
+    if (surf.x > 0.0 || relief.x > 0.0) {
+        m0 = textureSampleBias(normal_array, splat_samp, tiled, li.x, view.mip_bias);
+        m1 = textureSampleBias(normal_array, splat_samp, tiled, li.y, view.mip_bias);
+        m2 = textureSampleBias(normal_array, splat_samp, tiled, li.z, view.mip_bias);
+        m3 = textureSampleBias(normal_array, splat_samp, tiled, li.w, view.mip_bias);
+    }
+
     var color = s0.rgb;
     color = mix(color, s1.rgb, a.r);
     color = mix(color, s2.rgb, a.g);
@@ -653,6 +669,30 @@ fn fragment(in: TerrainVsOut) -> @location(0) vec4<f32> {
     specmask = mix(specmask, s1.a, a.r);
     specmask = mix(specmask, s2.a, a.g);
     specmask = mix(specmask, s3.a, a.b);
+
+    // GFX (height blend): the same four layers, but where two meet the HIGHER texel wins: each
+    // layer's score is its splat weight plus 0.6 of its height, and only layers within
+    // `relief.y` (the softness) of the best score show, so rock pokes through snow and mud
+    // fills the cracks first. 0.6 < 1 keeps a full-weight layer winning outright, so a layer
+    // shows only inside its painted transition; a layer with no weight never shows. `relief.x`
+    // fades from the stock blend to this one. 0 skips it: the stock splat, bit for bit.
+    var hw = vec4<f32>(
+        (1.0 - a.r) * (1.0 - a.g) * (1.0 - a.b),
+        a.r * (1.0 - a.g) * (1.0 - a.b),
+        a.g * (1.0 - a.b),
+        a.b,
+    );
+    if (relief.x > 0.0) {
+        let score = hw + 0.6 * vec4<f32>(m0.w, m1.w, m2.w, m3.w);
+        let top = max(max(score.x, score.y), max(score.z, score.w)) - max(relief.y, 0.005);
+        let b = max(score - vec4<f32>(top), vec4<f32>(0.0)) * min(hw * 20.0, vec4<f32>(1.0));
+        let total = b.x + b.y + b.z + b.w;
+        if (total > 1.0e-5) {
+            hw = mix(hw, b / total, min(relief.x, 1.0));
+        }
+        color = s0.rgb * hw.x + s1.rgb * hw.y + s2.rgb * hw.z + s3.rgb * hw.w;
+        specmask = s0.a * hw.x + s1.a * hw.y + s2.a * hw.z + s3.a * hw.w;
+    }
 
     // STEP 3 (diffuse) arrives from the vertex stage, ALREADY summed (ambient + sun N·L + the
     // chunk's committed point lights) and ALREADY clamped — Gouraud of the clamped vertex
@@ -748,20 +788,19 @@ fn fragment(in: TerrainVsOut) -> @location(0) vec4<f32> {
     // `surf.x` is exactly 0 with `normalMaps 0`, and the branch is not entered: the same bits as
     // before the feature. The four layers' maps blend with the colour's own splat weights; the
     // samples and derivatives run before any per-fragment condition (uniform control flow).
-    let surf = wow_light.monkey.surf;
     if (surf.x > 0.0) {
-        let m0 = textureSampleBias(normal_array, splat_samp, tiled, li.x, view.mip_bias).xyz;
-        let m1 = textureSampleBias(normal_array, splat_samp, tiled, li.y, view.mip_bias).xyz;
-        let m2 = textureSampleBias(normal_array, splat_samp, tiled, li.z, view.mip_bias).xyz;
-        let m3 = textureSampleBias(normal_array, splat_samp, tiled, li.w, view.mip_bias).xyz;
         let dp1 = dpdx(in.world_position.xyz);
         let dp2 = dpdy(in.world_position.xyz);
         let duv1 = dpdx(tiled);
         let duv2 = dpdy(tiled);
-        var nm = m0;
-        nm = mix(nm, m1, a.r);
-        nm = mix(nm, m2, a.g);
-        nm = mix(nm, m3, a.b);
+        var nm = m0.xyz;
+        nm = mix(nm, m1.xyz, a.r);
+        nm = mix(nm, m2.xyz, a.g);
+        nm = mix(nm, m3.xyz, a.b);
+        // GFX (height blend): the relief follows the layer that shows.
+        if (relief.x > 0.0) {
+            nm = m0.xyz * hw.x + m1.xyz * hw.y + m2.xyz * hw.z + m3.xyz * hw.w;
+        }
         var nt = nm * 2.0 - 1.0;
         if (surf.w > 0.5) {
             nt.y = -nt.y;

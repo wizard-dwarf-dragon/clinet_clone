@@ -166,6 +166,9 @@ pub(crate) struct VideoConfig {
     // GFX (normal maps): the strength of the world's normal maps, 0..2 (0 = flat normals exactly).
     // Bridged to `benilla_world::lighting::NormalMapStrength` by `dynamic_interior::bridge`.
     pub(crate) normal_maps: f32,
+    // GFX (height blend): terrain height blending, 0..1 (0 = the stock splat exactly).
+    // Bridged to `benilla_world::lighting::HeightBlend` by `dynamic_interior::bridge`.
+    pub(crate) height_blend: f32,
     /// Brightness of lava lighting its surroundings, 0..4; 0 disables the glow.
     /// Published to `benilla_world::lighting::LavaLightGain` by `dynamic_interior::bridge`.
     pub(crate) lava_light_gain: f32,
@@ -449,6 +452,8 @@ impl Default for VideoConfig {
             moon_light: 0.0,
             // GFX (normal maps): opt-in; the Graphics Preset takes it from Medium up.
             normal_maps: 0.0,
+            // GFX (height blend): opt-in; the Graphics Preset takes it from Medium up.
+            height_blend: 0.0,
             lava_light_gain: 1.0,
             fire_flicker: 0.3,
             display: if windowed_env() {
@@ -574,6 +579,8 @@ pub(crate) fn on_cvar(
         "moonlight" => cfg.moon_light = v.clamp(0.0, 2.0),
         // GFX (normal maps): 0 is meaningful (flat normals, bit for bit).
         "normalmaps" => cfg.normal_maps = v.clamp(0.0, 2.0),
+        // GFX (height blend): 0 is meaningful (the stock splat, bit for bit).
+        "heightblend" => cfg.height_blend = v.clamp(0.0, 1.0),
         "lavalightgain" => cfg.lava_light_gain = v.clamp(0.0, 4.0),
         "worldshadows" => cfg.world_shadows = ev.flag(),
         "charactershadows" => cfg.character_shadows = ev.flag(),

@@ -71,6 +71,8 @@ fn bridge(
     moon_light: Option<ResMut<benilla_world::lighting::MoonLight>>,
     // GFX (normal maps): the normal-map strength (Option: absent in headless tests).
     normal_maps: Option<ResMut<benilla_world::lighting::NormalMapStrength>>,
+    // GFX (height blend): the terrain height-blend dial (Option: absent in headless tests).
+    height_blend: Option<ResMut<benilla_world::lighting::HeightBlend>>,
 ) {
     if let Some(mut moon_light) = moon_light {
         if moon_light.0 != video.moon_light {
@@ -80,6 +82,11 @@ fn bridge(
     if let Some(mut normal_maps) = normal_maps {
         if normal_maps.0 != video.normal_maps {
             normal_maps.0 = video.normal_maps;
+        }
+    }
+    if let Some(mut height_blend) = height_blend {
+        if height_blend.0 != video.height_blend {
+            height_blend.0 = video.height_blend;
         }
     }
     let tier = benilla_world::liquid::WaterQuality::from_cvar(f32::from(video.water_quality));

@@ -67,7 +67,7 @@ struct LightStd430 {
     rows: [[f32; 4]; LIGHT_HEADER_ROWS],
     points: [[f32; 4]; 2 * MAX_POINT_LIGHTS],
     // MONKEY (p0 MonkeyFrame): the programme block, appended AFTER the point table so no earlier
-    // offset moves (the per-frame prefix is now 8816 B — GFX (normal maps) added row 17); packed by
+    // offset moves (the per-frame prefix is now 8832 B — GFX (height blend) added row 18); packed by
     // [`pack_monkey_frame`].
     monkey: [[f32; 4]; super::monkey_frame::MONKEY_FRAME_ROWS],
 }
@@ -782,6 +782,8 @@ pub(super) fn register(app: &mut App) {
         .init_resource::<super::moonlight::MoonLight>()
         // GFX (normal maps): the normal-map strength dial (0 = flat normals, bit for bit).
         .init_resource::<super::normal_maps::NormalMapStrength>()
+        // GFX (height blend): the terrain height-blend dial (0 = the stock splat, bit for bit).
+        .init_resource::<super::relief::HeightBlend>()
         // MONKEY (sun shadow perf): the live PCF choice, extracted for `static_gx`'s hand-rolled
         // pipeline (every Bevy-material receiver keys off the view component instead).
         .init_resource::<ShadowFilterGaussian>()
@@ -815,6 +817,7 @@ pub(super) fn register(app: &mut App) {
                 build_light_data,
                 super::moonlight::update_moonlight,
                 super::normal_maps::update_normal_maps,
+                super::relief::update_relief,
                 pack_monkey_frame,
             )
                 .chain()
@@ -3114,9 +3117,10 @@ mod tests {
         // MONKEY (p0 MonkeyFrame): the fixed rows plus the 256-byte programme block.
         // GFX (moonlight): + the moonlight row (17 programme rows, 272 B).
         // GFX (normal maps): + the surface row (18 programme rows, 288 B).
+        // GFX (height blend): + the relief row (19 programme rows, 304 B).
         assert_eq!(
             per_frame_blob_bytes(),
-            8816,
+            8832,
             "the mirrored blob must not change size"
         );
     }

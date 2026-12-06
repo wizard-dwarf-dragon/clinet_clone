@@ -1224,6 +1224,13 @@ pub(crate) const REGISTERED: &[Registered] = &[
         "0",
         "benilla's own: normal-map strength on the world's models and buildings, 0..2 (0 = Off)",
     ),
+    // GFX (height blend): the ground layers' height maps decide where two textures meet.
+    ours(
+        "heightBlend",
+        "0",
+        "benilla's own: terrain height blending, rock through snow and mud in the cracks where two \
+         ground textures meet, 0..1 (0 = Off)",
+    ),
     // GFX (moonlight): the moon as a light on top of the stock night.
     ours(
         "moonLight",
@@ -3226,6 +3233,8 @@ pub(crate) const GRAPHICS_PRESETS: &[(&str, [&str; 5])] = &[
     ("sharpening",           ["0",    "0",   "1",      "2",    "2"]),
     // GFX (normal maps): a look change, so it starts at Medium like the row above.
     ("normalMaps",           ["0",    "0",   "1",      "1",    "1"]),
+    // GFX (height blend): a look change too, beside the maps it reads.
+    ("heightBlend",          ["0",    "0",   "1",      "1",    "1"]),
     ("zoneSkyboxes",         ["0",    "0",   "1",      "1",    "1"]),
     ("lampFog",              ["0",    "0",   "1",      "2",    "2"]),
     // GFX (volumetric light) / (moonlight): the shafts are a GPU pass (Medium = the cheap tier);
@@ -4546,7 +4555,7 @@ mod tests {
     /// disjointness that lets both labels be right at once.
     #[test]
     fn graphics_rows_are_registered_and_disjoint_from_the_lighting_ladder() {
-        assert_eq!(GRAPHICS_PRESETS.len(), 17, "add the row count with the row");
+        assert_eq!(GRAPHICS_PRESETS.len(), 18, "add the row count with the row");
         let cvars = fresh_registry();
         for (k, values) in GRAPHICS_PRESETS {
             assert!(cvars.get(k).is_some(), "{k}: not registered");
@@ -4769,6 +4778,7 @@ mod tests {
             ("shadowMapSize", "1024"),
             ("sharpening", "2"),
             ("normalMaps", "1"),
+            ("heightBlend", "1"),
             ("skyDither", "1"),
             ("skyQuality", "2"),
             ("spellLightGain", "0.25"),
@@ -5092,6 +5102,8 @@ mod tests {
                     "sharpening" => video.sharpening as f32,
                     // GFX (normal maps)
                     "normalMaps" => video.normal_maps,
+                    // GFX (height blend)
+                    "heightBlend" => video.height_blend,
                     _ => panic!("add the observer readback for {k}"),
                 };
                 assert_eq!(applied, value.parse::<f32>().unwrap(), "{name}/{k}");

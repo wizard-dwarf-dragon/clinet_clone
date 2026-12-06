@@ -21,6 +21,8 @@ pub use lava_light::{LavaLight, LavaLightGain};
 pub use moonlight::{moon_light_intensity, MoonLight, MOON_LIGHT_BASE};
 mod normal_maps; // GFX (normal maps): the strength / fade row of MonkeyFrame (row 17)
 pub use normal_maps::{NormalMapStrength, NORMAL_FADE_END, NORMAL_FADE_START};
+mod relief; // GFX (height blend): the terrain relief row of MonkeyFrame (row 18)
+pub use relief::{HeightBlend, HEIGHT_BLEND_SOFTNESS};
 mod prop_probes; // the per-instance interior-prop SH probe table (slot ↔ MeshTag payload)
 mod resolve; // the per-frame time-of-day sample into WowLighting + the WMO interior-fog crossfade
 mod sh; // the model SH light-probe coefficient math
