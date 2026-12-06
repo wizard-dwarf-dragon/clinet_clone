@@ -101,7 +101,13 @@ impl AoView {
         };
         let radius = tuning("RADIUS").unwrap_or(radius);
         let strength = tuning("STRENGTH").unwrap_or(strength).min(1.0);
-        let bias = tuning("BIAS").unwrap_or(0.05);
+        // The cosine a tap must clear above the receiver's plane before it occludes: 0.2 is about
+        // 12°. Depth-reconstructed normals are per triangle, so at 0.05 (3°) the shallow valley
+        // between two terrain triangles darkened a strip along every such edge, a diamond grid
+        // of dark lines on open ground (Dun Morogh snow). Contacts (a wall on the floor, a foot
+        // on the ground) are far steeper, and the shader rescales what clears the bias back to
+        // 0..1, so they keep their full strength.
+        let bias = tuning("BIAS").unwrap_or(0.2).min(0.95);
         let gain = tuning("GAIN").unwrap_or(6.0);
         // The indirect term's own gain, and the depth the bitmask assumes an occluder has. A
         // thickness of zero would make every surface an infinitely deep wall and shadow the whole
@@ -786,6 +792,8 @@ mod tests {
             assert!(v.fade.x < v.fade.y, "distance fade runs outward");
             assert!(v.fade.z < v.fade.w, "protection ramps up with brightness");
             assert!(v.params.y > 0.0 && v.params.y < 1.0, "never a black halo");
+            // A cosine bias of 12°: terrain triangle creases stay clean (no edge grid).
+            assert!(v.params.w >= 0.15 && v.params.w < 1.0, "bias {}", v.params.w);
         }
     }
 }

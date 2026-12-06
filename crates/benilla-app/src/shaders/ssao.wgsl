@@ -287,6 +287,9 @@ fn ao_compute(h: vec2<i32>) -> AoResult {
 #else
     let count = u32(ao.params.z);
     let r2 = radius * radius;
+    // What clears the bias is stretched back to 0..1, so a raised bias drops shallow creases
+    // without weakening a steep contact.
+    let over_bias = 1.0 / max(1.0 - ao.params.w, 0.05);
     var sum = 0.0;
     for (var i = 0u; i < count; i += 1u) {
         let t = (f32(i) + jitter) / f32(count);
@@ -299,7 +302,7 @@ fn ao_compute(h: vec2<i32>) -> AoResult {
         let v = view_at(q, zq) - p;
         let vv = dot(v, v);
         let w = saturate(1.0 - vv / r2);
-        sum += w * max(0.0, dot(v, n) * inverseSqrt(vv + 1e-6) - ao.params.w);
+        sum += w * max(0.0, dot(v, n) * inverseSqrt(vv + 1e-6) - ao.params.w) * over_bias;
     }
     let occ = saturate(ao.debug.y * sum / f32(count)) * fade;
     let bounce = vec3<f32>(0.0);
