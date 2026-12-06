@@ -39,7 +39,9 @@ Output: `DepthMaps/<same path>_d.png` beside `NormalMaps`, one per normal map, 8
 - **grey = parallax depth** (0 = top, 255 = deepest), from `_h.png`:
   1. de-lit (a wide blur subtracted, so painted shading stops being slope),
   2. normalised on the 2nd..98th percentile,
-  3. smoothed one texel (no shimmer),
+  3. shaped: the stones' form kept and most of the grain painted on them dropped, smoothed one
+     texel, and curved (`(1 - height)²`) so tops rise to the surface while gaps keep full depth.
+     Raw grain turned into spikes under parallax (seen in game on Goldshire's cobbles),
   4. scaled by how bumpy `_n.png` says the surface is (mean slope 0.35 = full depth; flat snow ~0).
 - **alpha = height-blend height**, centred on 128 with a common spread (what terrain height
   blending needs; the load-time normalisation in the game moves here too).
