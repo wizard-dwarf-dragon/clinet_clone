@@ -41,7 +41,7 @@ sudo apt install build-essential pkg-config libasound2-dev libudev-dev
 curl https://sh.rustup.rs -sSf | sh       # Rust, if not installed already
 cd benilla-octo
 cargo build --release -p benilla          # several minutes the first time
-target/release/benilla
+./runwow                                  # the built game itself
 ```
 
 The first run writes `benilla-config/config.toml` with the project's settings (graphics,
