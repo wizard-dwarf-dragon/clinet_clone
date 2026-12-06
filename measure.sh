@@ -9,9 +9,9 @@
 #                            # own stages, for a spike no per-system number accounts for; both
 #                            # perturb what they measure, so this is not the baseline set
 #
-# Everything ./run.sh does, it does: it builds, it logs to logs/latest.log and logs/errors.log.
-# The instruments print to stderr, which run.sh already captures, so the numbers land in the log
-# beside the errors.
+# Everything ./run.sh does, it does: it builds and starts the client, which logs itself to
+# logs/latest.log and logs/errors.log. The instruments print to stderr, which the client's run log
+# captures, so the numbers land in the log beside the errors.
 #
 # Why a script and not a line of environment variables: the set is long, and a run with one of
 # them missing looks exactly like a run that found nothing. This prints what it armed.
