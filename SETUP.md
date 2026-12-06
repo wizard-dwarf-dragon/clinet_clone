@@ -46,8 +46,8 @@ cargo run --release -p benilla
 The first build takes several minutes; later ones are quick. After that, the same command starts the
 game, or start the built program directly: `target/release/benilla`.
 
-The first start writes `benilla-config/config.toml` with this project's settings (realm
-`play.octowow.st` included). If the game cannot find your files, it asks you to pick the folder:
+The first start writes `benilla-config/config.toml`: the realm `play.octowow.st`, and the
+graphics settings that suit your graphics card (change them any time under Options). If the game cannot find your files, it asks you to pick the folder:
 choose the `WoW` folder (or `WoW/Data`). The choice is remembered.
 
 Other ways to point it at the files, if you prefer: put the `WoW` folder inside `benilla-octo/`, or

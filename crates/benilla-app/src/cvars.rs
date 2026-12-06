@@ -3852,7 +3852,7 @@ mod tests {
     #[test]
     fn the_starting_config_parses_and_names_only_real_cvars() {
         let cfg: LocalConfig = toml::from_str(STARTING_CONFIG).expect("defaults/config.toml");
-        assert!(cfg.cvars.len() > 5, "{:?}", cfg.cvars);
+        assert!(!cfg.cvars.is_empty(), "{:?}", cfg.cvars);
         let cvars = Cvars::default();
         for name in cfg.cvars.keys() {
             let key = name.to_ascii_lowercase();
@@ -3862,6 +3862,24 @@ mod tests {
             );
         }
         assert_eq!(cfg.cvars.get("realmList").map(String::as_str), Some("play.octowow.st"));
+    }
+
+    /// The starting settings leave graphics to the first boot's hardware grade: one graphics
+    /// row in them would make every new machine skip [`Cvars::seed_hardware`] and start on
+    /// those values whatever its GPU.
+    #[test]
+    fn the_starting_config_leaves_graphics_to_the_hardware_grade() {
+        let cfg: LocalConfig = toml::from_str(STARTING_CONFIG).expect("defaults/config.toml");
+        let blocking: Vec<&String> = cfg
+            .cvars
+            .keys()
+            .filter(|k| {
+                let mut one = fresh_registry();
+                one.load_file(BTreeMap::from([((*k).clone(), cfg.cvars[*k].clone())]));
+                !one.first_boot()
+            })
+            .collect();
+        assert!(blocking.is_empty(), "defaults/config.toml sets graphics rows {blocking:?}");
     }
 
     #[test]
