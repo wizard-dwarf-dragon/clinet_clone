@@ -1231,12 +1231,13 @@ pub(crate) const REGISTERED: &[Registered] = &[
         "benilla's own: terrain height blending, rock through snow and mud in the cracks where two \
          ground textures meet, 0..1 (0 = Off)",
     ),
-    // GFX (parallax): the ground's grooves and gaps sink in and shift with the view (`DepthMaps`).
+    // GFX (parallax): grooves and gaps in the ground and in buildings' walls and floors sink in and
+    // shift with the view (`DepthMaps`).
     ours(
         "parallax",
         "0",
-        "benilla's own: parallax depth on the ground, cobbles and cracks sink in and shift as the \
-         camera moves, 0..1 (0 = Off)",
+        "benilla's own: parallax depth on the ground and buildings, cobbles and cracks sink in and \
+         shift as the camera moves, 0..1 (0 = Off)",
     ),
     // GFX (moonlight): the moon as a light on top of the stock night.
     ours(

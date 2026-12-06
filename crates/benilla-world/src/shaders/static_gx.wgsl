@@ -22,6 +22,8 @@
 #import benilla::wind_hook
 // MONKEY (wet): rain on surfaces (wet_hook.wgsl).
 #import benilla::wet_hook
+// GFX (parallax): the relief march (parallax_hook.wgsl).
+#import benilla::parallax_hook
 
 // Group 0 is Bevy's standard mesh-view bind group (view matrices, directional-light records and
 // the shadow textures the retained pass reads).
@@ -1462,21 +1464,33 @@ fn nm_cam_offset(frag: vec4<f32>) -> vec3<f32> {
 // start/end yd, w green flip), with a tangent frame from screen derivatives since the baked mesh
 // carries no tangents; `n` unchanged when the cvar is off, the item has no map, or past the fade.
 // The sample runs whenever the cvar is on, like the albedo's: implicit derivatives need uniform
-// control flow, and the per-item choice is a select after it.
-fn gx_normal_mapped(in: GxVsOut, n: vec3<f32>) -> vec3<f32> {
+// control flow, and the per-item choice is a select after it. `uv` is the parallax-shifted UV
+// (`in.uv` without parallax); `dpx`/`dpy`/`duvx`/`duvy` are the fragment's hoisted derivatives
+// of its camera offset and of `in.uv`. With parallax on (`relief.z > 0`) the map is read with
+// explicit gradients of the UNSHIFTED footprint, like the albedo.
+fn gx_normal_mapped(
+    in: GxVsOut,
+    n: vec3<f32>,
+    uv: vec2<f32>,
+    dpx: vec3<f32>,
+    dpy: vec3<f32>,
+    duvx: vec2<f32>,
+    duvy: vec2<f32>,
+) -> vec3<f32> {
     let surf = wow_light.monkey.surf;
     if (surf.x <= 0.0) {
         return n;
     }
     let n_slot = recs[in.word & 0xffffu].x >> RECORD_NORMAL_SHIFT;
-    let cam_off = nm_cam_offset(in.position);
-    let dp1 = dpdx(cam_off);
-    let dp2 = dpdy(cam_off);
-    let duv1 = dpdx(in.uv);
-    let duv2 = dpdy(in.uv);
-    var nt = textureSampleBias(
-        normal_array, samp_repeat, in.uv, i32(max(n_slot, 1u) - 1u), view.mip_bias,
-    ).xyz * 2.0 - 1.0;
+    let n_layer = i32(max(n_slot, 1u) - 1u);
+    var m: vec4<f32>;
+    if (wow_light.monkey.relief.z > 0.0) {
+        let gb = exp2(view.mip_bias);
+        m = textureSampleGrad(normal_array, samp_repeat, uv, n_layer, duvx * gb, duvy * gb);
+    } else {
+        m = textureSampleBias(normal_array, samp_repeat, uv, n_layer, view.mip_bias);
+    }
+    var nt = m.xyz * 2.0 - 1.0;
     let dist = distance(in.world_position.xyz, view.world_position.xyz);
     let k = surf.x * (1.0 - smoothstep(surf.y, surf.z, dist));
     let on = n_slot != 0u && (in.word & WORD_TEXTURED) != 0u && (in.word & WORD_UNLIT) == 0u;
@@ -1486,10 +1500,10 @@ fn gx_normal_mapped(in: GxVsOut, n: vec3<f32>) -> vec3<f32> {
     if (surf.w > 0.5) {
         nt.y = -nt.y;
     }
-    let dp2perp = cross(dp2, n);
-    let dp1perp = cross(n, dp1);
-    let T = dp2perp * duv1.x + dp1perp * duv2.x;
-    let B = dp2perp * duv1.y + dp1perp * duv2.y;
+    let dpy_perp = cross(dpy, n);
+    let dpx_perp = cross(n, dpx);
+    let T = dpy_perp * duvx.x + dpx_perp * duvy.x;
+    let B = dpy_perp * duvx.y + dpx_perp * duvy.y;
     let inv = inverseSqrt(max(max(dot(T, T), dot(B, B)), 1.0e-20));
     nt = normalize(vec3<f32>(nt.xy * k, max(nt.z, 0.05)));
     return normalize(T * inv * nt.x + B * inv * nt.y + n * nt.z);
@@ -1502,16 +1516,57 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
     if (wow_light.fog_params.w > 0.0 && eye_z > wow_light.fog_params.w) {
         discard;
     }
+    // GFX (normal maps) / (parallax): the screen-derivative frame's inputs, taken here in uniform
+    // control flow (see `nm_cam_offset` for why the camera-relative position).
+    let cam_off = nm_cam_offset(in.position);
+    let dpx = dpdx(cam_off);
+    let dpy = dpdy(cam_off);
+    let duvx = dpdx(in.uv);
+    let duvy = dpdy(in.uv);
+    // Both faces light from the submitted normal (no GL_LIGHT_MODEL_TWO_SIDE in the reference);
+    // this pipeline never negates back faces, so it has no front-face select like wow_model.wgsl.
+    let n_geo = wow_normalize(in.world_normal);
+    let wrap_x = (in.word & WORD_WRAP_X) != 0u;
+    let wrap_y = (in.word & WORD_WRAP_Y) != 0u;
+
+    // GFX (parallax): march the view ray into the item's relief (its normal map's alpha, the
+    // DepthMaps depth; 0 where it has none) and sample the albedo and normal map where it lands.
+    // Only lit, textured items with a normal map that repeat on both axes (a clamped or atlased
+    // texture would march off its own picture), and never the alpha-keyed cutout pass (leaves,
+    // fences: the key's edge must not move). `relief.z` is exactly 0 with `parallax 0`: every
+    // fetch is then the old `textureSampleBias`, bit for bit. With it on, every fetch is
+    // `textureSampleGrad` on the UNSHIFTED footprint (render-scale bias folded in), so mip
+    // selection does not jump at the relief's edges.
+    let par_on = wow_light.monkey.relief.z > 0.0;
+    let gb = exp2(view.mip_bias);
+    let gx = duvx * gb;
+    let gy = duvy * gb;
+    var uv_p = in.uv;
+#ifndef GX_CUTOUT
+    let rec_x = recs[in.word & 0xffffu].x;
+    let n_slot = rec_x >> RECORD_NORMAL_SHIFT;
+    let marchable = n_slot != 0u && (in.word & WORD_TEXTURED) != 0u
+        && (in.word & WORD_UNLIT) == 0u && wrap_x && wrap_y && dot(n_geo, n_geo) >= 0.5;
+    if (par_on && marchable) {
+        let ray = parallax_hook::parallax_ray(
+            cam_off, dpx, dpy, duvx, duvy, n_geo, wow_light.monkey.relief,
+        );
+        let n_layer = i32(n_slot - 1u);
+        uv_p = parallax_hook::parallax_march(
+            normal_array, samp_repeat, in.uv, n_layer, n_layer, 0.0,
+            vec4<f32>(0.0, 0.0, 0.0, 1.0), gx, gy, ray,
+        );
+    }
+#endif
+
     // The sampler follows the wrap flags; a mixed batch clamps its clamped axis a half texel in.
     // Every sample runs unconditionally: implicit derivatives need uniform control flow.
     var base = vec4<f32>(1.0);
-    let wrap_x = (in.word & WORD_WRAP_X) != 0u;
-    let wrap_y = (in.word & WORD_WRAP_Y) != 0u;
     if ((in.word & WORD_TEXTURED) != 0u) {
         let layer = i32(recs[in.word & 0xffffu].x & RECORD_LAYER_MASK);
         let dims = vec2<f32>(textureDimensions(tex_array).xy);
         let inset = 0.5 / dims;
-        var uv_mixed = in.uv;
+        var uv_mixed = uv_p;
         if (!wrap_x) {
             uv_mixed.x = clamp(uv_mixed.x, inset.x, 1.0 - inset.x);
         }
@@ -1519,9 +1574,18 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
             uv_mixed.y = clamp(uv_mixed.y, inset.y, 1.0 - inset.y);
         }
         // The render-scale LOD bias: bevy's material path applies it for free, this lane by hand.
-        let c_repeat = textureSampleBias(tex_array, samp_repeat, in.uv, layer, view.mip_bias);
-        let c_clamp = textureSampleBias(tex_array, samp_clamp, in.uv, layer, view.mip_bias);
-        let c_mixed = textureSampleBias(tex_array, samp_repeat, uv_mixed, layer, view.mip_bias);
+        var c_repeat: vec4<f32>;
+        var c_clamp: vec4<f32>;
+        var c_mixed: vec4<f32>;
+        if (par_on) {
+            c_repeat = textureSampleGrad(tex_array, samp_repeat, uv_p, layer, gx, gy);
+            c_clamp = textureSampleGrad(tex_array, samp_clamp, uv_p, layer, gx, gy);
+            c_mixed = textureSampleGrad(tex_array, samp_repeat, uv_mixed, layer, gx, gy);
+        } else {
+            c_repeat = textureSampleBias(tex_array, samp_repeat, in.uv, layer, view.mip_bias);
+            c_clamp = textureSampleBias(tex_array, samp_clamp, in.uv, layer, view.mip_bias);
+            c_mixed = textureSampleBias(tex_array, samp_repeat, uv_mixed, layer, view.mip_bias);
+        }
         if (wrap_x && wrap_y) {
             base = c_repeat;
         } else if (!wrap_x && !wrap_y) {
@@ -1535,12 +1599,9 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
         discard;
     }
 #endif
-    // Both faces light from the submitted normal (no GL_LIGHT_MODEL_TWO_SIDE in the reference);
-    // this pipeline never negates back faces, so it has no front-face select like wow_model.wgsl.
-    let n_geo = wow_normalize(in.world_normal);
     // GFX (normal maps): the shading normal, bent by the item's normal map. The shadow lookups
     // below keep `n_geo` for their surface offset, so a map never moves a shadow's edge.
-    let n_lit = gx_normal_mapped(in, n_geo);
+    let n_lit = gx_normal_mapped(in, n_geo, uv_p, dpx, dpy, duvx, duvy);
     // MONKEY (outdoor torch shadows): the EXTERIOR point term, cast-shadowed at night.
     //
     // `in.point_lit` is the Gouraud (per-vertex) exterior sum, and it stays the ONLY thing this

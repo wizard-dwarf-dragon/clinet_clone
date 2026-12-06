@@ -78,21 +78,35 @@ pub fn decode_relief_chain(bytes: &[u8], size: u32) -> Option<ReliefChain> {
         return None;
     }
     Some(ReliefChain {
-        depth: channel_chain(&img, 0, size),
-        blend: channel_chain(&img, 1, size),
+        depth: channel_chain(&img, 0, size, size),
+        blend: channel_chain(&img, 1, size, size),
     })
 }
 
-/// One channel of `img` resampled to `size`² (bilinear, wrapping: the maps tile), then its mips.
-fn channel_chain(img: &image::GrayAlphaImage, channel: usize, size: u32) -> Vec<Vec<u8>> {
-    let (w, h) = img.dimensions();
-    let at = |x: u32, y: u32| f32::from(img.get_pixel(x % w, y % h)[channel]);
-    let mut level: Vec<f32> = Vec::with_capacity((size * size) as usize);
-    for y in 0..size {
-        for x in 0..size {
+/// GFX (parallax): a relief map's depth (grey) for a normal map of `w`×`h`, with the SAME mip
+/// layout as [`crate::normal_maps::decode_chain`] (each level `(w / 2).max(1)` × `(h / 2).max(1)`
+/// down to 1×1), so it can ride in that chain's alpha. `None` for an undecodable file.
+pub fn decode_depth_chain(bytes: &[u8], w: u32, h: u32) -> Option<Vec<Vec<u8>>> {
+    let img = image::load_from_memory_with_format(bytes, image::ImageFormat::Png)
+        .ok()?
+        .to_luma_alpha8();
+    if img.width() == 0 || img.height() == 0 || w == 0 || h == 0 {
+        return None;
+    }
+    Some(channel_chain(&img, 0, w, h))
+}
+
+/// One channel of `img` resampled to `w`×`h` (bilinear, wrapping: the maps tile), then its
+/// box-filtered mips, halving each edge (`(e / 2).max(1)`) down to 1×1.
+fn channel_chain(img: &image::GrayAlphaImage, channel: usize, w: u32, h: u32) -> Vec<Vec<u8>> {
+    let (iw, ih) = img.dimensions();
+    let at = |x: u32, y: u32| f32::from(img.get_pixel(x % iw, y % ih)[channel]);
+    let mut level: Vec<f32> = Vec::with_capacity((w * h) as usize);
+    for y in 0..h {
+        for x in 0..w {
             // Texel centres.
-            let fx = ((x as f32 + 0.5) * w as f32 / size as f32 - 0.5).rem_euclid(w as f32);
-            let fy = ((y as f32 + 0.5) * h as f32 / size as f32 - 0.5).rem_euclid(h as f32);
+            let fx = ((x as f32 + 0.5) * iw as f32 / w as f32 - 0.5).rem_euclid(iw as f32);
+            let fy = ((y as f32 + 0.5) * ih as f32 / h as f32 - 0.5).rem_euclid(ih as f32);
             let (x0, y0) = (fx.floor() as u32, fy.floor() as u32);
             let (tx, ty) = (fx.fract(), fy.fract());
             let top = at(x0, y0) * (1.0 - tx) + at(x0 + 1, y0) * tx;
@@ -106,18 +120,23 @@ fn channel_chain(img: &image::GrayAlphaImage, channel: usize, size: u32) -> Vec<
             .collect()
     };
     let mut mips: Vec<Vec<u8>> = vec![pack(&level)];
-    let mut edge = size;
-    while edge > 1 {
-        let next_edge = edge / 2;
-        let mut next = Vec::with_capacity((next_edge * next_edge) as usize);
-        for y in 0..next_edge {
-            for x in 0..next_edge {
-                let i = |dx: u32, dy: u32| level[((y * 2 + dy) * edge + x * 2 + dx) as usize];
+    let (mut cw, mut ch) = (w, h);
+    while cw > 1 || ch > 1 {
+        let (nw, nh) = ((cw / 2).max(1), (ch / 2).max(1));
+        let mut next = Vec::with_capacity((nw * nh) as usize);
+        for y in 0..nh {
+            for x in 0..nw {
+                let i = |dx: u32, dy: u32| {
+                    let sx = (x * 2 + dx).min(cw - 1);
+                    let sy = (y * 2 + dy).min(ch - 1);
+                    level[(sy * cw + sx) as usize]
+                };
                 next.push((i(0, 0) + i(1, 0) + i(0, 1) + i(1, 1)) * 0.25);
             }
         }
         level = next;
-        edge = next_edge;
+        cw = nw;
+        ch = nh;
         mips.push(pack(&level));
     }
     mips
@@ -169,6 +188,16 @@ mod tests {
         let chain = decode_relief_chain(&png, 16).unwrap();
         assert!(chain.depth.iter().flatten().all(|&v| v == 40));
         assert!(chain.blend.iter().flatten().all(|&v| v == 200));
+    }
+
+    /// A non-square normal map gets a depth chain of its own shape, level for level.
+    #[test]
+    fn a_depth_chain_follows_a_non_square_layout() {
+        let png = relief_png(4, 4, |_, _| [90, 128]);
+        let mips = decode_depth_chain(&png, 8, 2).expect("decodes");
+        let sizes: Vec<usize> = mips.iter().map(Vec::len).collect();
+        assert_eq!(sizes, vec![16, 4, 2, 1], "8x2, 4x1, 2x1, 1x1");
+        assert!(mips.iter().flatten().all(|&v| v == 90));
     }
 
     #[test]

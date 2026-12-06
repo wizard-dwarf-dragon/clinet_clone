@@ -1,0 +1,135 @@
+#define_import_path benilla::parallax_hook
+
+// GFX (parallax): parallax occlusion mapping, the ONE place it is computed (the `wet_hook.wgsl`
+// pattern). The receivers (terrain, static_gx) build a ray with `parallax_ray` from their
+// screen-derivative frame and the MonkeyFrame's `relief` row (z = full depth in yd, 0 = off;
+// w = the distance in yd it is gone by), then `parallax_march` it through a texture array's depth
+// channel and sample everything at the UV it returns. Terrain keeps depth in its normal array's
+// blue and marches its two heaviest layers; static_gx keeps it in the normal maps' alpha and marches
+// one layer. Identifiers carry no trailing digits (naga_oil's import mangling trips on them).
+
+// Below this cosine between the view and the surface, parallax is gone: at grazing angles the
+// march smears the texture sideways.
+const PARALLAX_GRAZE_OFF: f32 = 0.08;
+// ...and above this, it is at full strength.
+const PARALLAX_GRAZE_FULL: f32 = 0.25;
+// The ground's yards per texture repeat (a 33.33 yd chunk tiles its layers 8 times): the scale
+// `relief.z` was chosen at. A texture spread smaller gets proportionally less depth (a small
+// prop's stones sink less than the ground's), but never more: a low-resolution texture stretched
+// over yards of stone (Ironforge's forges) smeared into streaks at extra depth.
+const PARALLAX_REF_YD_PER_UV: f32 = 33.3333 / 8.0;
+
+// The march's per-fragment set-up. `steps` is 0 when there is nothing to march (off, faded out,
+// or a degenerate frame): the caller then keeps its UV.
+struct ParallaxRay {
+    // The UV drift from the surface down to full depth.
+    shift: vec2<f32>,
+    steps: f32,
+}
+
+// The ray for a fragment at `cam_off` (its offset from the camera, world orientation) with the
+// screen derivatives `dpx`/`dpy` of that offset and `duvx`/`duvy` of its UV, on a surface of
+// normal `n`. The UV gradients over the surface are solved exactly (`grad_u · dp = du`), so the
+// depth is in yards whatever a texture's tiling. Depth fades with distance (from 40 % of
+// `relief.w` to `relief.w`) and at grazing angles; steps run from 8 looking straight on to 24 at
+// a grazing angle.
+fn parallax_ray(
+    cam_off: vec3<f32>,
+    dpx: vec3<f32>,
+    dpy: vec3<f32>,
+    duvx: vec2<f32>,
+    duvy: vec2<f32>,
+    n: vec3<f32>,
+    relief: vec4<f32>,
+) -> ParallaxRay {
+    var r: ParallaxRay;
+    r.shift = vec2<f32>(0.0);
+    r.steps = 0.0;
+    let dist = length(cam_off);
+    let v = -cam_off / max(dist, 1.0e-6); // to the eye
+    let ndv = dot(n, v);
+    let fade = (1.0 - smoothstep(relief.w * 0.4, relief.w, dist))
+        * smoothstep(PARALLAX_GRAZE_OFF, PARALLAX_GRAZE_FULL, ndv);
+    let dpy_perp = cross(dpy, n);
+    let dpx_perp = cross(n, dpx);
+    let det = dot(dpx, dpy_perp);
+    if (relief.z <= 0.0 || fade <= 0.0 || abs(det) < 1.0e-30) {
+        return r;
+    }
+    let grad_u = (dpy_perp * duvx.x + dpx_perp * duvy.x) / det;
+    let grad_v = (dpy_perp * duvx.y + dpx_perp * duvy.y) / det;
+    // Texture-relative depth: yards per UV from the gradients' lengths (UV per yard).
+    let uv_per_yd = sqrt(length(grad_u) * length(grad_v));
+    if (uv_per_yd <= 1.0e-12) {
+        return r;
+    }
+    let scale = clamp((1.0 / uv_per_yd) / PARALLAX_REF_YD_PER_UV, 0.0, 1.0);
+    // A point `d` yd deep along the ray lies `d / ndv` back along `v`.
+    r.shift = -vec2<f32>(dot(grad_u, v), dot(grad_v, v)) * (relief.z * scale * fade / ndv);
+    r.steps = mix(24.0, 8.0, clamp(ndv, 0.0, 1.0));
+    return r;
+}
+
+// The depth (0 top, 1 deepest) at `uv`: layer `la`'s, mixed with layer `lb`'s by `wb` (its share;
+// 0 reads `la` alone), the channel picked by `mask`. Explicit gradients, so it may run in the
+// march's non-uniform loop.
+fn parallax_depth(
+    tex: texture_2d_array<f32>,
+    samp: sampler,
+    uv: vec2<f32>,
+    la: i32,
+    lb: i32,
+    wb: f32,
+    mask: vec4<f32>,
+    gx: vec2<f32>,
+    gy: vec2<f32>,
+) -> f32 {
+    var d = dot(textureSampleGrad(tex, samp, uv, la, gx, gy), mask);
+    if (wb > 0.0) {
+        d = mix(d, dot(textureSampleGrad(tex, samp, uv, lb, gx, gy), mask), wb);
+    }
+    return d;
+}
+
+// March `ray` from `uv` into the depth field and return the UV where it first meets the relief,
+// interpolated between the last step above and the first below it (no stair steps). `gx`/`gy`
+// are the UNSHIFTED footprint's gradients, so mip selection does not jump at the relief's edges.
+fn parallax_march(
+    tex: texture_2d_array<f32>,
+    samp: sampler,
+    uv: vec2<f32>,
+    la: i32,
+    lb: i32,
+    wb: f32,
+    mask: vec4<f32>,
+    gx: vec2<f32>,
+    gy: vec2<f32>,
+    ray: ParallaxRay,
+) -> vec2<f32> {
+    if (ray.steps <= 0.0) {
+        return uv;
+    }
+    let step_depth = 1.0 / ray.steps;
+    let step_uv = ray.shift * step_depth;
+    var depth = 0.0;
+    var cur = uv;
+    var d = parallax_depth(tex, samp, cur, la, lb, wb, mask, gx, gy);
+    var prev_d = d;
+    // The ray reaches depth 1 by `steps`, where every texel is above it: the loop always ends there.
+    for (var i = 0; i < 24; i++) {
+        if (depth >= d) {
+            break;
+        }
+        prev_d = d;
+        cur += step_uv;
+        depth += step_depth;
+        d = parallax_depth(tex, samp, cur, la, lb, wb, mask, gx, gy);
+    }
+    if (depth <= 0.0) {
+        return uv;
+    }
+    let after = d - depth;
+    let before = prev_d - (depth - step_depth);
+    let t = after / min(after - before, -1.0e-6);
+    return mix(cur, cur - step_uv, clamp(t, 0.0, 1.0));
+}
