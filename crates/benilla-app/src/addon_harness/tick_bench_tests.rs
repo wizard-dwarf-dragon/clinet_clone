@@ -9,7 +9,7 @@
 //! [`UiScript::profile_handlers`](benilla_ui::script::UiScript::profile_handlers).
 //!
 //! ```text
-//! WOW_DATA=~/Games/New-Octo/Data cargo test --release -p benilla-app --lib \
+//! WOW_DATA=/path/to/Data cargo test --release -p benilla-app --lib \
 //!     -- --ignored --nocapture tick_bench
 //! ```
 

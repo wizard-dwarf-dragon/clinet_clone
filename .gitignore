@@ -6,6 +6,9 @@
 # --- Blizzard-owned content: NEVER commit ---
 # The user's legally-installed 1.12.1 client. Read at runtime; not redistributed.
 /WoW
+/Data
+# Normal maps, derived from Blizzard's textures and far too big for git: downloaded separately.
+/NormalMaps
 # Cached / extracted assets derived from the user's install.
 /extracted/
 /out/
