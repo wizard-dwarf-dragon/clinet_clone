@@ -6,7 +6,7 @@
 //! ```
 //!
 //! With no folder given it looks where the game does: `$WOW_NORMALS`, then `NormalMaps` in or
-//! beside the current folder, beside the repo's `WoW` link, then `/srv/benilla-share/NormalMaps`.
+//! beside the current folder, then beside or inside the repo's `WoW` folder.
 //! A map is rebuilt only when its `_h.png` or `_n.png` is newer than its `_d.png`, or the format
 //! version changed (`--force` rebuilds everything).
 
@@ -116,7 +116,7 @@ fn find_normals() -> Option<PathBuf> {
     c.push("NormalMaps".into());
     c.push("../NormalMaps".into());
     c.push("WoW/../NormalMaps".into());
-    c.push("/srv/benilla-share/NormalMaps".into());
+    c.push("WoW/NormalMaps".into());
     c.into_iter().find(|p| p.is_dir())
 }
 

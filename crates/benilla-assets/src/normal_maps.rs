@@ -1,6 +1,6 @@
 //! GFX (normal maps): tangent-space normal maps from a loose folder ([`find_root`]: `$WOW_NORMALS`,
-//! else a `NormalMaps` folder where the install is searched for, beside the `Data` dir, or the
-//! shared copy), found by rewriting a diffuse texture's asset path:
+//! else a `NormalMaps` folder beside or inside the `WoW` folder, wherever the install is found),
+//! found by rewriting a diffuse texture's asset path:
 //! `world/foo/bar@cc.blp` -> `world/foo/bar_n.png`. The folder is indexed once at startup, and a
 //! handle is only made for a file that exists, since a never-loading image would stall a
 //! material's bind group.
@@ -56,13 +56,10 @@ fn walk(root: &Path, dir: &Path, out: &mut HashMap<String, String>) {
     }
 }
 
-/// The shared copy, the last place looked.
-const SHARED_ROOT: &str = "/srv/benilla-share/NormalMaps";
-
 /// Every place the `NormalMaps` folder may be, in order: `$WOW_NORMALS` if set (set and empty
 /// means none), else `NormalMaps` and `../NormalMaps` around each of the install search's
-/// folders ([`benilla_formats::search_bases`]), then beside the `Data` dir in use, then
-/// [`SHARED_ROOT`].
+/// folders ([`benilla_formats::search_bases`]), then beside the `Data` dir in use. All relative to
+/// where the game and its install are: no fixed path.
 fn candidates(
     env: Option<PathBuf>,
     bases: Vec<PathBuf>,
@@ -81,7 +78,6 @@ fn candidates(
     // points, which is where the maps sit beside the real install.
     out.push(data_dir.join("../NormalMaps"));
     out.push(data_dir.join("../../NormalMaps"));
-    out.push(PathBuf::from(SHARED_ROOT));
     let mut seen = std::collections::HashSet::new();
     out.retain(|p| seen.insert(p.clone()));
     out
@@ -443,7 +439,7 @@ mod tests {
     }
 
     #[test]
-    fn normal_maps_are_looked_for_around_every_base_then_beside_data_then_shared() {
+    fn normal_maps_are_looked_for_around_every_base_then_beside_data_only() {
         let c = candidates(
             None,
             vec!["/g".into(), "/w".into()],
@@ -453,7 +449,8 @@ mod tests {
         assert_eq!(c[1], PathBuf::from("/g/../NormalMaps"));
         assert!(c.contains(&PathBuf::from("/srv/x/WoW/Data/../NormalMaps")), "{c:?}");
         assert!(c.contains(&PathBuf::from("/srv/x/WoW/Data/../../NormalMaps")), "{c:?}");
-        assert_eq!(c.last(), Some(&PathBuf::from(SHARED_ROOT)));
+        assert_eq!(c.last(), Some(&PathBuf::from("/srv/x/WoW/Data/../../NormalMaps")));
+        assert!(c.iter().all(|p| p.starts_with("/g") || p.starts_with("/w") || p.starts_with("/srv/x")));
     }
 
     #[test]
