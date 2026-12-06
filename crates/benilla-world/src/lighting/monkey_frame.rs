@@ -123,6 +123,10 @@ pub struct MonkeyFrame {
     pub height_blend: f32,
     /// The width of the band where two layers both show, in height units.
     pub height_blend_soft: f32,
+    /// GFX (parallax): the terrain's parallax depth (yd); 0 = off.
+    pub parallax_depth: f32,
+    /// GFX (parallax): the distance (yd) by which parallax has faded out.
+    pub parallax_fade: f32,
 }
 
 impl MonkeyFrame {
@@ -174,7 +178,12 @@ impl MonkeyFrame {
             self.normal_fade[1],
             self.normal_flip,
         ];
-        rows[18] = [self.height_blend, self.height_blend_soft, 0.0, 0.0];
+        rows[18] = [
+            self.height_blend,
+            self.height_blend_soft,
+            self.parallax_depth,
+            self.parallax_fade,
+        ];
         rows
     }
 }
@@ -227,6 +236,8 @@ mod tests {
             normal_flip: 38.0,
             height_blend: 39.0,
             height_blend_soft: 40.0,
+            parallax_depth: 41.0,
+            parallax_fade: 42.0,
         };
         let r = f.pack(0.25, 0.75);
         assert_eq!(r[0], [1.0, 2.0, 3.0, 4.0]);
@@ -240,7 +251,7 @@ mod tests {
         assert_eq!(r[15], [26.0, 27.0, 28.0, 29.0]);
         assert_eq!(r[16], [30.0, 31.0, 32.0, 33.0]);
         assert_eq!(r[17], [35.0, 36.0, 37.0, 38.0]);
-        assert_eq!(r[18], [39.0, 40.0, 0.0, 0.0]);
+        assert_eq!(r[18], [39.0, 40.0, 41.0, 42.0]);
     }
 
     /// The WGSL mirror declares the same rows; a member added on one side only would shift

@@ -626,6 +626,114 @@ fn nm_cam_offset(frag: vec4<f32>) -> vec3<f32> {
     return (view.world_from_view * vec4<f32>(p.xyz / p.w, 0.0)).xyz;
 }
 
+// GFX (normal maps): a normal-array texel's tangent-space normal. The array keeps only x and y
+// (`terrain::read_normal_layer`), so blue is free for the parallax depth: z is rebuilt, since a
+// tangent-space normal points out of the surface. The flat texel (0.5, 0.5) is straight up.
+fn nm_unpack(m: vec4<f32>) -> vec3<f32> {
+    let xy = m.xy * 2.0 - 1.0;
+    return vec3<f32>(xy, sqrt(max(1.0 - dot(xy, xy), 0.0)));
+}
+
+// GFX (parallax): the ground's depth (0 top, 1 deepest) at `uv`: two layers' depths (the normal
+// array's blue) mixed by `wb`, the second's share. Explicit gradients, so it may run in the march's
+// non-uniform loop.
+fn relief_depth(uv: vec2<f32>, la: i32, lb: i32, wb: f32, gx: vec2<f32>, gy: vec2<f32>) -> f32 {
+    let da = textureSampleGrad(normal_array, splat_samp, uv, la, gx, gy).b;
+    let db = textureSampleGrad(normal_array, splat_samp, uv, lb, gx, gy).b;
+    return mix(da, db, wb);
+}
+
+// Below this cosine between the view and the ground, parallax is gone: at grazing angles the march
+// smears the texture sideways.
+const PARALLAX_GRAZE_OFF: f32 = 0.08;
+// ...and above this, it is at full strength.
+const PARALLAX_GRAZE_FULL: f32 = 0.25;
+
+// GFX (parallax): parallax occlusion mapping for the ground. Returns the layer UV where the view
+// ray, entering the surface at `uv`, first meets the relief: the depth field sinks below the
+// surface by up to `relief.z` yards, and every layer fetch then reads there, so grooves and gaps
+// sink in, shift with the view, and the stones in front hide what lies behind them.
+//
+// The march runs in UV space. The ray's UV drift per yard of depth comes from the surface
+// gradients of u and v (the screen-derivative frame, solved exactly: `grad_u · dp = du`), so the
+// depth is in yards whatever a texture's tiling. Steps go from 8 looking straight down to 24 at a
+// grazing angle; the last two samples are interpolated, so there are no stair steps. Only the two
+// layers with the most splat weight are marched (two fetches a step, not four). The depth fades
+// out with distance (from 40 % of `relief.w` to `relief.w`) and at grazing angles.
+fn terrain_parallax(
+    uv: vec2<f32>,
+    cam_off: vec3<f32>,
+    dp1: vec3<f32>,
+    dp2: vec3<f32>,
+    duv1: vec2<f32>,
+    duv2: vec2<f32>,
+    n: vec3<f32>,
+    w: vec4<f32>,
+    li: vec4<i32>,
+    relief: vec4<f32>,
+) -> vec2<f32> {
+    let dist = length(cam_off);
+    let v = -cam_off / max(dist, 1.0e-6); // to the eye
+    let ndv = dot(n, v);
+    let fade = (1.0 - smoothstep(relief.w * 0.4, relief.w, dist))
+        * smoothstep(PARALLAX_GRAZE_OFF, PARALLAX_GRAZE_FULL, ndv);
+    let dp2perp = cross(dp2, n);
+    let dp1perp = cross(n, dp1);
+    let det = dot(dp1, dp2perp);
+    if (fade <= 0.0 || abs(det) < 1.0e-30) {
+        return uv;
+    }
+    let grad_u = (dp2perp * duv1.x + dp1perp * duv2.x) / det;
+    let grad_v = (dp2perp * duv1.y + dp1perp * duv2.y) / det;
+    // A point `d` yd deep along the ray lies `d / ndv` back along `v`.
+    let shift = -vec2<f32>(dot(grad_u, v), dot(grad_v, v)) * (relief.z * fade / ndv);
+
+    // The two heaviest layers, and the second's share of their weight.
+    var ia = 0;
+    for (var k = 1; k < 4; k++) {
+        if (w[k] > w[ia]) {
+            ia = k;
+        }
+    }
+    var ib = select(0, 1, ia == 0);
+    for (var k = 0; k < 4; k++) {
+        if (k != ia && w[k] > w[ib]) {
+            ib = k;
+        }
+    }
+    let wb = w[ib] / max(w[ia] + w[ib], 1.0e-5);
+    let la = li[ia];
+    let lb = li[ib];
+
+    let steps = mix(24.0, 8.0, clamp(ndv, 0.0, 1.0));
+    let step_depth = 1.0 / steps;
+    let step_uv = shift * step_depth;
+    let gx = duv1;
+    let gy = duv2;
+    var depth = 0.0;
+    var cur = uv;
+    var d = relief_depth(cur, la, lb, wb, gx, gy);
+    var prev_d = d;
+    // The ray reaches depth 1 by `steps`, where every texel is above it: the loop always ends there.
+    for (var i = 0; i < 24; i++) {
+        if (depth >= d) {
+            break;
+        }
+        prev_d = d;
+        cur += step_uv;
+        depth += step_depth;
+        d = relief_depth(cur, la, lb, wb, gx, gy);
+    }
+    if (depth <= 0.0) {
+        return uv;
+    }
+    // Between the last step above the relief and the first below it.
+    let after = d - depth;
+    let before = prev_d - (depth - step_depth);
+    let t = after / min(after - before, -1.0e-6);
+    return mix(cur, cur - step_uv, clamp(t, 0.0, 1.0));
+}
+
 @fragment
 fn fragment(in: TerrainVsOut) -> @location(0) vec4<f32> {
     // The far-clip wall: the reference clips the detailed world per pixel at its far plane
@@ -643,32 +751,80 @@ fn fragment(in: TerrainVsOut) -> @location(0) vec4<f32> {
     let ai = i32(round(in.uv_b.x));
 
     let tiled = in.uv * t.params.x;
-    // `.a` is the `_s` texture's sheen mask, 0 without an `_s`. `view.mip_bias` undoes the coarser
-    // mip a render scale below 1 picks; the alpha and shadow arrays have one mip, so only the
-    // layers take it.
-    let s0 = textureSampleBias(layer_array, splat_samp, tiled, li.x, view.mip_bias);
-    let s1 = textureSampleBias(layer_array, splat_samp, tiled, li.y, view.mip_bias);
-    let s2 = textureSampleBias(layer_array, splat_samp, tiled, li.z, view.mip_bias);
-    let s3 = textureSampleBias(layer_array, splat_samp, tiled, li.w, view.mip_bias);
     // The alpha and shadow maps (one untiled 64² grid per chunk) share the layers' repeat sampler,
     // so a linear footprint at a chunk edge would wrap to the far edge; a half-texel inset clamps.
     let auv = clamp(in.uv, vec2<f32>(0.5 / 64.0), vec2<f32>(1.0 - 0.5 / 64.0));
     let a = textureSample(alpha_array, splat_samp, auv, ai);
+    // The four layers' splat weights (the colour mix below, written out as weights).
+    var hw = vec4<f32>(
+        (1.0 - a.r) * (1.0 - a.g) * (1.0 - a.b),
+        a.r * (1.0 - a.g) * (1.0 - a.b),
+        a.g * (1.0 - a.b),
+        a.b,
+    );
 
-    // GFX (normal maps) / (height blend): the four layers' normal-array texels (xyz the normal,
-    // w the relief map's blend height, 0.5 where a layer has none), sampled once for both lanes. The
-    // condition reads the uniform light buffer, so the samples stay in uniform control flow.
+    // GFX (normal maps) / (parallax): the screen-derivative tangent frame's inputs, taken here in
+    // uniform control flow (see `nm_cam_offset` for why the camera-relative position).
     let surf = wow_light.monkey.surf;
     let relief = wow_light.monkey.relief;
-    var m0 = vec4<f32>(0.5, 0.5, 1.0, 0.5);
+    let cam_off = nm_cam_offset(in.clip_position);
+    let dp1 = dpdx(cam_off);
+    let dp2 = dpdy(cam_off);
+    let duv1 = dpdx(tiled);
+    let duv2 = dpdy(tiled);
+    let n_geo = normalize(in.world_normal);
+
+    // GFX (parallax): march the view ray into the ground's relief and sample every layer where it
+    // lands. `relief.z` is exactly 0 with `parallax 0`: the layers are sampled as before, bit for
+    // bit. With it on, every fetch is `textureSampleGrad` on the UNSHIFTED footprint (with the
+    // render scale's mip bias folded in), so mip selection does not jump at the relief's edges.
+    let par_on = relief.z > 0.0;
+    var uv_l = tiled;
+    if (par_on) {
+        uv_l = terrain_parallax(tiled, cam_off, dp1, dp2, duv1, duv2, n_geo, hw, li, relief);
+    }
+    let gb = exp2(view.mip_bias);
+    let gx = duv1 * gb;
+    let gy = duv2 * gb;
+
+    // `.a` is the `_s` texture's sheen mask, 0 without an `_s`. `view.mip_bias` undoes the coarser
+    // mip a render scale below 1 picks; the alpha and shadow arrays have one mip, so only the
+    // layers take it.
+    var s0: vec4<f32>;
+    var s1: vec4<f32>;
+    var s2: vec4<f32>;
+    var s3: vec4<f32>;
+    if (par_on) {
+        s0 = textureSampleGrad(layer_array, splat_samp, uv_l, li.x, gx, gy);
+        s1 = textureSampleGrad(layer_array, splat_samp, uv_l, li.y, gx, gy);
+        s2 = textureSampleGrad(layer_array, splat_samp, uv_l, li.z, gx, gy);
+        s3 = textureSampleGrad(layer_array, splat_samp, uv_l, li.w, gx, gy);
+    } else {
+        s0 = textureSampleBias(layer_array, splat_samp, tiled, li.x, view.mip_bias);
+        s1 = textureSampleBias(layer_array, splat_samp, tiled, li.y, view.mip_bias);
+        s2 = textureSampleBias(layer_array, splat_samp, tiled, li.z, view.mip_bias);
+        s3 = textureSampleBias(layer_array, splat_samp, tiled, li.w, view.mip_bias);
+    }
+
+    // GFX (normal maps) / (height blend): the four layers' normal-array texels (xy the normal, z
+    // the parallax depth, w the blend height; see `nm_unpack`), sampled once for both lanes. The
+    // conditions read the uniform light buffer, so the samples stay in uniform control flow.
+    var m0 = vec4<f32>(0.5, 0.5, 0.0, 0.5);
     var m1 = m0;
     var m2 = m0;
     var m3 = m0;
     if (surf.x > 0.0 || relief.x > 0.0) {
-        m0 = textureSampleBias(normal_array, splat_samp, tiled, li.x, view.mip_bias);
-        m1 = textureSampleBias(normal_array, splat_samp, tiled, li.y, view.mip_bias);
-        m2 = textureSampleBias(normal_array, splat_samp, tiled, li.z, view.mip_bias);
-        m3 = textureSampleBias(normal_array, splat_samp, tiled, li.w, view.mip_bias);
+        if (par_on) {
+            m0 = textureSampleGrad(normal_array, splat_samp, uv_l, li.x, gx, gy);
+            m1 = textureSampleGrad(normal_array, splat_samp, uv_l, li.y, gx, gy);
+            m2 = textureSampleGrad(normal_array, splat_samp, uv_l, li.z, gx, gy);
+            m3 = textureSampleGrad(normal_array, splat_samp, uv_l, li.w, gx, gy);
+        } else {
+            m0 = textureSampleBias(normal_array, splat_samp, tiled, li.x, view.mip_bias);
+            m1 = textureSampleBias(normal_array, splat_samp, tiled, li.y, view.mip_bias);
+            m2 = textureSampleBias(normal_array, splat_samp, tiled, li.z, view.mip_bias);
+            m3 = textureSampleBias(normal_array, splat_samp, tiled, li.w, view.mip_bias);
+        }
     }
 
     var color = s0.rgb;
@@ -689,12 +845,6 @@ fn fragment(in: TerrainVsOut) -> @location(0) vec4<f32> {
     // fills the cracks first. 0.6 < 1 keeps a full-weight layer winning outright, so a layer
     // shows only inside its painted transition; a layer with no weight never shows. `relief.x`
     // fades from the stock blend to this one. 0 skips it: the stock splat, bit for bit.
-    var hw = vec4<f32>(
-        (1.0 - a.r) * (1.0 - a.g) * (1.0 - a.b),
-        a.r * (1.0 - a.g) * (1.0 - a.b),
-        a.g * (1.0 - a.b),
-        a.b,
-    );
     if (relief.x > 0.0) {
         let score = hw + 0.6 * vec4<f32>(m0.w, m1.w, m2.w, m3.w);
         let top = max(max(score.x, score.y), max(score.z, score.w)) - max(relief.y, 0.005);
@@ -802,20 +952,15 @@ fn fragment(in: TerrainVsOut) -> @location(0) vec4<f32> {
     // before the feature. The four layers' maps blend with the colour's own splat weights; the
     // samples and derivatives run before any per-fragment condition (uniform control flow).
     if (surf.x > 0.0) {
-        let cam_off = nm_cam_offset(in.clip_position);
-        let dp1 = dpdx(cam_off);
-        let dp2 = dpdy(cam_off);
-        let duv1 = dpdx(tiled);
-        let duv2 = dpdy(tiled);
-        var nm = m0.xyz;
-        nm = mix(nm, m1.xyz, a.r);
-        nm = mix(nm, m2.xyz, a.g);
-        nm = mix(nm, m3.xyz, a.b);
+        var nt = nm_unpack(m0);
+        nt = mix(nt, nm_unpack(m1), a.r);
+        nt = mix(nt, nm_unpack(m2), a.g);
+        nt = mix(nt, nm_unpack(m3), a.b);
         // GFX (height blend): the relief follows the layer that shows.
         if (relief.x > 0.0) {
-            nm = m0.xyz * hw.x + m1.xyz * hw.y + m2.xyz * hw.z + m3.xyz * hw.w;
+            nt = nm_unpack(m0) * hw.x + nm_unpack(m1) * hw.y + nm_unpack(m2) * hw.z
+                + nm_unpack(m3) * hw.w;
         }
-        var nt = nm * 2.0 - 1.0;
         if (surf.w > 0.5) {
             nt.y = -nt.y;
         }

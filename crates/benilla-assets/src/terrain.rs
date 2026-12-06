@@ -265,13 +265,14 @@ pub(crate) fn layer_array_image(size: u32, layer_count: u32, packed: PackedLayer
 
 /// GFX (normal maps): the tile's ground normal maps as a `2d_array` PARALLEL to the layer array
 /// (same index per layer), Rgba8Unorm, each `LAYER_TEX_SIZE`² with `LAYER_MIP_COUNT` renormalised
-/// mips ([`crate::normal_maps::decode_chain`]). Layer 0 (the fallback) and every layer without a
-/// map are flat (straight up), which bends nothing. A tile with no map at all gets one 1×1 flat
+/// mips ([`crate::normal_maps::decode_chain`]), packed by [`read_normal_layer`]. Layer 0 (the
+/// fallback) and every layer without a map are flat (straight up) and level, which bends and
+/// shifts nothing. A tile with no map at all gets one 1×1 flat
 /// layer: the shader's out-of-range indices clamp to it.
 pub(crate) fn normal_array_image(layers: Vec<Option<Vec<Vec<u8>>>>) -> Image {
-    // GFX (height blend): alpha carries the layer's blend height; a layer without one is mid-height,
-    // which leaves the height blend to its splat weight.
-    const FLAT: [u8; 4] = [128, 128, 255, 128];
+    // Straight up, no depth, mid-height: a mid-height layer leaves the height blend to its splat
+    // weight.
+    const FLAT: [u8; 4] = [128, 128, 0, 128];
     if layers.iter().all(Option::is_none) {
         let mut image = array_image(1, 1, TextureFormat::Rgba8Unorm);
         image.data = Some(FLAT.to_vec());
@@ -310,9 +311,13 @@ pub(crate) fn normal_array_image(layers: Vec<Option<Vec<Vec<u8>>>>) -> Image {
 }
 
 /// GFX (normal maps): a ground texture's normal map as `LAYER_TEX_SIZE`² with `LAYER_MIP_COUNT`
-/// mips, if the folder holds one and it decodes.
-/// GFX (height blend): the relief map's blend height (`DepthMaps`, [`crate::depth_maps`]) rides in
-/// alpha, mid-height (128) without one.
+/// mips, if the folder holds one and it decodes. Each texel is:
+///
+/// - **R, G**: the normal's x and y. The shader rebuilds z (a tangent-space normal points out of
+///   the surface), which frees blue;
+/// - **B**: GFX (parallax): the relief map's depth (`DepthMaps`, [`crate::depth_maps`]), 0 (no
+///   depth) without one;
+/// - **A**: GFX (height blend): the relief map's blend height, mid-height (128) without one.
 pub(crate) fn read_normal_layer(texture_path: &str) -> Option<Vec<Vec<u8>>> {
     let bytes = crate::normal_maps::read_bytes(texture_path)?;
     let (_, _, mut mips) = crate::normal_maps::decode_chain(&bytes, Some(LAYER_TEX_SIZE))?;
@@ -320,21 +325,22 @@ pub(crate) fn read_normal_layer(texture_path: &str) -> Option<Vec<Vec<u8>>> {
     if mips.len() != LAYER_MIP_COUNT as usize {
         return None;
     }
-    let heights = crate::depth_maps::read_bytes(texture_path)
-        .and_then(|b| crate::depth_maps::decode_blend_chain(&b, LAYER_TEX_SIZE));
-    put_heights(&mut mips, heights.as_deref());
+    let relief = crate::depth_maps::read_bytes(texture_path)
+        .and_then(|b| crate::depth_maps::decode_relief_chain(&b, LAYER_TEX_SIZE));
+    put_relief(&mut mips, relief.as_ref());
     Some(mips)
 }
 
-/// Write a height chain into the alpha of an RGBA normal chain, level for level; `None` (or a
-/// level that does not match) leaves mid-height.
-fn put_heights(mips: &mut [Vec<u8>], heights: Option<&[Vec<u8>]>) {
+/// Write a relief chain into an RGBA normal chain, level for level: depth into blue, blend height
+/// into alpha. `None` (or a level that does not match) leaves no depth and mid-height.
+fn put_relief(mips: &mut [Vec<u8>], relief: Option<&crate::depth_maps::ReliefChain>) {
     for (level, rgba) in mips.iter_mut().enumerate() {
-        let h = heights
-            .and_then(|hs| hs.get(level))
-            .filter(|h| h.len() * 4 == rgba.len());
+        let fits = |c: &[Vec<u8>]| c.get(level).filter(|l| l.len() * 4 == rgba.len()).cloned();
+        let depth = relief.and_then(|r| fits(&r.depth));
+        let blend = relief.and_then(|r| fits(&r.blend));
         for (i, px) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-            px[3] = h.map_or(128, |h| h[i]);
+            px[2] = depth.as_ref().map_or(0, |d| d[i]);
+            px[3] = blend.as_ref().map_or(128, |b| b[i]);
         }
     }
 }
@@ -431,22 +437,27 @@ mod tests {
     }
 
     #[test]
-    fn heights_ride_in_alpha_and_default_to_mid() {
+    fn depth_rides_in_blue_and_heights_in_alpha() {
         let mut mips = vec![vec![1u8; 4 * 4], vec![1u8; 4]];
-        put_heights(&mut mips, Some(&[vec![10, 20, 30, 40], vec![25]]));
-        assert_eq!(
+        let relief = crate::depth_maps::ReliefChain {
+            depth: vec![vec![5, 6, 7, 8], vec![6]],
+            blend: vec![vec![10, 20, 30, 40], vec![25]],
+        };
+        put_relief(&mut mips, Some(&relief));
+        let channel = |c: usize| {
             mips[0]
                 .iter()
-                .skip(3)
+                .skip(c)
                 .step_by(4)
                 .copied()
-                .collect::<Vec<_>>(),
-            [10, 20, 30, 40]
-        );
-        assert_eq!(mips[1][3], 25);
-        assert_eq!(mips[0][0], 1, "the normal bytes stay");
-        put_heights(&mut mips, None);
-        assert_eq!(mips[1][3], 128);
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(channel(2), [5, 6, 7, 8]);
+        assert_eq!(channel(3), [10, 20, 30, 40]);
+        assert_eq!(mips[1][2..], [6, 25]);
+        assert_eq!(mips[0][..2], [1, 1], "the normal's x and y stay");
+        put_relief(&mut mips, None);
+        assert_eq!(mips[1][2..], [0, 128], "no map: no depth, mid-height");
     }
 
     #[test]
@@ -461,12 +472,12 @@ mod tests {
         let per_layer = data.len() / 3;
         assert_eq!(
             &data[..4],
-            &[128, 128, 255, 128],
-            "the fallback is flat, mid-height"
+            &[128, 128, 0, 128],
+            "the fallback is flat, level, mid-height"
         );
         assert_eq!(
             &data[per_layer..per_layer + 4],
-            &[128, 128, 255, 128],
+            &[128, 128, 0, 128],
             "no map: flat"
         );
         assert_eq!(data[2 * per_layer], 7, "the map lands at its layer's index");

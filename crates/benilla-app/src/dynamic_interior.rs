@@ -73,6 +73,8 @@ fn bridge(
     normal_maps: Option<ResMut<benilla_world::lighting::NormalMapStrength>>,
     // GFX (height blend): the terrain height-blend dial (Option: absent in headless tests).
     height_blend: Option<ResMut<benilla_world::lighting::HeightBlend>>,
+    // GFX (parallax): the terrain parallax dial (Option: absent in headless tests).
+    parallax: Option<ResMut<benilla_world::lighting::Parallax>>,
 ) {
     if let Some(mut moon_light) = moon_light {
         if moon_light.0 != video.moon_light {
@@ -87,6 +89,11 @@ fn bridge(
     if let Some(mut height_blend) = height_blend {
         if height_blend.0 != video.height_blend {
             height_blend.0 = video.height_blend;
+        }
+    }
+    if let Some(mut parallax) = parallax {
+        if parallax.0 != video.parallax {
+            parallax.0 = video.parallax;
         }
     }
     let tier = benilla_world::liquid::WaterQuality::from_cvar(f32::from(video.water_quality));
