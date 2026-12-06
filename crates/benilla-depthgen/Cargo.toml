@@ -1,0 +1,16 @@
+[package]
+name = "benilla-depthgen"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Offline generator: parallax depth + height-blend maps (DepthMaps/*_d.png) from the NormalMaps folder"
+
+[lints]
+workspace = true
+
+[dependencies]
+image = { version = "0.25", default-features = false, features = ["png"] }
+rayon = "1"
+
+[lib]
+doctest = false

@@ -1,0 +1,14 @@
+# benilla-depthgen overrides: textures whose height map does not read as depth.
+#
+# The height maps are brightness-based. Where an artist painted the gaps LIGHTER than what
+# stands between them (snow in the cracks, pale mortar), the generated depth comes out inside
+# out: gaps raised, stones sunk. List those here. Applied by the generator; any change here
+# makes the next run rebuild every map.
+#
+#   <path stem, relative to NormalMaps, lower case>  invert | off | scale=<0..1>
+#
+# A stem ending in `*` matches every stem that starts with it (e.g. the `_s` variants).
+# `invert` flips the depth, `off` gives the texture no depth, `scale` multiplies it.
+
+tileset/ironforge/ironforgesnow04rock*        invert
+tileset/ironforge/ironforgerock09browncracks* invert

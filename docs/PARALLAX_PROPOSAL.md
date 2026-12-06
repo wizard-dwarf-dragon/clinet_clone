@@ -1,6 +1,6 @@
 # Proposal: parallax occlusion mapping from generated depth maps
 
-Status: **proposal, for approval**. Nothing here is implemented yet.
+Status: **approved**, depth generation (offline) in progress.
 
 ## Goal
 
@@ -25,34 +25,32 @@ flat (silhouettes do not change); the effect is in the texture lookup.
 - The screen-derivative tangent frame is now precise up close (the stipple fix), which parallax
   needs: it steps along that frame.
 
-## Part 1: generate the depth maps
+## Part 1: generate the depth maps (ahead of time)
 
-Built into the game, per the "it all lives in the app" rule: a depth generator in
-`benilla-assets`, run when a normal map is loaded (on the asset threads, as height blending
-already does). It needs no new download and no new files to share: it works from the
-`NormalMaps` folder players already have.
+**Decided:** depth is generated **offline**, once, by `benilla-depthgen` (a tool in this repo).
+The game only loads finished files and does simple lookups at runtime: no image processing at load.
 
-For each texture, from its `_h.png`:
+```bash
+cargo run --release -p benilla-depthgen     # finds NormalMaps, writes DepthMaps beside it
+```
 
-1. **Remove painted shading (de-light).** Subtract a wide blur of the map (about 1/8 of the
-   texture across). Large brightness changes (a darker half, a painted gradient) stop being
-   slopes; local relief (the edge of a stone, a crack) stays.
-2. **Normalise robustly.** Stretch the 2nd to 98th percentile to 0..1, so one texture's overall
-   brightness no longer matters, and a few stray pixels cannot squash the range.
-3. **Set how deep this texture is, from its normal map.** The average steepness of `_n` says how
-   bumpy the surface really is: cobbles and brick get their full depth, near-flat snow or plaster
-   gets almost none. Lighting and parallax then agree about which surfaces are rough.
-4. **Smooth lightly** (one texel), because single-pixel noise makes parallax shimmer.
-5. **Store depth = 1 - height** with a box-filtered mip chain, in the **alpha channel of the
-   normal map** it belongs to. That means no new textures, bindings or samplers anywhere (the
-   Metal 16-sampler limit stays safe), and memory use doesn't change.
+Output: `DepthMaps/<same path>_d.png` beside `NormalMaps`, one per normal map, 8-bit grey + alpha:
 
-Terrain height blending moves to the same generated map (as `1 - depth`), so both features read
-one cleaned-up source.
+- **grey = parallax depth** (0 = top, 255 = deepest), from `_h.png`:
+  1. de-lit (a wide blur subtracted, so painted shading stops being slope),
+  2. normalised on the 2nd..98th percentile,
+  3. smoothed one texel (no shimmer),
+  4. scaled by how bumpy `_n.png` says the surface is (mean slope 0.35 = full depth; flat snow ~0).
+- **alpha = height-blend height**, centred on 128 with a common spread (what terrain height
+  blending needs; the load-time normalisation in the game moves here too).
 
-**Inspection first:** `WOW_DEPTH_DUMP=<folder>` writes every generated depth map as a PNG beside
-its source, so we can look at them before any shader uses them. Stains turning into holes,
-or flat textures getting fake relief, will show there.
+`crates/benilla-depthgen/overrides.txt` lists textures whose height map reads inside out (gaps
+painted lighter than the stones) or should get less or no depth. Editing it, or bumping the
+format version, makes the next run rebuild everything; otherwise only maps whose sources changed
+are rebuilt. A `VERSION` file in `DepthMaps` records what built it.
+
+The game will look for `DepthMaps` the same way it looks for `NormalMaps` (`WOW_DEPTH` overrides),
+and binds a depth map only where the file exists, so a missing folder just means no parallax.
 
 ## Part 2: the shader (parallax occlusion mapping)
 
@@ -102,8 +100,8 @@ as the renderScale numbers).
 
 ## Phases (each a commit, each checked in-game by you)
 
-1. **Generator + dump.** Depth maps built at load, height blending switched to them, the dump for
-   inspection. No visual change except height blending reading the cleaner source.
+1. **Generator** (`benilla-depthgen`, done) and the game loading `DepthMaps`; height blending
+   switched to its alpha.
 2. **Terrain parallax** + the `parallax` CVar and presets. Test: the cobble road at the Ironforge
    gate, Elwynn's dirt paths.
 3. **Static scenery parallax** (`static_gx`). Test: Ironforge's walls and floors, Stormwind's
@@ -123,7 +121,5 @@ as the renderScale numbers).
 
 1. **Order:** terrain first (as above), or buildings first (`static_gx`, where most stone and
    brick is)?
-2. **Depth source:** generated in the game at load (recommended: nothing extra to download or
-   share), or an offline tool that writes a `DepthMaps` folder once (allows slower, fancier
-   processing, but it's one more folder to ship)?
+2. ~~Depth source~~: **decided, offline** (`benilla-depthgen`, a `DepthMaps` folder).
 3. **Self-shadowing:** plan for it now, or leave it until parallax itself looks right?
