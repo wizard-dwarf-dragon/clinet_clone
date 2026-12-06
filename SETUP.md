@@ -24,17 +24,18 @@ cd benilla-octo
 ## 3. Put the game files and maps side by side
 
 You need an English **1.12.1** client (build 5875): its `WoW` folder, with `Data` (the `.MPQ`
-files) inside. The normal maps come as a separate `NormalMaps` folder. Put the two next to each
-other, anywhere you like:
+files) inside. The normal and depth maps come as separate `NormalMaps` and `DepthMaps` folders.
+Put them next to each other, anywhere you like:
 
 ```
 any folder/
 ├── WoW/
 │   └── Data/          ← the .MPQ files
-└── NormalMaps/        ← the *_n.png and *_h.png files
+├── NormalMaps/        ← the *_n.png and *_h.png files
+└── DepthMaps/         ← the *_d.png files
 ```
 
-`NormalMaps` inside `WoW/`, next to `Data`, works too. The game finds the maps from wherever it finds
+The map folders inside `WoW/`, next to `Data`, work too. The game finds the maps from wherever it finds
 the game files: you never type their location.
 
 ## 4. Build and start
@@ -53,18 +54,7 @@ choose the `WoW` folder (or `WoW/Data`). The choice is remembered.
 Other ways to point it at the files, if you prefer: put the `WoW` folder inside `benilla-octo/`, or
 set `dataPath` in `benilla-config/config.toml` to the full path of the `Data` folder.
 
-## 5. Optional: depth maps
-
-Parallax (stones and grooves with real depth, in progress) uses a `DepthMaps` folder made from
-the normal maps. To make it, run once (it takes a while, and only redoes changed maps after that):
-
-```sh
-cargo run --release -p benilla-depthgen
-```
-
-It finds `NormalMaps` the same way the game does and writes `DepthMaps` next to it.
-
-## 6. Check that everything was found
+## 5. Check that everything was found
 
 On Linux and macOS the game writes `logs/latest.log` in the `benilla-octo` folder. On Windows, read
 the same lines in the window the game was started from. Look for:
@@ -78,4 +68,9 @@ the same lines in the window the game was started from. Look for:
 ## For advanced users
 
 Environment variables override the search: `WOW_DATA` (the `Data` folder), `WOW_NORMALS` (the
-`NormalMaps` folder), `WOW_HOST` (the server). `README.md` and `docs/CONTRIBUTING.md` have the rest.
+`NormalMaps` folder), `WOW_HOST` (the server).
+
+`DepthMaps` is built from `NormalMaps` by a developer tool, `cargo run --release -p benilla-depthgen`,
+which writes it next to `NormalMaps`. Players get it ready-made; the tool is for tuning the maps.
+
+`README.md` and `docs/CONTRIBUTING.md` have the rest.
