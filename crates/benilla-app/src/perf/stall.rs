@@ -153,6 +153,8 @@ fn watchdog(dir: Option<std::path::PathBuf>) {
             );
             use std::io::Write;
             let _ = std::io::stdout().flush();
+            // The run log's drop never runs past `_exit`; it takes no lock the wedge could hold.
+            crate::run_log::finish();
             // SAFETY: terminates the process at once, taking no locks and running no atexit
             // handlers, which the wedge may own.
             unsafe { libc::_exit(code as i32) };

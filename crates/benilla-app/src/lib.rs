@@ -118,6 +118,7 @@ mod raid_marks;
 mod ranged_flex;
 mod realm_select;
 mod realmlist;
+mod run_log;
 mod run_mode;
 mod screen_fade;
 mod screenshot;
@@ -257,6 +258,10 @@ pub fn run(build: BuildId) -> AppExit {
         dev::print_probe_vars();
         return AppExit::Success;
     }
+
+    // From here everything printed is also kept in `logs/` (`run_log`), the job `run.sh` did with
+    // `tee`; dropped last, after the `App`, so its teardown lines are kept too.
+    let _run_log = run_log::start();
 
     // From here a panic leaves `benilla-config/Diagnostics/crash-<unix>.txt`; armed before the
     // `App` exists, so a panic while plugins build is reported too.
