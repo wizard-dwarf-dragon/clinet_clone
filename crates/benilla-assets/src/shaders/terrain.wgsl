@@ -26,6 +26,8 @@
 #import benilla::fog_hook
 // MONKEY (wet): rain on surfaces (wet_hook.wgsl).
 #import benilla::wet_hook
+// GFX (parallax): the relief march (parallax_hook.wgsl).
+#import benilla::parallax_hook
 
 @group(#{MATERIAL_BIND_GROUP}) @binding(100) var layer_array: texture_2d_array<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(104) var alpha_array: texture_2d_array<f32>;
@@ -634,60 +636,28 @@ fn nm_unpack(m: vec4<f32>) -> vec3<f32> {
     return vec3<f32>(xy, sqrt(max(1.0 - dot(xy, xy), 0.0)));
 }
 
-// GFX (parallax): the ground's depth (0 top, 1 deepest) at `uv`: two layers' depths (the normal
-// array's blue) mixed by `wb`, the second's share. Explicit gradients, so it may run in the march's
-// non-uniform loop.
-fn relief_depth(uv: vec2<f32>, la: i32, lb: i32, wb: f32, gx: vec2<f32>, gy: vec2<f32>) -> f32 {
-    let da = textureSampleGrad(normal_array, splat_samp, uv, la, gx, gy).b;
-    let db = textureSampleGrad(normal_array, splat_samp, uv, lb, gx, gy).b;
-    return mix(da, db, wb);
-}
-
-// Below this cosine between the view and the ground, parallax is gone: at grazing angles the march
-// smears the texture sideways.
-const PARALLAX_GRAZE_OFF: f32 = 0.08;
-// ...and above this, it is at full strength.
-const PARALLAX_GRAZE_FULL: f32 = 0.25;
-
-// GFX (parallax): parallax occlusion mapping for the ground. Returns the layer UV where the view
-// ray, entering the surface at `uv`, first meets the relief: the depth field sinks below the
-// surface by up to `relief.z` yards, and every layer fetch then reads there, so grooves and gaps
-// sink in, shift with the view, and the stones in front hide what lies behind them.
-//
-// The march runs in UV space. The ray's UV drift per yard of depth comes from the surface
-// gradients of u and v (the screen-derivative frame, solved exactly: `grad_u · dp = du`), so the
-// depth is in yards whatever a texture's tiling. Steps go from 8 looking straight down to 24 at a
-// grazing angle; the last two samples are interpolated, so there are no stair steps. Only the two
-// layers with the most splat weight are marched (two fetches a step, not four). The depth fades
-// out with distance (from 40 % of `relief.w` to `relief.w`) and at grazing angles.
+// GFX (parallax): parallax occlusion mapping for the ground (`benilla::parallax_hook`). Returns
+// the layer UV where the view ray, entering the surface at `uv`, first meets the relief: the depth
+// field sinks below the surface by up to `relief.z` yards, and every layer fetch then reads there,
+// so grooves and gaps sink in, shift with the view, and the stones in front hide what lies behind
+// them. Only the two layers with the most splat weight are marched (their depths, the normal
+// array's blue, mixed by weight: two fetches a step, not four).
 fn terrain_parallax(
     uv: vec2<f32>,
     cam_off: vec3<f32>,
-    dp1: vec3<f32>,
-    dp2: vec3<f32>,
-    duv1: vec2<f32>,
-    duv2: vec2<f32>,
+    dpx: vec3<f32>,
+    dpy: vec3<f32>,
+    duvx: vec2<f32>,
+    duvy: vec2<f32>,
     n: vec3<f32>,
     w: vec4<f32>,
     li: vec4<i32>,
     relief: vec4<f32>,
 ) -> vec2<f32> {
-    let dist = length(cam_off);
-    let v = -cam_off / max(dist, 1.0e-6); // to the eye
-    let ndv = dot(n, v);
-    let fade = (1.0 - smoothstep(relief.w * 0.4, relief.w, dist))
-        * smoothstep(PARALLAX_GRAZE_OFF, PARALLAX_GRAZE_FULL, ndv);
-    let dp2perp = cross(dp2, n);
-    let dp1perp = cross(n, dp1);
-    let det = dot(dp1, dp2perp);
-    if (fade <= 0.0 || abs(det) < 1.0e-30) {
+    let ray = parallax_hook::parallax_ray(cam_off, dpx, dpy, duvx, duvy, n, relief);
+    if (ray.steps <= 0.0) {
         return uv;
     }
-    let grad_u = (dp2perp * duv1.x + dp1perp * duv2.x) / det;
-    let grad_v = (dp2perp * duv1.y + dp1perp * duv2.y) / det;
-    // A point `d` yd deep along the ray lies `d / ndv` back along `v`.
-    let shift = -vec2<f32>(dot(grad_u, v), dot(grad_v, v)) * (relief.z * fade / ndv);
-
     // The two heaviest layers, and the second's share of their weight.
     var ia = 0;
     for (var k = 1; k < 4; k++) {
@@ -702,36 +672,10 @@ fn terrain_parallax(
         }
     }
     let wb = w[ib] / max(w[ia] + w[ib], 1.0e-5);
-    let la = li[ia];
-    let lb = li[ib];
-
-    let steps = mix(24.0, 8.0, clamp(ndv, 0.0, 1.0));
-    let step_depth = 1.0 / steps;
-    let step_uv = shift * step_depth;
-    let gx = duv1;
-    let gy = duv2;
-    var depth = 0.0;
-    var cur = uv;
-    var d = relief_depth(cur, la, lb, wb, gx, gy);
-    var prev_d = d;
-    // The ray reaches depth 1 by `steps`, where every texel is above it: the loop always ends there.
-    for (var i = 0; i < 24; i++) {
-        if (depth >= d) {
-            break;
-        }
-        prev_d = d;
-        cur += step_uv;
-        depth += step_depth;
-        d = relief_depth(cur, la, lb, wb, gx, gy);
-    }
-    if (depth <= 0.0) {
-        return uv;
-    }
-    // Between the last step above the relief and the first below it.
-    let after = d - depth;
-    let before = prev_d - (depth - step_depth);
-    let t = after / min(after - before, -1.0e-6);
-    return mix(cur, cur - step_uv, clamp(t, 0.0, 1.0));
+    return parallax_hook::parallax_march(
+        normal_array, splat_samp, uv, li[ia], li[ib], wb, vec4<f32>(0.0, 0.0, 1.0, 0.0),
+        duvx, duvy, ray,
+    );
 }
 
 @fragment

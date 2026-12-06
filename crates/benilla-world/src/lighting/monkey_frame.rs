@@ -25,7 +25,7 @@
 //! | 8-15 `benders` | world x, y, z | radius |
 //! | 16 `moon` | moonlight direction (toward the moon, unit) | moonlight intensity (gamma, 0 = off) |
 //! | 17 `surf` | normal-map strength (0 = off), fade start yd, fade end yd | green flip (1 = flip) |
-//! | 18 `relief` | terrain height-blend amount (0 = off), its softness, (parallax, reserved) | (reserved) |
+//! | 18 `relief` | terrain height-blend amount (0 = off), its softness, parallax depth yd (0 = off) | parallax fade-out distance yd |
 //!
 //! GFX (moonlight): row 16 and `misc.w` belong to `lighting::moonlight`; the confidence is how far
 //! the shadow rig's hand-over to the moon has ramped (0 = the map does not hold the moon).
@@ -123,7 +123,7 @@ pub struct MonkeyFrame {
     pub height_blend: f32,
     /// The width of the band where two layers both show, in height units.
     pub height_blend_soft: f32,
-    /// GFX (parallax): the terrain's parallax depth (yd); 0 = off.
+    /// GFX (parallax): the parallax depth (yd, at the ground's texture scale); 0 = off.
     pub parallax_depth: f32,
     /// GFX (parallax): the distance (yd) by which parallax has faded out.
     pub parallax_fade: f32,

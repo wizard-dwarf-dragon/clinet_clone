@@ -158,17 +158,49 @@ impl AssetLoader for NormalMapLoader {
         &self,
         reader: &mut dyn Reader,
         _settings: &(),
-        _ctx: &mut LoadContext<'_>,
+        ctx: &mut LoadContext<'_>,
     ) -> Result<Image, Self::Error> {
         let mut bytes = Vec::new();
         reader.read_to_end(&mut bytes).await?;
-        let (w, h, mips) = decode_chain(&bytes, None)
+        let (w, h, mut mips) = decode_chain(&bytes, None)
             .ok_or_else(|| std::io::Error::other("normal map: undecodable PNG"))?;
+        // GFX (parallax): the relief map's depth rides in alpha (nothing else reads it), so the
+        // static pass and models can march it without a second texture. 0 = no depth.
+        let depth = ctx
+            .path()
+            .path()
+            .to_str()
+            .and_then(texture_stem)
+            .and_then(crate::depth_maps::read_bytes)
+            .and_then(|b| crate::depth_maps::decode_depth_chain(&b, w, h));
+        put_alpha(&mut mips, depth.as_deref());
         Ok(chain_image(w, h, mips))
     }
 
     fn extensions(&self) -> &[&str] {
         &[LOADER_EXT]
+    }
+}
+
+/// The game texture stem a `normals://` asset path names: `World/Foo/bar_n.png.nrm` ->
+/// `World/Foo/bar` (the depth maps' index lowercases it).
+fn texture_stem(asset_path: &str) -> Option<&str> {
+    asset_path
+        .strip_suffix(&format!(".{LOADER_EXT}"))
+        .unwrap_or(asset_path)
+        .strip_suffix("_n.png")
+}
+
+/// Write a depth chain into an RGBA chain's alpha, level by level (the layouts match); without
+/// one, alpha is 0: no depth.
+fn put_alpha(mips: &mut [Vec<u8>], depth: Option<&[Vec<u8>]>) {
+    for (i, level) in mips.iter_mut().enumerate() {
+        let d = depth
+            .and_then(|d| d.get(i))
+            .filter(|d| d.len() * 4 == level.len());
+        for (j, px) in level.chunks_mut(4).enumerate() {
+            px[3] = d.map_or(0, |d| d[j]);
+        }
     }
 }
 
@@ -197,7 +229,7 @@ fn chain_image(w: u32, h: u32, mips: Vec<Vec<u8>>) -> Image {
 /// Decode a normal-map PNG to RGBA8 and build its mip chain down to 1×1: each level averages the
 /// 2×2 vectors under it and renormalises, so a mip is a direction, not a shortened one (which
 /// would flatten the lighting at distance). `size`: resample level 0 to this square edge first
-/// (nearest; the terrain array's fixed layer size). Alpha is 255.
+/// (nearest; the terrain array's fixed layer size). Alpha is 255 (the loader puts depth there).
 pub fn decode_chain(bytes: &[u8], size: Option<u32>) -> Option<(u32, u32, Vec<Vec<u8>>)> {
     let img = image::load_from_memory_with_format(bytes, image::ImageFormat::Png)
         .ok()?
@@ -308,6 +340,25 @@ mod tests {
             let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
             assert!((l - 1.0).abs() < 0.02, "{px:?} has length {l}");
         }
+    }
+
+    #[test]
+    fn the_stem_comes_off_the_asset_path() {
+        assert_eq!(
+            texture_stem("World/Foo/Bar_n.png.nrm"),
+            Some("World/Foo/Bar")
+        );
+        assert_eq!(texture_stem("World/Foo/Bar.png"), None);
+    }
+
+    #[test]
+    fn depth_fills_alpha_and_no_depth_is_zero() {
+        let mut mips = vec![vec![1u8; 16], vec![1u8; 4]];
+        put_alpha(&mut mips, Some(&[vec![7, 8, 9, 10], vec![11]]));
+        assert_eq!(mips[0], [1, 1, 1, 7, 1, 1, 1, 8, 1, 1, 1, 9, 1, 1, 1, 10]);
+        assert_eq!(mips[1][3], 11);
+        put_alpha(&mut mips, None);
+        assert!(mips.iter().all(|l| l.chunks(4).all(|p| p[3] == 0)));
     }
 
     #[test]

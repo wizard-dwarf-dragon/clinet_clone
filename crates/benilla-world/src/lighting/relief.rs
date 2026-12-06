@@ -5,10 +5,11 @@
 //! instead of the two smearing into each other. `relief.y` is the hand-over's softness.
 //! 0 = the stock splat blend exactly.
 //!
-//! GFX (parallax): `relief.z` is the terrain's parallax depth in yards (the deepest point of a
-//! relief map, at full `parallax`), `relief.w` the distance (yd) by which it has faded out. The
-//! depth rides in the terrain normal array's blue channel. 0 = the ground sampled exactly as
-//! before the feature.
+//! GFX (parallax): `relief.z` is the parallax depth in yards (the deepest point of a relief map,
+//! at full `parallax`, for a texture at the ground's scale; `parallax_hook.wgsl` scales it by each
+//! texture's own size), `relief.w` the distance (yd) by which it has faded out. The depth rides in
+//! the terrain normal array's blue channel and in the normal maps' alpha (static_gx). 0 =
+//! everything sampled exactly as before the feature.
 
 use bevy::prelude::*;
 
