@@ -1224,6 +1224,19 @@ fn vertex(vertex: WowVertex) -> WowVsOut {
     return out;
 }
 
+// GFX (normal maps): the fragment's offset from the camera, in world orientation, rebuilt from
+// its screen position and depth. The tangent frame takes its derivatives from this, not from
+// `world_position`: world coordinates run to thousands of yards, where f32 steps ~0.0005 yd, and
+// up close neighbouring pixels are about that far apart, so the absolute position's derivatives
+// were rounding noise and the frame flickered per pixel (a stipple over every normal-mapped
+// surface). Near the camera this offset is small, so it is precise exactly where it matters.
+fn nm_cam_offset(frag: vec4<f32>) -> vec3<f32> {
+    let uv = (frag.xy - view.viewport.xy) / view.viewport.zw;
+    let ndc = vec2<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+    let p = view.view_from_clip * vec4<f32>(ndc, frag.z, 1.0);
+    return (view.world_from_view * vec4<f32>(p.xyz / p.w, 0.0)).xyz;
+}
+
 @fragment
 fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
     // The UI model tile's cell clip: the reference gives each `<Model>` pane its widget rect as the
@@ -1404,8 +1417,9 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
         // GFX (normal maps): perturb the FRONT-facing normal (Bevy negates it on back faces), with a
         // tangent frame from screen derivatives, since no mesh carries tangents.
         let n_front = select(-n_m2, n_m2, is_front);
-        let dp1 = dpdx(in.world_position.xyz);
-        let dp2 = dpdy(in.world_position.xyz);
+        let cam_off = nm_cam_offset(in.position);
+        let dp1 = dpdx(cam_off);
+        let dp2 = dpdy(cam_off);
         let duv1 = dpdx(vo.uv);
         let duv2 = dpdy(vo.uv);
         let dp2perp = cross(dp2, n_front);
