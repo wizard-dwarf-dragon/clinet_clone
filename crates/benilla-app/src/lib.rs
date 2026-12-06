@@ -269,9 +269,18 @@ pub fn run(build: BuildId) -> AppExit {
 
     // Fonts, art and the stock interface all come from the install, so without one the client
     // ends here, before any window or plugin exists (`no_install`).
+    // A first launch starts from the project's settings (`defaults/config.toml`), realm included.
+    cvars::seed_config();
     let data_dir = match no_install::resolve() {
         Ok(data_dir) => data_dir,
-        Err(err) => return no_install::fail(&err, run_mode::unattended()),
+        // A person at the screen is asked for the folder once; it is remembered as `dataPath`.
+        Err(err) => match (!run_mode::unattended())
+            .then(no_install::pick_and_remember)
+            .flatten()
+        {
+            Some(data_dir) => data_dir,
+            None => return no_install::fail(&err, run_mode::unattended()),
+        },
     };
 
     let mut app = App::new();

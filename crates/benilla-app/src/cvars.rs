@@ -3554,6 +3554,51 @@ fn config_read_path() -> Option<std::path::PathBuf> {
 /// keeps every key it does not own.
 pub(crate) const DATA_PATH_KEY: &str = "dataPath";
 
+/// The settings a first launch starts from: the repo's `defaults/config.toml`, built in so a
+/// binary carries it wherever it goes.
+const STARTING_CONFIG: &str = include_str!("../../../defaults/config.toml");
+
+/// Copy [`STARTING_CONFIG`] to `config.toml` when there is none yet, so a fresh clone (or a
+/// fresh folder) starts on the project's tuned settings and realm instead of bare defaults.
+/// `true` when it wrote the file. A capture run has no config path and is left alone.
+pub(crate) fn seed_config() -> bool {
+    let Some(path) = crate::local_state::config_path() else {
+        return false;
+    };
+    if path.exists() {
+        return false;
+    }
+    match crate::local_state::write_atomic(&path, STARTING_CONFIG) {
+        Ok(()) => {
+            println!("config: first launch — starting settings written to {}", path.display());
+            true
+        }
+        Err(e) => {
+            eprintln!("config: cannot write starting settings to {}: {e}", path.display());
+            false
+        }
+    }
+}
+
+/// Store one key the registry does not own (the [`DATA_PATH_KEY`]) in `config.toml`'s
+/// `[cvars]`, keeping every other entry. Runs at boot, before [`load_config`], so the registry
+/// reads it back with the rest and keeps it on every later save.
+pub(crate) fn store_boot_key(name: &str, value: &str) -> std::io::Result<()> {
+    let Some(path) = crate::local_state::config_path() else {
+        return Ok(());
+    };
+    let mut table = match stored_config() {
+        StoredConfig::Table(t) => t,
+        StoredConfig::Absent => BTreeMap::new(),
+        // Never write over a file the player can still fix by hand.
+        StoredConfig::Bad(msg) => return Err(std::io::Error::other(msg)),
+    };
+    table.retain(|k, _| !k.eq_ignore_ascii_case(name));
+    table.insert(name.to_string(), value.to_string());
+    let body = toml::to_string(&LocalConfig { cvars: table }).map_err(std::io::Error::other)?;
+    crate::local_state::write_atomic(&path, &format!("{HEADER}{body}"))
+}
+
 /// One CVar as `config.toml` holds it, before the `App` exists: for the primary window, which is
 /// built with its display mode resolved. Everything else reads [`Cvars::get`].
 pub(crate) fn boot_cvar(name: &str) -> Option<String> {
@@ -3793,6 +3838,23 @@ mod tests {
     /// Every row's [`Reference`] column holds, both ways: a `Same` row that drifted fails, and so
     /// does a `Deviates` or `Overridden` row back in agreement. Numbers parse-compare, so "1" and
     /// "1.0" agree.
+    /// The built-in starting settings parse, and every key is a registered CVar (or the data
+    /// path): a typo there would be "preserved, not applied" on every new machine.
+    #[test]
+    fn the_starting_config_parses_and_names_only_real_cvars() {
+        let cfg: LocalConfig = toml::from_str(STARTING_CONFIG).expect("defaults/config.toml");
+        assert!(cfg.cvars.len() > 5, "{:?}", cfg.cvars);
+        let cvars = Cvars::default();
+        for name in cfg.cvars.keys() {
+            let key = name.to_ascii_lowercase();
+            assert!(
+                cvars.index.contains_key(&key) || name.eq_ignore_ascii_case(DATA_PATH_KEY),
+                "defaults/config.toml names '{name}', which no CVar row registers"
+            );
+        }
+        assert_eq!(cfg.cvars.get("realmList").map(String::as_str), Some("play.octowow.st"));
+    }
+
     #[test]
     fn defaults_stand_where_the_reference_column_says() {
         /// Numeric when both parse, textual otherwise.

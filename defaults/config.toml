@@ -1,0 +1,30 @@
+# benilla starting settings. On a first launch (no benilla-config/config.toml yet) the client
+# copies this file there, then manages that copy: change settings in game, or edit the copy.
+#
+# To point the game at your WoW files, uncomment dataPath and give the folder that holds the
+# .MPQ archives (or leave it: the game also looks for Data/, WoW/Data/ and ../Data beside the
+# checkout, honours $WOW_DATA, and otherwise asks you to pick the folder on first launch).
+[cvars]
+# dataPath = "/path/to/WoW/Data"
+realmList = "play.octowow.st"
+WorldDetail = "2"
+ambientOcclusion = "2"
+anisotropic = "16"
+autoExposure = "1"
+farclip = "777"
+fieldOfView = "65"
+fogModel = "1"
+frillDensity = "48"
+graphicsQuality = "Custom"
+gxMultisample = "8"
+lampFog = "2"
+moonLight = "1"
+normalMaps = "1.5"
+sharpening = "2"
+skyDither = "1"
+skyQuality = "2"
+torchTerrainShadows = "1"
+uiScale = "1"
+volumetricLight = "2"
+weatherDensity = "1"
+zoneSkyboxes = "1"
