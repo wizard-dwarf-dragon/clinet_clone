@@ -19,6 +19,9 @@ extra to install.
 | ![pfUI in its frame-layout mode](docs/screenshots/pfui-layout.jpg) | ![The AddOns page of the Options window](docs/screenshots/addons-options.jpg) |
 | pfUI running, shown in its frame-layout mode | The AddOns page in the Options window |
 
+**Setting it up:** [`SETUP.md`](SETUP.md) walks through it on Windows, macOS and Linux, from
+installing the tools to adding the normal maps.
+
 **This repository is maintained and will stay open source. Contributions are welcome:** open an issue or a
 pull request.
 

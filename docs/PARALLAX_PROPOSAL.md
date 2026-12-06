@@ -1,6 +1,6 @@
 # Proposal: parallax occlusion mapping from generated depth maps
 
-Status: **approved**, depth generation (offline) in progress.
+Status: **approved**. Depth generation (`benilla-depthgen`) is done; the game loading `DepthMaps` is next.
 
 ## Goal
 
@@ -49,7 +49,7 @@ painted lighter than the stones) or should get less or no depth. Editing it, or 
 format version, makes the next run rebuild everything; otherwise only maps whose sources changed
 are rebuilt. A `VERSION` file in `DepthMaps` records what built it.
 
-The game will look for `DepthMaps` the same way it looks for `NormalMaps` (`WOW_DEPTH` overrides),
+The game will look for `DepthMaps` the same way it looks for `NormalMaps` (`WOW_DEPTHMAPS` overrides; `WOW_DEPTH` is already taken by the depth probe),
 and binds a depth map only where the file exists, so a missing folder just means no parallax.
 
 ## Part 2: the shader (parallax occlusion mapping)
@@ -88,7 +88,8 @@ Standard steep parallax with refinement, in the fragment shader:
   with no material rebuild.
 - Presets: Off on Classic, Low and Medium; on at High and Ultra (it's the most GPU-expensive of
   the surface features).
-- Options slider under Terrain Height Blending, with English and Russian tooltips, like the others.
+- Options slider under Terrain Height Blending, with English and Russian tooltips, like the others
+  (added in phase 4).
 - Needs `normalMaps` > 0 (it shares the tangent frame and the maps).
 
 ## Cost
@@ -111,15 +112,14 @@ as the renderScale numbers).
 ## Risks
 
 - **Brightness-derived heights:** de-lighting reduces the problem but can't remove it fully.
-  Some textures may need their depth turned down or off. Phase 1's dump shows which ones before
-  any shader uses them, and a small per-texture override list can fix stragglers.
+  Some textures may need their depth turned down or off: `crates/benilla-depthgen/overrides.txt`
+  fixes those, one line each.
 - **Swimming at grazing angles:** handled by the angle fade and step count; tuned in-game.
 - **Texture seams on atlased textures:** why characters are excluded.
 - **Cost on weaker GPUs:** off below High.
 
 ## Decisions for you
 
-1. **Order:** terrain first (as above), or buildings first (`static_gx`, where most stone and
-   brick is)?
+1. ~~Order~~: **decided, terrain first**, then buildings (`static_gx`), then models.
 2. ~~Depth source~~: **decided, offline** (`benilla-depthgen`, a `DepthMaps` folder).
 3. **Self-shadowing:** plan for it now, or leave it until parallax itself looks right?
