@@ -8,8 +8,10 @@
 //! - **grey = parallax depth**, 0 at the surface's top, 255 at its deepest. The heights are read
 //!   as brightness (painted stains read as holes, solid snow as a flat plateau), so they are
 //!   de-lit (a wide blur subtracted, so painted shading stops being slope), normalised on their
-//!   2nd..98th percentile, smoothed one texel, and scaled by how bumpy the normal map says the
-//!   surface really is ([`relief_scale`]): cobbles get their full depth, flat snow almost none.
+//!   2nd..98th percentile, shaped (the stones' form kept, their surface grain mostly dropped,
+//!   and a curve that lifts the tops to the surface while the gaps keep their full depth), and
+//!   scaled by how bumpy the normal map says the surface really is ([`relief_scale`]): cobbles
+//!   get their full depth, flat snow almost none.
 //! - **alpha = height-blend height**, the raw height centred on mid-grey with a common spread
 //!   ([`blend_height`]), what terrain height blending compares where two ground layers meet.
 //!
@@ -76,7 +78,7 @@ pub fn fixes_for(list: &[(String, bool, Fix)], stem: &str) -> Vec<Fix> {
 
 /// Bumped whenever the output for the same input would change; written to `DepthMaps/VERSION`
 /// and logged by the game, so a stale folder is visible.
-pub const FORMAT_VERSION: u32 = 1;
+pub const FORMAT_VERSION: u32 = 2;
 
 /// Mean normal-map slope (|n.xy| / n.z) at which a surface gets its full depth. A cobble road
 /// measures ~0.38, cracked rock ~0.58, brick 0.2..0.33, rippled snow ~0.03, solid snow ~0.01.
@@ -84,6 +86,18 @@ pub const SLOPE_FULL: f32 = 0.35;
 
 /// The de-light blur's half-width as a fraction of the map's larger side (a box of ~1/8 across).
 const DELIGHT_RADIUS: f32 = 1.0 / 16.0;
+
+/// The shape blur's half-width as a fraction of the map's larger side (2 texels on a 256² map):
+/// about a gap's width, so stones keep their form and lose the grain painted on them.
+const SHAPE_RADIUS: f32 = 1.0 / 128.0;
+
+/// How much of the grain (detail finer than the shape blur) stays in the depth. Parallax turns
+/// grain into spikes: a stone's painted texture is not its relief.
+const GRAIN: f32 = 0.3;
+
+/// The depth is `(1 - height)^TOP_CURVE`: the gaps (height 0) keep their full depth while stone
+/// tops rise toward the surface and flatten, so the view slides over them and sinks into the gaps.
+const TOP_CURVE: f32 = 2.0;
 
 /// The height-blend channel's spread (standard deviation, of 255) and its gain cap, as the game's
 /// load-time normalisation had them: the look the user approved.
@@ -199,14 +213,35 @@ pub fn parallax_depth(heights: &Plane, scale: f32, invert: bool) -> Plane {
     } else {
         vec![1.0; detail.len()]
     };
-    // 3. Smooth one texel, so single-pixel noise does not shimmer.
-    let smooth = box_blur(&Plane::new(heights.width, heights.height, norm), 1);
-    // 4. Depth below the top, scaled by how bumpy the surface really is.
+    // 3. Shape: the stones' form, with only a little of the grain on them; then smooth one
+    //    texel (no shimmer) and normalise again, so the gaps reach full depth.
+    let norm = Plane::new(heights.width, heights.height, norm);
+    let rs = ((heights.width.max(heights.height) as f32 * SHAPE_RADIUS).round() as usize).max(1);
+    let form = wide_blur(&norm, rs);
+    let shaped: Vec<f32> = norm
+        .data
+        .iter()
+        .zip(&form.data)
+        .map(|(n, f)| f + GRAIN * (n - f))
+        .collect();
+    let smooth = box_blur(&Plane::new(heights.width, heights.height, shaped), 1);
+    let lo = percentile(&smooth.data, 0.02);
+    let hi = percentile(&smooth.data, 0.98);
+    let span = hi - lo;
+    // A map with no relief left has no depth, whichever side is up.
+    if span <= 1e-6 {
+        return Plane::new(heights.width, heights.height, vec![0.0; heights.data.len()]);
+    }
+    // 4. Depth below the top: tops lifted by the curve, scaled by how bumpy the surface is.
     let s = scale.clamp(0.0, 1.0);
     let depth = smooth
         .data
         .iter()
-        .map(|h| if invert { *h * s } else { (1.0 - h) * s })
+        .map(|v| {
+            let h = ((v - lo) / span).clamp(0.0, 1.0);
+            let below = if invert { h } else { 1.0 - h };
+            below.powf(TOP_CURVE) * s
+        })
         .collect();
     Plane::new(heights.width, heights.height, depth)
 }
@@ -268,6 +303,32 @@ mod tests {
         let stone = d.data[6 * 64 + 6];
         let mortar = d.data[14 * 64 + 14];
         assert!(stone < 0.2 && mortar > 0.8, "stone {stone} mortar {mortar}");
+    }
+
+    /// Grain painted on a stone's top is mostly dropped: the top stays near the surface, the
+    /// gaps stay deep.
+    #[test]
+    fn grain_on_the_stones_is_damped() {
+        let h = plane(128, 128, |x, y| {
+            let stone = x % 32 < 26 && y % 32 < 26;
+            let grain = if (x + y) % 2 == 0 { 0.12 } else { -0.12 };
+            if stone {
+                0.7 + grain
+            } else {
+                0.1
+            }
+        });
+        let d = parallax_depth(&h, 1.0, false);
+        let top: Vec<f32> = (8..18)
+            .flat_map(|y| (8..18).map(move |x| (x, y)))
+            .map(|(x, y)| d.data[y * 128 + x])
+            .collect();
+        let mean = top.iter().sum::<f32>() / top.len() as f32;
+        let spread = top.iter().fold(0.0f32, |m, v| m.max((v - mean).abs()));
+        let gap = d.data[29 * 128 + 29];
+        assert!(mean < 0.1, "the top is near the surface: {mean}");
+        assert!(spread < 0.05, "the grain is damped: {spread}");
+        assert!(gap > 0.8, "the gap stays deep: {gap}");
     }
 
     #[test]
