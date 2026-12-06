@@ -63,7 +63,7 @@ fn message(looked_in: &[PathBuf]) -> String {
         }
     }
     out.push_str(
-        "\nPut the install's Data folder at Data/ or WoW/Data/ beside the benilla binary, \
+        "\nPut the install's Data folder at Data/ or WoW/Data/ in the benilla folder, \
          set dataPath in benilla-config/config.toml, or point WOW_DATA at it.",
     );
     out
@@ -92,6 +92,50 @@ pub(crate) fn resolve() -> Result<PathBuf, NoInstall> {
         benilla_formats::set_configured_data(expand_home(path.trim()));
     }
     require(benilla_formats::wow_data(), &benilla_formats::candidates())
+}
+
+/// No install was found and a person is at the screen: ask for the folder, remember it as
+/// `dataPath` in `config.toml`, and go on with it. `None` when the picker was cancelled, cannot
+/// open (no desktop portal), or the folder holds no install, and the boot falls through to
+/// [`fail`].
+pub(crate) fn pick_and_remember() -> Option<PathBuf> {
+    let picked = rfd::FileDialog::new()
+        .set_title("benilla: choose your World of Warcraft folder (or its Data folder)")
+        .pick_folder()?;
+    let Some(data) = data_in(&picked) else {
+        eprintln!(
+            "benilla: {} holds no .MPQ archives, and neither does a Data folder inside it",
+            picked.display()
+        );
+        return None;
+    };
+    match crate::cvars::store_boot_key(crate::cvars::DATA_PATH_KEY, &data.to_string_lossy()) {
+        Ok(()) => println!("benilla: WoW data at {} (saved as dataPath)", data.display()),
+        Err(e) => eprintln!("benilla: using {} but could not save it: {e}", data.display()),
+    }
+    benilla_formats::set_configured_data(data.clone());
+    Some(data)
+}
+
+/// The `Data` folder a picked folder means: itself when it holds `.MPQ` archives, else its
+/// `Data` subfolder when that does (a pick of the whole WoW folder).
+fn data_in(dir: &std::path::Path) -> Option<PathBuf> {
+    let has_mpq = |d: &std::path::Path| {
+        std::fs::read_dir(d).is_ok_and(|rd| {
+            rd.flatten().any(|e| {
+                e.path()
+                    .extension()
+                    .is_some_and(|x| x.eq_ignore_ascii_case("mpq"))
+            })
+        })
+    };
+    if has_mpq(dir) {
+        return Some(dir.to_path_buf());
+    }
+    ["Data", "data"]
+        .iter()
+        .map(|sub| dir.join(sub))
+        .find(|d| has_mpq(d))
 }
 
 /// `~/x` -> `$HOME/x`; anything else as written.
@@ -132,11 +176,23 @@ mod tests {
             from += at;
         }
         assert!(
-            msg.contains("Data/ or WoW/Data/ beside the benilla binary"),
+            msg.contains("Data/ or WoW/Data/ in the benilla folder"),
             "{msg}"
         );
         assert!(msg.contains("WOW_DATA"), "{msg}");
         assert!(msg.contains("dataPath"), "{msg}");
+    }
+
+    #[test]
+    fn a_picked_folder_means_itself_or_its_data_folder() {
+        let tmp = std::env::temp_dir().join(format!("benilla-pick-{}", std::process::id()));
+        let wow = tmp.join("WoW");
+        std::fs::create_dir_all(wow.join("Data")).unwrap();
+        assert_eq!(data_in(&wow), None, "no archives anywhere yet");
+        std::fs::write(wow.join("Data/base.MPQ"), b"").unwrap();
+        assert_eq!(data_in(&wow), Some(wow.join("Data")));
+        assert_eq!(data_in(&wow.join("Data")), Some(wow.join("Data")));
+        std::fs::remove_dir_all(&tmp).ok();
     }
 
     #[test]

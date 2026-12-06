@@ -20,17 +20,22 @@
 //! catch it.
 
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::Mutex;
 
-/// The install `config.toml` names, set once by the app before the first lookup.
-static CONFIGURED: OnceLock<PathBuf> = OnceLock::new();
+/// The install `config.toml` names (or the player just picked), set by the app at boot.
+static CONFIGURED: Mutex<Option<PathBuf>> = Mutex::new(None);
 
-/// Hand in the `Data` folder the player's config names (rung 2). First call wins; an empty path
-/// is ignored, so a blank `dataPath` means "search as usual".
+/// Hand in the `Data` folder the player's config names (rung 2), replacing any earlier one: a
+/// folder picked after a stale `dataPath` must win. An empty path is ignored, so a blank
+/// `dataPath` means "search as usual".
 pub fn set_configured_data(path: PathBuf) {
     if !path.as_os_str().is_empty() {
-        let _ = CONFIGURED.set(path);
+        *CONFIGURED.lock().unwrap_or_else(|e| e.into_inner()) = Some(path);
     }
+}
+
+fn configured() -> Option<PathBuf> {
+    CONFIGURED.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
 /// The folders the search looks around, in order, whether or not they exist: the project folder
@@ -76,7 +81,7 @@ pub fn wow_data() -> Option<PathBuf> {
 pub fn candidates() -> Vec<PathBuf> {
     candidates_from(
         std::env::var_os("WOW_DATA").map(PathBuf::from),
-        CONFIGURED.get().cloned(),
+        configured(),
         exe_dir(),
         std::env::current_dir().ok(),
         home_dir(),
