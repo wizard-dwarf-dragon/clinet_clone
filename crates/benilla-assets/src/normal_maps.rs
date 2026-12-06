@@ -1,6 +1,6 @@
-//! GFX (normal maps): tangent-space normal maps from a loose folder ([`find_root`]: `$WOW_NORMALS`,
-//! else a `NormalMaps` folder beside or inside the `WoW` folder, wherever the install is found),
-//! found by rewriting a diffuse texture's asset path:
+//! GFX (normal maps): tangent-space normal maps from a loose folder (`$WOW_NORMALS`, else a
+//! `NormalMaps` folder beside or inside the `WoW` folder, wherever the install is found: see
+//! [`crate::map_folder`]), found by rewriting a diffuse texture's asset path:
 //! `world/foo/bar@cc.blp` -> `world/foo/bar_n.png`. The folder is indexed once at startup, and a
 //! handle is only made for a file that exists, since a never-loading image would stall a
 //! material's bind group.
@@ -24,6 +24,8 @@ use bevy::image::{Image, ImageSampler};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 
+use crate::map_folder;
+
 /// lowercase relative path -> the path as it is on disk.
 static INDEX: OnceLock<HashMap<String, String>> = OnceLock::new();
 static ROOT: OnceLock<PathBuf> = OnceLock::new();
@@ -41,71 +43,13 @@ fn log_on() -> bool {
     *ON.get_or_init(|| std::env::var("WOW_NORMAL_LOG").is_ok_and(|v| v == "1"))
 }
 
-fn walk(root: &Path, dir: &Path, out: &mut HashMap<String, String>) {
-    let Ok(rd) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for e in rd.flatten() {
-        let p = e.path();
-        if p.is_dir() {
-            walk(root, &p, out);
-        } else if let Ok(rel) = p.strip_prefix(root) {
-            let real = rel.to_string_lossy().replace('\\', "/");
-            if real.to_ascii_lowercase().ends_with("_n.png") {
-                out.insert(real.to_ascii_lowercase(), real);
-            }
-        }
-    }
-}
-
-/// Every place the `NormalMaps` folder may be, in order: `$WOW_NORMALS` if set (set and empty
-/// means none), else `NormalMaps` and `../NormalMaps` around each of the install search's
-/// folders ([`benilla_formats::search_bases`]), then beside the `Data` dir in use. All relative to
-/// where the game and its install are: no fixed path.
-fn candidates(env: Option<PathBuf>, bases: Vec<PathBuf>, data_dir: &Path) -> Vec<PathBuf> {
-    if let Some(p) = env {
-        // An explicit choice stands alone, so a wrong one is reported, not silently replaced.
-        return if p.as_os_str().is_empty() {
-            Vec::new()
-        } else {
-            vec![p]
-        };
-    }
-    let mut out = Vec::new();
-    for base in bases {
-        out.push(base.join("NormalMaps"));
-        out.push(base.join("../NormalMaps"));
-    }
-    // `..` and not `parent()`: through a linked `WoW` folder the OS resolves `..` where the link
-    // points, which is where the maps sit beside the real install.
-    out.push(data_dir.join("../NormalMaps"));
-    out.push(data_dir.join("../../NormalMaps"));
-    let mut seen = std::collections::HashSet::new();
-    out.retain(|p| seen.insert(p.clone()));
-    out
-}
-
-/// The `NormalMaps` folder to use, if any ([`candidates`], first that exists).
-pub fn find_root(data_dir: &Path) -> Option<PathBuf> {
-    candidates(
-        std::env::var_os("WOW_NORMALS").map(PathBuf::from),
-        benilla_formats::search_bases(),
-        data_dir,
-    )
-    .into_iter()
-    .find(|p| p.is_dir())
-}
-
 /// Register the `normals://` source and index the folder. Call before `AssetPlugin` builds.
 pub fn register(app: &mut App, data_dir: &Path) {
-    let Some(root) = find_root(data_dir) else {
+    let Some(root) = map_folder::find("NormalMaps", "WOW_NORMALS", None, data_dir) else {
         eprintln!("normal maps: no NormalMaps folder (set WOW_NORMALS); feature idle");
         return;
     };
-    // `..` from a search rung reads badly in the log line; the canonical path is the real one.
-    let root = root.canonicalize().unwrap_or(root);
-    let mut names = HashMap::new();
-    walk(&root, &root, &mut names);
+    let names = map_folder::index(&root, "_n.png");
     eprintln!(
         "normal maps: {} indexed under {}",
         names.len(),
@@ -129,11 +73,16 @@ pub fn register_loader(app: &mut App) {
     app.register_asset_loader(NormalMapLoader);
 }
 
+/// The `NormalMaps` folder in use, once [`register`] has found one.
+pub(crate) fn root() -> Option<&'static Path> {
+    ROOT.get().map(PathBuf::as_path)
+}
+
 /// The on-disk relative path of the normal map for a game texture path (`world/foo/bar.blp`, any
 /// case, `\` or `/`, with or without a sampler marker), if the folder holds one.
 pub fn lookup(texture_path: &str) -> Option<&'static str> {
     let index = INDEX.get()?;
-    let stem = stem_of(texture_path);
+    let stem = map_folder::stem_of(texture_path);
     let found = index.get(&format!("{stem}_n.png")).map(String::as_str);
     if found.is_some() {
         let n = HITS.fetch_add(1, Ordering::Relaxed);
@@ -147,18 +96,6 @@ pub fn lookup(texture_path: &str) -> Option<&'static str> {
         }
     }
     found
-}
-
-/// A game texture path as the index keys it: lower case, `/`, no `.blp`, no sampler marker
-/// (`World\Foo\Bar@cc.blp` -> `world/foo/bar`).
-fn stem_of(texture_path: &str) -> String {
-    let p = texture_path.replace('\\', "/").to_ascii_lowercase();
-    let stem = p.strip_suffix(".blp").unwrap_or(&p);
-    match stem.rsplit_once('@') {
-        Some((base, "rc" | "cr" | "cc")) => base,
-        _ => stem,
-    }
-    .to_string()
 }
 
 /// The normal map for a diffuse texture handle, if its file exists. Non-sRGB, render-world only.
@@ -175,79 +112,6 @@ pub fn for_texture(texture: &Handle<Image>) -> Option<Handle<Image>> {
 pub fn read_bytes(texture_path: &str) -> Option<Vec<u8>> {
     let real = lookup(texture_path)?;
     std::fs::read(ROOT.get()?.join(real)).ok()
-}
-
-/// GFX (height blend): the raw PNG bytes of the height map beside a texture's normal map (the
-/// same name with `_h.png` for `_n.png`), if both exist. Not counted as a lookup hit or miss.
-pub fn read_height_bytes(texture_path: &str) -> Option<Vec<u8>> {
-    let index = INDEX.get()?;
-    let real = index.get(&format!("{}_n.png", stem_of(texture_path)))?;
-    let cut = real.len().checked_sub("_n.png".len())?;
-    std::fs::read(ROOT.get()?.join(format!("{}_h.png", &real[..cut]))).ok()
-}
-
-/// GFX (height blend): the spread (standard deviation, of 255) every height map is stretched to...
-const HEIGHT_SPREAD: f32 = 40.0;
-/// ...but by no more than this, so a near-flat map stays near-flat.
-const HEIGHT_MAX_GAIN: f32 = 4.0;
-
-/// GFX (height blend): a grey height map, normalised (centred on 128, a common spread), as `size`² (bilinear, so a 128² map does not step)
-/// plus box-filtered mips down to 1², one byte per texel, `0` low and `255` high.
-pub fn decode_height_chain(bytes: &[u8], size: u32) -> Option<Vec<Vec<u8>>> {
-    let img = image::load_from_memory_with_format(bytes, image::ImageFormat::Png)
-        .ok()?
-        .to_luma8();
-    let (w, h) = img.dimensions();
-    if w == 0 || h == 0 || size == 0 {
-        return None;
-    }
-    let at = |x: u32, y: u32| f32::from(img.get_pixel(x % w, y % h)[0]);
-    let mut level: Vec<f32> = Vec::with_capacity((size * size) as usize);
-    for y in 0..size {
-        for x in 0..size {
-            // Texel centres, wrapping: the maps tile.
-            let fx = ((x as f32 + 0.5) * w as f32 / size as f32 - 0.5).rem_euclid(w as f32);
-            let fy = ((y as f32 + 0.5) * h as f32 / size as f32 - 0.5).rem_euclid(h as f32);
-            let (x0, y0) = (fx.floor() as u32, fy.floor() as u32);
-            let (tx, ty) = (fx.fract(), fy.fract());
-            let top = at(x0, y0) * (1.0 - tx) + at(x0 + 1, y0) * tx;
-            let bottom = at(x0, y0 + 1) * (1.0 - tx) + at(x0 + 1, y0 + 1) * tx;
-            level.push(top * (1.0 - ty) + bottom * ty);
-        }
-    }
-    // The maps are not on one scale (they read as brightness: solid snow is ~0.95 everywhere
-    // with almost no detail, a cobble road ~0.37), so a raw comparison lets one texture swamp
-    // the other and the edge follows the paint map in blobs. Each map is re-centred on mid-grey
-    // and stretched to a common spread, so only its own bumps and dips decide the edge; the
-    // gain is capped so a near-flat map does not turn its noise into relief.
-    let n = level.len() as f32;
-    let mean = level.iter().sum::<f32>() / n;
-    let sd = (level.iter().map(|v| (v - mean) * (v - mean)).sum::<f32>() / n).sqrt();
-    let gain = (HEIGHT_SPREAD / sd.max(1e-3)).min(HEIGHT_MAX_GAIN);
-    for v in &mut level {
-        *v = 128.0 + (*v - mean) * gain;
-    }
-    let pack = |l: &[f32]| {
-        l.iter()
-            .map(|v| v.round().clamp(0.0, 255.0) as u8)
-            .collect()
-    };
-    let mut mips: Vec<Vec<u8>> = vec![pack(&level)];
-    let mut edge = size;
-    while edge > 1 {
-        let next_edge = edge / 2;
-        let mut next = Vec::with_capacity((next_edge * next_edge) as usize);
-        for y in 0..next_edge {
-            for x in 0..next_edge {
-                let i = |dx: u32, dy: u32| level[((y * 2 + dy) * edge + x * 2 + dx) as usize];
-                next.push((i(0, 0) + i(1, 0) + i(0, 1) + i(1, 1)) * 0.25);
-            }
-        }
-        level = next;
-        edge = next_edge;
-        mips.push(pack(&level));
-    }
-    Some(mips)
 }
 
 /// The `normals://` reader: the folder, with the loader-routing suffix taken off the path.
@@ -409,92 +273,6 @@ fn encode(level: &[[f32; 3]]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_height_chain_is_the_requested_square_down_to_one_texel() {
-        let mut png = Vec::new();
-        let img =
-            image::GrayImage::from_fn(4, 4, |x, _| image::Luma([if x < 2 { 0 } else { 255 }]));
-        image::DynamicImage::ImageLuma8(img)
-            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
-            .unwrap();
-        let mips = decode_height_chain(&png, 8).expect("decodes");
-        assert_eq!(mips.len(), 4, "8, 4, 2, 1");
-        assert_eq!(mips[0].len(), 64);
-        assert_eq!(mips[3].len(), 1);
-        // Left half low, right half high, and the 1x1 is mid-grey (normalised).
-        assert!(mips[0][1] < 128 && mips[0][5] > 128, "{:?}", &mips[0][..8]);
-        assert!((120..=136).contains(&mips[3][0]), "{}", mips[3][0]);
-    }
-
-    /// A bright, nearly flat map (solid snow) and a dark, bumpy one (a cobble road) both land
-    /// on mid-grey, so neither swamps the other where they meet.
-    #[test]
-    fn height_maps_are_centred_so_no_texture_always_wins() {
-        let png_of = |f: &dyn Fn(u32, u32) -> u8| {
-            let mut png = Vec::new();
-            let img = image::GrayImage::from_fn(16, 16, |x, y| image::Luma([f(x, y)]));
-            image::DynamicImage::ImageLuma8(img)
-                .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
-                .unwrap();
-            png
-        };
-        let snow = decode_height_chain(&png_of(&|x, _| 240 + (x % 2) as u8 * 3), 16).unwrap();
-        let road = decode_height_chain(&png_of(&|x, y| 60 + ((x + y) % 4) as u8 * 15), 16).unwrap();
-        let mean = |l: &[u8]| l.iter().map(|&v| f32::from(v)).sum::<f32>() / l.len() as f32;
-        assert!(
-            (mean(&snow[0]) - 128.0).abs() < 3.0,
-            "snow {}",
-            mean(&snow[0])
-        );
-        assert!(
-            (mean(&road[0]) - 128.0).abs() < 3.0,
-            "road {}",
-            mean(&road[0])
-        );
-        let spread = |l: &[u8]| *l.iter().max().unwrap() - *l.iter().min().unwrap();
-        assert!(
-            spread(&snow[0]) < spread(&road[0]),
-            "the flat map stays flatter"
-        );
-    }
-
-    #[test]
-    fn normal_maps_are_looked_for_around_every_base_then_beside_data_only() {
-        let c = candidates(
-            None,
-            vec!["/g".into(), "/w".into()],
-            Path::new("/srv/x/WoW/Data"),
-        );
-        assert_eq!(c[0], PathBuf::from("/g/NormalMaps"));
-        assert_eq!(c[1], PathBuf::from("/g/../NormalMaps"));
-        assert!(
-            c.contains(&PathBuf::from("/srv/x/WoW/Data/../NormalMaps")),
-            "{c:?}"
-        );
-        assert!(
-            c.contains(&PathBuf::from("/srv/x/WoW/Data/../../NormalMaps")),
-            "{c:?}"
-        );
-        assert_eq!(
-            c.last(),
-            Some(&PathBuf::from("/srv/x/WoW/Data/../../NormalMaps"))
-        );
-        assert!(c
-            .iter()
-            .all(|p| p.starts_with("/g") || p.starts_with("/w") || p.starts_with("/srv/x")));
-    }
-
-    #[test]
-    fn wow_normals_stands_alone_and_empty_means_none() {
-        let only = candidates(
-            Some("/mine".into()),
-            vec!["/g".into()],
-            Path::new("/d/Data"),
-        );
-        assert_eq!(only, vec![PathBuf::from("/mine")]);
-        assert!(candidates(Some("".into()), vec!["/g".into()], Path::new("/d/Data")).is_empty());
-    }
 
     fn png(w: u32, h: u32, f: impl Fn(u32, u32) -> [u8; 3]) -> Vec<u8> {
         let img = image::RgbImage::from_fn(w, h, |x, y| image::Rgb(f(x, y)));

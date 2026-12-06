@@ -656,7 +656,7 @@ fn fragment(in: TerrainVsOut) -> @location(0) vec4<f32> {
     let a = textureSample(alpha_array, splat_samp, auv, ai);
 
     // GFX (normal maps) / (height blend): the four layers' normal-array texels (xyz the normal,
-    // w the `_h.png` height, 0.5 where a layer has none), sampled once for both lanes. The
+    // w the relief map's blend height, 0.5 where a layer has none), sampled once for both lanes. The
     // condition reads the uniform light buffer, so the samples stay in uniform control flow.
     let surf = wow_light.monkey.surf;
     let relief = wow_light.monkey.relief;

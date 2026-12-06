@@ -269,7 +269,7 @@ pub(crate) fn layer_array_image(size: u32, layer_count: u32, packed: PackedLayer
 /// map are flat (straight up), which bends nothing. A tile with no map at all gets one 1×1 flat
 /// layer: the shader's out-of-range indices clamp to it.
 pub(crate) fn normal_array_image(layers: Vec<Option<Vec<Vec<u8>>>>) -> Image {
-    // GFX (height blend): alpha carries the layer's height map; a layer without one is mid-height,
+    // GFX (height blend): alpha carries the layer's blend height; a layer without one is mid-height,
     // which leaves the height blend to its splat weight.
     const FLAT: [u8; 4] = [128, 128, 255, 128];
     if layers.iter().all(Option::is_none) {
@@ -311,7 +311,8 @@ pub(crate) fn normal_array_image(layers: Vec<Option<Vec<Vec<u8>>>>) -> Image {
 
 /// GFX (normal maps): a ground texture's normal map as `LAYER_TEX_SIZE`² with `LAYER_MIP_COUNT`
 /// mips, if the folder holds one and it decodes.
-/// GFX (height blend): the `_h.png` beside it rides in alpha, mid-height (128) without one.
+/// GFX (height blend): the relief map's blend height (`DepthMaps`, [`crate::depth_maps`]) rides in
+/// alpha, mid-height (128) without one.
 pub(crate) fn read_normal_layer(texture_path: &str) -> Option<Vec<Vec<u8>>> {
     let bytes = crate::normal_maps::read_bytes(texture_path)?;
     let (_, _, mut mips) = crate::normal_maps::decode_chain(&bytes, Some(LAYER_TEX_SIZE))?;
@@ -319,8 +320,8 @@ pub(crate) fn read_normal_layer(texture_path: &str) -> Option<Vec<Vec<u8>>> {
     if mips.len() != LAYER_MIP_COUNT as usize {
         return None;
     }
-    let heights = crate::normal_maps::read_height_bytes(texture_path)
-        .and_then(|b| crate::normal_maps::decode_height_chain(&b, LAYER_TEX_SIZE));
+    let heights = crate::depth_maps::read_bytes(texture_path)
+        .and_then(|b| crate::depth_maps::decode_blend_chain(&b, LAYER_TEX_SIZE));
     put_heights(&mut mips, heights.as_deref());
     Some(mips)
 }

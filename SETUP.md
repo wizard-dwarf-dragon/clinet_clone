@@ -59,6 +59,8 @@ The game writes `logs/latest.log` in the `benilla-octo` folder. Look for:
 |---|---|
 | `normal maps: 53805 indexed under …/NormalMaps` | Normal maps found. |
 | `normal maps: no NormalMaps folder … feature idle` | Not found: the game runs without them. Check step 1. |
+| `depth maps: 53805 indexed under …/DepthMaps (format …)` | Depth maps found (used for terrain height blending, and parallax). |
+| `depth maps: no DepthMaps folder … idle` | Not found: the game runs without them. Put `DepthMaps` beside `NormalMaps`. |
 | `benilla needs a World of Warcraft 1.12.1 install and found none` | Game files not found: run `./install.sh` again and give the folder. |
 
 ## Without the script
@@ -74,7 +76,7 @@ The game writes `logs/latest.log` in the `benilla-octo` folder. Look for:
 ## For advanced users
 
 Environment variables override the search: `WOW_DATA` (the `Data` folder), `WOW_NORMALS` (the
-`NormalMaps` folder), `WOW_HOST` (the server).
+`NormalMaps` folder), `WOW_DEPTHMAPS` (the `DepthMaps` folder), `WOW_HOST` (the server).
 
 `DepthMaps` is built from `NormalMaps` by a developer tool, `cargo run --release -p benilla-depthgen`,
 which writes it next to `NormalMaps`. Players get it ready-made; the tool is for tuning the maps.

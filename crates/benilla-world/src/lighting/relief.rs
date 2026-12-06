@@ -1,8 +1,9 @@
 //! GFX (height blend): the surface-relief half of the normal-map lane, [`MonkeyFrame`] row 18.
-//! `relief.x` is the terrain height-blend amount: how far the ground layers' height maps (the
-//! `_h.png` beside each `_n.png`, carried in the terrain normal array's alpha) decide which layer
-//! shows where two meet, so rock pokes through snow and mud fills the cracks first instead of the
-//! two smearing into each other. `relief.y` and `relief.z` are reserved for parallax.
+//! `relief.x` is the terrain height-blend amount: how far the ground layers' heights (the alpha
+//! of each layer's relief map in `DepthMaps`, carried in the terrain normal array's alpha) decide
+//! which layer shows where two meet, so rock pokes through snow and mud fills the cracks first
+//! instead of the two smearing into each other. `relief.y` is the hand-over's softness;
+//! `relief.z` and `relief.w` are reserved for parallax.
 //! 0 = the stock splat blend exactly.
 
 use bevy::prelude::*;
