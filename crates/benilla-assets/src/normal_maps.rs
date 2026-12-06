@@ -1,5 +1,6 @@
-//! GFX (normal maps): tangent-space normal maps from a loose folder (`$WOW_NORMALS`, else
-//! `NormalMaps` beside the WoW `Data` dir), found by rewriting a diffuse texture's asset path:
+//! GFX (normal maps): tangent-space normal maps from a loose folder ([`find_root`]: `$WOW_NORMALS`,
+//! else a `NormalMaps` folder where the install is searched for, beside the `Data` dir, or the
+//! shared copy), found by rewriting a diffuse texture's asset path:
 //! `world/foo/bar@cc.blp` -> `world/foo/bar_n.png`. The folder is indexed once at startup, and a
 //! handle is only made for a file that exists, since a never-loading image would stall a
 //! material's bind group.
@@ -55,16 +56,56 @@ fn walk(root: &Path, dir: &Path, out: &mut HashMap<String, String>) {
     }
 }
 
+/// The shared copy, the last place looked.
+const SHARED_ROOT: &str = "/srv/benilla-share/NormalMaps";
+
+/// Every place the `NormalMaps` folder may be, in order: `$WOW_NORMALS` if set (set and empty
+/// means none), else `NormalMaps` and `../NormalMaps` around each of the install search's
+/// folders ([`benilla_formats::search_bases`]), then beside the `Data` dir in use, then
+/// [`SHARED_ROOT`].
+fn candidates(
+    env: Option<PathBuf>,
+    bases: Vec<PathBuf>,
+    data_dir: &Path,
+) -> Vec<PathBuf> {
+    if let Some(p) = env {
+        // An explicit choice stands alone, so a wrong one is reported, not silently replaced.
+        return if p.as_os_str().is_empty() { Vec::new() } else { vec![p] };
+    }
+    let mut out = Vec::new();
+    for base in bases {
+        out.push(base.join("NormalMaps"));
+        out.push(base.join("../NormalMaps"));
+    }
+    // `..` and not `parent()`: through a linked `WoW` folder the OS resolves `..` where the link
+    // points, which is where the maps sit beside the real install.
+    out.push(data_dir.join("../NormalMaps"));
+    out.push(data_dir.join("../../NormalMaps"));
+    out.push(PathBuf::from(SHARED_ROOT));
+    let mut seen = std::collections::HashSet::new();
+    out.retain(|p| seen.insert(p.clone()));
+    out
+}
+
+/// The `NormalMaps` folder to use, if any ([`candidates`], first that exists).
+pub fn find_root(data_dir: &Path) -> Option<PathBuf> {
+    candidates(
+        std::env::var_os("WOW_NORMALS").map(PathBuf::from),
+        benilla_formats::search_bases(),
+        data_dir,
+    )
+    .into_iter()
+    .find(|p| p.is_dir())
+}
+
 /// Register the `normals://` source and index the folder. Call before `AssetPlugin` builds.
 pub fn register(app: &mut App, data_dir: &Path) {
-    let root: Option<PathBuf> = std::env::var_os("WOW_NORMALS")
-        .map(PathBuf::from)
-        .or_else(|| data_dir.parent().map(|p| p.join("NormalMaps")))
-        .filter(|p| p.is_dir());
-    let Some(root) = root else {
+    let Some(root) = find_root(data_dir) else {
         eprintln!("normal maps: no NormalMaps folder (set WOW_NORMALS); feature idle");
         return;
     };
+    // `..` from a search rung reads badly in the log line; the canonical path is the real one.
+    let root = root.canonicalize().unwrap_or(root);
     let mut names = HashMap::new();
     walk(&root, &root, &mut names);
     eprintln!("normal maps: {} indexed under {}", names.len(), root.display());
@@ -288,6 +329,27 @@ fn encode(level: &[[f32; 3]]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn normal_maps_are_looked_for_around_every_base_then_beside_data_then_shared() {
+        let c = candidates(
+            None,
+            vec!["/g".into(), "/w".into()],
+            Path::new("/srv/x/WoW/Data"),
+        );
+        assert_eq!(c[0], PathBuf::from("/g/NormalMaps"));
+        assert_eq!(c[1], PathBuf::from("/g/../NormalMaps"));
+        assert!(c.contains(&PathBuf::from("/srv/x/WoW/Data/../NormalMaps")), "{c:?}");
+        assert!(c.contains(&PathBuf::from("/srv/x/WoW/Data/../../NormalMaps")), "{c:?}");
+        assert_eq!(c.last(), Some(&PathBuf::from(SHARED_ROOT)));
+    }
+
+    #[test]
+    fn wow_normals_stands_alone_and_empty_means_none() {
+        let only = candidates(Some("/mine".into()), vec!["/g".into()], Path::new("/d/Data"));
+        assert_eq!(only, vec![PathBuf::from("/mine")]);
+        assert!(candidates(Some("".into()), vec!["/g".into()], Path::new("/d/Data")).is_empty());
+    }
 
     fn png(w: u32, h: u32, f: impl Fn(u32, u32) -> [u8; 3]) -> Vec<u8> {
         let img = image::RgbImage::from_fn(w, h, |x, y| image::Rgb(f(x, y)));
