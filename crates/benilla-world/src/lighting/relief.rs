@@ -2,9 +2,13 @@
 //! `relief.x` is the terrain height-blend amount: how far the ground layers' heights (the alpha
 //! of each layer's relief map in `DepthMaps`, carried in the terrain normal array's alpha) decide
 //! which layer shows where two meet, so rock pokes through snow and mud fills the cracks first
-//! instead of the two smearing into each other. `relief.y` is the hand-over's softness;
-//! `relief.z` and `relief.w` are reserved for parallax.
+//! instead of the two smearing into each other. `relief.y` is the hand-over's softness.
 //! 0 = the stock splat blend exactly.
+//!
+//! GFX (parallax): `relief.z` is the terrain's parallax depth in yards (the deepest point of a
+//! relief map, at full `parallax`), `relief.w` the distance (yd) by which it has faded out. The
+//! depth rides in the terrain normal array's blue channel. 0 = the ground sampled exactly as
+//! before the feature.
 
 use bevy::prelude::*;
 
@@ -30,12 +34,47 @@ fn softness() -> f32 {
     })
 }
 
+/// The parallax dial (`parallax`, 0..1). 0 = off. The settings bridge writes it.
+#[derive(Resource, Clone, Copy, Debug, PartialEq, Default)]
+pub struct Parallax(pub f32);
+
+/// How deep (yd) the deepest point of a relief map sits below the surface at full `parallax`.
+/// `$WOW_PARALLAX_DEPTH` overrides it for tuning.
+pub const PARALLAX_DEPTH: f32 = 0.08;
+
+/// Parallax is gone by this distance (yd) from the camera, faded in from 40 % of it: beyond, the
+/// offset is under a pixel and only costs time.
+pub const PARALLAX_FADE_END: f32 = 50.0;
+
+fn parallax_depth() -> f32 {
+    static DEPTH: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    *DEPTH.get_or_init(|| {
+        std::env::var("WOW_PARALLAX_DEPTH")
+            .ok()
+            .and_then(|v| v.parse::<f32>().ok())
+            .filter(|v| v.is_finite() && *v >= 0.0)
+            .unwrap_or(PARALLAX_DEPTH)
+            .min(1.0)
+    })
+}
+
 /// Writes row 18 of [`MonkeyFrame`] (chained right before the packer).
-pub(super) fn update_relief(blend: Res<HeightBlend>, mut frame: ResMut<MonkeyFrame>) {
+pub(super) fn update_relief(
+    blend: Res<HeightBlend>,
+    parallax: Res<Parallax>,
+    mut frame: ResMut<MonkeyFrame>,
+) {
     let amount = blend.0.clamp(0.0, 1.0);
     let soft = softness();
-    if frame.height_blend != amount || frame.height_blend_soft != soft {
+    let depth = parallax.0.clamp(0.0, 1.0) * parallax_depth();
+    if frame.height_blend != amount
+        || frame.height_blend_soft != soft
+        || frame.parallax_depth != depth
+        || frame.parallax_fade != PARALLAX_FADE_END
+    {
         frame.height_blend = amount;
         frame.height_blend_soft = soft;
+        frame.parallax_depth = depth;
+        frame.parallax_fade = PARALLAX_FADE_END;
     }
 }

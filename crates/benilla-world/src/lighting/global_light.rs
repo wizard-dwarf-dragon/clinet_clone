@@ -784,6 +784,7 @@ pub(super) fn register(app: &mut App) {
         .init_resource::<super::normal_maps::NormalMapStrength>()
         // GFX (height blend): the terrain height-blend dial (0 = the stock splat, bit for bit).
         .init_resource::<super::relief::HeightBlend>()
+        .init_resource::<super::relief::Parallax>()
         // MONKEY (sun shadow perf): the live PCF choice, extracted for `static_gx`'s hand-rolled
         // pipeline (every Bevy-material receiver keys off the view component instead).
         .init_resource::<ShadowFilterGaussian>()

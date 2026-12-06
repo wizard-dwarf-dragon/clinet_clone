@@ -24,7 +24,7 @@ struct MonkeyFrame {
     moon: vec4<f32>,
     // GFX (normal maps): x = strength (0 = off), y/z = fade start/end (yd), w = green flip (1 = flip).
     surf: vec4<f32>,
-    // GFX (height blend): x = terrain height-blend amount (0 = off), y = its softness; zw reserved
-    // for parallax.
+    // GFX (height blend): x = terrain height-blend amount (0 = off), y = its softness.
+    // GFX (parallax): z = terrain parallax depth (yd, 0 = off), w = the distance (yd) it is gone by.
     relief: vec4<f32>,
 }

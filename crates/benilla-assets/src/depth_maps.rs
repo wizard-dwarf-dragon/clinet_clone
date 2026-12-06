@@ -58,22 +58,39 @@ pub fn read_bytes(texture_path: &str) -> Option<Vec<u8>> {
     std::fs::read(ROOT.get()?.join(real)).ok()
 }
 
-/// GFX (height blend): a relief map's height-blend channel (its alpha), as `size`² (bilinear, so a
-/// 128² map does not step) plus box-filtered mips down to 1², one byte per texel, `0` low and
-/// `255` high. The values are used as they are: the generator already centred them.
-pub fn decode_blend_chain(bytes: &[u8], size: u32) -> Option<Vec<Vec<u8>>> {
+/// A relief map resampled for the terrain's layer arrays: each channel as `size`² plus box-filtered
+/// mips down to 1², one byte per texel.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReliefChain {
+    /// GFX (parallax): the depth (grey), `0` at the surface's top, `255` at its deepest.
+    pub depth: Vec<Vec<u8>>,
+    /// GFX (height blend): the blend height (alpha), `0` low, `255` high.
+    pub blend: Vec<Vec<u8>>,
+}
+
+/// Decode a relief map into a [`ReliefChain`] of `size`² (bilinear, so a 128² map does not step).
+/// The values are used as they are: the generator already scaled and centred them.
+pub fn decode_relief_chain(bytes: &[u8], size: u32) -> Option<ReliefChain> {
     let img = image::load_from_memory_with_format(bytes, image::ImageFormat::Png)
         .ok()?
         .to_luma_alpha8();
-    let (w, h) = img.dimensions();
-    if w == 0 || h == 0 || size == 0 {
+    if img.width() == 0 || img.height() == 0 || size == 0 {
         return None;
     }
-    let at = |x: u32, y: u32| f32::from(img.get_pixel(x % w, y % h)[1]);
+    Some(ReliefChain {
+        depth: channel_chain(&img, 0, size),
+        blend: channel_chain(&img, 1, size),
+    })
+}
+
+/// One channel of `img` resampled to `size`² (bilinear, wrapping: the maps tile), then its mips.
+fn channel_chain(img: &image::GrayAlphaImage, channel: usize, size: u32) -> Vec<Vec<u8>> {
+    let (w, h) = img.dimensions();
+    let at = |x: u32, y: u32| f32::from(img.get_pixel(x % w, y % h)[channel]);
     let mut level: Vec<f32> = Vec::with_capacity((size * size) as usize);
     for y in 0..size {
         for x in 0..size {
-            // Texel centres, wrapping: the maps tile.
+            // Texel centres.
             let fx = ((x as f32 + 0.5) * w as f32 / size as f32 - 0.5).rem_euclid(w as f32);
             let fy = ((y as f32 + 0.5) * h as f32 / size as f32 - 0.5).rem_euclid(h as f32);
             let (x0, y0) = (fx.floor() as u32, fy.floor() as u32);
@@ -103,7 +120,7 @@ pub fn decode_blend_chain(bytes: &[u8], size: u32) -> Option<Vec<Vec<u8>>> {
         edge = next_edge;
         mips.push(pack(&level));
     }
-    Some(mips)
+    mips
 }
 
 #[cfg(test)]
@@ -119,32 +136,43 @@ mod tests {
     }
 
     #[test]
-    fn a_blend_chain_is_the_requested_square_down_to_one_texel() {
-        let png = relief_png(4, 4, |x, _| [0, if x < 2 { 0 } else { 255 }]);
-        let mips = decode_blend_chain(&png, 8).expect("decodes");
-        assert_eq!(mips.len(), 4, "8, 4, 2, 1");
-        assert_eq!(mips[0].len(), 64);
-        assert_eq!(mips[3].len(), 1);
-        // Left half low, right half high, and the 1x1 their average.
-        assert!(mips[0][1] < 128 && mips[0][5] > 128, "{:?}", &mips[0][..8]);
-        assert!((120..=136).contains(&mips[3][0]), "{}", mips[3][0]);
+    fn both_chains_are_the_requested_square_down_to_one_texel() {
+        let png = relief_png(4, 4, |x, _| {
+            [if x < 2 { 255 } else { 0 }, if x < 2 { 0 } else { 255 }]
+        });
+        let chain = decode_relief_chain(&png, 8).expect("decodes");
+        for mips in [&chain.depth, &chain.blend] {
+            assert_eq!(mips.len(), 4, "8, 4, 2, 1");
+            assert_eq!(mips[0].len(), 64);
+            assert_eq!(mips[3].len(), 1);
+            // The 1x1 is the two halves' average.
+            assert!((120..=136).contains(&mips[3][0]), "{}", mips[3][0]);
+        }
+        // Left half deep and low, right half shallow and high.
+        assert!(
+            chain.depth[0][1] > 128 && chain.depth[0][5] < 128,
+            "{:?}",
+            &chain.depth[0][..8]
+        );
+        assert!(
+            chain.blend[0][1] < 128 && chain.blend[0][5] > 128,
+            "{:?}",
+            &chain.blend[0][..8]
+        );
     }
 
-    /// The blend height is the alpha as the generator wrote it: not re-centred, and the depth in
-    /// grey plays no part.
+    /// Each channel is taken as the generator wrote it: not re-centred, and not mixed with the
+    /// other.
     #[test]
-    fn the_blend_height_is_the_alpha_unchanged() {
-        let png = relief_png(16, 16, |x, y| [((x * 16 + y) % 256) as u8, 200]);
-        let mips = decode_blend_chain(&png, 16).unwrap();
-        assert!(
-            mips.iter().flatten().all(|&v| v == 200),
-            "{:?}",
-            &mips[0][..8]
-        );
+    fn the_channels_are_kept_apart_and_unchanged() {
+        let png = relief_png(16, 16, |_, _| [40, 200]);
+        let chain = decode_relief_chain(&png, 16).unwrap();
+        assert!(chain.depth.iter().flatten().all(|&v| v == 40));
+        assert!(chain.blend.iter().flatten().all(|&v| v == 200));
     }
 
     #[test]
     fn a_broken_file_is_none() {
-        assert!(decode_blend_chain(b"not a png", 8).is_none());
+        assert!(decode_relief_chain(b"not a png", 8).is_none());
     }
 }
