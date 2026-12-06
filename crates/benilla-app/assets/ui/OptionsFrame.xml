@@ -602,6 +602,8 @@
                 sharpening = "Sharpening",
                 -- GFX (normal maps): the relief strength, a percent slider.
                 normalMaps = "Normal Maps",
+                -- GFX (height blend): where two ground textures meet, a percent slider.
+                heightBlend = "Terrain Height Blending",
                 -- GFX (interior rig): the ten rows of the interior lighting system a player
                 -- could not reach. Named for what they DO to a room, not for the quantity they
                 -- scale, since the quantity is the renderer's word and the room is the player's.
@@ -910,6 +912,14 @@
                         .. "out with distance, where it would only shimmer.\n\n"
                         .. "Needs the NormalMaps folder beside the game's Data folder. Costs the "
                         .. "graphics card about a millisecond.",
+                    HEIGHT_BLEND =
+                        "Where two ground textures meet, snow and cobbles, grass and a dirt "
+                        .. "road, the higher parts of each win: snow settles between the stones "
+                        .. "and stones show through the snow, instead of the two smearing into "
+                        .. "each other.\n\n"
+                        .. "100% is full; 0 is the original soft blend. Uses the height maps in "
+                        .. "the NormalMaps folder, so without it nothing changes. Costs the "
+                        .. "graphics card a fraction of a millisecond.",
                     TORCH_SOFT =
                         "How soft the edge of a torch shadow is where the object meets the "
                         .. "ground. Low is hard and crisp; high spreads the edge the way a real "
@@ -1086,6 +1096,8 @@
                 sharpening = "Резкость",
                 -- GFX (normal maps)
                 normalMaps = "Карты нормалей",
+                -- GFX (height blend)
+                heightBlend = "Смешивание земли по высоте",
                 -- GFX (interior rig)
                 interiorAmbient = "Общий свет в помещениях",
                 interiorDaylight = "Дневной свет в помещениях",
@@ -1398,6 +1410,14 @@
                         .. "эффект плавно исчезает, чтобы не мерцать.\n\n"
                         .. "Нужна папка NormalMaps рядом с папкой Data игры. Видеокарте стоит "
                         .. "около миллисекунды.",
+                    HEIGHT_BLEND =
+                        "Там, где встречаются две текстуры земли — снег и брусчатка, трава и "
+                        .. "грунтовая дорога, — побеждают более высокие участки: снег ложится "
+                        .. "между камнями, а камни проступают сквозь снег, вместо того чтобы "
+                        .. "текстуры размазывались друг в друга.\n\n"
+                        .. "100% — полностью, 0 — исходное мягкое смешивание. Использует карты "
+                        .. "высот из папки NormalMaps; без неё ничего не меняется. Видеокарте "
+                        .. "стоит доли миллисекунды.",
                     TORCH_SOFT =
                         "Насколько мягок край тени от огня там, где предмет касается пола. "
                         .. "Низкое значение — резкий край, высокое — размытый, как от "
@@ -1627,6 +1647,8 @@
                 "RowSharpening",
                 -- GFX (normal maps): seated under Sharpening, likewise appended here.
                 "RowNormalMaps",
+                -- GFX (height blend): seated under Normal Maps, appended here likewise.
+                "RowHeightBlend",
             },
             -- Guild Names is a child of Player Names (UIOptionsFrame.lua:703-709).
             Nameplates = {
@@ -3972,11 +3994,25 @@
                                                 OptionsSliderRow_Setup(self, 0, 2, 0.05)
                                             </OnLoad></Scripts>
                                         </Frame>
+                                        <!-- GFX (height blend): the amount, 0 to 100%, under
+                                             Normal Maps. 0 is off; the CVar clamps to 0..1. -->
+                                        <Frame name="$parentRowHeightBlend" inherits="OptionsSliderRowTemplate">
+                                            <Anchors>
+                                                <Anchor point="TOPLEFT" relativeTo="$parentRowNormalMaps" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowNormalMaps" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                            </Anchors>
+                                            <Scripts><OnLoad>
+                                                OptionsRow_OnLoad(self, "heightBlend",
+                                                    BENILLA_ADVGFX.heightBlend,
+                                                    "BENILLA_TOOLTIP_HEIGHT_BLEND")
+                                                OptionsSliderRow_Setup(self, 0, 1, 0.05)
+                                            </OnLoad></Scripts>
+                                        </Frame>
                                         <Frame name="$parentRowCharacterShadows" inherits="OptionsCheckboxRowTemplate">
                                             <Anchors>
                                                 <!-- MONKEY (post): screen effects sit immediately above this one. -->
-                                                <Anchor point="TOPLEFT" relativeTo="$parentRowNormalMaps" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
-                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowNormalMaps" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                                <Anchor point="TOPLEFT" relativeTo="$parentRowHeightBlend" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowHeightBlend" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
                                             </Anchors>
                                             <Scripts><OnLoad>
                                                 OptionsRow_OnLoad(self, "characterShadows",
