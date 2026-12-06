@@ -42,8 +42,7 @@ pub(super) fn update_normal_maps(gain: Res<NormalMapStrength>, mut frame: ResMut
     let (k_env, flip) = env_overrides();
     let strength = k_env.unwrap_or(gain.0).clamp(0.0, 4.0);
     let fade = [NORMAL_FADE_START, NORMAL_FADE_END];
-    if frame.normal_strength != strength || frame.normal_fade != fade || frame.normal_flip != flip
-    {
+    if frame.normal_strength != strength || frame.normal_fade != fade || frame.normal_flip != flip {
         frame.normal_strength = strength;
         frame.normal_fade = fade;
         frame.normal_flip = flip;

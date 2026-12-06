@@ -47,11 +47,10 @@ fn main() {
         }
     };
     // The override list is part of the version: editing it rebuilds every map.
-    let list_hash = OVERRIDES
-        .bytes()
-        .fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3));
-    let version =
-        format!("{FORMAT_VERSION} slope_full={SLOPE_FULL} overrides={list_hash:016x}\n");
+    let list_hash = OVERRIDES.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3)
+    });
+    let version = format!("{FORMAT_VERSION} slope_full={SLOPE_FULL} overrides={list_hash:016x}\n");
     let stale = std::fs::read_to_string(&version_file).ok().as_deref() != Some(version.as_str());
     let rebuild_all = force || stale;
 
@@ -85,7 +84,7 @@ fn main() {
         };
         outcome.fetch_add(1, Ordering::Relaxed);
         let n = done.fetch_add(1, Ordering::Relaxed) + 1;
-        if n % 5000 == 0 {
+        if n.is_multiple_of(5000) {
             println!("depthgen: {n}/{}", jobs.len());
         }
     });
@@ -122,7 +121,9 @@ fn find_normals() -> Option<PathBuf> {
 
 /// Every `<stem>_n.png` under `root`, as `stem` relative to it (with `/`).
 fn walk(root: &Path, dir: &Path, out: &mut Vec<String>) {
-    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
     let mut entries: Vec<_> = rd.flatten().map(|e| e.path()).collect();
     entries.sort();
     for p in entries {
@@ -149,8 +150,12 @@ fn up_to_date(out: &Path, inputs: &[&Path]) -> bool {
 }
 
 fn generate(n_path: &Path, h_path: &Path, d_path: &Path, fixes: &[Fix]) -> Result<(), String> {
-    let h = image::open(h_path).map_err(|e| format!("{}: {e}", h_path.display()))?.to_luma8();
-    let n = image::open(n_path).map_err(|e| format!("{}: {e}", n_path.display()))?.to_rgb8();
+    let h = image::open(h_path)
+        .map_err(|e| format!("{}: {e}", h_path.display()))?
+        .to_luma8();
+    let n = image::open(n_path)
+        .map_err(|e| format!("{}: {e}", n_path.display()))?
+        .to_rgb8();
     let (w, hgt) = h.dimensions();
     if w == 0 || hgt == 0 {
         return Err("empty height map".into());

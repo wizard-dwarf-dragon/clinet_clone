@@ -332,7 +332,7 @@ fn put_heights(mips: &mut [Vec<u8>], heights: Option<&[Vec<u8>]>) {
         let h = heights
             .and_then(|hs| hs.get(level))
             .filter(|h| h.len() * 4 == rgba.len());
-        for (i, px) in rgba.chunks_exact_mut(4).enumerate() {
+        for (i, px) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             px[3] = h.map_or(128, |h| h[i]);
         }
     }
@@ -433,7 +433,15 @@ mod tests {
     fn heights_ride_in_alpha_and_default_to_mid() {
         let mut mips = vec![vec![1u8; 4 * 4], vec![1u8; 4]];
         put_heights(&mut mips, Some(&[vec![10, 20, 30, 40], vec![25]]));
-        assert_eq!(mips[0].iter().skip(3).step_by(4).copied().collect::<Vec<_>>(), [10, 20, 30, 40]);
+        assert_eq!(
+            mips[0]
+                .iter()
+                .skip(3)
+                .step_by(4)
+                .copied()
+                .collect::<Vec<_>>(),
+            [10, 20, 30, 40]
+        );
         assert_eq!(mips[1][3], 25);
         assert_eq!(mips[0][0], 1, "the normal bytes stay");
         put_heights(&mut mips, None);
@@ -450,8 +458,16 @@ mod tests {
         assert_eq!(img.texture_descriptor.mip_level_count, LAYER_MIP_COUNT);
         let data = img.data.as_ref().unwrap();
         let per_layer = data.len() / 3;
-        assert_eq!(&data[..4], &[128, 128, 255, 128], "the fallback is flat, mid-height");
-        assert_eq!(&data[per_layer..per_layer + 4], &[128, 128, 255, 128], "no map: flat");
+        assert_eq!(
+            &data[..4],
+            &[128, 128, 255, 128],
+            "the fallback is flat, mid-height"
+        );
+        assert_eq!(
+            &data[per_layer..per_layer + 4],
+            &[128, 128, 255, 128],
+            "no map: flat"
+        );
         assert_eq!(data[2 * per_layer], 7, "the map lands at its layer's index");
 
         let none = normal_array_image(vec![None, None]);

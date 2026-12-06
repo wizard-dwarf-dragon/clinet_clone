@@ -239,7 +239,13 @@ mod tests {
 
     /// No test here touches the process environment (see [`candidates_from`]).
     fn probe(over: Option<&str>, exe: Option<&str>) -> Vec<PathBuf> {
-        candidates_from(over.map(PathBuf::from), None, exe.map(PathBuf::from), None, None)
+        candidates_from(
+            over.map(PathBuf::from),
+            None,
+            exe.map(PathBuf::from),
+            None,
+            None,
+        )
     }
 
     #[test]
@@ -295,11 +301,20 @@ mod tests {
             Some("/work".into()),
             Some("/home/p".into()),
         );
-        assert_eq!(&c[..2], &[PathBuf::from("/env/Data"), PathBuf::from("/cfg/Data")]);
+        assert_eq!(
+            &c[..2],
+            &[PathBuf::from("/env/Data"), PathBuf::from("/cfg/Data")]
+        );
         let pos = |p: &str| c.iter().position(|x| x == Path::new(p)).unwrap();
         assert!(pos("/games/benilla/Data") < pos("/work/WoW/Data"), "{c:?}");
-        assert!(pos("/work/../Data") < pos("/home/p/Games/New-Octo/Data"), "{c:?}");
-        assert_eq!(c.last(), Some(&PathBuf::from("/home/p/Games/New-Octo/Data")));
+        assert!(
+            pos("/work/../Data") < pos("/home/p/Games/New-Octo/Data"),
+            "{c:?}"
+        );
+        assert_eq!(
+            c.last(),
+            Some(&PathBuf::from("/home/p/Games/New-Octo/Data"))
+        );
     }
 
     #[test]

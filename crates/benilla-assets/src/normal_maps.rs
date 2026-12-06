@@ -42,7 +42,9 @@ fn log_on() -> bool {
 }
 
 fn walk(root: &Path, dir: &Path, out: &mut HashMap<String, String>) {
-    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
     for e in rd.flatten() {
         let p = e.path();
         if p.is_dir() {
@@ -60,14 +62,14 @@ fn walk(root: &Path, dir: &Path, out: &mut HashMap<String, String>) {
 /// means none), else `NormalMaps` and `../NormalMaps` around each of the install search's
 /// folders ([`benilla_formats::search_bases`]), then beside the `Data` dir in use. All relative to
 /// where the game and its install are: no fixed path.
-fn candidates(
-    env: Option<PathBuf>,
-    bases: Vec<PathBuf>,
-    data_dir: &Path,
-) -> Vec<PathBuf> {
+fn candidates(env: Option<PathBuf>, bases: Vec<PathBuf>, data_dir: &Path) -> Vec<PathBuf> {
     if let Some(p) = env {
         // An explicit choice stands alone, so a wrong one is reported, not silently replaced.
-        return if p.as_os_str().is_empty() { Vec::new() } else { vec![p] };
+        return if p.as_os_str().is_empty() {
+            Vec::new()
+        } else {
+            vec![p]
+        };
     }
     let mut out = Vec::new();
     for base in bases {
@@ -104,7 +106,11 @@ pub fn register(app: &mut App, data_dir: &Path) {
     let root = root.canonicalize().unwrap_or(root);
     let mut names = HashMap::new();
     walk(&root, &root, &mut names);
-    eprintln!("normal maps: {} indexed under {}", names.len(), root.display());
+    eprintln!(
+        "normal maps: {} indexed under {}",
+        names.len(),
+        root.display()
+    );
     let _ = INDEX.set(names);
     let _ = ROOT.set(root.clone());
     app.register_asset_source(
@@ -127,12 +133,7 @@ pub fn register_loader(app: &mut App) {
 /// case, `\` or `/`, with or without a sampler marker), if the folder holds one.
 pub fn lookup(texture_path: &str) -> Option<&'static str> {
     let index = INDEX.get()?;
-    let p = texture_path.replace('\\', "/").to_ascii_lowercase();
-    let stem = p.strip_suffix(".blp").unwrap_or(&p);
-    let stem = match stem.rsplit_once('@') {
-        Some((base, tag)) if matches!(tag, "rc" | "cr" | "cc") => base,
-        _ => stem,
-    };
+    let stem = stem_of(texture_path);
     let found = index.get(&format!("{stem}_n.png")).map(String::as_str);
     if found.is_some() {
         let n = HITS.fetch_add(1, Ordering::Relaxed);
@@ -146,6 +147,18 @@ pub fn lookup(texture_path: &str) -> Option<&'static str> {
         }
     }
     found
+}
+
+/// A game texture path as the index keys it: lower case, `/`, no `.blp`, no sampler marker
+/// (`World\Foo\Bar@cc.blp` -> `world/foo/bar`).
+fn stem_of(texture_path: &str) -> String {
+    let p = texture_path.replace('\\', "/").to_ascii_lowercase();
+    let stem = p.strip_suffix(".blp").unwrap_or(&p);
+    match stem.rsplit_once('@') {
+        Some((base, "rc" | "cr" | "cc")) => base,
+        _ => stem,
+    }
+    .to_string()
 }
 
 /// The normal map for a diffuse texture handle, if its file exists. Non-sRGB, render-world only.
@@ -168,13 +181,7 @@ pub fn read_bytes(texture_path: &str) -> Option<Vec<u8>> {
 /// same name with `_h.png` for `_n.png`), if both exist. Not counted as a lookup hit or miss.
 pub fn read_height_bytes(texture_path: &str) -> Option<Vec<u8>> {
     let index = INDEX.get()?;
-    let p = texture_path.replace('\\', "/").to_ascii_lowercase();
-    let stem = p.strip_suffix(".blp").unwrap_or(&p);
-    let stem = match stem.rsplit_once('@') {
-        Some((base, tag)) if matches!(tag, "rc" | "cr" | "cc") => base,
-        _ => stem,
-    };
-    let real = index.get(&format!("{stem}_n.png"))?;
+    let real = index.get(&format!("{}_n.png", stem_of(texture_path)))?;
     let cut = real.len().checked_sub("_n.png".len())?;
     std::fs::read(ROOT.get()?.join(format!("{}_h.png", &real[..cut]))).ok()
 }
@@ -220,7 +227,11 @@ pub fn decode_height_chain(bytes: &[u8], size: u32) -> Option<Vec<Vec<u8>>> {
     for v in &mut level {
         *v = 128.0 + (*v - mean) * gain;
     }
-    let pack = |l: &[f32]| l.iter().map(|v| v.round().clamp(0.0, 255.0) as u8).collect();
+    let pack = |l: &[f32]| {
+        l.iter()
+            .map(|v| v.round().clamp(0.0, 255.0) as u8)
+            .collect()
+    };
     let mut mips: Vec<Vec<u8>> = vec![pack(&level)];
     let mut edge = size;
     while edge > 1 {
@@ -248,9 +259,7 @@ impl AssetReader for NormalsReader {
     async fn read<'a>(&'a self, path: &'a Path) -> Result<impl Reader + 'a, AssetReaderError> {
         let not_found = || AssetReaderError::NotFound(path.to_path_buf());
         let raw = path.to_str().ok_or_else(not_found)?;
-        let file = raw
-            .strip_suffix(&format!(".{LOADER_EXT}"))
-            .unwrap_or(raw);
+        let file = raw.strip_suffix(&format!(".{LOADER_EXT}")).unwrap_or(raw);
         let bytes = std::fs::read(self.root.join(file)).map_err(|_| not_found())?;
         Ok(VecReader::new(bytes))
     }
@@ -404,7 +413,8 @@ mod tests {
     #[test]
     fn a_height_chain_is_the_requested_square_down_to_one_texel() {
         let mut png = Vec::new();
-        let img = image::GrayImage::from_fn(4, 4, |x, _| image::Luma([if x < 2 { 0 } else { 255 }]));
+        let img =
+            image::GrayImage::from_fn(4, 4, |x, _| image::Luma([if x < 2 { 0 } else { 255 }]));
         image::DynamicImage::ImageLuma8(img)
             .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
             .unwrap();
@@ -432,10 +442,21 @@ mod tests {
         let snow = decode_height_chain(&png_of(&|x, _| 240 + (x % 2) as u8 * 3), 16).unwrap();
         let road = decode_height_chain(&png_of(&|x, y| 60 + ((x + y) % 4) as u8 * 15), 16).unwrap();
         let mean = |l: &[u8]| l.iter().map(|&v| f32::from(v)).sum::<f32>() / l.len() as f32;
-        assert!((mean(&snow[0]) - 128.0).abs() < 3.0, "snow {}", mean(&snow[0]));
-        assert!((mean(&road[0]) - 128.0).abs() < 3.0, "road {}", mean(&road[0]));
+        assert!(
+            (mean(&snow[0]) - 128.0).abs() < 3.0,
+            "snow {}",
+            mean(&snow[0])
+        );
+        assert!(
+            (mean(&road[0]) - 128.0).abs() < 3.0,
+            "road {}",
+            mean(&road[0])
+        );
         let spread = |l: &[u8]| *l.iter().max().unwrap() - *l.iter().min().unwrap();
-        assert!(spread(&snow[0]) < spread(&road[0]), "the flat map stays flatter");
+        assert!(
+            spread(&snow[0]) < spread(&road[0]),
+            "the flat map stays flatter"
+        );
     }
 
     #[test]
@@ -447,15 +468,30 @@ mod tests {
         );
         assert_eq!(c[0], PathBuf::from("/g/NormalMaps"));
         assert_eq!(c[1], PathBuf::from("/g/../NormalMaps"));
-        assert!(c.contains(&PathBuf::from("/srv/x/WoW/Data/../NormalMaps")), "{c:?}");
-        assert!(c.contains(&PathBuf::from("/srv/x/WoW/Data/../../NormalMaps")), "{c:?}");
-        assert_eq!(c.last(), Some(&PathBuf::from("/srv/x/WoW/Data/../../NormalMaps")));
-        assert!(c.iter().all(|p| p.starts_with("/g") || p.starts_with("/w") || p.starts_with("/srv/x")));
+        assert!(
+            c.contains(&PathBuf::from("/srv/x/WoW/Data/../NormalMaps")),
+            "{c:?}"
+        );
+        assert!(
+            c.contains(&PathBuf::from("/srv/x/WoW/Data/../../NormalMaps")),
+            "{c:?}"
+        );
+        assert_eq!(
+            c.last(),
+            Some(&PathBuf::from("/srv/x/WoW/Data/../../NormalMaps"))
+        );
+        assert!(c
+            .iter()
+            .all(|p| p.starts_with("/g") || p.starts_with("/w") || p.starts_with("/srv/x")));
     }
 
     #[test]
     fn wow_normals_stands_alone_and_empty_means_none() {
-        let only = candidates(Some("/mine".into()), vec!["/g".into()], Path::new("/d/Data"));
+        let only = candidates(
+            Some("/mine".into()),
+            vec!["/g".into()],
+            Path::new("/d/Data"),
+        );
         assert_eq!(only, vec![PathBuf::from("/mine")]);
         assert!(candidates(Some("".into()), vec!["/g".into()], Path::new("/d/Data")).is_empty());
     }
@@ -482,9 +518,15 @@ mod tests {
         assert_eq!(mips.len(), 4, "8x4, 4x2, 2x1, 1x1");
         assert_eq!(mips[3].len(), 4);
         let up = &mips[1][..4];
-        assert!(up[0].abs_diff(128) <= 1 && up[2] == 255, "flat after averaging: {up:?}");
+        assert!(
+            up[0].abs_diff(128) <= 1 && up[2] == 255,
+            "flat after averaging: {up:?}"
+        );
         for px in mips[0].chunks(4) {
-            let v: Vec<f32> = px[..3].iter().map(|c| f32::from(*c) / 127.5 - 1.0).collect();
+            let v: Vec<f32> = px[..3]
+                .iter()
+                .map(|c| f32::from(*c) / 127.5 - 1.0)
+                .collect();
             let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
             assert!((l - 1.0).abs() < 0.02, "{px:?} has length {l}");
         }

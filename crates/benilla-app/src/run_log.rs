@@ -76,7 +76,10 @@ fn log_level(line: &[u8]) -> Option<&[u8]> {
 /// A word without the `ESC [ … m` colour codes around it (the logger only adds them at its ends).
 fn strip_colour(mut w: &[u8]) -> &[u8] {
     while let Some(rest) = w.strip_prefix(b"\x1b[") {
-        w = rest.iter().position(|&b| b == b'm').map_or(&[][..], |i| &rest[i + 1..]);
+        w = rest
+            .iter()
+            .position(|&b| b == b'm')
+            .map_or(&[][..], |i| &rest[i + 1..]);
     }
     if let Some(i) = w.iter().position(|&b| b == 0x1b) {
         w = &w[..i];
@@ -175,10 +178,7 @@ mod imp {
             // The terminal copy goes through its own descriptor, so restoring 1 and 2 in
             // `finish` cannot close it under the thread.
             let term_fd = libc::dup(saved_out);
-            if term_fd < 0
-                || libc::dup2(write_end, 1) < 0
-                || libc::dup2(write_end, 2) < 0
-            {
+            if term_fd < 0 || libc::dup2(write_end, 1) < 0 || libc::dup2(write_end, 2) < 0 {
                 libc::dup2(saved_out, 1);
                 libc::dup2(saved_err, 2);
                 for fd in [read_end, write_end, saved_out, saved_err, term_fd] {
@@ -382,7 +382,9 @@ mod tests {
         ] {
             assert!(is_error_line(line.as_bytes()), "{line}");
         }
-        assert!(!is_error_line(b"2026-12-06T04:03:34Z  WARN benilla_world::zone: late map"));
+        assert!(!is_error_line(
+            b"2026-12-06T04:03:34Z  WARN benilla_world::zone: late map"
+        ));
     }
 
     /// The tail is the error's own continuation: the next log line is about something else.

@@ -793,7 +793,11 @@ mod tests {
             assert!(v.fade.z < v.fade.w, "protection ramps up with brightness");
             assert!(v.params.y > 0.0 && v.params.y < 1.0, "never a black halo");
             // A cosine bias of 12°: terrain triangle creases stay clean (no edge grid).
-            assert!(v.params.w >= 0.15 && v.params.w < 1.0, "bias {}", v.params.w);
+            assert!(
+                v.params.w >= 0.15 && v.params.w < 1.0,
+                "bias {}",
+                v.params.w
+            );
         }
     }
 }

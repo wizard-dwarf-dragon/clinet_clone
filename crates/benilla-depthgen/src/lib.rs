@@ -63,7 +63,13 @@ pub fn parse_overrides(text: &str) -> Result<Vec<(String, bool, Fix)>, String> {
 pub fn fixes_for(list: &[(String, bool, Fix)], stem: &str) -> Vec<Fix> {
     let stem = stem.to_ascii_lowercase();
     list.iter()
-        .filter(|(s, prefix, _)| if *prefix { stem.starts_with(s.as_str()) } else { stem == *s })
+        .filter(|(s, prefix, _)| {
+            if *prefix {
+                stem.starts_with(s.as_str())
+            } else {
+                stem == *s
+            }
+        })
         .map(|(_, _, f)| *f)
         .collect()
 }
@@ -123,7 +129,8 @@ fn box_blur(p: &Plane, r: usize) -> Plane {
             .sum();
         for x in 0..w {
             tmp[y * w + x] = acc / n;
-            acc += p.at(x as isize + r as isize + 1, y as isize) - p.at(x as isize - r as isize, y as isize);
+            acc += p.at(x as isize + r as isize + 1, y as isize)
+                - p.at(x as isize - r as isize, y as isize);
         }
     }
     let t = Plane::new(w, h, tmp);
@@ -134,7 +141,8 @@ fn box_blur(p: &Plane, r: usize) -> Plane {
             .sum();
         for y in 0..h {
             out[y * w + x] = acc / n;
-            acc += t.at(x as isize, y as isize + r as isize + 1) - t.at(x as isize, y as isize - r as isize);
+            acc += t.at(x as isize, y as isize + r as isize + 1)
+                - t.at(x as isize, y as isize - r as isize);
         }
     }
     Plane::new(w, h, out)
@@ -184,7 +192,10 @@ pub fn parallax_depth(heights: &Plane, scale: f32, invert: bool) -> Plane {
     let hi = percentile(&detail, 0.98);
     let span = hi - lo;
     let norm: Vec<f32> = if span > 1e-6 {
-        detail.iter().map(|d| ((d - lo) / span).clamp(0.0, 1.0)).collect()
+        detail
+            .iter()
+            .map(|d| ((d - lo) / span).clamp(0.0, 1.0))
+            .collect()
     } else {
         vec![1.0; detail.len()]
     };
@@ -248,7 +259,11 @@ mod tests {
     #[test]
     fn a_bump_is_shallow_and_the_ground_around_it_deep() {
         // A grid of raised squares (stones) on low mortar.
-        let h = plane(64, 64, |x, y| if x % 16 < 12 && y % 16 < 12 { 0.8 } else { 0.2 });
+        let h = plane(
+            64,
+            64,
+            |x, y| if x % 16 < 12 && y % 16 < 12 { 0.8 } else { 0.2 },
+        );
         let d = parallax_depth(&h, 1.0, false);
         let stone = d.data[6 * 64 + 6];
         let mortar = d.data[14 * 64 + 14];
@@ -259,11 +274,16 @@ mod tests {
     fn painted_shading_is_not_slope() {
         // The same stones, with the right half painted darker: de-lit, both halves match.
         let stones = |x: usize, y: usize| if x % 16 < 12 && y % 16 < 12 { 0.3 } else { 0.0 };
-        let h = plane(128, 128, |x, y| stones(x, y) + if x < 64 { 0.6 } else { 0.2 });
+        let h = plane(128, 128, |x, y| {
+            stones(x, y) + if x < 64 { 0.6 } else { 0.2 }
+        });
         let d = parallax_depth(&h, 1.0, false);
         let left = d.data[38 * 128 + 38];
         let right = d.data[38 * 128 + 102];
-        assert!((left - right).abs() < 0.25, "left stone {left} right stone {right}");
+        assert!(
+            (left - right).abs() < 0.25,
+            "left stone {left} right stone {right}"
+        );
     }
 
     #[test]
@@ -295,7 +315,11 @@ mod tests {
 
     #[test]
     fn invert_flips_stones_and_gaps() {
-        let h = plane(64, 64, |x, y| if x % 16 < 12 && y % 16 < 12 { 0.8 } else { 0.2 });
+        let h = plane(
+            64,
+            64,
+            |x, y| if x % 16 < 12 && y % 16 < 12 { 0.8 } else { 0.2 },
+        );
         let d = parallax_depth(&h, 1.0, true);
         assert!(d.data[6 * 64 + 6] > 0.8 && d.data[14 * 64 + 14] < 0.2);
     }

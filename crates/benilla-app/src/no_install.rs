@@ -110,8 +110,14 @@ pub(crate) fn pick_and_remember() -> Option<PathBuf> {
         return None;
     };
     match crate::cvars::store_boot_key(crate::cvars::DATA_PATH_KEY, &data.to_string_lossy()) {
-        Ok(()) => println!("benilla: WoW data at {} (saved as dataPath)", data.display()),
-        Err(e) => eprintln!("benilla: using {} but could not save it: {e}", data.display()),
+        Ok(()) => println!(
+            "benilla: WoW data at {} (saved as dataPath)",
+            data.display()
+        ),
+        Err(e) => eprintln!(
+            "benilla: using {} but could not save it: {e}",
+            data.display()
+        ),
     }
     benilla_formats::set_configured_data(data.clone());
     Some(data)

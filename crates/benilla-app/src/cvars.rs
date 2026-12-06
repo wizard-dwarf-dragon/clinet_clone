@@ -3579,11 +3579,17 @@ pub(crate) fn seed_config() -> bool {
     }
     match crate::local_state::write_atomic(&path, STARTING_CONFIG) {
         Ok(()) => {
-            println!("config: first launch — starting settings written to {}", path.display());
+            println!(
+                "config: first launch — starting settings written to {}",
+                path.display()
+            );
             true
         }
         Err(e) => {
-            eprintln!("config: cannot write starting settings to {}: {e}", path.display());
+            eprintln!(
+                "config: cannot write starting settings to {}: {e}",
+                path.display()
+            );
             false
         }
     }
@@ -3861,7 +3867,10 @@ mod tests {
                 "defaults/config.toml names '{name}', which no CVar row registers"
             );
         }
-        assert_eq!(cfg.cvars.get("realmList").map(String::as_str), Some("play.octowow.st"));
+        assert_eq!(
+            cfg.cvars.get("realmList").map(String::as_str),
+            Some("play.octowow.st")
+        );
     }
 
     /// The starting settings leave graphics to the first boot's hardware grade: one graphics
@@ -3879,7 +3888,10 @@ mod tests {
                 !one.first_boot()
             })
             .collect();
-        assert!(blocking.is_empty(), "defaults/config.toml sets graphics rows {blocking:?}");
+        assert!(
+            blocking.is_empty(),
+            "defaults/config.toml sets graphics rows {blocking:?}"
+        );
     }
 
     #[test]

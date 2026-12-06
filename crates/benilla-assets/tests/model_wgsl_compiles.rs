@@ -13,7 +13,12 @@ use std::path::Path;
 use naga_oil::compose::ShaderDefValue;
 
 fn check(file: &str, variants: &[&[&str]]) {
-    check_at(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src/shaders").join(file), variants);
+    check_at(
+        &Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src/shaders")
+            .join(file),
+        variants,
+    );
 }
 
 fn check_at(path: &Path, variants: &[&[&str]]) {
@@ -32,7 +37,7 @@ fn check_at(path: &Path, variants: &[&[&str]]) {
             let mut defs: HashMap<String, ShaderDefValue> = wgsl::LIQUID_BASE
                 .iter()
                 .chain([&wgsl::STORAGE_BINDINGS])
-                .map(|(k, v)| ((*k).to_string(), v.clone()))
+                .map(|(k, v)| ((*k).to_string(), *v))
                 .collect();
             for d in msaa.iter().chain(extra.iter()) {
                 defs.insert((*d).to_string(), ShaderDefValue::Bool(true));
@@ -50,7 +55,12 @@ fn check_at(path: &Path, variants: &[&[&str]]) {
     assert!(failures.is_empty(), "{file}:\n{}", failures.join("\n\n"));
 }
 
-const MESH: [&str; 4] = ["VERTEX_POSITIONS", "VERTEX_NORMALS", "VERTEX_UVS", "VERTEX_UVS_A"];
+const MESH: [&str; 4] = [
+    "VERTEX_POSITIONS",
+    "VERTEX_NORMALS",
+    "VERTEX_UVS",
+    "VERTEX_UVS_A",
+];
 
 #[test]
 fn wow_model_wgsl_compiles() {
@@ -90,5 +100,8 @@ fn terrain_wgsl_compiles() {
 fn static_gx_wgsl_compiles() {
     let path =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../benilla-world/src/shaders/static_gx.wgsl");
-    check_at(&path, &[&["TORCH_SHADOWS"], &["TORCH_SHADOWS", "GX_CUTOUT"]]);
+    check_at(
+        &path,
+        &[&["TORCH_SHADOWS"], &["TORCH_SHADOWS", "GX_CUTOUT"]],
+    );
 }
