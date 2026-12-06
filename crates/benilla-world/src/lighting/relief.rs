@@ -40,7 +40,7 @@ pub struct Parallax(pub f32);
 
 /// How deep (yd) the deepest point of a relief map sits below the surface at full `parallax`.
 /// `$WOW_PARALLAX_DEPTH` overrides it for tuning.
-pub const PARALLAX_DEPTH: f32 = 0.08;
+pub const PARALLAX_DEPTH: f32 = 0.12;
 
 /// Parallax is gone by this distance (yd) from the camera, faded in from 40 % of it: beyond, the
 /// offset is under a pixel and only costs time.
