@@ -1,13 +1,12 @@
 # Setting up benilla (Everwood graphics)
 
-How to build this repository on Windows, macOS or Linux, point it at your game files, and add the
-normal maps. No programming is needed: you copy a few commands and run them.
+How to build this repository on Linux or macOS, point it at your game files, and add the normal
+maps. No programming is needed: you copy a few commands and run them.
+
+Windows is not supported yet.
 
 ## 1. Install the tools (once)
 
-- **Windows:** install [Rust](https://rustup.rs) by running `rustup-init.exe`. When it offers the
-  Visual Studio build tools, accept: they are the C compiler benilla needs. Also install
-  [Git](https://git-scm.com/download/win).
 - **macOS:** in Terminal, run `xcode-select --install` (the C compiler and Git), then install
   [Rust](https://rustup.rs).
 - **Linux:** install [Rust](https://rustup.rs), Git, a C compiler, pkg-config and the ALSA and udev
@@ -45,7 +44,7 @@ cargo run --release -p benilla
 ```
 
 The first build takes several minutes; later ones are quick. After that, the same command starts the
-game, or start the built program directly: `target/release/benilla` (`benilla.exe` on Windows).
+game, or start the built program directly: `target/release/benilla`.
 
 The first start writes `benilla-config/config.toml` with this project's settings (realm
 `play.octowow.st` included). If the game cannot find your files, it asks you to pick the folder:
@@ -56,8 +55,7 @@ set `dataPath` in `benilla-config/config.toml` to the full path of the `Data` fo
 
 ## 5. Check that everything was found
 
-On Linux and macOS the game writes `logs/latest.log` in the `benilla-octo` folder. On Windows, read
-the same lines in the window the game was started from. Look for:
+The game writes `logs/latest.log` in the `benilla-octo` folder. Look for:
 
 | Line | Meaning |
 |---|---|
