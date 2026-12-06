@@ -3,9 +3,11 @@
 //!
 //! - `logs/run_<stamp>.log`: stdout and stderr together, as they appeared on screen, with
 //!   `logs/latest.log` linked to the newest.
-//! - `logs/errors_<stamp>.log`: only the addon/Lua failures and crashes (a line naming
-//!   `ui_script`, `panicked` or `RUST_BACKTRACE`, or starting `thread `) and the 6 lines after
-//!   each, where a Lua traceback or a panic's message is. `logs/errors.log` links to the newest.
+//! - `logs/errors_<stamp>.log`: only the addon/Lua failures and crashes (a warning or error
+//!   naming `ui_script`, a line naming `panicked` or `RUST_BACKTRACE`, or one starting `thread `)
+//!   and up to 6 lines after each (stopping at the next log line), where a Lua traceback or a
+//!   panic's message is.
+//!   `logs/errors.log` links to the newest.
 //!
 //! `logs/` sits beside the state folder ([`crate::local_state::home`]): the project folder on a
 //! dev build, beside the binary on a player build. A capture run, which has no state folder,
@@ -45,16 +47,45 @@ pub(crate) fn finish() {
     imp::finish();
 }
 
-/// Does this line start an entry in the errors file? `run.sh`'s
-/// `grep -E "ui_script|panicked|RUST_BACKTRACE|^thread "`.
+/// Does this line start an entry in the errors file? A crash (`panicked`, `RUST_BACKTRACE`, a
+/// line starting `thread `), or a script failure: a `WARN` or `ERROR` log line naming
+/// `ui_script`. Every log line from the script modules names `ui_script` in its target, so the
+/// level is what tells a Lua error from the interface's ordinary progress lines.
 fn is_error_line(line: &[u8]) -> bool {
+    let has = |needle: &[u8]| line.windows(needle.len()).any(|w| w == needle);
     line.starts_with(b"thread ")
-        || [&b"ui_script"[..], b"panicked", b"RUST_BACKTRACE"]
-            .iter()
-            .any(|needle| line.windows(needle.len()).any(|w| w == *needle))
+        || has(b"panicked")
+        || has(b"RUST_BACKTRACE")
+        || (has(b"ui_script") && matches!(log_level(line), Some(b"WARN" | b"ERROR")))
 }
 
-/// Lines kept after each error line, `grep -A 6`.
+/// A log line's level: the word after its timestamp (`2026-…Z  WARN target: …`), read past the
+/// terminal colour codes the logger adds. `None` for a line that is not a log line.
+fn log_level(line: &[u8]) -> Option<&[u8]> {
+    let mut words = line
+        .split(|&b| b == b' ')
+        .map(strip_colour)
+        .filter(|w| !w.is_empty());
+    let stamp = words.next()?;
+    if !(stamp.first()?.is_ascii_digit() && stamp.ends_with(b"Z")) {
+        return None;
+    }
+    words.next()
+}
+
+/// A word without the `ESC [ … m` colour codes around it (the logger only adds them at its ends).
+fn strip_colour(mut w: &[u8]) -> &[u8] {
+    while let Some(rest) = w.strip_prefix(b"\x1b[") {
+        w = rest.iter().position(|&b| b == b'm').map_or(&[][..], |i| &rest[i + 1..]);
+    }
+    if let Some(i) = w.iter().position(|&b| b == 0x1b) {
+        w = &w[..i];
+    }
+    w
+}
+
+/// Lines kept after each error line: its continuation (a Lua traceback, a panic's message), up
+/// to this many, ending early at the next log line, which belongs to something else.
 const AFTER: usize = 6;
 
 /// The errors-file filter, fed whole lines.
@@ -69,9 +100,10 @@ impl ErrorFilter {
     fn keep(&mut self, line: &[u8]) -> bool {
         if is_error_line(line) {
             self.after = AFTER;
-        } else if self.after > 0 {
+        } else if self.after > 0 && log_level(line).is_none() {
             self.after -= 1;
         } else {
+            self.after = 0;
             return false;
         }
         if line.iter().any(|b| !b.is_ascii_whitespace()) {
@@ -299,9 +331,14 @@ mod tests {
             .collect()
     }
 
+    /// A log line as the logger writes it to a terminal, colour codes included.
+    const LUA_ERROR: &str = "\x1b[2m2026-12-06T04:03:34.712751Z\x1b[0m \x1b[33m WARN\x1b[0m \
+        \x1b[1msystem\x1b[0m: benilla_app::ui_script::extract: ui_script: runtime error: \
+        Blizzard_InspectUI\\InspectTalentsFrame.lua:82: attempt to index nil";
+
     #[test]
-    fn the_filter_is_run_sh_s_grep_with_six_lines_after() {
-        let mut input = vec!["boot", "ERROR ui_script: addon Foo: attempt to index nil"];
+    fn the_filter_keeps_a_lua_error_and_six_lines_after() {
+        let mut input = vec!["boot", LUA_ERROR];
         let tail = ["t1", "t2", "t3", "t4", "t5", "t6", "t7 dropped"];
         input.extend(tail);
         let kept = run(&input);
@@ -326,11 +363,46 @@ mod tests {
         assert!(run(&["INFO render: up", "normal maps: 53805 indexed"]).is_empty());
     }
 
+    /// The script modules' progress lines name `ui_script` in their target at INFO: they are not
+    /// failures, with or without colour.
+    #[test]
+    fn script_progress_at_info_is_not_an_error() {
+        let coloured = "\x1b[2m2026-12-06T19:55:30.684314Z\x1b[0m \x1b[32m INFO\x1b[0m \
+            \x1b[1msystem\x1b[0m: benilla_app::ui_script::lifecycle: ui_script: loaded";
+        let plain = "2026-12-06T19:55:30.684314Z  INFO benilla_app::ui_script: ui_script: up";
+        assert!(run(&[coloured, plain]).is_empty());
+    }
+
+    #[test]
+    fn a_script_error_at_either_level_with_or_without_colour_is_kept() {
+        for line in [
+            LUA_ERROR,
+            "2026-12-06T04:03:34.712751Z  WARN benilla_app::ui_script: ui_script: chunk failed",
+            "2026-12-06T04:03:34.712751Z ERROR benilla_app::ui_script: ui_script: VM init failed",
+        ] {
+            assert!(is_error_line(line.as_bytes()), "{line}");
+        }
+        assert!(!is_error_line(b"2026-12-06T04:03:34Z  WARN benilla_world::zone: late map"));
+    }
+
+    /// The tail is the error's own continuation: the next log line is about something else.
+    #[test]
+    fn the_next_log_line_ends_the_tail() {
+        let kept = run(&[
+            LUA_ERROR,
+            "stack traceback:",
+            "\t[C]: in function 'error'",
+            "2026-12-06T04:03:34.800000Z  INFO benilla_world::terrain: chunk loaded",
+            "not a continuation any more",
+        ]);
+        assert_eq!(kept.len(), 3, "{kept:?}");
+    }
+
     #[test]
     fn an_error_inside_the_tail_extends_it() {
         let mut lines = vec!["x panicked"];
         lines.extend(["a"; 5]);
-        lines.push("ui_script again");
+        lines.push(LUA_ERROR);
         lines.extend(["b"; 6]);
         lines.push("gone");
         let kept = run(&lines);
