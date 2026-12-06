@@ -26,7 +26,7 @@ it finds the game files: you never type their location.
 In a terminal (on Linux, Git may need installing first: `sudo apt install git` on Ubuntu):
 
 ```sh
-git clone <this repository's address> benilla-octo
+git clone https://github.com/wizard-dwarf-dragon/clinet_clone.git benilla-octo
 cd benilla-octo
 ./install.sh
 ```
@@ -34,7 +34,8 @@ cd benilla-octo
 The script:
 
 1. installs the build tools if they are missing (it may ask for your password),
-2. installs Rust if it is missing,
+2. installs Rust through rustup if it is missing, and the exact Rust version this repository
+   builds with (also when your system already has an older Rust),
 3. asks where your WoW folder is (drag the folder into the terminal and press Enter),
 4. builds the game. The first build takes several minutes.
 

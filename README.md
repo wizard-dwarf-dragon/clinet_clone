@@ -19,8 +19,15 @@ extra to install.
 | ![pfUI in its frame-layout mode](docs/screenshots/pfui-layout.jpg) | ![The AddOns page of the Options window](docs/screenshots/addons-options.jpg) |
 | pfUI running, shown in its frame-layout mode | The AddOns page in the Options window |
 
-**Setting it up:** on Linux or macOS, clone the repository and run `./install.sh`.
-[`SETUP.md`](SETUP.md) has the details, including the normal maps. Windows is not supported yet.
+**Setting it up** on Linux or macOS (Windows is not supported yet):
+
+```sh
+git clone https://github.com/wizard-dwarf-dragon/clinet_clone.git benilla-octo
+cd benilla-octo
+./install.sh
+```
+
+[`SETUP.md`](SETUP.md) has the details, including where the game files and normal maps go.
 
 **This repository is maintained and will stay open source. Contributions are welcome:** open an issue or a
 pull request.

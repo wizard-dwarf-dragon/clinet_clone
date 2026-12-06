@@ -49,17 +49,31 @@ and the ALSA and udev development packages with your package manager, then run .
 }
 
 # 2. Rust, through rustup. The repository names the exact version it builds with
-#    (rust-toolchain.toml), and rustup fetches that on the first build.
+#    (rust-toolchain.toml), and only rustup reads that: it fetches the version on the first build.
+#    A Rust from the system's packages is often older, so rustup goes in beside it and comes first.
 install_rust() {
-    if ! command -v cargo >/dev/null && [ -x "$HOME/.cargo/bin/cargo" ]; then
-        export PATH="$HOME/.cargo/bin:$PATH"
-    fi
-    if command -v cargo >/dev/null; then
+    local bin="${CARGO_HOME:-$HOME/.cargo}/bin"
+    export PATH="$bin:$PATH"
+    if command -v rustup >/dev/null; then
         return
     fi
-    say "Installing Rust"
+    say "Installing Rust (rustup)"
+    if command -v cargo >/dev/null; then
+        echo "Found $(cargo --version) from the system. benilla builds with the version named in"
+        echo "rust-toolchain.toml, which rustup provides; it is installed beside the system's."
+        echo "rustup will warn (even with an 'error:' line) that Rust is already installed: expected."
+    fi
     curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
-    export PATH="$HOME/.cargo/bin:$PATH"
+    command -v rustup >/dev/null || fail "Rust did not install; see the messages above."
+}
+
+# The version rust-toolchain.toml names, installed now rather than left to the first build (some
+# rustup releases do not fetch it on their own). Quick when it is already there.
+install_toolchain() {
+    local channel
+    channel="$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)"
+    [ -n "$channel" ] || fail "rust-toolchain.toml names no channel."
+    rustup toolchain install "$channel" --profile minimal --component clippy --component rustfmt
 }
 
 # True when a folder holds the game's .MPQ archives (any case).
@@ -108,6 +122,7 @@ link_game_files() {
 
 install_build_tools
 install_rust
+install_toolchain
 link_game_files
 
 say "Building the game (several minutes the first time)"
