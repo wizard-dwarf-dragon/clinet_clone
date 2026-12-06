@@ -112,12 +112,15 @@ link_game_files() {
     fi
     ln -s "$dir" WoW
     echo "Linked: WoW -> $dir"
-    if [ -d "$dir/NormalMaps" ] || [ -d "$dir/../NormalMaps" ]; then
-        echo "Normal maps: found."
-    else
-        echo "Normal maps: not found. Put the NormalMaps folder next to Data (or next to $dir)"
-        echo "for the extra surface detail; the game runs without it."
-    fi
+    local maps
+    for maps in NormalMaps DepthMaps; do
+        if [ -d "$dir/$maps" ] || [ -d "$dir/../$maps" ]; then
+            echo "$maps: found."
+        else
+            echo "$maps: not found. Put the $maps folder next to Data (or next to $dir)"
+            echo "for the extra surface detail; the game runs without it."
+        fi
+    done
 }
 
 install_build_tools

@@ -222,6 +222,8 @@ fn strip_sampler_marker(path: &str) -> Option<String> {
     matches!(tag, "rc" | "cr" | "cc").then(|| format!("{base}.{ext}"))
 }
 
+pub mod depth_maps;
+mod map_folder;
 pub mod normal_maps;
 
 /// Register the `mpq://` source on `app`, backed by the patch chain at `data_dir`. Call it before
