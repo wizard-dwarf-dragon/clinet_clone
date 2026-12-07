@@ -46,16 +46,21 @@ enum Command {
         /// Output file to write the extracted bytes to.
         output: PathBuf,
     },
-    /// Export the colour textures a block of map tiles draws (terrain layers and the textures of
-    /// the WMOs placed there) as PNGs at their lowercase paths, plus a `list.txt` of them.
+    /// Export colour textures as PNGs at their lowercase paths, plus a `list.txt` of them: those a
+    /// block of map tiles draws (terrain layers and the textures of the WMOs placed there), or
+    /// with `--all` every lit surface texture (all but UI art and minimap tiles).
     Textures {
-        /// Map directory name, e.g. `Azeroth`.
-        map: String,
-        /// Tile block `X0-X1,Y0-Y1`, inclusive; repeat for more blocks.
-        #[arg(long, required = true)]
-        tiles: Vec<String>,
         /// Output folder.
         out: PathBuf,
+        /// Map directory name for `--tiles`, e.g. `Azeroth`.
+        #[arg(long, requires = "tiles")]
+        map: Option<String>,
+        /// Tile block `X0-X1,Y0-Y1`, inclusive; repeat for more blocks.
+        #[arg(long, requires = "map")]
+        tiles: Vec<String>,
+        /// Every lit surface texture in the chain.
+        #[arg(long, conflicts_with_all = ["map", "tiles"])]
+        all: bool,
     },
     /// Decode a BLP texture from the archive and write it as a PNG.
     Blp {
@@ -670,14 +675,27 @@ fn main() -> Result<()> {
                 out.as_deref(),
             )?;
         }
-        Command::Textures { map, tiles, out } => {
-            let mut all = Vec::new();
-            for spec in &tiles {
-                all.extend(textures::parse_tiles(spec)?);
-            }
-            all.sort_unstable();
-            all.dedup();
-            textures::textures(&mut chain, &map, &all, &out)?;
+        Command::Textures {
+            out,
+            map,
+            tiles,
+            all,
+        } => {
+            let wanted = if all {
+                textures::all_textures(&chain)?
+            } else {
+                let Some(map) = map else {
+                    anyhow::bail!("textures: give --all, or --map with one or more --tiles");
+                };
+                let mut blocks = Vec::new();
+                for spec in &tiles {
+                    blocks.extend(textures::parse_tiles(spec)?);
+                }
+                blocks.sort_unstable();
+                blocks.dedup();
+                textures::tile_textures(&chain, &map, &blocks)?
+            };
+            textures::export(&chain, &wanted, &out)?;
         }
         Command::Extract {
             internal_path,

@@ -1,18 +1,25 @@
-//! `textures`: export the colour textures a block of map tiles draws, terrain layers and the
-//! textures of every WMO placed there, as PNGs for an offline map generator.
+//! `textures`: export colour textures as PNGs for an offline map generator: either the ones a
+//! block of map tiles draws (terrain layers and the textures of every WMO placed there), or, with
+//! `--all`, every lit surface texture in the chain (everything but UI art and minimap tiles).
 //!
 //! Each texture lands at its lowercase archive path with `.png` for `.blp`
 //! (`tileset/elwynn/elwynngrassbase.png`), the layout `NormalMaps` uses, and `list.txt` names
-//! every one as `kind<TAB>path`, the kind `terrain` or `wmo`.
+//! every one as `kind<TAB>path`. The kind says whether the texture repeats across a surface:
+//! `terrain` (ground layers) and `wmo` (building textures) do, `model` (skins, atlases) does not.
 
 use std::collections::BTreeMap;
 use std::io::Cursor;
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use anyhow::{bail, Context, Result};
 use benilla_adt::ParsedAdt;
 use benilla_formats::Chain;
 use benilla_wmo::ParsedWmo;
+use rayon::prelude::*;
+
+/// Folders whose textures are never a lit surface: UI art and the minimap's tiles.
+const NOT_SURFACES: &[&str] = &["interface/", "textures/minimap/"];
 
 /// `X0-X1,Y0-Y1`, inclusive, into the tile coordinates it covers.
 pub fn parse_tiles(spec: &str) -> Result<Vec<(u32, u32)>> {
@@ -32,10 +39,14 @@ pub fn parse_tiles(spec: &str) -> Result<Vec<(u32, u32)>> {
         .collect())
 }
 
-pub fn textures(chain: &mut Chain, map: &str, tiles: &[(u32, u32)], out: &Path) -> Result<()> {
-    // Lowercase forward-slash path -> kind; terrain wins when a texture is both.
-    let mut wanted: BTreeMap<String, &str> = BTreeMap::new();
-    let mut wmos: BTreeMap<String, ()> = BTreeMap::new();
+/// The textures a block of tiles draws: lowercase forward-slash path -> kind.
+pub fn tile_textures(
+    chain: &Chain,
+    map: &str,
+    tiles: &[(u32, u32)],
+) -> Result<BTreeMap<String, &'static str>> {
+    let mut wanted = BTreeMap::new();
+    let mut wmos = Vec::new();
     let mut found_tiles = 0;
     for &(x, y) in tiles {
         let name = format!("World\\Maps\\{map}\\{map}_{x}_{y}.adt");
@@ -48,14 +59,61 @@ pub fn textures(chain: &mut Chain, map: &str, tiles: &[(u32, u32)], out: &Path) 
         for t in &adt.textures {
             wanted.insert(key(t), "terrain");
         }
-        for w in &adt.wmos {
-            wmos.insert(w.replace('/', "\\"), ());
-        }
+        wmos.extend(adt.wmos.iter().map(|w| w.replace('/', "\\")));
     }
     if found_tiles == 0 {
         bail!("no {map} tiles found in that range");
     }
-    for wmo in wmos.keys() {
+    wmos.sort_unstable();
+    wmos.dedup();
+    add_wmo_textures(chain, &wmos, &mut wanted);
+    println!("{found_tiles} tiles, {} WMOs", wmos.len());
+    Ok(wanted)
+}
+
+/// Every lit surface texture in the chain: lowercase forward-slash path -> kind.
+pub fn all_textures(chain: &Chain) -> Result<BTreeMap<String, &'static str>> {
+    let files = chain.list().context("listing chain contents")?;
+    let mut wanted = BTreeMap::new();
+    let mut wmo_roots = Vec::new();
+    for f in &files {
+        let k = key(&f.name);
+        if k.ends_with(".blp") && !NOT_SURFACES.iter().any(|p| k.starts_with(p)) {
+            let kind = if k.starts_with("tileset/") {
+                "terrain"
+            } else {
+                "model"
+            };
+            wanted.insert(k, kind);
+        } else if is_wmo_root(&k) {
+            wmo_roots.push(f.name.clone());
+        }
+    }
+    let mut wmo_named = BTreeMap::new();
+    add_wmo_textures(chain, &wmo_roots, &mut wmo_named);
+    for path in wmo_named.keys() {
+        if let Some(kind) = wanted.get_mut(path) {
+            if *kind == "model" {
+                *kind = "wmo";
+            }
+        }
+    }
+    println!("{} textures, {} WMO roots", wanted.len(), wmo_roots.len());
+    Ok(wanted)
+}
+
+/// A WMO root, not one of its `_NNN.wmo` group files.
+fn is_wmo_root(path: &str) -> bool {
+    let Some(stem) = path.strip_suffix(".wmo") else {
+        return false;
+    };
+    let tail = stem.rsplit('_').next().unwrap_or("");
+    !(tail.len() == 3 && tail.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Mark each texture the WMO roots name as `wmo`, unless it is already listed.
+fn add_wmo_textures(chain: &Chain, wmos: &[String], wanted: &mut BTreeMap<String, &'static str>) {
+    for wmo in wmos {
         let Ok(bytes) = chain.read(wmo) else {
             eprintln!("skipping {wmo}: not in the chain");
             continue;
@@ -70,32 +128,58 @@ pub fn textures(chain: &mut Chain, map: &str, tiles: &[(u32, u32)], out: &Path) 
             Err(e) => eprintln!("skipping {wmo}: {e}"),
         }
     }
+}
 
-    let mut list = String::new();
-    let (mut written, mut missing) = (0, 0);
-    for (path, kind) in &wanted {
-        let Some(stem) = path.strip_suffix(".blp") else {
-            continue;
-        };
-        let bytes = match chain.read(&path.replace('/', "\\")) {
-            Ok(b) => b,
-            Err(_) => {
-                missing += 1;
-                continue;
+/// Write each texture as a PNG under `out` (skipping ones already there) and `out/list.txt`.
+pub fn export(chain: &Chain, wanted: &BTreeMap<String, &'static str>, out: &Path) -> Result<()> {
+    let jobs: Vec<(&str, &str)> = wanted
+        .iter()
+        .filter_map(|(path, kind)| path.strip_suffix(".blp").map(|stem| (stem, *kind)))
+        .collect();
+    let (written, kept, failed) = (
+        AtomicUsize::new(0),
+        AtomicUsize::new(0),
+        AtomicUsize::new(0),
+    );
+    let listed: Vec<String> = jobs
+        .par_iter()
+        .filter_map(|&(stem, kind)| {
+            let png = out.join(format!("{stem}.png"));
+            if png.is_file() {
+                kept.fetch_add(1, Ordering::Relaxed);
+                return Some(format!("{kind}\t{stem}.png\n"));
             }
-        };
-        let png = out.join(format!("{stem}.png"));
-        if let Some(dir) = png.parent() {
-            std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
-        }
-        benilla_formats::blp_to_png(&bytes, &png).with_context(|| format!("decoding {path}"))?;
-        list.push_str(&format!("{kind}\t{stem}.png\n"));
-        written += 1;
-    }
-    std::fs::write(out.join("list.txt"), list).context("writing list.txt")?;
+            let done = chain
+                .read(&format!("{stem}.blp").replace('/', "\\"))
+                .and_then(|bytes| {
+                    if let Some(dir) = png.parent() {
+                        std::fs::create_dir_all(dir)?;
+                    }
+                    benilla_formats::blp_to_png(&bytes, &png)?;
+                    Ok(())
+                });
+            match done {
+                Ok(()) => {
+                    let n = written.fetch_add(1, Ordering::Relaxed) + 1;
+                    if n % 5000 == 0 {
+                        println!("{n} written");
+                    }
+                    Some(format!("{kind}\t{stem}.png\n"))
+                }
+                Err(e) => {
+                    eprintln!("skipping {stem}.blp: {e:#}");
+                    failed.fetch_add(1, Ordering::Relaxed);
+                    None
+                }
+            }
+        })
+        .collect();
+    std::fs::write(out.join("list.txt"), listed.concat()).context("writing list.txt")?;
     println!(
-        "{written} textures from {found_tiles} tiles and {} WMOs -> {} ({missing} named but absent)",
-        wmos.len(),
+        "{} written, {} already there, {} failed -> {}",
+        written.into_inner(),
+        kept.into_inner(),
+        failed.into_inner(),
         out.display()
     );
     Ok(())
@@ -108,5 +192,24 @@ fn key(name: &str) -> String {
         p
     } else {
         format!("{p}.blp")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wmo_roots_are_told_from_group_files() {
+        assert!(is_wmo_root(
+            "world/wmo/azeroth/buildings/goldshire/goldshire.wmo"
+        ));
+        assert!(!is_wmo_root(
+            "world/wmo/azeroth/buildings/goldshire/goldshire_000.wmo"
+        ));
+        assert!(is_wmo_root(
+            "world/wmo/dungeon/md_spidermine/md_spidermine.wmo"
+        ));
+        assert!(!is_wmo_root("world/wmo/a/b.blp"));
     }
 }
