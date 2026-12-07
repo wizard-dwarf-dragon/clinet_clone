@@ -17,6 +17,7 @@ mod m2dump;
 mod scan;
 mod shakecensus;
 mod spellvis;
+mod textures;
 mod thudcensus;
 
 /// Read WoW 1.12.1 asset archives (MPQ).
@@ -44,6 +45,17 @@ enum Command {
         internal_path: String,
         /// Output file to write the extracted bytes to.
         output: PathBuf,
+    },
+    /// Export the colour textures a block of map tiles draws (terrain layers and the textures of
+    /// the WMOs placed there) as PNGs at their lowercase paths, plus a `list.txt` of them.
+    Textures {
+        /// Map directory name, e.g. `Azeroth`.
+        map: String,
+        /// Tile block `X0-X1,Y0-Y1`, inclusive; repeat for more blocks.
+        #[arg(long, required = true)]
+        tiles: Vec<String>,
+        /// Output folder.
+        out: PathBuf,
     },
     /// Decode a BLP texture from the archive and write it as a PNG.
     Blp {
@@ -657,6 +669,15 @@ fn main() -> Result<()> {
                 },
                 out.as_deref(),
             )?;
+        }
+        Command::Textures { map, tiles, out } => {
+            let mut all = Vec::new();
+            for spec in &tiles {
+                all.extend(textures::parse_tiles(spec)?);
+            }
+            all.sort_unstable();
+            all.dedup();
+            textures::textures(&mut chain, &map, &all, &out)?;
         }
         Command::Extract {
             internal_path,
