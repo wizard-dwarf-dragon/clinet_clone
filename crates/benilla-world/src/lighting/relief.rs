@@ -35,7 +35,8 @@ fn softness() -> f32 {
     })
 }
 
-/// The parallax dial (`parallax`, 0..1). 0 = off. The settings bridge writes it.
+/// The parallax dial (`parallax`, 0..2; 1 = [`PARALLAX_DEPTH`]). 0 = off. The settings bridge
+/// writes it.
 #[derive(Resource, Clone, Copy, Debug, PartialEq, Default)]
 pub struct Parallax(pub f32);
 
@@ -67,7 +68,7 @@ pub(super) fn update_relief(
 ) {
     let amount = blend.0.clamp(0.0, 1.0);
     let soft = softness();
-    let depth = parallax.0.clamp(0.0, 1.0) * parallax_depth();
+    let depth = parallax.0.clamp(0.0, 2.0) * parallax_depth();
     if frame.height_blend != amount
         || frame.height_blend_soft != soft
         || frame.parallax_depth != depth

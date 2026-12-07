@@ -169,8 +169,8 @@ pub(crate) struct VideoConfig {
     // GFX (height blend): terrain height blending, 0..1 (0 = the stock splat exactly).
     // Bridged to `benilla_world::lighting::HeightBlend` by `dynamic_interior::bridge`.
     pub(crate) height_blend: f32,
-    // GFX (parallax): parallax strength (ground and static buildings), 0..1 (0 = sampled exactly
-    // as before).
+    // GFX (parallax): parallax strength (ground and static buildings), 0..2 (1 = full depth,
+    // 2 = double; 0 = sampled exactly as before).
     // Bridged to `benilla_world::lighting::Parallax` by `dynamic_interior::bridge`.
     pub(crate) parallax: f32,
     /// Brightness of lava lighting its surroundings, 0..4; 0 disables the glow.
@@ -588,7 +588,7 @@ pub(crate) fn on_cvar(
         // GFX (height blend): 0 is meaningful (the stock splat, bit for bit).
         "heightblend" => cfg.height_blend = v.clamp(0.0, 1.0),
         // GFX (parallax): 0 is meaningful (everything sampled exactly as before).
-        "parallax" => cfg.parallax = v.clamp(0.0, 1.0),
+        "parallax" => cfg.parallax = v.clamp(0.0, 2.0),
         "lavalightgain" => cfg.lava_light_gain = v.clamp(0.0, 4.0),
         "worldshadows" => cfg.world_shadows = ev.flag(),
         "charactershadows" => cfg.character_shadows = ev.flag(),

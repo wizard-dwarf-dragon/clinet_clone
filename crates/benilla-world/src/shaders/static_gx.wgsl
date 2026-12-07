@@ -1562,8 +1562,13 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
                 n_face = -n_face;
             }
         }
+        // Relief stays whole down to shallow angles, where parallax shows best: only the last
+        // few degrees before looking exactly along the face (cosine 0.05 to 0.02, where the
+        // slide grows without bound) fade it. Up to 48 steps there: a ray along the surface
+        // crosses the most texture.
         let ray = parallax_hook::parallax_ray(
             cam_off, dpx, dpy, duvx, duvy, n_face, wow_light.monkey.relief,
+            vec2<f32>(0.02, 0.05), 48.0,
         );
         let n_layer = i32(n_slot - 1u);
         uv_p = parallax_hook::parallax_march(

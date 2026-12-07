@@ -8,11 +8,8 @@
 // blue and marches its two heaviest layers; static_gx keeps it in the normal maps' alpha and marches
 // one layer. Identifiers carry no trailing digits (naga_oil's import mangling trips on them).
 
-// Below this cosine between the view and the surface, parallax is gone: at grazing angles the
-// march smears the texture sideways.
-const PARALLAX_GRAZE_OFF: f32 = 0.08;
-// ...and above this, it is at full strength.
-const PARALLAX_GRAZE_FULL: f32 = 0.25;
+// The march's hard cap on steps (the loop bound); a ray asks for at most this many.
+const PARALLAX_MAX_STEPS: i32 = 64;
 // The ground's yards per texture repeat (a 33.33 yd chunk tiles its layers 8 times): the scale
 // `relief.z` was chosen at. A texture spread smaller gets proportionally less depth (a small
 // prop's stones sink less than the ground's), but never more: a low-resolution texture stretched
@@ -31,8 +28,10 @@ struct ParallaxRay {
 // screen derivatives `dpx`/`dpy` of that offset and `duvx`/`duvy` of its UV, on a surface of
 // normal `n`. The UV gradients over the surface are solved exactly (`grad_u · dp = du`), so the
 // depth is in yards whatever a texture's tiling. Depth fades with distance (from 40 % of
-// `relief.w` to `relief.w`) and at grazing angles; steps run from 8 looking straight on to 24 at
-// a grazing angle.
+// `relief.w` to `relief.w`) and, by the receiver's `graze` (x: the view-surface cosine where it is
+// gone, y: where it is whole), at grazing angles. Steps run from 8 looking straight on to
+// `max_steps` (at most `PARALLAX_MAX_STEPS`) looking along the surface, where the ray crosses the
+// most texture.
 fn parallax_ray(
     cam_off: vec3<f32>,
     dpx: vec3<f32>,
@@ -41,6 +40,8 @@ fn parallax_ray(
     duvy: vec2<f32>,
     n: vec3<f32>,
     relief: vec4<f32>,
+    graze: vec2<f32>,
+    max_steps: f32,
 ) -> ParallaxRay {
     var r: ParallaxRay;
     r.shift = vec2<f32>(0.0);
@@ -49,7 +50,7 @@ fn parallax_ray(
     let v = -cam_off / max(dist, 1.0e-6); // to the eye
     let ndv = dot(n, v);
     let fade = (1.0 - smoothstep(relief.w * 0.4, relief.w, dist))
-        * smoothstep(PARALLAX_GRAZE_OFF, PARALLAX_GRAZE_FULL, ndv);
+        * smoothstep(graze.x, graze.y, ndv);
     let dpy_perp = cross(dpy, n);
     let dpx_perp = cross(n, dpx);
     let det = dot(dpx, dpy_perp);
@@ -66,7 +67,7 @@ fn parallax_ray(
     let scale = clamp((1.0 / uv_per_yd) / PARALLAX_REF_YD_PER_UV, 0.0, 1.0);
     // A point `d` yd deep along the ray lies `d / ndv` back along `v`.
     r.shift = -vec2<f32>(dot(grad_u, v), dot(grad_v, v)) * (relief.z * scale * fade / ndv);
-    r.steps = mix(24.0, 8.0, clamp(ndv, 0.0, 1.0));
+    r.steps = mix(min(max_steps, f32(PARALLAX_MAX_STEPS)), 8.0, clamp(ndv, 0.0, 1.0));
     return r;
 }
 
@@ -116,7 +117,7 @@ fn parallax_march(
     var d = parallax_depth(tex, samp, cur, la, lb, wb, mask, gx, gy);
     var prev_d = d;
     // The ray reaches depth 1 by `steps`, where every texel is above it: the loop always ends there.
-    for (var i = 0; i < 24; i++) {
+    for (var i = 0; i < PARALLAX_MAX_STEPS; i++) {
         if (depth >= d) {
             break;
         }

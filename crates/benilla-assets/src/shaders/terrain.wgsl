@@ -654,7 +654,11 @@ fn terrain_parallax(
     li: vec4<i32>,
     relief: vec4<f32>,
 ) -> vec2<f32> {
-    let ray = parallax_hook::parallax_ray(cam_off, dpx, dpy, duvx, duvy, n, relief);
+    // The ground keeps its grazing fade (gone below a cosine of 0.08, whole above 0.25) and 24
+    // steps at most.
+    let ray = parallax_hook::parallax_ray(
+        cam_off, dpx, dpy, duvx, duvy, n, relief, vec2<f32>(0.08, 0.25), 24.0,
+    );
     if (ray.steps <= 0.0) {
         return uv;
     }
