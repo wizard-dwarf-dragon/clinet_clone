@@ -59,14 +59,23 @@ and binds a depth map only where the file exists, so a missing folder just means
 Standard steep parallax with refinement, in the fragment shader:
 
 - The view direction goes into tangent space using the existing screen-derivative frame.
-- March along it through the depth map in layers: 8 steps looking straight down up to 24 at
-  grazing angles. The last two samples are interpolated for a smooth result (no stair steps).
+- March along it through the depth map in layers: 8 steps looking straight down, up to 24
+  (terrain) or 48 (buildings) at grazing angles. The last two samples are interpolated for a smooth result (no stair steps).
 - The resulting UV offset is used for **every** texture fetch of that surface: colour, normal
   map, sheen mask.
 - Inside the loop, samples use explicit gradients (`textureSampleGrad`, from the original UV), so
   mip selection stays stable and the loop is legal in non-uniform control flow.
 - **Fades out** with distance (full to ~20 yd, gone by ~50 yd: beyond that the offset is
-  sub-pixel and only costs time) and at very grazing angles (where parallax smears).
+  sub-pixel and only costs time) and at grazing angles: terrain between view-surface cosines
+  0.25 and 0.08; buildings only between 0.05 and 0.02 (just before looking exactly along the
+  surface, where the offset grows without bound), so their relief stays whole at shallow angles.
+- On buildings the ray follows the **triangle's real plane** (from screen derivatives), not the
+  model's normal: many WMO blocks average their vertex normals across corners, and the march
+  smeared flat faces with them. Lighting keeps the model normal.
+- Depth is relative to the texture's size: a texture spread smaller than the ground's gets
+  proportionally less, never more (more smeared low-resolution textures).
+- The march lives in one shared shader module, `parallax_hook.wgsl`; on buildings the depth rides
+  in the normal maps' alpha.
 - Depth is not written. The surface stays where the mesh is, so shadows, AO, water refraction and
   decals are unaffected.
 
@@ -85,7 +94,8 @@ Standard steep parallax with refinement, in the fragment shader:
 
 ## Settings
 
-- One CVar, `parallax`, 0..1 (strength; 0 = off, the image exactly as today). It rides
+- One CVar, `parallax`, 0..2 (1 = full depth, 12 cm; 2 = double; 0 = off, the image exactly as
+  before). It rides
   `MonkeyFrame` row 18 (`relief.z` = strength, `relief.w` = fade distance), so it changes live
   with no material rebuild.
 - Presets: Off on Classic, Low and Medium; on at High and Ultra (it's the most GPU-expensive of
@@ -108,7 +118,9 @@ as the renderScale numbers).
 2. **Terrain parallax** + the `parallax` CVar and presets. Test: the cobble road at the Ironforge
    gate, Elwynn's dirt paths.
 3. **Static scenery parallax** (`static_gx`). Test: Ironforge's walls and floors, Stormwind's
-   cobbles.
+   cobbles. **Done** (2026-12-06, checked in Ironforge).
+3.5. **Better maps with DeepBump** (planned): the remaining artifacts on buildings are the
+   brightness-derived maps (painted dark frames read as pits; thin deep rims at texture edges).
 4. **Models**, the Options slider, tuning; then optional self-shadowing.
 
 ## Risks
@@ -116,7 +128,8 @@ as the renderScale numbers).
 - **Brightness-derived heights:** de-lighting reduces the problem but can't remove it fully.
   Some textures may need their depth turned down or off: `crates/benilla-depthgen/overrides.txt`
   fixes those, one line each.
-- **Swimming at grazing angles:** handled by the angle fade and step count; tuned in-game.
+- **Swimming at grazing angles:** handled by the step count (and, on terrain, the angle fade);
+  tuned in-game.
 - **Texture seams on atlased textures:** why characters are excluded.
 - **Cost on weaker GPUs:** off below High.
 

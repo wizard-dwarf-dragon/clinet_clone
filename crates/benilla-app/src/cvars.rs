@@ -1237,7 +1237,7 @@ pub(crate) const REGISTERED: &[Registered] = &[
         "parallax",
         "0",
         "benilla's own: parallax depth on the ground and buildings, cobbles and cracks sink in and \
-         shift as the camera moves, 0..1 (0 = Off)",
+         shift as the camera moves, 0..2 (1 = full depth, 0 = Off)",
     ),
     // GFX (moonlight): the moon as a light on top of the stock night.
     ours(
