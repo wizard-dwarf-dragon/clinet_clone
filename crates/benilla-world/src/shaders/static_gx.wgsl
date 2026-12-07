@@ -1548,8 +1548,22 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
     let marchable = n_slot != 0u && (in.word & WORD_TEXTURED) != 0u
         && (in.word & WORD_UNLIT) == 0u && wrap_x && wrap_y && dot(n_geo, n_geo) >= 0.5;
     if (par_on && marchable) {
+        // The ray follows the triangle's real plane, from the screen derivatives above, not the
+        // model's normal: many WMO blocks average their vertex normals across 90° corners, so
+        // near an edge `n_geo` leans up to 45° off the face, the march misjudges the viewing
+        // angle, and the texture smeared across flat faces (Ironforge's forges and ledges).
+        // Lighting keeps `n_geo`. Flipped to the model normal's side; a degenerate triangle
+        // keeps `n_geo`.
+        let fc = cross(dpx, dpy);
+        var n_face = n_geo;
+        if (dot(fc, fc) > 1.0e-20) {
+            n_face = normalize(fc);
+            if (dot(n_face, n_geo) < 0.0) {
+                n_face = -n_face;
+            }
+        }
         let ray = parallax_hook::parallax_ray(
-            cam_off, dpx, dpy, duvx, duvy, n_geo, wow_light.monkey.relief,
+            cam_off, dpx, dpy, duvx, duvy, n_face, wow_light.monkey.relief,
         );
         let n_layer = i32(n_slot - 1u);
         uv_p = parallax_hook::parallax_march(
