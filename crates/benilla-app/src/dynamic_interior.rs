@@ -75,6 +75,8 @@ fn bridge(
     height_blend: Option<ResMut<benilla_world::lighting::HeightBlend>>,
     // GFX (parallax): the terrain parallax dial (Option: absent in headless tests).
     parallax: Option<ResMut<benilla_world::lighting::Parallax>>,
+    // GFX (parallax self-shadow / depth occlusion): their dials (Option: absent in headless tests).
+    parallax_shade: Option<ResMut<benilla_world::lighting::ParallaxShade>>,
 ) {
     if let Some(mut moon_light) = moon_light {
         if moon_light.0 != video.moon_light {
@@ -94,6 +96,15 @@ fn bridge(
     if let Some(mut parallax) = parallax {
         if parallax.0 != video.parallax {
             parallax.0 = video.parallax;
+        }
+    }
+    if let Some(mut shade) = parallax_shade {
+        let want = benilla_world::lighting::ParallaxShade {
+            shadow: video.parallax_shadows,
+            occlusion: video.parallax_occlusion,
+        };
+        if *shade != want {
+            *shade = want;
         }
     }
     let tier = benilla_world::liquid::WaterQuality::from_cvar(f32::from(video.water_quality));

@@ -1239,6 +1239,20 @@ pub(crate) const REGISTERED: &[Registered] = &[
         "benilla's own: parallax depth on the ground and buildings, cobbles and cracks sink in and \
          shift as the camera moves, 0..2 (1 = full depth, 0 = Off)",
     ),
+    // GFX (parallax self-shadow): the relief's grooves fall into the sun's shade.
+    ours(
+        "parallaxShadows",
+        "0",
+        "benilla's own: parallax self-shadowing, grooves and gaps fall into shade away from the sun, \
+         0..1 (0 = Off; needs parallax)",
+    ),
+    // GFX (depth occlusion): the relief's grooves darken by their depth.
+    ours(
+        "parallaxOcclusion",
+        "0",
+        "benilla's own: parallax depth occlusion, grooves and gaps darken the deeper they are, 0..1 \
+         (0 = Off; needs parallax)",
+    ),
     // GFX (moonlight): the moon as a light on top of the stock night.
     ours(
         "moonLight",
@@ -3246,6 +3260,11 @@ pub(crate) const GRAPHICS_PRESETS: &[(&str, [&str; 5])] = &[
     // GFX (parallax): a look change AND the most GPU-costly of the surface features (a depth
     // march per ground pixel), so it waits for High.
     ("parallax",             ["0",    "0",   "0",      "1",    "1"]),
+    // GFX (parallax self-shadow): rides parallax's own march (a second, shorter march toward the
+    // sun), so it starts where parallax does.
+    ("parallaxShadows",      ["0",    "0",   "0",      "1",    "1"]),
+    // GFX (depth occlusion): an alternative under trial, off on every rung until chosen.
+    ("parallaxOcclusion",    ["0",    "0",   "0",      "0",    "0"]),
     ("zoneSkyboxes",         ["0",    "0",   "1",      "1",    "1"]),
     ("lampFog",              ["0",    "0",   "1",      "2",    "2"]),
     // GFX (volumetric light) / (moonlight): the shafts are a GPU pass (Medium = the cheap tier);
@@ -4596,7 +4615,7 @@ mod tests {
     /// disjointness that lets both labels be right at once.
     #[test]
     fn graphics_rows_are_registered_and_disjoint_from_the_lighting_ladder() {
-        assert_eq!(GRAPHICS_PRESETS.len(), 19, "add the row count with the row");
+        assert_eq!(GRAPHICS_PRESETS.len(), 21, "add the row count with the row");
         let cvars = fresh_registry();
         for (k, values) in GRAPHICS_PRESETS {
             assert!(cvars.get(k).is_some(), "{k}: not registered");
@@ -4821,6 +4840,8 @@ mod tests {
             ("normalMaps", "1"),
             ("heightBlend", "1"),
             ("parallax", "1"),
+            ("parallaxShadows", "1"),
+            ("parallaxOcclusion", "0"),
             ("skyDither", "1"),
             ("skyQuality", "2"),
             ("spellLightGain", "0.25"),
@@ -5148,6 +5169,9 @@ mod tests {
                     "heightBlend" => video.height_blend,
                     // GFX (parallax)
                     "parallax" => video.parallax,
+                    // GFX (parallax self-shadow) / (depth occlusion)
+                    "parallaxShadows" => video.parallax_shadows,
+                    "parallaxOcclusion" => video.parallax_occlusion,
                     _ => panic!("add the observer readback for {k}"),
                 };
                 assert_eq!(applied, value.parse::<f32>().unwrap(), "{name}/{k}");

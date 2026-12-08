@@ -642,6 +642,14 @@ fn nm_unpack(m: vec4<f32>) -> vec3<f32> {
 // so grooves and gaps sink in, shift with the view, and the stones in front hide what lies behind
 // them. Only the two layers with the most splat weight are marched (their depths, the normal
 // array's blue, mixed by weight and height-blended as the colour is: two fetches a step, not four).
+// What the ground's march hands back: the layer UV, the sun's share that reaches it (GFX parallax
+// self-shadow; 1 = all) and the albedo's darkening (GFX depth occlusion; 1 = none).
+struct TerrainRelief {
+    uv: vec2<f32>,
+    sun: f32,
+    occ: f32,
+}
+
 fn terrain_parallax(
     uv: vec2<f32>,
     cam_off: vec3<f32>,
@@ -653,14 +661,19 @@ fn terrain_parallax(
     w: vec4<f32>,
     li: vec4<i32>,
     relief: vec4<f32>,
-) -> vec2<f32> {
+) -> TerrainRelief {
+    var out: TerrainRelief;
+    out.uv = uv;
+    out.sun = 1.0;
+    out.occ = 1.0;
     // The ground keeps its grazing fade (gone below a cosine of 0.08, whole above 0.25) and 24
     // steps at most.
     let ray = parallax_hook::parallax_ray(
         cam_off, dpx, dpy, duvx, duvy, n, relief, vec2<f32>(0.08, 0.25), 24.0,
+        -normalize(wow_light.light_sun.xyz),
     );
     if (ray.steps <= 0.0) {
-        return uv;
+        return out;
     }
     // The two heaviest layers.
     var ia = 0;
@@ -675,10 +688,23 @@ fn terrain_parallax(
             ib = k;
         }
     }
-    return parallax_hook::parallax_march(
-        normal_array, splat_samp, uv, li[ia], li[ib], vec2<f32>(w[ia], w[ib]), relief.xy,
-        vec4<f32>(0.0, 0.0, 1.0, 0.0), duvx, duvy, ray,
+    let lw = vec2<f32>(w[ia], w[ib]);
+    let mask = vec4<f32>(0.0, 0.0, 1.0, 0.0);
+    let hit = parallax_hook::parallax_march(
+        normal_array, splat_samp, uv, li[ia], li[ib], lw, relief.xy, mask, duvx, duvy, ray,
     );
+    out.uv = hit.uv;
+    let shade = wow_light.monkey.relief_b;
+    if (shade.x > 0.0) {
+        out.sun = parallax_hook::parallax_self_shadow(
+            normal_array, splat_samp, hit, li[ia], li[ib], lw, relief.xy, mask, duvx, duvy, ray,
+            shade.x,
+        );
+    }
+    if (shade.y > 0.0) {
+        out.occ = parallax_hook::parallax_occlusion(hit, ray, shade.y);
+    }
+    return out;
 }
 
 @fragment
@@ -727,8 +753,13 @@ fn fragment(in: TerrainVsOut) -> @location(0) vec4<f32> {
     // render scale's mip bias folded in), so mip selection does not jump at the relief's edges.
     let par_on = relief.z > 0.0;
     var uv_l = tiled;
+    var par_sun = 1.0;
+    var par_occ = 1.0;
     if (par_on) {
-        uv_l = terrain_parallax(tiled, cam_off, dp1, dp2, duv1, duv2, n_geo, hw, li, relief);
+        let tr = terrain_parallax(tiled, cam_off, dp1, dp2, duv1, duv2, n_geo, hw, li, relief);
+        uv_l = tr.uv;
+        par_sun = tr.sun;
+        par_occ = tr.occ;
     }
     let gb = exp2(view.mip_bias);
     let gx = duv1 * gb;
@@ -804,6 +835,8 @@ fn fragment(in: TerrainVsOut) -> @location(0) vec4<f32> {
         color = s0.rgb * hw.x + s1.rgb * hw.y + s2.rgb * hw.z + s3.rgb * hw.w;
         specmask = s0.a * hw.x + s1.a * hw.y + s2.a * hw.z + s3.a * hw.w;
     }
+    // GFX (depth occlusion): grooves darken by their depth (×1 exactly when off).
+    color = color * par_occ;
 
     // STEP 3 (diffuse) arrives from the vertex stage, ALREADY summed (ambient + sun N·L + the
     // chunk's committed point lights) and ALREADY clamped — Gouraud of the clamped vertex
@@ -927,6 +960,17 @@ fn fragment(in: TerrainVsOut) -> @location(0) vec4<f32> {
                 * min(shadow_terms.y, 1.0);
             primary = clamp(primary + delta, vec3<f32>(0.0), vec3<f32>(1.0));
         }
+    }
+
+    // GFX (parallax self-shadow): take back the sun's share the relief itself blocks. Only the
+    // sun that still arrives counts (the realtime shadow's own share and the night fade-out are
+    // left alone), so a groove already in a tree's shadow is not darkened twice. The branch is not
+    // entered with the feature off.
+    if (par_sun < 1.0) {
+        let L = -normalize(wow_light.light_sun.xyz);
+        let sun_here = wow_light.light_diffuse.rgb * max(dot(n_lit, L), 0.0)
+            * sun_shadow_strength * world_shadow * min(shadow_terms.y, 1.0);
+        primary = clamp(primary - sun_here * (1.0 - par_sun), vec3<f32>(0.0), vec3<f32>(1.0));
     }
 
     // MCSH baked shadow. With `pixelShaders` and `specular` on, terrain is one pass through

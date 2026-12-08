@@ -785,6 +785,8 @@ pub(super) fn register(app: &mut App) {
         // GFX (height blend): the terrain height-blend dial (0 = the stock splat, bit for bit).
         .init_resource::<super::relief::HeightBlend>()
         .init_resource::<super::relief::Parallax>()
+        // GFX (parallax self-shadow / depth occlusion): both 0 = off.
+        .init_resource::<super::relief::ParallaxShade>()
         // MONKEY (sun shadow perf): the live PCF choice, extracted for `static_gx`'s hand-rolled
         // pipeline (every Bevy-material receiver keys off the view component instead).
         .init_resource::<ShadowFilterGaussian>()

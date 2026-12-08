@@ -94,7 +94,7 @@ Standard steep parallax with refinement, in the fragment shader:
 
 ## Settings
 
-- One CVar, `parallax`, 0..2 (1 = full depth, 12 cm; 2 = double; 0 = off, the image exactly as
+- One CVar, `parallax`, 0..2 (1 = full depth, 0.15 yd since step 3.8 (was 0.12); 2 = double; 0 = off, the image exactly as
   before). It rides
   `MonkeyFrame` row 18 (`relief.z` = strength, `relief.w` = fade distance), so it changes live
   with no material rebuild.
@@ -137,7 +137,9 @@ as the renderScale numbers).
 3.8. **More dramatic relief** (planned, after 3.75; the user found the relief subtle next to
    reference parallax images, 2026-12-08):
    - **Depth tuning:** try deeper settings with `WOW_PARALLAX_DEPTH` (restart, no code), pick a new
-     default (`PARALLAX_DEPTH`, 0.12 yd today) and raise the `parallax` cap above 2 if needed.
+     default (`PARALLAX_DEPTH`, was 0.12 yd) and raise the `parallax` cap above 2 if needed.
+     **Chosen 2026-12-08: 0.15 yd** (0.6 tore small props in Ironforge at their corners and waved the floors;
+     0.3 still smeared steep rock at the Gates of Ironforge).
      Check Ironforge's low-res forge textures for streaks at each depth.
    - **Self-shadowing** (decided: yes, no longer optional): a short march toward the sun from the
      hit point, so grooves fall into shade. Its own setting, since it costs about as much again.

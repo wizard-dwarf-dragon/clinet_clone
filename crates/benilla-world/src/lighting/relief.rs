@@ -40,9 +40,22 @@ fn softness() -> f32 {
 #[derive(Resource, Clone, Copy, Debug, PartialEq, Default)]
 pub struct Parallax(pub f32);
 
+/// GFX (parallax self-shadow / depth occlusion): the two shading dials, each 0..1 (0 = off;
+/// `parallaxShadows`, `parallaxOcclusion`). Row 19 of [`MonkeyFrame`]. They act only where
+/// parallax marches, so they do nothing with `parallax 0`. The settings bridge writes them.
+#[derive(Resource, Clone, Copy, Debug, PartialEq, Default)]
+pub struct ParallaxShade {
+    /// How far the relief shades itself from the sun.
+    pub shadow: f32,
+    /// How far the relief's depth darkens it.
+    pub occlusion: f32,
+}
+
 /// How deep (yd) the deepest point of a relief map sits below the surface at full `parallax`.
-/// `$WOW_PARALLAX_DEPTH` overrides it for tuning.
-pub const PARALLAX_DEPTH: f32 = 0.12;
+/// `$WOW_PARALLAX_DEPTH` overrides it for tuning. Chosen in game on the DeepBump maps: 0.6 tore
+/// small props at their corners and waved the floors (Ironforge), 0.3 still smeared steep rock
+/// (the Gates of Ironforge), 0.15 holds.
+pub const PARALLAX_DEPTH: f32 = 0.15;
 
 /// Parallax is gone by this distance (yd) from the camera, faded in from 40 % of it: beyond, the
 /// offset is under a pixel and only costs time.
@@ -64,8 +77,15 @@ fn parallax_depth() -> f32 {
 pub(super) fn update_relief(
     blend: Res<HeightBlend>,
     parallax: Res<Parallax>,
+    shade: Res<ParallaxShade>,
     mut frame: ResMut<MonkeyFrame>,
 ) {
+    let shadow = shade.shadow.clamp(0.0, 1.0);
+    let occlusion = shade.occlusion.clamp(0.0, 1.0);
+    if frame.parallax_shadow != shadow || frame.parallax_occlusion != occlusion {
+        frame.parallax_shadow = shadow;
+        frame.parallax_occlusion = occlusion;
+    }
     let amount = blend.0.clamp(0.0, 1.0);
     let soft = softness();
     let depth = parallax.0.clamp(0.0, 2.0) * parallax_depth();

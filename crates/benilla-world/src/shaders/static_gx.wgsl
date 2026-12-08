@@ -1542,6 +1542,10 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
     let gx = duvx * gb;
     let gy = duvy * gb;
     var uv_p = in.uv;
+    // GFX (parallax self-shadow): the sun's share that reaches the hit (1 = all); GFX (depth
+    // occlusion): the albedo's darkening (1 = none). Exactly 1 unless parallax marched.
+    var par_sun = 1.0;
+    var par_occ = 1.0;
 #ifndef GX_CUTOUT
     let rec_x = recs[in.word & 0xffffu].x;
     let n_slot = rec_x >> RECORD_NORMAL_SHIFT;
@@ -1568,13 +1572,27 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
         // crosses the most texture.
         let ray = parallax_hook::parallax_ray(
             cam_off, dpx, dpy, duvx, duvy, n_face, wow_light.monkey.relief,
-            vec2<f32>(0.02, 0.05), 48.0,
+            vec2<f32>(0.02, 0.05), 48.0, -normalize(wow_light.light_sun.xyz),
         );
         let n_layer = i32(n_slot - 1u);
-        uv_p = parallax_hook::parallax_march(
+        let hit = parallax_hook::parallax_march(
             normal_array, samp_repeat, in.uv, n_layer, n_layer, vec2<f32>(1.0, 0.0),
             vec2<f32>(0.0), vec4<f32>(0.0, 0.0, 0.0, 1.0), gx, gy, ray,
         );
+        uv_p = hit.uv;
+        // The sun-facing march runs only outdoors (no sun reaches a sealed room), and its shade
+        // leaves with the sun at night as the realtime shadow does.
+        let shade = wow_light.monkey.relief_b;
+        if (shade.x > 0.0 && (in.word & WORD_INTERIOR) == 0u) {
+            let ps = parallax_hook::parallax_self_shadow(
+                normal_array, samp_repeat, hit, n_layer, n_layer, vec2<f32>(1.0, 0.0),
+                vec2<f32>(0.0), vec4<f32>(0.0, 0.0, 0.0, 1.0), gx, gy, ray, shade.x,
+            );
+            par_sun = mix(1.0, ps, shadow_hook::sun_shadow_w(wow_light.fog_params.z));
+        }
+        if (shade.y > 0.0) {
+            par_occ = parallax_hook::parallax_occlusion(hit, ray, shade.y);
+        }
     }
 #endif
 
@@ -1679,7 +1697,8 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
             shadow_hook::moon_shadow_w(wow_light.fog_params.z),
             wow_light.monkey.misc.w,
         );
-        world_shadow = terms.x;
+        // GFX (parallax self-shadow): the relief's own shade joins the realtime one (×1 when off).
+        world_shadow = terms.x * par_sun;
         world_moon = terms.y;
         if (wow_light.monkey.moon.w > 0.0) {
             moon_add = moonlight_hook::moon_light(n_lit, wow_light.monkey.moon) * terms.z;
@@ -1722,7 +1741,8 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
     // attribute gives 1.0±ε, and base × 0.99999994 rounds about half the pixels one byte down.
     let has_vc = (in.word & WORD_HAS_VC) != 0u;
     let vc = select(vec4<f32>(1.0), in.color, has_vc);
-    let folded = select(base.rgb, base.rgb * vc.rgb, has_vc);
+    // GFX (depth occlusion): ×1 exactly when off.
+    let folded = select(base.rgb, base.rgb * vc.rgb, has_vc) * par_occ;
     var rgb: vec3<f32>;
     if ((in.word & WORD_WMO) != 0u) {
         // ---- WMO surfaces: wow_model.wgsl's is_wmo branch ----

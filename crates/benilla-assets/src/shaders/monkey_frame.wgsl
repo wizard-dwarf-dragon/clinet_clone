@@ -1,6 +1,6 @@
 #define_import_path benilla::monkey_frame
 
-// MONKEY (p0 MonkeyFrame): the graphics programme's per-frame block, 19 rows (304 B) appended to
+// MONKEY (p0 MonkeyFrame): the graphics programme's per-frame block, 20 rows (320 B) appended to
 // the shared light buffer right after the point-light table (`lighting::global_light`, packed from
 // the `MonkeyFrame` resource in `lighting/monkey_frame.rs`). Every receiver's `WowLight` mirror
 // declares it as `monkey: monkey_frame::MonkeyFrame` after `points`, so the offsets of everything
@@ -28,4 +28,7 @@ struct MonkeyFrame {
     // GFX (parallax): z = parallax depth (yd at the ground's texture scale, 0 = off; terrain and
     // static_gx), w = the distance (yd) it is gone by.
     relief: vec4<f32>,
+    // GFX (parallax self-shadow): x = its strength (0 = off). GFX (depth occlusion): y = its
+    // strength (0 = off). z, w unused.
+    relief_b: vec4<f32>,
 }
