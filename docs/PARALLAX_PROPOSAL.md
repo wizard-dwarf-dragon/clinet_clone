@@ -1,6 +1,6 @@
 # Proposal: parallax occlusion mapping from generated depth maps
 
-Status: **approved**. Depth generation (`benilla-depthgen`) is done; the game loading `DepthMaps` is next.
+Status: **approved**. Steps 1, 2, 3, 3.5, 3.75 and 3.8 are done (2026-12-08); step 4 (models) is next.
 
 ## Goal
 
