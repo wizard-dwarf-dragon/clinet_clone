@@ -178,6 +178,9 @@ pub(crate) struct VideoConfig {
     pub(crate) parallax_shadows: f32,
     // GFX (depth occlusion): grooves darkened by their depth, 0..1 (0 = off).
     pub(crate) parallax_occlusion: f32,
+    // GFX (interior relief): the normal maps tilt a room's fill light toward its fixture, 0..2
+    // (0 = off). Bridged with the two above.
+    pub(crate) interior_relief: f32,
     /// Brightness of lava lighting its surroundings, 0..4; 0 disables the glow.
     /// Published to `benilla_world::lighting::LavaLightGain` by `dynamic_interior::bridge`.
     pub(crate) lava_light_gain: f32,
@@ -469,6 +472,8 @@ impl Default for VideoConfig {
             parallax_shadows: 0.0,
             // GFX (depth occlusion): opt-in; the Graphics Preset takes it from High up (at 0.5).
             parallax_occlusion: 0.0,
+            // GFX (interior relief): opt-in; the Graphics Preset takes it from Medium up.
+            interior_relief: 0.0,
             lava_light_gain: 1.0,
             fire_flicker: 0.3,
             display: if windowed_env() {
@@ -601,6 +606,8 @@ pub(crate) fn on_cvar(
         // GFX (parallax self-shadow) / (depth occlusion): 0 is meaningful (no shading).
         "parallaxshadows" => cfg.parallax_shadows = v.clamp(0.0, 1.0),
         "parallaxocclusion" => cfg.parallax_occlusion = v.clamp(0.0, 1.0),
+        // GFX (interior relief): 0 is meaningful (the room's fill exactly as before).
+        "interiorrelief" => cfg.interior_relief = v.clamp(0.0, 2.0),
         "lavalightgain" => cfg.lava_light_gain = v.clamp(0.0, 4.0),
         "worldshadows" => cfg.world_shadows = ev.flag(),
         "charactershadows" => cfg.character_shadows = ev.flag(),

@@ -350,6 +350,19 @@ fn model_material_impl(
     let normal_tex = texture
         .as_ref()
         .and_then(benilla_assets::normal_maps::for_texture);
+    let march = normal_tex.is_some()
+        && marches(
+            texture
+                .as_ref()
+                .and_then(|t| t.path())
+                .and_then(|p| p.path().to_str().map(str::to_owned))
+                .as_deref(),
+            blend,
+            is_additive,
+            env_map,
+            is_emissive,
+            sky_depth,
+        );
     let base = match texture {
         Some(image) => StandardMaterial {
             base_color_texture: Some(image),
@@ -466,7 +479,13 @@ fn model_material_impl(
                 stage1: Vec4::ZERO,
                 stage1_texture: None,
                 light_buf: light.clone(),
-                normal_k: Vec4::new(if normal_tex.is_some() { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0),
+                // x a normal map is bound; y GFX (parallax): the batch marches its alpha.
+                normal_k: Vec4::new(
+                    if normal_tex.is_some() { 1.0 } else { 0.0 },
+                    if march { 1.0 } else { 0.0 },
+                    0.0,
+                    0.0,
+                ),
                 normal_texture: normal_tex,
                 // MONKEY (torch shadows Phase 3A): the shared torch receiver bindings.
                 torch_depth: torch.depth.clone(),
@@ -476,6 +495,36 @@ fn model_material_impl(
     );
     cache.insert(key, handle.clone());
     handle
+}
+
+/// GFX (parallax): whether a batch with a normal map marches its relief (`normal_k.y`), by its
+/// texture's asset path (`world/…/foo.blp`, its sampler mode marked when an axis clamps) and
+/// its draw state. The same surfaces `static_gx` marches: opaque and lit (no alpha key, whose edge
+/// must not move; no blend, additive, env-mapped or unlit batch; no skybox), on a texture that
+/// repeats on both axes (a clamped picture would march off itself). Never a creature, character
+/// or item texture: those are atlases, whose neighbouring pictures bleed in under the march.
+fn marches(
+    path: Option<&str>,
+    blend: ModelBlend,
+    is_additive: bool,
+    env_map: bool,
+    is_emissive: bool,
+    sky_depth: bool,
+) -> bool {
+    let Some(path) = path else {
+        return false;
+    };
+    let path = path.to_ascii_lowercase();
+    let atlased = ["creature/", "character/", "item/"]
+        .iter()
+        .any(|dir| path.starts_with(dir));
+    blend == ModelBlend::Opaque
+        && !is_additive
+        && !env_map
+        && !is_emissive
+        && !sky_depth
+        && benilla_assets::sampler_mode_of(&path) == (true, true)
+        && !atlased
 }
 
 /// `clutter_fade.z` marker bit 9: this material is a depth-prime twin ([`zfill_material`]).
@@ -1125,7 +1174,60 @@ pub struct ModelVisSet;
 #[cfg(test)]
 mod tests {
     use super::replace_fog_policy;
-    use benilla_formats::FogPolicy;
+    use benilla_formats::{FogPolicy, ModelBlend};
+
+    /// GFX (parallax): only opaque, lit, repeating world textures march; atlases never do.
+    #[test]
+    fn marches_only_opaque_repeating_world_textures() {
+        let m = |path: Option<&str>, blend| super::marches(path, blend, false, false, false, false);
+        let stone = "world/generic/dwarf/passive doodads/crates/crate01.blp";
+        assert!(m(Some(stone), ModelBlend::Opaque));
+        assert!(
+            m(Some("World/Foo/Wall.blp"), ModelBlend::Opaque),
+            "case-blind"
+        );
+        // Clamped on either axis: the march would leave its picture.
+        assert!(!m(Some("world/foo/sign@cc.blp"), ModelBlend::Opaque));
+        assert!(!m(Some("world/foo/sign@rc.blp"), ModelBlend::Opaque));
+        assert!(!m(Some("world/foo/sign@cr.blp"), ModelBlend::Opaque));
+        // Atlased skins, and no path at all (a composited skin).
+        assert!(!m(Some("creature/wolf/wolfskin.blp"), ModelBlend::Opaque));
+        assert!(!m(
+            Some("character/human/male/skin.blp"),
+            ModelBlend::Opaque
+        ));
+        assert!(!m(
+            Some("item/objectcomponents/head/helm.blp"),
+            ModelBlend::Opaque
+        ));
+        assert!(!m(None, ModelBlend::Opaque));
+        // Alpha-keyed or blended batches, and the draw states that are not lit surfaces.
+        for blend in [
+            ModelBlend::AlphaTest,
+            ModelBlend::Blend,
+            ModelBlend::Mod,
+            ModelBlend::Mod2x,
+        ] {
+            assert!(!m(Some(stone), blend));
+        }
+        let o = ModelBlend::Opaque;
+        assert!(
+            !super::marches(Some(stone), o, true, false, false, false),
+            "additive"
+        );
+        assert!(
+            !super::marches(Some(stone), o, false, true, false, false),
+            "env map"
+        );
+        assert!(
+            !super::marches(Some(stone), o, false, false, true, false),
+            "unlit"
+        );
+        assert!(
+            !super::marches(Some(stone), o, false, false, false, true),
+            "skybox"
+        );
+    }
 
     #[test]
     fn replace_fog_policy_preserves_pipeline_markers() {

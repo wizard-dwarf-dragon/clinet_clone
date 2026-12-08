@@ -102,6 +102,7 @@ fn bridge(
         let want = benilla_world::lighting::ParallaxShade {
             shadow: video.parallax_shadows,
             occlusion: video.parallax_occlusion,
+            interior: video.interior_relief,
         };
         if *shade != want {
             *shade = want;

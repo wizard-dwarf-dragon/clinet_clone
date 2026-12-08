@@ -1,12 +1,13 @@
 #define_import_path benilla::parallax_hook
 
 // GFX (parallax): parallax occlusion mapping, the ONE place it is computed (the `wet_hook.wgsl`
-// pattern). The receivers (terrain, static_gx) build a ray with `parallax_ray` from their
+// pattern). The receivers (terrain, static_gx, wow_model) build a ray with `parallax_ray` from their
 // screen-derivative frame and the MonkeyFrame's `relief` row (z = full depth in yd, 0 = off;
 // w = the distance in yd it is gone by), then `parallax_march` it through a texture array's depth
 // channel and sample everything at the UV it returns. Terrain keeps depth in its normal array's
 // blue and marches its two heaviest layers; static_gx keeps it in the normal maps' alpha and marches
-// one layer. Identifiers carry no trailing digits (naga_oil's import mangling trips on them).
+// one layer; wow_model marches its one normal map's alpha (the `_flat` variants). Identifiers
+// carry no trailing digits (naga_oil's import mangling trips on them).
 
 // The march's hard cap on steps (the loop bound); a ray asks for at most this many.
 const PARALLAX_MAX_STEPS: i32 = 64;
@@ -22,8 +23,14 @@ const PARALLAX_SHADOW_MIN_STEPS: f32 = 4.0;
 // How sharply a blocker darkens: its height above the sun ray (depth units, 0..1) times this,
 // weighed down the farther along the ray it stands, is the shade (1 = full shade).
 const PARALLAX_SHADOW_SOFTNESS: f32 = 8.0;
-// GFX (depth occlusion): the darkening at the deepest point at full strength.
+// GFX (depth occlusion): the darkening at full strength of a point this far below its surroundings.
 const PARALLAX_OCCLUSION_MAX: f32 = 0.6;
+// The surroundings: the depth map's mip with about this many texels across its longer side, read
+// bilinearly (a 256 map averages blocks of 8 texels, a 1024 map blocks of 32: the same share of
+// the picture, so a groove reads against the stones around it whatever the resolution).
+const PARALLAX_OCCLUSION_GRID: f32 = 32.0;
+// How far below its surroundings (depth units) a point reaches full darkening: 1 / this.
+const PARALLAX_OCCLUSION_GAIN: f32 = 2.0;
 // GFX (height blend): a layer's blend score is its splat weight plus this much of its height.
 // Shared by the terrain's colour blend and its march, so the relief is the surface that is drawn.
 const HEIGHT_BLEND_LIFT: f32 = 0.6;
@@ -175,13 +182,7 @@ fn parallax_march(
     if (ray.steps <= 0.0) {
         return hit;
     }
-    // Texels crossed: the shift in texels, over the footprint's texels per pixel (the mip it reads;
-    // the finer axis, as an anisotropic fetch resolves it).
-    let dims = vec2<f32>(textureDimensions(tex).xy);
-    let foot = parallax_footprint(dims, gx, gy);
-    // Not rounded: a whole-number count would jump between neighbouring pixels and band the relief.
-    let steps = clamp(length(ray.shift * dims) / foot, PARALLAX_MIN_STEPS, ray.steps);
-    let step_depth = 1.0 / steps;
+    let step_depth = 1.0 / parallax_linear_steps(ray, vec2<f32>(textureDimensions(tex).xy), gx, gy);
     // The ray at depth `t` reads `uv + ray.shift * t`.
     var depth = 0.0;
     var d = parallax_depth(tex, samp, uv, la, lb, w, blend, mask, gx, gy);
@@ -198,32 +199,111 @@ fn parallax_march(
     if (depth <= 0.0) {
         return hit;
     }
-    // The gap (texel depth minus ray depth) is positive above the relief, at most 0 below it.
-    var lo = depth - step_depth;
-    var f_lo = prev_d - lo;
-    var hi = depth;
-    var f_hi = d - depth;
-    var side = 0;
+    var b = parallax_bracket(depth, step_depth, prev_d, d);
     for (var k = 0; k < PARALLAX_REFINE_STEPS; k++) {
-        let t = lo + (hi - lo) * f_lo / max(f_lo - f_hi, 1.0e-6);
+        let t = parallax_bracket_t(b);
         let ft = parallax_depth(tex, samp, uv + ray.shift * t, la, lb, w, blend, mask, gx, gy) - t;
-        if (ft > 0.0) {
-            lo = t;
-            f_lo = ft;
-            if (side == 1) {
-                f_hi *= 0.5;
-            }
-            side = 1;
-        } else {
-            hi = t;
-            f_hi = ft;
-            if (side == -1) {
-                f_lo *= 0.5;
-            }
-            side = -1;
-        }
+        b = parallax_bracket_take(b, t, ft);
     }
-    let t = clamp(lo + (hi - lo) * f_lo / max(f_lo - f_hi, 1.0e-6), 0.0, 1.0);
+    return parallax_hit_at(uv, ray, b);
+}
+
+// `parallax_march` for a single texture whose ALPHA is the depth (the model path's normal maps):
+// the same linear march, refinement and step count, one fetch per sample.
+fn parallax_march_flat(
+    tex: texture_2d<f32>,
+    samp: sampler,
+    uv: vec2<f32>,
+    gx: vec2<f32>,
+    gy: vec2<f32>,
+    ray: ParallaxRay,
+) -> ParallaxHit {
+    var hit: ParallaxHit;
+    hit.uv = uv;
+    hit.depth = 0.0;
+    if (ray.steps <= 0.0) {
+        return hit;
+    }
+    let step_depth = 1.0 / parallax_linear_steps(ray, vec2<f32>(textureDimensions(tex).xy), gx, gy);
+    var depth = 0.0;
+    var d = textureSampleGrad(tex, samp, uv, gx, gy).a;
+    var prev_d = d;
+    for (var i = 0; i < PARALLAX_MAX_STEPS; i++) {
+        if (depth >= d) {
+            break;
+        }
+        prev_d = d;
+        depth += step_depth;
+        d = textureSampleGrad(tex, samp, uv + ray.shift * depth, gx, gy).a;
+    }
+    if (depth <= 0.0) {
+        return hit;
+    }
+    var b = parallax_bracket(depth, step_depth, prev_d, d);
+    for (var k = 0; k < PARALLAX_REFINE_STEPS; k++) {
+        let t = parallax_bracket_t(b);
+        let ft = textureSampleGrad(tex, samp, uv + ray.shift * t, gx, gy).a - t;
+        b = parallax_bracket_take(b, t, ft);
+    }
+    return parallax_hit_at(uv, ray, b);
+}
+
+// The linear march's step count: one per texel the ray's shift crosses, over the footprint's
+// texels per pixel (the mip it reads), between `PARALLAX_MIN_STEPS` and the ray's cap. Not
+// rounded: a whole-number count would jump between neighbouring pixels and band the relief.
+fn parallax_linear_steps(ray: ParallaxRay, dims: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>) -> f32 {
+    let foot = parallax_footprint(dims, gx, gy);
+    return clamp(length(ray.shift * dims) / foot, PARALLAX_MIN_STEPS, ray.steps);
+}
+
+// The refinement's bracket around the crossing. The gap (texel depth minus ray depth) is positive
+// above the relief, at most 0 below it: `f_lo` at `lo` (the last step above), `f_hi` at `hi`.
+// `side` remembers which end moved last (the Illinois halving).
+struct ParallaxBracket {
+    lo: f32,
+    f_lo: f32,
+    hi: f32,
+    f_hi: f32,
+    side: i32,
+}
+
+// The bracket a linear march ends with: it stopped at `depth` (texel `d`), one step past `prev_d`.
+fn parallax_bracket(depth: f32, step_depth: f32, prev_d: f32, d: f32) -> ParallaxBracket {
+    let lo = depth - step_depth;
+    return ParallaxBracket(lo, prev_d - lo, depth, d - depth, 0);
+}
+
+// The regula-falsi point inside the bracket.
+fn parallax_bracket_t(b: ParallaxBracket) -> f32 {
+    return b.lo + (b.hi - b.lo) * b.f_lo / max(b.f_lo - b.f_hi, 1.0e-6);
+}
+
+// The bracket after sampling the gap `ft` at `t`: that end moves; the other end's gap halves when
+// the same end moved twice in a row (Illinois), so the bracket keeps shrinking from both sides.
+fn parallax_bracket_take(b: ParallaxBracket, t: f32, ft: f32) -> ParallaxBracket {
+    var r = b;
+    if (ft > 0.0) {
+        r.lo = t;
+        r.f_lo = ft;
+        if (b.side == 1) {
+            r.f_hi *= 0.5;
+        }
+        r.side = 1;
+    } else {
+        r.hi = t;
+        r.f_hi = ft;
+        if (b.side == -1) {
+            r.f_lo *= 0.5;
+        }
+        r.side = -1;
+    }
+    return r;
+}
+
+// The hit at the refined bracket's final point.
+fn parallax_hit_at(uv: vec2<f32>, ray: ParallaxRay, b: ParallaxBracket) -> ParallaxHit {
+    let t = clamp(parallax_bracket_t(b), 0.0, 1.0);
+    var hit: ParallaxHit;
     hit.uv = uv + ray.shift * t;
     hit.depth = t;
     return hit;
@@ -258,26 +338,106 @@ fn parallax_self_shadow(
     if (strength <= 0.0 || ray.sun_on <= 0.0 || hit.depth <= 1.0e-3) {
         return 1.0;
     }
-    let dims = vec2<f32>(textureDimensions(tex).xy);
-    let crossed = length(ray.sun * hit.depth * dims) / parallax_footprint(dims, gx, gy);
-    let steps = clamp(crossed, PARALLAX_SHADOW_MIN_STEPS, f32(PARALLAX_SHADOW_MAX_STEPS));
-    let rise = hit.depth / steps;
+    let rise = hit.depth / parallax_shadow_steps(ray, hit, vec2<f32>(textureDimensions(tex).xy), gx, gy);
     var shade = 0.0;
     for (var i = 1; i <= PARALLAX_SHADOW_MAX_STEPS; i++) {
         let up = rise * f32(i);
         if (up > hit.depth) {
             break;
         }
-        let ray_depth = hit.depth - up;
         let d = parallax_depth(tex, samp, hit.uv + ray.sun * up, la, lb, w, blend, mask, gx, gy);
-        let near = 1.0 - up / hit.depth;
-        shade = max(shade, (ray_depth - d) * PARALLAX_SHADOW_SOFTNESS * near);
+        shade = max(shade, parallax_blocker(hit, up, d));
     }
     return 1.0 - clamp(shade, 0.0, 1.0) * strength * ray.fade;
 }
 
-// GFX (depth occlusion): darken by how deep the hit is (1 = untouched), a cheap stand-in for the
-// grooves' lost light. `strength` 0 is exactly 1.
-fn parallax_occlusion(hit: ParallaxHit, ray: ParallaxRay, strength: f32) -> f32 {
-    return 1.0 - PARALLAX_OCCLUSION_MAX * strength * hit.depth * ray.fade;
+// `parallax_self_shadow` for a single texture whose ALPHA is the depth (the model path).
+fn parallax_self_shadow_flat(
+    tex: texture_2d<f32>,
+    samp: sampler,
+    hit: ParallaxHit,
+    gx: vec2<f32>,
+    gy: vec2<f32>,
+    ray: ParallaxRay,
+    strength: f32,
+) -> f32 {
+    if (strength <= 0.0 || ray.sun_on <= 0.0 || hit.depth <= 1.0e-3) {
+        return 1.0;
+    }
+    let rise = hit.depth / parallax_shadow_steps(ray, hit, vec2<f32>(textureDimensions(tex).xy), gx, gy);
+    var shade = 0.0;
+    for (var i = 1; i <= PARALLAX_SHADOW_MAX_STEPS; i++) {
+        let up = rise * f32(i);
+        if (up > hit.depth) {
+            break;
+        }
+        let d = textureSampleGrad(tex, samp, hit.uv + ray.sun * up, gx, gy).a;
+        shade = max(shade, parallax_blocker(hit, up, d));
+    }
+    return 1.0 - clamp(shade, 0.0, 1.0) * strength * ray.fade;
+}
+
+// The sun march's step count: one per texel crossed, `PARALLAX_SHADOW_MIN_STEPS` to
+// `PARALLAX_SHADOW_MAX_STEPS`.
+fn parallax_shadow_steps(ray: ParallaxRay, hit: ParallaxHit, dims: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>) -> f32 {
+    let crossed = length(ray.sun * hit.depth * dims) / parallax_footprint(dims, gx, gy);
+    return clamp(crossed, PARALLAX_SHADOW_MIN_STEPS, f32(PARALLAX_SHADOW_MAX_STEPS));
+}
+
+// One sun-march sample's shade: the relief `d` standing above the ray, `up` along it from the
+// hit, weighed down the farther it stands.
+fn parallax_blocker(hit: ParallaxHit, up: f32, d: f32) -> f32 {
+    let ray_depth = hit.depth - up;
+    let near = 1.0 - up / hit.depth;
+    return (ray_depth - d) * PARALLAX_SHADOW_SOFTNESS * near;
+}
+
+// GFX (interior relief): how much a directionless light (a room's fill glow) brightens or dims
+// where the normal map tilts the surface toward or away from the fixture it comes from, `l` (unit,
+// toward the fixture): 1 + `strength` × (N·l − N_flat·l), never below 0. A flat map (N = N_flat)
+// is exactly 1, and the map's tilts average out to the flat surface, so the light's overall level
+// stays and only the detail catches it. A difference, not a ratio: no blow-up on a surface that
+// faces away from the fixture. `strength` 0 or a zero `l` (no fixture) is exactly 1.
+fn relief_tilt(n: vec3<f32>, n_flat: vec3<f32>, l: vec3<f32>, strength: f32) -> f32 {
+    return max(1.0 + strength * (dot(n, l) - dot(n_flat, l)), 0.0);
+}
+
+// GFX (depth occlusion): darken by how far the hit lies below its surroundings (1 = untouched),
+// a cheap stand-in for the grooves' lost light. `local` is the surroundings' depth at the hit
+// (`parallax_local_depth`): a broad low area (a lawn whose map sits deep everywhere) is level
+// with its surroundings and keeps its light; only what sinks below its neighbours darkens.
+// `strength` 0 is exactly 1.
+fn parallax_occlusion(hit: ParallaxHit, ray: ParallaxRay, local: f32, strength: f32) -> f32 {
+    let below = clamp((hit.depth - local) * PARALLAX_OCCLUSION_GAIN, 0.0, 1.0);
+    return 1.0 - PARALLAX_OCCLUSION_MAX * strength * below * ray.fade;
+}
+
+// The gradients that make a fetch read the surroundings' mip (`PARALLAX_OCCLUSION_GRID`) of a
+// texture of `dims`; x = the u gradient's length, y = the v gradient's.
+fn parallax_local_grad(dims: vec2<f32>) -> vec2<f32> {
+    let texels = max(max(dims.x, dims.y) / PARALLAX_OCCLUSION_GRID, 1.0);
+    return texels / dims;
+}
+
+// The surroundings' depth at `uv` for `parallax_occlusion`, the layers mixed as the march mixes them.
+fn parallax_local_depth(
+    tex: texture_2d_array<f32>,
+    samp: sampler,
+    uv: vec2<f32>,
+    la: i32,
+    lb: i32,
+    w: vec2<f32>,
+    blend: vec2<f32>,
+    mask: vec4<f32>,
+) -> f32 {
+    let g = parallax_local_grad(vec2<f32>(textureDimensions(tex).xy));
+    return parallax_depth(
+        tex, samp, uv, la, lb, w, blend, mask, vec2<f32>(g.x, 0.0), vec2<f32>(0.0, g.y),
+    );
+}
+
+// `parallax_local_depth` for a single texture whose ALPHA is the depth (the model path).
+fn parallax_local_depth_flat(tex: texture_2d<f32>, samp: sampler, uv: vec2<f32>) -> f32 {
+    let g = parallax_local_grad(vec2<f32>(textureDimensions(tex).xy));
+    return textureSampleGrad(tex, samp, uv, vec2<f32>(g.x, 0.0), vec2<f32>(0.0, g.y)).a;
 }

@@ -1,6 +1,6 @@
 # Proposal: parallax occlusion mapping from generated depth maps
 
-Status: **approved**. Steps 1, 2, 3, 3.5, 3.75 and 3.8 are done (2026-12-08); step 4 (models) is next.
+Status: **approved**. Steps 1 to 4 are done (2026-12-08); step 5 (the Options sliders) is next.
 
 ## Goal
 
@@ -148,7 +148,30 @@ as the renderScale numbers).
      High/Ultra take occlusion at 0.5. Watch for muddy sunlit grooves and dark patches on broad low
      areas of the DeepBump maps (then darken by depth relative to the surroundings instead).
    Out of reach: silhouettes (outlines at edges) stay flat; only real displacement changes them.
-4. **Models** and tuning.
+4. **Models** and tuning. **Done** (2026-12-08):
+   - `wow_model.wgsl` marches like static_gx (`parallax_march_flat`, `parallax_self_shadow_flat`: the
+     normal map's alpha in a single texture). It covers what static_gx does not draw: game objects,
+     doodads inside their fade band, and the batches static_gx declines. `model_render::marches`
+     picks the batches: opaque, lit, a repeating texture with a map, never `Creature/`, `Character/`
+     or `Item/` (atlases).
+   - Depth occlusion darkens by depth **below the surroundings** (a coarse mip of the same depth
+     map, about 32 texels across the texture), not by absolute depth: Elwynn's grass map sits at
+     ~0.6 depth everywhere, and absolute occlusion darkened the lawn 35 % and flattened it.
+   - The ground has its own depth, `PARALLAX_DEPTH_GROUND` = 0.3 yd (`relief_b.z`,
+     `$WOW_PARALLAX_GROUND_DEPTH`); buildings and props keep 0.15 yd. Chosen in Goldshire: the ground
+     looked flat at 0.15, and what limits buildings (torn prop corners, smeared steep rock) is not on
+     open ground.
+   - Interior relief (`interiorRelief` 0..2, presets 0/0/1/1/1, `relief_b.w`): indoors the room's
+     fill glow is most of the light and has no direction, so the normal maps did nothing there
+     (measured in the Lion's Pride Inn: normal maps off changed the wall and floor by 0.15 %). The
+     fill now tilts toward the fixture it comes from: `1 + k (N·l − N_flat·l)` (`relief_tilt`), so a
+     flat map is unchanged and the room keeps its level. Not yet checked in game.
+   - `benilla-extract textures --all` also exports `Interface\` textures the world draws (30: the
+     login scenes' art, e.g. Elwynn's tall tree trunk), so they get DeepBump maps.
+   - Trial (outside the repo, not yet adopted): `~/tools/depth-highpass.py` writes a depth set with
+     DeepBump's broad hills and bowls removed (`DepthMaps-DeepBumpHP`): finer grass and bark. Known
+     map fault it does not fix: building textures where DeepBump read the relief backwards (the
+     inn's timber frame deeper than its plaster).
 5. **The Options sliders** for `parallax`, `parallaxShadows` and `parallaxOcclusion` (moved here
    from step 4, 2026-12-08; the two shading sliders added 2026-12-08: the user keeps both).
 

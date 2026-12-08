@@ -638,7 +638,7 @@ fn nm_unpack(m: vec4<f32>) -> vec3<f32> {
 
 // GFX (parallax): parallax occlusion mapping for the ground (`benilla::parallax_hook`). Returns
 // the layer UV where the view ray, entering the surface at `uv`, first meets the relief: the depth
-// field sinks below the surface by up to `relief.z` yards, and every layer fetch then reads there,
+// field sinks below the surface by up to `relief.z` yards (the ground's depth, `relief_b.z`), and every layer fetch then reads there,
 // so grooves and gaps sink in, shift with the view, and the stones in front hide what lies behind
 // them. Only the two layers with the most splat weight are marched (their depths, the normal
 // array's blue, mixed by weight and height-blended as the colour is: two fetches a step, not four).
@@ -702,7 +702,10 @@ fn terrain_parallax(
         );
     }
     if (shade.y > 0.0) {
-        out.occ = parallax_hook::parallax_occlusion(hit, ray, shade.y);
+        let local = parallax_hook::parallax_local_depth(
+            normal_array, splat_samp, hit.uv, li[ia], li[ib], lw, relief.xy, mask,
+        );
+        out.occ = parallax_hook::parallax_occlusion(hit, ray, local, shade.y);
     }
     return out;
 }
@@ -739,7 +742,10 @@ fn fragment(in: TerrainVsOut) -> @location(0) vec4<f32> {
     // GFX (normal maps) / (parallax): the screen-derivative tangent frame's inputs, taken here in
     // uniform control flow (see `nm_cam_offset` for why the camera-relative position).
     let surf = wow_light.monkey.surf;
-    let relief = wow_light.monkey.relief;
+    // GFX (parallax): the ground marches its own depth (`relief_b.z`, deeper than buildings and
+    // props, which keep `relief.z`); the rest of the row is shared.
+    let relief_row = wow_light.monkey.relief;
+    let relief = vec4<f32>(relief_row.xy, wow_light.monkey.relief_b.z, relief_row.w);
     let cam_off = nm_cam_offset(in.clip_position);
     let dp1 = dpdx(cam_off);
     let dp2 = dpdy(cam_off);
@@ -748,7 +754,7 @@ fn fragment(in: TerrainVsOut) -> @location(0) vec4<f32> {
     let n_geo = normalize(in.world_normal);
 
     // GFX (parallax): march the view ray into the ground's relief and sample every layer where it
-    // lands. `relief.z` is exactly 0 with `parallax 0`: the layers are sampled as before, bit for
+    // lands. The ground's depth is exactly 0 with `parallax 0`: the layers are sampled as before, bit for
     // bit. With it on, every fetch is `textureSampleGrad` on the UNSHIFTED footprint (with the
     // render scale's mip bias folded in), so mip selection does not jump at the relief's edges.
     let par_on = relief.z > 0.0;

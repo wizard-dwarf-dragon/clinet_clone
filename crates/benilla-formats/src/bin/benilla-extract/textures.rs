@@ -1,6 +1,8 @@
 //! `textures`: export colour textures as PNGs for an offline map generator: either the ones a
 //! block of map tiles draws (terrain layers and the textures of every WMO placed there), or, with
-//! `--all`, every lit surface texture in the chain (everything but UI art and minimap tiles).
+//! `--all`, every lit surface texture in the chain (everything but UI art and minimap tiles; an
+//! `Interface\` texture that a world model or building draws counts as a surface: the login
+//! scenes' art doubles as world art, e.g. Elwynn's tall tree trunk).
 //!
 //! Each texture lands at its lowercase archive path with `.png` for `.blp`
 //! (`tileset/elwynn/elwynngrassbase.png`), the layout `NormalMaps` uses, and `list.txt` names
@@ -76,8 +78,12 @@ pub fn all_textures(chain: &Chain) -> Result<BTreeMap<String, &'static str>> {
     let files = chain.list().context("listing chain contents")?;
     let mut wanted = BTreeMap::new();
     let mut wmo_roots = Vec::new();
+    let mut models = Vec::new();
     for f in &files {
         let k = key(&f.name);
+        if k.ends_with(".m2") && !k.starts_with("interface/") {
+            models.push(f.name.clone());
+        }
         if k.ends_with(".blp") && !NOT_SURFACES.iter().any(|p| k.starts_with(p)) {
             let kind = if k.starts_with("tileset/") {
                 "terrain"
@@ -98,8 +104,47 @@ pub fn all_textures(chain: &Chain) -> Result<BTreeMap<String, &'static str>> {
             }
         }
     }
-    println!("{} textures, {} WMO roots", wanted.len(), wmo_roots.len());
+    // UI-folder textures the world draws: a building's (`wmo`, they repeat) or a model's.
+    let mut borrowed = 0;
+    for path in wmo_named.keys().filter(|p| p.starts_with("interface/")) {
+        if wanted.insert(path.clone(), "wmo").is_none() {
+            borrowed += 1;
+        }
+    }
+    for path in model_ui_textures(chain, &models) {
+        if let std::collections::btree_map::Entry::Vacant(e) = wanted.entry(path) {
+            e.insert("model");
+            borrowed += 1;
+        }
+    }
+    println!(
+        "{} textures ({borrowed} from Interface\\ that the world draws), {} WMO roots, {} models",
+        wanted.len(),
+        wmo_roots.len(),
+        models.len()
+    );
     Ok(wanted)
+}
+
+/// The `Interface\` textures the `models` (M2s outside `Interface\`) name by file: the art the
+/// login scenes share with the world. Unreadable models are skipped.
+fn model_ui_textures(chain: &Chain, models: &[String]) -> std::collections::BTreeSet<String> {
+    models
+        .par_iter()
+        .filter_map(|m| {
+            let bytes = chain.read(m).ok()?;
+            let format = benilla_m2::parse_m2(&mut Cursor::new(&bytes[..])).ok()?;
+            let names: Vec<String> = format
+                .model()
+                .textures
+                .iter()
+                .map(|t| key(&t.filename.string.to_string_lossy()))
+                .filter(|k| k.starts_with("interface/") && k.ends_with(".blp"))
+                .collect();
+            Some(names)
+        })
+        .flatten()
+        .collect()
 }
 
 /// A WMO root, not one of its `_NNN.wmo` group files.

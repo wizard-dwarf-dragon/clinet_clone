@@ -26,7 +26,7 @@
 //! | 16 `moon` | moonlight direction (toward the moon, unit) | moonlight intensity (gamma, 0 = off) |
 //! | 17 `surf` | normal-map strength (0 = off), fade start yd, fade end yd | green flip (1 = flip) |
 //! | 18 `relief` | terrain height-blend amount (0 = off), its softness, parallax depth yd (0 = off) | parallax fade-out distance yd |
-//! | 19 `relief_b` | parallax self-shadow strength (0 = off), depth occlusion strength (0 = off), unused | unused |
+//! | 19 `relief_b` | parallax self-shadow strength (0 = off), depth occlusion strength (0 = off), the ground's parallax depth yd (0 = off) | interior relief strength (0 = off) |
 //!
 //! GFX (moonlight): row 16 and `misc.w` belong to `lighting::moonlight`; the confidence is how far
 //! the shadow rig's hand-over to the moon has ramped (0 = the map does not hold the moon).
@@ -124,7 +124,8 @@ pub struct MonkeyFrame {
     pub height_blend: f32,
     /// The width of the band where two layers both show, in height units.
     pub height_blend_soft: f32,
-    /// GFX (parallax): the parallax depth (yd, at the ground's texture scale); 0 = off.
+    /// GFX (parallax): the parallax depth (yd, at the ground's texture scale) of buildings and
+    /// props; 0 = off.
     pub parallax_depth: f32,
     /// GFX (parallax): the distance (yd) by which parallax has faded out.
     pub parallax_fade: f32,
@@ -133,6 +134,10 @@ pub struct MonkeyFrame {
     pub parallax_shadow: f32,
     /// How far the relief's depth darkens it, 0..1; 0 = off.
     pub parallax_occlusion: f32,
+    /// GFX (parallax): the ground's (terrain's) parallax depth, yd; 0 = off.
+    pub parallax_depth_ground: f32,
+    /// GFX (interior relief): how far the normal maps tilt a room's fill light, 0..2; 0 = off.
+    pub interior_relief: f32,
 }
 
 impl MonkeyFrame {
@@ -190,7 +195,12 @@ impl MonkeyFrame {
             self.parallax_depth,
             self.parallax_fade,
         ];
-        rows[19] = [self.parallax_shadow, self.parallax_occlusion, 0.0, 0.0];
+        rows[19] = [
+            self.parallax_shadow,
+            self.parallax_occlusion,
+            self.parallax_depth_ground,
+            self.interior_relief,
+        ];
         rows
     }
 }
@@ -247,6 +257,8 @@ mod tests {
             parallax_fade: 42.0,
             parallax_shadow: 43.0,
             parallax_occlusion: 44.0,
+            parallax_depth_ground: 45.0,
+            interior_relief: 46.0,
         };
         let r = f.pack(0.25, 0.75);
         assert_eq!(r[0], [1.0, 2.0, 3.0, 4.0]);
@@ -261,7 +273,7 @@ mod tests {
         assert_eq!(r[16], [30.0, 31.0, 32.0, 33.0]);
         assert_eq!(r[17], [35.0, 36.0, 37.0, 38.0]);
         assert_eq!(r[18], [39.0, 40.0, 41.0, 42.0]);
-        assert_eq!(r[19], [43.0, 44.0, 0.0, 0.0]);
+        assert_eq!(r[19], [43.0, 44.0, 45.0, 46.0]);
     }
 
     /// The WGSL mirror declares the same rows; a member added on one side only would shift

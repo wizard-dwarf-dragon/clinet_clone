@@ -53,7 +53,7 @@ pub fn register_shaders(app: &mut App) {
     load_shader_library!(app, "shaders/wind_hook.wgsl");
     // MONKEY (wet): `benilla::wet_hook`, the rain-on-surfaces look terrain/model/static_gx call.
     load_shader_library!(app, "shaders/wet_hook.wgsl");
-    // GFX (parallax): `benilla::parallax_hook`, the relief march terrain and static_gx call.
+    // GFX (parallax): `benilla::parallax_hook`, the relief march terrain, static_gx and wow_model call.
     load_shader_library!(app, "shaders/parallax_hook.wgsl");
     // GFX (moonlight): `benilla::moonlight_hook`, the additive moon term the receivers call.
     load_shader_library!(app, "shaders/moonlight_hook.wgsl");

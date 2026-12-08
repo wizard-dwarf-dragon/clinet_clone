@@ -1078,6 +1078,8 @@ fn gx_room_group(word: u32) -> u32 {
 fn interior_room_light(
     P: vec3<f32>,
     N: vec3<f32>,
+    // GFX (interior relief): the surface's own normal, before the normal map (`N` is after).
+    n_flat: vec3<f32>,
     room_inst: u32,
     room_group: u32,
     strict: bool,
@@ -1086,6 +1088,9 @@ fn interior_room_light(
     let k_fill = wow_light.point_count.z;
     var direct = vec3<f32>(0.0);
     var fill = vec3<f32>(0.0);
+    // GFX (interior relief): the direction to the fixture whose fill wins, and its brightness.
+    var fill_dir = vec3<f32>(0.0);
+    var fill_lum = 0.0;
     for (var i = 0u; i < count; i = i + 1u) {
         let color_lane = wow_light.points[2u * i + 1u];
         // MONKEY (light lanes): only a fixture that CLAIMS a room lights this room (keep in sync
@@ -1174,8 +1179,17 @@ fn interior_room_light(
         // candle count, or a dense room (the inn's ~10 fixtures vs the smithy's 3) piles fill up
         // until the rolloff saturates every surface to a flat white. `max` keeps the nearest/
         // brightest fixture's glow and leaves the direct term to carry the per-fixture relief.
-        fill = max(fill, c_fill * (k_fill * interior_window(d, fill_yd, INTERIOR_FILL_POW) * w));
+        let fill_i = c_fill * (k_fill * interior_window(d, fill_yd, INTERIOR_FILL_POW) * w);
+        let fill_i_lum = dot(fill_i, vec3<f32>(0.299, 0.587, 0.114));
+        if (fill_i_lum > fill_lum) {
+            fill_lum = fill_i_lum;
+            fill_dir = to_light / max(d, 1e-4);
+        }
+        fill = max(fill, fill_i);
     }
+    // GFX (interior relief): the glow comes from somewhere: the normal map tilts it toward the
+    // fixture that gives it (×1 exactly with `interiorRelief 0`, a flat map, or no fixture).
+    fill = fill * parallax_hook::relief_tilt(N, n_flat, fill_dir, wow_light.monkey.relief_b.w);
     // Fill is INDIRECT bounce, so it is not shadowed; direct already carries each fixture's shadow.
     // MONKEY (shell candle add): STRICT callers want only the claimed DIRECT + FILL. The shell
     // already has sky ambient; returning the raw budget here also avoids adding then subtracting
@@ -1591,7 +1605,11 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
             par_sun = mix(1.0, ps, shadow_hook::sun_shadow_w(wow_light.fog_params.z));
         }
         if (shade.y > 0.0) {
-            par_occ = parallax_hook::parallax_occlusion(hit, ray, shade.y);
+            let local = parallax_hook::parallax_local_depth(
+                normal_array, samp_repeat, hit.uv, n_layer, n_layer, vec2<f32>(1.0, 0.0),
+                vec2<f32>(0.0), vec4<f32>(0.0, 0.0, 0.0, 1.0),
+            );
+            par_occ = parallax_hook::parallax_occlusion(hit, ray, local, shade.y);
         }
     }
 #endif
@@ -1866,6 +1884,7 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
             ext_room_raw = interior_room_light(
                 in.world_position.xyz,
                 n_lit,
+                n_geo,
                 gx_room_inst(),
                 gx_room_group(in.word),
                 true, // fail CLOSED: an unclaimed exterior surface renders exactly as before
@@ -1913,6 +1932,7 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
             let room = interior_room_light(
                 in.world_position.xyz,
                 n_lit,
+                n_geo,
                 gx_room_inst(),
                 gx_room_group(in.word),
                 // The interior lane's gate fails OPEN (see `interior_room_admits`).
@@ -2180,6 +2200,7 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
             let room = interior_room_light(
                 in.world_position.xyz,
                 n_lit,
+                n_geo,
                 gx_room_inst(),
                 gx_room_group(in.word),
                 false, // the interior lane's gate fails OPEN (see `interior_room_admits`)

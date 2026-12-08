@@ -34,6 +34,8 @@
 #import benilla::emissive_hook
 // MONKEY (wind): WarcraftXL-derived grass motion and the matching tree fade-twin motion.
 #import benilla::wind_hook
+// GFX (parallax): the relief march (parallax_hook.wgsl), shared with terrain and static_gx.
+#import benilla::parallax_hook
 
 // bevy_pbr 0.18.1's `forward_io::FragmentOutput`. No depth output: a fragment depth write costs
 // the pipeline early-Z, so the sky lane pins its depth in the vertex stage.
@@ -65,6 +67,7 @@ struct ModelParams {
     // matanim rows of its translation and affine.
     stage1: vec4<f32>,
     // GFX (normal maps): x = a normal map is bound; strength and fade are `monkey.surf`.
+    // GFX (parallax): y = the batch marches its normal map's alpha (`model_render::marches`).
     normal_k: vec4<f32>,
 };
 @group(#{MATERIAL_BIND_GROUP}) @binding(100) var<uniform> m: ModelParams;
@@ -764,11 +767,21 @@ fn interior_window(d: f32, r: f32, p: f32) -> f32 {
 fn interior_room_admits(i: u32, room_inst: u32, room_group: u32) -> bool {
     return true;
 }
-fn interior_room_light(P: vec3<f32>, N: vec3<f32>, room_inst: u32, room_group: u32) -> vec3<f32> {
+// GFX (interior relief): `n_flat` is the surface's own normal, before the normal map (`N` is after).
+fn interior_room_light(
+    P: vec3<f32>,
+    N: vec3<f32>,
+    n_flat: vec3<f32>,
+    room_inst: u32,
+    room_group: u32,
+) -> vec3<f32> {
     let count = u32(wow_light.point_count.x);
     let k_fill = wow_light.point_count.z;
     var direct = vec3<f32>(0.0);
     var fill = vec3<f32>(0.0);
+    // GFX (interior relief): the direction to the fixture whose fill wins, and its brightness.
+    var fill_dir = vec3<f32>(0.0);
+    var fill_lum = 0.0;
     for (var i = 0u; i < count; i = i + 1u) {
         let color_lane = wow_light.points[2u * i + 1u];
         // MONKEY (light lanes): only a fixture that CLAIMS a room lights this room (keep in sync
@@ -842,8 +855,16 @@ fn interior_room_light(P: vec3<f32>, N: vec3<f32>, room_inst: u32, room_group: u
         let c_fill = mix(c_norm, vec3<f32>(dot(c_norm, vec3<f32>(0.299, 0.587, 0.114))), 0.5);
         // DOMINANT fixture, not the sum (keep in sync with static_gx.wgsl): fill must not scale
         // with candle count or a dense room saturates flat. Fill is indirect, so not shadowed.
-        fill = max(fill, c_fill * (k_fill * interior_window(d, fill_yd, INTERIOR_FILL_POW)));
+        let fill_i = c_fill * (k_fill * interior_window(d, fill_yd, INTERIOR_FILL_POW));
+        let fill_i_lum = dot(fill_i, vec3<f32>(0.299, 0.587, 0.114));
+        if (fill_i_lum > fill_lum) {
+            fill_lum = fill_i_lum;
+            fill_dir = to_light / max(d, 1e-4);
+        }
+        fill = max(fill, fill_i);
     }
+    // GFX (interior relief): the glow tilts toward its fixture (keep in sync with static_gx.wgsl).
+    fill = fill * parallax_hook::relief_tilt(N, n_flat, fill_dir, wow_light.monkey.relief_b.w);
     return direct + fill + vec3<f32>(wow_light.point_count.y);
 }
 
@@ -1301,11 +1322,85 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
 #endif
     var pbr_input = pbr_input_from_standard_material(vo, is_front);
     var base_color = pbr_input.material.base_color;
+    // GFX (parallax): march the view ray into the batch's relief (its normal map's alpha, the
+    // DepthMaps depth) and re-sample the colour where it lands, as static_gx does for the same
+    // scenery once it settles there (fading placements, the batches it declines, game objects).
+    // The CPU marks only batches that can (`normal_k.y`: an opaque, lit, repeating world texture
+    // with a map; never creatures, characters or items, whose skins are atlases). `par_on` is
+    // uniform (a material flag and the frame's depth), so the colour and the normal map take
+    // explicit gradients of the UNSHIFTED footprint inside it and keep Bevy's implicit sample
+    // outside it: `parallax 0` and every unmarked batch draw exactly as before.
+    let par_on = m.normal_k.y > 0.5 && wow_light.monkey.relief.z > 0.0;
+    // The UV the normal map reads; the sun share and the albedo darkening (1 = none).
+    var uv_n = vec2<f32>(0.0);
+    var par_sun = 1.0;
+    var par_occ = 1.0;
+#ifdef VERTEX_UVS_A
+    uv_n = vo.uv;
+    if (par_on) {
+        let cam_off = nm_cam_offset(in.position);
+        let dpx = dpdx(cam_off);
+        let dpy = dpdy(cam_off);
+        let duvx = dpdx(vo.uv);
+        let duvy = dpdy(vo.uv);
+        let gb = exp2(view.mip_bias);
+        let gx = duvx * gb;
+        let gy = duvy * gb;
+        // The FRONT-facing normal (Bevy negates it on back faces); the ray follows the triangle's
+        // real plane, flipped to its side, for the reason static_gx gives (averaged corners).
+        let n_geo = wow_normalize(select(-pbr_input.world_normal, pbr_input.world_normal, is_front));
+        let fc = cross(dpx, dpy);
+        var n_face = n_geo;
+        if (dot(fc, fc) > 1.0e-20) {
+            n_face = normalize(fc);
+            if (dot(n_face, n_geo) < 0.0) {
+                n_face = -n_face;
+            }
+        }
+        let ray = parallax_hook::parallax_ray(
+            cam_off, dpx, dpy, duvx, duvy, n_face, wow_light.monkey.relief,
+            vec2<f32>(0.02, 0.05), 48.0, -normalize(wow_light.light_sun.xyz),
+        );
+        let hit = parallax_hook::parallax_march_flat(
+            normal_texture, pbr_bindings::base_color_sampler, vo.uv, gx, gy, ray,
+        );
+        uv_n = hit.uv;
+        // Bevy's fold, at the hit: vertex colour × material colour × texel.
+        let texel = textureSampleGrad(
+            pbr_bindings::base_color_texture, pbr_bindings::base_color_sampler, hit.uv, gx, gy,
+        );
+#ifdef VERTEX_COLORS
+        base_color = vo.color * pbr_bindings::material.base_color * texel;
+        // A WMO's output alpha is the texel's alone (see below).
+        if (m.model_flags.x > 0.5) {
+            base_color.a = texel.a;
+        }
+#else
+        base_color = pbr_bindings::material.base_color * texel;
+#endif
+        pbr_input.material.base_color = base_color;
+        // The sun march runs outdoors only, and leaves with the sun at night like the realtime
+        // shadow it joins.
+        let shade = wow_light.monkey.relief_b;
+        if (shade.x > 0.0 && m.model_flags.z < 0.5) {
+            let ps = parallax_hook::parallax_self_shadow_flat(
+                normal_texture, pbr_bindings::base_color_sampler, hit, gx, gy, ray, shade.x,
+            );
+            par_sun = mix(1.0, ps, shadow_hook::sun_shadow_w(wow_light.fog_params.z));
+        }
+        if (shade.y > 0.0) {
+            let local = parallax_hook::parallax_local_depth_flat(
+                normal_texture, pbr_bindings::base_color_sampler, hit.uv,
+            );
+            par_occ = parallax_hook::parallax_occlusion(hit, ray, local, shade.y);
+        }
+    }
+#endif
     // WMO MOCV alpha is lighting data (the TRANS lerp, the INT glow mask), and the reference's WMO
     // output alpha is tex.a alone. Bevy folds the vertex alpha into base_color, so re-sample the
     // texel alpha: dividing the fold back out loses everything where MOCV.a ≈ 0.
 #ifdef VERTEX_COLORS
-    if (m.model_flags.x > 0.5) {
+    if (m.model_flags.x > 0.5 && !par_on) {
 #ifdef VERTEX_UVS_A
         base_color.a = textureSampleBias(
             pbr_bindings::base_color_texture,
@@ -1403,13 +1498,16 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
     // depth. No early return: naga's MSL backend miscompiles the dead tail ("redefinition of
     // '_tmp'").
     let faded_alpha = base_color.a * obj_fade;
+    // GFX (depth occlusion): the hit's depth darkens the albedo (exactly ×1 unless it marched).
+    base_color = vec4<f32>(base_color.rgb * par_occ, base_color.a);
     let base = alpha_discard(pbr_input.material, base_color);
 
     // --- Lighting --------------------------------------------------------------------------------
     let is_clutter = m.clutter_fade.w > 0.5;
     let L = -normalize(wow_light.light_sun.xyz);
     // `wow_normalize`: an authored zero normal reaches here on the unskinned lane.
-    var n_m2 = wow_normalize(pbr_input.world_normal);
+    let n_unbent = wow_normalize(pbr_input.world_normal);
+    var n_m2 = n_unbent;
 #ifdef VERTEX_UVS_A
     // `surf.x` = 0 (the `normalMaps` cvar off, or the portrait booth's blob) skips it entirely.
     let surf = wow_light.monkey.surf;
@@ -1427,7 +1525,15 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
         let T = dp2perp * duv1.x + dp1perp * duv2.x;
         let B = dp2perp * duv1.y + dp1perp * duv2.y;
         let inv = inverseSqrt(max(max(dot(T, T), dot(B, B)), 1.0e-20));
-        var nt = textureSampleBias(normal_texture, pbr_bindings::base_color_sampler, vo.uv, view.mip_bias).xyz * 2.0 - 1.0;
+        // GFX (parallax): read at the hit with the unshifted footprint's gradients when marching.
+        var ntex: vec4<f32>;
+        if (par_on) {
+            let gb = exp2(view.mip_bias);
+            ntex = textureSampleGrad(normal_texture, pbr_bindings::base_color_sampler, uv_n, duv1 * gb, duv2 * gb);
+        } else {
+            ntex = textureSampleBias(normal_texture, pbr_bindings::base_color_sampler, vo.uv, view.mip_bias);
+        }
+        var nt = ntex.xyz * 2.0 - 1.0;
         if (surf.w > 0.5) { nt.y = -nt.y; }
         let dist = distance(in.world_position.xyz, view.world_position.xyz);
         let k = select(surf.x, 0.0, is_clutter || m.model_flags.w > 0.5)
@@ -1573,7 +1679,8 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
             moon_lane_w,
             wow_light.monkey.misc.w,
         );
-        player_shadow = terms_rig.x;
+        // GFX (parallax self-shadow): the relief's own shade joins the realtime one (×1 when off).
+        player_shadow = terms_rig.x * par_sun;
         player_moon = terms_rig.y;
         player_moon_lit = terms_rig.z;
     }
@@ -1588,7 +1695,8 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
         moon_lane_w,
         wow_light.monkey.misc.w,
     );
-    player_shadow = terms_frag.x;
+    // GFX (parallax self-shadow): the relief's own shade joins the realtime one (×1 when off).
+    player_shadow = terms_frag.x * par_sun;
     player_moon = terms_frag.y;
     player_moon_lit = terms_frag.z;
 #endif
@@ -1747,7 +1855,9 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
     // in exterior material mode: in interior mode those bits are the probe slot.
     let matte_indoor = !is_interior && (fade_tag & 0x4000u) != 0u;
     if ((is_interior || matte_indoor) && !is_wmo && !is_rig && wow_light.wmo_fog_params.w > 0.5) {
-        let room = interior_room_light(in.world_position.xyz, n_lit, 0u, 0u);
+        // GFX (interior relief): the flat normal, on the same side as `n_lit`.
+        let n_flat = select(-n_unbent, n_unbent, is_front);
+        let room = interior_room_light(in.world_position.xyz, n_lit, n_flat, 0u, 0u);
         // MONKEY (indoor highlight): the hover/target emissive (`highlight`, tag bit 31) rides THIS
         // lane's light sum too. It is the same GL_EMISSION placement as the exterior branches above
         // — added to the material's ambient+diffuse product INSIDE the [0,1] saturate, with the

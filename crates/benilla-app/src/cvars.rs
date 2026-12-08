@@ -1253,6 +1253,13 @@ pub(crate) const REGISTERED: &[Registered] = &[
         "benilla's own: parallax depth occlusion, grooves and gaps darken the deeper they are, 0..1 \
          (0 = Off; needs parallax)",
     ),
+    // GFX (interior relief): the normal maps catch a room's fill light.
+    ours(
+        "interiorRelief",
+        "0",
+        "benilla's own: interior relief, the surface detail of walls and floors catches the room's \
+         candle and fire glow, 0..2 (0 = Off; needs normalMaps)",
+    ),
     // GFX (moonlight): the moon as a light on top of the stock night.
     ours(
         "moonLight",
@@ -3266,6 +3273,9 @@ pub(crate) const GRAPHICS_PRESETS: &[(&str, [&str; 5])] = &[
     // GFX (depth occlusion): beside self-shadow (it shades where the sun does not reach: indoors,
     // at night), at half strength so sunlit grooves, which both darken, do not turn muddy.
     ("parallaxOcclusion",    ["0",    "0",   "0",      "0.5",  "0.5"]),
+    // GFX (interior relief): rides the normal maps (a few ALU in the room-light loop, no march),
+    // so it follows their rungs.
+    ("interiorRelief",       ["0",    "0",   "1",      "1",    "1"]),
     ("zoneSkyboxes",         ["0",    "0",   "1",      "1",    "1"]),
     ("lampFog",              ["0",    "0",   "1",      "2",    "2"]),
     // GFX (volumetric light) / (moonlight): the shafts are a GPU pass (Medium = the cheap tier);
@@ -4616,7 +4626,7 @@ mod tests {
     /// disjointness that lets both labels be right at once.
     #[test]
     fn graphics_rows_are_registered_and_disjoint_from_the_lighting_ladder() {
-        assert_eq!(GRAPHICS_PRESETS.len(), 21, "add the row count with the row");
+        assert_eq!(GRAPHICS_PRESETS.len(), 22, "add the row count with the row");
         let cvars = fresh_registry();
         for (k, values) in GRAPHICS_PRESETS {
             assert!(cvars.get(k).is_some(), "{k}: not registered");
@@ -4843,6 +4853,7 @@ mod tests {
             ("parallax", "1"),
             ("parallaxShadows", "1"),
             ("parallaxOcclusion", "0.5"),
+            ("interiorRelief", "1"),
             ("skyDither", "1"),
             ("skyQuality", "2"),
             ("spellLightGain", "0.25"),
@@ -5173,6 +5184,8 @@ mod tests {
                     // GFX (parallax self-shadow) / (depth occlusion)
                     "parallaxShadows" => video.parallax_shadows,
                     "parallaxOcclusion" => video.parallax_occlusion,
+                    // GFX (interior relief)
+                    "interiorRelief" => video.interior_relief,
                     _ => panic!("add the observer readback for {k}"),
                 };
                 assert_eq!(applied, value.parse::<f32>().unwrap(), "{name}/{k}");
