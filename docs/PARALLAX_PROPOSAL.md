@@ -101,7 +101,7 @@ Standard steep parallax with refinement, in the fragment shader:
 - Presets: Off on Classic, Low and Medium; on at High and Ultra (it's the most GPU-expensive of
   the surface features).
 - Options slider under Terrain Height Blending, with English and Russian tooltips, like the others
-  (added in phase 4).
+  (added in phase 5).
 - Needs `normalMaps` > 0 (it shares the tangent frame and the maps).
 
 ## Cost
@@ -121,7 +121,31 @@ as the renderScale numbers).
    cobbles. **Done** (2026-12-06, checked in Ironforge).
 3.5. **Better maps with DeepBump** (planned): the remaining artifacts on buildings are the
    brightness-derived maps (painted dark frames read as pits; thin deep rims at texture edges).
-4. **Models**, the Options slider, tuning; then optional self-shadowing.
+3.75. **A complete march** (planned, after 3.5), in `parallax_hook.wgsl`, so terrain and buildings
+   both get it:
+   - **Refinement:** after the linear march, 3 to 5 binary or secant steps between the last
+     sample above the relief and the first below it, in place of the single interpolation.
+     Removes the sliced layering on deep relief at steep angles (parallax 2, raw DeepBump depth).
+   - **Steps by texels crossed:** the step count follows how many depth-map texels the ray's
+     shift covers, not the viewing angle alone, within today's caps (24 terrain, 48 buildings).
+     Sharp textures at shallow angles stop skipping thin ridges; blurry ones stop over-marching.
+   - **Terrain check:** the march mixes the two heaviest layers' depths by splat weight, while the
+     colour follows height blending. Look at a road edge; if the relief and the colour come from
+     different layers there, march the height-blended surface instead.
+   Test: the same view with parallax off and on, close and at a steep angle, at the Ironforge
+   gate and on Goldshire's cobbles; the FPS journal for the cost.
+3.8. **More dramatic relief** (planned, after 3.75; the user found the relief subtle next to
+   reference parallax images, 2026-12-08):
+   - **Depth tuning:** try deeper settings with `WOW_PARALLAX_DEPTH` (restart, no code), pick a new
+     default (`PARALLAX_DEPTH`, 0.12 yd today) and raise the `parallax` cap above 2 if needed.
+     Check Ironforge's low-res forge textures for streaks at each depth.
+   - **Self-shadowing** (decided: yes, no longer optional): a short march toward the sun from the
+     hit point, so grooves fall into shade. Its own setting, since it costs about as much again.
+   - **Depth occlusion:** darken by the depth at the hit point, a cheap stand-in for dark grooves.
+     Try it beside self-shadowing and keep whichever looks better, or both.
+   Out of reach: silhouettes (outlines at edges) stay flat; only real displacement changes them.
+4. **Models** and tuning.
+5. **The Options slider** for `parallax` (moved here from step 4, 2026-12-08).
 
 ## Risks
 
@@ -137,4 +161,4 @@ as the renderScale numbers).
 
 1. ~~Order~~: **decided, terrain first**, then buildings (`static_gx`), then models.
 2. ~~Depth source~~: **decided, offline** (`benilla-depthgen`, a `DepthMaps` folder).
-3. **Self-shadowing:** plan for it now, or leave it until parallax itself looks right?
+3. ~~Self-shadowing~~: **decided, yes**, in step 3.8 (2026-12-08).

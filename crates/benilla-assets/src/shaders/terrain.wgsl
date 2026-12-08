@@ -641,7 +641,7 @@ fn nm_unpack(m: vec4<f32>) -> vec3<f32> {
 // field sinks below the surface by up to `relief.z` yards, and every layer fetch then reads there,
 // so grooves and gaps sink in, shift with the view, and the stones in front hide what lies behind
 // them. Only the two layers with the most splat weight are marched (their depths, the normal
-// array's blue, mixed by weight: two fetches a step, not four).
+// array's blue, mixed by weight and height-blended as the colour is: two fetches a step, not four).
 fn terrain_parallax(
     uv: vec2<f32>,
     cam_off: vec3<f32>,
@@ -662,7 +662,7 @@ fn terrain_parallax(
     if (ray.steps <= 0.0) {
         return uv;
     }
-    // The two heaviest layers, and the second's share of their weight.
+    // The two heaviest layers.
     var ia = 0;
     for (var k = 1; k < 4; k++) {
         if (w[k] > w[ia]) {
@@ -675,10 +675,9 @@ fn terrain_parallax(
             ib = k;
         }
     }
-    let wb = w[ib] / max(w[ia] + w[ib], 1.0e-5);
     return parallax_hook::parallax_march(
-        normal_array, splat_samp, uv, li[ia], li[ib], wb, vec4<f32>(0.0, 0.0, 1.0, 0.0),
-        duvx, duvy, ray,
+        normal_array, splat_samp, uv, li[ia], li[ib], vec2<f32>(w[ia], w[ib]), relief.xy,
+        vec4<f32>(0.0, 0.0, 1.0, 0.0), duvx, duvy, ray,
     );
 }
 
@@ -788,13 +787,14 @@ fn fragment(in: TerrainVsOut) -> @location(0) vec4<f32> {
     specmask = mix(specmask, s3.a, a.b);
 
     // GFX (height blend): the same four layers, but where two meet the HIGHER texel wins: each
-    // layer's score is its splat weight plus 0.6 of its height, and only layers within
+    // layer's score is its splat weight plus 0.6 of its height (`HEIGHT_BLEND_LIFT`, which the
+    // parallax march shares), and only layers within
     // `relief.y` (the softness) of the best score show, so rock pokes through snow and mud
     // fills the cracks first. 0.6 < 1 keeps a full-weight layer winning outright, so a layer
     // shows only inside its painted transition; a layer with no weight never shows. `relief.x`
     // fades from the stock blend to this one. 0 skips it: the stock splat, bit for bit.
     if (relief.x > 0.0) {
-        let score = hw + 0.6 * vec4<f32>(m0.w, m1.w, m2.w, m3.w);
+        let score = hw + parallax_hook::HEIGHT_BLEND_LIFT * vec4<f32>(m0.w, m1.w, m2.w, m3.w);
         let top = max(max(score.x, score.y), max(score.z, score.w)) - max(relief.y, 0.005);
         let b = max(score - vec4<f32>(top), vec4<f32>(0.0)) * min(hw * 20.0, vec4<f32>(1.0));
         let total = b.x + b.y + b.z + b.w;
