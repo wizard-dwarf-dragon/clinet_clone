@@ -173,6 +173,11 @@ pub(crate) struct VideoConfig {
     // 2 = double; 0 = sampled exactly as before).
     // Bridged to `benilla_world::lighting::Parallax` by `dynamic_interior::bridge`.
     pub(crate) parallax: f32,
+    // GFX (parallax self-shadow): grooves shaded from the sun, 0..1 (0 = off). Bridged with
+    // `parallax_occlusion` to `benilla_world::lighting::ParallaxShade` by `dynamic_interior::bridge`.
+    pub(crate) parallax_shadows: f32,
+    // GFX (depth occlusion): grooves darkened by their depth, 0..1 (0 = off).
+    pub(crate) parallax_occlusion: f32,
     /// Brightness of lava lighting its surroundings, 0..4; 0 disables the glow.
     /// Published to `benilla_world::lighting::LavaLightGain` by `dynamic_interior::bridge`.
     pub(crate) lava_light_gain: f32,
@@ -460,6 +465,10 @@ impl Default for VideoConfig {
             height_blend: 0.0,
             // GFX (parallax): opt-in; the Graphics Preset takes it from High up.
             parallax: 0.0,
+            // GFX (parallax self-shadow): opt-in; the Graphics Preset takes it from High up.
+            parallax_shadows: 0.0,
+            // GFX (depth occlusion): opt-in, off on every preset (an alternative under trial).
+            parallax_occlusion: 0.0,
             lava_light_gain: 1.0,
             fire_flicker: 0.3,
             display: if windowed_env() {
@@ -589,6 +598,9 @@ pub(crate) fn on_cvar(
         "heightblend" => cfg.height_blend = v.clamp(0.0, 1.0),
         // GFX (parallax): 0 is meaningful (everything sampled exactly as before).
         "parallax" => cfg.parallax = v.clamp(0.0, 2.0),
+        // GFX (parallax self-shadow) / (depth occlusion): 0 is meaningful (no shading).
+        "parallaxshadows" => cfg.parallax_shadows = v.clamp(0.0, 1.0),
+        "parallaxocclusion" => cfg.parallax_occlusion = v.clamp(0.0, 1.0),
         "lavalightgain" => cfg.lava_light_gain = v.clamp(0.0, 4.0),
         "worldshadows" => cfg.world_shadows = ev.flag(),
         "charactershadows" => cfg.character_shadows = ev.flag(),

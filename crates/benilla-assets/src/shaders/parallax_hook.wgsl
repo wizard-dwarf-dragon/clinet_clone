@@ -16,6 +16,14 @@ const PARALLAX_MIN_STEPS: f32 = 8.0;
 // The refinement after the linear march: this many root-finding steps (Illinois-variant regula
 // falsi, kept bracketed) between the last sample above the relief and the first below it.
 const PARALLAX_REFINE_STEPS: i32 = 4;
+// GFX (parallax self-shadow): the most steps the march toward the sun takes, and the fewest.
+const PARALLAX_SHADOW_MAX_STEPS: i32 = 16;
+const PARALLAX_SHADOW_MIN_STEPS: f32 = 4.0;
+// How sharply a blocker darkens: its height above the sun ray (depth units, 0..1) times this,
+// weighed down the farther along the ray it stands, is the shade (1 = full shade).
+const PARALLAX_SHADOW_SOFTNESS: f32 = 8.0;
+// GFX (depth occlusion): the darkening at the deepest point at full strength.
+const PARALLAX_OCCLUSION_MAX: f32 = 0.6;
 // GFX (height blend): a layer's blend score is its splat weight plus this much of its height.
 // Shared by the terrain's colour blend and its march, so the relief is the surface that is drawn.
 const HEIGHT_BLEND_LIFT: f32 = 0.6;
@@ -31,6 +39,19 @@ struct ParallaxRay {
     // The UV drift from the surface down to full depth.
     shift: vec2<f32>,
     steps: f32,
+    // The distance and grazing fade (0..1) the depth carries: self-shadow and occlusion take it
+    // too, so they leave with the relief instead of popping where the march stops.
+    fade: f32,
+    // GFX (parallax self-shadow): the UV drift rising from full depth to the surface toward the
+    // sun; `sun_on` is 0 where the face looks away from the sun (its lighting is dark already).
+    sun: vec2<f32>,
+    sun_on: f32,
+}
+
+// Where the view ray met the relief: the UV to sample, and how deep it is (0 top, 1 deepest).
+struct ParallaxHit {
+    uv: vec2<f32>,
+    depth: f32,
 }
 
 // The ray for a fragment at `cam_off` (its offset from the camera, world orientation) with the
@@ -40,6 +61,7 @@ struct ParallaxRay {
 // `relief.w` to `relief.w`) and, by the receiver's `graze` (x: the view-surface cosine where it is
 // gone, y: where it is whole), at grazing angles. `steps` is the receiver's cap, `max_steps` (at
 // most `PARALLAX_MAX_STEPS`); the march picks the count under it from the texels the ray crosses.
+// `l` is the unit direction toward the sun, for the self-shadow.
 fn parallax_ray(
     cam_off: vec3<f32>,
     dpx: vec3<f32>,
@@ -50,10 +72,14 @@ fn parallax_ray(
     relief: vec4<f32>,
     graze: vec2<f32>,
     max_steps: f32,
+    l: vec3<f32>,
 ) -> ParallaxRay {
     var r: ParallaxRay;
     r.shift = vec2<f32>(0.0);
     r.steps = 0.0;
+    r.fade = 0.0;
+    r.sun = vec2<f32>(0.0);
+    r.sun_on = 0.0;
     let dist = length(cam_off);
     let v = -cam_off / max(dist, 1.0e-6); // to the eye
     let ndv = dot(n, v);
@@ -74,8 +100,17 @@ fn parallax_ray(
     }
     let scale = clamp((1.0 / uv_per_yd) / PARALLAX_REF_YD_PER_UV, 0.0, 1.0);
     // A point `d` yd deep along the ray lies `d / ndv` back along `v`.
-    r.shift = -vec2<f32>(dot(grad_u, v), dot(grad_v, v)) * (relief.z * scale * fade / ndv);
+    let full = relief.z * scale * fade;
+    r.shift = -vec2<f32>(dot(grad_u, v), dot(grad_v, v)) * (full / ndv);
     r.steps = max(min(max_steps, f32(PARALLAX_MAX_STEPS)), PARALLAX_MIN_STEPS);
+    r.fade = fade;
+    // Rising `d` toward the sun travels `d / ndl` along `l`. A sun this low (cosine 0.05) would
+    // slide the ray across the whole texture: such a face is nearly unlit anyway.
+    let ndl = dot(n, l);
+    if (ndl > 0.05) {
+        r.sun = vec2<f32>(dot(grad_u, l), dot(grad_v, l)) * (full / ndl);
+        r.sun_on = 1.0;
+    }
     return r;
 }
 
@@ -133,14 +168,17 @@ fn parallax_march(
     gx: vec2<f32>,
     gy: vec2<f32>,
     ray: ParallaxRay,
-) -> vec2<f32> {
+) -> ParallaxHit {
+    var hit: ParallaxHit;
+    hit.uv = uv;
+    hit.depth = 0.0;
     if (ray.steps <= 0.0) {
-        return uv;
+        return hit;
     }
     // Texels crossed: the shift in texels, over the footprint's texels per pixel (the mip it reads;
     // the finer axis, as an anisotropic fetch resolves it).
     let dims = vec2<f32>(textureDimensions(tex).xy);
-    let foot = max(min(length(gx * dims), length(gy * dims)), 1.0);
+    let foot = parallax_footprint(dims, gx, gy);
     // Not rounded: a whole-number count would jump between neighbouring pixels and band the relief.
     let steps = clamp(length(ray.shift * dims) / foot, PARALLAX_MIN_STEPS, ray.steps);
     let step_depth = 1.0 / steps;
@@ -158,7 +196,7 @@ fn parallax_march(
         d = parallax_depth(tex, samp, uv + ray.shift * depth, la, lb, w, blend, mask, gx, gy);
     }
     if (depth <= 0.0) {
-        return uv;
+        return hit;
     }
     // The gap (texel depth minus ray depth) is positive above the relief, at most 0 below it.
     var lo = depth - step_depth;
@@ -185,6 +223,61 @@ fn parallax_march(
             side = -1;
         }
     }
-    let t = lo + (hi - lo) * f_lo / max(f_lo - f_hi, 1.0e-6);
-    return uv + ray.shift * clamp(t, 0.0, 1.0);
+    let t = clamp(lo + (hi - lo) * f_lo / max(f_lo - f_hi, 1.0e-6), 0.0, 1.0);
+    hit.uv = uv + ray.shift * t;
+    hit.depth = t;
+    return hit;
+}
+
+// The footprint's texels per pixel at the mip a fetch reads (the finer axis, as an anisotropic
+// fetch resolves it), at least 1.
+fn parallax_footprint(dims: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>) -> f32 {
+    return max(min(length(gx * dims), length(gy * dims)), 1.0);
+}
+
+// GFX (parallax self-shadow): how much sun reaches the hit (1 = all, 0 = none, at `strength` 1).
+// From the hit, a ray rises toward the sun through the same depth field; wherever the relief
+// stands above it, that blocker shades the hit, the more the higher it stands and the nearer it
+// is (soft shadows, Tatarchuk 2006). One step per texel crossed, `PARALLAX_SHADOW_MIN_STEPS` to
+// `PARALLAX_SHADOW_MAX_STEPS`. Returns 1 with the feature off, off the relief, or facing away from
+// the sun.
+fn parallax_self_shadow(
+    tex: texture_2d_array<f32>,
+    samp: sampler,
+    hit: ParallaxHit,
+    la: i32,
+    lb: i32,
+    w: vec2<f32>,
+    blend: vec2<f32>,
+    mask: vec4<f32>,
+    gx: vec2<f32>,
+    gy: vec2<f32>,
+    ray: ParallaxRay,
+    strength: f32,
+) -> f32 {
+    if (strength <= 0.0 || ray.sun_on <= 0.0 || hit.depth <= 1.0e-3) {
+        return 1.0;
+    }
+    let dims = vec2<f32>(textureDimensions(tex).xy);
+    let crossed = length(ray.sun * hit.depth * dims) / parallax_footprint(dims, gx, gy);
+    let steps = clamp(crossed, PARALLAX_SHADOW_MIN_STEPS, f32(PARALLAX_SHADOW_MAX_STEPS));
+    let rise = hit.depth / steps;
+    var shade = 0.0;
+    for (var i = 1; i <= PARALLAX_SHADOW_MAX_STEPS; i++) {
+        let up = rise * f32(i);
+        if (up > hit.depth) {
+            break;
+        }
+        let ray_depth = hit.depth - up;
+        let d = parallax_depth(tex, samp, hit.uv + ray.sun * up, la, lb, w, blend, mask, gx, gy);
+        let near = 1.0 - up / hit.depth;
+        shade = max(shade, (ray_depth - d) * PARALLAX_SHADOW_SOFTNESS * near);
+    }
+    return 1.0 - clamp(shade, 0.0, 1.0) * strength * ray.fade;
+}
+
+// GFX (depth occlusion): darken by how deep the hit is (1 = untouched), a cheap stand-in for the
+// grooves' lost light. `strength` 0 is exactly 1.
+fn parallax_occlusion(hit: ParallaxHit, ray: ParallaxRay, strength: f32) -> f32 {
+    return 1.0 - PARALLAX_OCCLUSION_MAX * strength * hit.depth * ray.fade;
 }
