@@ -467,7 +467,7 @@ impl Default for VideoConfig {
             parallax: 0.0,
             // GFX (parallax self-shadow): opt-in; the Graphics Preset takes it from High up.
             parallax_shadows: 0.0,
-            // GFX (depth occlusion): opt-in, off on every preset (an alternative under trial).
+            // GFX (depth occlusion): opt-in; the Graphics Preset takes it from High up (at 0.5).
             parallax_occlusion: 0.0,
             lava_light_gain: 1.0,
             fire_flicker: 0.3,

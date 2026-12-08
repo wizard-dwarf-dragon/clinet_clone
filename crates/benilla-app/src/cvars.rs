@@ -3263,8 +3263,9 @@ pub(crate) const GRAPHICS_PRESETS: &[(&str, [&str; 5])] = &[
     // GFX (parallax self-shadow): rides parallax's own march (a second, shorter march toward the
     // sun), so it starts where parallax does.
     ("parallaxShadows",      ["0",    "0",   "0",      "1",    "1"]),
-    // GFX (depth occlusion): an alternative under trial, off on every rung until chosen.
-    ("parallaxOcclusion",    ["0",    "0",   "0",      "0",    "0"]),
+    // GFX (depth occlusion): beside self-shadow (it shades where the sun does not reach: indoors,
+    // at night), at half strength so sunlit grooves, which both darken, do not turn muddy.
+    ("parallaxOcclusion",    ["0",    "0",   "0",      "0.5",  "0.5"]),
     ("zoneSkyboxes",         ["0",    "0",   "1",      "1",    "1"]),
     ("lampFog",              ["0",    "0",   "1",      "2",    "2"]),
     // GFX (volumetric light) / (moonlight): the shafts are a GPU pass (Medium = the cheap tier);
@@ -4841,7 +4842,7 @@ mod tests {
             ("heightBlend", "1"),
             ("parallax", "1"),
             ("parallaxShadows", "1"),
-            ("parallaxOcclusion", "0"),
+            ("parallaxOcclusion", "0.5"),
             ("skyDither", "1"),
             ("skyQuality", "2"),
             ("spellLightGain", "0.25"),

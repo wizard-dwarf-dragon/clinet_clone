@@ -144,10 +144,13 @@ as the renderScale numbers).
    - **Self-shadowing** (decided: yes, no longer optional): a short march toward the sun from the
      hit point, so grooves fall into shade. Its own setting, since it costs about as much again.
    - **Depth occlusion:** darken by the depth at the hit point, a cheap stand-in for dark grooves.
-     Try it beside self-shadowing and keep whichever looks better, or both.
+     **Decided 2026-12-08: keep both** (occlusion shades where the sun does not reach); presets
+     High/Ultra take occlusion at 0.5. Watch for muddy sunlit grooves and dark patches on broad low
+     areas of the DeepBump maps (then darken by depth relative to the surroundings instead).
    Out of reach: silhouettes (outlines at edges) stay flat; only real displacement changes them.
 4. **Models** and tuning.
-5. **The Options slider** for `parallax` (moved here from step 4, 2026-12-08).
+5. **The Options sliders** for `parallax`, `parallaxShadows` and `parallaxOcclusion` (moved here
+   from step 4, 2026-12-08; the two shading sliders added 2026-12-08: the user keeps both).
 
 ## Risks
 
