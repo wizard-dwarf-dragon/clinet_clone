@@ -10,6 +10,15 @@
 
 // The march's hard cap on steps (the loop bound); a ray asks for at most this many.
 const PARALLAX_MAX_STEPS: i32 = 64;
+// The fewest linear steps a march takes, however few texels its ray crosses: the depth axis needs
+// a few even where the UV barely moves (looking straight on).
+const PARALLAX_MIN_STEPS: f32 = 8.0;
+// The refinement after the linear march: this many root-finding steps (Illinois-variant regula
+// falsi, kept bracketed) between the last sample above the relief and the first below it.
+const PARALLAX_REFINE_STEPS: i32 = 4;
+// GFX (height blend): a layer's blend score is its splat weight plus this much of its height.
+// Shared by the terrain's colour blend and its march, so the relief is the surface that is drawn.
+const HEIGHT_BLEND_LIFT: f32 = 0.6;
 // The ground's yards per texture repeat (a 33.33 yd chunk tiles its layers 8 times): the scale
 // `relief.z` was chosen at. A texture spread smaller gets proportionally less depth (a small
 // prop's stones sink less than the ground's), but never more: a low-resolution texture stretched
@@ -29,9 +38,8 @@ struct ParallaxRay {
 // normal `n`. The UV gradients over the surface are solved exactly (`grad_u · dp = du`), so the
 // depth is in yards whatever a texture's tiling. Depth fades with distance (from 40 % of
 // `relief.w` to `relief.w`) and, by the receiver's `graze` (x: the view-surface cosine where it is
-// gone, y: where it is whole), at grazing angles. Steps run from 8 looking straight on to
-// `max_steps` (at most `PARALLAX_MAX_STEPS`) looking along the surface, where the ray crosses the
-// most texture.
+// gone, y: where it is whole), at grazing angles. `steps` is the receiver's cap, `max_steps` (at
+// most `PARALLAX_MAX_STEPS`); the march picks the count under it from the texels the ray crosses.
 fn parallax_ray(
     cam_off: vec3<f32>,
     dpx: vec3<f32>,
@@ -67,33 +75,51 @@ fn parallax_ray(
     let scale = clamp((1.0 / uv_per_yd) / PARALLAX_REF_YD_PER_UV, 0.0, 1.0);
     // A point `d` yd deep along the ray lies `d / ndv` back along `v`.
     r.shift = -vec2<f32>(dot(grad_u, v), dot(grad_v, v)) * (relief.z * scale * fade / ndv);
-    r.steps = mix(min(max_steps, f32(PARALLAX_MAX_STEPS)), 8.0, clamp(ndv, 0.0, 1.0));
+    r.steps = max(min(max_steps, f32(PARALLAX_MAX_STEPS)), PARALLAX_MIN_STEPS);
     return r;
 }
 
-// The depth (0 top, 1 deepest) at `uv`: layer `la`'s, mixed with layer `lb`'s by `wb` (its share;
-// 0 reads `la` alone), the channel picked by `mask`. Explicit gradients, so it may run in the
-// march's non-uniform loop.
+// The depth (0 top, 1 deepest) at `uv`, the channel picked by `mask`: layer `la`'s alone when
+// `w.y` is 0, else layers `la` and `lb` mixed by their splat weights `w`. With `blend.x` > 0 (the
+// terrain's `relief.x`, `blend.y` its softness) the mix is height-blended as the terrain's colour
+// is (`HEIGHT_BLEND_LIFT`; the blend height is the texel's alpha), so the ray meets the layer that
+// shows: rock poking through snow carries rock's relief. Only these two layers compete here, where
+// the colour weighs all four. Explicit gradients, so it may run in the march's non-uniform loop.
 fn parallax_depth(
     tex: texture_2d_array<f32>,
     samp: sampler,
     uv: vec2<f32>,
     la: i32,
     lb: i32,
-    wb: f32,
+    w: vec2<f32>,
+    blend: vec2<f32>,
     mask: vec4<f32>,
     gx: vec2<f32>,
     gy: vec2<f32>,
 ) -> f32 {
-    var d = dot(textureSampleGrad(tex, samp, uv, la, gx, gy), mask);
-    if (wb > 0.0) {
-        d = mix(d, dot(textureSampleGrad(tex, samp, uv, lb, gx, gy), mask), wb);
+    let ta = textureSampleGrad(tex, samp, uv, la, gx, gy);
+    if (w.y <= 0.0) {
+        return dot(ta, mask);
     }
-    return d;
+    let tb = textureSampleGrad(tex, samp, uv, lb, gx, gy);
+    var share = w.y / max(w.x + w.y, 1.0e-5);
+    if (blend.x > 0.0) {
+        let score = w + HEIGHT_BLEND_LIFT * vec2<f32>(ta.w, tb.w);
+        let top = max(score.x, score.y) - max(blend.y, 0.005);
+        let b = max(score - vec2<f32>(top), vec2<f32>(0.0)) * min(w * 20.0, vec2<f32>(1.0));
+        let total = b.x + b.y;
+        if (total > 1.0e-5) {
+            share = mix(share, b.y / total, min(blend.x, 1.0));
+        }
+    }
+    return mix(dot(ta, mask), dot(tb, mask), share);
 }
 
-// March `ray` from `uv` into the depth field and return the UV where it first meets the relief,
-// interpolated between the last step above and the first below it (no stair steps). `gx`/`gy`
+// March `ray` from `uv` into the depth field and return the UV where it first meets the relief.
+// The linear march takes one step per texel the ray crosses at the mip it samples (between
+// `PARALLAX_MIN_STEPS` and the ray's cap), so a sharp texture seen at a slant does not skip thin
+// ridges and a blurry one does not over-march. The crossing it brackets is then refined
+// (`PARALLAX_REFINE_STEPS`), which removes the sliced look of deep relief at steep angles. `gx`/`gy`
 // are the UNSHIFTED footprint's gradients, so mip selection does not jump at the relief's edges.
 fn parallax_march(
     tex: texture_2d_array<f32>,
@@ -101,7 +127,8 @@ fn parallax_march(
     uv: vec2<f32>,
     la: i32,
     lb: i32,
-    wb: f32,
+    w: vec2<f32>,
+    blend: vec2<f32>,
     mask: vec4<f32>,
     gx: vec2<f32>,
     gy: vec2<f32>,
@@ -110,11 +137,16 @@ fn parallax_march(
     if (ray.steps <= 0.0) {
         return uv;
     }
-    let step_depth = 1.0 / ray.steps;
-    let step_uv = ray.shift * step_depth;
+    // Texels crossed: the shift in texels, over the footprint's texels per pixel (the mip it reads;
+    // the finer axis, as an anisotropic fetch resolves it).
+    let dims = vec2<f32>(textureDimensions(tex).xy);
+    let foot = max(min(length(gx * dims), length(gy * dims)), 1.0);
+    // Not rounded: a whole-number count would jump between neighbouring pixels and band the relief.
+    let steps = clamp(length(ray.shift * dims) / foot, PARALLAX_MIN_STEPS, ray.steps);
+    let step_depth = 1.0 / steps;
+    // The ray at depth `t` reads `uv + ray.shift * t`.
     var depth = 0.0;
-    var cur = uv;
-    var d = parallax_depth(tex, samp, cur, la, lb, wb, mask, gx, gy);
+    var d = parallax_depth(tex, samp, uv, la, lb, w, blend, mask, gx, gy);
     var prev_d = d;
     // The ray reaches depth 1 by `steps`, where every texel is above it: the loop always ends there.
     for (var i = 0; i < PARALLAX_MAX_STEPS; i++) {
@@ -122,15 +154,37 @@ fn parallax_march(
             break;
         }
         prev_d = d;
-        cur += step_uv;
         depth += step_depth;
-        d = parallax_depth(tex, samp, cur, la, lb, wb, mask, gx, gy);
+        d = parallax_depth(tex, samp, uv + ray.shift * depth, la, lb, w, blend, mask, gx, gy);
     }
     if (depth <= 0.0) {
         return uv;
     }
-    let after = d - depth;
-    let before = prev_d - (depth - step_depth);
-    let t = after / min(after - before, -1.0e-6);
-    return mix(cur, cur - step_uv, clamp(t, 0.0, 1.0));
+    // The gap (texel depth minus ray depth) is positive above the relief, at most 0 below it.
+    var lo = depth - step_depth;
+    var f_lo = prev_d - lo;
+    var hi = depth;
+    var f_hi = d - depth;
+    var side = 0;
+    for (var k = 0; k < PARALLAX_REFINE_STEPS; k++) {
+        let t = lo + (hi - lo) * f_lo / max(f_lo - f_hi, 1.0e-6);
+        let ft = parallax_depth(tex, samp, uv + ray.shift * t, la, lb, w, blend, mask, gx, gy) - t;
+        if (ft > 0.0) {
+            lo = t;
+            f_lo = ft;
+            if (side == 1) {
+                f_hi *= 0.5;
+            }
+            side = 1;
+        } else {
+            hi = t;
+            f_hi = ft;
+            if (side == -1) {
+                f_lo *= 0.5;
+            }
+            side = -1;
+        }
+    }
+    let t = lo + (hi - lo) * f_lo / max(f_lo - f_hi, 1.0e-6);
+    return uv + ray.shift * clamp(t, 0.0, 1.0);
 }

@@ -1572,8 +1572,8 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
         );
         let n_layer = i32(n_slot - 1u);
         uv_p = parallax_hook::parallax_march(
-            normal_array, samp_repeat, in.uv, n_layer, n_layer, 0.0,
-            vec4<f32>(0.0, 0.0, 0.0, 1.0), gx, gy, ray,
+            normal_array, samp_repeat, in.uv, n_layer, n_layer, vec2<f32>(1.0, 0.0),
+            vec2<f32>(0.0), vec4<f32>(0.0, 0.0, 0.0, 1.0), gx, gy, ray,
         );
     }
 #endif
