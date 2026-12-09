@@ -501,8 +501,9 @@ fn model_material_impl(
 /// texture's asset path (`world/…/foo.blp`, its sampler mode marked when an axis clamps) and
 /// its draw state. The same surfaces `static_gx` marches: opaque and lit (no alpha key, whose edge
 /// must not move; no blend, additive, env-mapped or unlit batch; no skybox), on a texture that
-/// repeats on both axes (a clamped picture would march off itself). Never a creature, character
-/// or item texture: those are atlases, whose neighbouring pictures bleed in under the march.
+/// repeats on both axes (a clamped picture would march off itself). Never a creature, character,
+/// item or baked NPC texture: those are atlases, whose neighbouring pictures bleed in under the
+/// march (they keep their normal maps).
 fn marches(
     path: Option<&str>,
     blend: ModelBlend,
@@ -515,9 +516,14 @@ fn marches(
         return false;
     };
     let path = path.to_ascii_lowercase();
-    let atlased = ["creature/", "character/", "item/"]
-        .iter()
-        .any(|dir| path.starts_with(dir));
+    let atlased = [
+        "creature/",
+        "character/",
+        "item/",
+        "textures/bakednpctextures/",
+    ]
+    .iter()
+    .any(|dir| path.starts_with(dir));
     blend == ModelBlend::Opaque
         && !is_additive
         && !env_map
@@ -1198,6 +1204,10 @@ mod tests {
         ));
         assert!(!m(
             Some("item/objectcomponents/head/helm.blp"),
+            ModelBlend::Opaque
+        ));
+        assert!(!m(
+            Some("textures/BakedNpcTextures/100cf1fa4bbee19fa65844351b0e8e8.blp"),
             ModelBlend::Opaque
         ));
         assert!(!m(None, ModelBlend::Opaque));
