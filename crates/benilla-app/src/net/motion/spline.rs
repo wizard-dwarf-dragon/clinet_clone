@@ -493,6 +493,9 @@ pub(in crate::net) fn ground_clamp_creatures(
         // [`ground_derived`]'s other Z authorities: the controller and the relay's dead-reckoning.
         Has<crate::net::Embodied>,
         Has<crate::net::RemoteMotion>,
+        // PERF (off-screen clamp): the animation LOD's out-of-view mark (padded frustum sphere,
+        // half a second out, or a room the PVS cannot see), whose pose is not drawn.
+        Has<benilla_world::rig_anim::AnimParked>,
     )>,
 ) {
     let cost = clamp_cost_enabled();
@@ -508,8 +511,13 @@ pub(in crate::net) fn ground_clamp_creatures(
     // What re-armed a cast: the unit's seat moved (`reseat`) or the colliders changed under it
     // (`armed`); a nonzero steady-state `armed` means the collider set is churning.
     let (mut reseat, mut armed) = (0u32, 0u32);
+    // Off-screen walkers settled by the ray instead of the sweep (`parked`), and, under
+    // `WOW_CLAMP_COST=dy` only, the largest gap between that ray and the sweep it replaced.
+    let (mut parked_n, mut parked_dy) = (0u32, 0.0f32);
 
-    for (entity, net, spline, mut t, mut clamped, swimming, modes, embodied, relayed) in &mut q {
+    for (entity, net, spline, mut t, mut clamped, swimming, modes, embodied, relayed, parked) in
+        &mut q
+    {
         visited += 1;
         if !ground_derived(
             net.kind,
@@ -582,10 +590,15 @@ pub(in crate::net) fn ground_clamp_creatures(
         // `H` 2.0) and keeps only Y, so it rides a hill its chord cuts under; an idle unit or a new
         // path settles down from the seat (`0x636dcd`-`0x636e45`, `d·1.849 + 1/36`).
         let path = spline.map(|s| (s.id, s.start));
-        let continuing = clamped
+        let continuing_path = clamped
             .as_deref()
             .filter(|c| path.is_some() && c.path == path)
-            .map(|c| (c.xz, c.y_written));
+            .map(|c| (c.xz, c.y_written, c.parked));
+        // PERF (off-screen clamp): a walker out of view takes the idle settle's one ray instead of
+        // the swept step; the first frame back in view settles afresh, then sweeps on from there.
+        let continuing = continuing_path
+            .filter(|&(_, _, was_parked)| !parked && !was_parked)
+            .map(|(xz, y, _)| (xz, y));
         cast += 1;
         let (y, hit_ground) = if let Some((pxz, py)) = continuing {
             swept += 1;
@@ -683,6 +696,34 @@ pub(in crate::net) fn ground_clamp_creatures(
             }
             (y, hit.is_some())
         };
+        if parked && path.is_some() {
+            parked_n += 1;
+            // `WOW_CLAMP_COST=dy` only: what the sweep would have answered, for the size of the
+            // gap. It runs the very sweep the ray replaced, so the plain meter leaves it out.
+            if let (true, Some((pxz, py, _))) = (clamp_gap_enabled(), continuing_path) {
+                let half_h = Vec3::Y * (crate::player::CAPSULE_HEIGHT * 0.5);
+                let g = crate::player::mover::grounded_step(
+                    &world,
+                    &capsule.0,
+                    Vec3::new(pxz[0], py, pxz[1]) + half_h,
+                    Vec3::new(xz[0] - pxz[0], 0.0, xz[1] - pxz[1]),
+                    Duration::from_secs(1),
+                    crate::player::mover::Support {
+                        rise: crate::player::CREATURE_STEP_UP_HEIGHT,
+                        offset: if hover {
+                            crate::player::HOVER_HEIGHT
+                        } else {
+                            0.0
+                        },
+                        water,
+                        steep: false,
+                    },
+                );
+                if g.unsupported.is_none() {
+                    parked_dy = parked_dy.max((g.center.y - half_h.y - y).abs());
+                }
+            }
+        }
         if hit_ground {
             hit_n += 1;
         }
@@ -700,6 +741,7 @@ pub(in crate::net) fn ground_clamp_creatures(
             epoch: epoch.get(),
             modes: granted,
             path,
+            parked: parked && path.is_some(),
         };
         match clamped.as_deref_mut() {
             Some(c) => *c = state,
@@ -713,7 +755,7 @@ pub(in crate::net) fn ground_clamp_creatures(
         // `WOW_CLAMP_COST=1`: the sweep's cost per frame. `cast` against `visited` is what the
         // cast gate saves, `moved` against `hit` how often a write changes Y; quote `ms`.
         eprintln!(
-            "[clamp-cost] visited={visited} skipped={skipped} held={held} cast={cast} swept={swept} reseat={reseat} armed={armed} hit={hit_n} moved={moved} noflr={noflr} ratchet={ratchet} deepest={} worst={} ms={:.3}",
+            "[clamp-cost] parked={parked_n} parked_dy={parked_dy:.3} visited={visited} skipped={skipped} held={held} cast={cast} swept={swept} reseat={reseat} armed={armed} hit={hit_n} moved={moved} noflr={noflr} ratchet={ratchet} deepest={} worst={} ms={:.3}",
             if deepest.is_finite() { format!("{deepest:+.2}") } else { "-".to_string() },
             worst.map_or_else(
                 || "-".to_string(),
@@ -729,6 +771,13 @@ pub(in crate::net) fn ground_clamp_creatures(
 fn clamp_trace_display() -> Option<u32> {
     static ID: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
     *ID.get_or_init(|| std::env::var("WOW_CLAMP_TRACE").ok()?.trim().parse().ok())
+}
+
+/// `WOW_CLAMP_COST=dy`: the meter also measures each off-screen walker's gap between the ray it
+/// took and the sweep it skipped (`parked_dy`), at the sweep's own cost.
+fn clamp_gap_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("WOW_CLAMP_COST").is_ok_and(|v| v == "dy"))
 }
 
 /// Whether the ground-clamp meter is armed (`WOW_CLAMP_COST`). Read once, then a relaxed bool.
@@ -811,12 +860,15 @@ pub(crate) struct GroundClamped {
     /// The walker's `(spline id, start)` this continues; a new path re-seats, as the reference
     /// re-bases on every inbound movement packet (`0x7c6420`).
     path: Option<(u32, Instant)>,
+    /// PERF (off-screen clamp): the unit's rig was parked out of view, so this answer is the idle
+    /// settle's single ray rather than the swept step; the next frame in view settles afresh.
+    parked: bool,
 }
 
 impl GroundClamped {
     /// Whether the walker's swept step produced this answer rather than the idle settle.
     pub(crate) fn walking(&self) -> bool {
-        self.path.is_some()
+        self.path.is_some() && !self.parked
     }
 }
 
@@ -1095,6 +1147,54 @@ mod under_floor {
             (after.seat_y, after.y_written, after.epoch),
             "a held unit's memo is untouched — nothing re-asked the ground"
         );
+    }
+
+    /// PERF (off-screen clamp): a walker whose rig is parked out of view takes the idle settle's
+    /// single ray, not the swept step (its memo says so), and lands on the same floor; back in
+    /// view it walks its path again.
+    #[test]
+    fn an_off_screen_walker_takes_the_ray_and_sweeps_again_back_in_view() {
+        let (mut app, npc) = half_arrived_world();
+        app.world_mut().entity_mut(npc).insert(super::Spline {
+            deck: None,
+            points: vec![[0.0, 0.0, 0.0], [4.0, 0.0, 0.0]],
+            start: std::time::Instant::now(),
+            duration: std::time::Duration::from_secs(4),
+            id: 1,
+            grounded: true,
+            run_mode: false,
+        });
+        // Each frame: step half a yard along X, back at the wire Z, then clamp.
+        let step = |app: &mut App, parked: bool| -> (bool, bool, f32) {
+            let mut e = app.world_mut().entity_mut(npc);
+            if parked {
+                e.insert(benilla_world::rig_anim::AnimParked);
+            } else {
+                e.remove::<benilla_world::rig_anim::AnimParked>();
+            }
+            let mut t = e.get_mut::<Transform>().unwrap();
+            t.translation.x += 0.5;
+            t.translation.y = WIRE_Y;
+            clamp(app);
+            let c = *app.world().get::<GroundClamped>(npc).unwrap();
+            (c.walking(), c.parked, y_of(app, npc))
+        };
+        let near = |y: f32| (y - TERRAIN_Y).abs() < 1.0e-3;
+        let (w, p, y) = step(&mut app, false);
+        assert!(w && !p && near(y), "in view, on its path: {y}");
+        let (w, p, y) = step(&mut app, false);
+        assert!(w && !p && near(y), "in view, the walker sweeps: {y}");
+        let (w, p, y) = step(&mut app, true);
+        assert!(!w && p && near(y), "out of view, the ray: {y}");
+        let (w, p, y) = step(&mut app, true);
+        assert!(!w && p && near(y), "still out of view, still the ray: {y}");
+        let (w, p, y) = step(&mut app, false);
+        assert!(
+            w && !p && near(y),
+            "back in view, a fresh settle on its path: {y}"
+        );
+        let (w, p, y) = step(&mut app, false);
+        assert!(w && !p && near(y), "then the sweep again: {y}");
     }
 
     #[test]
