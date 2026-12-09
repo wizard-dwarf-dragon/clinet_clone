@@ -77,6 +77,8 @@ fn bridge(
     parallax: Option<ResMut<benilla_world::lighting::Parallax>>,
     // GFX (parallax self-shadow / depth occlusion): their dials (Option: absent in headless tests).
     parallax_shade: Option<ResMut<benilla_world::lighting::ParallaxShade>>,
+    // MODERN (lighting): the sun and sky gains (Option: absent in headless tests).
+    modern: Option<ResMut<benilla_world::lighting::ModernLight>>,
 ) {
     if let Some(mut moon_light) = moon_light {
         if moon_light.0 != video.moon_light {
@@ -106,6 +108,15 @@ fn bridge(
         };
         if *shade != want {
             *shade = want;
+        }
+    }
+    if let Some(mut modern) = modern {
+        let want = benilla_world::lighting::ModernLight {
+            sun: video.modern_sun,
+            sky: video.modern_sky,
+        };
+        if *modern != want {
+            *modern = want;
         }
     }
     let tier = benilla_world::liquid::WaterQuality::from_cvar(f32::from(video.water_quality));

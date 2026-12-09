@@ -1,6 +1,6 @@
 #define_import_path benilla::monkey_frame
 
-// MONKEY (p0 MonkeyFrame): the graphics programme's per-frame block, 20 rows (320 B) appended to
+// MONKEY (p0 MonkeyFrame): the graphics programme's per-frame block, 21 rows (336 B) appended to
 // the shared light buffer right after the point-light table (`lighting::global_light`, packed from
 // the `MonkeyFrame` resource in `lighting/monkey_frame.rs`). Every receiver's `WowLight` mirror
 // declares it as `monkey: monkey_frame::MonkeyFrame` after `points`, so the offsets of everything
@@ -32,4 +32,9 @@ struct MonkeyFrame {
     // strength (0 = off). GFX (parallax): z = the ground's (terrain's) depth, yd (0 = off). GFX (interior relief):
     // w = how far the normal maps tilt a room's fill light, 0..2 (0 = off).
     relief_b: vec4<f32>,
+    // MODERN (lighting): x = the linear recipe's sun gain, y = its sky gain (1 = as tuned);
+    // z = 1 on the world frame (lit by `light_hook.wgsl`, toned by `post/tone`), 0 in the
+    // off-world light blobs (portraits, body panes, glue booth), which keep the old recipe.
+    // w unused.
+    modern: vec4<f32>,
 }

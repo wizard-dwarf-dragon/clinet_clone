@@ -160,6 +160,12 @@ pub(crate) struct VideoConfig {
     /// GFX (sharpening): RCAS tier — 0 off, 1 Low, 2 Medium, 3 High (`post::rcas`). A pure GPU
     /// pass on the world view only; the interface is drawn afterwards and never sharpened.
     pub(crate) sharpening: u8,
+    /// MODERN (tone curve): 0 ACES (fitted), 1 AgX (`post::tone`).
+    pub(crate) tone_curve: u8,
+    /// MODERN (lighting): sun and sky light gains, 0..2, for tuning Phase 1. Bridged to
+    /// `benilla_world::lighting::ModernLight` by `dynamic_interior::bridge`.
+    pub(crate) modern_sun: f32,
+    pub(crate) modern_sky: f32,
     // GFX (moonlight): the additive moon term's multiplier, 0..2 (0 = the stock night exactly).
     // Bridged to `benilla_world::lighting::MoonLight` by `dynamic_interior::bridge`.
     pub(crate) moon_light: f32,
@@ -461,6 +467,11 @@ impl Default for VideoConfig {
             auto_exposure_strength: 0.2,
             // GFX (sharpening): opt-in; the Graphics Preset takes it from Medium up.
             sharpening: 0,
+            // MODERN: the tone curve is chosen in game; the gains are tuning knobs.
+            // AgX: ACES crushed the shadows and oversaturated the greens (Ashenvale, 2026-12-10).
+            tone_curve: 1,
+            modern_sun: 1.0,
+            modern_sky: 1.0,
             moon_light: 0.0,
             // GFX (normal maps): opt-in; the Graphics Preset takes it from Medium up.
             normal_maps: 0.0,
@@ -595,6 +606,10 @@ pub(crate) fn on_cvar(
         "autoexposurestrength" => cfg.auto_exposure_strength = v.clamp(0.0, 1.0),
         // GFX (sharpening): 0 Off / 1 Low / 2 Medium / 3 High.
         "sharpening" => cfg.sharpening = v.clamp(0.0, 3.0) as u8,
+        // MODERN: the tone curve 0 ACES / 1 AgX, and the light gains.
+        "tonecurve" => cfg.tone_curve = v.clamp(0.0, 1.0) as u8,
+        "modernsun" => cfg.modern_sun = v.clamp(0.0, 2.0),
+        "modernsky" => cfg.modern_sky = v.clamp(0.0, 2.0),
         // GFX (moonlight): 0 is meaningful (the stock night, bit for bit).
         "moonlight" => cfg.moon_light = v.clamp(0.0, 2.0),
         // GFX (normal maps): 0 is meaningful (flat normals, bit for bit).

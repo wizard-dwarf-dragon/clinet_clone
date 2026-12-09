@@ -787,6 +787,8 @@ pub(super) fn register(app: &mut App) {
         .init_resource::<super::relief::Parallax>()
         // GFX (parallax self-shadow / depth occlusion): both 0 = off.
         .init_resource::<super::relief::ParallaxShade>()
+        // MODERN (lighting): the linear recipe's sun and sky gains.
+        .init_resource::<super::modern::ModernLight>()
         // MONKEY (sun shadow perf): the live PCF choice, extracted for `static_gx`'s hand-rolled
         // pipeline (every Bevy-material receiver keys off the view component instead).
         .init_resource::<ShadowFilterGaussian>()
@@ -821,6 +823,7 @@ pub(super) fn register(app: &mut App) {
                 super::moonlight::update_moonlight,
                 super::normal_maps::update_normal_maps,
                 super::relief::update_relief,
+                super::modern::update_modern,
                 pack_monkey_frame,
             )
                 .chain()
@@ -3122,9 +3125,10 @@ mod tests {
         // GFX (normal maps): + the surface row (18 programme rows, 288 B).
         // GFX (height blend): + the relief row (19 programme rows, 304 B).
         // GFX (parallax): + the second relief row, relief_b (20 programme rows, 320 B).
+        // MODERN (lighting): + the modern row (21 programme rows, 336 B).
         assert_eq!(
             per_frame_blob_bytes(),
-            8848,
+            8864,
             "the mirrored blob must not change size"
         );
     }

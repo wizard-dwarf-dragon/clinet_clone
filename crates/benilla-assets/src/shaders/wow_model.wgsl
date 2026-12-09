@@ -36,6 +36,8 @@
 #import benilla::wind_hook
 // GFX (parallax): the relief march (parallax_hook.wgsl), shared with terrain and static_gx.
 #import benilla::parallax_hook
+// MODERN (lighting): the shared linear light recipe.
+#import benilla::light_hook
 
 // bevy_pbr 0.18.1's `forward_io::FragmentOutput`. No depth output: a fragment depth write costs
 // the pipeline early-Z, so the sky lane pins its depth in the vertex stage.
@@ -1502,8 +1504,14 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
     // depth. No early return: naga's MSL backend miscompiles the dead tail ("redefinition of
     // '_tmp'").
     let faded_alpha = base_color.a * obj_fade;
+    // MODERN (lighting): the world view's exterior lit lanes take the linear recipe
+    // (`light_hook`); interiors, the glue booth's rig, unlit batches and the off-world light blobs
+    // (portraits, body panes: `modern.z` 0) keep the old one until their steps (Phase 1, 4-5).
+    let modern_lane = wow_light.monkey.modern.z > 0.5 && m.model_flags.z < 0.5
+        && m.sun_scale.x < 1.5 && m.model_flags.w < 0.5;
     // GFX (depth occlusion): the hit's depth darkens the albedo (exactly ×1 unless it marched).
-    base_color = vec4<f32>(base_color.rgb * par_occ, base_color.a);
+    // The linear recipe takes it as the crevice term on the sky light instead (`cavity`).
+    base_color = vec4<f32>(base_color.rgb * select(par_occ, 1.0, modern_lane), base_color.a);
     let base = alpha_discard(pbr_input.material, base_color);
 
     // --- Lighting --------------------------------------------------------------------------------
@@ -1512,6 +1520,10 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
     // `wow_normalize`: an authored zero normal reaches here on the unskinned lane.
     let n_unbent = wow_normalize(pbr_input.world_normal);
     var n_m2 = n_unbent;
+    // MODERN (lighting): the GGX alpha (a smooth map's is the base roughness²) and the crevice
+    // term (the march's depth occlusion, or the depth map read in place below).
+    var rough_alpha = light_hook::ROUGHNESS_BASE * light_hook::ROUGHNESS_BASE;
+    var cavity = par_occ;
 #ifdef VERTEX_UVS_A
     // `surf.x` = 0 (the `normalMaps` cvar off, or the portrait booth's blob) skips it entirely.
     let surf = wow_light.monkey.surf;
@@ -1545,6 +1557,33 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
         nt = normalize(vec3<f32>(nt.xy * k, max(nt.z, 0.05)));
         let pert = normalize(T * inv * nt.x + B * inv * nt.y + n_front * nt.z);
         n_m2 = select(-pert, pert, is_front);
+        if (modern_lane) {
+            // The roughness estimate: the same map two mips coarser. Where the normal turns
+            // within a few texels the highlight spreads; a smooth map keeps the base lobe.
+            var ctex: vec4<f32>;
+            if (par_on) {
+                let gb = exp2(view.mip_bias) * 4.0;
+                ctex = textureSampleGrad(normal_texture, pbr_bindings::base_color_sampler, uv_n, duv1 * gb, duv2 * gb);
+            } else {
+                ctex = textureSampleBias(normal_texture, pbr_bindings::base_color_sampler, vo.uv, view.mip_bias + 2.0);
+            }
+            var nc = ctex.xyz * 2.0 - 1.0;
+            if (surf.w > 0.5) { nc.y = -nc.y; }
+            nc = normalize(vec3<f32>(nc.xy * k, max(nc.z, 0.05)));
+            rough_alpha = light_hook::surface_alpha(light_hook::ROUGHNESS_BASE, nt, nc);
+            // The crevice term where nothing marched (gear, unmarked batches): the depth in the
+            // map's alpha against its surroundings, as the march's occlusion reads it. Alpha 0
+            // (no depth map) is level everywhere: open.
+            let occ = wow_light.monkey.relief_b.y;
+            if (!par_on && occ > 0.0) {
+                let local = parallax_hook::parallax_local_depth_flat(
+                    normal_texture, pbr_bindings::base_color_sampler, vo.uv,
+                );
+                let fade = 1.0 - smoothstep(surf.y, surf.z, dist);
+                let below = clamp((ntex.a - local) * parallax_hook::PARALLAX_OCCLUSION_GAIN, 0.0, 1.0);
+                cavity = 1.0 - parallax_hook::PARALLAX_OCCLUSION_MAX * occ * below * fade;
+            }
+        }
     }
 #endif
     // Bevy negates `world_normal` on back faces of double-sided materials (foliage, every WMO
@@ -1838,6 +1877,58 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
     );
     lit_rgb = albedo * primary;
 #endif
+    // MODERN (lighting): the linear recipe replaces the sum above on the world view's exterior
+    // lanes. The Light.dbc colours stay the source, calibrated so the two ends match the old
+    // recipe before the gains: a face turned from the sun gets the ambient, a sun-facing one the
+    // ambient plus the direct as the old sum had it, now unclamped. Between, the light falls off
+    // as real light does, and the sun adds a GGX highlight; the sky follows the bumped normal.
+    if (modern_lane) {
+        // The surface colour and the light's filter: a WMO's MOCV (divided back out of Bevy's
+        // fold) filters its light as the old `vc ·` did; an M2's body tint does.
+        var albedo_g = albedo;
+        var filter_g = inst_tint;
+#ifdef VERTEX_COLORS
+        if (is_wmo) {
+            albedo_g = base.rgb / max(in.color.rgb, vec3<f32>(1.0 / 255.0)) * m.tint.rgb;
+            filter_g = in.color.rgb;
+        }
+#endif
+        let amb_g = wow_light.light_ambient.rgb;
+        let amb_l = light_hook::srgb_to_linear(amb_g);
+        let gains = wow_light.monkey.modern;
+        // The direct share as the old sum added it, in linear; the doodad/entity bands (MCSH
+        // shade 0.5) scale it as they scaled the lobe.
+        let band = select(1.0, intensity, use_doodad_shade);
+        let sun_l = max(light_hook::srgb_to_linear(amb_g + wow_light.light_diffuse.rgb * band) - amb_l, vec3<f32>(0.0)) * gains.x;
+        let sky_l = amb_l * gains.y;
+        var surface: light_hook::Surface;
+        surface.albedo = light_hook::srgb_to_linear(albedo_g);
+        surface.n = n_lit;
+        surface.v = normalize(view.world_position.xyz - in.world_position.xyz);
+        surface.alpha = rough_alpha;
+        surface.cavity = cavity;
+        let sky = light_hook::sky_pair(sky_l, sun_l, L.y);
+        var lin = light_hook::direct_light(surface, L, sun_l, player_shadow)
+            + light_hook::sky_light(surface, sky.up, sky.down);
+        // MONKEY (moon shadows): the night's light under the moon's shadow.
+        if (player_moon < 1.0) {
+            lin = lin * player_moon;
+        }
+        // GFX (moonlight): the moon as a second directional light, with its own visibility.
+        if (wow_light.monkey.moon.w > 0.0) {
+            let moon_g = moonlight_hook::MOON_TINT * wow_light.monkey.moon.w;
+            let moon_l = light_hook::srgb_to_linear(amb_g + moon_g) - amb_l;
+            lin += light_hook::direct_light(
+                surface, normalize(wow_light.monkey.moon.xyz), max(moon_l, vec3<f32>(0.0)), player_moon_lit,
+            );
+        }
+        // The point lights (Gouraud or shadowed, picked above), the SIDN night glow and the hover
+        // highlight, each as the share the old sum gave it. Step 4 makes the points real lights.
+        let extra_l = light_hook::srgb_to_linear(amb_g + point_diffuse + sidn_e + highlight) - amb_l;
+        lin = light_hook::srgb_to_linear(filter_g) * lin
+            + surface.albedo * max(extra_l, vec3<f32>(0.0));
+        lit_rgb = light_hook::linear_to_srgb_ext(lin);
+    }
     // MONKEY (dynamic interiors, `interiorLight` on): an INDOOR unit / GameObject / WMO prop — the
     // entity's OWN light-node classification (tag bit 30, `interior_fogged`), never a WMO surface,
     // never the create booth's authored rig — takes the fixture-lit room light
@@ -1953,8 +2044,9 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
         select(1.0, 0.0, wet_dry) * wet_open, wow_light.monkey);
     rgb = wet.albedo;
     if (wet.boost > 0.0) {
-        rgb = min(rgb + wet_hook::wet_sheen(wet.boost, n_lit, normalize(view.world_position - in.world_position.xyz),
-            L, wow_light.light_diffuse.rgb, wow_light.fog_color.rgb, player_shadow), vec3<f32>(1.0));
+        // MODERN (lighting): unclamped, so a lit surface keeps its light above 1.0.
+        rgb = rgb + wet_hook::wet_sheen(wet.boost, n_lit, normalize(view.world_position - in.world_position.xyz),
+            L, wow_light.light_diffuse.rgb, wow_light.fog_color.rgb, player_shadow);
     }
 
     // Linear fog by planar eye depth, as in terrain.wgsl. Per-batch colour policy (`clutter_fade.z`

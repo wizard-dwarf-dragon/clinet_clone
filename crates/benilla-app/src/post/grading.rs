@@ -390,7 +390,7 @@ struct GradePipeline {
 }
 
 #[derive(Debug, Hash, PartialEq, Eq, Clone, RenderLabel)]
-struct GradeLabel;
+pub(super) struct GradeLabel;
 
 fn init_pipeline(
     mut commands: Commands,

@@ -8,6 +8,8 @@ pub(crate) mod grading;
 // GFX (sharpening): RCAS, after the glow's filter passes.
 mod rcas;
 mod sun_shafts;
+// MODERN (lighting model): the tone curve, after bloom and before grading.
+mod tone;
 
 pub(crate) struct PostPlugin;
 
@@ -18,5 +20,6 @@ impl bevy::prelude::Plugin for PostPlugin {
         app.add_plugins(grading::GradingPlugin);
         app.add_plugins(rcas::SharpenPlugin);
         app.add_plugins(sun_shafts::SunShaftsPlugin);
+        app.add_plugins(tone::TonePlugin);
     }
 }

@@ -6,12 +6,10 @@
 // 256-bin histogram (Alex Tardif's shape: one shared bin per thread of a 16x16 group, then one
 // atomic add per bin into the global buffer, then a single group reduces it).
 //
-// THE ENCODING, which is the whole reason this is not the textbook version: the world is drawn in
-// the reference's own convention — GAMMA values nominally in 0..1, which `ffx_glow.wgsl`'s combine
-// clamps to 1.0 and hands to the present encode. The float target exists so the glow has headroom,
-// not because the scene is scene-referred. So metering decodes to linear before taking a
-// logarithm (a log-average of gamma bytes is not a photographic average of anything), and the
-// apply pass decodes, multiplies and re-encodes, leaving the convention exactly as it found it.
+// THE ENCODING: the world target stores linear light in the sRGB encoding, extended above 1.0
+// (MODERN, docs/MODERNIZE_PROPOSAL.md: lit surfaces are unclamped; `post/tone` turns the result
+// into screen colour after bloom). So metering decodes to linear before taking a logarithm, and
+// the apply pass decodes, multiplies and re-encodes, the textbook exposure on scene light.
 
 #import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput
 
@@ -34,7 +32,7 @@ const BINS: u32 = 256u;
 // The metered window, log2 of LINEAR luminance. -12 is far below anything the reference's art
 // reaches and +1 is above white, so neither end ever clips a real scene into the guard bins.
 const MIN_LOG_LUM: f32 = -12.0;
-const MAX_LOG_LUM: f32 = 1.0;
+const MAX_LOG_LUM: f32 = 4.0;
 const LOG_LUM_RANGE: f32 = MAX_LOG_LUM - MIN_LOG_LUM;
 
 // The level the gain aims at: the log-average linear luminance of a correct daylight exterior,
@@ -58,9 +56,10 @@ fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
 }
 
 fn linear_to_srgb(c: vec3<f32>) -> vec3<f32> {
-    let lo = c * 12.92;
-    let hi = 1.055 * pow(c, vec3<f32>(1.0 / 2.4)) - vec3<f32>(0.055);
-    return select(hi, lo, c <= vec3<f32>(0.0031308));
+    let x = max(c, vec3<f32>(0.0));
+    let lo = x * 12.92;
+    let hi = 1.055 * pow(x, vec3<f32>(1.0 / 2.4)) - vec3<f32>(0.055);
+    return select(hi, lo, x <= vec3<f32>(0.0031308));
 }
 
 fn luminance(linear_rgb: vec3<f32>) -> f32 {
@@ -99,9 +98,8 @@ fn cs_histogram(
     let coord = gid.xy * 2u;
     if coord.x < size.x && coord.y < size.y {
         let gamma = textureLoad(scene, vec2<i32>(coord), 0).rgb;
-        // Clamped as the combine clamps it: a super-white left over for the glow is not part of
-        // the picture a player sees, and metering it would darken the room under a lamp flare.
-        let lin = srgb_to_linear(clamp(gamma, vec3<f32>(0.0), vec3<f32>(1.0)));
+        // Scene light, unclamped: a sunlit wall brighter than 1.0 is part of the picture.
+        let lin = srgb_to_linear(max(gamma, vec3<f32>(0.0)));
         atomicAdd(&local_bins[bin_of(luminance(lin))], 1u);
     }
 
@@ -177,30 +175,8 @@ fn cs_resolve(@builtin(local_invocation_index) lid: u32) {
 fn fs_apply(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let texel = textureSample(src, src_samp, in.uv);
     let gain = max(gain_state.value.x, 1.0);
-    let lin = srgb_to_linear(clamp(texel.rgb, vec3<f32>(0.0), vec3<f32>(1.0)));
-
-    // Extended Reinhard with its white point AT the gain. Three properties, and every one of them
-    // is load-bearing:
-    //
-    //   * at gain 1 it is the exact identity — `e(1+e)/(1+e) = e` — so a daylight exterior comes
-    //     out bit for bit as it went in;
-    //   * it maps the white point to white at every gain (`f(gain) == 1`), so it NEVER produces a
-    //     value above 1.0;
-    //   * it is monotonic, so highlights roll off toward white instead of flattening onto it.
-    //
-    // The second one is why this is a curve and not a multiply. Everything downstream reads a
-    // value above 1.0 as "emissive": `post/bloom.wgsl`'s extract is literally `max(c - 1, 0)`, and
-    // FFXGlow squares its blur. A plain gain pushes every ordinary bright surface — a lamp
-    // surround, gold trim, a window frame — across that line, so the bloom grows haloes on things
-    // that were never emissive, and because the gain drifts with the scene the set of them keeps
-    // changing and the haloes FLASH. Measured on the Goldshire inn at the 4x tier: pixels at or
-    // above 250/255 went from 0.001% of the frame to 1.549%, while the exterior stayed at 0.338%
-    // — which is exactly the "bright flashing edges, interiors only" this replaced.
-    let e = lin * gain;
-    let toned = e * (vec3<f32>(1.0) + e / vec3<f32>(gain * gain)) / (vec3<f32>(1.0) + e);
-
-    // The HDR headroom passes through UNSCALED. It belongs to whatever was genuinely emissive —
-    // it is the bloom's input and the glow's — and how bright the room is has no bearing on it.
-    let over = max(texel.rgb - vec3<f32>(1.0), vec3<f32>(0.0));
-    return vec4<f32>(linear_to_srgb(toned) + over, texel.a);
+    // A plain exposure on scene light: the tone curve after bloom rolls the highlights off, so
+    // nothing here has to keep values under 1.0.
+    let lin = srgb_to_linear(max(texel.rgb, vec3<f32>(0.0))) * gain;
+    return vec4<f32>(linear_to_srgb(lin), texel.a);
 }

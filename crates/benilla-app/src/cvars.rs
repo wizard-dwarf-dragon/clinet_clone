@@ -1217,6 +1217,23 @@ pub(crate) const REGISTERED: &[Registered] = &[
         "benilla's own: contrast-adaptive sharpening of the 3D world (never the interface), 0 Off \
          / 1 Low / 2 Medium / 3 High",
     ),
+    // MODERN (lighting, docs/MODERNIZE_PROPOSAL.md): the frame is lit in linear light and ends with
+    // a tone curve; these pick the curve and tune the light levels while Phase 1 is built.
+    ours(
+        "toneCurve",
+        "1",
+        "benilla's own: the tone curve that turns the scene's light into screen colour, 0 ACES / 1 AgX (default)",
+    ),
+    ours(
+        "modernSun",
+        "1",
+        "benilla's own: sunlight strength in the modern lighting, 0..2 (tuning)",
+    ),
+    ours(
+        "modernSky",
+        "1",
+        "benilla's own: sky light strength in the modern lighting, 0..2 (tuning)",
+    ),
     // GFX (normal maps): the world's tangent-space normal maps, from the loose `NormalMaps` folder.
     // Off at the registered default, like every look change; the Graphics Preset offers it.
     ours(
@@ -5182,6 +5199,10 @@ mod tests {
                     "autoExposure" => video.auto_exposure as f32,
                     // GFX (sharpening)
                     "sharpening" => video.sharpening as f32,
+                    // MODERN
+                    "toneCurve" => video.tone_curve as f32,
+                    "modernSun" => video.modern_sun,
+                    "modernSky" => video.modern_sky,
                     // GFX (normal maps)
                     "normalMaps" => video.normal_maps,
                     // GFX (height blend)

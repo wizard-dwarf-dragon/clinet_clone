@@ -16,6 +16,8 @@ pub use monkey_frame::{FogModel, MonkeyFrame, MAX_BENDERS, MONKEY_FRAME_ROWS};
 pub mod fog_model; // MONKEY (fog): the Modern fog model's CPU half (MonkeyFrame fog rows)
 pub use fog_model::FogModelSetting;
 mod lava_light; // MONKEY (lava light): magma surface fixtures and their independent gain
+mod modern; // MODERN (lighting): the linear recipe's light gains (MonkeyFrame row 20)
+pub use modern::ModernLight;
 mod moonlight; // GFX (moonlight): the moon as an additive night light (MonkeyFrame row 16)
 pub use lava_light::{LavaLight, LavaLightGain};
 pub use moonlight::{moon_light_intensity, MoonLight, MOON_LIGHT_BASE};

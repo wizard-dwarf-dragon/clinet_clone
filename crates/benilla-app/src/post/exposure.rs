@@ -420,76 +420,29 @@ mod tests {
         }
     }
 
-    /// The tone curve the apply pass runs, mirrored: extended Reinhard with the white point at
-    /// the gain. Kept in step with `fs_apply` by `the_tone_curve_matches_the_shader`.
-    fn toned(lin: f32, gain: f32) -> f32 {
-        let e = lin * gain;
-        e * (1.0 + e / (gain * gain)) / (1.0 + e)
-    }
-
-    /// The three properties the curve is chosen FOR, and the reason it is a curve and not a
-    /// multiply. The second is the one that matters most: everything downstream reads a value
-    /// above 1.0 as emissive (`post/bloom.wgsl`'s extract is `max(c - 1, 0)`), so a pass that can
-    /// push an ordinary bright surface past the white point grows bloom haloes on things that
-    /// were never emissive — and since the gain drifts with the scene, those haloes flash.
+    /// MODERN (lighting): the apply is a plain exposure on scene light. The old 1.12 rule (never
+    /// past 1.0, because bloom read anything above it as emissive) is gone with that bloom: bloom
+    /// now spreads a share of all light, and `post/tone` rolls the highlights off afterwards. So
+    /// the pass must not clamp, compress or set aside anything above 1.0.
     #[test]
-    fn the_tone_curve_cannot_manufacture_an_emissive_pixel() {
-        // 1. An exact identity at gain 1, so a daylight exterior is untouched.
-        for i in 0..=100 {
-            let lin = i as f32 / 100.0;
-            assert!(
-                (toned(lin, 1.0) - lin).abs() < 1e-6,
-                "gain 1 must be the identity, but {lin} -> {}",
-                toned(lin, 1.0)
-            );
-        }
-        for &gain in &[1.0, 1.5, TIER_CEILING[0], 3.0, TIER_CEILING[1], 8.0] {
-            // 2. It never exceeds the white point, at any gain, for any input in range.
-            for i in 0..=200 {
-                let lin = i as f32 / 200.0;
-                let out = toned(lin, gain);
-                assert!(
-                    out <= 1.0 + 1e-5,
-                    "gain {gain}: {lin} -> {out}, which the bloom would read as emissive"
-                );
-                assert!(out >= -1e-6, "gain {gain}: {lin} -> {out}");
-            }
-            // ...and white maps to white, so a highlight is not darkened either.
-            assert!(
-                (toned(1.0, gain) - 1.0).abs() < 1e-5,
-                "gain {gain}: white must stay white"
-            );
-            // 3. Monotonic, so highlights roll off toward white instead of flattening onto it.
-            let mut last = -1.0;
-            for i in 0..=200 {
-                let out = toned(i as f32 / 200.0, gain);
-                assert!(out > last, "gain {gain} is not monotonic at {i}");
-                last = out;
-            }
-            // And a dark room still gets the whole gain: in the bottom of the range the curve is
-            // linear to within a few percent, which is the half that has to keep working.
-            let dark = toned(0.004, gain);
-            assert!(
-                dark > 0.004 * gain * 0.95,
-                "gain {gain}: a dark room must still get its lift, got {dark}"
-            );
-        }
-    }
-
-    /// The Rust mirror above is only worth anything while it matches the shader.
-    #[test]
-    fn the_tone_curve_matches_the_shader() {
+    fn the_apply_is_a_plain_exposure_on_scene_light() {
         let src = include_str!("exposure.wgsl");
+        let apply = src.split_once("fn fs_apply(").unwrap().1;
         assert!(
-            src.contains(
-                "e * (vec3<f32>(1.0) + e / vec3<f32>(gain * gain)) / (vec3<f32>(1.0) + e)"
-            ),
-            "fs_apply's curve changed; update `toned` with it"
+            apply.contains("srgb_to_linear(max(texel.rgb, vec3<f32>(0.0))) * gain"),
+            "fs_apply must decode and multiply"
         );
         assert!(
-            src.contains("let over = max(texel.rgb - vec3<f32>(1.0), vec3<f32>(0.0));"),
-            "the HDR headroom must pass through unscaled — scaling it amplifies the bloom"
+            !apply.contains("vec3<f32>(1.0))") && !apply.contains("let over"),
+            "fs_apply must not clamp or split off the light above 1.0"
         );
+    }
+
+    /// Metering sees the whole scene, so the window reaches well above white (2^4 = 16x).
+    #[test]
+    fn metering_sees_light_above_white() {
+        let src = include_str!("exposure.wgsl");
+        assert!(src.contains("const MAX_LOG_LUM: f32 = 4.0;"));
     }
 
     /// The buffers are sized by the shader's own declarations, and a mismatch is a validation

@@ -1,7 +1,7 @@
 # Proposal: modernize the client's graphics
 
-Status: **plan agreed, not started** (2026-12-09). Phase 1 waits for your go. Classic stays at least
-while Modern is built; the tone curve is chosen by eye at step 1.
+Status: **Phase 1, step 1 done** (2026-12-10: the pipe and models, checked in game; tone curve AgX).
+Next: step 2, static scenery. Phase 1 revised with you: no Classic switch, the maps drive every light.
 
 ## Goal
 
@@ -10,8 +10,9 @@ Azeroth: surfaces show their material (stone is rough, metal shines, wet cobbles
 armour detail are visible in any light, sunlight is bright without washing out, and shade has depth.
 
 From 2026-12-09 faithfulness to the 1.12 look is **no longer a goal**. Comments in the code that cite
-"the reference" or mark a "Deviation" describe the old look, not rules. A **Classic** switch keeps the
-old look available exactly as it is today, for comparison while we build and for anyone who prefers it.
+"the reference" or mark a "Deviation" describe the old look, not rules. The old look is **not kept**
+(decided 2026-12-10): the new lighting replaces it, and progress is compared against screenshots of
+the previous build.
 
 ## Why lighting first
 
@@ -66,9 +67,9 @@ first**, because it returns the most on the work already done.
 
 | Phase | What | Why this order |
 |---|---|---|
-| 1 | **Modern lighting model**: linear HDR light, a real sun with shine (GGX), sky light that follows the bumps, a filmic tone curve, a Classic/Modern switch | Everything else is invisible without it |
+| 1 | **Modern lighting model**: linear HDR light, a real sun with shine (GGX), sky light that follows the bumps, a filmic tone curve; the surface maps drive every light | Everything else is invisible without it |
 | 2 | **Material maps**: roughness and metal for every texture, generated offline like DeepBump; armour and weapons first | Shine needs to know what is metal and how rough |
-| 3 | **Reflections**: the sky and surroundings in metal, water and wet stone (a sky environment map first, screen-space reflections after) | Shiny surfaces look like plastic without something to reflect |
+| 3 | **Reflections and global illumination**: the sky and surroundings in metal, water and wet stone (a sky environment map first, screen-space reflections after); real-time bounced light (irradiance probes for sky blocked by trees and roofs and for interiors, screen-space GI for contact bounce and colour bleed) | Shiny surfaces look like plastic without something to reflect, and shade looks flat without bounced light; both need Phase 1's correct direct light first |
 | 4 | **Higher-resolution textures**: AI-upscaled, then normal, depth and material maps regenerated from them | Fixes soft maps at the source (the 128×64 armour pieces) |
 
 Each phase is a separate proposal section, approved by you before it starts and checked in game.
@@ -76,94 +77,110 @@ Phase 1 is designed in detail below; 2 to 4 get their own write-ups when we reac
 
 ## Phase 1 design: the modern lighting model
 
-### The switch
+Revised 2026-12-10 with you: **no Classic switch** (the old recipe is replaced, not kept beside the
+new one; progress is judged against screenshots of the previous build), **no pipe-only step**, and
+the surface maps drive every light, not only the sun.
 
-`lightingModel` 0 = **Classic** (today's look, bit for bit: every Classic path stays as it is),
-1 = **Modern**. Live, no restart: the shaders branch on one value in the per-frame block, so you can flip
-it at the same spot and compare. Not in the presets until Modern is finished.
+### The idea: the maps drive the light
+
+We already hold the surface's shape for 53,805 textures: a DeepBump normal map and a depth map
+(the depth rides in the normal map's alpha). Today's lighting uses a small part of it. Phase 1 makes
+every light term read it:
+
+| Light | Today | Phase 1 |
+|---|---|---|
+| Sun | the normal map, in gamma, clamped at 1.0, no shine | diffuse + GGX shine from the bumped normal, linear, unclamped |
+| Sky and ambient (most of the light) | a mostly directionless lobe: bumps show 0 % in shade | sky from above, ground bounce from below, picked by the bumped normal |
+| Torches and room fixtures | per-fixture direct under a directionless fill, plus the `interiorRelief` tilt trick | real point lights on the bumped normal, with shine |
+| Depth map | parallax, a self-shadow march toward the sun only, "darker when deeper" on all light | parallax; self-shadow toward every strong light; crevice occlusion on indirect light only; no shine out of crevices |
+| Roughness | none (models have no shine at all) | a first estimate from the maps: the more the normal changes across a patch, the rougher it reads |
+
+Real metal and roughness maps are Phase 2; until then the maps give the estimate and everything is
+treated as non-metal (4 % reflectance at normal incidence).
 
 ### One shared light recipe (`light_hook.wgsl`)
 
-Terrain, static scenery and models call the same function, so the three cannot drift apart again:
+Terrain, static scenery and models call the same functions, so the three cannot drift apart:
 
-- **In:** albedo (decoded from sRGB to linear), the bumped normal, view direction, the sun's
-  direction and radiance, the sky and ground light, shadow and occlusion terms, roughness and metal
-  (fixed defaults per surface kind until Phase 2: rough stone and ground, slightly smoother wood,
-  armour and weapons smoother still).
-- **Sun:** Lambert diffuse times the shadow, plus GGX specular (the standard modern highlight, with
-  Smith shadowing and Schlick Fresnel). Not clamped: bright stays bright and the tone curve handles it.
-- **Sky and ambient:** a hemisphere light, the sky's colour from above and a darker ground bounce
-  from below, picked by the **bumped** normal, so detail reads in shade too. Times the existing
-  ambient occlusion and parallax occlusion.
-- **Torches and fires:** inverse-square falloff with a smooth cut at the light's range, diffuse plus
-  specular, through the same function.
-- **Out:** linear radiance, written to the HDR target.
+- **In:** albedo decoded from sRGB to linear, the bumped normal, the view direction, the sun's
+  direction and colour, the sky colour, shadow terms (realtime map and the parallax self-shadow),
+  the crevice term and the roughness estimate.
+- **Sun:** Lambert diffuse plus GGX specular (Smith height-correlated visibility, Schlick Fresnel),
+  times the shadow. Not clamped.
+- **Sky:** a hemisphere, sky colour from above and a darker ground bounce from below, picked by the
+  bumped normal, times the crevice term; a sky-tinted specular share by Fresnel, times the crevice
+  term (no shine from inside a groove).
+- **Point lights:** inverse-square falloff with a smooth cut at the light's range, diffuse plus
+  specular, through the same function (step 4).
+- **Out:** linear radiance. While the other shaders are still being converted, the world target
+  keeps storing values in the sRGB encoding, extended above 1.0; every post pass decodes to linear
+  first. Step 5 switches the target itself to linear once every writer is converted.
 
 ### Light levels from the game data
 
-The zone's Light.dbc colours stay the source, so zones and times of day keep their mood: converted to
-linear, the sun scaled to a radiance that, after the tone curve, lands near today's brightness on a
-mid-grey surface. Night, interiors and the moon get the same treatment. A few global gains
-(`modernSun`, `modernSky`) for tuning, removed or hidden once settled.
+The zone's Light.dbc colours stay the source, so zones and times of day keep their mood: decoded
+to linear, sun and sky gains (`modernSun`, `modernSky`) tuned so a mid-grey surface lands near
+today's brightness, then left to the tone curve.
 
 ### The end of the frame
 
-Today the world image reaches the screen as the **first draw of the interface pass**
-(`world_backdrop.rs`, the FFX glow combine as `FfxBackdrop`), into the interface's 8-bit
-`Rgba8UnormSrgb` target, and the interface blends over it in gamma values on purpose: a translucent
-chat tab must leave the scene at 60 %, which a linear blend would lighten to 77.5 %. Modern keeps that
-hand-over: the tone curve ends by encoding to the same gamma values, so the interface and its blending
-do not change at all.
+The post chain today follows the 1.12 convention: gamma values in 0..1, and anything above 1.0 means
+"glow" (the auto-exposure deliberately never exceeds 1.0; bloom extracts only `value - 1`). With
+real light, a sunlit surface is brighter than 1.0 and must not glow for that reason. So:
 
-Modern: linear HDR → bloom and auto-exposure (already there) → **tone curve** (AgX or ACES-like; you
-pick by eye) → gamma encode → the same backdrop draw → UI. The 1.12 `ffx_glow` clamp is skipped in Modern; bloom replaces it. Water, sky,
-fog and particles are brought into linear so they sit correctly in the same image (step 1.6).
+- **Auto-exposure:** meters linear light without the 1.0 clamp, and applies a plain multiply.
+- **Bloom:** physically shaped, in linear: a small share of every bright pixel's energy spreads,
+  so the sun on armour blooms slightly and a fire strongly, as with a camera lens.
+- **Tone curve** (new, after bloom): AgX or ACES, picked by you by eye, then sRGB encode.
+- **Grading, FFX glow (death and haze), sharpening, interface:** unchanged, they now receive the
+  toned 0..1 image. The 1.12 zone glow is a candidate to retire at the tuning step.
 
-### Steps (each a commit, each checked in game by you)
+### Steps (each a commit, each checked in game by you against the previous build)
 
-1. **The pipe:** the switch, linear output, tone curve and the end-of-frame order, with the light
-   maths still the old recipe. Modern should look close to Classic here; this step proves the
-   plumbing before any look changes.
-2. **Models** (characters, gear, game objects): the new recipe. Judged on your armour first, where
-   we know exactly what Classic hides.
-3. **Static scenery** (`static_gx`): buildings, props, doodads.
-4. **Terrain.**
-5. **Torches, fires and interiors:** the point lights and the interior light lanes in the new recipe.
-6. **Water, sky, fog, particles:** into linear, so nothing looks pasted on.
-7. **Tuning pass** in a few known places (Goldshire noon, Ironforge forge, a night zone, an inn)
-   and, once you are happy, Modern into the High and Ultra presets.
+1. **The pipe and models:** linear post chain, tone curve, and the new recipe on models (characters,
+   gear, game objects, fading doodads). Judged on your armour first. Until steps 2-5 land, the
+   unconverted surfaces pass through the tone curve unchanged in their maths.
+   *Done 2026-12-10.* In game (Ashenvale): ACES crushed the shadows and oversaturated the greens,
+   AgX did not (the same view 26 % brighter on average): **AgX chosen**, the default. A plain
+   sky/ground split left the shaded side to the sun alone (doubling the sky barely helped); the
+   sky is now calibrated around the zone's ambient: a sideways face gets it exactly, an upward
+   one 1.5×, a downward one 0.5× plus the sunlit ground's bounce.
+2. **Static scenery** (`static_gx`): buildings, props, doodads.
+3. **Terrain.**
+4. **Torches, fires and interiors:** real local lights, self-shadow toward them, the fill becomes a
+   bump-following bounce; `interiorGain` / `interiorFill` retuned or retired.
+5. **Water, sky, fog, particles:** into linear; the world target becomes linear.
+6. **Tuning pass** in known places (Goldshire noon, Ironforge forge, a night zone, an inn).
 
 ### Settings
 
 | Setting | Range | Default |
 |---|---|---|
-| `lightingModel` | 0 Classic / 1 Modern | 0 until step 7 |
-| `modernSun`, `modernSky` | 0..2 (tuning) | 1 |
-| Tone curve choice | AgX / ACES-like | decided by you at step 1 |
+| `toneCurve` | 0 ACES / 1 AgX | 1 (AgX, chosen 2026-12-10) |
+| `modernSun`, `modernSky` | 0..2 (tuning) | 1, hidden or removed once settled |
 
 ### Cost
 
-- **GPU:** a GGX term and a hemisphere lookup per pixel, per light: well under 1 ms at 1080p on the
-  RTX 3070 (today's GPU time is 7 to 9 ms). The tone curve is one full-screen pass, replacing FFX glow.
-- **CPU:** none per frame beyond today. (The 2026-12-09 slowdown was background compiling, not shaders.)
-- **Classic:** unchanged, so low-end machines keep today's cost.
+- **GPU:** a GGX term, a hemisphere lookup and one extra normal-map read (the roughness estimate) per
+  pixel, per light: well under 1 ms at 1080p on the RTX 3070. The tone curve is one full-screen pass.
+- **CPU:** none per frame.
+- Low-end machines lose the old cheaper path (no Classic); the new recipe is still cheap.
 
 ### Risks
 
 - **Brightness and colour shifts:** the zone lights were authored for the clamped recipe. Some zones
-  may come out too dark, too bright or too saturated and need per-zone gains. Step 7 is for that.
-- **Many lanes to convert:** interiors, torches, moonlight, wetness, fog, water each assume gamma
-  today. Missing one shows as a surface that looks pasted in; step 6 is a checklist for exactly that.
-- **Painted lighting:** 1.12 textures have shading painted in. Real light on top can double it
-  (dark crevices getting darker twice). The occlusion terms may need to be gentler in Modern.
-- **Without Phase 2 materials,** shine is a guess per surface kind; metal will not look fully right
-  until the metal maps exist.
+  may come out too dark, too bright or too saturated: the tuning step.
+- **A mixed picture until step 5:** converted and unconverted surfaces side by side for a while.
+- **Painted lighting:** 1.12 textures have shading painted in; real light on top can double it.
+  The crevice term may need to be gentler.
+- **Without Phase 2 materials,** shine is an estimate; metal will not look fully right yet.
 
-## Decisions for you
+## Decisions (2026-12-10)
 
-1. Go for Phase 1 as designed, starting with step 1 (the pipe)?
-2. Keep Classic permanently as a choice, or only while we build Modern?
-3. The tone curve: decide at step 1 by looking at both, or do you already prefer one?
+1. Phase 1 goes ahead as revised above, step 1 = the pipe plus models.
+2. No Classic: the old recipe is replaced.
+3. The tone curve: AgX (chosen in game at step 1).
+4. Real-time global illumination joins Phase 3 beside reflections.
 
 ## Related work
 

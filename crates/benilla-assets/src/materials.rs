@@ -57,6 +57,8 @@ pub fn register_shaders(app: &mut App) {
     load_shader_library!(app, "shaders/parallax_hook.wgsl");
     // GFX (moonlight): `benilla::moonlight_hook`, the additive moon term the receivers call.
     load_shader_library!(app, "shaders/moonlight_hook.wgsl");
+    // MODERN (lighting): `benilla::light_hook`, the linear light recipe the receivers share.
+    load_shader_library!(app, "shaders/light_hook.wgsl");
     // MONKEY (enhanced water): the optional water module, `benilla::enhanced_water` (WATER.md).
 }
 
