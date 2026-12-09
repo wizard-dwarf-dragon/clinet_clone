@@ -1446,9 +1446,28 @@ fn fragment_prepass(in: GxVsOut) {
     if (!wrap_y) {
         uv_mixed.y = clamp(uv_mixed.y, inset.y, 1.0 - inset.y);
     }
-    let a_repeat = textureSampleBias(tex_array, samp_repeat, in.uv, layer, view.mip_bias).a;
-    let a_clamp = textureSampleBias(tex_array, samp_clamp, in.uv, layer, view.mip_bias).a;
-    let a_mixed = textureSampleBias(tex_array, samp_repeat, uv_mixed, layer, view.mip_bias).a;
+    // PERF (depth prepass): and the same FETCH as `fragment`: with parallax on, `fragment`
+    // samples every texel with `textureSampleGrad` on the render-scale-biased footprint (the cutout
+    // never shifts, so its uv is `in.uv`); with it off, `textureSampleBias`. Mirroring the branch
+    // keeps the key's edge on exactly the texel the colour pass keys, so the prepass never writes
+    // depth on a pixel the colour pass then discards (a one-pixel hole to the clear colour).
+    let duvx = dpdx(in.uv);
+    let duvy = dpdy(in.uv);
+    let gb = exp2(view.mip_bias);
+    let gx = duvx * gb;
+    let gy = duvy * gb;
+    var a_repeat: f32;
+    var a_clamp: f32;
+    var a_mixed: f32;
+    if (wow_light.monkey.relief.z > 0.0) {
+        a_repeat = textureSampleGrad(tex_array, samp_repeat, in.uv, layer, gx, gy).a;
+        a_clamp = textureSampleGrad(tex_array, samp_clamp, in.uv, layer, gx, gy).a;
+        a_mixed = textureSampleGrad(tex_array, samp_repeat, uv_mixed, layer, gx, gy).a;
+    } else {
+        a_repeat = textureSampleBias(tex_array, samp_repeat, in.uv, layer, view.mip_bias).a;
+        a_clamp = textureSampleBias(tex_array, samp_clamp, in.uv, layer, view.mip_bias).a;
+        a_mixed = textureSampleBias(tex_array, samp_repeat, uv_mixed, layer, view.mip_bias).a;
+    }
     var a = 1.0;
     if (textured) {
         if (wrap_x && wrap_y) {

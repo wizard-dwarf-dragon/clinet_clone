@@ -1761,6 +1761,13 @@ pub(crate) const REGISTERED: &[Registered] = &[
         "benilla's own — the reference has no off-screen buffer to hang a resolution dial \
          on; its nearest equivalent, `gxResolution`, drops the interface with the world",
     ),
+    // benilla's own (PERF, depth prepass): `/console gxPrepass 0` skips the static world's
+    // depth-only pass, the A/B lever for its cost; the picture is the same either way.
+    ours(
+        "gxPrepass",
+        "1",
+        "benilla's own — 1.12 draws its world in one pass with no depth prepass to switch",
+    ),
     // benilla's own: `/console fpsJournal 1` appends a per-second row of position, frame cost and
     // per-pass GPU time to `benilla-config/Diagnostics/fps-journal.csv`. The knob is
     // [`crate::perf::FpsJournalSetting`].

@@ -27,6 +27,8 @@ pub(crate) fn on_cvar(
     mut rain: ResMut<RainSurfaces>, // MONKEY (wet)
 ) {
     match ev.key().as_str() {
+        // PERF (depth prepass): the static world's depth-only pass before its colour pass.
+        "gxprepass" => benilla_world::static_gx::set_gx_prepass(ev.flag()),
         "skydither" => {
             let want = ev.num() >= 0.5;
             if dither.0 != want {

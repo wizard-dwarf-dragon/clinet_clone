@@ -22,6 +22,7 @@ mod cull;
 mod pick;
 mod pool;
 mod render;
+pub use render::set_gx_prepass; // PERF (depth prepass): the `gxPrepass` CVar's lever
 mod shadow; // MONKEY (world shadows): CPU triangle collection for the static-world shadow caster
 mod torch_depth; // MONKEY (torch shadows Phase 1): the per-fixture depth-map render + its targets
                  // MONKEY (world shadows): the snapshot the app's shadow lane builds its caster meshes from.

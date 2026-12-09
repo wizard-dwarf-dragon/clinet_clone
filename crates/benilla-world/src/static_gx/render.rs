@@ -746,7 +746,17 @@ fn prepare_static_gx(
                             fragment: Some(FragmentState {
                                 shader: shader.clone(),
                                 shader_defs: defs.clone(),
-                                entry_point: Some("fragment".into()),
+                                // PERF (depth prepass): the depth twin runs the discards-only
+                                // `fragment_prepass`, not the whole lit `fragment` with its
+                                // colour thrown away (which made the prepass cost ~3 ms).
+                                entry_point: Some(
+                                    if depth_only {
+                                        "fragment_prepass"
+                                    } else {
+                                        "fragment"
+                                    }
+                                    .into(),
+                                ),
                                 targets: if depth_only {
                                     vec![]
                                 } else {
@@ -1430,14 +1440,30 @@ fn record_static_gx<'w>(
     }
 }
 
-/// `$WOW_GX_PREPASS=0` — skip the static world's depth prepass.
+/// Whether the static world's depth prepass runs: the `gxPrepass` CVar ([`set_gx_prepass`]),
+/// seeded from `$WOW_GX_PREPASS=0` (off) at startup, on otherwise.
 ///
-/// The A/B lever for a pass that costs a second traversal of every visible static region. Read
-/// once, at startup; the pass is already inert whenever no depth prepass is attached, and no camera
-/// attaches one (`benilla_water::depth`).
+/// PERF (depth prepass): the pass no longer waits for a Bevy prepass on the camera (none attaches
+/// one). Run on its own, it lays down the static world's depth first, so the colour pass's
+/// expensive fragment (normal maps, parallax, the interior light loop) runs only on the surface
+/// that is nearest at each pixel instead of on every hall behind it. The picture is the same: the
+/// colour pass draws the same items in the same order against `GreaterEqual`, and the depth it
+/// meets is the depth it would have written itself (one vertex stage, [`record_static_gx`]).
+static GX_PREPASS: std::sync::OnceLock<std::sync::atomic::AtomicBool> = std::sync::OnceLock::new();
+
+fn gx_prepass_flag() -> &'static std::sync::atomic::AtomicBool {
+    GX_PREPASS.get_or_init(|| {
+        std::sync::atomic::AtomicBool::new(std::env::var("WOW_GX_PREPASS").as_deref() != Ok("0"))
+    })
+}
+
 fn gx_prepass_on() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("WOW_GX_PREPASS").as_deref() != Ok("0"))
+    gx_prepass_flag().load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Turn the static world's depth prepass on or off from the next frame (the `gxPrepass` CVar).
+pub fn set_gx_prepass(on: bool) {
+    gx_prepass_flag().store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// The static world's **depth prepass** — the same geometry as [`StaticGxNode`], depth only.
@@ -1472,9 +1498,6 @@ impl ViewNode for StaticGxPrepassNode {
         Option<&'static OrderIndependentTransparencySettingsOffset>,
         &'static MeshViewBindGroup,
         &'static StaticGxView,
-        // Only when a depth prepass is actually attached: drawing depth nobody asked for is a pass
-        // for nothing.
-        &'static bevy::core_pipeline::prepass::ViewPrepassTextures,
         &'static Msaa,
         &'static ViewTarget,
     );
@@ -1494,13 +1517,12 @@ impl ViewNode for StaticGxPrepassNode {
             maybe_oit,
             view_bind,
             _marker,
-            prepass,
             msaa,
             target,
         ): QueryItem<'w, '_, Self::ViewQuery>,
         world: &'w World,
     ) -> Result<(), NodeRunError> {
-        if prepass.depth.is_none() || !gx_prepass_on() {
+        if !gx_prepass_on() {
             return Ok(());
         }
         let gx = world.resource::<GxWorld>();
@@ -1539,8 +1561,8 @@ impl ViewNode for StaticGxPrepassNode {
         // `render/static_gx_prepass/elapsed_gpu`: the perf journal's `gpu_other`, beside Bevy's
         // `early_prepass`.
         let diagnostics = render_context.diagnostic_recorder();
-        // Load, never clear: Bevy's prepass has already written the entity path's depth into this
-        // texture and this adds to it.
+        // The first user of the view depth this frame, so this clears it (`get_attachment` clears
+        // on first use, loads after); the colour pass and Bevy's passes then load what it wrote.
         let mut pass = render_context.begin_tracked_render_pass(RenderPassDescriptor {
             label: Some("static_gx_prepass"),
             color_attachments: &[],
