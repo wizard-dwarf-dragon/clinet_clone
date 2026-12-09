@@ -45,6 +45,10 @@ pub(crate) struct NameCacheFile {
     /// [`NameCache::generation`] at the last write: the dirty bit, which ticks on an answer.
     saved_generation: u64,
     since_save: f32,
+    /// PERF (off-thread save): the debounced write in flight on the IO pool, with the generation
+    /// it snapshot. The write ends in an `fsync`, a disk round trip that stalled one frame every
+    /// ten seconds in a busy city (~40 ms at the Ironforge bank) when it ran on the main thread.
+    writing: Option<(u64, bevy::tasks::Task<std::io::Result<()>>)>,
 }
 
 /// Loads the realm's cache the first frame its identity is known, and on a realm change.
@@ -89,18 +93,57 @@ fn load_name_cache(
     }
 }
 
-/// Writes the cache when answers have landed and the debounce has elapsed.
+/// Writes the cache when answers have landed and the debounce has elapsed: the text is built here
+/// (cheap), the file write runs on the IO pool, one at a time.
 fn save_name_cache(time: Res<Time>, mut file: ResMut<NameCacheFile>, names: Res<NameCache>) {
+    // Collect a finished write first: success advances the dirty bit to what it wrote, a failure
+    // leaves it, so the next due save tries again.
+    if let Some((generation, task)) = file.writing.as_mut() {
+        let generation = *generation;
+        match bevy::tasks::block_on(bevy::tasks::futures_lite::future::poll_once(task)) {
+            None => {}
+            Some(result) => {
+                file.writing = None;
+                match result {
+                    Ok(()) => {
+                        file.saved_generation = generation;
+                        debug!("names: wrote the cache (generation {generation})");
+                    }
+                    Err(e) => warn!("names: cannot write the cache: {e}"),
+                }
+            }
+        }
+    }
     file.since_save += time.delta_secs();
-    if file.since_save < SAVE_DEBOUNCE {
+    if file.since_save < SAVE_DEBOUNCE || file.writing.is_some() {
         return;
     }
     file.since_save = 0.0;
-    write_now(&mut file, &names);
+    if names.generation() == file.saved_generation {
+        return; // nothing landed since the last write
+    }
+    let (Some(path), Some(realm)) = (file.path.clone(), file.realm.clone()) else {
+        return;
+    };
+    let generation = names.generation();
+    let text = names.to_tsv(&realm);
+    let task = bevy::tasks::IoTaskPool::get().spawn(async move {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        crate::local_state::write_atomic(&path, &text)
+    });
+    file.writing = Some((generation, task));
 }
 
-/// The exit write, regardless of the debounce.
+/// The exit write, regardless of the debounce: after any write still in flight, so the two never
+/// share the temp file, and on this thread, so it lands before the process ends.
 fn save_on_exit(mut file: ResMut<NameCacheFile>, names: Res<NameCache>) {
+    if let Some((generation, task)) = file.writing.take() {
+        if bevy::tasks::block_on(task).is_ok() {
+            file.saved_generation = generation;
+        }
+    }
     write_now(&mut file, &names);
 }
 
@@ -239,6 +282,71 @@ mod tests {
         assert!(
             names.generation() > before,
             "a landed record moves the counter the gated feeds watch"
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// PERF (off-thread save): the debounced save writes on the IO pool and the file is exactly
+    /// what the main-thread save wrote (`to_tsv`); the dirty bit advances only once it lands, and
+    /// an unchanged cache does not write again.
+    #[test]
+    fn the_debounced_save_writes_the_same_file_off_the_main_thread() {
+        let _l = ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let tmp = std::env::temp_dir().join(format!("benilla-namesave-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let _capture = EnvGuard::unset("WOW_CAPTURE");
+        let _home = EnvGuard::set("BENILLA_HOME", tmp.to_str().expect("utf-8 temp path"));
+        bevy::tasks::IoTaskPool::get_or_init(bevy::tasks::TaskPool::new);
+
+        let path = crate::local_state::name_cache_path("Realm").expect("a state folder");
+        let mut names = NameCache::default();
+        names.insert_pet(7, "Fluffy".into());
+        let generation = names.generation();
+        let expected = names.to_tsv("Realm");
+
+        let mut app = App::new();
+        app.insert_resource(names)
+            .insert_resource(Time::<()>::default())
+            .insert_resource(NameCacheFile {
+                realm: Some("Realm".into()),
+                path: Some(path.clone()),
+                saved_generation: 0,
+                since_save: SAVE_DEBOUNCE,
+                writing: None,
+            })
+            .add_systems(Update, save_name_cache);
+        app.update();
+        assert!(
+            app.world().resource::<NameCacheFile>().writing.is_some(),
+            "a due, dirty save starts a write on the IO pool"
+        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while app.world().resource::<NameCacheFile>().writing.is_some() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the write never landed"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            app.update();
+        }
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("the cache file"),
+            expected,
+            "the file is the same text the main-thread save wrote"
+        );
+        assert_eq!(
+            app.world().resource::<NameCacheFile>().saved_generation,
+            generation,
+            "a landed write advances the dirty bit to the generation it wrote"
+        );
+        app.world_mut().resource_mut::<NameCacheFile>().since_save = SAVE_DEBOUNCE;
+        app.update();
+        assert!(
+            app.world().resource::<NameCacheFile>().writing.is_none(),
+            "nothing new landed, so nothing is written again"
         );
 
         let _ = std::fs::remove_dir_all(&tmp);
