@@ -3121,9 +3121,10 @@ mod tests {
         // GFX (moonlight): + the moonlight row (17 programme rows, 272 B).
         // GFX (normal maps): + the surface row (18 programme rows, 288 B).
         // GFX (height blend): + the relief row (19 programme rows, 304 B).
+        // GFX (parallax): + the second relief row, relief_b (20 programme rows, 320 B).
         assert_eq!(
             per_frame_blob_bytes(),
-            8832,
+            8848,
             "the mirrored blob must not change size"
         );
     }

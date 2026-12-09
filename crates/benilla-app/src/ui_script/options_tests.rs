@@ -2624,10 +2624,11 @@ fn water_quality_writes_numeric_tiers_with_localised_labels() {
         // GFX (foliage distance): the ground-clutter horizon, under the two wind rows: 56 -> 57.
         // GFX (normal maps): the relief strength, under Sharpening: 57 -> 58.
         // GFX (height blend): the terrain height blend, under Normal Maps: 58 -> 59.
+        // GFX (parallax, step 5): parallax, self-shadow, occlusion, interior relief: 59 -> 63.
         assert_eq!(
             s.eval::<usize>("return table.getn(OPTIONS_PAGE_ROWS.AdvancedGraphics)")
                 .unwrap(),
-            59
+            63
         );
         assert_eq!(
             s.eval::<String>("return OPTIONS_PAGE_ROWS.AdvancedGraphics[4]")
@@ -3808,6 +3809,20 @@ fn every_row_tooltip_key_resolves_in_the_real_global_strings() {
                 "BENILLA_TOOLTIP_HEIGHT_BLEND",
                 "AdvancedGraphicsRowHeightBlend",
             ),
+            // GFX (parallax, step 5): the surface relief rows, under Height Blending.
+            ("BENILLA_TOOLTIP_PARALLAX", "AdvancedGraphicsRowParallax"),
+            (
+                "BENILLA_TOOLTIP_PARALLAX_SHADOWS",
+                "AdvancedGraphicsRowParallaxShadows",
+            ),
+            (
+                "BENILLA_TOOLTIP_PARALLAX_OCCLUSION",
+                "AdvancedGraphicsRowParallaxOcclusion",
+            ),
+            (
+                "BENILLA_TOOLTIP_INTERIOR_RELIEF",
+                "AdvancedGraphicsRowInteriorRelief",
+            ),
             ("BENILLA_TOOLTIP_RENDER_SCALE", "GraphicsRowRenderScale"),
             // GFX (field of view): the lens, under Render Scale on the Graphics page. Ours
             // because 1.12 has no field-of-view setting at all — the reference's lens is a
@@ -3982,7 +3997,8 @@ fn every_row_tooltip_key_resolves_in_the_real_global_strings() {
     // The Improved Water checkbox, benilla's own row on the Graphics page. 142 -> 143.
     // GFX (normal maps): the relief strength, under Sharpening. 143 -> 144.
     // GFX (height blend): the terrain height blend, under Normal Maps. 144 -> 145.
-    assert_eq!(checked, 145, "every tipped row carries a live key");
+    // GFX (parallax, step 5): the four surface relief rows. 145 -> 149.
+    assert_eq!(checked, 149, "every tipped row carries a live key");
     assert_eq!(
         untipped,
         vec![
@@ -4094,7 +4110,8 @@ fn every_flavor_of_row_raises_its_plate_from_the_page_it_lives_on() {
     // The Improved Water checkbox: the same 143 the key census counts. 142 -> 143.
     // GFX (normal maps): the relief strength. 143 -> 144.
     // GFX (height blend): the terrain height blend. 144 -> 145.
-    assert_eq!(raised, 145, "every row but Auto Loot raises a description");
+    // GFX (parallax, step 5): the four surface relief rows. 145 -> 149.
+    assert_eq!(raised, 149, "every row but Auto Loot raises a description");
 }
 
 /// 1.12's AdvancedOptionsCombatText box as saved-global rows: a click writes the global, never a

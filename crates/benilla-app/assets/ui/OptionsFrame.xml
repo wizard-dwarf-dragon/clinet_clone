@@ -604,6 +604,12 @@
                 normalMaps = "Normal Maps",
                 -- GFX (height blend): where two ground textures meet, a percent slider.
                 heightBlend = "Terrain Height Blending",
+                -- GFX (parallax) / (parallax self-shadow) / (depth occlusion) / (interior
+                -- relief): the surface relief rows under it, percent sliders.
+                parallax = "Parallax Depth",
+                parallaxShadows = "Parallax Self-Shadowing",
+                parallaxOcclusion = "Depth Occlusion",
+                interiorRelief = "Interior Relief",
                 -- GFX (interior rig): the ten rows of the interior lighting system a player
                 -- could not reach. Named for what they DO to a room, not for the quantity they
                 -- scale, since the quantity is the renderer's word and the room is the player's.
@@ -920,6 +926,35 @@
                         .. "100% is full; 0 is the original soft blend. Uses the height maps in "
                         .. "the NormalMaps folder, so without it nothing changes. Costs the "
                         .. "graphics card a fraction of a millisecond.",
+                    PARALLAX =
+                        "Makes cobbles, cracks, mortar and bark sink into the surface: the gaps "
+                        .. "shift as the camera moves and the stones in front hide what lies "
+                        .. "behind them, instead of looking painted on.\n\n"
+                        .. "100% is the intended depth (the ground goes twice as deep as walls "
+                        .. "and props); 200% doubles it, 0 turns it off. Outlines stay flat, and "
+                        .. "it fades out with distance.\n\n"
+                        .. "Needs the DepthMaps folder beside the game's Data folder. The most "
+                        .. "demanding of the surface settings on the graphics card.",
+                    PARALLAX_SHADOWS =
+                        "The sunken relief shades itself: the sunny side of each stone stays "
+                        .. "lit while the gap behind it falls into shade, and the shade moves "
+                        .. "with the sun through the day.\n\n"
+                        .. "100% is full, 0 is off. Outdoors in daylight only, and it needs "
+                        .. "Parallax Depth. Costs extra on top of Parallax Depth.",
+                    PARALLAX_OCCLUSION =
+                        "Gaps and grooves that sink below the stones around them grow darker, "
+                        .. "as little light reaches into them. Broad low areas, a lawn or a "
+                        .. "floor, keep their brightness.\n\n"
+                        .. "100% is full, 0 is off. Works indoors and at night too, where "
+                        .. "self-shadowing cannot. Needs Parallax Depth.",
+                    INTERIOR_RELIEF =
+                        "Indoors, most of the light is the soft glow of the room's candles and "
+                        .. "fires, and that glow comes from no direction, so surface detail "
+                        .. "barely showed. This lets it come from its fire: board edges and "
+                        .. "stones facing the flame catch it, those facing away dim, and the "
+                        .. "room keeps its overall brightness.\n\n"
+                        .. "100% is the intended strength, up to 200% stronger, 0 is off. Needs "
+                        .. "Normal Maps and Dynamic Interior Lighting. Costs next to nothing.",
                     TORCH_SOFT =
                         "How soft the edge of a torch shadow is where the object meets the "
                         .. "ground. Low is hard and crisp; high spreads the edge the way a real "
@@ -1098,6 +1133,11 @@
                 normalMaps = "Карты нормалей",
                 -- GFX (height blend)
                 heightBlend = "Смешивание земли по высоте",
+                -- GFX (parallax) / (parallax self-shadow) / (depth occlusion) / (interior relief)
+                parallax = "Глубина параллакса",
+                parallaxShadows = "Самозатенение параллакса",
+                parallaxOcclusion = "Затемнение углублений",
+                interiorRelief = "Рельеф в помещениях",
                 -- GFX (interior rig)
                 interiorAmbient = "Общий свет в помещениях",
                 interiorDaylight = "Дневной свет в помещениях",
@@ -1418,6 +1458,36 @@
                         .. "100% — полностью, 0 — исходное мягкое смешивание. Использует карты "
                         .. "высот из папки NormalMaps; без неё ничего не меняется. Видеокарте "
                         .. "стоит доли миллисекунды.",
+                    PARALLAX =
+                        "Брусчатка, трещины, швы кладки и кора уходят вглубь поверхности: "
+                        .. "щели смещаются при движении камеры, а камни впереди заслоняют то, "
+                        .. "что за ними, — а не выглядят нарисованными.\n\n"
+                        .. "100% — задуманная глубина (земля вдвое глубже стен и предметов); "
+                        .. "200% — вдвое больше, 0 — отключено. Контуры остаются плоскими, а "
+                        .. "вдали эффект плавно исчезает.\n\n"
+                        .. "Нужна папка DepthMaps рядом с папкой Data игры. Самая тяжёлая для "
+                        .. "видеокарты из настроек рельефа.",
+                    PARALLAX_SHADOWS =
+                        "Углублённый рельеф сам себя затеняет: солнечная сторона каждого камня "
+                        .. "освещена, а щель за ним уходит в тень, и тень движется вместе с "
+                        .. "солнцем в течение дня.\n\n"
+                        .. "100% — полностью, 0 — отключено. Только на улице днём; нужна "
+                        .. "глубина параллакса. Стоит дополнительно к ней.",
+                    PARALLAX_OCCLUSION =
+                        "Щели и бороздки, лежащие ниже окружающих камней, темнеют — свет туда "
+                        .. "почти не доходит. Широкие низкие места, газон или пол, сохраняют "
+                        .. "свою яркость.\n\n"
+                        .. "100% — полностью, 0 — отключено. Работает и в помещениях, и ночью, "
+                        .. "где самозатенение не действует. Нужна глубина параллакса.",
+                    INTERIOR_RELIEF =
+                        "В помещениях большая часть света — мягкое сияние свечей и очагов, и "
+                        .. "оно не идёт ни откуда, поэтому рельеф поверхностей почти не был "
+                        .. "виден. Теперь это сияние идёт от своего огня: края досок и камни, "
+                        .. "обращённые к пламени, освещены, отвёрнутые — темнее, а общая "
+                        .. "яркость комнаты не меняется.\n\n"
+                        .. "100% — задуманная сила, до 200% — сильнее, 0 — отключено. Нужны "
+                        .. "карты нормалей и динамическое освещение помещений. Почти ничего не "
+                        .. "стоит.",
                     TORCH_SOFT =
                         "Насколько мягок край тени от огня там, где предмет касается пола. "
                         .. "Низкое значение — резкий край, высокое — размытый, как от "
@@ -1649,6 +1719,8 @@
                 "RowNormalMaps",
                 -- GFX (height blend): seated under Normal Maps, appended here likewise.
                 "RowHeightBlend",
+                -- GFX (parallax, step 5): the surface relief rows, seated under Height Blending.
+                "RowParallax", "RowParallaxShadows", "RowParallaxOcclusion", "RowInteriorRelief",
             },
             -- Guild Names is a child of Player Names (UIOptionsFrame.lua:703-709).
             Nameplates = {
@@ -4008,11 +4080,63 @@
                                                 OptionsSliderRow_Setup(self, 0, 1, 0.05)
                                             </OnLoad></Scripts>
                                         </Frame>
+                                        <!-- GFX (parallax): the depth, 0 to 200%, under Height Blending. 0 is off; the CVar clamps to 0..2. -->
+                                        <Frame name="$parentRowParallax" inherits="OptionsSliderRowTemplate">
+                                            <Anchors>
+                                                <Anchor point="TOPLEFT" relativeTo="$parentRowHeightBlend" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowHeightBlend" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                            </Anchors>
+                                            <Scripts><OnLoad>
+                                                OptionsRow_OnLoad(self, "parallax",
+                                                    BENILLA_ADVGFX.parallax,
+                                                    "BENILLA_TOOLTIP_PARALLAX")
+                                                OptionsSliderRow_Setup(self, 0, 2, 0.05)
+                                            </OnLoad></Scripts>
+                                        </Frame>
+                                        <!-- GFX (parallax self-shadow): 0 to 100%. 0 is off; the CVar clamps to 0..1. -->
+                                        <Frame name="$parentRowParallaxShadows" inherits="OptionsSliderRowTemplate">
+                                            <Anchors>
+                                                <Anchor point="TOPLEFT" relativeTo="$parentRowParallax" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowParallax" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                            </Anchors>
+                                            <Scripts><OnLoad>
+                                                OptionsRow_OnLoad(self, "parallaxShadows",
+                                                    BENILLA_ADVGFX.parallaxShadows,
+                                                    "BENILLA_TOOLTIP_PARALLAX_SHADOWS")
+                                                OptionsSliderRow_Setup(self, 0, 1, 0.05)
+                                            </OnLoad></Scripts>
+                                        </Frame>
+                                        <!-- GFX (depth occlusion): 0 to 100%. 0 is off; the CVar clamps to 0..1. -->
+                                        <Frame name="$parentRowParallaxOcclusion" inherits="OptionsSliderRowTemplate">
+                                            <Anchors>
+                                                <Anchor point="TOPLEFT" relativeTo="$parentRowParallaxShadows" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowParallaxShadows" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                            </Anchors>
+                                            <Scripts><OnLoad>
+                                                OptionsRow_OnLoad(self, "parallaxOcclusion",
+                                                    BENILLA_ADVGFX.parallaxOcclusion,
+                                                    "BENILLA_TOOLTIP_PARALLAX_OCCLUSION")
+                                                OptionsSliderRow_Setup(self, 0, 1, 0.05)
+                                            </OnLoad></Scripts>
+                                        </Frame>
+                                        <!-- GFX (interior relief): 0 to 200%. 0 is off; the CVar clamps to 0..2. -->
+                                        <Frame name="$parentRowInteriorRelief" inherits="OptionsSliderRowTemplate">
+                                            <Anchors>
+                                                <Anchor point="TOPLEFT" relativeTo="$parentRowParallaxOcclusion" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowParallaxOcclusion" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                            </Anchors>
+                                            <Scripts><OnLoad>
+                                                OptionsRow_OnLoad(self, "interiorRelief",
+                                                    BENILLA_ADVGFX.interiorRelief,
+                                                    "BENILLA_TOOLTIP_INTERIOR_RELIEF")
+                                                OptionsSliderRow_Setup(self, 0, 2, 0.05)
+                                            </OnLoad></Scripts>
+                                        </Frame>
                                         <Frame name="$parentRowCharacterShadows" inherits="OptionsCheckboxRowTemplate">
                                             <Anchors>
                                                 <!-- MONKEY (post): screen effects sit immediately above this one. -->
-                                                <Anchor point="TOPLEFT" relativeTo="$parentRowHeightBlend" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
-                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowHeightBlend" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                                <Anchor point="TOPLEFT" relativeTo="$parentRowInteriorRelief" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowInteriorRelief" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
                                             </Anchors>
                                             <Scripts><OnLoad>
                                                 OptionsRow_OnLoad(self, "characterShadows",

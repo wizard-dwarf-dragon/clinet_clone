@@ -1088,7 +1088,7 @@ fn interior_room_light(
     let k_fill = wow_light.point_count.z;
     var direct = vec3<f32>(0.0);
     var fill = vec3<f32>(0.0);
-    // GFX (interior relief): the direction to the fixture whose fill wins, and its brightness.
+    // GFX (interior relief): brightness-weighted direction to the fixtures, and the weight sum.
     var fill_dir = vec3<f32>(0.0);
     var fill_lum = 0.0;
     for (var i = 0u; i < count; i = i + 1u) {
@@ -1181,14 +1181,18 @@ fn interior_room_light(
         // brightest fixture's glow and leaves the direct term to carry the per-fixture relief.
         let fill_i = c_fill * (k_fill * interior_window(d, fill_yd, INTERIOR_FILL_POW) * w);
         let fill_i_lum = dot(fill_i, vec3<f32>(0.299, 0.587, 0.114));
-        if (fill_i_lum > fill_lum) {
-            fill_lum = fill_i_lum;
-            fill_dir = to_light / max(d, 1e-4);
-        }
+        // Blended, not switched: picking the single winner flipped the direction on the line
+        // where two fixtures tie, and flickering fires swept that seam across the floor.
+        // Weighting by brightness^4 still favours the dominant fixture but varies smoothly.
+        let w_dir = fill_i_lum * fill_i_lum * fill_i_lum * fill_i_lum;
+        fill_dir += (to_light / max(d, 1e-4)) * w_dir;
+        fill_lum += w_dir;
         fill = max(fill, fill_i);
     }
     // GFX (interior relief): the glow comes from somewhere: the normal map tilts it toward the
     // fixture that gives it (×1 exactly with `interiorRelief 0`, a flat map, or no fixture).
+    // Where fixtures pull opposite ways the average is shorter than 1, so the tilt weakens there.
+    fill_dir = fill_dir / max(fill_lum, 1e-12);
     fill = fill * parallax_hook::relief_tilt(N, n_flat, fill_dir, wow_light.monkey.relief_b.w);
     // Fill is INDIRECT bounce, so it is not shadowed; direct already carries each fixture's shadow.
     // MONKEY (shell candle add): STRICT callers want only the claimed DIRECT + FILL. The shell
