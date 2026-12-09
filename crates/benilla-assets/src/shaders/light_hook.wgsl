@@ -138,3 +138,60 @@ fn sky_light(s: Surface, sky: vec3<f32>, ground: vec3<f32>) -> vec3<f32> {
     let spec_occ = clamp(pow(n_v + s.cavity, exp2(-16.0 * s.alpha - 1.0)) - 1.0 + s.cavity, 0.0, 1.0);
     return s.cavity * s.albedo * (1.0 - spec) * diffuse + spec_occ * spec * env;
 }
+
+// One exterior surface as a receiver hands it over: its sRGB-encoded inputs (the zone lights are
+// authored that way) and its own terms.
+struct Exterior {
+    // The surface colour and the light's filter (a WMO's MOCV, an M2's body tint; 1 = none).
+    albedo_g: vec3<f32>,
+    filter_g: vec3<f32>,
+    // Unit world normal (bumped) and unit direction to the eye.
+    n: vec3<f32>,
+    v: vec3<f32>,
+    // GGX alpha and the crevice term (`surface_alpha`; 1 = open).
+    alpha: f32,
+    cavity: f32,
+    // Visibility of the sun (realtime shadow × parallax self-shadow), of the night sky (the moon
+    // shadow lane, 1 by day) and of the moon itself.
+    sun_vis: f32,
+    night_vis: f32,
+    moon_vis: f32,
+    // Extra light the old sum added (point lights, night glow, highlight), sRGB-encoded.
+    extra_g: vec3<f32>,
+}
+
+// The light an exterior surface sends to the eye, LINEAR. The Light.dbc colours stay the source,
+// calibrated so the two ends match the old recipe before the gains: a face turned from the sun
+// gets the ambient, a sun-facing one the ambient plus the direct as the old sum had it, now
+// unclamped. `l` points to the sun, `amb_g` / `sun_g` are the zone's ambient and direct colours
+// (the direct already scaled by any per-object band), `gains` the MonkeyFrame `modern` row,
+// `moon_dir` / `moon_g` the moon's direction and colour (`moon_g` 0 = no moon).
+fn exterior_light(
+    e: Exterior,
+    l: vec3<f32>,
+    amb_g: vec3<f32>,
+    sun_g: vec3<f32>,
+    gains: vec4<f32>,
+    moon_dir: vec3<f32>,
+    moon_g: vec3<f32>,
+) -> vec3<f32> {
+    let amb_l = srgb_to_linear(amb_g);
+    let sun_l = max(srgb_to_linear(amb_g + sun_g) - amb_l, vec3<f32>(0.0)) * gains.x;
+    let sky_l = amb_l * gains.y;
+    var s: Surface;
+    s.albedo = srgb_to_linear(e.albedo_g);
+    s.n = e.n;
+    s.v = e.v;
+    s.alpha = e.alpha;
+    s.cavity = e.cavity;
+    let sky = sky_pair(sky_l, sun_l, l.y);
+    var lin = direct_light(s, l, sun_l, e.sun_vis) + sky_light(s, sky.up, sky.down);
+    lin = lin * e.night_vis;
+    if (any(moon_g > vec3<f32>(0.0))) {
+        let moon_l = max(srgb_to_linear(amb_g + moon_g) - amb_l, vec3<f32>(0.0));
+        lin += direct_light(s, normalize(moon_dir), moon_l, e.moon_vis);
+    }
+    // The extra light, as the share the old sum gave it (step 4 makes the points real lights).
+    let extra_l = max(srgb_to_linear(amb_g + e.extra_g) - amb_l, vec3<f32>(0.0));
+    return srgb_to_linear(e.filter_g) * lin + s.albedo * extra_l;
+}

@@ -24,6 +24,8 @@
 #import benilla::wet_hook
 // GFX (parallax): the relief march (parallax_hook.wgsl).
 #import benilla::parallax_hook
+// MODERN (lighting): the shared linear light recipe.
+#import benilla::light_hook
 
 // Group 0 is Bevy's standard mesh-view bind group (view matrices, directional-light records and
 // the shadow textures the retained pass reads).
@@ -1273,7 +1275,8 @@ fn shell_candle_add(
         return sky_rgb;
     }
     let candle = vec3<f32>(1.0) - exp(-room_raw * wow_light.point_count.w);
-    return clamp(sky_rgb + texture_rgb * candle * far, vec3<f32>(0.0), vec3<f32>(1.0));
+    // MODERN (lighting): no ceiling, the sky side is unclamped light now (the tone curve rolls it).
+    return max(sky_rgb + texture_rgb * candle * far, vec3<f32>(0.0));
 }
 
 // ---- the pass ----
@@ -1505,6 +1508,16 @@ fn nm_cam_offset(frag: vec4<f32>) -> vec3<f32> {
 // (`in.uv` without parallax); `dpx`/`dpy`/`duvx`/`duvy` are the fragment's hoisted derivatives
 // of its camera offset and of `in.uv`. With parallax on (`relief.z > 0`) the map is read with
 // explicit gradients of the UNSHIFTED footprint, like the albedo.
+// MODERN (lighting): it also hands back the GGX alpha estimated from the map (the fine normal
+// against the same map two mips coarser; a smooth or absent map keeps the base roughness) and,
+// where `cavity_on` (no march supplied one), the crevice term from the depth in the map's alpha
+// against its surroundings, as the march's occlusion reads it (1 = open).
+struct GxNormal {
+    n: vec3<f32>,
+    alpha: f32,
+    cavity: f32,
+}
+
 fn gx_normal_mapped(
     in: GxVsOut,
     n: vec3<f32>,
@@ -1513,10 +1526,15 @@ fn gx_normal_mapped(
     dpy: vec3<f32>,
     duvx: vec2<f32>,
     duvy: vec2<f32>,
-) -> vec3<f32> {
+    cavity_on: bool,
+) -> GxNormal {
+    var out: GxNormal;
+    out.n = n;
+    out.alpha = light_hook::ROUGHNESS_BASE * light_hook::ROUGHNESS_BASE;
+    out.cavity = 1.0;
     let surf = wow_light.monkey.surf;
     if (surf.x <= 0.0) {
-        return n;
+        return out;
     }
     let n_slot = recs[in.word & 0xffffu].x >> RECORD_NORMAL_SHIFT;
     let n_layer = i32(max(n_slot, 1u) - 1u);
@@ -1532,7 +1550,7 @@ fn gx_normal_mapped(
     let k = surf.x * (1.0 - smoothstep(surf.y, surf.z, dist));
     let on = n_slot != 0u && (in.word & WORD_TEXTURED) != 0u && (in.word & WORD_UNLIT) == 0u;
     if (!on || k <= 0.0 || dot(n, n) < 0.5) {
-        return n;
+        return out;
     }
     if (surf.w > 0.5) {
         nt.y = -nt.y;
@@ -1543,7 +1561,63 @@ fn gx_normal_mapped(
     let B = dpy_perp * duvx.y + dpx_perp * duvy.y;
     let inv = inverseSqrt(max(max(dot(T, T), dot(B, B)), 1.0e-20));
     nt = normalize(vec3<f32>(nt.xy * k, max(nt.z, 0.05)));
-    return normalize(T * inv * nt.x + B * inv * nt.y + n * nt.z);
+    out.n = normalize(T * inv * nt.x + B * inv * nt.y + n * nt.z);
+    if (wow_light.monkey.modern.z > 0.5) {
+        let gc = exp2(view.mip_bias) * 4.0;
+        var nc = textureSampleGrad(normal_array, samp_repeat, uv, n_layer, duvx * gc, duvy * gc).xyz * 2.0 - 1.0;
+        if (surf.w > 0.5) {
+            nc.y = -nc.y;
+        }
+        nc = normalize(vec3<f32>(nc.xy * k, max(nc.z, 0.05)));
+        out.alpha = light_hook::surface_alpha(light_hook::ROUGHNESS_BASE, nt, nc);
+        let occ = wow_light.monkey.relief_b.y;
+        if (cavity_on && occ > 0.0) {
+            let local = parallax_hook::parallax_local_depth(
+                normal_array, samp_repeat, uv, n_layer, n_layer, vec2<f32>(1.0, 0.0),
+                vec2<f32>(0.0), vec4<f32>(0.0, 0.0, 0.0, 1.0),
+            );
+            let fade = 1.0 - smoothstep(surf.y, surf.z, dist);
+            let below = clamp((m.a - local) * parallax_hook::PARALLAX_OCCLUSION_GAIN, 0.0, 1.0);
+            out.cavity = 1.0 - parallax_hook::PARALLAX_OCCLUSION_MAX * occ * below * fade;
+        }
+    }
+    return out;
+}
+
+// MODERN (lighting): an exterior item through the shared recipe (`light_hook::exterior_light`),
+// returned sRGB-encoded (extended above 1.0) for the world target. `band` scales the sun's direct
+// share (the doodads' MCSH band), `extra_g` is the old sum's extra light (points, glow).
+fn gx_modern(
+    albedo_g: vec3<f32>,
+    filter_g: vec3<f32>,
+    band: f32,
+    in: GxVsOut,
+    n: vec3<f32>,
+    alpha: f32,
+    cavity: f32,
+    sun_vis: f32,
+    night_vis: f32,
+    moon_vis: f32,
+    extra_g: vec3<f32>,
+) -> vec3<f32> {
+    var e: light_hook::Exterior;
+    e.albedo_g = albedo_g;
+    e.filter_g = filter_g;
+    e.n = n;
+    e.v = normalize(view.world_position.xyz - in.world_position.xyz);
+    e.alpha = alpha;
+    e.cavity = cavity;
+    e.sun_vis = sun_vis;
+    e.night_vis = night_vis;
+    e.moon_vis = moon_vis;
+    e.extra_g = extra_g;
+    let moon = wow_light.monkey.moon;
+    let lin = light_hook::exterior_light(
+        e, -normalize(wow_light.light_sun.xyz), wow_light.light_ambient.rgb,
+        wow_light.light_diffuse.rgb * band, wow_light.monkey.modern, moon.xyz,
+        moonlight_hook::MOON_TINT * max(moon.w, 0.0),
+    );
+    return light_hook::linear_to_srgb_ext(lin);
 }
 
 @fragment
@@ -1583,6 +1657,8 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
     // occlusion): the albedo's darkening (1 = none). Exactly 1 unless parallax marched.
     var par_sun = 1.0;
     var par_occ = 1.0;
+    // MODERN (lighting): whether the march supplied the crevice term (`par_occ`).
+    var marched = false;
 #ifndef GX_CUTOUT
     let rec_x = recs[in.word & 0xffffu].x;
     let n_slot = rec_x >> RECORD_NORMAL_SHIFT;
@@ -1617,6 +1693,7 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
             vec2<f32>(0.0), vec4<f32>(0.0, 0.0, 0.0, 1.0), gx, gy, ray,
         );
         uv_p = hit.uv;
+        marched = true;
         // The sun-facing march runs only outdoors (no sun reaches a sealed room), and its shade
         // leaves with the sun at night as the realtime shadow does.
         let shade = wow_light.monkey.relief_b;
@@ -1679,7 +1756,13 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
 #endif
     // GFX (normal maps): the shading normal, bent by the item's normal map. The shadow lookups
     // below keep `n_geo` for their surface offset, so a map never moves a shadow's edge.
-    let n_lit = gx_normal_mapped(in, n_geo, uv_p, dpx, dpy, duvx, duvy);
+    let gn = gx_normal_mapped(in, n_geo, uv_p, dpx, dpy, duvx, duvy, !marched);
+    let n_lit = gn.n;
+    // MODERN (lighting): exterior, lit items take the linear recipe (`light_hook`); interior
+    // groups and props keep the room lanes until step 4.
+    let modern_lane = wow_light.monkey.modern.z > 0.5
+        && (in.word & (WORD_INTERIOR | WORD_UNLIT)) == 0u;
+    let cavity = select(gn.cavity, par_occ, marched);
     // MONKEY (outdoor torch shadows): the EXTERIOR point term, cast-shadowed at night.
     //
     // `in.point_lit` is the Gouraud (per-vertex) exterior sum, and it stays the ONLY thing this
@@ -1725,6 +1808,7 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
     var world_moon = 1.0;
     // GFX (moonlight): the moon term for EXTERIOR surfaces (zero indoors, by day and when off).
     var moon_add = vec3<f32>(0.0);
+    var moon_vis = 1.0;
     if ((in.word & WORD_INTERIOR) == 0u) {
         let view_z = (view.view_from_world * in.world_position).z;
         let cam_dist = distance(in.world_position.xyz, view.world_position.xyz);
@@ -1741,6 +1825,7 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
         // GFX (parallax self-shadow): the relief's own shade joins the realtime one (×1 when off).
         world_shadow = terms.x * par_sun;
         world_moon = terms.y;
+        moon_vis = terms.z;
         if (wow_light.monkey.moon.w > 0.0) {
             moon_add = moonlight_hook::moon_light(n_lit, wow_light.monkey.moon) * terms.z;
         }
@@ -1783,7 +1868,8 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
     let has_vc = (in.word & WORD_HAS_VC) != 0u;
     let vc = select(vec4<f32>(1.0), in.color, has_vc);
     // GFX (depth occlusion): ×1 exactly when off.
-    let folded = select(base.rgb, base.rgb * vc.rgb, has_vc) * par_occ;
+    // MODERN (lighting): the linear recipe takes it as the crevice term on the sky light instead.
+    let folded = select(base.rgb, base.rgb * vc.rgb, has_vc) * select(par_occ, 1.0, modern_lane);
     var rgb: vec3<f32>;
     if ((in.word & WORD_WMO) != 0u) {
         // ---- WMO surfaces: wow_model.wgsl's is_wmo branch ----
@@ -1927,6 +2013,12 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
         // The entity path's algebra: (tex×vc)/max(vc, 1/255) is not tex in floats; keep it.
         let tex_rgb = folded / max(vc.rgb, vec3<f32>(1.0 / 255.0));
         rgb = tex_rgb * primary;
+        if (modern_lane) {
+            // MODERN (lighting): an exterior WMO surface; its MOCV filters the light as `vc ·`
+            // did above, the exterior point term and the SIDN glow ride as extra light.
+            rgb = gx_modern(tex_rgb, vc.rgb, 1.0, in, n_lit, gn.alpha, cavity, world_shadow,
+                world_moon, moon_vis, point_lit + sidn_e);
+        }
         rgb = shell_candle_add(rgb, base.rgb, ext_room_raw, ext_room_far);
         // MONKEY (shell candle add): only actual interior groups enter the room-law blend. Shells
         // keep the sky plus the strictly claimed texture addition above, without a room ambient
@@ -2295,6 +2387,13 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
         // no highlight, no SIDN.
         let primary = clamp(lit + point_lit, vec3<f32>(0.0), vec3<f32>(1.0));
         rgb = folded * primary;
+        if (modern_lane) {
+            // MODERN (lighting): the MCSH band scales the sun as it scaled the lobe (with the
+            // directional light on, as the lobe needed).
+            let band = select(1.0, intensity, wow_light.light_sun.w > 0.5);
+            rgb = gx_modern(folded, vec3<f32>(1.0), band, in, n_lit, gn.alpha, cavity,
+                world_shadow, world_moon, moon_vis, point_lit);
+        }
     }
     // Unlit (M2 UNLIT 0x01, WMO UNLIT on an exterior group): texture × vertex colour, no light.
     if ((in.word & WORD_UNLIT) != 0u) {
@@ -2318,8 +2417,9 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
         wow_light.monkey);
     rgb = wet.albedo;
     if (wet.boost > 0.0) {
-        rgb = min(rgb + wet_hook::wet_sheen(wet.boost, n_lit, normalize(view.world_position - in.world_position.xyz),
-            L, wow_light.light_diffuse.rgb, wow_light.fog_color.rgb, world_shadow), vec3<f32>(1.0));
+        // MODERN (lighting): unclamped, so a lit surface keeps its light above 1.0.
+        rgb = rgb + wet_hook::wet_sheen(wet.boost, n_lit, normalize(view.world_position - in.world_position.xyz),
+            L, wow_light.light_diffuse.rgb, wow_light.fog_color.rgb, world_shadow);
     }
     // Planar eye-Z fog; other fog modes belong to blends never admitted here. The interior triple
     // keys on the per-frame record bit, not `WORD_INTERIOR`: the client sets it per group under

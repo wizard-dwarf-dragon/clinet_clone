@@ -1893,40 +1893,27 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
             filter_g = in.color.rgb;
         }
 #endif
-        let amb_g = wow_light.light_ambient.rgb;
-        let amb_l = light_hook::srgb_to_linear(amb_g);
-        let gains = wow_light.monkey.modern;
-        // The direct share as the old sum added it, in linear; the doodad/entity bands (MCSH
-        // shade 0.5) scale it as they scaled the lobe.
+        // The direct share is scaled by the doodad/entity bands (MCSH shade 0.5) as they scaled
+        // the lobe; the point lights (Gouraud or shadowed, picked above), the SIDN night glow and
+        // the hover highlight ride as the extra light.
         let band = select(1.0, intensity, use_doodad_shade);
-        let sun_l = max(light_hook::srgb_to_linear(amb_g + wow_light.light_diffuse.rgb * band) - amb_l, vec3<f32>(0.0)) * gains.x;
-        let sky_l = amb_l * gains.y;
-        var surface: light_hook::Surface;
-        surface.albedo = light_hook::srgb_to_linear(albedo_g);
-        surface.n = n_lit;
-        surface.v = normalize(view.world_position.xyz - in.world_position.xyz);
-        surface.alpha = rough_alpha;
-        surface.cavity = cavity;
-        let sky = light_hook::sky_pair(sky_l, sun_l, L.y);
-        var lin = light_hook::direct_light(surface, L, sun_l, player_shadow)
-            + light_hook::sky_light(surface, sky.up, sky.down);
-        // MONKEY (moon shadows): the night's light under the moon's shadow.
-        if (player_moon < 1.0) {
-            lin = lin * player_moon;
-        }
-        // GFX (moonlight): the moon as a second directional light, with its own visibility.
-        if (wow_light.monkey.moon.w > 0.0) {
-            let moon_g = moonlight_hook::MOON_TINT * wow_light.monkey.moon.w;
-            let moon_l = light_hook::srgb_to_linear(amb_g + moon_g) - amb_l;
-            lin += light_hook::direct_light(
-                surface, normalize(wow_light.monkey.moon.xyz), max(moon_l, vec3<f32>(0.0)), player_moon_lit,
-            );
-        }
-        // The point lights (Gouraud or shadowed, picked above), the SIDN night glow and the hover
-        // highlight, each as the share the old sum gave it. Step 4 makes the points real lights.
-        let extra_l = light_hook::srgb_to_linear(amb_g + point_diffuse + sidn_e + highlight) - amb_l;
-        lin = light_hook::srgb_to_linear(filter_g) * lin
-            + surface.albedo * max(extra_l, vec3<f32>(0.0));
+        var e: light_hook::Exterior;
+        e.albedo_g = albedo_g;
+        e.filter_g = filter_g;
+        e.n = n_lit;
+        e.v = normalize(view.world_position.xyz - in.world_position.xyz);
+        e.alpha = rough_alpha;
+        e.cavity = cavity;
+        e.sun_vis = player_shadow;
+        e.night_vis = player_moon;
+        e.moon_vis = player_moon_lit;
+        e.extra_g = point_diffuse + sidn_e + highlight;
+        let moon = wow_light.monkey.moon;
+        let lin = light_hook::exterior_light(
+            e, L, wow_light.light_ambient.rgb, wow_light.light_diffuse.rgb * band,
+            wow_light.monkey.modern, moon.xyz,
+            moonlight_hook::MOON_TINT * max(moon.w, 0.0),
+        );
         lit_rgb = light_hook::linear_to_srgb_ext(lin);
     }
     // MONKEY (dynamic interiors, `interiorLight` on): an INDOOR unit / GameObject / WMO prop — the
