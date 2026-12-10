@@ -653,6 +653,39 @@ fn point_light_eval_shadowed(sel: vec4<u32>, P: vec3<f32>, N: vec3<f32>) -> vec3
     return sum;
 }
 
+// MODERN (lighting, Phase 1 step 4): the fixtures this vertex picked (`sel`), as REAL lights, per
+// fragment, on the bumped normal, with shine (`light_hook::point_light`), day and night. After
+// dark the nearest `EXT_SEL_SHADOWED` cast their own cube-map shadow, weighted by `night_w` (the
+// same dusk clock the old blend used). Returns linear radiance, the `modernPoint` gain applied.
+fn modern_points(s: light_hook::Surface, sel: vec4<u32>, P: vec3<f32>, night_w: f32) -> vec3<f32> {
+    var sum = vec3<f32>(0.0);
+    let gain = wow_light.monkey.modern.w;
+    if (gain <= 0.0) {
+        return sum;
+    }
+    for (var r = 0u; r < EXT_SEL_K; r = r + 1u) {
+        let idx = ext_sel_get(sel, r);
+        if (idx == EXT_SEL_EMPTY) {
+            break;
+        }
+        let pos_range = wow_light.points[2u * idx];
+        let to_light = pos_range.xyz - P;
+        var occ = 1.0;
+        if (night_w > 0.0 && r < EXT_SEL_SHADOWED) {
+            // Only where the light lands at all: the scan and taps are the expensive half.
+            let d2 = dot(to_light, to_light);
+            let lands = light_hook::point_atten(d2, pos_range.w)
+                * max(dot(s.n, to_light), 0.0) * inverseSqrt(max(d2, 1e-8));
+            if (lands > TORCH_SKIP_EPS) {
+                occ = mix(1.0, torch_entity_exterior_shadow(pos_range.xyz, P, s.n), night_w);
+            }
+        }
+        let c = light_hook::point_color_linear(wow_light.points[2u * idx + 1u].rgb) * gain;
+        sum += light_hook::point_light(s, to_light, c, pos_range.w, occ);
+    }
+    return sum;
+}
+
 fn point_light_sum(P: vec3<f32>, N: vec3<f32>, anchor: vec3<f32>) -> vec3<f32> {
     return point_light_eval(point_light_pick(anchor, 0.0), P, N);
 }
@@ -1821,7 +1854,8 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
     // the interior entity lane's does.
     var point_diffuse = in.point_lit;
     let ext_night_w = select(0.0, clamp(1.0 - wow_light.fog_params.z, 0.0, 1.0), torch_ext_on());
-    if (ext_night_w > 0.0) {
+    // MODERN (lighting): the linear recipe sums its own lights (`modern_points`); not needed there.
+    if (ext_night_w > 0.0 && !modern_lane) {
         point_diffuse = mix(
             in.point_lit,
             point_light_eval_shadowed(in.ext_sel, in.world_position.xyz, n_lit),
@@ -1894,8 +1928,8 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
         }
 #endif
         // The direct share is scaled by the doodad/entity bands (MCSH shade 0.5) as they scaled
-        // the lobe; the point lights (Gouraud or shadowed, picked above), the SIDN night glow and
-        // the hover highlight ride as the extra light.
+        // the lobe; the SIDN night glow and the hover highlight ride as the extra light. The
+        // point lights this vertex picked are real lights (Phase 1 step 4).
         let band = select(1.0, intensity, use_doodad_shade);
         var e: light_hook::Exterior;
         e.albedo_g = albedo_g;
@@ -1907,7 +1941,9 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
         e.sun_vis = player_shadow;
         e.night_vis = player_moon;
         e.moon_vis = player_moon_lit;
-        e.extra_g = point_diffuse + sidn_e + highlight;
+        e.extra_g = sidn_e + highlight;
+        e.points_l = modern_points(light_hook::exterior_surface(e), in.ext_sel,
+            in.world_position.xyz, ext_night_w);
         let moon = wow_light.monkey.moon;
         let lin = light_hook::exterior_light(
             e, L, wow_light.light_ambient.rgb, wow_light.light_diffuse.rgb * band,

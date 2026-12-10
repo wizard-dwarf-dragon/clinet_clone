@@ -770,6 +770,39 @@ fn point_light_eval_shadowed(sel: vec4<u32>, P: vec3<f32>, N: vec3<f32>) -> vec3
     return sum;
 }
 
+// MODERN (lighting, Phase 1 step 4): the fixtures this vertex picked (`sel`), as REAL lights, per
+// fragment, on the bumped normal, with shine (`light_hook::point_light`), day and night. After
+// dark the nearest `EXT_SEL_SHADOWED` cast their own cube-map shadow, weighted by `night_w` (the
+// same dusk clock the old blend used). Returns linear radiance, the `modernPoint` gain applied.
+fn modern_points(s: light_hook::Surface, sel: vec4<u32>, P: vec3<f32>, night_w: f32) -> vec3<f32> {
+    var sum = vec3<f32>(0.0);
+    let gain = wow_light.monkey.modern.w;
+    if (gain <= 0.0) {
+        return sum;
+    }
+    for (var r = 0u; r < EXT_SEL_K; r = r + 1u) {
+        let idx = ext_sel_get(sel, r);
+        if (idx == EXT_SEL_EMPTY) {
+            break;
+        }
+        let pos_range = wow_light.points[2u * idx];
+        let to_light = pos_range.xyz - P;
+        var occ = 1.0;
+        if (night_w > 0.0 && r < EXT_SEL_SHADOWED) {
+            // Only where the light lands at all: the scan and taps are the expensive half.
+            let d2 = dot(to_light, to_light);
+            let lands = light_hook::point_atten(d2, pos_range.w)
+                * max(dot(s.n, to_light), 0.0) * inverseSqrt(max(d2, 1e-8));
+            if (lands > TORCH_SKIP_EPS) {
+                occ = mix(1.0, torch_exterior_shadow(pos_range.xyz, P, s.n), night_w);
+            }
+        }
+        let c = light_hook::point_color_linear(wow_light.points[2u * idx + 1u].rgb) * gain;
+        sum += light_hook::point_light(s, to_light, c, pos_range.w, occ);
+    }
+    return sum;
+}
+
 fn point_light_sum(P: vec3<f32>, N: vec3<f32>, anchor: vec3<f32>) -> vec3<f32> {
     return point_light_eval(point_light_pick(anchor, 0.0), P, N);
 }
@@ -1599,6 +1632,8 @@ fn gx_modern(
     night_vis: f32,
     moon_vis: f32,
     extra_g: vec3<f32>,
+    // The dusk weight of the torches' cast shadows (`modern_points`).
+    night_w: f32,
 ) -> vec3<f32> {
     var e: light_hook::Exterior;
     e.albedo_g = albedo_g;
@@ -1611,6 +1646,9 @@ fn gx_modern(
     e.night_vis = night_vis;
     e.moon_vis = moon_vis;
     e.extra_g = extra_g;
+    // The torches and fires this vertex picked, as real lights (Phase 1 step 4).
+    e.points_l = modern_points(light_hook::exterior_surface(e), in.ext_sel, in.world_position.xyz,
+        night_w);
     let moon = wow_light.monkey.moon;
     let lin = light_hook::exterior_light(
         e, -normalize(wow_light.light_sun.xyz), wow_light.light_ambient.rgb,
@@ -1780,7 +1818,8 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
     // exterior fixture), so with the cvar off the branch is dead too.
     var point_lit = in.point_lit;
     let ext_night_w = select(0.0, clamp(1.0 - wow_light.fog_params.z, 0.0, 1.0), torch_ext_on());
-    if (ext_night_w > 0.0) {
+    // MODERN (lighting): the linear recipe sums its own lights (`gx_modern`); not needed there.
+    if (ext_night_w > 0.0 && !modern_lane) {
         point_lit = mix(
             in.point_lit,
             point_light_eval_shadowed(in.ext_sel, in.world_position.xyz, n_lit),
@@ -2017,7 +2056,7 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
             // MODERN (lighting): an exterior WMO surface; its MOCV filters the light as `vc ·`
             // did above, the exterior point term and the SIDN glow ride as extra light.
             rgb = gx_modern(tex_rgb, vc.rgb, 1.0, in, n_lit, gn.alpha, cavity, world_shadow,
-                world_moon, moon_vis, point_lit + sidn_e);
+                world_moon, moon_vis, sidn_e, ext_night_w);
         }
         rgb = shell_candle_add(rgb, base.rgb, ext_room_raw, ext_room_far);
         // MONKEY (shell candle add): only actual interior groups enter the room-law blend. Shells
@@ -2392,7 +2431,7 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
             // directional light on, as the lobe needed).
             let band = select(1.0, intensity, wow_light.light_sun.w > 0.5);
             rgb = gx_modern(folded, vec3<f32>(1.0), band, in, n_lit, gn.alpha, cavity,
-                world_shadow, world_moon, moon_vis, point_lit);
+                world_shadow, world_moon, moon_vis, vec3<f32>(0.0), ext_night_w);
         }
     }
     // Unlit (M2 UNLIT 0x01, WMO UNLIT on an exterior group): texture × vertex colour, no light.

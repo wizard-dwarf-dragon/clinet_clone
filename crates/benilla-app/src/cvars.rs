@@ -1234,6 +1234,11 @@ pub(crate) const REGISTERED: &[Registered] = &[
         "1",
         "benilla's own: sky light strength in the modern lighting, 0..2 (tuning)",
     ),
+    ours(
+        "modernPoint",
+        "1",
+        "benilla's own: torch, fire and lamp strength in the modern lighting, 0..2 (tuning)",
+    ),
     // GFX (normal maps): the world's tangent-space normal maps, from the loose `NormalMaps` folder.
     // Off at the registered default, like every look change; the Graphics Preset offers it.
     ours(
@@ -5203,6 +5208,7 @@ mod tests {
                     "toneCurve" => video.tone_curve as f32,
                     "modernSun" => video.modern_sun,
                     "modernSky" => video.modern_sky,
+                    "modernPoint" => video.modern_point,
                     // GFX (normal maps)
                     "normalMaps" => video.normal_maps,
                     // GFX (height blend)

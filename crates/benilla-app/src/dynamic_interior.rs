@@ -114,6 +114,7 @@ fn bridge(
         let want = benilla_world::lighting::ModernLight {
             sun: video.modern_sun,
             sky: video.modern_sky,
+            point: video.modern_point,
         };
         if *modern != want {
             *modern = want;

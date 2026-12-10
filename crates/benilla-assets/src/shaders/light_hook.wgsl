@@ -139,6 +139,46 @@ fn sky_light(s: Surface, sky: vec3<f32>, ground: vec3<f32>) -> vec3<f32> {
     return s.cavity * s.albedo * (1.0 - spec) * diffuse + spec_occ * spec * env;
 }
 
+// ---- Local lights (torches, fires, lamps, room fixtures) ----
+//
+// Inverse-square light with a soft core and a smooth cut at the fixture's reach. The point table
+// carries each fixture's colour as the old recipe used it: sRGB-encoded, times an intensity that
+// can push a channel past 1. `point_color_linear` decodes the hue and keeps the intensity.
+//
+// Calibration: the old recipe added `colour / (0.7 d + 0.03 d²)` in gamma, 1.37 x the colour at
+// 1 yd, which is about 2.0 x in linear light. POINT_GAIN / (1 + POINT_CORE_YD²) = 2.0 keeps that
+// level at 1 yd, so a torch's pool is as bright at its heart as before and falls off as real
+// light does past it (further reaching than the old curve, which in linear light died by ~5 yd).
+const POINT_CORE_YD: f32 = 0.5;
+const POINT_GAIN: f32 = 2.5;
+
+// A fixture's table colour (sRGB, scaled by its intensity) as linear light of the same hue.
+fn point_color_linear(c: vec3<f32>) -> vec3<f32> {
+    let m = max(1.0, max(c.r, max(c.g, c.b)));
+    return srgb_to_linear(c / m) * m;
+}
+
+// The light a fixture delivers at squared distance `d2` (yd²), reach `range` (yd), before N·L:
+// inverse square with a soft core, times a window that reaches exactly 0 at `range` with a zero
+// slope there (Karis), so a light leaving the table never pops.
+fn point_atten(d2: f32, range: f32) -> f32 {
+    let q = d2 / max(range * range, 1e-4);
+    let w = clamp(1.0 - q * q, 0.0, 1.0);
+    return POINT_GAIN * w * w / (d2 + POINT_CORE_YD * POINT_CORE_YD);
+}
+
+// One local light on a surface: `to_light` from the point to the fixture, `c` its linear colour
+// (`point_color_linear` x any gain), `range` its reach, `shadow` its visibility 0..1. Diffuse and
+// GGX shine on the bumped normal, as the sun's.
+fn point_light(s: Surface, to_light: vec3<f32>, c: vec3<f32>, range: f32, shadow: f32) -> vec3<f32> {
+    let d2 = dot(to_light, to_light);
+    let atten = point_atten(d2, range);
+    if (atten <= 0.0) {
+        return vec3<f32>(0.0);
+    }
+    return direct_light(s, to_light * inverseSqrt(max(d2, 1e-8)), c * atten, shadow);
+}
+
 // One exterior surface as a receiver hands it over: its sRGB-encoded inputs (the zone lights are
 // authored that way) and its own terms.
 struct Exterior {
@@ -156,8 +196,22 @@ struct Exterior {
     sun_vis: f32,
     night_vis: f32,
     moon_vis: f32,
-    // Extra light the old sum added (point lights, night glow, highlight), sRGB-encoded.
+    // Extra light the old sum added (night glow, highlight), sRGB-encoded.
     extra_g: vec3<f32>,
+    // The local lights' radiance, LINEAR (the receiver sums `point_light` over its fixtures on
+    // `exterior_surface(e)`); filtered like the sun and sky.
+    points_l: vec3<f32>,
+}
+
+// The shading point of an exterior surface, for the receiver's own local-light loop.
+fn exterior_surface(e: Exterior) -> Surface {
+    var s: Surface;
+    s.albedo = srgb_to_linear(e.albedo_g);
+    s.n = e.n;
+    s.v = e.v;
+    s.alpha = e.alpha;
+    s.cavity = e.cavity;
+    return s;
 }
 
 // The light an exterior surface sends to the eye, LINEAR. The Light.dbc colours stay the source,
@@ -165,7 +219,8 @@ struct Exterior {
 // gets the ambient, a sun-facing one the ambient plus the direct as the old sum had it, now
 // unclamped. `l` points to the sun, `amb_g` / `sun_g` are the zone's ambient and direct colours
 // (the direct already scaled by any per-object band), `gains` the MonkeyFrame `modern` row,
-// `moon_dir` / `moon_g` the moon's direction and colour (`moon_g` 0 = no moon).
+// `moon_dir` / `moon_g` the moon's direction and colour (`moon_g` 0 = no moon). The local lights
+// arrive already summed in `e.points_l`; `gains.w` is theirs, applied by the receiver.
 fn exterior_light(
     e: Exterior,
     l: vec3<f32>,
@@ -178,12 +233,7 @@ fn exterior_light(
     let amb_l = srgb_to_linear(amb_g);
     let sun_l = max(srgb_to_linear(amb_g + sun_g) - amb_l, vec3<f32>(0.0)) * gains.x;
     let sky_l = amb_l * gains.y;
-    var s: Surface;
-    s.albedo = srgb_to_linear(e.albedo_g);
-    s.n = e.n;
-    s.v = e.v;
-    s.alpha = e.alpha;
-    s.cavity = e.cavity;
+    let s = exterior_surface(e);
     let sky = sky_pair(sky_l, sun_l, l.y);
     var lin = direct_light(s, l, sun_l, e.sun_vis) + sky_light(s, sky.up, sky.down);
     lin = lin * e.night_vis;
@@ -191,7 +241,7 @@ fn exterior_light(
         let moon_l = max(srgb_to_linear(amb_g + moon_g) - amb_l, vec3<f32>(0.0));
         lin += direct_light(s, normalize(moon_dir), moon_l, e.moon_vis);
     }
-    // The extra light, as the share the old sum gave it (step 4 makes the points real lights).
+    // The extra light, as the share the old sum gave it.
     let extra_l = max(srgb_to_linear(amb_g + e.extra_g) - amb_l, vec3<f32>(0.0));
-    return srgb_to_linear(e.filter_g) * lin + s.albedo * extra_l;
+    return srgb_to_linear(e.filter_g) * (lin + e.points_l) + s.albedo * extra_l;
 }

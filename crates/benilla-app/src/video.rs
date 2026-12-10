@@ -166,6 +166,8 @@ pub(crate) struct VideoConfig {
     /// `benilla_world::lighting::ModernLight` by `dynamic_interior::bridge`.
     pub(crate) modern_sun: f32,
     pub(crate) modern_sky: f32,
+    /// MODERN (lighting): the local lights' gain (torches, fires, room fixtures), 0..2.
+    pub(crate) modern_point: f32,
     // GFX (moonlight): the additive moon term's multiplier, 0..2 (0 = the stock night exactly).
     // Bridged to `benilla_world::lighting::MoonLight` by `dynamic_interior::bridge`.
     pub(crate) moon_light: f32,
@@ -472,6 +474,7 @@ impl Default for VideoConfig {
             tone_curve: 1,
             modern_sun: 1.0,
             modern_sky: 1.0,
+            modern_point: 1.0,
             moon_light: 0.0,
             // GFX (normal maps): opt-in; the Graphics Preset takes it from Medium up.
             normal_maps: 0.0,
@@ -610,6 +613,7 @@ pub(crate) fn on_cvar(
         "tonecurve" => cfg.tone_curve = v.clamp(0.0, 1.0) as u8,
         "modernsun" => cfg.modern_sun = v.clamp(0.0, 2.0),
         "modernsky" => cfg.modern_sky = v.clamp(0.0, 2.0),
+        "modernpoint" => cfg.modern_point = v.clamp(0.0, 2.0),
         // GFX (moonlight): 0 is meaningful (the stock night, bit for bit).
         "moonlight" => cfg.moon_light = v.clamp(0.0, 2.0),
         // GFX (normal maps): 0 is meaningful (flat normals, bit for bit).

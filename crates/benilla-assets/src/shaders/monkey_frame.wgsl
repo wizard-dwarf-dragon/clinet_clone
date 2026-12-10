@@ -35,6 +35,6 @@ struct MonkeyFrame {
     // MODERN (lighting): x = the linear recipe's sun gain, y = its sky gain (1 = as tuned);
     // z = 1 on the world frame (lit by `light_hook.wgsl`, toned by `post/tone`), 0 in the
     // off-world light blobs (portraits, body panes, glue booth), which keep the old recipe.
-    // w unused.
+    // w = the local lights' gain (torches, fires, room fixtures; 1 = as tuned).
     modern: vec4<f32>,
 }

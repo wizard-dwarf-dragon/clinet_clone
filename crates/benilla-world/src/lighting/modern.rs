@@ -7,7 +7,8 @@ use bevy::prelude::*;
 
 use super::MonkeyFrame;
 
-/// The sun and sky gains (`modernSun`, `modernSky`, 0..2; 1 = as tuned). The settings bridge
+/// The sun, sky and local-light gains (`modernSun`, `modernSky`, `modernPoint`, 0..2; 1 = as
+/// tuned). The settings bridge
 /// writes them.
 #[derive(Resource, Clone, Copy, Debug, PartialEq)]
 pub struct ModernLight {
@@ -15,11 +16,17 @@ pub struct ModernLight {
     pub sun: f32,
     /// Scales the sky and ground-bounce light.
     pub sky: f32,
+    /// Scales the local lights (torches, fires, room fixtures).
+    pub point: f32,
 }
 
 impl Default for ModernLight {
     fn default() -> Self {
-        Self { sun: 1.0, sky: 1.0 }
+        Self {
+            sun: 1.0,
+            sky: 1.0,
+            point: 1.0,
+        }
     }
 }
 
@@ -27,8 +34,10 @@ impl Default for ModernLight {
 pub(super) fn update_modern(light: Res<ModernLight>, mut frame: ResMut<MonkeyFrame>) {
     let sun = light.sun.clamp(0.0, 2.0);
     let sky = light.sky.clamp(0.0, 2.0);
-    if frame.modern_sun != sun || frame.modern_sky != sky {
+    let point = light.point.clamp(0.0, 2.0);
+    if frame.modern_sun != sun || frame.modern_sky != sky || frame.modern_point != point {
         frame.modern_sun = sun;
         frame.modern_sky = sky;
+        frame.modern_point = point;
     }
 }

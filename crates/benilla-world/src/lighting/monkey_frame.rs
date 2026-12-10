@@ -144,6 +144,8 @@ pub struct MonkeyFrame {
     pub modern_sun: f32,
     /// The linear recipe's sky gain (`modernSky`, 1 = as tuned).
     pub modern_sky: f32,
+    /// The linear recipe's local-light gain (`modernPoint`, 1 = as tuned).
+    pub modern_point: f32,
 }
 
 impl MonkeyFrame {
@@ -210,7 +212,7 @@ impl MonkeyFrame {
         // z: only the world frame is packed here. Off-world light blobs (portraits, body panes,
         // the glue booth) carry no programme block, so their zero keeps them on the old recipe
         // until those views get a tone curve of their own.
-        rows[20] = [self.modern_sun, self.modern_sky, 1.0, 0.0];
+        rows[20] = [self.modern_sun, self.modern_sky, 1.0, self.modern_point];
         rows
     }
 }
@@ -272,6 +274,7 @@ mod tests {
             interior_relief: 46.0,
             modern_sun: 47.0,
             modern_sky: 48.0,
+            modern_point: 49.0,
         };
         let r = f.pack(0.25, 0.75);
         assert_eq!(r[0], [1.0, 2.0, 3.0, 4.0]);
@@ -287,7 +290,7 @@ mod tests {
         assert_eq!(r[17], [35.0, 36.0, 37.0, 38.0]);
         assert_eq!(r[18], [39.0, 40.0, 41.0, 42.0]);
         assert_eq!(r[19], [43.0, 44.0, 45.0, 46.0]);
-        assert_eq!(r[20], [47.0, 48.0, 1.0, 0.0]);
+        assert_eq!(r[20], [47.0, 48.0, 1.0, 49.0]);
     }
 
     /// The WGSL mirror declares the same rows; a member added on one side only would shift

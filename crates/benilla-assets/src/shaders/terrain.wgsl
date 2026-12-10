@@ -550,6 +550,39 @@ fn point_light_eval_shadowed(sel: vec4<u32>, P: vec3<f32>, N: vec3<f32>) -> vec3
     return sum;
 }
 
+// MODERN (lighting, Phase 1 step 4): the fixtures this vertex picked (`sel`), as REAL lights, per
+// fragment, on the bumped normal, with shine (`light_hook::point_light`), day and night. After
+// dark the nearest `EXT_SEL_SHADOWED` cast their own cube-map shadow, weighted by `night_w` (the
+// same dusk clock the old blend used). Returns linear radiance, the `modernPoint` gain applied.
+fn modern_points(s: light_hook::Surface, sel: vec4<u32>, P: vec3<f32>, night_w: f32) -> vec3<f32> {
+    var sum = vec3<f32>(0.0);
+    let gain = wow_light.monkey.modern.w;
+    if (gain <= 0.0) {
+        return sum;
+    }
+    for (var r = 0u; r < EXT_SEL_K; r = r + 1u) {
+        let idx = ext_sel_get(sel, r);
+        if (idx == EXT_SEL_EMPTY) {
+            break;
+        }
+        let pos_range = wow_light.points[2u * idx];
+        let to_light = pos_range.xyz - P;
+        var occ = 1.0;
+        if (night_w > 0.0 && r < EXT_SEL_SHADOWED) {
+            // Only where the light lands at all: the scan and taps are the expensive half.
+            let d2 = dot(to_light, to_light);
+            let lands = light_hook::point_atten(d2, pos_range.w)
+                * max(dot(s.n, to_light), 0.0) * inverseSqrt(max(d2, 1e-8));
+            if (lands > TORCH_SKIP_EPS) {
+                occ = mix(1.0, torch_terrain_shadow(pos_range.xyz, P, s.n), night_w);
+            }
+        }
+        let c = light_hook::point_color_linear(wow_light.points[2u * idx + 1u].rgb) * gain;
+        sum += light_hook::point_light(s, to_light, c, pos_range.w, occ);
+    }
+    return sum;
+}
+
 // The MCNK chunk cell centre under a world point: the reference's light anchor, the chunk's world
 // AABB centre `CMapChunk+0x5c..0x64` (written by `0x6b0e50`). The grid is fixed world-wide (chunk
 // 533.33333/16 yd, half-extent 32 tiles) and symmetric, and WoW x/y are Bevy −z/−x, so snapping
@@ -908,13 +941,9 @@ fn fragment(in: TerrainVsOut) -> @location(0) vec4<f32> {
     // promoted exterior fixture), so with the cvar off this is dead too.
     var primary = in.primary;
     let ext_night_w = select(0.0, clamp(1.0 - sun_shadow_strength, 0.0, 1.0), torch_ext_on());
-    // MODERN (lighting): the point term the linear recipe adds (Gouraud by day, shadowed at night).
-    var points_now = in.point_lit;
-    if (ext_night_w > 0.0) {
-        points_now = mix(points_now,
-            point_light_eval_shadowed(in.ext_sel, in.world_position.xyz, n_lit), ext_night_w);
-    }
-    if (ext_night_w > 0.0) {
+    // MODERN (lighting): the linear recipe sums its own lights (`modern_points`); this old-recipe
+    // night blend would be thrown away there.
+    if (ext_night_w > 0.0 && !modern_lane) {
         let primary_night = clamp(
             in.base_lit + point_light_eval_shadowed(in.ext_sel, in.world_position.xyz, n_lit),
             vec3<f32>(0.0),
@@ -929,7 +958,7 @@ fn fragment(in: TerrainVsOut) -> @location(0) vec4<f32> {
     // neither a zero weight nor a fully lit fragment earns a different Gouraud/clamp path.
     if (shadow_terms.y < 1.0) {
         var points = in.point_lit;
-        if (ext_night_w > 0.0) {
+        if (ext_night_w > 0.0 && !modern_lane) {
             points = mix(points,
                 point_light_eval_shadowed(in.ext_sel, in.world_position.xyz, n_lit), ext_night_w);
         }
@@ -1097,7 +1126,10 @@ fn fragment(in: TerrainVsOut) -> @location(0) vec4<f32> {
         e.sun_vis = world_shadow * shadow_lit_eff * par_sun;
         e.night_vis = shadow_terms.y;
         e.moon_vis = shadow_terms.z;
-        e.extra_g = points_now;
+        e.extra_g = vec3<f32>(0.0);
+        // The torches and fires as real lights on the bumped ground (Phase 1 step 4).
+        e.points_l = modern_points(light_hook::exterior_surface(e), in.ext_sel,
+            in.world_position.xyz, ext_night_w);
         let moon = wow_light.monkey.moon;
         let lin = light_hook::exterior_light(
             e, -normalize(wow_light.light_sun.xyz), wow_light.light_ambient.rgb,
