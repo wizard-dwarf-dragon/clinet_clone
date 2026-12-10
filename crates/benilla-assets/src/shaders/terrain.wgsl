@@ -28,6 +28,8 @@
 #import benilla::wet_hook
 // GFX (parallax): the relief march (parallax_hook.wgsl).
 #import benilla::parallax_hook
+// MODERN (lighting): the shared linear light recipe.
+#import benilla::light_hook
 
 @group(#{MATERIAL_BIND_GROUP}) @binding(100) var layer_array: texture_2d_array<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(104) var alpha_array: texture_2d_array<f32>;
@@ -841,8 +843,12 @@ fn fragment(in: TerrainVsOut) -> @location(0) vec4<f32> {
         color = s0.rgb * hw.x + s1.rgb * hw.y + s2.rgb * hw.z + s3.rgb * hw.w;
         specmask = s0.a * hw.x + s1.a * hw.y + s2.a * hw.z + s3.a * hw.w;
     }
-    // GFX (depth occlusion): grooves darken by their depth (×1 exactly when off).
-    color = color * par_occ;
+    // MODERN (lighting): the world view lights the ground per fragment through the shared linear
+    // recipe (`light_hook::exterior_light`), not the per-vertex clamped sum below.
+    let modern_lane = wow_light.monkey.modern.z > 0.5;
+    // GFX (depth occlusion): grooves darken by their depth (×1 exactly when off). The linear
+    // recipe takes it as the crevice term on the sky light instead.
+    color = color * select(par_occ, 1.0, modern_lane);
 
     // STEP 3 (diffuse) arrives from the vertex stage, ALREADY summed (ambient + sun N·L + the
     // chunk's committed point lights) and ALREADY clamped — Gouraud of the clamped vertex
@@ -902,6 +908,12 @@ fn fragment(in: TerrainVsOut) -> @location(0) vec4<f32> {
     // promoted exterior fixture), so with the cvar off this is dead too.
     var primary = in.primary;
     let ext_night_w = select(0.0, clamp(1.0 - sun_shadow_strength, 0.0, 1.0), torch_ext_on());
+    // MODERN (lighting): the point term the linear recipe adds (Gouraud by day, shadowed at night).
+    var points_now = in.point_lit;
+    if (ext_night_w > 0.0) {
+        points_now = mix(points_now,
+            point_light_eval_shadowed(in.ext_sel, in.world_position.xyz, n_lit), ext_night_w);
+    }
     if (ext_night_w > 0.0) {
         let primary_night = clamp(
             in.base_lit + point_light_eval_shadowed(in.ext_sel, in.world_position.xyz, n_lit),
@@ -938,6 +950,11 @@ fn fragment(in: TerrainVsOut) -> @location(0) vec4<f32> {
     // `surf.x` is exactly 0 with `normalMaps 0`, and the branch is not entered: the same bits as
     // before the feature. The four layers' maps blend with the colour's own splat weights; the
     // samples and derivatives run before any per-fragment condition (uniform control flow).
+    // MODERN (lighting): the shading normal (bumped below) and the GGX alpha. The ground's own `_s`
+    // sheen mask marks its glossier layers: those start smoother; the normal maps widen the lobe.
+    var n_shade = n_lit;
+    let rough_base = mix(light_hook::ROUGHNESS_BASE, 0.3, clamp(specmask, 0.0, 1.0));
+    var rough_alpha = rough_base * rough_base;
     if (surf.x > 0.0) {
         var nt = nm_unpack(m0);
         nt = mix(nt, nm_unpack(m1), a.r);
@@ -960,6 +977,28 @@ fn fragment(in: TerrainVsOut) -> @location(0) vec4<f32> {
             let inv = inverseSqrt(max(max(dot(T, T), dot(B, B)), 1.0e-20));
             nt = normalize(vec3<f32>(nt.xy * k, max(nt.z, 0.05)));
             let n_bump = normalize(T * inv * nt.x + B * inv * nt.y + n_lit * nt.z);
+            n_shade = n_bump;
+            if (modern_lane) {
+                // The roughness estimate: the same blend of the layers' maps two mips coarser.
+                let gc = gb * 4.0;
+                let c0 = textureSampleGrad(normal_array, splat_samp, uv_l, li.x, duv1 * gc, duv2 * gc);
+                let c1 = textureSampleGrad(normal_array, splat_samp, uv_l, li.y, duv1 * gc, duv2 * gc);
+                let c2 = textureSampleGrad(normal_array, splat_samp, uv_l, li.z, duv1 * gc, duv2 * gc);
+                let c3 = textureSampleGrad(normal_array, splat_samp, uv_l, li.w, duv1 * gc, duv2 * gc);
+                var nc = nm_unpack(c0);
+                nc = mix(nc, nm_unpack(c1), a.r);
+                nc = mix(nc, nm_unpack(c2), a.g);
+                nc = mix(nc, nm_unpack(c3), a.b);
+                if (relief.x > 0.0) {
+                    nc = nm_unpack(c0) * hw.x + nm_unpack(c1) * hw.y + nm_unpack(c2) * hw.z
+                        + nm_unpack(c3) * hw.w;
+                }
+                if (surf.w > 0.5) {
+                    nc.y = -nc.y;
+                }
+                nc = normalize(vec3<f32>(nc.xy * k, max(nc.z, 0.05)));
+                rough_alpha = light_hook::surface_alpha(rough_base, nt, nc);
+            }
             let L = -normalize(wow_light.light_sun.xyz);
             let delta = wow_light.light_diffuse.rgb
                 * (max(dot(n_bump, L), 0.0) - max(dot(n_lit, L), 0.0))
@@ -1042,6 +1081,36 @@ fn fragment(in: TerrainVsOut) -> @location(0) vec4<f32> {
         tuned = clamp(tuned + spec_term * wet.boost + wet_hook::wet_sheen(wet.boost, n_lit,
             normalize(view.world_position - in.world_position.xyz), -normalize(wow_light.light_sun.xyz),
             wow_light.light_diffuse.rgb, wow_light.fog_color.rgb, spec_gate), vec3<f32>(0.0), vec3<f32>(1.0));
+    }
+    // MODERN (lighting): the ground through the shared recipe, per fragment, on the bumped normal.
+    // The sun is blocked by the realtime shadow, the baked MCSH (now a sun shadow, not a flat −30 %
+    // on all light) and the relief's own self-shadow; the depth occlusion is the crevice term. The
+    // authored Blinn sheen is replaced by the GGX highlight (the `_s` mask sets its roughness).
+    if (modern_lane) {
+        var e: light_hook::Exterior;
+        e.albedo_g = color;
+        e.filter_g = vec3<f32>(1.0);
+        e.n = n_shade;
+        e.v = normalize(view.world_position.xyz - in.world_position.xyz);
+        e.alpha = rough_alpha;
+        e.cavity = par_occ;
+        e.sun_vis = world_shadow * shadow_lit_eff * par_sun;
+        e.night_vis = shadow_terms.y;
+        e.moon_vis = shadow_terms.z;
+        e.extra_g = points_now;
+        let moon = wow_light.monkey.moon;
+        let lin = light_hook::exterior_light(
+            e, -normalize(wow_light.light_sun.xyz), wow_light.light_ambient.rgb,
+            wow_light.light_diffuse.rgb, wow_light.monkey.modern, moon.xyz,
+            moonlight_hook::MOON_TINT * max(moon.w, 0.0),
+        );
+        tuned = light_hook::linear_to_srgb_ext(lin);
+        if (wet.boost > 0.0) {
+            tuned = tuned + wet_hook::wet_sheen(wet.boost, n_lit,
+                normalize(view.world_position - in.world_position.xyz),
+                -normalize(wow_light.light_sun.xyz), wow_light.light_diffuse.rgb,
+                wow_light.fog_color.rgb, spec_gate);
+        }
     }
 
     // MONKEY (torch debug, interiorDebug 2 on TERRAIN): the ground's OWN cube-map sampling as
