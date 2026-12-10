@@ -1,42 +1,44 @@
-//! Off-world light blobs: the portrait booths' studio light, the body panes' light and the glue
-//! scene's rig light, each written into a buffer of its own against the model shaders' std430
-//! struct. Producers state values and never a row index, so a layout change cannot strand them.
+//! Off-world light blobs: the portrait booths' studio light, the body panes' light, the glue
+//! scenes' lights and the UI model widgets' light, each written into a buffer of its own against
+//! the model shaders' std430 struct. Producers state values and never a row index, so a layout
+//! change cannot strand them. Every off-world scene is lit by the world's own law: a sun, a sky
+//! from the ambient, and point lights in the ordinary light table. Its buffer joins
+//! [`SceneLawMirrors`] so it takes the world's surface and law rows (normal maps, relief, gains).
 
 use bevy::prelude::*;
+use bevy::render::extract_resource::ExtractResource;
 use bevy::render::render_resource::{Buffer, BufferDescriptor, BufferUsages};
 use bevy::render::renderer::{RenderDevice, RenderQueue};
 
 use super::global_light::{
     commit_raw, light_blob_bytes, pack_model_core_rows, LIGHT_HEADER_ROWS, MAX_LIVE_POINT_LIGHTS,
 };
-use super::prop_probes::prop_probe_region_offset;
-use super::sh::prop_probe_coeffs;
 
 /// Row 3 with the terrain shininess (20) in `.w`; models never read it.
 const SPEC_ROW: [f32; 4] = [0.0, 0.0, 0.0, 20.0];
+
 /// Fog rows with the fog off and an inert farclip wall.
 const NO_FOG: ([f32; 4], [f32; 4]) = ([0.0; 4], [0.0, 10_000.0, 0.0, 10_000.0]);
 
-/// An off-world light blob: the header rows, an optional point table and an optional interior
-/// probe. Start at [`LightBlob::model`] and state only what differs from a plain lit scene.
+/// An off-world light blob: the header rows and an optional point table. Start at
+/// [`LightBlob::model`] and state only what differs from a plain lit scene.
 pub struct LightBlob {
     rows: [[f32; 4]; LIGHT_HEADER_ROWS],
     points: Vec<[f32; 4]>,
-    probe: Option<[Vec4; 7]>,
 }
 
 impl LightBlob {
-    /// A plain model-lit blob: fog off, no point lights, no probe. `sun_dir` is the direction the
-    /// light travels.
-    pub fn model(ambient: [f32; 3], diffuse: [f32; 3], sun_dir: Vec3) -> Self {
+    /// A plain lit scene: `ambient` is the sky's level, `sun` the sun's colour (both sRGB-encoded,
+    /// as the zone lights are), `sun_dir` the direction the sunlight travels. Fog off, no point
+    /// lights, no shadows.
+    pub fn model(ambient: [f32; 3], sun: [f32; 3], sun_dir: Vec3) -> Self {
         let mut rows = [[0.0f32; 4]; LIGHT_HEADER_ROWS];
-        pack_model_core_rows(&mut rows, ambient, diffuse, sun_dir);
+        pack_model_core_rows(&mut rows, ambient, sun, sun_dir);
         rows[3] = SPEC_ROW;
         (rows[4], rows[5]) = NO_FOG;
         Self {
             rows,
             points: Vec::new(),
-            probe: None,
         }
     }
 
@@ -55,21 +57,11 @@ impl LightBlob {
         self
     }
 
-    /// The exterior-intensity dial, row 19 `.w`, which no shader reads; the booths state 0.4 and
-    /// the glue rig 1.0.
-    pub fn dial(mut self, v: f32) -> Self {
-        self.rows[19] = [0.0, 0.0, 0.0, v];
-        self
-    }
-
-    /// Add a point light: position, range, and its diffuse colour **before** the raw commit (the
-    /// over-gamut commit law is applied here — see [`commit_raw`]).
+    /// Add a point light: position, reach (yd) and colour, packed as the world table packs its
+    /// own ([`commit_raw`]): an sRGB hue times its intensity.
     ///
-    /// Silently capped at the table's LIVE capacity; past it a light is dropped rather than written
-    /// over the probe region that follows. MONKEY (ext light k8): that cap is
-    /// [`MAX_LIVE_POINT_LIGHTS`] (255), not the 256-slot buffer size — index 255 is the shaders'
-    /// `EXT_SEL_EMPTY` sentinel, so a light seated there would end every draw unit's selection list
-    /// early. Mirrors the truncation `build_light_data` applies to the scene table.
+    /// Silently capped at the table's LIVE capacity ([`MAX_LIVE_POINT_LIGHTS`]); past it a light
+    /// is dropped rather than written over what follows the table.
     pub fn point(mut self, pos: Vec3, range: f32, color: [f32; 3]) -> Self {
         if self.points.len() / 2 >= MAX_LIVE_POINT_LIGHTS {
             warn!("light blob: over {MAX_LIVE_POINT_LIGHTS} point lights — dropping the rest");
@@ -80,19 +72,6 @@ impl LightBlob {
         self.points.push([c[0], c[1], c[2], 0.0]);
         self.rows[20][0] = (self.points.len() / 2) as f32;
         self
-    }
-
-    /// Folds an interior SH probe into slot 0, which the rig lane reads (booth instances carry
-    /// `MeshTag` 0); `lobes` are toward-light unit vectors with their committed colours.
-    pub fn probe(mut self, ambient: [f32; 3], lobes: &[(Vec3, [f32; 3])]) -> Self {
-        self.probe = Some(prop_probe_coeffs(ambient, lobes));
-        self
-    }
-
-    /// The probe's DC term per channel, for logging what was folded.
-    pub fn probe_dc(&self) -> [f32; 3] {
-        let p = self.probe.unwrap_or_default();
-        [p[0].w, p[1].w, p[2].w]
     }
 
     /// The packed header rows, for tests and diagnostics; building a blob never needs an index.
@@ -116,23 +95,22 @@ impl LightBlob {
         })
     }
 
-    /// Writes the header rows and the point table in one write and the probe region, past the
-    /// per-frame prefix, in another.
+    /// Writes the header rows and the point table in one write. The MonkeyFrame block after the
+    /// table is [`SceneLawMirrors`]' to write.
     pub fn write(&self, queue: &RenderQueue, buffer: &Buffer) {
         let mut head = self.rows.to_vec();
         head.extend_from_slice(&self.points);
         queue.write_buffer(buffer, 0, bytemuck::cast_slice(&head));
-        if let Some(probe) = self.probe {
-            let rows: [[f32; 4]; 7] = probe.map(|v| v.to_array());
-            queue.write_buffer(
-                buffer,
-                prop_probe_region_offset(),
-                bytemuck::cast_slice(&rows),
-            );
-        }
     }
 }
 
+/// Off-world light buffers, by key, that take the world's MonkeyFrame rows 17..=20 every time
+/// they change: how surfaces answer light (normal maps, relief) and the law's gains (`modern`,
+/// whose `.z` marks a buffer lit by the linear law). An off-world scene keeps its own light but
+/// the world's materials and law, so a setting changes it as it changes the world. The scene's
+/// own state (wind, wetness, moon, benders) is not mirrored: those rows stay zero, "off".
+#[derive(Resource, Clone, Default, ExtractResource)]
+pub struct SceneLawMirrors(pub std::collections::HashMap<&'static str, Buffer>);
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -147,10 +125,9 @@ mod tests {
         assert_eq!((b.rows[4], b.rows[5]), NO_FOG);
         assert_eq!(b.rows[20][0], 0.0, "no point lights stated");
         assert_eq!(b.point_count(), 0);
-        assert!(b.probe.is_none());
         // The lit lanes come from the shared packer; a blob without them renders black portraits.
         assert_eq!(b.rows[0][..3], [0.5; 3], "ambient");
-        assert_eq!(b.rows[1][..3], [0.8; 3], "diffuse");
+        assert_eq!(b.rows[1][..3], [0.8; 3], "sun");
     }
 
     /// A point light lands as two interleaved rows with its colour raw, over-gamut kept
@@ -172,8 +149,8 @@ mod tests {
         );
     }
 
-    /// Past the table's LIVE capacity a light is dropped, never written over the probe region that
-    /// follows it in the buffer.
+    /// Past the table's LIVE capacity a light is dropped, never written over what follows the
+    /// table in the buffer.
     ///
     /// MONKEY (ext light k8): that capacity is 255, ONE SHORT of the 256-slot buffer, because the
     /// shaders' packed per-draw-unit selection now uses 8 bits per rank and reserves index 255 as
@@ -202,18 +179,5 @@ mod tests {
             LightBlob::model([0.0; 3], [0.0; 3], Vec3::NEG_Y).fog([0.1, 0.2, 0.3], 400.0, false);
         assert_eq!(off.rows[4], [0.1, 0.2, 0.3, 0.0]);
         assert_eq!(off.rows[5], on.rows[5]);
-    }
-
-    /// A blob without a probe reports a zero DC rather than panicking.
-    #[test]
-    fn the_probe_dc_reports_the_fold() {
-        let b = LightBlob::model([0.0; 3], [0.0; 3], Vec3::NEG_Y).probe([0.2, 0.3, 0.4], &[]);
-        assert_eq!(
-            b.probe_dc(),
-            [0.2, 0.3, 0.4],
-            "ambient-only fold: DC = ambient"
-        );
-        let none = LightBlob::model([0.0; 3], [0.0; 3], Vec3::NEG_Y);
-        assert_eq!(none.probe_dc(), [0.0; 3]);
     }
 }

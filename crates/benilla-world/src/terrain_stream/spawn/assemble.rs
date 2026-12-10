@@ -421,7 +421,6 @@ pub fn spawn_model_entities(
                     env_map: sub.env_map,
                     no_depth_write: sub.no_depth_write,
                     no_depth_test: sub.no_depth_test,
-                    shade,
                     wmo,
                     prop,
                     fade,

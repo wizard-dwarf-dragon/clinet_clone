@@ -36,9 +36,9 @@ fn census_declines(gx: &mut StaticGx, frame: u32) {
     gx.declined_printed = frame;
     let d = gx.declined;
     info!(
-        "static-gx: {} batch(es) accepted; declined — env-map {}, depth-flag {}, shade-family {}, \
-         prop-fader {} (batches), prop-no-instance {} (props)",
-        gx.accepted, d[0], d[1], d[2], d[3], d[4]
+        "static-gx: {} batch(es) accepted; declined — env-map {}, depth-flag {}, prop-fader {} \
+         (batches), prop-no-instance {} (props)",
+        gx.accepted, d[0], d[1], d[2], d[3]
     );
     gx.declined_logged = d;
 }
@@ -432,7 +432,6 @@ mod tests {
     use super::super::testkit::{batch, batch_of, object, tri};
     use super::super::GxWmoBatch;
     use super::*;
-    use crate::model_render::ShadeSel;
     use benilla_formats::{ModelBlend, RenderSubmesh, WmoBatchClass};
     use std::sync::Arc;
 
@@ -448,7 +447,7 @@ mod tests {
             gx.declined[3] += 1;
             tick(&mut gx, &mut frame);
         }
-        assert_eq!(gx.declined_logged, [0; 5], "a moving count stays quiet");
+        assert_eq!(gx.declined_logged, [0; 4], "a moving count stays quiet");
         for _ in 0..CENSUS_SETTLE_FRAMES {
             tick(&mut gx, &mut frame);
         }
@@ -474,9 +473,9 @@ mod tests {
         let g = tri([0.0; 3]);
         assert!(gx.divert(batch(&g, Vec3::ZERO, None, ModelBlend::Opaque)));
         gx.tally_prop_declined(false);
-        assert_eq!((gx.accepted, gx.declined[3]), (1, 1));
+        assert_eq!((gx.accepted, gx.declined[2]), (1, 1));
         gx.clear();
-        assert_eq!((gx.accepted, gx.declined[3]), (0, 0), "a fresh world");
+        assert_eq!((gx.accepted, gx.declined[2]), (0, 0), "a fresh world");
     }
 
     #[test]
@@ -668,17 +667,14 @@ mod tests {
         };
         // An INT batch of group 2, pushed first…
         let mut b = batch(&g, Vec3::new(1.0, 0.0, 1.0), None, ModelBlend::Opaque);
-        b.shade = ShadeSel::Matte;
         b.wmo = Some(wmo(2, Some(WmoBatchClass::Int), true));
         assert!(gx.divert(b));
         // …a TRANS batch of group 1, same bucket and texture, which the sort must bring first…
         let mut b = batch(&g, Vec3::new(2.0, 0.0, 2.0), None, ModelBlend::Opaque);
-        b.shade = ShadeSel::Matte;
         b.wmo = Some(wmo(1, Some(WmoBatchClass::Trans), true));
         assert!(gx.divert(b));
         // …and an exterior-law batch of group 2, which sorts beside the first.
         let mut b = batch(&g, Vec3::new(3.0, 0.0, 3.0), None, ModelBlend::Opaque);
-        b.shade = ShadeSel::Matte;
         b.wmo = Some(wmo(2, None, false));
         assert!(gx.divert(b));
         assert!(gx.cells.is_empty(), "WMO items never land in cells");
@@ -746,15 +742,12 @@ mod tests {
         };
         // Set B arrives first, so the dedup gives B index 0 and A index 1.
         let mut b = batch(&g, Vec3::new(1.0, 0.0, 1.0), None, ModelBlend::Opaque);
-        b.shade = ShadeSel::Matte;
         b.prop = Some(mk(&rooms_b, Some(42)));
         assert!(gx.divert(b));
         let mut b = batch(&g, Vec3::new(2.0, 0.0, 2.0), None, ModelBlend::Opaque);
-        b.shade = ShadeSel::Matte;
         b.prop = Some(mk(&rooms_a, None));
         assert!(gx.divert(b));
         let mut b = batch(&g, Vec3::new(3.0, 0.0, 3.0), None, ModelBlend::Opaque);
-        b.shade = ShadeSel::Matte;
         b.prop = Some(mk(&rooms_b, Some(43)));
         assert!(gx.divert(b));
         let state = gx.props.get_mut(&instance).expect("the instance's region");

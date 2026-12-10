@@ -200,18 +200,18 @@ impl M2BatchMaterials<'_> {
     }
 
     /// One steady material lit by a render target's own light buffer (a portrait booth, the model
-    /// pane, char-select), which [`super::MatKey::light`] keys apart from the world. `rig` lights
-    /// by the scene's authored M2 rig ([`ShadeSel::Rig`]) and plays the UV animation. `order` must
-    /// be the batch index + 1: a glue scene's batches share one root, so equal biases flicker.
+    /// pane, char-select), which [`super::MatKey::light`] keys apart from the world: the world's
+    /// law under the scene's own lights. `play_uv` plays the UV animation (a glue scene's stage).
+    /// `order` must be the batch index + 1: a glue scene's batches share one root, so equal biases
+    /// flicker.
     pub fn off_world(
         &mut self,
         sub: &ModelSubmesh,
         texture: Option<Handle<Image>>,
         order: u16,
         light: &Buffer,
-        rig: bool,
+        play_uv: bool,
     ) -> Handle<WowModelMaterial> {
-        let shade = if rig { ShadeSel::Rig } else { ShadeSel::Lit };
         // MONKEY (torch shadows Phase 3A): the torch pair is global (one image, one table for the
         // whole process), so an off-world lane takes it from the shared resources even though its
         // LIGHT is its own. Both are inserted by `assets::open_world_assets` at `Startup`, before
@@ -223,7 +223,17 @@ impl M2BatchMaterials<'_> {
             "TorchShared: the torch depth image + table are created at Startup \
              (assets::open_world_assets) before any off-world material is built",
         );
-        self.build(sub, texture, order, shade, false, false, rig, light, &torch)
+        self.build(
+            sub,
+            texture,
+            order,
+            ShadeSel::Lit,
+            false,
+            false,
+            play_uv,
+            light,
+            &torch,
+        )
     }
 
     /// The variant set of any entity part, all lit with one indoor pair: the reference gives every

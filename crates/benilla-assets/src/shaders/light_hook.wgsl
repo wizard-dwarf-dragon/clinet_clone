@@ -42,6 +42,13 @@ fn linear_to_srgb_ext(c: vec3<f32>) -> vec3<f32> {
     return select(1.055 * pow(x, vec3<f32>(1.0 / 2.4)) - 0.055, x * 12.92, x <= vec3<f32>(0.0031308));
 }
 
+// The light an emissive (unlit) surface sends to the eye, LINEAR: its authored colour itself
+// (texel x tint, sRGB-encoded), with no scene light on it. The one seam for glowing surfaces:
+// step E makes the brightest of them light their surroundings.
+fn emitted(colour_g: vec3<f32>) -> vec3<f32> {
+    return srgb_to_linear(colour_g);
+}
+
 // One shaded point.
 struct Surface {
     // Linear albedo.

@@ -42,7 +42,7 @@ impl BoothRig {
             &buffer,
             world,
             materials,
-            VariantLane::World,
+            VariantFog::Authored,
         ) {
             Some(twin) => twin,
             None => {
@@ -87,29 +87,27 @@ pub(super) fn reap_dead_variants(
     }
 }
 
-/// Which shade lane and fog policy a [`material_variant`] twin draws with.
+/// The fog policy a [`material_variant`] twin draws with.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum VariantLane {
-    /// The world's shade lane and fog policy, under a frozen light: the portrait booths.
-    World,
-    /// The M2 light rig ([`benilla_world::model_render::ShadeSel::Rig`]) with fog forced off: the
-    /// glue character model takes no fog (its fill callback `0x470ce0` stages none), nor does a
-    /// `<Model>` pane that never armed any.
-    RigUnfogged,
-    /// The rig lane with the authored fog policy: a `<Model>` pane whose Lua armed fog, and the
-    /// glue background scene. Unfogged materials (bit `0x02`) still draw unfogged (`0x70bb24`).
-    RigFogged,
+pub(crate) enum VariantFog {
+    /// The material's own fog policy: the portrait booths, a `<Model>` pane whose Lua armed fog,
+    /// the glue background scene. Unfogged materials (bit `0x02`) still draw unfogged
+    /// (`0x70bb24`).
+    Authored,
+    /// Fog forced off: the glue character model takes no fog (its fill callback `0x470ce0` stages
+    /// none), nor does a `<Model>` pane that never armed any.
+    Off,
 }
 
 /// The twin of a world-built material against `buffer`, cached in `variants`: only the light
-/// storage swapped, plus what `lane` asks for. `None` means the source is not resident yet; the
+/// storage swapped, plus the fog `fog` asks for. `None` means the source is not resident yet; the
 /// world material is no substitute (wrong light buffer), so callers retry.
 pub(crate) fn material_variant(
     variants: &mut HashMap<AssetId<WowModelMaterial>, Handle<WowModelMaterial>>,
     buffer: &bevy::render::render_resource::Buffer,
     world: &Handle<WowModelMaterial>,
     materials: &mut Assets<WowModelMaterial>,
-    lane: VariantLane,
+    fog: VariantFog,
 ) -> Option<Handle<WowModelMaterial>> {
     if let Some(twin) = variants.get(&world.id()) {
         return Some(twin.clone());
@@ -119,10 +117,7 @@ pub(crate) fn material_variant(
     let mat = materials.get(world)?;
     let mut twin = mat.clone();
     twin.extension.light_buf = buffer.clone();
-    if lane != VariantLane::World {
-        twin.extension.sun_scale.x = benilla_world::model_render::ShadeSel::Rig.selector();
-    }
-    if lane == VariantLane::RigUnfogged {
+    if fog == VariantFog::Off {
         // Fog off, keeping every pipeline marker `specialize` keys on (bits 0-3 and the multiply
         // markers, bits 7-8); the mask belongs to `model_render`, next to the packer.
         twin.extension.clutter_fade.z = benilla_world::model_render::replace_fog_policy(
@@ -161,7 +156,6 @@ pub(super) fn model_pane_light() -> LightBlob {
         [0.8, 0.8, 0.64], // CharacterModelBase ctor, CGLight+0x3c
         sun_dir,
     )
-    .dial(0.4) // row 19.w, which no shader reads
 }
 
 /// The round portraits' studio light: neutral warm-white ambient and diffuse, the sun from the
@@ -170,13 +164,12 @@ pub(super) fn model_pane_light() -> LightBlob {
 pub(super) fn studio_light() -> LightBlob {
     // −sun_dir is the to-light vector: toward the camera side (−Z, a bit of −X from the yaw, up).
     let sun_dir = Vec3::new(0.25, -0.45, 0.85).normalize();
-    // Fog and the SIDN night lane stay at the builder's off-world defaults; no shader reads 19.w.
+    // Fog and the SIDN night lane stay at the builder's off-world defaults.
     LightBlob::model(
         [0.58, 0.56, 0.54], // studio ambient, neutral warm-white
         [0.85, 0.82, 0.78], // studio diffuse
         sun_dir,
     )
-    .dial(0.4)
 }
 
 #[cfg(test)]

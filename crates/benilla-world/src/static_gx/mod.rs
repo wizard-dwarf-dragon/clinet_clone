@@ -5,8 +5,7 @@
 //! content draws here: a placement inside its fade band is exiled to ordinary entities.
 //!
 //! Declined batches fall through to the merge or entity path, counted in a census: env-mapped
-//! (`texture_unit_lookup > 2`, view-generated UVs), depth-flagged, the `ShadeSel::Rig` family,
-//! exterior fader props, and props of a placement without a portal instance.
+//! (`texture_unit_lookup > 2`, view-generated UVs), depth-flagged, exterior fader props, and props of a placement without a portal instance.
 
 use bevy::camera::primitives::Aabb;
 use bevy::mesh::MeshVertexAttribute;
@@ -14,7 +13,6 @@ use bevy::prelude::*;
 use bevy::render::render_resource::VertexFormat;
 use std::sync::Arc;
 
-use crate::model_render::ShadeSel;
 use benilla_formats::{ModelBlend, RenderSubmesh, WmoBatchClass};
 
 mod bake;
@@ -281,12 +279,12 @@ pub struct StaticGx {
     /// The published half the render node draws.
     pub(crate) world: render::GxWorld,
     frame: u32,
-    /// Declined-batch census: env-map, depth-flag, shade-family, prop-fader, prop-no-instance.
-    declined: [u32; 5],
-    declined_logged: [u32; 5],
+    /// Declined-batch census: env-map, depth-flag, prop-fader, prop-no-instance.
+    declined: [u32; 4],
+    declined_logged: [u32; 4],
     /// The census's last-seen counts, the frame they last moved and the frame it last printed:
     /// with one stamp, a count that moves every frame would never print.
-    declined_seen: [u32; 5],
+    declined_seen: [u32; 4],
     declined_changed: u32,
     declined_printed: u32,
     /// Printed beside the refusals, so a thin population never reads as a dead pass.
@@ -321,8 +319,6 @@ pub struct GxBatch<'a> {
     pub env_map: bool,
     pub no_depth_write: bool,
     pub no_depth_test: bool,
-    /// Unread for WMO group batches, whose entity material never reads it.
-    pub shade: ShadeSel,
     /// `Some` for a WMO group-geometry batch.
     pub wmo: Option<GxWmoBatch>,
     /// `Some` for a WMO-prop batch.
@@ -454,11 +450,6 @@ impl StaticGx {
             return false;
         }
         if b.prop.is_some() && prop_lane_disabled() {
-            return false;
-        }
-        // An authored light rig (the glue booth) stays on the entity path.
-        if b.wmo.is_none() && matches!(b.shade, ShadeSel::Rig) {
-            self.declined[2] += 1;
             return false;
         }
         let foliage_wind = foliage_wind_batch(&b.object.label, b.blend, b.wmo.is_some());
@@ -604,7 +595,7 @@ impl StaticGx {
     /// Count a prop the divert never sees: an exterior fader prop (the exile protocol has no prop
     /// shape), or a prop of a placement without an instance entity.
     pub fn tally_prop_declined(&mut self, no_instance: bool) {
-        self.declined[if no_instance { 4 } else { 3 }] += 1;
+        self.declined[if no_instance { 3 } else { 2 }] += 1;
     }
 
     /// Drop a dead owner tile's cell items and mark their cells for re-bake; a diverted batch has
@@ -681,9 +672,9 @@ impl StaticGx {
         self.epoch = self.epoch.wrapping_add(1);
         self.announce.clear();
         // The census counts this world only; carried across a map change it reads as a leak.
-        self.declined = [0; 5];
-        self.declined_logged = [0; 5];
-        self.declined_seen = [0; 5];
+        self.declined = [0; 4];
+        self.declined_logged = [0; 4];
+        self.declined_seen = [0; 4];
         self.declined_changed = 0;
         self.declined_printed = 0;
         self.accepted = 0;
@@ -807,7 +798,6 @@ pub(crate) mod testkit {
             env_map: false,
             no_depth_write: false,
             no_depth_test: false,
-            shade: ShadeSel::Lit,
             wmo: None,
             prop: None,
             fade: None,
@@ -857,16 +847,7 @@ mod tests {
         let mut b = batch(&g, Vec3::ZERO, None, ModelBlend::Opaque);
         b.no_depth_write = true;
         assert!(!gx.divert(b));
-        let mut b = batch(&g, Vec3::ZERO, None, ModelBlend::Opaque);
-        b.shade = ShadeSel::Rig;
-        assert!(!gx.divert(b), "a glue-booth rig material never diverts");
-        assert_eq!(gx.declined, [1, 1, 1, 0, 0]);
-        let mut b = batch(&g, Vec3::ZERO, None, ModelBlend::Opaque);
-        b.shade = ShadeSel::Matte;
-        assert!(
-            gx.divert(b),
-            "an ADT map doodad is Matte and still belongs here"
-        );
+        assert_eq!(gx.declined, [1, 1, 0, 0]);
         assert!(gx.divert(batch(&g, Vec3::ZERO, None, ModelBlend::Opaque)));
         assert_eq!(gx.cells.len(), 1);
     }
@@ -977,15 +958,12 @@ mod tests {
             slot,
         };
         let mut b = batch(&g, Vec3::ZERO, None, ModelBlend::Opaque);
-        b.shade = ShadeSel::Matte;
         b.prop = Some(mk(&rooms_a, Some(11)));
         assert!(gx.divert(b));
         let mut b = batch(&g, Vec3::ONE, None, ModelBlend::Opaque);
-        b.shade = ShadeSel::Matte;
         b.prop = Some(mk(&rooms_a, Some(12)));
         assert!(gx.divert(b));
         let mut b = batch(&g, Vec3::ONE, None, ModelBlend::Opaque);
-        b.shade = ShadeSel::Matte;
         b.prop = Some(mk(&rooms_b, None));
         assert!(gx.divert(b));
         assert!(gx.cells.is_empty() && gx.wmos.is_empty());

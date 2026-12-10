@@ -85,7 +85,7 @@ pub struct MatKey {
     instance: Option<Entity>,
 }
 
-/// The light family in `sun_scale.x`, which `wow_model.wgsl` thresholds (rig, entity, doodad).
+/// The light family in `sun_scale.x`, which `wow_model.wgsl` thresholds (entity, doodad).
 /// Entities are always [`ShadeSel::Lit`] and shade per instance by the `MeshTag` byte.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ShadeSel {
@@ -94,20 +94,14 @@ pub enum ShadeSel {
     Lit,
     /// Map doodads and WMO MODD props: the sun at full strength, its visibility the shadow map.
     Matte,
-    /// An authored M2 light rig (the glue create booth): the SH probe in slot 0 of the material's
-    /// own light buffer, on the reference's `Model2.bls` curve, plus up to three nearest point
-    /// lights; no sun.
-    Rig,
 }
 
 impl ShadeSel {
-    /// The `sun_scale.x` value, matching `wow_model.wgsl`'s thresholds (1.5 rig, 0.85 lit,
-    /// 0.5 matte).
+    /// The `sun_scale.x` value, matching `wow_model.wgsl`'s thresholds (0.85 lit, 0.5 matte).
     pub fn selector(self) -> f32 {
         match self {
             ShadeSel::Lit => 1.0,
             ShadeSel::Matte => 0.6,
-            ShadeSel::Rig => 2.0,
         }
     }
 }

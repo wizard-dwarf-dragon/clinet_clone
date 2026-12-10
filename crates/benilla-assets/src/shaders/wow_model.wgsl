@@ -1112,11 +1112,10 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
     // depth. No early return: naga's MSL backend miscompiles the dead tail ("redefinition of
     // '_tmp'").
     let faded_alpha = base_color.a * obj_fade;
-    // MODERN (lighting, step A): every lit lane of the world view takes the linear law
-    // (`light_hook`), indoors and out; the glue booth's rig, unlit batches and the off-world light
-    // blobs (portraits, body panes: `modern.z` 0) keep the old one until their steps.
-    let modern_lane = wow_light.monkey.modern.z > 0.5 && m.sun_scale.x < 1.5
-        && m.model_flags.w < 0.5;
+    // MODERN (lighting): every lit batch takes the linear law (`light_hook`), indoors and out, in
+    // the world and off it (portraits, body panes, glue screens, UI models: their light buffers
+    // mirror the world's `modern` row). Unlit batches emit (`light_hook::emitted`).
+    let modern_lane = wow_light.monkey.modern.z > 0.5 && m.model_flags.w < 0.5;
     // GFX (depth occlusion): the hit's depth darkens the albedo (exactly ×1 unless it marched).
     // The linear recipes take it as the crevice term on the indirect light instead (`cavity`).
     base_color = vec4<f32>(
@@ -1136,7 +1135,7 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
     var rough_alpha = light_hook::ROUGHNESS_BASE * light_hook::ROUGHNESS_BASE;
     var cavity = par_occ;
 #ifdef VERTEX_UVS_A
-    // `surf.x` = 0 (the `normalMaps` cvar off, or the portrait booth's blob) skips it entirely.
+    // `surf.x` = 0 (the `normalMaps` cvar off) skips it entirely.
     let surf = wow_light.monkey.surf;
     if (m.normal_k.x > 0.5 && surf.x > 0.0) {
         // GFX (normal maps): perturb the FRONT-facing normal (Bevy negates it on back faces), with a
@@ -1521,7 +1520,9 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
         );
         lit_rgb = light_hook::linear_to_srgb_ext(lin);
     }
-    var unlit_rgb = albedo * inst_tint;
+    // An unlit batch emits: its texel times its colour (the body tint; on an M2 also the
+    // M2Color riding the vertex colour), no scene light, plus the hover highlight.
+    var emit_g = albedo * inst_tint;
     if (!is_wmo) {
 #ifdef VERTEX_COLORS
         // The constant M2Color rides the vertex colour, which Bevy folded into `base`.
@@ -1531,9 +1532,9 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
         let unlit_c = anim_tint;
         let unlit_tex = base.rgb;
 #endif
-        let unlit_sum = unlit_c * inst_tint + highlight;
-        unlit_rgb = unlit_tex * clamp(unlit_sum, vec3<f32>(0.0), vec3<f32>(1.0));
+        emit_g = unlit_tex * (unlit_c * inst_tint + highlight);
     }
+    let unlit_rgb = light_hook::linear_to_srgb_ext(light_hook::emitted(emit_g));
     var rgb = select(lit_rgb, unlit_rgb, is_emissive);
     // An M2 Mod or Mod2x batch draws the bare texel: the reference zeroes its tint·M2Color term and
     // forces the primary colour to the blend identity (`0x70c507`/`0x70c5b8`), so neither the

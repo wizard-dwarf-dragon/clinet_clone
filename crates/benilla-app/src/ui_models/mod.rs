@@ -38,7 +38,7 @@ use benilla_world::rig_palette::{RigPaletteMirrors, RigPalettes, RigPart, RigSki
 
 use crate::portrait::{
     booth_view_shape, material_variant, new_target_image_sized, pane_projection, StageRig,
-    VariantLane, WowPortraitProjection, UI_MODELS_LAYER, UI_MODEL_CAM_LAYERS,
+    VariantFog, WowPortraitProjection, UI_MODELS_LAYER, UI_MODEL_CAM_LAYERS,
     UI_MODEL_CAM_LAYER_BASE,
 };
 use crate::ui_pass::{UiQuad, UiQuadAppend, UiQuads, UvRect};
@@ -134,41 +134,31 @@ impl TileScene {
         }
     }
 
-    /// The light buffer the reference's collector finalizes for this scene. It gathers only what
-    /// `0x76d680` stages, the fog when armed and the light when enabled: a directional light
-    /// folds ambient and one diffuse lobe into the SH (`0x71bc70`, `0x71bce0`), a point light
-    /// joins the 4-nearest heap with no ambient (`0x71bf90`). The ambient and the lobe land in
-    /// probe slot 0, which every tile part's `MeshTag` names; the rig lane reads no rows 0-2.
+    /// The pane's light buffer: what the reference's collector stages (`0x76d680`), the fog when
+    /// armed and the light when enabled, read into the world's law. A directional light is the
+    /// sun with its ambient as the sky; a point light joins the light table with no ambient.
     fn blob(&self) -> LightBlob {
         let l = self.light;
-        let (ambient, lobes, point) = match (l.enabled, l.omni) {
-            (false, _) => ([0.0; 3], Vec::new(), None),
-            // Type 1, point: model-space position; `1/(0.7d + 0.03d²)` falloff, no range gate.
-            (true, true) => (
-                [0.0; 3],
-                Vec::new(),
-                Some((benilla_assets::coords::wow_to_bevy(l.vector), l.diffuse)),
+        let mut blob = match (l.enabled, l.omni) {
+            (false, _) => LightBlob::model([0.0; 3], [0.0; 3], Vec3::NEG_Y),
+            // Type 1, point: model-space position, no range gate.
+            (true, true) => LightBlob::model([0.0; 3], [0.0; 3], Vec3::NEG_Y).point(
+                benilla_assets::coords::wow_to_bevy(l.vector),
+                POINT_RANGE,
+                l.diffuse,
             ),
-            // Type 0, directional: `CGLight+0x24` is the direction the light travels. The SH
-            // lobe takes it negated (`fchs` at `0x71be7c`, `0x71be81`, `0x71be86` in `0x71bce0`),
-            // while the moments at `collector+0x18…+0x50` take it as is.
-            (true, false) => (
+            // Type 0, directional: `CGLight+0x24` is the direction the light travels.
+            (true, false) => LightBlob::model(
                 l.ambient,
-                vec![(
-                    (-benilla_assets::coords::wow_to_bevy(l.vector)).normalize_or_zero(),
-                    l.diffuse,
-                )],
-                None,
+                l.diffuse,
+                benilla_assets::coords::wow_to_bevy(l.vector).normalize_or_zero(),
             ),
         };
-        let mut blob = LightBlob::model(ambient, [0.0; 3], Vec3::NEG_Y).probe(ambient, &lobes);
-        if let Some((pos, colour)) = point {
-            blob = blob.point(pos, POINT_RANGE, colour);
-        }
-        match self.fog {
+        blob = match self.fog {
             Some(f) => blob.fog_span(f.rgb(), f.near, f.far, true),
             None => blob.fog_span([0.0; 3], 0.0, 0.0, false),
-        }
+        };
+        blob
     }
 }
 
@@ -181,6 +171,15 @@ struct TileLight {
 
 /// A point light's candidacy range, unbounded: the reference's 4-nearest gather has none.
 const POINT_RANGE: f32 = 1.0e6;
+
+/// The mirror lists every pool buffer joins: the skin palettes and mat-anim rows its tiles read,
+/// and the world's surface and law rows.
+#[derive(bevy::ecs::system::SystemParam)]
+struct PoolMirrors<'w> {
+    palettes: ResMut<'w, RigPaletteMirrors>,
+    anim: ResMut<'w, MatAnimMirrors>,
+    law: ResMut<'w, benilla_world::lighting::SceneLawMirrors>,
+}
 
 /// The light pool's mirror keys, one per slot. A key is only ever added: the mat-anim upload
 /// gates on the mirror count, so a set that grew and shrank in one frame could skip an upload.
@@ -211,8 +210,7 @@ impl TileRig {
         scene: TileScene,
         device: &RenderDevice,
         queue: &RenderQueue,
-        mirrors: &mut RigPaletteMirrors,
-        anim_mirrors: &mut MatAnimMirrors,
+        mirrors: &mut PoolMirrors,
     ) -> usize {
         if let Some(i) = self.lights.iter().position(|l| l.scene == scene) {
             return i;
@@ -225,8 +223,9 @@ impl TileRig {
         let blob = scene.blob();
         let buffer = blob.create(device, "wow_ui_model_light");
         blob.write(queue, &buffer);
-        mirrors.0.insert(key, buffer.clone());
-        anim_mirrors.0.insert(key, buffer.clone());
+        mirrors.palettes.0.insert(key, buffer.clone());
+        mirrors.anim.0.insert(key, buffer.clone());
+        mirrors.law.0.insert(key, buffer.clone());
         self.lights.push(TileLight {
             scene,
             buffer,
@@ -474,8 +473,7 @@ fn setup_tiles(
     mut commands: Commands,
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
-    mut mirrors: ResMut<RigPaletteMirrors>,
-    mut anim_mirrors: ResMut<MatAnimMirrors>,
+    mut mirrors: PoolMirrors,
 ) {
     let layer = RenderLayers::layer(UI_MODELS_LAYER);
     let mut rig = TileRig {
@@ -483,14 +481,8 @@ fn setup_tiles(
         lights: Vec::new(),
     };
     // Slot 0, the `<Model>` ctor's scene (`0x76c8e0`). A twin binds its own light buffer, whose
-    // palette and mat-anim rows the tiles read, so every pool buffer joins both mirror lists.
-    rig.slot_for(
-        TileScene::default_scene(),
-        &device,
-        &queue,
-        &mut mirrors,
-        &mut anim_mirrors,
-    );
+    // palette and mat-anim rows the tiles read, so every pool buffer joins the mirror lists.
+    rig.slot_for(TileScene::default_scene(), &device, &queue, &mut mirrors);
     let light_buf = rig.lights[0].buffer.clone();
     commands.spawn((
         Name::new("ui model tiles camera"),
@@ -610,8 +602,7 @@ struct TileRender<'w> {
     /// The light pool grows lazily, so the per-frame pass needs the device, queue and mirror lists.
     device: Res<'w, RenderDevice>,
     queue: Res<'w, RenderQueue>,
-    mirrors: ResMut<'w, RigPaletteMirrors>,
-    anim_mirrors: ResMut<'w, MatAnimMirrors>,
+    mirrors: PoolMirrors<'w>,
 }
 
 /// The VM edge ([`TileState::adopt_vm`]), ordered ahead of the extract: clearing the bridge in
@@ -758,7 +749,6 @@ fn sync_tiles(
                 &render.device,
                 &render.queue,
                 &mut render.mirrors,
-                &mut render.anim_mirrors,
             )
         })
         .collect();
@@ -1560,9 +1550,9 @@ fn build_tile(
         // The twin: this rig's light buffer, and when the pane armed fog the batch's authored
         // fog policy, so an `UNFOGGED` material stays unfogged (`0x70bb24`); no fog forces it off.
         let lane = if fogged {
-            VariantLane::RigFogged
+            VariantFog::Authored
         } else {
-            VariantLane::RigUnfogged
+            VariantFog::Off
         };
         let twin = material_variant(
             &mut render.rig.lights[light_slot].variants,

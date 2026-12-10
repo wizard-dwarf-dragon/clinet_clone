@@ -611,7 +611,8 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
     // The sun's shadow on every lit surface, indoors too: the roof decides whether the sun reaches
     // a room, through its windows and doors where it does. The moon rides the same fetch.
     var world_shadow = 1.0;
-    var rgb = folded;
+    // An unlit batch emits its own colour (`light_hook::emitted`); a lit one is lit below.
+    var rgb = light_hook::linear_to_srgb_ext(light_hook::emitted(folded));
     if ((in.word & WORD_UNLIT) == 0u) {
         let view_z = (view.view_from_world * in.world_position).z;
         let cam_dist = distance(in.world_position.xyz, view.world_position.xyz);

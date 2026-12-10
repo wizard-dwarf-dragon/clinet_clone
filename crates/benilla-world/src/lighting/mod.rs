@@ -28,7 +28,7 @@ pub use relief::{
 mod prop_probes; // the per-instance interior-prop SH probe table (slot ↔ MeshTag payload)
 mod resolve; // the per-frame time-of-day sample into WowLighting + the WMO interior-fog crossfade
 mod sh; // the model SH light-probe coefficient math
-pub use blob::LightBlob;
+pub use blob::{LightBlob, SceneLawMirrors};
 // The two sun directions, read by the water's body optics (`benilla_water`).
 pub use daynight::{celestial_sun_direction, sun_direction};
 // MONKEY (flame flicker): the component + the one route rule, so every spawn lane files a flame

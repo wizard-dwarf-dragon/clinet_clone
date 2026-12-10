@@ -59,7 +59,7 @@ pub(crate) use glue_booth::{
     PreviewBillboard, PreviewEffects, PreviewPart, PreviewRider, SelectLook, GLUE_SLOT,
 };
 mod light;
-pub(crate) use light::{material_variant, VariantLane};
+pub(crate) use light::{material_variant, VariantFog};
 use light::{model_pane_light, studio_light, BoothLight};
 pub(crate) mod test_bake;
 
@@ -1492,6 +1492,7 @@ fn setup_booths(
     mut booths: ResMut<Booths>,
     mut booth_light: ResMut<BoothLight>,
     mut mirrors: ResMut<benilla_world::rig_palette::RigPaletteMirrors>,
+    mut law_mirrors: ResMut<benilla_world::lighting::SceneLawMirrors>,
     device: Res<bevy::render::renderer::RenderDevice>,
     queue: Res<bevy::render::renderer::RenderQueue>,
 ) {
@@ -1505,14 +1506,16 @@ fn setup_booths(
     booth_light.studio.buffer = Some(light_buffer("wow_portrait_light", studio_light()));
     // The body panes' own light, the reference `<PlayerModel>` widget's.
     booth_light.pane.buffer = Some(light_buffer("wow_model_pane_light", model_pane_light()));
-    // Booth rigs skin from the palette regions of these buffers: register both
-    // as mirrors so the palette upload keeps their regions live.
+    // Booth rigs skin from the palette regions of these buffers: register both as mirrors so
+    // the palette upload keeps their regions live, and so they take the world's surface and law
+    // rows.
     for (key, buf) in [
         ("portrait", &booth_light.studio.buffer),
         ("pane", &booth_light.pane.buffer),
     ] {
         if let Some(b) = buf {
             mirrors.0.insert(key, b.clone());
+            law_mirrors.0.insert(key, b.clone());
         }
     }
 
