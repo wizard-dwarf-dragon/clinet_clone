@@ -111,34 +111,11 @@ const TORCH_BIAS: f32 = 0.001;
 // collapses on precisely the surfaces that need it most. The same 0.15 the entity lane uses, so a
 // character and the ground under it are offset alike and their shadows meet without a gap.
 const TORCH_NORMAL_OFFSET: f32 = 0.15;
-// MONKEY (torch caster selection, MIRRORED from static_gx.wgsl): the live PCF tap-radius scale
-// (count.y LOW half) and MONKEY (shadow floor)'s strength (HIGH half),
+// MONKEY (torch caster selection, MIRRORED from static_gx.wgsl): the live PCF tap-radius scale,
 // unpacked from the table's `count.y` (stored x100 - the row is `vec4<u32>`).
 fn torch_soft() -> f32 {
     return max(f32(torch_table.count.y & 0xffffu) * 0.01, 0.05);
 }
-// MONKEY (shadow floor): the live SHADOW STRENGTH (`torchShadowStrength`, 0..1, default 0.7),
-// unpacked from `count.y`'s HIGH half (`(strength x 100) << 16 | soft x 100` - see
-// `TorchTableUniform::pack`; the low half is `torch_soft` above and `count.w`'s flags are
-// untouched). It is applied as `mix(1, s, w * strength)` where the cross-fade weight already
-// multiplies the shadow factor, which is algebraically the same thing as flooring the factor
-// itself (`1 - w*strength*(1-s)` either way) for one extra multiply and no extra tap.
-//
-// WHY a floor at all: a torch map is the ONLY occlusion in the direct term, so a blocked fragment
-// used to drop that term to exactly zero - a pitch-black, razor-edged scar of tent canvas across
-// Darkmoon's grass, table legs printed on the Darkshire inn floor. Nothing in this renderer
-// bounces, so the 30 % that survives at the default IS the bounce: the fill/ambient arms are
-// untouched (they never saw this factor), only the DIRECT arm is floored. 1 restores the shipped
-// pitch-black look exactly, 0 disables torch shadows without disturbing the lane behind them.
-fn torch_strength() -> f32 {
-    return clamp(f32(torch_table.count.y >> 16u) * 0.01, 0.0, 1.0);
-}
-// MONKEY (outdoor torch shadows, MIRRORED from static_gx.wgsl - keep in sync): the EXTERIOR lane's
-// world-distance fade radius (yd) and the CPU's one-bit lane gate in `count.w`. See the static_gx
-// copies for the full rationale (the interior `ndc.z` fade is already down to 5 % at 10 yd, which
-// erases a campfire's 15-25 yd pool).
-const TORCH_EXT_FADE_YD: f32 = 44.0;
-const TORCH_EXT_LANE: u32 = 1u;
 // MONKEY (torch lane perf, MIRRORED from static_gx.wgsl): below THIS much unshadowed direct
 // contribution a fragment skips the torch table scan and its four comparison taps entirely, because
 // the shadow factor multiplies that contribution and can therefore only ever subtract less than this
@@ -147,11 +124,6 @@ const TORCH_EXT_LANE: u32 = 1u;
 // under one 8-bit code. Most of the skips are exact zeros anyway (`nl` IS 0 on ground facing away
 // from the fire), so the threshold only has to be small enough to be invisible.
 const TORCH_SKIP_EPS: f32 = 1e-4;
-// The CPU's one-bit verdict: `exteriorShadows` AND night AND at least one promoted exterior
-// fixture. EVERYTHING this lane costs terrain hangs off this single uniform read.
-fn torch_ext_on() -> bool {
-    return (torch_table.count.w & TORCH_EXT_LANE) != 0u;
-}
 
 // MONKEY (Phase 5, COPIED VERBATIM from wow_model.wgsl - keep in sync): the cube face that contains
 // direction `d` (fixture -> fragment) - the major axis, signed. Face order is the contract with
@@ -167,52 +139,34 @@ fn torch_face(d: vec3<f32>) -> u32 {
     return select(5u, 4u, d.z > 0.0);
 }
 
-// MONKEY (outdoor torch shadows: terrain): this fixture's OWN cast shadow on a GROUND fragment -
-// `wow_model.wgsl`'s `torch_entity_shadow_at` with the exterior fade already chosen, because terrain
-// has no interior lane to share the body with (an MCNK cell is outdoors by definition, and the
-// interior half of the light table is skipped before ranking). Correlate the `wow_light` fixture at
-// `light_pos` to a promoted torch (position match within 1 yd), pick the cube face facing the
-// fragment, and sample that layer through the shared projector. 1.0 (unshadowed) when no map matches
-// - the lane is off, or the fixture was not among the promoted slots.
-fn torch_terrain_shadow(light_pos: vec3<f32>, P: vec3<f32>, N: vec3<f32>) -> f32 {
-    // MONKEY (torch lane perf): the empty table is the common case, so answer it before the normal
-    // offset and the loop set-up.
-    if (torch_table.count.x == 0u) {
+// MODERN (lighting, step B): THE visibility question on the ground — how much of light `i` (its
+// index in `wow_light.points`) reaches `P`: the light's own shadow cube, found through the slot the
+// packer wrote into its colour row's `.w` (slot + 1, 0 = none); 1 where it has none; a shadow ray
+// later. MIRRORS static_gx.wgsl's `point_visibility` (keep in sync).
+fn point_visibility(i: u32, P: vec3<f32>, N: vec3<f32>) -> f32 {
+    let slot_plus = u32(wow_light.points[2u * i + 1u].w + 0.5);
+    if (slot_plus == 0u || slot_plus > torch_table.count.x) {
+        return 1.0;
+    }
+    let slot = slot_plus - 1u;
+    // MONKEY (static torch cache): holes and pending uploads never sample stale layers.
+    let w = torch_table.positions[slot].w;
+    if (w <= 0.0) {
         return 1.0;
     }
     // Normal-offset the sample point off the ground (see TORCH_NORMAL_OFFSET).
     let Ps = P + N * TORCH_NORMAL_OFFSET;
-    for (var i = 0u; i < torch_table.count.x; i = i + 1u) {
-        // MONKEY (static torch cache): holes and pending uploads never sample stale layers.
-        if (torch_table.positions[i].w <= 0.0) { continue; }
-        let fixture = torch_table.positions[i].xyz;
-        if (distance(fixture, light_pos) < 1.0) {
-            let face = torch_face(Ps - fixture);
-            let layer = i * 6u + face;
-            // MONKEY (live bank rank): count.z is CPU-ready-filtered; holes must not consume live
-            // cubes. Keep the projection on the static slot while compacting depth only.
-            let rank = countOneBits(torch_table.count.z & ((1u << i) - 1u));
-            let depth_layer = select(layer, 96u + 6u * rank + face, (torch_table.count.z & (1u << i)) != 0u);
-            // The EXTERIOR world-distance fade, measured from the FIXTURE (not the camera): this is
-            // "how far does this fire's shadow carry", a property of the fire. Chosen just inside the
-            // cube projection's own 48 yd far plane so the frustum edge is never a hard cut.
-            let fade = 1.0 - smoothstep(0.8 * TORCH_EXT_FADE_YD, TORCH_EXT_FADE_YD, distance(fixture, Ps));
-            // MONKEY (slope bias): `N` is the ground normal the sample point was already
-            // offset along, so the plane the projector biases against is the one this fragment
-            // actually lies on.
-            let s = shadow_hook::torch_map_shadow(
-                torch_table.view_projs[layer], i32(depth_layer), Ps, N, torch_depth, torch_samp,
-                TORCH_BIAS, torch_soft(), fade);
-            // MONKEY (torch caster selection): `.w` is the slot's FADE WEIGHT, so a promoted fixture's
-            // shadow ramps in over ~1/3 s and a demoted one ramps out. The ground and the NPC standing
-            // on it MUST use the same weight or one shadow would pop while the other faded.
-            // MONKEY (shadow floor): and `torch_strength()` is the DIRECT-term floor folded
-            // into that same weight (see the function). `w * strength` rather than a second `mix`
-            // because the two are the same expression.
-            return mix(1.0, s, torch_table.positions[i].w * torch_strength());
-        }
-    }
-    return 1.0;
+    let face = torch_face(Ps - torch_table.positions[slot].xyz);
+    let layer = slot * 6u + face;
+    // MONKEY (live bank rank): count.z is CPU-ready-filtered; holes must not consume live cubes.
+    let live = (torch_table.count.z & (1u << slot)) != 0u;
+    let rank = countOneBits(torch_table.count.z & ((1u << slot) - 1u));
+    let depth_layer = select(layer, 96u + 6u * rank + face, live);
+    let s = shadow_hook::torch_map_shadow(
+        torch_table.view_projs[layer], i32(depth_layer), Ps, N, torch_depth, torch_samp,
+        TORCH_BIAS, torch_soft(), 1.0);
+    // The slot's cross-fade weight: the ground and the NPC standing on it use the same one.
+    return mix(1.0, s, w);
 }
 
 // MONKEY (torch debug, interiorDebug 2 on TERRAIN): the MIN raw cube-map shadow factor over every
@@ -392,7 +346,6 @@ const EXT_SEL_EMPTY: u32 = 255u;
 // contribute a soft, low-amplitude wash where a hard-edged shadow would not be legible anyway.
 // Holding the shadowed count at the OLD K keeps the per-fragment cost of the night lane exactly
 // what it was - three table scans and their taps - while the selection itself gets twelve deep.
-const EXT_SEL_SHADOWED: u32 = 3u;
 
 // Unpack rank `s` (0..`EXT_SEL_K`-1) from the four-word selection. MIRRORED - keep in sync.
 fn ext_sel_get(sel: vec4<u32>, s: u32) -> u32 {
@@ -498,51 +451,10 @@ fn point_light_eval(sel: vec4<u32>, P: vec3<f32>, N: vec3<f32>) -> vec3<f32> {
     return sum;
 }
 
-// MONKEY (outdoor torch shadows: terrain): the SHADOWED evaluation - the SAME entries the
-// vertex picked, each multiplied by its OWN fixture's cube-map occlusion, so a crate between the
-// campfire and this patch of grass darkens the campfire's term while the brazier across the road is
-// untouched. This is what step (a) already did for WMO exteriors and models; without it a
-// character's shadow stopped dead at the grass.
-//
-// MONKEY (ext light k12): the SUM runs to `EXT_SEL_K`, but only the first `EXT_SEL_SHADOWED` ranks
-// pay for an occlusion lookup - each of those costs a <=16-slot table scan and four comparison taps,
-// so the per-fragment cost of this lane is pinned at exactly what it was before the widening while
-// the selection itself got twelve deep. Ranks 3..11 are the distance-ordered tail: they are what
-// makes a torch's pool agree across a cell edge, and they arrive unshadowed, which at their
-// amplitude is not a look the eye can separate from a shadowed one. Reached only under
-// `torch_ext_on()` - so it is night-only and dead with `exteriorShadows 0`. `TORCH_SKIP_EPS` drops
-// the scan entirely wherever the unshadowed term is already invisible, which on terrain is most of
-// the frame (ground facing away from the fire, or far enough out that the falloff has taken the
-// term below a code).
-fn point_light_eval_shadowed(sel: vec4<u32>, P: vec3<f32>, N: vec3<f32>) -> vec3<f32> {
-    var sum = vec3<f32>(0.0);
-    for (var s = 0u; s < EXT_SEL_K; s = s + 1u) {
-        let idx = ext_sel_get(sel, s);
-        if (idx == EXT_SEL_EMPTY) {
-            break;
-        }
-        let fixture = wow_light.points[2u * idx].xyz;
-        let to_light = fixture - P;
-        let d = length(to_light);
-        let atten = 1.0 / (0.7 * d + 0.03 * d * d);
-        let nl = max(dot(N, to_light / max(d, 1e-4)), 0.0);
-        // MONKEY (torch lane perf): the occlusion is a factor on a term that is already zero on any
-        // ground facing away from the fire.
-        let ext_w = atten * nl;
-        var occ = 1.0;
-        if (s < EXT_SEL_SHADOWED && ext_w > TORCH_SKIP_EPS) {
-            occ = torch_terrain_shadow(fixture, P, N);
-        }
-        sum += wow_light.points[2u * idx + 1u].rgb * (ext_w * occ);
-    }
-    return sum;
-}
-
-// MODERN (lighting, Phase 1 step 4): the fixtures this vertex picked (`sel`), as REAL lights, per
-// fragment, on the bumped normal, with shine (`light_hook::point_light`), day and night. After
-// dark the nearest `EXT_SEL_SHADOWED` cast their own cube-map shadow, weighted by `night_w` (the
-// same dusk clock the old blend used). Returns linear radiance, the `modernPoint` gain applied.
-fn modern_points(s: light_hook::Surface, sel: vec4<u32>, P: vec3<f32>, night_w: f32) -> vec3<f32> {
+// MODERN (lighting, Phase 1 step 4; step B): the fixtures this vertex picked (`sel`), as REAL
+// lights, per fragment, on the bumped normal, with shine (`light_hook::point_light`), each with
+// its visibility (`point_visibility`), day and night. MIRRORS static_gx.wgsl (keep in sync).
+fn modern_points(s: light_hook::Surface, sel: vec4<u32>, P: vec3<f32>) -> vec3<f32> {
     var sum = vec3<f32>(0.0);
     let gain = wow_light.monkey.modern.w;
     if (gain <= 0.0) {
@@ -555,18 +467,16 @@ fn modern_points(s: light_hook::Surface, sel: vec4<u32>, P: vec3<f32>, night_w: 
         }
         let pos_range = wow_light.points[2u * idx];
         let to_light = pos_range.xyz - P;
-        var occ = 1.0;
-        if (night_w > 0.0 && r < EXT_SEL_SHADOWED) {
-            // Only where the light lands at all: the scan and taps are the expensive half.
-            let d2 = dot(to_light, to_light);
-            let lands = light_hook::point_atten(d2, pos_range.w)
-                * max(dot(s.n, to_light), 0.0) * inverseSqrt(max(d2, 1e-8));
-            if (lands > TORCH_SKIP_EPS) {
-                occ = mix(1.0, torch_terrain_shadow(pos_range.xyz, P, s.n), night_w);
-            }
-        }
+        let d2 = dot(to_light, to_light);
         let c = light_hook::point_color_linear(wow_light.points[2u * idx + 1u].rgb) * gain;
-        sum += light_hook::point_light(s, to_light, c, pos_range.w, occ);
+        // Only where the light lands at all: the shadow taps are the expensive half.
+        let lands = light_hook::point_atten(d2, pos_range.w) * max(dot(s.n, to_light), 0.0)
+            * inverseSqrt(max(d2, 1e-8)) * max(c.r, max(c.g, c.b));
+        var vis = 1.0;
+        if (lands > TORCH_SKIP_EPS) {
+            vis = point_visibility(idx, P, s.n);
+        }
+        sum += light_hook::point_light(s, to_light, c, pos_range.w, vis);
     }
     return sum;
 }
@@ -909,48 +819,14 @@ fn fragment(in: TerrainVsOut) -> @location(0) vec4<f32> {
         wow_light.monkey.misc.w,
     );
     let world_shadow = shadow_terms.x;
-    // MONKEY (outdoor torch shadows: terrain): the exterior point term, CAST-SHADOWED at night.
-    //
-    // `in.primary` is the Gouraud (per-vertex, per-vertex-CLAMPED) diffuse, and it stays the only
-    // thing this lane reads by day. After dark the same entries the vertex picked
-    // (`in.ext_sel`) are re-evaluated PER FRAGMENT with each fixture's own cube-map occlusion folded
-    // in, re-summed onto the sun/ambient half (`in.base_lit`) and re-clamped here - the clamp has to
-    // move to the fragment because the shadow is a per-fragment quantity, and clamping the sum is
-    // still the faithful GL order (saturate the light sum, then modulate the texture).
-    //
-    // Written as a BLEND rather than a swap, for the same two reasons the model and WMO lanes are:
-    //   - `fog_params.z` is EXACTLY 1.0 whenever the sun is above the daylight threshold
-    //     (`global_light::sun_shadow_strength` is a smoothstep that saturates), so `ext_night_w` is
-    //     exactly 0, the branch is not entered, and DAYTIME IS THE SAME BITS - not "a mix that ought
-    //     to round back to `in.primary`". Nothing here is evaluated by day at any cost.
-    //   - at dusk the shadow, and the Gouraud->per-fragment change of the term itself, arrive on the
-    //     same clock the sun shadows leave on instead of snapping at a threshold.
-    // `torch_ext_on()` is the CPU's one-bit verdict (`exteriorShadows` AND night AND at least one
-    // promoted exterior fixture), so with the cvar off this is dead too.
     var primary = in.primary;
-    let ext_night_w = select(0.0, clamp(1.0 - sun_shadow_strength, 0.0, 1.0), torch_ext_on());
-    // MODERN (lighting): the linear recipe sums its own lights (`modern_points`); this old-recipe
-    // night blend would be thrown away there.
-    if (ext_night_w > 0.0 && !modern_lane) {
-        let primary_night = clamp(
-            in.base_lit + point_light_eval_shadowed(in.ext_sel, in.world_position.xyz, n_lit),
-            vec3<f32>(0.0),
-            vec3<f32>(1.0),
-        );
-        primary = mix(in.primary, primary_night, ext_night_w);
-    }
 
     // MONKEY (moon shadows): attenuate the SKY (ambient AND directional) BEFORE adding points
     // and saturating. Subtracting from primary loses over-gamut torch energy: sky .2 + point 1
     // must remain 1 under a .35 moon shadow, not .93. Keep the entire off arm above untouched;
     // neither a zero weight nor a fully lit fragment earns a different Gouraud/clamp path.
     if (shadow_terms.y < 1.0) {
-        var points = in.point_lit;
-        if (ext_night_w > 0.0 && !modern_lane) {
-            points = mix(points,
-                point_light_eval_shadowed(in.ext_sel, in.world_position.xyz, n_lit), ext_night_w);
-        }
-        primary = clamp(in.base_lit * shadow_terms.y + points, vec3<f32>(0.0), vec3<f32>(1.0));
+        primary = clamp(in.base_lit * shadow_terms.y + in.point_lit, vec3<f32>(0.0), vec3<f32>(1.0));
     }
     // GFX (moonlight): ADD the moon (cool, N·L, shadowed by the moon's own map) onto the stock
     // night. `moon.w` is exactly 0 by day and with `moonLight 0`, so the branch is not entered.
@@ -1118,7 +994,7 @@ fn fragment(in: TerrainVsOut) -> @location(0) vec4<f32> {
         e.extra_g = vec3<f32>(0.0);
         // The torches and fires as real lights on the bumped ground (Phase 1 step 4).
         e.points_l = modern_points(light_hook::exterior_surface(e), in.ext_sel,
-            in.world_position.xyz, ext_night_w);
+            in.world_position.xyz);
         let moon = wow_light.monkey.moon;
         let lin = light_hook::exterior_light(
             e, -normalize(wow_light.light_sun.xyz), wow_light.light_ambient.rgb,

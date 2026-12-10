@@ -237,12 +237,8 @@ impl InteriorAnchor {
 
     /// MONKEY (fire GO lights): the room this anchor's own attach ray claimed — `None` outdoors.
     ///
-    /// Exposed so the app can hand a GameObject's/creature's CARRIED lights the same room its
-    /// meshes were classified into (`benilla_app::entities::carried_light`'s room claim). Two
-    /// things need it: the faithful gate (a torch in a culled room lights nothing —
-    /// [`crate::lighting::LightRooms`], decision 0689), and cube-shadow eligibility, since
-    /// `torch_shadow's candidate query is `With<WorldPointLight>, With<LightRooms>` and a light with no
-    /// room can never be promoted to a caster however indoors it stands.
+    /// The anchor's room for the app's own consumers. (MODERN, step B: lights no longer carry
+    /// rooms — light is stopped by shadow maps, not by room claims.)
     pub fn room(&self) -> Option<crate::wmo_portal::WmoRoom> {
         self.room
     }

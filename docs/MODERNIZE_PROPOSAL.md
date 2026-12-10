@@ -205,6 +205,15 @@ by light bouncing off what the lamps hit.
 | D | Phase 1 step 4 part 4 (parallax self-shadow toward lights), then tuning. | |
 | E | **Glowing surfaces give light** (after GI): a model's bright, coloured, unlit surfaces (the Deeprun Tram's green glass, the tunnel spotlights' green and yellow lenses, runes, magic stones) light their surroundings, coloured by the texels they show and as strong as their glowing area. In GI they inject radiance directly; any point-light stand-in goes through the one light list. Lava already has its fixtures. | the name-guessed lamp colours |
 
+Step B comes in two parts. **B1 (built 2026-12-10): one shadow list.** Casters are picked from
+the packed light list, scored by the receivers' own falloff law, day and night, with no
+interior/exterior lanes. Each light carries its shadow slot in the light table, so a surface
+finds the light's own cube by index (`point_visibility`, the one visibility seam). The 70% shadow
+floor (a fake bounce) is gone, as are `exteriorShadows`, `torchShadowStrength`, the room claims
+and the lane classifier. A settled light casts from where its cube was rendered (within 0.1 yd),
+and keeps its old cube while a new one uploads, so a swaying lamp never blinks. **B2 (next):** a
+depth atlas with a texel budget, cube size by screen contribution, and many more shadowed lights.
+
 Between A and C rooms are lit by direct light only (plus a small constant fill): correct but
 high-contrast, darker than the old bake until GI lands.
 

@@ -38,23 +38,12 @@ use crate::view::WorldCamera;
 ///      camera-in-WMO MFOG crossfade; == the scene fog outdoors). Read only by `wow_model.wgsl`'s
 ///      interior lanes (round-6 Q-I consumer map); terrain mirrors the rows for layout only ·
 ///   20 point_count (x = live entries) · 21+ the point-light table, TWO rows per light:
-///      `[pos.xyz, range]`, `[rgb, lane]` (decision 0278 — the Gouraud point term reads this in the
+///      `[pos.xyz, range]`, `[rgb, shadow]` (decision 0278 — the Gouraud point term reads this in the
 ///      VERTEX stage; bevy's own clusterable buffer is fragment-only in the view bind-group layout,
 ///      so the lights ride our buffer instead).
-///      MONKEY (light lanes): the colour row's `.w` — free until now — is the **lane discriminator
-///      AND the interior EFFECTIVE RADIUS in one float**: `0.0` = an EXTERIOR light, anything
-///      `> 0.5` = an INTERIOR fixture whose value IS its radius `R` in yards ([`interior_reach`] —
-///      the authored MOLT end × `interiorAttenScale`, always clamped ≥ 1.0, so the two cases can
-///      never be confused; the shader derives the whole soft profile from `R`, out to a `2R` fill
-///      dome). MONKEY (light lane by position): which side a light falls on is decided by WHERE IT
-///      STANDS ([`LightLane`] / [`classify_light_lanes`]), not by whether it claims a room — that
-///      is what lets Stormwind's street torches light the cobbles while the Goldshire inn's
-///      fixtures still stay off the lawn. The two consumer families are DISJOINT: the exterior
-///      `point_light_sum` / `wmo_exterior_point_sum` (terrain/wow_model/static_gx) skip `> 0.5`
-///      and the interior `interior_room_light` (wow_model/static_gx) skips `< 0.5`, which is what
-///      stops an inn's candles pooling on the grass outside its wall and an outdoor campfire
-///      lighting the floor through a closed door. `[pos.xyz, range]`'s `range` is UNTOUCHED
-///      (still the 48 yd candidacy constant), so the exterior lanes are byte-identical.
+///      MODERN (lighting, steps A-B): one light list, no lanes. `range` is the light's own reach
+///      (the authored MOLT end × `interiorAttenScale`, else its range); the colour row's `.w` is
+///      its shadow slot + 1 (0 = no cube), the link `point_visibility` follows.
 ///
 /// The GPU buffer is larger: the interior-prop probes and the skin-palette regions follow this
 /// prefix. They stay out of this struct because the extract clones it by value every frame, and
@@ -254,130 +243,6 @@ fn fade_weight(from_cut: f32, ranks: f32) -> f32 {
 /// (0285: each unit picks its ≤3 nearest from this table) bounded.
 const POINT_PACK_RADIUS: f32 = 300.0;
 
-/// The rooms a point light belongs to: a WMO's MOLT fixture (the groups whose MOLR names it) or a
-/// prop's M2 light (the groups whose MODR names the prop). The reference admits a WMO's props only
-/// in frames the portal walk visits their group (`0x6838f0`, from `0x685d70`), so a culled room's
-/// torch registers no light; [`build_light_data`] drops the light while its rooms are culled. A
-/// newtype, since a bare [`crate::wmo_portal::WmoGroupVis`] would enlist the light in
-/// `apply_model_visibility`.
-///
-/// MODERN (lighting, step A): the packer no longer gates on it (no portal gate, no room claims);
-/// it stays only as the torch-shadow candidate marker until step B replaces caster selection.
-#[derive(Component)]
-pub struct LightRooms(#[allow(dead_code)] pub(crate) crate::wmo_portal::WmoGroupVis);
-
-impl LightRooms {
-    /// MONKEY (fire GO lights): claim a room for a light spawned OUTSIDE this crate — the app-side
-    /// carried lights (`benilla_app::entities::carried_light`), whose owner's room comes from the
-    /// interior classifier rather than from a WMO's own MODD/MOLR tables. Without a constructor the
-    /// tuple field's `pub(crate)` made the component unbuildable in benilla-app, so a GameObject's
-    /// torch could never carry a room — and therefore could never be promoted to a cube-map shadow
-    /// caster (`torch_shadow's candidate query is `With<WorldPointLight>, With<LightRooms>`).
-    pub fn new(rooms: crate::wmo_portal::WmoGroupVis) -> Self {
-        Self(rooms)
-    }
-}
-
-/// MONKEY (room gate): the rooms a fixture may **LIGHT** — deliberately a different question from
-/// [`LightRooms`], which answers "which rooms must be VISIBLE for this light to exist at all".
-///
-/// The gate needs a set that covers every room the fixture actually stands in the middle of, and
-/// the authored MOLR relation alone does not supply one. Measured on the shipped 1.12 corpus
-/// (`benilla-extract wmolights` + the group flags):
-///   * **Goldshire inn** — 12 groups, and only TWO author a MOLR at all (MOGP `0x200`). Nine of its
-///     ten fixtures are claimed by `g4 "upstairs"`, which is the EXTERIOR-flagged shell spanning
-///     the whole building (`z -0.2 .. 23.3`); the tenth by `g3 "entry"`. Its kitchen, common room,
-///     hall, guest rooms and basement claim NOTHING.
-///   * **NSabbey** — 42 fixtures over 14 groups, but `Main Hall`, `LftWng`, `RtWng`, `Library`,
-///     `Library2`, `Library Wing` and `Stairs2` are named by no MOLR either.
-///
-/// Gating purely on MOLR would therefore black out most of both buildings — the abbey's look is
-/// the one the owner signed off, so that is a regression, not a fix. MOLR is authored for the
-/// reference's own purpose (register GL lights while drawing a VISIBLE group's doodads and units),
-/// not to describe which walls a fixture lights, which the reference took from the MOCV bake.
-///
-/// So the claim set is the UNION of MOLR with the interior groups whose authored MOGI **bounding
-/// box contains the fixture** — dense, authored, static, and resolved once at spawn. On the inn
-/// that gives every room its own fixtures back while leaving the basement (`z <= 0.45`, no fixture
-/// inside) and the far guest room claimed by nobody, which is exactly the reported leak; on the
-/// abbey every interior group gets at least one fixture, so its look is preserved.
-///
-/// MONKEY (portal claims): the set is now built by [`benilla_formats::room_claims`] and is the
-/// COMPLETE, ordered claim list — MOLR folded in, plus the containment above, plus the groups one
-/// open PORTAL away within the fixture's reach (the "light crosses a doorway" rule that stops a
-/// continuous floor changing brightness in a straight line at a group boundary). Because it already
-/// contains MOLR, [`RoomClaim::build`] takes it INSTEAD of the MOLR list rather than unioning the
-/// two: re-adding MOLR there would re-admit exactly the district-scale shells the rule deliberately
-/// marks exterior-lane-ineligible.
-///
-/// Each entry is `group | `[`LIT_ROOM_EXT_DENY`]: bit 15 marks a claim that gates the fixture but
-/// must not be honoured by the exterior batch lane (see the constant).
-///
-/// The WMO MOLT lane inserts this, and since MONKEY (interior prop lights) so does the WMO MODD
-/// PROP lane — a hanging lantern whose flame light we synthesise needs the same room claim an
-/// authored fixture gets, or the gate would refuse it in the very room it hangs in. A
-/// carried/GameObject light already carries the single room the interior classifier put it in,
-/// through [`LightRooms`], and needs no supplement.
-#[derive(Component)]
-// MONKEY (review fixes): the placement belongs to the lighting claims themselves. A fixture
-// contained by a room can have NO MOLR/MODR visibility membership; it still needs a GPU room key.
-pub struct LightLitRooms {
-    pub(crate) rooms: crate::wmo_portal::WmoGroupVis,
-    /// MONKEY (soft portal claims): index-parallel with `rooms.groups` — each claim's softness.
-    /// A separate array rather than more bits in the `u16` id because a fade is 4 floats and a
-    /// group id has 15 spare BITS; index-parallel rather than a map because the packer walks the
-    /// two together and the GPU record interleaves them at a fixed stride, so a length mismatch is
-    /// a claim gated by another claim's doorway. Built by the one producer
-    /// (`terrain_stream::spawn::fx`'s `pack_claims`), which is why the invariant holds by
-    /// construction; a legacy/fallback path that has no fades supplies an EMPTY slice, read as
-    /// "every claim is hard", i.e. exactly the binary gate this replaced.
-    /// MODERN (lighting, step A): no longer packed (the room gate is gone); kept until step B
-    /// replaces the torch-shadow caster selection that still reads this component.
-    #[allow(dead_code)]
-    pub(crate) fades: std::sync::Arc<[ClaimFade]>,
-}
-
-/// MONKEY (soft portal claims): the softness of ONE claim — the doorway the fixture's light came
-/// through and how far past it the light still reaches.
-///
-/// `radius == 0` is the HARD claim (containment/MOLR): weight 1 everywhere in the group, which is
-/// what the gate did for every claim before this — and it is [`ClaimFade::default`], so every path
-/// that has no fade to give (a carried light's raw MOLR rooms) gates exactly as it always did. A
-/// portal claim carries the real numbers, and the shader turns them into
-/// `w = entry * (1 − smoothstep(0, radius, max(|P − center| − slack, 0)))`.
-///
-/// **`center` is in BEVY WORLD space**, not the WMO model space `benilla_formats::room_claims`
-/// measured it in: the shader has only the fragment's world position, and converting there would
-/// need the placement's matrix per fragment. The producer holds that matrix already, so the
-/// conversion happens once, at claim time.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct ClaimFade {
-    /// The portal's centre, BEVY WORLD space.
-    pub center: Vec3,
-    /// The portal polygon's bounding-sphere radius (yd) — distance inside it counts as zero, so
-    /// the doorway itself is weight 1 on both sides of the group plane.
-    pub slack: f32,
-    /// The fade length (yd): the fixture's reach still unspent at the doorway. **0 = hard claim.**
-    pub radius: f32,
-    /// The weight the claim already carries AT `center` — 1 for a first hop, and for a second hop
-    /// whatever the first hop's fade had decayed to by that door. Multiplies the smoothstep, which
-    /// is what keeps a two-hop chain continuous (and monotone) at every threshold.
-    pub entry: f32,
-}
-
-/// MONKEY (portal claims): bit 15 of a [`LightLitRooms`] entry — "this claim gates the fixture, but
-/// the EXTERIOR batch lane must ignore it". A group index cannot reach it (the record's room key is
-/// 12 bits), so it rides for free in the id.
-///
-/// It exists for one population: a city's district-scale EXTERIOR shell, whose MOGI box swallows
-/// the interiors inside it (`Stormwind.wmo`: 470 of its 606 fixtures stand inside one). Such a
-/// claim must stay in the set, because a fixture stripped of its only claim is packed UNGATED and
-/// the ungated arm fails OPEN — one candle lighting every room of the building. But it must not
-/// reach the exterior lane, which would put that candle's pool on the cobbles outside the wall.
-/// A building-scale exterior group (the Goldshire inn's shell, `57.7 x 32.2 yd`) carries no deny
-/// bit and IS lit — that is bug B's second half.
-pub const LIT_ROOM_EXT_DENY: u16 = 0x8000;
-
 /// MONKEY (interior attenuation): a fixture's **authored attenuation end** in yards — the WMO
 /// MOLT record's `attenuation_end` (`+0x2c`), carried from the spawn to the packer because
 /// `PointLight` has nowhere to put it and `PointLight::range` means something else entirely (the
@@ -398,55 +263,6 @@ pub const LIT_ROOM_EXT_DENY: u16 = 0x8000;
 /// 6.97-9.53 yd over 10 fixtures, its blacksmith 6.0 over 3, NSabbey 4.17-5.56 over 42.
 #[derive(Component)]
 pub struct LightReach(pub f32);
-
-/// MONKEY (light lane by position): which consumer family a point light belongs to — decided by
-/// WHERE THE LIGHT PHYSICALLY IS, not by whether it claims a room.
-///
-/// [`build_light_data`] used `Has<LightRooms>` for this, and that conflated two different
-/// questions. `LightRooms` answers "which rooms must be visible for this light to exist" (the
-/// portal gate + the torch-shadow eligibility, decision 0689) — a MODR/MOLR *reference*. The lane
-/// answers "is this light inside a sealed room, or out on the street", which is a fact about
-/// geometry. In vanilla content the two disagree constantly, in both directions:
-///
-/// - **Stormwind.** 235 of its 606 MOLT fixtures are named ONLY by EXTERIOR-class groups (MOGP
-///   `& 0x48`) — the Trade District's street torches and hanging lanterns — and 45 more are named
-///   by no group at all. Under the old rule every one of the 235 was filed INTERIOR, so the
-///   exterior consumers skipped it and the interior consumer never runs on a street: they lit
-///   *nothing at all*. That is bug B's first cause.
-/// - **The Goldshire inn.** Its 10 MOLT fixtures claim group 4, which IS exterior-flagged, yet
-///   they physically stand inside the inn's rooms. A rule keyed on the claimed group's FLAGS would
-///   file them EXTERIOR and put a warm pool on the lawn outside the wall — precisely the leak the
-///   lane split was introduced to stop. A rule keyed on POSITION files them interior, because the
-///   classifier's down-ray from each fixture lands on the inn's own interior-class floor.
-///
-/// So the verdict is the client's own light-attach ray ([`crate::wmo_portal::indoor_verdict_at`]
-/// with `LightAttach::DownRay` — the same predicate that classifies a standing NPC), run ONCE per
-/// static light in [`classify_light_lanes`] and refreshed only when the resident WMO set changes.
-/// A CARRIED light takes its lane from its owner's already-resolved room instead
-/// (`benilla_app::entities::carried_light`): the classifier has run for the bearer, and re-raying
-/// from a swinging torch would be one ray per light per frame for an answer we already hold.
-#[derive(Component, Clone, Copy, PartialEq, Eq, Debug)]
-pub struct LightLane {
-    /// `true` ⇒ the packer writes the interior reach into the colour row's `.w`; `false` ⇒ `0`.
-    pub interior: bool,
-    /// The [`WmoResidency`](crate::interior::WmoResidency) generation this verdict was taken at —
-    /// a light classified before its building streamed in reads `Outdoors`, and must be re-asked
-    /// once the building is there. [`SETTLED`](Self::SETTLED) means "never re-ask".
-    pub generation: u32,
-}
-
-impl LightLane {
-    /// A generation that never goes stale — the carried lane's stamp (see the type doc).
-    pub const SETTLED: u32 = u32::MAX;
-
-    /// The carried lane's constructor: interior iff the bearer is standing in a room.
-    pub fn carried(interior: bool) -> Self {
-        Self {
-            interior,
-            generation: Self::SETTLED,
-        }
-    }
-}
 
 /// MONKEY (interior attenuation): the interior reach (yd) of an **M2** point light of committed
 /// intensity `i`, bucketed on the same ladder [`benilla_formats::fire_intensity`] buckets a
@@ -742,14 +558,9 @@ pub(super) fn register(app: &mut App) {
         // joint, so its `GlobalTransform` is this frame's only once `Propagate` has run.
         .add_systems(
             PostUpdate,
-            // MONKEY (light lane by position): the lane classifier is chained BEFORE the packer, so
-            // a light that has stood for a frame is packed on this frame's verdict. Its writes go
-            // through `Commands`, so a NEWLY spawned light is still packed on the fail-safe
-            // fallback for one frame — see that fallback's note in `build_light_data`.
             // MONKEY (p0 MonkeyFrame): the programme block is packed right after the table.
             // GFX (moonlight): the moon row is written into the frame just before it is packed.
             (
-                classify_light_lanes,
                 build_light_data,
                 super::moonlight::update_moonlight,
                 super::normal_maps::update_normal_maps,
@@ -758,6 +569,7 @@ pub(super) fn register(app: &mut App) {
                 pack_monkey_frame,
             )
                 .chain()
+                .in_set(LightPack)
                 .after(bevy::transform::TransformSystems::Propagate)
                 .after(super::update_time_lighting),
         )
@@ -1037,19 +849,10 @@ impl Default for DynamicInteriors {
     }
 }
 
-impl Default for ClaimFade {
-    /// The HARD claim: no doorway, no fade, full weight. Spelled out rather than derived because
-    /// `entry` must default to **1**, not 0 — a derived zero would mean "this claim contributes
-    /// nothing", i.e. every fallback path would silently black out its rooms.
-    fn default() -> Self {
-        Self {
-            center: Vec3::ZERO,
-            slack: 0.0,
-            radius: 0.0,
-            entry: 1.0,
-        }
-    }
-}
+/// The light pack ([`build_light_data`] and the per-frame blocks chained after it): a light
+/// source that changes a light this frame runs `.before` it.
+#[derive(bevy::ecs::schedule::SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub(super) struct LightPack;
 
 /// Pack this frame's light: the header rows and the ONE point-light table every shader reads.
 #[allow(clippy::type_complexity)]
@@ -1102,6 +905,10 @@ fn build_light_data(
     (emissive, fire_gain, spell_gain): (Res<EmissiveTier>, Res<FireLightGain>, Res<SpellLightGain>),
     mut last_dump: Local<f64>,
     mut last_rows_dump: Local<f64>,
+    // MODERN (lighting, step B): which lights hold a shadow cube (published by the app's torch
+    // lane in `Last`, so this is the previous frame's assignment: a slot is born at weight 0, so a
+    // one-frame lag never shows a wrong shadow).
+    torch_views: Option<Res<crate::static_gx::TorchShadowViews>>,
 ) {
     let l = &*light;
     let fog_enable = if debug.lighting.disable_fog { 0.0 } else { 1.0 };
@@ -1323,9 +1130,15 @@ fn build_light_data(
     }
     // `.x` = the live entry count; `.yzw` unused.
     fresh.rows[20] = [pts.len() as f32, 0.0, 0.0, 0.0];
-    for (i, (_, p, reach, rgb, ..)) in pts.iter().enumerate() {
+    // MODERN (lighting, step B): colour `.w` = the light's shadow slot + 1 (0 = no cube), the link
+    // the receivers' `point_visibility` follows. One light list: a light finds its own shadow.
+    for (i, (_, p, reach, rgb, _, entity, _)) in pts.iter().enumerate() {
+        let slot = torch_views
+            .as_deref()
+            .and_then(|v| v.slot_of(*entity))
+            .map_or(0.0, |s| (s + 1) as f32);
         fresh.points[2 * i] = [p.x, p.y, p.z, *reach];
-        fresh.points[2 * i + 1] = [rgb[0], rgb[1], rgb[2], 0.0];
+        fresh.points[2 * i + 1] = [rgb[0], rgb[1], rgb[2], slot];
     }
     // MONKEY (lampfog): same order and values as the rows above. This is intentionally updated
     // after the 255-entry truncate, so a CPU post effect can never see a light the shaders cannot.
@@ -1448,135 +1261,6 @@ fn build_light_data(
     }
 }
 
-/// MONKEY (light lane by position): decide each STATIC point light's [`LightLane`] from where it
-/// physically stands, using the client's own light-attach down-ray
-/// ([`crate::wmo_portal::indoor_verdict_at`], `LightAttach::DownRay` — the predicate that
-/// classifies a standing NPC). See [`LightLane`] for WHY the lane cannot be read off `LightRooms`.
-///
-/// The verdict maps straight across:
-/// - [`IndoorVerdict::DayNight`] / [`IndoorVerdict::Baked`] — the nearest face under the light is
-///   an interior-class one (MOGP `& 0x48 == 0`). INTERIOR. This is what keeps the Goldshire inn's
-///   ten fixtures interior even though the group that NAMES them is exterior-flagged: the ray from
-///   each fixture lands on the inn's own room floor, one storey down at most, and the answer is a
-///   fact about that floor rather than about the MOLR list.
-/// - [`IndoorVerdict::OutdoorsOnWmo`] — a definite claim by an EXTERIOR-class face: a street, a
-///   courtyard, a porch, a deck. EXTERIOR. Stormwind's 235 street fixtures land here.
-/// - MONKEY (review fixes): [`IndoorVerdict::Outdoors`] with a terrain hit is resolved EXTERIOR,
-///   even if MOLR/MODR names the fixture — a courtyard torch must still light its ground. Only
-///   an empty ray (no WMO and no terrain) keeps the old `LightRooms` fallback: a streaming gap
-///   supplies no evidence that a previously interior fixture should move outdoors.
-///
-/// **Cost.** One ray per static light per [`WmoResidency`](crate::interior::WmoResidency)
-/// generation, and nothing at all once a neighbourhood is settled: a world-baked light never
-/// moves, so the verdict is stable, and the generation only ticks when a building streams in or
-/// out. `Without<ChildOf>` keeps the carried lights out — they are children of a bone joint and
-/// take their lane from their bearer's already-resolved room instead.
-#[allow(clippy::type_complexity)]
-pub fn classify_light_lanes(
-    mut commands: Commands,
-    residency: Res<crate::interior::WmoResidency>,
-    wmos: Res<Assets<benilla_assets::WmoModel>>,
-    instances: Query<&crate::wmo_portal::WmoPortalInstance>,
-    streamer: Res<crate::terrain_stream::TerrainStreamer>,
-    adt_tiles: Res<Assets<benilla_assets::AdtTile>>,
-    focus: Option<Res<crate::terrain_stream::ViewFocus>>,
-    lights: Query<
-        (
-            Entity,
-            &GlobalTransform,
-            Option<&LightRooms>,
-            Option<&LightLane>,
-        ),
-        (
-            With<WorldPointLight>,
-            Without<ShadowProxyLight>,
-            Without<ChildOf>,
-        ),
-    >,
-) {
-    let generation = residency.generation();
-    // The lights to ask, a new one (no lane to stand on) first, then the oldest verdict: a
-    // generation that moves again mid-pass must not keep the same lights waiting.
-    let mut stale: Vec<(u64, Entity, Vec3, bool, Option<LightLane>)> = lights
-        .iter()
-        .filter(|(.., lane)| {
-            !lane.is_some_and(|l| l.generation == generation || l.generation == LightLane::SETTLED)
-        })
-        .map(|(light, gt, rooms, lane)| {
-            (
-                lane.map_or(0, |l| u64::from(l.generation) + 1),
-                light,
-                gt.translation(),
-                rooms.is_some(),
-                lane.copied(),
-            )
-        })
-        .collect();
-    if stale.is_empty() {
-        return; // settled — no ray, no archetype write
-    }
-    // Paced (a settled view), a pass is spread over frames: a city holds thousands of static
-    // lights and every building that streams in or out re-asks them all, 9 ms in one frame in
-    // Ironforge. A waiting light keeps the lane it had. Unpaced, the cover absorbs the whole pass.
-    let deadline = focus
-        .is_some_and(|f| f.paced)
-        .then(|| std::time::Instant::now() + LANE_BUDGET);
-    if deadline.is_some() {
-        stale.sort_unstable_by_key(|&(age, ..)| age);
-    }
-    let instances: Vec<&crate::wmo_portal::WmoPortalInstance> = instances.iter().collect();
-    for (_, light, at, has_rooms, lane) in stale {
-        let (verdict, _) = crate::wmo_portal::indoor_verdict_at(
-            &wmos,
-            instances.iter().map(|i| ((), *i)),
-            &streamer,
-            &adt_tiles,
-            at,
-            crate::wmo_portal::LightAttach::DownRay,
-        );
-        // MONKEY (review fixes): `Outdoors` alone conflates terrain winning the ray with no
-        // resident surface at all. Reuse its terrain probe only on that ambiguous arm; the
-        // winning WMO verdicts already carry all the information the lane needs. Terrain above
-        // the anchor is not a DOWN-ray hit (the same buried-terrain rule as down_ray_claim).
-        let probe = at + Vec3::Y * crate::wmo_portal::POSITION_PROBE_LIFT;
-        let terrain_hit = matches!(verdict, crate::wmo_portal::IndoorVerdict::Outdoors)
-            && crate::terrain_stream::terrain_height_under(&streamer, &adt_tiles, probe)
-                .is_some_and(|height| height <= probe.y);
-        let interior = light_verdict_interior(&verdict, terrain_hit, has_rooms);
-        let want = LightLane {
-            interior,
-            generation,
-        };
-        // Always re-stamped when the generation moved, even if the verdict didn't — the stamp is
-        // what stops the next frame re-raying the same light.
-        if lane != Some(want) {
-            commands.entity(light).insert(want);
-        }
-        // Checked after the ray, so every frame with work moves the pass on.
-        if deadline.is_some_and(|d| std::time::Instant::now() >= d) {
-            break;
-        }
-    }
-}
-
-/// Wall clock a paced frame gives [`classify_light_lanes`] (a ray costs a few microseconds).
-const LANE_BUDGET: std::time::Duration = std::time::Duration::from_millis(1);
-
-// MONKEY (review fixes): room references are a fallback for an unresolved ray, never a veto on
-// resolved outdoor geometry. Keep this decision explicit so both outdoor arms stay covered.
-fn light_verdict_interior(
-    verdict: &crate::wmo_portal::IndoorVerdict,
-    terrain_hit: bool,
-    has_rooms: bool,
-) -> bool {
-    use crate::wmo_portal::IndoorVerdict;
-    match verdict {
-        IndoorVerdict::DayNight | IndoorVerdict::Baked { .. } => true,
-        IndoorVerdict::OutdoorsOnWmo => false,
-        IndoorVerdict::Outdoors => !terrain_hit && has_rooms,
-    }
-}
-
 /// Render-world: write the packed light into the shared buffer in place, before any draw reads it
 /// (`RenderSystems::PrepareResources`). One small upload per frame, independent of material count.
 fn upload_light(
@@ -1596,40 +1280,6 @@ mod tests {
 
     // MONKEY (review fixes): a reference cannot override resolved terrain or an outdoor WMO
     // face. An empty ray still preserves the old rule until residency supplies real evidence.
-    #[test]
-    fn light_lanes_distinguish_resolved_outdoors_from_an_empty_ray() {
-        use crate::wmo_portal::IndoorVerdict;
-        for has_rooms in [false, true] {
-            assert!(!light_verdict_interior(
-                &IndoorVerdict::Outdoors,
-                true,
-                has_rooms
-            ));
-            assert!(!light_verdict_interior(
-                &IndoorVerdict::OutdoorsOnWmo,
-                false,
-                has_rooms
-            ));
-            assert!(light_verdict_interior(
-                &IndoorVerdict::DayNight,
-                true,
-                has_rooms
-            ));
-            assert!(light_verdict_interior(
-                &IndoorVerdict::Baked {
-                    mocv: [0; 3],
-                    lobes: Vec::new()
-                },
-                false,
-                has_rooms,
-            ));
-            assert_eq!(
-                light_verdict_interior(&IndoorVerdict::Outdoors, false, has_rooms),
-                has_rooms
-            );
-        }
-    }
-
     // MONKEY (moon shadows): a CPU mirror of the receivers' order, including the exact off arm.
     fn moon_combine(sky: f32, point: f32, strength: f32, shadow: f32) -> f32 {
         let factor = 1.0 - strength * (1.0 - shadow);
@@ -2009,18 +1659,13 @@ mod tests {
             app.world().resource::<WowLightData>().0
         };
         let mut app = packer_app();
-        // Same recipe, same lane, same intensity: only the component can separate them.
+        // Same recipe, same intensity: only the component can separate them.
         let recipe = || crate::terrain_stream::point_light([1.0, 0.5, 0.25], 1.5);
-        let lane = LightLane {
-            interior: true,
-            generation: LightLane::SETTLED,
-        };
         app.world_mut()
-            .spawn((recipe(), GlobalTransform::from_translation(Vec3::X), lane));
+            .spawn((recipe(), GlobalTransform::from_translation(Vec3::X)));
         app.world_mut().spawn((
             recipe(),
             GlobalTransform::from_translation(Vec3::new(2.0, 0.0, 0.0)),
-            lane,
             FlameFlicker::new(FlameKind::Torch, 0x51ee_d105),
         ));
 
@@ -2071,19 +1716,18 @@ mod tests {
 
     /// GOLDEN — MODERN (lighting, step A): one light list. `pos_range.w` is each light's own reach
     /// — the authored MOLT end × `interiorAttenScale` for a fixture, its own range otherwise — and
-    /// the colour row's `.w` lane slot is always 0. A degenerate authored end still packs ≥ 1 yd.
+    /// the colour row's `.w` is 0 for a light with no shadow cube. A degenerate authored end still
+    /// packs ≥ 1 yd.
     #[test]
     fn one_list_packs_each_lights_own_reach() {
         let mut app = packer_app();
-        // Same recipe both times: only the room claim can separate them.
+        // Same recipe both times: only the authored reach can separate them.
         let recipe = || crate::terrain_stream::point_light([1.0, 0.8, 0.5], 1.0);
         app.world_mut()
             .spawn((recipe(), GlobalTransform::from_translation(Vec3::X)));
-        let instance = app.world_mut().spawn(()).id();
         app.world_mut().spawn((
             recipe(),
             GlobalTransform::from_translation(Vec3::new(2.0, 0.0, 0.0)),
-            LightRooms::new(crate::wmo_portal::WmoGroupVis::single(instance, 4)),
             LightReach(6.972), // the Goldshire inn's own authored MOLT end
         ));
         app.update();
@@ -2091,8 +1735,8 @@ mod tests {
         let data = app.world().resource::<WowLightData>().0;
         assert_eq!(data.rows[20][0], 2.0, "both packed");
         // Nearest-first: the roomless light at x=1 is entry 0, the fixture at x=2 is entry 1.
-        assert_eq!(data.points[1][3], 0.0, "no lane slot any more");
-        assert_eq!(data.points[3][3], 0.0, "no lane slot any more");
+        assert_eq!(data.points[1][3], 0.0, "no shadow cube");
+        assert_eq!(data.points[3][3], 0.0, "no shadow cube");
         // MONKEY (soft falloff): the packed value is the EFFECTIVE RADIUS — the authored end times
         // the default `interiorAttenScale` (1.6), which is where the pool's soft profile now ends.
         assert!(
@@ -2128,7 +1772,6 @@ mod tests {
             .spawn((
                 recipe(),
                 GlobalTransform::from_translation(Vec3::new(3.0, 0.0, 0.0)),
-                LightRooms::new(crate::wmo_portal::WmoGroupVis::single(instance, 4)),
                 LightReach(0.001),
             ))
             .id();
@@ -2145,57 +1788,32 @@ mod tests {
         app.world_mut().despawn(e);
     }
 
-    /// MODERN (lighting, step A): the lane no longer reaches the packer — one light list. The history
-    /// below is why the lane existed; it now only feeds torch-shadow candidacy.
-    ///
-    /// - A fixture that CLAIMS a room but stands outdoors packs lane `0` — Stormwind's 235
-    ///   street-only MOLT fixtures, which the old `Has<LightRooms>` rule filed interior and which
-    ///   therefore lit nothing at all (no exterior consumer would read them, and the interior
-    ///   consumer never runs on a street).
-    /// - A light that claims NO room but stands indoors packs a reach — a GM-placed brazier in the
-    ///   Lion's Pride Inn, and the M2 bucket (12 yd at intensity 1) × the default scale.
-    ///
-    /// The room claim itself is untouched by either: it still gates the portal PVS and the
-    /// torch-shadow promotion, which is why the two facts have to be separate components.
+    /// MODERN (lighting, step B): the packer links each light to its shadow cube — the colour
+    /// row's `.w` is the light's slot + 1 in the published `TorchShadowViews`, 0 without one — so
+    /// the receivers' `point_visibility` finds a light's own cube by index.
     #[test]
-    fn the_lane_no_longer_changes_the_packing() {
+    fn a_light_packs_the_link_to_its_own_shadow_slot() {
         let mut app = packer_app();
         let recipe = || crate::terrain_stream::point_light([1.0, 0.8, 0.5], 1.0);
-        let instance = app.world_mut().spawn(()).id();
-        // A street torch: named by an exterior-class group, so it has rooms — and stands outdoors.
-        app.world_mut().spawn((
-            recipe(),
-            GlobalTransform::from_translation(Vec3::X),
-            LightRooms::new(crate::wmo_portal::WmoGroupVis::single(instance, 4)),
-            LightReach(9.889),
-            LightLane {
-                interior: false,
-                generation: 0,
-            },
-        ));
-        // A brazier carried into a room: no MOLT/MODR claim at all, but physically inside one.
+        let near = app
+            .world_mut()
+            .spawn((recipe(), GlobalTransform::from_translation(Vec3::X)))
+            .id();
         app.world_mut().spawn((
             recipe(),
             GlobalTransform::from_translation(Vec3::new(2.0, 0.0, 0.0)),
-            LightLane::carried(true),
         ));
+        let mut views = crate::static_gx::TorchShadowViews {
+            count: 4,
+            ..Default::default()
+        };
+        views.fixtures[3] = Some(near);
+        app.world_mut().insert_resource(views);
         app.update();
-
         let data = app.world().resource::<WowLightData>().0;
         assert_eq!(data.rows[20][0], 2.0, "both packed");
-        // One list: both pack the same way whatever their lane — the authored reach × scale for
-        // the fixture, its own range for the carried light — and the lane slot is always 0.
-        assert!(
-            (data.points[0][3] - 9.889 * 1.6).abs() < 1e-3,
-            "the street fixture packs its authored reach × scale: {:?}",
-            data.points[0],
-        );
-        assert_eq!(
-            data.points[2][3], 48.0,
-            "the carried light keeps its own range"
-        );
-        assert_eq!(data.points[1][3], 0.0);
-        assert_eq!(data.points[3][3], 0.0);
+        assert_eq!(data.points[1][3], 4.0, "slot 3 packs as 3 + 1");
+        assert_eq!(data.points[3][3], 0.0, "no cube, no link");
     }
 
     /// GOLDEN — MONKEY (interior attenuation): the M2 reach ladder lands each SYNTHESISED bucket on

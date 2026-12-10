@@ -54,10 +54,7 @@ pub use window::StreamWindow;
 pub use spawn::prop_light::{fold_interior_probe, hex_word, interior_light_up, PropLobeLight};
 // The placed-model assembler and off-thread collider build, shared with WMO gameobject props.
 pub use collider::{build_collider_task, placement_collider_data, PendingCollider};
-pub use spawn::{
-    carried_light_claims, m2_anim_bound, m2_fade, point_light, spawn_model_entities,
-    CarriedClaimSet, SpawnedModel,
-};
+pub use spawn::{m2_anim_bound, m2_fade, point_light, spawn_model_entities, SpawnedModel};
 // The position queries + area authority (their home is `queries`; paths stay `terrain_stream::X`).
 use queries::update_current_area;
 pub use queries::{

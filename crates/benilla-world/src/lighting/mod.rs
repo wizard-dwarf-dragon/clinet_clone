@@ -36,10 +36,9 @@ pub use daynight::{celestial_sun_direction, sun_direction};
 // the same way and the packer has a single function to evaluate.
 pub use flicker::{flame_kind_for, flicker_seed, FlameFlicker, FlameKind, FlickerMod};
 pub use global_light::{
-    interior_reach, m2_light_reach, new_shared_light_buffer, ClaimFade, DynamicInteriors,
-    FireLightGain, LightLane, LightLitRooms, LightReach, LightRooms, ResolvedPointLight,
-    ResolvedPointLights, ShadowDistance, ShadowFilterGaussian, ShadowProxyLight, SharedLightBuffer,
-    SyntheticFireLight, WorldShadowActive,
+    interior_reach, m2_light_reach, new_shared_light_buffer, DynamicInteriors, FireLightGain,
+    LightReach, ResolvedPointLight, ResolvedPointLights, ShadowDistance, ShadowFilterGaussian,
+    ShadowProxyLight, SharedLightBuffer, SyntheticFireLight, WorldShadowActive,
 };
 // MONKEY (moon shadows): the night directional-shadow strength dial (`moonShadowStrength`), the
 // one resource the settings registry writes for this feature (`0` = the pre-feature night render),
@@ -55,7 +54,6 @@ pub use global_light::WorldPointLight;
 pub use global_light::{SpellFxLight, SpellLightGain};
 // MONKEY (post): live 0/1/2 emissive tier packed without growing the shared light blob.
 pub use global_light::EmissiveTier;
-pub use global_light::LIT_ROOM_EXT_DENY;
 pub use prop_probes::{PropProbeSlot, PropProbes, MAX_PROP_PROBES};
 // The std430 layout stays in the crate: off-world producers state values through `LightBlob`,
 // never a row index.
@@ -431,8 +429,7 @@ mod ordering_tests {
                 "lighting/fog_model.rs",
                 "update_fog_model: in the resolve set, .after(update_time_lighting)",
             ),
-            // MONKEY (daylight fixtures / portal bleed): both systems are PostUpdate,
-            // chained before `global_light::classify_light_lanes`.
+            // MONKEY (daylight fixtures / portal bleed): both systems are PostUpdate.
             (
                 "lighting/daylight.rs",
                 "update_daylight_fixtures + update_bleed_fixtures: PostUpdate",

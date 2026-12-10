@@ -9,7 +9,7 @@ pub use assemble::{spawn_model_entities, SpawnedModel};
 pub(crate) use prebuild::WmoPrebuilds;
 // MONKEY (GO room claims): `carried_light_claims` is the placed lanes' claim rule reached from
 // the app side, for a light a WMO's own tables never named (a brazier GameObject).
-pub use fx::{carried_light_claims, point_light, CarriedClaimSet};
+pub use fx::point_light;
 use fx::{
     emitter_fade, spawn_emitters_for, spawn_lights_for, spawn_ribbons_for, spawn_wmo_lights_for,
 };
@@ -302,19 +302,7 @@ pub(super) fn spawn_loaded_placements(
                     // MONKEY (torch owner exclusion): where this placement's own lights start in
                     // `ents`, so they — and ONLY they — can be tagged with its identity below.
                     let lights_from = ents.len();
-                    spawn_lights_for(
-                        &mut commands,
-                        &m.lights,
-                        p.transform,
-                        None,
-                        true,
-                        &[],
-                        // MONKEY (portal claims): an ADT map doodad belongs to no building, so
-                        // there is no group table to claim a room in — the packer leaves its
-                        // light ungated, exactly as before.
-                        None,
-                        &mut ents,
-                    );
+                    spawn_lights_for(&mut commands, &m.lights, p.transform, true, &[], &mut ents);
                     tag_light_owner(&mut commands, &ents[lights_from..], &object);
                     tag_world_object(&mut commands, &ents, &object);
                     if let Some((target, r)) = fade_near_target() {
@@ -614,25 +602,7 @@ pub(super) fn spawn_loaded_placements(
                     // Interior MOLT lights (forge fire, inn fireplaces, chapel candles) — the radiating
                     // sources that light nearby NPCs/doodads AND the building's own walls/floor over
                     // their baked MOCV (decision 0273).
-                    // MONKEY (portal claims): the per-group MOPR ranges the claim rule's portal
-                    // hop indexes — one small Vec per placement, built here because the graph it
-                    // completes is borrowed from the asset.
-                    let slices = fx::portal_slices(m);
-                    spawn_wmo_lights_for(
-                        &mut commands,
-                        &m.lights,
-                        &m.group_light_refs,
-                        &m.group_bounds,
-                        benilla_formats::PortalGraph {
-                            vertices: &m.portal_vertices,
-                            infos: &m.portal_infos,
-                            refs: &m.portal_refs,
-                            slices: &slices,
-                        },
-                        p.portal_instance,
-                        p.transform,
-                        &mut ents,
-                    );
+                    spawn_wmo_lights_for(&mut commands, &m.lights, p.transform, &mut ents);
                     tag_world_object(&mut commands, &ents, &object);
                     p.doodads = resolve_wmo_doodads(m, p.doodad_set, p.transform, &asset_server);
                     ents
@@ -680,11 +650,6 @@ pub(super) fn spawn_loaded_placements(
                     .collect()
             })
             .unwrap_or_default();
-        let slices = wmo.map(fx::portal_slices).unwrap_or_default();
-        // MONKEY (review fixes): the claim list owns its placement even when no MODR names it.
-        let claims = wmo
-            .zip(portal_instance)
-            .map(|(w, instance)| fx::PropClaims::new(w, &slices, placement, instance));
         for d in &mut p.doodads {
             if d.spawned || d.awaits_ground {
                 continue;
@@ -916,7 +881,6 @@ pub(super) fn spawn_loaded_placements(
                 &mut commands,
                 &m.lights,
                 d.transform,
-                fade.room.as_ref(), // the prop's glow rides its rooms like its mesh (0689)
                 // MONKEY (interior prop lights): a synthesised flame/lamp light is accepted for
                 // EVERY WMO prop now, indoors included. This was `matches!(d.light,
                 // PropLight::Exterior)` — exterior-group props only — on the reasoning that a
@@ -932,9 +896,6 @@ pub(super) fn spawn_loaded_placements(
                 true,
                 // …so skip a flame an authored fixture already stands at.
                 &molt_world,
-                // MONKEY (portal claims): and give the kept ones the same room claims a MOLT
-                // fixture gets, or the gate would refuse a lantern in the room it hangs in.
-                claims.as_ref(),
                 &mut ents,
             );
             tag_light_owner(&mut commands, &ents[lights_from..], &object);

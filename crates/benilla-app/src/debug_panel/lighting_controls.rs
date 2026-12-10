@@ -109,8 +109,7 @@ const GROUPS: &[(&str, &[Knob])] = &[
     (
         "Torch shadows",
         &[
-            knob!(flag "interiorShadows", interior_shadows, "Interior fixture shadows; requires interiorLight."),
-            knob!(flag "exteriorShadows", exterior_shadows, "Outdoor fire shadows at night."),
+            knob!(flag "interiorShadows", interior_shadows, "Light shadows, indoors and out."),
             knob!(
                 "interiorShadowCasters",
                 interior_shadow_casters,
@@ -128,12 +127,6 @@ const GROUPS: &[(&str, &[Knob])] = &[
                 interior_shadow_soft,
                 Slider(0.5..=3.0),
                 "Shadow edge softness at a contact; the penumbra grows from it."
-            ),
-            knob!(
-                "torchShadowStrength",
-                torch_shadow_strength,
-                Slider(0.0..=1.0),
-                "Shadow darkness: how much direct light a shadow removes. 1 = black."
             ),
             knob!(
                 "interiorShadowEntityRate",

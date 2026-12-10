@@ -257,23 +257,13 @@ pub(crate) struct VideoConfig {
     /// Bridged to benilla-world's `DynamicInteriors::atten_scale`, which the light packer folds
     /// into each interior entry's packed radius, so the dial moves the frame it changes.
     pub(crate) interior_atten_scale: f32,
-    /// MONKEY (torch shadows, Stage B): whether interior fixtures cast real shadows (the nearest few
-    /// promoted to cube-map casters — `torch_shadow`). Only meaningful with `interior_light` on.
+    /// MONKEY (torch shadows, Stage B): whether lights cast real shadows — MODERN (lighting, step
+    /// B): every light, indoors and out, day and night; the most significant ones hold cube maps
+    /// (`torch_shadow`).
     pub(crate) interior_shadows: bool,
-    /// MONKEY (outdoor torch shadows): whether EXTERIOR fire lights (campfires, braziers,
-    /// lampposts, bonfires — the point table's exterior half, colour row `.w == 0`) cast real
-    /// cube-map shadows onto WMO outdoor surfaces, doodads and models AT NIGHT (`exteriorShadows`,
-    /// default on). Deliberately NOT gated on `interior_light`: the exterior receivers were never
-    /// part of the dynamic-interior feature and draw identically with it off. By day the lane is
-    /// inert on both sides — no candidates, no maps, and the receivers' own `night_w` is exactly 0
-    /// — so this dial has no daylight effect to have.
-    ///
-    /// It shares `interior_shadow_casters`' sixteen resident cube slots, capped at half of them
-    /// (`torch_shadow::exterior_budget`) so a village square cannot evict an inn's candles.
-    pub(crate) exterior_shadows: bool,
     /// MONKEY (daylight: terrain torch casters): whether the GROUND casts into an exterior torch's
     /// cube map (`torchTerrainShadows`, default off; High = on) — a hill or bank between a fire and
-    /// the slope behind it blocks the fire. Only settled exterior slots gather it
+    /// the slope behind it blocks the fire. Only settled slots gather it
     /// (`torch_shadow`); `0` leaves the torch lane exactly as it was.
     pub(crate) torch_terrain_shadows: bool,
     /// MONKEY (static torch cache): resident fixture budget (1..16, default 12). Static
@@ -306,16 +296,6 @@ pub(crate) struct VideoConfig {
     /// old softness at a contact and lets the penumbra open up from there. The registered default
     /// is 1 again — the owner's running value, the sharper contact kept on purpose.
     pub(crate) interior_shadow_soft: f32,
-    /// MONKEY (shadow floor): how much of the DIRECT term a torch shadow removes
-    /// (`torchShadowStrength`, 0..1, default **0.7**). A torch map is the only occlusion the
-    /// direct arm has, so a blocked fragment used to lose all of it — the pitch-black razor-edged
-    /// "scars" the Darkmoon tents printed on the grass and the Darkshire chairs printed on the inn
-    /// floor. Nothing in this renderer bounces light, so the 30 % left standing at the default IS
-    /// the bounce. Rides the torch table's `count.y` HIGH half beside `interior_shadow_soft`, and
-    /// the receivers fold it into the slot's cross-fade weight (one multiply, no extra tap), so it
-    /// touches the direct arm only — fill and ambient never saw this factor. `1` restores the
-    /// shipped look exactly; `0` turns torch shadows off without disturbing the lane behind them.
-    pub(crate) torch_shadow_strength: f32,
     /// MONKEY (darkness gains): the exterior night dim (`nightGain`, 0.2..1.5, default **0.3** =
     /// nights 70 % darker). Bridged to `DynamicInteriors::night_gain`, which the light packer folds
     /// into the packed ambient/diffuse/specular rows on a `mix(1, gain, night_w)` ramp — so it is
@@ -364,9 +344,6 @@ impl Default for VideoConfig {
             // MONKEY (soft falloff): 2.5, not 1 — see the field doc.
             interior_atten_scale: 1.6,
             interior_shadows: true,
-            // MONKEY (outdoor torch shadows): on — a night campfire with no shadow is the thing
-            // this lane exists to fix, and it costs nothing whenever the sun is up.
-            exterior_shadows: true,
             torch_terrain_shadows: false,
             // MONKEY (static torch cache): 12 resident maps, four moving-caster overlays.
             interior_shadow_casters: 12,
@@ -375,8 +352,6 @@ impl Default for VideoConfig {
             interior_shadow_entity_rate: 30,
             // MONKEY (pcss): `soft` is the CONTACT radius — see the field doc. 1, the owner's value.
             interior_shadow_soft: 1.0,
-            // MONKEY (shadow floor): 0.7 — a shadow takes 70 % of the direct term, not all of it.
-            torch_shadow_strength: 0.7,
             // GFX (first boot): the owner's running value — nights at 0.3 of the reference's.
             night_gain: 0.3,
             fire_light_gain: 1.0,
@@ -601,10 +576,6 @@ pub(crate) fn on_cvar(
         // (the window off), so the range floors at 0 rather than at a small positive.
         "interiorattenscale" => cfg.interior_atten_scale = v.clamp(0.0, 8.0),
         "interiorshadows" => cfg.interior_shadows = ev.flag(),
-        // MONKEY (outdoor torch shadows): a flag like every other checkbox here. Live — the lane
-        // reads `VideoConfig` every frame, so `0` fades the outdoor shadows out (the slots evict
-        // through the same cross-fade a walked-away fixture does) and `1` fades them back in.
-        "exteriorshadows" => cfg.exterior_shadows = ev.flag(),
         // MONKEY (daylight: terrain torch casters)
         "torchterrainshadows" => cfg.torch_terrain_shadows = ev.flag(),
         // MONKEY (torch caster selection): the working-set size and the PCF radius, clamped at the
@@ -624,9 +595,6 @@ pub(crate) fn on_cvar(
             cfg.interior_shadow_entity_rate = (v.max(0.0) as u32).min(240)
         }
         "interiorshadowsoft" => cfg.interior_shadow_soft = v.clamp(0.5, 3.0),
-        // MONKEY (shadow floor): 0 IS meaningful (shadows off), so this floors at 0, not at a
-        // minimum-useful value; 1 is the pre-feature pitch black.
-        "torchshadowstrength" => cfg.torch_shadow_strength = v.clamp(0.0, 1.0),
         // MONKEY (darkness gains): the night dim, clamped at the edge like every numeric row
         // here. The floor is 0.2 rather than 0: a true 0 would be indistinguishable from a broken
         // light pack (black world / black room), and the off switch people actually want is `1`.

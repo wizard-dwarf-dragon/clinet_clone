@@ -82,9 +82,6 @@ const TORCH_TEXTURE_LAYERS: usize = MAX_TORCH_LAYERS + MAX_TORCH_DYNAMIC * CUBE_
 /// Total 6416 bytes, identical under WGSL uniform/storage alignment. count.z is the live-bank
 /// bit mask, count.w reserved. Both WGSL TorchTable copies and render.rs MUST agree with this.
 pub(crate) const TORCH_TABLE_BYTES: u64 = 6416;
-/// MONKEY (outdoor torch shadows): `count.w` bit 0 — the exterior receiver lane's live gate. Keep
-/// in sync with `TORCH_EXT_LANE` in BOTH `static_gx.wgsl` and `wow_model.wgsl`.
-const TORCH_EXT_LANE: u32 = 1;
 
 /// MONKEY (torch owner exclusion): WHO a light belongs to — the identity a caster gather uses to
 /// drop a fixture's OWN body out of the fixture's OWN shadow map.
@@ -206,12 +203,6 @@ pub struct TorchShadowViews {
     /// 0.5..3). Carried here rather than in `DynamicInteriors` because it belongs to the shadow
     /// table's own bytes — [`TorchTableUniform::pack`] puts it in the otherwise-padding `count.y`.
     pub soft: f32,
-    /// MONKEY (shadow floor): the live torch SHADOW STRENGTH (`torchShadowStrength`, 0..1, default
-    /// 0.7) - how much of the direct term a fully shadowed fragment loses. It rides the same
-    /// `count.y` word as [`Self::soft`] (high half; see [`TorchTableUniform::pack`]) and the
-    /// receivers fold it into the slot's cross-fade weight, so a shadow darkens the direct arm to
-    /// 30 % instead of to nothing. The fill/ambient arms never saw this factor and are untouched.
-    pub strength: f32,
     /// MONKEY (moving fixture): which slots are MOVING this frame - a carried/unit-hosted fixture
     /// or one that has drifted off the position its cached map was baked at. They get their own
     /// rebuild budget in [`torch_cache_plan`] ([`TORCH_MOVING_MAX`]) ahead of the resident slots,
@@ -219,13 +210,11 @@ pub struct TorchShadowViews {
     /// projections republish from the live position every frame while the depth still holds the
     /// old one, which is the smeared, lagging pool the imp dragged across the inn floor.
     pub moving_mask: u32,
-    /// MONKEY (outdoor torch shadows): does the EXTERIOR receiver lane run this frame? The app lane
-    /// sets it when `exteriorShadows` is on, the sun is below the daylight threshold, AND at least
-    /// one promoted slot is an exterior fixture. It rides to the receivers in the table's
-    /// `count.w` bit 0 (the word that has been reserved padding since the table was written), and
-    /// it is the ONE uniform read every exterior-lane cost in `static_gx.wgsl`/`wow_model.wgsl`
-    /// hangs off — by day, or with the cvar off, the receivers are the code they always were.
-    pub exterior: bool,
+    /// MODERN (lighting, step B): the light entity each slot's maps belong to. The light packer
+    /// (`lighting::global_light::build_light_data`) writes `slot + 1` into that light's colour row
+    /// `.w`, and the receivers' `point_visibility` reads it: a light finds its own cube by index,
+    /// with no position match and no interior/exterior lane.
+    pub fixtures: [Option<Entity>; MAX_TORCH_MAPS],
     /// `positions[i].xyz` = fixture world position (absolute Bevy), `.w` = the slot's FADE WEIGHT
     /// `0..1` (MONKEY, torch caster selection). The `.w` lane used to carry the fixture's range,
     /// which no shader ever read; it now carries the cross-fade, and both receivers return
@@ -244,8 +233,20 @@ pub struct TorchShadowViews {
 }
 
 impl TorchShadowViews {
+    /// MODERN (lighting, step B): the shadow slot of light `entity`, if it holds one.
+    pub fn slot_of(&self, entity: Entity) -> Option<usize> {
+        let count = (self.count as usize).min(MAX_TORCH_MAPS);
+        self.fixtures[..count]
+            .iter()
+            .position(|f| *f == Some(entity))
+    }
+
     /// MONKEY (live bank rank): expose the allocation cap through the existing app resource.
     pub const MAX_TORCH_DYNAMIC: usize = MAX_TORCH_DYNAMIC;
+    /// MODERN (lighting, step B): how far (yd²) a light may sit from the origin its cube was
+    /// rendered at and still use that cube — the app's publish/withdraw rule and the render
+    /// plan's keep-while-uploading rule, one number.
+    pub const STALE_DRIFT_SQ: f32 = 0.01;
     /// MONKEY (moving fixture): ONE definition of the moving budget, shared by the app lane that
     /// picks the slots and the render plan that rebuilds them.
     pub const MAX_TORCH_MOVING: usize = TORCH_MOVING_MAX;
@@ -268,11 +269,8 @@ impl Default for TorchShadowViews {
             dynamic_mask: 0,
             ready_mask: 0,
             soft: 1.0,
-            // MONKEY (shadow floor): 1.0 = the pre-feature pitch-black shadow, so a views value
-            // that never went through the cvar cannot silently lighten the world.
-            strength: 1.0,
             moving_mask: 0,
-            exterior: false,
+            fixtures: [None; MAX_TORCH_MAPS],
             positions: [Vec4::ZERO; MAX_TORCH_MAPS],
             view_projs: [Mat4::ZERO; MAX_TORCH_LAYERS],
             caster_meshes: [None; MAX_TORCH_MAPS],
@@ -425,7 +423,7 @@ fn size_torch_depth(
 }
 
 /// MONKEY (static torch cache): byte-identical std140/std430 table in BOTH receiver shaders.
-/// count@0: live high-water mark, (strength*100 << 16 | soft*100), dynamic mask, lane flags (16 B).
+/// count@0: live high-water mark, soft*100, dynamic mask, reserved (16 B).
 /// positions[16]@16: world xyz + fade weight (256 bytes).
 /// view_projs[96]@272: six static-bank face matrices per physical slot (6144 bytes).
 /// Total 6416. Unready/hole slots have zero weight; no stale owner's depth can be sampled.
@@ -434,21 +432,11 @@ fn size_torch_depth(
 pub(crate) struct TorchTableUniform {
     count: u32,
     /// MONKEY (torch caster selection): `soft x 100` — the PCF tap-radius scale, riding the first
-    /// of the three padding words the `vec4<u32>` alignment already forced us to carry. The
-    /// alternative was a whole new 16-byte row for one dial.
-    ///
-    /// MONKEY (shadow floor): and now `strength x 100` in its HIGH 16 bits, for the same reason
-    /// one level down — the word was carrying one dial in a range (1..300) that needs nine bits,
-    /// and growing the table by a row costs 16 bytes in a struct whose SIZE is the contract with
-    /// three shaders (a mismatch hides every building). Low half `soft`, high half `strength`;
-    /// both receivers mask/shift rather than reading the word whole.
-    soft_strength: u32,
+    /// of the three padding words the `vec4<u32>` alignment already forced us to carry.
+    soft: u32,
     dynamic_mask: u32,
-    /// MONKEY (outdoor torch shadows): lane flags, the word that was reserved padding.
-    /// Bit 0 ([`TORCH_EXT_LANE`]) = the EXTERIOR receiver lane is live this frame. Both WGSL
-    /// copies read it as `count.w`; the table's SIZE is untouched, which is what keeps the
-    /// 6416-byte contract (and therefore every building and model on screen) intact.
-    flags: u32,
+    /// Reserved (`count.w`): keeps the 6416-byte contract with the three WGSL copies.
+    reserved: u32,
     positions: [[f32; 4]; MAX_TORCH_MAPS],
     view_projs: [[[f32; 4]; 4]; MAX_TORCH_LAYERS],
 }
@@ -469,17 +457,7 @@ impl TorchTableUniform {
         // MONKEY (torch caster selection): 0 would mean a zero tap radius (four identical taps =
         // a hard edge), so a table published without a scale reads as the neutral 1.0.
         let soft = if views.soft > 0.01 { views.soft } else { 1.0 };
-        // MONKEY (shadow floor): the cvar is clamped 0..1 on the way in, so the pack only has to
-        // keep the two halves from colliding - `soft` is capped at 3.0 (300, nine bits) by its own
-        // cvar clamp and belt-and-braces here, and `strength` cannot exceed 100. A strength of 0 is
-        // MEANINGFUL (shadows off) and must survive the pack, which is why it gets no `max(1)`.
-        let soft_pct = ((soft * 100.0).round() as i64).clamp(1, 0xffff) as u32;
-        let strength_pct =
-            ((views.strength.clamp(0.0, 1.0) * 100.0).round() as i64).clamp(0, 100) as u32;
-        table.soft_strength = (strength_pct << 16) | soft_pct;
-        // MONKEY (outdoor torch shadows): the exterior receiver lane's live gate. Packed even when
-        // `count` is 0 costs nothing and is simpler to reason about than a conditional flag.
-        table.flags = if views.exterior { TORCH_EXT_LANE } else { 0 };
+        table.soft = ((soft * 100.0).round() as i64).clamp(1, 0xffff) as u32;
         for i in 0..count {
             table.positions[i] = views.positions[i].to_array();
             if views.ready_mask & (1 << i) == 0 {
@@ -599,8 +577,22 @@ struct TorchLayerViews {
 /// MONKEY (static torch cache): only a completed six-face command recording certifies a cache
 /// entry. Preparation may run while there is no world view or the pipeline is still compiling;
 /// such a frame must not mark a never-rendered map cached. Texture recreation resets all keys.
+///
+/// MODERN (lighting, step B): each entry also records the ORIGIN its six faces were rendered from
+/// (the published position's bits), so a settled light whose caster mesh is being replaced keeps
+/// showing its previous cube — same origin, a frame-old caster set — instead of dropping to zero
+/// weight for the frame the new mesh is still uploading (a one-frame light leak through every wall
+/// it shadows: the flicker step B1 exposed once ground casters re-keyed every light).
 #[derive(Resource, Default)]
-struct TorchStaticCache(Mutex<[Option<AssetId<Mesh>>; MAX_TORCH_MAPS]>);
+struct TorchStaticCache(
+    Mutex<[Option<AssetId<Mesh>>; MAX_TORCH_MAPS]>,
+    Mutex<[Option<Vec3>; MAX_TORCH_MAPS]>,
+);
+
+/// The published position of slot `i`: the origin [`TorchStaticCache`] records per cube.
+fn origin_of(views: &TorchShadowViews, i: usize) -> Vec3 {
+    views.positions[i].truncate()
+}
 
 // MONKEY (static torch cache): the app logs requests; this records actual GPU cache work.
 #[derive(Resource, Default)]
@@ -719,6 +711,7 @@ fn prepare_torch_depth(
         }
         Some(gpu) if layers.texture != Some(gpu.texture.id()) => {
             *cache.0.lock().unwrap() = [None; MAX_TORCH_MAPS];
+            *cache.1.lock().unwrap() = [None; MAX_TORCH_MAPS];
             layers.views = (0..TORCH_TEXTURE_LAYERS as u32)
                 .map(|i| {
                     gpu.texture.create_view(&TextureViewDescriptor {
@@ -761,11 +754,24 @@ fn prepare_torch_depth(
         return;
     }
     let cached = cache.0.lock().unwrap();
+    let same_origin = {
+        let origins = cache.1.lock().unwrap();
+        (0..count).fold(0u32, |mask, i| {
+            if origins[i].is_some_and(|o| {
+                o.distance_squared(origin_of(&views, i)) <= TorchShadowViews::STALE_DRIFT_SQ
+            }) {
+                mask | (1 << i)
+            } else {
+                mask
+            }
+        })
+    };
     let (ready_mask, rebuild_mask, dynamic_mask) = torch_cache_plan(
         &*cached,
         &views.caster_meshes[..count],
         views.dynamic_mask,
         views.moving_mask,
+        same_origin,
         |id| torch_mesh_ready(id, &meshes, &allocator),
     );
     views.ready_mask = ready_mask;
@@ -863,6 +869,7 @@ impl ViewNode for TorchDepthNode {
         };
         let cache = world.resource::<TorchStaticCache>();
         let mut cached = cache.0.lock().unwrap();
+        let mut origins = cache.1.lock().unwrap();
         let trace = world.resource::<TorchCacheTrace>();
         let trace_on = std::env::var_os("WOW_TORCH_TRACE").is_some();
         let mut last_trace = trace.0.lock().unwrap();
@@ -957,6 +964,7 @@ impl ViewNode for TorchDepthNode {
             }
             if rebuild {
                 cached[slot] = views.caster_meshes[slot];
+                origins[slot] = Some(origin_of(views, slot));
             }
             if trace_on && (trace_due || rebuild) {
                 info!(
@@ -1045,6 +1053,7 @@ fn torch_cache_plan<T: Copy + Eq>(
     requested: &[Option<T>],
     dynamic_mask: u32,
     moving_mask: u32,
+    same_origin: u32,
     mut mesh_ready: impl FnMut(T) -> bool,
 ) -> (u32, u32, u32) {
     let (mut ready, mut rebuild) = (0u32, 0u32);
@@ -1070,6 +1079,11 @@ fn torch_cache_plan<T: Copy + Eq>(
         if *lane > 0 && mesh_ready(id) {
             *lane -= 1;
             rebuild |= 1 << i;
+            ready |= 1 << i;
+        } else if !moving && cached[i].is_some() && same_origin & (1 << i) != 0 {
+            // MODERN (lighting, step B): the new caster mesh is still uploading (or waits for the
+            // budget), but this slot already holds a cube rendered from this very origin: keep it.
+            // A frame-old caster set is a correct shadow; a zero weight is a light leak.
             ready |= 1 << i;
         }
     }
@@ -1384,26 +1398,41 @@ mod tests {
     fn cache_plan_reuses_and_limits_rebuilds() {
         let cached = [Some(10), Some(11), None, Some(13)];
         assert_eq!(
-            torch_cache_plan(&cached, &cached, 0xf, 0, |_| false),
+            torch_cache_plan(&cached, &cached, 0xf, 0, 0, |_| false),
             (0b1011, 0, 0b1011)
         );
         let requested = [Some(20), Some(11), Some(12), Some(23)];
         assert_eq!(
-            torch_cache_plan(&cached, &requested, 0xf, 0, |_| true),
+            torch_cache_plan(&cached, &requested, 0xf, 0, 0, |_| true),
             (0b0111, 0b0101, 0b0111)
         );
         assert_eq!(
-            torch_cache_plan(&cached, &requested, 0xf, 0, |id| id == 23),
+            torch_cache_plan(&cached, &requested, 0xf, 0, 0, |id| id == 23),
             (0b1010, 0b1000, 0b1010)
         );
         assert_eq!(
-            torch_cache_plan(&cached, &[None, Some(11)], 0xf, 0, |_| true),
+            torch_cache_plan(&cached, &[None, Some(11)], 0xf, 0, 0, |_| true),
             (0b10, 0, 0b10)
         );
         assert_eq!(
-            torch_cache_plan(&[None; 4], &requested, 0, 0, |_| true),
+            torch_cache_plan(&[None; 4], &requested, 0, 0, 0, |_| true),
             (0b11, 0b11, 0)
         );
+    }
+
+    // MODERN (lighting, step B): a settled slot whose new caster mesh is not resident yet keeps
+    // the cube it already rendered from the same origin — never a zero-weight frame. A slot with
+    // no cube, or a cube from another origin (a reassigned slot), still waits.
+    #[test]
+    fn a_settled_rebuild_keeps_its_old_cube_until_the_new_one_lands() {
+        let cached = [Some(10), Some(11), None];
+        let requested = [Some(20), Some(21), Some(22)];
+        let (ready, rebuild, _) = torch_cache_plan(&cached, &requested, 0, 0, 0b111, |_| false);
+        assert_eq!((ready, rebuild), (0b011, 0), "same origin: keep showing");
+        let (ready, _, _) = torch_cache_plan(&cached, &requested, 0, 0, 0b010, |_| false);
+        assert_eq!(ready, 0b010, "slot 0's cube is from another origin");
+        let (ready, _, _) = torch_cache_plan(&cached, &requested, 0, 0b001, 0b011, |_| false);
+        assert_eq!(ready, 0b010, "a moving slot never shows a stale map");
     }
 
     // MONKEY (moving fixture): a moving slot rebuilds out of its OWN budget, so two moving
@@ -1415,43 +1444,50 @@ mod tests {
         let requested = [Some(1), Some(2), Some(3), Some(4)];
         // No moving slots: the historical two-rebuild ceiling, untouched.
         assert_eq!(
-            torch_cache_plan(&cached, &requested, 0, 0, |_| true).1,
+            torch_cache_plan(&cached, &requested, 0, 0, 0, |_| true).1,
             0b0011
         );
         // Slots 0 and 1 moving: they take the moving budget and slots 2/3 still get the static one.
         assert_eq!(
-            torch_cache_plan(&cached, &requested, 0, 0b0011, |_| true).1,
+            torch_cache_plan(&cached, &requested, 0, 0b0011, 0, |_| true).1,
             0b1111
         );
         // Three moving: the third waits (it fast-fades app-side rather than showing a wrong map).
         assert_eq!(
-            torch_cache_plan(&cached, &requested, 0, 0b0111, |_| true).1,
+            torch_cache_plan(&cached, &requested, 0, 0b0111, 0, |_| true).1,
             0b1011
         );
     }
 
-    // MONKEY (shadow floor): the two dials share one word; neither may corrupt the other, and a
-    // strength of 0 (shadows off) must survive the pack as a real 0 rather than a floored 1.
     #[test]
-    fn count_y_packs_soft_low_and_strength_high() {
-        for (soft, strength, soft_pct, strength_pct) in [
-            (1.5f32, 0.7f32, 150u32, 70u32),
-            (3.0, 1.0, 300, 100),
-            (0.5, 0.0, 50, 0),
-            // Out-of-range inputs are clamped, never wrapped into the other half.
-            (0.0, 2.0, 100, 100),
-            (0.5, -1.0, 50, 0),
-        ] {
+    fn count_y_packs_the_soft_scale() {
+        for (soft, pct) in [(1.5f32, 150u32), (3.0, 300), (0.5, 50), (0.0, 100)] {
             let views = TorchShadowViews {
                 count: 1,
                 soft,
-                strength,
                 ..Default::default()
             };
-            let word = TorchTableUniform::pack(Some(&views)).soft_strength;
-            assert_eq!(word & 0xffff, soft_pct, "soft {soft}");
-            assert_eq!(word >> 16, strength_pct, "strength {strength}");
+            assert_eq!(
+                TorchTableUniform::pack(Some(&views)).soft,
+                pct,
+                "soft {soft}"
+            );
         }
+    }
+
+    // MODERN (lighting, step B): a light finds its slot by entity, and only inside the live count.
+    #[test]
+    fn a_light_finds_its_own_slot() {
+        let a = Entity::from_raw_u32(7).unwrap();
+        let b = Entity::from_raw_u32(9).unwrap();
+        let mut views = TorchShadowViews {
+            count: 3,
+            ..Default::default()
+        };
+        views.fixtures[2] = Some(a);
+        views.fixtures[5] = Some(b);
+        assert_eq!(views.slot_of(a), Some(2));
+        assert_eq!(views.slot_of(b), None, "past the high-water mark");
     }
 
     #[test]
@@ -1469,11 +1505,11 @@ mod tests {
             }
         }
         let cached = [Some(1); MAX_TORCH_MAPS];
-        let (_, _, capped) = torch_cache_plan(&cached, &cached, 0xffff, 0, |_| false);
+        let (_, _, capped) = torch_cache_plan(&cached, &cached, 0xffff, 0, 0, |_| false);
         assert_eq!(capped, 0xff);
         let mut requested = cached;
         requested[0] = None;
-        let (ready, _, dynamic) = torch_cache_plan(&cached, &requested, 0x8001, 0, |_| false);
+        let (ready, _, dynamic) = torch_cache_plan(&cached, &requested, 0x8001, 0, 0, |_| false);
         let views = TorchShadowViews {
             count: 16,
             ready_mask: ready,
@@ -1527,18 +1563,7 @@ mod tests {
         assert_eq!(MAX_TORCH_LAYERS, 96);
         assert_eq!(MAX_TORCH_DYNAMIC, 8);
         assert_eq!(TORCH_TEXTURE_LAYERS, 144);
-        // MONKEY (outdoor torch shadows): the exterior lane rides `count.w`, the word that was
-        // reserved padding. The SIZE must not move with it — a table that disagrees with either
-        // WGSL copy blanks every building and model on screen.
-        assert_eq!(std::mem::offset_of!(TorchTableUniform, flags), 12);
-        assert_eq!(table.flags, 0, "not exterior by default");
-        views.exterior = true;
-        assert_eq!(TorchTableUniform::pack(Some(&views)).flags, TORCH_EXT_LANE);
-        assert_eq!(
-            TorchTableUniform::pack(None).flags,
-            0,
-            "no resource = no lane"
-        );
+        assert_eq!(std::mem::offset_of!(TorchTableUniform, reserved), 12);
     }
 
     // MONKEY (outdoor torch shadows): EMITTER-OWNER EXCLUSION. A campfire's own logs must leave

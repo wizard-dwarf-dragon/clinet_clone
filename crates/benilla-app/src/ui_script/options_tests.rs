@@ -1943,9 +1943,9 @@ fn the_shadow_rate_rows_name_every_frame_at_zero_and_gate_on_their_own_lane() {
 fn the_shadow_rig_rows_are_localised() {
     benilla_formats::wow_data_or_skip!();
     let base = "BenillaOptionsFrameContainerBodyAdvancedGraphics";
-    for (locale, filter, darkness) in [
-        ("enUS", "Soft Shadow Edges", "Torch Shadow Darkness"),
-        ("ruRU", "Мягкие края теней", "Темнота теней от огня"),
+    for (locale, filter, lights) in [
+        ("enUS", "Soft Shadow Edges", "Light Shadows"),
+        ("ruRU", "Мягкие края теней", "Тени от источников света"),
     ] {
         let s = audio_harness();
         s.run(&format!("function GetLocale() return '{locale}' end"))
@@ -1960,11 +1960,9 @@ fn the_shadow_rig_rows_are_localised() {
             "{locale}"
         );
         assert_eq!(
-            s.eval::<String>(&format!(
-                "return {base}RowTorchShadowDarknessLabel:GetText()"
-            ))
-            .unwrap(),
-            darkness,
+            s.eval::<String>(&format!("return {base}RowInteriorShadowsLabel:GetText()"))
+                .unwrap(),
+            lights,
             "{locale}"
         );
         // The readout is localised too, which is the half a label-only check would miss.
@@ -2597,10 +2595,11 @@ fn water_quality_writes_numeric_tiers_with_localised_labels() {
         // MODERN (lighting, step 4 part 3): Interior Relief and Interior Light Budget retired:
         // 63 -> 61.
         // MODERN (lighting, step A): the interior lane's eight rows retired: 61 -> 53.
+        // MODERN (lighting, step B): Outdoor Torch Shadows and Torch Shadow Darkness retired: 53 -> 51.
         assert_eq!(
             s.eval::<usize>("return table.getn(OPTIONS_PAGE_ROWS.AdvancedGraphics)")
                 .unwrap(),
-            53
+            51
         );
         assert_eq!(
             s.eval::<String>("return OPTIONS_PAGE_ROWS.AdvancedGraphics[4]")
@@ -2614,8 +2613,9 @@ fn water_quality_writes_numeric_tiers_with_localised_labels() {
                 .unwrap(),
             "RowVolumetricFogShadow"
         );
+        // MODERN (lighting, step B): Outdoor Torch Shadows left the list above it — 23 -> 22.
         assert_eq!(
-            s.eval::<String>("return OPTIONS_PAGE_ROWS.AdvancedGraphics[23]")
+            s.eval::<String>("return OPTIONS_PAGE_ROWS.AdvancedGraphics[22]")
                 .unwrap(),
             "RowLavaGlow"
         );
@@ -2813,7 +2813,7 @@ fn the_advanced_graphics_page_reads_the_lighting_cvars_on_select() {
     assert_eq!(
         s.eval::<String>(&format!("return {ADVGFX}RowInteriorShadowsLabel:GetText()"))
             .unwrap(),
-        "Indoor Torch Shadows"
+        "Light Shadows"
     );
 
     // MOVED, not copied: the Graphics page has no shadow rows left.
@@ -3034,13 +3034,13 @@ fn the_page_repaints_when_a_host_write_moves_a_row_under_it() {
     s.resolve();
     assert!(s
         .eval::<bool>(&format!(
-            "return {ADVGFX}RowExteriorShadowsCheck:GetChecked()"
+            "return {ADVGFX}RowInteriorShadowsCheck:GetChecked()"
         ))
         .unwrap());
 
     // What the host does when a preset's members land: a mirror write, with no CVAR_UPDATE and no
     // Lua write behind it.
-    s.set_cvar_host("exteriorShadows", "0");
+    s.set_cvar_host("interiorShadows", "0");
     s.set_cvar_host("moonShadowStrength", "0");
     s.set_cvar_host("waterQuality", "2");
     s.set_cvar_host("lavaLightGain", "0.5");
@@ -3048,14 +3048,14 @@ fn the_page_repaints_when_a_host_write_moves_a_row_under_it() {
     s.tick(0.1);
     assert!(s
         .eval::<bool>(&format!(
-            "return {ADVGFX}RowExteriorShadowsCheck:GetChecked()"
+            "return {ADVGFX}RowInteriorShadowsCheck:GetChecked()"
         ))
         .unwrap());
     // Past it: one refresh, and the page tells the truth again.
     s.tick(0.2);
     assert!(!s
         .eval::<bool>(&format!(
-            "return {ADVGFX}RowExteriorShadowsCheck:GetChecked()"
+            "return {ADVGFX}RowInteriorShadowsCheck:GetChecked()"
         ))
         .unwrap());
     assert_eq!(
@@ -3691,10 +3691,6 @@ fn every_row_tooltip_key_resolves_in_the_real_global_strings() {
                 "BENILLA_TOOLTIP_WORLD_SHADOW_UPDATES",
                 "AdvancedGraphicsRowWorldShadowRate",
             ),
-            (
-                "BENILLA_TOOLTIP_TORCH_SHADOW_DARKNESS",
-                "AdvancedGraphicsRowTorchShadowDarkness",
-            ),
             // GFX (interior rig): the interior light reach and shadow rows, likewise ours — 1.12 has none
             // of these settings, so it has no string for any of them.
             (
@@ -3823,10 +3819,6 @@ fn every_row_tooltip_key_resolves_in_the_real_global_strings() {
                 "BENILLA_TOOLTIP_INTERIOR_SHADOWS",
                 "AdvancedGraphicsRowInteriorShadows",
             ),
-            (
-                "BENILLA_TOOLTIP_EXTERIOR_SHADOWS",
-                "AdvancedGraphicsRowExteriorShadows",
-            ),
             // MONKEY (daylight: terrain torch casters)
             (
                 "BENILLA_TOOLTIP_TORCH_TERRAIN_SHADOWS",
@@ -3916,7 +3908,8 @@ fn every_row_tooltip_key_resolves_in_the_real_global_strings() {
     // GFX (parallax, step 5): the four surface relief rows. 145 -> 149.
     // MODERN (lighting, step 4 part 3): Interior Relief and Light Budget retired. 149 -> 147.
     // MODERN (lighting, step A): the interior lane's eight rows retired. 147 -> 139.
-    assert_eq!(checked, 139, "every tipped row carries a live key");
+    // MODERN (lighting, step B): Outdoor Torch Shadows and Torch Shadow Darkness retired. 139 -> 137.
+    assert_eq!(checked, 137, "every tipped row carries a live key");
     assert_eq!(
         untipped,
         vec![
@@ -4031,7 +4024,8 @@ fn every_flavor_of_row_raises_its_plate_from_the_page_it_lives_on() {
     // GFX (parallax, step 5): the four surface relief rows. 145 -> 149.
     // MODERN (lighting, step 4 part 3): Interior Relief and Light Budget retired. 149 -> 147.
     // MODERN (lighting, step A): the interior lane's eight rows retired. 147 -> 139.
-    assert_eq!(raised, 139, "every row but Auto Loot raises a description");
+    // MODERN (lighting, step B): Outdoor Torch Shadows and Torch Shadow Darkness retired. 139 -> 137.
+    assert_eq!(raised, 137, "every row but Auto Loot raises a description");
 }
 
 /// 1.12's AdvancedOptionsCombatText box as saved-global rows: a click writes the global, never a

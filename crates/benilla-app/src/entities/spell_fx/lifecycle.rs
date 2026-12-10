@@ -216,8 +216,7 @@ pub(crate) const SPELL_LIGHTS_MAX: usize = 24;
 /// are wanted: the cvar is the live BRIGHTNESS dial, and its `0` darkens a spell light that is
 /// still spawned, still parented, still aged and still counted against
 /// [`SPELL_LIGHTS_MAX`]; this switch stops the lights being CREATED at all, which is what an A/B
-/// against the pre-feature build needs (`WOW_SPELL_LIGHT=0` costs the frame nothing, and takes the
-/// claim walk in `carried_light::claim_carried_light_rooms` with it).
+/// against the pre-feature build needs (`WOW_SPELL_LIGHT=0` costs the frame nothing).
 pub(crate) fn spell_lights_enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| !matches!(std::env::var("WOW_SPELL_LIGHT").as_deref(), Ok("0")))

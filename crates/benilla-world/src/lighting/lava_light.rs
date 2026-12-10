@@ -88,16 +88,11 @@ pub(super) fn register(app: &mut App) {
             (reconcile, breathe)
                 .chain()
                 .after(bevy::transform::TransformSystems::Propagate)
-                .before(super::global_light::classify_light_lanes),
+                .before(super::global_light::LightPack),
         )
-        // MONKEY (lava light): the LANE census, AFTER the classifier has answered this frame —
-        // "the module made 48 fixtures" and "48 fixtures light the rock" are different claims, and
-        // the interior lane is where the second one is lost. Rides `WOW_POINTS_DUMP` (the same
-        // knob the packer's table prints under) so a run log carries both halves.
-        .add_systems(
-            PostUpdate,
-            lane_census.after(super::global_light::classify_light_lanes),
-        );
+        // MONKEY (lava light): the fixture census. Rides `WOW_POINTS_DUMP` (the same knob the
+        // packer's table prints under) so a run log carries both halves.
+        .add_systems(PostUpdate, lava_census);
 }
 
 // MONKEY (lava light): use the wet vertices for bounds, then the grid's own inverse/bilinear
@@ -253,7 +248,7 @@ fn reconcile(
         let hash = position.x.to_bits().wrapping_mul(0x9e3779b9)
             ^ position.y.to_bits().rotate_left(11)
             ^ position.z.to_bits().rotate_left(21);
-        let fixture = commands.spawn((
+        commands.spawn((
             LavaLight {
                 surface,
                 position,
@@ -268,32 +263,16 @@ fn reconcile(
             Transform::from_translation(position),
             GlobalTransform::from_translation(position),
         ));
-        // MONKEY (lava light: lane). A HYPOTHESIS THIS ROUND TESTED AND **REFUTED** — left here so
-        // the next reader does not spend the session re-deriving it.
-        //
-        // The shared classifier ([`super::global_light::classify_light_lanes`]) files 9 of 48
-        // Searing Gorge fixtures INTERIOR, and an interior row is skipped by `terrain.wgsl` before
-        // its 12-deep per-chunk ranking (colour `.w > 0.5`) and dimmed by `interiorGain` on top —
-        // which LOOKS exactly like the cause of "lava not really glowing". It is not. Those pools
-        // are under real cave roofs, their neighbours are interior-class WMO walls, and INTERIOR is
-        // the lane that lights them. Pinning ADT-sourced fixtures to the exterior lane was built,
-        // captured and MEASURED: the cave walls went from `(26,4,2)` to `(17,2,1)` — the fix made
-        // the rock DARKER, and the exterior tuning below moved those pixels by exactly zero
-        // because nothing in that frame reads the exterior lane at all
-        // (`_fx/lava-river-{probe,fixA,after}.png`). Reverted. The classifier is right; do not
-        // override it from here, in either direction.
-        let _ = fixture;
     }
 }
 
-/// MONKEY (lava light): `WOW_POINTS_DUMP` — the fixtures this module owns, with the LANE the
-/// shared classifier put each on and its distance from the camera. The packer's own table caps its
-/// printout at the nearest eight, which in a zone full of braziers prints no lava row at all; this
-/// one is lava-only, so "are there fixtures" and "are they on the lane terrain reads" stay separable.
-fn lane_census(
+/// MONKEY (lava light): `WOW_POINTS_DUMP` — the fixtures this module owns and their distance from
+/// the camera. The packer's own table caps its printout at the nearest eight, which in a zone full
+/// of braziers prints no lava row at all; this one is lava-only.
+fn lava_census(
     time: Res<Time>,
     gain: Res<LavaLightGain>,
-    lights: Query<(&LavaLight, &WorldPointLight, Option<&super::LightLane>)>,
+    lights: Query<(&LavaLight, &WorldPointLight)>,
     camera: Query<&GlobalTransform, With<crate::view::WorldCamera>>,
     mut last: Local<f64>,
 ) {
@@ -313,33 +292,27 @@ fn lane_census(
     *last = now;
     let Ok(camera) = camera.single() else { return };
     let cam = camera.translation();
-    let mut rows: Vec<(f32, bool, f32, Vec3)> = lights
+    let mut rows: Vec<(f32, f32, Vec3)> = lights
         .iter()
-        .map(|(lava, light, lane)| {
+        .map(|(lava, light)| {
             (
                 lava.position.distance(cam),
-                // No lane yet == the packer's own fallback, which for a room-less fixture is
-                // EXTERIOR. Printed as the classifier's answer would be, not as "unknown".
-                lane.is_some_and(|l| l.interior),
                 light.intensity / (4.0 * std::f32::consts::PI),
                 lava.position,
             )
         })
         .collect();
     rows.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let interior = rows.iter().filter(|r| r.1).count();
     eprintln!(
-        "[lava] {} fixture(s) ({interior} INT / {} EXT), gain {:.2}, cam {:?}",
+        "[lava] {} fixture(s), gain {:.2}, cam {:?}",
         rows.len(),
-        rows.len() - interior,
         gain.0,
         benilla_assets::coords::bevy_to_wow(cam),
     );
-    for (d, interior, i, p) in rows.iter().take(8) {
+    for (d, i, p) in rows.iter().take(8) {
         eprintln!(
-            "  d {d:6.2}  at {:?}  I {i:.2}  {}",
+            "  d {d:6.2}  at {:?}  I {i:.2}",
             benilla_assets::coords::bevy_to_wow(*p),
-            if *interior { "INT" } else { "EXT" },
         );
     }
 }

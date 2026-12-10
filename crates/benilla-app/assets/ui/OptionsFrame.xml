@@ -590,7 +590,6 @@
                 shadowCasterReach = "Shadow Caster Range",
                 characterShadowRate = "Character Shadow Updates",
                 worldShadowRate = "World Shadow Updates",
-                torchShadowStrength = "Torch Shadow Darkness",
                 everyFrame = "Every frame",
                 hz = "%d per second",
                 -- GFX (auto-exposure): the metering tier and its blend.
@@ -616,8 +615,7 @@
                 interiorShadowCasters = "Indoor Shadow Maps",
                 interiorShadowDynamic = "Moving Shadows Indoors",
                 interiorShadowEntityRate = "Moving Shadow Updates",
-                interiorShadows = "Indoor Torch Shadows",
-                exteriorShadows = "Outdoor Torch Shadows",
+                interiorShadows = "Light Shadows",
                 torchTerrainShadows = "Terrain Blocks Torchlight",
                 torchSoft = "Torch Shadow Softness",
                 fireLight = "Fire Light Brightness",
@@ -757,19 +755,16 @@
                         .. "At 0 the moon casts nothing at all and the night renders exactly as "
                         .. "it did before this existed. It costs nothing by day.",
                     INTERIOR_SHADOWS =
-                        "Lets the nearest indoor fires cast real shadows — a candle throws the "
-                        .. "table's shadow across the floor.\n\n"
-                        .. "Each promoted fire costs a shadow map of its own, which makes this "
-                        .. "the most expensive row on the page.",
-                    EXTERIOR_SHADOWS =
-                        "The same for fires out in the open: campfires, braziers and lampposts "
-                        .. "cast real shadows after dark.\n\n"
-                        .. "It does nothing by day.",
+                        "Lets lights cast real shadows, indoors and out, day and night: a candle "
+                        .. "throws the table's shadow across the floor, and a wall stops a lamp "
+                        .. "in the next room.\n\n"
+                        .. "The most significant lights each get a shadow map of their own, which "
+                        .. "makes this the most expensive row on the page.",
                     TORCH_TERRAIN_SHADOWS =
                         "Lets the ground itself take part in outdoor torch shadows: a hill or a "
                         .. "bank between a fire and the slope behind it blocks the fire's light.\n\n"
                         .. "Adds the nearby terrain to each outdoor fire's shadow map when it is "
-                        .. "rebuilt; the per-frame cost is small. Needs Outdoor Torch Shadows.",
+                        .. "rebuilt; the per-frame cost is small. Needs Light Shadows.",
                     SHADOW_FILTER =
                         "Softens the edge of every sun and moon shadow by taking nine samples of "
                         .. "the shadow map instead of the graphics card's own four.\n\n"
@@ -794,12 +789,6 @@
                         .. "The world does not move, so this mostly matters while you do: lower "
                         .. "means newly visible scenery takes a moment to start casting. Every "
                         .. "frame is exact and costs the most.",
-                    TORCH_SHADOW_DARKNESS =
-                        "How much light a torch shadow takes away. At 100% the shadow is fully "
-                        .. "black.\n\n"
-                        .. "The default leaves some light standing, because this renderer has no "
-                        .. "bounce light to fill a shadow back in - at full strength the shadows "
-                        .. "read as scars cut into the floor rather than as shadows.",
                     INTERIOR_LIGHT_REACH =
                         "How far each indoor flame's light carries past the distance its artist "
                         .. "marked.\n\n"
@@ -1039,7 +1028,6 @@
                 shadowCasterReach = "Дальность источников теней",
                 characterShadowRate = "Обновление теней персонажей",
                 worldShadowRate = "Обновление теней мира",
-                torchShadowStrength = "Темнота теней от огня",
                 everyFrame = "Каждый кадр",
                 hz = "%d в секунду",
                 -- GFX (ssilvb)
@@ -1064,8 +1052,7 @@
                 interiorShadowCasters = "Карты теней в помещениях",
                 interiorShadowDynamic = "Движущиеся тени в помещениях",
                 interiorShadowEntityRate = "Обновление движущихся теней",
-                interiorShadows = "Тени факелов в помещениях",
-                exteriorShadows = "Тени огней под открытым небом",
+                interiorShadows = "Тени от источников света",
                 torchTerrainShadows = "Рельеф заслоняет огни",
                 torchSoft = "Мягкость теней от огня",
                 fireLight = "Яркость огня",
@@ -1210,20 +1197,17 @@
                         .. "При 0 луна не отбрасывает теней вовсе, и ночь выглядит так же, как "
                         .. "до появления этой возможности. Днём не стоит ничего.",
                     INTERIOR_SHADOWS =
-                        "Позволяет ближайшим огням в помещении отбрасывать настоящие тени: "
-                        .. "свеча кладёт тень стола на пол.\n\n"
-                        .. "Каждый такой огонь стоит собственной карты теней, поэтому это самая "
-                        .. "дорогая строка на странице.",
-                    EXTERIOR_SHADOWS =
-                        "То же для огней под открытым небом: костры, жаровни и фонари "
-                        .. "отбрасывают настоящие тени после наступления темноты.\n\n"
-                        .. "Днём не действует.",
+                        "Источники света отбрасывают настоящие тени в помещениях и снаружи, днём "
+                        .. "и ночью: свеча кладёт тень стола на пол, а стена заслоняет лампу в "
+                        .. "соседней комнате.\n\n"
+                        .. "Самые значимые источники получают собственную карту теней, поэтому "
+                        .. "это самая дорогая строка на странице.",
                     TORCH_TERRAIN_SHADOWS =
                         "Земля сама участвует в тенях от огней снаружи: холм или склон между "
                         .. "костром и местностью за ним заслоняет свет огня.\n\n"
                         .. "Добавляет ближний рельеф в карту теней каждого уличного огня при её "
-                        .. "перестройке; затраты на кадр невелики. Требует теней огней под "
-                        .. "открытым небом.",
+                        .. "перестройке; затраты на кадр невелики. Требует теней от источников "
+                        .. "света.",
                     SHADOW_FILTER =
                         "Смягчает край каждой тени от солнца и луны: девять выборок карты теней "
                         .. "вместо четырёх, которые делает сама видеокарта.\n\n"
@@ -1247,11 +1231,6 @@
                         .. "Мир неподвижен, поэтому это важно в основном при вашем движении: реже "
                         .. "— и появившееся в поле зрения начинает отбрасывать тень не сразу. "
                         .. "«Каждый кадр» точнее всего и дороже всего.",
-                    TORCH_SHADOW_DARKNESS =
-                        "Сколько света убирает тень от огня. При 100% тень полностью чёрная.\n\n"
-                        .. "По умолчанию часть света остаётся: этому движку нечем подсветить тень "
-                        .. "отражённым светом, и на полной силе тени выглядят как шрамы на полу, "
-                        .. "а не как тени.",
                     INTERIOR_LIGHT_REACH =
                         "Насколько далеко свет каждого пламени в помещении уходит за отметку, "
                         .. "поставленную художником.\n\n"
@@ -1513,7 +1492,7 @@
                 "RowBloom", "RowSunShafts", "RowColorGrading",
                 "RowCharacterShadows", "RowWorldShadows", "RowShadowDistance",
                 "RowShadowResolution", "RowMoonShadows",
-                "RowInteriorShadows", "RowExteriorShadows",
+                "RowInteriorShadows",
                 -- MONKEY (daylight: terrain torch casters)
                 "RowTorchTerrainShadows", "RowTorchSoft",
                 "RowFireLight", "RowFireFlicker", "RowSpellLights", "RowLavaGlow",
@@ -1545,7 +1524,6 @@
                 -- order is the frames' own anchors, which seat each row beside what it belongs to.
                 "RowShadowFilter", "RowShadowCasterReach",
                 "RowCharacterShadowRate", "RowWorldShadowRate",
-                "RowTorchShadowDarkness",
                 -- GFX (interior rig): the interior light reach and shadow rows, likewise appended.
                 "RowInteriorAttenScale",
                 "RowInteriorShadowCasters", "RowInteriorShadowDynamic",
@@ -2234,14 +2212,9 @@
                         "RowInteriorShadowEntityRate"}) do
                     OptionsRow_SetEnabled(getglobal(base .. rkey), indoorShadows)
                 end
-                local torch = indoorShadows or GetCVar("exteriorShadows") ~= "0"
-                OptionsRow_SetEnabled(getglobal(base .. "RowTorchSoft"), torch)
-                -- GFX (shadow rig): the darkness dial is the softness dial's twin — same shadow,
-                -- same master.
-                OptionsRow_SetEnabled(getglobal(base .. "RowTorchShadowDarkness"), torch)
-                -- MONKEY (daylight: terrain torch casters): the ground only casts for outdoor fires.
-                OptionsRow_SetEnabled(getglobal(base .. "RowTorchTerrainShadows"),
-                    GetCVar("exteriorShadows") ~= "0")
+                OptionsRow_SetEnabled(getglobal(base .. "RowTorchSoft"), indoorShadows)
+                -- MONKEY (daylight: terrain torch casters): the ground casts into the light shadows.
+                OptionsRow_SetEnabled(getglobal(base .. "RowTorchTerrainShadows"), indoorShadows)
                 -- MONKEY (fix-wind): the strength only matters while some foliage sways.
                 OptionsRow_SetEnabled(getglobal(base .. "RowFoliageWindStrength"),
                     GetCVar("foliageWind") ~= "0")
@@ -4131,22 +4104,11 @@
                                                     "BENILLA_TOOLTIP_INTERIOR_SHADOWS")
                                             </OnLoad></Scripts>
                                         </Frame>
-                                        <Frame name="$parentRowExteriorShadows" inherits="OptionsCheckboxRowTemplate">
-                                            <Anchors>
-                                                <Anchor point="TOPLEFT" relativeTo="$parentRowInteriorShadows" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
-                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowInteriorShadows" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
-                                            </Anchors>
-                                            <Scripts><OnLoad>
-                                                OptionsRow_OnLoad(self, "exteriorShadows",
-                                                    BENILLA_ADVGFX.exteriorShadows,
-                                                    "BENILLA_TOOLTIP_EXTERIOR_SHADOWS")
-                                            </OnLoad></Scripts>
-                                        </Frame>
                                         <!-- MONKEY (daylight: terrain torch casters) -->
                                         <Frame name="$parentRowTorchTerrainShadows" inherits="OptionsCheckboxRowTemplate">
                                             <Anchors>
-                                                <Anchor point="TOPLEFT" relativeTo="$parentRowExteriorShadows" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
-                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowExteriorShadows" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                                <Anchor point="TOPLEFT" relativeTo="$parentRowInteriorShadows" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowInteriorShadows" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
                                             </Anchors>
                                             <Scripts><OnLoad>
                                                 OptionsRow_OnLoad(self, "torchTerrainShadows",
@@ -4170,28 +4132,10 @@
                                                 OptionsSliderRow_Setup(self, 0.5, 3, 0.1)
                                             </OnLoad></Scripts>
                                         </Frame>
-                                        <Frame name="$parentRowTorchShadowDarkness" inherits="OptionsSliderRowTemplate">
+                                        <Frame name="$parentRowInteriorShadowCasters" inherits="OptionsSliderRowTemplate">
                                             <Anchors>
                                                 <Anchor point="TOPLEFT" relativeTo="$parentRowTorchSoft" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
                                                 <Anchor point="TOPRIGHT" relativeTo="$parentRowTorchSoft" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
-                                            </Anchors>
-                                            <Scripts><OnLoad>
-                                                -- Beside the softness dial, since the two shape
-                                                -- the same shadow: how wide its edge is, and how
-                                                -- much light it removes. 0..1, the CVar's own
-                                                -- clamp; the shipped 0.7 leaves 30% of the direct
-                                                -- term standing in place of the bounce light this
-                                                -- renderer does not have.
-                                                OptionsRow_OnLoad(self, "torchShadowStrength",
-                                                    BENILLA_ADVGFX.torchShadowStrength,
-                                                    "BENILLA_TOOLTIP_TORCH_SHADOW_DARKNESS")
-                                                OptionsSliderRow_Setup(self, 0, 1, 0.05)
-                                            </OnLoad></Scripts>
-                                        </Frame>
-                                        <Frame name="$parentRowInteriorShadowCasters" inherits="OptionsSliderRowTemplate">
-                                            <Anchors>
-                                                <Anchor point="TOPLEFT" relativeTo="$parentRowTorchShadowDarkness" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
-                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowTorchShadowDarkness" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
                                             </Anchors>
                                             <Scripts><OnLoad>
                                                 -- 1..16, the CVar's own clamp — the RESIDENT

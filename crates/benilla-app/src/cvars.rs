@@ -1474,23 +1474,14 @@ pub(crate) const REGISTERED: &[Registered] = &[
     ours(
         "interiorShadows",
         "1",
-        "benilla's own: indoor fixtures cast real shadows (Stage B, the nearest few)",
-    ),
-    // MONKEY (outdoor torch shadows): the outdoor half of the same cube-map lane. Its own row
-    // because it is its own audience (a night camp, a lit village) and its own cost profile — and
-    // because "turn the outdoor shadows off" must not also turn the inn's candles' shadows off.
-    ours(
-        "exteriorShadows",
-        "1",
-        "benilla's own: outdoor fire lights (campfires, braziers, lampposts) cast real shadows at \
-         night; no effect by day",
+        "benilla's own: lights cast real shadows, indoors and out (the most significant hold cube maps)",
     ),
     // MONKEY (daylight: terrain torch casters): the ground as a torch caster.
     ours(
         "torchTerrainShadows",
         "0",
         "benilla's own: the ground casts into outdoor fire shadows (hills and banks block a fire's \
-         light); needs exteriorShadows",
+         light); needs interiorShadows",
     ),
     // MONKEY (static torch cache): residency and per-frame work have separate live budgets.
     ours(
@@ -1522,15 +1513,6 @@ pub(crate) const REGISTERED: &[Registered] = &[
         "interiorShadowSoft",
         "1",
         "benilla's own: torch-shadow edge softness — the PCF tap radius scale at a CONTACT, 0.5..3",
-    ),
-    // MONKEY (shadow floor): how BLACK a torch shadow is allowed to get. The lane's shadows were
-    // the only occlusion in the direct term and took all of it, which is what made them read as
-    // scars rather than as shadows; 0.7 leaves 30 % standing in place of the bounce light this
-    // renderer does not have. `1` is the shipped look, `0` is off.
-    ours(
-        "torchShadowStrength",
-        "0.7",
-        "benilla's own: torch-shadow darkness — how much of the direct term a shadow removes, 0..1",
     ),
     // MONKEY (darkness gains): the live night dim. `nightGain` scales the day/night law (the
     // packed ambient/diffuse/specular rows) by `mix(1, gain, night_w)`, so it is exactly inert by
@@ -2898,8 +2880,8 @@ impl Plugin for CvarPlugin {
 /// a preset lists, so a row nobody's preset mentions never pushes the ladder to `Custom`.
 ///
 /// Order matters twice: the ladder reads Off → High for a human, and the first preset whose whole
-/// member list matches wins. The four are mutually exclusive on `characterShadows` /
-/// `worldShadows` / `exteriorShadows`, so no value can answer to two of them — a property
+/// member list matches wins. They are mutually exclusive on `characterShadows` /
+/// `worldShadows` / `interiorShadowCasters`, so no value can answer to two of them — a property
 /// `every_preset_derives_back_to_its_own_name` holds rather than a reader has to check.
 pub(crate) const LIGHTING_PRESETS: &[(&str, &[(&str, &str)])] = &[
     // Everything this whole system invented, off — the client as it rendered before any of it
@@ -2911,7 +2893,6 @@ pub(crate) const LIGHTING_PRESETS: &[(&str, &[(&str, &str)])] = &[
             ("characterShadows", "0"),
             ("worldShadows", "0"),
             ("interiorShadows", "0"),
-            ("exteriorShadows", "0"),
             ("spellLightGain", "0"),
             ("waterQuality", "0"),
             // MONKEY (volumetric fog): Off preset restores the original atmosphere.
@@ -2938,7 +2919,6 @@ pub(crate) const LIGHTING_PRESETS: &[(&str, &[(&str, &str)])] = &[
             ("worldShadows", "0"),
             ("shadowMapSize", "1024"),
             ("interiorShadows", "0"),
-            ("exteriorShadows", "0"),
             ("spellLightGain", "0.25"),
             ("waterQuality", "1"),
             // MONKEY (volumetric fog): preset atmosphere uses the default cheap tier.
@@ -2968,7 +2948,6 @@ pub(crate) const LIGHTING_PRESETS: &[(&str, &[(&str, &str)])] = &[
             ("interiorShadows", "1"),
             ("interiorShadowCasters", "6"),
             ("interiorShadowDynamic", "2"),
-            ("exteriorShadows", "0"),
             ("spellLightGain", "0.25"),
             ("waterQuality", "1"),
             // MONKEY (volumetric fog): preset atmosphere uses the default cheap tier.
@@ -2998,7 +2977,6 @@ pub(crate) const LIGHTING_PRESETS: &[(&str, &[(&str, &str)])] = &[
             ("interiorShadows", "1"),
             ("interiorShadowCasters", "12"),
             ("interiorShadowDynamic", "4"),
-            ("exteriorShadows", "1"),
             ("spellLightGain", "0.25"),
             // GFX (water): measured, which is what this line waited for. Scenery reflection
             // (`enhanced_water.wgsl`'s depth-marched SSR) costs **nothing detectable**: over 300
@@ -3036,7 +3014,6 @@ pub(crate) const LIGHTING_PRESETS: &[(&str, &[(&str, &str)])] = &[
             ("interiorShadows", "1"),
             ("interiorShadowCasters", "16"),
             ("interiorShadowDynamic", "8"),
-            ("exteriorShadows", "1"),
             ("spellLightGain", "0.25"),
             // GFX (planar water): the one rung the mirror turns on at — the only `waterQuality`
             // step that costs a second scene draw, which is what `Ultra` is for.
@@ -4171,7 +4148,7 @@ mod tests {
         let shadows = VideoConfig::default();
         let flag = |b: bool| if b { 1.0 } else { 0.0 };
         // MONKEY (volumetric fog): include the atmospheric tier in this fixed-size default table.
-        let lighting: [(&str, f32); 33] = [
+        let lighting: [(&str, f32); 31] = [
             // GFX (volumetric light) / (moonlight): the three new rows.
             ("volumetricLight", shadows.volumetric_light as f32),
             ("volumetricLightStrength", shadows.volumetric_light_strength),
@@ -4204,7 +4181,6 @@ mod tests {
             ("interiorAttenScale", shadows.interior_atten_scale),
             // MONKEY (torch shadows): the cube-map lane, indoors and out.
             ("interiorShadows", flag(shadows.interior_shadows)),
-            ("exteriorShadows", flag(shadows.exterior_shadows)),
             // MONKEY (daylight: terrain torch casters)
             ("torchTerrainShadows", flag(shadows.torch_terrain_shadows)),
             (
@@ -4220,7 +4196,6 @@ mod tests {
                 shadows.interior_shadow_entity_rate as f32,
             ),
             ("interiorShadowSoft", shadows.interior_shadow_soft),
-            ("torchShadowStrength", shadows.torch_shadow_strength),
             // MONKEY (darkness gains): the night dim.
             ("nightGain", shadows.night_gain),
             // MONKEY (fire GO lights) / (spellLightGain) / (flame flicker): the invented lanes.
@@ -4239,7 +4214,7 @@ mod tests {
         // GFX (froxel volumetrics): and its Volume rung's own depth dial. 41 -> 42.
         // MODERN (lighting, step 4 part 3): `interiorExposure` retired. 42 -> 41.
         // MODERN (lighting, step A): the interior lane's eight knobs retired. 41 -> 33.
-        assert_eq!(welded.len(), 33, "the lighting lane welds 33 distinct rows");
+        assert_eq!(welded.len(), 31, "the lighting lane welds 31 distinct rows");
         for name in &welded {
             assert!(
                 REGISTERED.iter().any(|r| r.name == *name),
@@ -4716,7 +4691,6 @@ mod tests {
             ("characterShadowRate", "30"),
             ("characterShadows", "1"),
             ("colorGrading", "1"),
-            ("exteriorShadows", "1"),
             ("farclip", "1497"),
             ("fieldOfView", "45"),
             ("fireFlicker", "0.3"),
@@ -4753,7 +4727,6 @@ mod tests {
             ("skyQuality", "2"),
             ("spellLightGain", "0.25"),
             ("sunShafts", "1"),
-            ("torchShadowStrength", "0.7"),
             ("torchTerrainShadows", "1"),
             ("trilinear", "1"),
             ("volumetricFog", "3"),
@@ -5111,7 +5084,6 @@ mod tests {
                     "characterShadows" => video.character_shadows as u32 as f32,
                     "worldShadows" => video.world_shadows as u32 as f32,
                     "interiorShadows" => video.interior_shadows as u32 as f32,
-                    "exteriorShadows" => video.exterior_shadows as u32 as f32,
                     "shadowMapSize" => video.shadow_map_size as f32,
                     "interiorShadowCasters" => video.interior_shadow_casters as f32,
                     "interiorShadowDynamic" => video.interior_shadow_dynamic as f32,
