@@ -41,20 +41,15 @@ fn softness() -> f32 {
 #[derive(Resource, Clone, Copy, Debug, PartialEq, Default)]
 pub struct Parallax(pub f32);
 
-/// GFX (parallax self-shadow / depth occlusion / interior relief): the surface shading dials
-/// (0 = off; `parallaxShadows`, `parallaxOcclusion`, `interiorRelief`), row 19 of [`MonkeyFrame`].
-/// The first two act only where parallax marches, so they do nothing with `parallax 0`; the
-/// interior relief needs only the normal maps. The settings bridge writes them.
+/// GFX (parallax self-shadow / depth occlusion): the surface shading dials (0 = off;
+/// `parallaxShadows`, `parallaxOcclusion`), row 19 of [`MonkeyFrame`]. Self-shadow acts only where
+/// parallax marches; occlusion also reads the depth maps in place. The settings bridge writes them.
 #[derive(Resource, Clone, Copy, Debug, PartialEq, Default)]
 pub struct ParallaxShade {
     /// How far the relief shades itself from the sun, 0..1.
     pub shadow: f32,
     /// How far the relief's depth darkens it, 0..1.
     pub occlusion: f32,
-    /// GFX (interior relief): how far the normal maps tilt a room's fill light toward its
-    /// fixture, 0..2 (the fill is directionless glow, the most of an interior's light, and
-    /// without this the maps barely show indoors).
-    pub interior: f32,
 }
 
 /// How deep (yd) the deepest point of a relief map sits below the surface at full `parallax`.
@@ -102,14 +97,9 @@ pub(super) fn update_relief(
 ) {
     let shadow = shade.shadow.clamp(0.0, 1.0);
     let occlusion = shade.occlusion.clamp(0.0, 1.0);
-    let interior = shade.interior.clamp(0.0, 2.0);
-    if frame.parallax_shadow != shadow
-        || frame.parallax_occlusion != occlusion
-        || frame.interior_relief != interior
-    {
+    if frame.parallax_shadow != shadow || frame.parallax_occlusion != occlusion {
         frame.parallax_shadow = shadow;
         frame.parallax_occlusion = occlusion;
-        frame.interior_relief = interior;
     }
     let amount = blend.0.clamp(0.0, 1.0);
     let soft = softness();

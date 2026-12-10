@@ -31,7 +31,7 @@
 //!   would allow ([`FlameKind::max_rate`] states the bound the test asserts).
 //! * **Weights sum to exactly 1**, so the excursion can never exceed the stated amplitude even when
 //!   all four terms align, and every term is zero-mean, so the MEAN multiplier is exactly 1.0 and
-//!   the room's tuned exposure ([`super::DynamicInteriors::exposure`]) is untouched.
+//!   the room's tuned brightness is untouched.
 //!
 //! It is a function of ABSOLUTE time and a per-light seed only: frame-rate independent (the same
 //! wall clock gives the same brightness at 30 fps and 240), deterministic, and — because the seed

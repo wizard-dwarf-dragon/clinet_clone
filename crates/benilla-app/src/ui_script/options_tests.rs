@@ -2010,15 +2010,14 @@ fn the_interior_rows_ride_the_lane_and_its_shadows_as_two_masters() {
             .unwrap()
     };
 
-    // A count of shadow maps reads as a count, and a multiplier as a percentage of itself.
+    // A count of shadow maps reads as a count.
     assert_eq!(readout(&mut s, "InteriorShadowCasters"), "12");
-    assert_eq!(readout(&mut s, "InteriorExposure"), "250%");
     assert_eq!(readout(&mut s, "InteriorShadowEntityRate"), "30 per second");
     // Ambient has no unit a player could read, so the row reports the dial's own position: the
     // shipped 0.015 is 15% of a 0..0.1 groove.
     assert_eq!(readout(&mut s, "InteriorAmbient"), "15%");
 
-    for row in ["InteriorExposure", "InteriorAmbient", "InteriorRoomGate"] {
+    for row in ["InteriorFill", "InteriorAmbient", "InteriorRoomGate"] {
         assert!(live(&mut s, row), "{row} is live with the lane on");
     }
 
@@ -2033,7 +2032,7 @@ fn the_interior_rows_ride_the_lane_and_its_shadows_as_two_masters() {
         assert!(!live(&mut s, row), "{row} needs indoor shadows");
     }
     assert!(
-        live(&mut s, "InteriorExposure"),
+        live(&mut s, "InteriorFill"),
         "the look rows do not need shadows, only the lane"
     );
 
@@ -2041,7 +2040,6 @@ fn the_interior_rows_ride_the_lane_and_its_shadows_as_two_masters() {
     s.run("SetCVar('interiorLight', '0') OptionsPage_Refresh(\"AdvancedGraphics\")")
         .unwrap();
     for row in [
-        "InteriorExposure",
         "InteriorAmbient",
         "InteriorDaylight",
         "InteriorFill",
@@ -2054,9 +2052,8 @@ fn the_interior_rows_ride_the_lane_and_its_shadows_as_two_masters() {
     }
     // Greyed, never rewritten: the lane coming back finds every value where it was left.
     assert_eq!(
-        s.eval::<String>("return GetCVar('interiorExposure')")
-            .unwrap(),
-        "2.5"
+        s.eval::<String>("return GetCVar('interiorFill')").unwrap(),
+        "0.08"
     );
     assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
 }
@@ -2625,10 +2622,12 @@ fn water_quality_writes_numeric_tiers_with_localised_labels() {
         // GFX (normal maps): the relief strength, under Sharpening: 57 -> 58.
         // GFX (height blend): the terrain height blend, under Normal Maps: 58 -> 59.
         // GFX (parallax, step 5): parallax, self-shadow, occlusion, interior relief: 59 -> 63.
+        // MODERN (lighting, step 4 part 3): Interior Relief and Interior Light Budget retired:
+        // 63 -> 61.
         assert_eq!(
             s.eval::<usize>("return table.getn(OPTIONS_PAGE_ROWS.AdvancedGraphics)")
                 .unwrap(),
-            63
+            61
         );
         assert_eq!(
             s.eval::<String>("return OPTIONS_PAGE_ROWS.AdvancedGraphics[4]")
@@ -3746,10 +3745,6 @@ fn every_row_tooltip_key_resolves_in_the_real_global_strings() {
             // GFX (interior rig): the ten interior-lighting rows, likewise ours — 1.12 has none
             // of these settings, so it has no string for any of them.
             (
-                "BENILLA_TOOLTIP_INTERIOR_LIGHT_BUDGET",
-                "AdvancedGraphicsRowInteriorExposure",
-            ),
-            (
                 "BENILLA_TOOLTIP_INTERIOR_AMBIENT",
                 "AdvancedGraphicsRowInteriorAmbient",
             ),
@@ -3818,10 +3813,6 @@ fn every_row_tooltip_key_resolves_in_the_real_global_strings() {
             (
                 "BENILLA_TOOLTIP_PARALLAX_OCCLUSION",
                 "AdvancedGraphicsRowParallaxOcclusion",
-            ),
-            (
-                "BENILLA_TOOLTIP_INTERIOR_RELIEF",
-                "AdvancedGraphicsRowInteriorRelief",
             ),
             ("BENILLA_TOOLTIP_RENDER_SCALE", "GraphicsRowRenderScale"),
             // GFX (field of view): the lens, under Render Scale on the Graphics page. Ours
@@ -3998,7 +3989,8 @@ fn every_row_tooltip_key_resolves_in_the_real_global_strings() {
     // GFX (normal maps): the relief strength, under Sharpening. 143 -> 144.
     // GFX (height blend): the terrain height blend, under Normal Maps. 144 -> 145.
     // GFX (parallax, step 5): the four surface relief rows. 145 -> 149.
-    assert_eq!(checked, 149, "every tipped row carries a live key");
+    // MODERN (lighting, step 4 part 3): Interior Relief and Light Budget retired. 149 -> 147.
+    assert_eq!(checked, 147, "every tipped row carries a live key");
     assert_eq!(
         untipped,
         vec![
@@ -4111,7 +4103,8 @@ fn every_flavor_of_row_raises_its_plate_from_the_page_it_lives_on() {
     // GFX (normal maps): the relief strength. 143 -> 144.
     // GFX (height blend): the terrain height blend. 144 -> 145.
     // GFX (parallax, step 5): the four surface relief rows. 145 -> 149.
-    assert_eq!(raised, 149, "every row but Auto Loot raises a description");
+    // MODERN (lighting, step 4 part 3): Interior Relief and Light Budget retired. 149 -> 147.
+    assert_eq!(raised, 147, "every row but Auto Loot raises a description");
 }
 
 /// 1.12's AdvancedOptionsCombatText box as saved-global rows: a click writes the global, never a

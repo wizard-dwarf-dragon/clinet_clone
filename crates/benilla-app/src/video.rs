@@ -186,9 +186,6 @@ pub(crate) struct VideoConfig {
     pub(crate) parallax_shadows: f32,
     // GFX (depth occlusion): grooves darkened by their depth, 0..1 (0 = off).
     pub(crate) parallax_occlusion: f32,
-    // GFX (interior relief): the normal maps tilt a room's fill light toward its fixture, 0..2
-    // (0 = off). Bridged with the two above.
-    pub(crate) interior_relief: f32,
     /// Brightness of lava lighting its surroundings, 0..4; 0 disables the glow.
     /// Published to `benilla_world::lighting::LavaLightGain` by `dynamic_interior::bridge`.
     pub(crate) lava_light_gain: f32,
@@ -251,13 +248,12 @@ pub(crate) struct VideoConfig {
     /// so a night at 0 renders as the build before the moon lane existed.
     pub(crate) moon_shadow_strength: f32,
     /// MONKEY (dynamic interiors): WMO interiors + their props light from the room's live fixtures
-    /// (`interiorLight`) instead of the baked path. The three knobs are `interiorAmbient` (base
-    /// ambient, 0..1), `interiorFill` (per-fixture bounce gain, 0..2) and `interiorExposure`
-    /// (light-budget multiplier, 0.25..8) — bridged to benilla-world by `dynamic_interior`.
+    /// (`interiorLight`) instead of the baked path. The two knobs are `interiorAmbient` (base
+    /// ambient, 0..1) and `interiorFill` (per-fixture bounce gain, 0..2) — bridged to
+    /// benilla-world by `dynamic_interior`.
     pub(crate) interior_light: bool,
     pub(crate) interior_ambient: f32,
     pub(crate) interior_fill: f32,
-    pub(crate) interior_exposure: f32,
     /// MONKEY (soft falloff): live scale on every interior fixture's AUTHORED attenuation window
     /// (`interiorAttenScale`, 0..8) — the fixture's EFFECTIVE RADIUS is `authored end × this`. A
     /// WMO MOLT record's `+0x2c` (an M2 source buckets by intensity, its authored pair being a
@@ -345,8 +341,7 @@ pub(crate) struct VideoConfig {
     pub(crate) night_gain: f32,
     /// MONKEY (lighting debug panel): the interior dim (`interiorGain`, 0.2..1.5, default **0.75** =
     /// room inputs 25 % weaker). Bridged to `DynamicInteriors::interior_gain`, which scales the room
-    /// lane's INPUTS (base ambient, per-fixture fill, every interior fixture's colour) and not
-    /// `interiorExposure` — that stays the user's own dial, and this composes with it.
+    /// lane's INPUTS (base ambient, per-fixture fill, every interior fixture's colour).
     pub(crate) interior_gain: f32,
     /// MONKEY (enclosed day floor): the DAYLIGHT floor a room inside a building gets by day
     /// (`interiorDaylight`, 0..1, default **0.12**). Bridged to
@@ -410,7 +405,6 @@ impl Default for VideoConfig {
             interior_light: true,
             interior_ambient: 0.015,
             interior_fill: 0.08,
-            interior_exposure: 2.5,
             // MONKEY (soft falloff): 2.5, not 1 — see the field doc.
             interior_atten_scale: 1.6,
             interior_shadows: true,
@@ -487,7 +481,6 @@ impl Default for VideoConfig {
             // GFX (depth occlusion): opt-in; the Graphics Preset takes it from High up (at 0.5).
             parallax_occlusion: 0.0,
             // GFX (interior relief): opt-in; the Graphics Preset takes it from Medium up.
-            interior_relief: 0.0,
             lava_light_gain: 1.0,
             fire_flicker: 0.3,
             display: if windowed_env() {
@@ -625,8 +618,6 @@ pub(crate) fn on_cvar(
         // GFX (parallax self-shadow) / (depth occlusion): 0 is meaningful (no shading).
         "parallaxshadows" => cfg.parallax_shadows = v.clamp(0.0, 1.0),
         "parallaxocclusion" => cfg.parallax_occlusion = v.clamp(0.0, 1.0),
-        // GFX (interior relief): 0 is meaningful (the room's fill exactly as before).
-        "interiorrelief" => cfg.interior_relief = v.clamp(0.0, 2.0),
         "lavalightgain" => cfg.lava_light_gain = v.clamp(0.0, 4.0),
         "worldshadows" => cfg.world_shadows = ev.flag(),
         "charactershadows" => cfg.character_shadows = ev.flag(),
@@ -669,7 +660,6 @@ pub(crate) fn on_cvar(
         "interiorlight" => cfg.interior_light = ev.flag(),
         "interiorambient" => cfg.interior_ambient = v.clamp(0.0, 1.0),
         "interiorfill" => cfg.interior_fill = v.clamp(0.0, 2.0),
-        "interiorexposure" => cfg.interior_exposure = v.clamp(0.25, 8.0),
         // MONKEY (interior attenuation): the authored-window scale. `0` is a MEANINGFUL value here
         // (the window off), so the range floors at 0 rather than at a small positive.
         "interiorattenscale" => cfg.interior_atten_scale = v.clamp(0.0, 8.0),

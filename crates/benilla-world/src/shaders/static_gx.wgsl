@@ -385,13 +385,10 @@ const TORCH_EXT_LANE: u32 = 1u;
 // torch table scan and its four comparison taps entirely, because the shadow factor is multiplied
 // into that contribution and can therefore only ever subtract less than this from the frame.
 //
-// Sized off what the eye can see, not off "small": the interior budget goes through the
-// `1 - exp(-x * exposure)` rolloff, which for a term this small is just `x * exposure`, so at the
-// shipped `interiorExposure 2.5` the worst possible step across the guard's boundary is
-// 2.5e-4 linear = well under one 8-bit code. A tenth of this (1e-3) would have been a visible
-// ~8/255 contour along the iso-surface where the guard flips. Most of the skips it buys are exact
-// zeros anyway -- `window` IS 0 past the fixture's reach and `nl` IS 0 on a surface facing away --
-// so the threshold only has to be small enough to be invisible, never large enough to be useful.
+// Sized off what the eye can see, not off "small": 1e-4 of linear light is well under one
+// 8-bit code even in a dark room. Most of the skips it buys are exact zeros anyway — the light IS
+// 0 past the fixture's reach and on a surface facing away — so the threshold only has to be small
+// enough to be invisible, never large enough to be useful.
 const TORCH_SKIP_EPS: f32 = 1e-4;
 fn torch_ext_on() -> bool {
 #ifdef TORCH_SHADOWS
@@ -918,87 +915,26 @@ fn wmo_exterior_point_sum(P: vec3<f32>, N: vec3<f32>) -> vec3<f32> {
     return point_light_eval(wmo_exterior_pick(P), P, N);
 }
 
-// MONKEY (dynamic interiors): the per-FRAGMENT room light for interior WMO surfaces AND interior
-// props — EVERY in-range light of the room-gated table, no nearest-3 selection (a per-fragment
-// selection swap draws a seam where the 4th light drops out). Two terms per light:
-//  · DIRECT — the reference's falloff × a WRAPPED Lambert, (N·L + wrap)/(1 + wrap): a hearth
-//    sitting at floor level is horizontal to the floor around it, and a hard max(N·L, 0) lights
-//    nothing there (the smithy only worked because its forges are raised) — times the fixture's
-//    AUTHORED ATTENUATION WINDOW (MONKEY, below).
-//  · FILL — a normal-free bounce, colour × K_FILL × (1 − d/reach)²: the "lamps everywhere" glow
-//    Blizzard's bake carried, sourced from the room's own fixtures instead of a constant. The
-//    colour is normalised for this term (the table commits RAW over-gamut colour × intensity),
-//    so one hot forge doesn't wash a whole room.
-// MONKEY (light lanes / interior attenuation): the loop is now over the INTERIOR half of the table
-// only (colour row `.w > 0.5`), and that same `.w` is each fixture's REACH in yards — its authored
-// MOLT attenuation end (M2 sources bucket by intensity), scaled live by `interiorAttenScale`. The
-// reach bounds the loop, shapes the fill, and drives the direct window. `interiorAttenScale 0`
-// packs the legacy 48 yd instead — under the soft profile below that is the widest, flattest pool
-// the lane can make, the nearest thing left to the pre-window flat lane (it is no longer the
-// byte-exact restore it was, because the window's SHAPE moved with it).
-// `torch_shadow` (the #2 lane, 1.0 when no torch is promoted) shades the direct term only —
-// bounce is indirect. A base ambient keeps a fixture-less nook from going black. The knobs are
-// LIVE cvars packed into `point_count.yzw` — `.y` base ambient, `.z` fill gain, `.w` exposure
-// (the callers' multiplier on the whole budget before the rolloff) — so
-// `/script SetCVar("interiorExposure", 2)` retunes a room without a rebuild. The fill is
-// half-desaturated: bounce off wood and stone is not candle-orange.
-const INTERIOR_WRAP: f32 = 0.5;
-// MONKEY (soft falloff): the interior pool's PROFILE — **keep this whole block byte-identical
-// between wow_model.wgsl and static_gx.wgsl.**
-//
-// The colour row's `.w` packs each fixture's EFFECTIVE RADIUS `R`: its authored MOLT
-// `attenuation_end` (an M2 source buckets by intensity instead) already multiplied by the live
-// `interiorAttenScale` (default 1.6). MONKEY (pool energy): the EXTENT terms — the direct window
-// and the fill span — are still written as fractions of `R`, so the cvar stays a pure zoom on how
-// far every pool REACHES; the core is not, so it is no longer also a brightness dial.
-//
-// The RETIRED profile was the reference's `1/(0.7d + 0.03d²)` windowed by
-// `1 − smoothstep(0.65R, R, d)` at `R` = the authored reach. That window closed a still-BRIGHT
-// curve — 0.28 of its 1 yd value at 0.65R — over the last 35 % of the radius, i.e. a bright disc
-// with a visible rim and black beyond it. That is the abbey candelabra ring. Three changes replace
-// it, and the ring cannot come back because the curve is already dim wherever the window bites:
-//  · CORE — `1/(1 + (d/r0)²)`: inverse square with a soft core. MONKEY (pool energy): `r0` is a
-//    CONSTANT `INTERIOR_CORE_YD` **yards**, not a fraction of `R` any more. It was `0.26·R`, and
-//    that tied a fixture's BRIGHTNESS to its REACH — the pool's total ENERGY grew as `R²`. The
-//    Goldshire inn's `R ≈ 11-15` fixtures therefore ran a 2.1× (at 3 yd) to 2.9× (at 5 yd) hotter
-//    curve than Northshire abbey's `R ≈ 7`; ten of them overlap in one room, the
-//    `1 − exp(−x·exposure)` rolloff saturated, and the inn read as one flat yellow while the
-//    abbey — whose pools the owner signed off — sat exactly where it should. Reach must BOUND a
-//    pool, not fuel it. So the energy is now one curve for every fixture and only the WINDOW and
-//    the fill span still scale with `R`: two fixtures of different reach read IDENTICALLY until
-//    the shorter one's window closes. `1.75 yd` is what the abbey already had (`0.26 × 6.7` — its
-//    median authored end 4.2 at the default `interiorAttenScale` 1.6), so the under-candle level
-//    the exposure was tuned against is preserved to within ±10 % across the abbey's own reach
-//    spread (−5 % at its median fixture) and nothing about the approved look moves.
-//  · GAIN — `INTERIOR_CORE_GAIN` normalises the core against the retired hyperbolic's 1 yd value,
-//    `1/(0.7 + 0.03) = 1.3699`. With a CONSTANT `r0` that normalisation is the same for every
-//    fixture instead of holding only at the median reach, which is the whole point; it lands at
-//    `1.5/(1 + (1/1.75)²) = 1.1308`, i.e. 0.83 × the hyperbolic — the abbey's own current level.
-//    (Gain 1.817 would restore 1.3699 exactly; that is a 21 % brighter room than the approved
-//    one, so it is deliberately NOT taken. Change the GAIN, never the core radius, to re-level.)
-//  · WINDOW — `(clamp01(1 − (d/R)^p))²`, the UE4-style windowing: value AND derivative both vanish
-//    at `d = R` (C1, so no rim), ≈1 over most of the radius, and it only ever removes energy the
-//    curve has already lost.
-// MONKEY (pool energy): the direct term (before the wrapped Lambert) at d = 1 / 3 / 5 / 8 / 12 yd,
-// abbey-class `R = 7` beside inn-class `R = 13` —
-//   was   R=7  1.152 / 0.403 / 0.164 / 0     / 0       R=13  1.379 / 0.839 / 0.470 / 0.224 / 0.033
-//   now   R=7  1.131 / 0.381 / 0.153 / 0     / 0       R=13  1.131 / 0.381 / 0.164 / 0.067 / 0.009
-// The two "now" rows are the SAME curve until R=7's window bites (where it is already down to
-// 0.15); R=13 only keeps a longer, dimmer TAIL, because its window is wider. That is the fix.
-//
-// FILL keeps its EXACT form (`(1 − d/r)²`, which is `interior_window(d, r, 1.0)`) and only widens:
-// its radius is `INTERIOR_FILL_SPAN·R`, so the floor BETWEEN two pools takes a gentle wash instead
-// of the bare ambient floor. Its value at the fixture is still 1, so `interiorFill` keeps the
-// meaning it was tuned with.
-const INTERIOR_CORE_YD: f32 = 1.75;
-const INTERIOR_CORE_GAIN: f32 = 1.5;
-const INTERIOR_DIRECT_POW: f32 = 10.0;
+// MODERN (lighting, Phase 1 step 4 part 3): the per-FRAGMENT room light for interior WMO surfaces
+// AND interior props — EVERY in-range light of the room-gated table, no nearest-3 selection (a
+// per-fragment selection swap draws a seam where the 4th light drops out). Per fixture:
+//  · DIRECT — a real light (`light_hook::point_light`: inverse square, Lambert + GGX shine on the
+//    bumped normal, cut smoothly at the fixture's reach), times its claim weight and its own cast
+//    shadow (`torch_surface_shadow`), times the `modernPoint` gain.
+//  · FILL — the bounce: colour × K_FILL × (1 − d/(1.5 R))², the "lamps everywhere" glow the bake
+//    carried, half-desaturated (bounce off wood and stone is not candle-orange). The DOMINANT
+//    fixture's, not the sum, so a ten-candle inn does not pile it up. It comes from the
+//    fixtures' side (`light_hook::room_indirect`), so the normal map shapes it.
+// The table's `.w` on the colour row is each interior fixture's REACH `R` in yards (its authored
+// MOLT attenuation end, or the M2 intensity bucket, times `interiorAttenScale`); 0 on exterior
+// sources, which this loop skips. Keep the PROFILE block (these constants and `interior_window`)
+// byte-identical between wow_model.wgsl and static_gx.wgsl, and the CPU mirror in
+// `benilla_world::lighting::daylight`.
 const INTERIOR_FILL_SPAN: f32 = 1.5;
 const INTERIOR_FILL_POW: f32 = 1.0;
 // `(clamp01(1 − (d/r)^p))²`. The inner clamp keeps `pow` off a negative base; `max(r, …)` keeps it
 // off a zero divisor (the packer floors R at 1.0, but a shader must not lean on a producer's
-// invariant). `clamp(…, 0, 1)` rather than `saturate` — nothing else in this shader set uses
-// `saturate`, and the two are the same instruction.
+// invariant).
 fn interior_window(d: f32, r: f32, p: f32) -> f32 {
     let w = clamp(1.0 - pow(clamp(d / max(r, 1e-4), 0.0, 1.0), p), 0.0, 1.0);
     return w * w;
@@ -1106,59 +1042,48 @@ fn gx_room_group(word: u32) -> u32 {
     return (recs[word & 0xffffu].w >> RECORD_ROOM_SHIFT) & RECORD_ROOM_MASK;
 }
 // MONKEY (room gate): `room_inst`/`room_group` are the RECEIVING surface's room (see
-// `interior_room_admits`). `wow_model.wgsl`'s copy takes the same room arguments and stubs the
-// predicate to `true` — it has neither the claim binding nor a per-fragment room key, which is
-// also why it needs no `strict` (MONKEY, portal claims: only this file has an exterior WMO lane).
-// **The PROFILE block above stays byte-identical between the two files; the signature does not.**
+// `interior_room_admits`). `wow_model.wgsl`'s copy takes the same room arguments and admits every
+// fixture — it has neither the claim binding nor a per-fragment room key, which is also why it
+// needs no `strict` (only this file has an exterior WMO lane).
+// MODERN (lighting): returns LINEAR radiance off the surface `s` (albedo applied): the fixtures'
+// direct light, their bounce and `floor_g`, the directionless floor in the old budget's units
+// (the room's ambient and the day/bake floors; 0 for the strict exterior lane, which keeps its
+// own sky).
 fn interior_room_light(
+    s: light_hook::Surface,
     P: vec3<f32>,
-    N: vec3<f32>,
-    // GFX (interior relief): the surface's own normal, before the normal map (`N` is after).
-    n_flat: vec3<f32>,
     room_inst: u32,
     room_group: u32,
     strict: bool,
+    floor_g: vec3<f32>,
 ) -> vec3<f32> {
     let count = u32(wow_light.point_count.x);
     let k_fill = wow_light.point_count.z;
+    let gain = wow_light.monkey.modern.w;
     var direct = vec3<f32>(0.0);
     var fill = vec3<f32>(0.0);
-    // GFX (interior relief): brightness-weighted direction to the fixtures, and the weight sum.
+    // The brightness-weighted direction to the fixtures the bounce comes from, and the weight sum.
     var fill_dir = vec3<f32>(0.0);
     var fill_lum = 0.0;
     for (var i = 0u; i < count; i = i + 1u) {
         let color_lane = wow_light.points[2u * i + 1u];
         // MONKEY (light lanes): only a fixture that CLAIMS a room lights this room (keep in sync
         // with wow_model.wgsl). `.w` is 0 on every exterior source, so a campfire burning just
-        // outside the door stops reaching the floor inside it — the leak's other direction.
+        // outside the door stops reaching the floor inside it.
         if (color_lane.w < 0.5) {
             continue;
         }
-        // MONKEY (room gate): and only a fixture that claims THIS ROOM lights this room's surfaces.
-        // Before this, the whole INT half of the table lit every interior fragment of every
-        // building in range and the only occlusion was the <=6 promoted cube-shadow casters — so an
-        // inn's ground-floor candles lit its basement THROUGH the floor, and an upstairs corridor
-        // wall glowed from the fixture in the room behind it. Tested here, before the distance
-        // test, because it is the term that throws away the most: a room claims one or two of the
-        // table's fixtures, not all of them.
-        // MONKEY (soft portal claims): `w` is the claim's WEIGHT, and it multiplies BOTH terms
-        // below. `wow_model.wgsl`'s copy of this loop keeps the old boolean stub (entities are
-        // ungated — it has neither the claim binding nor a per-fragment room key), which is the
-        // one place the two files' loop bodies deliberately differ; the PROFILE constants above
-        // stay byte-identical.
+        // MONKEY (room gate): and only a fixture that claims THIS ROOM lights this room's surfaces
+        // (else an inn's ground-floor candles lit its basement through the floor). Tested before
+        // the distance test: a room claims one or two of the table's fixtures, not all of them.
+        // MONKEY (soft portal claims): `w` is the claim's WEIGHT (a doorway fades it), on both
+        // terms. `wow_model.wgsl`'s copy admits every fixture (entities are ungated).
         let w = interior_room_admits(i, room_inst, room_group, strict, P);
         if (w <= 0.0) {
             continue;
         }
-        // MONKEY (soft falloff): `.w` is ALSO this fixture's EFFECTIVE RADIUS `R` in yards — the
-        // authored MOLT `attenuation_end` (or the M2 intensity bucket) already multiplied by the
-        // live `interiorAttenScale` at pack time. It replaces the flat 48 yd candidacy radius in
-        // `pos_range.w` on this lane, which is why the inn's 10 candles read as one uniform wash
-        // while the smithy's 3 forges read fine.
         let reach_yd = color_lane.w;
-        // Candidacy is the FILL radius, not R: the wash reaches further than the direct pool (see
-        // the profile block), and rejecting at R would cut it off exactly at the pool's own edge —
-        // putting the rim back one term down.
+        // Candidacy is the FILL radius, not R: the bounce reaches further than the direct pool.
         let fill_yd = INTERIOR_FILL_SPAN * reach_yd;
         let pos_range = wow_light.points[2u * i];
         let to_light = pos_range.xyz - P;
@@ -1168,54 +1093,27 @@ fn interior_room_light(
         }
         let d = sqrt(d2);
         let c = color_lane.rgb;
-        // MONKEY (soft falloff): inverse square with the authored-start soft core, normalised so
-        // the 1 yd value is the retired hyperbolic's (profile block above).
-        // MONKEY (pool energy): a CONSTANT core radius in yards (profile block above) — the reach
-        // no longer scales the pool's brightness, only its window. `max` keeps the divide honest
-        // if the constant is ever tuned toward 0.
-        let r0 = max(INTERIOR_CORE_YD, 1e-3);
-        let atten = INTERIOR_CORE_GAIN / (1.0 + (d / r0) * (d / r0));
-        let window = interior_window(d, reach_yd, INTERIOR_DIRECT_POW);
-        let nl = max(
-            (dot(N, to_light / max(d, 1e-4)) + INTERIOR_WRAP) / (1.0 + INTERIOR_WRAP),
-            0.0,
-        );
-        // Normalised for BOTH terms: the table commits RAW over-gamut colour × intensity, and the
-        // smithy's three forges (1.4, 0.87, 0.4) drove the direct term to a washed-out white while
-        // the inn's unit candles sat where they should. The hue is what survives.
-        let c_norm = c / max(1.0, max(c.r, max(c.g, c.b)));
-        // Phase 1: this fixture's OWN cast shadow, sampled from its down-looking depth map
-        // (`torch_surface_shadow` correlates the fixture to its promoted map by position; 1.0 when
-        // it was not promoted). Per-fixture, so a pillar between the fragment and torch A darkens A's
-        // term without touching torch B's — the occlusion that makes an interior read
-        // lit-and-shadowed instead of flat. (`static_gx.wgsl` only; the wow_model copy of this
-        // function keeps the 1.0 `torch_shadow_for` stub — it has no group 3.)
-        // MONKEY (torch lane perf): the shadow sample is MULTIPLIED into the direct term, so
-        // where that term is already nothing the table scan and its four comparison taps buy
-        // nothing. And it very often is: `window` is exactly 0 past the fixture's reach, `nl` is 0
-        // on a surface facing away even under the wrap, and `w` is the claim weight a portal fade
-        // has taken to 0. The scan is by POSITION over up to sixteen slots, so this is the
-        // difference between "every interior fixture in range pays a scan on every fragment it
-        // touches" and "only the ones actually lighting it do". A branch rather than a `select`
-        // deliberately: the whole point is to NOT execute the taps.
-        let direct_w = atten * nl * window;
-        var s = 1.0;
-        if (direct_w * w > TORCH_SKIP_EPS) {
-            s = torch_surface_shadow(pos_range.xyz, P, N);
+        // DIRECT. The fixture's OWN cast shadow (`torch_surface_shadow` correlates it to its
+        // promoted cube map by position; 1.0 when it was not promoted) is sampled only where the
+        // light lands at all (MONKEY, torch lane perf): past the reach or on a face turned away
+        // the scan and its four taps would buy nothing. A branch, so the taps are not executed.
+        let c_l = light_hook::point_color_linear(c) * (gain * w);
+        let lands = light_hook::point_atten(d2, reach_yd) * max(dot(s.n, to_light), 0.0)
+            / max(d, 1e-4) * max(c_l.r, max(c_l.g, c_l.b));
+        var sh = 1.0;
+        if (lands > TORCH_SKIP_EPS) {
+            sh = torch_surface_shadow(pos_range.xyz, P, s.n);
         }
-        direct += c_norm * direct_w * s * w;
-        // MONKEY (soft falloff): the fill's profile is UNCHANGED in FORM — `(1 − d/r)²`, which is
-        // exactly `interior_window(d, r, 1.0)` — and only its radius moved, from R to
-        // `INTERIOR_FILL_SPAN·R`. That is the whole "gentle wash between the pools": at the fixture
-        // it is still 1 (so `interiorFill` keeps its tuned meaning) and it decays to 0 at 2R with a
-        // vanishing derivative, so the floor half-way between two candles is dim, not black.
+        direct += light_hook::point_light(s, to_light, c_l, reach_yd, sh);
+        // FILL, in the old budget's units: the colour normalised to peak 1 (the table commits RAW
+        // over-gamut colour × intensity; one hot forge must not wash the whole room) and
+        // half-desaturated. Not shadowed: bounce is indirect.
+        let c_norm = c / max(1.0, max(c.r, max(c.g, c.b)));
         let c_fill = mix(c_norm, vec3<f32>(dot(c_norm, vec3<f32>(0.299, 0.587, 0.114))), 0.5);
-        // The DOMINANT fixture's fill, not the SUM: an ambient room glow must not scale with the
-        // candle count, or a dense room (the inn's ~10 fixtures vs the smithy's 3) piles fill up
-        // until the rolloff saturates every surface to a flat white. `max` keeps the nearest/
-        // brightest fixture's glow and leaves the direct term to carry the per-fixture relief.
-        let fill_i = c_fill * (k_fill * interior_window(d, fill_yd, INTERIOR_FILL_POW) * w);
-        let fill_i_lum = dot(fill_i, vec3<f32>(0.299, 0.587, 0.114));
+        let fill_i = light_hook::room_budget_linear(
+            c_fill * (k_fill * interior_window(d, fill_yd, INTERIOR_FILL_POW) * w),
+        );
+        let fill_i_lum = dot(fill_i, vec3<f32>(0.2126, 0.7152, 0.0722));
         // Blended, not switched: picking the single winner flipped the direction on the line
         // where two fixtures tie, and flickering fires swept that seam across the floor.
         // Weighting by brightness^4 still favours the dominant fixture but varies smoothly.
@@ -1224,19 +1122,9 @@ fn interior_room_light(
         fill_lum += w_dir;
         fill = max(fill, fill_i);
     }
-    // GFX (interior relief): the glow comes from somewhere: the normal map tilts it toward the
-    // fixture that gives it (×1 exactly with `interiorRelief 0`, a flat map, or no fixture).
-    // Where fixtures pull opposite ways the average is shorter than 1, so the tilt weakens there.
-    fill_dir = fill_dir / max(fill_lum, 1e-12);
-    fill = fill * parallax_hook::relief_tilt(N, n_flat, fill_dir, wow_light.monkey.relief_b.w);
-    // Fill is INDIRECT bounce, so it is not shadowed; direct already carries each fixture's shadow.
-    // MONKEY (shell candle add): STRICT callers want only the claimed DIRECT + FILL. The shell
-    // already has sky ambient; returning the raw budget here also avoids adding then subtracting
-    // that floor (cancellation would lose weak fixtures). Non-strict room lighting is unchanged.
-    if (strict) {
-        return direct + fill;
-    }
-    return direct + fill + vec3<f32>(wow_light.point_count.y);
+    // Where fixtures pull opposite ways the average is shorter than 1: the bounce evens out there.
+    fill_dir = fill_dir / max(fill_lum, 1e-20);
+    return direct + light_hook::room_indirect(s, fill, fill_dir, light_hook::room_budget_linear(floor_g));
 }
 
 // MONKEY (trans blend continuity): the day blend's "never darker than the room law" guard, as a
@@ -1291,25 +1179,16 @@ fn trans_smax(a: vec3<f32>, b: vec3<f32>) -> vec3<f32> {
     return a + (b - a) * h + TRANS_SMAX_W * h * (vec3<f32>(1.0) - h);
 }
 
-// MONKEY (shell candle add): candle irradiance lights the TEXTURE, not the authored MOCV shadow
-// bake. Give it the room lane's exposure rolloff, then fade the RESULT over 60..90 yd: fading the
-// raw budget before exp would change the pool's brightness profile with camera distance. The sky,
-// exterior points and SIDN keep their original law; only their remaining display headroom bounds
-// the addition. A hard zero guard keeps unclaimed/distant facades bit-identical, even by daylight.
-// `texture_rgb` is the sample BEFORE the MOCV fold: dividing folded black by 1/255 cannot recover
-// a texture on a zero-bake vertex. The reference path keeps its fold/divide arithmetic untouched.
-fn shell_candle_add(
-    sky_rgb: vec3<f32>,
-    texture_rgb: vec3<f32>,
-    room_raw: vec3<f32>,
-    far: f32,
-) -> vec3<f32> {
-    if (far <= 0.0 || all(room_raw <= vec3<f32>(0.0))) {
-        return sky_rgb;
+// MONKEY (shell candle add): a building shell's claimed candles light the TEXTURE, not the
+// authored MOCV shadow bake. MODERN (lighting): `room_l` is the room light's linear radiance off
+// the texture (`interior_room_light`, strict), added to the shell's own light in linear and faded
+// by the RESULT over 60..90 yd (`far`). A hard zero guard keeps unclaimed or distant facades
+// exactly as they were. `rgb` is the frame's sRGB encoding, extended above 1.
+fn shell_candle_add(rgb: vec3<f32>, room_l: vec3<f32>, far: f32) -> vec3<f32> {
+    if (far <= 0.0 || all(room_l <= vec3<f32>(0.0))) {
+        return rgb;
     }
-    let candle = vec3<f32>(1.0) - exp(-room_raw * wow_light.point_count.w);
-    // MODERN (lighting): no ceiling, the sky side is unclamped light now (the tone curve rolls it).
-    return max(sky_rgb + texture_rgb * candle * far, vec3<f32>(0.0));
+    return light_hook::linear_to_srgb_ext(light_hook::srgb_to_linear(rgb) + room_l * far);
 }
 
 // ---- the pass ----
@@ -1617,10 +1496,41 @@ fn gx_normal_mapped(
     return out;
 }
 
+// MODERN (lighting): the shading point of an item: sRGB `albedo_g`, bumped normal `n`, GGX
+// `alpha`, crevice term `cavity`.
+fn gx_surface(albedo_g: vec3<f32>, in: GxVsOut, n: vec3<f32>, alpha: f32, cavity: f32) -> light_hook::Surface {
+    var s: light_hook::Surface;
+    s.albedo = light_hook::srgb_to_linear(albedo_g);
+    s.n = n;
+    s.v = normalize(view.world_position.xyz - in.world_position.xyz);
+    s.alpha = alpha;
+    s.cavity = cavity;
+    return s;
+}
+
 // MODERN (lighting): an exterior item through the shared recipe (`light_hook::exterior_light`),
-// returned sRGB-encoded (extended above 1.0) for the world target. `band` scales the sun's direct
-// share (the doodads' MCSH band), `extra_g` is the old sum's extra light (points, glow).
+// returned sRGB-encoded (extended above 1.0) for the world target (`gx_modern_lin`: linear).
+// `band` scales the sun's direct share (the doodads' MCSH band), `extra_g` is the old sum's extra
+// light (points, glow).
 fn gx_modern(
+    albedo_g: vec3<f32>,
+    filter_g: vec3<f32>,
+    band: f32,
+    in: GxVsOut,
+    n: vec3<f32>,
+    alpha: f32,
+    cavity: f32,
+    sun_vis: f32,
+    night_vis: f32,
+    moon_vis: f32,
+    extra_g: vec3<f32>,
+    night_w: f32,
+) -> vec3<f32> {
+    return light_hook::linear_to_srgb_ext(gx_modern_lin(albedo_g, filter_g, band, in, n, alpha,
+        cavity, sun_vis, night_vis, moon_vis, extra_g, night_w));
+}
+
+fn gx_modern_lin(
     albedo_g: vec3<f32>,
     filter_g: vec3<f32>,
     band: f32,
@@ -1655,7 +1565,7 @@ fn gx_modern(
         wow_light.light_diffuse.rgb * band, wow_light.monkey.modern, moon.xyz,
         moonlight_hook::MOON_TINT * max(moon.w, 0.0),
     );
-    return light_hook::linear_to_srgb_ext(lin);
+    return lin;
 }
 
 @fragment
@@ -1800,6 +1710,10 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
     // groups and props keep the room lanes until step 4.
     let modern_lane = wow_light.monkey.modern.z > 0.5
         && (in.word & (WORD_INTERIOR | WORD_UNLIT)) == 0u;
+    // MODERN (lighting, step 4 part 3): interior groups and props on the room lane
+    // (`interiorLight` on) take the linear room recipe (`interior_room_light`).
+    let room_lane = wow_light.wmo_fog_params.w > 0.5
+        && (in.word & (WORD_INTERIOR | WORD_UNLIT)) == WORD_INTERIOR;
     let cavity = select(gn.cavity, par_occ, marched);
     // MONKEY (outdoor torch shadows): the EXTERIOR point term, cast-shadowed at night.
     //
@@ -1908,7 +1822,8 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
     let vc = select(vec4<f32>(1.0), in.color, has_vc);
     // GFX (depth occlusion): ×1 exactly when off.
     // MODERN (lighting): the linear recipe takes it as the crevice term on the sky light instead.
-    let folded = select(base.rgb, base.rgb * vc.rgb, has_vc) * select(par_occ, 1.0, modern_lane);
+    let folded = select(base.rgb, base.rgb * vc.rgb, has_vc)
+        * select(par_occ, 1.0, modern_lane || room_lane);
     var rgb: vec3<f32>;
     if ((in.word & WORD_WMO) != 0u) {
         // ---- WMO surfaces: wow_model.wgsl's is_wmo branch ----
@@ -2025,17 +1940,19 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
         // sits at `R = 7..15` yd (fill 10..22), so the gate costs nothing visible and is the
         // difference between paying for the effect where it can be seen and paying for it across
         // the whole skyline.
-        var ext_room_raw = vec3<f32>(0.0);
+        var ext_room_l = vec3<f32>(0.0);
         var ext_room_far = 0.0;
         let ext_room_d = distance(in.world_position.xyz, view.world_position.xyz);
         if (ext_night && ext_room_d < EXT_ROOM_FADE_END) {
-            ext_room_raw = interior_room_light(
+            // MODERN (lighting): the candles light the texture before the MOCV fold, with no floor
+            // of their own (the shell keeps its sky).
+            ext_room_l = interior_room_light(
+                gx_surface(base.rgb, in, n_lit, gn.alpha, cavity),
                 in.world_position.xyz,
-                n_lit,
-                n_geo,
                 gx_room_inst(),
                 gx_room_group(in.word),
                 true, // fail CLOSED: an unclaimed exterior surface renders exactly as before
+                vec3<f32>(0.0),
             );
             ext_room_far = 1.0 - smoothstep(EXT_ROOM_FADE_START, EXT_ROOM_FADE_END, ext_room_d);
         }
@@ -2058,7 +1975,7 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
             rgb = gx_modern(tex_rgb, vc.rgb, 1.0, in, n_lit, gn.alpha, cavity, world_shadow,
                 world_moon, moon_vis, sidn_e, ext_night_w);
         }
-        rgb = shell_candle_add(rgb, base.rgb, ext_room_raw, ext_room_far);
+        rgb = shell_candle_add(rgb, ext_room_l, ext_room_far);
         // MONKEY (shell candle add): only actual interior groups enter the room-law blend. Shells
         // keep the sky plus the strictly claimed texture addition above, without a room ambient
         // floor or an enclosed day floor spilling across their whole building-sized extent.
@@ -2078,25 +1995,26 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
             // MOCV.rgb (the baked light + shadow) is what gets dropped; its alpha is the exterior
             // blend weight, not a shadow, and stays.
             //
-            // Soft rolloff instead of a hard clamp: `1 − exp(−x)` maps the ILLUMINATION into [0,1)
-            // with derivative 1 at 0 (dim nooks untouched) and a smooth asymptote — a bright forge
-            // never draws the iso-brightness contour a hard `clamp` did. `tex × illum` can't clip.
-            // SIDN rides inside as the emission it is. Ambient 0.15 fills the dark (cvar/slider
-            // once the look is confirmed).
-            let room = interior_room_light(
+            // MODERN (lighting, step 4 part 3): the room recipe in LINEAR light, no rolloff (the
+            // tone curve rolls it off at the end, as outdoors). The directionless floor carries the
+            // room's ambient, MONKEY (enclosed day floor) the daylight through doorways this
+            // renderer cannot locate, MONKEY (bake floor) a share of the batch's own MOCV bake so a
+            // fixture-starved room is dim rather than black, `point_lit` (zero on interior
+            // batches; the street torch on an ext-class one) and the SIDN glow.
+            let s_room = gx_surface(tex_rgb, in, n_lit, gn.alpha, cavity);
+            let room_l = interior_room_light(
+                s_room,
                 in.world_position.xyz,
-                n_lit,
-                n_geo,
                 gx_room_inst(),
                 gx_room_group(in.word),
-                // The interior lane's gate fails OPEN (see `interior_room_admits`).
-                // MONKEY (ext-class night law): the EXTERIOR-class lane keeps the STRICT gate it
-                // has always used here. Failing open on this lane would hand every un-keyed
-                // exterior group in the frame the whole fixture table the moment the sun set — a
-                // barn lit by a city's candles. Failing closed leaves an unclaimed one at exactly
-                // the ambient floor, which is what an unlit interior nook reads as, and is the
-                // "no sky" half of the fix on its own.
+                // The interior lane's gate fails OPEN (see `interior_room_admits`); `ext_night` is
+                // false on every interior group.
                 ext_night,
+                vec3<f32>(wow_light.point_count.y)
+                    + enclosed_day_floor(rec.w)
+                    + interior_bake_floor(vc.rgb, has_vc, class_int, class_trans)
+                    + point_lit
+                    + sidn_e,
             );
             var day_w = 0.0;
             if (class_trans) {
@@ -2104,179 +2022,42 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
             } else if (!class_int) {
                 day_w = 1.0;
             }
-            // MONKEY (ext-class night law): …and the authored weight is scaled by the SUN. This is
-            // the second half of the same bug, one lane over, and it is what actually paints the
-            // Lion's Pride Inn's cellar stair sky-green: the stair is NOT an exterior group (its
-            // 700 vertices are group 10, `room03`, MOGP 0x2805 — interior), but its MOBA batches
-            // are EXT-CLASS, and an EXT-class batch of an interior group took `day_w = 1`
-            // unconditionally, i.e. it rendered on the reference path with `lit_int_base` = the
-            // sun/sky ambient+diffuse. That is the right law at noon (a doorway takes the sun) and
-            // it is the NIGHT SKY after dark — green, next to the INT-class wall beside it on the
-            // candle lane, with the break exactly where the batch class changes.
-            //
-            // The weight's own rationale is what fixes it: it exists so the interior side of a
-            // threshold matches the EXTERIOR group a step away. That group is now on the room law
-            // after dark too (`ext_night` above), so matching it at night means the room law here
-            // as well — the same argument, evaluated at the right time of day. `fog_params.z` is
-            // exactly 1.0 while the sun is up, so `day_w` and therefore every daylight fragment of
-            // every interior group is bit-for-bit unchanged.
+            // MONKEY (ext-class night law): the authored weight is scaled by the SUN, so after dark
+            // a doorway's EXT/TRANS batch (the inn's cellar stair) is on the room law like the
+            // room beside it, not on the green night sky. `fog_params.z` is exactly 1 while the
+            // sun is up.
             let sun_w = clamp(wow_light.fog_params.z, 0.0, 1.0);
             day_w = day_w * sun_w;
-            // MONKEY (ext-class night law): `in.point_lit` joins the rolloff. It is a HARD ZERO on
-            // every interior batch (the vertex stage zeroes it for `WORD_INTERIOR`), so this is an
-            // exact no-op for the lane that already ran here — and on an ext-class batch it is the
-            // exterior point term, i.e. the street torch hanging on the wall being lit. Without it
-            // the blend would take that torch away from every building facade the moment it swapped
-            // laws, which is a new seam where the wall meets the lit cobbles.
-            // MONKEY (enclosed day floor): the day's ambient floor joins the room's own budget,
-            // INSIDE the rolloff — so it saturates with everything else instead of stacking on top
-            // of a lit room, and a fixture-lit corner by day reads brighter than an unlit one by
-            // exactly as much as the rolloff still has room for. Zero on every batch that is not a
-            // room in a building, and zero at night, so both of those are bit-identical.
-            // MONKEY (bake floor): the batch's own MOCV bake, at `interiorBakeFloor x interiorGain`,
-            // joins the same budget — see `interior_bake_floor` for the whole argument and the
-            // measured before/after at the owner's cvars. Inside the rolloff for the same reason
-            // the day floor is: a lit room absorbs it, an unlit one is carried by it.
-            let illum = vec3<f32>(1.0)
-                - exp(
-                    -(room
-                        + enclosed_day_floor(rec.w)
-                        + interior_bake_floor(vc.rgb, has_vc, class_int, class_trans)
-                        + point_lit
-                        + sidn_e)
-                        * wow_light.point_count.w,
-                );
-            // BLEND toward the reference's own lit result (`rgb` above — MOCV × the exterior law)
-            // by the authored batch-class weight; never ADD daylight on top of the room light,
-            // which left the interior side of every threshold brighter than the exterior floor a
-            // step away (the hard line at the smithy door). At the portal (weight 1) this IS the
-            // exterior group's law, so the seam closes by construction, day or night; deep inside
-            // (weight 0) it is pure room light. EXT-class batches (1) stay on the reference path.
-            //
-            // MONKEY (trans night floor): …and the blend may only ever BRIGHTEN, and it carries a
-            // FLOOR. Both halves are one rule — **the room lane must never render a threshold batch
-            // darker than the reference law's own guaranteed minimum for that fragment** — and both
-            // are needed, because the Lion's Pride Inn's front door is dark in two different ways.
-            //
-            // MEASURED (`benilla-extract wmolights`, GoldshireInn, with the new MOBA batch-class
-            // table): the front-door vestibule is group **g0** — the unnamed group the MOGN table
-            // prints as `-`, portalled to the ext* porch `room04` (p0) on one side and to the room
-            // beyond (p1) on the other, and the ONLY group in the whole WMO with TRANS batches
-            // (3/3, MOCV alpha 13..255, mean 111..131 ⇒ `trans_a ≈ 0.44..0.51`). It is NOT the group
-            // named `entry` (g3 — 13/13 INT, and portalled only to the cellar and the kitchen, so
-            // nothing enters the building through it). That misidentification is why this was
-            // measured as "13/13 INT, no TRANS" once before. g0 is what `interiorDebug 4` paints
-            // YELLOW-GREEN in the doorway, framed by the BLUE ext* porch and backed by GREEN INT.
-            //
-            // (1) At NIGHT the blend is already off (`day_w = trans_a · sun_w`, and
-            //     `sun_shadow_strength` is exactly 0 at and below the horizon — in Elwynn that is
-            //     from ~20:30 on, so it was 0 in BOTH of the user's 20:40 and after-dark
-            //     screenshots). What is left is the room lane, and no fixture reaches g0: all ten
-            //     MOLT fixtures are ≥ 13 yd away with their windows closed, and its only claim is a
-            //     faded portal hop, so the budget collapses to the bare `interiorAmbient` floor —
-            //     `1 − exp(−0.0075 × 4) = 0.0296 × tex`, i.e. black, against `0.73 × tex` for the
-            //     candle-lit floor a step away. A 25× step, which is the reported hard rectangle.
-            //     The FLOOR fixes that: a TRANS batch's reference value is `vc × ((1 − trans_a) +
-            //     trans_a · sky)`, so `vc × (1 − trans_a)` is what the reference renders it at under
-            //     a COMPLETELY BLACK SKY — its guaranteed minimum, the artist's own "the doorway is
-            //     the light" bake share, and the one term the live-fixture lane threw away with the
-            //     rest of the bake. Restoring it puts the band at `0.324 × tex`: dimmer than the lit
-            //     room (0.44×), brighter than an unlit corner, no rectangle.
-            // (2) In the dusk WINDOW where `sun_w` is between 0 and 1 (Elwynn ~19:19→20:30) the
-            //     blend runs toward a reference that is ALREADY DARKER than the room law — the
-            //     night sky under `nightGain` — so it actively subtracts light from exactly this
-            //     band: at `sun_w = 0.2` it drags `0.19` down to `0.14`. `max(room_rgb, rgb)`
-            //     forbids that: the mix now runs between the room result and the BRIGHTER of the
-            //     two, so it can add the sky's contribution and never take the room's away. This
-            //     also makes "the enclosed day floor must be on both sides" automatic — the floor
-            //     lives in `room_rgb`, and the result is now `>= room_rgb` by construction.
-            //
-            // SCOPE, by construction rather than by a new flag:
-            //   · INT batches — `day_w` is 0 and `class_trans` is false, so BOTH halves are exact
-            //     no-ops. That is the overwhelming majority of interior geometry, and dynamic
-            //     interiors keeps every bit of it.
-            //   · EXT-class batches of an interior group (the cellar stair the sun-scaled `day_w`
-            //     was introduced for) — the loader forces their MOCV alpha to 1.0, so their bake
-            //     share `1 − trans_a` is exactly 0; they keep the sun-gated blend and CANNOT get the
-            //     night sky back through the floor. The verified green-stair fix is untouched.
-            //   · DAYLIGHT — with the sun up the reference is the sun law and the room lane carries
-            //     `enclosed_day_floor`, so both are far above the bake share and `max` is a no-op:
-            //     the same fragment at noon computes 0.4476 before and 0.4476 after. At the very top
-            //     of the dusk ramp (sun_w still 1, the sky already warm-dim) the `max` can bite by
-            //     ~0.0003 — a 0.07 % brightening of a band that the next minute falls off a cliff,
-            //     which is the trade this whole comment is about.
-            let room_rgb = tex_rgb * illum;
-            // MONKEY (portal bleed): …and the floor is a RELATIVE lift now, not an absolute display
-            // value. The bake share below is `vc x (1 - trans_a)` — what the REFERENCE renders this
-            // fragment at under a black sky — and the room lane's whole premise is that the bake's
-            // LEVEL is wrong (it was authored for a different global exposure; the live fixtures
-            // decide). What survives that premise is the bake's RELATIVE statement: "this threshold
-            // is brighter than the room around it". So the floor is capped at
-            // `TRANS_NIGHT_FLOOR_LIFT x the room result` and carries the ROOM's own hue, which fixes
-            // the reported band in both of the ways it was wrong.
-            //
-            // MEASURED at the owner's live cvars (`interiorGain 0.5`, `interiorAmbient 0.015`,
-            // `interiorFill 0.08`, `interiorExposure 2.5`, `interiorAttenScale 1.6`,
-            // `interiorDaylight 0`) on the Lion's Pride Inn's vestibule `g0`, one yard inside p1,
-            // at night, with the portal bleed in:
-            //   room law here 0.0194 x tex; its INT neighbour g1 one yard the other side 0.0215.
-            //   UNCAPPED bake floor 0.324..0.357 (the three TRANS batches' mean MOCV) = **15-18x the
-            //   neighbour**, and neutral grey where the neighbour is candle-warm. That is the flat
-            //   grey band in the 20:50 and 23:59 screenshots, exactly: the floor had become the
-            //   brightest surface in the entrance and the only unwarm one.
-            //   CAPPED at 1.5x: 0.0291, i.e. 1.35x the neighbour, in the neighbour's own colour.
-            // The 25x black-hole step the floor was introduced against is gone for a different
-            // reason — the "candle-lit floor a step away" it was measured against (0.73 x tex) was
-            // an `interiorExposure 4` / `interiorGain 0.7` number, and at 2.5/0.5 that same floor
-            // renders 0.019. The floor's own justification evaporated with the cvars; what remains
-            // of its job is done by the bleed (absolute level) and by this cap (the doorway is a
-            // little brighter than its room), and neither can produce a 15x step at any cvar setting
-            // because one is bounded by the neighbour and the other by 1.5x the fragment's own room.
-            //
-            // 1.5 rather than 2: a threshold plainly reads as the brightest thing in an unlit
-            // vestibule at half again, and at low absolute levels a 2x step across a batch-class
-            // boundary starts to read as an edge rather than as a doorway. Where the bake share is
-            // small the `min` keeps taking it, so a nearly-opaque TRANS batch is unchanged, and an
-            // EXT-class batch of an interior group (`trans_a` forced to 1, bake share exactly 0)
-            // still gets nothing at all — the verified green-cellar-stair fix is untouched.
-            //
-            // BY DAY it is a no-op twice over, as before: at noon this fragment's room law is 0.276,
-            // the blend toward the sunlit reference takes it to 0.562, and the floor is
-            // `min(0.324, 1.5 x 0.276) = 0.324` — under the blend, so `max` keeps the blend.
+            // BLEND toward the exterior law (the doorway takes the sun) by the authored batch-class
+            // weight: at the portal (weight 1) it IS the exterior group's law, so the seam closes
+            // by construction; deep inside (weight 0) it is pure room light. The exterior law here
+            // is the shared recipe, MOCV as the light's filter, as on an exterior group.
+            var ref_l = room_l;
+            if (day_w > 0.0) {
+                ref_l = gx_modern_lin(tex_rgb, vc.rgb, 1.0, in, n_lit, gn.alpha, cavity, 1.0, 1.0,
+                    1.0, sidn_e, ext_night_w);
+            }
+            // MONKEY (trans blend continuity): the blend may only BRIGHTEN, through a C1 smooth
+            // maximum (`trans_smax`; a per-channel `max` drew three Mach lines across the Lion's
+            // Pride Inn's vestibule floor), taken on the encoded values its width was tuned on.
+            let room_g = light_hook::linear_to_srgb_ext(room_l);
+            let blend_l = light_hook::srgb_to_linear(
+                trans_smax(room_g, light_hook::linear_to_srgb_ext(ref_l)),
+            );
+            // MONKEY (trans night floor / portal bleed): at night a TRANS doorway keeps its bake
+            // share, `vc × (1 − trans_a)` (what the old law rendered under a black sky: "the doorway
+            // is the light"), capped at 1.5× its room in the room's own hue so it never becomes a
+            // flat grey band; gated on `1 − sun_w` so it is zero by day.
             let trans_floor_lift = 1.5;
             let trans_night_floor = select(
                 vec3<f32>(0.0),
-                min(
-                    // `primary` with `lit_int_base := 0` — literally the reference's own expression
-                    // evaluated against a black sky, so the bake share can never exceed what the
-                    // reference renders, at any hour, and needs no tuning constant of its own.
-                    tex_rgb
-                        * clamp(
-                            vc.rgb * (1.0 - trans_a) + sidn_e,
-                            vec3<f32>(0.0),
-                            vec3<f32>(1.0),
-                        ),
-                    room_rgb * trans_floor_lift,
-                ),
+                light_hook::srgb_to_linear(min(
+                    tex_rgb * clamp(vc.rgb * (1.0 - trans_a) + sidn_e, vec3<f32>(0.0), vec3<f32>(1.0)),
+                    room_g * trans_floor_lift,
+                )),
                 class_trans,
-            // MONKEY (trans floor sun gate): x (1 - sun_w). The floor was meant as a NIGHT term and
-            // its comment above calls it a day no-op, but the evaluator that found the diagonal
-            // (MONKEY trans blend continuity) showed it is not: at noon `max(blend, floor)` flips to
-            // the floor from ~5.2 yd inside the vestibule door inward (0.3395 -> 0.3475, a
-            // non-monotone step), and the selector locus is a near-VERTICAL C1 break of ~0.12/yd
-            // running the full width of the floor about 1.5 yd inside p1 - the same class of line
-            // as the diagonal, parallel to the threshold. Gating it on `1 - sun_w` (the exact mirror
-            // of `day_w = trans_a * sun_w`) makes the day no-op true by construction: the floor is
-            // exactly 0 while the sun is up, ramps in over the same dusk clock the blend ramps out
-            // on, and is bit-identical at night (`sun_w = 0`). By day the bake floor
-            // (`interior_bake_floor`, inside the rolloff, not sun-gated) already carries a
-            // fixture-starved TRANS room, so nothing goes dark: the inner end of the vestibule at
-            // noon moves from 0.3475 to the room law (~0.33), a 5 % drop over its last yard.
             ) * (1.0 - sun_w);
-            // MONKEY (trans blend continuity): `trans_smax` replaces the per-channel `max` here, and
-            // nothing else about this line moves - see the function for the three-locus scar it
-            // removes, the two laws it was measured against, and the night bit-identity.
-            rgb = max(mix(room_rgb, trans_smax(room_rgb, rgb), day_w), trans_night_floor);
+            rgb = light_hook::linear_to_srgb_ext(max(mix(room_l, blend_l, day_w), trans_night_floor));
             let idbg = u32(max(wow_light.wmo_fog_params.w - 1.0, 0.0) + 0.5);
             if (idbg == 2u) {
                 rgb = vec3<f32>(torch_debug_factor(in.world_position.xyz, n_lit));
@@ -2344,22 +2125,21 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
         rgb = folded * primary;
         // MONKEY (dynamic interiors #A): interior props take the SAME live room light as the
         // surfaces around them (`interior_room_light`) instead of the baked probe — on the probe a
-        // tavern's tables and barrels stayed bake-bright inside a torch-lit room ("the .m2s ignore
-        // the light"). Same soft rolloff as the surface lane. UNCONDITIONAL for the prove-out; the
-        // probe path above is the faithful baked result the cvar will restore.
-        if (wow_light.wmo_fog_params.w > 0.5) {
+        // tavern's tables and barrels stayed bake-bright inside a torch-lit room. MODERN
+        // (lighting): the linear room recipe, with the room's ambient as the floor.
+        if (room_lane) {
             // MONKEY (room gate): a WMO prop takes its OWNER GROUP's key too, where the bake
             // could resolve one (a referrer set naming exactly one group); an ADT map doodad and a
             // multi-room prop pass 0 and stay ungated.
-            let room = interior_room_light(
+            let room_l = interior_room_light(
+                gx_surface(folded, in, n_lit, gn.alpha, cavity),
                 in.world_position.xyz,
-                n_lit,
-                n_geo,
                 gx_room_inst(),
                 gx_room_group(in.word),
                 false, // the interior lane's gate fails OPEN (see `interior_room_admits`)
+                vec3<f32>(wow_light.point_count.y),
             );
-            rgb = folded * (vec3<f32>(1.0) - exp(-room * wow_light.point_count.w));
+            rgb = light_hook::linear_to_srgb_ext(room_l);
             let idbg = u32(max(wow_light.wmo_fog_params.w - 1.0, 0.0) + 0.5);
             if (idbg == 2u) {
                 rgb = vec3<f32>(torch_debug_factor(in.world_position.xyz, n_lit));

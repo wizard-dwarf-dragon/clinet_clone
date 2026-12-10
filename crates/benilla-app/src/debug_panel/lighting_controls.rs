@@ -86,12 +86,6 @@ const INTERIOR: &[Knob] = &[
         "Share of a room's baked light kept where no fixture reaches; 0 = fixtures only."
     ),
     knob!(
-        "interiorExposure",
-        interior_exposure,
-        Slider(0.25..=8.0),
-        "Light budget before soft rolloff."
-    ),
-    knob!(
         "interiorAttenScale",
         interior_atten_scale,
         Slider(0.0..=8.0),

@@ -1152,10 +1152,10 @@ fn unpack_bake_lane(w: f32) -> f32 {
 /// MONKEY (dynamic interiors): the live knobs of the interior lane — WMO interior surfaces AND
 /// interior props light from the room's live fixtures (`static_gx.wgsl` `interior_room_light`)
 /// instead of the MOCV bake / the baked prop probe. Bridged every frame from the app-side cvars
-/// (`interiorLight`, `interiorAmbient`, `interiorFill`, `interiorExposure` — benilla-app's
-/// `dynamic_interior` module) the way [`ShadowDistance`] is, so the look is tunable in-game.
-/// `enabled == false` → the faithful baked path. Packed into the free `wmo_fog_params.w` (on/off)
-/// and `point_count.yzw` (the three knobs) lanes.
+/// (`interiorLight`, `interiorAmbient`, `interiorFill` — benilla-app's `dynamic_interior` module)
+/// the way [`ShadowDistance`] is, so the look is tunable in-game. `enabled == false` → the baked
+/// path. Packed into the free `wmo_fog_params.w` (on/off) and `point_count.yz` (the two knobs)
+/// lanes; `point_count.w` is unused since the room light went linear (the old exposure rolloff).
 #[derive(Resource, Clone, Copy, PartialEq, Debug)]
 pub struct DynamicInteriors {
     /// The lane on/off (`interiorLight`).
@@ -1164,8 +1164,6 @@ pub struct DynamicInteriors {
     pub ambient: f32,
     /// Bounce gain per fixture — the normal-free "lamps everywhere" glow the bake carried.
     pub fill: f32,
-    /// Multiplier on the whole light budget before the soft rolloff — the room's brightness.
-    pub exposure: f32,
     /// MONKEY (soft falloff): live scale on every interior fixture's authored attenuation window
     /// (`interiorAttenScale`) — the fixture's EFFECTIVE RADIUS is `authored end × this`. Default
     /// **2.5**: the artists' end is where FULL brightness stops, not where light does, so `1` drew
@@ -1214,8 +1212,7 @@ pub struct DynamicInteriors {
     /// MONKEY (darkness gains): the live dim on the whole INTERIOR room lane (`interiorGain`,
     /// 0.2..1.5, default **0.7** = interiors 30 % darker). Scales the lane's three INPUTS — the
     /// packed [`Self::ambient`], [`Self::fill`], and every interior fixture's committed colour —
-    /// and deliberately not [`Self::exposure`], which is the user's own live dial; a gain on the
-    /// inputs composes with whatever exposure they have settled on.
+    /// (the room's whole light, since the room lane has no exposure of its own).
     pub interior_gain: f32,
     /// MONKEY (enclosed day floor): the DAYLIGHT a room in a building gets through the doorways
     /// this renderer cannot locate (`interiorDaylight`, 0..1, default **0** — the director wants daylight ONLY at doorways/windows, i.e. from the daylight fixtures; the room-wide floor stays available as a dial).
@@ -1267,7 +1264,6 @@ impl Default for DynamicInteriors {
             enabled: true,
             ambient: 0.015,
             fill: 0.08,
-            exposure: 2.5,
             // MONKEY (soft falloff): 1.6, matching the `interiorAttenScale` cvar default (2.5 read oversaturated — the soft core `0.26·R` widens with it too).
             atten_scale: 1.6,
             // MONKEY (room gate): on by default — without it a building's fixtures light through
@@ -1845,19 +1841,15 @@ fn build_light_data(
         fade_in.ages.clear();
         fade_in.spare.clear();
     }
-    // `.x` = the live entry count; MONKEY (dynamic interiors): `.yzw` = the interior lane's live
-    // knobs (base ambient, per-fixture fill gain, exposure) — free lanes until now.
-    // MONKEY (darkness gains): `interiorGain` scales two of the room lane's three inputs here (the
-    // base ambient floor and the per-fixture fill gain; the fixtures' own colours took it above)
-    // and pointedly leaves EXPOSURE alone — that one is the user's live dial (their config sits at
-    // 4), and folding a dim into it would have the two knobs fight over the same number. A gain on
-    // the INPUTS composes with whatever exposure is set to. The strict exterior-batch `ext_room`
-    // term and the ext-class night blend read these same packed lanes, so they follow for free.
+    // `.x` = the live entry count; MONKEY (dynamic interiors): `.yz` = the interior lane's live
+    // knobs (base ambient, per-fixture fill gain); `.w` unused (it carried the retired exposure).
+    // MONKEY (darkness gains): `interiorGain` scales both here (the fixtures' own colours took it
+    // above). The strict exterior-batch `ext_room` term reads these same packed lanes.
     fresh.rows[20] = [
         pts.len() as f32,
         dynamic_interiors.ambient * dynamic_interiors.interior_gain,
         dynamic_interiors.fill * dynamic_interiors.interior_gain,
-        dynamic_interiors.exposure,
+        0.0,
     ];
     for (i, (_, p, range, rgb, _, lane, claim, _, _, _)) in pts.iter().enumerate() {
         fresh.points[2 * i] = [p.x, p.y, p.z, *range];
@@ -3602,8 +3594,7 @@ mod tests {
     /// Three inputs make a room's brightness (`static_gx.wgsl`'s `interior_room_light`): the base
     /// ambient floor, the per-fixture fill gain, and the fixtures' own colours. Scaling two of the
     /// three would change the room's COLOUR BALANCE rather than dim it — a 30 % cut that left the
-    /// ambient floor standing reads as a washed-out room, not a darker one. `interiorExposure` is
-    /// pointedly NOT in the set: it is the dial the user tunes live, and this must compose with it.
+    /// ambient floor standing reads as a washed-out room, not a darker one.
     ///
     /// The exterior assertion is the seam that matters. The two lanes share one packed table, so a
     /// gain applied before the lane verdict would dim every campfire and street torch in the world
@@ -3648,7 +3639,6 @@ mod tests {
         app.world_mut().insert_resource(DynamicInteriors {
             ambient: 0.2,
             fill: 0.5,
-            exposure: 3.0,
             interior_gain: g,
             ..default()
         });
@@ -3666,7 +3656,10 @@ mod tests {
             0.5 * g,
             "the per-fixture fill takes the gain"
         );
-        assert_eq!(data.rows[20][3], 3.0, "exposure stays the user's own dial");
+        assert_eq!(
+            data.rows[20][3], 0.0,
+            "the retired exposure lane stays empty"
+        );
         // Nearest-first: the interior fixture at x=1 is entry 0, the exterior one at x=2 entry 1.
         let (int, ext) = (data.points[1], data.points[3]);
         assert!(

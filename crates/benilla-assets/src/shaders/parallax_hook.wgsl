@@ -392,16 +392,6 @@ fn parallax_blocker(hit: ParallaxHit, up: f32, d: f32) -> f32 {
     return (ray_depth - d) * PARALLAX_SHADOW_SOFTNESS * near;
 }
 
-// GFX (interior relief): how much a directionless light (a room's fill glow) brightens or dims
-// where the normal map tilts the surface toward or away from the fixture it comes from, `l` (unit,
-// toward the fixture): 1 + `strength` × (N·l − N_flat·l), never below 0. A flat map (N = N_flat)
-// is exactly 1, and the map's tilts average out to the flat surface, so the light's overall level
-// stays and only the detail catches it. A difference, not a ratio: no blow-up on a surface that
-// faces away from the fixture. `strength` 0 or a zero `l` (no fixture) is exactly 1.
-fn relief_tilt(n: vec3<f32>, n_flat: vec3<f32>, l: vec3<f32>, strength: f32) -> f32 {
-    return max(1.0 + strength * (dot(n, l) - dot(n_flat, l)), 0.0);
-}
-
 // GFX (depth occlusion): darken by how far the hit lies below its surroundings (1 = untouched),
 // a cheap stand-in for the grooves' lost light. `local` is the surroundings' depth at the hit
 // (`parallax_local_depth`): a broad low area (a lawn whose map sits deep everywhere) is level

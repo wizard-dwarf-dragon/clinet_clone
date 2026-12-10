@@ -180,7 +180,51 @@ real light, a sunlit surface is brighter than 1.0 and must not glow for that rea
 1. Phase 1 goes ahead as revised above, step 1 = the pipe plus models.
 2. No Classic: the old recipe is replaced.
 3. The tone curve: AgX (chosen in game at step 1).
-4. Real-time global illumination joins Phase 3 beside reflections.
+4. Real-time global illumination joins Phase 3 beside reflections. (Later the same day: GI moves
+   forward into the interior work, see "Realistic interiors and global illumination".)
+5. Realistic, no baked lighting; screen-space Radiance Cascades for GI; everything built so full ray
+   tracing can replace it piece by piece.
+
+## Realistic interiors and global illumination (decided 2026-12-10)
+
+You looked at Phase 1 step 4 part 3 in game and set the direction: **realistic light, Path of Exile
+or better, with no baked lighting**. The inherited interior system fakes light transport with
+patches: the artists' MOCV vertex bake, rooms that claim their lights (a light "stays in its room"),
+fixtures planted in doorways to stand in for daylight and for light from the next room, and five
+hand-tuned floors and gains. A real scene has none of that: walls stop light because they cast
+shadows, daylight comes in because the sun's shadow map says where the roof is, and rooms are filled
+by light bouncing off what the lamps hit.
+
+### The plan
+
+| Step | What | Replaces |
+|---|---|---|
+| A | **One lighting law indoors and out.** The sun, sky, moon and every light reach every surface; the sun's shadow map decides what is under a roof. The old baked path and its switch (`interiorLight`) go, with the room claims, the daylight and bleed fixtures, the day/bake floors, the doorway blends and the patch settings. Kept: light reach, light strength, the shadow dials. | the baked interiors, `interiorLight`, `interiorRoomGate`, `interiorAmbient`, `interiorDaylight`, `interiorBakeFloor`, `interiorGain`, `interiorFill` |
+| B | **Every significant light casts shadows**: a shadow atlas with a budget, cube maps sized by how much each light shows on screen, so walls stop light and doorways let it through. Lights below the budget are the far, weak ones. | the 16-caster limit and the room gate |
+| C | **Real-time GI: screen-space Radiance Cascades** (the Path of Exile 2 method): bounced light, colour bleed and sky occlusion from what is actually lit; cost independent of the number of lights. Later a world-space probe cache for what is off screen. | the bake, the ambient floors, the bounce knob |
+| D | Phase 1 step 4 part 4 (parallax self-shadow toward lights), then tuning. | |
+
+Between A and C rooms are lit by direct light only (plus a small constant fill): correct but
+high-contrast, darker than the old bake until GI lands.
+
+### Built for ray tracing later
+
+Full ray tracing is the end point. Bevy 0.18.1 already carries an experimental ray-traced lighting
+module (Solari, wgpu 27's experimental ray queries; the RTX 3070 has the hardware). So every piece is
+built behind a seam that a ray-traced version can replace without touching the rest:
+
+- **One light list.** All lights (sun, moon, every fixture, spells) in one GPU table with physical
+  units, no interior/exterior lanes. A ray tracer samples the same table (ReSTIR).
+- **Visibility is one question**: "how much of light L reaches point P?" Today shadow maps answer it;
+  later a shadow ray does. Shaders call one function, never a shadow map directly.
+- **Indirect light is one input**: the GI pass writes radiance the materials read. Radiance Cascades
+  trace their rays through a tracer function: the screen (depth buffer) now, hardware rays later; the
+  cascade structure stays.
+- **The scene stays traceable**: static geometry and materials stay in shared GPU buffers (static_gx's
+  pooled textures and records) with per-instance transforms, which is the shape an acceleration
+  structure is built from. No new lighting data is baked into vertices.
+- **Materials are physical**: albedo, normal, roughness, metal (Phase 2), the same inputs a path tracer
+  needs.
 
 ## Related work
 

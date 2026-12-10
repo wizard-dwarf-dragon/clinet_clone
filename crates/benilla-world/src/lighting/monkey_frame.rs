@@ -26,7 +26,7 @@
 //! | 16 `moon` | moonlight direction (toward the moon, unit) | moonlight intensity (gamma, 0 = off) |
 //! | 17 `surf` | normal-map strength (0 = off), fade start yd, fade end yd | green flip (1 = flip) |
 //! | 18 `relief` | terrain height-blend amount (0 = off), its softness, parallax depth yd (0 = off) | parallax fade-out distance yd |
-//! | 19 `relief_b` | parallax self-shadow strength (0 = off), depth occlusion strength (0 = off), the ground's parallax depth yd (0 = off) | interior relief strength (0 = off) |
+//! | 19 `relief_b` | parallax self-shadow strength (0 = off), depth occlusion strength (0 = off), the ground's parallax depth yd (0 = off) | unused |
 //! | 20 `modern` | MODERN sun gain, sky gain (1 = as tuned), 1 = this view is lit by the linear recipe | unused |
 //!
 //! GFX (moonlight): row 16 and `misc.w` belong to `lighting::moonlight`; the confidence is how far
@@ -137,8 +137,6 @@ pub struct MonkeyFrame {
     pub parallax_occlusion: f32,
     /// GFX (parallax): the ground's (terrain's) parallax depth, yd; 0 = off.
     pub parallax_depth_ground: f32,
-    /// GFX (interior relief): how far the normal maps tilt a room's fill light, 0..2; 0 = off.
-    pub interior_relief: f32,
     // ── MODERN (lighting): row 20 ──
     /// The linear recipe's sun gain (`modernSun`, 1 = as tuned).
     pub modern_sun: f32,
@@ -207,7 +205,7 @@ impl MonkeyFrame {
             self.parallax_shadow,
             self.parallax_occlusion,
             self.parallax_depth_ground,
-            self.interior_relief,
+            0.0,
         ];
         // z: only the world frame is packed here. Off-world light blobs (portraits, body panes,
         // the glue booth) carry no programme block, so their zero keeps them on the old recipe
@@ -271,7 +269,6 @@ mod tests {
             parallax_shadow: 43.0,
             parallax_occlusion: 44.0,
             parallax_depth_ground: 45.0,
-            interior_relief: 46.0,
             modern_sun: 47.0,
             modern_sky: 48.0,
             modern_point: 49.0,
@@ -289,7 +286,7 @@ mod tests {
         assert_eq!(r[16], [30.0, 31.0, 32.0, 33.0]);
         assert_eq!(r[17], [35.0, 36.0, 37.0, 38.0]);
         assert_eq!(r[18], [39.0, 40.0, 41.0, 42.0]);
-        assert_eq!(r[19], [43.0, 44.0, 45.0, 46.0]);
+        assert_eq!(r[19], [43.0, 44.0, 45.0, 0.0]);
         assert_eq!(r[20], [47.0, 48.0, 1.0, 49.0]);
     }
 

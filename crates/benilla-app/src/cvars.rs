@@ -1275,13 +1275,6 @@ pub(crate) const REGISTERED: &[Registered] = &[
         "benilla's own: parallax depth occlusion, grooves and gaps darken the deeper they are, 0..1 \
          (0 = Off; needs parallax)",
     ),
-    // GFX (interior relief): the normal maps catch a room's fill light.
-    ours(
-        "interiorRelief",
-        "0",
-        "benilla's own: interior relief, the surface detail of walls and floors catches the room's \
-         candle and fire glow, 0..2 (0 = Off; needs normalMaps)",
-    ),
     // GFX (moonlight): the moon as a light on top of the stock night.
     ours(
         "moonLight",
@@ -1465,8 +1458,8 @@ pub(crate) const REGISTERED: &[Registered] = &[
     ),
     // MONKEY (dynamic interiors): WMO interiors + their props light from the room's LIVE fixtures
     // instead of the MOCV bake / the baked prop probe (`static_gx.wgsl` `interior_room_light`;
-    // bridged by `dynamic_interior`). The three numeric knobs are live-tunable from chat —
-    // `/script SetCVar("interiorExposure", 2)` — which is how their defaults were found.
+    // bridged by `dynamic_interior`). The numeric knobs are live-tunable from chat —
+    // `/script SetCVar("interiorFill", 0.1)` — which is how their defaults were found.
     ours(
         "interiorLight",
         "1",
@@ -1481,11 +1474,6 @@ pub(crate) const REGISTERED: &[Registered] = &[
         "interiorFill",
         "0.08",
         "benilla's own: interior per-fixture bounce gain, 0..2",
-    ),
-    ours(
-        "interiorExposure",
-        "2.5",
-        "benilla's own: interior light-budget multiplier before the soft rolloff, 0.25..8",
     ),
     // MONKEY (soft falloff): the live scale on every interior fixture's AUTHORED attenuation
     // window (WMO MOLT `+0x28/+0x2c`; M2 sources bucket by intensity instead — their authored pair
@@ -3302,9 +3290,6 @@ pub(crate) const GRAPHICS_PRESETS: &[(&str, [&str; 5])] = &[
     // GFX (depth occlusion): beside self-shadow (it shades where the sun does not reach: indoors,
     // at night), at half strength so sunlit grooves, which both darken, do not turn muddy.
     ("parallaxOcclusion",    ["0",    "0",   "0",      "0.5",  "0.5"]),
-    // GFX (interior relief): rides the normal maps (a few ALU in the room-light loop, no march),
-    // so it follows their rungs.
-    ("interiorRelief",       ["0",    "0",   "1",      "1",    "1"]),
     ("zoneSkyboxes",         ["0",    "0",   "1",      "1",    "1"]),
     ("lampFog",              ["0",    "0",   "1",      "2",    "2"]),
     // GFX (volumetric light) / (moonlight): the shafts are a GPU pass (Medium = the cheap tier);
@@ -4280,7 +4265,7 @@ mod tests {
         let shadows = VideoConfig::default();
         let flag = |b: bool| if b { 1.0 } else { 0.0 };
         // MONKEY (volumetric fog): include the atmospheric tier in this fixed-size default table.
-        let lighting: [(&str, f32); 42] = [
+        let lighting: [(&str, f32); 41] = [
             // GFX (volumetric light) / (moonlight): the three new rows.
             ("volumetricLight", shadows.volumetric_light as f32),
             ("volumetricLightStrength", shadows.volumetric_light_strength),
@@ -4313,7 +4298,6 @@ mod tests {
             ("interiorLight", flag(shadows.interior_light)),
             ("interiorAmbient", shadows.interior_ambient),
             ("interiorFill", shadows.interior_fill),
-            ("interiorExposure", shadows.interior_exposure),
             ("interiorAttenScale", shadows.interior_atten_scale),
             ("interiorRoomGate", flag(shadows.interior_room_gate)),
             ("interiorDebug", shadows.interior_debug as f32),
@@ -4355,7 +4339,8 @@ mod tests {
         let welded: std::collections::BTreeSet<&str> = lighting.iter().map(|(n, _)| *n).collect();
         // MONKEY (volumetric fog): the atmospheric tier joins the default-consumer weld.
         // GFX (froxel volumetrics): and its Volume rung's own depth dial. 41 -> 42.
-        assert_eq!(welded.len(), 42, "the lighting lane welds 42 distinct rows");
+        // MODERN (lighting, step 4 part 3): `interiorExposure` retired. 42 -> 41.
+        assert_eq!(welded.len(), 41, "the lighting lane welds 41 distinct rows");
         for name in &welded {
             assert!(
                 REGISTERED.iter().any(|r| r.name == *name),
@@ -4655,7 +4640,7 @@ mod tests {
     /// disjointness that lets both labels be right at once.
     #[test]
     fn graphics_rows_are_registered_and_disjoint_from_the_lighting_ladder() {
-        assert_eq!(GRAPHICS_PRESETS.len(), 22, "add the row count with the row");
+        assert_eq!(GRAPHICS_PRESETS.len(), 21, "add the row count with the row");
         let cvars = fresh_registry();
         for (k, values) in GRAPHICS_PRESETS {
             assert!(cvars.get(k).is_some(), "{k}: not registered");
@@ -4855,7 +4840,6 @@ mod tests {
             ("interiorAttenScale", "1.6"),
             ("interiorBakeFloor", "0.12"),
             ("interiorDaylight", "0.0"),
-            ("interiorExposure", "2.5"),
             ("interiorFill", "0.08"),
             ("interiorGain", "0.75"),
             ("interiorLight", "1"),
@@ -4882,7 +4866,6 @@ mod tests {
             ("parallax", "1"),
             ("parallaxShadows", "1"),
             ("parallaxOcclusion", "0.5"),
-            ("interiorRelief", "1"),
             ("skyDither", "1"),
             ("skyQuality", "2"),
             ("spellLightGain", "0.25"),
@@ -5218,8 +5201,6 @@ mod tests {
                     // GFX (parallax self-shadow) / (depth occlusion)
                     "parallaxShadows" => video.parallax_shadows,
                     "parallaxOcclusion" => video.parallax_occlusion,
-                    // GFX (interior relief)
-                    "interiorRelief" => video.interior_relief,
                     _ => panic!("add the observer readback for {k}"),
                 };
                 assert_eq!(applied, value.parse::<f32>().unwrap(), "{name}/{k}");

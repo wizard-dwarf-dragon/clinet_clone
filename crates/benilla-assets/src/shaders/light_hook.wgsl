@@ -124,19 +124,25 @@ fn env_brdf(f0: f32, n_v: f32, alpha: f32) -> f32 {
     return f0 * ab.x + ab.y;
 }
 
-// The sky as a hemisphere: `sky` from above, `ground` from below, picked by the bumped normal for
-// the diffuse and by the reflected ray for the specular (Phase 3 replaces this with the real
-// surroundings). The crevice term shades both: a groove sees less sky, and reflects less of it.
-fn sky_light(s: Surface, sky: vec3<f32>, ground: vec3<f32>) -> vec3<f32> {
+// Light from two opposite sides of a direction: `toward` from where `axis` (unit) points, `away`
+// from the opposite side, picked by the bumped normal for the diffuse and by the reflected ray
+// for the specular. The crevice term shades both: a groove sees less of it, and reflects less.
+fn hemi_light(s: Surface, axis: vec3<f32>, toward: vec3<f32>, away: vec3<f32>) -> vec3<f32> {
     let n_v = max(dot(s.n, s.v), 1e-4);
-    let diffuse = mix(ground, sky, 0.5 + 0.5 * s.n.y);
+    let diffuse = mix(away, toward, 0.5 + 0.5 * dot(s.n, axis));
     let r = reflect(-s.v, s.n);
-    let env = mix(ground, sky, smoothstep(-0.2, 0.2, r.y));
+    let env = mix(away, toward, smoothstep(-0.2, 0.2, dot(r, axis)));
     let spec = env_brdf(DIELECTRIC_F0, n_v, s.alpha);
     // Specular occlusion follows the crevice term more steeply than the diffuse (Lagarde's
     // approximation, rough surfaces close to the diffuse term).
     let spec_occ = clamp(pow(n_v + s.cavity, exp2(-16.0 * s.alpha - 1.0)) - 1.0 + s.cavity, 0.0, 1.0);
     return s.cavity * s.albedo * (1.0 - spec) * diffuse + spec_occ * spec * env;
+}
+
+// The sky as a hemisphere: `sky` from above, `ground` from below (Phase 3 replaces this with the
+// real surroundings).
+fn sky_light(s: Surface, sky: vec3<f32>, ground: vec3<f32>) -> vec3<f32> {
+    return hemi_light(s, vec3<f32>(0.0, 1.0, 0.0), sky, ground);
 }
 
 // ---- Local lights (torches, fires, lamps, room fixtures) ----
@@ -244,4 +250,38 @@ fn exterior_light(
     // The extra light, as the share the old sum gave it.
     let extra_l = max(srgb_to_linear(amb_g + e.extra_g) - amb_l, vec3<f32>(0.0));
     return srgb_to_linear(e.filter_g) * (lin + e.points_l) + s.albedo * extra_l;
+}
+
+// ---- Room light (interiors) ----
+//
+// A room is lit by its fixtures (`point_light` each, cast-shadowed) and by their bounce, the
+// fill: light the walls and floor send back, so it comes mostly FROM the fixtures' side. The
+// bounce is a hemisphere around the direction to the fixtures, so the normal map shapes it as
+// the sky shapes an outdoor surface: a bump facing the lamp catches more of the bounce, one
+// facing away less. Under it all a directionless floor (the room's ambient, the daylight that
+// comes through doorways, a share of the authored bake).
+//
+// The fill and the floors are authored as the old room lane's light budget (`interiorAmbient`,
+// `interiorFill`, the day and bake floors): sRGB-encoded amounts the old lane multiplied by its
+// exposure (2.5 by default) and rolled off with `1 - exp(-x)`. `room_budget_linear` turns one
+// into linear light: decoded at the old default exposure, so dim corners (where the rolloff was
+// straight) keep their level; with no rolloff, light keeps adding up where it used to flatten,
+// and the tone curve rolls it off at the end like everything else.
+const ROOM_BUDGET_SCALE: f32 = 2.5;
+// The bounce's side-to-side gradient: a face turned to the fixtures gets (1 + this) of the
+// fill, one turned away (1 − this), sideways the fill exactly. As the sky's.
+const ROOM_FILL_GRADIENT: f32 = 0.5;
+
+fn room_budget_linear(b: vec3<f32>) -> vec3<f32> {
+    return srgb_to_linear(b * ROOM_BUDGET_SCALE);
+}
+
+// The bounce and the floor on a surface: `fill` the bounce (linear), `dir` the averaged
+// direction to the fixtures it comes from (unit when they agree, shorter where they pull apart,
+// zero when there are none: then the bounce is even), `floor_l` the directionless floor (linear).
+fn room_indirect(s: Surface, fill: vec3<f32>, dir: vec3<f32>, floor_l: vec3<f32>) -> vec3<f32> {
+    let len = length(dir);
+    let g = ROOM_FILL_GRADIENT * min(len, 1.0);
+    let axis = select(s.n, dir / max(len, 1e-6), len > 1e-6);
+    return hemi_light(s, axis, fill * (1.0 + g) + floor_l, fill * (1.0 - g) + floor_l);
 }

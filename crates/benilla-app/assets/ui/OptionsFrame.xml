@@ -609,7 +609,6 @@
                 parallax = "Parallax Depth",
                 parallaxShadows = "Parallax Self-Shadowing",
                 parallaxOcclusion = "Depth Occlusion",
-                interiorRelief = "Interior Relief",
                 -- GFX (interior rig): the ten rows of the interior lighting system a player
                 -- could not reach. Named for what they DO to a room, not for the quantity they
                 -- scale, since the quantity is the renderer's word and the room is the player's.
@@ -617,7 +616,6 @@
                 interiorDaylight = "Indoor Daylight",
                 interiorFill = "Interior Bounce Light",
                 interiorBakeFloor = "Unlit Room Floor",
-                interiorExposure = "Interior Light Budget",
                 interiorAttenScale = "Interior Light Reach",
                 interiorRoomGate = "Lights Stay in Their Room",
                 interiorShadowCasters = "Indoor Shadow Maps",
@@ -844,12 +842,6 @@
                         .. "leaves a room nobody lit rendering black - something the original "
                         .. "cannot do. This keeps a share of the painted lighting in exactly "
                         .. "those rooms. At 0 they go black.",
-                    INTERIOR_LIGHT_BUDGET =
-                        "How much light indoor sources are allowed to add before the result is "
-                        .. "rolled back into range.\n\n"
-                        .. "Higher makes lit rooms brighter and more contrasty; lower makes them "
-                        .. "flatter and dimmer. This is the main dial for how dramatic indoor "
-                        .. "lighting looks.",
                     INTERIOR_LIGHT_REACH =
                         "How far each indoor flame's light carries past the distance its artist "
                         .. "marked.\n\n"
@@ -947,14 +939,6 @@
                         .. "floor, keep their brightness.\n\n"
                         .. "100% is full, 0 is off. Works indoors and at night too, where "
                         .. "self-shadowing cannot. Needs Parallax Depth.",
-                    INTERIOR_RELIEF =
-                        "Indoors, most of the light is the soft glow of the room's candles and "
-                        .. "fires, and that glow comes from no direction, so surface detail "
-                        .. "barely showed. This lets it come from its fire: board edges and "
-                        .. "stones facing the flame catch it, those facing away dim, and the "
-                        .. "room keeps its overall brightness.\n\n"
-                        .. "100% is the intended strength, up to 200% stronger, 0 is off. Needs "
-                        .. "Normal Maps and Dynamic Interior Lighting. Costs next to nothing.",
                     TORCH_SOFT =
                         "How soft the edge of a torch shadow is where the object meets the "
                         .. "ground. Low is hard and crisp; high spreads the edge the way a real "
@@ -1137,13 +1121,11 @@
                 parallax = "Глубина параллакса",
                 parallaxShadows = "Самозатенение параллакса",
                 parallaxOcclusion = "Затемнение углублений",
-                interiorRelief = "Рельеф в помещениях",
                 -- GFX (interior rig)
                 interiorAmbient = "Общий свет в помещениях",
                 interiorDaylight = "Дневной свет в помещениях",
                 interiorFill = "Отражённый свет в помещениях",
                 interiorBakeFloor = "Освещение комнат без источников",
-                interiorExposure = "Световой бюджет помещений",
                 interiorAttenScale = "Дальность света в помещениях",
                 interiorRoomGate = "Свет не проходит сквозь стены",
                 interiorShadowCasters = "Карты теней в помещениях",
@@ -1375,12 +1357,6 @@
                         .. "никто не освещает, становится чёрной — чего оригинал не умеет. Это "
                         .. "сохраняет долю нарисованного света именно в таких комнатах. При 0 они "
                         .. "чернеют.",
-                    INTERIOR_LIGHT_BUDGET =
-                        "Сколько света источникам в помещении позволено добавить, прежде чем "
-                        .. "результат мягко возвращается в диапазон.\n\n"
-                        .. "Больше — освещённые комнаты ярче и контрастнее; меньше — площе и "
-                        .. "тусклее. Это главный регулятор того, насколько выразительно выглядит "
-                        .. "свет в помещениях.",
                     INTERIOR_LIGHT_REACH =
                         "Насколько далеко свет каждого пламени в помещении уходит за отметку, "
                         .. "поставленную художником.\n\n"
@@ -1479,15 +1455,6 @@
                         .. "свою яркость.\n\n"
                         .. "100% — полностью, 0 — отключено. Работает и в помещениях, и ночью, "
                         .. "где самозатенение не действует. Нужна глубина параллакса.",
-                    INTERIOR_RELIEF =
-                        "В помещениях большая часть света — мягкое сияние свечей и очагов, и "
-                        .. "оно не идёт ни откуда, поэтому рельеф поверхностей почти не был "
-                        .. "виден. Теперь это сияние идёт от своего огня: края досок и камни, "
-                        .. "обращённые к пламени, освещены, отвёрнутые — темнее, а общая "
-                        .. "яркость комнаты не меняется.\n\n"
-                        .. "100% — задуманная сила, до 200% — сильнее, 0 — отключено. Нужны "
-                        .. "карты нормалей и динамическое освещение помещений. Почти ничего не "
-                        .. "стоит.",
                     TORCH_SOFT =
                         "Насколько мягок край тени от огня там, где предмет касается пола. "
                         .. "Низкое значение — резкий край, высокое — размытый, как от "
@@ -1706,7 +1673,7 @@
                 "RowCharacterShadowRate", "RowWorldShadowRate",
                 "RowTorchShadowDarkness",
                 -- GFX (interior rig): the ten interior-lighting rows, likewise appended.
-                "RowInteriorExposure", "RowInteriorAmbient", "RowInteriorDaylight",
+                "RowInteriorAmbient", "RowInteriorDaylight",
                 "RowInteriorFill", "RowInteriorAttenScale", "RowInteriorBakeFloor",
                 "RowInteriorRoomGate",
                 "RowInteriorShadowCasters", "RowInteriorShadowDynamic",
@@ -1720,7 +1687,7 @@
                 -- GFX (height blend): seated under Normal Maps, appended here likewise.
                 "RowHeightBlend",
                 -- GFX (parallax, step 5): the surface relief rows, seated under Height Blending.
-                "RowParallax", "RowParallaxShadows", "RowParallaxOcclusion", "RowInteriorRelief",
+                "RowParallax", "RowParallaxShadows", "RowParallaxOcclusion",
             },
             -- Guild Names is a child of Player Names (UIOptionsFrame.lua:703-709).
             Nameplates = {
@@ -2394,7 +2361,7 @@
                 -- GFX (interior rig): every row below shapes what the live-fixture lane draws, so
                 -- the lane's own switch is their master — the same rule `RowInteriorShadows`
                 -- above already follows.
-                for _, rkey in ipairs({"RowInteriorExposure", "RowInteriorAmbient",
+                for _, rkey in ipairs({"RowInteriorAmbient",
                         "RowInteriorDaylight", "RowInteriorFill", "RowInteriorAttenScale",
                         "RowInteriorBakeFloor", "RowInteriorRoomGate"}) do
                     OptionsRow_SetEnabled(getglobal(base .. rkey), interior)
@@ -4119,24 +4086,11 @@
                                                 OptionsSliderRow_Setup(self, 0, 1, 0.05)
                                             </OnLoad></Scripts>
                                         </Frame>
-                                        <!-- GFX (interior relief): 0 to 200%. 0 is off; the CVar clamps to 0..2. -->
-                                        <Frame name="$parentRowInteriorRelief" inherits="OptionsSliderRowTemplate">
-                                            <Anchors>
-                                                <Anchor point="TOPLEFT" relativeTo="$parentRowParallaxOcclusion" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
-                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowParallaxOcclusion" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
-                                            </Anchors>
-                                            <Scripts><OnLoad>
-                                                OptionsRow_OnLoad(self, "interiorRelief",
-                                                    BENILLA_ADVGFX.interiorRelief,
-                                                    "BENILLA_TOOLTIP_INTERIOR_RELIEF")
-                                                OptionsSliderRow_Setup(self, 0, 2, 0.05)
-                                            </OnLoad></Scripts>
-                                        </Frame>
                                         <Frame name="$parentRowCharacterShadows" inherits="OptionsCheckboxRowTemplate">
                                             <Anchors>
                                                 <!-- MONKEY (post): screen effects sit immediately above this one. -->
-                                                <Anchor point="TOPLEFT" relativeTo="$parentRowInteriorRelief" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
-                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowInteriorRelief" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                                <Anchor point="TOPLEFT" relativeTo="$parentRowParallaxOcclusion" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowParallaxOcclusion" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
                                             </Anchors>
                                             <Scripts><OnLoad>
                                                 OptionsRow_OnLoad(self, "characterShadows",
@@ -4300,26 +4254,10 @@
                                                     "BENILLA_TOOLTIP_INTERIOR_LIGHT")
                                             </OnLoad></Scripts>
                                         </Frame>
-                                        <Frame name="$parentRowInteriorExposure" inherits="OptionsSliderRowTemplate">
+                                        <Frame name="$parentRowInteriorAmbient" inherits="OptionsSliderRowTemplate">
                                             <Anchors>
                                                 <Anchor point="TOPLEFT" relativeTo="$parentRowInteriorLight" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
                                                 <Anchor point="TOPRIGHT" relativeTo="$parentRowInteriorLight" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
-                                            </Anchors>
-                                            <Scripts><OnLoad>
-                                                -- The CVar's own clamp, 0.25..8, and the
-                                                -- shipped 2.5 lands on a stop. No `fmt`: the value
-                                                -- IS a multiplier, so the default percent reads
-                                                -- "250%" and means it.
-                                                OptionsRow_OnLoad(self, "interiorExposure",
-                                                    BENILLA_ADVGFX.interiorExposure,
-                                                    "BENILLA_TOOLTIP_INTERIOR_LIGHT_BUDGET")
-                                                OptionsSliderRow_Setup(self, 0.25, 8, 0.25)
-                                            </OnLoad></Scripts>
-                                        </Frame>
-                                        <Frame name="$parentRowInteriorAmbient" inherits="OptionsSliderRowTemplate">
-                                            <Anchors>
-                                                <Anchor point="TOPLEFT" relativeTo="$parentRowInteriorExposure" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
-                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowInteriorExposure" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
                                             </Anchors>
                                             <Scripts><OnLoad>
                                                 -- The groove offers 0..0.1 inside the CVar's

@@ -2,7 +2,7 @@
 //!
 //! THE SEAM. With `interiorLight` on, a WMO's interior groups light from the room law —
 //! `interiorAmbient` + the fixtures that claim the room, and no sun (`static_gx.wgsl`'s
-//! `interior_room_light`, folded through the `1 - exp(-x*interiorExposure)` rolloff). Everything
+//! `interior_room_light`, in linear light since Phase 1 step 4 part 3). Everything
 //! around a doorway does NOT: an EXTERIOR-class group (the Goldshire inn's shell), and an
 //! EXT/TRANS-class BATCH of an interior group, both keep the reference sky law by day
 //! (`static_gx.wgsl` ~:1242 — `day_w = {TRANS: MOCV alpha, EXT: 1} x sun_w`, blended toward the
@@ -68,8 +68,8 @@ use benilla_formats::{PortalGraph, WmoGroupInfo};
 use bevy::prelude::*;
 
 use super::{
-    DynamicInteriors, FireLightGain, LightLane, LightLitRooms, LightReach, SpellFxLight,
-    SpellLightGain, SyntheticFireLight, WorldPointLight, WowLighting,
+    DynamicInteriors, FireLightGain, LightLane, LightLitRooms, LightReach, ModernLight,
+    SpellFxLight, SpellLightGain, SyntheticFireLight, WorldPointLight, WowLighting,
 };
 
 /// A `PointLight` that IS the daylight standing in one exterior-facing opening. Spawned with the
@@ -410,17 +410,21 @@ pub fn daylight_authored_reach(diag: f32) -> f32 {
     daylight_reach(diag) / benilla_formats::room_claim::CLAIM_ATTEN_SCALE
 }
 
-// MONKEY (daylight fixtures): the interior pool's PROFILE, MIRRORED from the block
-// `static_gx.wgsl` and `wow_model.wgsl` carry ("MONKEY (soft falloff)") — the same mirror
-// `benilla_app::torch_shadow` keeps for its caster ranking, and for the same reason: this module
-// has to predict the shader's own answer at the door, and predicting it with a different curve
-// would calibrate against a pool that is not the one being drawn. **Keep the four in sync.**
-const INTERIOR_WRAP: f32 = 0.5;
-const INTERIOR_CORE_YD: f32 = 1.75;
-const INTERIOR_CORE_GAIN: f32 = 1.5;
-const INTERIOR_DIRECT_POW: f32 = 10.0;
+// MODERN (lighting, Phase 1 step 4 part 3): the room light's PROFILE, MIRRORED from
+// `light_hook.wgsl` (`point_atten`, `point_color_linear`, `room_budget_linear`, `room_indirect`)
+// and the `interior_room_light` loops of `static_gx.wgsl` / `wow_model.wgsl`: this module has to
+// predict the shader's own answer at a door, and predicting it with a different curve would
+// calibrate against a pool that is not the one being drawn. **Keep them in sync.**
+const POINT_CORE_YD: f32 = 0.5;
+const POINT_GAIN: f32 = 2.5;
+const ROOM_BUDGET_SCALE: f32 = 2.5;
+const ROOM_FILL_GRADIENT: f32 = 0.5;
+const SKY_GRADIENT: f32 = 0.5;
 const INTERIOR_FILL_SPAN: f32 = 1.5;
 const INTERIOR_FILL_POW: f32 = 1.0;
+/// The strongest a calibrated fixture may be packed (`hue × I`): the linear lane has no ceiling
+/// of its own, this only bounds the solve.
+const CAL_I_MAX: f32 = 16.0;
 
 /// `(clamp01(1 - (d/r)^p))^2` — `static_gx.wgsl`'s `interior_window`.
 fn interior_window(d: f32, r: f32, p: f32) -> f32 {
@@ -428,13 +432,77 @@ fn interior_window(d: f32, r: f32, p: f32) -> f32 {
     w * w
 }
 
-/// The shader's DIRECT term at `d` yards on a surface whose normal sees the fixture at `ndl`, for a
-/// fixture of effective radius `r_eff` and committed colour 1 — i.e. the factor the packed colour
-/// is multiplied by. `atten * nl * window`, the three lines of `interior_room_light`.
-fn direct_profile(d: f32, ndl: f32, r_eff: f32) -> f32 {
-    let atten = INTERIOR_CORE_GAIN / (1.0 + (d / INTERIOR_CORE_YD).powi(2));
-    let nl = ((ndl + INTERIOR_WRAP) / (1.0 + INTERIOR_WRAP)).max(0.0);
-    atten * nl * interior_window(d, r_eff, INTERIOR_DIRECT_POW)
+/// The sRGB transfer, extended past 1 on its power segment — `light_hook::srgb_to_linear`.
+fn srgb_to_linear(x: f32) -> f32 {
+    let x = x.max(0.0);
+    if x <= 0.04045 {
+        x / 12.92
+    } else {
+        ((x + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+/// `light_hook::room_budget_linear`: an amount in the old room budget's units as linear light.
+fn room_budget_linear(b: f32) -> f32 {
+    srgb_to_linear(b * ROOM_BUDGET_SCALE)
+}
+
+/// `light_hook::point_atten`: inverse square with a soft core, windowed to zero at `range`.
+fn point_atten(d: f32, range: f32) -> f32 {
+    let d2 = d * d;
+    let q = d2 / (range * range).max(1e-4);
+    let w = (1.0 - q * q).clamp(0.0, 1.0);
+    POINT_GAIN * w * w / (d2 + POINT_CORE_YD * POINT_CORE_YD)
+}
+
+/// One room fixture's light (linear, before the albedo) at `d` yards on a surface that sees it at
+/// `ndl`, packed colour `c` (raw: hue × intensity), claim weight `w`, reach `r_eff`, packed fill gain `k_fill`, the
+/// `modernPoint` gain `point_gain`: its direct light (`point_color_linear(c) × point_atten × N.L`)
+/// plus its bounce, which the shader takes from the fixture's side (`room_indirect`, so a face
+/// turned to it gets `1 + ROOM_FILL_GRADIENT × N.L` of it).
+#[allow(clippy::too_many_arguments)] // the shader loop's own inputs, one each
+fn fixture_light(
+    c: [f32; 3],
+    w: f32,
+    d: f32,
+    ndl: f32,
+    r_eff: f32,
+    k_fill: f32,
+    point_gain: f32,
+) -> [f32; 3] {
+    let peak = c[0].max(c[1]).max(c[2]).max(1.0);
+    let c_norm = c.map(|x| x.max(0.0) / peak);
+    let direct = point_atten(d, r_eff) * ndl.max(0.0) * point_gain * w;
+    let grey = 0.299 * c_norm[0] + 0.587 * c_norm[1] + 0.114 * c_norm[2];
+    let fw = k_fill * interior_window(d, INTERIOR_FILL_SPAN * r_eff, INTERIOR_FILL_POW) * w;
+    let tilt = 1.0 + ROOM_FILL_GRADIENT * ndl.clamp(-1.0, 1.0);
+    let mut out = [0.0; 3];
+    for i in 0..3 {
+        out[i] = srgb_to_linear(c_norm[i]) * peak * direct
+            + room_budget_linear(0.5 * (c_norm[i] + grey) * fw) * tilt;
+    }
+    out
+}
+
+/// The smallest `I` in `[0, CAL_I_MAX]` whose light `f(I)` reaches `target` (`f` rising in `I`):
+/// 0 when `f(0)` already does, `CAL_I_MAX` when nothing does.
+fn solve_intensity(target: f32, f: impl Fn(f32) -> f32) -> f32 {
+    if f(0.0) >= target {
+        return 0.0;
+    }
+    if f(CAL_I_MAX) <= target {
+        return CAL_I_MAX;
+    }
+    let (mut lo, mut hi) = (0.0f32, CAL_I_MAX);
+    for _ in 0..40 {
+        let mid = 0.5 * (lo + hi);
+        if f(mid) < target {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    hi
 }
 
 /// MONKEY (night fade): a three-line mirror of `global_light`'s private `sun_shadow_strength` — the
@@ -454,40 +522,30 @@ fn luminance(c: [f32; 3]) -> f32 {
     0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
 }
 
-/// **THE CALIBRATION.** The packed intensity `I` in `[0, 1]` that makes the room law's result at the
-/// door equal the reference sunlit result there.
+/// **THE CALIBRATION.** The packed intensity `I` that makes the room light at the door equal the
+/// exterior law's light there (MODERN: both linear, before the albedo; Rec.709 luminance).
 ///
-/// The room law is `illum = 1 - exp(-(direct + fill + interiorAmbient) * interiorExposure)` and the
-/// reference is `lit_int_base = clamp(ambient + diffuse*N.L)`, so with `T` the reference's luminance
-/// the required illumination is `X = -ln(1 - T) / exposure`. Both the direct and the FILL term ride
-/// the same committed colour (`c_norm`, and `c_fill` is a half-desaturated mix of it, which
-/// preserves luminance), so both are linear in `I`:
-///
-/// ```text
-/// X = hue_lum * I * (A + interiorFill * W_fill) + interiorAmbient
-/// ```
-///
-/// `I` is clamped to 1 because the shader NORMALISES the committed colour
-/// (`c_norm = c / max(1, max channel)`): past a peak of 1 the extra intensity is divided straight
-/// back out, so an uncalibratable opening saturates rather than silently reading as if it carried
-/// more light than it does. `I = 0` when the room already exceeds the target from its ambient floor
-/// alone.
+/// The room side is the fixture's own light at its calibration point (`cal_d` yards away, seen at
+/// `cal_ndl`: [`fixture_light`] of `hue × I`) plus the room's ambient floor; the fixture's
+/// effective reach is `r_eff`, `point_gain` the `modernPoint` gain. `I = 0` when the room already
+/// reaches the target from its ambient floor alone.
 pub fn daylight_intensity(
     target_lum: f32,
-    hue_lum: f32,
-    a_direct: f32,
-    w_fill: f32,
+    hue: [f32; 3],
+    cal_d: f32,
+    cal_ndl: f32,
+    r_eff: f32,
     knobs: &DynamicInteriors,
+    point_gain: f32,
 ) -> f32 {
-    // `1 - exp(-x)` never reaches 1, so a reference luminance of exactly 1 has no finite solution;
-    // 0.999 is a thousandth of a byte-step short and keeps the log finite.
-    let t = target_lum.clamp(0.0, 0.999);
-    let x = -(1.0 - t).ln() / knobs.exposure.max(1e-3);
-    let denom = hue_lum.max(1e-3) * (a_direct + knobs.fill.max(0.0) * w_fill);
-    if denom <= 1e-6 {
-        return 0.0;
-    }
-    ((x - knobs.ambient) / denom).clamp(0.0, 1.0)
+    let k_fill = knobs.fill.max(0.0) * knobs.interior_gain;
+    let floor = room_budget_linear(knobs.ambient.max(0.0) * knobs.interior_gain);
+    solve_intensity(target_lum, |i| {
+        let c = hue.map(|h| h * i);
+        luminance(fixture_light(
+            c, 1.0, cal_d, cal_ndl, r_eff, k_fill, point_gain,
+        )) + floor
+    })
 }
 
 /// The day's own colour and brightness AT A FLOOR, as the reference law renders it — the target the
@@ -503,17 +561,20 @@ pub fn daylight_intensity(
 /// to floorboard. A wall at the same door reads a different `N.L` under both laws, and no single
 /// point source can match a directional one on every normal at once; the floor is the surface the
 /// eye compares across the threshold.
-pub fn daylight_target(light: &WowLighting) -> ([f32; 3], f32, f32) {
-    // `static_gx.wgsl`: `L = -normalize(light_sun.xyz)`, `ndotl = max(dot(N, L), 0)`.
+pub fn daylight_target(light: &WowLighting, modern: &ModernLight) -> ([f32; 3], f32, f32) {
+    // `light_hook::exterior_light` on a floor (normal up): the sun's linear share at N.L, plus the
+    // sky from above (`sky_pair`'s `up`).
     let l = -light.sun_dir.normalize_or_zero();
     let ndotl = l.y.max(0.0);
     let mut target = [0.0f32; 3];
     let mut peak = 0.0f32;
     for (i, channel) in target.iter_mut().enumerate() {
-        *channel = (light.ambient[i] + light.diffuse[i] * ndotl).clamp(0.0, 1.0);
+        let amb = srgb_to_linear(light.ambient[i]);
+        let sun = (srgb_to_linear(light.ambient[i] + light.diffuse[i]) - amb).max(0.0) * modern.sun;
+        *channel = sun * ndotl + amb * modern.sky * (1.0 + SKY_GRADIENT);
         peak = peak.max(*channel);
     }
-    let hue = if peak > 1e-4 {
+    let hue = if peak > 1e-6 {
         [target[0] / peak, target[1] / peak, target[2] / peak]
     } else {
         [0.0; 3]
@@ -1215,6 +1276,7 @@ pub fn update_daylight_fixtures(
     mut commands: Commands,
     light: Res<WowLighting>,
     knobs: Res<DynamicInteriors>,
+    modern: Option<Res<ModernLight>>,
     // MONKEY (portal bleed): `Without<BleedFixture>` -- a bleed fixture wears `DaylightFixture` as
     // its marker (for the packer's `interiorGain` skip and `torch_shadow`'s caster refusal) but is
     // aimed by `update_bleed_fixtures` instead, from the room next door rather than from the sun.
@@ -1231,12 +1293,12 @@ pub fn update_daylight_fixtures(
     time: Res<Time>,
     mut last_dump: Local<f64>,
 ) {
-    let (hue, target_lum, sun_w) = daylight_target(&light);
+    let modern = modern.map_or_else(ModernLight::default, |m| *m);
+    let (hue, target_lum, sun_w) = daylight_target(&light, &modern);
     // The room lane being off is the feature being off: with `interiorLight 0` every interior
     // surface is back on its MOCV bake, nothing reads the interior half of the point table, and a
     // daylight fixture would be a slot spent on a lane nobody is listening to.
-    let day = knobs.enabled && sun_w > 1e-3 && target_lum > 1e-3;
-    let hue_lum = luminance(hue);
+    let day = knobs.enabled && sun_w > 1e-3 && target_lum > 1e-6;
     let mut lit: Vec<(Entity, DaylightFixture, f32)> = Vec::new();
     for (e, fx, reach, pl) in &mut fixtures {
         let intensity = if day {
@@ -1244,9 +1306,15 @@ pub fn update_daylight_fixtures(
             // `interior_reach(authored, interiorAttenScale)` the packer folds into the colour row's
             // `.w`, so the profile predicted here is the profile drawn.
             let r_eff = super::interior_reach(reach.map_or(fx.reach, |r| r.0), knobs.atten_scale);
-            let a = direct_profile(fx.cal_d, fx.cal_ndl, r_eff);
-            let w_fill = interior_window(fx.cal_d, INTERIOR_FILL_SPAN * r_eff, INTERIOR_FILL_POW);
-            daylight_intensity(target_lum, hue_lum, a, w_fill, &knobs) * sun_w
+            daylight_intensity(
+                target_lum,
+                hue,
+                fx.cal_d,
+                fx.cal_ndl,
+                r_eff,
+                &knobs,
+                modern.point,
+            ) * sun_w
         } else {
             0.0
         };
@@ -1749,21 +1817,6 @@ fn claim_fade_weight(radius: f32, slack: f32, entry: f32, center: Vec3, p: Vec3)
     entry * (1.0 - t * t * (3.0 - 2.0 * t))
 }
 
-/// `INTERIOR_CORE_GAIN / (1 + (d/INTERIOR_CORE_YD)^2)` — the shader's soft-core inverse square, split
-/// out of [`direct_profile`] because the bleed lane measures IRRADIANCE (no surface, so no `N.L`)
-/// while the daylight calibration measures a floor fragment.
-fn core_atten(d: f32) -> f32 {
-    INTERIOR_CORE_GAIN / (1.0 + (d / INTERIOR_CORE_YD).powi(2))
-}
-
-/// `c / max(1, max channel)` — `static_gx.wgsl`'s `c_norm`. The table commits raw over-gamut colour
-/// x intensity and the shader normalises it per fixture, so anything predicting the shader's answer
-/// has to normalise it too.
-fn commit_norm(c: [f32; 3]) -> [f32; 3] {
-    let peak = c[0].max(c[1]).max(c[2]).max(1.0);
-    [c[0] / peak, c[1] / peak, c[2] / peak]
-}
-
 /// `WOW_BLEED=0` — the feature's own kill switch, read once, for the same A/B reason
 /// [`daylight_modes`] has one. Anything else (absent included) leaves it on.
 fn bleed_enabled() -> bool {
@@ -1835,17 +1888,17 @@ const BLEED_EVAL_PERIOD: f64 = 0.1;
 #[derive(Clone, Copy)]
 struct BleedSource<'a> {
     pos: Vec3,
-    /// Committed colour, NORMALISED like the shader's `c_norm`.
-    c_norm: [f32; 3],
+    /// Committed colour: hue × intensity × the dials, as packed.
+    c: [f32; 3],
     r_eff: f32,
     claims: Option<&'a LightLitRooms>,
 }
 
-/// The irradiance (direct + fill, as a colour) the fixtures claiming `group` of `instance` deliver
-/// at `p` — `static_gx.wgsl`'s `interior_room_light` with `N.L` pinned to 1 and the ambient floor
-/// left out. The floor is excluded because the OTHER side has its own copy of it; carrying the
-/// neighbour's across would make every doorway in the world transmit `interiorAmbient` as if it were
-/// light, and every room would end up at twice its own floor.
+/// The light (direct + fill, linear, as a colour) the fixtures claiming `group` of `instance`
+/// deliver at `p` — `interior_room_light` with `N.L` pinned to 1 and the ambient floor left out.
+/// The floor is excluded because the OTHER side has its own copy of it; carrying the neighbour's
+/// across would make every doorway in the world transmit `interiorAmbient` as if it were light, and
+/// every room would end up at twice its own floor.
 fn room_irradiance(
     sources: &[BleedSource<'_>],
     extra: &[(Vec3, [f32; 3], f32)],
@@ -1853,22 +1906,22 @@ fn room_irradiance(
     instance: Entity,
     group: u16,
     k_fill: f32,
+    point_gain: f32,
 ) -> [f32; 3] {
     let mut direct = [0.0f32; 3];
     let mut fill = [0.0f32; 3];
-    let mut add = |pos: Vec3, c_norm: [f32; 3], r_eff: f32, w: f32| {
+    let mut add = |pos: Vec3, c: [f32; 3], r_eff: f32, w: f32| {
         let d = (pos - p).length();
         if d > INTERIOR_FILL_SPAN * r_eff {
             return;
         }
-        let a = core_atten(d) * interior_window(d, r_eff, INTERIOR_DIRECT_POW) * w;
-        let fw = k_fill * interior_window(d, INTERIOR_FILL_SPAN * r_eff, INTERIOR_FILL_POW) * w;
-        // The fill is HALF-DESATURATED and taken as a MAX over fixtures, exactly like the shader: an
+        // The direct light sums; the fill is the MAX over fixtures, exactly like the shader: an
         // ambient room glow that summed would scale with the candle count.
-        let grey = 0.299 * c_norm[0] + 0.587 * c_norm[1] + 0.114 * c_norm[2];
+        let dl = fixture_light(c, w, d, 1.0, r_eff, 0.0, point_gain);
+        let fl = fixture_light(c, w, d, 0.0, r_eff, k_fill, 0.0);
         for i in 0..3 {
-            direct[i] += c_norm[i] * a;
-            fill[i] = fill[i].max(0.5 * (c_norm[i] + grey) * fw);
+            direct[i] += dl[i];
+            fill[i] = fill[i].max(fl[i] * (1.0 + ROOM_FILL_GRADIENT));
         }
     };
     for s in sources {
@@ -1882,14 +1935,14 @@ fn room_irradiance(
         }
         let w = claim_weight(s.claims, instance, group, p);
         if w > 0.0 {
-            add(s.pos, s.c_norm, s.r_eff, w);
+            add(s.pos, s.c, s.r_eff, w);
         }
     }
     // The ONE level of chaining: another doorway's bleed, standing in the room being sampled, with
     // the value pass A gave it. It claims that room hard (both its sides are MOLR seeds), so its
     // weight there is 1.
-    for (pos, c_norm, r_eff) in extra {
-        add(*pos, *c_norm, *r_eff, 1.0);
+    for (pos, c, r_eff) in extra {
+        add(*pos, *c, *r_eff, 1.0);
     }
     [
         direct[0] + fill[0],
@@ -1925,35 +1978,32 @@ fn claim_weight(claims: Option<&LightLitRooms>, instance: Entity, group: u16, p:
     0.0
 }
 
-/// The packed intensity in `[0, 1]` that makes this fixture deliver `BLEED_K x lit` at the portal
-/// plane, and the hue it delivers it in (the brighter side's own chroma renormalised to peak 1 — what
-/// the packed colour carries, so the shader's `c_norm` reads back exactly `hue * I` while `I <= 1`).
+/// The packed intensity that makes this fixture deliver `BLEED_K x lit` at the portal plane, and
+/// the hue it delivers it in (the brighter side's own chroma renormalised to peak 1, so the packed
+/// colour is `hue * I`). Both sides are the room light's own linear units ([`room_irradiance`]), so
+/// a budget matched against a budget stays matched however the room is tuned.
 ///
-/// Both sides of the equality are IRRADIANCE in the room lane's own pre-rolloff units, so no exposure
-/// inversion is involved and the answer cannot be perturbed by the user's `interiorExposure` — a
-/// budget matched against a budget stays matched however the rolloff is tuned. That is the difference
-/// from the daylight calibration, which has to hit a DISPLAY value the reference sky law is already
-/// rendering a plank away.
-fn bleed_intensity(lit: [f32; 3], r_eff: f32, k_fill: f32) -> ([f32; 3], f32) {
+/// What this fixture is worth at the portal plane: it stands NUDGE_YD from it. The fill is taken as
+/// ADDITIVE here where the shader takes a max over fixtures — at half a yard the bleed wins that max
+/// against anything else in the room, and where it does not the fixture simply lands a touch under
+/// nominal, which errs toward the dark side of the trade.
+fn bleed_intensity(lit: [f32; 3], r_eff: f32, k_fill: f32, point_gain: f32) -> ([f32; 3], f32) {
     let peak = lit[0].max(lit[1]).max(lit[2]);
-    if peak <= 1e-6 {
+    if peak <= 1e-9 {
         return ([0.0; 3], 0.0);
     }
     let hue = [lit[0] / peak, lit[1] / peak, lit[2] / peak];
-    let hue_lum = luminance(hue).max(1e-3);
-    // What this fixture is worth at the portal plane: it stands NUDGE_YD from it. The fill is taken
-    // as ADDITIVE here where the shader takes a max over fixtures — at half a yard the bleed wins that
-    // max against anything else in the room, and where it does not the fixture simply lands a touch
-    // under nominal, which errs toward the dark side of the trade.
-    let self_factor = core_atten(NUDGE_YD) * interior_window(NUDGE_YD, r_eff, INTERIOR_DIRECT_POW)
-        + k_fill * interior_window(NUDGE_YD, INTERIOR_FILL_SPAN * r_eff, INTERIOR_FILL_POW);
-    if self_factor <= 1e-6 {
-        return (hue, 0.0);
-    }
-    (
-        hue,
-        (BLEED_K * luminance(lit) / (hue_lum * self_factor)).clamp(0.0, 1.0),
-    )
+    let i = solve_intensity(BLEED_K * luminance(lit), |i| {
+        luminance(bleed_self(hue.map(|h| h * i), r_eff, k_fill, point_gain))
+    });
+    (hue, i)
+}
+
+/// A bleed fixture's own light at the portal plane, as [`room_irradiance`] counts it.
+fn bleed_self(c: [f32; 3], r_eff: f32, k_fill: f32, point_gain: f32) -> [f32; 3] {
+    let dl = fixture_light(c, 1.0, NUDGE_YD, 1.0, r_eff, 0.0, point_gain);
+    let fl = fixture_light(c, 1.0, NUDGE_YD, 0.0, r_eff, k_fill, 0.0);
+    [0, 1, 2].map(|i| dl[i] + fl[i] * (1.0 + ROOM_FILL_GRADIENT))
 }
 
 /// Re-aim every bleed fixture at this frame's room light — see the PORTAL BLEED block above for the
@@ -1970,6 +2020,7 @@ fn bleed_intensity(lit: [f32; 3], r_eff: f32, k_fill: f32) -> ([f32; 3], f32) {
 pub fn update_bleed_fixtures(
     mut commands: Commands,
     knobs: Res<DynamicInteriors>,
+    modern: Option<Res<ModernLight>>,
     fire_gain: Res<FireLightGain>,
     // MONKEY (spellLightGain): the spell lane's own dial, mirrored here for the same reason the fire
     // one is — a doorway carries what its neighbour room is WORTH after the dials, not before.
@@ -2011,6 +2062,7 @@ pub fn update_bleed_fixtures(
     let now_s = time.elapsed_secs_f64();
     let urgent = !added.is_empty()
         || knobs.is_changed()
+        || modern.as_ref().is_some_and(|m| m.is_changed())
         || fire_gain.is_changed()
         || spell_gain.is_changed();
     if !urgent && now_s < *next_eval && now_s >= *next_eval - BLEED_EVAL_PERIOD {
@@ -2022,6 +2074,9 @@ pub fn update_bleed_fixtures(
     // The packed fill gain — `interiorFill x interiorGain`, the same product `build_light_data`
     // writes into `point_count.z`.
     let k_fill = knobs.fill.max(0.0) * knobs.interior_gain;
+    let point_gain = modern
+        .as_ref()
+        .map_or(ModernLight::default().point, |m| m.point);
     // Which placements have a doorway to light at all. A source claiming a DIFFERENT building is
     // refused by `claim_weight`'s instance compare anyway, so dropping it here changes no answer --
     // it just stops a city's few thousand interior fixtures being walked once per doorway per side
@@ -2073,18 +2128,18 @@ pub fn update_bleed_fixtures(
                     } else {
                         knobs.interior_gain
                     };
-                    let c_norm = commit_norm([
+                    let c = [
                         (c[0] * s * g).max(0.0),
                         (c[1] * s * g).max(0.0),
                         (c[2] * s * g).max(0.0),
-                    ]);
+                    ];
                     let r = reach
                         .map(|r| r.0)
                         .filter(|r| *r > 0.5)
                         .unwrap_or_else(|| super::m2_light_reach(base));
                     Some(BleedSource {
                         pos: gt.translation(),
-                        c_norm,
+                        c,
                         r_eff: super::interior_reach(r, knobs.atten_scale),
                         claims: lit_rooms,
                     })
@@ -2144,6 +2199,7 @@ pub fn update_bleed_fixtures(
                     fx.instance,
                     bl.sides[0],
                     k_fill,
+                    point_gain,
                 ),
                 room_irradiance(
                     placement_src(fx.instance),
@@ -2152,12 +2208,13 @@ pub fn update_bleed_fixtures(
                     fx.instance,
                     bl.sides[1],
                     k_fill,
+                    point_gain,
                 ),
             )
         } else {
             [0.0; 3]
         };
-        let (hue, i) = bleed_intensity(lit, r_eff, k_fill);
+        let (hue, i) = bleed_intensity(lit, r_eff, k_fill, point_gain);
         rows.push(Row {
             e,
             instance: fx.instance,
@@ -2208,6 +2265,7 @@ pub fn update_bleed_fixtures(
                     r.instance,
                     r.sides[0],
                     k_fill,
+                    point_gain,
                 ),
                 room_irradiance(
                     placement_src(r.instance),
@@ -2216,12 +2274,13 @@ pub fn update_bleed_fixtures(
                     r.instance,
                     r.sides[1],
                     k_fill,
+                    point_gain,
                 ),
             )
         } else {
             [0.0; 3]
         };
-        let (hue, intensity) = bleed_intensity(lit, r.r_eff, k_fill);
+        let (hue, intensity) = bleed_intensity(lit, r.r_eff, k_fill, point_gain);
         out.push((hue, intensity, lit));
     }
     for (r, (hue, intensity, _)) in rows.iter().zip(out.iter()) {
@@ -2945,16 +3004,13 @@ mod tests {
         let r_eff = super::super::interior_reach(daylight_authored_reach(5.91), knobs.atten_scale);
         // A warm candle-coloured irradiance, the Goldshire hall's own hue.
         let lit = [0.0240f32, 0.0240, 0.0158];
-        let (hue, i) = bleed_intensity(lit, r_eff, k_fill);
-        assert!(i > 0.0 && i <= 1.0, "I {i}");
+        let pg = ModernLight::default().point;
+        let (hue, i) = bleed_intensity(lit, r_eff, k_fill, pg);
+        assert!(i > 0.0 && i < CAL_I_MAX, "I {i}");
         // The fixture's own contribution at NUDGE_YD, evaluated exactly as `room_irradiance` would.
-        let delivered = luminance(hue)
-            * i
-            * (core_atten(NUDGE_YD) * interior_window(NUDGE_YD, r_eff, INTERIOR_DIRECT_POW)
-                + k_fill
-                    * interior_window(NUDGE_YD, INTERIOR_FILL_SPAN * r_eff, INTERIOR_FILL_POW));
+        let delivered = luminance(bleed_self(hue.map(|h| h * i), r_eff, k_fill, pg));
         assert!(
-            (delivered - BLEED_K * luminance(lit)).abs() < 1e-6,
+            (delivered - BLEED_K * luminance(lit)).abs() < 1e-5 * luminance(lit),
             "delivered {delivered} vs {}",
             BLEED_K * luminance(lit)
         );
@@ -2963,9 +3019,9 @@ mod tests {
         // The hue is the lit side's chroma renormalised to peak 1, so the packed colour is `hue * I`.
         assert!((hue[0] - 1.0).abs() < 1e-5 && hue[2] < hue[1]);
         // A dark neighbour is no fixture at all — the packer must not hold a slot for it.
-        assert_eq!(bleed_intensity([0.0; 3], r_eff, k_fill).1, 0.0);
+        assert_eq!(bleed_intensity([0.0; 3], r_eff, k_fill, pg).1, 0.0);
         // Brighter in, brighter out, monotone.
-        let (_, brighter) = bleed_intensity([0.05, 0.05, 0.033], r_eff, k_fill);
+        let (_, brighter) = bleed_intensity([0.05, 0.05, 0.033], r_eff, k_fill, pg);
         assert!(brighter > i);
     }
 
@@ -3064,11 +3120,10 @@ mod tests {
     #[test]
     fn intensity_tracks_the_sun() {
         let knobs = DynamicInteriors {
-            // The owner's live settings (`benilla-config/config.toml`), not the defaults.
             ambient: 0.02,
-            exposure: 4.0,
             ..DynamicInteriors::default()
         };
+        let modern = ModernLight::default();
         let mut light = WowLighting {
             ambient: [0.25, 0.26, 0.30],
             diffuse: [0.55, 0.53, 0.47],
@@ -3077,37 +3132,42 @@ mod tests {
         // Straight overhead: the floor takes the whole diffuse band.
         light.sun_dir = Vec3::NEG_Y;
         light.celestial_dir = Vec3::Y;
-        let (hue, t_day, w_day) = daylight_target(&light);
+        let (hue, t_day, w_day) = daylight_target(&light, &modern);
         assert_eq!(w_day, 1.0);
-        assert!(t_day > luminance(light.ambient));
+        assert!(t_day > luminance(light.ambient.map(srgb_to_linear)));
         // …and below the horizon the fixture is off however bright the bands read.
         light.celestial_dir = Vec3::new(0.0, -0.3, 1.0);
-        assert_eq!(daylight_target(&light).2, 0.0);
+        assert_eq!(daylight_target(&light, &modern).2, 0.0);
         // Monotone through the dawn knee.
         let mut prev = -1.0;
         for i in 0..=20 {
             light.celestial_dir = Vec3::new(0.0, -0.05 + i as f32 * 0.02, 1.0);
-            let w = daylight_target(&light).2;
+            let w = daylight_target(&light, &modern).2;
             assert!(w >= prev, "sun weight went backwards at step {i}");
             prev = w;
         }
         // The calibration: a dimmer target needs less intensity, and a target the ambient floor
         // already exceeds needs none.
-        let a = direct_profile(1.21, 0.909, 11.2);
-        let w_fill = interior_window(1.21, INTERIOR_FILL_SPAN * 11.2, INTERIOR_FILL_POW);
-        let hue_lum = luminance(hue);
-        let bright = daylight_intensity(t_day, hue_lum, a, w_fill, &knobs);
-        let dim = daylight_intensity(t_day * 0.5, hue_lum, a, w_fill, &knobs);
+        let cal = |t: f32| daylight_intensity(t, hue, 1.21, 0.909, 11.2, &knobs, modern.point);
+        let bright = cal(t_day);
+        let dim = cal(t_day * 0.5);
         assert!(bright > dim && dim > 0.0, "bright {bright} dim {dim}");
-        assert!(bright <= 1.0);
-        assert_eq!(daylight_intensity(0.0, hue_lum, a, w_fill, &knobs), 0.0);
-        // Feed the solved intensity back through the shader's own arithmetic: the rolloff must land
-        // on the reference target, which is the whole claim the seam closure rests on.
-        let room = hue_lum * bright * (a + knobs.fill * w_fill) + knobs.ambient;
-        let illum = 1.0 - (-room * knobs.exposure).exp();
+        assert!(bright < CAL_I_MAX);
+        assert_eq!(cal(0.0), 0.0);
+        // Feed the solved intensity back through the shader's own arithmetic: the room light must
+        // land on the exterior target, which is the whole claim the seam closure rests on.
+        let room = luminance(fixture_light(
+            hue.map(|h| h * bright),
+            1.0,
+            1.21,
+            0.909,
+            11.2,
+            knobs.fill * knobs.interior_gain,
+            modern.point,
+        )) + room_budget_linear(knobs.ambient * knobs.interior_gain);
         assert!(
-            (illum - t_day).abs() < 1e-3,
-            "illum {illum} vs target {t_day}"
+            (room - t_day).abs() < 1e-4 * t_day,
+            "room {room} vs target {t_day}"
         );
     }
 }

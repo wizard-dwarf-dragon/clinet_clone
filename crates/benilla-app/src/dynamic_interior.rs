@@ -1,12 +1,12 @@
 //! MONKEY (dynamic interiors): the app-side half of the fixture-lit WMO interior lane — a
-//! plug-and-play bridge from the `interiorLight` / `interiorAmbient` / `interiorFill` /
-//! `interiorExposure` cvars ([`VideoConfig`]) to benilla-world's [`DynamicInteriors`] resource,
+//! plug-and-play bridge from the `interiorLight` / `interiorAmbient` / `interiorFill` cvars
+//! ([`VideoConfig`]) to benilla-world's [`DynamicInteriors`] resource,
 //! which `global_light` packs for `static_gx.wgsl`'s `interior_room_light` (WMO interior surfaces
 //! AND interior props light from the room's live fixtures instead of the MOCV bake / the baked prop
 //! probe). Independent of the shadow lanes: removing this plugin leaves the resource at its
 //! shipped defaults; `interiorLight 0` restores the faithful baked interior path.
 //!
-//! The knobs are LIVE — `/script SetCVar("interiorExposure", 2)` in chat retunes the room without
+//! The knobs are LIVE — `/script SetCVar("interiorFill", 0.1)` in chat retunes the room without
 //! a rebuild, which is how the defaults were found.
 //!
 //! MONKEY (fire GO lights): the same bridge also carries `fireLightGain` →
@@ -104,7 +104,6 @@ fn bridge(
         let want = benilla_world::lighting::ParallaxShade {
             shadow: video.parallax_shadows,
             occlusion: video.parallax_occlusion,
-            interior: video.interior_relief,
         };
         if *shade != want {
             *shade = want;
@@ -154,7 +153,6 @@ fn bridge(
         enabled: video.interior_light,
         ambient: video.interior_ambient,
         fill: video.interior_fill,
-        exposure: video.interior_exposure,
         // MONKEY (interior attenuation): the authored-window scale rides the same bridge — the
         // light packer folds it into every interior entry's packed reach, so
         // `SetCVar("interiorAttenScale", 2)` widens every pool on the very next frame.
