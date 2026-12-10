@@ -1982,16 +1982,14 @@ fn the_shadow_rig_rows_are_localised() {
     }
 }
 
-/// GFX (interior rig): the ten interior-lighting rows. The thing to hold is the two-level master
-/// — every row needs the live-fixture lane, and the three shadow budgets need the shadows on top
-/// of it — because a budget row left live while its shadows are off is a dial that does nothing,
-/// which is how `/console`-only settings earn their reputation.
+/// GFX (interior rig): the indoor shadow rows. The three shadow budgets need the shadows on —
+/// a budget row left live while its shadows are off is a dial that does nothing. MODERN (lighting,
+/// step A): the live-fixture lane and its look rows are gone; the light reach row needs nothing.
 #[test]
-fn the_interior_rows_ride_the_lane_and_its_shadows_as_two_masters() {
+fn the_shadow_budget_rows_ride_the_indoor_shadows() {
     benilla_formats::wow_data_or_skip!();
     let base = "BenillaOptionsFrameContainerBodyAdvancedGraphics";
     let mut s = audio_harness();
-    s.set_cvar_host("interiorLight", "1");
     s.set_cvar_host("interiorShadows", "1");
     let mut s = harness_on(s);
     s.run("ShowUIPanel(BenillaOptionsFrame) BenillaOptionsFrameCategoryListRowAdvancedGraphics:Click()")
@@ -2013,15 +2011,7 @@ fn the_interior_rows_ride_the_lane_and_its_shadows_as_two_masters() {
     // A count of shadow maps reads as a count.
     assert_eq!(readout(&mut s, "InteriorShadowCasters"), "12");
     assert_eq!(readout(&mut s, "InteriorShadowEntityRate"), "30 per second");
-    // Ambient has no unit a player could read, so the row reports the dial's own position: the
-    // shipped 0.015 is 15% of a 0..0.1 groove.
-    assert_eq!(readout(&mut s, "InteriorAmbient"), "15%");
 
-    for row in ["InteriorFill", "InteriorAmbient", "InteriorRoomGate"] {
-        assert!(live(&mut s, row), "{row} is live with the lane on");
-    }
-
-    // Sub-master: the shadows alone, which must take the three budgets and leave the look rows.
     s.run("SetCVar('interiorShadows', '0') OptionsPage_Refresh(\"AdvancedGraphics\")")
         .unwrap();
     for row in [
@@ -2032,28 +2022,8 @@ fn the_interior_rows_ride_the_lane_and_its_shadows_as_two_masters() {
         assert!(!live(&mut s, row), "{row} needs indoor shadows");
     }
     assert!(
-        live(&mut s, "InteriorFill"),
-        "the look rows do not need shadows, only the lane"
-    );
-
-    // Master: the lane itself takes everything, the three budgets included.
-    s.run("SetCVar('interiorLight', '0') OptionsPage_Refresh(\"AdvancedGraphics\")")
-        .unwrap();
-    for row in [
-        "InteriorAmbient",
-        "InteriorDaylight",
-        "InteriorFill",
-        "InteriorAttenScale",
-        "InteriorBakeFloor",
-        "InteriorRoomGate",
-        "InteriorShadowCasters",
-    ] {
-        assert!(!live(&mut s, row), "{row} needs the live-fixture lane");
-    }
-    // Greyed, never rewritten: the lane coming back finds every value where it was left.
-    assert_eq!(
-        s.eval::<String>("return GetCVar('interiorFill')").unwrap(),
-        "0.08"
+        live(&mut s, "InteriorAttenScale"),
+        "the light reach does not need shadows"
     );
     assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
 }
@@ -2064,10 +2034,10 @@ fn the_interior_rig_rows_are_localised() {
     benilla_formats::wow_data_or_skip!();
     let base = "BenillaOptionsFrameContainerBodyAdvancedGraphics";
     for (locale, gate, maps) in [
-        ("enUS", "Lights Stay in Their Room", "Indoor Shadow Maps"),
+        ("enUS", "Interior Light Reach", "Indoor Shadow Maps"),
         (
             "ruRU",
-            "Свет не проходит сквозь стены",
+            "Дальность света в помещениях",
             "Карты теней в помещениях",
         ),
     ] {
@@ -2078,8 +2048,10 @@ fn the_interior_rig_rows_are_localised() {
         s.run("ShowUIPanel(BenillaOptionsFrame) BenillaOptionsFrameCategoryListRowAdvancedGraphics:Click()")
             .unwrap();
         assert_eq!(
-            s.eval::<String>(&format!("return {base}RowInteriorRoomGateLabel:GetText()"))
-                .unwrap(),
+            s.eval::<String>(&format!(
+                "return {base}RowInteriorAttenScaleLabel:GetText()"
+            ))
+            .unwrap(),
             gate,
             "{locale}"
         );
@@ -2624,10 +2596,11 @@ fn water_quality_writes_numeric_tiers_with_localised_labels() {
         // GFX (parallax, step 5): parallax, self-shadow, occlusion, interior relief: 59 -> 63.
         // MODERN (lighting, step 4 part 3): Interior Relief and Interior Light Budget retired:
         // 63 -> 61.
+        // MODERN (lighting, step A): the interior lane's eight rows retired: 61 -> 53.
         assert_eq!(
             s.eval::<usize>("return table.getn(OPTIONS_PAGE_ROWS.AdvancedGraphics)")
                 .unwrap(),
-            61
+            53
         );
         assert_eq!(
             s.eval::<String>("return OPTIONS_PAGE_ROWS.AdvancedGraphics[4]")
@@ -2642,7 +2615,7 @@ fn water_quality_writes_numeric_tiers_with_localised_labels() {
             "RowVolumetricFogShadow"
         );
         assert_eq!(
-            s.eval::<String>("return OPTIONS_PAGE_ROWS.AdvancedGraphics[24]")
+            s.eval::<String>("return OPTIONS_PAGE_ROWS.AdvancedGraphics[23]")
                 .unwrap(),
             "RowLavaGlow"
         );
@@ -2838,9 +2811,9 @@ fn the_advanced_graphics_page_reads_the_lighting_cvars_on_select() {
     // The labels come out of the bilingual table (enUS here — benilla's `GetLocale` answers
     // nothing else yet).
     assert_eq!(
-        s.eval::<String>(&format!("return {ADVGFX}RowInteriorLightLabel:GetText()"))
+        s.eval::<String>(&format!("return {ADVGFX}RowInteriorShadowsLabel:GetText()"))
             .unwrap(),
-        "Dynamic Interior Lighting"
+        "Indoor Torch Shadows"
     );
 
     // MOVED, not copied: the Graphics page has no shadow rows left.
@@ -3001,14 +2974,6 @@ fn the_darkness_sliders_read_out_so_that_left_is_darker() {
             .contains(&("nightGain".to_string(), "0.85".to_string())),
         "the slider writes the gain the engine reads, not the percentage it shows"
     );
-    assert_eq!(
-        s.eval::<String>(&format!(
-            "return {ADVGFX}RowInteriorDarknessControlValue:GetText()"
-        ))
-        .unwrap(),
-        "58%",
-        "interiorGain 0.75 of 0.2..1.5"
-    );
     assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
 }
 
@@ -3032,14 +2997,7 @@ fn the_advanced_graphics_masters_grey_what_they_gate() {
         ))
         .unwrap()
     };
-    assert!(live(&s, "RowInteriorShadows"));
     assert!(live(&s, "RowShadowResolution"));
-
-    // Dynamic Interior Lighting off greys the indoor torch row — the CVar's own documented
-    // dependency ("needs interiorLight").
-    s.run(&format!("{ADVGFX}RowInteriorLightCheck:Click()"))
-        .unwrap();
-    assert!(!live(&s, "RowInteriorShadows"));
     // Both sun lanes off leave nothing for the cascade rows to size.
     s.run(&format!("{ADVGFX}RowCharacterShadowsCheck:Click()"))
         .unwrap();
@@ -3695,11 +3653,6 @@ fn every_row_tooltip_key_resolves_in_the_real_global_strings() {
             ),
             // MONKEY (lampfog): the quality row owns a translated tooltip too.
             ("BENILLA_TOOLTIP_LAMP_FOG", "AdvancedGraphicsRowLampFog"),
-            // MONKEY (integration): the daylight window split row.
-            (
-                "BENILLA_TOOLTIP_DAYLIGHT_WINDOW_SPLIT",
-                "AdvancedGraphicsRowDaylightWindowSplit",
-            ),
             // MONKEY (skybox): the zone skybox row.
             (
                 "BENILLA_TOOLTIP_ZONE_SKYBOXES",
@@ -3742,31 +3695,11 @@ fn every_row_tooltip_key_resolves_in_the_real_global_strings() {
                 "BENILLA_TOOLTIP_TORCH_SHADOW_DARKNESS",
                 "AdvancedGraphicsRowTorchShadowDarkness",
             ),
-            // GFX (interior rig): the ten interior-lighting rows, likewise ours — 1.12 has none
+            // GFX (interior rig): the interior light reach and shadow rows, likewise ours — 1.12 has none
             // of these settings, so it has no string for any of them.
-            (
-                "BENILLA_TOOLTIP_INTERIOR_AMBIENT",
-                "AdvancedGraphicsRowInteriorAmbient",
-            ),
-            (
-                "BENILLA_TOOLTIP_INDOOR_DAYLIGHT",
-                "AdvancedGraphicsRowInteriorDaylight",
-            ),
-            (
-                "BENILLA_TOOLTIP_INTERIOR_BOUNCE",
-                "AdvancedGraphicsRowInteriorFill",
-            ),
             (
                 "BENILLA_TOOLTIP_INTERIOR_LIGHT_REACH",
                 "AdvancedGraphicsRowInteriorAttenScale",
-            ),
-            (
-                "BENILLA_TOOLTIP_UNLIT_ROOM_FLOOR",
-                "AdvancedGraphicsRowInteriorBakeFloor",
-            ),
-            (
-                "BENILLA_TOOLTIP_LIGHTS_STAY_IN_THEIR_ROOM",
-                "AdvancedGraphicsRowInteriorRoomGate",
             ),
             (
                 "BENILLA_TOOLTIP_INDOOR_SHADOW_MAPS",
@@ -3887,10 +3820,6 @@ fn every_row_tooltip_key_resolves_in_the_real_global_strings() {
                 "AdvancedGraphicsRowMoonShadows",
             ),
             (
-                "BENILLA_TOOLTIP_INTERIOR_LIGHT",
-                "AdvancedGraphicsRowInteriorLight",
-            ),
-            (
                 "BENILLA_TOOLTIP_INTERIOR_SHADOWS",
                 "AdvancedGraphicsRowInteriorShadows",
             ),
@@ -3916,10 +3845,6 @@ fn every_row_tooltip_key_resolves_in_the_real_global_strings() {
             (
                 "BENILLA_TOOLTIP_NIGHT_DARKNESS",
                 "AdvancedGraphicsRowNightDarkness",
-            ),
-            (
-                "BENILLA_TOOLTIP_INTERIOR_DARKNESS",
-                "AdvancedGraphicsRowInteriorDarkness",
             ),
             // The post, dither, fog and wind programmes' rows: all benilla mechanisms with no
             // 1.12 counterpart, so each carries its own key for the same reason as the rest of
@@ -3990,7 +3915,8 @@ fn every_row_tooltip_key_resolves_in_the_real_global_strings() {
     // GFX (height blend): the terrain height blend, under Normal Maps. 144 -> 145.
     // GFX (parallax, step 5): the four surface relief rows. 145 -> 149.
     // MODERN (lighting, step 4 part 3): Interior Relief and Light Budget retired. 149 -> 147.
-    assert_eq!(checked, 147, "every tipped row carries a live key");
+    // MODERN (lighting, step A): the interior lane's eight rows retired. 147 -> 139.
+    assert_eq!(checked, 139, "every tipped row carries a live key");
     assert_eq!(
         untipped,
         vec![
@@ -4104,7 +4030,8 @@ fn every_flavor_of_row_raises_its_plate_from_the_page_it_lives_on() {
     // GFX (height blend): the terrain height blend. 144 -> 145.
     // GFX (parallax, step 5): the four surface relief rows. 145 -> 149.
     // MODERN (lighting, step 4 part 3): Interior Relief and Light Budget retired. 149 -> 147.
-    assert_eq!(raised, 147, "every row but Auto Loot raises a description");
+    // MODERN (lighting, step A): the interior lane's eight rows retired. 147 -> 139.
+    assert_eq!(raised, 139, "every row but Auto Loot raises a description");
 }
 
 /// 1.12's AdvancedOptionsCombatText box as saved-global rows: a click writes the global, never a

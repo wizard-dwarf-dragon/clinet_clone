@@ -15,7 +15,7 @@ use benilla_assets::coords::wow_to_bevy;
 use bevy::prelude::*;
 use std::collections::HashMap;
 
-use super::{DaylightFixture, DaylightHow, LightReach, WorldPointLight};
+use super::{LightReach, WorldPointLight};
 use crate::liquid::{LiquidSoundSource, LiquidSurface, WaterChunkInfo};
 
 /// MONKEY (lava light: read): 6 was a GORGE-KILLER. A magma channel's footprint is one MCNK liquid
@@ -88,8 +88,6 @@ pub(super) fn register(app: &mut App) {
             (reconcile, breathe)
                 .chain()
                 .after(bevy::transform::TransformSystems::Propagate)
-                // Doorway bleed must read this frame's magma gain/breath, including removal.
-                .before(super::daylight::update_bleed_fixtures)
                 .before(super::global_light::classify_light_lanes),
         )
         // MONKEY (lava light): the LANE census, AFTER the classifier has answered this frame —
@@ -269,25 +267,6 @@ fn reconcile(
             LightReach(REACH_YD),
             Transform::from_translation(position),
             GlobalTransform::from_translation(position),
-            // MONKEY (lava light): torch_shadow already excludes DaylightFixture. Borrow that
-            // marker without inventing a room claim; daylight's updater explicitly excludes us,
-            // and the packer/bleed source retain the normal interiorGain law for How::Lava.
-            //
-            // The "lava not really glowing" round CHECKED this borrow rather than assuming it, and
-            // it is sound — all four consumers carve `How::Lava` out correctly
-            // (`daylight.rs:~1021` `Without<LavaLight>`, `:~1835` the bleed gain,
-            // `global_light.rs:~1598` the `interiorGain` exemption, `torch_shadow.rs:~752` the
-            // caster refusal). So this is NOT a dedicated-marker job and nothing outside this file
-            // needed touching; the defect was the LANE, stamped below.
-            DaylightFixture {
-                instance: surface,
-                group: 0,
-                portal: None,
-                how: DaylightHow::Lava,
-                reach: REACH_YD,
-                cal_d: 0.0,
-                cal_ndl: 0.0,
-            },
         ));
         // MONKEY (lava light: lane). A HYPOTHESIS THIS ROUND TESTED AND **REFUTED** — left here so
         // the next reader does not spend the session re-deriving it.
@@ -611,7 +590,6 @@ mod tests {
             .iter(app.world())
         {
             assert_eq!(marker.surface, magma);
-            assert!(app.world().get::<DaylightFixture>(e).is_some());
             assert!(app.world().get::<super::super::FlameFlicker>(e).is_none());
             assert!(app
                 .world()

@@ -158,9 +158,16 @@ fn sky_light(s: Surface, sky: vec3<f32>, ground: vec3<f32>) -> vec3<f32> {
 const POINT_CORE_YD: f32 = 0.5;
 const POINT_GAIN: f32 = 2.5;
 
-// A fixture's table colour (sRGB, scaled by its intensity) as linear light of the same hue.
+// A fixture's table colour (an sRGB hue at peak 1, times its intensity and the dials) as linear
+// light of the same hue. The intensity is a plain multiplier at every level: decoding a dimmed
+// fixture as if its dimness were sRGB-encoded took `interiorGain 0.2` to 0.033 and left every
+// ordinary room light (a lantern, a wall sconce) lighting almost nothing, while only the hottest
+// (a forge brazier, packed above 1) kept its pool.
 fn point_color_linear(c: vec3<f32>) -> vec3<f32> {
-    let m = max(1.0, max(c.r, max(c.g, c.b)));
+    let m = max(c.r, max(c.g, c.b));
+    if (m <= 0.0) {
+        return vec3<f32>(0.0);
+    }
     return srgb_to_linear(c / m) * m;
 }
 
@@ -185,7 +192,13 @@ fn point_light(s: Surface, to_light: vec3<f32>, c: vec3<f32>, range: f32, shadow
     return direct_light(s, to_light * inverseSqrt(max(d2, 1e-8)), c * atten, shadow);
 }
 
-// One exterior surface as a receiver hands it over: its sRGB-encoded inputs (the zone lights are
+// The share of the sky an indoor surface sees until real sky occlusion exists (GI, step C): a
+// room is lit by the sun where its shadow map lets it in, by every light in reach, and by this
+// small constant fill standing in for the light that comes through its openings. One law
+// indoors and out; this constant is the only thing "indoor" changes, and GI replaces it.
+const INDOOR_SKY_VIS: f32 = 0.15;
+
+// One surface as a receiver hands it over: its sRGB-encoded inputs (the zone lights are
 // authored that way) and its own terms.
 struct Exterior {
     // The surface colour and the light's filter (a WMO's MOCV, an M2's body tint; 1 = none).
@@ -200,6 +213,9 @@ struct Exterior {
     // Visibility of the sun (realtime shadow × parallax self-shadow), of the night sky (the moon
     // shadow lane, 1 by day) and of the moon itself.
     sun_vis: f32,
+    // How much of the sky the point sees (1 = open sky). The GI seam: until the indirect pass
+    // (step C) measures it, an authored indoor surface takes `INDOOR_SKY_VIS`, everything else 1.
+    sky_vis: f32,
     night_vis: f32,
     moon_vis: f32,
     // Extra light the old sum added (night glow, highlight), sRGB-encoded.
@@ -209,7 +225,7 @@ struct Exterior {
     points_l: vec3<f32>,
 }
 
-// The shading point of an exterior surface, for the receiver's own local-light loop.
+// The shading point of a surface, for the receiver's own local-light loop.
 fn exterior_surface(e: Exterior) -> Surface {
     var s: Surface;
     s.albedo = srgb_to_linear(e.albedo_g);
@@ -220,7 +236,7 @@ fn exterior_surface(e: Exterior) -> Surface {
     return s;
 }
 
-// The light an exterior surface sends to the eye, LINEAR. The Light.dbc colours stay the source,
+// The light a surface sends to the eye, LINEAR, indoors and out (one law). The Light.dbc colours stay the source,
 // calibrated so the two ends match the old recipe before the gains: a face turned from the sun
 // gets the ambient, a sun-facing one the ambient plus the direct as the old sum had it, now
 // unclamped. `l` points to the sun, `amb_g` / `sun_g` are the zone's ambient and direct colours
@@ -241,7 +257,7 @@ fn exterior_light(
     let sky_l = amb_l * gains.y;
     let s = exterior_surface(e);
     let sky = sky_pair(sky_l, sun_l, l.y);
-    var lin = direct_light(s, l, sun_l, e.sun_vis) + sky_light(s, sky.up, sky.down);
+    var lin = direct_light(s, l, sun_l, e.sun_vis) + sky_light(s, sky.up, sky.down) * e.sky_vis;
     lin = lin * e.night_vis;
     if (any(moon_g > vec3<f32>(0.0))) {
         let moon_l = max(srgb_to_linear(amb_g + moon_g) - amb_l, vec3<f32>(0.0));
@@ -250,38 +266,4 @@ fn exterior_light(
     // The extra light, as the share the old sum gave it.
     let extra_l = max(srgb_to_linear(amb_g + e.extra_g) - amb_l, vec3<f32>(0.0));
     return srgb_to_linear(e.filter_g) * (lin + e.points_l) + s.albedo * extra_l;
-}
-
-// ---- Room light (interiors) ----
-//
-// A room is lit by its fixtures (`point_light` each, cast-shadowed) and by their bounce, the
-// fill: light the walls and floor send back, so it comes mostly FROM the fixtures' side. The
-// bounce is a hemisphere around the direction to the fixtures, so the normal map shapes it as
-// the sky shapes an outdoor surface: a bump facing the lamp catches more of the bounce, one
-// facing away less. Under it all a directionless floor (the room's ambient, the daylight that
-// comes through doorways, a share of the authored bake).
-//
-// The fill and the floors are authored as the old room lane's light budget (`interiorAmbient`,
-// `interiorFill`, the day and bake floors): sRGB-encoded amounts the old lane multiplied by its
-// exposure (2.5 by default) and rolled off with `1 - exp(-x)`. `room_budget_linear` turns one
-// into linear light: decoded at the old default exposure, so dim corners (where the rolloff was
-// straight) keep their level; with no rolloff, light keeps adding up where it used to flatten,
-// and the tone curve rolls it off at the end like everything else.
-const ROOM_BUDGET_SCALE: f32 = 2.5;
-// The bounce's side-to-side gradient: a face turned to the fixtures gets (1 + this) of the
-// fill, one turned away (1 − this), sideways the fill exactly. As the sky's.
-const ROOM_FILL_GRADIENT: f32 = 0.5;
-
-fn room_budget_linear(b: vec3<f32>) -> vec3<f32> {
-    return srgb_to_linear(b * ROOM_BUDGET_SCALE);
-}
-
-// The bounce and the floor on a surface: `fill` the bounce (linear), `dir` the averaged
-// direction to the fixtures it comes from (unit when they agree, shorter where they pull apart,
-// zero when there are none: then the bounce is even), `floor_l` the directionless floor (linear).
-fn room_indirect(s: Surface, fill: vec3<f32>, dir: vec3<f32>, floor_l: vec3<f32>) -> vec3<f32> {
-    let len = length(dir);
-    let g = ROOM_FILL_GRADIENT * min(len, 1.0);
-    let axis = select(s.n, dir / max(len, 1e-6), len > 1e-6);
-    return hemi_light(s, axis, fill * (1.0 + g) + floor_l, fill * (1.0 - g) + floor_l);
 }

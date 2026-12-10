@@ -247,13 +247,6 @@ pub(crate) struct VideoConfig {
     /// resource, one guard. `0` is the faithful null: every consumer of the resource guards on it,
     /// so a night at 0 renders as the build before the moon lane existed.
     pub(crate) moon_shadow_strength: f32,
-    /// MONKEY (dynamic interiors): WMO interiors + their props light from the room's live fixtures
-    /// (`interiorLight`) instead of the baked path. The two knobs are `interiorAmbient` (base
-    /// ambient, 0..1) and `interiorFill` (per-fixture bounce gain, 0..2) — bridged to
-    /// benilla-world by `dynamic_interior`.
-    pub(crate) interior_light: bool,
-    pub(crate) interior_ambient: f32,
-    pub(crate) interior_fill: f32,
     /// MONKEY (soft falloff): live scale on every interior fixture's AUTHORED attenuation window
     /// (`interiorAttenScale`, 0..8) — the fixture's EFFECTIVE RADIUS is `authored end × this`. A
     /// WMO MOLT record's `+0x2c` (an M2 source buckets by intensity, its authored pair being a
@@ -323,45 +316,11 @@ pub(crate) struct VideoConfig {
     /// touches the direct arm only — fill and ambient never saw this factor. `1` restores the
     /// shipped look exactly; `0` turns torch shadows off without disturbing the lane behind them.
     pub(crate) torch_shadow_strength: f32,
-    /// MONKEY (room gate): whether an interior fixture may only light the ROOMS IT CLAIMS
-    /// (`interiorRoomGate`, default on). Off = the pre-gate behaviour, where every interior fixture
-    /// in range lights every interior surface in range and the only occlusion is the handful of
-    /// promoted cube-shadow casters — the live A/B for "did the gate darken this room, or was it
-    /// always unlit?". Bridged to benilla-world's `DynamicInteriors::room_gate`, which the light
-    /// packer applies at PACK time (an ungated pack is one `count = 0` head per light), so it moves
-    /// the frame it changes and costs the shader nothing.
-    pub(crate) interior_room_gate: bool,
-    /// MONKEY (interior debug): the interior-lane diagnostic overlay (`interiorDebug`, 0..4). See
-    /// [`benilla_world::lighting::DynamicInteriors::debug`].
-    pub(crate) interior_debug: u32,
     /// MONKEY (darkness gains): the exterior night dim (`nightGain`, 0.2..1.5, default **0.3** =
     /// nights 70 % darker). Bridged to `DynamicInteriors::night_gain`, which the light packer folds
     /// into the packed ambient/diffuse/specular rows on a `mix(1, gain, night_w)` ramp — so it is
     /// exactly inert while the sun is up and live the frame it changes after dark.
     pub(crate) night_gain: f32,
-    /// MONKEY (lighting debug panel): the interior dim (`interiorGain`, 0.2..1.5, default **0.75** =
-    /// room inputs 25 % weaker). Bridged to `DynamicInteriors::interior_gain`, which scales the room
-    /// lane's INPUTS (base ambient, per-fixture fill, every interior fixture's colour).
-    pub(crate) interior_gain: f32,
-    /// MONKEY (enclosed day floor): the DAYLIGHT floor a room inside a building gets by day
-    /// (`interiorDaylight`, 0..1, default **0.12**). Bridged to
-    /// [`benilla_world::lighting::DynamicInteriors::daylight`], packed into the free fraction of
-    /// the interior lane's on/off word, and added to the room law's ambient budget for batches the
-    /// record table flags as enclosed. `0` restores the pre-feature look exactly; the night look is
-    /// unaffected at any value (the term is scaled by the sun's own day envelope).
-    pub(crate) interior_daylight: f32,
-    /// MONKEY (fix-daylight): split a district's oversized window batch into window-sized
-    /// daylight apertures (`daylightWindowSplit`, default on = the merged behaviour; a future
-    /// High-only preset member). Applies to WMOs loaded after a change.
-    pub(crate) daylight_window_split: bool,
-    /// MONKEY (bake floor): the share of a WMO interior batch's OWN MOCV bake every interior-lane
-    /// fragment keeps whether or not a fixture reaches it (`interiorBakeFloor`, 0..1, default
-    /// **0.12**). Bridged to [`benilla_world::lighting::DynamicInteriors::bake_floor`], packed
-    /// (times `interiorGain`) into the free fraction of the world-shadow lane, and added to the
-    /// room law's budget inside its rolloff. It is what stops a room the fixture table cannot
-    /// reach — the Lion's Pride Inn's east vestibule — rendering black; `0` restores the
-    /// pre-feature look exactly.
-    pub(crate) interior_bake_floor: f32,
     /// MONKEY (fire GO lights): gain on every light SYNTHESISED from a fire prop's flame emitter
     /// (`fireLightGain`, 0..4; `0` = the invented-light lane off). Bridged to benilla-world's
     /// [`benilla_world::lighting::FireLightGain`] by `dynamic_interior`, and applied at PACK time
@@ -402,9 +361,6 @@ impl Default for VideoConfig {
             // MONKEY (moon shadows): 0.35 — a hint of a silhouette, not a daylight-hard shadow.
             moon_shadow_strength: 0.35,
             // The cvar defaults are the source of truth at load; these only stand in until then.
-            interior_light: true,
-            interior_ambient: 0.015,
-            interior_fill: 0.08,
             // MONKEY (soft falloff): 2.5, not 1 — see the field doc.
             interior_atten_scale: 1.6,
             interior_shadows: true,
@@ -421,22 +377,8 @@ impl Default for VideoConfig {
             interior_shadow_soft: 1.0,
             // MONKEY (shadow floor): 0.7 — a shadow takes 70 % of the direct term, not all of it.
             torch_shadow_strength: 0.7,
-            // MONKEY (room gate): on — without it a building's fixtures light through its own
-            // floors and walls.
-            interior_room_gate: true,
-            interior_debug: 0,
-            // GFX (first boot): the owner's running values — nights at 0.3 of the reference's,
-            // interior inputs at 0.75.
+            // GFX (first boot): the owner's running value — nights at 0.3 of the reference's.
             night_gain: 0.3,
-            interior_gain: 0.75,
-            // MONKEY (enclosed day floor): calibrated so the Goldshire inn's entry floor reads
-            // ~50 % of the sunlit threshold beside it — see `lighting::DAYLIGHT_LANE_SCALE`.
-            interior_daylight: 0.0,
-            daylight_window_split: true,
-            // MONKEY (bake floor): an eighth of the authored bake — measured to lift the inn's
-            // black door band from 0.019 to 0.108 x tex while moving candle-lit surfaces by
-            // under 10 % (see `lighting::DynamicInteriors::bake_floor`).
-            interior_bake_floor: 0.12,
             fire_light_gain: 1.0,
             spell_light_gain: 0.25,
             // GFX (water): High — the scenery reflection, measured free (`cvars::REGISTERED`).
@@ -655,15 +597,9 @@ pub(crate) fn on_cvar(
         // bit-identical to the pre-feature night), so it floors at 0 rather than at a
         // minimum-useful value; 1 is a daylight-hard silhouette by moonlight.
         "moonshadowstrength" => cfg.moon_shadow_strength = v.clamp(0.0, 1.0),
-        // MONKEY (dynamic interiors): the interior lane's on/off + knobs, clamped at the edge like
-        // every other numeric row. `dynamic_interior::bridge` publishes them to benilla-world.
-        "interiorlight" => cfg.interior_light = ev.flag(),
-        "interiorambient" => cfg.interior_ambient = v.clamp(0.0, 1.0),
-        "interiorfill" => cfg.interior_fill = v.clamp(0.0, 2.0),
         // MONKEY (interior attenuation): the authored-window scale. `0` is a MEANINGFUL value here
         // (the window off), so the range floors at 0 rather than at a small positive.
         "interiorattenscale" => cfg.interior_atten_scale = v.clamp(0.0, 8.0),
-        "interiorroomgate" => cfg.interior_room_gate = ev.flag(),
         "interiorshadows" => cfg.interior_shadows = ev.flag(),
         // MONKEY (outdoor torch shadows): a flag like every other checkbox here. Live — the lane
         // reads `VideoConfig` every frame, so `0` fades the outdoor shadows out (the slots evict
@@ -691,23 +627,10 @@ pub(crate) fn on_cvar(
         // MONKEY (shadow floor): 0 IS meaningful (shadows off), so this floors at 0, not at a
         // minimum-useful value; 1 is the pre-feature pitch black.
         "torchshadowstrength" => cfg.torch_shadow_strength = v.clamp(0.0, 1.0),
-        "interiordebug" => cfg.interior_debug = (v.max(0.0) as u32).min(4),
-        // MONKEY (darkness gains): the two dim dials, clamped at the edge like every numeric row
+        // MONKEY (darkness gains): the night dim, clamped at the edge like every numeric row
         // here. The floor is 0.2 rather than 0: a true 0 would be indistinguishable from a broken
         // light pack (black world / black room), and the off switch people actually want is `1`.
         "nightgain" => cfg.night_gain = v.clamp(0.2, 1.5),
-        "interiorgain" => cfg.interior_gain = v.clamp(0.2, 1.5),
-        // MONKEY (enclosed day floor): 0 IS meaningful here (it restores the pre-feature look
-        // exactly), unlike the two dim dials above whose 0 would be a broken-looking world.
-        "interiordaylight" => cfg.interior_daylight = v.clamp(0.0, 1.0),
-        // MONKEY (fix-daylight)
-        "daylightwindowsplit" => cfg.daylight_window_split = ev.flag(),
-        // MONKEY (bake floor): 0 IS meaningful here too (it restores the pre-feature look exactly).
-        // The upper clamp matters more than usual: the packer multiplies this by `interiorGain`
-        // (up to 1.5) and rides the product in a lane fraction that must stay under 0.5 after
-        // scaling, so a value that escaped this clamp would reach the world-shadow flag it shares
-        // a lane with. `pack_bake_lane` clamps the product too — belt and braces, one at each end.
-        "interiorbakefloor" => cfg.interior_bake_floor = v.clamp(0.0, 1.0),
         // MONKEY (fire GO lights): the synthesised-fire gain, clamped at the edge like the rest.
         "firelightgain" => cfg.fire_light_gain = v.clamp(0.0, 4.0),
         // MONKEY (spellLightGain): the spell lane's gain, same range and same edge clamp — and `0`

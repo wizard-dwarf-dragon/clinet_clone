@@ -7,7 +7,6 @@ use benilla_assets::AssetSet;
 use benilla_formats::{LightCatalog, LiquidKind};
 
 mod blob; // the off-world light-blob builder (booth studio, body pane, glue scene)
-mod daylight; // MONKEY (daylight fixtures): the sun as an interior-lane light in a doorway
 mod daynight; // the two sun directions + day/night interp + the dawn/dusk warp curve
 mod flicker; // MONKEY (flame flicker): the per-light fire wobble folded in at pack time
 mod global_light; // the one shared global-light storage buffer (replaces the per-material push)
@@ -31,36 +30,7 @@ mod prop_probes; // the per-instance interior-prop SH probe table (slot ↔ Mesh
 mod resolve; // the per-frame time-of-day sample into WowLighting + the WMO interior-fog crossfade
 mod sh; // the model SH light-probe coefficient math
 pub use blob::LightBlob;
-// MONKEY (daylight fixtures): the marker (torch_shadow excludes it), the selection rule and the
-// spawn-side helpers the placement lane calls.
-// MONKEY (portal bleed): `placement_openings` is the ONE selection entry point the placement lane
-// calls now -- daylight seeds and interior<->interior doorway seeds share the per-placement budget,
-// so neither can be ranked without the other. `BleedFixture`/`BleedSeed` are the doorway lane's own
-// two types; the fixture itself still wears `DaylightFixture`.
 // The two sun directions, read by the water's body optics (`benilla_water`).
-pub use daylight::set_window_split; // MONKEY (fix-daylight)
-pub(crate) use daylight::window_split;
-pub use daylight::{
-    bleed_seeds,
-    daylight_claims,
-    daylight_intensity,
-    daylight_lane,
-    daylight_point_light,
-    daylight_reach,
-    daylight_rooms,
-    daylight_seeds,
-    daylight_target,
-    // MONKEY (daylight: district sky rooms)
-    district_sky_rooms,
-    placement_openings,
-    BleedFixture,
-    BleedSeed,
-    DaylightFixture,
-    DaylightHow,
-    DaylightSeed,
-    BLEED_K,
-    MAX_DAYLIGHT_PER_PLACEMENT,
-};
 pub use daynight::{celestial_sun_direction, sun_direction};
 // MONKEY (flame flicker): the component + the one route rule, so every spawn lane files a flame
 // the same way and the packer has a single function to evaluate.
@@ -68,8 +38,8 @@ pub use flicker::{flame_kind_for, flicker_seed, FlameFlicker, FlameKind, Flicker
 pub use global_light::{
     interior_reach, m2_light_reach, new_shared_light_buffer, ClaimFade, DynamicInteriors,
     FireLightGain, LightLane, LightLitRooms, LightReach, LightRooms, ResolvedPointLight,
-    ResolvedPointLights, RoomClaimTable, ShadowDistance, ShadowFilterGaussian, ShadowProxyLight,
-    SharedLightBuffer, SyntheticFireLight, WorldShadowActive,
+    ResolvedPointLights, ShadowDistance, ShadowFilterGaussian, ShadowProxyLight, SharedLightBuffer,
+    SyntheticFireLight, WorldShadowActive,
 };
 // MONKEY (moon shadows): the night directional-shadow strength dial (`moonShadowStrength`), the
 // one resource the settings registry writes for this feature (`0` = the pre-feature night render),
@@ -85,9 +55,7 @@ pub use global_light::WorldPointLight;
 pub use global_light::{SpellFxLight, SpellLightGain};
 // MONKEY (post): live 0/1/2 emissive tier packed without growing the shared light blob.
 pub use global_light::EmissiveTier;
-pub use global_light::{
-    room_claim_bytes, CLAIM_EXT_OK, LIT_ROOM_EXT_DENY, ROOM_CLAIM_MAX, ROOM_CLAIM_STRIDE,
-};
+pub use global_light::LIT_ROOM_EXT_DENY;
 pub use prop_probes::{PropProbeSlot, PropProbes, MAX_PROP_PROBES};
 // The std430 layout stays in the crate: off-world producers state values through `LightBlob`,
 // never a row index.
@@ -385,8 +353,6 @@ impl Plugin for LightingPlugin {
             );
         // The shared light buffer, packed after the resolve and uploaded in the render world.
         global_light::register(app);
-        // MONKEY (daylight fixtures): the per-frame re-aim, ordered before the packer's own set.
-        daylight::register(app);
         lava_light::register(app);
     }
 }

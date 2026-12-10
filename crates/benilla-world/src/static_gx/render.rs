@@ -58,14 +58,6 @@ pub(crate) struct GxItemDraw {
     pub sidn: [u8; 3],
     /// The interior prop's SH-probe slot, record column w bits 1..=13; 0 elsewhere.
     pub slot: u16,
-    /// MONKEY (ext-class night law): this is an EXTERIOR-class WMO batch at BUILDING scale — the
-    /// record table's bit 27 (see [`RECORD_EXT_NIGHT_BIT`]). False on cells, props and interior
-    /// batches.
-    pub ext_night: bool,
-    /// MONKEY (enclosed day floor): this is an INTERIOR-class WMO batch whose group sits inside a
-    /// building-scale shell — the record table's bit 28 (see [`RECORD_ENCLOSED_BIT`]). False on
-    /// cells, props, exterior batches, and every group of a dungeon (which authors no shell).
-    pub enclosed: bool,
 }
 
 /// One baked cell or region, published by the main-world flush.
@@ -259,47 +251,6 @@ fn adopt_pool_textures(
 /// kill bit and bits 1..=13 the probe slot.
 const RECORD_FOG_BIT: u32 = 1 << 14;
 
-/// MONKEY (room gate): record column `w` bits 15..=26 — the item's ROOM KEY, `group + 1` so that
-/// **0 means "this item names no room"** and the shader's gate lets every fixture through (a
-/// terrain-cell item; a WMO prop whose referrer set is not exactly one group). Bit 14 is the fog
-/// lane, so 15 is the first free bit, and 12 bits covers every shipped WMO (the largest,
-/// Stratholme, has 92 groups). **Keep in sync with `static_gx.wgsl`'s `RECORD_ROOM_SHIFT` /
-/// `RECORD_ROOM_MASK`.**
-const RECORD_ROOM_SHIFT: u32 = 15;
-const RECORD_ROOM_MASK: u32 = 0xfff;
-
-/// MONKEY (ext-class night law): record column `w`, bit 27 — this batch's group is EXTERIOR-class
-/// but at BUILDING scale (an inn's shell, a basement stairwell), so after dark `static_gx.wgsl`
-/// blends it off the sky-lit exterior law and onto the interior room law. The room key occupies
-/// bits 15..=26, so 27 is the first free bit. **Keep in sync with `static_gx.wgsl`'s
-/// `RECORD_EXT_NIGHT`.**
-const RECORD_EXT_NIGHT_BIT: u32 = 1 << 27;
-
-/// MONKEY (enclosed day floor): record column `w`, bit 28 — this batch's group is an INTERIOR room
-/// inside a building-scale exterior shell, so by day `static_gx.wgsl` gives its room law a
-/// sun-driven ambient floor (the daylight a doorway lets in, for the doorways this renderer cannot
-/// locate). Bit 27 is the night law, so 28 is the first free bit; bits 29..=31 remain free.
-/// **Keep in sync with `static_gx.wgsl`'s `RECORD_ENCLOSED`.**
-const RECORD_ENCLOSED_BIT: u32 = 1 << 28;
-
-/// The room key for one baked item: `group + 1` for a WMO surface batch, and for a PROP batch whose
-/// referrer set names exactly one group (a prop in one room — the common case); 0 for a terrain
-/// cell, and for a multi-room prop, which stays ungated because a single key cannot express it.
-fn room_key(item: &GxItemDraw, sets: &[std::sync::Arc<[u16]>]) -> u32 {
-    let Some(sel) = item.group else {
-        return 0; // a cell item: no building, no room
-    };
-    let group = if sets.is_empty() {
-        sel // a WMO region's selection grain IS the group
-    } else {
-        match sets.get(usize::from(sel)).map(|s| &s[..]) {
-            Some([g]) => *g,
-            _ => return 0, // unnamed or multi-room prop
-        }
-    };
-    (u32::from(group) + 1).min(RECORD_ROOM_MASK) << RECORD_ROOM_SHIFT
-}
-
 /// One coalesced draw run: adjacent live bake items sharing (bind-group slot, pipeline
 /// bucket, group). Killed items are SKIPPED at build time (B3): a run never carries an exiled
 /// or gone item, so a far cell of fully-faded faders submits no vertex work at all (the WGSL
@@ -426,18 +377,11 @@ fn init_pipelines(
         .main_layout
         .clone();
     // The pass's own extra (group 2): the shared light storage.
-    // MONKEY (room gate): binding 1 is the per-fixture ROOM CLAIM table — which WMO groups each
-    // packed interior fixture may light. Its own buffer, never a `WowLight` extension: that struct
-    // is mirrored by three shaders plus the portrait booth and a resize there vanishes every
-    // building in the world.
     let light_layout = BindGroupLayoutDescriptor::new(
         "static_gx_light_layout",
-        &BindGroupLayoutEntries::sequential(
+        &BindGroupLayoutEntries::single(
             ShaderStages::VERTEX_FRAGMENT,
-            (
-                storage_buffer_read_only_sized(false, None),
-                storage_buffer_read_only_sized(false, None),
-            ),
+            storage_buffer_read_only_sized(false, None),
         ),
     );
     let cell_layout = BindGroupLayoutDescriptor::new(
@@ -495,17 +439,6 @@ fn init_pipelines(
         ),
     );
     let make = |label: &'static str, mode: AddressMode| gx_sampler(&render_device, label, mode);
-    // MONKEY (room gate): the claim table's persistent GPU buffer, written every frame by
-    // `prepare_room_claims`. Created here (RenderStartup) rather than beside the shared light
-    // buffer so the whole binding — layout, buffer, upload — lives with its one reader.
-    commands.insert_resource(GxRoomClaims(render_device.create_buffer(
-        &BufferDescriptor {
-            label: Some("static_gx_room_claims"),
-            size: crate::lighting::room_claim_bytes(),
-            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        },
-    )));
     commands.insert_resource(GxPipelines {
         view_layout,
         cell_layout,
@@ -1012,19 +945,7 @@ fn assemble_region(
                 u32::from(item.sidn[0])
                     | (u32::from(item.sidn[1]) << 8)
                     | (u32::from(item.sidn[2]) << 16),
-                kill_bit(&draw.killed, i)
-                    | (u32::from(item.slot) << 1)
-                    | if gated { room_key(item, &draw.sets) } else { 0 }
-                    // MONKEY (ext-class night law): unconditional on `gated` — the night law is a
-                    // property of the GROUP's authored class and box, not of whether this region
-                    // could carry a room key. An ungated region's ext-class group still must not
-                    // read as night sky; its `interior_room_light` simply falls open, exactly as an
-                    // ungated interior group's already does.
-                    | if item.ext_night { RECORD_EXT_NIGHT_BIT } else { 0 }
-                    // MONKEY (enclosed day floor): unconditional on `gated` for the same reason —
-                    // "is this group a room in a building" is a fact about the authored group
-                    // table, not about whether this region could carry a room key.
-                    | if item.enclosed { RECORD_ENCLOSED_BIT } else { 0 },
+                kill_bit(&draw.killed, i) | (u32::from(item.slot) << 1),
             ]
         })
         .collect();
@@ -1180,65 +1101,21 @@ fn kill_bit(killed: &[u64], i: usize) -> u32 {
 #[derive(Resource)]
 struct GxLightBind(BindGroup);
 
-/// MONKEY (room gate): the persistent room-claim storage buffer (group 2, binding 1). Written whole
-/// every frame from the extracted [`crate::lighting::RoomClaimTable`] — 32 KB since MONKEY (soft
-/// portal claims) widened the record from 8 to 32 words (the per-claim fade), one `write_buffer`,
-/// and the table is rebuilt from scratch by the packer anyway, so there is nothing cheaper to
-/// diff against. Persistent so the per-region bind groups that reference it never need rebuilding.
-#[derive(Resource)]
-struct GxRoomClaims(Buffer);
-
-fn prepare_room_claims(
-    queue: Res<RenderQueue>,
-    buffer: Option<Res<GxRoomClaims>>,
-    claims: Option<Res<crate::lighting::RoomClaimTable>>,
-    // MONKEY (torch lane perf): the words last actually uploaded, keyed by the buffer they went to.
-    mut last: Local<Option<(BufferId, Vec<u32>)>>,
-) {
-    let (Some(buffer), Some(claims)) = (buffer, claims) else {
-        return;
-    };
-    // MONKEY (torch lane perf): skip the write when the table is bit-identical to what is already
-    // in the buffer. The packer does rebuild it from scratch every frame, but the RESULT is
-    // unchanged for as long as the player stands in one room with the same fixtures claiming it —
-    // which is most of the time indoors. A 32 KB `memcmp` costs a fraction of the 32 KB staging
-    // copy it saves, and the comparison is against what we WROTE, so it cannot disagree with the
-    // buffer's real contents.
-    let id = buffer.0.id();
-    if last
-        .as_ref()
-        .is_some_and(|(b, w)| *b == id && w[..] == claims.0[..])
-    {
-        return;
-    }
-    queue.write_buffer(&buffer.0, 0, bytemuck::cast_slice(&claims.0[..]));
-    // Reuse the cache's allocation where there is one — this runs on a frame where the claims
-    // genuinely changed, and a fresh 32 KB `Vec` per such frame would be churn for nothing.
-    if let Some((b, w)) = last.as_mut() {
-        if *b == id {
-            w.copy_from_slice(&claims.0[..]);
-            return;
-        }
-    }
-    *last = Some((id, claims.0.to_vec()));
-}
-
 fn prepare_view_bind(
     mut commands: Commands,
     pipes: Res<GxPipelines>,
     pipeline_cache: Res<PipelineCache>,
     render_device: Res<RenderDevice>,
     light: Option<Res<crate::lighting::SharedLightBuffer>>,
-    claims: Option<Res<GxRoomClaims>>,
 ) {
-    let (Some(light), Some(claims)) = (light, claims) else {
+    let Some(light) = light else {
         return;
     };
     let layout = pipeline_cache.get_bind_group_layout(&pipes.light_layout);
     commands.insert_resource(GxLightBind(render_device.create_bind_group(
         "static_gx_light",
         &layout,
-        &BindGroupEntries::sequential((light.0.as_entire_binding(), claims.0.as_entire_binding())),
+        &BindGroupEntries::single(light.0.as_entire_binding()),
     )));
 }
 
@@ -1775,8 +1652,6 @@ pub(super) fn build(app: &mut App) {
             (
                 adopt_pool_textures.in_set(GxPoolAdopt),
                 prepare_static_gx.in_set(RenderSystems::PrepareResources),
-                // MONKEY (room gate): before the bind groups, beside the shared light's upload.
-                prepare_room_claims.in_set(RenderSystems::PrepareResources),
                 prepare_view_bind.in_set(RenderSystems::PrepareBindGroups),
                 prepare_torch_bind.in_set(RenderSystems::PrepareBindGroups),
             ),
@@ -1850,8 +1725,6 @@ mod tests {
             order: 0,
             sidn: [0; 3],
             slot: 0,
-            ext_night: false,
-            enclosed: false,
         }
     }
 

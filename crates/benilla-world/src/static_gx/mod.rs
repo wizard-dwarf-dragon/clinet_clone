@@ -243,14 +243,6 @@ enum FaderState {
 struct GxItemWmo {
     group: u16,
     interior: bool,
-    /// MONKEY (ext-class night law): this batch's group is EXTERIOR-class at BUILDING scale
-    /// ([`benilla_formats::room_claim::ext_building_scale`]) — the record table's bit 27, which
-    /// makes `static_gx.wgsl` blend it onto the interior light law after dark.
-    ext_night: bool,
-    /// MONKEY (enclosed day floor): this batch's group is an INTERIOR room inside a building-scale
-    /// shell ([`benilla_formats::room_claim::enclosed_by_building_shell`]) — the record table's
-    /// bit 28, which gives the room law a sun-driven ambient floor by day.
-    enclosed: bool,
     /// The batch-class lane exactly as `model_render` packs `tint.w`: 0 = EXT law, 1 = INT,
     /// 2 = TRANS — non-zero only on an interior group's batches.
     class_lane: u8,
@@ -370,16 +362,7 @@ pub enum GxSite<'a> {
     Doodad { owner: (i32, i32) },
     /// A WMO placement's group geometry: the pre-spawned `WmoPortalInstance` entity + the
     /// model's per-batch group map (`WmoModel::submesh_group`, index-parallel with batches).
-    /// MONKEY (ext-class night law): `bounds` is the model's MOGI group table (`group_bounds`),
-    /// indexed by ABSOLUTE group index — the class + box the per-batch night-law bit is read off.
-    Wmo {
-        instance: Entity,
-        groups: &'a [u16],
-        bounds: &'a [benilla_formats::WmoGroupInfo],
-        /// MONKEY (daylight: district sky rooms): per ABSOLUTE group, a city room connected to
-        /// the sky by the portal graph (`lighting::district_sky_rooms`); empty for a building.
-        sky: &'a [bool],
-    },
+    Wmo { instance: Entity, groups: &'a [u16] },
     /// A WMO doodad prop (B4, decision 1433 — 1418's lane 3, absorbed): the building's
     /// instance entity, the referrer set of rooms that name the prop, and the interior
     /// prop's folded SH-probe slot. Only a placement WITH an instance qualifies (no
@@ -399,15 +382,6 @@ pub struct GxWmoBatch {
     pub group: u16,
     /// The group is a true interior (`MOGI & 0x48 == 0`).
     pub interior: bool,
-    /// MONKEY (ext-class night law): EXTERIOR-class, but at BUILDING scale — an inn's shell or its
-    /// basement stairwell, not a city district's. Resolved at the spawn site from the group's own
-    /// MOGI box ([`benilla_formats::room_claim::ext_building_scale`]), because that is the last
-    /// place the model's group table is in hand; it rides to the shader as a record bit.
-    pub ext_night: bool,
-    /// MONKEY (enclosed day floor): the mirror question — this is an INTERIOR-class group whose
-    /// box centre sits inside such a shell, i.e. a ROOM IN A BUILDING rather than a cave. Resolved
-    /// at the same site off the same table; rides to the shader as bit 28.
-    pub enclosed: bool,
     /// The MOBA batch class (INT/TRANS/EXT) — the lighting-lane selector on interior groups.
     pub class: Option<WmoBatchClass>,
     /// The MOMT SIDN night-glow colour.
@@ -508,8 +482,6 @@ impl StaticGx {
         let wmo = b.wmo.map(|w| GxItemWmo {
             group: w.group,
             interior: w.interior,
-            ext_night: w.ext_night,
-            enclosed: w.enclosed,
             class_lane: match (w.interior, w.class) {
                 (true, Some(WmoBatchClass::Int)) => 1,
                 (true, Some(WmoBatchClass::Trans)) => 2,

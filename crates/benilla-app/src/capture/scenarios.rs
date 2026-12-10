@@ -1129,7 +1129,7 @@ pub(super) const ON_DEMAND: &[Scenario] = &[
         minute: 0,
         ui: None,
     }, // MONKEY (daylight): city interiors by day and terrain torch shadows at night. World coords
-    // from the census (`lighting::daylight::census`, Stormwind uid 10047, Ironforge uid 7706).
+    // from the former daylight census (Stormwind uid 10047, Ironforge uid 7706).
     // The Gilded Rose ground floor (group g268, portal + aperture seeds).
     Scenario {
         name: "daylight-sw-inn",

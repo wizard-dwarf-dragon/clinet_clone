@@ -383,30 +383,6 @@ pub(super) fn spawn_loaded_placements(
                     });
                     // The portal-cull instance, spawned before the batches: the retained pass keys
                     // its region on it, and the region lives as long as it does.
-                    // MONKEY (daylight: district sky rooms): which city rooms take the day floor.
-                    let sky_slices = fx::portal_slices(m);
-                    let sky = crate::lighting::district_sky_rooms(
-                        &m.group_bounds,
-                        benilla_formats::PortalGraph {
-                            vertices: &m.portal_vertices,
-                            infos: &m.portal_infos,
-                            refs: &m.portal_refs,
-                            slices: &sky_slices,
-                        },
-                        m.submeshes
-                            .iter()
-                            .zip(m.submesh_group.iter())
-                            .map(|(s, g)| {
-                                (
-                                    *g,
-                                    matches!(
-                                        s.wmo_batch,
-                                        Some(benilla_formats::WmoBatchClass::Ext)
-                                    ),
-                                    &s.geometry.positions[..],
-                                )
-                            }),
-                    );
                     let instance = takes_instance.then(|| {
                         commands
                             .spawn(WmoPortalInstance {
@@ -480,10 +456,6 @@ pub(super) fn spawn_loaded_placements(
                                     crate::static_gx::GxSite::Wmo {
                                         instance: i,
                                         groups: &m.submesh_group,
-                                        // MONKEY (ext-class night law): the MOGI table, so the
-                                        // assembler can read each batch's group CLASS + BOX.
-                                        bounds: &m.group_bounds,
-                                        sky: &sky,
                                     },
                                 )
                             })
@@ -651,24 +623,6 @@ pub(super) fn spawn_loaded_placements(
                         &m.lights,
                         &m.group_light_refs,
                         &m.group_bounds,
-                        benilla_formats::PortalGraph {
-                            vertices: &m.portal_vertices,
-                            infos: &m.portal_infos,
-                            refs: &m.portal_refs,
-                            slices: &slices,
-                        },
-                        p.portal_instance,
-                        p.transform,
-                        &mut ents,
-                    );
-                    // MONKEY (daylight fixtures): …and one interior-lane light per exterior-facing
-                    // opening, so the room law has a sun to find at the threshold instead of
-                    // meeting the sky-lit doorway with a hard line (`lighting::daylight`).
-                    fx::spawn_daylight_fixtures_for(
-                        &mut commands,
-                        &m.group_bounds,
-                        &prebuilt.day,
-                        &prebuilt.bleed,
                         benilla_formats::PortalGraph {
                             vertices: &m.portal_vertices,
                             infos: &m.portal_infos,

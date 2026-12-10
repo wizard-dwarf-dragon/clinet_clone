@@ -56,49 +56,12 @@ macro_rules! knob {
 use Widget::{Choice, Integer, Slider};
 
 // This developer-only panel intentionally keeps its labels and help text in English.
-const INTERIOR: &[Knob] = &[
-    knob!(flag "interiorLight", interior_light, "Fixture-lit interiors; off restores the baked path."),
-    knob!(
-        "interiorGain",
-        interior_gain,
-        Slider(0.2..=1.5),
-        "Overall room input brightness."
-    ),
-    knob!(
-        "interiorAmbient",
-        interior_ambient,
-        Slider(0.0..=1.0),
-        "Base room ambient."
-    ),
-    knob!(
-        "interiorFill",
-        interior_fill,
-        Slider(0.0..=2.0),
-        "Per-fixture bounce gain."
-    ),
-    // MONKEY (bake floor): index 4, immediately after fill, because the three presets below take
-    // `INTERIOR[1..5]` as one group — this dial belongs with gain/ambient/fill, not with the
-    // exposure and reach knobs the presets deliberately leave alone.
-    knob!(
-        "interiorBakeFloor",
-        interior_bake_floor,
-        Slider(0.0..=1.0),
-        "Share of a room's baked light kept where no fixture reaches; 0 = fixtures only."
-    ),
-    knob!(
-        "interiorAttenScale",
-        interior_atten_scale,
-        Slider(0.0..=8.0),
-        "Pool radius scale; 0 disables the authored window."
-    ),
-    knob!(
-        "interiorDaylight",
-        interior_daylight,
-        Slider(0.0..=1.0),
-        "Sun-driven day floor in enclosed rooms."
-    ),
-    knob!(flag "interiorRoomGate", interior_room_gate, "Restrict fixtures to the rooms they claim."),
-];
+const INTERIOR: &[Knob] = &[knob!(
+    "interiorAttenScale",
+    interior_atten_scale,
+    Slider(0.0..=8.0),
+    "Authored light reach scale; 0 disables the authored window."
+)];
 
 const GROUPS: &[(&str, &[Knob])] = &[
     (
@@ -110,7 +73,7 @@ const GROUPS: &[(&str, &[Knob])] = &[
             "0 Classic, 1 Enhanced, 2 High; High adds mirror reflections and costs the most."
         )],
     ),
-    ("Interior light", INTERIOR),
+    ("Light reach", INTERIOR),
     (
         "Fire",
         &[
@@ -243,15 +206,6 @@ const GROUPS: &[(&str, &[Knob])] = &[
             ),
         ],
     ),
-    (
-        "Debug",
-        &[knob!(
-            "interiorDebug",
-            interior_debug,
-            Choice(&[0, 1, 2, 3, 4]),
-            "0 off, 1 classification, 2 shadow, 3 caster count, 4 WMO lane map."
-        )],
-    ),
 ];
 
 fn reset(script: &mut UiScript, knobs: &[Knob]) {
@@ -333,37 +287,6 @@ pub(super) fn section(ui: &mut egui::Ui, video: &VideoConfig, script: Option<&mu
         }
         if current.eq_ignore_ascii_case(crate::cvars::LIGHTING_CUSTOM) {
             ui.weak(crate::cvars::LIGHTING_CUSTOM);
-        }
-    });
-    ui.horizontal(|ui| {
-        ui.label("Interior presets");
-        for (label, values) in [
-            // MONKEY (bake floor): the fourth value is `interiorBakeFloor`, and it rides the
-            // presets because it is a room BRIGHTNESS INPUT exactly like the three beside it.
-            // Leaving it out would make the presets change the RATIO between a fixture-lit room
-            // and a fixture-starved one rather than the level of both: Bright would raise the
-            // candles and leave the vestibule at the Default floor. (The `interiorGain` the
-            // presets also set does scale it at pack time, so its own value composes with that
-            // — which is why Dim asks for 0.08 and not for 0.12 halved twice.)
-            ("Dim", Some(["0.5", "0.015", "0.08", "0.08"])),
-            ("Default", None),
-            ("Bright", Some(["1.0", "0.04", "0.16", "0.2"])),
-        ] {
-            if ui
-                .small_button(label)
-                .on_hover_text(
-                    "Only gain, ambient, fill and bake floor; other settings stay as they are.",
-                )
-                .clicked()
-            {
-                if let Some(values) = values {
-                    for (knob, value) in INTERIOR[1..5].iter().zip(values) {
-                        script.set_cvar_engine(knob.name, value);
-                    }
-                } else {
-                    reset(script, &INTERIOR[1..5]);
-                }
-            }
         }
     });
     if ui

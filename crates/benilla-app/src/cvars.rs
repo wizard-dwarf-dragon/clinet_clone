@@ -1200,8 +1200,7 @@ pub(crate) const REGISTERED: &[Registered] = &[
         "benilla's own: screen-metered brightening of dark scenes, 0 Off / 1 2x ceiling / 2 4x \
          ceiling (it never darkens a bright one)",
     ),
-    // GFX (first boot): 0.2, the owner's running value — a fifth of the metered gain, which with
-    // `interiorGain` at 0.75 lifts a dark room without the metering being seen to work.
+    // GFX (first boot): 0.2, the owner's running value — a fifth of the metered gain.
     ours(
         "autoExposureStrength",
         "0.2",
@@ -1456,25 +1455,6 @@ pub(crate) const REGISTERED: &[Registered] = &[
         "benilla's own: how dark a moon-shadowed fragment gets at night, 0..1 (0 = no moon \
          shadow, the reference's own night)",
     ),
-    // MONKEY (dynamic interiors): WMO interiors + their props light from the room's LIVE fixtures
-    // instead of the MOCV bake / the baked prop probe (`static_gx.wgsl` `interior_room_light`;
-    // bridged by `dynamic_interior`). The numeric knobs are live-tunable from chat —
-    // `/script SetCVar("interiorFill", 0.1)` — which is how their defaults were found.
-    ours(
-        "interiorLight",
-        "1",
-        "benilla's own: fixture-lit WMO interiors (0 = the reference's baked interior path)",
-    ),
-    ours(
-        "interiorAmbient",
-        "0.015",
-        "benilla's own: interior base ambient, 0..1",
-    ),
-    ours(
-        "interiorFill",
-        "0.08",
-        "benilla's own: interior per-fixture bounce gain, 0..2",
-    ),
     // MONKEY (soft falloff): the live scale on every interior fixture's AUTHORED attenuation
     // window (WMO MOLT `+0x28/+0x2c`; M2 sources bucket by intensity instead — their authored pair
     // is a template default, not a reach). A fixture's EFFECTIVE RADIUS is `authored end × this`.
@@ -1491,25 +1471,10 @@ pub(crate) const REGISTERED: &[Registered] = &[
         "benilla's own: scale on interior fixtures' authored attenuation window = their effective \
          radius, 0..8 (0 = no window, the old flat lane)",
     ),
-    // MONKEY (room gate): whether an interior fixture may light only the rooms it CLAIMS — its
-    // authored MOLR groups unioned with the interior groups whose MOGI bounding box it stands
-    // inside (`LightLitRooms` carries the corpus evidence for why MOLR alone is far too sparse:
-    // the Goldshire inn authors one on 2 of its 12 groups). Off restores the pre-gate behaviour:
-    // every interior fixture in range lights every interior surface in range, so an inn's
-    // ground-floor candles light its basement through the floor. Kept as a dial because a room the
-    // gate leaves on ambient alone looks the same as a bug, and this tells the two apart in one
-    // keystroke.
-    ours(
-        "interiorRoomGate",
-        "1",
-        "benilla's own: an interior fixture lights only the WMO groups it claims (0 = the old \
-         leak-through-walls behaviour)",
-    ),
     ours(
         "interiorShadows",
         "1",
-        "benilla's own: interior fixtures cast real shadows (Stage B, the nearest few); needs \
-         interiorLight",
+        "benilla's own: indoor fixtures cast real shadows (Stage B, the nearest few)",
     ),
     // MONKEY (outdoor torch shadows): the outdoor half of the same cube-map lane. Its own row
     // because it is its own audience (a night camp, a lit village) and its own cost profile — and
@@ -1567,60 +1532,15 @@ pub(crate) const REGISTERED: &[Registered] = &[
         "0.7",
         "benilla's own: torch-shadow darkness — how much of the direct term a shadow removes, 0..1",
     ),
-    ours(
-        "interiorDebug",
-        "0",
-        "benilla's own: interior diagnostic overlay — 1 classification, 2 shadow, 3 caster count, 4 WMO lane map",
-    ),
-    // MONKEY (darkness gains): the two live dim dials. `nightGain` scales the EXTERIOR day/night
-    // law (the packed ambient/diffuse/specular rows) by `mix(1, gain, night_w)`, so it is exactly
-    // inert by day and full strength after dark; `interiorGain` scales the room lane's inputs (base
-    // ambient, per-fixture fill, and every interior fixture's colour). Both fold in at PACK time in
-    // `build_light_data`, so `SetCVar` moves the whole world on the very next frame — which is how
-    // "20 % / 30 % darker" gets judged at all, and `1` on either is the restore.
-    //
-    // Night gain leaves fire lights alone; interior gain also scales interior fixtures,
-    // including their candlelight. Outdoor fires retain their brightness under both dials.
-    //
-    // GFX (first boot): 0.3 and 0.75 are the owner's running values — a darker night than the
-    // 0.45 these shipped at and a brighter room than the 0.5. Both are free: a multiply at pack.
+    // MONKEY (darkness gains): the live night dim. `nightGain` scales the day/night law (the
+    // packed ambient/diffuse/specular rows) by `mix(1, gain, night_w)`, so it is exactly inert by
+    // day and full strength after dark. It folds in at PACK time in `build_light_data`, so
+    // `SetCVar` moves the whole world on the very next frame; `1` is the restore. Fire lights are
+    // left alone. GFX (first boot): 0.3 is the owner's running value.
     ours(
         "nightGain",
         "0.3",
         "benilla's own: exterior night brightness, 0.2..1.5 (1 = the reference's own night)",
-    ),
-    // MONKEY (lighting debug panel): weaker fresh interiors; persisted gains still win at boot.
-    ours(
-        "interiorGain",
-        "0.75",
-        "benilla's own: WMO interior brightness, 0.2..1.5 (1 = the pre-dial fixture-lit room)",
-    ),
-    // MONKEY (enclosed day floor): the daylight a room INSIDE A BUILDING gets by day, for the
-    // doorways this renderer cannot locate in the data (the Goldshire inn's entry group authors no
-    // portal, no EXT-class batch, no stitched vertex and no bake hot spot — there is nowhere to
-    // stand a fixture). An additive ambient in `interiorAmbient`'s own units, scaled by the sun's
-    // day envelope, so it is exactly 0 at night and the night look never moves. `0` is the restore.
-    ours(
-        "interiorDaylight",
-        "0.0",
-        "benilla's own: daylight floor for rooms inside a building, 0..1 (0 = none, the old look)",
-    ),
-    // MONKEY (fix-daylight): the district window split, gateable (default on = merged behaviour).
-    ours(
-        "daylightWindowSplit",
-        "1",
-        "benilla's own: split city window batches into window-sized daylight apertures (applies to newly loaded buildings)",
-    ),
-    // MONKEY (bake floor): the share of an interior batch's own MOCV bake that survives the live-
-    // fixture lane. The lane throws the bake away and lets the fixtures decide, which leaves a room
-    // no fixture reaches (the Lion's Pride Inn's east vestibule: MOLR 0, no claims, one faded
-    // portal hop) rendering black between a sky-lit porch and a candle-lit hall — something the
-    // reference client cannot do, because it draws every interior batch at its bake regardless of
-    // lights. A fraction of the bake, inside the room law's rolloff, so a lit surface barely moves.
-    ours(
-        "interiorBakeFloor",
-        "0.12",
-        "benilla's own: share of an interior batch's baked light kept where no fixture reaches, 0..1 (0 = the old look)",
     ),
     // MONKEY (fire GO lights): the gain on lights SYNTHESISED from a model's flame emitter for the
     // ~410 fire props the artists never gave a light block (campfires, wall torches, magic
@@ -2990,7 +2910,6 @@ pub(crate) const LIGHTING_PRESETS: &[(&str, &[(&str, &str)])] = &[
         &[
             ("characterShadows", "0"),
             ("worldShadows", "0"),
-            ("interiorLight", "0"),
             ("interiorShadows", "0"),
             ("exteriorShadows", "0"),
             ("spellLightGain", "0"),
@@ -3004,7 +2923,6 @@ pub(crate) const LIGHTING_PRESETS: &[(&str, &[(&str, &str)])] = &[
             ("lavaLightGain", "0"),
             ("fireLightGain", "0"),
             ("nightGain", "1.0"),
-            ("interiorGain", "1.0"),
             ("moonShadowStrength", "0"),
             ("fireFlicker", "0"),
             // MONKEY (wind): Off is the exact zero-displacement path.
@@ -3019,7 +2937,6 @@ pub(crate) const LIGHTING_PRESETS: &[(&str, &[(&str, &str)])] = &[
             ("characterShadows", "1"),
             ("worldShadows", "0"),
             ("shadowMapSize", "1024"),
-            ("interiorLight", "1"),
             ("interiorShadows", "0"),
             ("exteriorShadows", "0"),
             ("spellLightGain", "0.25"),
@@ -3033,7 +2950,6 @@ pub(crate) const LIGHTING_PRESETS: &[(&str, &[(&str, &str)])] = &[
             ("lavaLightGain", "1"),
             ("fireLightGain", "1"),
             ("nightGain", "0.3"),
-            ("interiorGain", "0.75"),
             ("moonShadowStrength", "0"),
             ("fireFlicker", "0.3"),
             // MONKEY (wind): Low animates the denser grass lane only.
@@ -3049,7 +2965,6 @@ pub(crate) const LIGHTING_PRESETS: &[(&str, &[(&str, &str)])] = &[
             ("characterShadows", "1"),
             ("worldShadows", "1"),
             ("shadowMapSize", "1024"),
-            ("interiorLight", "1"),
             ("interiorShadows", "1"),
             ("interiorShadowCasters", "6"),
             ("interiorShadowDynamic", "2"),
@@ -3065,7 +2980,6 @@ pub(crate) const LIGHTING_PRESETS: &[(&str, &[(&str, &str)])] = &[
             ("lavaLightGain", "1"),
             ("fireLightGain", "1"),
             ("nightGain", "0.3"),
-            ("interiorGain", "0.75"),
             ("moonShadowStrength", "0.35"),
             ("fireFlicker", "0.3"),
             // MONKEY (wind): Medium and High include classified trees.
@@ -3081,7 +2995,6 @@ pub(crate) const LIGHTING_PRESETS: &[(&str, &[(&str, &str)])] = &[
             ("characterShadows", "1"),
             ("worldShadows", "1"),
             ("shadowMapSize", "1024"),
-            ("interiorLight", "1"),
             ("interiorShadows", "1"),
             ("interiorShadowCasters", "12"),
             ("interiorShadowDynamic", "4"),
@@ -3105,7 +3018,6 @@ pub(crate) const LIGHTING_PRESETS: &[(&str, &[(&str, &str)])] = &[
             ("lavaLightGain", "1"),
             ("fireLightGain", "1"),
             ("nightGain", "0.3"),
-            ("interiorGain", "0.75"),
             ("moonShadowStrength", "0.35"),
             ("fireFlicker", "0.3"),
             // MONKEY (wind): High preset = grass plus classified trees.
@@ -3121,7 +3033,6 @@ pub(crate) const LIGHTING_PRESETS: &[(&str, &[(&str, &str)])] = &[
             ("characterShadows", "1"),
             ("worldShadows", "1"),
             ("shadowMapSize", "1024"),
-            ("interiorLight", "1"),
             ("interiorShadows", "1"),
             ("interiorShadowCasters", "16"),
             ("interiorShadowDynamic", "8"),
@@ -3140,7 +3051,6 @@ pub(crate) const LIGHTING_PRESETS: &[(&str, &[(&str, &str)])] = &[
             ("lavaLightGain", "1"),
             ("fireLightGain", "1"),
             ("nightGain", "0.3"),
-            ("interiorGain", "0.75"),
             ("moonShadowStrength", "0.35"),
             ("fireFlicker", "0.3"),
             ("foliageWind", "2"),
@@ -3264,7 +3174,6 @@ pub(crate) const GRAPHICS_PRESETS: &[(&str, [&str; 5])] = &[
     ("fogModel",             ["0",    "1",   "1",      "1",    "1"]),
     ("rainSurfaces",         ["0",    "1",   "1",      "1",    "1"]),
     ("torchTerrainShadows",  ["0",    "0",   "0",      "1",    "1"]),
-    ("daylightWindowSplit",  ["0",    "1",   "1",      "1",    "1"]),
     // MONKEY (integration): the three rows that landed in round 3. Low keeps them off (AO and
     // the lamp halos are GPU passes; the zone skybox is a look change), Medium takes the Low tiers.
     // GFX (ssilvb): Ultra takes tier 3, the indirect-light bitmask. It is the one rung that was
@@ -3313,11 +3222,8 @@ pub(crate) const GRAPHICS_PRESETS: &[(&str, [&str; 5])] = &[
     // exterior's own measured level, so the vista's median goes 87.6 -> 87.5 (`docs/GRAPHICS.md`).
     // Classic keeps it off, as the reference has no metering at all.
     //
-    // High and Ultra used to take the 4x ceiling at full strength, which was calibrated against a
-    // room at `interiorGain` 0.5 (the Goldshire inn's kitchen, 94.5% of its pixels under 32/255).
-    // The owner's running configuration is the other way round — the room itself brighter
-    // (`interiorGain` 0.75) and the metering a light touch (the 2x ceiling at
-    // `autoExposureStrength` 0.2) — and that is what the rungs and the registered defaults are
+    // The owner's running configuration is a light touch (the 2x ceiling at
+    // `autoExposureStrength` 0.2), and that is what the rungs and the registered defaults are
     // now; the 4x ceiling stays on the dropdown.
     ("autoExposure",         ["0",    "0",   "1",      "1",    "1"]),
 ];
@@ -4265,7 +4171,7 @@ mod tests {
         let shadows = VideoConfig::default();
         let flag = |b: bool| if b { 1.0 } else { 0.0 };
         // MONKEY (volumetric fog): include the atmospheric tier in this fixed-size default table.
-        let lighting: [(&str, f32); 41] = [
+        let lighting: [(&str, f32); 33] = [
             // GFX (volumetric light) / (moonlight): the three new rows.
             ("volumetricLight", shadows.volumetric_light as f32),
             ("volumetricLightStrength", shadows.volumetric_light_strength),
@@ -4294,13 +4200,8 @@ mod tests {
             ("shadowCasterReach", shadows.shadow_caster_reach),
             // MONKEY (moon shadows): the night lane's own shadow darkness.
             ("moonShadowStrength", shadows.moon_shadow_strength),
-            // MONKEY (dynamic interiors): the room lane's switch and its light law.
-            ("interiorLight", flag(shadows.interior_light)),
-            ("interiorAmbient", shadows.interior_ambient),
-            ("interiorFill", shadows.interior_fill),
+            // MONKEY (soft falloff): the authored light reach scale.
             ("interiorAttenScale", shadows.interior_atten_scale),
-            ("interiorRoomGate", flag(shadows.interior_room_gate)),
-            ("interiorDebug", shadows.interior_debug as f32),
             // MONKEY (torch shadows): the cube-map lane, indoors and out.
             ("interiorShadows", flag(shadows.interior_shadows)),
             ("exteriorShadows", flag(shadows.exterior_shadows)),
@@ -4320,11 +4221,8 @@ mod tests {
             ),
             ("interiorShadowSoft", shadows.interior_shadow_soft),
             ("torchShadowStrength", shadows.torch_shadow_strength),
-            // MONKEY (darkness gains) / (enclosed day floor) / (bake floor): the four level dials.
+            // MONKEY (darkness gains): the night dim.
             ("nightGain", shadows.night_gain),
-            ("interiorGain", shadows.interior_gain),
-            ("interiorDaylight", shadows.interior_daylight),
-            ("interiorBakeFloor", shadows.interior_bake_floor),
             // MONKEY (fire GO lights) / (spellLightGain) / (flame flicker): the invented lanes.
             ("fireLightGain", shadows.fire_light_gain),
             ("spellLightGain", shadows.spell_light_gain),
@@ -4340,23 +4238,17 @@ mod tests {
         // MONKEY (volumetric fog): the atmospheric tier joins the default-consumer weld.
         // GFX (froxel volumetrics): and its Volume rung's own depth dial. 41 -> 42.
         // MODERN (lighting, step 4 part 3): `interiorExposure` retired. 42 -> 41.
-        assert_eq!(welded.len(), 41, "the lighting lane welds 41 distinct rows");
+        // MODERN (lighting, step A): the interior lane's eight knobs retired. 41 -> 33.
+        assert_eq!(welded.len(), 33, "the lighting lane welds 33 distinct rows");
         for name in &welded {
             assert!(
                 REGISTERED.iter().any(|r| r.name == *name),
                 "{name}: welded but not registered"
             );
         }
-        // Three of them are CALIBRATED rather than chosen, so the weld alone is not enough — it
+        // Some of them are CALIBRATED rather than chosen, so the weld alone is not enough — it
         // would pass just as happily if a tuning session left the struct's literal wherever it was
         // last dragged in the debug panel. These pin the measured numbers themselves.
-        assert_eq!(
-            d["interiorGain"], 0.75,
-            "GFX (first boot): the owner's room"
-        );
-        // MONKEY (bake floor): the inn's black door band measured up to 0.108 x tex with
-        // candle-lit surfaces moving under +10 % — only true at this number.
-        assert_eq!(d["interiorBakeFloor"], 0.12);
         assert_eq!(
             d["spellLightGain"], 0.25,
             "GFX (first boot): a fight tints the room"
@@ -4465,16 +4357,16 @@ mod tests {
         );
 
         let mut cvars = fresh_registry();
-        let before = cvars.get("interiorGain").map(str::to_string);
-        assert_eq!(before.as_deref(), Some("0.75"), "the registered default");
+        let before = cvars.get("fireLightGain").map(str::to_string);
+        assert_eq!(before.as_deref(), Some("1"), "the registered default");
         {
             let _c = crate::local_state::test_env::EnvGuard::set(
                 "WOW_CVAR",
-                "interiorGain=1.25; nightGain=0.9",
+                "fireLightGain=1.25; nightGain=0.9",
             );
             apply_env_overrides(&mut cvars);
         }
-        assert_eq!(cvars.get("interiorGain"), Some("1.25"));
+        assert_eq!(cvars.get("fireLightGain"), Some("1.25"));
         assert_eq!(cvars.get("nightGain"), Some("0.9"));
 
         // An unknown name and a malformed step are reported, not fatal: a typo in a measurement
@@ -4483,13 +4375,13 @@ mod tests {
         {
             let _c = crate::local_state::test_env::EnvGuard::set(
                 "WOW_CVAR",
-                "noSuchCvar=1;interiorGain",
+                "noSuchCvar=1;fireLightGain",
             );
             apply_env_overrides(&mut noisy);
         }
         assert_eq!(
-            noisy.get("interiorGain"),
-            Some("0.75"),
+            noisy.get("fireLightGain"),
+            Some("1"),
             "a malformed step changes nothing"
         );
     }
@@ -4517,7 +4409,6 @@ mod tests {
                     "volumetricFog",
                     "lavaLightGain",
                     "nightGain",
-                    "interiorGain",
                 ] {
                     let expected = if *name == "Off" {
                         if matches!(
@@ -4640,7 +4531,7 @@ mod tests {
     /// disjointness that lets both labels be right at once.
     #[test]
     fn graphics_rows_are_registered_and_disjoint_from_the_lighting_ladder() {
-        assert_eq!(GRAPHICS_PRESETS.len(), 21, "add the row count with the row");
+        assert_eq!(GRAPHICS_PRESETS.len(), 20, "add the row count with the row");
         let cvars = fresh_registry();
         for (k, values) in GRAPHICS_PRESETS {
             assert!(cvars.get(k).is_some(), "{k}: not registered");
@@ -4825,7 +4716,6 @@ mod tests {
             ("characterShadowRate", "30"),
             ("characterShadows", "1"),
             ("colorGrading", "1"),
-            ("daylightWindowSplit", "1"),
             ("exteriorShadows", "1"),
             ("farclip", "1497"),
             ("fieldOfView", "45"),
@@ -4836,14 +4726,7 @@ mod tests {
             ("foliageWind", "2"),
             ("foliageWindStrength", "0.5"),
             ("gxMultisample", "8"),
-            ("interiorAmbient", "0.015"),
             ("interiorAttenScale", "1.6"),
-            ("interiorBakeFloor", "0.12"),
-            ("interiorDaylight", "0.0"),
-            ("interiorFill", "0.08"),
-            ("interiorGain", "0.75"),
-            ("interiorLight", "1"),
-            ("interiorRoomGate", "1"),
             ("interiorShadowCasters", "16"),
             ("interiorShadowDynamic", "8"),
             ("interiorShadowEntityRate", "30"),
@@ -5174,7 +5057,6 @@ mod tests {
                     }
                     "rainSurfaces" => flag(res::<benilla_world::weather::RainSurfaces>(&app).0),
                     "torchTerrainShadows" => flag(video.torch_terrain_shadows),
-                    "daylightWindowSplit" => flag(video.daylight_window_split),
                     "ambientOcclusion" => video.ambient_occlusion as f32,
                     "zoneSkyboxes" => flag(res::<benilla_world::skybox::ZoneSkyboxes>(&app).0),
                     "lampFog" => video.lamp_fog as f32,
@@ -5228,7 +5110,6 @@ mod tests {
                 let applied = match *k {
                     "characterShadows" => video.character_shadows as u32 as f32,
                     "worldShadows" => video.world_shadows as u32 as f32,
-                    "interiorLight" => video.interior_light as u32 as f32,
                     "interiorShadows" => video.interior_shadows as u32 as f32,
                     "exteriorShadows" => video.exterior_shadows as u32 as f32,
                     "shadowMapSize" => video.shadow_map_size as f32,
@@ -5253,7 +5134,6 @@ mod tests {
                     "moonShadowStrength" => video.moon_shadow_strength,
                     "fireFlicker" => video.fire_flicker,
                     "nightGain" => video.night_gain,
-                    "interiorGain" => video.interior_gain,
                     _ => panic!("add the observer readback for {k}"),
                 };
                 assert_eq!(applied, value.parse::<f32>().unwrap(), "{name}/{k}");

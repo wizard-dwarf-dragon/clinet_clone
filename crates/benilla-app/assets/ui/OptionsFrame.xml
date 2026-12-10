@@ -612,16 +612,10 @@
                 -- GFX (interior rig): the ten rows of the interior lighting system a player
                 -- could not reach. Named for what they DO to a room, not for the quantity they
                 -- scale, since the quantity is the renderer's word and the room is the player's.
-                interiorAmbient = "Interior Ambient Light",
-                interiorDaylight = "Indoor Daylight",
-                interiorFill = "Interior Bounce Light",
-                interiorBakeFloor = "Unlit Room Floor",
                 interiorAttenScale = "Interior Light Reach",
-                interiorRoomGate = "Lights Stay in Their Room",
                 interiorShadowCasters = "Indoor Shadow Maps",
                 interiorShadowDynamic = "Moving Shadows Indoors",
                 interiorShadowEntityRate = "Moving Shadow Updates",
-                interiorLight = "Dynamic Interior Lighting",
                 interiorShadows = "Indoor Torch Shadows",
                 exteriorShadows = "Outdoor Torch Shadows",
                 torchTerrainShadows = "Terrain Blocks Torchlight",
@@ -630,7 +624,6 @@
                 fireFlicker = "Fire Flicker",
                 spellLights = "Spell Lights",
                 nightDarkness = "Night Darkness",
-                interiorDarkness = "Interior Darkness",
                 -- MONKEY (p0 skyDither)
                 skyDither = "Sky Dithering",
                 -- MONKEY (fog)
@@ -653,7 +646,6 @@
                 volumetricLightStrength = "Volumetric Light Strength",
                 moonLight = "Moonlight",
                 -- MONKEY (integration): the daylight lane's district window split.
-                daylightWindowSplit = "City Window Daylight",
                 yards = "%d yd",
                 tips = {
                     -- MONKEY (presets)
@@ -679,12 +671,12 @@
                         .. "fog the zone's own fog hides it.\n\n"
                         .. "Farther costs more memory, loading and GPU time.",
                     LIGHTING_QUALITY =
-                        "Sets character, world, indoor torch and outdoor torch shadows; dynamic "
-                        .. "interior lighting; moon shadows; volumetric fog; water quality; lava glow; fire and spell brightness; fire flicker; "
-                        .. "foliage wind; and night and interior darkness. Low, Medium and High also set shadow "
+                        "Sets character, world, indoor torch and outdoor torch shadows; "
+                        .. "moon shadows; volumetric fog; water quality; lava glow; fire and spell brightness; fire flicker; "
+                        .. "foliage wind; and night darkness. Low, Medium and High also set shadow "
                         .. "resolution; Medium and High also set resident and moving torch shadow counts.\n\n"
                         .. "Off restores the original client's look: Classic water, no volumetric fog, lava glow or synthesised fire lights, "
-                        .. "night gain 1.0 and interior gain 1.0. All other settings, including "
+                        .. "night gain 1.0. All other settings, including "
                         .. "Shadow Distance and Torch Shadow Softness, stay as you set them. "
                         .. "Low, Medium and High use Enhanced water; mirror reflections stay opt-in. "
                         .. "Ultra also raises shadow resolution to 4096 and the torch shadow counts to 16 and 8, "
@@ -764,22 +756,15 @@
                         .. "client never had.\n\n"
                         .. "At 0 the moon casts nothing at all and the night renders exactly as "
                         .. "it did before this existed. It costs nothing by day.",
-                    INTERIOR_LIGHT =
-                        "Lights the inside of buildings from the lamps, candles and hearths that "
-                        .. "actually stand in the room, instead of the lighting baked into the "
-                        .. "walls.\n\n"
-                        .. "Off restores the original client's baked interiors. On, it costs a "
-                        .. "little GPU time per lit surface. Indoor Torch Shadows require it; "
-                        .. "Outdoor Torch Shadows work independently.",
                     INTERIOR_SHADOWS =
                         "Lets the nearest indoor fires cast real shadows — a candle throws the "
                         .. "table's shadow across the floor.\n\n"
                         .. "Each promoted fire costs a shadow map of its own, which makes this "
-                        .. "the most expensive row on the page. Needs Dynamic Interior Lighting.",
+                        .. "the most expensive row on the page.",
                     EXTERIOR_SHADOWS =
                         "The same for fires out in the open: campfires, braziers and lampposts "
                         .. "cast real shadows after dark.\n\n"
-                        .. "It does nothing by day and does not require Dynamic Interior Lighting.",
+                        .. "It does nothing by day.",
                     TORCH_TERRAIN_SHADOWS =
                         "Lets the ground itself take part in outdoor torch shadows: a hill or a "
                         .. "bank between a fire and the slope behind it blocks the fire's light.\n\n"
@@ -815,33 +800,6 @@
                         .. "The default leaves some light standing, because this renderer has no "
                         .. "bounce light to fill a shadow back in - at full strength the shadows "
                         .. "read as scars cut into the floor rather than as shadows.",
-                    INTERIOR_AMBIENT =
-                        "The light a room has before any lamp, candle or window is counted - the "
-                        .. "floor under everything else indoors.\n\n"
-                        .. "At 0 a corner no light reaches is truly black. Raising it lifts every "
-                        .. "indoor surface at once and flattens the room, so a little goes a long "
-                        .. "way. Interior Darkness scales the result of all of this; this sets "
-                        .. "what it scales.",
-                    INDOOR_DAYLIGHT =
-                        "Daylight for rooms the renderer cannot find a doorway into.\n\n"
-                        .. "Some buildings describe no door, window or opening anywhere in their "
-                        .. "art - the Goldshire inn's entry is one - so by day they stay as dark "
-                        .. "as a cellar. This lifts those rooms while the sun is up, and is "
-                        .. "exactly nothing at night, so the night look never moves. At 0 only "
-                        .. "rooms with a findable opening get daylight.",
-                    INTERIOR_BOUNCE =
-                        "How much light each indoor flame throws back off the walls and floor "
-                        .. "around it, standing in for light bouncing around a room.\n\n"
-                        .. "Higher spreads a torch's glow further into the room and softens the "
-                        .. "contrast between lit and unlit; 0 leaves only the direct light.",
-                    UNLIT_ROOM_FLOOR =
-                        "How much of a room's painted-in lighting survives where no lamp or "
-                        .. "candle reaches it.\n\n"
-                        .. "The original client draws every room at the lighting its artists "
-                        .. "painted in. This one lets the actual lamps decide instead, which "
-                        .. "leaves a room nobody lit rendering black - something the original "
-                        .. "cannot do. This keeps a share of the painted lighting in exactly "
-                        .. "those rooms. At 0 they go black.",
                     INTERIOR_LIGHT_REACH =
                         "How far each indoor flame's light carries past the distance its artist "
                         .. "marked.\n\n"
@@ -849,13 +807,6 @@
                         .. "at 100% a torch draws a hard-edged disc with blackness just beyond it. "
                         .. "Above that the light tails off smoothly instead. At 0 the limit is "
                         .. "ignored entirely and every indoor light reaches the whole room.",
-                    LIGHTS_STAY_IN_THEIR_ROOM =
-                        "Keeps an indoor light inside the rooms it belongs to, instead of lighting "
-                        .. "anything nearby.\n\n"
-                        .. "With this off, an inn's ground-floor candles light its cellar through "
-                        .. "the floor. With it on, a room no light belongs to is left to the "
-                        .. "settings above - so if a room looks wrongly dark, turning this off for "
-                        .. "a moment tells you whether this is why.",
                     INDOOR_SHADOW_MAPS =
                         "How many indoor flames may cast real shadows at once.\n\n"
                         .. "The nearest get them; the rest still light the room, they just do not "
@@ -968,14 +919,6 @@
                         .. "It never touches the fires — the point is a darker night around the "
                         .. "flame, not a dimmer flame. Inert while the sun is up, and free at any "
                         .. "setting.",
-                    INTERIOR_DARKNESS =
-                        "Scales interior fixture light and room ambient, including the light from "
-                        .. "lamps and candles. Lower values make both dimmer.\n\n"
-                        .. "1.0 leaves these inputs unchanged. Free at any setting.\n\n"
-                        .. "It does not scale the weather. A storm's fog reaches indoors at full "
-                        .. "strength, as it does in the original client, so with this turned well "
-                        .. "down in bad weather that fog is most of what is left and rooms read "
-                        .. "flat and grey. Raise this rather than hunt for the cause elsewhere.",
                     -- MONKEY (p0 skyDither)
                     SKY_DITHER =
                         "Adds a faint noise to the final image so smooth sky and fog gradients do not "
@@ -1029,11 +972,6 @@
                         .. "Fades out with distance and spares the sky, water, lit windows and flames. "
                         .. "Off leaves the image unchanged.",
                     -- MONKEY (integration): daylight window split.
-                    DAYLIGHT_WINDOW_SPLIT =
-                        "Large city buildings take daylight through each window on its own instead of "
-                        .. "treating a whole wall of windows as one opening, so halls like the cathedral "
-                        .. "catch the sun pane by pane.\n\nApplies to buildings loaded after the change. "
-                        .. "Off is the earlier look.",
                     -- MONKEY (lampfog)
                     LAMP_FOG =
                         "Makes nearby lamps and fires glow through the air after dark. Low uses the "
@@ -1122,16 +1060,10 @@
                 parallaxShadows = "Самозатенение параллакса",
                 parallaxOcclusion = "Затемнение углублений",
                 -- GFX (interior rig)
-                interiorAmbient = "Общий свет в помещениях",
-                interiorDaylight = "Дневной свет в помещениях",
-                interiorFill = "Отражённый свет в помещениях",
-                interiorBakeFloor = "Освещение комнат без источников",
                 interiorAttenScale = "Дальность света в помещениях",
-                interiorRoomGate = "Свет не проходит сквозь стены",
                 interiorShadowCasters = "Карты теней в помещениях",
                 interiorShadowDynamic = "Движущиеся тени в помещениях",
                 interiorShadowEntityRate = "Обновление движущихся теней",
-                interiorLight = "Динамическое освещение помещений",
                 interiorShadows = "Тени факелов в помещениях",
                 exteriorShadows = "Тени огней под открытым небом",
                 torchTerrainShadows = "Рельеф заслоняет огни",
@@ -1140,7 +1072,6 @@
                 fireFlicker = "Мерцание огня",
                 spellLights = "Свет от заклинаний",
                 nightDarkness = "Темнота ночи",
-                interiorDarkness = "Темнота помещений",
                 -- MONKEY (p0 skyDither)
                 skyDither = "Дизеринг неба",
                 -- MONKEY (fog)
@@ -1163,7 +1094,6 @@
                 volumetricLightStrength = "Сила объёмного света",
                 moonLight = "Лунный свет",
                 -- MONKEY (integration): the daylight lane's district window split.
-                daylightWindowSplit = "Дневной свет через окна города",
                 yards = "%d ярд.",
                 tips = {
                     -- MONKEY (presets)
@@ -1190,12 +1120,12 @@
                         .. "Чем дальше, тем больше памяти, загрузки и работы видеокарты.",
                     LIGHTING_QUALITY =
                         "Задаёт тени персонажей, мира и огней внутри и снаружи помещений; "
-                        .. "динамическое освещение помещений; лунные тени; объёмный туман; качество воды; свечение лавы; яркость огня и заклинаний; "
-                        .. "мерцание огня; темноту ночи и помещений. «Низкое», «Среднее» и «Высокое» "
+                        .. "лунные тени; объёмный туман; качество воды; свечение лавы; яркость огня и заклинаний; "
+                        .. "мерцание огня; темноту ночи. «Низкое», «Среднее» и «Высокое» "
                         .. "также задают разрешение теней; «Среднее» и «Высокое» — число карт теней "
                         .. "от огней и число огней с тенями движущихся объектов.\n\n"
                         .. "«Выкл.» возвращает вид оригинального клиента: классическая вода, без объёмного тумана, свечения лавы и созданных из пламени "
-                        .. "источников света, с коэффициентами яркости ночи и помещений 1.0. "
+                        .. "источников света, с коэффициентом яркости ночи 1.0. "
                         .. "Все остальные настройки, включая дальность теней и мягкость теней от огня, "
                         .. "сохраняют ваши значения. «Низкое», «Среднее» и «Высокое» используют улучшенную воду; "
                         .. "зеркальные отражения включаются отдельно. «Ультра» также поднимает разрешение теней "
@@ -1279,23 +1209,15 @@
                         .. "стилизованная луна, какой в оригинальном клиенте не было.\n\n"
                         .. "При 0 луна не отбрасывает теней вовсе, и ночь выглядит так же, как "
                         .. "до появления этой возможности. Днём не стоит ничего.",
-                    INTERIOR_LIGHT =
-                        "Освещает помещения от ламп, свечей и очагов, которые действительно "
-                        .. "стоят в комнате, а не от освещения, запечённого в стенах.\n\n"
-                        .. "«Выкл.» возвращает запечённые интерьеры оригинального клиента. "
-                        .. "Включённый режим стоит немного времени видеокарты на каждую "
-                        .. "освещённую поверхность. Тени от огней внутри требуют этого режима; "
-                        .. "тени от огней снаружи работают независимо.",
                     INTERIOR_SHADOWS =
                         "Позволяет ближайшим огням в помещении отбрасывать настоящие тени: "
                         .. "свеча кладёт тень стола на пол.\n\n"
                         .. "Каждый такой огонь стоит собственной карты теней, поэтому это самая "
-                        .. "дорогая строка на странице. Требует динамического освещения "
-                        .. "помещений.",
+                        .. "дорогая строка на странице.",
                     EXTERIOR_SHADOWS =
                         "То же для огней под открытым небом: костры, жаровни и фонари "
                         .. "отбрасывают настоящие тени после наступления темноты.\n\n"
-                        .. "Днём не действует и не требует динамического освещения помещений.",
+                        .. "Днём не действует.",
                     TORCH_TERRAIN_SHADOWS =
                         "Земля сама участвует в тенях от огней снаружи: холм или склон между "
                         .. "костром и местностью за ним заслоняет свет огня.\n\n"
@@ -1330,33 +1252,6 @@
                         .. "По умолчанию часть света остаётся: этому движку нечем подсветить тень "
                         .. "отражённым светом, и на полной силе тени выглядят как шрамы на полу, "
                         .. "а не как тени.",
-                    INTERIOR_AMBIENT =
-                        "Свет, который есть в комнате ещё до всех ламп, свечей и окон — основа "
-                        .. "всего освещения в помещении.\n\n"
-                        .. "При 0 угол, куда не достаёт свет, по-настоящему чёрный. Увеличение "
-                        .. "поднимает сразу все поверхности и делает комнату плоской, поэтому "
-                        .. "хватает малого. «Темнота помещений» масштабирует итог; здесь задаётся "
-                        .. "то, что она масштабирует.",
-                    INDOOR_DAYLIGHT =
-                        "Дневной свет для комнат, в которые движок не может найти вход.\n\n"
-                        .. "В графике некоторых зданий нет ни двери, ни окна, ни проёма — таков, "
-                        .. "например, вход таверны Златоземья, — и днём там темно, как в погребе. "
-                        .. "Это подсвечивает такие комнаты, пока светит солнце, и ровно ничего не "
-                        .. "делает ночью. При 0 дневной свет получают лишь комнаты с найденным "
-                        .. "проёмом.",
-                    INTERIOR_BOUNCE =
-                        "Сколько света каждое пламя в помещении отбрасывает обратно от стен и "
-                        .. "пола вокруг себя — замена отражённому свету.\n\n"
-                        .. "Больше — свечение факела уходит дальше вглубь комнаты и смягчает "
-                        .. "границу света и тьмы; 0 оставляет только прямой свет.",
-                    UNLIT_ROOM_FLOOR =
-                        "Сколько нарисованного художниками освещения комнаты сохраняется там, "
-                        .. "куда не достаёт ни лампа, ни свеча.\n\n"
-                        .. "Оригинальный клиент рисует каждую комнату с тем светом, который "
-                        .. "нарисовали художники. Здесь решают сами лампы, и комната, которую "
-                        .. "никто не освещает, становится чёрной — чего оригинал не умеет. Это "
-                        .. "сохраняет долю нарисованного света именно в таких комнатах. При 0 они "
-                        .. "чернеют.",
                     INTERIOR_LIGHT_REACH =
                         "Насколько далеко свет каждого пламени в помещении уходит за отметку, "
                         .. "поставленную художником.\n\n"
@@ -1364,13 +1259,6 @@
                         .. "поэтому при 100% факел рисует диск с резким краем и чернотой сразу за "
                         .. "ним. Выше — свет плавно сходит на нет. При 0 предел не учитывается "
                         .. "вовсе и свет достаёт до всей комнаты.",
-                    LIGHTS_STAY_IN_THEIR_ROOM =
-                        "Удерживает свет в тех комнатах, которым он принадлежит, вместо того "
-                        .. "чтобы освещать всё поблизости.\n\n"
-                        .. "Если выключено, свечи первого этажа таверны освещают подвал сквозь "
-                        .. "пол. Если включено, комната без собственных источников остаётся на "
-                        .. "настройках выше — поэтому, если комната кажется слишком тёмной, "
-                        .. "выключите это на минуту и сразу поймёте, в этом ли дело.",
                     INDOOR_SHADOW_MAPS =
                         "Сколько источников пламени в помещении могут отбрасывать настоящие тени "
                         .. "одновременно.\n\n"
@@ -1484,14 +1372,6 @@
                         .. "Огней не касается: смысл в том, чтобы ночь вокруг пламени была "
                         .. "темнее, а не само пламя тусклее. Пока солнце в небе, не действует, и "
                         .. "ничего не стоит при любом значении.",
-                    INTERIOR_DARKNESS =
-                        "Масштабирует свет светильников и фоновое освещение помещений, включая "
-                        .. "свет ламп и свечей. Меньшие значения ослабляют и то и другое.\n\n"
-                        .. "1.0 оставляет эти составляющие без изменений. Ничего не стоит при любом значении.\n\n"
-                        .. "Погоды не касается: туман непогоды проникает внутрь в полную силу, как "
-                        .. "и в оригинальном клиенте. При сильно пониженном значении в плохую "
-                        .. "погоду именно этот туман и остаётся, и помещения выглядят плоско и "
-                        .. "серо. Поднимите этот ползунок, а не ищите причину в другом месте.",
                     -- MONKEY (p0 skyDither)
                     SKY_DITHER =
                         "Добавляет едва заметный шум в итоговое изображение, чтобы плавные переходы цвета "
@@ -1545,11 +1425,6 @@
                         .. "Ослабевает с расстоянием и не затрагивает небо, воду, освещённые окна и пламя. "
                         .. "«Выкл» оставляет изображение без изменений.",
                     -- MONKEY (integration): daylight window split.
-                    DAYLIGHT_WINDOW_SPLIT =
-                        "Большие городские здания пропускают дневной свет через каждое окно отдельно, "
-                        .. "а не через всю стену окон как один проём, поэтому залы вроде собора "
-                        .. "освещаются солнцем окно за окном.\n\nДействует для зданий, загруженных после "
-                        .. "изменения. Выключено — прежний вид.",
                     -- MONKEY (lampfog)
                     LAMP_FOG =
                         "После заката ближайшие фонари и огни светятся сквозь воздух. Низкое "
@@ -1638,11 +1513,11 @@
                 "RowBloom", "RowSunShafts", "RowColorGrading",
                 "RowCharacterShadows", "RowWorldShadows", "RowShadowDistance",
                 "RowShadowResolution", "RowMoonShadows",
-                "RowInteriorLight", "RowInteriorShadows", "RowExteriorShadows",
+                "RowInteriorShadows", "RowExteriorShadows",
                 -- MONKEY (daylight: terrain torch casters)
                 "RowTorchTerrainShadows", "RowTorchSoft",
                 "RowFireLight", "RowFireFlicker", "RowSpellLights", "RowLavaGlow",
-                "RowNightDarkness", "RowInteriorDarkness",
+                "RowNightDarkness",
                 -- MONKEY (p0 skyDither)
                 "RowSkyDither",
                 -- MONKEY (fog)
@@ -1659,7 +1534,6 @@
                 -- MONKEY (lampfog)
                 "RowLampFog",
                 -- MONKEY (integration): daylight window split.
-                "RowDaylightWindowSplit",
                 -- MONKEY (integration): the skybox lane's row (the lane left it out of this list).
                 "RowZoneSkyboxes",
                 -- GFX (volumetric light) / (moonlight): appended so the other rows keep their indices.
@@ -1672,10 +1546,8 @@
                 "RowShadowFilter", "RowShadowCasterReach",
                 "RowCharacterShadowRate", "RowWorldShadowRate",
                 "RowTorchShadowDarkness",
-                -- GFX (interior rig): the ten interior-lighting rows, likewise appended.
-                "RowInteriorAmbient", "RowInteriorDaylight",
-                "RowInteriorFill", "RowInteriorAttenScale", "RowInteriorBakeFloor",
-                "RowInteriorRoomGate",
+                -- GFX (interior rig): the interior light reach and shadow rows, likewise appended.
+                "RowInteriorAttenScale",
                 "RowInteriorShadowCasters", "RowInteriorShadowDynamic",
                 "RowInteriorShadowEntityRate",
                 -- GFX (auto-exposure): the metering tier and its blend.
@@ -2335,8 +2207,8 @@
             if key == "AdvancedGraphics" then
                 -- MONKEY (advanced graphics): the page's own dependencies — the same shape the
                 -- reference's own rules have (a master's own switch greys what it gates), read
-                -- off the CVar docs rather than invented: `interiorShadows` "needs
-                -- interiorLight", the two shadow-rig rows size a cascade that is not rendered
+                -- off the CVar docs rather than invented: the two shadow-rig rows size a cascade
+                -- that is not rendered
                 -- with both sun lanes off, and the torch softness is the PCF radius on maps
                 -- neither torch lane is drawing. The CVars keep their values throughout — this
                 -- is a dependency, not a write, so turning a master back on finds its children
@@ -2356,25 +2228,13 @@
                     GetCVar("characterShadows") ~= "0")
                 OptionsRow_SetEnabled(getglobal(base .. "RowWorldShadowRate"),
                     GetCVar("worldShadows") ~= "0")
-                local interior = GetCVar("interiorLight") ~= "0"
-                OptionsRow_SetEnabled(getglobal(base .. "RowInteriorShadows"), interior)
-                -- GFX (interior rig): every row below shapes what the live-fixture lane draws, so
-                -- the lane's own switch is their master — the same rule `RowInteriorShadows`
-                -- above already follows.
-                for _, rkey in ipairs({"RowInteriorAmbient",
-                        "RowInteriorDaylight", "RowInteriorFill", "RowInteriorAttenScale",
-                        "RowInteriorBakeFloor", "RowInteriorRoomGate"}) do
-                    OptionsRow_SetEnabled(getglobal(base .. rkey), interior)
-                end
-                -- The three shadow budgets need the shadows themselves, which already need the
-                -- lane: a tighter master, and the honest one.
-                local indoorShadows = interior and GetCVar("interiorShadows") ~= "0"
+                -- The three shadow budgets need the shadows themselves.
+                local indoorShadows = GetCVar("interiorShadows") ~= "0"
                 for _, rkey in ipairs({"RowInteriorShadowCasters", "RowInteriorShadowDynamic",
                         "RowInteriorShadowEntityRate"}) do
                     OptionsRow_SetEnabled(getglobal(base .. rkey), indoorShadows)
                 end
-                local torch = (interior and GetCVar("interiorShadows") ~= "0")
-                    or GetCVar("exteriorShadows") ~= "0"
+                local torch = indoorShadows or GetCVar("exteriorShadows") ~= "0"
                 OptionsRow_SetEnabled(getglobal(base .. "RowTorchSoft"), torch)
                 -- GFX (shadow rig): the darkness dial is the softness dial's twin — same shadow,
                 -- same master.
@@ -4243,71 +4103,10 @@
                                                 OptionsSliderRow_Setup(self, 0, 1, 0.05)
                                             </OnLoad></Scripts>
                                         </Frame>
-                                        <Frame name="$parentRowInteriorLight" inherits="OptionsCheckboxRowTemplate">
+                                        <Frame name="$parentRowInteriorAttenScale" inherits="OptionsSliderRowTemplate">
                                             <Anchors>
                                                 <Anchor point="TOPLEFT" relativeTo="$parentRowMoonShadows" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
                                                 <Anchor point="TOPRIGHT" relativeTo="$parentRowMoonShadows" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
-                                            </Anchors>
-                                            <Scripts><OnLoad>
-                                                OptionsRow_OnLoad(self, "interiorLight",
-                                                    BENILLA_ADVGFX.interiorLight,
-                                                    "BENILLA_TOOLTIP_INTERIOR_LIGHT")
-                                            </OnLoad></Scripts>
-                                        </Frame>
-                                        <Frame name="$parentRowInteriorAmbient" inherits="OptionsSliderRowTemplate">
-                                            <Anchors>
-                                                <Anchor point="TOPLEFT" relativeTo="$parentRowInteriorLight" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
-                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowInteriorLight" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
-                                            </Anchors>
-                                            <Scripts><OnLoad>
-                                                -- The groove offers 0..0.1 inside the CVar's
-                                                -- own 0..1, as `RowRenderScale` offers 50..200%
-                                                -- inside a 0.25..4 clamp: ambient is a FLOOR under
-                                                -- every indoor surface, the shipped value is
-                                                -- 0.015, and past about 0.1 a room is not lit, it
-                                                -- is fogged. `/console` still reaches the rest.
-                                                -- "travel", because the number has no unit a
-                                                -- player could read — the dial's own position is
-                                                -- the honest readout.
-                                                OptionsRow_OnLoad(self, "interiorAmbient",
-                                                    BENILLA_ADVGFX.interiorAmbient,
-                                                    "BENILLA_TOOLTIP_INTERIOR_AMBIENT")
-                                                OptionsSliderRow_Setup(self, 0, 0.1, 0.005, "travel")
-                                            </OnLoad></Scripts>
-                                        </Frame>
-                                        <Frame name="$parentRowInteriorDaylight" inherits="OptionsSliderRowTemplate">
-                                            <Anchors>
-                                                <Anchor point="TOPLEFT" relativeTo="$parentRowInteriorAmbient" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
-                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowInteriorAmbient" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
-                                            </Anchors>
-                                            <Scripts><OnLoad>
-                                                -- In `interiorAmbient`'s own units, so it
-                                                -- takes that row's groove. Ships at 0, which is
-                                                -- the restore: the lane adds nothing until asked.
-                                                OptionsRow_OnLoad(self, "interiorDaylight",
-                                                    BENILLA_ADVGFX.interiorDaylight,
-                                                    "BENILLA_TOOLTIP_INDOOR_DAYLIGHT")
-                                                OptionsSliderRow_Setup(self, 0, 0.1, 0.005, "travel")
-                                            </OnLoad></Scripts>
-                                        </Frame>
-                                        <Frame name="$parentRowInteriorFill" inherits="OptionsSliderRowTemplate">
-                                            <Anchors>
-                                                <Anchor point="TOPLEFT" relativeTo="$parentRowInteriorDaylight" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
-                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowInteriorDaylight" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
-                                            </Anchors>
-                                            <Scripts><OnLoad>
-                                                -- 0..2, the CVar's clamp; the shipped 0.08
-                                                -- lands on a stop and reads "8%".
-                                                OptionsRow_OnLoad(self, "interiorFill",
-                                                    BENILLA_ADVGFX.interiorFill,
-                                                    "BENILLA_TOOLTIP_INTERIOR_BOUNCE")
-                                                OptionsSliderRow_Setup(self, 0, 2, 0.02)
-                                            </OnLoad></Scripts>
-                                        </Frame>
-                                        <Frame name="$parentRowInteriorAttenScale" inherits="OptionsSliderRowTemplate">
-                                            <Anchors>
-                                                <Anchor point="TOPLEFT" relativeTo="$parentRowInteriorFill" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
-                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowInteriorFill" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
                                             </Anchors>
                                             <Scripts><OnLoad>
                                                 -- 0..8, the CVar's clamp. 0 is not "no
@@ -4321,41 +4120,10 @@
                                                 OptionsSliderRow_Setup(self, 0, 8, 0.1)
                                             </OnLoad></Scripts>
                                         </Frame>
-                                        <Frame name="$parentRowInteriorBakeFloor" inherits="OptionsSliderRowTemplate">
+                                        <Frame name="$parentRowInteriorShadows" inherits="OptionsCheckboxRowTemplate">
                                             <Anchors>
                                                 <Anchor point="TOPLEFT" relativeTo="$parentRowInteriorAttenScale" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
                                                 <Anchor point="TOPRIGHT" relativeTo="$parentRowInteriorAttenScale" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
-                                            </Anchors>
-                                            <Scripts><OnLoad>
-                                                -- A SHARE of the batch's own bake, so the
-                                                -- default percent is the right readout: the
-                                                -- shipped 0.12 reads "12%".
-                                                OptionsRow_OnLoad(self, "interiorBakeFloor",
-                                                    BENILLA_ADVGFX.interiorBakeFloor,
-                                                    "BENILLA_TOOLTIP_UNLIT_ROOM_FLOOR")
-                                                OptionsSliderRow_Setup(self, 0, 1, 0.02)
-                                            </OnLoad></Scripts>
-                                        </Frame>
-                                        <Frame name="$parentRowInteriorRoomGate" inherits="OptionsCheckboxRowTemplate">
-                                            <Anchors>
-                                                <Anchor point="TOPLEFT" relativeTo="$parentRowInteriorBakeFloor" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
-                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowInteriorBakeFloor" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
-                                            </Anchors>
-                                            <Scripts><OnLoad>
-                                                -- Kept as a dial because a room the gate
-                                                -- leaves on ambient alone looks exactly like a
-                                                -- bug, and this tells the two apart in one click
-                                                -- — which is a thing to be able to do from the
-                                                -- options window, not only from `/console`.
-                                                OptionsRow_OnLoad(self, "interiorRoomGate",
-                                                    BENILLA_ADVGFX.interiorRoomGate,
-                                                    "BENILLA_TOOLTIP_LIGHTS_STAY_IN_THEIR_ROOM")
-                                            </OnLoad></Scripts>
-                                        </Frame>
-                                        <Frame name="$parentRowInteriorShadows" inherits="OptionsCheckboxRowTemplate">
-                                            <Anchors>
-                                                <Anchor point="TOPLEFT" relativeTo="$parentRowInteriorRoomGate" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
-                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowInteriorRoomGate" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
                                             </Anchors>
                                             <Scripts><OnLoad>
                                                 OptionsRow_OnLoad(self, "interiorShadows",
@@ -4547,25 +4315,11 @@
                                                 OptionsSliderRow_Setup(self, 0.2, 1.5, 0.05, "darkness")
                                             </OnLoad></Scripts>
                                         </Frame>
-                                        <Frame name="$parentRowInteriorDarkness" inherits="OptionsSliderRowTemplate">
-                                            <Anchors>
-                                                <Anchor point="TOPLEFT" relativeTo="$parentRowNightDarkness" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
-                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowNightDarkness" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
-                                            </Anchors>
-                                            <Scripts><OnLoad>
-                                                -- The room lane's own dim dial, same clamp and same
-                                                -- backwards readout as the night one above it.
-                                                OptionsRow_OnLoad(self, "interiorGain",
-                                                    BENILLA_ADVGFX.interiorDarkness,
-                                                    "BENILLA_TOOLTIP_INTERIOR_DARKNESS")
-                                                OptionsSliderRow_Setup(self, 0.2, 1.5, 0.05, "darkness")
-                                            </OnLoad></Scripts>
-                                        </Frame>
                                         <!-- MONKEY (p0 skyDither): the combine's deband dither. -->
                                         <Frame name="$parentRowSkyDither" inherits="OptionsCheckboxRowTemplate">
                                             <Anchors>
-                                                <Anchor point="TOPLEFT" relativeTo="$parentRowInteriorDarkness" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
-                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowInteriorDarkness" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                                <Anchor point="TOPLEFT" relativeTo="$parentRowNightDarkness" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowNightDarkness" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
                                             </Anchors>
                                             <Scripts><OnLoad>
                                                 OptionsRow_OnLoad(self, "skyDither",
@@ -4680,22 +4434,11 @@
                                             </OnLoad></Scripts>
                                         </Frame>
                                         <!-- MONKEY (integration): the daylight lane's district window split (checkbox). -->
-                                        <Frame name="$parentRowDaylightWindowSplit" inherits="OptionsCheckboxRowTemplate">
-                                            <Anchors>
-                                                <Anchor point="TOPLEFT" relativeTo="$parentRowLampFog" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
-                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowLampFog" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
-                                            </Anchors>
-                                            <Scripts><OnLoad>
-                                                OptionsRow_OnLoad(self, "daylightWindowSplit",
-                                                    BENILLA_ADVGFX.daylightWindowSplit,
-                                                    "BENILLA_TOOLTIP_DAYLIGHT_WINDOW_SPLIT")
-                                            </OnLoad></Scripts>
-                                        </Frame>
                                         <!-- MONKEY (skybox): the zone skybox switch (integration: appended at the page end). -->
                                         <Frame name="$parentRowZoneSkyboxes" inherits="OptionsCheckboxRowTemplate">
                                             <Anchors>
-                                                <Anchor point="TOPLEFT" relativeTo="$parentRowDaylightWindowSplit" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
-                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowDaylightWindowSplit" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                                <Anchor point="TOPLEFT" relativeTo="$parentRowLampFog" relativePoint="BOTTOMLEFT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
+                                                <Anchor point="TOPRIGHT" relativeTo="$parentRowLampFog" relativePoint="BOTTOMRIGHT"><Offset><AbsDimension x="0" y="-9"/></Offset></Anchor>
                                             </Anchors>
                                             <Scripts><OnLoad>
                                                 OptionsRow_OnLoad(self, "zoneSkyboxes",

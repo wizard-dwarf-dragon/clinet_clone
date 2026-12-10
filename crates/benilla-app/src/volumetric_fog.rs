@@ -223,7 +223,6 @@ pub(crate) fn select_fog_lamps(
         .iter()
         .copied()
         .filter_map(|point| {
-            let point_is_indoors = point.lane > 0.5;
             if point.color.max_element() <= 0.0001 {
                 return None;
             }
@@ -231,12 +230,7 @@ pub(crate) fn select_fog_lamps(
             if distance_squared > FOG_LAMP_RADIUS * FOG_LAMP_RADIUS {
                 return None;
             }
-            let reach = if point_is_indoors {
-                point.lane
-            } else {
-                point.range
-            }
-            .clamp(1.0, 48.0);
+            let reach = point.range.clamp(1.0, 48.0);
             let visible = frustum.is_none_or(|frustum| {
                 frustum.intersects_sphere(
                     &CullSphere {
@@ -253,12 +247,7 @@ pub(crate) fn select_fog_lamps(
 
     let mut selected = FogLamps::default();
     for (_, point) in candidates.into_iter().take(limit.min(MAX_FOG_LAMPS)) {
-        let reach = if point.lane > 0.5 {
-            point.lane
-        } else {
-            point.range
-        }
-        .clamp(1.0, 48.0);
+        let reach = point.range.clamp(1.0, 48.0);
         selected.positions[selected.count] = point.position.extend(reach);
         selected.colors[selected.count] = point.color.extend(0.0);
         selected.count += 1;
@@ -956,21 +945,19 @@ mod tests {
                 position: Vec3::X * distance as f32,
                 range: 48.0,
                 color: Vec3::new(0.8, 0.4, 0.1),
-                lane: 0.0,
             })
             .collect();
-        // Interior and exterior table rows compete by distance; black rows never consume a slot.
+        // Every table row competes by distance (one list, each with its own reach); black rows
+        // never consume a slot.
         points.push(ResolvedPointLight {
             position: Vec3::X * 0.25,
-            range: 48.0,
+            range: 8.0,
             color: Vec3::ONE,
-            lane: 8.0,
         });
         points.push(ResolvedPointLight {
             position: Vec3::X * 0.5,
             range: 48.0,
             color: Vec3::ZERO,
-            lane: 0.0,
         });
         let low = select_fog_lamps(&points, Vec3::ZERO, None, LOW_FOG_LAMPS);
         assert_eq!(low.count, LOW_FOG_LAMPS);

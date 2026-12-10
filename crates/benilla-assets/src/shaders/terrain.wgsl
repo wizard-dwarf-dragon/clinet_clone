@@ -67,8 +67,7 @@ struct WowLight {
     _wmo_fog: array<vec4<f32>, 2>, // rows 18-19: the interior fog triple — unread by terrain.
     // The dynamic point-light table (decision 0278), packed by `global_light::build_light_data`:
     // row 20 `.x` = live entry count; then TWO rows per light — `[pos.xyz, range]`, `[rgb, lane]`.
-    // MONKEY (light lanes): `lane` = 0 for an EXTERIOR light, > 0.5 (and equal to the fixture's
-    // reach in yards) for an INTERIOR one. Terrain consumes only the exterior half.
+    // One light list (step A): two rows a light, `[pos.xyz, reach yd]`, `[linear-ready rgb, 0]`.
     point_count: vec4<f32>,
     points: array<vec4<f32>, 512>,
     // MONKEY (p0 MonkeyFrame): the programme block after the point table (monkey_frame.wgsl).
@@ -427,17 +426,6 @@ fn point_light_pick(anchor: vec3<f32>, box: f32) -> vec4<u32> {
         sd[s] = 1e30;
     }
     for (var i = 0u; i < count; i = i + 1u) {
-        // MONKEY (light lanes): skip INTERIOR fixtures. The colour row's `.w` is `0` on an exterior
-        // source and the fixture's reach in yards (always ≥ 1) on one that claims a room, so
-        // `> 0.5` is the lane test. Terrain is exterior by definition: an inn's candles reaching
-        // the grass at the base of its wall — a warm pool on the lawn at night — is the whole bug,
-        // and it is here rather than in the pack because the fixtures MUST stay packed for the
-        // interior lane to light the room they belong to. Skipped BEFORE the ≤`EXT_SEL_K`
-        // ranking, so an interior fixture cannot even occupy a slot an outdoor fire should
-        // have had.
-        if (wow_light.points[2u * i + 1u].w > 0.5) {
-            continue;
-        }
         let pos_range = wow_light.points[2u * i];
         let dv = pos_range.xyz - anchor;
         // The hash sweep is horizontal (the grid keys on WoW x/y = Bevy z/x) and has no vertical
@@ -1124,6 +1112,7 @@ fn fragment(in: TerrainVsOut) -> @location(0) vec4<f32> {
         e.alpha = rough_alpha;
         e.cavity = par_occ;
         e.sun_vis = world_shadow * shadow_lit_eff * par_sun;
+        e.sky_vis = 1.0;
         e.night_vis = shadow_terms.y;
         e.moon_vis = shadow_terms.z;
         e.extra_g = vec3<f32>(0.0);

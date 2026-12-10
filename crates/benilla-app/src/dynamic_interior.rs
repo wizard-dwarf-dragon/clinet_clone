@@ -147,63 +147,20 @@ fn bridge(
     if moon.0 != video.moon_shadow_strength {
         moon.0 = video.moon_shadow_strength;
     }
-    // MONKEY (fix-daylight): `daylightWindowSplit` (an atomic store; seeds read it at load).
-    benilla_world::lighting::set_window_split(video.daylight_window_split);
     let want = DynamicInteriors {
-        enabled: video.interior_light,
-        ambient: video.interior_ambient,
-        fill: video.interior_fill,
-        // MONKEY (interior attenuation): the authored-window scale rides the same bridge — the
-        // light packer folds it into every interior entry's packed reach, so
-        // `SetCVar("interiorAttenScale", 2)` widens every pool on the very next frame.
+        // MONKEY (interior attenuation): the authored-window scale — the light packer folds it
+        // into every authored light's packed reach, so `SetCVar("interiorAttenScale", 2)` widens
+        // every pool on the very next frame.
         atten_scale: video.interior_atten_scale,
-        // MONKEY (room gate): the packer turns this into a per-light claim head, so
-        // `SetCVar("interiorRoomGate", 0)` restores the ungated look on the very next frame.
-        room_gate: video.interior_room_gate,
-        debug: video.interior_debug,
-        // MONKEY (flame flicker): the wobble gain rides the same bridge — it is consumed entirely
-        // on the CPU in `build_light_data`, so `SetCVar("fireFlicker", 0)` freezes every flame on
-        // the very next frame with no respawn and no shader change.
+        // MONKEY (flame flicker): consumed entirely on the CPU in `build_light_data`, so
+        // `SetCVar("fireFlicker", 0)` freezes every flame on the very next frame.
         flicker: video.fire_flicker,
-        // MONKEY (darkness gains): both dim dials ride this same bridge — they are consumed
-        // entirely on the CPU in `build_light_data` (folded into the packed rows / the packed
-        // colours), so `SetCVar("nightGain", 1)` restores the reference night on the very next
-        // frame with no respawn and no shader change. `night_gain` is an EXTERIOR knob living on an
-        // interior-named resource for the sake of one bridge rather than two; the packer reads it
-        // ungated by `enabled`.
+        // MONKEY (darkness gains): folded into the packed rows on the CPU.
         night_gain: video.night_gain,
-        interior_gain: video.interior_gain,
-        // MONKEY (enclosed day floor): the daylight floor rides the same bridge, but is consumed in
-        // the SHADER (it rides the packed `wmo_fog_params.w` fraction) rather than folded on the
-        // CPU — the packer's only job is to put it in the lane.
-        // MONKEY (daylight): `WOW_INTERIOR_DAYLIGHT=<0..1>` overrides it in a hermetic capture,
-        // which reads no config.toml (dev builds only; read once).
-        daylight: capture_daylight().unwrap_or(video.interior_daylight),
-        // MONKEY (bake floor): the bake floor rides the same bridge. Half CPU, half shader: the
-        // packer folds `interiorGain` in and puts the product in the `sh_c16.w` fraction, and the
-        // two interior lanes read it from there — so `SetCVar("interiorBakeFloor", 0)` restores
-        // the pre-feature look on the very next frame with no respawn and no pipeline rebuild.
-        bake_floor: video.interior_bake_floor,
     };
     if *out != want {
         *out = want;
     }
-}
-
-/// MONKEY (daylight): the capture-only `interiorDaylight` override (see the bridge above).
-fn capture_daylight() -> Option<f32> {
-    static V: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
-    *V.get_or_init(|| {
-        // MONKEY (integration): the dev door is `run_mode` (decision 1179).
-        if !crate::run_mode::dev_affordances() || std::env::var_os("WOW_CAPTURE").is_none() {
-            return None;
-        }
-        std::env::var("WOW_INTERIOR_DAYLIGHT")
-            .ok()
-            .and_then(|v| v.parse::<f32>().ok())
-            .filter(|v| v.is_finite())
-            .map(|v| v.clamp(0.0, 1.0))
-    })
 }
 
 #[cfg(test)]

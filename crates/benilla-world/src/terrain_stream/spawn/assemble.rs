@@ -361,12 +361,9 @@ pub fn spawn_model_entities(
                         (class.never_fade || fade_seed.is_some())
                             .then_some((*owner, None, None, fade_seed))
                     }
-                    crate::static_gx::GxSite::Wmo {
-                        instance,
-                        groups,
-                        bounds,
-                        sky,
-                    } if is_wmo && class.merges() => {
+                    crate::static_gx::GxSite::Wmo { instance, groups }
+                        if is_wmo && class.merges() =>
+                    {
                         groups.get(batch_idx).map(|&g| {
                             (
                                 (0, 0), // WMO items release by instance death, never by tile
@@ -374,26 +371,6 @@ pub fn spawn_model_entities(
                                     instance: *instance,
                                     group: g,
                                     interior,
-                                    // MONKEY (ext-class night law): EXTERIOR-class at BUILDING
-                                    // scale — the same eligibility the exterior lane's strict
-                                    // claim term uses, so a group that may be lit by a room's
-                                    // fixtures is exactly the group that stops reading as sky.
-                                    ext_night: bounds.get(usize::from(g)).is_some_and(
-                                        benilla_formats::room_claim::ext_building_scale,
-                                    ),
-                                    // MONKEY (enclosed day floor): this batch's group is a ROOM
-                                    // INSIDE A BUILDING -- an interior-class group whose centre
-                                    // sits in a building-scale exterior shell of the same root.
-                                    // Same place, same table, same argument as `ext_night` above:
-                                    // this is the last point at which the model's group table is
-                                    // in hand, and the answer rides to the shader as a record bit.
-                                    enclosed:
-                                        benilla_formats::room_claim::enclosed_by_building_shell(
-                                        bounds, g,
-                                    )
-                                        // MONKEY (daylight: district sky rooms): …or a city room
-                                        // the portal graph connects to the sky.
-                                        || sky.get(usize::from(g)).copied().unwrap_or(false),
                                     class: sub.wmo_batch,
                                     sidn: sub.sidn,
                                     window: sub.window,

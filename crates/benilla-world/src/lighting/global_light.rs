@@ -29,9 +29,7 @@ use crate::view::WorldCamera;
 ///      by day, `−(moon weight × moonShadowStrength)` at night, 0 when neither body casts. The
 ///      two are mutually exclusive by [`moon_shadow_weight`], so one float carries both; see
 ///      [`pack_shadow_lane`]) ·
-///   6-8 sh_c10_{r,g,b} · 9-11 sh_c13_{r,g,b} · 12 sh_c16 (.w = the world-shadow flag in the
-///      integer part, MONKEY (bake floor) `interiorBakeFloor × interiorGain` in the fraction —
-///      [`BAKE_LANE_SCALE`]) ·
+///   6-8 sh_c10_{r,g,b} · 9-11 sh_c13_{r,g,b} · 12 sh_c16 (.w = the world-shadow flag) ·
 ///   13-14 water river {shallow,deep} (w=alpha) · 15-16 water ocean {shallow,deep} (w=alpha) ·
 ///   17 grade — `.x` = the SIDN night fraction (`WowLighting::sidn_night`: 1 overnight, 0 all day;
 ///      `wow_model.wgsl` scales every WMO SIDN material's authored emissive by it); `.yzw` = the
@@ -123,7 +121,7 @@ pub fn commit_raw(rgb: [f32; 3]) -> [f32; 3] {
 /// in sync). 256 lights × 2 rows × 16 B = 8 KB — generous for the densest streamed village/city
 /// interior set; [`build_light_data`] packs the nearest-to-camera first when over capacity.
 ///
-/// This is the BUFFER shape (`LightStd430` and [`RoomClaimTable`] size against it) and it must not
+/// This is the BUFFER shape (`LightStd430` sizes against it) and it must not
 /// move: the per-frame blob is 8784 B and is mirrored by the shaders plus the portrait booth. How
 /// many of those slots may actually hold a light is [`MAX_LIVE_POINT_LIGHTS`], which is one less.
 pub(super) const MAX_POINT_LIGHTS: usize = 256;
@@ -250,16 +248,6 @@ fn fade_weight(from_cut: f32, ranks: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-/// MONKEY (dynamic interiors): a fixture this close to the camera (yd) is packed regardless of the
-/// portal flood — see the room term in [`build_light_data`]. Sized to a WHOLE BUILDING PLUS its
-/// approach, not just the room: at 40 yd, walking around the outside of the inn kept crossing the
-/// boundary and a fixture would evict, so an interior-classified NPC by the door brightened and
-/// dimmed as the camera moved (issue A). 90 yd keeps a building's fixtures admitted the whole time
-/// you are near it; the per-fixture 48 yd range check still gates which fragments they actually
-/// light, so the wider admit only affects table MEMBERSHIP, never reach. (256-slot cap: Goldshire's
-/// buildings stay well under it at this radius.)
-const INTERIOR_NEAR_ADMIT: f32 = 90.0;
-
 /// Pack lights only within this camera distance (yd). A point light's whole visible effect lives
 /// within its ~48 yd candidacy range (`spawn::POINT_LIGHT_RANGE`, the packed `.w`); a pool farther
 /// than ~300 yd is sub-pixel and usually fogged, and the cap keeps the per-vertex selection walk
@@ -272,8 +260,11 @@ const POINT_PACK_RADIUS: f32 = 300.0;
 /// torch registers no light; [`build_light_data`] drops the light while its rooms are culled. A
 /// newtype, since a bare [`crate::wmo_portal::WmoGroupVis`] would enlist the light in
 /// `apply_model_visibility`.
+///
+/// MODERN (lighting, step A): the packer no longer gates on it (no portal gate, no room claims);
+/// it stays only as the torch-shadow candidate marker until step B replaces caster selection.
 #[derive(Component)]
-pub struct LightRooms(pub(crate) crate::wmo_portal::WmoGroupVis);
+pub struct LightRooms(#[allow(dead_code)] pub(crate) crate::wmo_portal::WmoGroupVis);
 
 impl LightRooms {
     /// MONKEY (fire GO lights): claim a room for a light spawned OUTSIDE this crate — the app-side
@@ -340,6 +331,9 @@ pub struct LightLitRooms {
     /// (`terrain_stream::spawn::fx`'s `pack_claims`), which is why the invariant holds by
     /// construction; a legacy/fallback path that has no fades supplies an EMPTY slice, read as
     /// "every claim is hard", i.e. exactly the binary gate this replaced.
+    /// MODERN (lighting, step A): no longer packed (the room gate is gone); kept until step B
+    /// replaces the torch-shadow caster selection that still reads this component.
+    #[allow(dead_code)]
     pub(crate) fades: std::sync::Arc<[ClaimFade]>,
 }
 
@@ -383,66 +377,6 @@ pub struct ClaimFade {
 /// A building-scale exterior group (the Goldshire inn's shell, `57.7 x 32.2 yd`) carries no deny
 /// bit and IS lit — that is bug B's second half.
 pub const LIT_ROOM_EXT_DENY: u16 = 0x8000;
-
-/// MONKEY (room gate): u32 per packed light in the claim table — `[instance, count, g0..g5]`,
-/// MONKEY (soft portal claims) followed by one 4-word FADE record per claim slot
-/// (`[center.x, center.y, center.z, radius|slack]`) at [`ROOM_CLAIM_FADE`].
-/// **Must equal `ROOM_CLAIM_STRIDE` in `static_gx.wgsl`** — a mismatch reads every fixture's
-/// claims out of another fixture's record, which blanks (or floods) every building at once.
-pub const ROOM_CLAIM_STRIDE: usize = 32;
-/// MONKEY (soft portal claims): the first FADE word of a claim record, i.e. `2 + ROOM_CLAIM_MAX`.
-/// Slot `k`'s fade is `[ROOM_CLAIM_FADE + 4k .. +4]`. **Must equal `ROOM_CLAIM_FADE` in
-/// `static_gx.wgsl`.**
-pub const ROOM_CLAIM_FADE: usize = 8;
-/// MONKEY (soft portal claims): the fixed-point scale of the packed radius/slack pair — both ride
-/// one u32 as `u16` yards x 256 (low half radius, high half slack). 1/256 yd is far below anything
-/// a smoothstep over 2..48 yd can show, and the range tops out at 255.99 yd, which is five times
-/// the widest reach the packer will ever hand out (`CLAIM_REACH_MAX` = 48). Fixed point rather
-/// than two f32 lanes because the alternative is a 40-word stride for two numbers that are already
-/// coarse; fixed point rather than f16 because both sides are three arithmetic ops with no
-/// bit-twiddling to get wrong. **Must equal `CLAIM_FADE_SCALE` in `static_gx.wgsl`.**
-pub const CLAIM_FADE_SCALE: f32 = 256.0;
-/// MONKEY (room gate): claims a fixture can carry before it is packed UNGATED instead (fail-open —
-/// a truncated list would black out the rooms that fell off the end). **Must equal
-/// `ROOM_CLAIM_MAX` in `static_gx.wgsl`.**
-pub const ROOM_CLAIM_MAX: usize = 6;
-
-/// MONKEY (portal claims): bit 16 of a packed GPU claim word — "the EXTERIOR batch lane may honour
-/// this claim". The CPU side of the same fact is [`LIT_ROOM_EXT_DENY`] (inverted, see
-/// [`RoomClaim::write`]). **Must equal `CLAIM_EXT_OK` in `static_gx.wgsl`**, and must stay clear of
-/// the 12-bit `+1` group id below it.
-pub const CLAIM_EXT_OK: u32 = 1 << 16;
-
-/// MONKEY (soft portal claims): bits 17..=24 of a packed GPU claim word — [`ClaimFade::entry`] as
-/// a byte (`round(entry * 255)`). It rides the id word rather than the fade record because the id
-/// word has 15 bits going spare above [`CLAIM_EXT_OK`] (a group index is 12) while the fade record
-/// is four words of exact f32 centre plus a full u16/u16 pair, and widening the stride for one
-/// byte would cost 256 x 4 more bytes of buffer for nothing. A HARD claim writes 0 here and the
-/// shader never reads it (it returns 1.0 the moment it sees `radius == 0`), so the zero padding
-/// cannot be mistaken for "contributes nothing". **Must equal `CLAIM_ENTRY_SHIFT` in
-/// `static_gx.wgsl`.**
-pub const CLAIM_ENTRY_SHIFT: u32 = 17;
-
-/// MONKEY (room gate): this frame's claim table, index-parallel with [`WowLightData`]'s point
-/// entries. Its own resource and its own GPU buffer on purpose: [`LightStd430`] is mirrored by
-/// three shaders plus the portrait booth and must never be resized, and only `static_gx` reads
-/// this. `static_gx::render` owns the buffer and the binding.
-#[derive(Resource, Clone, ExtractResource)]
-pub struct RoomClaimTable(pub Box<[u32; ROOM_CLAIM_STRIDE * MAX_POINT_LIGHTS]>);
-
-/// MONKEY (room gate): the claim table's byte size — the one place `static_gx::render` sizes its
-/// GPU buffer from, so the table cannot grow here and leave the binding short (a bound storage
-/// buffer smaller than the shader's runtime-sized array fails validation at draw time, which
-/// vanishes every building).
-pub fn room_claim_bytes() -> u64 {
-    (ROOM_CLAIM_STRIDE * MAX_POINT_LIGHTS * std::mem::size_of::<u32>()) as u64
-}
-
-impl Default for RoomClaimTable {
-    fn default() -> Self {
-        Self(Box::new([0; ROOM_CLAIM_STRIDE * MAX_POINT_LIGHTS]))
-    }
-}
 
 /// MONKEY (interior attenuation): a fixture's **authored attenuation end** in yards — the WMO
 /// MOLT record's `attenuation_end` (`+0x2c`), carried from the spawn to the packer because
@@ -731,7 +665,6 @@ pub struct ResolvedPointLight {
     pub position: Vec3,
     pub range: f32,
     pub color: Vec3,
-    pub lane: f32,
 }
 
 /// MONKEY (lampfog): read-only CPU view of the shared point table for post-process consumers.
@@ -772,7 +705,6 @@ pub(super) fn register(app: &mut App) {
         // GFX (light fade): the per-light ramp state, advanced inside `build_light_data`.
         .init_resource::<LightFadeIn>()
         // MONKEY (room gate): the per-fixture room claims, packed beside the point table.
-        .init_resource::<RoomClaimTable>()
         .init_resource::<WorldShadowActive>()
         .init_resource::<ShadowDistance>()
         // MONKEY (moon shadows): the night directional-shadow strength dial (0 = today's render).
@@ -804,7 +736,6 @@ pub(super) fn register(app: &mut App) {
         // MONKEY (p0 MonkeyFrame): the per-frame programme parameters any system may write.
         .init_resource::<super::MonkeyFrame>()
         .add_plugins(ExtractResourcePlugin::<WowLightData>::default())
-        .add_plugins(ExtractResourcePlugin::<RoomClaimTable>::default())
         .add_plugins(ExtractResourcePlugin::<SharedLightBuffer>::default())
         .add_plugins(ExtractResourcePlugin::<super::prop_probes::PropProbeExtract>::default())
         // After transform propagation: a carried light (a torch in a hand) is a child of a moving
@@ -1074,237 +1005,36 @@ fn unpack_shadow_lane(w: f32) -> (f32, f32) {
     (w.max(0.0), (-w).max(0.0))
 }
 
-/// MONKEY (enclosed day floor): how [`DynamicInteriors::daylight`] rides to the shader — as the
-/// FRACTIONAL part of the packed `wmo_fog_params.w` lane, `w = 1 + debug + daylight * this`.
-///
-/// **There was no free f32 left.** [`LightStd430`] is 8784 B, mirrored by three shaders plus the
-/// portrait booth, and must not grow; every `.w` in rows 0..=20 is spoken for (the Mod2x/clamp/SH
-/// enables, terrain shininess, fog enable, farclip, the ambient DC lanes, `sh_c13_*.w` which the
-/// SH `dot(row, quad)` reads as a real band, the world-shadow flag, the shadow distance, the
-/// exposure). The tail regions are declared only by `wow_model.wgsl`, so `static_gx` — the one
-/// consumer that needs this number — cannot reach them at all.
-///
-/// So it rides a lane that has spare RANGE rather than a spare slot. `wmo_fog_params.w` is packed
-/// as `0` (interior lane off) or `1 + interiorDebug` (0..=4), and every one of its four decodes
-/// across the three shaders is insensitive to a fraction below 0.5:
-///   * `w > 0.5` — the on/off test (`static_gx` x2, `wow_model`): adding to `1 + debug` cannot
-///     reach it from below, and cannot leave it from above.
-///   * `u32(max(w - 1, 0) + 0.5)` — the debug decode (`static_gx` x3, `wow_model`, `terrain`):
-///     `debug + f + 0.5` truncates to `debug` for every `f` in `[0, 0.5)`.
-///
-/// **0.49** keeps a clear margin under that 0.5 cliff while spending the whole of the rest of the
-/// range on the value. `1 + debug` is an exact integer in f32, so the shader's `fract(w)` returns
-/// `daylight * 0.49` bit-for-bit up to the f32 ulp at `w <= 5.49` (~5e-7 — four orders of magnitude
-/// below anything the eye can see in an ambient floor). **Keep in sync with `static_gx.wgsl`'s
-/// `DAYLIGHT_LANE_SCALE`.**
-///
-/// **The default (0.12) is calibrated, not chosen.** At the owner's live cvars (`interiorExposure 4`,
-/// `interiorAmbient 0.02`, `interiorGain 0.7`) the room law's floor is `0.02 x 0.7 = 0.014`, so an
-/// unlit interior fragment renders `1 - exp(-0.014 x 4) = 0.055`. Elwynn at 11:28 renders its
-/// sunlit threshold at luminance **0.831** (`ambient (103,129,154)/255 + diffuse (255,133,0)/255 x
-/// N.L 0.5805`, clamped). With the floor: `1 - exp(-(0.014 + 0.12) x 4) = 0.415`, i.e. **50 % of
-/// the threshold** — a soft step across a doorway instead of a black hole. (0.10 reads 44 %, 0.14
-/// reads 55 %; the 0.35 the brief suggested reads **92 %**, which is a room with no walls.)
-pub const DAYLIGHT_LANE_SCALE: f32 = 0.49;
-
-/// MONKEY (bake floor): how [`DynamicInteriors::bake_floor`] rides to the shader — as the
-/// FRACTIONAL part of the packed `sh_c16.w` lane, `w = world_shadow_flag + bake × this`.
-///
-/// **There is still no free f32.** [`LightStd430`] is 8784 B and mirrored by three shaders plus the
-/// portrait booth (see [`DAYLIGHT_LANE_SCALE`] for the full accounting of why it must not grow).
-/// `wmo_fog_params.w` — the lane the daylight floor rides — is now spent: its integer part is
-/// `1 + interiorDebug` and its fraction is `interiorDaylight × 0.49`, and two fractions cannot
-/// share one lane without a second quantisation. So this one takes the OTHER lane with spare range.
-///
-/// `sh_c16.w` is the world-shadow flag: packed as exactly `0.0` or `1.0`, and it has precisely ONE
-/// decode in the whole shader set — `terrain.wgsl`'s `wow_light.sh_c16.w > 0.5` (the MCSH
-/// suppression gate). `sh_c16.xyz` is a real SH band that `wow_model`/`static_gx` read; neither
-/// read `.w` at all before this, and both now read only its FRACTION. A fraction strictly below
-/// 0.5 therefore cannot move terrain’s decode in either direction: `0 + f` stays below the
-/// threshold, `1 + f` stays above it.
-///
-/// **0.49** keeps the same clear margin under the 0.5 cliff that the daylight lane keeps, and the
-/// packed value is CLAMPED to `[0, 1]` before scaling — `bake_floor` is 0..1 but `interior_gain`
-/// reaches 1.5, so the product alone could reach 1.5 and push the fraction past the cliff (0.735),
-/// which would switch MCSH terrain shadows on for anyone running `interiorBakeFloor 1` with the
-/// Bright preset. The clamp costs nothing real: the slider's useful range is 0..0.3.
-///
-/// `world_shadow_flag` is an exact integer in f32, so the shader's `fract(w)` returns
-/// `bake × 0.49` bit-for-bit up to the f32 ulp at `w <= 1.49` (~6e-8). **Keep in sync with
-/// `static_gx.wgsl` / `wow_model.wgsl`'s `BAKE_LANE_SCALE`.**
-pub const BAKE_LANE_SCALE: f32 = 0.49;
-
-/// MONKEY (bake floor): the CPU half of the `sh_c16.w` pack — the lane word for a world-shadow
-/// flag and a bake floor. Split out so the round-trip test below exercises the SAME arithmetic the
-/// packer runs, not a transcription of it.
-pub fn pack_bake_lane(world_shadow: bool, bake_floor: f32, interior_gain: f32) -> f32 {
-    let flag = if world_shadow { 1.0 } else { 0.0 };
-    flag + (bake_floor * interior_gain).clamp(0.0, 1.0) * BAKE_LANE_SCALE
-}
-
-/// MONKEY (bake floor): the SHADER's decode, transcribed — `fract(w) / BAKE_LANE_SCALE`. Only
-/// exists for the round-trip test; the real decode lives in the two WGSL files.
-#[cfg(test)]
-fn unpack_bake_lane(w: f32) -> f32 {
-    (w - w.floor()) / BAKE_LANE_SCALE
-}
-
-/// MONKEY (dynamic interiors): the live knobs of the interior lane — WMO interior surfaces AND
-/// interior props light from the room's live fixtures (`static_gx.wgsl` `interior_room_light`)
-/// instead of the MOCV bake / the baked prop probe. Bridged every frame from the app-side cvars
-/// (`interiorLight`, `interiorAmbient`, `interiorFill` — benilla-app's `dynamic_interior` module)
-/// the way [`ShadowDistance`] is, so the look is tunable in-game. `enabled == false` → the baked
-/// path. Packed into the free `wmo_fog_params.w` (on/off) and `point_count.yz` (the two knobs)
-/// lanes; `point_count.w` is unused since the room light went linear (the old exposure rolloff).
+/// The live light dials the packer folds in, bridged every frame from the app-side cvars
+/// (benilla-app's `dynamic_interior` module) the way [`ShadowDistance`] is. MODERN (lighting,
+/// step A): the interior lane, its switch and its patch knobs (ambient, fill, gain, daylight and
+/// bake floors, room gate, debug) are gone — one law lights indoors and out.
 #[derive(Resource, Clone, Copy, PartialEq, Debug)]
 pub struct DynamicInteriors {
-    /// The lane on/off (`interiorLight`).
-    pub enabled: bool,
-    /// Base ambient every interior fragment gets, so a fixture-less nook never goes black.
-    pub ambient: f32,
-    /// Bounce gain per fixture — the normal-free "lamps everywhere" glow the bake carried.
-    pub fill: f32,
-    /// MONKEY (soft falloff): live scale on every interior fixture's authored attenuation window
-    /// (`interiorAttenScale`) — the fixture's EFFECTIVE RADIUS is `authored end × this`. Default
-    /// **2.5**: the artists' end is where FULL brightness stops, not where light does, so `1` drew
-    /// a hard-edged disc at exactly that radius. `>2.5` widens the pools, `<2.5` tightens them,
-    /// **`0` disables the window** ([`interior_reach`]). Folded into the packed lane rather than a header lane: the
-    /// window is per-fixture anyway, the header's 21 rows are fully claimed, and the fold keeps the
-    /// shader from carrying a second knob it would have to combine per light.
+    /// MONKEY (soft falloff): live scale on every authored fixture reach (`interiorAttenScale`):
+    /// the light's window reaches 0 at `authored end × this` ([`interior_reach`]). `0` = the
+    /// 48 yd legacy reach.
     pub atten_scale: f32,
-    /// MONKEY (room gate): the per-room fixture gate (`interiorRoomGate`). `false` packs every
-    /// fixture UNGATED, i.e. the pre-gate behaviour where every INT fixture lights every interior
-    /// surface in range — the live A/B for "is the gate what darkened this room?".
-    pub room_gate: bool,
-    /// MONKEY (interior debug): diagnostic overlay for the interior lane (`interiorDebug`). 0 = off
-    /// (normal shading). 1 = CLASSIFICATION: interior-lit fragments render solid green, so a wrongly
-    /// interior-classified OUTDOOR entity shows up. 2 = SHADOW: the torch-shadow factor as greyscale
-    /// (black = shadowed, white = lit) — shows whether cast shadows are computed at all. 3 = CASTER
-    /// COUNT: how many shadow-casting proxies the fragment sees in `clusterable_objects` (red = 0 —
-    /// the proxies never reached the shader; green = 1; blue = 2; white = 3+).
-    /// MONKEY (ext-class night law): 4 = WMO LANE MAP — every WMO fragment painted by the lighting
-    /// law its GROUP falls under (green interior-class, blue exterior-class at building scale, red
-    /// exterior-class shell/district), terrain and models untouched. The instrument for "is this
-    /// seam a LAW mismatch (two colours) or a CLAIM mismatch (one colour)?".
-    /// Packed with the on/off flag into `wmo_fog_params.w` as `1 + debug` (so `>0.5` still means
-    /// "on").
-    pub debug: u32,
     /// MONKEY (flame flicker): live gain on every flame's brightness wobble (`fireFlicker`, 0..2).
-    /// `1` = the authored per-kind amplitudes ([`FlameKind::amplitude`]), `0` = steady constants
-    /// (the pre-feature look, and the escape hatch if a flicker ever reads wrong), `2` = doubled.
-    ///
-    /// It rides THIS resource rather than a header lane because it is consumed entirely on the CPU:
-    /// [`build_light_data`] folds the multiplier into the packed colour, so the shader never learns
-    /// the feature exists and `LightStd430` gains no lane. Also why it is not on
-    /// [`FireLightGain`]: that one scales the SYNTHESISED lane only, while a flicker belongs to
-    /// authored wall torches just as much.
+    /// `1` = the authored per-kind amplitudes ([`FlameKind::amplitude`]), `0` = steady.
+    /// Consumed entirely on the CPU: [`build_light_data`] folds it into the packed colour.
     pub flicker: f32,
-    /// MONKEY (darkness gains): the live dim on the EXTERIOR day/night law (`nightGain`, 0.2..1.5,
-    /// default **0.8** = nights 20 % darker). Folded into the packed ambient/diffuse/specular rows
-    /// by `mix(1, gain, night_w)`, `night_w = 1 - sun_shadow_strength(celestial_dir.y)` — so it is
-    /// EXACTLY inert while the sun is up and full strength after dark.
-    ///
-    /// It rides THIS resource despite being an exterior knob because the bridge is the same one
-    /// (a live video cvar → a resource the light packer folds at pack time), and a second resource
-    /// plus a second plugin to carry one `f32` buys nothing. `enabled` does NOT gate it: the night
-    /// law lights terrain and models whether or not the interior lane is on.
+    /// MONKEY (darkness gains): the live dim on the day/night law (`nightGain`): folded into the
+    /// packed ambient/diffuse/specular rows by `mix(1, gain, night_w)`, inert while the sun is up.
     pub night_gain: f32,
-    /// MONKEY (darkness gains): the live dim on the whole INTERIOR room lane (`interiorGain`,
-    /// 0.2..1.5, default **0.7** = interiors 30 % darker). Scales the lane's three INPUTS — the
-    /// packed [`Self::ambient`], [`Self::fill`], and every interior fixture's committed colour —
-    /// (the room's whole light, since the room lane has no exposure of its own).
-    pub interior_gain: f32,
-    /// MONKEY (enclosed day floor): the DAYLIGHT a room in a building gets through the doorways
-    /// this renderer cannot locate (`interiorDaylight`, 0..1, default **0** — the director wants daylight ONLY at doorways/windows, i.e. from the daylight fixtures; the room-wide floor stays available as a dial).
-    ///
-    /// It is an ADDITIVE ambient in exactly [`Self::ambient`]'s units — the room law's pre-exposure
-    /// illumination — scaled by the sun's own day envelope and tinted by the sky's ambient band, so
-    /// it is 0 all night and full at midday. Three seeds now find a building's authored openings
-    /// (`lighting::daylight`), but the shipped corpus also contains rooms whose doorway is in NO
-    /// table: the Goldshire inn's entry group `g3` has no portal, no EXT-class batch, no vertex
-    /// stitched to the shell that owns its threshold planks, and no localized spot in its own MOCV
-    /// bake. For those there is nothing to stand a fixture in, and the honest fallback is to say
-    /// what IS known — the room is inside a building, the sun is up, so it is not pitch dark.
-    ///
-    /// Rides the free FRACTION of the packed `wmo_fog_params.w` lane (see
-    /// [`DAYLIGHT_LANE_SCALE`]); `0` restores the pre-feature look exactly.
-    pub daylight: f32,
-    /// MONKEY (bake floor): the share of a WMO interior batch's OWN MOCV bake that every
-    /// interior-lane fragment keeps, whether or not a fixture reaches it (`interiorBakeFloor`,
-    /// 0..1, default **0.12**).
-    ///
-    /// The lane's premise — "the live fixtures decide, the bake's LEVEL is wrong" — has one hole
-    /// in it: a room the fixture table cannot reach renders at the bare [`Self::ambient`] floor,
-    /// i.e. black. The Lion's Pride Inn's east vestibule (group `g0`, box x 14.1..20.5) is the case
-    /// that forced it — MOLR 0, ZERO fixture claims (nearest L2 ≈ 16 yd against R 11.2, L3 ≈ 17.6
-    /// against R 14.7), one faded portal hop, so the whole budget collapses to `0.0075` and the
-    /// door band renders 0.019 × tex between a sky-lit porch and a candle-lit hall. The reference
-    /// client has no such hole: it draws every interior batch at its authored MOCV regardless of
-    /// fixtures, so a fixture-starved room is DIM there, never black.
-    ///
-    /// So the honest floor is the bake ITSELF, at a fraction: `vc.rgb × this`, added to the room's
-    /// pre-exposure budget INSIDE the `1 − exp(−x·exposure)` rolloff, so it saturates with the
-    /// fixtures instead of stacking on top of them (a candle-lit surface barely moves — measured
-    /// +7 % at the inn's `g3` floor under `L9`, +9 % at a `g5` wall 3 yd from `L0`) while an unlit
-    /// one goes from black to the bake's own relative statement about the room. A FRACTION, not the
-    /// bake, precisely because the LEVEL is what this lane rejects: an UNCAPPED bake share on this
-    /// same band measured 15-18 × its neighbour and read as a flat grey slab (see the
-    /// `static_gx.wgsl` portal-bleed comment); 0.12 restores about an eighth of it.
-    ///
-    /// Scaled by [`Self::interior_gain`] at PACK time (so the Dim preset dims it with everything
-    /// else and the shader carries no second knob), and NOT by `fireLightGain`, NOT flickered — it
-    /// is not a fire, it is the room's own authored light. `0` restores the pre-feature look
-    /// exactly. Rides the free FRACTION of the packed `sh_c16.w` lane — see [`BAKE_LANE_SCALE`].
-    pub bake_floor: f32,
 }
 
 impl Default for DynamicInteriors {
     fn default() -> Self {
         Self {
-            enabled: true,
-            ambient: 0.015,
-            fill: 0.08,
-            // MONKEY (soft falloff): 1.6, matching the `interiorAttenScale` cvar default (2.5 read oversaturated — the soft core `0.26·R` widens with it too).
+            // MONKEY (soft falloff): 1.6, matching the `interiorAttenScale` cvar default.
             atten_scale: 1.6,
-            // MONKEY (room gate): on by default — without it a building's fixtures light through
-            // its own floors and walls.
-            room_gate: true,
-            debug: 0,
-            // MONKEY (flame flicker): on, under a third of the authored amplitudes — the app's
-            // registered `fireFlicker`.
+            // MONKEY (flame flicker): the app's registered `fireFlicker`.
             flicker: 0.3,
-            // MONKEY (darkness gains): the app's registered `nightGain` / `interiorGain`.
+            // MONKEY (darkness gains): the app's registered `nightGain`.
             night_gain: 0.3,
-            interior_gain: 0.75,
-            // MONKEY (enclosed day floor): calibrated, not chosen — see [`DAYLIGHT_LANE_SCALE`]
-            // for the arithmetic that lands the Goldshire inn's entry floor at ~half the sunlit
-            // threshold beside it instead of at the near-black `interiorAmbient`.
-            daylight: 0.0,
-            // MONKEY (bake floor): an eighth of the authored bake — see the field doc for the
-            // measurement this is calibrated against (the inn's `g0` door band, and the
-            // candle-lit surfaces it must NOT move).
-            bake_floor: 0.12,
         }
     }
-}
-
-/// MONKEY (room gate): one packed fixture's room claim — the CPU form of the eight u32
-/// `static_gx.wgsl` reads (`[instance, count, g0..g5]`). `count == 0` is the UNGATED head every
-/// fail-open arm packs: an exterior-lane light, a fixture that names no room, and every light
-/// while `interiorRoomGate` is off. MONKEY (GO room claims): an OVERFLOWING list no longer fails
-/// open — it keeps its [`ROOM_CLAIM_MAX`] highest-priority claims (the spawner orders them
-/// tightest-containment → MOLR → nearest portal hop, so the dropped tail is the outermost shells /
-/// farthest rooms). Failing open here lit every room of the building through its walls, and a
-/// carried light inside nested MOGI shells can now reach the cap where a MOLT fixture never did.
-#[derive(Clone, Copy)]
-struct RoomClaim {
-    instance: u32,
-    n: u8,
-    groups: [u16; ROOM_CLAIM_MAX],
-    /// MONKEY (soft portal claims): index-parallel with `groups`. A default (`radius == 0`) is the
-    /// HARD claim every pre-fade path produces, so a fixture whose claims arrived without fades
-    /// gates exactly as it did before.
-    fades: [ClaimFade; ROOM_CLAIM_MAX],
 }
 
 impl Default for ClaimFade {
@@ -1321,123 +1051,7 @@ impl Default for ClaimFade {
     }
 }
 
-impl RoomClaim {
-    const UNGATED: Self = Self {
-        instance: 0,
-        n: 0,
-        groups: [0; ROOM_CLAIM_MAX],
-        fades: [ClaimFade {
-            center: Vec3::ZERO,
-            slack: 0.0,
-            radius: 0.0,
-            entry: 1.0,
-        }; ROOM_CLAIM_MAX],
-    };
-
-    /// The fixture's claim list. MONKEY (portal claims): when the spawner built one
-    /// ([`LightLitRooms`]) it IS the answer — it already folds the MOLR rooms in, in priority order,
-    /// with each claim's exterior-lane eligibility resolved. Only a light that carries no such list
-    /// (a carried torch, a transport prop) falls back to its raw MOLR rooms. MONKEY (review fixes):
-    /// each list carries its own placement, independently of whether MOLR names the fixture.
-    fn build(rooms: Option<&LightRooms>, lit: Option<&LightLitRooms>) -> Self {
-        // MONKEY (soft portal claims): the fades ride the SAME arm the groups came from — the
-        // MOLR fallback has none, and reading them off `lit` while the groups came off `rooms`
-        // would fade one room by another room's doorway.
-        let lit = lit.filter(|l| !l.rooms.groups.is_empty());
-        let fades: &[ClaimFade] = lit.map_or(&[], |l| &l.fades[..]);
-        let Some(claims) = lit.map(|l| &l.rooms).or_else(|| rooms.map(|r| &r.0)) else {
-            return Self::UNGATED; // nothing claims this light: it lights everything, as before
-        };
-        let instance = claims.instance.index().index();
-        // The identity travels to the shader through an f32 lane (`static_gx::render`'s cell
-        // uniform), which is exact only below 2^24 — and index 0 is the "terrain cell / no
-        // building" sentinel there. Outside that range the receiving side packs no key at all, so
-        // this side must not gate either, or the building would go black.
-        if instance == 0 || instance >= (1 << 24) {
-            return Self::UNGATED;
-        }
-        let mut out = Self {
-            instance,
-            ..Self::UNGATED
-        };
-        for (i, &g) in claims.groups.iter().enumerate() {
-            if out.groups[..usize::from(out.n)].contains(&g) {
-                continue;
-            }
-            if usize::from(out.n) == ROOM_CLAIM_MAX {
-                break; // overflow keeps the six highest-priority claims (see the struct doc)
-            }
-            out.groups[usize::from(out.n)] = g;
-            // A missing fade is a HARD claim, not a dropped one: the fallback paths (a carried
-            // light's raw MOLR rooms) legitimately have none, and the pre-fade behaviour is
-            // exactly "weight 1 wherever the group matches".
-            out.fades[usize::from(out.n)] = fades.get(i).copied().unwrap_or_default();
-            out.n += 1;
-        }
-        out
-    }
-
-    /// Write the eight-u32 GPU form. Groups are stored `+ 1` so the shader can keep 0 for "empty"
-    /// (and for "this fragment names no room") — group 0 is a real, common group id.
-    ///
-    /// MONKEY (portal claims): [`LIT_ROOM_EXT_DENY`] (bit 15 of the CPU id) is re-encoded as
-    /// [`CLAIM_EXT_OK`] (bit 16 of the GPU word), positively: the exterior batch lane takes a claim
-    /// only with that bit set, so every legacy/fallback path that never learned about the flag
-    /// (a carried light's raw MOLR rooms) reads as "not eligible" rather than as a leak.
-    fn write(&self, dst: &mut [u32]) {
-        dst[0] = self.instance;
-        dst[1] = u32::from(self.n);
-        for (i, slot) in dst[2..2 + ROOM_CLAIM_MAX].iter_mut().enumerate() {
-            // Past the count the shader never looks, but a `+1` on a padding zero would read as a
-            // claim on group 0 to anything that ever did — so the padding stays literally empty.
-            *slot = match self.groups.get(i).filter(|_| i < usize::from(self.n)) {
-                Some(g) => {
-                    // MONKEY (soft portal claims): the entry weight rides the spare high bits.
-                    let entry = self.fades[i].entry.clamp(0.0, 1.0);
-                    (u32::from(*g & !LIT_ROOM_EXT_DENY) + 1)
-                        | if *g & LIT_ROOM_EXT_DENY == 0 {
-                            CLAIM_EXT_OK
-                        } else {
-                            0
-                        }
-                        | ((entry * 255.0).round() as u32) << CLAIM_ENTRY_SHIFT
-                }
-                None => 0,
-            };
-        }
-        // MONKEY (soft portal claims): the fade records. Centre as raw f32 bits (the shader
-        // `bitcast`s them straight back — a world coordinate reaches +-17000 yd, which no fixed
-        // point or f16 lane could carry); radius and slack as `u16` yards x `CLAIM_FADE_SCALE` in
-        // one word. A padded slot writes zeros, and `radius == 0` IS the hard claim, so the padding
-        // can never be read as a fade even by a reader that ignores the count.
-        let q = |v: f32| ((v.max(0.0) * CLAIM_FADE_SCALE).round() as u32).min(0xffff);
-        for i in 0..ROOM_CLAIM_MAX {
-            let f = &mut dst[ROOM_CLAIM_FADE + 4 * i..][..4];
-            let Some(fade) = self.fades.get(i).filter(|_| i < usize::from(self.n)) else {
-                f.fill(0);
-                continue;
-            };
-            f[0] = fade.center.x.to_bits();
-            f[1] = fade.center.y.to_bits();
-            f[2] = fade.center.z.to_bits();
-            f[3] = q(fade.radius) | (q(fade.slack) << 16);
-        }
-    }
-}
-
-impl std::fmt::Display for RoomClaim {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        if self.n == 0 {
-            return write!(f, "UNGATED");
-        }
-        write!(f, "inst {} g", self.instance)?;
-        for (i, g) in self.groups[..usize::from(self.n)].iter().enumerate() {
-            write!(f, "{}{g}", if i == 0 { "" } else { "," })?;
-        }
-        Ok(())
-    }
-}
-
+/// Pack this frame's light: the header rows and the ONE point-light table every shader reads.
 #[allow(clippy::type_complexity)]
 fn build_light_data(
     light: Res<WowLighting>,
@@ -1449,27 +1063,17 @@ fn build_light_data(
     // MONKEY (fire GO lights): `Has<SyntheticFireLight>` rides along so the live `fireLightGain`
     // can scale exactly the invented sources at PACK time — no respawn, no per-spawn bake.
     // MONKEY (interior attenuation): `Option<&LightReach>` too — a MOLT fixture's authored
-    // attenuation end, `None` on every M2 source (which is bucketed below instead).
-    // MONKEY (light lane by position): `Option<&LightLane>` decides the interior/exterior split —
-    // `LightRooms` stays in the tuple, but only for the portal ROOM gate below (and as the
-    // fail-safe lane for the frame or two before the classifier has answered).
+    // attenuation end, `None` on every M2 source (which keeps its own range).
     lights_q: Query<
         (
             &WorldPointLight,
             &GlobalTransform,
-            Option<&LightRooms>,
             Has<SyntheticFireLight>,
             Option<&LightReach>,
-            Option<&LightLane>,
-            // MONKEY (room gate): the bbox-derived supplement to the MOLR claim set.
-            Option<&LightLitRooms>,
             // MONKEY (flame flicker): present iff this light BURNS ([`flame_kind_for`] decided so
             // at spawn). Read-only, never written — the wobble is a pure function of it plus the
             // clock, so it adds no `Changed` traffic and no archetype churn to the frame.
             Option<&FlameFlicker>,
-            // MONKEY (darkness gains): the daylight-fixture marker — an interior-lane entry that
-            // is the SUN standing in a doorway, not a candle, so `interiorGain` must skip it.
-            Option<&super::DaylightFixture>,
             // MONKEY (spellLightGain): the spell-effect marker ([`SpellFxLight`]). Last in the
             // tuple so every positional destructuring below keeps its index — and read for one
             // thing only: WHICH live gain owns this row.
@@ -1481,20 +1085,15 @@ fn build_light_data(
         ),
         Without<ShadowProxyLight>,
     >,
-    // The per-frame portal PVS, for the room term below ([`LightRooms`]).
-    portals: Query<&crate::wmo_portal::WmoPortalInstance>,
     mut data: ResMut<WowLightData>,
     // MONKEY (lampfog): publish the already-resolved live rows without exposing the GPU blob.
     mut resolved_points: ResMut<ResolvedPointLights>,
-    // MONKEY (room gate): packed in the same walk as the point table, so the two can never
-    // disagree about which entry is which.
-    mut claims: ResMut<RoomClaimTable>,
     // GFX (light fade): the per-light ramp, advanced and pruned once the admitted set is known.
     mut fade_in: ResMut<LightFadeIn>,
     time: Res<Time>,
     // The three realtime-shadow dials, bundled (see [`ShadowLanes`]).
     shadow: ShadowLanes,
-    // MONKEY (dynamic interiors): the interior lane's on/off + live knobs, packed for `static_gx.wgsl`.
+    // The live light dials (reach scale, flicker, night dim).
     dynamic_interiors: Res<DynamicInteriors>,
     // MONKEY (integration): one tuple param, so the system stays within Bevy's 16-param limit.
     // - MONKEY (post): the 0/1/2 tier rides the unused `light_diffuse.w` marker.
@@ -1569,16 +1168,7 @@ fn build_light_data(
     // MONKEY (world shadows): pack the world-shadow lane flag into the free `sh_c16.w` lane. The
     // MCSH terrain-shadow suppression in `terrain.wgsl` keys on THIS — not on the mere presence of
     // a shadow sun — so character-only shadows (sun present, world lane off) keep the baked MCSH.
-    // MONKEY (bake floor): ...and `interiorBakeFloor` rides the free FRACTION of that same lane,
-    // with `interiorGain` already folded in (the shader must not carry a second knob, and the room
-    // lane's other two inputs — the base ambient and the per-fixture fill — take the gain at pack
-    // time in exactly this way, three rows down). See [`BAKE_LANE_SCALE`] for why a fraction is
-    // invisible to the one `> 0.5` decode this lane has, and why the product is clamped first.
-    rows[12][3] = pack_bake_lane(
-        shadow.world_active.0,
-        dynamic_interiors.bake_floor,
-        dynamic_interiors.interior_gain,
-    );
+    rows[12][3] = if shadow.world_active.0 { 1.0 } else { 0.0 };
     // MONKEY (night fade): realtime-shadow strength by the REAL celestial sun height, packed into
     // the free `fog_params.z` lane. The receivers (terrain/model) lighten their shadow term by it,
     // so shadows soften and vanish at night; the shadow basis is separately clamped to 18° so a low
@@ -1593,20 +1183,6 @@ fn build_light_data(
     // `_wmo_fog[1].z` / `wmo_fog_params.z` lane (row 19). The receivers' edge fade reads it so the
     // shadow fades at the cascade's actual `maximum_distance`, whatever the slider is set to.
     rows[19][2] = shadow.distance.0;
-    // MONKEY (dynamic interiors): the lane's on/off into the free `wmo_fog_params.w` lane (1 = WMO
-    // interior surfaces + props light from the room's live fixtures, 0 = the faithful baked path).
-    // Its three knobs ride `point_count.yzw`, packed with the table below.
-    // On/off in the integer part, the debug mode added on top: 0 = off, 1 = on, 1+n = on + debug n.
-    // MONKEY (enclosed day floor): …and `interiorDaylight` rides the same lane's FRACTION (see
-    // [`DAYLIGHT_LANE_SCALE`] for why there was nowhere else to put it and why every existing
-    // decode survives it). Zero when the lane is off, so the packed word is byte-identical to
-    // before the feature in that arm.
-    rows[19][3] = if dynamic_interiors.enabled {
-        1.0 + dynamic_interiors.debug as f32
-            + dynamic_interiors.daylight.clamp(0.0, 1.0) * DAYLIGHT_LANE_SCALE
-    } else {
-        0.0
-    };
     // The dynamic point-light table (decision 0278): every spawned point light within
     // [`POINT_PACK_RADIUS`] of the camera, nearest-first when over capacity — the VERTEX stages of
     // `terrain.wgsl`/`wow_model.wgsl` walk it for the Gouraud point term (bevy's clusterable buffer
@@ -1623,159 +1199,63 @@ fn build_light_data(
     let now_secs = time.elapsed_secs();
     // MONKEY (fire GO lights): `(…, synthetic)` rides the tuple so the census below can count the
     // invented entries without a second query.
-    // MONKEY (light lanes): the tuple's last member is the packed COLOUR-ROW `.w` — 0 for an
-    // exterior light, the interior reach in yards for a fixture that claims a room (see the layout
-    // doc). It is resolved here, in the one place that already knows both the rooms and the
-    // recovered intensity, so neither shader has to reconstruct either.
-    // MONKEY (GO room claims): the trailing `usize` is the RAW `LightLitRooms` claim count —
-    // what the spawner (or the app's carried-light claimer) built, before the lane/`room_gate`
-    // filter below decides whether it is packed at all. Printed by `WOW_POINTS_DUMP` so an
-    // EXTERIOR-lane entry that HAS claims is visible as such: the shader reads claims only on
-    // the interior lane, so `claims 4` beside `EXT` is the readout of exactly that trade.
-    let mut pts: Vec<(
-        f32,
-        Vec3,
-        f32,
-        [f32; 3],
-        bool,
-        f32,
-        RoomClaim,
-        usize,
-        Entity,
-        bool,
-    )> = lights_q
+    // MODERN (lighting, step A): ONE light list. `(d², position, reach, rgb, synthetic, entity,
+    // spell)`: no lanes, no room claims, no portal gate — every light within
+    // [`POINT_PACK_RADIUS`] of the camera, nearest first, may light every surface in its reach.
+    let mut pts: Vec<(f32, Vec3, f32, [f32; 3], bool, Entity, bool)> = lights_q
         .iter()
-        .filter(|(_, gt, rooms, _, _, _, _, _, _, _, _)| {
-            // The ROOM term (decision 0689's law, fourth lane — see [`LightRooms`]). Not a
-            // visibility test bolted onto a faithful gather: the reference's register walk has no
-            // such term either, it simply never has a culled room's torch to register. Ungated for
-            // every light that names no rooms, which is every light outside a building.
-            //
-            // MONKEY (dynamic interiors): a fixture NEAR the camera is admitted regardless of the
-            // flood. The PVS follows the camera, so a room's torches dropped out of the table with
-            // camera angle — outside its door, or from the next room — and a fixture-LIT interior
-            // went dark where the bake never could (the dump flipped 18↔9 packed walking the inn).
-            // The wall leak this allows is the reference's own: a drawn room's torches register.
-            crate::wmo_portal::room_admits(
-                rooms.map(|r| &r.0),
-                rooms.and_then(|r| portals.get(r.0.instance).ok()),
-            ) || (dynamic_interiors.enabled
-                && gt.translation().distance_squared(cam_pos)
-                    < INTERIOR_NEAR_ADMIT * INTERIOR_NEAR_ADMIT)
-        })
-        .filter_map(
-            |(
-                pl,
-                gt,
-                rooms,
-                synthetic,
-                reach,
-                lane_of,
-                lit_rooms,
-                flicker,
-                daylight,
-                spell,
-                entity,
-            )| {
-                let p = gt.translation();
-                let d2 = p.distance_squared(cam_pos);
-                (d2 < POINT_PACK_RADIUS * POINT_PACK_RADIUS).then(|| {
-                    // MONKEY (merge): `WorldPointLight::color` is already linear RGB.
-                    let c = pl.color;
-                    // The authored intensity, BEFORE the fire gain: the pool's geometry must not move
-                    // when the user dims the invented lights, only its brightness.
-                    let base = pl.intensity / (4.0 * std::f32::consts::PI);
-                    // MONKEY (fire GO lights): the live `fireLightGain` folds in HERE, over the
-                    // recovered colour×intensity, and only for a synthesised source. At spawn it
-                    // would need a world respawn to retune; here the dial moves the frame it changes.
-                    // MONKEY (spellLightGain): …and the spell lane's own gain INSTEAD of it on a
-                    // spell row. Every spell light is also tagged synthetic (it is an invented source
-                    // and the census counts it as one), so the arms must be ordered, not summed: a
-                    // fireball scaled by both dials would darken when the player turned the hearths
-                    // down, which is precisely the coupling the second cvar exists to cut.
-                    let s = base
-                        * if spell {
-                            spell_gain.0.max(0.0)
-                        } else if synthetic {
-                            fire_gain.0.max(0.0)
-                        } else {
-                            1.0
-                        };
-                    // MONKEY (flame flicker): the fire wobble, folded in at the very last moment — over
-                    // the committed colour and NOWHERE else. Deliberately downstream of `base`, which
-                    // still feeds the reach/lane below unmodulated: a breathing REACH would move the
-                    // interior window, re-decide the room gate's portal hop and re-rank the torch
-                    // shadow casters every frame, i.e. exactly the frame-rate thrash this feature
-                    // exists to avoid. Only the brightness moves; the pool's geometry is frozen.
-                    //
-                    // `elapsed_secs` (absolute, never a delta) is what makes it frame-rate independent:
-                    // the same instant gives the same brightness whatever the frame took.
-                    let fm = flicker.map_or(FlickerMod::STEADY, |f| {
-                        f.at(now_secs, dynamic_interiors.flicker)
-                    });
-                    let s = s * fm.intensity;
-                    let rgb = commit_raw([c[0] * s, c[1] * s, c[2] * s * fm.blue]);
-                    // MONKEY (light lane by position): a light is INTERIOR iff it PHYSICALLY STANDS in
-                    // an interior-class WMO group — the verdict [`classify_light_lanes`] (static) or
-                    // the carried-light claim (entities) wrote onto it. Claiming a room is no longer
-                    // the test: Stormwind's street torches claim exterior-class groups and must light
-                    // the cobbles, while the Goldshire inn's fixtures claim an exterior-flagged group
-                    // from inside the building and must NOT light the lawn (see [`LightLane`]).
-                    //
-                    // No lane yet ⇒ fall back to the OLD `LightRooms` rule rather than to "exterior".
-                    // A light lives one or two frames before the classifier's first pass (it spawns in
-                    // the stream stage, the classifier runs the frame after), and the conservative
-                    // arm of that gap is the pre-change behaviour: a MOLT fixture starts interior and
-                    // is corrected outward, never the reverse — so the gap can never flash a pool onto
-                    // an inn's lawn.
-                    let interior = lane_of.map_or_else(|| rooms.is_some(), |l| l.interior);
-                    // MONKEY (darkness gains): `interiorGain` dims the room lane's third input — every
-                    // INTERIOR fixture's committed colour — downstream of the fire gain and the
-                    // flicker, so those two keep their own meanings ("how bright is this invented
-                    // source" / "how hard does it breathe") and this one reads purely as "how dark is
-                    // the room". The EXTERIOR half of the table is untouched on purpose: an outdoor
-                    // campfire belongs to the night law, which dims the sky around it and not it.
-                    //
-                    // And so is the DAYLIGHT FIXTURE ([`super::DaylightFixture`]) — an interior-lane
-                    // entry that IS the sun standing in a doorway. A sunlit opening must not dim with
-                    // the room's candles: this dial means "how dark is the CANDLELIGHT". Nor does
-                    // `nightGain` claim it instead — that one dims the night, and a daylight fixture is
-                    // already scaled to nothing by its own day envelope (`daylight_target`'s `sun_w`,
-                    // the same curve) by the time the night dim is at full strength.
-                    // MONKEY (lava light): lava borrows the caster exclusion, not the sun's gain exemption.
-                    let daylight = daylight.is_some_and(|f| f.how != super::DaylightHow::Lava);
-                    let rgb = if interior && !daylight {
-                        rgb.map(|c| c * dynamic_interiors.interior_gain)
+        .filter_map(|(pl, gt, synthetic, reach, flicker, spell, entity)| {
+            let p = gt.translation();
+            let d2 = p.distance_squared(cam_pos);
+            (d2 < POINT_PACK_RADIUS * POINT_PACK_RADIUS).then(|| {
+                // MONKEY (merge): `WorldPointLight::color` is already linear RGB.
+                let c = pl.color;
+                // The authored intensity, BEFORE the fire gain: the pool's geometry must not move
+                // when the user dims the invented lights, only its brightness.
+                let base = pl.intensity / (4.0 * std::f32::consts::PI);
+                // MONKEY (fire GO lights): the live `fireLightGain` folds in HERE, over the
+                // recovered colour×intensity, and only for a synthesised source. At spawn it
+                // would need a world respawn to retune; here the dial moves the frame it changes.
+                // MONKEY (spellLightGain): …and the spell lane's own gain INSTEAD of it on a
+                // spell row. Every spell light is also tagged synthetic (it is an invented source
+                // and the census counts it as one), so the arms must be ordered, not summed: a
+                // fireball scaled by both dials would darken when the player turned the hearths
+                // down, which is precisely the coupling the second cvar exists to cut.
+                let s = base
+                    * if spell {
+                        spell_gain.0.max(0.0)
+                    } else if synthetic {
+                        fire_gain.0.max(0.0)
                     } else {
-                        rgb
+                        1.0
                     };
-                    // A fixture's reach is its authored MOLT end where there is one and the M2 bucket
-                    // otherwise, with a fail-open default for a MOLT record whose end is absent or
-                    // degenerate (a few author 0 with `useAtten` clear).
-                    let lane = if interior {
-                        let r = reach
-                            .map(|r| r.0)
-                            .filter(|r| *r > 0.5)
-                            .unwrap_or_else(|| m2_light_reach(base));
+                // MONKEY (flame flicker): the fire wobble, folded in at the very last moment — over
+                // the committed colour and NOWHERE else. Deliberately downstream of `base`, which
+                // still feeds the reach/lane below unmodulated: a breathing REACH would move the
+                // interior window, re-decide the room gate's portal hop and re-rank the torch
+                // shadow casters every frame, i.e. exactly the frame-rate thrash this feature
+                // exists to avoid. Only the brightness moves; the pool's geometry is frozen.
+                //
+                // `elapsed_secs` (absolute, never a delta) is what makes it frame-rate independent:
+                // the same instant gives the same brightness whatever the frame took.
+                let fm = flicker.map_or(FlickerMod::STEADY, |f| {
+                    f.at(now_secs, dynamic_interiors.flicker)
+                });
+                let s = s * fm.intensity;
+                let rgb = commit_raw([c[0] * s, c[1] * s, c[2] * s * fm.blue]);
+                // The reach, where the light's window reaches 0: the authored MOLT attenuation end
+                // (scaled by `interiorAttenScale`) where there is one, else the source's own range
+                // (the spawners' 48 yd). Physically the light is inverse square everywhere; the
+                // reach only says where it is cut.
+                let reach = reach
+                    .map(|r| r.0)
+                    .filter(|r| *r > 0.5)
+                    .map_or(pl.range, |r| {
                         interior_reach(r, dynamic_interiors.atten_scale)
-                    } else {
-                        0.0
-                    };
-                    // MONKEY (room gate): the fixture's claim set, resolved HERE because this is the
-                    // one place that already knows both the rooms and the interior verdict. An
-                    // EXTERIOR-lane light is never read by the gate, so it packs the ungated head.
-                    let claim = if interior && dynamic_interiors.room_gate {
-                        RoomClaim::build(rooms, lit_rooms)
-                    } else {
-                        RoomClaim::UNGATED
-                    };
-                    let lit_n = lit_rooms.map_or(0, |l| l.rooms.groups.len());
-                    (
-                        d2, p, pl.range, rgb, synthetic, lane, claim, lit_n, entity, spell,
-                    )
-                })
-            },
-        )
+                    });
+                (d2, p, reach, rgb, synthetic, entity, spell)
+            })
+        })
         .collect();
     pts.sort_by(|a, b| a.0.total_cmp(&b.0));
     // GFX (light fade): soften the cut BEFORE it is made, and only when there is one to soften.
@@ -1825,11 +1305,11 @@ fn build_light_data(
             // fixtures arriving, they are flashes the player asked for. A fireball's light lives
             // about as long as this ramp does, so ramping it would spend the whole effect at half
             // strength and the cast would read as mushy rather than as smooth.
-            if entry.9 {
+            if entry.6 {
                 continue;
             }
-            let age = (fade_in.ages.get(&entry.8).copied().unwrap_or(0.0) + dt).min(fade_secs);
-            next.insert(entry.8, age);
+            let age = (fade_in.ages.get(&entry.5).copied().unwrap_or(0.0) + dt).min(fade_secs);
+            next.insert(entry.5, age);
             let t = (age / fade_secs).clamp(0.0, 1.0);
             let w = t * t * (3.0 - 2.0 * t);
             if w < 1.0 {
@@ -1841,42 +1321,24 @@ fn build_light_data(
         fade_in.ages.clear();
         fade_in.spare.clear();
     }
-    // `.x` = the live entry count; MONKEY (dynamic interiors): `.yz` = the interior lane's live
-    // knobs (base ambient, per-fixture fill gain); `.w` unused (it carried the retired exposure).
-    // MONKEY (darkness gains): `interiorGain` scales both here (the fixtures' own colours took it
-    // above). The strict exterior-batch `ext_room` term reads these same packed lanes.
-    fresh.rows[20] = [
-        pts.len() as f32,
-        dynamic_interiors.ambient * dynamic_interiors.interior_gain,
-        dynamic_interiors.fill * dynamic_interiors.interior_gain,
-        0.0,
-    ];
-    for (i, (_, p, range, rgb, _, lane, claim, _, _, _)) in pts.iter().enumerate() {
-        fresh.points[2 * i] = [p.x, p.y, p.z, *range];
-        fresh.points[2 * i + 1] = [rgb[0], rgb[1], rgb[2], *lane];
-        claim.write(&mut claims.0[i * ROOM_CLAIM_STRIDE..][..ROOM_CLAIM_STRIDE]);
+    // `.x` = the live entry count; `.yzw` unused.
+    fresh.rows[20] = [pts.len() as f32, 0.0, 0.0, 0.0];
+    for (i, (_, p, reach, rgb, ..)) in pts.iter().enumerate() {
+        fresh.points[2 * i] = [p.x, p.y, p.z, *reach];
+        fresh.points[2 * i + 1] = [rgb[0], rgb[1], rgb[2], 0.0];
     }
     // MONKEY (lampfog): same order and values as the rows above. This is intentionally updated
     // after the 255-entry truncate, so a CPU post effect can never see a light the shaders cannot.
     let next_points: Vec<_> = pts
         .iter()
-        .map(
-            |(_, p, range, rgb, _, lane, _, _, _, _)| ResolvedPointLight {
-                position: *p,
-                range: *range,
-                color: Vec3::from_array(*rgb),
-                lane: *lane,
-            },
-        )
+        .map(|(_, p, reach, rgb, ..)| ResolvedPointLight {
+            position: *p,
+            range: *reach,
+            color: Vec3::from_array(*rgb),
+        })
         .collect();
     if resolved_points.0 != next_points {
         resolved_points.0 = next_points;
-    }
-    // Entries past the count are stale in the point table by design (the count row guards every
-    // reader) — but the claim table is read at the SAME index, so a stale head there would gate a
-    // live light with a dead building's identity. Clear the tail instead of trusting the count.
-    for slot in claims.0[pts.len() * ROOM_CLAIM_STRIDE..].iter_mut() {
-        *slot = 0;
     }
     // `WOW_POINTS_DUMP=1` prints the nearest 8 packed lights once a second; `=frame` every frame,
     // which a pool that changes frame to frame needs.
@@ -1898,7 +1360,7 @@ fn build_light_data(
             let snap = |v: f32| (((half + v) / cell).floor() + 0.5) * cell - half;
             let anchor = Vec3::new(snap(cam_pos.x), cam_pos.y, snap(cam_pos.z));
             let (mut boxed, mut sphere) = (0usize, 0usize);
-            for (_, p, _, _, _, _, _, _, _, _) in &pts {
+            for (_, p, ..) in &pts {
                 let dv = *p - anchor;
                 boxed += usize::from(dv.x.abs().max(dv.z.abs()) <= 33.570_166);
                 sphere += usize::from(dv.length() <= 48.0);
@@ -1906,7 +1368,7 @@ fn build_light_data(
             // MONKEY (fire GO lights): how many of the packed entries we INVENTED. The whole
             // feature is a heuristic over content, so "the inn is too bright" has to be separable
             // into "too many synthetic sources" and "the authored ones changed" without a rebuild.
-            let synth = pts.iter().filter(|(.., s, _, _, _, _, _)| *s).count();
+            let synth = pts.iter().filter(|(.., s, _, _)| *s).count();
             // MONKEY (flame flicker): how many of the nearby sources BURN — the census that answers
             // "did the route rule file this room's fixtures as flames at all?" without a rebuild.
             // Counted over the same radius the pack gathers from rather than off `pts`, so it does
@@ -1917,35 +1379,23 @@ fn build_light_data(
                     gt.translation().distance_squared(cam_pos)
                         < POINT_PACK_RADIUS * POINT_PACK_RADIUS
                 })
-                .filter(|t| t.7.is_some())
-                .count();
-            // MONKEY (light lanes): how the table splits between the two now-disjoint consumer
-            // families. "The inn's candles are lighting the lawn" is an INT count on a row the
-            // exterior lane should never have seen — a number, printed per row below as INT/EXT.
-            let interior = pts
-                .iter()
-                .filter(|(.., lane, _, _, _, _)| *lane > 0.5)
+                .filter(|t| t.4.is_some())
                 .count();
             eprintln!(
-                "[points] {} packed ({interior} INT / {} EXT, {synth} synthetic, {flames} flickering, gain {:.2}, atten x{:.2}, flicker x{:.2}, night x{:.2}, interior x{:.2}, spell x{:.2}), cam {cam_pos:.1?} — this chunk's candidates: {boxed} (was {sphere} at the 48 yd sphere), 3 slots",
+                "[points] {} packed ({synth} synthetic, {flames} flickering, gain {:.2}, atten x{:.2}, flicker x{:.2}, night x{:.2}, spell x{:.2}), cam {cam_pos:.1?} — this chunk's candidates: {boxed} (was {sphere} at the 48 yd sphere)",
                 pts.len(),
-                pts.len() - interior,
                 fire_gain.0,
                 dynamic_interiors.atten_scale,
                 dynamic_interiors.flicker,
-                // MONKEY (darkness gains): the two dim dials, beside the gains they compose with —
-                // "is this room dark because the gain is 0.2 or because no fixture claims it" is
-                // the question this line exists to answer without a rebuild.
                 dynamic_interiors.night_gain,
-                dynamic_interiors.interior_gain,
                 // MONKEY (spellLightGain): beside them for the same reason — "is that fireball
                 // dark because the dial is 0 or because its model synthesised no light at all" is
                 // one number away, and the two causes look identical on screen.
                 spell_gain.0,
             );
-            for (d2, p, _, rgb, synthetic, lane, claim, lit_n, _, _) in pts.iter().take(8) {
+            for (d2, p, reach, rgb, synthetic, ..) in pts.iter().take(8) {
                 eprintln!(
-                    "  d {:6.2}  at [{:8.2},{:7.2},{:8.2}]  rgb [{:.3},{:.3},{:.3}]  {}{}",
+                    "  d {:6.2}  at [{:8.2},{:7.2},{:8.2}]  rgb [{:.3},{:.3},{:.3}]  reach {reach:5.2}{}",
                     d2.sqrt(),
                     p.x,
                     p.y,
@@ -1953,26 +1403,8 @@ fn build_light_data(
                     rgb[0],
                     rgb[1],
                     rgb[2],
-                    if *lane > 0.5 {
-                        format!("INT reach {lane:5.2}")
-                    } else {
-                        "EXT".to_string()
-                    },
                     if *synthetic { "  SYNTH" } else { "" },
                 );
-                // MONKEY (GO room claims): how many rooms this entry CLAIMS, whether or not the
-                // lane lets the shader read them. A carried light (a brazier GameObject) now builds
-                // its claims from its own world position through the placed lanes' rule, so "why is
-                // the shop next door still dark" is `claims 1` vs `claims 3` here rather than a
-                // guess — and on an `EXT` row it says the claims exist but are not being read.
-                if *lit_n > 0 {
-                    eprintln!("      claims {lit_n}");
-                }
-                // MONKEY (room gate): which rooms this entry is allowed to light — the number
-                // behind "why is this room dark" / "why does that wall still glow".
-                if *lane > 0.5 {
-                    eprintln!("      rooms {claim}");
-                }
             }
         }
     }
@@ -2421,7 +1853,6 @@ mod tests {
             .init_resource::<WowLightData>()
             .init_resource::<ResolvedPointLights>()
             // MONKEY (room gate): the packer writes the claim table in the same walk.
-            .init_resource::<RoomClaimTable>()
             .init_resource::<Time>()
             .init_resource::<WorldShadowActive>()
             .init_resource::<ShadowDistance>()
@@ -2437,230 +1868,6 @@ mod tests {
         app.world_mut()
             .spawn((crate::view::WorldCamera, GlobalTransform::IDENTITY));
         app
-    }
-
-    /// MONKEY (room gate): the claim a fixture is packed with is the SPAWNER'S OWN claim list when
-    /// it built one, and it fails OPEN on every ambiguous arm.
-    ///
-    /// That the set is wider than MOLR is a data fact rather than a preference: the shipped
-    /// Goldshire inn authors a MOLR on 2 of its 12 groups (nine of its ten fixtures claimed by the
-    /// exterior-flagged whole-building shell) and NSabbey leaves seven of its rooms unnamed, so a
-    /// MOLR-only claim set would black most of both buildings out.
-    ///
-    /// MONKEY (portal claims): the list REPLACES the MOLR union rather than being merged with it —
-    /// `benilla_formats::room_claims` already folds MOLR in, in priority order, and re-adding it
-    /// here would re-admit the district-scale shells that rule deliberately marks
-    /// exterior-lane-ineligible. Only a light with no list (a carried torch) falls back to MOLR.
-    #[test]
-    fn the_room_claim_takes_the_spawners_list_and_falls_back_to_molr() {
-        let mut world = World::new();
-        // Entity index 0 is the "terrain cell / no building" sentinel in the shader's identity
-        // lane, so the packer fails OPEN on it — burn it, then take a real index.
-        let zeroth = world.spawn_empty().id();
-        assert_eq!(
-            zeroth.index().index(),
-            0,
-            "the first index really is the sentinel"
-        );
-        let inst = world.spawn_empty().id();
-        let rooms = LightRooms(crate::wmo_portal::WmoGroupVis {
-            instance: inst,
-            groups: std::sync::Arc::from([4u16]),
-        });
-        // The spawner's list: the room it stands in (g5), the MOLR group it re-found (g4), and one
-        // more its box holds (g7) — its own order, which the packer must not reshuffle.
-        let lit = LightLitRooms {
-            rooms: crate::wmo_portal::WmoGroupVis {
-                instance: inst,
-                groups: std::sync::Arc::from([5u16, 4, 7]),
-            },
-            // MONKEY (soft portal claims): no fades — every claim is HARD, which is the packer's
-            // pre-fade behaviour and what every fallback path still produces.
-            fades: std::sync::Arc::from([]),
-        };
-
-        let claim = RoomClaim::build(Some(&rooms), Some(&lit));
-        assert_eq!(
-            claim.instance,
-            inst.index().index(),
-            "keyed to the placement"
-        );
-        assert_eq!(claim.n, 3, "the spawner's list, verbatim: {claim}");
-        assert_eq!(
-            &claim.groups[..3],
-            &[5, 4, 7],
-            "in the spawner's priority order"
-        );
-
-        let mut gpu = [0u32; ROOM_CLAIM_STRIDE];
-        claim.write(&mut gpu);
-        assert_eq!(gpu[1], 3, "the count the shader loops to");
-        assert_eq!(
-            ROOM_CLAIM_FADE,
-            2 + ROOM_CLAIM_MAX,
-            "the fades start after the id block"
-        );
-        // `group + 1`, so the shader can keep 0 for "empty" / "this fragment names no room" —
-        // group 0 is a real, common group id and could not be its own sentinel. MONKEY (portal
-        // claims): plus the positive exterior-lane bit, since none of these carries the deny flag.
-        assert_eq!(
-            &gpu[2..5],
-            &[
-                6 | CLAIM_EXT_OK | (255 << CLAIM_ENTRY_SHIFT),
-                5 | CLAIM_EXT_OK | (255 << CLAIM_ENTRY_SHIFT),
-                8 | CLAIM_EXT_OK | (255 << CLAIM_ENTRY_SHIFT),
-            ],
-            "claims stored + 1, exterior-lane eligible, at full entry weight"
-        );
-        assert_eq!(
-            &gpu[5..ROOM_CLAIM_FADE],
-            &[0, 0, 0],
-            "padding stays empty, not a claim on g0"
-        );
-        // MONKEY (soft portal claims): no fades supplied ⇒ every record is zero, and `radius == 0`
-        // is the HARD claim the shader reads as weight 1 everywhere.
-        assert!(
-            gpu[ROOM_CLAIM_FADE..].iter().all(|w| *w == 0),
-            "hard claims write no fade"
-        );
-
-        // MONKEY (review fixes): containment claims must pack identically with NO MOLR. This
-        // used to discard the whole list and let one fixture light every room in the building.
-        let mut no_molr_gpu = [0u32; ROOM_CLAIM_STRIDE];
-        RoomClaim::build(None, Some(&lit)).write(&mut no_molr_gpu);
-        assert_eq!(no_molr_gpu, gpu);
-
-        // MONKEY (portal claims): a district-scale shell still gates the fixture (it is in the
-        // count, so the fixture is NOT ungated) but reaches the exterior lane with no eligibility
-        // bit — the one thing that keeps a tavern candle off the street outside.
-        let shell = LightLitRooms {
-            rooms: crate::wmo_portal::WmoGroupVis {
-                instance: inst,
-                groups: std::sync::Arc::from([5u16, 9 | LIT_ROOM_EXT_DENY]),
-            },
-            fades: std::sync::Arc::from([]),
-        };
-        let mut gpu = [0u32; ROOM_CLAIM_STRIDE];
-        RoomClaim::build(Some(&rooms), Some(&shell)).write(&mut gpu);
-        assert_eq!(gpu[1], 2);
-        assert_eq!(
-            &gpu[2..4],
-            &[
-                6 | CLAIM_EXT_OK | (255 << CLAIM_ENTRY_SHIFT),
-                10 | (255 << CLAIM_ENTRY_SHIFT),
-            ],
-            "the shell claims, but not outdoors"
-        );
-
-        // No list at all (a carried torch): the MOLR rooms, as before.
-        assert_eq!(
-            RoomClaim::build(Some(&rooms), None).groups[0],
-            4,
-            "the fallback is the authored relation"
-        );
-
-        // The sentinel index fails OPEN rather than gating against a key no region can carry.
-        assert_eq!(
-            RoomClaim::build(
-                Some(&LightRooms(crate::wmo_portal::WmoGroupVis {
-                    instance: zeroth,
-                    groups: std::sync::Arc::from([4u16]),
-                })),
-                None,
-            )
-            .n,
-            0,
-            "an instance the identity lane cannot express packs UNGATED"
-        );
-
-        // A light nothing claims lights everything, exactly as before the gate existed.
-        assert_eq!(RoomClaim::build(None, None).n, 0, "unclaimed = ungated");
-
-        // MONKEY (GO room claims): an overflow keeps the six highest-priority claims, in order —
-        // never ungated (that lit the whole building through its walls).
-        let many: Vec<u16> = (0..ROOM_CLAIM_MAX as u16 + 1).collect();
-        let big = LightLitRooms {
-            rooms: crate::wmo_portal::WmoGroupVis {
-                instance: inst,
-                groups: std::sync::Arc::from(&many[..]),
-            },
-            fades: std::sync::Arc::from([]),
-        };
-        let packed = RoomClaim::build(Some(&rooms), Some(&big));
-        assert_eq!(
-            usize::from(packed.n),
-            ROOM_CLAIM_MAX,
-            "overflow truncates to the cap"
-        );
-        assert_eq!(
-            &packed.groups[..],
-            &many[..ROOM_CLAIM_MAX],
-            "keeps the head, drops the tail"
-        );
-    }
-
-    /// GOLDEN — MONKEY (soft portal claims): the fade half of the GPU record, by byte offset.
-    ///
-    /// The layout is the one contract the CPU and `static_gx.wgsl` cannot negotiate at runtime: a
-    /// stride or offset that disagrees reads every fixture's claims out of a neighbour's record,
-    /// which blanks or floods every building at once. So it is asserted as literal indices here,
-    /// beside the constants the shader mirrors.
-    #[test]
-    fn the_fade_record_packs_at_a_fixed_offset_per_claim() {
-        let mut world = World::new();
-        world.spawn_empty(); // burn the 0 sentinel
-        let inst = world.spawn_empty().id();
-        // Claim 0 HARD (the room the fixture stands in), claim 1 SOFT (one doorway away).
-        let lit = LightLitRooms {
-            rooms: crate::wmo_portal::WmoGroupVis {
-                instance: inst,
-                groups: std::sync::Arc::from([5u16, 6]),
-            },
-            fades: std::sync::Arc::from([
-                ClaimFade::default(),
-                ClaimFade {
-                    center: Vec3::new(-1234.5, 60.25, 7000.0),
-                    slack: 1.5,
-                    radius: 6.25,
-                    entry: 0.4,
-                },
-            ]),
-        };
-        let mut gpu = [0u32; ROOM_CLAIM_STRIDE];
-        RoomClaim::build(None, Some(&lit)).write(&mut gpu);
-        assert_eq!(gpu[1], 2);
-        // Slot 0: hard ⇒ all four words zero, so `radius == 0` and the shader weights it 1.
-        assert_eq!(&gpu[ROOM_CLAIM_FADE..ROOM_CLAIM_FADE + 4], &[0, 0, 0, 0]);
-        // Slot 1: centre as raw f32 bits (world coordinates reach +-17000 yd — nothing narrower
-        // carries them), radius and slack as u16 yards x 256 in one word, radius in the low half.
-        let f = ROOM_CLAIM_FADE + 4;
-        assert_eq!(f32::from_bits(gpu[f]), -1234.5);
-        assert_eq!(f32::from_bits(gpu[f + 1]), 60.25);
-        assert_eq!(f32::from_bits(gpu[f + 2]), 7000.0);
-        assert_eq!(
-            gpu[f + 3] & 0xffff,
-            (6.25 * CLAIM_FADE_SCALE) as u32,
-            "radius, low half"
-        );
-        assert_eq!(
-            gpu[f + 3] >> 16,
-            (1.5 * CLAIM_FADE_SCALE) as u32,
-            "slack, high half"
-        );
-        // The entry weight rides the ID word's spare bits, not the fade record.
-        assert_eq!(
-            (gpu[3] >> CLAIM_ENTRY_SHIFT) & 0xff,
-            102,
-            "0.4 x 255, on the soft claim"
-        );
-        assert_eq!(
-            (gpu[2] >> CLAIM_ENTRY_SHIFT) & 0xff,
-            255,
-            "full, on the hard one"
-        );
-        // Every slot past the count is literally empty — a stale fade would follow a live light.
-        assert!(gpu[ROOM_CLAIM_FADE + 8..].iter().all(|w| *w == 0));
-        assert_eq!(gpu.len(), ROOM_CLAIM_STRIDE, "2 head + 6 ids + 6 x 4 fade");
     }
 
     /// GOLDEN — MONKEY (fire GO lights): `fireLightGain` scales SYNTHESISED sources and **only**
@@ -2820,17 +2027,14 @@ mod tests {
         let (mut moved, mut steady_moved) = (0.0f32, 0.0f32);
         let first = at(&mut app, 0);
         let (base_steady, base_flame, reach) =
-            (first.points[1][0], first.points[3][0], first.points[3][3]);
-        assert!(
-            reach > 0.5,
-            "the flame is on the interior lane, so `.w` carries its reach"
-        );
+            (first.points[1][0], first.points[3][0], first.points[2][3]);
+        assert!(reach > 0.5, "`pos_range.w` carries the flame's reach");
         for ms in (40..4000).step_by(37) {
             let d = at(&mut app, ms);
             steady_moved = steady_moved.max((d.points[1][0] - base_steady).abs());
             moved = moved.max((d.points[3][0] - base_flame).abs() / base_flame.max(1e-6));
             assert_eq!(
-                d.points[3][3], reach,
+                d.points[2][3], reach,
                 "the packed reach never moves with the flicker"
             );
             assert_eq!(
@@ -2865,25 +2069,11 @@ mod tests {
         }
     }
 
-    /// GOLDEN — MONKEY (light lanes / interior attenuation): the colour row's `.w` separates the
-    /// two consumer families AND carries the interior reach, and `[pos.xyz, range]` is untouched.
-    ///
-    /// Three properties, one assertion each, because each is a bug that shipped or nearly did:
-    /// a light that claims NO room packs lane `0` (so the exterior shaders keep reading it and the
-    /// outdoor-fire lane is unchanged); a light that DOES packs its reach (so an inn's candles stop
-    /// pooling on the lawn — the exterior loops skip `> 0.5`); and the reach is always ≥ 1 yd, so
-    /// the "0 means exterior" test can never be confused by a degenerate authored end.
-    ///
-    /// MONKEY (light lane by position): none of these lights carries a [`LightLane`], so what this
-    /// pins is the packer's **fail-safe fallback** — the pre-classifier rule, which is what a
-    /// freshly spawned light is packed on for its first frame. The lane override itself is pinned
-    /// by [`the_position_lane_overrides_the_room_claim`].
-    ///
-    /// `pos_range.w` is asserted at 48 on BOTH: the exterior lanes rank and cut on it, so packing
-    /// the (much smaller) authored reach there instead — the obvious first design — would have
-    /// silently shrunk every outdoor fire's candidacy radius by 5-7x.
+    /// GOLDEN — MODERN (lighting, step A): one light list. `pos_range.w` is each light's own reach
+    /// — the authored MOLT end × `interiorAttenScale` for a fixture, its own range otherwise — and
+    /// the colour row's `.w` lane slot is always 0. A degenerate authored end still packs ≥ 1 yd.
     #[test]
-    fn the_lane_flag_splits_interior_from_exterior_and_carries_the_reach() {
+    fn one_list_packs_each_lights_own_reach() {
         let mut app = packer_app();
         // Same recipe both times: only the room claim can separate them.
         let recipe = || crate::terrain_stream::point_light([1.0, 0.8, 0.5], 1.0);
@@ -2901,17 +2091,17 @@ mod tests {
         let data = app.world().resource::<WowLightData>().0;
         assert_eq!(data.rows[20][0], 2.0, "both packed");
         // Nearest-first: the roomless light at x=1 is entry 0, the fixture at x=2 is entry 1.
-        assert_eq!(data.points[1][3], 0.0, "no rooms ⇒ the EXTERIOR lane");
+        assert_eq!(data.points[1][3], 0.0, "no lane slot any more");
+        assert_eq!(data.points[3][3], 0.0, "no lane slot any more");
         // MONKEY (soft falloff): the packed value is the EFFECTIVE RADIUS — the authored end times
         // the default `interiorAttenScale` (1.6), which is where the pool's soft profile now ends.
         assert!(
-            (data.points[3][3] - 6.972 * 1.6).abs() < 1e-3,
+            (data.points[2][3] - 6.972 * 1.6).abs() < 1e-3,
             "a fixture packs its authored reach × the default scale: {:?}",
-            data.points[3],
+            data.points[2],
         );
-        // The candidacy radius the exterior shaders rank on is untouched on both entries.
+        // A light with no authored reach keeps its own range.
         assert_eq!(data.points[0][3], 48.0);
-        assert_eq!(data.points[2][3], 48.0);
 
         // `interiorAttenScale` is live and folds in at pack time; 0 restores the legacy reach so
         // the window can be A/B'd from chat without a rebuild.
@@ -2922,15 +2112,17 @@ mod tests {
             app.update();
             let data = app.world().resource::<WowLightData>().0;
             assert!(
-                (data.points[3][3] - want).abs() < 1e-3,
+                (data.points[2][3] - want).abs() < 1e-3,
                 "scale {scale}: got {} want {want}",
-                data.points[3][3],
+                data.points[2][3],
             );
-            assert_eq!(data.points[1][3], 0.0, "scale {scale}: exterior stays 0");
+            assert_eq!(
+                data.points[0][3], 48.0,
+                "scale {scale}: no authored reach, own range"
+            );
         }
 
-        // A degenerate authored end must never land near the 0.5 lane threshold — it would read as
-        // an EXTERIOR light and start lighting the hillside the fixture is inside.
+        // A degenerate authored end still packs a usable reach (≥ 1 yd).
         let e = app
             .world_mut()
             .spawn((
@@ -2946,15 +2138,15 @@ mod tests {
         app.update();
         let data = app.world().resource::<WowLightData>().0;
         assert!(
-            data.points[5][3] >= 1.0,
-            "a degenerate reach still packs as INTERIOR: {:?}",
-            data.points[5],
+            data.points[4][3] >= 1.0,
+            "a degenerate reach still packs ≥ 1 yd: {:?}",
+            data.points[4],
         );
         app.world_mut().despawn(e);
     }
 
-    /// GOLDEN — MONKEY (light lane by position): a [`LightLane`] OVERRIDES the room claim, in both
-    /// directions. This is the whole of bug B's first cause and its regression guard in one test.
+    /// MODERN (lighting, step A): the lane no longer reaches the packer — one light list. The history
+    /// below is why the lane existed; it now only feeds torch-shadow candidacy.
     ///
     /// - A fixture that CLAIMS a room but stands outdoors packs lane `0` — Stormwind's 235
     ///   street-only MOLT fixtures, which the old `Has<LightRooms>` rule filed interior and which
@@ -2966,7 +2158,7 @@ mod tests {
     /// The room claim itself is untouched by either: it still gates the portal PVS and the
     /// torch-shadow promotion, which is why the two facts have to be separate components.
     #[test]
-    fn the_position_lane_overrides_the_room_claim() {
+    fn the_lane_no_longer_changes_the_packing() {
         let mut app = packer_app();
         let recipe = || crate::terrain_stream::point_light([1.0, 0.8, 0.5], 1.0);
         let instance = app.world_mut().spawn(()).id();
@@ -2991,16 +2183,19 @@ mod tests {
 
         let data = app.world().resource::<WowLightData>().0;
         assert_eq!(data.rows[20][0], 2.0, "both packed");
-        assert_eq!(
-            data.points[1][3], 0.0,
-            "a room-claiming fixture that stands OUTDOORS is exterior: {:?}",
-            data.points[1],
-        );
+        // One list: both pack the same way whatever their lane — the authored reach × scale for
+        // the fixture, its own range for the carried light — and the lane slot is always 0.
         assert!(
-            (data.points[3][3] - 12.0 * 1.6).abs() < 1e-3,
-            "a roomless light that stands INDOORS is interior, at the M2 bucket × scale: {:?}",
-            data.points[3],
+            (data.points[0][3] - 9.889 * 1.6).abs() < 1e-3,
+            "the street fixture packs its authored reach × scale: {:?}",
+            data.points[0],
         );
+        assert_eq!(
+            data.points[2][3], 48.0,
+            "the carried light keeps its own range"
+        );
+        assert_eq!(data.points[1][3], 0.0);
+        assert_eq!(data.points[3][3], 0.0);
     }
 
     /// GOLDEN — MONKEY (interior attenuation): the M2 reach ladder lands each SYNTHESISED bucket on
@@ -3193,99 +2388,6 @@ mod tests {
             1.0,
             "no band is no fade, not a black light"
         );
-    }
-
-    /// MONKEY (enclosed day floor): `interiorDaylight` rides the FRACTION of the interior lane's
-    /// on/off word, and every existing decode of that word must be blind to it.
-    ///
-    /// This is the test the feature stands on: there was no free `f32` left in the 8784-byte layout
-    /// three shaders mirror, so the value shares a lane with two other facts. If the fraction ever
-    /// grew past 0.5 — a wider `DAYLIGHT_LANE_SCALE`, a `daylight` that escaped its clamp — the
-    /// debug decode `u32(max(w - 1, 0) + 0.5)` would round UP and every building in the frame would
-    /// silently switch to a diagnostic overlay. Asserting the two decodes, not just the value, is
-    /// what makes that impossible to introduce quietly.
-    #[test]
-    fn the_daylight_lane_rides_the_fraction_without_disturbing_its_neighbours() {
-        // The shader's own two decodes of `wmo_fog_params.w`, transcribed.
-        let interiors_on = |w: f32| w > 0.5;
-        let idbg = |w: f32| (0.0f32.max(w - 1.0) + 0.5) as u32;
-        let daylight_of = |w: f32| (w - w.floor()) / DAYLIGHT_LANE_SCALE;
-        for debug in 0..=4u32 {
-            for daylight in [0.0f32, 0.01, 0.12, 0.5, 0.999, 1.0] {
-                let w = 1.0 + debug as f32 + daylight * DAYLIGHT_LANE_SCALE;
-                assert!(
-                    interiors_on(w),
-                    "lane off at debug {debug} daylight {daylight}"
-                );
-                assert_eq!(idbg(w), debug, "debug decode moved (w {w})");
-                assert!(
-                    (daylight_of(w) - daylight).abs() < 1e-4,
-                    "daylight {daylight} round-tripped as {} (w {w})",
-                    daylight_of(w),
-                );
-            }
-        }
-        // The OFF arm is untouched — byte-identical to before the feature, whatever the cvar says.
-        assert!(!interiors_on(0.0));
-        assert_eq!(daylight_of(0.0), 0.0);
-        // …and the packer really writes it. `1 + debug + d*scale`, clamped at both ends.
-        let pack = |enabled: bool, debug: u32, d: f32| {
-            if enabled {
-                1.0 + debug as f32 + d.clamp(0.0, 1.0) * DAYLIGHT_LANE_SCALE
-            } else {
-                0.0
-            }
-        };
-        assert_eq!(pack(false, 3, 0.5), 0.0);
-        assert_eq!(
-            idbg(pack(true, 3, 5.0)),
-            3,
-            "an out-of-range cvar must still clamp under 0.5"
-        );
-        assert!((daylight_of(pack(true, 3, 5.0)) - 1.0).abs() < 1e-4);
-        assert!((daylight_of(pack(true, 0, -1.0))).abs() < 1e-4);
-    }
-
-    /// MONKEY (bake floor): `interiorBakeFloor` rides the FRACTION of the world-shadow lane
-    /// (`sh_c16.w`), and that lane's one existing decode must be blind to it.
-    ///
-    /// Same shape as the daylight-lane test above and load-bearing for the same reason: the layout
-    /// has no free `f32`, so the value shares a row with a boolean. The failure this forbids is
-    /// quiet and remote — a fraction that reached 0.5 would make `terrain.wgsl` read
-    /// `sh_c16.w > 0.5` as TRUE with `worldShadows` OFF, i.e. every ADT in the world would drop its
-    /// baked MCSH shadows because someone moved an interior slider. Hence the clamp inside
-    /// [`pack_bake_lane`] (the product `bake_floor × interior_gain` reaches 1.5 at the knobs' own
-    /// limits, which × 0.49 is 0.735 — over the cliff) and hence asserting the DECODE, not the value.
-    #[test]
-    fn the_bake_floor_rides_the_fraction_without_disturbing_the_world_shadow_flag() {
-        // `terrain.wgsl`'s only decode of this lane, transcribed.
-        let world_shadow_lane = |w: f32| w > 0.5;
-        for &flag in &[false, true] {
-            for &bake in &[0.0f32, 0.01, 0.08, 0.12, 0.2, 0.5, 1.0] {
-                for &gain in &[0.2f32, 0.5, 1.0, 1.5] {
-                    let w = pack_bake_lane(flag, bake, gain);
-                    assert_eq!(
-                        world_shadow_lane(w),
-                        flag,
-                        "world-shadow decode moved (w {w}, bake {bake}, gain {gain})",
-                    );
-                    let want = (bake * gain).clamp(0.0, 1.0);
-                    assert!(
-                        (unpack_bake_lane(w) - want).abs() < 1e-4,
-                        "bake {bake} x gain {gain} round-tripped as {} (w {w})",
-                        unpack_bake_lane(w),
-                    );
-                }
-            }
-        }
-        // `0` restores the pre-feature look EXACTLY: the packed word is the bare flag, bit for bit.
-        assert_eq!(pack_bake_lane(false, 0.0, 0.5), 0.0);
-        assert_eq!(pack_bake_lane(true, 0.0, 0.5), 1.0);
-        // An out-of-range cvar still clamps under the cliff rather than flipping the flag.
-        assert!(!world_shadow_lane(pack_bake_lane(false, 9.0, 1.5)));
-        assert!((unpack_bake_lane(pack_bake_lane(false, 9.0, 1.5)) - 1.0).abs() < 1e-4);
-        // The gain really is the dimmer: the Dim preset's floor is under the Default's.
-        assert!(pack_bake_lane(false, 0.08, 0.5) < pack_bake_lane(false, 0.12, 0.5));
     }
 
     /// GOLDEN — MONKEY (darkness gains): `nightGain` is EXACTLY inert while the sun is up and
@@ -3586,102 +2688,5 @@ mod tests {
                 );
             }
         }
-    }
-
-    /// GOLDEN — MONKEY (darkness gains): `interiorGain` scales all THREE of the room lane's inputs
-    /// and nothing on the exterior lane.
-    ///
-    /// Three inputs make a room's brightness (`static_gx.wgsl`'s `interior_room_light`): the base
-    /// ambient floor, the per-fixture fill gain, and the fixtures' own colours. Scaling two of the
-    /// three would change the room's COLOUR BALANCE rather than dim it — a 30 % cut that left the
-    /// ambient floor standing reads as a washed-out room, not a darker one.
-    ///
-    /// The exterior assertion is the seam that matters. The two lanes share one packed table, so a
-    /// gain applied before the lane verdict would dim every campfire and street torch in the world
-    /// with the candles.
-    #[test]
-    fn the_interior_gain_scales_the_room_lane_and_never_the_exterior_one() {
-        let mut app = packer_app();
-        // One recipe, one lane component apart: nothing else can separate the two entries.
-        let recipe = || crate::terrain_stream::point_light([1.0, 0.5, 0.25], 2.0);
-        let lane = |interior| LightLane {
-            interior,
-            generation: LightLane::SETTLED,
-        };
-        app.world_mut().spawn((
-            recipe(),
-            GlobalTransform::from_translation(Vec3::X),
-            lane(true),
-        ));
-        app.world_mut().spawn((
-            recipe(),
-            GlobalTransform::from_translation(Vec3::new(2.0, 0.0, 0.0)),
-            lane(false),
-        ));
-        // MONKEY (darkness gains): a DAYLIGHT fixture — an interior-lane entry that is the sun in
-        // a doorway. It rides the room lane but belongs to the exterior law, so the candle dial
-        // must step over it; without the marker check it would dim a sunlit doorway by 30 %.
-        app.world_mut().spawn((
-            recipe(),
-            GlobalTransform::from_translation(Vec3::new(3.0, 0.0, 0.0)),
-            lane(true),
-            crate::lighting::DaylightFixture {
-                instance: Entity::PLACEHOLDER,
-                group: 0,
-                portal: None,
-                how: crate::lighting::DaylightHow::Portal,
-                reach: 8.0,
-                cal_d: 4.0,
-                cal_ndl: 0.5,
-            },
-        ));
-        let g = 0.7;
-        app.world_mut().insert_resource(DynamicInteriors {
-            ambient: 0.2,
-            fill: 0.5,
-            interior_gain: g,
-            ..default()
-        });
-        app.update();
-
-        let data = app.world().resource::<WowLightData>().0;
-        assert_eq!(data.rows[20][0], 3.0, "all three packed");
-        assert_eq!(
-            data.rows[20][1],
-            0.2 * g,
-            "the base ambient floor takes the gain"
-        );
-        assert_eq!(
-            data.rows[20][2],
-            0.5 * g,
-            "the per-fixture fill takes the gain"
-        );
-        assert_eq!(
-            data.rows[20][3], 0.0,
-            "the retired exposure lane stays empty"
-        );
-        // Nearest-first: the interior fixture at x=1 is entry 0, the exterior one at x=2 entry 1.
-        let (int, ext) = (data.points[1], data.points[3]);
-        assert!(
-            int[3] > 0.5 && ext[3] == 0.0,
-            "the lanes packed as expected: {int:?} {ext:?}"
-        );
-        assert!(
-            (int[0] - 2.0 * g).abs() < 1e-4,
-            "the interior fixture's colour takes the gain: {int:?}"
-        );
-        assert!(
-            (ext[0] - 2.0).abs() < 1e-4,
-            "the exterior light is untouched by it: {ext:?}"
-        );
-        let sun = data.points[5];
-        assert!(
-            sun[3] > 0.5,
-            "the daylight fixture packed on the interior lane: {sun:?}"
-        );
-        assert!(
-            (sun[0] - 2.0).abs() < 1e-4,
-            "…and a sunlit doorway does not dim with the candles: {sun:?}"
-        );
     }
 }

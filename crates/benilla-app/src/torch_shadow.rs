@@ -60,7 +60,7 @@ use benilla_world::billboard::BillboardCard;
 // the model-local bound the containment fallback is decided on.
 use benilla_world::interact::{PickMesh, WorldObject};
 use benilla_world::lighting::{
-    interior_reach, m2_light_reach, DaylightFixture, DynamicInteriors, FireLightGain, LightLane,
+    interior_reach, m2_light_reach, DynamicInteriors, FireLightGain, LavaLight, LightLane,
     LightLitRooms, LightReach, LightRooms, ShadowDistance, ShadowProxyLight, SyntheticFireLight,
     WorldPointLight, WowLighting,
 };
@@ -721,9 +721,9 @@ fn terrain_casters_on(video: &VideoConfig) -> bool {
     .unwrap_or(video.torch_terrain_shadows)
 }
 
-/// The INTERIOR lane is active when the dynamic-interior lane is on AND its shadow toggle is on.
+/// The INTERIOR lane is active when its shadow toggle is on.
 fn interior_shadows_on(video: &VideoConfig) -> bool {
-    video.interior_light && video.interior_shadows
+    video.interior_shadows
 }
 
 /// MONKEY (outdoor torch shadows): the EXTERIOR lane's gate — its own cvar AND night.
@@ -835,7 +835,7 @@ fn update_torch_shadows(
         // shadow of it would be wrong in kind (hard radial wedges from a soft sky) — and being
         // bright and close to the player the moment they walk in, it would outrank the room's real
         // fixtures for the twelve cube slots and take their shadows away.
-        (Without<ShadowProxyLight>, Without<DaylightFixture>),
+        (Without<ShadowProxyLight>, Without<LavaLight>),
     >,
     // MONKEY (torch caster selection): `atten_scale` — a fixture's EFFECTIVE radius is its authored
     // end times this live cvar, and the score's window is a fraction of that radius. Reading the

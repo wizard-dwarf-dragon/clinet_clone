@@ -203,6 +203,7 @@ by light bouncing off what the lamps hit.
 | B | **Every significant light casts shadows**: a shadow atlas with a budget, cube maps sized by how much each light shows on screen, so walls stop light and doorways let it through. Lights below the budget are the far, weak ones. | the 16-caster limit and the room gate |
 | C | **Real-time GI: screen-space Radiance Cascades** (the Path of Exile 2 method): bounced light, colour bleed and sky occlusion from what is actually lit; cost independent of the number of lights. Later a world-space probe cache for what is off screen. | the bake, the ambient floors, the bounce knob |
 | D | Phase 1 step 4 part 4 (parallax self-shadow toward lights), then tuning. | |
+| E | **Glowing surfaces give light** (after GI): a model's bright, coloured, unlit surfaces (the Deeprun Tram's green glass, the tunnel spotlights' green and yellow lenses, runes, magic stones) light their surroundings, coloured by the texels they show and as strong as their glowing area. In GI they inject radiance directly; any point-light stand-in goes through the one light list. Lava already has its fixtures. | the name-guessed lamp colours |
 
 Between A and C rooms are lit by direct light only (plus a small constant fill): correct but
 high-contrast, darker than the old bake until GI lands.

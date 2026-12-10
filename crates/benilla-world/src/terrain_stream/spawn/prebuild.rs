@@ -1,51 +1,38 @@
-//! What every placement of a WMO root shares and none of them changes — its liquid surfaces and
-//! the openings its daylight fixtures stand in — built once per root, off the main thread.
+//! What every placement of a WMO root shares and none of them changes — its liquid surfaces —
+//! built once per root, off the main thread.
 //!
-//! Both are functions of the model alone, and both were paid on the main thread by each placement
-//! in the frame it spawned: 1-13 ms of opening selection for a building with rooms (the Stormwind
-//! barracks 12.7, a ruined temple 11.7, the Goldshire inn 5.5 — twice, there being two of it) and
-//! 1.5-15 ms of liquid meshes for a wet one (a mushroom cave's three pools 5.7). A placement now
-//! waits for its root's [`WmoPrebuilt`] the way it waits for its forms, and every placement of a
-//! root draws the same pool meshes; while the view is not paced (the loading cover, a capture)
-//! nothing waits and the build runs where it always did.
+//! A function of the model alone, once paid on the main thread by each placement in the frame it
+//! spawned: 1.5-15 ms of liquid meshes for a wet one (a mushroom cave's three pools 5.7). A
+//! placement now waits for its root's [`WmoPrebuilt`] the way it waits for its forms, and every
+//! placement of a root draws the same pool meshes; while the view is not paced (the loading cover,
+//! a capture) nothing waits and the build runs where it always did. (MODERN lighting, step A: the
+//! daylight and doorway-bleed openings it also selected are gone with those fixtures.)
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use benilla_assets::WmoModel;
-use benilla_formats::{
-    LiquidMesh, PortalGraph, RenderSubmesh, WmoBatchClass, WmoGroupInfo, WmoPortalInfo,
-    WmoPortalRef,
-};
+use benilla_formats::LiquidMesh;
 use bevy::prelude::*;
 use bevy::tasks::{block_on, futures_lite::future, AsyncComputeTaskPool, Task};
 
-use crate::lighting::{BleedSeed, DaylightSeed};
 use crate::liquid::{build_wmo_liquids, WmoLiquidBuild, WmoLiquids};
 
 /// One WMO root's placement-independent spawn inputs.
 pub(crate) struct WmoPrebuilt {
     /// The root's liquid surfaces, a mesh per wet group.
     pub(super) liquids: WmoLiquids,
-    /// The exterior-facing openings that take a daylight fixture.
-    pub(super) day: Vec<DaylightSeed>,
-    /// The interior doorways that take a bleed fixture.
-    pub(super) bleed: Vec<BleedSeed>,
 }
 
 /// A [`WmoPrebuilt`] as its build leaves it, the meshes not yet in the asset store.
 struct Built {
     liquids: WmoLiquidBuild,
-    day: Vec<DaylightSeed>,
-    bleed: Vec<BleedSeed>,
 }
 
 impl Built {
     fn land(self, meshes: &mut Assets<Mesh>) -> Arc<WmoPrebuilt> {
         Arc::new(WmoPrebuilt {
             liquids: self.liquids.land(meshes),
-            day: self.day,
-            bleed: self.bleed,
         })
     }
 }
@@ -54,8 +41,6 @@ impl Built {
 #[derive(Resource, Default)]
 pub(crate) struct WmoPrebuilds {
     by_model: HashMap<AssetId<WmoModel>, Stage>,
-    /// The `daylightWindowSplit` the kept openings were selected under.
-    window_split: bool,
 }
 
 enum Stage {
@@ -64,14 +49,8 @@ enum Stage {
 }
 
 impl WmoPrebuilds {
-    /// Drop what no longer stands: every root's build when `daylightWindowSplit` has moved (a
-    /// change applies to WMOs spawned afterwards), and the builds of unloaded roots.
+    /// Drop the builds of unloaded roots.
     pub(super) fn sweep(&mut self, wmos: &Assets<WmoModel>) {
-        let window_split = crate::lighting::window_split();
-        if self.window_split != window_split {
-            self.window_split = window_split;
-            self.by_model.clear();
-        }
         self.by_model.retain(|id, _| wmos.contains(*id));
     }
 
@@ -93,17 +72,6 @@ impl WmoPrebuilds {
                         &model.group_liquids,
                         &model.material_diff_color,
                         &model.group_bounds,
-                        PortalGraph {
-                            vertices: &model.portal_vertices,
-                            infos: &model.portal_infos,
-                            refs: &model.portal_refs,
-                            slices: &super::fx::portal_slices(model),
-                        },
-                        model
-                            .submeshes
-                            .iter()
-                            .zip(model.submesh_group.iter())
-                            .map(|(s, g)| (*g, s.wmo_batch, &*s.geometry)),
                     )
                     .land(meshes),
                 )
@@ -124,17 +92,11 @@ impl WmoPrebuilds {
     }
 }
 
-/// The parts of a [`WmoModel`] a [`prebuild`] reads, owned so a task can take them. The render
-/// geometry is shared with the asset; the rest is small.
+/// The parts of a [`WmoModel`] a [`prebuild`] reads, owned so a task can take them.
 struct Inputs {
     group_liquids: Vec<Option<LiquidMesh>>,
     material_diff_color: Vec<[f32; 3]>,
-    groups: Vec<WmoGroupInfo>,
-    portal_vertices: Vec<[f32; 3]>,
-    portal_infos: Vec<WmoPortalInfo>,
-    portal_refs: Vec<WmoPortalRef>,
-    slices: Vec<(u16, u16)>,
-    batches: Vec<(u16, Option<WmoBatchClass>, Arc<RenderSubmesh>)>,
+    groups: Vec<benilla_formats::WmoGroupInfo>,
 }
 
 impl Inputs {
@@ -143,59 +105,20 @@ impl Inputs {
             group_liquids: model.group_liquids.clone(),
             material_diff_color: model.material_diff_color.clone(),
             groups: model.group_bounds.clone(),
-            portal_vertices: model.portal_vertices.clone(),
-            portal_infos: model.portal_infos.clone(),
-            portal_refs: model.portal_refs.clone(),
-            slices: super::fx::portal_slices(model),
-            batches: model
-                .submeshes
-                .iter()
-                .zip(model.submesh_group.iter())
-                .map(|(s, g)| (*g, s.wmo_batch, s.geometry.clone()))
-                .collect(),
         }
     }
 
     fn build(&self) -> Built {
-        prebuild(
-            &self.group_liquids,
-            &self.material_diff_color,
-            &self.groups,
-            PortalGraph {
-                vertices: &self.portal_vertices,
-                infos: &self.portal_infos,
-                refs: &self.portal_refs,
-                slices: &self.slices,
-            },
-            self.batches.iter().map(|(g, class, s)| (*g, *class, &**s)),
-        )
+        prebuild(&self.group_liquids, &self.material_diff_color, &self.groups)
     }
 }
 
-/// Build one root's [`WmoPrebuilt`], short of the asset store. `batches` is every render batch of
-/// the root as its group, its MOBA class and its geometry.
-fn prebuild<'a>(
+/// Build one root's [`WmoPrebuilt`], short of the asset store.
+fn prebuild(
     group_liquids: &[Option<LiquidMesh>],
     material_diff_color: &[[f32; 3]],
-    groups: &[WmoGroupInfo],
-    portals: PortalGraph<'_>,
-    batches: impl Iterator<Item = (u16, Option<WmoBatchClass>, &'a RenderSubmesh)>,
+    groups: &[benilla_formats::WmoGroupInfo],
 ) -> Built {
-    // MONKEY (portal bleed): one selection call for both lanes -- the exterior-facing openings that
-    // get the SUN and the interior<->interior doorways that get the ROOM NEXT DOOR -- ranked by area
-    // against each other, so the eight slots go to this building's biggest openings whichever kind
-    // they are. The APERTURE seed's input is every render batch as `(group, EXT-class?, points)`.
-    let (day, bleed) = crate::lighting::placement_openings(
-        groups,
-        portals,
-        batches.map(|(g, class, s)| {
-            (
-                g,
-                matches!(class, Some(WmoBatchClass::Ext)),
-                &s.positions[..],
-            )
-        }),
-    );
     Built {
         liquids: build_wmo_liquids(
             group_liquids,
@@ -203,8 +126,6 @@ fn prebuild<'a>(
             |gi| groups.get(gi).is_some_and(|g| g.interior),
             material_diff_color,
         ),
-        day,
-        bleed,
     }
 }
 
@@ -288,8 +209,7 @@ mod tests {
         }
     }
 
-    /// A root that unloads takes its build with it, and a moved `daylightWindowSplit` every
-    /// build: the openings kept were selected under the old one.
+    /// A root that unloads takes its build with it.
     #[test]
     fn a_sweep_drops_the_builds_of_unloaded_roots() {
         let mut wmos = Assets::<WmoModel>::default();
@@ -301,10 +221,6 @@ mod tests {
         prebuilds.require(handle.id(), model, false, &mut meshes);
         prebuilds.sweep(&wmos);
         assert_eq!(prebuilds.by_model.len(), 1, "a loaded root keeps its build");
-        prebuilds.window_split = !prebuilds.window_split;
-        prebuilds.sweep(&wmos);
-        assert!(prebuilds.by_model.is_empty(), "the split moved");
-        prebuilds.require(handle.id(), model, false, &mut meshes);
         wmos.remove(&handle);
         prebuilds.sweep(&wmos);
         assert!(prebuilds.by_model.is_empty(), "the root is gone");
