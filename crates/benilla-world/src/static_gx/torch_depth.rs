@@ -32,8 +32,6 @@ use bevy::core_pipeline::core_3d::graph::{Core3d, Node3d};
 use bevy::ecs::query::QueryItem;
 use bevy::ecs::system::SystemParam;
 use bevy::image::{ImageCompareFunction, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
-// Bevy's OWNED vertex-buffer layout (the pipeline descriptor wants this, not wgpu's borrowed one).
-use bevy::mesh::VertexBufferLayout;
 use bevy::prelude::*;
 use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
 use bevy::render::mesh::allocator::MeshAllocator;
@@ -42,7 +40,7 @@ use bevy::render::render_asset::RenderAssets;
 use bevy::render::render_graph::{
     NodeRunError, RenderGraphContext, RenderGraphExt, RenderLabel, ViewNode, ViewNodeRunner,
 };
-use bevy::render::render_resource::binding_types::uniform_buffer_sized;
+use bevy::render::render_resource::binding_types::storage_buffer_read_only_sized;
 use bevy::render::render_resource::*;
 use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue};
 use bevy::render::texture::GpuImage;
@@ -50,6 +48,10 @@ use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
 use bytemuck::Zeroable;
 
 use super::render::StaticGxView;
+use super::torch_casters::{
+    caster_layout, mesh_usable, push_mat, CasterScene, TorchDraw, TorchPipelines,
+    TorchTerrainCasters,
+};
 // MONKEY (torch owner exclusion): the placement identity both caster lanes carry, and the
 // subsystem tag that keeps a building's own batches apart from the props standing in it.
 use crate::interact::WorldObject;
@@ -74,6 +76,12 @@ const MAX_TORCH_DYNAMIC: usize = 8;
 /// their own (separate) two.
 pub(crate) const TORCH_MOVING_MAX: usize = 2;
 pub(crate) const CUBE_FACES: usize = 6;
+/// MONKEY (torch caster reach): the cube's far plane and its caster gather radius (yd).
+/// `interior_reach` caps a light's reach at 48 yd.
+pub const TORCH_RANGE: f32 = 48.0;
+/// Each cube face's FOV: 90° plus a hair, so a direction exactly on a face border still lands
+/// inside the face the shader picks for it (the projector returns "lit" outside its frustum).
+pub const TORCH_FACE_FOV: f32 = std::f32::consts::FRAC_PI_2 + 0.02;
 /// MONKEY (live bank rank): matrix count stays 96, independent of texture capacity. Static
 /// layers 0..96 stay slot-addressed; live layers 96..144 follow ascending dynamic-mask rank.
 pub(crate) const MAX_TORCH_LAYERS: usize = MAX_TORCH_MAPS * CUBE_FACES;
@@ -230,6 +238,14 @@ pub struct TorchShadowViews {
     pub caster_meshes: [Option<AssetId<Mesh>>; MAX_TORCH_MAPS],
     /// MONKEY (static torch cache): moving/skinned entities only, regenerated each frame.
     pub entity_mesh: Option<AssetId<Mesh>>,
+    /// MODERN (lighting, step B2): who each slot's light belongs to, so its cube leaves out the
+    /// light's own body when drawing the GPU's static meshes.
+    pub owners: [Option<LightOwner>; MAX_TORCH_MAPS],
+    /// MODERN (lighting, step B2): each slot's caster radius (yd): [`TORCH_RANGE`] for a settled
+    /// light, the light's own reach plus a margin for a moving one; 0 reads as [`TORCH_RANGE`].
+    pub ranges: [f32; MAX_TORCH_MAPS],
+    /// MODERN (lighting, step B2): whether the ground casts into light cubes (`torchTerrainShadows`).
+    pub terrain: bool,
 }
 
 impl TorchShadowViews {
@@ -275,6 +291,9 @@ impl Default for TorchShadowViews {
             view_projs: [Mat4::ZERO; MAX_TORCH_LAYERS],
             caster_meshes: [None; MAX_TORCH_MAPS],
             entity_mesh: None,
+            owners: [None; MAX_TORCH_MAPS],
+            ranges: [0.0; MAX_TORCH_MAPS],
+            terrain: false,
         }
     }
 }
@@ -547,14 +566,11 @@ impl TorchUploadTrace {
 }
 
 /// The persistent render-world state that does NOT depend on the image: the comparison sampler
-/// static_gx's group 3 binds (kept as its own `GreaterEqual` sampler — unchanged behaviour; the
-/// material binds the image's, which is built from the same descriptor), the depth-only pipeline
-/// and its per-fixture view-uniform layout. Built once in [`RenderStartup`].
+/// static_gx's group 3 binds (kept as its own `GreaterEqual` sampler; the material binds the
+/// image's, which is built from the same descriptor). Built once in [`RenderStartup`].
 #[derive(Resource)]
 pub(crate) struct TorchDepthTargets {
     sampler: Sampler,
-    pipeline: CachedRenderPipelineId,
-    view_layout: BindGroupLayoutDescriptor,
 }
 
 impl TorchDepthTargets {
@@ -574,18 +590,23 @@ struct TorchLayerViews {
     views: Vec<TextureView>,
 }
 
+/// What a slot's six static faces were last rendered FROM: the app's part-mesh revision and the
+/// render world's static fingerprint ([`CasterScene::static_key`]: which GPU region and terrain
+/// meshes were in reach, and whether each was drawable).
+type StaticRev = (AssetId<Mesh>, u64);
+
 /// MONKEY (static torch cache): only a completed six-face command recording certifies a cache
 /// entry. Preparation may run while there is no world view or the pipeline is still compiling;
 /// such a frame must not mark a never-rendered map cached. Texture recreation resets all keys.
 ///
 /// MODERN (lighting, step B): each entry also records the ORIGIN its six faces were rendered from
-/// (the published position's bits), so a settled light whose caster mesh is being replaced keeps
+/// (the published position's bits), so a settled light whose casters are being replaced keeps
 /// showing its previous cube — same origin, a frame-old caster set — instead of dropping to zero
-/// weight for the frame the new mesh is still uploading (a one-frame light leak through every wall
-/// it shadows: the flicker step B1 exposed once ground casters re-keyed every light).
+/// weight for the frame the new geometry is still uploading (a one-frame light leak through every
+/// wall it shadows).
 #[derive(Resource, Default)]
 struct TorchStaticCache(
-    Mutex<[Option<AssetId<Mesh>>; MAX_TORCH_MAPS]>,
+    Mutex<[Option<StaticRev>; MAX_TORCH_MAPS]>,
     Mutex<[Option<Vec3>; MAX_TORCH_MAPS]>,
 );
 
@@ -594,25 +615,42 @@ fn origin_of(views: &TorchShadowViews, i: usize) -> Vec3 {
     views.positions[i].truncate()
 }
 
-// MONKEY (static torch cache): the app logs requests; this records actual GPU cache work.
-#[derive(Resource, Default)]
-struct TorchCacheTrace(Mutex<Option<std::time::Instant>>);
+/// How many frames a settled slot waits for every in-reach mesh to be drawable before it renders
+/// with the ones that are (its key then still names the missing ones, so it renders again the
+/// moment they land). Waiting keeps the old cube on screen — the walls it shadows stay shadowed —
+/// while a re-baked region uploads; the cap keeps a mesh that never uploads from freezing a cube.
+const STATIC_WAIT_FRAMES: u16 = 30;
 
-/// This frame's per-fixture view-uniform bind groups (one per live map), rebuilt in
-/// MONKEY (static torch cache): retained across frames; refreshed in PrepareResources.
+/// One recorded step of the frame's depth work, in order.
+enum TorchPass {
+    /// Render `draws` into array layer `layer`, clearing it first or loading it.
+    Render {
+        layer: usize,
+        clear: bool,
+        draws: Vec<TorchDraw>,
+    },
+    /// Copy layer `from` into layer `to` (a static face into its live overlay layer).
+    Copy { from: usize, to: usize },
+}
+
+/// MODERN (lighting, step B2): the frame's depth work, planned in `PrepareResources` and recorded
+/// once by [`TorchDepthNode`]: the passes, the matrix buffer every draw indexes by instance, and
+/// the cache entries the passes certify once recorded.
 #[derive(Resource, Default)]
 struct TorchDepthDraw {
-    view_projs: Vec<Mat4>,
-    count: usize,
-    rebuild_mask: u32,
-    /// `bind_groups[i]` binds layer `i`'s `view_proj` at group 0 of the depth pipeline.
-    bind_groups: Vec<BindGroup>,
+    passes: Vec<TorchPass>,
+    mats: Vec<Mat4>,
+    mat_buf: Option<Buffer>,
+    bind_group: Option<BindGroup>,
+    commits: Vec<(usize, StaticRev, Vec3)>,
+    /// The node runs per retained-pass view (the world camera, mirrors, probe faces); the plan is
+    /// recorded by the first of them only.
+    recorded: std::sync::atomic::AtomicBool,
 }
 
 fn init_torch_depth(
     mut commands: Commands,
     render_device: Res<RenderDevice>,
-    pipeline_cache: Res<PipelineCache>,
     asset_server: Res<AssetServer>,
 ) {
     let sampler = render_device.create_sampler(&SamplerDescriptor {
@@ -622,81 +660,45 @@ fn init_torch_depth(
         compare: Some(CompareFunction::GreaterEqual),
         ..Default::default()
     });
-    // Group 0: the single per-fixture `view_proj` (a mat4, 64 bytes), vertex-only.
-    let view_layout = BindGroupLayoutDescriptor::new(
-        "torch_depth_view_layout",
+    // Group 0: the frame's matrices, one per (face, recentring origin), indexed by instance.
+    let layout = BindGroupLayoutDescriptor::new(
+        "torch_depth_mats_layout",
         &BindGroupLayoutEntries::sequential(
             ShaderStages::VERTEX,
-            (uniform_buffer_sized(
-                false,
-                Some(std::num::NonZero::new(64).unwrap()),
-            ),),
+            (storage_buffer_read_only_sized(false, None),),
         ),
     );
     let shader: Handle<Shader> =
         asset_server.load("embedded://benilla_world/shaders/torch_depth.wgsl");
-    let pipeline = pipeline_cache.queue_render_pipeline(RenderPipelineDescriptor {
-        label: Some("torch_depth".into()),
-        layout: vec![view_layout.clone()],
-        vertex: VertexState {
-            shader,
-            shader_defs: vec![],
-            entry_point: Some("vertex".into()),
-            // The caster mesh (`shadow_core::empty_shadow_mesh`) carries ONLY position — stride 12.
-            buffers: vec![VertexBufferLayout {
-                array_stride: 12,
-                step_mode: VertexStepMode::Vertex,
-                attributes: vec![VertexAttribute {
-                    format: VertexFormat::Float32x3,
-                    offset: 0,
-                    shader_location: 0,
-                }],
-            }],
-        },
-        // Depth only — no fragment, no color targets.
-        fragment: None,
-        primitive: PrimitiveState {
-            // Cull none is safest for the mixed-winding WMO/static caster geometry.
-            cull_mode: None,
-            ..Default::default()
-        },
-        depth_stencil: Some(DepthStencilState {
-            format: TextureFormat::Depth32Float,
-            depth_write_enabled: true,
-            depth_compare: CompareFunction::GreaterEqual,
-            stencil: StencilState::default(),
-            bias: DepthBiasState::default(),
-        }),
-        multisample: MultisampleState {
-            count: 1,
-            ..Default::default()
-        },
-        ..default()
-    });
-    commands.insert_resource(TorchDepthTargets {
-        sampler,
-        pipeline,
-        view_layout,
-    });
+    commands.insert_resource(TorchPipelines::new(layout, shader));
+    commands.insert_resource(TorchDepthTargets { sampler });
 }
 
-/// Build one view-uniform bind group per live layer from the extracted [`TorchShadowViews`], and
-/// (re)build the per-layer attachment views whenever the shared image's texture changes identity.
+/// Plan the frame's cube work: which slots are ready, which re-render (and from which GPU meshes),
+/// which copy into the live bank and take the moving overlay; upload the matrices they use.
+#[allow(clippy::too_many_arguments)]
 fn prepare_torch_depth(
     mut draw: ResMut<TorchDepthDraw>,
-    targets: Option<Res<TorchDepthTargets>>,
+    pipes: Option<ResMut<TorchPipelines>>,
     mut views: Option<ResMut<TorchShadowViews>>,
     cache: Res<TorchStaticCache>,
     meshes: Res<RenderAssets<RenderMesh>>,
     allocator: Res<MeshAllocator>,
+    gx: Option<Res<super::render::GxWorld>>,
+    terrain: Option<Res<TorchTerrainCasters>>,
     image: Option<Res<TorchDepthImage>>,
     images: Res<RenderAssets<GpuImage>>,
     mut layers: ResMut<TorchLayerViews>,
     pipeline_cache: Res<PipelineCache>,
     render_device: Res<RenderDevice>,
+    render_queue: Res<RenderQueue>,
+    mut waits: Local<[u16; MAX_TORCH_MAPS]>,
 ) {
-    draw.count = 0;
-    draw.rebuild_mask = 0;
+    let draw = &mut *draw;
+    draw.passes.clear();
+    draw.mats.clear();
+    draw.commits.clear();
+    *draw.recorded.get_mut() = false;
     // MONKEY (static torch cache): fail closed until every prerequisite for this frame exists.
     if let Some(views) = views.as_mut() {
         views.ready_mask = 0;
@@ -736,22 +738,48 @@ fn prepare_torch_depth(
             layers.texture = None;
         }
     }
-    let Some(targets) = targets else {
+    let Some(mut pipes) = pipes else {
         return;
     };
     let count = views
         .as_ref()
         .map_or(0, |v| (v.count as usize).min(MAX_TORCH_MAPS));
-    if count == 0 {
+    if count == 0 || layers.texture.is_none() {
         return;
     }
     let mut views = views.expect("count > 0 implies views present");
-    if layers.texture.is_none()
-        || pipeline_cache
-            .get_render_pipeline(targets.pipeline)
-            .is_none()
-    {
-        return;
+    let pipes = &mut *pipes;
+    let mut usable = |id| mesh_usable(id, &meshes, &allocator, pipes, &pipeline_cache);
+    let scene = CasterScene {
+        gx: gx.as_deref(),
+        terrain: terrain
+            .as_deref()
+            .filter(|_| views.terrain)
+            .map(|t| t.0.as_slice()),
+    };
+    let range_of = |views: &TorchShadowViews, i: usize| {
+        let r = views.ranges[i];
+        if r > 0.0 {
+            r
+        } else {
+            TORCH_RANGE
+        }
+    };
+    // The static fingerprint of every published slot, and whether its statics may render now.
+    let mut requested: [Option<StaticRev>; MAX_TORCH_MAPS] = [None; MAX_TORCH_MAPS];
+    let mut statics_ok = 0u32;
+    for i in 0..count {
+        let Some(mesh) = views.caster_meshes[i] else {
+            waits[i] = 0;
+            continue;
+        };
+        let (key, all) = scene.static_key(origin_of(&views, i), range_of(&views, i), &mut usable);
+        let moving = views.moving_mask & (1 << i) != 0;
+        waits[i] = if all { 0 } else { waits[i].saturating_add(1) };
+        if all || moving || waits[i] >= STATIC_WAIT_FRAMES {
+            statics_ok |= 1 << i;
+        }
+        requested[i] = Some((mesh, key));
     }
     let cached = cache.0.lock().unwrap();
     let same_origin = {
@@ -768,52 +796,121 @@ fn prepare_torch_depth(
     };
     let (ready_mask, rebuild_mask, dynamic_mask) = torch_cache_plan(
         &*cached,
-        &views.caster_meshes[..count],
+        &requested[..count],
         views.dynamic_mask,
         views.moving_mask,
         same_origin,
-        |id| torch_mesh_ready(id, &meshes, &allocator),
+        |i, (mesh, _)| statics_ok & (1 << i) != 0 && usable(mesh),
     );
     views.ready_mask = ready_mask;
     views.dynamic_mask = dynamic_mask;
-    // If entity upload is late, bind the static bank for this frame, never last frame's overlay.
-    if !views
-        .entity_mesh
-        .is_some_and(|id| torch_mesh_ready(id, &meshes, &allocator))
-    {
+    // If the overlay mesh is late, bind the static bank for this frame, never last frame's overlay.
+    let entity_mesh = views.entity_mesh.filter(|id| usable(*id));
+    if entity_mesh.is_none() {
         views.dynamic_mask = 0;
     }
-    let layout = pipeline_cache.get_bind_group_layout(&targets.view_layout);
-    // Six cube faces per live fixture: layer = fixture * CUBE_FACES + face.
-    let layer_count = count * CUBE_FACES;
-    for i in 0..layer_count {
-        // MONKEY (static torch cache): fixture projections do not move with the camera.
-        // Keep their buffers/bind groups too: zero resource allocation on a steady frame.
-        if draw.view_projs.get(i) == Some(&views.view_projs[i]) {
+    let trace_on = std::env::var_os("WOW_TORCH_TRACE").is_some();
+    for slot in 0..count {
+        if views.ready_mask & (1 << slot) == 0 {
             continue;
         }
-        let vp = views.view_projs[i].to_cols_array();
-        let buffer = render_device.create_buffer_with_data(&BufferInitDescriptor {
-            label: Some("torch_depth_view"),
-            contents: bytemuck::cast_slice(&vp),
-            usage: BufferUsages::UNIFORM,
-        });
-        // The wgpu bind group keeps the buffer alive; the local handle can drop.
-        let bind_group = render_device.create_bind_group(
-            "torch_depth_view",
-            &layout,
-            &BindGroupEntries::sequential((buffer.as_entire_binding(),)),
-        );
-        if i < draw.bind_groups.len() {
-            draw.bind_groups[i] = bind_group;
-            draw.view_projs[i] = views.view_projs[i];
-        } else {
-            draw.bind_groups.push(bind_group);
-            draw.view_projs.push(views.view_projs[i]);
+        let origin = origin_of(&views, slot);
+        // MONKEY (moving fixture): a live slot re-renders whenever the plan grants it; a settled
+        // one only when what it would draw differs from what its cube holds.
+        let moving = views.moving_mask & (1 << slot) != 0;
+        let rebuild =
+            rebuild_mask & (1 << slot) != 0 && (moving || cached[slot] != requested[slot]);
+        if rebuild {
+            let t0 = std::time::Instant::now();
+            let mut faces: [Vec<TorchDraw>; CUBE_FACES] = Default::default();
+            let excluded = scene.face_draws(
+                origin,
+                range_of(&views, slot),
+                views.owners[slot],
+                &mut usable,
+                &mut draw.mats,
+                &mut faces,
+            );
+            // The app's rigid model parts, in absolute coordinates.
+            for (f, face) in faces.iter_mut().enumerate() {
+                if let Some(mesh) = views.caster_meshes[slot] {
+                    let mat = push_mat(&mut draw.mats, views.view_projs[slot * CUBE_FACES + f]);
+                    face.push(TorchDraw {
+                        mesh,
+                        ranges: Vec::new(),
+                        mat,
+                    });
+                }
+            }
+            if trace_on {
+                let draws: usize = faces.iter().map(Vec::len).sum();
+                info!(
+                    "torch-cache: slot {slot} static rebuilt from GPU meshes: {draws} draws, \
+                     {excluded} own-body items, planned in {:.3} ms",
+                    t0.elapsed().as_secs_f64() * 1e3
+                );
+            }
+            for (f, draws) in faces.into_iter().enumerate() {
+                draw.passes.push(TorchPass::Render {
+                    layer: slot * CUBE_FACES + f,
+                    clear: true,
+                    draws,
+                });
+            }
+            if let Some(rev) = requested[slot] {
+                draw.commits.push((slot, rev, origin));
+            }
+        }
+        // MONKEY (static torch cache): copy the static faces into the disjoint live bank, then
+        // overlay the moving casters there. GreaterEqual + Load keeps the nearest surface.
+        if views.dynamic_mask & (1 << slot) != 0 {
+            let rank = TorchShadowViews::live_rank(views.dynamic_mask, slot);
+            for f in 0..CUBE_FACES {
+                let layer = slot * CUBE_FACES + f;
+                let live = MAX_TORCH_LAYERS + rank * CUBE_FACES + f;
+                draw.passes.push(TorchPass::Copy {
+                    from: layer,
+                    to: live,
+                });
+                let mat = push_mat(&mut draw.mats, views.view_projs[layer]);
+                draw.passes.push(TorchPass::Render {
+                    layer: live,
+                    clear: false,
+                    draws: entity_mesh
+                        .map(|mesh| TorchDraw {
+                            mesh,
+                            ranges: Vec::new(),
+                            mat,
+                        })
+                        .into_iter()
+                        .collect(),
+                });
+            }
         }
     }
-    draw.count = layer_count;
-    draw.rebuild_mask = rebuild_mask;
+    drop(cached);
+    if draw.mats.is_empty() {
+        return;
+    }
+    // The matrix buffer grows to the next power of two and is rewritten each frame it is used.
+    let bytes = (draw.mats.len() * 64) as u64;
+    if draw.mat_buf.as_ref().is_none_or(|b| b.size() < bytes) {
+        let buffer = render_device.create_buffer(&BufferDescriptor {
+            label: Some("torch_depth_mats"),
+            size: bytes.next_power_of_two().max(64 * 64),
+            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        draw.bind_group = Some(render_device.create_bind_group(
+            "torch_depth_mats",
+            &pipeline_cache.get_bind_group_layout(&pipes.layout),
+            &BindGroupEntries::sequential((buffer.as_entire_binding(),)),
+        ));
+        draw.mat_buf = Some(buffer);
+    }
+    if let Some(buffer) = &draw.mat_buf {
+        render_queue.write_buffer(buffer, 0, bytemuck::cast_slice(&draw.mats));
+    }
 }
 
 #[derive(Debug, Hash, PartialEq, Eq, Clone, RenderLabel)]
@@ -823,8 +920,8 @@ struct TorchDepthLabel;
 struct TorchDepthNode;
 
 impl ViewNode for TorchDepthNode {
-    // Run only for the world view — the same marker the retained pass gates on, so a portrait-booth
-    // bake never renders torch depth with the booth's matrices.
+    // Run only for the retained pass's views — the same marker that pass gates on, so a
+    // portrait-booth bake never renders torch depth. The plan is recorded once a frame.
     type ViewQuery = &'static StaticGxView;
 
     fn run<'w>(
@@ -834,122 +931,73 @@ impl ViewNode for TorchDepthNode {
         _view: QueryItem<'w, '_, Self::ViewQuery>,
         world: &'w World,
     ) -> Result<(), NodeRunError> {
-        let Some(views) = world.get_resource::<TorchShadowViews>() else {
-            return Ok(());
-        };
         let Some(draw) = world.get_resource::<TorchDepthDraw>() else {
             return Ok(());
         };
-        let Some(targets) = world.get_resource::<TorchDepthTargets>() else {
-            return Ok(());
-        };
-        // The shared image's per-layer attachment views — empty while the GpuImage is not resident.
-        let Some(layers) = world.get_resource::<TorchLayerViews>() else {
-            return Ok(());
-        };
-        // `count` is LAYERS here: six cube faces per live fixture.
-        let count = draw
-            .count
-            .min(views.count as usize * CUBE_FACES)
-            .min(MAX_TORCH_LAYERS)
-            .min(layers.views.len());
-        if count == 0 {
+        if draw.passes.is_empty()
+            || draw
+                .recorded
+                .swap(true, std::sync::atomic::Ordering::Relaxed)
+        {
             return Ok(());
         }
-        let pipeline_cache = world.resource::<PipelineCache>();
-        let Some(pipeline) = pipeline_cache.get_render_pipeline(targets.pipeline) else {
+        let (Some(layers), Some(pipes), Some(bind_group)) = (
+            world.get_resource::<TorchLayerViews>(),
+            world.get_resource::<TorchPipelines>(),
+            draw.bind_group.as_ref(),
+        ) else {
             return Ok(());
         };
-        let meshes = world.resource::<RenderAssets<RenderMesh>>();
-        let allocator = world.resource::<MeshAllocator>();
         let image = world.resource::<TorchDepthImage>();
         let images = world.resource::<RenderAssets<GpuImage>>();
         let Some(gpu) = images.get(&image.0) else {
             return Ok(());
         };
-        let cache = world.resource::<TorchStaticCache>();
-        let mut cached = cache.0.lock().unwrap();
-        let mut origins = cache.1.lock().unwrap();
-        let trace = world.resource::<TorchCacheTrace>();
-        let trace_on = std::env::var_os("WOW_TORCH_TRACE").is_some();
-        let mut last_trace = trace.0.lock().unwrap();
-        let trace_due = trace_on && last_trace.is_none_or(|t| t.elapsed().as_secs_f32() >= 1.0);
-        if trace_due {
-            *last_trace = Some(std::time::Instant::now());
-        }
-        for slot in 0..count / CUBE_FACES {
-            if views.ready_mask & (1 << slot) == 0 {
-                continue;
-            }
-            // MONKEY (moving fixture): same reasoning as `torch_cache_plan` — a live slot's mesh
-            // id is stable by design, so the id comparison would veto every rebuild the plan just
-            // granted it and freeze the map at the fixture's first position.
-            let moving = views.moving_mask & (1 << slot) != 0;
-            let rebuild = draw.rebuild_mask & (1 << slot) != 0
-                && (moving || cached[slot] != views.caster_meshes[slot]);
-            let dynamic = views.dynamic_mask & (1 << slot) != 0;
-            let live_rank = dynamic.then(|| TorchShadowViews::live_rank(views.dynamic_mask, slot));
-            // MONKEY (static torch cache): render static once, then copy to the disjoint live
-            // bank BEFORE each entity pass. GreaterEqual + Load preserves the nearest surface.
-            for face in 0..CUBE_FACES {
-                let layer = slot * CUBE_FACES + face;
-                if rebuild {
-                    let mut pass = render_context.begin_tracked_render_pass(RenderPassDescriptor {
-                        label: Some("torch_static_rebuild"),
-                        color_attachments: &[],
-                        depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
-                            view: &layers.views[layer],
-                            depth_ops: Some(Operations {
-                                load: LoadOp::Clear(0.0),
-                                store: StoreOp::Store,
-                            }),
-                            stencil_ops: None,
-                        }),
-                        timestamp_writes: None,
-                        occlusion_query_set: None,
-                    });
-                    pass.set_render_pipeline(pipeline);
-                    pass.set_bind_group(0, &draw.bind_groups[layer], &[]);
-                    draw_torch_mesh(&mut pass, views.caster_meshes[slot], meshes, allocator);
-                }
-                if let Some(rank) = live_rank {
-                    // MONKEY (live bank rank): matrices remain slot-addressed; only the copy
-                    // destination/overlay attachment follows count.z's compact ready-set rank.
-                    let live = MAX_TORCH_LAYERS + rank * CUBE_FACES + face;
+        let pipeline_cache = world.resource::<PipelineCache>();
+        let meshes = world.resource::<RenderAssets<RenderMesh>>();
+        let allocator = world.resource::<MeshAllocator>();
+        for pass in &draw.passes {
+            match pass {
+                TorchPass::Copy { from, to } => {
+                    let at = |z: usize| TexelCopyTextureInfo {
+                        texture: &gpu.texture,
+                        mip_level: 0,
+                        origin: Origin3d {
+                            x: 0,
+                            y: 0,
+                            z: z as u32,
+                        },
+                        aspect: TextureAspect::DepthOnly,
+                    };
                     render_context.command_encoder().copy_texture_to_texture(
-                        TexelCopyTextureInfo {
-                            texture: &gpu.texture,
-                            mip_level: 0,
-                            origin: Origin3d {
-                                x: 0,
-                                y: 0,
-                                z: layer as u32,
-                            },
-                            aspect: TextureAspect::DepthOnly,
-                        },
-                        TexelCopyTextureInfo {
-                            texture: &gpu.texture,
-                            mip_level: 0,
-                            origin: Origin3d {
-                                x: 0,
-                                y: 0,
-                                z: live as u32,
-                            },
-                            aspect: TextureAspect::DepthOnly,
-                        },
+                        at(*from),
+                        at(*to),
                         Extent3d {
                             width: TORCH_MAP_EDGE,
                             height: TORCH_MAP_EDGE,
                             depth_or_array_layers: 1,
                         },
                     );
+                }
+                TorchPass::Render {
+                    layer,
+                    clear,
+                    draws,
+                } => {
+                    let Some(view) = layers.views.get(*layer) else {
+                        continue;
+                    };
                     let mut pass = render_context.begin_tracked_render_pass(RenderPassDescriptor {
-                        label: Some("torch_dynamic_overlay"),
+                        label: Some("torch_depth_face"),
                         color_attachments: &[],
                         depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
-                            view: &layers.views[live],
+                            view,
                             depth_ops: Some(Operations {
-                                load: LoadOp::Load,
+                                load: if *clear {
+                                    LoadOp::Clear(0.0)
+                                } else {
+                                    LoadOp::Load
+                                },
                                 store: StoreOp::Store,
                             }),
                             stencil_ops: None,
@@ -957,29 +1005,75 @@ impl ViewNode for TorchDepthNode {
                         timestamp_writes: None,
                         occlusion_query_set: None,
                     });
-                    pass.set_render_pipeline(pipeline);
-                    pass.set_bind_group(0, &draw.bind_groups[layer], &[]);
-                    draw_torch_mesh(&mut pass, views.entity_mesh, meshes, allocator);
+                    pass.set_bind_group(0, bind_group, &[]);
+                    for d in draws {
+                        draw_caster(&mut pass, d, meshes, allocator, pipes, pipeline_cache);
+                    }
                 }
             }
-            if rebuild {
-                cached[slot] = views.caster_meshes[slot];
-                origins[slot] = Some(origin_of(views, slot));
-            }
-            if trace_on && (trace_due || rebuild) {
-                info!(
-                    "torch-cache: slot {slot} static {} dynamic {} live_rank {:?} live_base {:?}",
-                    if rebuild { "rebuilt" } else { "cached" },
-                    if dynamic { "yes" } else { "no" },
-                    live_rank,
-                    live_rank.map(|rank| MAX_TORCH_LAYERS + rank * CUBE_FACES)
-                );
-            }
+        }
+        // The recorded passes certify their cubes.
+        let cache = world.resource::<TorchStaticCache>();
+        let mut cached = cache.0.lock().unwrap();
+        let mut origins = cache.1.lock().unwrap();
+        for (slot, rev, origin) in &draw.commits {
+            cached[*slot] = Some(*rev);
+            origins[*slot] = Some(*origin);
         }
         Ok(())
     }
 }
 
+/// Record one caster draw: its mesh's buffers, the pipeline for its vertex layout, and each index
+/// range (all of the mesh when none are given) with the draw's matrix as the instance.
+fn draw_caster<'a>(
+    pass: &mut bevy::render::render_phase::TrackedRenderPass<'a>,
+    d: &TorchDraw,
+    meshes: &'a RenderAssets<RenderMesh>,
+    allocator: &'a MeshAllocator,
+    pipes: &TorchPipelines,
+    pipeline_cache: &'a PipelineCache,
+) {
+    let Some(mesh) = meshes.get(d.mesh) else {
+        return;
+    };
+    let RenderMeshBufferInfo::Indexed {
+        index_format,
+        count,
+    } = mesh.buffer_info
+    else {
+        return;
+    };
+    if count == 0 {
+        return;
+    }
+    let (Some(key), Some(v), Some(i)) = (
+        caster_layout(mesh),
+        allocator.mesh_vertex_slice(&d.mesh),
+        allocator.mesh_index_slice(&d.mesh),
+    ) else {
+        return;
+    };
+    let Some(pipeline) = pipes.get(key, pipeline_cache) else {
+        return;
+    };
+    pass.set_render_pipeline(pipeline);
+    pass.set_vertex_buffer(0, v.buffer.slice(..));
+    pass.set_index_buffer(i.buffer.slice(..), index_format);
+    let base = i32::try_from(v.range.start).unwrap_or(0);
+    let instance = d.mat..d.mat + 1;
+    if d.ranges.is_empty() {
+        pass.draw_indexed(i.range.clone(), base, instance);
+    } else {
+        for r in &d.ranges {
+            pass.draw_indexed(
+                (i.range.start + r.start)..(i.range.start + r.end),
+                base,
+                instance.clone(),
+            );
+        }
+    }
+}
 /// Wire the ALWAYS-ON half (MONKEY, Phase 3A): the extract plugins for the shared image + table
 /// (so the render world can look up the `GpuImage` and write the buffer), and the per-frame table
 /// upload. Registered by the asset foundation next to the shared light buffer — NOT gated on the
@@ -1008,6 +1102,10 @@ pub(crate) fn register_shared(app: &mut App) {
 /// Wire the render half: the persistent targets (RenderStartup), the per-frame view bind groups, and
 /// the depth node between the prepass and the main opaque pass.
 pub(super) fn build(app: &mut App) {
+    // MODERN (lighting, step B2): the terrain cells the cubes draw, kept and extracted on change.
+    app.add_plugins(ExtractResourcePlugin::<TorchTerrainCasters>::default())
+        .init_resource::<TorchTerrainCasters>()
+        .add_systems(Last, super::torch_casters::collect_terrain_casters);
     let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
         return;
     };
@@ -1015,7 +1113,6 @@ pub(super) fn build(app: &mut App) {
         .init_resource::<TorchLayerViews>()
         .init_resource::<TorchStaticCache>()
         .init_resource::<TorchDepthDraw>()
-        .init_resource::<TorchCacheTrace>()
         .add_systems(RenderStartup, init_torch_depth)
         .add_systems(
             Render,
@@ -1054,7 +1151,7 @@ fn torch_cache_plan<T: Copy + Eq>(
     dynamic_mask: u32,
     moving_mask: u32,
     same_origin: u32,
-    mut mesh_ready: impl FnMut(T) -> bool,
+    mut mesh_ready: impl FnMut(usize, T) -> bool,
 ) -> (u32, u32, u32) {
     let (mut ready, mut rebuild) = (0u32, 0u32);
     let mut budget = 2usize;
@@ -1076,7 +1173,7 @@ fn torch_cache_plan<T: Copy + Eq>(
         } else {
             &mut budget
         };
-        if *lane > 0 && mesh_ready(id) {
+        if *lane > 0 && mesh_ready(i, id) {
             *lane -= 1;
             rebuild |= 1 << i;
             ready |= 1 << i;
@@ -1102,109 +1199,9 @@ fn torch_cache_plan<T: Copy + Eq>(
     (ready, rebuild, dynamic)
 }
 
-// MONKEY (static torch cache): an empty mesh is a valid all-clear cube. A nonempty mesh without
-// allocator slices is still uploading, and MUST NOT become a permanently cached empty shadow.
-fn torch_mesh_ready(
-    id: AssetId<Mesh>,
-    meshes: &RenderAssets<RenderMesh>,
-    allocator: &MeshAllocator,
-) -> bool {
-    let Some(mesh) = meshes.get(id) else {
-        return false;
-    };
-    match mesh.buffer_info {
-        RenderMeshBufferInfo::Indexed { count, .. } => {
-            count == 0
-                || (allocator.mesh_vertex_slice(&id).is_some()
-                    && allocator.mesh_index_slice(&id).is_some())
-        }
-        _ => false,
-    }
-}
-
-fn draw_torch_mesh<'a>(
-    pass: &mut bevy::render::render_phase::TrackedRenderPass<'a>,
-    id: Option<AssetId<Mesh>>,
-    meshes: &'a RenderAssets<RenderMesh>,
-    allocator: &'a MeshAllocator,
-) {
-    let Some(id) = id else { return };
-    let Some(mesh) = meshes.get(id) else { return };
-    let RenderMeshBufferInfo::Indexed {
-        index_format,
-        count,
-    } = mesh.buffer_info
-    else {
-        return;
-    };
-    if count == 0 {
-        return;
-    }
-    let (Some(v), Some(i)) = (
-        allocator.mesh_vertex_slice(&id),
-        allocator.mesh_index_slice(&id),
-    ) else {
-        return;
-    };
-    pass.set_vertex_buffer(0, v.buffer.slice(..));
-    pass.set_index_buffer(i.buffer.slice(..), index_format);
-    pass.draw_indexed(
-        i.range.clone(),
-        i32::try_from(v.range.start).unwrap_or(0),
-        0..1,
-    );
-}
-
 impl super::StaticGx {
-    /// MONKEY (static torch cache): fixture-local static collection uses batch bounds, not the
-    /// building's placement origin. A distant Abbey room is still part of a WMO anchored more
-    /// than 48 yards away. The key and the mesh MUST use this identical admission predicate.
-    ///
-    /// MONKEY (torch owner exclusion): returns how many in-range items were dropped as the
-    /// FIXTURE'S OWN BODY — the `WOW_TORCH_TRACE` counter, and the one number that says whether
-    /// this fix is doing anything for a given slot.
-    pub fn append_torch_triangles(
-        &self,
-        center: Vec3,
-        reach: f32,
-        owner: Option<LightOwner>,
-        positions: &mut Vec<[f32; 3]>,
-        indices: &mut Vec<u32>,
-    ) -> u32 {
-        let mut excluded = 0;
-        for cell in self
-            .cells
-            .values()
-            .chain(self.wmos.values())
-            .chain(self.props.values())
-        {
-            for item in &cell.items {
-                if !torch_item_in_range(item, center, reach) {
-                    continue;
-                }
-                if torch_item_is_emitter(item, center, owner) {
-                    excluded += 1;
-                    continue;
-                }
-                let base = positions.len() as u32;
-                positions.extend(item.geometry.positions.iter().map(|p| {
-                    item.transform
-                        .transform_point(benilla_assets::coords::wow_to_bevy(*p))
-                        .to_array()
-                }));
-                let added = positions.len() as u32 - base;
-                for tri in item.geometry.indices.as_chunks::<3>().0 {
-                    if tri.iter().all(|i| *i < added) {
-                        indices.extend(tri.iter().map(|i| base + *i));
-                    }
-                }
-            }
-        }
-        excluded
-    }
-
     /// MONKEY (torch lane perf): a CHEAP stamp of "has the retained scene changed at all" —
-    /// O(regions), where [`Self::torch_geometry_key`] is O(items) and is run per fixture.
+    /// O(regions) — the gate the world-shadow lane re-gathers on.
     ///
     /// It folds each region's own `last_change` frame together with its population, which between
     /// them cover every way the source set of ANY fixture can move: an item is only ever pushed
@@ -1214,9 +1211,7 @@ impl super::StaticGx {
     /// in-place SORT of a region's items is deliberately not covered and does not need to be: the
     /// geometry key it guards is an order-independent sum too.
     ///
-    /// This is a GATE, not a key: the app lane skips a fixture's expensive walk while this and the
-    /// entity-part census are both unchanged, and still computes the real per-fixture key whenever
-    /// either of them moves.
+    /// This is a GATE, not a key: the world-shadow lane skips its gather while it is unchanged.
     pub fn torch_residency_generation(&self) -> u64 {
         let mut sum = 0u64;
         for cell in self
@@ -1229,41 +1224,6 @@ impl super::StaticGx {
             cell.last_change.hash(&mut hash);
             cell.items.len().hash(&mut hash);
             sum = sum.wrapping_add(hash.finish());
-        }
-        sum
-    }
-
-    /// MONKEY (static torch cache): residency fingerprint of the exact opaque source set used
-    /// by append_torch_triangles. Order-independent per-item hashing ignores HashMap reordering
-    /// and camera/portal/fader bookkeeping. Arrival, unload, replacement or transform edits in
-    /// THIS fixture's sphere invalidate it even when neither camera nor fixture moves.
-    pub fn torch_geometry_key(&self, center: Vec3, reach: f32, owner: Option<LightOwner>) -> u64 {
-        let mut sum = 0u64;
-        for cell in self
-            .cells
-            .values()
-            .chain(self.wmos.values())
-            .chain(self.props.values())
-        {
-            for item in &cell.items {
-                if !torch_item_in_range(item, center, reach) {
-                    continue;
-                }
-                if torch_item_is_emitter(item, center, owner) {
-                    continue;
-                }
-                let mut hash = std::collections::hash_map::DefaultHasher::new();
-                // MONKEY (static torch cache): source residency stamp prevents allocator address
-                // reuse after unload/reload from impersonating the previous geometry Arc.
-                cell.last_change.hash(&mut hash);
-                (std::sync::Arc::as_ptr(&item.geometry) as usize).hash(&mut hash);
-                item.transform
-                    .to_matrix()
-                    .to_cols_array()
-                    .map(f32::to_bits)
-                    .hash(&mut hash);
-                sum = sum.wrapping_add(hash.finish());
-            }
         }
         sum
     }
@@ -1288,14 +1248,20 @@ impl super::StaticGx {
 ///
 /// An item with no bounds is never excluded by 2 or 3: the failure direction of a heuristic here
 /// must be "keeps a caster", not "loses a wall".
-fn torch_item_is_emitter(item: &super::GxItem, center: Vec3, owner: Option<LightOwner>) -> bool {
-    if owner.is_some_and(|o| o.owns(&item.object)) {
+pub(super) fn torch_object_is_emitter(
+    object: &WorldObject,
+    transform: &Transform,
+    local_aabb: Option<&bevy::camera::primitives::Aabb>,
+    center: Vec3,
+    owner: Option<LightOwner>,
+) -> bool {
+    if owner.is_some_and(|o| o.owns(object)) {
         return true;
     }
-    item.local_aabb.is_some_and(|aabb| {
+    local_aabb.is_some_and(|aabb| {
         let (c, h) = (Vec3::from(aabb.center), Vec3::from(aabb.half_extents));
-        torch_bound_contains(&item.transform, c, h, center)
-            || torch_bound_contained(&item.transform, c, h, center, TORCH_SELF_TINY)
+        torch_bound_contains(transform, c, h, center)
+            || torch_bound_contained(transform, c, h, center, TORCH_SELF_TINY)
     })
 }
 
@@ -1343,7 +1309,7 @@ fn torch_bound_contains(
     )
 }
 
-/// The proximity half of [`torch_item_is_emitter`], split out exactly as `bound_in_range`
+/// The proximity half of [`torch_object_is_emitter`], split out exactly as `bound_in_range`
 /// is: the transformed bounding sphere lies WHOLLY inside `radius` of the fixture. `radius <= 0`
 /// contains nothing.
 fn torch_bound_contained(
@@ -1359,21 +1325,6 @@ fn torch_bound_contained(
     let origin = transform.transform_point(local_center);
     let r = (half_extents * transform.scale.abs()).length();
     origin.distance(center) + r <= radius
-}
-
-// MONKEY (static torch cache): a conservative transformed bounding sphere, independent of
-// portal visibility. Missing bounds admit the source rather than silently losing a wall.
-fn torch_item_in_range(item: &super::GxItem, center: Vec3, reach: f32) -> bool {
-    !item.cutout
-        && item.local_aabb.is_none_or(|aabb| {
-            bound_in_range(
-                &item.transform,
-                aabb.center.into(),
-                aabb.half_extents.into(),
-                center,
-                reach,
-            )
-        })
 }
 
 pub(super) fn bound_in_range(
@@ -1398,24 +1349,24 @@ mod tests {
     fn cache_plan_reuses_and_limits_rebuilds() {
         let cached = [Some(10), Some(11), None, Some(13)];
         assert_eq!(
-            torch_cache_plan(&cached, &cached, 0xf, 0, 0, |_| false),
+            torch_cache_plan(&cached, &cached, 0xf, 0, 0, |_, _| false),
             (0b1011, 0, 0b1011)
         );
         let requested = [Some(20), Some(11), Some(12), Some(23)];
         assert_eq!(
-            torch_cache_plan(&cached, &requested, 0xf, 0, 0, |_| true),
+            torch_cache_plan(&cached, &requested, 0xf, 0, 0, |_, _| true),
             (0b0111, 0b0101, 0b0111)
         );
         assert_eq!(
-            torch_cache_plan(&cached, &requested, 0xf, 0, 0, |id| id == 23),
+            torch_cache_plan(&cached, &requested, 0xf, 0, 0, |_, id| id == 23),
             (0b1010, 0b1000, 0b1010)
         );
         assert_eq!(
-            torch_cache_plan(&cached, &[None, Some(11)], 0xf, 0, 0, |_| true),
+            torch_cache_plan(&cached, &[None, Some(11)], 0xf, 0, 0, |_, _| true),
             (0b10, 0, 0b10)
         );
         assert_eq!(
-            torch_cache_plan(&[None; 4], &requested, 0, 0, 0, |_| true),
+            torch_cache_plan(&[None; 4], &requested, 0, 0, 0, |_, _| true),
             (0b11, 0b11, 0)
         );
     }
@@ -1427,11 +1378,11 @@ mod tests {
     fn a_settled_rebuild_keeps_its_old_cube_until_the_new_one_lands() {
         let cached = [Some(10), Some(11), None];
         let requested = [Some(20), Some(21), Some(22)];
-        let (ready, rebuild, _) = torch_cache_plan(&cached, &requested, 0, 0, 0b111, |_| false);
+        let (ready, rebuild, _) = torch_cache_plan(&cached, &requested, 0, 0, 0b111, |_, _| false);
         assert_eq!((ready, rebuild), (0b011, 0), "same origin: keep showing");
-        let (ready, _, _) = torch_cache_plan(&cached, &requested, 0, 0, 0b010, |_| false);
+        let (ready, _, _) = torch_cache_plan(&cached, &requested, 0, 0, 0b010, |_, _| false);
         assert_eq!(ready, 0b010, "slot 0's cube is from another origin");
-        let (ready, _, _) = torch_cache_plan(&cached, &requested, 0, 0b001, 0b011, |_| false);
+        let (ready, _, _) = torch_cache_plan(&cached, &requested, 0, 0b001, 0b011, |_, _| false);
         assert_eq!(ready, 0b010, "a moving slot never shows a stale map");
     }
 
@@ -1444,17 +1395,17 @@ mod tests {
         let requested = [Some(1), Some(2), Some(3), Some(4)];
         // No moving slots: the historical two-rebuild ceiling, untouched.
         assert_eq!(
-            torch_cache_plan(&cached, &requested, 0, 0, 0, |_| true).1,
+            torch_cache_plan(&cached, &requested, 0, 0, 0, |_, _| true).1,
             0b0011
         );
         // Slots 0 and 1 moving: they take the moving budget and slots 2/3 still get the static one.
         assert_eq!(
-            torch_cache_plan(&cached, &requested, 0, 0b0011, 0, |_| true).1,
+            torch_cache_plan(&cached, &requested, 0, 0b0011, 0, |_, _| true).1,
             0b1111
         );
         // Three moving: the third waits (it fast-fades app-side rather than showing a wrong map).
         assert_eq!(
-            torch_cache_plan(&cached, &requested, 0, 0b0111, 0, |_| true).1,
+            torch_cache_plan(&cached, &requested, 0, 0b0111, 0, |_, _| true).1,
             0b1011
         );
     }
@@ -1505,11 +1456,11 @@ mod tests {
             }
         }
         let cached = [Some(1); MAX_TORCH_MAPS];
-        let (_, _, capped) = torch_cache_plan(&cached, &cached, 0xffff, 0, 0, |_| false);
+        let (_, _, capped) = torch_cache_plan(&cached, &cached, 0xffff, 0, 0, |_, _| false);
         assert_eq!(capped, 0xff);
         let mut requested = cached;
         requested[0] = None;
-        let (ready, _, dynamic) = torch_cache_plan(&cached, &requested, 0x8001, 0, 0, |_| false);
+        let (ready, _, dynamic) = torch_cache_plan(&cached, &requested, 0x8001, 0, 0, |_, _| false);
         let views = TorchShadowViews {
             count: 16,
             ready_mask: ready,

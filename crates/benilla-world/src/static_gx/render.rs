@@ -77,6 +77,20 @@ pub(crate) struct GxCellDraw {
     pub groups: Vec<(u16, Aabb)>,
     /// A prop region's distinct referrer sets, indexed like `groups`.
     pub sets: Vec<std::sync::Arc<[u16]>>,
+    /// MODERN (lighting, step B2): per item (index-parallel with `draws`), what a light's shadow
+    /// cube needs to choose it as a caster straight from this region's GPU mesh.
+    pub casters: Vec<GxCasterItem>,
+}
+
+/// MODERN (lighting, step B2): one item's caster facts — its placement identity (a light never
+/// shadows its own body), pose and model-local bound (range, face cull, containment), and whether
+/// it is a cutout (cutouts never cast into light cubes).
+#[derive(Clone)]
+pub(crate) struct GxCasterItem {
+    pub object: std::sync::Arc<crate::interact::WorldObject>,
+    pub transform: Transform,
+    pub local_aabb: Option<Aabb>,
+    pub cutout: bool,
 }
 
 /// Marks the views the retained pass draws into: the world camera, the water's mirrors and the

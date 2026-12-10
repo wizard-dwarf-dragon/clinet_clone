@@ -104,6 +104,12 @@ pub(super) fn furnish_tile_cells(
                 ));
                 if let Some(aabb) = aabb {
                     cell.insert(aabb);
+                    // MODERN (lighting, step B2): light cubes draw this cell's mesh as a caster.
+                    let (c, h) = (Vec3::from(aabb.center), Vec3::from(aabb.half_extents));
+                    cell.insert(crate::static_gx::TorchTerrainCell {
+                        min: c - h,
+                        max: c + h,
+                    });
                 }
             });
             built += 1;

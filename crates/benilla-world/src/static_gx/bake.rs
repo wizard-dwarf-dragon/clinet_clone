@@ -416,6 +416,15 @@ fn bake_cell(items: &[GxItem], meshes: &mut Assets<Mesh>) -> render::GxCellDraw 
             })
             .collect(),
         sets: Vec::new(), // filled by the flush for a prop region
+        casters: items
+            .iter()
+            .map(|item| render::GxCasterItem {
+                object: item.object.clone(),
+                transform: item.transform,
+                local_aabb: item.local_aabb,
+                cutout: item.cutout,
+            })
+            .collect(),
         killed,
         killed_rev: 0,
     }

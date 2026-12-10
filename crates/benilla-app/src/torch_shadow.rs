@@ -6,10 +6,11 @@
 //! starves the point-light shadow-map prep — so `fetch_point_shadow` / `clusterable_objects` are
 //! DEAD here. The old design (promote the nearest fixtures to shadow-casting `PointLight` proxies and
 //! sample their cube maps) could never fire, so it is gone. In its place: this lane picks the
-//! interior fixtures that actually LIGHT the player, computes a down-looking reverse-Z `view_proj` for each, builds the
-//! retained interior caster geometry, and publishes it all as [`TorchShadowViews`] (an
+//! interior fixtures that actually LIGHT the player, computes six reverse-Z cube-face `view_proj`s for each, gathers the
+//! rigid model parts near it, and publishes it all as [`TorchShadowViews`] (an
 //! [`ExtractResource`]). The render world then renders a depth map per fixture
-//! (`benilla_world::static_gx::torch_depth`) and `static_gx.wgsl`'s interior surface lane samples
+//! (`benilla_world::static_gx::torch_depth`), drawing the static world and the ground straight
+//! from their GPU meshes (MODERN, step B2: `static_gx::torch_casters`), and `static_gx.wgsl`'s interior surface lane samples
 //! it so a pillar throws a radial shadow.
 //!
 //! **MONKEY (torch caster selection).** Which fixtures get maps used to be "the four nearest the
@@ -53,7 +54,6 @@
 
 use std::hash::{Hash, Hasher};
 
-use bevy::math::{DMat4, DVec3, DVec4};
 use bevy::prelude::*;
 use bevy::render::extract_resource::ExtractResourcePlugin;
 
@@ -76,7 +76,8 @@ use crate::entities::CarriedLightMotion;
 use benilla_world::model_render::{ModelKind, ModelPart, ShadowOccluder};
 use benilla_world::rig_palette::{RigPalettes, RigPart, RigSkin};
 use benilla_world::static_gx::{
-    torch_flame_inside_bounds, LightOwner, StaticGx, TorchDepthWanted, TorchShadowViews,
+    cube_view_projs, torch_flame_inside_bounds, LightOwner, TorchDepthWanted, TorchShadowViews,
+    TORCH_RANGE,
 };
 use benilla_world::view::WorldCamera;
 
@@ -121,14 +122,11 @@ const TORCH_FADE_RATE: f32 = 3.0;
 /// you below a dead candle at your feet.
 const POINT_CORE_YD: f32 = 0.5;
 const POINT_GAIN: f32 = 2.5;
-/// MONKEY (torch caster reach): unchanged fixture-centred far plane. `interior_reach` caps R at
-/// 48 yd; seeing that pool from 4R away needs earlier promotion, not a longer projection.
-const TORCH_RANGE: f32 = 48.0;
 /// MONKEY (Phase 5): six cube faces per fixture. Keep in sync with `torch_depth::CUBE_FACES`.
 const CUBE_FACES: usize = 6;
 /// MONKEY (static torch cache): how many resident slots have their source FINGERPRINT recomputed
-/// per frame. Hashing one fixture's 48 yd source set walks every resident `GxItem` and every model
-/// part; doing that for all twelve residents every frame hands the CPU back the cost the GPU cache
+/// per frame. Hashing one fixture's 48 yd source set walks every rigid model part (MODERN, step
+/// B2: the static world is keyed by the render world, from its GPU meshes); doing that for all twelve residents every frame hands the CPU back the cost the GPU cache
 /// just saved (~12 full scene scans per frame, and it is a per-frame cost even in a room where
 /// nothing ever changes).
 ///
@@ -140,8 +138,7 @@ const CUBE_FACES: usize = 6;
 /// resident set, which is the same order as the cross-fade a newly promoted slot ramps in over, so
 /// nothing the eye can catch waits on it. Two further things keep that honest: a slot that has
 /// never been fingerprinted JUMPS the queue (see `scan_start`), so a promotion still builds at
-/// once, and the walk itself is skipped whenever neither the retained scene nor the entity-part
-/// census has changed since that slot last looked ([`PartCensus`]).
+/// once, and the walk itself is skipped whenever the entity-part census has not changed since that slot last looked ([`PartCensus`]).
 const TORCH_SCAN_PER_FRAME: usize = 1;
 /// MONKEY (torch lane perf): slack (yd) added to a fixture's own reach when gathering MOVING
 /// casters for it. The receivers' direct term is `interior_window(d, reach, ..)`, which is exactly
@@ -190,9 +187,6 @@ const TORCH_MOVING_FADE_RATE: f32 = 1.0 / 0.15;
 /// shipped skeleton (it is `carried_light`'s own `ANCHOR_WALK_DEPTH`, for the same hierarchy) and
 /// the cap is there so a malformed cycle can never hang the frame.
 const OWNER_WALK_DEPTH: usize = 64;
-/// Each cube face's FOV: 90° plus a hair, so a direction exactly on a face border still lands
-/// inside the face the shader picks for it (the projector returns "lit" outside its frustum).
-const TORCH_FACE_FOV: f32 = std::f32::consts::FRAC_PI_2 + 0.02;
 
 pub(crate) struct TorchShadowPlugin;
 
@@ -232,8 +226,8 @@ struct TorchSlot {
     cache_slot: usize,
     mesh: Option<Handle<Mesh>>,
     geometry_key: Option<u64>,
-    /// `WOW_TORCH_TRACE`: the key's (pos, gx, entity, terrain) parts, to name what re-keyed it.
-    key_parts: [u64; 4],
+    /// `WOW_TORCH_TRACE`: the key's (pos, entity) parts, to name what re-keyed it.
+    key_parts: [u64; 2],
     /// MONKEY (static torch cache): the fixture position `mesh` was actually gathered AT, which is
     /// not necessarily `pos` — the cursor scans only [`TORCH_SCAN_PER_FRAME`] slots a frame, so a
     /// slot can be published several frames after it last rebuilt. `None` until the first build.
@@ -251,11 +245,10 @@ struct TorchSlot {
     /// Carried on the slot so the moving-caster gather can be sized off the light that will
     /// actually be sampled, instead of the cube projection's flat 48 yd far plane.
     reach: f32,
-    /// MONKEY (torch lane perf): the `(retained-scene generation, static-part census, position)`
-    /// this slot last FINGERPRINTED at. While all three are unchanged the source set cannot have
-    /// changed either, so the expensive walk (every resident `GxItem` in 48 yd, then every model
-    /// part) is skipped outright. `None` = never fingerprinted, which also jumps the scan queue.
-    checked: Option<(u64, u64, Vec3)>,
+    /// MONKEY (torch lane perf): the `(static-part census, position)` this slot last
+    /// FINGERPRINTED at. While both are unchanged its part set cannot have changed either, so the
+    /// walk over every model part is skipped outright. `None` = never fingerprinted, which also jumps the scan queue.
+    checked: Option<(u64, Vec3)>,
     /// MONKEY (torch owner exclusion): WHO this fixture is part of — the identity its caster
     /// gathers drop out of its own map, so the lamp never shadows itself. `None` for a fixture
     /// that carries no owner tag (an authored WMO MOLT fixture, which has no model at all, and any
@@ -348,17 +341,14 @@ struct TorchLane {
 /// MONKEY (torch lane perf): the per-frame "has anything a fingerprint would hash MOVED?" summary,
 /// computed ONCE for the whole lane instead of once per scanned slot.
 ///
-/// The fingerprint it guards is order-independent and covers (a) the retained static scene and (b)
-/// every rigid opaque model part. This pair reproduces both halves cheaply: `gx` folds the retained
-/// regions' own change stamps and populations (O(regions), not O(items) — see
-/// `StaticGx::torch_residency_generation`), and `parts` folds one branch-free mix per part over its
+/// The fingerprint it guards is order-independent and covers every rigid opaque model part (the
+/// static world and the ground are keyed by the render world since step B2). `parts` folds one branch-free mix per part over its
 /// entity id, its geometry `Arc` identity, its translation AND one basis column, so an arrival, a
 /// despawn, a geometry swap, a move and a rotation each change it. It is deliberately NOT a
 /// substitute for the fingerprint — it is scene-wide where the fingerprint is fixture-local, so it
 /// can only ever say "nothing changed anywhere, don't bother looking".
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 struct PartCensus {
-    gx: u64,
     parts: u64,
 }
 
@@ -583,11 +573,6 @@ struct EntityCasters<'w, 's> {
     rigs: Query<'w, 's, &'static RigSkin>,
     palettes: Res<'w, RigPalettes>,
     distance: Res<'w, ShadowDistance>,
-    /// MONKEY (daylight: terrain torch casters): the resident ADT tiles, for the ground half of an
-    /// exterior slot's static caster mesh (`torchTerrainShadows`). `Option` so a scene with no
-    /// terrain streamer (the glue, a booth) is simply terrain-less.
-    terrain: Option<Res<'w, benilla_world::terrain_stream::TerrainStreamer>>,
-    adt_tiles: Option<Res<'w, Assets<benilla_assets::AdtTile>>>,
 }
 
 /// MONKEY (daylight: terrain torch casters): does an EXTERIOR slot's static map include the ground?
@@ -607,43 +592,6 @@ fn terrain_casters_on(video: &VideoConfig) -> bool {
 /// The INTERIOR lane is active when its shadow toggle is on.
 fn interior_shadows_on(video: &VideoConfig) -> bool {
     video.interior_shadows
-}
-
-/// A reverse-Z perspective (near → 1, far → 0; wgpu clip, RH, looking down −Z) — matches the whole
-/// engine's reverse-Z convention and the torch depth pipeline's `GreaterEqual` compare. Built in f64.
-fn reverse_z_perspective(fov_y: f64, aspect: f64, near: f64, far: f64) -> DMat4 {
-    let f = 1.0 / (fov_y * 0.5).tan();
-    // Column-major columns.
-    DMat4::from_cols(
-        DVec4::new(f / aspect, 0.0, 0.0, 0.0),
-        DVec4::new(0.0, f, 0.0, 0.0),
-        DVec4::new(0.0, 0.0, near / (far - near), -1.0),
-        DVec4::new(0.0, 0.0, (far * near) / (far - near), 0.0),
-    )
-}
-
-/// MONKEY (Phase 5): the six cube-face `view_proj`s of a fixture — a 90°(+ε) reverse-Z perspective
-/// looking down each of ±X, ±Y, ±Z — so the maps cover EVERY direction around it. This replaced the
-/// single aimed cone: any single cone has an edge, and both the vertical (walk up to the forge) and
-/// lateral (stand beside the player) shadow collapses were that edge being crossed. Face order is
-/// the contract with `static_gx.wgsl`'s `torch_face`: 0 +X, 1 −X, 2 +Y, 3 −Y, 4 +Z, 5 −Z. Computed
-/// in f64 because fixtures sit at absolute Bevy world coords (~9,300 out) where f32 view-matrix
-/// arithmetic loses precision. Nothing here depends on the camera or the player any more.
-fn cube_view_projs(fixture: Vec3) -> [Mat4; CUBE_FACES] {
-    let eye = DVec3::new(fixture.x as f64, fixture.y as f64, fixture.z as f64);
-    let proj = reverse_z_perspective(TORCH_FACE_FOV as f64, 1.0, 0.1, TORCH_RANGE as f64);
-    let faces: [(DVec3, DVec3); CUBE_FACES] = [
-        (DVec3::X, DVec3::Y),
-        (DVec3::NEG_X, DVec3::Y),
-        (DVec3::Y, DVec3::NEG_Z),
-        (DVec3::NEG_Y, DVec3::NEG_Z),
-        (DVec3::Z, DVec3::Y),
-        (DVec3::NEG_Z, DVec3::Y),
-    ];
-    faces.map(|(dir, up)| {
-        let vp = proj * DMat4::look_to_rh(eye, dir, up);
-        Mat4::from_cols_array(&vp.to_cols_array().map(|v| v as f32))
-    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -693,7 +641,6 @@ fn update_torch_shadows(
     // same resource the packer folds into the shader's `.w` keeps ranking and rendering agreed.
     interiors: Res<DynamicInteriors>,
     fire_gain: Res<FireLightGain>,
-    gx: Option<Res<StaticGx>>,
     // MONKEY (Phase 3B): the entity caster inputs, bundled (see [`EntityCasters`]).
     ents: EntityCasters,
     time: Res<Time>,
@@ -895,7 +842,7 @@ fn update_torch_shadows(
             cache_slot,
             mesh: None,
             geometry_key: None,
-            key_parts: [0; 4],
+            key_parts: [0; 2],
             built_at: None,
             fixture: e,
             pos: p,
@@ -984,6 +931,7 @@ fn update_torch_shadows(
             .max()
             .unwrap_or(0),
         soft: video.interior_shadow_soft,
+        terrain: terrain_casters_on(&video),
         dynamic_mask: dynamic,
         // MONKEY (moving fixture): the render plan's own budget follows the same set.
         moving_mask,
@@ -997,28 +945,12 @@ fn update_torch_shadows(
     // could act on the answer anyway.
     let slot_count = lane.slots.len();
     // MONKEY (torch lane perf): the scene-wide census, computed ONCE for the whole lane rather
-    // than implicitly once per scanned slot. Everything a fingerprint hashes lives in exactly two
-    // places, and both are summarised here far more cheaply than they are hashed: the retained
-    // regions' change stamps and populations, and one branch-free mix per rigid opaque model part.
-    // While this pair is unchanged the fixture-local source set cannot have changed either, so the
-    // slot's walk is skipped outright — which is what turns "a full scene scan every frame,
-    // forever, in a room where nothing ever moves" into "a scan the frame something does".
-    // MONKEY (daylight: terrain torch casters): the resident terrain set joins the retained
-    // scene's stamp, so a tile streaming in re-checks the exterior slots near it; the switch itself
-    // is folded in so toggling the cvar re-keys every slot.
-    let terrain_on = terrain_casters_on(&video);
-    let terrain_gen = match (&ents.terrain, &ents.adt_tiles) {
-        (Some(t), Some(a)) if terrain_on => {
-            benilla_world::terrain_stream::terrain_torch_generation(t, a) ^ 0x7e44_a1d0
-        }
-        _ => 0,
-    };
+    // than implicitly once per scanned slot: one branch-free mix per rigid opaque model part.
+    // While it is unchanged a slot's part set cannot have changed either, so its walk is skipped.
+    // MODERN (lighting, step B2): the static world and the ground are no longer gathered here —
+    // the render world draws their GPU meshes into the cube and keys them itself.
     let census = if slot_count > 0 {
         PartCensus {
-            gx: gx
-                .as_ref()
-                .map_or(0, |gx| gx.torch_residency_generation())
-                .wrapping_add(terrain_gen),
             parts: static_part_census(&ents),
         }
     } else {
@@ -1094,7 +1026,7 @@ fn update_torch_shadows(
         // it is hashed INTO the fingerprint (a carried torch moves without the world changing),
         // and a slot is only ever stamped once its key is actually committed below — a rebuild
         // deferred by the budget must come back and try again, not be certified as looked at.
-        if slot.checked == Some((census.gx, census.parts, origin)) {
+        if slot.checked == Some((census.parts, origin)) {
             continue;
         }
         lane_scans += 1;
@@ -1107,10 +1039,6 @@ fn update_torch_shadows(
         // is a function of `slot.fixture`, which is hashed above, and it never changes for a slot.)
         let owner = slot.owner;
         let gather = [(i, origin, range, owner)];
-        let gx_key = gx
-            .as_ref()
-            .map(|gx| gx.torch_geometry_key(origin, range, owner));
-        gx_key.hash(&mut hash);
         let mut entity_key = 0u64;
         for (entity, pick, part, global, rig, occluder, _, object, aabb) in &ents.parts {
             if !static_part(part, rig.is_some()) || !occluder.0 {
@@ -1145,24 +1073,6 @@ fn update_torch_shadows(
             entity_key = entity_key.wrapping_add(part_hash.finish());
         }
         entity_key.hash(&mut hash);
-        // MONKEY (daylight: terrain torch casters): settled slots only (a moving slot regathers
-        // every frame). MODERN (step B): every light, not an "exterior" lane — the ground blocks
-        // light wherever it stands between a light and a surface.
-        let with_terrain = terrain_gen != 0 && !moving;
-        let mut terrain_key = 0u64;
-        if with_terrain {
-            // MONKEY (fix-daylight): only the tiles near THIS slot key it; the global stamp
-            // re-rendered every exterior slot on any stream event anywhere.
-            if let (Some(t), Some(a)) = (&ents.terrain, &ents.adt_tiles) {
-                terrain_key = benilla_world::terrain_stream::terrain_torch_generation_near(
-                    t,
-                    a,
-                    origin,
-                    TORCH_RANGE,
-                ) ^ 0x7e44_a1d0;
-                terrain_key.hash(&mut hash);
-            }
-        }
         let key = hash.finish();
         let dirty = slot.geometry_key != Some(key);
         let parts = [
@@ -1171,13 +1081,11 @@ fn update_torch_shadows(
                 .map(f32::to_bits)
                 .iter()
                 .fold(0u64, |a, b| a.rotate_left(21) ^ u64::from(*b)),
-            gx_key.unwrap_or(0),
             entity_key,
-            terrain_key,
         ];
         if dirty && slot.geometry_key.is_some() && std::env::var_os("WOW_TORCH_TRACE").is_some() {
-            let names = ["pos", "gx", "entity", "terrain"];
-            let changed: Vec<&str> = (0..4)
+            let names = ["pos", "entity"];
+            let changed: Vec<&str> = (0..2)
                 .filter(|k| parts[*k] != slot.key_parts[*k])
                 .map(|k| names[k])
                 .collect();
@@ -1187,7 +1095,7 @@ fn update_torch_shadows(
             );
         }
         if !dirty {
-            slot.checked = Some((census.gx, census.parts, origin));
+            slot.checked = Some((census.parts, origin));
         }
         // MONKEY (moving fixture): two budgets, not one. A moving slot asks to rebuild every
         // frame, so sharing the resident slots' two would let one walking pet freeze every static
@@ -1207,29 +1115,9 @@ fn update_torch_shadows(
                 .and_then(|h| meshes.get_mut(h))
                 .map(take_mesh_buffers)
                 .unwrap_or_default();
-            let gx_excluded = gx.as_ref().map_or(0, |gx| {
-                gx.append_torch_triangles(origin, range, owner, &mut positions, &mut indices)
-            });
             let (_, part_excluded) =
                 collect_torch_entities(&ents, true, &gather, &mut positions, &mut indices);
-            if with_terrain {
-                if let (Some(t), Some(a)) = (&ents.terrain, &ents.adt_tiles) {
-                    let t0 = std::time::Instant::now();
-                    let tris = benilla_world::terrain_stream::append_terrain_torch_triangles(
-                        t,
-                        a,
-                        origin,
-                        range,
-                        &mut positions,
-                        &mut indices,
-                    );
-                    if std::env::var_os("WOW_TORCH_TRACE").is_some() {
-                        info!("torch-terrain: slot {i} +{tris} ground tris within {range:.0} yd in {:.3} ms",
-                            t0.elapsed().as_secs_f64() * 1e3);
-                    }
-                }
-            }
-            slot.trace_excluded = (gx_excluded, part_excluded);
+            slot.trace_excluded = (0, part_excluded);
             // MONKEY (moving fixture): a live slot MUTATES its mesh in place and keeps its asset
             // id; only a settled rebuild takes a fresh one. Two reasons. A new `Mesh` asset every
             // frame churns a vertex+index GPU allocation per frame per mover. And, worse, a brand
@@ -1256,7 +1144,7 @@ fn update_torch_shadows(
             slot.geometry_key = Some(key);
             slot.key_parts = parts;
             slot.built_at = Some(origin);
-            slot.checked = Some((census.gx, census.parts, origin));
+            slot.checked = Some((census.parts, origin));
             if moving {
                 moving_rebuilt += 1
             } else {
@@ -1301,6 +1189,14 @@ fn update_torch_shadows(
         published.positions[i] = at.extend(slot.w);
         // MODERN (lighting, step B): the link the packer follows from the light to this slot.
         published.fixtures[i] = Some(slot.fixture);
+        // MODERN (lighting, step B2): the render world draws the static world's GPU meshes into
+        // this cube: it needs the light's own body (to leave it out) and its caster radius.
+        published.owners[i] = slot.owner;
+        published.ranges[i] = if slot.moving_live {
+            entity_gather_radius(slot.reach)
+        } else {
+            TORCH_RANGE
+        };
         for (f, vp) in cube_view_projs(at).into_iter().enumerate() {
             published.view_projs[i * CUBE_FACES + f] = vp;
         }
@@ -1420,7 +1316,7 @@ fn update_torch_shadows(
             // square with `own body 0/0` is a missing owner tag; one with a plausible count and
             // a shadow still under it is a caster arriving by some third route.
             let slot = lane.slots.iter().find(|s| s.cache_slot == *i);
-            let (gx_excl, part_excl) = slot.map_or((0, 0), |s| s.trace_excluded);
+            let (_, part_excl) = slot.map_or((0, 0), |s| s.trace_excluded);
             // MONKEY (moving fixture): `moving` is this feature's readout — `live` is a slot
             // being re-rendered from scratch every frame, `dropped` one that is moving but past
             // TORCH_MOVING_MAX and fast-fading out, `settled` the ordinary cached path. An imp
@@ -1428,7 +1324,7 @@ fn update_torch_shadows(
             // `still_since` / the owner tag); a room whose static shadows freeze is two slots
             // stuck on `live`.
             info!(
-                "  slot {i}: {e} at [{:.1},{:.1},{:.1}] d(player) {:.1} score {:.4e} w {:.2} owner {:?} moving {} own body {gx_excl} gx + {part_excl} parts (camera <= shadowDistance AND player <= 4R+3) static {} dynamic {} requested_live_rank {:?}",
+                "  slot {i}: {e} at [{:.1},{:.1},{:.1}] d(player) {:.1} score {:.4e} w {:.2} owner {:?} moving {} own body {part_excl} parts (static: see torch-cache) (camera <= shadowDistance AND player <= 4R+3) static {} dynamic {} requested_live_rank {:?}",
                 p.x,
                 p.y,
                 p.z,
@@ -1740,7 +1636,7 @@ mod tests {
             cache_slot: 0,
             mesh: None,
             geometry_key: None,
-            key_parts: [0; 4],
+            key_parts: [0; 2],
             built_at: Some(built_at),
             fixture: Entity::PLACEHOLDER,
             pos,
