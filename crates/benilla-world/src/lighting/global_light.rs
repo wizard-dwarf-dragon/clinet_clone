@@ -378,15 +378,6 @@ impl Default for SpellLightGain {
     }
 }
 
-/// MONKEY (torch shadows, Stage B): marks a `PointLight` that exists ONLY to render a cube shadow
-/// map (`benilla_app::torch_shadow`'s promoted fixtures). Such a proxy must NOT enter the
-/// `wow_light` light table — benilla's receivers would treat it as a real fixture and its nominal
-/// intensity (~1000, committed far over gamut) would blast light onto everything near the building,
-/// blinking as the proxy repositions. [`build_light_data`]'s gather excludes it; only its Bevy cube
-/// map + clusterable entry are wanted.
-#[derive(Component)]
-pub struct ShadowProxyLight;
-
 /// MONKEY (world shadows): whether the realtime WORLD-shadow lane is active this frame (the
 /// `worldShadows` cvar). Set by benilla-app's shadow rig; read by [`build_light_data`], which packs
 /// it into the free `sh_c16.w` light lane so `terrain.wgsl` can suppress the baked MCSH terrain
@@ -861,33 +852,28 @@ fn build_light_data(
     debug: Res<DebugState>,
     view: Res<ViewDistance>,
     cam: Query<&GlobalTransform, With<WorldCamera>>,
-    // `Without<ShadowProxyLight>`: the torch-shadow proxies are `WorldPointLight`s too, but they
-    // exist only to cast a cube map — never to light benilla's receivers (see [`ShadowProxyLight`]).
     // MONKEY (fire GO lights): `Has<SyntheticFireLight>` rides along so the live `fireLightGain`
     // can scale exactly the invented sources at PACK time — no respawn, no per-spawn bake.
     // MONKEY (interior attenuation): `Option<&LightReach>` too — a MOLT fixture's authored
     // attenuation end, `None` on every M2 source (which keeps its own range).
-    lights_q: Query<
-        (
-            &WorldPointLight,
-            &GlobalTransform,
-            Has<SyntheticFireLight>,
-            Option<&LightReach>,
-            // MONKEY (flame flicker): present iff this light BURNS ([`flame_kind_for`] decided so
-            // at spawn). Read-only, never written — the wobble is a pure function of it plus the
-            // clock, so it adds no `Changed` traffic and no archetype churn to the frame.
-            Option<&FlameFlicker>,
-            // MONKEY (spellLightGain): the spell-effect marker ([`SpellFxLight`]). Last in the
-            // tuple so every positional destructuring below keeps its index — and read for one
-            // thing only: WHICH live gain owns this row.
-            Has<SpellFxLight>,
-            // GFX (light fade): LAST on purpose — the ramp needs a stable identity per fixture and
-            // every destructuring below is positional, so the identity goes where it shifts none
-            // of them.
-            Entity,
-        ),
-        Without<ShadowProxyLight>,
-    >,
+    lights_q: Query<(
+        &WorldPointLight,
+        &GlobalTransform,
+        Has<SyntheticFireLight>,
+        Option<&LightReach>,
+        // MONKEY (flame flicker): present iff this light BURNS ([`flame_kind_for`] decided so
+        // at spawn). Read-only, never written — the wobble is a pure function of it plus the
+        // clock, so it adds no `Changed` traffic and no archetype churn to the frame.
+        Option<&FlameFlicker>,
+        // MONKEY (spellLightGain): the spell-effect marker ([`SpellFxLight`]). Last in the
+        // tuple so every positional destructuring below keeps its index — and read for one
+        // thing only: WHICH live gain owns this row.
+        Has<SpellFxLight>,
+        // GFX (light fade): LAST on purpose — the ramp needs a stable identity per fixture and
+        // every destructuring below is positional, so the identity goes where it shifts none
+        // of them.
+        Entity,
+    )>,
     mut data: ResMut<WowLightData>,
     // MONKEY (lampfog): publish the already-resolved live rows without exposing the GPU blob.
     mut resolved_points: ResMut<ResolvedPointLights>,

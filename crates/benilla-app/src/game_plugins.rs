@@ -13,7 +13,6 @@
 use bevy::app::PluginGroupBuilder;
 use bevy::prelude::*;
 
-use crate::blob_shadow::BlobShadowPlugin;
 use crate::bowstring::BowstringPlugin;
 use crate::camera_shake::CameraShakePlugin;
 use crate::chr_classes::ChrClassesPlugin;
@@ -127,7 +126,6 @@ impl PluginGroup for GamePlugins {
             // fixed per model), never the playing sequence.
             // MONKEY (shadows): `worldShadows 1` hands unit shadows to the shadow-map path and this
             // lane hides (the gate inside `update_shadows`); `0`, the default, draws it as 1.12 does.
-            .add(BlobShadowPlugin)
             .add(CameraShakePlugin)
             .add(FootprintsPlugin)
             .add(crate::go_anim::plugin)
@@ -727,7 +725,9 @@ pub(crate) mod schedule_tests {
     /// a machine with no client data, and `scripts/gates.sh` runs it both ways.
     // 2026-11-09, 495 -> 470: our own water's `PostUpdate` lanes (the planar mirror's drive,
     // the scene-depth resolve) went with it; the Improved Water plugin's run in `Update`.
-    const POST_UPDATE_CEILING: usize = 470;
+    // 2026-12-10, 470 -> 417: the 1.12 blob shadow's `PostUpdate` systems are gone (leftover
+    // removal; the earlier shadow lanes' own count dropped with them).
+    const POST_UPDATE_CEILING: usize = 417;
     /// particle `EffectQuads` are most of it. The water cameras and the ripple window against the rig
     /// and pose writers are `Transform` on disjoint lanes. The water's surface summary
     /// (`floor_share::summarise_surfaces`) reads the liquid surfaces' `Mesh3d` against the zfill

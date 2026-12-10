@@ -1251,12 +1251,11 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
         let tex_rgb = folded / max(vc.rgb, vec3<f32>(1.0 / 255.0));
         rgb = tex_rgb * primary;
         if (modern_lane) {
-            // MODERN (lighting, step A): one law for every WMO surface, indoors and out. An
-            // exterior group's MOCV filters its light; an interior group's MOCV is the artists'
-            // baked light and is not used (the sun's shadow map, the lights and later GI light
-            // the room). The SIDN glow rides as extra light.
-            let filter_g = select(vc.rgb, vec3<f32>(1.0), interior);
-            rgb = gx_modern(tex_rgb, filter_g, 1.0, in, n_lit, gn.alpha, cavity, world_shadow,
+            // MODERN (lighting): one law for every WMO surface, indoors and out. MOCV is the
+            // artists' baked light on every group, exterior ones too (it tinted sunlit Dun Morogh
+            // walls a baked blue), so it is not used: the sun's shadow map, the lights and later
+            // GI light the building. The SIDN glow rides as extra light.
+            rgb = gx_modern(tex_rgb, vec3<f32>(1.0), 1.0, in, n_lit, gn.alpha, cavity, world_shadow,
                 world_moon, moon_vis, sidn_e);
         }
     } else if ((in.word & WORD_INTERIOR) != 0u && modern_lane) {

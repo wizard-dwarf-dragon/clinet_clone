@@ -8,9 +8,7 @@ use benilla_assets::coords::wow_to_bevy;
 use benilla_assets::ModelLight;
 use bevy::prelude::*;
 
-use benilla_world::lighting::{
-    ShadowProxyLight, SpellFxLight, SyntheticFireLight, WorldPointLight,
-};
+use benilla_world::lighting::{SpellFxLight, SyntheticFireLight, WorldPointLight};
 use benilla_world::static_gx::LightOwner;
 use benilla_world::terrain_stream::point_light;
 
@@ -407,11 +405,7 @@ pub(crate) fn track_carried_light_motion(
     time: Res<Time>,
     mut lights: Query<
         (Entity, &GlobalTransform, Option<&mut CarriedLightMotion>),
-        (
-            With<WorldPointLight>,
-            With<ChildOf>,
-            Without<ShadowProxyLight>,
-        ),
+        (With<WorldPointLight>, With<ChildOf>),
     >,
 ) {
     let dt = time.delta_secs();

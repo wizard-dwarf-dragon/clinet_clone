@@ -68,7 +68,7 @@ use benilla_world::billboard::BillboardCard;
 use benilla_world::interact::{PickMesh, WorldObject};
 use benilla_world::lighting::{
     interior_reach, DynamicInteriors, FireLightGain, LavaLight, LightReach, ShadowDistance,
-    ShadowProxyLight, SpellFxLight, SyntheticFireLight, WorldPointLight,
+    SpellFxLight, SyntheticFireLight, WorldPointLight,
 };
 use bevy::camera::primitives::Aabb;
 // MONKEY (carried light stability): the settle verdict a carried light earns by standing still.
@@ -695,11 +695,7 @@ fn update_torch_shadows(
         // Lava is an AREA source (a lake of small fixtures), not a point a cube can stand for; a
         // spell light is a flash that lives about as long as a cube's fade-in, and a missile one
         // moves every frame: neither is worth a cube (a shadow ray will cover them later).
-        (
-            Without<ShadowProxyLight>,
-            Without<LavaLight>,
-            Without<SpellFxLight>,
-        ),
+        (Without<LavaLight>, Without<SpellFxLight>),
     >,
     // MONKEY (torch caster selection): `atten_scale` — a fixture's EFFECTIVE radius is its authored
     // end times this live cvar, and the score's window is a fraction of that radius. Reading the

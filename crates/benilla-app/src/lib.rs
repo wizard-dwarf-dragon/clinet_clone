@@ -33,7 +33,6 @@ mod asset_churn;
 mod aura_visual;
 mod autologin;
 mod bindings;
-mod blob_shadow;
 mod bowstring;
 mod camera_shake;
 #[cfg(feature = "dev")]

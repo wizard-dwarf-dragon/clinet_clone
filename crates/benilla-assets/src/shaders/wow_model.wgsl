@@ -1528,16 +1528,14 @@ fn fragment(in: WowVsOut, @builtin(front_facing) is_front: bool) -> WowFragOut {
     // ambient plus the direct as the old sum had it, now unclamped. Between, the light falls off
     // as real light does, and the sun adds a GGX highlight; the sky follows the bumped normal.
     if (modern_lane) {
-        // The surface colour and the light's filter: a WMO's MOCV (divided back out of Bevy's
-        // fold) filters its light as the old `vc ·` did; an M2's body tint does.
+        // The surface colour and the light's filter: an M2's body tint. A WMO's MOCV (divided
+        // back out of Bevy's fold) is the artists' baked light on every group and is not used.
         var albedo_g = albedo;
         var filter_g = inst_tint;
 #ifdef VERTEX_COLORS
         if (is_wmo) {
             albedo_g = base.rgb / max(in.color.rgb, vec3<f32>(1.0 / 255.0)) * m.tint.rgb;
-            // An exterior group's MOCV filters its light; an interior group's is the artists'
-            // baked light and is not used.
-            filter_g = select(in.color.rgb, vec3<f32>(1.0), is_interior);
+            filter_g = vec3<f32>(1.0);
         }
 #endif
         // How indoors this fragment is: 1 for an interior-mode material (an interior WMO group,
